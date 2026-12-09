@@ -17,7 +17,7 @@
 #include <rrclient/local.modem.h>
 #include <rrclient/time.offset.h>
 #include <rrclient/modem.capabilities.h>
-#include "../modems/aprs/kiss.h"
+#include <librustyrig/kiss.h>
 #include <rrclient/sercom.h>
 #include <rrclient/modem.callsign.h>
 #include <rrclient/watch.h>

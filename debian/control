@@ -10,7 +10,7 @@ Build-Depends:
  pkg-config,
  libbsd-dev,
  librustyaxe-dev (>= 0.2.7),
- librustyrig-dev (>= 1.1.1),
+ librustyrig-dev (>= 1.1.2),
  librustyui-dev,
  librustyui-gtk-dev,
  librustyui-curses-dev,
@@ -45,7 +45,7 @@ Vcs-Browser: https://github.com/PripyatAutomations/rustyrig-client
 Package: rustyrig-client
 Build-Profiles: <!pkg.rustyrig.server-only>
 Architecture: any
-Pre-Depends: librustyrig1 (>= 1.1.1), adduser
+Pre-Depends: librustyrig1 (>= 1.1.2), adduser
 Depends: hamradio-files, rustyrig-common (>= 1.1.0), acl, debconf, rustyrig-fwdsp (>= 1.1.0~split3), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
 Recommends: rustyrig-rrbridge (>= 1.0.8), rustyrig-callsign-lookup (>= 1.0.3), rustyrig-modems (>= 1.0.8), libasound2-plugins
 Suggests: rrclient-screensaver, rustyrig-testdata, librustyaxe-pulseaudio, librustyaxe-alsa
