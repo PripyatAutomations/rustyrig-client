@@ -2437,8 +2437,78 @@ static bool rrclient_tui_action(const char *id, void *input, void *data) {
    }
    return false;
 }
+/* Ctrl+C is an explicit confirmation in TUI mode, not a hard exit.
+ * Keep the prompt in the existing window system so input remains under
+ * termkey/GLib ownership and signal handlers never touch terminal state. */
+#define RR_TUI_EXIT_CONFIRM "Exit RustyRig?"
+static char tui_exit_return_window[128];
+void shutdown_app(int signum);
+
+static void rrclient_tui_exit_cancel(void) {
+   tui_window_t *dialog=tui_window_find(RR_TUI_EXIT_CONFIRM);
+   if (dialog) {
+      if (!tui_exit_return_window[0] ||
+          !tui_window_focus(tui_exit_return_window))
+         tui_window_focus("status");
+      tui_window_destroy(dialog);
+   }
+   tui_exit_return_window[0]=0;
+   tui_redraw_request();
+}
+
+static void rrclient_tui_exit_draw(tui_window_t *win,int rows,int cols,void *unused) {
+   (void)win;(void)unused;
+   printf("\033[2;1H Exit RustyRig?\033[K");
+   printf("\033[4;1H Press Y to exit, N or Escape to return.\033[K");
+   printf("\033[%d;1H Ctrl+C exit confirmation  |  Y: Exit  N/Esc: Cancel\033[K",
+      rows>0?rows:1);
+   (void)cols;
+}
+
+static bool rrclient_tui_exit_key(tui_window_t *win,unsigned key,
+                                  unsigned mods,void *unused) {
+   (void)win;(void)unused;
+   if (mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) return true;
+   if (key=='y' || key=='Y') {
+      Log(LOG_INFO,"tui","Exit confirmed by user");
+      shutdown_app(0);
+      return true;
+   }
+   if (key=='n' || key=='N' || key==TERMKEY_SYM_ESCAPE || key==27 ||
+       key==TERMKEY_SYM_ENTER || key==10) {
+      rrclient_tui_exit_cancel();
+   }
+   return true;
+}
+
+static void rrclient_tui_exit_ask(tui_window_t *win) {
+   if (tui_window_find(RR_TUI_EXIT_CONFIRM)) return;
+   g_strlcpy(tui_exit_return_window,win?win->title:"status",
+             sizeof(tui_exit_return_window));
+   tui_window_t *dialog=tui_window_create(RR_TUI_EXIT_CONFIRM);
+   if (!dialog) {
+      Log(LOG_WARN,"tui","Cannot open exit confirmation; ignoring Ctrl+C");
+      return;
+   }
+   dialog->view_draw=rrclient_tui_exit_draw;
+   dialog->view_key=rrclient_tui_exit_key;
+   dialog->view_full_height=true;
+   tui_window_focus(RR_TUI_EXIT_CONFIRM);
+   tui_redraw_request();
+}
 static bool rrclient_tui_dispatch(tui_window_t *win,const char *key,unsigned mods,void *unused) {
    (void)unused;
+   if ((mods & TERMKEY_KEYMOD_CTRL) &&
+       (!g_ascii_strcasecmp(key,"C") || (key[0]==3 && !key[1]))) {
+      rrclient_tui_exit_ask(win);
+      return true;
+   }
+   if (!(mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) &&
+       (!g_ascii_strcasecmp(key,"Escape") || !g_ascii_strcasecmp(key,"Esc")) &&
+       win && !g_ascii_strcasecmp(win->title,RR_TUI_SERVER_PICKER)) {
+      tui_server_picker_close();
+      return true;
+   }
    bool shift=!!(mods&TERMKEY_KEYMOD_SHIFT);
    if ((mods&TERMKEY_KEYMOD_ALT) && key[0]>='A' && key[0]<='Z' && !key[1]) shift=true;
    char *seq=rr_hotkey_sequence(key,shift,!!(mods&TERMKEY_KEYMOD_ALT),!!(mods&TERMKEY_KEYMOD_CTRL),false);
