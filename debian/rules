@@ -3,7 +3,7 @@ export DEB_BUILD_PROFILES := pkg.rustyrig.client-only
 
 export DH_VERBOSE = 1
 .DEFAULT_GOAL := binary
-PROFILE ?= rrserver
+PROFILE ?= rrclient
 CLIENT_PROFILE ?= rrclient
 RR_BUILD_SERVER := $(if $(filter pkg.rustyrig.client-only,$(DEB_BUILD_PROFILES)),no,yes)
 RR_BUILD_CLIENT := $(if $(filter pkg.rustyrig.server-only,$(DEB_BUILD_PROFILES)),no,yes)
@@ -98,11 +98,7 @@ override_dh_auto_build:
 	rm -f bin/rrhashpass bin/rrserver bin/rrhashpass bin/rrserver-gps-nmea.so bin/rrserver-gpsd.so bin/rrserver-hamlib.so bin/rrhamlib bin/rr-dds-si5351 bin/fwdsp bin/rrbridge bin/rrbridge-kiwi.so bin/rrbridge-openwebrx.so bin/rrbridge-rtl_tcp.so bin/rrbridge-spyserver.so bin/rrbridge-fmdx.so bin/rrbridge-novasdr.so bin/rrbridge-ubersdr.so bin/rrbridge-rtlsdr.so bin/rrsdr bin/rustyrig-server-gpiod.so libfwdspmgr.so
 	# Compile server-side binaries and shared helpers with their own profile.
 	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) $(if $(filter no,$(RR_BUILD_SERVER)),BUILD_RRSERVER=false WITH_HAMLIB=no,) $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(if $(filter yes,$(RR_BUILD_SERVER)),$(OPTIONAL_MAKE_FLAGS),)
-ifeq ($(RR_BUILD_CLIENT),yes)
-	# Executables live in bin/, not build/PROFILE: prevent cross-profile reuse.
-	rm -f bin/rrclient bin/rrclient-gtk.so gmatrix/gmatrix
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(CLIENT_PROFILE) $(DEB_TRANSPORT_FLAGS) USE_GPIO=false $(DEB_RTL_FLAGS) WITH_HAMLIB=no
-endif
+# Single client profile: do not compile the same application twice.
 override_dh_auto_install: $(OPTIONAL_INSTALL_TARGETS)
 	# The firmware source owns its headers; the development package owns
 	# their installed copies. Preserve relative include paths for plugins,
@@ -166,7 +162,6 @@ ifeq ($(RR_BUILD_CLIENT),yes)
 	install -Dm644 packaging/rustyrig-rrr.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-rrr.desktop
 	install -Dm644 res/rustyrig.png debian/rustyrig-client-gtk/usr/share/icons/hicolor/48x48/apps/rustyrig.png
 endif
-	install -Dm755 bin/fwdsp debian/rustyrig-fwdsp$(LIBEXECDIR)/fwdsp
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm755 tools/rr-get-audit-log debian/rustyrig-server$(BINDIR)/rr-get-audit-log
 	install -Dm755 tools/rr-get-chat-log debian/rustyrig-server$(BINDIR)/rr-get-chat-log
