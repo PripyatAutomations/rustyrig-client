@@ -27,6 +27,37 @@ second list of port names or a GTK-only source of truth.
   allowing multiple analyzer/recorder/speaker consumers concurrently.
 - A passive view does not replace the existing mixer-to-speaker connection.
 
+## Conversion budget and routing policy
+
+The default is **zero conversions**: use the source's native rate when
+the destination supports it. Fan out one PCM bus to multiple consumers;
+do not add one resampler per viewer, recorder, or other passive tap.
+
+A single rate-domain crossing is legitimate at a real boundary: the
+shared RX 16 kHz bus enters the HQ speaker domain through the existing
+`rx16.resample`. Multiple HQ consumers should tap `hq.mix` (or an
+existing shared HQ bus) rather than individually resample `rx.mix`.
+
+A requested 16 kHz analysis/modem feed from HQ audio is a *separate*
+legitimate downsample branch, not a reason to reduce the main HQ playback
+path. Preserve the full-rate branch. Where multiple 16 kHz consumers
+listen to that same HQ source, share the converted output.
+
+- A mixer input has an unconstrained/negotiated PCM rate, but its output
+  runs on the mixer clock. Inline filters require matching input and
+  output clocks unless they explicitly implement conversion.
+- AF Waterfall accepts source-native PCM; its analysis-only reduction
+  must not change the audio path or create a new routing bus.
+- Never claim a wire performs conversion. Display explicit rate
+  adapters in the graph, with source/destination rate and conversion
+  counters. Do not hide an HQ -> 16 kHz -> HQ loop as two innocent wires.
+- In the future graph planner, prefer a matching-clock route, then
+  a shared converter, and only then a new converter. Detect and flag
+  avoidable return trips instead of silently accepting them.
+- No blanket prohibition on downsampling: modem decoders and low-rate
+  DSP consumers genuinely need it. The restriction is against
+  *unnecessary or repeated* conversion, not valid user flexibility.
+
 ## Restrictions still awaiting executor work
 
 | Area | Existing limitation | Direction |
