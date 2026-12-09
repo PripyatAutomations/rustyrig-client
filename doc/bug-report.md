@@ -17,7 +17,7 @@ overwriting. Errors are recorded by the `gtk.bug-report` logger.
 
 This is a local export tool, **not a submission/upload client**. The window
 shows the bounded in-memory client and host history retained by the Log tab,
-and allows edits or deletion of any line before packaging.
+and allows edits or deletion of any line before packaging. **Redact selection**\nreplaces highlighted text with `$REDACTED`; **Remove selected lines** deletes\nwhole selected log lines. **Reload preview** intentionally discards edits.
 
 Default settings:
 
