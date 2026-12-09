@@ -1345,20 +1345,21 @@ unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_
    }
    unsigned count = util_feed_mixer(source, pcm, frames, format);
    count += util_feed_af(source, pcm, frames, format);
-   /* The legacy inline processors run at their chosen clock (16/HQ).
-    * Input is a mono signal: a stereo producer is folded down explicitly
+   /* Inline processors run at their chosen clock (16/HQ).
+    * A stereo producer is folded down explicitly
     * for mono utility sockets, never silently accepted by a stereo output.
     * Each chunk is bounded by util_process's existing 320-frame window.
     * Existing 16 kHz mono streams retain the original path below. */
    if (format->format == RR_PCM_S16LE &&
-       (format->sample_rate_hz == 44100 || format->sample_rate_hz == 48000) &&
-       (format->channels == 1 || format->channels == 2)) {
+       (format->sample_rate_hz == 16000 || format->sample_rate_hz == 44100 ||
+        format->sample_rate_hz == 48000) &&
+       (format->channels == 2 || format->sample_rate_hz != 16000)) {
       const int16_t *samples = pcm;
       for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
          utility_t *u = &utilities[slot - 1];
          if (!u->info.active || u->mixer || u->info.rate_hz != format->sample_rate_hz ||
              u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == 'N' ||
-             u->info.kind == 'F') continue;
+             (u->info.kind == 'F' && format->sample_rate_hz != 16000)) continue;
          gboolean primary = !strcmp(u->info.source_a, source);
          gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
          if (!primary && !secondary) continue;
