@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - 'fix/schematic-*'
+      - 'fix/decoder-tab-*'
     paths:
       - '.github/workflows/native-client-build.yml'
       - 'rrclient/**'
@@ -50,6 +51,8 @@ jobs:
         run: cd rrpk && ./install-deps.sh --with-client -j2
       - name: Build client and shared Debian packages
         run: cd rrpk && ./packaging/build-debs.sh --with-client -j2
+      - name: Decoder close menu regression
+        run: cd rrpk/src/rustyrig-client && bash rrclient/tests/test_decoder_tab_menu.sh
       - name: Verify client artifacts and changelog
         run: |
           dpkg-parsechangelog -l client-under-test/CHANGELOG -S Version

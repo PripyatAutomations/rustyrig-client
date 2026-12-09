@@ -31,6 +31,7 @@ typedef struct {
    rr_dsp_worker_t worker;
    bool active, tx_enabled, tx_was_allowed, ptt_owned, tx_running;
    bool disabled, deleted;
+   uint64_t generation;
    bool stream_active, stream_worker_started, stream_ending;
    size_t stream_len;
    char stream_queue[2048];
@@ -1509,6 +1510,9 @@ static bool start_one(const rr_local_modem_request_t *req) {
    g_mutex_lock(&decoder_lock);
    d->active = true;
    d->disabled = d->deleted = false;
+   if (++d->generation == 0) {
+      ++d->generation;
+   }
    g_strlcpy(d->source, req->source, sizeof(d->source));
    g_strlcpy(d->engine, engine, sizeof(d->engine));
    g_strlcpy(d->option,
@@ -1610,6 +1614,7 @@ static void publish_snapshot(void) {
       entry->running = d->active;
       entry->disabled = d->disabled;
       entry->deleted = d->deleted;
+      entry->generation = d->generation;
       entry->tx_enabled = d->tx_enabled;
       entry->stream_active = d->stream_active;
       entry->tx_on = d->ptt_owned && d->tx_running && d->tx_started_us > 0;
@@ -1651,6 +1656,14 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       }
    }
    const rr_local_modem_request_t *req = &translated;
+   if (req->expected_generation &&
+       (req->action == RR_LOCAL_MODEM_DISABLE || req->action == RR_LOCAL_MODEM_DELETE || req->action == RR_LOCAL_MODEM_ENABLE) &&
+       (req->slot < 1 || req->slot > RR_LOCAL_MODEM_MAX ||
+        decoders[req->slot - 1].generation != req->expected_generation)) {
+      Log(LOG_WARN, "modem", "Ignoring stale decoder lifecycle request for slot %u", req->slot);
+      publish_snapshot();
+      return;
+   }
 
    if (req->action == RR_LOCAL_MODEM_SET_TIME_OFFSET) {
       if (req->time_offset_ms < -30000 || req->time_offset_ms > 30000) {
@@ -1853,6 +1866,9 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       g_mutex_lock(&decoder_lock);
       d->disabled = false;
       d->deleted = true;
+      if (++d->generation == 0) {
+         ++d->generation;
+      }
       d->source[0] = d->engine[0] = d->option[0] = 0;
       d->tx_target[0] = d->ptt_target[0] = 0;
       d->tx_enabled = false;

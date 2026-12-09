@@ -53,11 +53,13 @@ typedef struct {
    int time_offset_ms; /* SET_TIME_OFFSET: signed local FT8 slot correction */
    bool tx_enabled;    /* Opt-in TX routing; does not authorize PTT */
    char text[256];     /* SEND_TEXT / STREAM_DATA: bounded UTF-8 payload */
+   uint64_t expected_generation; /* Lifecycle requests: zero means unguarded. */
 } rr_local_modem_request_t;
 typedef struct {
    unsigned slot, value;
    bool running, tx_enabled, stream_active, tx_on;
    bool disabled, deleted; /* Explicit lifecycle, not worker health. */
+   uint64_t generation;
    char source[64], engine[16], option[24];
    guint64 drops, received;
    gint64 tx_started_us;    /* Monotonic clock of confirmed key-down; zero in RX */

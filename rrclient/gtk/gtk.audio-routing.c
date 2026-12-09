@@ -7941,12 +7941,13 @@ static gboolean routing_modem_context_menu(GdkEventButton *event, double x, doub
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       routing_block_menu_items(menu, n->id);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-      const char *titles[] = {"Disconnect modem RX/TX/PTT routes", "Delete Source Block", "Disable Source Block"};
+      const char *titles[] = {"Disconnect modem RX/TX/PTT routes", "Disable Source Block"};
+      const unsigned actions[] = {1, 3};
 
       for (unsigned j = 0; j < G_N_ELEMENTS(titles); j++) {
          GtkWidget *item = gtk_menu_item_new_with_label(titles[j]);
          g_object_set_data(G_OBJECT(item), "modem-slot", GUINT_TO_POINTER(slot));
-         g_object_set_data(G_OBJECT(item), "modem-action", GUINT_TO_POINTER(j + 1));
+         g_object_set_data(G_OBJECT(item), "modem-action", GUINT_TO_POINTER(actions[j]));
          g_signal_connect(item, "activate", G_CALLBACK(routing_modem_menu_action), NULL);
          gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
       }

@@ -7,6 +7,7 @@
 #include <string.h>
 typedef struct {
    unsigned slot;
+   uint64_t generation;
    GtkWidget *page, *view, *entry, *tx, *abort, *status, *timer;
    gboolean requested, ending, enabled;
    gint64 tx_started_us, tx_release_at_us, tx_timeout_at_us;
@@ -105,6 +106,7 @@ static void destroyed(GtkWidget *widget, gpointer user) {
 typedef struct {
    GtkWidget *page;
    unsigned slot;
+   uint64_t generation;
    rr_gtk_decoder_clear_fn clear;
 } decoder_menu_t;
 
@@ -122,15 +124,17 @@ static void decoder_menu_action(GtkMenuItem *item, gpointer data) {
    unsigned action = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "decoder-action"));
    if (action == 0) {
       context->clear(context->page);
-   } else if (context->slot >= 1 && context->slot <= RR_LOCAL_MODEM_MAX &&
+   } else if (context->generation && context->slot >= 1 && context->slot <= RR_LOCAL_MODEM_MAX &&
               (action == RR_LOCAL_MODEM_DISABLE || action == RR_LOCAL_MODEM_DELETE)) {
-      request(context->slot, (rr_local_modem_action_t)action, NULL);
+      rr_local_modem_request_t req = {.action = (rr_local_modem_action_t)action,
+         .slot = context->slot, .expected_generation = context->generation};
+      rr_local_modem_request(&req);
       /* Wait for the authoritative core snapshot to close the page. */
    }
 }
 
 void rr_gtk_decoder_close_menu(GtkButton *button, GtkWidget *page,
-   unsigned slot, rr_gtk_decoder_clear_fn clear) {
+   unsigned slot, uint64_t generation, rr_gtk_decoder_clear_fn clear) {
    if (!GTK_IS_WIDGET(page) || !clear) {
       return;
    }
@@ -138,6 +142,7 @@ void rr_gtk_decoder_close_menu(GtkButton *button, GtkWidget *page,
    decoder_menu_t *context = g_new0(decoder_menu_t, 1);
    context->page = g_object_ref(page);
    context->slot = slot;
+   context->generation = generation;
    context->clear = clear;
    g_object_set_data_full(G_OBJECT(menu), "decoder-menu", context, decoder_menu_free);
    const struct { const char *label; unsigned action; } items[] = {
@@ -148,9 +153,11 @@ void rr_gtk_decoder_close_menu(GtkButton *button, GtkWidget *page,
    };
    for (unsigned i = 0; i < G_N_ELEMENTS(items); i++) {
       GtkWidget *item = gtk_menu_item_new_with_label(items[i].label);
-      if (i < 2 && (slot < 1 || slot > RR_LOCAL_MODEM_MAX)) {
+      if (i < 2 && (!generation || slot < 1 || slot > RR_LOCAL_MODEM_MAX)) {
          gtk_widget_set_sensitive(item, FALSE);
-         gtk_widget_set_tooltip_text(item, "Remote decoder: manage the source on its server in SrvRouting.");
+         gtk_widget_set_tooltip_text(item, slot > RR_LOCAL_MODEM_MAX ?
+            "Remote decoder: manage the source on its server in SrvRouting." :
+            "Awaiting the local modem inventory.");
       }
       g_object_set_data(G_OBJECT(item), "decoder-action", GUINT_TO_POINTER(items[i].action));
       if (i != 3) {
@@ -178,7 +185,7 @@ static void keyboard_clear(GtkWidget *page) {
 
 static void close_clicked(GtkButton *button, gpointer user) {
    keyboard_t *k = user;
-   rr_gtk_decoder_close_menu(button, k->page, k->slot, keyboard_clear);
+   rr_gtk_decoder_close_menu(button, k->page, k->slot, k->generation, keyboard_clear);
 }
 static void tx_clicked(GtkButton *button, gpointer user) {
    (void)button;
@@ -310,6 +317,7 @@ void rr_gtk_modem_terminal_sync(const rr_local_modem_entry_t *entry) {
    if (!k) {
       k = create(entry->slot);
    }
+   k->generation = entry->generation;
    k->enabled = entry->tx_enabled;
    k->tx_started_us = entry->tx_started_us;
    k->tx_release_at_us = entry->tx_release_at_us;

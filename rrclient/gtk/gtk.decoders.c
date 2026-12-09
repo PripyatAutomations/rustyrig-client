@@ -87,6 +87,8 @@ static gchar *decode_field(const char *json, const char *key);
 #include "gtk.decoder-archive.inc"
 #define RR_DECODER_TABS (RR_LOCAL_MODEM_MAX + RR_REMOTE_MODEM_SLOTS)
 static decode_tab_t decode_tabs[RR_DECODER_TABS];
+static uint64_t decode_local_generation[RR_LOCAL_MODEM_MAX];
+static gboolean decode_local_known[RR_LOCAL_MODEM_MAX], decode_local_running[RR_LOCAL_MODEM_MAX];
 static rr_event_token_t decode_token, decode_snapshot_token, decode_reset_token;
 static rr_event_token_t decoder_graph_token;
 static char decode_highlight_call[32];
@@ -188,16 +190,9 @@ static void decode_clear(GtkWidget *page) {
          g_source_remove(tab->follow_idle);
          tab->follow_idle = 0;
       }
-      /* Raster fragments arriving after Clear must not reference destroyed
-       * widgets. A new BEGIN starts a new picture normally. */
+      /* Remove scrollback without discarding an image currently being
+       * received. It can still finish and be archived without its widget. */
       tab->wefax_image = tab->sstv_image = tab->hell_image = NULL;
-      g_clear_object(&tab->wefax_pix);
-      g_clear_object(&tab->wefax_full);
-      g_clear_object(&tab->sstv_pix);
-      g_clear_object(&tab->sstv_full);
-      g_clear_object(&tab->hell_pix);
-      tab->wefax_id = tab->sstv_id = tab->hell_id = 0;
-      tab->wefax_rows = tab->sstv_rows = tab->hell_columns = 0;
       GList *children = gtk_container_get_children(GTK_CONTAINER(tab->list));
       for (GList *it = children; it; it = it->next) {
          gtk_widget_destroy(GTK_WIDGET(it->data));
@@ -213,7 +208,8 @@ static void decode_close_clicked(GtkButton *button, gpointer user) {
    decode_tab_t *tab = user;
    if (tab->page) {
       unsigned slot = (unsigned)(tab - decode_tabs) + 1u;
-      rr_gtk_decoder_close_menu(button, tab->page, slot, decode_clear);
+      uint64_t generation = slot <= RR_LOCAL_MODEM_MAX ? decode_local_generation[slot - 1] : 0;
+      rr_gtk_decoder_close_menu(button, tab->page, slot, generation, decode_clear);
    }
 }
 
@@ -728,7 +724,7 @@ static int decode_hex_digit(char c) {
    return -1;
 }
 static void decode_wefax_line(decode_tab_t *tab, const char *payload) {
-   if (!tab || !tab->wefax_pix || !tab->wefax_image) {
+   if (!tab || !tab->wefax_pix) {
       return;
    }
    unsigned long id = 0;
@@ -780,7 +776,9 @@ static void decode_wefax_line(decode_tab_t *tab, const char *payload) {
    }
    if (offset + count == width) {
       tab->wefax_rows = MAX(tab->wefax_rows, row + 1);
-      gtk_widget_queue_draw(tab->wefax_image);
+      if (tab->wefax_image) {
+         gtk_widget_queue_draw(tab->wefax_image);
+      }
    }
 }
 /* FeldHell writes a scrolling facsimile ticker, one 14-pixel column
@@ -815,7 +813,7 @@ static void decode_hell_begin(decode_tab_t *tab, const char *payload) {
    tab->hell_height = height;
 }
 static void decode_hell_column(decode_tab_t *tab, const char *payload) {
-   if (!tab || !tab->hell_pix || !tab->hell_image) {
+   if (!tab || !tab->hell_pix) {
       return;
    }
    unsigned long id = 0;
@@ -846,7 +844,9 @@ static void decode_hell_column(decode_tab_t *tab, const char *payload) {
       }
    }
    tab->hell_columns = MAX(tab->hell_columns, column + 1);
-   gtk_widget_queue_draw(tab->hell_image);
+   if (tab->hell_image) {
+      gtk_widget_queue_draw(tab->hell_image);
+   }
 }
 
 /* SSTV uses the same GTK image-row/scrollback widget as WEFAX, but its
@@ -897,7 +897,7 @@ static void decode_sstv_begin(decode_tab_t *tab, const char *payload) {
    }
 }
 static void decode_sstv_line(decode_tab_t *tab, const char *payload) {
-   if (!tab || !tab->sstv_pix || !tab->sstv_image) {
+   if (!tab || !tab->sstv_pix) {
       return;
    }
    unsigned long id = 0;
@@ -947,7 +947,9 @@ static void decode_sstv_line(decode_tab_t *tab, const char *payload) {
    }
    if (offset + count == width) {
       tab->sstv_rows = MAX(tab->sstv_rows, row + 1);
-      gtk_widget_queue_draw(tab->sstv_image);
+      if (tab->sstv_image) {
+         gtk_widget_queue_draw(tab->sstv_image);
+      }
    }
    if (started) {
       rr_gtk_profile_slow("sstv.decode-line", started);
@@ -1142,6 +1144,10 @@ static void decode_received(const rr_event_message_t *message, void *unused) {
       return;
    }
    const rr_local_modem_decode_t *d = message->payload;
+   if (d->slot >= 1 && d->slot <= RR_LOCAL_MODEM_MAX &&
+       decode_local_known[d->slot - 1] && !decode_local_running[d->slot - 1]) {
+      return; /* A queued decode cannot reopen a stopped local tab. */
+   }
    /* Local PSK uses the modem terminal; remote text has no local PTY. */
    if (!g_ascii_strcasecmp(d->engine, "psk") && d->slot <= RR_LOCAL_MODEM_MAX) {
       return;
@@ -1374,6 +1380,9 @@ static void decode_snapshot_received(const rr_event_message_t *message, void *un
 
    for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++) {
       const rr_local_modem_entry_t *entry = &snapshot->entries[i];
+      decode_local_known[i] = TRUE;
+      decode_local_running[i] = entry->running;
+      decode_local_generation[i] = entry->generation;
 
       if (!entry->running || !entry->engine[0]) {
          rr_gtk_modem_terminal_sync(entry);
@@ -1586,6 +1595,9 @@ static void decoder_time_sync_clicked(GtkButton *button, gpointer data) {
 
 void gtk_decoder_view_init(GtkWidget *notebook, GtkWidget *toolbar) {
    decode_notebook = notebook;
+   memset(decode_local_known, 0, sizeof(decode_local_known));
+   memset(decode_local_running, 0, sizeof(decode_local_running));
+   memset(decode_local_generation, 0, sizeof(decode_local_generation));
    rr_gtk_map_init();
    GtkWidget *highlight_call = gtk_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(highlight_call), "My callsign");
