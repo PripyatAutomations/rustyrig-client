@@ -5729,6 +5729,32 @@ static void routing_schematic_save(const char *scope,const char *id,double x,dou
    rrclient_database_setting_set(key,value);
    g_free(value);g_free(key);
 }
+/* Presentation rotation is scoped exactly like schematic x/y and never
+ * modifies the underlying server/client audio block properties. */
+static char *routing_schematic_rotation_key(const char *scope,const char *id) {
+   char *base=routing_schematic_key(scope,id);
+   char *key=g_strconcat(base,".rotation",NULL);
+   g_free(base);
+   return key;
+}
+static unsigned routing_schematic_rotation_load(const char *scope,const char *id,void *user) {
+   (void)user;
+   char *key=routing_schematic_rotation_key(scope,id);
+   char *value=rrclient_database_setting_get(key);
+   g_free(key);
+   unsigned turns=0;
+   if (value && value[0]>='0' && value[0]<='3' && !value[1])
+      turns=(unsigned)(value[0]-'0');
+   g_free(value);
+   return turns;
+}
+static void routing_schematic_rotation_save(const char *scope,const char *id,unsigned turns,void *user) {
+   (void)user;
+   char *key=routing_schematic_rotation_key(scope,id);
+   char value[2]={(char)('0'+turns%4),0};
+   rrclient_database_setting_set(key,value);
+   g_free(key);
+}
 static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
@@ -6219,9 +6245,10 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       memcpy(combined+edge_count,links,wires*sizeof(*combined));
       char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
       GtkWidget *parent=gtk_widget_get_toplevel(widget);
-      rrui_gtk_schematic_viewer_open(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
+      rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
          all,ids,total,combined,edge_count+wires,graph_snap_enabled,
-         routing_schematic_load,routing_schematic_save,NULL);
+         routing_schematic_load,routing_schematic_save,
+         routing_schematic_rotation_load,routing_schematic_rotation_save,NULL);
       g_free(scope);g_free(combined);g_free(ids);
    }
    g_free(links);
