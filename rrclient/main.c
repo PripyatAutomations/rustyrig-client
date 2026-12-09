@@ -2874,6 +2874,26 @@ static const char *configured_client_frontend(void) {
    }
    return frontend[0] ? frontend : NULL;
 }
+#ifndef _WIN32
+static gboolean rrclient_tui_termination(gpointer signal_number) {
+   int signum=GPOINTER_TO_INT(signal_number);
+   if (!dying) shutdown_app(signum);
+   /* The TUI clock performs coordinated cleanup, restores termios, then
+    * exits. Never call curses or tcsetattr from an async signal handler. */
+   return G_SOURCE_REMOVE;
+}
+static void rrclient_tui_install_termination_signals(void) {
+   const int signals[]={SIGINT,SIGTERM,SIGQUIT};
+   for (guint i=0;i<G_N_ELEMENTS(signals);i++) {
+      GSource *source=g_unix_signal_source_new(signals[i]);
+      if (!source) continue;
+      g_source_set_callback(source,rrclient_tui_termination,
+         GINT_TO_POINTER(signals[i]),NULL);
+      g_source_attach(source,rrclient_core_context());
+      g_source_unref(source);
+   }
+}
+#endif
 int main(int argc, char *argv[]) {
    char *display = getenv("DISPLAY");
    char *autoconnect_server = NULL; // -s: server profile to connect to on start
@@ -3302,6 +3322,11 @@ int main(int argc, char *argv[]) {
       rrclient_tui_mouse_owned = true;
       atexit(rrclient_terminal_mouse_atexit);
       tui_init();
+#ifndef _WIN32
+      /* External SIGTERM/SIGINT/SIGQUIT should complete normal TUI teardown.
+       * Typed Ctrl+C is read as an input byte because termios disables ISIG. */
+      rrclient_tui_install_termination_signals();
+#endif
       // One shared tab per system output type, independent of server count.
       tui_window_create("host log");
       tui_window_create("client log");
