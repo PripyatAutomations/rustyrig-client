@@ -36,6 +36,8 @@ gboolean gtk_audio_routing_annotation_editor_active(bool active);
 double rr_gtk_routing_wire_sag_get(void);
 void rr_gtk_routing_wire_sag_set(double sag);
 /* Global, persistent GTK shadow appearance shared by local/server canvases. */
+void rr_gtk_routing_wire_style_restore(void);
+void rr_gtk_routing_wire_style_controls(GtkWidget *box);
 void rr_gtk_routing_shadows_get(double *block_size, double *block_offset,
                                  double *wire_size, double *wire_offset);
 void rr_gtk_routing_shadows_set(double block_size, double block_offset,

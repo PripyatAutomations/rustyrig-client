@@ -3380,6 +3380,7 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_marks_draw_background(server_marks, cr);
    /* Shared faceplates; scoped to this draw so Routing's view is untouched. */
    gboolean previous_rackbay = rr_gtk_graph_rackbay_style();
+   rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
    srvgpio_symbols_draw(cr,graph);
@@ -5452,6 +5453,18 @@ static gint audio_wire_hit_mode(const server_audio_view_t *v, double x, double y
       const rr_gtk_graph_node_t *from = &v->nodes[edge->from];
       const rr_gtk_graph_node_t *to = &v->nodes[edge->to];
       if (from->hidden || to->hidden || edge->trunk_pair || (!inspect_all && edge->kind != RR_GTK_GRAPH_NORMAL)) {
+         continue;
+      }
+      gboolean old_rack = rr_gtk_graph_rackbay_style();
+      rr_gtk_graph_set_rackbay_style(server_rackbay_view);
+      rrui_wire_route_t route = rr_gtk_graph_wire_route(v->nodes,v->count,v->edges,v->edge_count,i);
+      rr_gtk_graph_set_rackbay_style(old_rack);
+      if (route.count) {
+         double d = rrui_wire_route_distance(&route,x,y);
+         if (d*d < nearest) {
+            nearest = d*d;
+            result = (gint)i;
+         }
          continue;
       }
       const rr_gtk_graph_port_t *out = NULL, *in = NULL;
@@ -9049,6 +9062,7 @@ GtkWidget *gtk_server_routing_page(void) {
       settings_body, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
       block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
       rr_gtk_routing_shadows_enabled_get());
+   rr_gtk_routing_wire_style_controls(settings_body);
    audio_shadows_enabled = wire_controls.shadows_enabled;
    g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&audio_shadows_enabled);
    g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(audio_shadows_enabled_toggled), NULL);

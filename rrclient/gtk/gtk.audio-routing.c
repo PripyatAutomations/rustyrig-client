@@ -2474,6 +2474,53 @@ static void routing_shadow_changed(GtkSpinButton *spin, gpointer user) {
 static GtkWidget *routing_wire_sag_spin;
 static gulong routing_wire_sag_handler;
 static gboolean routing_wire_sag_restored;
+/* Independent saved styles for the two views, shared by both editors. */
+static const char *const wire_style_keys[] = {
+   "ui.patchbay.wire-style", "ui.rackbay.wire-style"
+};
+static const char *const wire_style_names[] = {"auto", "curved", "routed"};
+void rr_gtk_routing_wire_style_restore(void) {
+   static gboolean restored;
+   if (restored) return;
+   restored = TRUE;
+   for (unsigned i=0; i<2; i++) {
+      char *saved = rrclient_database_setting_get(wire_style_keys[i]);
+      for (unsigned j=0; saved && j<G_N_ELEMENTS(wire_style_names); j++) {
+         if (!strcmp(saved,wire_style_names[j]))
+            rr_gtk_graph_set_wire_style(i,(rrui_wire_style_t)j);
+      }
+      g_free(saved);
+   }
+}
+static void routing_wire_style_changed(GtkComboBox *combo, gpointer user) {
+   gboolean rackbay = GPOINTER_TO_INT(user);
+   gint style = gtk_combo_box_get_active(combo);
+   if (style < 0 || style >= (gint)G_N_ELEMENTS(wire_style_names)) return;
+   rr_gtk_graph_set_wire_style(rackbay,(rrui_wire_style_t)style);
+   rrclient_database_setting_set(wire_style_keys[!!rackbay],wire_style_names[style]);
+   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   gtk_server_routing_wire_sag_sync(rr_gtk_graph_wire_sag());
+}
+static void routing_wire_style_populate(GtkWidget *combo, gpointer user) {
+   gtk_combo_box_set_active(GTK_COMBO_BOX(combo),rr_gtk_graph_wire_style(GPOINTER_TO_INT(user)));
+}
+void rr_gtk_routing_wire_style_controls(GtkWidget *box) {
+   rr_gtk_routing_wire_style_restore();
+   for (unsigned i=0; i<2; i++) {
+      GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+      GtkWidget *label = gtk_label_new(i ? "Rackbay wires" : "Patchbay wires");
+      GtkWidget *combo = gtk_combo_box_text_new();
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo),"Auto");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo),"Curved");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo),"Routed");
+      gtk_combo_box_set_active(GTK_COMBO_BOX(combo),rr_gtk_graph_wire_style(i));
+      g_signal_connect(combo,"changed",G_CALLBACK(routing_wire_style_changed),GINT_TO_POINTER(i));
+      g_signal_connect(combo,"map",G_CALLBACK(routing_wire_style_populate),GINT_TO_POINTER(i));
+      gtk_box_pack_start(GTK_BOX(row),label,TRUE,TRUE,0);
+      gtk_box_pack_end(GTK_BOX(row),combo,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(box),row,FALSE,FALSE,0);
+   }
+}
 static void routing_wire_sag_restore(void) {
    if (routing_wire_sag_restored) return;
    routing_wire_sag_restored = TRUE;
@@ -6001,6 +6048,7 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
    if (routing_rackbay_view) {
       rr_gtk_graph_set_rackbay_label_theme(cfg_get("theme.rackbay.label.font"), cfg_get("theme.rackbay.label.tape"), cfg_get("theme.rackbay.label.ink"));
    }
+   rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(routing_rackbay_view);
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
@@ -16929,6 +16977,7 @@ void gtk_audio_graph_present(void) {
          settings_box, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
          block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
          rr_gtk_routing_shadows_enabled_get());
+      rr_gtk_routing_wire_style_controls(settings_box);
       routing_shadow_enabled = wire_controls.shadows_enabled;
       g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&routing_shadow_enabled);
       g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(routing_shadows_enabled_toggled), NULL);
