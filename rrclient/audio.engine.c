@@ -685,7 +685,9 @@ static void converter_reset(stream_t *s) {
    s->source_position = 0.;
 }
 
-bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id, const void *interleaved, size_t frames) {
+static bool rr_audio_engine_push_pcm_capture(rr_audio_engine_t *e, const char *id,
+                                             const void *interleaved, size_t frames,
+                                             int16_t *capture, size_t capacity, size_t *captured) {
    if (!e || !id || !interleaved || !frames) {
       return false;
    }
@@ -714,6 +716,9 @@ bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id, const void *
       g_mutex_unlock(&e->lock);
       return false;
    }
+   s->fanout_capture = capture;
+   s->fanout_count = 0;
+   s->fanout_limit = capacity;
    e->stats.push_calls++;
    e->stats.pushed_samples += frames;
    e->stats.max_push_samples = MAX(e->stats.max_push_samples, frames);
@@ -758,9 +763,19 @@ bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id, const void *
       }
    }
 
+   if (captured)
+      *captured = s->fanout_count;
+   s->fanout_capture = NULL;
+   s->fanout_count = s->fanout_limit = 0;
    g_mutex_unlock(&e->lock);
 
    return true;
+}
+
+bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id,
+                              const void *interleaved, size_t frames) {
+   return rr_audio_engine_push_pcm_capture(e, id, interleaved, frames,
+                                            NULL, 0, NULL);
 }
 
 /* A single producer batch may have many downstream mixers. Group only
@@ -814,28 +829,12 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
        * their own converter so no subscription loses frames. */
       if (!converted)
          converted = g_new(int16_t, AUDIO_CAPACITY * 2);
-      g_mutex_lock(&leader->lock);
-      stream_t *source = find_stream(leader, id);
-      bool usable = source && source->route != 'M' && !source->finishing;
-      if (usable) {
-         source->fanout_capture = converted;
-         source->fanout_count = 0;
-         source->fanout_limit = AUDIO_CAPACITY;
-      }
-      g_mutex_unlock(&leader->lock);
-      if (!usable) {
-         handled[i] = true;
-         continue;
-      }
-      bool ok = rr_audio_engine_push_pcm(leader, id, pcm, frames);
-      g_mutex_lock(&leader->lock);
-      source = find_stream(leader, id);
-      size_t produced = source ? source->fanout_count : 0;
-      if (source) {
-         source->fanout_capture = NULL;
-         source->fanout_count = source->fanout_limit = 0;
-      }
-      g_mutex_unlock(&leader->lock);
+      /* Capture and conversion are atomic with respect to other
+       * producer calls on this stream. No transient capture pointer
+       * escapes the engine mutex. */
+      size_t produced = 0;
+      bool ok = rr_audio_engine_push_pcm_capture(
+         leader, id, pcm, frames, converted, AUDIO_CAPACITY, &produced);
       handled[i] = true;
       if (!ok) continue;
       delivered++;
