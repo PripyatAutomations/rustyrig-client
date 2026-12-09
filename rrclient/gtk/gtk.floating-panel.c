@@ -2675,18 +2675,19 @@ typedef struct {
    GtkOverlay *target;
    gboolean new_tab;
    gboolean home;
+   gint dock_edge; /* -1 = floating or tab, otherwise a dock edge */
 } PanelSendRequest;
 
 static void panel_send_cleanup_empty_tab(RRFloatPanel *p, GtkOverlay *old) {
    if (!old || !g_object_get_data(G_OBJECT(old), "rr-panel-tab")) return;
    for (GList *l = floating_panels; l; l = l->next) {
-      RRFloatPanel *candidate = l->data;
-      if (candidate != p && candidate->overlay == old) return;
+      RRFloatPanel *other = l->data;
+      if (other != p && other->overlay == old) return;
    }
-   GtkNotebook *notebook = GTK_NOTEBOOK(gtk_widget_get_parent(GTK_WIDGET(old)));
-   if (GTK_IS_NOTEBOOK(notebook)) {
-      gint index = gtk_notebook_page_num(notebook, GTK_WIDGET(old));
-      if (index >= 0) gtk_notebook_remove_page(notebook, index);
+   GtkWidget *parent = gtk_widget_get_parent(GTK_WIDGET(old));
+   if (GTK_IS_NOTEBOOK(parent)) {
+      gint index = gtk_notebook_page_num(GTK_NOTEBOOK(parent), GTK_WIDGET(old));
+      if (index >= 0) gtk_notebook_remove_page(GTK_NOTEBOOK(parent), index);
    }
 }
 
@@ -2710,10 +2711,12 @@ static void panel_send_activate(GtkMenuItem *item, gpointer data) {
       target = GTK_OVERLAY(overlay);
       gtk_notebook_set_current_page(p->tabs, index);
    }
-   if (!GTK_IS_OVERLAY(target) || target == p->overlay) return;
+   if (!GTK_IS_OVERLAY(target)) return;
    GtkOverlay *previous = p->overlay;
    if (p->menu) gtk_popover_popdown(GTK_POPOVER(p->menu));
-   if (!rr_floating_panel_root_overlay(p, target)) {
+   if (request->home && p->dock_edge >= 0)
+      panel_dock_detach(p, -1, -1);
+   if (target != p->overlay && !rr_floating_panel_root_overlay(p, target)) {
       if (request->new_tab) panel_send_cleanup_empty_tab(p, target);
       return;
    }
@@ -2721,15 +2724,18 @@ static void panel_send_activate(GtkMenuItem *item, gpointer data) {
       p->rooted_workspace = FALSE;
       p->floating_only = FALSE;
    }
+   if (request->dock_edge >= 0 && active_chat_docks && !p->floating_only)
+      panel_dock_attach(p, active_chat_docks, request->dock_edge);
    gtk_widget_show(p->frame);
-   panel_send_cleanup_empty_tab(p, previous);
+   if (previous != p->overlay) panel_send_cleanup_empty_tab(p, previous);
 }
 
 static void panel_send_add(GtkWidget *menu, RRFloatPanel *p, const char *label,
-                           GtkOverlay *target, gboolean new_tab, gboolean home) {
+                           GtkOverlay *target, gboolean new_tab, gboolean home, gint dock_edge) {
    GtkWidget *item = gtk_menu_item_new_with_label(label);
    PanelSendRequest *request = g_new0(PanelSendRequest, 1);
-   *request = (PanelSendRequest){.panel=p,.target=target,.new_tab=new_tab,.home=home};
+   *request = (PanelSendRequest){.panel=p,.target=target,.new_tab=new_tab,
+                                  .home=home,.dock_edge=dock_edge};
    g_object_set_data_full(G_OBJECT(item), "rr-send", request, g_free);
    g_signal_connect(item, "activate", G_CALLBACK(panel_send_activate), request);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
@@ -2742,19 +2748,25 @@ static void panel_send_menu_show(GtkWidget *menu, RRFloatPanel *p) {
 
    GtkWidget *panel_item = gtk_menu_item_new_with_label("Panels");
    GtkWidget *panel_menu = gtk_menu_new();
-   panel_send_add(panel_menu, p, "Floating panels", p->home_overlay, FALSE, TRUE);
+   panel_send_add(panel_menu, p, "Floating panels", p->home_overlay, FALSE, TRUE, -1);
+   if (active_chat_docks) {
+      static const char *labels[] = {"Dock left", "Dock right", "Dock top", "Dock bottom"};
+      for (gint edge = 0; edge < RR_DOCK_COUNT; edge++) {
+         panel_send_add(panel_menu, p, labels[edge], p->home_overlay, FALSE, TRUE, edge);
+      }
+   }
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(panel_item), panel_menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), panel_item);
 
    GtkWidget *tab_item = gtk_menu_item_new_with_label("Tab");
    GtkWidget *tab_menu = gtk_menu_new();
-   panel_send_add(tab_menu, p, "New tab", NULL, TRUE, FALSE);
+   panel_send_add(tab_menu, p, "New tab", NULL, TRUE, FALSE, -1);
    gint n = gtk_notebook_get_n_pages(p->tabs);
    for (gint i = 0; i < n; i++) {
       GtkWidget *page = gtk_notebook_get_nth_page(p->tabs, i);
       if (!GTK_IS_OVERLAY(page) || !g_object_get_data(G_OBJECT(page), "rr-panel-tab")) continue;
       const char *title = gtk_notebook_get_tab_label_text(p->tabs, page);
-      panel_send_add(tab_menu, p, title ? title : "Panel tab", GTK_OVERLAY(page), FALSE, FALSE);
+      panel_send_add(tab_menu, p, title ? title : "Panel tab", GTK_OVERLAY(page), FALSE, FALSE, -1);
    }
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(tab_item), tab_menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), tab_item);
