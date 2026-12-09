@@ -3,6 +3,8 @@
  * experimental: these names advertise callable client APIs, not support
  * for an installed optional DSP backend, live hardware or TX privileges. */
 static const char *const script_api_capabilities[]={
+   "waterfall.af.snapshot",
+   "waterfall.rf.snapshot",
    "routing.voltmeter.create",
    "routing.voltmeter.bind",
    "routing.voltmeter.get",
