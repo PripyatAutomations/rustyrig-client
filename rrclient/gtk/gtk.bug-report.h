@@ -104,7 +104,8 @@ static gchar *rr_report_scrub(const char *raw) {
       { "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "$EMAIL" },
       { "\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b", "$IP" },
       { "(?i)\\b(?:https?|wss?|ircs?)://[^\\s\"',;]+", "$SERVER_URL" },
-      { "\\b[A-Ra-r]{2}[0-9]{2}(?:[A-Xa-x]{2}(?:[0-9]{2})?)?\\b", "$GRID" },
+      { "\\b[A-Ra-r]{2}[0-9]{2}(?:[A-Xa-x]{2}(?:[0-9]{2}(?:[A-Xa-x]{2})?)?)?\\b", "$GRID" },
+      { "[-+]?[0-9]{1,2}\\.[0-9]{3,}\\s*[,/]\\s*[-+]?[0-9]{1,3}\\.[0-9]{3,}", "$COORD" },
       { "(?i)\\b(?:latitude|longitude|lat|lon|gps|location|city|country)\\s*[:=]\\s*[^,;\\r\\n]+", "$LOCATION" },
       { "\\b[A-Z]{1,2}[0-9][A-Z]{1,4}\\b", "$CALLSIGN" }
    };
@@ -128,6 +129,15 @@ static gchar *rr_report_scrub(const char *raw) {
       gchar *next = rr_report_replace(text, pattern, "$USER");
       g_free(quoted);
       g_free(pattern);
+      g_free(text);
+      text = next;
+   }
+   const char *realname = g_get_real_name();
+   if (realname && *realname && g_ascii_strcasecmp(realname, "Unknown") &&
+       (!user || g_ascii_strcasecmp(realname, user))) {
+      gchar *quoted = g_regex_escape_string(realname, -1);
+      gchar *next = rr_report_replace(text, quoted, "$USER");
+      g_free(quoted);
       g_free(text);
       text = next;
    }
