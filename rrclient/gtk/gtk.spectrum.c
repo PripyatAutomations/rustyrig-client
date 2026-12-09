@@ -104,11 +104,13 @@ static gboolean waterfall_snapshot_export(GtkWidget *drawing, const char *kind,
                            stamp, frequency, safe_mode, safe_receiver, grid, kind, attempt);
          path = g_build_filename(directory, filename, NULL);
       }
+      gchar *frequency_hz = g_strdup_printf("%" G_GUINT64_FORMAT, hz);
       ok = gdk_pixbuf_save(image, path, "png", &error,
                            "tEXt::Receiver", receiver && *receiver ? receiver : "Unknown",
                            "tEXt::Grid", grid,
                            "tEXt::Mode", mode && *mode ? mode : "Unknown",
-                           "tEXt::FrequencyHz", frequency, NULL);
+                           "tEXt::FrequencyHz", frequency_hz, NULL);
+      g_free(frequency_hz);
       if (ok) {
          Log(LOG_INFO, "gtk.waterfall", "Saved %s waterfall snapshot: %s", kind, path);
          if (saved_path) *saved_path = g_strdup(path);
@@ -1103,7 +1105,8 @@ static gboolean af_snapshot_save(spectrum_panel_t *p) {
    char *saved = NULL;
    gboolean ok = waterfall_snapshot_export(p->drawing, "AF",
                     has_local ? local.frequency_hz : 0,
-                    mode, receiver, has_local ? local.receiver_location : NULL, &saved);
+                    mode, receiver, has_local ? (local.receiver_grid[0] ? local.receiver_grid :
+                                            local.receiver_location) : NULL, &saved);
    if (!ok) Log(LOG_WARN, "gtk.waterfall", "AF waterfall snapshot unavailable (widget hidden or save failed)");
    g_free(saved);
    return ok;
@@ -2373,7 +2376,8 @@ static gboolean rf_snapshot_save(rf_strip_t *p) {
    }
    char *saved = NULL;
    gboolean ok = waterfall_snapshot_export(p->drawing, "RF", frequency,
-                    mode, receiver, has_local ? local.receiver_location : NULL, &saved);
+                    mode, receiver, has_local ? (local.receiver_grid[0] ? local.receiver_grid :
+                                            local.receiver_location) : NULL, &saved);
    if (!ok) Log(LOG_WARN, "gtk.waterfall", "RF waterfall snapshot unavailable (widget hidden or save failed)");
    g_free(saved);
    return ok;
