@@ -789,6 +789,11 @@ static void rx_analysis_output(const int16_t *pcm, size_t frames, void *user) {
       rr_af_spectrum_push("output:right", right, frames);
       rr_af_spectrum_push("output:mixed", mixed, frames);
    }
+   /* Mixer outputs are independent PCM fan-out sources, not exclusive
+    * destinations. Passive AF viewers can tap the same bus without
+    * stealing the existing resampler, recorder or speaker connection. */
+   const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
+   rr_audio_utility_feed_format("rx.mix", pcm, frames, &format);
    rr_recordings_push_source("rx.mix", 16000, pcm, frames);
 }
 
@@ -809,6 +814,11 @@ static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
 /* Post-fader HQ PCM goes exclusively to the speaker's fwdsp sink. */
 static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
+   /* HQ mixer taps retain their actual 44.1/48 kHz sample clock. */
+   if (active_hq_output_rate == 44100 || active_hq_output_rate == 48000) {
+      const rr_pcm_stream_format_t format = {active_hq_output_rate, 2, RR_PCM_S16LE};
+      rr_audio_utility_feed_format("hq.mix", pcm, frames, &format);
+   }
    rr_recordings_push_source("hq.mix", active_hq_output_rate, pcm, frames);
 
    if (frames && rx_pcm_audible(pcm, frames * 2)) {
@@ -5885,7 +5895,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (snapshot && rr_audio_graph_snapshot(graph, snapshot)) {
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
-         node->pcm_output = !strcmp(node->id,"hq.mix") ||
+         node->pcm_output = !strcmp(node->id,"hq.mix") || !strcmp(node->id,"rx.mix") ||
                             (node->type == RR_AG_SOURCE && !g_str_has_prefix(node->id, "osc.") && !g_str_has_prefix(node->id, "control.") &&
                              strcmp(node->id, "legacy.speaker") && (audio_stream_engine(node->id) != NULL || g_str_has_prefix(node->id, "rig.")));
 
