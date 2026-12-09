@@ -49,6 +49,8 @@ extern GtkWidget *init_admin_tab(void);
 extern GtkWidget *init_log_tab(void);
 extern bool chat_init(void);
 extern bool cfg_fullscreen;
+/* Bug report implementation shares the main-window snapshot and Debug menu. */
+#include "gtk.bug-report.h"
 
 /* Labels are separate widgets so the icon and hit target remain intact when the toolbar is compacted. The scroll viewport provides the usable width. */
 #define RR_TOOLBAR_ACTIONS 16
@@ -1332,7 +1334,9 @@ bool gui_init(void) {
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
    extern GtkWidget *gtk_debug_menu_button_new(void);
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), gtk_debug_menu_button_new(), FALSE, FALSE, 0);
+   GtkWidget *debug_button = gtk_debug_menu_button_new();
+   rr_report_debug_attach(debug_button);
+   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), debug_button, FALSE, FALSE, 0);
 
    // Shared serial console page, with top-aligned endpoint subtabs.
    extern GtkWidget *init_terminal_tab(void);
