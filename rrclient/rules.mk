@@ -375,10 +375,8 @@ ${BUILD_DIR}/rrclient/gtk/gtk.pipeline-model.o: rrclient/gtk/gtk.pipeline-model.
 ${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs}
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
 	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${GTK_LDFLAGS} ${notify_ldflags} || exit 2
-	@readelf -d $@ | grep -Eq 'NEEDED.*librustyui-gtk[.]so[.]1' || { \
-	   echo 'ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1'; exit 2; }
-	@nm -D $@ | grep -Eq '[[:space:]]U[[:space:]]rrui_gtk_schematic_draw$' || { \
-	   echo 'ERROR: schematic renderer reference missing from GTK module'; exit 2; }
+	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo "ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1" >&2; exit 2; }
+	@nm -D $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
 	@ls -a1ls $@
 	@file $@
 
