@@ -58,6 +58,38 @@ listen to that same HQ source, share the converted output.
   DSP consumers genuinely need it. The restriction is against
   *unnecessary or repeated* conversion, not valid user flexibility.
 
+## Implemented: producer-scoped shared FIR fan-out
+
+The client PCM engine now provides `rr_audio_engine_push_pcm_fanout()`.
+Every producer event groups subscribed **utility mixers and secondary physical
+speaker mixers** by output clock and source PCM format. Each conversion
+group performs the FIR once, then copies output-clock PCM into each sink's
+independent queue. Gain and L/R route selection remain per sink.
+
+This is deliberately an event-scoped registry keyed by source identity,
+input sample rate/channel/format, and output clock. It is not a global
+long-lived converter cache: there is no shared queue lifetime to
+invalidate when a panel or sound card disconnects. The temporary FIR
+leader is an ordinary destination stream; if it disconnects, the next
+source push selects a surviving destination without retaining pointers
+to the removed one. A source burst that resets the leader's queue also
+resets the receiving queues. Conversion capture is atomic under the
+producer engine lock, with thread-local scratch storage.
+
+`rr_audio_engine_stats_t` exposes `shared_fir_batches` (actual
+multi-subscriber FIR computations) and `shared_fir_reuses` (FIR results
+consumed by a destination without reconverting). Run
+`make test-audio-fanout` for a headless regression covering two 48 kHz
+sinks, one 44.1 kHz sink, independent input trims, burst resets and
+disconnects.
+
+Limitations: the default 16 kHz-to-HQ resampler already shared by the
+main RX/HQ bus is unchanged. Passive AF analyzer reductions and
+independently created explicit Resampler blocks are not yet deduplicated
+across unrelated producer events. A future graph-wide conversion planner
+can share those only when source epoch, channel mapping and requested
+latency agree.
+
 ## Restrictions still awaiting executor work
 
 | Area | Existing limitation | Direction |
