@@ -6187,7 +6187,8 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       rr_gtk_graph_edge_t no_links = {0};
       rr_gtk_graph_draw_foreground(cr, &all[g->node_count + i], 1, &no_links, 0);
    }
-   if (routing_schematic_requested) {
+   if (routing_schematic_requested || routing_schematic_window) {
+      gboolean show_schematic=routing_schematic_requested;
       routing_schematic_requested=FALSE;
       guint total=g->node_count+shown+serial_nodes;
       const char **ids=g_new0(const char *,total);
@@ -6201,13 +6202,14 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       if (routing_schematic_window) {
          rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer");
          if (viewer && !g_strcmp0(viewer->scope,scope)) {
-            if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,rrui_schematic_storage_load,rrui_schematic_storage_rotation_load))
+            if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,
+                  rrui_schematic_storage_load,rrui_schematic_storage_rotation_load) && show_schematic)
                gtk_window_present(GTK_WINDOW(routing_schematic_window));
-         } else {
+         } else if (show_schematic) {
             gtk_widget_destroy(routing_schematic_window);
          }
       }
-      if (!routing_schematic_window) {
+      if (!routing_schematic_window && show_schematic) {
          routing_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
          all,ids,total,combined,edge_count+wires,graph_snap_enabled,
          rrui_schematic_storage_load,rrui_schematic_storage_save,
