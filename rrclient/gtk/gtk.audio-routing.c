@@ -5686,13 +5686,12 @@ static GtkWidget *routing_view_stack;
 static gboolean routing_inline_selected;
 static gboolean routing_schematic_floating_requested;
 static gboolean routing_schematic_pending_inline;
+static guint routing_schematic_refresh_source;
+static void routing_schematic_refresh_schedule(void);
 static void routing_schematic_page_invalidated(void) {
    if (!routing_inline_selected) return;
-   /* The canvas must be paintable to construct the next immutable snapshot. */
-   if (routing_view_stack)
-      gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
    routing_schematic_requested=TRUE;
-   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   routing_schematic_refresh_schedule();
 }
 static rrui_schematic_viewer_t *routing_schematic_pending;
 static guint routing_schematic_idle_source;
@@ -5751,9 +5750,7 @@ static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
    routing_schematic_floating_requested=TRUE;
-   if (routing_inline_selected && routing_view_stack)
-      gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
-   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   routing_schematic_refresh_schedule();
 }
 /* The graph nodes are built in the paint path. Copy their stable,
  * presenter-only snapshot now, but create the GTK window on an idle source
@@ -5798,7 +5795,52 @@ static gboolean routing_schematic_present_idle(gpointer user) {
       gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
    return G_SOURCE_REMOVE;
 }
-static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
+/* Shared graph projection: can run from a GTK draw or a coalesced,
+ * offscreen schematic refresh. The latter does not require the Patchbay
+ * to be mapped while the inline viewer is visible. */
+static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr, gpointer unused);
+/* Reuse the authoritative node/typed-port/trunk projection without
+ * requiring a mapped drawing area. This is intentionally coalesced: the
+ * expensive shared renderer is only run when a graph snapshot changes,
+ * a page changes, or a schematic is explicitly requested. */
+static gboolean routing_schematic_refresh_idle(gpointer unused) {
+   (void)unused;
+   if (!graph_canvas || !graph_snapshot) {
+      routing_schematic_refresh_source=0;
+      return G_SOURCE_REMOVE;
+   }
+   rrui_schematic_viewer_t *inline_view=routing_schematic_inline?
+      g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL;
+   rrui_schematic_viewer_t *floating_view=routing_schematic_window?
+      g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer"):NULL;
+   if ((inline_view && inline_view->gesture_active) ||
+       (floating_view && floating_view->gesture_active))
+      return G_SOURCE_CONTINUE;
+   routing_schematic_refresh_source=0;
+   if (!routing_inline_selected && !routing_schematic_floating_requested &&
+       !routing_schematic_window && !routing_schematic_inline)
+      return G_SOURCE_REMOVE;
+
+   /* Cairo clips to a single pixel. Graph-space drawing is discarded;
+    * only the presenter snapshot populated by routing_graph_render survives.
+    * No window construction or GTK draw callback occurs on this path. */
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,1,1);
+   if (cairo_surface_status(surface)==CAIRO_STATUS_SUCCESS) {
+      cairo_t *cr=cairo_create(surface);
+      routing_graph_render(graph_canvas,cr,NULL);
+      cairo_destroy(cr);
+   }
+   cairo_surface_destroy(surface);
+   return G_SOURCE_REMOVE;
+}
+static void routing_schematic_refresh_schedule(void) {
+   if (!graph_canvas || routing_schematic_refresh_source) return;
+   if (!routing_inline_selected && !routing_schematic_floating_requested &&
+       !routing_schematic_window && !routing_schematic_inline) return;
+   routing_schematic_refresh_source=g_timeout_add_full(
+      G_PRIORITY_LOW,50,routing_schematic_refresh_idle,NULL,NULL);
+}
+static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
    (void)widget;
    (void)unused;
@@ -8049,6 +8091,7 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    if (graph_node_drag < 0 && topology_changed && routing_auto_placement_enabled)
       routing_layout_auto(FALSE);
    graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
    graph_profile_update_buttons();
 }
 
@@ -9151,6 +9194,7 @@ static gboolean routing_forget_inactive_block(const char *id) {
    }
    Log(LOG_INFO, "gtk.routing", "Deleted explicitly saved inactive block %s and its visual cables", id);
    graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
    return TRUE;
 }
 static gboolean routing_delete_selected(void) {
@@ -17363,7 +17407,7 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(graph_canvas, "leave-notify-event", G_CALLBACK(routing_autopan_leave), NULL);
       g_signal_connect(graph_canvas, "destroy", G_CALLBACK(routing_autopan_canvas_destroy), NULL);
       g_signal_connect(graph_canvas, "button-release-event", G_CALLBACK(routing_graph_released), NULL);
-      g_signal_connect(graph_canvas, "draw", G_CALLBACK(routing_graph_draw), NULL);
+      g_signal_connect(graph_canvas, "draw", G_CALLBACK(routing_graph_render), NULL);
    }
    gtk_widget_show_all(graph_page);
    gtk_notebook_set_current_page(book, gtk_notebook_page_num(book, graph_page));
