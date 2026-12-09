@@ -30,6 +30,12 @@ static const rr_icon_asset rr_icon_assets[] = {
     "<path d=\"M3 13v-1a9 9 0 0 1 18 0v1M3 13h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 1 1-2M21 13h-2a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h1a2 2 0 "
     "0 0 2-2v-3a2 2 0 0 0-1-2\"/><rect x=\"10\" y=\"15\" width=\"4\" height=\"7\" rx=\"1\"/><path d=\"M12 15V7M9 10l3-3 3 3M9 5a5 5 0 0 1 6 0\"/>"},
    {"directory", "<circle cx=\"8\" cy=\"14\" r=\"5\"/><path d=\"m12 18 4 4M12 6a8 8 0 0 1 7 7M13 2a12 12 0 0 1 10 10\"/>"},
+   /* Room Browser proposals: rooms (door), room-list (channels),
+    * and room-chat (conversation); the toolbar defaults to rooms. */
+   {"rooms", "<path d=\"M4 21V3h15v18M4 21h16M8 7v10M8 7l7-2v14l-7-2z\"/><circle cx=\"12\" cy=\"12\" r=\".7\" fill=\"black\" stroke=\"none\"/>"},
+   {"room-list", "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M8 4v16M11 8h7M11 12h7M11 16h5\"/>"},
+   {"room-chat", "<path d=\"M3 5h18v13H9l-5 3v-3H3zM7 10h10M7 14h7\"/>"},
+
    {"panels", "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"3\" y=\"14\" "
               "width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>"},
    /* Solid eight-tooth gear, with a transparent center for theme tinting. */
