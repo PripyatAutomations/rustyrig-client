@@ -10,6 +10,7 @@ typedef struct {
    char *root, *suffix;
    GtkWidget *view, *message, *search;
    GtkTreeModelFilter *filter;
+   GtkTreeModelSort *sort;
    GtkListStore *store;
    GPtrArray *buttons;
    rr_local_browser_action_t *actions;
@@ -168,9 +169,10 @@ void rr_local_browser_refresh(GtkWidget *widget) {
                          COL_STATE, b->state ? b->state(name, b->user) : "",
                          COL_SIZE, size, COL_SIZE_BYTES, bytes, -1);
       if (selected && !strcmp(selected, name)) {
-         GtkTreeIter visible;
-         if (gtk_tree_model_filter_convert_child_iter_to_iter(b->filter, &visible, &iter)) {
-            gtk_tree_selection_select_iter(selection, &visible);
+         GtkTreeIter visible, sorted;
+         if (gtk_tree_model_filter_convert_child_iter_to_iter(b->filter, &visible, &iter) &&
+             gtk_tree_model_sort_convert_child_iter_to_iter(b->sort, &sorted, &visible)) {
+            gtk_tree_selection_select_iter(selection, &sorted);
          }
       }
    }
@@ -282,12 +284,17 @@ GtkWidget *rr_local_browser_new(const char *directory, const char *suffix, const
    gtk_widget_set_hexpand(scroll, TRUE);
    gtk_widget_set_vexpand(scroll, TRUE);
    b->store = gtk_list_store_new(COL_COUNT, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_INT64);
-   gtk_tree_sortable_set_sort_func(GTK_TREE_SORTABLE(b->store), COL_SIZE_BYTES, size_compare, NULL, NULL);
    b->search = gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(b->search), "Filter filenames");
    b->filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(GTK_TREE_MODEL(b->store), NULL));
    gtk_tree_model_filter_set_visible_func(b->filter, browser_visible, b, NULL);
-   b->view = gtk_tree_view_new_with_model(GTK_TREE_MODEL(b->filter));
+   /* GtkTreeModelFilter is not GtkTreeSortable. Sort the visible rows
+    * using a separate model, and translate selection iterators on refresh. */
+   b->sort = GTK_TREE_MODEL_SORT(gtk_tree_model_sort_new_with_model(GTK_TREE_MODEL(b->filter)));
+   gtk_tree_sortable_set_sort_func(GTK_TREE_SORTABLE(b->sort), COL_SIZE_BYTES, size_compare, NULL, NULL);
+   gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(b->sort), COL_PATH, GTK_SORT_ASCENDING);
+   b->view = gtk_tree_view_new_with_model(GTK_TREE_MODEL(b->sort));
+   g_object_unref(b->sort);
    g_object_unref(b->filter);
    g_object_unref(b->store);
    g_signal_connect(b->search, "changed", G_CALLBACK(browser_search_changed), b);
@@ -302,7 +309,11 @@ GtkWidget *rr_local_browser_new(const char *directory, const char *suffix, const
    gtk_tree_view_column_set_sort_column_id(size_column, COL_SIZE_BYTES);
    gtk_tree_view_column_set_visible(size_column, FALSE);
    gtk_tree_view_append_column(GTK_TREE_VIEW(b->view), size_column);
-   gtk_tree_view_column_set_expand(gtk_tree_view_get_column(GTK_TREE_VIEW(b->view), 0), TRUE);
+   GtkTreeViewColumn *file_column = gtk_tree_view_get_column(GTK_TREE_VIEW(b->view), 0);
+   GtkTreeViewColumn *status_column = gtk_tree_view_get_column(GTK_TREE_VIEW(b->view), 1);
+   gtk_tree_view_column_set_sort_column_id(file_column, COL_PATH);
+   gtk_tree_view_column_set_sort_column_id(status_column, COL_STATE);
+   gtk_tree_view_column_set_expand(file_column, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), b->view);
    GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
    gtk_box_pack_start(GTK_BOX(list), b->search, FALSE, FALSE, 0);
