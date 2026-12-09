@@ -51,7 +51,7 @@ rrclient_curl_cflags := $(shell pkg-config --cflags libcurl sqlite3)
 rrclient_curl_libs := $(shell pkg-config --libs libcurl sqlite3)
 ${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_curl_cflags}
 
-rrclient_objs += audio.o audio.pulse-profiles.o soundboard.o vrig.audio.o vrig.mix.o
+rrclient_objs += audio.o soundboard.o vrig.audio.o vrig.mix.o
 rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 rrclient_objs += recordings.codec.o # Native libFLAC and Ogg/Vorbis codec layer
 # rrclient always includes native recording codecs (even without GTK).
@@ -69,9 +69,8 @@ ${BUILD_DIR}/rrclient/recordings.codec.o: extra_cflags += ${recording_codec_cfla
 rrclient_objs += audio.engine.o
 rrclient_objs += audio.processors.o # Shared switch/gate/VAD DSP, no GTK dependency
 rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instances
-rrclient_objs += audio.route.model.o # Shared client/server PCM graph parser and descriptors
-rrclient_objs += audio.graph.o # GTK-free logical routing and bypass policies
-rrclient_objs += control.graph.codec.o logic.model.o # Shared profile/import validation and topology
+rrclient_objs += logic.model.o
+# Graph topology, routing documents, control validation and profile restore are linked from librustyrig.
 rrclient_objs += cat.o
 rrclient_objs += cat.kpa500.o
 rrclient_objs += cat.pty.o		# PTY CAT interface (./dev/ttyCAT0)
