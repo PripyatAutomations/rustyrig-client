@@ -39,6 +39,11 @@ typedef struct {
    gint64 other_updated_us;
    gint64 speech_updated_us;
    gint64 notch_updated_us;
+   /* AF monitor SRC state: source-native 16/44.1/48 kHz PCM -> 16 kHz FFT. */
+   guint32 af_rate;
+   guint32 af_phase;
+   gint64 af_sum;
+   unsigned af_count;
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
 static rr_event_token_t utility_token;
@@ -857,8 +862,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             rr_audio_engine_remove_stream(u->mixer, dest);
          }
       }
-      if (u->info.kind == RR_UTILITY_AF_VIEW && strcmp(dest, r->source))
+      if (u->info.kind == RR_UTILITY_AF_VIEW && strcmp(dest, r->source)) {
          rr_af_spectrum_forget(id);
+         u->af_rate = u->af_phase = u->af_count = 0;
+         u->af_sum = 0;
+      }
       g_strlcpy(dest, r->source, 64);
       if (r->action == 'J') {
          u->other_valid = false;
@@ -1282,11 +1290,60 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
    return count;
 }
 static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t frames);
+/* AF viewers are passive taps, not 16 kHz-only inline DSP processors.
+ * Accumulate a small box-filtered stream before reducing 44.1/48 kHz
+ * stereo to the analyzer's 16 kHz mono clock. State spans PCM callbacks,
+ * so output length never drifts at 44.1 kHz. No heap allocations. */
+static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t frames,
+                             const rr_pcm_stream_format_t *format) {
+   if (format->format != RR_PCM_S16LE ||
+       (format->sample_rate_hz != 16000 && format->sample_rate_hz != 44100 &&
+        format->sample_rate_hz != 48000) ||
+       (format->channels != 1 && format->channels != 2)) return 0;
+   unsigned count = 0;
+   for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
+      utility_t *u = &utilities[slot - 1];
+      if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW ||
+          strcmp(u->info.source_a, source)) continue;
+      if (u->af_rate != format->sample_rate_hz) {
+         u->af_rate = format->sample_rate_hz;
+         u->af_phase = u->af_count = 0;
+         u->af_sum = 0;
+      }
+      char id[64];
+      int16_t output[512];
+      unsigned used = 0;
+      util_id(slot, id, sizeof(id));
+      for (size_t i = 0; i < frames; i++) {
+         int32_t sample = pcm[i * format->channels];
+         if (format->channels == 2)
+            sample = (sample + pcm[i * 2 + 1]) / 2;
+         u->af_sum += sample;
+         u->af_count++;
+         u->af_phase += 16000;
+         if (u->af_phase >= format->sample_rate_hz) {
+            u->af_phase -= format->sample_rate_hz;
+            int32_t average = (int32_t)(u->af_sum / u->af_count);
+            output[used++] = (int16_t)CLAMP(average, -32768, 32767);
+            u->af_sum = 0;
+            u->af_count = 0;
+            if (used == G_N_ELEMENTS(output)) {
+               rr_af_spectrum_push(id, output, used);
+               used = 0;
+            }
+         }
+      }
+      if (used) rr_af_spectrum_push(id, output, used);
+      count++;
+   }
+   return count;
+}
 unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames, const rr_pcm_stream_format_t *format) {
    if (!source || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format)) {
       return 0;
    }
    unsigned count = util_feed_mixer(source, pcm, frames, format);
+   count += util_feed_af(source, pcm, frames, format);
    if (format->sample_rate_hz == 16000 && format->channels == 1 && format->format == RR_PCM_S16LE) {
       count += util_feed_legacy(source, pcm, frames);
    }
@@ -1304,7 +1361,7 @@ static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t 
    unsigned count = 0;
    for (unsigned s = 1; s <= RR_AUDIO_UTILITY_MAX; s++) {
       utility_t *u = &utilities[s - 1];
-      if (!u->info.active || u->info.kind == 'N') {
+      if (!u->info.active || u->info.kind == 'N' || u->info.kind == RR_UTILITY_AF_VIEW) {
          continue;
       }
       if (u->mixer) {
@@ -1426,7 +1483,7 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       }
       rr_audio_graph_set_input_policy(graph, id, u->info.kind == 'R' || rr_audio_utility_radio_view(u->info.kind) ?
                                       RR_AG_INPUT_SINGLE : u->mixer ? RR_AG_INPUT_MIX : RR_AG_INPUT_PER_CHANNEL);
-      if (u->info.kind == RR_UTILITY_AF_VIEW) rr_audio_graph_set_pcm_rates(graph, id, 16000, 0);
+      /* Variable-rate passive AF sink: conversion happens in util_feed_af. */
       rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
       rr_audio_graph_set_route(graph, id, u->info.route);
    }
