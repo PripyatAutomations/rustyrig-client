@@ -17369,6 +17369,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data(G_OBJECT(scroller), "rr-scale-exempt", GINT_TO_POINTER(1));
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
       graph_canvas = gtk_drawing_area_new();
+      g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);
       soundboard_trigger_restore();
       gtk_soundboard_restore_enabled();
