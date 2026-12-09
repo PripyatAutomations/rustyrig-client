@@ -2883,7 +2883,7 @@ static gboolean rrclient_tui_termination(gpointer signal_number) {
    return G_SOURCE_REMOVE;
 }
 static void rrclient_tui_install_termination_signals(void) {
-   const int signals[]={SIGINT,SIGTERM,SIGQUIT};
+   const int signals[]={SIGINT,SIGTERM};
    for (guint i=0;i<G_N_ELEMENTS(signals);i++) {
       GSource *source=g_unix_signal_source_new(signals[i]);
       if (!source) continue;
@@ -3323,7 +3323,7 @@ int main(int argc, char *argv[]) {
       atexit(rrclient_terminal_mouse_atexit);
       tui_init();
 #ifndef _WIN32
-      /* External SIGTERM/SIGINT/SIGQUIT should complete normal TUI teardown.
+      /* External SIGTERM/SIGINT should complete normal TUI teardown.
        * Typed Ctrl+C is read as an input byte because termios disables ISIG. */
       rrclient_tui_install_termination_signals();
 #endif
