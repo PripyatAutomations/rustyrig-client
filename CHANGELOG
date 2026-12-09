@@ -1,5 +1,12 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Close the TUI Server Picker with Escape and prompt for confirmation on
+    Ctrl+C instead of exiting without an explicit Y response.
+
+  * Diagnose GTK frontend loading with module path, readability, display
+    environment, and actionable TUI fallback logs; document the required
+    [modules] configuration and keyboard shortcuts.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
@@ -46,7 +53,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 08 Dec 2026 14:20:00 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:44:00 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
