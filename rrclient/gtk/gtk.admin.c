@@ -1387,6 +1387,12 @@ void gtk_admin_result_profile(const char *data, const char *profile) {
    if (!reply) {
       return;
    }
+   if (!strcmp(dict_get(reply, "talk.target", ""), "room-browser")) {
+      extern void gtk_room_browser_result(const char *, const char *);
+      gtk_room_browser_result(data, profile);
+      dict_free(reply);
+      return;
+   }
    const bool sdr_result = !strcmp(dict_get(reply, "msg.type", ""), "sdr");
    const char *name = dict_get(reply, sdr_result ? "sdr.target" : "talk.target", "");
    const char *action = dict_get(reply, sdr_result ? "sdr.action" : "talk.action", "");
