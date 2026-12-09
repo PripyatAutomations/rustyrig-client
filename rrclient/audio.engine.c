@@ -77,6 +77,12 @@ typedef struct stream {
    uint64_t received;
    uint64_t dropped_frames, starvation_events;
    double source_position;
+   /* A batched source push converts once and copies output-clock PCM to
+    * independent destination queues. These fields are producer-only under
+    * the engine lock and are never retained between calls. */
+   int16_t *fanout_capture;
+   size_t fanout_count, fanout_limit;
+   bool externally_resampled;
    size_t head, count;
    bool primed, ever_primed, starved, finishing;
    unsigned fade_in;
@@ -634,6 +640,11 @@ static void enqueue_stereo(rr_audio_engine_t *e, stream_t *s, float l, float r) 
    size_t index = (s->head + s->count) % AUDIO_CAPACITY;
    s->samples[2 * index] = (int16_t)CLAMP(l, (float)INT16_MIN, (float)INT16_MAX);
    s->samples[2 * index + 1] = (int16_t)CLAMP(r, (float)INT16_MIN, (float)INT16_MAX);
+   if (s->fanout_capture && s->fanout_count < s->fanout_limit) {
+      size_t at = 2 * s->fanout_count++;
+      s->fanout_capture[at] = s->samples[2 * index];
+      s->fanout_capture[at + 1] = s->samples[2 * index + 1];
+   }
    s->count++;
    e->stats.max_queued_samples = MAX(e->stats.max_queued_samples, s->count);
 }
@@ -693,6 +704,10 @@ bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id, const void *
 
       return false;
    }
+   if (s->externally_resampled) {
+      converter_reset(s);
+      s->externally_resampled = false;
+   }
    rr_pcm_stream_format_t format = s->source_format;
    const size_t stride = (size_t)format.channels * (format.format == RR_PCM_S16LE ? sizeof(int16_t) : sizeof(float));
    if (!stride || frames > SIZE_MAX / stride) {
@@ -746,6 +761,110 @@ bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id, const void *
    g_mutex_unlock(&e->lock);
 
    return true;
+}
+
+/* A single producer batch may have many downstream mixers. Group only
+ * matching source formats and output clocks, preserving each consumer's
+ * independent queue, route and input trims. Each group uses one FIR.
+ * No mixer output callback or GTK code executes under an engine lock.
+ * Callers must serialize graph edits with the producer as for push_pcm(). */
+size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
+                                      size_t count, const char *id,
+                                      const void *pcm, size_t frames) {
+   if (!engines || !count || !id || !*id || !pcm || !frames) return 0;
+   size_t delivered = 0;
+   bool *handled = g_new0(bool, count);
+   /* One 240ms output-clock block plus FIR lookahead fits in this
+    * bounded capture. Allocation is amortized per batched push, never
+    * performed on the mixer/output thread. */
+   int16_t *converted = g_new(int16_t, AUDIO_CAPACITY * 2);
+   for (size_t i = 0; i < count; i++) {
+      if (handled[i] || !engines[i]) continue;
+      rr_audio_engine_t *leader = engines[i];
+      rr_pcm_stream_format_t input = {0};
+      uint32_t clock = rr_audio_engine_sample_rate(leader);
+      if (!rr_audio_engine_stream_format(leader, id, &input)) {
+         handled[i] = true;
+         continue;
+      }
+      if (input.sample_rate_hz == clock) {
+         /* Native clock: there is no FIR to share. */
+         handled[i] = true;
+         if (rr_audio_engine_push_pcm(leader, id, pcm, frames)) delivered++;
+         continue;
+      }
+      size_t peers = 0;
+      for (size_t j = i + 1; j < count; j++) {
+         rr_pcm_stream_format_t other = {0};
+         if (!handled[j] && engines[j] && engines[j] != leader &&
+             rr_audio_engine_sample_rate(engines[j]) == clock &&
+             rr_audio_engine_stream_format(engines[j], id, &other) &&
+             other.sample_rate_hz == input.sample_rate_hz &&
+             other.channels == input.channels && other.format == input.format)
+            peers++;
+      }
+      if (!peers) {
+         handled[i] = true;
+         if (rr_audio_engine_push_pcm(leader, id, pcm, frames)) delivered++;
+         continue;
+      }
+      /* Only use a routed live stream as leader; mute routes do not
+       * advance FIR history. On failure, other members fall back to
+       * their own converter so no subscription loses frames. */
+      g_mutex_lock(&leader->lock);
+      stream_t *source = find_stream(leader, id);
+      bool usable = source && source->route != 'M' && !source->finishing;
+      if (usable) {
+         source->fanout_capture = converted;
+         source->fanout_count = 0;
+         source->fanout_limit = AUDIO_CAPACITY;
+      }
+      g_mutex_unlock(&leader->lock);
+      if (!usable) {
+         handled[i] = true;
+         continue;
+      }
+      bool ok = rr_audio_engine_push_pcm(leader, id, pcm, frames);
+      g_mutex_lock(&leader->lock);
+      source = find_stream(leader, id);
+      size_t produced = source ? source->fanout_count : 0;
+      if (source) {
+         source->fanout_capture = NULL;
+         source->fanout_count = source->fanout_limit = 0;
+      }
+      g_mutex_unlock(&leader->lock);
+      handled[i] = true;
+      if (!ok) continue;
+      delivered++;
+      for (size_t j = i + 1; j < count; j++) {
+         if (handled[j] || !engines[j] || engines[j] == leader ||
+             rr_audio_engine_sample_rate(engines[j]) != clock) continue;
+         rr_pcm_stream_format_t other = {0};
+         if (!rr_audio_engine_stream_format(engines[j], id, &other) ||
+             other.sample_rate_hz != input.sample_rate_hz ||
+             other.channels != input.channels || other.format != input.format)
+            continue;
+         rr_audio_engine_t *target = engines[j];
+         g_mutex_lock(&target->lock);
+         stream_t *dest = find_stream(target, id);
+         if (dest && dest->route != 'M' && !dest->finishing) {
+            if (!dest->externally_resampled) {
+               converter_reset(dest);
+               dest->externally_resampled = true;
+            }
+            for (size_t k = 0; k < produced; k++)
+               enqueue_stereo(target, dest, converted[2*k], converted[2*k+1]);
+            target->stats.push_calls++;
+            target->stats.pushed_samples += frames;
+            delivered++;
+            handled[j] = true;
+         }
+         g_mutex_unlock(&target->lock);
+      }
+   }
+   g_free(converted);
+   g_free(handled);
+   return delivered;
 }
 
 bool rr_audio_engine_push(rr_audio_engine_t *e, const char *id, const int16_t *pcm, size_t count) {
@@ -830,7 +949,7 @@ void rr_audio_engine_finish_stream(rr_audio_engine_t *e, const char *id) {
 
    if (s && !s->finishing) {
       /* Drain the FIR's 16-frame lookahead with silence. Preserve finite playback's actual tail instead of losing the final millisecond. */
-      if (s->fir) {
+      if (s->fir && !s->externally_resampled) {
          for (unsigned i = 0; i < 16; i++) {
             converter_feed(e, s, 0.f, 0.f);
          }
