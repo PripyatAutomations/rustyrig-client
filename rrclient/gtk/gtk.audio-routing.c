@@ -5682,6 +5682,8 @@ static GtkWidget *routing_schematic_window;
 static GtkWidget *routing_schematic_inline;
 static GtkWidget *routing_view_stack;
 static gboolean routing_inline_selected;
+static gboolean routing_schematic_floating_requested;
+static gboolean routing_schematic_pending_inline;
 static rrui_schematic_viewer_t *routing_schematic_pending;
 static guint routing_schematic_idle_source;
 static bool routing_grid_read(void *user) {
@@ -5732,6 +5734,7 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
 static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
+   routing_schematic_floating_requested=TRUE;
    if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
 /* The graph nodes are built in the paint path. Copy their stable,
@@ -5748,7 +5751,7 @@ static gboolean routing_schematic_present_idle(gpointer user) {
       return G_SOURCE_REMOVE;
    }
    GtkWidget *parent=gtk_widget_get_toplevel(graph_canvas);
-   if (routing_inline_selected && routing_view_stack) {
+   if (routing_schematic_pending_inline && routing_view_stack) {
       if (routing_schematic_inline) gtk_widget_destroy(routing_schematic_inline);
       routing_schematic_inline=rrui_gtk_schematic_viewer_widget_from_snapshot(
          pending,graph_snap_enabled);
@@ -6246,8 +6249,9 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       rr_gtk_graph_draw_foreground(cr, &all[g->node_count + i], 1, &no_links, 0);
    }
    if (routing_schematic_requested || routing_schematic_window || routing_schematic_inline) {
-      gboolean show_schematic=routing_schematic_requested;
+      gboolean open_window=routing_schematic_floating_requested;
       routing_schematic_requested=FALSE;
+      routing_schematic_floating_requested=FALSE;
       guint total=g->node_count+shown+serial_nodes;
       const char **ids=g_new0(const char *,total);
       for (guint i=0;i<g->node_count;i++) ids[i]=g->nodes[i].id;
@@ -6260,9 +6264,9 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
          rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer");
          if (viewer && !g_strcmp0(viewer->scope,scope)) {
             if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,
-                  rrui_schematic_storage_load,rrui_schematic_storage_rotation_load) && show_schematic)
+                  rrui_schematic_storage_load,rrui_schematic_storage_rotation_load) && open_window)
                gtk_window_present(GTK_WINDOW(routing_schematic_window));
-         } else if (show_schematic) {
+         } else if (open_window) {
             gtk_widget_destroy(routing_schematic_window);
          }
       }
@@ -6273,7 +6277,8 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
             rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
       gboolean need_inline=routing_inline_selected &&
          (!inline_view || g_strcmp0(inline_view->scope,scope));
-      if ((need_inline || (!routing_inline_selected && !routing_schematic_window && show_schematic))) {
+      if (need_inline || (open_window && !routing_schematic_window)) {
+         routing_schematic_pending_inline=need_inline;
          if (routing_schematic_pending) {
             rrui_schematic_viewer_free(routing_schematic_pending);
             routing_schematic_pending=NULL;
