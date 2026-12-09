@@ -3303,12 +3303,35 @@ invalid:
    rrs_vm_raise(vm,"Invalid hotkeys API arguments");
    return NULL;
 }
+/* Script entry points are methods in RustyScript's dotted native API.
+ * A successful return means the request was queued to the GTK renderer;
+ * final PNG save success/failure is recorded in gtk.waterfall logs. */
+static rrs_value_t *native_waterfall_snapshot(rrs_vm_t *vm, int argc,
+                                               const rrs_value_t *const argv[], void *user) {
+   const char *kind = GPOINTER_TO_INT(user) == 1 ? "AF" : "RF";
+   const char *member = "";
+   if (argc > 1 || (argc == 1 && rrs_value_type(argv[0]) != RRS_STRING)) {
+      rrs_vm_raise(vm, "waterfall.af.snapshot([member]) / waterfall.rf.snapshot([member]): expected an optional panel member name");
+      return NULL;
+   }
+   if (argc) member = rrs_value_string(argv[0]);
+   if (strlen(member) > 128 || strchr(member, '\n') || strchr(member, '\r')) {
+      rrs_vm_raise(vm, "waterfall snapshot member name must be <= 128 characters and contain no newline");
+      return NULL;
+   }
+   gchar *request = g_strdup_printf("%s:%s", kind, member);
+   event_emit("client.waterfall.snapshot.request", NULL, request);
+   g_free(request);
+   return rrs_boolean(true);
+}
 static bool register_window_api(rrs_vm_t *vm) {
    rrui_actions_t *actions = rr_logic_actions();
    if (actions && !rrui_actions_bind(actions, vm)) {
       return false;
    }
-   return rrs_vm_register_native(vm,"hotkeys.list",native_hotkeys,GINT_TO_POINTER(1)) &&
+   return rrs_vm_register_native(vm, "waterfall.af.snapshot", native_waterfall_snapshot, GINT_TO_POINTER(1)) &&
+          rrs_vm_register_native(vm, "waterfall.rf.snapshot", native_waterfall_snapshot, GINT_TO_POINTER(2)) &&
+          rrs_vm_register_native(vm,"hotkeys.list",native_hotkeys,GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm,"hotkeys.register",native_hotkeys,GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm,"hotkeys.set",native_hotkeys,GINT_TO_POINTER(3)) &&
           rrs_vm_register_native(vm,"hotkeys.reset",native_hotkeys,GINT_TO_POINTER(4)) &&
