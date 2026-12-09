@@ -58,6 +58,14 @@ bool rr_audio_channels_capture_lane_s16(int16_t *output, const int16_t *stereo, 
 #define PCM_FIR_PHASES 256u
 #define PCM_HISTORY 64u
 #define AUDIO_PERIOD_US 20000
+/* Per-producer-thread scratch avoids allocating a 48 KiB capture buffer
+ * every 20 ms. Nested dispatches use temporary storage instead of
+ * clobbering an outer conversion's captured samples. */
+typedef struct {
+   bool busy;
+   int16_t pcm[AUDIO_CAPACITY * 2];
+} pcm_fanout_scratch_t;
+static GPrivate pcm_fanout_tls = G_PRIVATE_INIT(g_free);
 /* Buffer 80 ms before startup/recovery, with a 240 ms queue ceiling. This absorbs bursty decoder output without depending on GTK scheduling. */
 /* Allow up to 240 ms of bursty decoded PCM before dropping the oldest samples. The fixed 160 ms ceiling was discarding bursts that arrived shortly after
  * underflow, forcing unnecessary further rebuffering. */
@@ -791,9 +799,10 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
       return engines[0] && rr_audio_engine_push_pcm(engines[0], id, pcm, frames) ? 1 : 0;
    size_t delivered = 0;
    bool *handled = g_new0(bool, count);
-   /* Allocate the conversion capture lazily: native-rate and single
-    * subscriber paths must not allocate 48 KiB every 20 ms. */
+   /* Allocate conversion capture only if a matching-rate fan-out
+    * actually exists; reuse per-thread storage on subsequent chunks. */
    int16_t *converted = NULL;
+   pcm_fanout_scratch_t *borrowed = NULL;
    for (size_t i = 0; i < count; i++) {
       if (handled[i] || !engines[i]) continue;
       rr_audio_engine_t *leader = engines[i];
@@ -827,8 +836,21 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
       /* Only use a routed live stream as leader; mute routes do not
        * advance FIR history. On failure, other members fall back to
        * their own converter so no subscription loses frames. */
-      if (!converted)
-         converted = g_new(int16_t, AUDIO_CAPACITY * 2);
+      if (!converted) {
+         pcm_fanout_scratch_t *scratch = g_private_get(&pcm_fanout_tls);
+         if (!scratch) {
+            scratch = g_new0(pcm_fanout_scratch_t, 1);
+            g_private_set(&pcm_fanout_tls, scratch);
+         }
+         if (!scratch->busy) {
+            borrowed = scratch;
+            borrowed->busy = true;
+            converted = borrowed->pcm;
+         } else {
+            /* Re-entrant source dispatch on the same producer thread. */
+            converted = g_new(int16_t, AUDIO_CAPACITY * 2);
+         }
+      }
       /* Capture and conversion are atomic with respect to other
        * producer calls on this stream. No transient capture pointer
        * escapes the engine mutex. */
@@ -873,7 +895,10 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
          g_mutex_unlock(&leader->lock);
       }
    }
-   g_free(converted);
+   if (borrowed)
+      borrowed->busy = false;
+   else
+      g_free(converted);
    g_free(handled);
    return delivered;
 }
