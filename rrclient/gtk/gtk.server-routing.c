@@ -3428,11 +3428,15 @@ static void server_schematic_open(GtkButton *button,gpointer user) {
  * stage/snapshot into the shared immutable viewer representation. */
 static gboolean server_schematic_refresh_idle(gpointer unused) {
    (void)unused;
-   server_schematic_refresh_source=0;
-   if (!server_schematic_window || !audio_loaded) return G_SOURCE_REMOVE;
+   if (!server_schematic_window || !audio_loaded) {
+      server_schematic_refresh_source=0;
+      return G_SOURCE_REMOVE;
+   }
    rrui_schematic_viewer_t *viewer=g_object_get_data(
       G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
-   if (!viewer || viewer->gesture_active) return G_SOURCE_REMOVE;
+   if (viewer && viewer->gesture_active) return G_SOURCE_CONTINUE;
+   server_schematic_refresh_source=0;
+   if (!viewer) return G_SOURCE_REMOVE;
    char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
    if (!g_strcmp0(scope,viewer->scope)) {
       server_audio_view_t graph={0};
@@ -3447,8 +3451,10 @@ static gboolean server_schematic_refresh_idle(gpointer unused) {
 }
 static void server_schematic_refresh_schedule(void) {
    if (!server_schematic_window || server_schematic_refresh_source) return;
-   server_schematic_refresh_source=g_idle_add_full(
-      G_PRIORITY_LOW,server_schematic_refresh_idle,NULL,NULL);
+   /* A drag may span several frames. Retry at a bounded rate so that a
+    * graph update received mid-gesture is not discarded permanently. */
+   server_schematic_refresh_source=g_timeout_add_full(
+      G_PRIORITY_LOW,50,server_schematic_refresh_idle,NULL,NULL);
 }
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    (void)widget;
