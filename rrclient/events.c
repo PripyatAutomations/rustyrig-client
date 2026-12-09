@@ -1077,7 +1077,8 @@ static void rrclient_handle_room_list(const char *event, const char *data, rrcon
    }
    const char *rooms = dict_get(d, "talk.rooms", "");
    rrclient_rooms_set_available(rooms);
-   rrclient_rooms_rejoin_available();
+   /* JOIN restoration happens on authenticated connection, not on LIST:
+    * receiving a later catalog response must not send duplicate JOINs. */
    const char *remote = dict_get(d, "talk.remote-rooms", "");
    const char *servers = dict_get(d, "talk.servers", NULL);
 
