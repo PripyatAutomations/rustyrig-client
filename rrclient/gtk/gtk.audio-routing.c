@@ -6226,6 +6226,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr, gpointer un
     * ordinary graph. Only real local cables appear; the paired A/B
     * connection is implicit and may cross pages. */
    const guint terminal_capacity = routing_trunk_wires ? routing_trunk_wires->len : 0;
+   const char **serial_ids=g_new0(const char *,MAX(1u,terminal_capacity));
    const guint capacity = g->node_count + RRS_PATCH_MAX_NODES + terminal_capacity;
    rr_gtk_graph_node_t *all = g_new0(rr_gtk_graph_node_t, capacity);
    rr_gtk_graph_port_t *ports = g_new0(rr_gtk_graph_port_t, RRS_PATCH_MAX_NODES * RRS_PATCH_MAX_PORTS + terminal_capacity);
@@ -6281,7 +6282,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr, gpointer un
             host = g->node_count + shown + serial_nodes;
             rr_gtk_graph_port_t *sp = &ports[RRS_PATCH_MAX_NODES * RRS_PATCH_MAX_PORTS + serial_nodes];
             *sp = (rr_gtk_graph_port_t){.name = w->terminal_pin, .signal = RR_GTK_GRAPH_SIGNAL_SERIAL, .output = w->output, .x = w->offset_x, .y = w->offset_y};
-            all[host] = (rr_gtk_graph_node_t){.x = sn->x, .y = sn->y, .ports = sp, .port_count = 1};
+            all[host] = (rr_gtk_graph_node_t){.x = sn->x, .y = sn->y,
+               .title = sn->id, .ports = sp, .port_count = 1};
+            serial_ids[serial_nodes]=sn->id;
             serial_nodes++;
             serial_terminal = TRUE;
             break;
@@ -6322,6 +6325,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr, gpointer un
       const char **ids=g_new0(const char *,total);
       for (guint i=0;i<g->node_count;i++) ids[i]=g->nodes[i].id;
       for (guint i=0;i<shown;i++) ids[g->node_count+i]=names[i];
+      for (guint i=0;i<serial_nodes;i++)
+         ids[g->node_count+shown+i]=serial_ids[i];
       rr_gtk_graph_edge_t *combined=g_new(rr_gtk_graph_edge_t,edge_count+wires);
       memcpy(combined,edges,edge_count*sizeof(*combined));
       memcpy(combined+edge_count,links,wires*sizeof(*combined));
@@ -6367,6 +6372,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr, gpointer un
       g_free(scope);g_free(combined);g_free(ids);
    }
    g_free(links);
+   g_free(serial_ids);
    g_free(names);
    g_free(shapes);
    g_free(ports);
