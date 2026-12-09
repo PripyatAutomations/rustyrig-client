@@ -128,7 +128,15 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          p->has_range = pins[i].range;
          p->minimum = pins[i].low;
          p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 60. : pins[i].high;
-         p->rate_hz = p->signal == RR_UTILITY_PCM ? u->info.rate_hz : 0;
+         /* A mixer or explicit resampler accepts producer-native PCM and
+          * converts once at its own output boundary. Declaring its input
+          * at the output clock would force editors to invent an upstream
+          * converter, often creating unnecessary 16k->HQ->16k loops.
+          * Zero means negotiate from the source, not an unknown output. */
+         p->rate_hz = p->signal == RR_UTILITY_PCM
+                        ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW)
+                             ? 0 : u->info.rate_hz)
+                        : 0;
          if (pins[i].bit == RR_UTILITY_COS || pins[i].bit == RR_UTILITY_VALUE) {
             p->valid = u->info.kind == 'F' ? true : u->speech_updated_us > 0;
             p->current = u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
