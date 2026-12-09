@@ -788,6 +788,7 @@ typedef struct {
    GtkWidget *dialog, *tree, *search, *status, *join, *moderate;
    GtkListStore *store;
    GtkTreeModelFilter *filter;
+   GtkTreeSelection *selection;
    GHashTable *banned, *purged;
    char *pending_room, *pending_profile, *pending_owner;
    gboolean pending_purge;
@@ -828,10 +829,17 @@ static void room_browser_selection_changed(GtkTreeSelection *selection, gpointer
    gboolean direct = room_owner_profile(owner) != NULL;
    gtk_widget_set_sensitive(rb->join, !banned && room_server_online(profile));
    gtk_widget_set_sensitive(rb->moderate, direct && !rb->pending_room);
-   gtk_button_set_label(GTK_BUTTON(rb->moderate), banned ? "Delete room" : "Ban room");
-   gtk_widget_set_tooltip_text(rb->moderate, direct ?
+   const char *label = banned ? "Delete room" : "Ban room";
+   if (g_strcmp0(gtk_button_get_label(GTK_BUTTON(rb->moderate)), label)) {
+      gtk_button_set_label(GTK_BUTTON(rb->moderate), label);
+   }
+   const char *tip = direct ?
       (banned ? "Permanently delete the banned room" : "Ban the selected room") :
-      "Connect directly to the owning rrserver to moderate this room");
+      "Connect directly to the owning rrserver to moderate this room";
+   if (g_strcmp0(g_object_get_data(G_OBJECT(rb->moderate), "rr-room-tip"), tip)) {
+      gtk_widget_set_tooltip_text(rb->moderate, tip);
+      g_object_set_data(G_OBJECT(rb->moderate), "rr-room-tip", (gpointer)tip);
+   }
    g_free(state);
    g_free(profile);
    g_free(owner);
@@ -845,9 +853,8 @@ void frontend_gtk_room_controls_refresh(void) {
    if (admin_toolbar_button) {
       gtk_widget_set_sensitive(admin_toolbar_button, online);
    }
-   if (room_browser) {
-      room_browser_selection_changed(
-         gtk_tree_view_get_selection(GTK_TREE_VIEW(room_browser->tree)), room_browser);
+   if (room_browser && room_browser->selection) {
+      room_browser_selection_changed(room_browser->selection, room_browser);
    }
 }
 
@@ -914,7 +921,8 @@ static void room_browser_rebuild(RoomBrowser *rb) {
       gtk_tree_model_get(model, &it, RB_ROOM, &selected_room, RB_OWNER, &selected_owner,
                          RB_PROFILE, &selected_profile, -1);
    }
-   gchar *selected = selected_room ? room_browser_key(selected_owner, selected_profile, selected_room) : NULL;
+   gchar *selected = selected_room ? room_browser_key(selected_owner, selected_profile, selected_room) :
+      rb->pending_room ? room_browser_key(rb->pending_owner, rb->pending_profile, rb->pending_room) : NULL;
    gtk_list_store_clear(rb->store);
    RoomBrowserBuild b = {rb, g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL), 0};
    gtk_resources_foreach_room(room_browser_add, &b);
@@ -1141,8 +1149,8 @@ void gtk_room_browser_result(const char *data, const char *profile) {
          }
       } else if (!strcmp(action, "banned") && !rb->pending_purge) {
          room_browser_remember_banned(rb, profile, owner, room, "");
-         room_browser_clear_pending(rb);
          room_browser_rebuild(rb);
+         room_browser_clear_pending(rb);
          room_browser_status(rb, "Room banned. Select Delete room to permanently remove it.");
       } else if (!strcmp(action, "purged") && rb->pending_purge) {
          gchar *key = room_browser_key(owner, profile, room);
@@ -1185,6 +1193,10 @@ static void room_browser_destroy(GtkWidget *widget, gpointer data) {
       g_source_remove(rb->timeout);
    }
    room_browser = NULL;
+   if (rb->selection) {
+      g_signal_handlers_disconnect_by_data(rb->selection, rb);
+      g_object_unref(rb->selection);
+   }
    g_free(rb->pending_room);
    g_free(rb->pending_profile);
    g_free(rb->pending_owner);
@@ -1249,8 +1261,8 @@ static void room_browser_show(void) {
    g_signal_connect(refresh, "clicked", G_CALLBACK(room_browser_refresh), rb);
    g_signal_connect(rb->join, "clicked", G_CALLBACK(room_browser_join), rb);
    g_signal_connect(rb->moderate, "clicked", G_CALLBACK(room_browser_moderate), rb);
-   g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), "changed",
-                    G_CALLBACK(room_browser_selection_changed), rb);
+   rb->selection = g_object_ref(gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)));
+   g_signal_connect(rb->selection, "changed", G_CALLBACK(room_browser_selection_changed), rb);
    g_signal_connect(rb->tree, "row-activated", G_CALLBACK(room_browser_row_activated), rb);
    g_signal_connect_swapped(rb->dialog, "response", G_CALLBACK(gtk_widget_destroy), rb->dialog);
    g_signal_connect(rb->dialog, "destroy", G_CALLBACK(room_browser_destroy), rb);
