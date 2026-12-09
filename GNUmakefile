@@ -158,13 +158,13 @@ ${BUILD_DIR}/.stamp:
 	touch $@
 
 # Headless regression for conversion reuse and independent destination state.
-# This target intentionally links only the PCM engine and GLib.
+# Verify fan-out against the installed shared PCM runtime.
 .PHONY: test-audio-fanout
 test-audio-fanout:
 	@mkdir -p $(BUILD_DIR)/tests
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Iinc $(shell pkg-config --cflags glib-2.0) \
-	   tests/audio_fanout.c rrclient/audio.engine.c -o $(BUILD_DIR)/tests/audio_fanout \
-	   $(shell pkg-config --libs glib-2.0) -lm -pthread
+	   tests/audio_fanout.c -o $(BUILD_DIR)/tests/audio_fanout \
+	   $(shell pkg-config --libs librustyrig) -lm -pthread
 	$(BUILD_DIR)/tests/audio_fanout
 
 # Modem workers are built and packaged independently by rustyrig-modems.

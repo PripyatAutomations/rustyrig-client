@@ -17,7 +17,7 @@ $(error Invalid librustyui-curses pkg-config linker flags; reinstall librustyui-
 endif
 endif
 rrclient_headers += $(wildcard rrclient/*.h)
-rrclient_src = $(patsubst %.o,%.c,$(filter-out rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o,$(rrclient_objs)))
+rrclient_src = $(patsubst %.o,%.c,$(rrclient_objs))
 gtk_headers := $(wildcard rrclient/gtk/*.h)
 
 rrclient := bin/rrclient
@@ -66,7 +66,6 @@ endif
 recording_codec_cflags := $(shell pkg-config --cflags $(recording_codec_pkgs) 2>/dev/null)
 recording_codec_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
 ${BUILD_DIR}/rrclient/recordings.codec.o: extra_cflags += ${recording_codec_cflags}
-rrclient_objs += audio.engine.o
 rrclient_objs += audio.processors.o # Shared switch/gate/VAD DSP, no GTK dependency
 rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instances
 rrclient_objs += logic.model.o
@@ -262,7 +261,7 @@ RRCLIENT_SCRIPT_SDK_READY := $(shell pkg-config --exists librustyscript && echo 
 endif
 ifeq ($(RRCLIENT_SCRIPT_SDK_READY),yes)
 rrclient_objs += script.o
-rrclient_objs += rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o
+# RustyScript host and common bindings are supplied by librustyrig.
 CFLAGS_RRCLI += -DRR_HAVE_RUSTYSCRIPT $(shell pkg-config --cflags librustyscript 2>/dev/null)
 RRCLIENT_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
 # Check the actual linked runtime, not just the existence of librustyscript.pc.
@@ -274,15 +273,6 @@ rrclient-rustyscript-link-check:
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
 bin/rrclient: rrclient-rustyscript-link-check
-${BUILD_DIR}/rrclient/rrscript/audio.bindings.o: rrscript/audio.bindings.c inc/rrscript/audio.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrclient/rrscript/sequence.bindings.o: rrscript/sequence.bindings.c inc/rrscript/sequence.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrclient/rrscript/host.o: rrscript/host.c inc/rrscript/host.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) $(shell pkg-config --cflags libcurl) -o $@ -c $< || exit 2
 else
 $(error Installed librustyscript development package required for shared control graph)
 endif
