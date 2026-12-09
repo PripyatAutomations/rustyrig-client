@@ -5,6 +5,7 @@
  * waterfall contrast is tied to an absolute level window, not per-frame AGC. Future server RF rows can feed this widget without changing its renderer. */
 #include <gtk/gtk.h>
 #include <math.h>
+#include <errno.h>
 #include <string.h>
 #include <rrclient/audio.h>
 #include <rrclient/database.h>
@@ -1088,6 +1089,26 @@ static void af_corner_zoom(GtkButton *button, gpointer data) {
    gtk_widget_queue_draw(p->drawing);
 }
 
+static gboolean af_snapshot_save(spectrum_panel_t *p) {
+   rr_local_bridge_ui_state_t local = {0};
+   gboolean has_local = rrclient_local_bridge_ui_state(&local) && local.connected;
+   const char *receiver = p->source_mode == 'S' && p->source_id[0] ? p->source_id :
+                          has_local && local.receiver_name[0] ? local.receiver_name :
+                          p->room && *p->room ? p->room : "AF-Mix";
+   const char *mode = has_local && local.mode[0] ? local.mode :
+                      rr_cat_property(NULL, "mode", NULL);
+   char *saved = NULL;
+   gboolean ok = waterfall_snapshot_export(p->drawing, "AF",
+                    has_local ? local.frequency_hz : 0,
+                    mode, receiver, has_local ? local.receiver_location : NULL, &saved);
+   if (!ok) Log(LOG_WARN, "gtk.waterfall", "AF waterfall snapshot unavailable (widget hidden or save failed)");
+   g_free(saved);
+   return ok;
+}
+static void af_snapshot_clicked(GtkButton *button, gpointer data) {
+   (void)button;
+   af_snapshot_save(data);
+}
 GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    spectrum_panel_t *p = g_new0(spectrum_panel_t, 1);
    p->server = g_strdup(server ? server : "");
@@ -1158,6 +1179,9 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    gtk_widget_set_margin_end(af_zoom_controls, 4);
    gtk_widget_set_margin_bottom(af_zoom_controls, 4);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), af_zoom_controls);
+   GtkWidget *camera = waterfall_camera_button();
+   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), camera);
+   g_signal_connect(camera, "clicked", G_CALLBACK(af_snapshot_clicked), p);
    g_signal_connect(af_zoom_out, "clicked", G_CALLBACK(af_corner_zoom), p);
    g_signal_connect(af_zoom_in, "clicked", G_CALLBACK(af_corner_zoom), p);
 
@@ -2328,6 +2352,31 @@ static void rf_corner_zoom(GtkButton *button, gpointer data) {
    rf_scroll(p->drawing, &event, p);
 }
 
+static gboolean rf_snapshot_save(rf_strip_t *p) {
+   rr_local_bridge_ui_state_t local = {0};
+   gboolean has_local = rf_selected_state(p, &local);
+   const char *receiver = has_local && local.receiver_name[0] ? local.receiver_name :
+                          p->remote_id[0] ? p->remote_id :
+                          p->member && *p->member ? p->member : "RF-Receiver";
+   const char *mode = has_local && local.mode[0] ? local.mode : "Unknown";
+   guint64 frequency = has_local ? local.frequency_hz :
+                       p->group_ready ? p->group_state.frequency : 0;
+   if (!frequency && p->count) {
+      const rr_bridge_spectrum_row *row =
+         &p->rows[(p->head + G_N_ELEMENTS(p->rows) - 1) % G_N_ELEMENTS(p->rows)];
+      frequency = (row->low_hz + row->high_hz) / 2;
+   }
+   char *saved = NULL;
+   gboolean ok = waterfall_snapshot_export(p->drawing, "RF", frequency,
+                    mode, receiver, has_local ? local.receiver_location : NULL, &saved);
+   if (!ok) Log(LOG_WARN, "gtk.waterfall", "RF waterfall snapshot unavailable (widget hidden or save failed)");
+   g_free(saved);
+   return ok;
+}
+static void rf_snapshot_clicked(GtkButton *button, gpointer data) {
+   (void)button;
+   rf_snapshot_save(data);
+}
 GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    rf_strip_t *p = g_new0(rf_strip_t, 1);
    p->owner_required = member && *member;
@@ -2385,6 +2434,9 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    gtk_widget_set_margin_end(rf_zoom_controls, 4);
    gtk_widget_set_margin_bottom(rf_zoom_controls, 4);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), rf_zoom_controls);
+   GtkWidget *camera = waterfall_camera_button();
+   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), camera);
+   g_signal_connect(camera, "clicked", G_CALLBACK(rf_snapshot_clicked), p);
    g_signal_connect(rf_zoom_out, "clicked", G_CALLBACK(rf_corner_zoom), p);
    g_signal_connect(rf_zoom_in, "clicked", G_CALLBACK(rf_corner_zoom), p);
    g_object_set_data_full(G_OBJECT(overlay), "rr-rf-spectrum", p, rf_destroy);
