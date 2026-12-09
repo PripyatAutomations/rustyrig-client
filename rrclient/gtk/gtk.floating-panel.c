@@ -29,7 +29,7 @@ struct rr_floating_panel {
    gint zoom;
    void (*zoom_callback)(double, gpointer);
    gpointer zoom_data;
-   GtkOverlay *overlay;
+   GtkOverlay *overlay, *home_overlay;
    GtkNotebook *tabs;
    char *id, *chat_room, *chat_server;
    gboolean room_hidden;
@@ -2666,6 +2666,101 @@ static void panel_menu_button_unmap(GtkWidget *button, gpointer data) {
    }
 }
 
+/* The destination menu moves the existing live panel, rather than creating
+ * another viewer or stealing a radio/audio subscription. Only panel-owned
+ * notebook pages are destinations: ordinary Status/Chat/Routing tab widgets
+ * are not GTK overlays and must never be reparented behind the user's back. */
+typedef struct {
+   RRFloatPanel *panel;
+   GtkOverlay *target;
+   gboolean new_tab;
+   gboolean home;
+} PanelSendRequest;
+
+static void panel_send_cleanup_empty_tab(RRFloatPanel *p, GtkOverlay *old) {
+   if (!old || !g_object_get_data(G_OBJECT(old), "rr-panel-tab")) return;
+   for (GList *l = floating_panels; l; l = l->next) {
+      RRFloatPanel *candidate = l->data;
+      if (candidate != p && candidate->overlay == old) return;
+   }
+   GtkNotebook *notebook = GTK_NOTEBOOK(gtk_widget_get_parent(GTK_WIDGET(old)));
+   if (GTK_IS_NOTEBOOK(notebook)) {
+      gint index = gtk_notebook_page_num(notebook, GTK_WIDGET(old));
+      if (index >= 0) gtk_notebook_remove_page(notebook, index);
+   }
+}
+
+static void panel_send_activate(GtkMenuItem *item, gpointer data) {
+   (void)item;
+   PanelSendRequest *request = data;
+   RRFloatPanel *p = request->panel;
+   if (!p || p->modal || !p->frame || !p->tabs) return;
+   GtkOverlay *target = request->home ? p->home_overlay : request->target;
+   if (request->new_tab) {
+      GtkWidget *overlay = gtk_overlay_new();
+      GtkWidget *base = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+      gtk_widget_set_hexpand(base, TRUE);
+      gtk_widget_set_vexpand(base, TRUE);
+      gtk_container_add(GTK_CONTAINER(overlay), base);
+      g_object_set_data(G_OBJECT(overlay), "rr-panel-tab", GINT_TO_POINTER(1));
+      GtkWidget *label = gtk_label_new(gtk_label_get_text(GTK_LABEL(p->title)));
+      gint index = gtk_notebook_append_page(p->tabs, overlay, label);
+      gtk_notebook_set_tab_reorderable(p->tabs, overlay, TRUE);
+      gtk_widget_show_all(overlay);
+      target = GTK_OVERLAY(overlay);
+      gtk_notebook_set_current_page(p->tabs, index);
+   }
+   if (!GTK_IS_OVERLAY(target) || target == p->overlay) return;
+   GtkOverlay *previous = p->overlay;
+   if (p->menu) gtk_popover_popdown(GTK_POPOVER(p->menu));
+   if (!rr_floating_panel_root_overlay(p, target)) {
+      if (request->new_tab) panel_send_cleanup_empty_tab(p, target);
+      return;
+   }
+   if (request->home) {
+      p->rooted_workspace = FALSE;
+      p->floating_only = FALSE;
+   }
+   gtk_widget_show(p->frame);
+   panel_send_cleanup_empty_tab(p, previous);
+}
+
+static void panel_send_add(GtkWidget *menu, RRFloatPanel *p, const char *label,
+                           GtkOverlay *target, gboolean new_tab, gboolean home) {
+   GtkWidget *item = gtk_menu_item_new_with_label(label);
+   PanelSendRequest *request = g_new0(PanelSendRequest, 1);
+   *request = (PanelSendRequest){.panel=p,.target=target,.new_tab=new_tab,.home=home};
+   g_object_set_data_full(G_OBJECT(item), "rr-send", request, g_free);
+   g_signal_connect(item, "activate", G_CALLBACK(panel_send_activate), request);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
+static void panel_send_menu_show(GtkWidget *menu, RRFloatPanel *p) {
+   GList *children = gtk_container_get_children(GTK_CONTAINER(menu));
+   for (GList *l = children; l; l = l->next) gtk_widget_destroy(GTK_WIDGET(l->data));
+   g_list_free(children);
+
+   GtkWidget *panel_item = gtk_menu_item_new_with_label("Panels");
+   GtkWidget *panel_menu = gtk_menu_new();
+   panel_send_add(panel_menu, p, "Floating panels", p->home_overlay, FALSE, TRUE);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(panel_item), panel_menu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), panel_item);
+
+   GtkWidget *tab_item = gtk_menu_item_new_with_label("Tab");
+   GtkWidget *tab_menu = gtk_menu_new();
+   panel_send_add(tab_menu, p, "New tab", NULL, TRUE, FALSE);
+   gint n = gtk_notebook_get_n_pages(p->tabs);
+   for (gint i = 0; i < n; i++) {
+      GtkWidget *page = gtk_notebook_get_nth_page(p->tabs, i);
+      if (!GTK_IS_OVERLAY(page) || !g_object_get_data(G_OBJECT(page), "rr-panel-tab")) continue;
+      const char *title = gtk_notebook_get_tab_label_text(p->tabs, page);
+      panel_send_add(tab_menu, p, title ? title : "Panel tab", GTK_OVERLAY(page), FALSE, FALSE);
+   }
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(tab_item), tab_menu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), tab_item);
+   gtk_widget_show_all(menu);
+}
+
 static void panel_menu_add_action(RRFloatPanel *p, GtkWidget *box, const char *label, const char *action) {
    GtkWidget *button = gtk_button_new_with_label(label);
    gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
@@ -3476,6 +3571,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    }
    RRFloatPanel *p = g_new0(RRFloatPanel, 1);
    p->overlay = overlay;
+   p->home_overlay = overlay;
    p->tabs = tabs;
    p->id = g_strdup(id);
    p->dock_edge = -1;
@@ -3679,6 +3775,15 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(p->menu_on_top), p->pinned);
    g_signal_connect(p->menu_on_top, "toggled", G_CALLBACK(panel_on_top_changed), p);
    gtk_box_pack_start(GTK_BOX(settings), p->menu_on_top, FALSE, FALSE, 0);
+   if (!p->modal) {
+      GtkWidget *send = gtk_menu_button_new();
+      gtk_button_set_label(GTK_BUTTON(send), "Send to ▸");
+      gtk_button_set_relief(GTK_BUTTON(send), GTK_RELIEF_NONE);
+      GtkWidget *destinations = gtk_menu_new();
+      gtk_menu_button_set_popup(GTK_MENU_BUTTON(send), destinations);
+      g_signal_connect(destinations, "show", G_CALLBACK(panel_send_menu_show), p);
+      gtk_box_pack_start(GTK_BOX(settings), send, FALSE, FALSE, 0);
+   }
    panel_menu_add_action(p, settings, "Roll up / expand", "roll");
    panel_menu_add_action(p, settings, "Reset panel size", "reset-size");
    p->menu_maximize = gtk_button_new_with_label("Maximize");
