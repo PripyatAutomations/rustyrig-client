@@ -708,6 +708,7 @@ static gboolean audio_marquee_active, audio_marquee_additive;
 static double audio_marquee_x0, audio_marquee_y0;
 static double audio_marquee_x1, audio_marquee_y1;
 static bool audio_marquee_base[AUDIO_SELECTION_CAPACITY];
+static GHashTable *audio_marquee_marks_base;
 static void audio_marquee_update(void);
 static void audio_marquee_end(void);
 static gboolean audio_panning;
@@ -756,6 +757,7 @@ static void audio_rigs_clear(void) {
       g_hash_table_remove_all(server_wire_highlights);
    }
    audio_marquee_active = FALSE;
+   g_clear_pointer(&audio_marquee_marks_base, g_hash_table_unref);
    audio_panning = FALSE;
    g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
    if (!audio_rigs) {
@@ -6003,10 +6005,15 @@ static void audio_marquee_update(void) {
       audio_selected_nodes[i] = (audio_marquee_additive && audio_marquee_base[i]) || inside;
    }
    server_audio_view_clear(&view);
+   if (server_annotations_visible) {
+      rr_marks_marquee_select(server_marks, audio_marquee_marks_base,
+                              audio_marquee_x0, audio_marquee_y0, audio_marquee_x1, audio_marquee_y1);
+   }
    gtk_widget_queue_draw(audio_canvas);
 }
 static void audio_marquee_end(void) {
    audio_marquee_active = FALSE;
+   g_clear_pointer(&audio_marquee_marks_base, g_hash_table_unref);
    gtk_widget_queue_draw(audio_canvas);
 }
 /* The ordinary digit-stepping GTK VFO may target a remote slice without
@@ -6718,6 +6725,8 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          audio_marquee_active = TRUE;
          audio_marquee_additive = (event->state & GDK_CONTROL_MASK) != 0;
          memcpy(audio_marquee_base, audio_selected_nodes, sizeof(audio_marquee_base));
+         g_clear_pointer(&audio_marquee_marks_base, g_hash_table_unref);
+         audio_marquee_marks_base = rr_marks_selection_snapshot(server_marks, audio_marquee_additive);
          audio_marquee_x0 = audio_marquee_x1 = x;
          audio_marquee_y0 = audio_marquee_y1 = y;
          server_audio_view_clear(&v);

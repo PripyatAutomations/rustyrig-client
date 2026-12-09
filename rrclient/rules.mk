@@ -146,6 +146,7 @@ gtk_module_objs += gtk/gtk.admin.privgroup.o # Privilege set editing
 gtk_module_objs += gtk/gtk.admin.selection.o # Administrative table selection and filtering
 gtk_module_objs += gtk/gtk.alertdialog.o # alert/error/warning dialogs
 gtk_module_objs += gtk/gtk.graph.o # Shared graph canvas for routing and pipeline editor
+gtk_module_objs += gtk/gtk.canvas-marks.o # Shared annotation model, selection and rendering
 gtk_module_objs += gtk/gtk.audio-routing.o # RX ear routing window
 gtk_module_objs += gtk/gtk.note.o
 gtk_module_objs += gtk/gtk.soundboard.o # Colored soundboard pad panels

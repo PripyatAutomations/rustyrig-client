@@ -15,7 +15,7 @@ ${CC:-cc} -std=gnu2x -DUSE_GTK=1 -Wno-deprecated-declarations \
    -I. -Iinc -Ibuild/${PROFILE:-radio} \
    -ffunction-sections -fdata-sections \
    $(pkg-config --cflags gtk+-3.0 librustyaxe librrprotocol librustyui-gtk librustyrig) \
-   rrclient/tests/gtk_server_routing.c -Wl,--gc-sections \
+   rrclient/tests/gtk_server_routing.c rrclient/gtk/gtk.canvas-marks.c -Wl,--gc-sections \
    $(pkg-config --libs gtk+-3.0 librustyaxe librrprotocol librustyui-gtk librustyrig) -lm \
    -o "$work/gtk_server_routing"
 "$work/gtk_server_routing"

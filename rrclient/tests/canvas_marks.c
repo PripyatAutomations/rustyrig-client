@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Compile with GTK3, e.g. cc -std=gnu23 -I. $(pkg-config --cflags --libs gtk+-3.0) */
+/* Run with test_canvas_marks.sh against the shared annotation implementation. */
 #include <assert.h>
 #include <rrclient/gtk/gtk.canvas-marks.h>
 int main(void) {
@@ -20,6 +20,19 @@ int main(void) {
    assert(rr_marks_history(m, TRUE));
    assert(m->items->len == 1);
    m->tool = RR_MARK_SELECT;
+   RRMark *mark = g_ptr_array_index(m->items, 0);
+   rr_marks_marquee_select(m, NULL, 0, 0, 500, 500);
+   assert(mark->selected);
+   GHashTable *base = rr_marks_selection_snapshot(m, TRUE);
+   rr_marks_marquee_select(m, base, 0, 0, 50, 50);
+   assert(mark->selected);
+   mark->hidden = TRUE;
+   rr_marks_marquee_select(m, base, 0, 0, 500, 500);
+   assert(!mark->selected);
+   mark->hidden = FALSE;
+   g_hash_table_unref(base);
+   rr_marks_marquee_select(m, NULL, 0, 0, 50, 50);
+   assert(!mark->selected);
    assert(rr_marks_press(m, 100, 110, FALSE));
    rr_marks_release(m);
    assert(rr_marks_delete_selected(m));
