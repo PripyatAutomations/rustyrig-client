@@ -20,7 +20,7 @@ struct rr_floating_panel {
    GtkCssProvider *scale_css;
    GtkWidget *min_width_widget;
    GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize;
-   gboolean fit_content, content_sized, floating_only, never_scroll;
+   gboolean fit_content, content_sized, floating_only, never_scroll, all_views;
    gboolean resize_from_content; /* opt-in natural sizing with resize grips */
    gboolean maximize_enabled, maximized;
    gint restore_x, restore_y, restore_width, restore_height;
@@ -127,6 +127,12 @@ static char *panel_view_pref(const char *id) {
 gboolean rr_floating_panel_visible_in_view(const char *id) {
    if (!id || !*id) {
       return TRUE;
+   }
+   for (GList *it = floating_panels; it; it = it->next) {
+      const RRFloatPanel *p = it->data;
+      if (p->all_views && !g_strcmp0(p->id, id)) {
+         return TRUE;
+      }
    }
    char *key = panel_view_pref(id);
    char *saved = rrclient_database_setting_get(key);
@@ -1390,8 +1396,9 @@ static void panel_temporary_visibility(RRFloatPanel *p) {
       return;
    }
 
-   /* Recordings remain accessible across all main tabs; explicit Panels hiding still applies. */
-   guint effective_hide = g_strcmp0(p->id, "client-recordings") ? panel_hide_reasons : (panel_hide_reasons & ~RR_FLOATING_HIDE_TAB);
+   /* Global utilities remain accessible across all tabs; explicit Panels hiding still applies. */
+   guint effective_hide = (p->all_views || !g_strcmp0(p->id, "client-recordings")) ?
+      (panel_hide_reasons & ~RR_FLOATING_HIDE_TAB) : panel_hide_reasons;
    /* Context help is a user-invoked overlay, not an ordinary workspace
     * widget. Pages that hide panels must still permit Alt+? to open it. */
    gboolean is_help = !g_strcmp0(p->id, "client-help");
@@ -4917,6 +4924,13 @@ void rr_floating_panel_set_floating_only(RRFloatPanel *p) {
    }
    p->floating_only = TRUE;
    rr_floating_panel_set_pinned(p, TRUE);
+}
+
+void rr_floating_panel_set_all_views(RRFloatPanel *p, gboolean all_views) {
+   if (p) {
+      p->all_views = all_views;
+      panel_temporary_visibility(p);
+   }
 }
 
 void rr_floating_panel_set_resizable(RRFloatPanel *p, gboolean resizable) {

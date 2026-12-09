@@ -907,8 +907,7 @@ static void files_close(gpointer data) {
 
 static void open_browser(const char *event, const char *text, rrconn_t *c, void *data) {
    if (browser.window) {
-      rr_floating_panel_restore(files_panel);
-      rr_floating_panel_show(files_panel);
+      rr_floating_panel_present(files_panel);
 
       return;
    }
@@ -923,6 +922,7 @@ static void open_browser(const char *event, const char *text, rrconn_t *c, void 
       return;
    }
    rr_floating_panel_set_floating_only(files_panel);
+   rr_floating_panel_set_all_views(files_panel, TRUE);
    rr_floating_panel_set_close_callback(files_panel, files_close, NULL);
    browser.window = rr_floating_panel_widget(files_panel);
    GtkWidget *box = rr_floating_panel_body(files_panel);
@@ -1010,7 +1010,7 @@ static void open_browser(const char *event, const char *text, rrconn_t *c, void 
    g_signal_connect(browser.tree, "row-expanded", G_CALLBACK(expand), NULL);
    g_signal_connect(browser.tree, "row-activated", G_CALLBACK(folder_activated), NULL);
    browser.server_changed_handler = g_signal_connect(browser.server, "changed", G_CALLBACK(changed), NULL);
-   rr_floating_panel_show(files_panel);
+   rr_floating_panel_present(files_panel);
    refresh_sites();
 }
 
