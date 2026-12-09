@@ -17,6 +17,12 @@ void gtk_resources_foreach_sdr_device(GtkCatalogSdrVisit visit, void *user);
  * Only rooms in an authenticated, already-loaded resource inventory appear. */
 typedef void (*GtkCatalogSdrRoomVisit)(const char *profile, const char *room, const char *site_name, void *user);
 void gtk_resources_foreach_sdr_room(GtkCatalogSdrRoomVisit visit, void *user);
+/* Authenticated global room listing. GTK thread only; each row is borrowed
+ * during the callback. Profile is the connected route to the owner node.
+ * IRC LIST is deliberately excluded (unbounded lists are prohibited). */
+typedef void (*GtkCatalogRoomVisit)(const char *profile, const char *room,
+                                    const char *site, const char *topic, void *user);
+void gtk_resources_foreach_room(GtkCatalogRoomVisit visit, void *user);
 /* Refresh missing/expired authenticated catalog inventory without opening Explorer. */
 void gtk_resources_ensure_sdr_inventory(void);
 #endif
