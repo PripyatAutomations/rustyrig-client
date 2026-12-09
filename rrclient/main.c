@@ -2683,6 +2683,17 @@ bool rrclient_cleanup(void) {
       }
    }
 
+   /* Once script.fini has finished, the TUI no longer needs to own the
+    * terminal. Restore cooked mode before potentially slow network/audio
+    * shutdown. If interrupted later, the user's shell retains echo. */
+   if (ui_mode == UI_MODE_TUI) {
+      sdr_shutdown();
+      rrclient_tui_workspace_shutdown();
+      rrclient_tui_script_picker_shutdown();
+      tui_fini();
+      rrclient_terminal_mouse_release();
+   }
+
    rrclient_receiver_connect_shutdown();
    receiver_directory_shutdown();
 
@@ -2727,14 +2738,6 @@ bool rrclient_cleanup(void) {
 
    free((void *)cfg_log_audio);
    cfg_log_audio = NULL;
-
-   if (ui_mode == UI_MODE_TUI) {
-      sdr_shutdown();
-      rrclient_tui_workspace_shutdown();
-      rrclient_tui_script_picker_shutdown();
-      tui_fini();
-      rrclient_terminal_mouse_release();
-   }
 
    rrclient_database_shutdown();
    logger_end();
