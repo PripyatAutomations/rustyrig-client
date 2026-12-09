@@ -1137,15 +1137,19 @@ static void af_corner_zoom(GtkButton *button, gpointer data) {
 static gboolean af_snapshot_save(spectrum_panel_t *p) {
    rr_local_bridge_ui_state_t local = {0};
    gboolean has_local = rrclient_local_bridge_ui_state(&local) && local.connected;
+   /* A source-specific AF tap is not necessarily the active local SDR.
+    * Do not mislabel a remote stream with the active receiver's grid. */
+   gboolean local_source = has_local && p->source_mode != 'S' && p->source_mode != 'G';
    const char *receiver = p->source_mode == 'S' && p->source_id[0] ? p->source_id :
-                          has_local && local.receiver_name[0] ? local.receiver_name :
+                          p->source_mode == 'G' && p->source_id[0] ? p->source_id :
+                          local_source && local.receiver_name[0] ? local.receiver_name :
                           p->room && *p->room ? p->room : "AF-Mix";
-   const char *mode = has_local && local.mode[0] ? local.mode :
+   const char *mode = local_source && local.mode[0] ? local.mode :
                       rr_cat_property(NULL, "mode", NULL);
    char *saved = NULL;
    gboolean ok = waterfall_snapshot_export(p->drawing, "AF",
-                    has_local ? local.frequency_hz : 0,
-                    mode, receiver, has_local ? (local.receiver_grid[0] ? local.receiver_grid :
+                    local_source ? local.frequency_hz : 0,
+                    mode, receiver, local_source ? (local.receiver_grid[0] ? local.receiver_grid :
                                             local.receiver_location) : NULL, &saved);
    if (!ok) Log(LOG_WARN, "gtk.waterfall", "AF waterfall snapshot unavailable (widget hidden or save failed)");
    g_free(saved);
@@ -2403,7 +2407,20 @@ static void rf_corner_zoom(GtkButton *button, gpointer data) {
 static gboolean rf_snapshot_save(rf_strip_t *p) {
    rr_local_bridge_ui_state_t local = {0};
    gboolean has_local = rf_selected_state(p, &local);
+   char remote_name[160] = "";
+   if (!has_local && p->remote_id[0]) {
+      rr_remote_rf_source_t sources[RR_REMOTE_RF_SOURCES_MAX] = {{0}};
+      size_t count = rrclient_media_remote_rf_snapshot(sources, G_N_ELEMENTS(sources));
+      for (size_t i = 0; i < count; i++) {
+         if (!strcmp(sources[i].id, p->remote_id)) {
+            g_strlcpy(remote_name, sources[i].name[0] ? sources[i].name :
+                      sources[i].room, sizeof(remote_name));
+            break;
+         }
+      }
+   }
    const char *receiver = has_local && local.receiver_name[0] ? local.receiver_name :
+                          remote_name[0] ? remote_name :
                           p->remote_id[0] ? p->remote_id :
                           p->member && *p->member ? p->member : "RF-Receiver";
    const char *mode = has_local && local.mode[0] ? local.mode : "Unknown";
