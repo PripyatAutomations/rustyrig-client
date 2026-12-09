@@ -288,7 +288,7 @@ static void rr_report_save(GtkButton *button, gpointer user) {
    g_free(description);
    g_free(log);
 }
-static void rr_report_open(GtkWidget *item, gpointer unused) {
+void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    (void)item;
    (void)unused;
    if (rr_report) {
@@ -356,42 +356,13 @@ static void rr_report_open(GtkWidget *item, gpointer unused) {
    rr_report_preview_reset(NULL, report);
    gtk_widget_show_all(report->dialog);
 }
-static void rr_report_screenshot_action(GtkWidget *widget, gpointer data) {
+void rr_gtk_bug_report_screenshot(GtkWidget *widget, gpointer data) {
    (void)widget;
    (void)data;
    gchar *path = rr_report_main_screenshot();
    if (path) {
       Log(LOG_INFO, "gtk.bug-report", "Standalone screenshot saved: %s", path);
       g_free(path);
-   }
-}
-/* Extend the installed Debug control instead of introducing another menu. */
-static void rr_report_debug_attach(GtkWidget *debug) {
-   if (!GTK_IS_MENU_BUTTON(debug)) return;
-   GtkWidget *menu = gtk_menu_button_get_popup(GTK_MENU_BUTTON(debug));
-   if (GTK_IS_MENU_SHELL(menu)) {
-      GtkWidget *divider = gtk_separator_menu_item_new();
-      GtkWidget *item = gtk_menu_item_new_with_label("Bug Report…");
-      GtkWidget *screenshot = gtk_menu_item_new_with_label("Save client screenshot");
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), divider);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), screenshot);
-      g_signal_connect(item, "activate", G_CALLBACK(rr_report_open), NULL);
-      g_signal_connect(screenshot, "activate", G_CALLBACK(rr_report_screenshot_action), NULL);
-      gtk_widget_show_all(menu);
-   } else {
-      /* A platform-specific popover can carry buttons too. */
-      GtkWidget *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(debug));
-      GtkWidget *child = GTK_IS_BIN(popover) ? gtk_bin_get_child(GTK_BIN(popover)) : NULL;
-      if (GTK_IS_BOX(child)) {
-         GtkWidget *item = gtk_button_new_with_label("Bug Report…");
-         GtkWidget *shot = gtk_button_new_with_label("Save client screenshot");
-         gtk_box_pack_start(GTK_BOX(child), item, FALSE, FALSE, 0);
-         gtk_box_pack_start(GTK_BOX(child), shot, FALSE, FALSE, 0);
-         g_signal_connect(item, "clicked", G_CALLBACK(rr_report_open), NULL);
-         g_signal_connect(shot, "clicked", G_CALLBACK(rr_report_screenshot_action), NULL);
-         gtk_widget_show_all(child);
-      }
    }
 }
 #endif
