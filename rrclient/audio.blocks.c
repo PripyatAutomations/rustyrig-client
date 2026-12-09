@@ -74,7 +74,8 @@ unsigned rr_audio_utility_port_mask(char kind) {
       case 'E':
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B;
       case 'Y':
-         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_COS;
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_COS |
+                RR_UTILITY_TONE_FREQ | RR_UTILITY_TONE_THRESH | RR_UTILITY_TONE_TOL;
       case 'V':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_THRESHOLD | RR_UTILITY_COS | RR_UTILITY_VALUE;
       case 'N':
@@ -112,7 +113,10 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_CONTROL, "CONTROL", RR_UTILITY_NUMBER, false, "normalized", true, 0, 1},
                {RR_UTILITY_THRESHOLD, "THRESHOLD", RR_UTILITY_NUMBER, false, "normalized", true, 0, 1},
                {RR_UTILITY_COS, "COS", RR_UTILITY_BOOLEAN, true, "bool", true, 0, 1},
-               {RR_UTILITY_VALUE, "VALUE", RR_UTILITY_NUMBER, true, "normalized", true, 0, 1}};
+               {RR_UTILITY_VALUE, "VALUE", RR_UTILITY_NUMBER, true, "normalized", true, 0, 1},
+               {RR_UTILITY_TONE_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 100, 7000},
+               {RR_UTILITY_TONE_THRESH, "THRESH", RR_UTILITY_NUMBER, false, "dBFS", true, -100, 0},
+               {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500}};
    size_t total = 0;
    for (size_t i = 0; i < G_N_ELEMENTS(pins); i++) {
       if (!(mask & pins[i].bit)) {
@@ -141,7 +145,14 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                         ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW)
                              ? 0 : u->info.rate_hz)
                         : 0;
-         if (pins[i].bit == RR_UTILITY_COS || pins[i].bit == RR_UTILITY_VALUE) {
+         if (u->info.kind == 'Y' && pins[i].bit >= RR_UTILITY_TONE_FREQ) {
+            unsigned k = pins[i].bit == RR_UTILITY_TONE_FREQ ? 0 : pins[i].bit == RR_UTILITY_TONE_THRESH ? 1 : 2;
+            const double saved[] = {u->info.tone_hz, u->info.tone_minimum_dbfs, u->info.tone_tolerance_hz};
+            p->current = saved[k];
+            p->valid = !u->info.tone_sources[k][0] ||
+                       (audio_numeric_source_value(u->info.tone_sources[k], &p->current) &&
+                        isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
+         } else if (pins[i].bit == RR_UTILITY_COS || pins[i].bit == RR_UTILITY_VALUE) {
             p->valid = u->info.kind == 'Y' ? u->info.tone_valid : u->info.kind == 'F' ? true : u->speech_updated_us > 0;
             p->current = u->info.kind == 'Y' ? (u->info.tone_detected ? 1. : 0.) : u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
@@ -327,6 +338,40 @@ static void util_tone_reset(utility_t *u, const char *id) {
    u->info.tone_detected_hz = u->info.tone_purity = 0.f;
    u->info.tone_level_dbfs = -120.f;
    rr_logic_signal(id, false, false);
+}
+static const char *const tone_binding_keys[] = {"tone_freq_source", "tone_thresh_source", "tone_tol_source"};
+/* Connected controls use their native numeric units. An invalid connected
+ * control invalidates detection instead of silently falling back to a saved
+ * frequency. The PCM passthrough remains available. */
+static bool util_tone_controls(utility_t *u, const char *id) {
+   double values[] = {u->info.tone_hz, u->info.tone_minimum_dbfs, u->info.tone_tolerance_hz};
+   for (unsigned i = 0; i < 3; i++) {
+      if (u->info.tone_sources[i][0] &&
+          (!audio_numeric_source_value(u->info.tone_sources[i], &values[i]) || !isfinite(values[i]))) {
+         util_tone_reset(u, id);
+         return false;
+      }
+   }
+   if (values[0] < 100. || values[0] > 7000. || values[1] < -100. || values[1] > 0. ||
+       values[2] < 5. || values[2] > 500.) {
+      util_tone_reset(u, id);
+      return false;
+   }
+   const float hz = (float)values[0], level = (float)values[1], tol = (float)values[2];
+   if (hz != u->tone.center_hz || tol != u->tone.tolerance_hz ||
+       level != u->tone.minimum_dbfs || u->info.tone_minimum_purity != u->tone.minimum_purity) {
+      /* Level-only changes need not discard the accumulated spectrum. */
+      if (hz == u->tone.center_hz && tol == u->tone.tolerance_hz &&
+          u->info.tone_minimum_purity == u->tone.minimum_purity) {
+         u->tone.minimum_dbfs = level;
+      } else if (!rr_audio_tone_detector_set(&u->tone, u->info.rate_hz, hz, tol, level, u->info.tone_minimum_purity)) {
+         util_tone_reset(u, id);
+         return false;
+      } else {
+         util_tone_reset(u, id);
+      }
+   }
+   return true;
 }
 static bool util_reaches(unsigned current, unsigned target, unsigned depth) {
    if (current == target) {
@@ -578,6 +623,26 @@ static void util_apply(const rr_audio_utility_request_t *r) {
           (r->value != 0.f && r->value != 1.f)) {
          return;
       }
+      if (u->info.kind == 'Y' && (r->port_id == RR_UTILITY_TONE_FREQ ||
+          r->port_id == RR_UTILITY_TONE_THRESH || r->port_id == RR_UTILITY_TONE_TOL)) {
+         const unsigned k = r->port_id == RR_UTILITY_TONE_FREQ ? 0 : r->port_id == RR_UTILITY_TONE_THRESH ? 1 : 2;
+         if (r->value == 1.f && (!g_str_has_prefix(r->source, "control.") || !r->source[8])) {
+            return;
+         }
+         if (r->value == 0.f && r->source[0] && strcmp(r->source, u->info.tone_sources[k])) {
+            return;
+         }
+         g_strlcpy(u->info.tone_sources[k], r->value == 1.f ? r->source : "", 64);
+         util_save(slot, tone_binding_keys[k], u->info.tone_sources[k]);
+         char id[64];
+         util_id(slot, id, sizeof(id));
+         util_tone_reset(u, id);
+         if (!utility_restoring) {
+            event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_APPLIED_EVENT, .payload = r, .length = sizeof(*r)});
+         }
+         event_emit("client.audio.route.changed", NULL, NULL);
+         return;
+      }
       resolved = *r;
       switch (r->port_id) {
          case RR_UTILITY_IN_A: resolved.action = 'I'; break;
@@ -732,6 +797,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_save(slot, "tone_tolerance_hz", "");
       util_save(slot, "tone_minimum_dbfs", "");
       util_save(slot, "tone_minimum_purity", "");
+      for (unsigned k = 0; k < 3; k++) {
+         util_save(slot, tone_binding_keys[k], "");
+      }
       util_save(slot, "input", "");
       util_save(slot, "input_b", "");
       util_save(slot, "route", "M");
@@ -1263,6 +1331,10 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             break;
          }
          case 'Y': {
+            if (!util_tone_controls(u, id)) {
+               memcpy(out, samples, n * sizeof(float));
+               break;
+            }
             const gint64 now = g_get_monotonic_time();
             if (u->tone_updated_us && now - u->tone_updated_us > 100000) {
                util_tone_reset(u, id);
@@ -1700,6 +1772,13 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       if (u->info.source_b[0]) {
          rr_audio_graph_add_port_link(graph, u->info.source_b, id, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_RIGHT);
       }
+      if (u->info.kind == 'Y') {
+         for (unsigned k = 0; k < 3; k++) {
+            if (u->info.tone_sources[k][0]) {
+               rr_audio_graph_add_numeric_link(graph, u->info.tone_sources[k], id, k);
+            }
+         }
+      }
       if (u->info.control[0]) {
          char source[64];
          g_strlcpy(source, u->info.control, sizeof(source));
@@ -1760,6 +1839,18 @@ void rr_audio_utility_init(void) {
             util_apply(&req);
          }
          g_free(value);
+      }
+      if (utilities[slot - 1].info.kind == 'Y') {
+         for (unsigned k = 0; k < 3; k++) {
+            util_key(key, sizeof(key), slot, tone_binding_keys[k]);
+            char *value = rrclient_database_setting_get(key);
+            if (value && *value) {
+               rr_audio_utility_request_t req = {.slot = slot, .action = 'W', .port_id = rr_audio_tone_port_id(k), .value = 1.f};
+               g_strlcpy(req.source, value, sizeof(req.source));
+               util_apply(&req);
+            }
+            g_free(value);
+         }
       }
       util_key(key, sizeof(key), slot, "route");
       char *route = rrclient_database_setting_get(key);

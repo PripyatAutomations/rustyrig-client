@@ -4766,6 +4766,7 @@ static unsigned graph_drag_numeric_property;
 /* A real utility request is issued on release, not while previewing a wire. */
 static unsigned graph_drag_utility_slot;
 static char graph_drag_utility_action;
+static unsigned graph_drag_utility_port;
 static char graph_drag_utility_route;
 static double graph_drag_start_x, graph_drag_start_y, graph_drag_x, graph_drag_y;
 /* Locate a valid port on the opposite end of a patch cord. Use the same hit/clock-domain rules for live preview and final connection. */
@@ -5063,6 +5064,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    graph_drag_numeric_target = -1;
    graph_drag_utility_slot = 0;
    graph_drag_utility_action = 0;
+   graph_drag_utility_port = 0;
    graph_drag_utility_route = 0;
 
    /* Utility pin matching is independent of the legacy LV2/rig mixer
@@ -5114,6 +5116,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                       g_str_has_prefix(other->id, "soundboard."));
       unsigned pin = graph_drag_mixer ? (unsigned)graph_drag_channel : 0;
       char action = 0;
+      unsigned tone_port = 0;
       double px = 0., py = 0.;
       guint count = 0;
       const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
@@ -5128,6 +5131,10 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             }
             if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                action = 'C';
+               if (info.kind == 'Y') {
+                  tone_port = rr_audio_tone_port_id(pin - 1);
+                  action = tone_port && !utility_boolean ? 'W' : 0;
+               }
             } else if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm) {
                action = info.kind == 'P' ? 'I' : (info.kind == 'E' ? (pin % 2 != 0) : (pin != 0)) ? 'J' : 'I';
             }
@@ -5155,6 +5162,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                continue;
             }
             char candidate = 0;
+            unsigned candidate_port = 0;
             if (p->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
                if (pcm) {
                   candidate = info.kind == 'P' ? 'I' : (info.kind == 'E' ? (audio_index % 2 != 0) : (audio_index != 0)) ? 'J' : 'I';
@@ -5162,12 +5170,17 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                audio_index++;
             } else if (p->signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                candidate = 'C';
+               if (info.kind == 'Y') {
+                  candidate_port = rr_audio_tone_port_id(j - 1);
+                  candidate = candidate_port && !utility_boolean ? 'W' : 0;
+               }
             }
             double xx = routing_node_x(u) + p->x, yy = routing_node_y(u) + p->y;
             double distance = hypot(x - xx, y - yy);
             if (candidate && distance < closest) {
                closest = distance;
                action = candidate;
+               tone_port = candidate_port;
                px = xx;
                py = yy;
             }
@@ -5179,6 +5192,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       best = hypot(x - px, y - py);
       graph_drag_utility_slot = slot;
       graph_drag_utility_action = action;
+      graph_drag_utility_port = tone_port;
       *source_index = graph_drag_mixer ? (gint)i : origin;
       *snap_x = px;
       *snap_y = py;
@@ -11113,6 +11127,14 @@ static gboolean routing_compact_drag_release(double x, double y) {
                          y - routing_node_y(node) - ports[k].y) > routing_pin_radius() + 4.)
                   continue;
                rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
+               if (info.kind == 'Y') {
+                  req.port_id = rr_audio_tone_port_id(k - 1);
+                  if (!req.port_id) {
+                     continue;
+                  }
+                  req.action = 'W';
+                  req.value = 1.f;
+               }
                g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
                routing_compact_numeric_publish(item, 'S');
                rr_audio_utility_request(&req);
@@ -12915,6 +12937,11 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          return FALSE;
       }
       rr_audio_utility_request_t req = {.slot = slot, .action = link->kind == RR_AG_NUMBER ? 'C' : channel ? 'J' : 'I'};
+      if (info.kind == 'Y' && link->kind == RR_AG_NUMBER) {
+         req.action = 'W';
+         req.port_id = rr_audio_tone_port_id(link->control_pin);
+         g_strlcpy(req.source, src, sizeof(req.source));
+      }
       if (link->kind == RR_AG_NORMAL && (info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P')) {
          req.action = channel ? 'Y' : 'X';
          const char *suffix = "";
@@ -15651,7 +15678,8 @@ static void routing_graph_commit_connected_target(gint source_index) {
       return;
    }
    if (graph_drag_utility_slot) {
-      rr_audio_utility_request_t req = {.action = graph_drag_utility_action, .slot = graph_drag_utility_slot, .route = graph_drag_utility_route};
+      rr_audio_utility_request_t req = {.action = graph_drag_utility_action, .slot = graph_drag_utility_slot, .route = graph_drag_utility_route,
+                                        .port_id = graph_drag_utility_port, .value = graph_drag_utility_action == 'W' ? 1.f : 0.f};
       if (req.action != 'O' && req.action != 'Q') {
          const char *id = graph_snapshot->nodes[source_index].id;
          g_strlcpy(req.source, id, sizeof(req.source));

@@ -40,9 +40,15 @@ enum {
    RR_UTILITY_CONTROL = 1u << 4,
    RR_UTILITY_COS = 1u << 5,
    RR_UTILITY_THRESHOLD = 1u << 6,
-   RR_UTILITY_VALUE = 1u << 7
+   RR_UTILITY_VALUE = 1u << 7,
+   RR_UTILITY_TONE_FREQ = 1u << 8,
+   RR_UTILITY_TONE_THRESH = 1u << 9,
+   RR_UTILITY_TONE_TOL = 1u << 10
 };
 unsigned rr_audio_utility_port_mask(char kind);
+static inline unsigned rr_audio_tone_port_id(unsigned ordinal) {
+   return ordinal < 3 ? RR_UTILITY_TONE_FREQ << ordinal : 0;
+}
 /* Graph-owned radio display endpoints: only AF accepts PCM.
  * VFO and RF use receiver identity; neither exposes a fake audio output. */
 #define RR_UTILITY_AF_VIEW 'H'
@@ -106,6 +112,7 @@ typedef struct {
    float tone_hz, tone_tolerance_hz, tone_minimum_dbfs, tone_minimum_purity;
    float tone_detected_hz, tone_level_dbfs, tone_purity;
    bool tone_valid, tone_detected;
+   char tone_sources[3][64]; /* FREQ, THRESH, TOL; native Hz/dBFS/Hz */
    unsigned limiter_mode;
    bool comfort, adaptive;
 } rr_audio_utility_info_t;
