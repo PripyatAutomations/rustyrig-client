@@ -104,7 +104,12 @@ ${BUILD_DIR}/%.o: | ${EEPROM_GENERATED}
 
 
 # Callsign lookup is a separate upstream source/build/package.
-include libfwdspmgr/rules.mk
+# DSP manager is built and packaged by rustyrig-rrserver.
+ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
+ifeq ($(shell printf '%s\n' '#include <libfwdspmgr/fwdsp-mgr.h>' | $(CC) $(CFLAGS) -E -x c - >/dev/null 2>&1 && echo yes),)
+$(error Installed rustyrig-fwdsp-dev headers required)
+endif
+endif
 # Shared IQ descriptor helpers are now provided by librustyrig1.
 # Receiver bridges and RTL-SDR helpers build in rustyrig-rrbridge.
 ifneq ($(filter true,$(WITH_BUNDLED_RECEIVER_TOOLS)),)
@@ -216,7 +221,7 @@ test-mongoose:
 test-transports:
 	bash tests/test-transports.sh both
 
-TEST_SUITES ?= selftest packaging rrclient libfwdspmgr
+TEST_SUITES ?= selftest packaging rrclient
 # Test binaries and integration suites need the complete configured build,
 # including generated headers and optional components. GNU make waits for
 # every prerequisite to succeed before starting the test runner, even with -j.
@@ -242,7 +247,7 @@ ptt-log:
 	./tools/rr-get-ptt-log
 
 # Native programs and the child share the codec list and fallback pipelines.
-${BUILD_DIR}/rrclient/defconfig.o ${BUILD_DIR}/rrserver/defconfig.o ${BUILD_DIR}/fwdsp/defconfig.o ${BUILD_DIR}/libfwdspmgr/fwdsp-mgr.o: fwdsp/default-pipelines.h
+${BUILD_DIR}/rrclient/defconfig.o ${BUILD_DIR}/rrserver/defconfig.o ${BUILD_DIR}/fwdsp/defconfig.o: fwdsp/default-pipelines.h
 
 # Refresh tracked source-derived privilege catalogs for native and browser editors.
 .PHONY: privileges
