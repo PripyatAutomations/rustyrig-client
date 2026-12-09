@@ -3321,12 +3321,12 @@ int main(int argc, char *argv[]) {
       tui_set_prompt_renderer(rrclient_tui_prompt);
       rrclient_tui_mouse_owned = true;
       atexit(rrclient_terminal_mouse_atexit);
-      tui_init();
 #ifndef _WIN32
-      /* External SIGTERM/SIGINT should complete normal TUI teardown.
-       * Typed Ctrl+C is read as an input byte because termios disables ISIG. */
+      /* Install signal sources before entering curses raw mode, so external
+       * termination during TUI startup is handled on the event loop too. */
       rrclient_tui_install_termination_signals();
 #endif
+      tui_init();
       // One shared tab per system output type, independent of server count.
       tui_window_create("host log");
       tui_window_create("client log");
