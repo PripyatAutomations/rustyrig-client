@@ -1387,9 +1387,10 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
 
 /* Deliver source-native PCM to all independent speaker mixers. */
 bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t frames) {
-   /* A patched secondary mixer takes source-native PCM. Each mixer owns
-    * its own producer-side FIR into its selected output clock; do not
-    * downsample HQ sources through the 16 kHz legacy RX bus first. */
+   /* Each producer emits source-native PCM. Utility and secondary
+    * speaker mixers share one FIR conversion per source/output clock,
+    * while retaining independent queues and trims. Never route HQ input
+    * through the legacy 16 kHz bus just to feed an HQ consumer. */
    rr_audio_engine_t *source_engine = id ? audio_stream_engine(id) : NULL;
    rr_pcm_stream_format_t source_format = {0};
    if (id && interleaved && frames && source_engine && rr_audio_engine_stream_format(source_engine, id, &source_format)) {
