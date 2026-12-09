@@ -28,6 +28,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git bash make coreutils
+          printf 'APT::Get::Assume-Yes "true";\\nAPT::Get::AllowUnauthenticated "false";\\n' > /etc/apt/apt.conf.d/99rrpk-ci
       - name: Check out exact client revision
         uses: actions/checkout@v4
         with:
