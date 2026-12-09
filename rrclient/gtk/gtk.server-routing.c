@@ -61,6 +61,8 @@ static void audio_arrange_menu(GtkWidget *menu);
  * audio-engine widgets. Only an authenticated, revisioned Save mutates rrserver. */
 static GtkWidget *audio_canvas, *audio_status, *audio_revision_label, *audio_save_button;
 static GtkWidget *server_schematic_window;
+static GtkWidget *server_schematic_inline;
+static GtkWidget *server_view_stack;
 static guint server_schematic_refresh_source;
 static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_button;
 static void audio_add_controls_update(void);
@@ -3423,34 +3425,91 @@ static void server_schematic_open(GtkButton *button,gpointer user) {
    g_free(scope);
    server_audio_view_clear(&graph);
 }
+/* The inline view shares the documentation viewer's rendering and geometry.
+ * Its widget owns the copied snapshot; the stack owns the widget. */
+static void server_schematic_inline_show(void) {
+   if (!server_view_stack || !audio_loaded || !audio_canvas) return;
+   char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
+   rrui_schematic_viewer_t *viewer=server_schematic_inline?
+      g_object_get_data(G_OBJECT(server_schematic_inline),"rrui-schematic-viewer"):NULL;
+   if (viewer && g_strcmp0(viewer->scope,scope)) {
+      gtk_widget_destroy(server_schematic_inline);
+      server_schematic_inline=NULL;
+      viewer=NULL;
+   }
+   if (!viewer) {
+      server_audio_view_t graph={0};
+      server_audio_view_build(&graph);
+      server_schematic_inline=rrui_gtk_schematic_viewer_widget_new(scope,
+         graph.nodes,(const char *const *)graph.ids,graph.count,
+         graph.edges,graph.edge_count,audio_snap_enabled,
+         rrui_schematic_storage_load,rrui_schematic_storage_save,
+         rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
+         (void *)&server_schematic_store);
+      server_audio_view_clear(&graph);
+      if (server_schematic_inline) {
+         gtk_stack_add_named(GTK_STACK(server_view_stack),server_schematic_inline,"schematic");
+         g_object_add_weak_pointer(G_OBJECT(server_schematic_inline),
+            (gpointer *)&server_schematic_inline);
+      }
+   }
+   if (server_schematic_inline)
+      gtk_stack_set_visible_child(GTK_STACK(server_view_stack),server_schematic_inline);
+   g_free(scope);
+}
+static void server_view_changed(GtkComboBox *combo,gpointer user) {
+   (void)user;
+   gint choice=gtk_combo_box_get_active(combo);
+   if (choice<0) return;
+   if (choice==2) {
+      if (!audio_loaded) {
+         audio_status_set("Load a server routing graph before opening its schematic.");
+         gtk_combo_box_set_active(combo,server_rackbay_view?1:0);
+         return;
+      }
+      server_schematic_inline_show();
+      return;
+   }
+   server_rackbay_view=(choice==1);
+   rrclient_database_setting_set("server.audio.rackbay-view",
+      server_rackbay_view?"true":"false");
+   if (server_view_stack)
+      gtk_stack_set_visible_child_name(GTK_STACK(server_view_stack),"graph");
+   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
 /* Coalesce live server graph updates outside GTK draw callbacks.
  * The schematic owns only presentation state; this copies the current
  * stage/snapshot into the shared immutable viewer representation. */
 static gboolean server_schematic_refresh_idle(gpointer unused) {
    (void)unused;
-   if (!server_schematic_window || !audio_loaded) {
+   if ((!server_schematic_window && !server_schematic_inline) || !audio_loaded) {
       server_schematic_refresh_source=0;
       return G_SOURCE_REMOVE;
    }
-   rrui_schematic_viewer_t *viewer=g_object_get_data(
-      G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
-   if (viewer && viewer->gesture_active) return G_SOURCE_CONTINUE;
+   rrui_schematic_viewer_t *floating=server_schematic_window?
+      g_object_get_data(G_OBJECT(server_schematic_window),"rrui-schematic-viewer"):NULL;
+   rrui_schematic_viewer_t *inline_view=server_schematic_inline?
+      g_object_get_data(G_OBJECT(server_schematic_inline),"rrui-schematic-viewer"):NULL;
+   if ((floating && floating->gesture_active) ||
+       (inline_view && inline_view->gesture_active)) return G_SOURCE_CONTINUE;
    server_schematic_refresh_source=0;
-   if (!viewer) return G_SOURCE_REMOVE;
    char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
-   if (!g_strcmp0(scope,viewer->scope)) {
-      server_audio_view_t graph={0};
-      server_audio_view_build(&graph);
-      rrui_schematic_viewer_refresh(viewer,graph.nodes,
-         (const char *const *)graph.ids,graph.count,graph.edges,graph.edge_count,
-         rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
-      server_audio_view_clear(&graph);
+   server_audio_view_t graph={0};
+   server_audio_view_build(&graph);
+   rrui_schematic_viewer_t *viewers[]={floating,inline_view};
+   for (guint i=0;i<G_N_ELEMENTS(viewers);i++) {
+      rrui_schematic_viewer_t *viewer=viewers[i];
+      if (viewer && !g_strcmp0(scope,viewer->scope))
+         rrui_schematic_viewer_refresh(viewer,graph.nodes,
+            (const char *const *)graph.ids,graph.count,graph.edges,graph.edge_count,
+            rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
    }
+   server_audio_view_clear(&graph);
    g_free(scope);
    return G_SOURCE_REMOVE;
 }
 static void server_schematic_refresh_schedule(void) {
-   if (!server_schematic_window || server_schematic_refresh_source) return;
+   if ((!server_schematic_window && !server_schematic_inline) || server_schematic_refresh_source) return;
    /* A drag may span several frames. Retry at a bounded rate so that a
     * graph update received mid-gesture is not discarded permanently. */
    server_schematic_refresh_source=g_timeout_add_full(
@@ -9238,6 +9297,14 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_sensitive(edit_page, FALSE);
    g_signal_connect(add_page, "clicked", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(1));
    g_signal_connect(edit_page, "clicked", G_CALLBACK(audio_page_edit), NULL);
+   GtkWidget *view_selector=gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),server_rackbay_view?1:0);
+   gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
+   g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),view_selector,-1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), audio_pages_combo, -1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), add_page, -1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), edit_page, -1);
@@ -9267,7 +9334,11 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_has_tooltip(audio_canvas, TRUE);
    gtk_widget_add_events(audio_canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
    gtk_container_add(GTK_CONTAINER(scroll), audio_canvas);
-   gtk_box_pack_start(GTK_BOX(page), scroll, TRUE, TRUE, 0);
+   server_view_stack=gtk_stack_new();
+   gtk_widget_set_hexpand(server_view_stack,TRUE);
+   gtk_widget_set_vexpand(server_view_stack,TRUE);
+   gtk_stack_add_named(GTK_STACK(server_view_stack),scroll,"graph");
+   gtk_box_pack_start(GTK_BOX(page),server_view_stack,TRUE,TRUE,0);
    audio_size_canvas();
 
    /* Identical bottom-right zoom controls; server revision and status share
