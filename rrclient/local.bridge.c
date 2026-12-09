@@ -405,7 +405,10 @@ static void bridge_publish_ui(void) {
          if (receiver) {
             g_strlcpy(view->receiver_name, receiver->name ? receiver->name : "", sizeof(view->receiver_name));
             g_strlcpy(view->receiver_location, receiver->location ? receiver->location : "", sizeof(view->receiver_location));
+            g_strlcpy(view->receiver_grid, receiver->grid ? receiver->grid : "", sizeof(view->receiver_grid));
          }
+         if (!view->receiver_grid[0] && b->location_grid[0])
+            g_strlcpy(view->receiver_grid, b->location_grid, sizeof(view->receiver_grid));
          view->waterfall = (b->caps.flags & RRP_BRIDGE_WATERFALL) != 0;
          view->min_zoom = b->caps.waterfall_zoom_min;
          view->max_zoom = b->caps.waterfall_zoom_max;
@@ -421,6 +424,8 @@ static void bridge_publish_ui(void) {
       }
    }
 
+   if (slot < G_N_ELEMENTS(bridge_ui_vfos) && bridge_ui_vfos[slot].connected)
+      bridge_ui = bridge_ui_vfos[slot];
    g_mutex_unlock(&bridge_ui_lock);
 }
 
