@@ -87,14 +87,14 @@ static gboolean waterfall_snapshot_export(GtkWidget *drawing, const char *kind,
     * receiver's directory entry; never substitute the operator's grid. */
    gchar *footer_grid = waterfall_grid_from_location(location);
    gchar *caption = g_strdup_printf("%s | %s | %s | %s | %s",
-                     kind, receiver && *receiver ? receiver : "Unknown receiver",
-                     footer_grid, mode && *mode ? mode : "Unknown mode",
+                     kind, footer_grid, receiver && *receiver ? receiver : "Unknown receiver",
+                     mode && *mode ? mode : "Unknown mode",
                      hz ? "RF tuned" : "Frequency unknown");
    if (hz) {
       g_free(caption);
       caption = g_strdup_printf("%s | %s | %s | %s | %.6f MHz",
-                     kind, receiver && *receiver ? receiver : "Unknown receiver",
-                     footer_grid, mode && *mode ? mode : "Unknown mode", (double)hz / 1e6);
+                     kind, footer_grid, receiver && *receiver ? receiver : "Unknown receiver",
+                     mode && *mode ? mode : "Unknown mode", (double)hz / 1e6);
    }
    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h + 28);
    if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
