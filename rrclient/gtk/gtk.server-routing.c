@@ -2914,21 +2914,22 @@ static void server_audio_view_build(server_audio_view_t *v) {
                p->direction = incoming ? RRS_PATCH_INPUT : RRS_PATCH_OUTPUT;
                p->x = incoming ? 0. : shape.width;
                strcpy(p->label, ch->direction == 1 ? "A>B" : "B>A");
-               /* The source lane is authoritative; until connected use
-                * the destination lane. Resolve terminals across pages. */
-               if (ch->type == RR_SIGNAL_PCM) {
-                  const char *terminal = ch->source[0] ? ch->source : ch->destination;
-                  guint pin = ch->source[0] ? ch->source_pin : ch->destination_pin;
-                  for (guint m = 0; terminal[0] && m < existing; m++) {
-                     if (!v->ids[m] || strcmp(v->ids[m], terminal) ||
-                         pin >= v->nodes[m].port_count) {
-                        continue;
-                     }
-                     const char *name = v->nodes[m].ports[pin].name;
-                     gboolean right = name && (name[0] == 'R' || !strcmp(name, "FR") || !strcmp(name, "SR"));
-                     g_snprintf(p->label, sizeof(p->label), "%c %s", right ? 'R' : 'L', ch->direction == 1 ? "A>B" : "B>A");
-                     break;
+               /* The sending socket supplies the shared caption even
+                * when the peer is on a different page. Until a sender
+                * is attached, the destination is a provisional caption. */
+               const char *terminal = ch->source[0] ? ch->source : ch->destination;
+               guint pin = ch->source[0] ? ch->source_pin : ch->destination_pin;
+               for (guint m = 0; terminal[0] && m < existing; m++) {
+                  if (!v->ids[m] || strcmp(v->ids[m], terminal) ||
+                      pin >= v->nodes[m].port_count) {
+                     continue;
                   }
+                  const char *name = v->nodes[m].ports[pin].name;
+                  if (name && *name) {
+                     g_snprintf(p->label, sizeof(p->label), "%s  %s", name,
+                                ch->direction == 1 ? "A>B" : "B>A");
+                  }
+                  break;
                }
             }
          }
