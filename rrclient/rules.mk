@@ -304,7 +304,19 @@ endif
 GTK_CFLAGS := ${GTK_MODULE_CFLAGS} ${VTE_CFLAGS}
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
-GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) -lm
+# The schematic renderer is compiled into librustyui-gtk, not librustyui.
+# Record a real DT_NEEDED dependency so dlopen never relies on accidentally
+# finding rrui_gtk_schematic_draw() in the client process.
+GTK_RENDERER_LIBS := $(shell $(RUSTYUI_PKG_CONFIG) --libs librustyui-gtk 2>/dev/null)
+ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
+ifneq ($(shell $(RUSTYUI_PKG_CONFIG) --exists librustyui-gtk && echo yes),yes)
+$(error GTK frontend requires librustyui-gtk-dev (pkg-config librustyui-gtk))
+endif
+ifeq ($(filter -lrustyui-gtk,$(GTK_RENDERER_LIBS)),)
+$(error Invalid librustyui-gtk link flags; reinstall librustyui-gtk-dev)
+endif
+endif
+GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
 ifeq (${USE_GSTREAMER},true)
 GTK_CFLAGS += $(shell pkg-config --cflags gstreamer-1.0 gstreamer-pbutils-1.0) -DRR_HAVE_GSTREAMER=1
 GTK_LDFLAGS += $(shell pkg-config --libs gstreamer-1.0 gstreamer-pbutils-1.0)
@@ -357,10 +369,14 @@ ${BUILD_DIR}/rrclient/gtk/gtk.pipeline-model.o: rrclient/gtk/gtk.pipeline-model.
 # The GTK frontend module. It resolves the frontend host API (and all core
 # client API it uses) from the rrclient executable itself, which is linked
 # with -rdynamic so the module's undefined symbols bind against the host at
-# dlopen() time. Only GTK libraries are linked directly here.
+# dlopen() time. Link the separate RustyUI GTK renderer explicitly.
 ${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs}
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
 	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${GTK_LDFLAGS} ${notify_ldflags} || exit 2
+	@readelf -d $@ | grep -Eq 'NEEDED.*librustyui-gtk[.]so[.]1' || { \
+	   echo 'ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1'; exit 2; }
+	@nm -D $@ | grep -Eq '[[:space:]]U[[:space:]]rrui_gtk_schematic_draw$' || { \
+	   echo 'ERROR: schematic renderer reference missing from GTK module'; exit 2; }
 	@ls -a1ls $@
 	@file $@
 
