@@ -17337,6 +17337,8 @@ void gtk_audio_graph_present(void) {
       graph_canvas_update_size();
       gtk_container_add(GTK_CONTAINER(scroller), graph_canvas);
       routing_view_stack=gtk_stack_new();
+      g_object_add_weak_pointer(G_OBJECT(routing_view_stack),
+         (gpointer *)&routing_view_stack);
       gtk_widget_set_hexpand(routing_view_stack,TRUE);
       gtk_widget_set_vexpand(routing_view_stack,TRUE);
       gtk_stack_add_named(GTK_STACK(routing_view_stack),scroller,"graph");
