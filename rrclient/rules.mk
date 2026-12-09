@@ -63,7 +63,6 @@ endif
 recording_codec_cflags := $(shell pkg-config --cflags $(recording_codec_pkgs) 2>/dev/null)
 recording_codec_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
 ${BUILD_DIR}/rrclient/recordings.codec.o: extra_cflags += ${recording_codec_cflags}
-rrclient_objs += audio.processors.o # Shared switch/gate/VAD DSP, no GTK dependency
 rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instances
 rrclient_objs += logic.model.o
 # Graph topology, routing documents, control validation and profile restore are linked from librustyrig.
