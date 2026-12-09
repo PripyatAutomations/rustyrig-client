@@ -166,6 +166,32 @@ static void rr_report_preview_reset(GtkToggleButton *toggle, gpointer user) {
       gtk_label_set_text(GTK_LABEL(report->status),
          "Review and remove sensitive lines before saving. Changing options resets log edits.");
 }
+static void rr_report_redact_selection(GtkButton *button, gpointer user) {
+   (void)button;
+   RRReport *report = user;
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(report->preview));
+   GtkTextIter start, end;
+   if (!gtk_text_buffer_get_selection_bounds(buffer, &start, &end)) {
+      gtk_label_set_text(GTK_LABEL(report->status), "Select the text to redact first.");
+      return;
+   }
+   gtk_text_buffer_delete(buffer, &start, &end);
+   gtk_text_buffer_insert(buffer, &start, "$REDACTED", -1);
+}
+static void rr_report_remove_lines(GtkButton *button, gpointer user) {
+   (void)button;
+   RRReport *report = user;
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(report->preview));
+   GtkTextIter start, end;
+   if (!gtk_text_buffer_get_selection_bounds(buffer, &start, &end)) {
+      gtk_label_set_text(GTK_LABEL(report->status), "Select one or more log lines to remove.");
+      return;
+   }
+   gtk_text_iter_set_line_offset(&start, 0);
+   if (gtk_text_iter_get_line_offset(&end) != 0)
+      gtk_text_iter_forward_line(&end);
+   gtk_text_buffer_delete(buffer, &start, &end);
+}
 static void rr_report_reload(GtkButton *button, gpointer user) {
    (void)button;
    RRReport *report = user;
@@ -333,6 +359,12 @@ void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    GtkWidget *reload = gtk_button_new_with_label("Reload preview");
    gtk_widget_set_tooltip_text(reload, "Discard edits and load the current log buffer");
    gtk_box_pack_end(GTK_BOX(toolbar), reload, FALSE, FALSE, 0);
+   GtkWidget *redact = gtk_button_new_with_label("Redact selection");
+   GtkWidget *remove = gtk_button_new_with_label("Remove selected lines");
+   gtk_widget_set_tooltip_text(redact, "Replace selected text with $REDACTED");
+   gtk_widget_set_tooltip_text(remove, "Delete all log lines touched by the selection");
+   gtk_box_pack_end(GTK_BOX(toolbar), remove, FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(toolbar), redact, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(body), toolbar, FALSE, FALSE, 0);
    report->preview = gtk_text_view_new();
    gtk_text_view_set_monospace(GTK_TEXT_VIEW(report->preview), TRUE);
@@ -347,6 +379,8 @@ void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    gtk_box_pack_start(GTK_BOX(body), report->status, FALSE, FALSE, 0);
    GtkWidget *save = gtk_button_new_with_label("Save bug report (.tgz)");
    gtk_box_pack_start(GTK_BOX(body), save, FALSE, FALSE, 0);
+   g_signal_connect(redact, "clicked", G_CALLBACK(rr_report_redact_selection), report);
+   g_signal_connect(remove, "clicked", G_CALLBACK(rr_report_remove_lines), report);
    g_signal_connect(reload, "clicked", G_CALLBACK(rr_report_reload), report);
    g_signal_connect(report->sql, "toggled", G_CALLBACK(rr_report_preview_reset), report);
    g_signal_connect(report->disable_redaction, "toggled", G_CALLBACK(rr_report_preview_reset), report);
