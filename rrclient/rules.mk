@@ -144,7 +144,6 @@ gtk_module_objs += gtk/gtk.admin.sessions.o # Session actions
 gtk_module_objs += gtk/gtk.admin.privgroup.o # Privilege set editing
 gtk_module_objs += gtk/gtk.admin.selection.o # Administrative table selection and filtering
 gtk_module_objs += gtk/gtk.alertdialog.o # alert/error/warning dialogs
-gtk_module_objs += gtk/gtk.graph.o # Shared graph canvas for routing and pipeline editor
 gtk_module_objs += gtk/gtk.canvas-marks.o # Shared annotation model, selection and rendering
 gtk_module_objs += gtk/gtk.audio-routing.o # RX ear routing window
 gtk_module_objs += gtk/gtk.note.o
@@ -290,7 +289,7 @@ endif
 GTK_CFLAGS := ${GTK_MODULE_CFLAGS} ${VTE_CFLAGS}
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
-# The schematic renderer is compiled into librustyui-gtk, not librustyui.
+# The entire graph and schematic renderer is supplied by librustyui-gtk.
 # Record a real DT_NEEDED dependency so dlopen never relies on accidentally
 # finding rrui_gtk_schematic_draw() in the client process.
 GTK_RENDERER_LIBS := $(shell $(RUSTYUI_PKG_CONFIG) --libs librustyui-gtk 2>/dev/null)
