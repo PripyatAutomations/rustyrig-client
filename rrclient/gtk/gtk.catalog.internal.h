@@ -78,6 +78,13 @@ gboolean resource_type_visible(GtkTreeModel *, GtkTreeIter *, gpointer);
 void resource_type_sync_all(void);
 void resource_type_toggle_all(GtkToggleButton *, gpointer);
 void resource_type_changed(GtkToggleButton *, gpointer);
+typedef struct {
+   const char *type, *label;
+   gboolean default_visible;
+} resource_type_choice_t;
+extern const resource_type_choice_t resource_type_choices[];
+gboolean resource_type_pref_get(const char *type, gboolean default_visible);
+void resource_type_defaults(GtkButton *, gpointer);
 void resource_icon_cell(GtkTreeViewColumn *, GtkCellRenderer *, GtkTreeModel *, GtkTreeIter *, gpointer);
 void resource_cat_cell(GtkTreeViewColumn *, GtkCellRenderer *, GtkTreeModel *, GtkTreeIter *, gpointer);
 

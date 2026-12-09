@@ -1466,7 +1466,7 @@ static void resource_create(void) {
    }
 
    GtkWidget *types = gtk_menu_button_new();
-   gtk_button_set_label(GTK_BUTTON(types), "Types");
+   gtk_button_set_label(GTK_BUTTON(types), "Show Resources");
    gtk_menu_button_set_direction(GTK_MENU_BUTTON(types), GTK_ARROW_DOWN);
    GtkWidget *arrow = rr_icon_new("chevron-down");
    gtk_button_set_image(GTK_BUTTON(types), arrow);
@@ -1479,46 +1479,28 @@ static void resource_create(void) {
    gtk_grid_set_column_spacing(GTK_GRID(type_grid), 12);
    gtk_container_set_border_width(GTK_CONTAINER(type_grid), 10);
    gtk_container_add(GTK_CONTAINER(type_popover), type_grid);
-   static const struct {
-      const char *type, *label;
-   } choices[] = {{"site", "Sites"},
-                  {"server", "Servers"},
-                  {"network-service", "Network services"},
-                  {"rig", "Rigs"},
-                  {"vfo", "VFOs"},
-                  {"room", "Rooms"},
-                  {"irc-channel", "IRC channels"},
-                  {"media", "Media"},
-                  {"gps", "GPS"},
-                  {"control", "Controls"},
-                  {"serial", "Serial"},
-                  {"file", "Files"},
-                  {"bridge", "Bridges"},
-                  {"local", "Local resources"},
-                  {"local-port", "Local ports"},
-                  {"device", "Devices"},
-                  {"sdr-device", "RTL-SDR hardware"},
-                  {"audio-card", "Sound cards"},
-                  {"audio-source", "Audio inputs"},
-                  {"audio-sink", "Audio outputs"},
-                  {"attachment", "Attachments"},
-                  {"other", "Other types"}};
-
-   for (unsigned i = 0; i < G_N_ELEMENTS(choices); i++) {
-      g_hash_table_add(browser->enabled_kinds, g_strdup(choices[i].type));
-      GtkWidget *check = gtk_check_button_new_with_label(choices[i].label);
-      g_object_set_data(G_OBJECT(check), "rr-kind", (gpointer)choices[i].type);
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), TRUE);
-      g_signal_connect(check, "toggled", G_CALLBACK(resource_type_changed), (gpointer)choices[i].type);
-      gtk_grid_attach(GTK_GRID(type_grid), check, i / 10, i % 10, 1, 1);
+   unsigned count = 0;
+   for (const resource_type_choice_t *choice = resource_type_choices; choice->type; ++choice, ++count) {
+      gboolean visible = resource_type_pref_get(choice->type, choice->default_visible);
+      if (visible) {
+         g_hash_table_add(browser->enabled_kinds, g_strdup(choice->type));
+      }
+      GtkWidget *check = gtk_check_button_new_with_label(choice->label);
+      g_object_set_data(G_OBJECT(check), "rr-kind", (gpointer)choice->type);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), visible);
+      g_signal_connect(check, "toggled", G_CALLBACK(resource_type_changed), (gpointer)choice->type);
+      gtk_grid_attach(GTK_GRID(type_grid), check, count / 10, count % 10, 1, 1);
       g_ptr_array_add(browser->type_checks, check);
    }
 
    browser->type_toggle_all = gtk_check_button_new_with_label("All / Clear");
-   gtk_widget_set_tooltip_text(browser->type_toggle_all, "When any types are selected, clear all; when none are selected, select all.");
+   gtk_widget_set_tooltip_text(browser->type_toggle_all, "Select all resource types; when all are selected, clear all.");
    /* GtkGrid coordinates are (column, row). Put the bulk toggle on its own row below both columns, never over the final choices. */
    gtk_widget_set_halign(browser->type_toggle_all, GTK_ALIGN_CENTER);
-   gtk_grid_attach(GTK_GRID(type_grid), browser->type_toggle_all, 0, 10, (G_N_ELEMENTS(choices) + 9) / 10, 1);
+   gtk_grid_attach(GTK_GRID(type_grid), browser->type_toggle_all, 0, 10, (count + 9) / 10, 1);
+   GtkWidget *defaults = gtk_button_new_with_label("Restore Defaults");
+   gtk_grid_attach(GTK_GRID(type_grid), defaults, 0, 11, (count + 9) / 10, 1);
+   g_signal_connect(defaults, "clicked", G_CALLBACK(resource_type_defaults), NULL);
    g_signal_connect(browser->type_toggle_all, "toggled", G_CALLBACK(resource_type_toggle_all), NULL);
    resource_type_sync_all();
    /* Show the checklist children, but never map the popover at startup.
@@ -1533,7 +1515,7 @@ static void resource_create(void) {
    GtkWidget *files = gtk_button_new_with_label("Files…");
    gtk_container_add(GTK_CONTAINER(toolbar), files);
    g_signal_connect(files, "clicked", G_CALLBACK(resource_files), NULL);
-   GtkWidget *hint = gtk_label_new("All resources · select a row to manage your connection");
+   GtkWidget *hint = gtk_label_new("Select a resource to manage your connection");
    gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(hint), 36);
    gtk_container_add(GTK_CONTAINER(toolbar), hint);

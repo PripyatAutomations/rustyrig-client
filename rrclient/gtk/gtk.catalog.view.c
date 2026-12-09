@@ -3,6 +3,7 @@
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 /* Catalog tree view, filters, renderers and styling (GTK owner thread). */
 #include <rrclient/connection.state.h>
+#include <rrclient/database.h>
 #include "gtk.catalog.internal.h"
 #include "gtk.tree-style.h"
 #include "gtk.serial.h"
@@ -416,21 +417,6 @@ static gboolean resource_self_matches(GtkTreeModel *model, GtkTreeIter *iter) {
    return match;
 }
 
-static gboolean resource_search_subtree(GtkTreeModel *model, GtkTreeIter *iter) {
-   if (resource_self_matches(model, iter)) {
-      return TRUE;
-   }
-   GtkTreeIter child;
-
-   for (gboolean more = gtk_tree_model_iter_children(model, &child, iter); more; more = gtk_tree_model_iter_next(model, &child)) {
-      if (resource_search_subtree(model, &child)) {
-         return TRUE;
-      }
-   }
-
-   return FALSE;
-}
-
 void resource_search_changed(GtkEditable *entry, gpointer unused) {
    (void)entry;
    (void)unused;
@@ -467,70 +453,107 @@ static gboolean resource_hidden_source_performance(GtkTreeModel *model, GtkTreeI
    return FALSE;
 }
 
+/* The menu and classifier share one registry. Unrecognized/plugin types
+ * belong to Other, not to an implicitly enabled catch-all. */
+const resource_type_choice_t resource_type_choices[] = {
+   {"site", "Sites", TRUE}, {"server", "Servers", TRUE},
+   {"rig", "Rigs", TRUE}, {"vfo", "VFOs", TRUE}, {"room", "Rooms", TRUE},
+   {"irc-channel", "IRC channels", TRUE}, {"media", "Media", TRUE},
+   {"gps", "GPS", TRUE}, {"control", "Controls", TRUE}, {"serial", "Serial / CAT", TRUE},
+   {"file", "Files / shares", TRUE}, {"bridge", "Bridges", TRUE},
+   {"local", "Local resources", TRUE}, {"local-port", "Local ports", TRUE},
+   {"network-service", "Network services", TRUE}, {"device", "Devices", TRUE},
+   {"sdr-device", "SDR hardware", TRUE}, {"attachment", "Attachments", TRUE},
+   {"audio-routing", "Audio routing / graphs", FALSE},
+   {"audio-card", "Sound cards", FALSE}, {"audio-source", "Audio inputs", FALSE},
+   {"audio-sink", "Audio outputs", FALSE}, {"rig-menu", "Rig menu items", FALSE},
+   {"performance", "Statistics / performance", FALSE},
+   {"users", "User directory", FALSE}, {"configuration", "Internal configuration", FALSE},
+   {"other", "Other resource types", FALSE}, {NULL, NULL, FALSE}
+};
+
+gboolean resource_type_pref_get(const char *type, gboolean default_visible) {
+   char *key = g_strdup_printf("ui.explorer.show.%s", type);
+   char *value = rrclient_database_setting_get(key);
+   gboolean visible = value ? !strcmp(value, "true") : default_visible;
+   g_free(value);
+   g_free(key);
+   return visible;
+}
+
+static void resource_type_pref_save(const char *type, gboolean visible) {
+   char *key = g_strdup_printf("ui.explorer.show.%s", type);
+   if (!rrclient_database_setting_set(key, visible ? "true" : "false")) {
+      g_warning("Explorer: unable to persist visibility setting %s", key);
+   }
+   g_free(key);
+}
+
+/* Synthetic groups never match independently; a group exists in the
+ * visible tree only when at least one child is visible. */
+static const char *resource_kind_category(const char *kind) {
+   if (!kind || !*kind || !strcmp(kind, "group") || !strcmp(kind, "rig-menu-group")) {
+      return NULL;
+   }
+   if (!strcmp(kind, "rig-control")) return "control";
+   if (!strcmp(kind, "cat") || !strcmp(kind, "serial-folder")) return "serial";
+   if (!strcmp(kind, "share")) return "file";
+   if (!strcmp(kind, "rig-menu-item")) return "rig-menu";
+   if (!strcmp(kind, "performance-stat") || !strcmp(kind, "health-event")) return "performance";
+   if (!strcmp(kind, "user-directory") || !strcmp(kind, "user")) return "users";
+   if (g_str_has_prefix(kind, "audio-graph") || g_str_has_prefix(kind, "audio-routing") ||
+       g_str_has_prefix(kind, "audio-block") || g_str_has_prefix(kind, "audio-wire") ||
+       g_str_has_prefix(kind, "audio-route") || g_str_has_prefix(kind, "audio-pin") ||
+       g_str_has_prefix(kind, "audio-port")) return "audio-routing";
+   if (g_str_has_prefix(kind, "server-config") || g_str_has_prefix(kind, "config-") ||
+       !strcmp(kind, "config")) return "configuration";
+   for (const resource_type_choice_t *choice = resource_type_choices; choice->type; ++choice) {
+      if (!strcmp(choice->type, kind)) {
+         return choice->type;
+      }
+   }
+   return "other";
+}
+
+static gboolean resource_advanced_category(const char *category) {
+   if (!category) {
+      return FALSE;
+   }
+   for (const resource_type_choice_t *choice = resource_type_choices; choice->type; ++choice) {
+      if (!strcmp(category, choice->type)) {
+         return !choice->default_visible;
+      }
+   }
+   return FALSE;
+}
+
 static gboolean resource_type_match(GtkTreeModel *model, GtkTreeIter *iter) {
    if (resource_hidden_source_performance(model, iter)) {
       return FALSE;
    }
    char *kind = NULL;
    gtk_tree_model_get(model, iter, KIND, &kind, -1);
-
-   if (!g_strcmp0(kind, "domain") || !g_strcmp0(kind, "irc-servers") || !g_strcmp0(kind, "cluster-health") || !g_strcmp0(kind, "cluster-node") ||
-       !g_strcmp0(kind, "health-event")) {
-      g_free(kind);
-
-      return resource_search_subtree(model, iter);
-   }
-   gboolean match = g_hash_table_contains(browser->enabled_kinds, !g_strcmp0(kind, "rig-control")     ? "control"
-                                                                  : !g_strcmp0(kind, "serial-folder") ? "serial"
-                                                                  : kind                              ? kind
-                                                                                                      : "");
-
-   if (!match && !g_hash_table_contains(browser->enabled_kinds, "other")) {
-      /* Unknown types belong to the optional Other bucket. */
-      static const char *known[] = {
-         "local", "local-port",  "device",          "attachment", "server",     "cluster-health", "cluster-node",  "site", "rig",   "vfo",
-         "room",  "irc-channel", "media",           "gps",        "control",    "serial",         "serial-folder", "file", "share", "bridge",
-         "group", "rig-control", "network-service", "sdr-device", "audio-card", "audio-source",   "audio-sink"};
-      gboolean known_kind = FALSE;
-
-      for (unsigned i = 0; i < G_N_ELEMENTS(known); i++) {
-         if (!g_strcmp0(kind, known[i])) {
-            known_kind = TRUE;
-            break;
-         }
-      }
-
-      if (!known_kind) {
-         match = FALSE;
-      }
-   } else if (!match && g_hash_table_contains(browser->enabled_kinds, "other")) {
-      static const char *known[] = {"local",       "local-port",      "device",     "attachment", "server",       "site",          "rig",  "vfo",   "room",
-                                    "irc-channel", "media",           "gps",        "control",    "serial",       "serial-folder", "file", "share", "bridge",
-                                    "group",       "network-service", "sdr-device", "audio-card", "audio-source", "audio-sink"};
-      gboolean known_kind = FALSE;
-
-      for (unsigned i = 0; i < G_N_ELEMENTS(known); i++) {
-         if (!g_strcmp0(kind, known[i])) {
-            known_kind = TRUE;
-            break;
-         }
-      }
-
-      match = !known_kind;
-   }
+   gboolean structural = !g_strcmp0(kind, "domain") || !g_strcmp0(kind, "irc-servers") ||
+      !g_strcmp0(kind, "cluster-health") || !g_strcmp0(kind, "cluster-node");
+   const char *category = structural ? NULL : resource_kind_category(kind);
+   gboolean enabled = category && g_hash_table_contains(browser->enabled_kinds, category);
+   /* Advanced roots own their whole subtree. A media/control child in a
+    * hidden audio graph must not accidentally reveal the graph. */
+   gboolean blocked = category && resource_advanced_category(category) && !enabled;
    g_free(kind);
-
-   if (match && resource_search_subtree(model, iter)) {
+   if (blocked) {
+      return FALSE;
+   }
+   if ((structural || enabled) && resource_self_matches(model, iter)) {
       return TRUE;
    }
    GtkTreeIter child;
-
-   for (gboolean more = gtk_tree_model_iter_children(model, &child, iter); more; more = gtk_tree_model_iter_next(model, &child)) {
+   for (gboolean more = gtk_tree_model_iter_children(model, &child, iter); more;
+        more = gtk_tree_model_iter_next(model, &child)) {
       if (resource_type_match(model, &child)) {
          return TRUE;
       }
    }
-
    return FALSE;
 }
 
@@ -566,19 +589,19 @@ void resource_type_toggle_all(GtkToggleButton *item, gpointer unused) {
    if (!browser || browser->type_bulk_update) {
       return;
    }
-   gboolean select_all = g_hash_table_size(browser->enabled_kinds) == 0;
+   gboolean select_all = g_hash_table_size(browser->enabled_kinds) != browser->type_checks->len;
    browser->type_bulk_update = TRUE;
    g_hash_table_remove_all(browser->enabled_kinds);
 
    for (guint i = 0; i < browser->type_checks->len; i++) {
       GtkToggleButton *check = GTK_TOGGLE_BUTTON(g_ptr_array_index(browser->type_checks, i));
 
-      if (select_all) {
-         const char *kind = g_object_get_data(G_OBJECT(check), "rr-kind");
-
-         if (kind) {
+      const char *kind = g_object_get_data(G_OBJECT(check), "rr-kind");
+      if (kind) {
+         if (select_all) {
             g_hash_table_add(browser->enabled_kinds, g_strdup(kind));
          }
+         resource_type_pref_save(kind, select_all);
       }
       gtk_toggle_button_set_active(check, select_all);
    }
@@ -606,10 +629,35 @@ void resource_type_changed(GtkToggleButton *item, gpointer data) {
    } else {
       g_hash_table_remove(browser->enabled_kinds, type);
    }
+   resource_type_pref_save(type, gtk_toggle_button_get_active(item));
    resource_type_sync_all();
    gtk_tree_model_filter_refilter(browser->filter);
    resource_zebra_invalidate();
    gtk_widget_queue_draw(browser->tree);
+}
+
+void resource_type_defaults(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   if (!browser || !browser->filter) {
+      return;
+   }
+   browser->type_bulk_update = TRUE;
+   g_hash_table_remove_all(browser->enabled_kinds);
+   for (guint i = 0; i < browser->type_checks->len; ++i) {
+      GtkToggleButton *check = GTK_TOGGLE_BUTTON(g_ptr_array_index(browser->type_checks, i));
+      const char *kind = g_object_get_data(G_OBJECT(check), "rr-kind");
+      gboolean visible = resource_type_choices[i].default_visible;
+      if (visible) {
+         g_hash_table_add(browser->enabled_kinds, g_strdup(kind));
+      }
+      gtk_toggle_button_set_active(check, visible);
+      resource_type_pref_save(kind, visible);
+   }
+   browser->type_bulk_update = FALSE;
+   resource_type_sync_all();
+   gtk_tree_model_filter_refilter(browser->filter);
+   resource_zebra_invalidate();
 }
 
 /* Resource icons are presentation-only; names and IDs remain unchanged. */

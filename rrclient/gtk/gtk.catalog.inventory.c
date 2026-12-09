@@ -222,6 +222,7 @@ void resource_render_row(resource_branch *branch, const char *text, gboolean dir
                            : !strcmp(kind, "room")                                                                                  ? "Rooms"
                            : (!strcmp(kind, "control") || !strcmp(kind, "rig-control"))                                             ? "Controls"
                            : !strcmp(kind, "serial")                                                                                ? "Serial Ports"
+                           : !strcmp(kind, "audio-graph") ? "Audio Routing"
                            : !strcmp(kind, "sdr-device")                                                                            ? "SDR Devices"
                            : (!strcmp(kind, "audio-card") || !strcmp(kind, "audio-source") || !strcmp(kind, "audio-sink"))          ? "Audio Devices"
                            : (!strcmp(parent_kind ? parent_kind : "", "site") || !strcmp(parent_kind ? parent_kind : "", "server")) ? "Shares"
