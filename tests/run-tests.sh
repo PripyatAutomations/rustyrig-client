@@ -106,7 +106,7 @@ run_dir() {
 run_suite() {
   local suite="$1"
   case "$suite" in
-    libfwdspmgr) run_dir "$suite" libfwdspmgr/tests ;;
+    libfwdspmgr) echo 'DSP manager tests belong to librustyrig' >&2; return 1 ;;
     rrbridge)    run_dir "$suite" rrbridge/tests ;;
     fwdsp)       run_dir "$suite" fwdsp/tests ;;
     librrprotocol) run_dir "$suite" librrprotocol/tests ;;
@@ -132,7 +132,7 @@ run_suite() {
 }
 
 if [ "$#" -eq 0 ]; then
-  SUITES="selftest packaging rrclient libfwdspmgr"
+  SUITES="selftest packaging rrclient"
 else
   SUITES="$*"
 fi

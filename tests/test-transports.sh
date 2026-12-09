@@ -73,7 +73,7 @@ run_profile() {
       # transport tests. Application binaries and their generated headers
       # remain isolated inside the selected RustyRig worktree.
       make PROFILE="$profile" \
-         TEST_SUITES="selftest packaging rrclient libfwdspmgr" test
+         TEST_SUITES="selftest packaging rrclient" test
    )
 }
 status=0
