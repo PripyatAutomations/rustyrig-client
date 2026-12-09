@@ -1524,6 +1524,7 @@ static void routing_logic_page_fill(uint32_t select_id) {
    g_free(pages);
    routing_logic_pages_filling = FALSE;
 }
+static void routing_schematic_page_invalidated(void);
 static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    (void)unused;
    if (routing_logic_pages_filling) {
@@ -1560,6 +1561,7 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    if (graph_canvas) {
       graph_canvas_update_size();
    }
+   routing_schematic_page_invalidated();
 }
 /* Page presentation is local, never part of the DSP or control topology. */
 static char *routing_page_background_key(uint32_t page) {
@@ -5684,6 +5686,14 @@ static GtkWidget *routing_view_stack;
 static gboolean routing_inline_selected;
 static gboolean routing_schematic_floating_requested;
 static gboolean routing_schematic_pending_inline;
+static void routing_schematic_page_invalidated(void) {
+   if (!routing_inline_selected) return;
+   /* The canvas must be paintable to construct the next immutable snapshot. */
+   if (routing_view_stack)
+      gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
+   routing_schematic_requested=TRUE;
+   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
 static rrui_schematic_viewer_t *routing_schematic_pending;
 static guint routing_schematic_idle_source;
 static bool routing_grid_read(void *user) {
@@ -5722,8 +5732,14 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
    if (choice<0) return;
    if (choice==2) {
       routing_inline_selected=TRUE;
-      routing_schematic_requested=TRUE;
-      if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+      char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
+      rrui_schematic_viewer_t *viewer=routing_schematic_inline?
+         g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL;
+      if (viewer && !g_strcmp0(viewer->scope,scope) && routing_view_stack)
+         gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
+      else
+         routing_schematic_page_invalidated();
+      g_free(scope);
       return;
    }
    routing_inline_selected=FALSE;
@@ -5752,6 +5768,10 @@ static gboolean routing_schematic_present_idle(gpointer user) {
    }
    GtkWidget *parent=gtk_widget_get_toplevel(graph_canvas);
    if (routing_schematic_pending_inline && routing_view_stack) {
+      if (!routing_inline_selected) {
+         rrui_schematic_viewer_free(pending);
+         return G_SOURCE_REMOVE;
+      }
       if (routing_schematic_inline) gtk_widget_destroy(routing_schematic_inline);
       routing_schematic_inline=rrui_gtk_schematic_viewer_widget_from_snapshot(
          pending,graph_snap_enabled);
