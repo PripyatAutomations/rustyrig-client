@@ -47,6 +47,17 @@ int main(void) {
    assert(a_stats.shared_fir_batches == 5);
    assert(b_stats.shared_fir_reuses == 5);
    assert(c_stats.shared_fir_reuses == 0);
+   /* A burst beyond the 240ms queue ceiling resets every subscriber,
+    * not just the FIR leader, and still performs only one 48k conversion. */
+   int16_t burst[6000];
+   for (size_t i = 0; i < 6000; i++)
+      burst[i] = (int16_t)(4000 * sin(2. * 3.141592653589793 * i / 61.));
+   assert(rr_audio_engine_push_pcm_fanout(targets, 3, "test.source", burst, 6000) == 3);
+   assert(rr_audio_engine_pending(a, "test.source") ==
+          rr_audio_engine_pending(b, "test.source"));
+   rr_audio_engine_stats(a, &a_stats, false);
+   rr_audio_engine_stats(b, &b_stats, false);
+   assert(a_stats.shared_fir_batches == 6 && b_stats.shared_fir_reuses == 6);
    /* Removing one consumer must not delete or change the other. */
    rr_audio_engine_remove_stream(a, "test.source");
    rr_audio_engine_t *remaining[] = {b, c};
