@@ -12,6 +12,7 @@
 #include <librustyui/gtk.patchbay.wire-info.h>
 #include <librustyui/gtk.patchbay.controls.h>
 #include <librustyui/gtk.schematic.viewer.h>
+#include <librustyui/gtk.schematic.storage.h>
 #include <librustyaxe/config.h>
 #include <librustyaxe/logger.h>
 #include <librustyscript/signal.gate.h>
@@ -3374,68 +3375,18 @@ static void server_grid_write(bool visible,void *user) {
    rrclient_database_setting_set("server.audio.show-grid",visible?"true":"false");
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
 }
-static char *server_schematic_key(const char *scope,const char *id) {
-   char *joined=g_strdup_printf("%s/%s",scope,id);
-   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,joined,-1);
-   char *key=g_strdup_printf("ui.schematic.layout.%s",hash);
-   g_free(joined);g_free(hash);
-   return key;
-}
-static bool server_schematic_load(const char *scope,const char *id,double *x,double *y,void *user) {
+static char *server_schematic_db_get(const char *key,void *user) {
    (void)user;
-   char *key=server_schematic_key(scope,id);
-   char *value=rrclient_database_setting_get(key);
-   g_free(key);
-   bool ok=false;
-   if (value) {
-      char *end=NULL;
-      double a=g_ascii_strtod(value,&end);
-      if (end!=value && *end==',') {
-         char *start=end+1;
-         double b=g_ascii_strtod(start,&end);
-         if (end!=start && !*end && isfinite(a) && isfinite(b) && a>=0. && b>=0. && a<=100000. && b<=100000.) {
-            *x=a;*y=b;ok=true;
-         }
-      }
-      g_free(value);
-   }
-   return ok;
+   return rrclient_database_setting_get(key);
 }
-static void server_schematic_save(const char *scope,const char *id,double x,double y,void *user) {
+static void server_schematic_db_set(const char *key,const char *value,void *user) {
    (void)user;
-   char *key=server_schematic_key(scope,id);
-   char a[G_ASCII_DTOSTR_BUF_SIZE],b[G_ASCII_DTOSTR_BUF_SIZE];
-   g_ascii_dtostr(a,sizeof(a),x);g_ascii_dtostr(b,sizeof(b),y);
-   char *value=g_strdup_printf("%s,%s",a,b);
    rrclient_database_setting_set(key,value);
-   g_free(value);g_free(key);
 }
-/* Presentation rotation is scoped exactly like schematic x/y and never
- * modifies the underlying server/client audio block properties. */
-static char *server_schematic_rotation_key(const char *scope,const char *id) {
-   char *base=server_schematic_key(scope,id);
-   char *key=g_strconcat(base,".rotation",NULL);
-   g_free(base);
-   return key;
-}
-static unsigned server_schematic_rotation_load(const char *scope,const char *id,void *user) {
-   (void)user;
-   char *key=server_schematic_rotation_key(scope,id);
-   char *value=rrclient_database_setting_get(key);
-   g_free(key);
-   unsigned turns=0;
-   if (value && value[0]>='0' && value[0]<='3' && !value[1])
-      turns=(unsigned)(value[0]-'0');
-   g_free(value);
-   return turns;
-}
-static void server_schematic_rotation_save(const char *scope,const char *id,unsigned turns,void *user) {
-   (void)user;
-   char *key=server_schematic_rotation_key(scope,id);
-   char value[2]={(char)('0'+turns%4),0};
-   rrclient_database_setting_set(key,value);
-   g_free(key);
-}
+static const rrui_schematic_storage_t server_schematic_store = {
+   .get=server_schematic_db_get,
+   .set=server_schematic_db_set
+};
 static void server_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    server_schematic_requested=TRUE;
@@ -3479,7 +3430,7 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       if (server_schematic_window) {
          rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
          if (viewer && !g_strcmp0(viewer->scope,scope)) {
-            if (rrui_schematic_viewer_refresh(viewer,graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,server_schematic_load,server_schematic_rotation_load))
+            if (rrui_schematic_viewer_refresh(viewer,graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,rrui_schematic_storage_load,rrui_schematic_storage_rotation_load))
                gtk_window_present(GTK_WINDOW(server_schematic_window));
          } else {
             gtk_widget_destroy(server_schematic_window);
@@ -3488,8 +3439,9 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       if (!server_schematic_window) {
          server_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
          graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,audio_snap_enabled,
-         server_schematic_load,server_schematic_save,
-         server_schematic_rotation_load,server_schematic_rotation_save,NULL);
+         rrui_schematic_storage_load,rrui_schematic_storage_save,
+         rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
+         (void *)&server_schematic_store);
          if (server_schematic_window)
             g_object_add_weak_pointer(G_OBJECT(server_schematic_window),
                (gpointer *)&server_schematic_window);

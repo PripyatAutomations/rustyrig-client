@@ -22,6 +22,7 @@
 #include <librustyui/gtk.patchbay.page.h>
 #include <librustyui/gtk.patchbay.controls.h>
 #include <librustyui/gtk.schematic.viewer.h>
+#include <librustyui/gtk.schematic.storage.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
 #include <librustyscript/signal.gate.h>
 #include <librustyaxe/event-bus.h>
@@ -5695,68 +5696,18 @@ static void routing_grid_write(bool visible,void *user) {
    rrclient_database_setting_set("audio.graph.show-grid",visible?"true":"false");
    if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
-static char *routing_schematic_key(const char *scope,const char *id) {
-   char *joined=g_strdup_printf("%s/%s",scope,id);
-   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,joined,-1);
-   char *key=g_strdup_printf("ui.schematic.layout.%s",hash);
-   g_free(joined);g_free(hash);
-   return key;
-}
-static bool routing_schematic_load(const char *scope,const char *id,double *x,double *y,void *user) {
+static char *routing_schematic_db_get(const char *key,void *user) {
    (void)user;
-   char *key=routing_schematic_key(scope,id);
-   char *value=rrclient_database_setting_get(key);
-   g_free(key);
-   bool ok=false;
-   if (value) {
-      char *end=NULL;
-      double a=g_ascii_strtod(value,&end);
-      if (end!=value && *end==',') {
-         char *start=end+1;
-         double b=g_ascii_strtod(start,&end);
-         if (end!=start && !*end && isfinite(a) && isfinite(b) && a>=0. && b>=0. && a<=100000. && b<=100000.) {
-            *x=a;*y=b;ok=true;
-         }
-      }
-      g_free(value);
-   }
-   return ok;
+   return rrclient_database_setting_get(key);
 }
-static void routing_schematic_save(const char *scope,const char *id,double x,double y,void *user) {
+static void routing_schematic_db_set(const char *key,const char *value,void *user) {
    (void)user;
-   char *key=routing_schematic_key(scope,id);
-   char a[G_ASCII_DTOSTR_BUF_SIZE],b[G_ASCII_DTOSTR_BUF_SIZE];
-   g_ascii_dtostr(a,sizeof(a),x);g_ascii_dtostr(b,sizeof(b),y);
-   char *value=g_strdup_printf("%s,%s",a,b);
    rrclient_database_setting_set(key,value);
-   g_free(value);g_free(key);
 }
-/* Presentation rotation is scoped exactly like schematic x/y and never
- * modifies the underlying server/client audio block properties. */
-static char *routing_schematic_rotation_key(const char *scope,const char *id) {
-   char *base=routing_schematic_key(scope,id);
-   char *key=g_strconcat(base,".rotation",NULL);
-   g_free(base);
-   return key;
-}
-static unsigned routing_schematic_rotation_load(const char *scope,const char *id,void *user) {
-   (void)user;
-   char *key=routing_schematic_rotation_key(scope,id);
-   char *value=rrclient_database_setting_get(key);
-   g_free(key);
-   unsigned turns=0;
-   if (value && value[0]>='0' && value[0]<='3' && !value[1])
-      turns=(unsigned)(value[0]-'0');
-   g_free(value);
-   return turns;
-}
-static void routing_schematic_rotation_save(const char *scope,const char *id,unsigned turns,void *user) {
-   (void)user;
-   char *key=routing_schematic_rotation_key(scope,id);
-   char value[2]={(char)('0'+turns%4),0};
-   rrclient_database_setting_set(key,value);
-   g_free(key);
-}
+static const rrui_schematic_storage_t routing_schematic_store = {
+   .get=routing_schematic_db_get,
+   .set=routing_schematic_db_set
+};
 static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
@@ -6250,7 +6201,7 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       if (routing_schematic_window) {
          rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer");
          if (viewer && !g_strcmp0(viewer->scope,scope)) {
-            if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,routing_schematic_load,routing_schematic_rotation_load))
+            if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,rrui_schematic_storage_load,rrui_schematic_storage_rotation_load))
                gtk_window_present(GTK_WINDOW(routing_schematic_window));
          } else {
             gtk_widget_destroy(routing_schematic_window);
@@ -6259,8 +6210,9 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       if (!routing_schematic_window) {
          routing_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
          all,ids,total,combined,edge_count+wires,graph_snap_enabled,
-         routing_schematic_load,routing_schematic_save,
-         routing_schematic_rotation_load,routing_schematic_rotation_save,NULL);
+         rrui_schematic_storage_load,rrui_schematic_storage_save,
+         rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
+         (void *)&routing_schematic_store);
          if (routing_schematic_window)
             g_object_add_weak_pointer(G_OBJECT(routing_schematic_window),
                (gpointer *)&routing_schematic_window);
