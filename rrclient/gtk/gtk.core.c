@@ -1495,7 +1495,14 @@ static bool frontend_gtk_init(int *argc, char ***argv) {
    frontend_gtk_owner = g_thread_self();
    frontend_gtk_assert_owner();
    g_log("RustyRig-GTK", G_LOG_LEVEL_MESSAGE, "GTK initialization tid=%p default-context=%p", (void *)frontend_gtk_owner, (void *)g_main_context_default());
-   gtk_init(argc, argv);
+   if (!gtk_init_check(argc, argv)) {
+      g_log("RustyRig-GTK",G_LOG_LEVEL_WARNING,
+         "GTK cannot open a display (DISPLAY=%s, WAYLAND_DISPLAY=%s); "
+         "returning control to the TUI frontend",
+         g_getenv("DISPLAY")?g_getenv("DISPLAY"):"(unset)",
+         g_getenv("WAYLAND_DISPLAY")?g_getenv("WAYLAND_DISPLAY"):"(unset)");
+      return true; /* The host's failed-init path unloads the module. */
+   }
    frontend_gtk_event_context = g_main_context_ref_thread_default();
 
    if (!event_domain_register("gtk", frontend_gtk_dispatch_event, frontend_gtk_event_context)) {

@@ -1,0 +1,57 @@
+name: TUI and GTK frontend integration
+on:
+  push:
+    branches:
+      - 'fix/tui-escape-*'
+    paths:
+      - '.github/workflows/tui-frontend-integration.yml'
+      - 'rrclient/**'
+      - 'doc/client-modules.md'
+      - 'CHANGELOG'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: frontend-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    container: debian:testing
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      DEB_BUILD_OPTIONS: parallel=2
+      RRPK_SOURCES_UPDATED: '1'
+      WITH_SSTV: 'no'
+    steps:
+      - name: Install build bootstrap
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils
+          printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
+      - uses: actions/checkout@v4
+        with:
+          path: client-under-test
+          persist-credentials: false
+      - name: Fetch coordinated dependencies and patched RustyUI
+        run: |
+          git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
+          cd rrpk
+          ./tools/update-all.sh --with-client -j2
+          rm -rf src/rustyrig-client
+          cp -a ../client-under-test src/rustyrig-client
+          git -C src/librustyaxe fetch --depth 1 origin fix/tui-ctrl-c-confirm-dispatch-20261209
+          git -C src/librustyaxe checkout --detach FETCH_HEAD
+          echo "Client: $(git -C src/rustyrig-client rev-parse HEAD)"
+          echo "RustyUI: $(git -C src/librustyaxe rev-parse HEAD)"
+      - name: Install package dependencies
+        run: cd rrpk && ./install-deps.sh --with-client -j2
+      - name: Build client and GTK module
+        run: cd rrpk && ./packaging/build-debs.sh --with-client -j2
+      - name: Verify packaged GTK plugin
+        run: |
+          find rrpk/deb -name 'rustyrig-client-gtk*.deb' -print -quit | grep -q .
+          for file in rrpk/deb/rustyrig-client*.deb; do
+            dpkg-deb --info "$file" >/dev/null
+          done
+          dpkg-parsechangelog -l client-under-test/CHANGELOG --all >/dev/null

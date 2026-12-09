@@ -22,6 +22,23 @@ passed to the module (empty is fine). Multiple modules may be listed, one
 per line. Run with -T (or remove the [modules] section) for the headless
 TUI client; -T never loads a module.
 
+Installing rustyrig-client-gtk does not enable GTK when a previously saved
+configuration omits its [modules] entry. The startup log now reports which
+frontend was selected, its resolved .so path, file readability, and the
+DISPLAY / WAYLAND_DISPLAY environment. Check both the installed config and
+saved config overrides. A failed dlopen or GTK initialization falls back to
+TUI; the preceding module/core log messages identify that failure.
+
+Quick checks on a Debian client:
+
+    dpkg -L rustyrig-client-gtk | grep rrclient-gtk.so
+    ldd /usr/lib/rustyrig/modules/rrclient/rrclient-gtk.so
+    grep -A5 '^\\[modules\\]' /etc/rustyrig/rrclient.cfg
+    grep -Ei 'frontend|rrclient-gtk|module.*fail' ~/rrclient.log | tail -30
+
+The TUI server picker closes with Escape. Ctrl+C opens a confirmation
+screen; Y exits, while N, Enter, or Escape cancels.
+
 Distro packages split this: rustyrig-client is the headless core;
 rustyrig-client-gtk installs the module into /usr/lib/rustyrig/modules/rrclient and
 is the only package depending on GTK.

@@ -741,7 +741,7 @@ static void routing_rackbay_updated(const char *event, const char *data, rrconn_
    }
 }
 
-static void routing_rackbay_changed(GtkToggleButton *button, gpointer unused);
+
 static void routing_rackbay_apply(gboolean enabled, gboolean persist);
 
 static GtkWidget *audio_tabs, *pipeline_editor_widget;
@@ -1524,6 +1524,7 @@ static void routing_logic_page_fill(uint32_t select_id) {
    g_free(pages);
    routing_logic_pages_filling = FALSE;
 }
+static void routing_schematic_page_invalidated(void);
 static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    (void)unused;
    if (routing_logic_pages_filling) {
@@ -1560,6 +1561,7 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    if (graph_canvas) {
       graph_canvas_update_size();
    }
+   routing_schematic_page_invalidated();
 }
 /* Page presentation is local, never part of the DSP or control topology. */
 static char *routing_page_background_key(uint32_t page) {
@@ -2936,10 +2938,6 @@ static void routing_rackbay_apply(gboolean enabled, gboolean persist) {
    if (graph_canvas) {
       gtk_widget_queue_draw(graph_canvas);
    }
-}
-static void routing_rackbay_changed(GtkToggleButton *button, gpointer unused) {
-   (void)unused;
-   routing_rackbay_apply(gtk_toggle_button_get_active(button), TRUE);
 }
 static double routing_node_x(const rr_ag_view_node_t *node) {
    routing_position_t *pos = routing_position(node->id);
@@ -5679,8 +5677,35 @@ static void routing_rackbay_rails(cairo_t *cr, guint ignored) {
 }
 static gboolean routing_grid_loaded, routing_grid_visible, routing_schematic_requested;
 static GtkWidget *routing_schematic_window;
+static GtkWidget *routing_schematic_inline;
+static GtkWidget *routing_view_stack;
+static gboolean routing_inline_selected;
+static gboolean routing_schematic_floating_requested;
+static gboolean routing_schematic_pending_inline;
+static guint routing_schematic_refresh_source;
+static void routing_schematic_refresh_schedule(void);
+static void routing_schematic_page_invalidated(void) {
+   if (!routing_inline_selected) return;
+   routing_schematic_requested=TRUE;
+   routing_schematic_refresh_schedule();
+}
 static rrui_schematic_viewer_t *routing_schematic_pending;
 static guint routing_schematic_idle_source;
+static void routing_schematic_stack_destroy(GtkWidget *widget,gpointer unused) {
+   (void)widget;(void)unused;
+   if (routing_schematic_refresh_source) {
+      g_source_remove(routing_schematic_refresh_source);
+      routing_schematic_refresh_source=0;
+   }
+   if (routing_schematic_idle_source) {
+      g_source_remove(routing_schematic_idle_source);
+      routing_schematic_idle_source=0;
+   }
+   g_clear_pointer(&routing_schematic_pending,rrui_schematic_viewer_free);
+   routing_schematic_requested=FALSE;
+   routing_schematic_floating_requested=FALSE;
+   routing_inline_selected=FALSE;
+}
 static bool routing_grid_read(void *user) {
    (void)user;
    if (!routing_grid_loaded) {
@@ -5710,10 +5735,33 @@ static const rrui_schematic_storage_t routing_schematic_store = {
    .get=routing_schematic_db_get,
    .set=routing_schematic_db_set
 };
+/* The view selector changes presentation only, never the executable graph. */
+static void routing_view_changed(GtkComboBox *combo,gpointer user) {
+   (void)user;
+   gint choice=gtk_combo_box_get_active(combo);
+   if (choice<0) return;
+   if (choice==2) {
+      routing_inline_selected=TRUE;
+      char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
+      rrui_schematic_viewer_t *viewer=routing_schematic_inline?
+         g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL;
+      if (viewer && !g_strcmp0(viewer->scope,scope) && routing_view_stack)
+         gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
+      else
+         routing_schematic_page_invalidated();
+      g_free(scope);
+      return;
+   }
+   routing_inline_selected=FALSE;
+   routing_rackbay_apply(choice==1,TRUE);
+   if (routing_view_stack)
+      gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
+}
 static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
-   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   routing_schematic_floating_requested=TRUE;
+   routing_schematic_refresh_schedule();
 }
 /* The graph nodes are built in the paint path. Copy their stable,
  * presenter-only snapshot now, but create the GTK window on an idle source
@@ -5729,6 +5777,24 @@ static gboolean routing_schematic_present_idle(gpointer user) {
       return G_SOURCE_REMOVE;
    }
    GtkWidget *parent=gtk_widget_get_toplevel(graph_canvas);
+   if (routing_schematic_pending_inline && routing_view_stack) {
+      if (!routing_inline_selected) {
+         rrui_schematic_viewer_free(pending);
+         return G_SOURCE_REMOVE;
+      }
+      if (routing_schematic_inline) gtk_widget_destroy(routing_schematic_inline);
+      routing_schematic_inline=rrui_gtk_schematic_viewer_widget_from_snapshot(
+         pending,graph_snap_enabled);
+      if (routing_schematic_inline) {
+         gtk_stack_add_named(GTK_STACK(routing_view_stack),routing_schematic_inline,"schematic");
+         g_object_add_weak_pointer(G_OBJECT(routing_schematic_inline),
+            (gpointer *)&routing_schematic_inline);
+         gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
+      } else {
+         rrui_schematic_viewer_free(pending);
+      }
+      return G_SOURCE_REMOVE;
+   }
    routing_schematic_window=rrui_gtk_schematic_viewer_window_from_snapshot(
       GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,pending,graph_snap_enabled);
    if (routing_schematic_window)
@@ -5736,9 +5802,50 @@ static gboolean routing_schematic_present_idle(gpointer user) {
          (gpointer *)&routing_schematic_window);
    else
       rrui_schematic_viewer_free(pending);
+   if (routing_inline_selected && routing_view_stack && routing_schematic_inline)
+      gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
    return G_SOURCE_REMOVE;
 }
-static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
+/* Shared graph projection: can run from a GTK draw or a coalesced,
+ * offscreen schematic refresh. The latter does not require the Patchbay
+ * to be mapped while the inline viewer is visible. */
+static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
+   gpointer unused, gboolean projection_only);
+/* Reuse the authoritative node/typed-port/trunk projection without
+ * requiring a mapped drawing area. This is intentionally coalesced: the
+ * expensive shared renderer is only run when a graph snapshot changes,
+ * a page changes, or a schematic is explicitly requested. */
+static gboolean routing_schematic_refresh_idle(gpointer unused) {
+   (void)unused;
+   if (!graph_canvas || !graph_snapshot) {
+      routing_schematic_refresh_source=0;
+      return G_SOURCE_REMOVE;
+   }
+   rrui_schematic_viewer_t *inline_view=routing_schematic_inline?
+      g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL;
+   rrui_schematic_viewer_t *floating_view=routing_schematic_window?
+      g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer"):NULL;
+   if ((inline_view && inline_view->gesture_active) ||
+       (floating_view && floating_view->gesture_active))
+      return G_SOURCE_CONTINUE;
+   routing_schematic_refresh_source=0;
+   if (!routing_inline_selected && !routing_schematic_floating_requested &&
+       !routing_schematic_window && !routing_schematic_inline)
+      return G_SOURCE_REMOVE;
+
+   /* Projection-only mode creates no Cairo surface and does no painting. */
+   routing_graph_render(graph_canvas,NULL,NULL,TRUE);
+   return G_SOURCE_REMOVE;
+}
+static void routing_schematic_refresh_schedule(void) {
+   if (!graph_canvas || routing_schematic_refresh_source) return;
+   if (!routing_inline_selected && !routing_schematic_floating_requested &&
+       !routing_schematic_window && !routing_schematic_inline) return;
+   routing_schematic_refresh_source=g_timeout_add_full(
+      G_PRIORITY_LOW,50,routing_schematic_refresh_idle,NULL,NULL);
+}
+static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
+   gpointer unused, gboolean projection_only) {
    gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
    (void)widget;
    (void)unused;
@@ -5759,9 +5866,11 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       return FALSE;
    }
    /* A per-page canvas color stays behind every patch, wire and mark. */
-   routing_page_background_draw(cr);
-   /* Flows are background organization, never interactive obstacles. */
-   routing_flows_draw(cr, g);
+   if (!projection_only) {
+      routing_page_background_draw(cr);
+      /* Flows are background organization, never interactive obstacles. */
+      routing_flows_draw(cr,g);
+   }
    rr_gtk_graph_node_t nodes[RR_AUDIO_GRAPH_MAX_NODES] = {{0}};
    rr_gtk_graph_edge_t edges[RR_AUDIO_GRAPH_MAX_LINKS * 2 + RR_AUDIO_GRAPH_MAX_TYPED_WIRES] = {{0}};
    char format_details[RR_AUDIO_GRAPH_MAX_NODES][96] = {{0}};
@@ -5985,6 +6094,8 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       };
    }
 
+   rr_gtk_rack_control_t rack_live[RR_AUDIO_GRAPH_MAX_NODES][24];
+   if (!projection_only) {
    double natural_w, natural_h;
    routing_graph_bounds(&natural_w, &natural_h);
    double available_w = MAX(1, gtk_widget_get_allocated_width(widget));
@@ -6042,7 +6153,6 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
    rr_marks_draw_background(routing_marks, cr);
    /* Copies are per-node: a prefix template can match many independently
     * controlled instances, and their live values must never alias. */
-   rr_gtk_rack_control_t rack_live[RR_AUDIO_GRAPH_MAX_NODES][24];
    if (routing_rackbay_view) {
       if (routing_rackbay_dirty) {
          routing_rackbay_templates_refresh();
@@ -6119,11 +6229,13 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
    rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
+   }
    routing_trunks_ensure();
    /* The trunk circuit is drawn with the same cable compositor as the
     * ordinary graph. Only real local cables appear; the paired A/B
     * connection is implicit and may cross pages. */
    const guint terminal_capacity = routing_trunk_wires ? routing_trunk_wires->len : 0;
+   const char **serial_ids=g_new0(const char *,MAX(1u,terminal_capacity));
    const guint capacity = g->node_count + RRS_PATCH_MAX_NODES + terminal_capacity;
    rr_gtk_graph_node_t *all = g_new0(rr_gtk_graph_node_t, capacity);
    rr_gtk_graph_port_t *ports = g_new0(rr_gtk_graph_port_t, RRS_PATCH_MAX_NODES * RRS_PATCH_MAX_PORTS + terminal_capacity);
@@ -6179,7 +6291,13 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
             host = g->node_count + shown + serial_nodes;
             rr_gtk_graph_port_t *sp = &ports[RRS_PATCH_MAX_NODES * RRS_PATCH_MAX_PORTS + serial_nodes];
             *sp = (rr_gtk_graph_port_t){.name = w->terminal_pin, .signal = RR_GTK_GRAPH_SIGNAL_SERIAL, .output = w->output, .x = w->offset_x, .y = w->offset_y};
-            all[host] = (rr_gtk_graph_node_t){.x = sn->x, .y = sn->y, .ports = sp, .port_count = 1};
+            all[host] = (rr_gtk_graph_node_t){.x = sn->x, .y = sn->y,
+               .title = sn->id, .ports = sp, .port_count = 1};
+            /* This temporary one-port drawing node represents one trunk
+             * connection, not the entire serial device. Give each endpoint
+             * a repeatable identity so multiple wires cannot collide. */
+            serial_ids[serial_nodes]=g_strdup_printf("%s/%s/%s/%u/%u",
+               sn->id,w->trunk,w->pin,(unsigned)w->channel,(unsigned)w->output);
             serial_nodes++;
             serial_terminal = TRUE;
             break;
@@ -6205,20 +6323,24 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
                                  .from_port = w->output ? 0 : pin - 1,
                                  .to_port = w->output ? pin - 1 : 0};
    }
-   if (wires) {
-      rr_gtk_graph_draw_cables(cr, all, g->node_count + shown + serial_nodes, links, wires);
+   if (!projection_only) {
+      if (wires)
+         rr_gtk_graph_draw_cables(cr,all,g->node_count+shown+serial_nodes,links,wires);
+      for (guint i=0;i<shown;i++) {
+         rr_gtk_graph_edge_t no_links={0};
+         rr_gtk_graph_draw_foreground(cr,&all[g->node_count+i],1,&no_links,0);
+      }
    }
-   for (guint i = 0; i < shown; i++) {
-      rr_gtk_graph_edge_t no_links = {0};
-      rr_gtk_graph_draw_foreground(cr, &all[g->node_count + i], 1, &no_links, 0);
-   }
-   if (routing_schematic_requested || routing_schematic_window) {
-      gboolean show_schematic=routing_schematic_requested;
+   if (routing_schematic_requested || routing_schematic_window || routing_schematic_inline) {
+      gboolean open_window=routing_schematic_floating_requested;
       routing_schematic_requested=FALSE;
+      routing_schematic_floating_requested=FALSE;
       guint total=g->node_count+shown+serial_nodes;
       const char **ids=g_new0(const char *,total);
       for (guint i=0;i<g->node_count;i++) ids[i]=g->nodes[i].id;
       for (guint i=0;i<shown;i++) ids[g->node_count+i]=names[i];
+      for (guint i=0;i<serial_nodes;i++)
+         ids[g->node_count+shown+i]=serial_ids[i];
       rr_gtk_graph_edge_t *combined=g_new(rr_gtk_graph_edge_t,edge_count+wires);
       memcpy(combined,edges,edge_count*sizeof(*combined));
       memcpy(combined+edge_count,links,wires*sizeof(*combined));
@@ -6227,13 +6349,21 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
          rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer");
          if (viewer && !g_strcmp0(viewer->scope,scope)) {
             if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,
-                  rrui_schematic_storage_load,rrui_schematic_storage_rotation_load) && show_schematic)
+                  rrui_schematic_storage_load,rrui_schematic_storage_rotation_load) && open_window)
                gtk_window_present(GTK_WINDOW(routing_schematic_window));
-         } else if (show_schematic) {
+         } else if (open_window) {
             gtk_widget_destroy(routing_schematic_window);
          }
       }
-      if (!routing_schematic_window && show_schematic) {
+      rrui_schematic_viewer_t *inline_view=routing_schematic_inline?
+         g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL;
+      if (inline_view && !g_strcmp0(inline_view->scope,scope) && !inline_view->gesture_active)
+         rrui_schematic_viewer_refresh(inline_view,all,ids,total,combined,edge_count+wires,
+            rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
+      gboolean need_inline=routing_inline_selected &&
+         (!inline_view || g_strcmp0(inline_view->scope,scope));
+      if (need_inline || (open_window && !routing_schematic_window)) {
+         routing_schematic_pending_inline=need_inline;
          if (routing_schematic_pending) {
             rrui_schematic_viewer_free(routing_schematic_pending);
             routing_schematic_pending=NULL;
@@ -6256,10 +6386,14 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       g_free(scope);g_free(combined);g_free(ids);
    }
    g_free(links);
+   for (guint i=0;i<serial_nodes;i++)
+      g_free((gpointer)serial_ids[i]);
+   g_free(serial_ids);
    g_free(names);
    g_free(shapes);
    g_free(ports);
    g_free(all);
+   if (projection_only) return FALSE;
    rr_gtk_graph_set_rackbay_style(FALSE);
    GHashTable *effective = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    if (routing_wire_highlights) {
@@ -6541,6 +6675,9 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
    }
 
    return FALSE;
+}
+static gboolean routing_graph_draw(GtkWidget *widget,cairo_t *cr,gpointer unused) {
+   return routing_graph_render(widget,cr,unused,FALSE);
 }
 
 /* Keep dialog presets consistent with the core's validated decoder modes.
@@ -7980,6 +8117,7 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    if (graph_node_drag < 0 && topology_changed && routing_auto_placement_enabled)
       routing_layout_auto(FALSE);
    graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
    graph_profile_update_buttons();
 }
 
@@ -9082,6 +9220,7 @@ static gboolean routing_forget_inactive_block(const char *id) {
    }
    Log(LOG_INFO, "gtk.routing", "Deleted explicitly saved inactive block %s and its visual cables", id);
    graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
    return TRUE;
 }
 static gboolean routing_delete_selected(void) {
@@ -17123,11 +17262,6 @@ void gtk_audio_graph_present(void) {
       gboolean saved_rackbay = rack_saved && !strcmp(rack_saved, "1");
       g_free(rack_saved);
       routing_rackbay_apply(saved_rackbay, FALSE);
-      GtkWidget *rack_toggle = gtk_check_button_new_with_label("Rackbay view?");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(rack_toggle), routing_rackbay_view);
-      gtk_widget_set_tooltip_text(rack_toggle, "Eurorack-inspired view; same live blocks, wires and pin permissions");
-      g_signal_connect(rack_toggle, "toggled", G_CALLBACK(routing_rackbay_changed), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), rack_toggle, FALSE, FALSE, 0);
    GtkWidget *visual_grid=rrui_gtk_patch_grid_control(routing_grid_read,routing_grid_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_box),visual_grid,FALSE,FALSE,0);
    GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
@@ -17212,6 +17346,14 @@ void gtk_audio_graph_present(void) {
       routing_page_view_restore(rr_logic_canvas_get_page());
       routing_logic_page_fill(rr_logic_canvas_get_page());
       g_signal_connect(routing_logic_pages_combo, "changed", G_CALLBACK(routing_logic_page_changed), NULL);
+      GtkWidget *view_selector=gtk_combo_box_text_new();
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
+      gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
+      gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
+      g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),view_selector,-1);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools), routing_logic_pages_combo, -1);
       GtkWidget *new_page = gtk_button_new_with_label("+ Page");
       g_signal_connect(new_page, "clicked", G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(1));
@@ -17233,6 +17375,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data(G_OBJECT(scroller), "rr-scale-exempt", GINT_TO_POINTER(1));
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
       graph_canvas = gtk_drawing_area_new();
+      g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);
       soundboard_trigger_restore();
       gtk_soundboard_restore_enabled();
@@ -17259,7 +17402,15 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_vexpand(scroller, TRUE);
       graph_canvas_update_size();
       gtk_container_add(GTK_CONTAINER(scroller), graph_canvas);
-      gtk_box_pack_start(GTK_BOX(routing_page), scroller, TRUE, TRUE, 0);
+      routing_view_stack=gtk_stack_new();
+      g_signal_connect(routing_view_stack,"destroy",
+         G_CALLBACK(routing_schematic_stack_destroy),NULL);
+      g_object_add_weak_pointer(G_OBJECT(routing_view_stack),
+         (gpointer *)&routing_view_stack);
+      gtk_widget_set_hexpand(routing_view_stack,TRUE);
+      gtk_widget_set_vexpand(routing_view_stack,TRUE);
+      gtk_stack_add_named(GTK_STACK(routing_view_stack),scroller,"graph");
+      gtk_box_pack_start(GTK_BOX(routing_page),routing_view_stack,TRUE,TRUE,0);
       /* Bottom-right, immediately above the tab strip; finger-sized targets. */
       rrui_gtk_patch_zoom_bar_t zoom = rrui_gtk_patch_zoom_bar_new(
           graph_wheel_zoom, G_CALLBACK(routing_zoom_step),
