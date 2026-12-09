@@ -28,6 +28,7 @@
 /* All buttons and RustyScript snapshot requests use this one GTK-thread
  * exporter. A PNG is the displayed pixels, not a reconstructed RF FFT. */
 #define RR_WATERFALL_SNAPSHOT_REQUEST "client.waterfall.snapshot.request"
+static void waterfall_script_enable(void);
 static char *waterfall_safe_field(const char *value) {
    GString *out = g_string_sized_new(48);
    for (const unsigned char *p = (const unsigned char *)(value ? value : ""); *p && out->len < 96; p++) {
@@ -244,6 +245,7 @@ typedef struct {
    unsigned modem_rx_hz, modem_tx_hz;
    GtkWidget *modem_rx_spin, *modem_tx_spin;
 } spectrum_panel_t;
+static GList *af_viewers;
 static double level(float db, double gain_db) {
    /* The FFT normalization uses 8192, half the signed 16-bit full scale. Correct the reference, then show a fixed -90..-30 dBFS window. */
    return CLAMP((db + 30.0 + gain_db) / 60.0, 0.0, 1.0);
@@ -824,6 +826,7 @@ static gboolean update(gpointer data) {
 
 static void destroy_panel(gpointer data) {
    spectrum_panel_t *p = data;
+   af_viewers = g_list_remove(af_viewers, p);
    if (p->fullscreen) {
       gtk_widget_destroy(p->fullscreen);
    }
@@ -1113,6 +1116,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    spectrum_panel_t *p = g_new0(spectrum_panel_t, 1);
    p->server = g_strdup(server ? server : "");
    p->room = g_strdup(room ? room : "");
+   af_viewers = g_list_append(af_viewers, p);
+   waterfall_script_enable();
    /* Like RF: the waterfall owns the entire panel. Controls overlay its
     * surface and do not reserve a separate toolbar row. */
    GtkWidget *overlay = gtk_overlay_new();
@@ -2382,6 +2387,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    p->owner_required = member && *member;
    p->member = g_strdup(member);
    rf_viewers = g_list_append(rf_viewers, p);
+   waterfall_script_enable();
    p->rf_enabled = true;
    p->palette_index = waterfall_pref("waterfall.rf.palette", 0, G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
@@ -2464,6 +2470,41 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
 
 GtkWidget *rr_gtk_rf_spectrum_new(void) {
    return rr_gtk_rf_spectrum_new_for_member(NULL);
+}
+
+/* RustyScript method calls are dispatched to the GTK domain, so no
+ * VM/core worker dereferences live GTK objects. Select the named panel
+ * member when provided, otherwise the first mapped viewer of the type. */
+static rr_event_token_t waterfall_script_token;
+static void waterfall_script_snapshot(const char *event, const char *payload,
+                                      rrconn_t *connection, void *user) {
+   (void)event;
+   (void)connection;
+   (void)user;
+   if (!payload || (strncmp(payload, "AF", 2) && strncmp(payload, "RF", 2))) return;
+   const char *member = payload[2] == ':' ? payload + 3 : "";
+   gboolean af = !strncmp(payload, "AF", 2);
+   GList *list = af ? af_viewers : rf_viewers;
+   for (GList *it = list; it; it = it->next) {
+      if (af) {
+         spectrum_panel_t *p = it->data;
+         if (member[0] && g_strcmp0(member, p->member)) continue;
+         if (!gtk_widget_get_mapped(p->drawing)) continue;
+         af_snapshot_save(p);
+         return;
+      }
+      rf_strip_t *p = it->data;
+      if (member[0] && g_strcmp0(member, p->member)) continue;
+      if (!gtk_widget_get_mapped(p->drawing)) continue;
+      rf_snapshot_save(p);
+      return;
+   }
+   Log(LOG_WARN, "gtk.waterfall", "%s snapshot requested but no matching visible waterfall is available", af ? "AF" : "RF");
+}
+static void waterfall_script_enable(void) {
+   if (!waterfall_script_token)
+      waterfall_script_token = event_on_domain_token(
+         RR_WATERFALL_SNAPSHOT_REQUEST, waterfall_script_snapshot, NULL, "gtk");
 }
 
 void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
