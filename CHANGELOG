@@ -19,6 +19,12 @@ rustyrig-fw (1.0.8) testing; urgency=medium
     Include stable serial trunk IDs for schematic documentation.
 
   * Add a pinned-source rrpk client build workflow for GTK integration CI.
+  * TUI Escape now closes server picker; Ctrl+C asks for explicit exit
+    confirmation and preserves normal cancellation.
+
+  * Restore terminal state before network/audio teardown, handle external
+    SIGINT/SIGTERM through GLib, and document GTK loader diagnostics.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
