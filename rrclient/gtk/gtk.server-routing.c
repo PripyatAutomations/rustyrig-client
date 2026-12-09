@@ -11,6 +11,7 @@
 #include <librustyui/gtk.patchbay.owner.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
 #include <librustyui/gtk.patchbay.controls.h>
+#include <librustyui/gtk.schematic.viewer.h>
 #include <librustyaxe/config.h>
 #include <librustyaxe/logger.h>
 #include <librustyscript/signal.gate.h>
@@ -3354,6 +3355,65 @@ static void rig_visual_menu(GtkWidget *menu,const char *node) {
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu),choice);
    }
 }
+static gboolean server_grid_loaded, server_grid_visible, server_schematic_requested;
+static bool server_grid_read(void *user) {
+   (void)user;
+   if (!server_grid_loaded) {
+      char *saved=rrclient_database_setting_get("server.audio.show-grid");
+      server_grid_visible=saved && (!strcmp(saved,"true") || !strcmp(saved,"1"));
+      g_free(saved);
+      server_grid_loaded=TRUE;
+   }
+   return server_grid_visible;
+}
+static void server_grid_write(bool visible,void *user) {
+   (void)user;
+   server_grid_loaded=TRUE;
+   server_grid_visible=visible;
+   rrclient_database_setting_set("server.audio.show-grid",visible?"true":"false");
+   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
+static char *server_schematic_key(const char *scope,const char *id) {
+   char *joined=g_strdup_printf("%s/%s",scope,id);
+   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,joined,-1);
+   char *key=g_strdup_printf("ui.schematic.layout.%s",hash);
+   g_free(joined);g_free(hash);
+   return key;
+}
+static bool server_schematic_load(const char *scope,const char *id,double *x,double *y,void *user) {
+   (void)user;
+   char *key=server_schematic_key(scope,id);
+   char *value=rrclient_database_setting_get(key);
+   g_free(key);
+   bool ok=false;
+   if (value) {
+      char *end=NULL;
+      double a=g_ascii_strtod(value,&end);
+      if (end!=value && *end==',') {
+         char *start=end+1;
+         double b=g_ascii_strtod(start,&end);
+         if (end!=start && !*end && isfinite(a) && isfinite(b) && a>=0. && b>=0. && a<=100000. && b<=100000.) {
+            *x=a;*y=b;ok=true;
+         }
+      }
+      g_free(value);
+   }
+   return ok;
+}
+static void server_schematic_save(const char *scope,const char *id,double x,double y,void *user) {
+   (void)user;
+   char *key=server_schematic_key(scope,id);
+   char a[G_ASCII_DTOSTR_BUF_SIZE],b[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(a,sizeof(a),x);g_ascii_dtostr(b,sizeof(b),y);
+   char *value=g_strdup_printf("%s,%s",a,b);
+   rrclient_database_setting_set(key,value);
+   g_free(value);g_free(key);
+}
+static void server_schematic_open(GtkButton *button,gpointer user) {
+   (void)button;(void)user;
+   server_schematic_requested=TRUE;
+   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    (void)widget;
    (void)user;
@@ -3371,6 +3431,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       const double width = gtk_widget_get_allocated_width(audio_canvas) / MAX(.01, audio_zoom);
       const double height = gtk_widget_get_allocated_height(audio_canvas) / MAX(.01, audio_zoom);
       rr_gtk_graph_rack_rails(cr, width, height, 0.);
+    } else if (server_grid_read(NULL)) {
+      rrui_gtk_patch_grid_draw(cr,20.,audio_zoom,false);
    }
    /* Rig ownership is a background grouping, never a signal cable.
     * The independently routed physical cards live outside this frame. */
@@ -3383,6 +3445,15 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
+   if (server_schematic_requested) {
+      server_schematic_requested=FALSE;
+      char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
+      GtkWidget *parent=gtk_widget_get_toplevel(widget);
+      rrui_gtk_schematic_viewer_open(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
+         graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,audio_snap_enabled,
+         server_schematic_load,server_schematic_save,NULL);
+      g_free(scope);
+   }
    srvgpio_symbols_draw(cr,graph);
    GHashTable *roots = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    if (server_wire_highlights) {
@@ -8959,6 +9030,11 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(rack_check, "Rackbay faceplates; server wiring is unchanged");
    g_signal_connect(rack_check, "toggled", G_CALLBACK(server_rackbay_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), rack_check, FALSE, FALSE, 0);
+   GtkWidget *visual_grid=rrui_gtk_patch_grid_control(server_grid_read,server_grid_write,NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body),visual_grid,FALSE,FALSE,0);
+   GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
+   g_signal_connect(schematic_button,"clicked",G_CALLBACK(server_schematic_open),NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body),schematic_button,FALSE,FALSE,0);
    audio_obstacle_settings_load();
    char *edge_setting = rrclient_database_setting_get("ui.patchbay.panning.enabled");
    audio_edge_scroll_enabled = !edge_setting || strcmp(edge_setting, "0");

@@ -21,6 +21,7 @@
 #include <librustyui/patchbay.blocks.h>
 #include <librustyui/gtk.patchbay.page.h>
 #include <librustyui/gtk.patchbay.controls.h>
+#include <librustyui/gtk.schematic.viewer.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
 #include <librustyscript/signal.gate.h>
 #include <librustyaxe/event-bus.h>
@@ -5674,6 +5675,65 @@ static void routing_rackbay_rails(cairo_t *cr, guint ignored) {
    routing_rackbay_extent(&width, &height, NULL);
    rr_gtk_graph_rack_rails(cr, width, height, RACKBAY_START_Y);
 }
+static gboolean routing_grid_loaded, routing_grid_visible, routing_schematic_requested;
+static bool routing_grid_read(void *user) {
+   (void)user;
+   if (!routing_grid_loaded) {
+      char *saved=rrclient_database_setting_get("audio.graph.show-grid");
+      routing_grid_visible=saved && (!strcmp(saved,"true") || !strcmp(saved,"1"));
+      g_free(saved);
+      routing_grid_loaded=TRUE;
+   }
+   return routing_grid_visible;
+}
+static void routing_grid_write(bool visible,void *user) {
+   (void)user;
+   routing_grid_loaded=TRUE;
+   routing_grid_visible=visible;
+   rrclient_database_setting_set("audio.graph.show-grid",visible?"true":"false");
+   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+static char *routing_schematic_key(const char *scope,const char *id) {
+   char *joined=g_strdup_printf("%s/%s",scope,id);
+   char *hash=g_compute_checksum_for_string(G_CHECKSUM_SHA256,joined,-1);
+   char *key=g_strdup_printf("ui.schematic.layout.%s",hash);
+   g_free(joined);g_free(hash);
+   return key;
+}
+static bool routing_schematic_load(const char *scope,const char *id,double *x,double *y,void *user) {
+   (void)user;
+   char *key=routing_schematic_key(scope,id);
+   char *value=rrclient_database_setting_get(key);
+   g_free(key);
+   bool ok=false;
+   if (value) {
+      char *end=NULL;
+      double a=g_ascii_strtod(value,&end);
+      if (end!=value && *end==',') {
+         char *start=end+1;
+         double b=g_ascii_strtod(start,&end);
+         if (end!=start && !*end && isfinite(a) && isfinite(b) && a>=0. && b>=0. && a<=100000. && b<=100000.) {
+            *x=a;*y=b;ok=true;
+         }
+      }
+      g_free(value);
+   }
+   return ok;
+}
+static void routing_schematic_save(const char *scope,const char *id,double x,double y,void *user) {
+   (void)user;
+   char *key=routing_schematic_key(scope,id);
+   char a[G_ASCII_DTOSTR_BUF_SIZE],b[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(a,sizeof(a),x);g_ascii_dtostr(b,sizeof(b),y);
+   char *value=g_strdup_printf("%s,%s",a,b);
+   rrclient_database_setting_set(key,value);
+   g_free(value);g_free(key);
+}
+static void routing_schematic_open(GtkButton *button,gpointer user) {
+   (void)button;(void)user;
+   routing_schematic_requested=TRUE;
+   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
 static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
    (void)widget;
@@ -5942,6 +6002,8 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
    cairo_scale(cr, graph_scale, graph_scale);
    if (routing_rackbay_view) {
       routing_rackbay_rails(cr, g->node_count);
+    } else if (routing_grid_read(NULL)) {
+      rrui_gtk_patch_grid_draw(cr,20.,graph_scale,false);
    }
    routing_marks_sync_anchors();
    /* Theme changes affect tape on the next redraw; individual marks may
@@ -6145,6 +6207,22 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
    for (guint i = 0; i < shown; i++) {
       rr_gtk_graph_edge_t no_links = {0};
       rr_gtk_graph_draw_foreground(cr, &all[g->node_count + i], 1, &no_links, 0);
+   }
+   if (routing_schematic_requested) {
+      routing_schematic_requested=FALSE;
+      guint total=g->node_count+shown+serial_nodes;
+      const char **ids=g_new0(const char *,total);
+      for (guint i=0;i<g->node_count;i++) ids[i]=g->nodes[i].id;
+      for (guint i=0;i<shown;i++) ids[g->node_count+i]=names[i];
+      rr_gtk_graph_edge_t *combined=g_new(rr_gtk_graph_edge_t,edge_count+wires);
+      memcpy(combined,edges,edge_count*sizeof(*combined));
+      memcpy(combined+edge_count,links,wires*sizeof(*combined));
+      char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
+      GtkWidget *parent=gtk_widget_get_toplevel(widget);
+      rrui_gtk_schematic_viewer_open(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
+         all,ids,total,combined,edge_count+wires,graph_snap_enabled,
+         routing_schematic_load,routing_schematic_save,NULL);
+      g_free(scope);g_free(combined);g_free(ids);
    }
    g_free(links);
    g_free(names);
@@ -17019,6 +17097,11 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(rack_toggle, "Eurorack-inspired view; same live blocks, wires and pin permissions");
       g_signal_connect(rack_toggle, "toggled", G_CALLBACK(routing_rackbay_changed), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), rack_toggle, FALSE, FALSE, 0);
+   GtkWidget *visual_grid=rrui_gtk_patch_grid_control(routing_grid_read,routing_grid_write,NULL);
+   gtk_box_pack_start(GTK_BOX(settings_box),visual_grid,FALSE,FALSE,0);
+   GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
+   g_signal_connect(schematic_button,"clicked",G_CALLBACK(routing_schematic_open),NULL);
+   gtk_box_pack_start(GTK_BOX(settings_box),schematic_button,FALSE,FALSE,0);
       routing_autopan_settings_ui(settings_box);
       GtkWidget *autoplace = gtk_check_button_new_with_label("Automatically place newly discovered blocks");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), routing_auto_placement_enabled);
