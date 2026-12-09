@@ -22,6 +22,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/config.h>
+#include <librustyaxe/core.h>
 #include "gtk.profile.h"
 #include "gtk.tuning-group.h"
 
@@ -81,6 +82,45 @@ static gboolean waterfall_snapshot_export(GtkWidget *drawing, const char *kind,
    if (w <= 0 || h <= 0) return FALSE;
    GdkPixbuf *image = gdk_pixbuf_get_from_window(window, x, y, w, h);
    if (!image) return FALSE;
+   /* A visible footer travels with the PNG even when EXIF/text chunks or
+    * filenames are lost during sharing. Its grid comes from the actual
+    * receiver's directory entry; never substitute the operator's grid. */
+   gchar *footer_grid = waterfall_grid_from_location(location);
+   gchar *caption = g_strdup_printf("%s | %s | %s | %s | %s",
+                     kind, receiver && *receiver ? receiver : "Unknown receiver",
+                     footer_grid, mode && *mode ? mode : "Unknown mode",
+                     hz ? "RF tuned" : "Frequency unknown");
+   if (hz) {
+      g_free(caption);
+      caption = g_strdup_printf("%s | %s | %s | %s | %.6f MHz",
+                     kind, receiver && *receiver ? receiver : "Unknown receiver",
+                     footer_grid, mode && *mode ? mode : "Unknown mode", (double)hz / 1e6);
+   }
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h + 28);
+   if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+      cairo_t *cr = cairo_create(surface);
+      gdk_cairo_set_source_pixbuf(cr, image, 0, 0);
+      cairo_paint(cr);
+      cairo_set_source_rgb(cr, .05, .08, .13);
+      cairo_rectangle(cr, 0, h, w, 28);
+      cairo_fill(cr);
+      cairo_rectangle(cr, 0, h, w, 28);
+      cairo_clip(cr);
+      cairo_set_source_rgb(cr, .9, .94, .97);
+      cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+      cairo_set_font_size(cr, 12);
+      cairo_move_to(cr, 7, h + 19);
+      cairo_show_text(cr, caption);
+      cairo_destroy(cr);
+      GdkPixbuf *annotated = gdk_pixbuf_get_from_surface(surface, 0, 0, w, h + 28);
+      if (annotated) {
+         g_object_unref(image);
+         image = annotated;
+      }
+   }
+   cairo_surface_destroy(surface);
+   g_free(caption);
+   g_free(footer_grid);
    gchar *directory = g_build_filename(g_get_user_data_dir(), "rustyrig", "snapshots", "waterfall", NULL);
    GError *error = NULL;
    gboolean ok = g_mkdir_with_parents(directory, 0700) == 0;
