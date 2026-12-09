@@ -1348,12 +1348,12 @@ bool audio_local_rx_start(const char *id) {
    return audio_local_rx_start_format(id, &legacy);
 }
 
-static void audio_secondary_feed(const char *id, const void *interleaved, size_t frames, const rr_pcm_stream_format_t *format) {
-   if (!id || !interleaved || !frames || !format) {
+static void audio_secondary_collect(const char *id, const void *interleaved, size_t frames,
+                                    const rr_pcm_stream_format_t *format, GPtrArray *destinations) {
+   if (!id || !interleaved || !frames || !format || !destinations) {
       return;
    }
    const rr_pcm_stream_format_t source_format = *format;
-   GPtrArray *destinations = g_ptr_array_new();
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_extra_audio_t *ep = &extra_audio[i];
       if (ep->capture || !ep->mixer || !ep->sources || !g_hash_table_contains(ep->sources, id)) {
@@ -1374,9 +1374,14 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
       }
       g_ptr_array_add(destinations, ep->mixer);
    }
-   if (destinations->len)
-      rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
-                                      destinations->len, id, interleaved, frames);
+}
+
+static void audio_secondary_feed(const char *id, const void *interleaved, size_t frames,
+                                 const rr_pcm_stream_format_t *format) {
+   GPtrArray *destinations = g_ptr_array_new();
+   audio_secondary_collect(id, interleaved, frames, format, destinations);
+   rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
+                                   destinations->len, id, interleaved, frames);
    g_ptr_array_free(destinations, TRUE);
 }
 
@@ -1388,8 +1393,15 @@ bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t fra
    rr_audio_engine_t *source_engine = id ? audio_stream_engine(id) : NULL;
    rr_pcm_stream_format_t source_format = {0};
    if (id && interleaved && frames && source_engine && rr_audio_engine_stream_format(source_engine, id, &source_format)) {
-      rr_audio_utility_feed_format(id, interleaved, frames, &source_format);
-      audio_secondary_feed(id, interleaved, frames, &source_format);
+      /* Collect every downstream utility and secondary speaker mixer
+       * before conversion. This makes one source event one conversion per
+       * destination clock, even across the two consumer families. */
+      GPtrArray *destinations = g_ptr_array_new();
+      rr_audio_utility_feed_format_collect(id, interleaved, frames, &source_format, destinations);
+      audio_secondary_collect(id, interleaved, frames, &source_format, destinations);
+      rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
+                                      destinations->len, id, interleaved, frames);
+      g_ptr_array_free(destinations, TRUE);
    }
    rr_pcm_stream_format_t fmt;
    if (id && interleaved && frames && rr_audio_engine_stream_format(audio_stream_engine(id), id, &fmt)) {
