@@ -11,6 +11,8 @@ GtkLogView *gtk_logview_new(unsigned limit);
 GtkWidget *gtk_logview_widget(GtkLogView *view);
 void gtk_logview_append(GtkLogView *view, gboolean host, const char *source, logpriority_t level, const char *subsys, const char *message);
 void gtk_logview_clear(GtkLogView *view);
+/* Caller owns a CSV dump of the retained client and host rows; GTK owner thread only. */
+gchar *gtk_logview_report_csv(GtkLogView *view);
 /* Open the existing dialog on the GTK owner context. */
 void gtk_logview_settings_open(GtkLogView *view);
 void gtk_log_settings_open(void);
