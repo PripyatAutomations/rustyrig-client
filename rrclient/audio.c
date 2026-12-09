@@ -1353,6 +1353,7 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
       return;
    }
    const rr_pcm_stream_format_t source_format = *format;
+   GPtrArray *destinations = g_ptr_array_new();
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_extra_audio_t *ep = &extra_audio[i];
       if (ep->capture || !ep->mixer || !ep->sources || !g_hash_table_contains(ep->sources, id)) {
@@ -1371,8 +1372,12 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
          }
          rr_audio_engine_route(ep->mixer, id, (char)GPOINTER_TO_INT(g_hash_table_lookup(ep->sources, id)));
       }
-      rr_audio_engine_push_pcm(ep->mixer, id, interleaved, frames);
+      g_ptr_array_add(destinations, ep->mixer);
    }
+   if (destinations->len)
+      rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
+                                      destinations->len, id, interleaved, frames);
+   g_ptr_array_free(destinations, TRUE);
 }
 
 /* Deliver source-native PCM to all independent speaker mixers. */
