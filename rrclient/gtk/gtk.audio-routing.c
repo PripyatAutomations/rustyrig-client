@@ -5695,6 +5695,21 @@ static void routing_schematic_page_invalidated(void) {
 }
 static rrui_schematic_viewer_t *routing_schematic_pending;
 static guint routing_schematic_idle_source;
+static void routing_schematic_stack_destroy(GtkWidget *widget,gpointer unused) {
+   (void)widget;(void)unused;
+   if (routing_schematic_refresh_source) {
+      g_source_remove(routing_schematic_refresh_source);
+      routing_schematic_refresh_source=0;
+   }
+   if (routing_schematic_idle_source) {
+      g_source_remove(routing_schematic_idle_source);
+      routing_schematic_idle_source=0;
+   }
+   g_clear_pointer(&routing_schematic_pending,rrui_schematic_viewer_free);
+   routing_schematic_requested=FALSE;
+   routing_schematic_floating_requested=FALSE;
+   routing_inline_selected=FALSE;
+}
 static bool routing_grid_read(void *user) {
    (void)user;
    if (!routing_grid_loaded) {
@@ -17387,6 +17402,8 @@ void gtk_audio_graph_present(void) {
       graph_canvas_update_size();
       gtk_container_add(GTK_CONTAINER(scroller), graph_canvas);
       routing_view_stack=gtk_stack_new();
+      g_signal_connect(routing_view_stack,"destroy",
+         G_CALLBACK(routing_schematic_stack_destroy),NULL);
       g_object_add_weak_pointer(G_OBJECT(routing_view_stack),
          (gpointer *)&routing_view_stack);
       gtk_widget_set_hexpand(routing_view_stack,TRUE);
