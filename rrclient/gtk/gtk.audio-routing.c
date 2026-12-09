@@ -5679,6 +5679,8 @@ static void routing_rackbay_rails(cairo_t *cr, guint ignored) {
 }
 static gboolean routing_grid_loaded, routing_grid_visible, routing_schematic_requested;
 static GtkWidget *routing_schematic_window;
+static rrui_schematic_viewer_t *routing_schematic_pending;
+static guint routing_schematic_idle_source;
 static bool routing_grid_read(void *user) {
    (void)user;
    if (!routing_grid_loaded) {
@@ -5712,6 +5714,29 @@ static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
    if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+/* The graph nodes are built in the paint path. Copy their stable,
+ * presenter-only snapshot now, but create the GTK window on an idle source
+ * after drawing has returned. Never retain borrowed node or port arrays. */
+static gboolean routing_schematic_present_idle(gpointer user) {
+   (void)user;
+   routing_schematic_idle_source=0;
+   rrui_schematic_viewer_t *pending=routing_schematic_pending;
+   routing_schematic_pending=NULL;
+   if (!pending) return G_SOURCE_REMOVE;
+   if (!graph_canvas) {
+      rrui_schematic_viewer_free(pending);
+      return G_SOURCE_REMOVE;
+   }
+   GtkWidget *parent=gtk_widget_get_toplevel(graph_canvas);
+   routing_schematic_window=rrui_gtk_schematic_viewer_window_from_snapshot(
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,pending,graph_snap_enabled);
+   if (routing_schematic_window)
+      g_object_add_weak_pointer(G_OBJECT(routing_schematic_window),
+         (gpointer *)&routing_schematic_window);
+   else
+      rrui_schematic_viewer_free(pending);
+   return G_SOURCE_REMOVE;
 }
 static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
@@ -6198,7 +6223,6 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       memcpy(combined,edges,edge_count*sizeof(*combined));
       memcpy(combined+edge_count,links,wires*sizeof(*combined));
       char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
-      GtkWidget *parent=gtk_widget_get_toplevel(widget);
       if (routing_schematic_window) {
          rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer");
          if (viewer && !g_strcmp0(viewer->scope,scope)) {
@@ -6210,14 +6234,24 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
          }
       }
       if (!routing_schematic_window && show_schematic) {
-         routing_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
-         all,ids,total,combined,edge_count+wires,graph_snap_enabled,
-         rrui_schematic_storage_load,rrui_schematic_storage_save,
-         rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
-         (void *)&routing_schematic_store);
-         if (routing_schematic_window)
-            g_object_add_weak_pointer(G_OBJECT(routing_schematic_window),
-               (gpointer *)&routing_schematic_window);
+         if (routing_schematic_pending) {
+            rrui_schematic_viewer_free(routing_schematic_pending);
+            routing_schematic_pending=NULL;
+         }
+         routing_schematic_pending=g_new0(rrui_schematic_viewer_t,1);
+         routing_schematic_pending->scope=g_strdup(scope);
+         routing_schematic_pending->save=rrui_schematic_storage_save;
+         routing_schematic_pending->save_rotation=rrui_schematic_storage_rotation_save;
+         routing_schematic_pending->user=(void *)&routing_schematic_store;
+         if (!rrui_schematic_viewer_refresh(routing_schematic_pending,all,ids,
+               total,combined,edge_count+wires,rrui_schematic_storage_load,
+               rrui_schematic_storage_rotation_load)) {
+            rrui_schematic_viewer_free(routing_schematic_pending);
+            routing_schematic_pending=NULL;
+         } else if (!routing_schematic_idle_source) {
+            routing_schematic_idle_source=g_idle_add_full(
+               G_PRIORITY_DEFAULT_IDLE,routing_schematic_present_idle,NULL,NULL);
+         }
       }
       g_free(scope);g_free(combined);g_free(ids);
    }
