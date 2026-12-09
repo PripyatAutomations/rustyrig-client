@@ -308,12 +308,14 @@ GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
 # Record a real DT_NEEDED dependency so dlopen never relies on accidentally
 # finding rrui_gtk_schematic_draw() in the client process.
 GTK_RENDERER_LIBS := $(shell $(RUSTYUI_PKG_CONFIG) --libs librustyui-gtk 2>/dev/null)
+ifneq ($(USE_GTK),false)
 ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
 ifneq ($(shell $(RUSTYUI_PKG_CONFIG) --exists librustyui-gtk && echo yes),yes)
 $(error GTK frontend requires librustyui-gtk-dev (pkg-config librustyui-gtk))
 endif
 ifeq ($(filter -lrustyui-gtk,$(GTK_RENDERER_LIBS)),)
 $(error Invalid librustyui-gtk link flags; reinstall librustyui-gtk-dev)
+endif
 endif
 endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
