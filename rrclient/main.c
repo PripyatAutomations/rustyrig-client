@@ -3308,7 +3308,9 @@ int main(int argc, char *argv[]) {
    const char *loaded_name = NULL;
 
    if (requested) {
-      char *module_path=rr_find_module(requested);
+      char *module_file=g_str_has_suffix(requested,".so") ? g_strdup(requested) : g_strconcat(requested,".so",NULL);
+      char *module_path=g_build_filename(cfg_get("path.modules") ? cfg_get("path.modules") : "",module_file,NULL);
+      g_free(module_file);
       Log(LOG_INFO,"core","Requested frontend %s: resolved=%s readable=%s DISPLAY=%s WAYLAND_DISPLAY=%s",
           requested,module_path?module_path:"(none)",
           module_path && access(module_path,R_OK)==0?"yes":"no",
@@ -3360,7 +3362,8 @@ int main(int argc, char *argv[]) {
              "(dpkg -L rustyrig-client-gtk).", requested, cfg_get("path.modules"));
       }
    } else {
-      char *gtk_path=rr_find_module("rrclient-gtk");
+      char *gtk_path=g_build_filename(cfg_get("path.modules") ? cfg_get("path.modules") : "",
+         "rrclient-gtk.so",NULL);
       bool gtk_installed=gtk_path && access(gtk_path,R_OK)==0;
       Log(gtk_installed && !force_tui ? LOG_WARN : LOG_INFO,"core",
           "%s; GTK module %s at %s. To enable it, add [modules] "
