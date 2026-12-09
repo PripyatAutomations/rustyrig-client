@@ -21,7 +21,7 @@
 #include <rrclient/rrclient.h>
 #include <rrclient/ui.h>
 #include <rrclient/ui.layout.h>
-#include <rustyrig/audio-device-uri.h>
+#include <librustyrig/audio-device-uri.h>
 #include <rrclient/connman.h>
 #include <librustyaxe/event-bus.h>
 #include <librrprotocol/rrprotocol.h>
