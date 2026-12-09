@@ -1606,6 +1606,7 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    audio_drag_source = audio_drag_target = -1;
    server_marks_reload();
    audio_size_canvas();
+   server_schematic_refresh_schedule();
 }
 /* Server canvas colors are client-side page preferences, namespaced by
  * server profile. They never change a server audio graph or TLS identity. */
@@ -3505,6 +3506,10 @@ static gboolean server_schematic_refresh_idle(gpointer unused) {
             rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
    }
    server_audio_view_clear(&graph);
+   if (inline_view && g_strcmp0(scope,inline_view->scope) &&
+       server_view_stack &&
+       gtk_stack_get_visible_child(GTK_STACK(server_view_stack))==server_schematic_inline)
+      server_schematic_inline_show();
    g_free(scope);
    return G_SOURCE_REMOVE;
 }
