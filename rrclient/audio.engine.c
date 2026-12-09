@@ -873,6 +873,22 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
          g_mutex_lock(&target->lock);
          stream_t *dest = find_stream(target, id);
          if (dest && dest->route != 'M' && !dest->finishing) {
+            /* A large source burst resets the leader's FIR and queue.
+             * Mirror that discontinuity before copying the new samples;
+             * otherwise siblings could play stale pre-gap audio. */
+            size_t source_limit = 12u * ((size_t)input.sample_rate_hz / 50u);
+            if (frames > source_limit) {
+               size_t skipped = frames - source_limit;
+               uint64_t lost = ((uint64_t)skipped / input.sample_rate_hz) * clock +
+                               (((uint64_t)skipped % input.sample_rate_hz) * clock) / input.sample_rate_hz;
+               uint64_t discarded = dest->count;
+               target->stats.overflow_samples += lost + discarded;
+               dest->dropped_frames += lost + discarded;
+               dest->head = dest->count = 0;
+               dest->primed = dest->ever_primed = dest->starved = false;
+               dest->fade_in = 0;
+               converter_reset(dest);
+            }
             if (!dest->externally_resampled) {
                converter_reset(dest);
                dest->externally_resampled = true;
