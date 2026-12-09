@@ -2876,20 +2876,28 @@ static const char *configured_client_frontend(void) {
 }
 #ifndef _WIN32
 static gboolean rrclient_tui_termination(gpointer signal_number) {
-   int signum=GPOINTER_TO_INT(signal_number);
-   if (!dying) shutdown_app(signum);
+   int signum = GPOINTER_TO_INT(signal_number);
+
+   if (!dying) {
+      shutdown_app(signum);
+   }
    /* The TUI clock performs coordinated cleanup, restores termios, then
     * exits. Never call curses or tcsetattr from an async signal handler. */
    return G_SOURCE_REMOVE;
 }
+
 static void rrclient_tui_install_termination_signals(void) {
-   const int signals[]={SIGINT,SIGTERM};
-   for (guint i=0;i<G_N_ELEMENTS(signals);i++) {
-      GSource *source=g_unix_signal_source_new(signals[i]);
-      if (!source) continue;
-      g_source_set_callback(source,rrclient_tui_termination,
-         GINT_TO_POINTER(signals[i]),NULL);
-      g_source_attach(source,rrclient_core_context());
+   const int signals[] = {SIGINT, SIGTERM};
+
+   for (guint i = 0; i < G_N_ELEMENTS(signals); i++) {
+      GSource *source = g_unix_signal_source_new(signals[i]);
+
+      if (!source) {
+         continue;
+      }
+      g_source_set_callback(source, rrclient_tui_termination,
+                            GINT_TO_POINTER(signals[i]), NULL);
+      g_source_attach(source, rrclient_core_context());
       g_source_unref(source);
    }
 }
