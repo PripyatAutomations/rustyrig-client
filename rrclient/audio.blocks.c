@@ -251,12 +251,12 @@ static void util_id(unsigned slot, char *id, size_t size) {
 static float constrain(float x, float lo, float hi) {
    return isfinite(x) ? CLAMP(x, lo, hi) : lo;
 }
-static void util_init_slot(unsigned slot, char kind) {
+static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
    u->info.active = true;
    u->info.kind = kind;
-   u->info.rate_hz = 16000;
+   u->info.rate_hz = rate;
    u->info.route = 'M';
    u->info.route_b = 'M';
    u->info.threshold = kind == 'V' ? .5f : kind == 'S' ? .6f : kind == 'L' ? -1.f : -36.f;
@@ -275,7 +275,7 @@ static void util_init_slot(unsigned slot, char kind) {
    u->info.notch_max_cw = u->notch.max_cw;
    u->info.notch_max_carriers = u->notch.max_carriers;
    u->info.auto_follow = (kind == 'E');
-   rr_audio_inline_gate_init(&u->gate, 16000, 1, 0xbed00000u + slot * 109u);
+   rr_audio_inline_gate_init(&u->gate, rate, 1, 0xbed00000u + slot * 109u);
    if (kind == 'S') {
       rr_audio_squelch_set(&u->gate.gate, .6f, .4f);
    }
@@ -286,10 +286,10 @@ static void util_init_slot(unsigned slot, char kind) {
       rr_audio_inline_gate_set_adaptive(&u->gate, false, 15.f);
       rr_comfort_noise_set(&u->gate.noise, -48.f, 80.f);
    }
-   rr_audio_limiter_init(&u->limiter, 16000, 1);
-   rr_audio_switch_init(&u->sw, 16000, 1);
-   rr_speech_detector_init(&u->vad, 16000);
-   rr_comfort_noise_init(&u->noise, 16000, 1, 0xface0000u + slot * 17u);
+   rr_audio_limiter_init(&u->limiter, rate, 1);
+   rr_audio_switch_init(&u->sw, rate, 1);
+   rr_speech_detector_init(&u->vad, rate);
+   rr_comfort_noise_init(&u->noise, rate, 1, 0xface0000u + slot * 17u);
 }
 static bool util_reaches(unsigned current, unsigned target, unsigned depth) {
    if (current == target) {
@@ -573,7 +573,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       bool auto_rate = r->kind == 'R' && r->value == 0.f;
       if (auto_rate) {
          rate = audio_hq_rate_hz();
-      } else if ((r->kind == 'M' || r->kind == 'T' || r->kind == 'R' || r->kind == 'E' || r->kind == 'P') && (r->value == 44100.f || r->value == 48000.f)) {
+      } else if (strchr("GSLVCWDMTREP", r->kind) &&
+                 (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
       if (!rate || (r->kind == 'R' && rate != 16000 && rate != audio_hq_rate_hz())) {
@@ -603,7 +604,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             return;
          }
       }
-      util_init_slot(slot, r->kind);
+      util_init_slot(slot, r->kind, rate);
       u->info.rate_hz = rate;
       u->info.rate_auto = auto_rate;
       if (r->kind == 'M' || r->kind == 'T' || r->kind == 'R' || r->kind == 'E' || r->kind == 'P') {
@@ -1344,6 +1345,46 @@ unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_
    }
    unsigned count = util_feed_mixer(source, pcm, frames, format);
    count += util_feed_af(source, pcm, frames, format);
+   /* The legacy inline processors run at their chosen clock (16/HQ).
+    * Input is a mono signal: a stereo producer is folded down explicitly
+    * for mono utility sockets, never silently accepted by a stereo output.
+    * Each chunk is bounded by util_process's existing 320-frame window.
+    * Existing 16 kHz mono streams retain the original path below. */
+   if (format->format == RR_PCM_S16LE &&
+       (format->sample_rate_hz == 44100 || format->sample_rate_hz == 48000) &&
+       (format->channels == 1 || format->channels == 2)) {
+      const int16_t *samples = pcm;
+      for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
+         utility_t *u = &utilities[slot - 1];
+         if (!u->info.active || u->mixer || u->info.rate_hz != format->sample_rate_hz ||
+             u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == 'N' ||
+             u->info.kind == 'F') continue;
+         gboolean primary = !strcmp(u->info.source_a, source);
+         gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
+         if (!primary && !secondary) continue;
+         char id[64];
+         util_id(slot, id, sizeof(id));
+         for (size_t offset = 0; offset < frames; offset += 320) {
+            size_t n = MIN(frames - offset, (size_t)320);
+            int16_t mono[320];
+            for (size_t i = 0; i < n; i++) {
+               size_t index = (offset + i) * format->channels;
+               int32_t value = samples[index];
+               if (format->channels == 2)
+                  value = (value + samples[index + 1]) / 2;
+               mono[i] = (int16_t)value;
+            }
+            if (secondary) {
+               for (size_t i = 0; i < n; i++)
+                  u->other[i] = (float)mono[i] / 32768.f;
+               u->other_valid = true;
+               u->other_updated_us = g_get_monotonic_time();
+            }
+            if (primary) util_process(u, id, mono, n);
+         }
+         count++;
+      }
+   }
    if (format->sample_rate_hz == 16000 && format->channels == 1 && format->format == RR_PCM_S16LE) {
       count += util_feed_legacy(source, pcm, frames);
    }
@@ -1361,7 +1402,8 @@ static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t 
    unsigned count = 0;
    for (unsigned s = 1; s <= RR_AUDIO_UTILITY_MAX; s++) {
       utility_t *u = &utilities[s - 1];
-      if (!u->info.active || u->info.kind == 'N' || u->info.kind == RR_UTILITY_AF_VIEW) {
+      if (!u->info.active || u->info.rate_hz != 16000 ||
+          u->info.kind == 'N' || u->info.kind == RR_UTILITY_AF_VIEW) {
          continue;
       }
       if (u->mixer) {
@@ -1483,7 +1525,9 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       }
       rr_audio_graph_set_input_policy(graph, id, u->info.kind == 'R' || rr_audio_utility_radio_view(u->info.kind) ?
                                       RR_AG_INPUT_SINGLE : u->mixer ? RR_AG_INPUT_MIX : RR_AG_INPUT_PER_CHANNEL);
-      /* Variable-rate passive AF sink: conversion happens in util_feed_af. */
+      if (u->info.kind != RR_UTILITY_AF_VIEW)
+         rr_audio_graph_set_pcm_rates(graph, id, u->info.rate_hz, u->info.rate_hz);
+      /* AF viewer accepts variable-rate PCM, converted only for analysis. */
       rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
       rr_audio_graph_set_route(graph, id, u->info.route);
    }
