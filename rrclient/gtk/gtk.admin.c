@@ -57,6 +57,7 @@ typedef struct {
 static GHashTable *admin_pending_requests;
 static rr_event_token_t admin_password_notice_token, admin_command_result_token, admin_profile_token;
 static GtkWidget *admin_account_dialog;
+static GtkWidget *physical_devices_window;
 static char admin_selected_profile[128];
 static admin_table_t tables[] = {
    {.name = "users",
@@ -361,7 +362,7 @@ static void admin_copy_audio_device(GtkButton *button, gpointer userdata) {
       return;
    }
    gchar *name = NULL, *direction = NULL;
-   gtk_tree_model_get(model, &iter, 0, &direction, 1, &name, -1);
+   gtk_tree_model_get(model, &iter, 1, &direction, 2, &name, -1);
    if (name && *name) {
       gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), name, -1);
       char *note = g_strdup_printf("Selected %s (%s); copied stable device ID", name, direction ? direction : "device");
@@ -1736,7 +1737,11 @@ void gtk_admin_open_resource(const char *profile, const char *kind, const char *
 }
 
 void gtk_admin_refresh(void) {
-   for (size_t i = 0; i < sizeof(tables) / sizeof(tables[0]); i++) {
+   for (size_t i = 0; i < G_N_ELEMENTS(tables); i++) {
+      if (!tables[i].store || (!strcmp(tables[i].name, "audio-devices") &&
+          (!physical_devices_window || !gtk_widget_get_visible(physical_devices_window)))) {
+         continue;
+      }
       admin_refresh(NULL, &tables[i]);
    }
 
@@ -1773,6 +1778,28 @@ static GtkWidget *admin_bounded_page(GtkWidget *content) {
    gtk_container_add(GTK_CONTAINER(scroll), content);
    return scroll;
 }
+/* Shared audio inventory table lives outside the Admin notebook.
+ * Hide rather than destroy on close; the main window owns its lifetime. */
+void gtk_admin_physical_devices_open(void) {
+   if (!physical_devices_window) {
+      return;
+   }
+   for (size_t i = 0; i < G_N_ELEMENTS(tables); i++) {
+      if (!strcmp(tables[i].name, "audio-devices") && tables[i].store) {
+         admin_refresh(NULL, &tables[i]);
+         break;
+      }
+   }
+   gtk_widget_show_all(physical_devices_window);
+   gtk_window_present(GTK_WINDOW(physical_devices_window));
+}
+
+static void admin_cluster_rooms_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   frontend_gtk_room_browser_open();
+}
+
 GtkWidget *init_admin_tab(void) {
    gtk_admin_privgroup_set_sender(admin_command);
    gtk_admin_session_set_sender(admin_session_command);
@@ -1910,6 +1937,10 @@ GtkWidget *init_admin_tab(void) {
       gtk_box_pack_start(GTK_BOX(box), admin_toolbar_viewport(buttons), FALSE, FALSE, 0);
 
       if (room_actions) {
+         GtkWidget *cluster = gtk_button_new_with_label("Cluster Rooms…");
+         gtk_widget_set_tooltip_text(cluster, "Browse all advertised cluster rooms; this table manages rooms on the selected server");
+         g_signal_connect(cluster, "clicked", G_CALLBACK(admin_cluster_rooms_clicked), NULL);
+         gtk_box_pack_start(GTK_BOX(room_actions), cluster, FALSE, FALSE, 0);
          GtkWidget *purge = gtk_button_new_with_label("Purge Deleted…");
          gtk_widget_set_tooltip_text(purge, "Permanently erase all deleted rooms and their chat history on the selected server");
          g_signal_connect(purge, "clicked", G_CALLBACK(admin_purge_deleted_rooms), table);
@@ -2119,6 +2150,15 @@ GtkWidget *init_admin_tab(void) {
          if (strcmp(table->name, "setentries")) {
             gtk_notebook_append_page(GTK_NOTEBOOK(privileges_page), box, gtk_label_new(section));
          }
+      } else if (!strcmp(table->name, "audio-devices")) {
+         physical_devices_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+         gtk_window_set_title(GTK_WINDOW(physical_devices_window), "Physical Audio Devices");
+         gtk_window_set_default_size(GTK_WINDOW(physical_devices_window), 900, 480);
+         gtk_window_set_transient_for(GTK_WINDOW(physical_devices_window), GTK_WINDOW(main_window));
+         gtk_window_set_destroy_with_parent(GTK_WINDOW(physical_devices_window), TRUE);
+         g_object_add_weak_pointer(G_OBJECT(physical_devices_window), (gpointer *)&physical_devices_window);
+         g_signal_connect(physical_devices_window, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
+         gtk_container_add(GTK_CONTAINER(physical_devices_window), box);
       } else {
          gtk_notebook_append_page(GTK_NOTEBOOK(admin_view), box,
                                   gtk_label_new(!strcmp(table->name, "audit")      ? "Audit Log"
@@ -2126,7 +2166,8 @@ GtkWidget *init_admin_tab(void) {
                                                 : !strcmp(table->name, "quotas")   ? "Quotas"
                                                 : !strcmp(table->name, "users")    ? "Users"
                                                 : !strcmp(table->name, "sessions") ? "Sessions"
-                                                                                   : "Rooms"));
+                                                : !strcmp(table->name, "rooms")    ? "Rooms"
+                                                                                   : table->name));
       }
    }
 

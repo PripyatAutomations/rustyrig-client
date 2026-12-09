@@ -3524,6 +3524,12 @@ static void debug_save_screenshot(GtkButton *button, gpointer data) {
    gtk_widget_destroy(GTK_WIDGET(data));
    rr_gtk_bug_report_screenshot(NULL, NULL);
 }
+extern void gtk_admin_physical_devices_open(void);
+static void debug_physical_devices(GtkMenuItem *item, gpointer unused) {
+   (void)item;
+   (void)unused;
+   gtk_admin_physical_devices_open();
+}
 static GtkWidget *debug_window;
 static void debug_window_open(GtkButton *button, gpointer unused) {
    (void)unused;
@@ -3574,7 +3580,20 @@ static void debug_window_open(GtkButton *button, gpointer unused) {
    gtk_widget_set_tooltip_text(snapshot, "Save the entire RustyRig client canvas as a PNG");
    g_signal_connect(snapshot, "clicked", G_CALLBACK(debug_save_screenshot), window);
    gtk_box_pack_start(GTK_BOX(actions), snapshot, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(body), actions, FALSE, FALSE, 0);
+   GtkWidget *audio = gtk_menu_button_new();
+   gtk_button_set_label(GTK_BUTTON(audio), "Audio");
+   GtkWidget *audio_menu = gtk_menu_new();
+   GtkWidget *devices = gtk_menu_item_new_with_label("Physical Devices");
+   gtk_menu_shell_append(GTK_MENU_SHELL(audio_menu), devices);
+   g_signal_connect(devices, "activate", G_CALLBACK(debug_physical_devices), NULL);
+   gtk_widget_show_all(audio_menu);
+   gtk_menu_button_set_popup(GTK_MENU_BUTTON(audio), audio_menu);
+   gtk_box_pack_start(GTK_BOX(actions), audio, FALSE, FALSE, 0);
+   GtkWidget *action_scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(action_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(action_scroll), TRUE);
+   gtk_container_add(GTK_CONTAINER(action_scroll), actions);
+   gtk_box_pack_start(GTK_BOX(body), action_scroll, FALSE, FALSE, 0);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
    gtk_widget_set_hexpand(scroll, TRUE);
@@ -3643,9 +3662,7 @@ GtkWidget *gtk_debug_menu_button_new(void) {
    gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
    gtk_widget_set_tooltip_text(button, "Debug: Script Debugger, Log Settings and profiling");
    atk_object_set_name(gtk_widget_get_accessible(button), "Debug");
-   GtkWidget *popover = gtk_popover_new(button);
-   gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), window);
-   g_signal_connect(popover, "show", G_CALLBACK(debug_popover_refresh), NULL);
+   g_signal_connect(button, "clicked", G_CALLBACK(debug_window_open), NULL);
    return button;
 }
 

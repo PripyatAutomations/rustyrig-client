@@ -1207,7 +1207,10 @@ static void room_browser_destroy(GtkWidget *widget, gpointer data) {
    g_free(rb);
 }
 
-static void room_browser_show(void) {
+void frontend_gtk_room_browser_open(void) {
+   if (!room_any_server_online()) {
+      return;
+   }
    if (room_browser) {
       room_browser_refresh(NULL, room_browser);
       gtk_window_present(GTK_WINDOW(room_browser->dialog));
@@ -1282,7 +1285,7 @@ static void main_toolbar_tool_clicked(GtkButton *button, gpointer data) {
    if (!strcmp(tool, "explorer")) {
       event_emit("client.resources.open", NULL, NULL);
    } else if (!strcmp(tool, "room-browser")) {
-      room_browser_show();
+      frontend_gtk_room_browser_open();
    } else if (!strcmp(tool, "channel-memories")) {
       gtk_channel_presets_show();
    } else if (!strcmp(tool, "sdr-directory")) {
