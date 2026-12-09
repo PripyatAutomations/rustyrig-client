@@ -747,6 +747,7 @@ typedef struct {
    GtkTreeModelFilter *filter;
 } RoomBrowser;
 static RoomBrowser *room_browser;
+static rr_event_token_t room_browser_inventory_token;
 
 static gboolean room_browser_filter(GtkTreeModel *model, GtkTreeIter *it, gpointer data) {
    RoomBrowser *rb = data;
@@ -796,6 +797,14 @@ static void room_browser_rebuild(RoomBrowser *rb) {
    gtk_label_set_text(GTK_LABEL(rb->status), status);
    g_free(status);
 }
+static void room_browser_inventory_changed(const char *event, const char *payload,
+                                            rrconn_t *connection, void *data) {
+   (void)event;
+   (void)payload;
+   (void)connection;
+   (void)data;
+   if (room_browser) room_browser_rebuild(room_browser);
+}
 static void room_browser_refresh(GtkButton *button, gpointer data) {
    (void)button;
    RoomBrowser *rb = data;
@@ -831,6 +840,10 @@ static void room_browser_row_activated(GtkTreeView *tree, GtkTreePath *path,
 static void room_browser_destroy(GtkWidget *widget, gpointer data) {
    (void)widget;
    RoomBrowser *rb = data;
+   if (room_browser_inventory_token) {
+      event_off_token(room_browser_inventory_token);
+      room_browser_inventory_token = NULL;
+   }
    room_browser = NULL;
    g_free(rb);
 }
@@ -885,6 +898,8 @@ static void room_browser_show(void) {
    g_signal_connect(rb->tree, "row-activated", G_CALLBACK(room_browser_row_activated), rb);
    g_signal_connect(rb->dialog, "response", G_CALLBACK(gtk_widget_destroy), NULL);
    g_signal_connect(rb->dialog, "destroy", G_CALLBACK(room_browser_destroy), rb);
+   room_browser_inventory_token = event_on_domain_token(
+      "client.resources.inventory-updated", room_browser_inventory_changed, NULL, "gtk");
    gtk_widget_show_all(rb->dialog);
    room_browser_refresh(NULL, rb);
 }
