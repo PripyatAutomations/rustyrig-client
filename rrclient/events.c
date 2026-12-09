@@ -652,7 +652,16 @@ static void rrclient_handle_connection(const char *event, const char *data, rrco
             rrclient_notify_ptt_online(true);
          }
       }
-      cmd_list(0, NULL);
+      /* Every connection owns a separate room/reconnect context. Restore
+       * that profile's pending JOINs immediately after authorization rather
+       * than waiting for LIST (which IRC networks may throttle heavily).
+       * The existing ACK handler removes each intent only on success. */
+      rrclient_rooms_rejoin_available();
+      /* RustyRig's bounded room catalog is useful for command completion.
+       * Never issue an unbounded IRC LIST automatically on login. */
+      if (cptr && cptr->is_ws) {
+         cmd_list(0, NULL);
+      }
    } else if (strcasecmp(event, "disconnect") == 0 || strcasecmp(event, "disconnected") == 0 || strcasecmp(event, "irc.disconnected") == 0) {
       ui_print(NULL, "%s*** \00304DISCONNECTED\017 ***", get_chat_ts(now));
       rrclient_supervision_clear(cptr);
