@@ -32,8 +32,14 @@ static const rr_icon_asset rr_icon_assets[] = {
    {"directory", "<circle cx=\"8\" cy=\"14\" r=\"5\"/><path d=\"m12 18 4 4M12 6a8 8 0 0 1 7 7M13 2a12 12 0 0 1 10 10\"/>"},
    {"panels", "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"3\" y=\"14\" "
               "width=\"7\" height=\"7\" rx=\"1\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1\"/>"},
-   {"settings", "<path d=\"M3 5h3m5 0h10M3 12h11m5 0h2M3 19h5m5 0h8\"/><circle cx=\"8.5\" cy=\"5\" r=\"2.5\"/><circle cx=\"16.5\" cy=\"12\" r=\"2.5\"/><circle "
-                "cx=\"10.5\" cy=\"19\" r=\"2.5\"/>"},
+   /* Solid eight-tooth gear, with a transparent center for theme tinting. */
+   {"settings", "<path fill=\"black\" stroke=\"none\" fill-rule=\"evenodd\" d=\""
+    "M23.00 12.00 L22.91 13.44 L22.63 14.85 L19.39 15.06 L18.93 16.00 L18.35 16.87 L19.78 19.78 L18.70 20.73 L17.50 "
+    "21.53 L15.06 19.39 L14.07 19.73 L13.04 19.93 L12.00 23.00 L10.56 22.91 L9.15 22.63 L8.94 19.39 L8.00 18.93 "
+    "L7.13 18.35 L4.22 19.78 L3.27 18.70 L2.47 17.50 L4.61 15.06 L4.27 14.07 L4.07 13.04 L1.00 12.00 L1.09 10.56 "
+    "L1.37 9.15 L4.61 8.94 L5.07 8.00 L5.65 7.13 L4.22 4.22 L5.30 3.27 L6.50 2.47 L8.94 4.61 L9.93 4.27 L10.96 4.07 "
+    "L12.00 1.00 L13.44 1.09 L14.85 1.37 L15.06 4.61 L16.00 5.07 L16.87 5.65 L19.78 4.22 L20.73 5.30 L21.53 6.50 "
+    "L19.39 8.94 L19.73 9.93 L19.93 10.96 Z M12 7 A5 5 0 1 0 12 17 A5 5 0 1 0 12 7 Z\"/>"},
    {"favorites", "<path d=\"M4 22V3c7-5 9 5 16 0v12c-7 5-9-5-16 0\"/>"},
    {"notifications", "<path d=\"M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 21h4\"/>"},
    {"pending", "<path fill=\"black\" stroke=\"none\" d=\"M3 18h18l-2-5V9a7 7 0 0 0-14 0v4zM9 20h6a3 3 0 0 1-6 0\"/>"},
