@@ -3339,6 +3339,8 @@ static rr_event_token_t routing_serial_result_token, routing_serial_wire_token;
 static void routing_serial_refresh(void);
 static rr_event_token_t routing_modem_result_token;
 static gboolean routing_modem_tx_enabled[RR_LOCAL_MODEM_MAX + 1];
+static gboolean routing_modem_disabled[RR_LOCAL_MODEM_MAX + 1], routing_modem_deleted[RR_LOCAL_MODEM_MAX + 1];
+static gboolean routing_forget_inactive_block(const char *id);
 static char routing_modem_engine[RR_LOCAL_MODEM_MAX + 1][16];
 static void routing_modem_snapshot_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
@@ -3355,6 +3357,8 @@ static void routing_modem_snapshot_received(const rr_event_message_t *message, v
 
       if (entry->slot >= 1 && entry->slot <= RR_LOCAL_MODEM_MAX) {
          routing_modem_tx_enabled[entry->slot] = entry->running && entry->tx_enabled;
+         routing_modem_disabled[entry->slot] = entry->disabled;
+         routing_modem_deleted[entry->slot] = entry->deleted;
       }
 
       if (entry->slot >= 1 && entry->slot <= RR_LOCAL_MODEM_MAX) {
@@ -7019,8 +7023,10 @@ static void routing_modem_menu_action(GtkMenuItem *item, gpointer unused) {
       rr_local_modem_request(&req);
       req.action = RR_LOCAL_MODEM_PTT_ROUTE;
       rr_local_modem_request(&req);
-   } else if (action == 2) {
-      rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_STOP, .slot = slot};
+   } else if (action >= 2 && action <= 4) {
+      rr_local_modem_action_t lifecycle = action == 2 ? RR_LOCAL_MODEM_DELETE :
+         action == 3 ? RR_LOCAL_MODEM_DISABLE : RR_LOCAL_MODEM_ENABLE;
+      rr_local_modem_request_t req = {.action = lifecycle, .slot = slot};
       rr_local_modem_request(&req);
    }
    routing_queue();
@@ -7649,6 +7655,14 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
             gtk_menu_shell_append(GTK_MENU_SHELL(menu),activate);
             Log(LOG_DEBUG,"gtk.routing","Inactive oscillator %s: offering configuration-based activation",n->id);
          }
+         unsigned modem_slot = routing_modem_slot_id(n->id);
+         if (modem_slot && routing_modem_disabled[modem_slot]) {
+            GtkWidget *activate = gtk_menu_item_new_with_label("Activate block");
+            g_object_set_data(G_OBJECT(activate), "modem-slot", GUINT_TO_POINTER(modem_slot));
+            g_object_set_data(G_OBJECT(activate), "modem-action", GUINT_TO_POINTER(4));
+            g_signal_connect(activate, "activate", G_CALLBACK(routing_modem_menu_action), NULL);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu), activate);
+         }
          routing_context_append_actions(menu,n->id);
          g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
          gtk_widget_show_all(menu);
@@ -7927,9 +7941,9 @@ static gboolean routing_modem_context_menu(GdkEventButton *event, double x, doub
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       routing_block_menu_items(menu, n->id);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-      const char *titles[] = {"Disconnect modem RX/TX/PTT routes"};
+      const char *titles[] = {"Disconnect modem RX/TX/PTT routes", "Delete Source Block", "Disable Source Block"};
 
-      for (unsigned j = 0; j < 1; j++) {
+      for (unsigned j = 0; j < G_N_ELEMENTS(titles); j++) {
          GtkWidget *item = gtk_menu_item_new_with_label(titles[j]);
          g_object_set_data(G_OBJECT(item), "modem-slot", GUINT_TO_POINTER(slot));
          g_object_set_data(G_OBJECT(item), "modem-action", GUINT_TO_POINTER(j + 1));
@@ -8095,6 +8109,20 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    g_free(graph_snapshot);
    graph_snapshot = merged;
    memcpy(graph_missing_since, missing, sizeof(missing));
+   /* Explicit deletion is different from a disconnected/disabled worker.
+    * Only prune after the runtime node disappears. */
+   for (guint i = 0; i < graph_snapshot->node_count;) {
+      unsigned slot = routing_modem_slot_id(graph_snapshot->nodes[i].id);
+      if (slot && routing_modem_deleted[slot] && graph_missing_since[i]) {
+         char id[64];
+         g_strlcpy(id, graph_snapshot->nodes[i].id, sizeof(id));
+         if (routing_forget_inactive_block(id)) {
+            topology_changed = TRUE;
+            continue;
+         }
+      }
+      i++;
+   }
    routing_blueprint_save(graph_snapshot);
    routing_intents_activate(graph_snapshot);
    routing_compact_sync();
@@ -9203,6 +9231,24 @@ static gboolean routing_forget_inactive_block(const char *id) {
       wire.dst = remap[wire.dst];
       next->links[next->link_count++] = wire;
    }
+   for (guint i = 0; i < graph_snapshot->typed_port_count; i++) {
+      rr_ag_view_port_t port = graph_snapshot->typed_ports[i];
+      if (port.node >= graph_snapshot->node_count || remap[port.node] == G_MAXUINT) {
+         continue;
+      }
+      port.node = remap[port.node];
+      next->typed_ports[next->typed_port_count++] = port;
+   }
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      rr_ag_view_typed_wire_t wire = graph_snapshot->typed_wires[i];
+      if (wire.src >= graph_snapshot->node_count || wire.dst >= graph_snapshot->node_count ||
+          remap[wire.src] == G_MAXUINT || remap[wire.dst] == G_MAXUINT) {
+         continue;
+      }
+      wire.src = remap[wire.src];
+      wire.dst = remap[wire.dst];
+      next->typed_wires[next->typed_wire_count++] = wire;
+   }
    g_free(graph_snapshot);
    graph_snapshot = next;
    memcpy(graph_missing_since, missing, sizeof(missing));
@@ -9338,7 +9384,11 @@ static gboolean routing_context_can_delete(const char *id) {
 static void routing_delete_id(const char *id) {
    unsigned slot = 0;
    char tail = 0;
-   if (routing_forget_inactive_block(id)) {
+   unsigned modem_slot = routing_modem_slot_id(id);
+   if (modem_slot && routing_modem_disabled[modem_slot]) {
+      rr_local_modem_request(&(rr_local_modem_request_t){.action = RR_LOCAL_MODEM_DELETE, .slot = modem_slot});
+      routing_queue();
+   } else if (routing_forget_inactive_block(id)) {
       /* An offline saved placeholder has no live backend to stop. */
    } else if (routing_block_removable(id)) {
       /* The existing block callback owns core requests and persistence. */
@@ -9351,7 +9401,7 @@ static void routing_delete_id(const char *id) {
       audio_request_effect_block(&(rr_audio_effect_request_t){.action = 'D', .slot = slot});
       routing_queue();
    } else if (sscanf(id, "modem%u.", &slot) == 1 && slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
-      rr_local_modem_request(&(rr_local_modem_request_t){.action = RR_LOCAL_MODEM_STOP, .slot = slot});
+      rr_local_modem_request(&(rr_local_modem_request_t){.action = RR_LOCAL_MODEM_DELETE, .slot = slot});
       routing_queue();
    } else if (g_str_has_prefix(id, "serial.")) {
       for (guint i = 0; i < routing_serial_count; i++) {

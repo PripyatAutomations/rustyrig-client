@@ -30,6 +30,7 @@
 typedef struct {
    rr_dsp_worker_t worker;
    bool active, tx_enabled, tx_was_allowed, ptt_owned, tx_running;
+   bool disabled, deleted;
    bool stream_active, stream_worker_started, stream_ending;
    size_t stream_len;
    char stream_queue[2048];
@@ -1175,7 +1176,7 @@ static bool start_one(const rr_local_modem_request_t *req) {
       index = req->slot - 1;
    } else if (req->slot == 0) {
       for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++) {
-         if (!decoders[i].active) {
+         if (!decoders[i].active && !decoders[i].disabled) {
             index = i;
             break;
          }
@@ -1507,6 +1508,7 @@ static bool start_one(const rr_local_modem_request_t *req) {
    }
    g_mutex_lock(&decoder_lock);
    d->active = true;
+   d->disabled = d->deleted = false;
    g_strlcpy(d->source, req->source, sizeof(d->source));
    g_strlcpy(d->engine, engine, sizeof(d->engine));
    g_strlcpy(d->option,
@@ -1606,6 +1608,8 @@ static void publish_snapshot(void) {
       rr_local_modem_entry_t *entry = &snapshot->entries[i];
       entry->slot = i + 1;
       entry->running = d->active;
+      entry->disabled = d->disabled;
+      entry->deleted = d->deleted;
       entry->tx_enabled = d->tx_enabled;
       entry->stream_active = d->stream_active;
       entry->tx_on = d->ptt_owned && d->tx_running && d->tx_started_us > 0;
@@ -1810,6 +1814,50 @@ static void request_received(const rr_event_message_t *message, void *unused) {
          }
          g_mutex_unlock(&decoder_lock);
       }
+   } else if (req->action == RR_LOCAL_MODEM_DISABLE && req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX) {
+      decoder_t *d = &decoders[req->slot - 1];
+      if (d->active) {
+         stop_one(req->slot - 1);
+         g_mutex_lock(&decoder_lock);
+         d->disabled = true;
+         g_mutex_unlock(&decoder_lock);
+         g_snprintf(last_status, sizeof(last_status), "Decoder %u disabled; configuration retained", req->slot);
+      }
+   } else if (req->action == RR_LOCAL_MODEM_ENABLE && req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX) {
+      decoder_t *d = &decoders[req->slot - 1];
+      if (d->disabled) {
+         rr_local_modem_request_t restart = {.action = RR_LOCAL_MODEM_START, .slot = req->slot,
+            .value = d->value, .tx_enabled = d->tx_enabled};
+         char tx_target[64], ptt_target[64];
+         g_strlcpy(restart.engine, d->engine, sizeof(restart.engine));
+         g_strlcpy(restart.option, d->option, sizeof(restart.option));
+         g_strlcpy(restart.source, d->source, sizeof(restart.source));
+         g_strlcpy(tx_target, d->tx_target, sizeof(tx_target));
+         g_strlcpy(ptt_target, d->ptt_target, sizeof(ptt_target));
+         if (start_one(&restart)) {
+            /* Restore configuration only. No stream or PTT is armed here. */
+            bool ptt_valid = ptt_target[0] && source_present(ptt_target);
+            g_mutex_lock(&decoder_lock);
+            if (d->tx_enabled && modem_tx_audio_target(tx_target)) {
+               g_strlcpy(d->tx_target, tx_target, sizeof(d->tx_target));
+            }
+            if (d->tx_enabled && ptt_valid) {
+               g_strlcpy(d->ptt_target, ptt_target, sizeof(d->ptt_target));
+            }
+            g_mutex_unlock(&decoder_lock);
+         }
+      }
+   } else if (req->action == RR_LOCAL_MODEM_DELETE && req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX) {
+      decoder_t *d = &decoders[req->slot - 1];
+      stop_one(req->slot - 1);
+      g_mutex_lock(&decoder_lock);
+      d->disabled = false;
+      d->deleted = true;
+      d->source[0] = d->engine[0] = d->option[0] = 0;
+      d->tx_target[0] = d->ptt_target[0] = 0;
+      d->tx_enabled = false;
+      g_mutex_unlock(&decoder_lock);
+      g_snprintf(last_status, sizeof(last_status), "Decoder %u deleted", req->slot);
    } else if (req->action == RR_LOCAL_MODEM_STOP && req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX) {
       stop_one(req->slot - 1);
       g_snprintf(last_status, sizeof(last_status), "Decoder %u stopped", req->slot);
@@ -1829,7 +1877,8 @@ static void request_received(const rr_event_message_t *message, void *unused) {
    publish_snapshot();
 
    if (req->action == RR_LOCAL_MODEM_START || req->action == RR_LOCAL_MODEM_STOP || req->action == RR_LOCAL_MODEM_ROUTE ||
-       req->action == RR_LOCAL_MODEM_TX_ROUTE || req->action == RR_LOCAL_MODEM_PTT_ROUTE) {
+       req->action == RR_LOCAL_MODEM_TX_ROUTE || req->action == RR_LOCAL_MODEM_PTT_ROUTE ||
+       req->action == RR_LOCAL_MODEM_DISABLE || req->action == RR_LOCAL_MODEM_ENABLE || req->action == RR_LOCAL_MODEM_DELETE) {
       event_emit("client.audio.route.changed", NULL, NULL);
    }
 }

@@ -178,12 +178,42 @@ static void decode_send_clicked(GtkWidget *widget, gpointer user) {
    }
    gtk_entry_set_text(GTK_ENTRY(tab->compose), "");
 }
-static void decode_close_clicked(GtkButton *button, gpointer user) {
-   (void)button;
-   decode_tab_t *tab = user;
+static void decode_clear(GtkWidget *page) {
+   for (unsigned i = 0; i < RR_DECODER_TABS; i++) {
+      decode_tab_t *tab = &decode_tabs[i];
+      if (tab->page != page || !tab->list) {
+         continue;
+      }
+      if (tab->follow_idle) {
+         g_source_remove(tab->follow_idle);
+         tab->follow_idle = 0;
+      }
+      /* Raster fragments arriving after Clear must not reference destroyed
+       * widgets. A new BEGIN starts a new picture normally. */
+      tab->wefax_image = tab->sstv_image = tab->hell_image = NULL;
+      g_clear_object(&tab->wefax_pix);
+      g_clear_object(&tab->wefax_full);
+      g_clear_object(&tab->sstv_pix);
+      g_clear_object(&tab->sstv_full);
+      g_clear_object(&tab->hell_pix);
+      tab->wefax_id = tab->sstv_id = tab->hell_id = 0;
+      tab->wefax_rows = tab->sstv_rows = tab->hell_columns = 0;
+      GList *children = gtk_container_get_children(GTK_CONTAINER(tab->list));
+      for (GList *it = children; it; it = it->next) {
+         gtk_widget_destroy(GTK_WIDGET(it->data));
+      }
+      g_list_free(children);
+      tab->rows = 0;
+      tab->follow = TRUE;
+      return;
+   }
+}
 
+static void decode_close_clicked(GtkButton *button, gpointer user) {
+   decode_tab_t *tab = user;
    if (tab->page) {
-      gtk_widget_destroy(tab->page);
+      unsigned slot = (unsigned)(tab - decode_tabs) + 1u;
+      rr_gtk_decoder_close_menu(button, tab->page, slot, decode_clear);
    }
 }
 

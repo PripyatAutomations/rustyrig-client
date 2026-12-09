@@ -102,10 +102,83 @@ static void destroyed(GtkWidget *widget, gpointer user) {
    slots[k->slot - 1] = NULL;
    g_free(k);
 }
+typedef struct {
+   GtkWidget *page;
+   unsigned slot;
+   rr_gtk_decoder_clear_fn clear;
+} decoder_menu_t;
+
+static void decoder_menu_free(gpointer data) {
+   decoder_menu_t *context = data;
+   g_object_unref(context->page);
+   g_free(context);
+}
+
+static void decoder_menu_action(GtkMenuItem *item, gpointer data) {
+   decoder_menu_t *context = data;
+   if (!gtk_widget_get_parent(context->page) || gtk_widget_in_destruction(context->page)) {
+      return;
+   }
+   unsigned action = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "decoder-action"));
+   if (action == 0) {
+      context->clear(context->page);
+   } else if (context->slot >= 1 && context->slot <= RR_LOCAL_MODEM_MAX &&
+              (action == RR_LOCAL_MODEM_DISABLE || action == RR_LOCAL_MODEM_DELETE)) {
+      request(context->slot, (rr_local_modem_action_t)action, NULL);
+      /* Wait for the authoritative core snapshot to close the page. */
+   }
+}
+
+void rr_gtk_decoder_close_menu(GtkButton *button, GtkWidget *page,
+   unsigned slot, rr_gtk_decoder_clear_fn clear) {
+   if (!GTK_IS_WIDGET(page) || !clear) {
+      return;
+   }
+   GtkWidget *menu = gtk_menu_new();
+   decoder_menu_t *context = g_new0(decoder_menu_t, 1);
+   context->page = g_object_ref(page);
+   context->slot = slot;
+   context->clear = clear;
+   g_object_set_data_full(G_OBJECT(menu), "decoder-menu", context, decoder_menu_free);
+   const struct { const char *label; unsigned action; } items[] = {
+      {"Disable Source Block", RR_LOCAL_MODEM_DISABLE},
+      {"Delete Source Block", RR_LOCAL_MODEM_DELETE},
+      {"Clear Decodes", 0},
+      {"Cancel", G_MAXUINT}
+   };
+   for (unsigned i = 0; i < G_N_ELEMENTS(items); i++) {
+      GtkWidget *item = gtk_menu_item_new_with_label(items[i].label);
+      if (i < 2 && (slot < 1 || slot > RR_LOCAL_MODEM_MAX)) {
+         gtk_widget_set_sensitive(item, FALSE);
+         gtk_widget_set_tooltip_text(item, "Remote decoder: manage the source on its server in SrvRouting.");
+      }
+      g_object_set_data(G_OBJECT(item), "decoder-action", GUINT_TO_POINTER(items[i].action));
+      if (i != 3) {
+         g_signal_connect(item, "activate", G_CALLBACK(decoder_menu_action), context);
+      }
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   }
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   g_signal_connect_object(page, "destroy", G_CALLBACK(gtk_widget_destroy), menu, G_CONNECT_SWAPPED);
+   gtk_menu_attach_to_widget(GTK_MENU(menu), GTK_WIDGET(button), NULL);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(button),
+      GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST, NULL);
+}
+
+static void keyboard_clear(GtkWidget *page) {
+   for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++) {
+      keyboard_t *k = slots[i];
+      if (k && k->page == page) {
+         gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(k->view)), "", 0);
+         return;
+      }
+   }
+}
+
 static void close_clicked(GtkButton *button, gpointer user) {
-   (void)button;
    keyboard_t *k = user;
-   gtk_widget_destroy(k->page);
+   rr_gtk_decoder_close_menu(button, k->page, k->slot, keyboard_clear);
 }
 static void tx_clicked(GtkButton *button, gpointer user) {
    (void)button;

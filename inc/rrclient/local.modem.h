@@ -38,7 +38,10 @@ typedef enum {
    RR_LOCAL_MODEM_STREAM_DATA,
    RR_LOCAL_MODEM_STREAM_END,
    RR_LOCAL_MODEM_STREAM_ABORT,
-   RR_LOCAL_MODEM_SET_TIME_OFFSET
+   RR_LOCAL_MODEM_SET_TIME_OFFSET,
+   RR_LOCAL_MODEM_DISABLE,
+   RR_LOCAL_MODEM_ENABLE,
+   RR_LOCAL_MODEM_DELETE
 } rr_local_modem_action_t;
 typedef struct {
    rr_local_modem_action_t action;
@@ -54,6 +57,7 @@ typedef struct {
 typedef struct {
    unsigned slot, value;
    bool running, tx_enabled, stream_active, tx_on;
+   bool disabled, deleted; /* Explicit lifecycle, not worker health. */
    char source[64], engine[16], option[24];
    guint64 drops, received;
    gint64 tx_started_us;    /* Monotonic clock of confirmed key-down; zero in RX */
