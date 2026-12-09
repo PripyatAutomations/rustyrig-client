@@ -13321,20 +13321,8 @@ static void routing_marquee_end(void) {
 static void routing_marquee_draw(cairo_t *cr) {
    /* Called inside the graph transform, to match the object hit-test space. */
    if (graph_marquee_active) {
-      double x = MIN(graph_marquee_x0, graph_marquee_x1);
-      double y = MIN(graph_marquee_y0, graph_marquee_y1);
-      double w = fabs(graph_marquee_x1 - graph_marquee_x0);
-      double h = fabs(graph_marquee_y1 - graph_marquee_y0);
-      cairo_save(cr);
-      cairo_rectangle(cr, x, y, w, h);
-      cairo_set_source_rgba(cr, .20, .66, .96, .18);
-      cairo_fill_preserve(cr);
-      cairo_set_source_rgba(cr, .33, .78, 1., .95);
-      cairo_set_line_width(cr, 1.4 / MAX(.01, graph_scale));
-      const double dashes[] = {5. / MAX(.01, graph_scale), 3. / MAX(.01, graph_scale)};
-      cairo_set_dash(cr, dashes, 2, 0);
-      cairo_stroke(cr);
-      cairo_restore(cr);
+      rr_marks_marquee_draw(cr, graph_marquee_x0, graph_marquee_y0,
+                            graph_marquee_x1, graph_marquee_y1, graph_scale);
    }
    /* Other canvas objects use the same cyan selection emphasis as PCM blocks. */
    cairo_save(cr);

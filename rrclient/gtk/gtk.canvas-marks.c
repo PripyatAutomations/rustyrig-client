@@ -641,3 +641,18 @@ void rr_marks_marquee_select(RRMarks *m, GHashTable *base, double x0, double y0,
                        rrui_patch_marquee_contains(x0, y0, x1, y1, left, top, right - left, bottom - top);
    }
 }
+
+/* Keep area selection appearance independent of the canvas implementation. */
+void rr_marks_marquee_draw(cairo_t *cr, double x0, double y0, double x1, double y1, double zoom) {
+   const double scale = MAX(.01, zoom);
+   const double dashes[] = {5. / scale, 3. / scale};
+   cairo_save(cr);
+   cairo_rectangle(cr, MIN(x0, x1), MIN(y0, y1), fabs(x1 - x0), fabs(y1 - y0));
+   cairo_set_source_rgba(cr, .20, .66, .96, .18);
+   cairo_fill_preserve(cr);
+   cairo_set_source_rgba(cr, .33, .78, 1., .95);
+   cairo_set_line_width(cr, 1.4 / scale);
+   cairo_set_dash(cr, dashes, G_N_ELEMENTS(dashes), 0.);
+   cairo_stroke(cr);
+   cairo_restore(cr);
+}

@@ -3597,18 +3597,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_marks_draw_labels(server_marks, cr);
    audio_rig_groups_draw(cr, graph, TRUE); /* readable above cables */
    if (audio_marquee_active) {
-      double left = MIN(audio_marquee_x0, audio_marquee_x1);
-      double top = MIN(audio_marquee_y0, audio_marquee_y1);
-      double width = fabs(audio_marquee_x1 - audio_marquee_x0);
-      double height = fabs(audio_marquee_y1 - audio_marquee_y0);
-      cairo_set_source_rgba(cr, .27, .69, .96, .14);
-      cairo_rectangle(cr, left, top, width, height);
-      cairo_fill_preserve(cr);
-      cairo_set_source_rgba(cr, .30, .78, 1., .9);
-      cairo_set_line_width(cr, 1.5 / MAX(.1, audio_zoom));
-      const double dashes[] = {5., 4.};
-      cairo_set_dash(cr, dashes, 2, 0.);
-      cairo_stroke(cr);
+      rr_marks_marquee_draw(cr, audio_marquee_x0, audio_marquee_y0,
+                            audio_marquee_x1, audio_marquee_y1, audio_zoom);
    }
    /* Both input-first and output-first gestures use the actual socket
     * coordinates. The old preview only painted output-first gestures

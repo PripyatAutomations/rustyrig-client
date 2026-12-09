@@ -82,4 +82,6 @@ void rr_marks_draw_labels(RRMarks *m, cairo_t *cr);
 GHashTable *rr_marks_selection_snapshot(const RRMarks *m, gboolean additive);
 void rr_marks_marquee_select(RRMarks *m, GHashTable *base, double x0, double y0, double x1, double y1);
 
+void rr_marks_marquee_draw(cairo_t *cr, double x0, double y0, double x1, double y1, double zoom);
+
 #endif
