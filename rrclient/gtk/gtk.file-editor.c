@@ -3503,12 +3503,12 @@ static void debug_current_refresh(GtkWidget *widget, gpointer data) {
 
 static void debug_open_script_debugger(GtkButton *button, gpointer user) {
    (void)button;
-   gtk_widget_destroy(GTK_WIDGET(user));
+   rr_floating_panel_hide(user);
    gtk_scripts_debug_open();
 }
 static void debug_open_log_settings(GtkButton *button, gpointer user) {
    (void)button;
-   gtk_widget_destroy(GTK_WIDGET(user));
+   rr_floating_panel_hide(user);
    gtk_log_settings_open();
 }
 /* Client main-canvas capture and report dialog live in gtk.window.c. */
@@ -3516,67 +3516,72 @@ extern void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused);
 extern void rr_gtk_bug_report_screenshot(GtkWidget *item, gpointer unused);
 static void debug_bug_report(GtkButton *button, gpointer data) {
    (void)button;
-   gtk_widget_destroy(GTK_WIDGET(data));
+   rr_floating_panel_hide(data);
    rr_gtk_bug_report_open(NULL, NULL);
 }
 static void debug_save_screenshot(GtkButton *button, gpointer data) {
    (void)button;
-   gtk_widget_destroy(GTK_WIDGET(data));
+   rr_floating_panel_hide(data);
    rr_gtk_bug_report_screenshot(NULL, NULL);
 }
-static GtkWidget *debug_window;
-static void debug_window_open(GtkButton *button, gpointer unused) {
+static RRFloatPanel *debug_panel;
+static void debug_panel_destroyed(GtkWidget *widget, gpointer unused) {
+   (void)widget;
    (void)unused;
-   if (debug_window) {
-      if (gtk_widget_get_visible(debug_window)) {
-         gtk_widget_hide(debug_window);
+   debug_panel = NULL;
+}
+
+static void debug_window_open(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   if (debug_panel) {
+      if (rr_floating_panel_visible_named("debug-settings")) {
+         rr_floating_panel_hide(debug_panel);
       } else {
-         gtk_window_present(GTK_WINDOW(debug_window));
+         rr_floating_panel_present(debug_panel);
       }
       return;
    }
-   GtkWidget *parent = gtk_widget_get_toplevel(GTK_WIDGET(button));
-   debug_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-   GtkWidget *window = debug_window;
-   g_object_add_weak_pointer(G_OBJECT(window), (gpointer *)&debug_window);
-   gtk_window_set_title(GTK_WINDOW(window), "Debug Settings");
-   gtk_window_set_resizable(GTK_WINDOW(window), TRUE);
-   gtk_window_set_destroy_with_parent(GTK_WINDOW(window), TRUE);
-   if (GTK_IS_WINDOW(parent)) {
-      gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(parent));
+   GtkWidget *root = main_window ? gtk_bin_get_child(GTK_BIN(main_window)) : NULL;
+   if (!GTK_IS_OVERLAY(root) || !GTK_IS_NOTEBOOK(main_notebook)) {
+      return;
    }
-   GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(button));
-   GdkWindow *anchor = gtk_widget_get_window(GTK_WIDGET(button));
-   GdkMonitor *monitor = anchor ? gdk_display_get_monitor_at_window(display, anchor) : NULL;
-   GdkRectangle work = {0, 0, 1280, 800};
-   if (monitor) {
-      gdk_monitor_get_workarea(monitor, &work);
+   debug_panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook),
+                                       "debug-settings", "Debug Settings");
+   if (!debug_panel) {
+      return;
    }
-   /* Workarea and GTK widget sizes are both logical pixels, not raw
-    * framebuffer pixels. Keep the initial size inside the active monitor. */
-   gtk_window_set_default_size(GTK_WINDOW(window), MIN(1200, work.width * 9 / 10),
-                               MIN(720, work.height * 9 / 10));
-   gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER_ON_PARENT);
-   GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-   gtk_container_set_border_width(GTK_CONTAINER(body), 8);
+   rr_floating_panel_set_floating_only(debug_panel);
+   rr_floating_panel_set_all_views(debug_panel, TRUE);
+   rr_floating_panel_set_resizable(debug_panel, TRUE);
+   rr_floating_panel_set_initial_centered(debug_panel, TRUE);
+   rr_floating_panel_cap_restored_size(debug_panel, 90);
+   gint width = gtk_widget_get_allocated_width(root);
+   gint height = gtk_widget_get_allocated_height(root);
+   rr_floating_panel_set_default_dimensions(debug_panel, MIN(1200, MAX(1, width * 9 / 10)),
+                                            MIN(720, MAX(1, height * 9 / 10)));
+   g_signal_connect(rr_floating_panel_widget(debug_panel), "destroy",
+                    G_CALLBACK(debug_panel_destroyed), NULL);
+   GtkWidget *body = rr_floating_panel_body(debug_panel);
+   gtk_box_set_spacing(GTK_BOX(body), 6);
    GtkWidget *debugger = gtk_button_new_with_label("Script Debugger");
    gtk_widget_set_halign(debugger, GTK_ALIGN_START);
    gtk_widget_set_tooltip_text(debugger, "Open the RustyScript debugger");
-   g_signal_connect(debugger, "clicked", G_CALLBACK(debug_open_script_debugger), window);
+   g_signal_connect(debugger, "clicked", G_CALLBACK(debug_open_script_debugger), debug_panel);
    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    gtk_box_pack_start(GTK_BOX(actions), debugger, FALSE, FALSE, 0);
    GtkWidget *logs = rr_icon_button("settings");
    gtk_button_set_label(GTK_BUTTON(logs), "Log Settings");
    gtk_widget_set_tooltip_text(logs, "Open the Log tab's Logger Settings dialog");
-   g_signal_connect(logs, "clicked", G_CALLBACK(debug_open_log_settings), window);
+   g_signal_connect(logs, "clicked", G_CALLBACK(debug_open_log_settings), debug_panel);
    gtk_box_pack_start(GTK_BOX(actions), logs, FALSE, FALSE, 0);
    GtkWidget *report = gtk_button_new_with_label("Bug Report…");
    gtk_widget_set_tooltip_text(report, "Review logs, redact private data and export a bug report with screenshot");
-   g_signal_connect(report, "clicked", G_CALLBACK(debug_bug_report), window);
+   g_signal_connect(report, "clicked", G_CALLBACK(debug_bug_report), debug_panel);
    gtk_box_pack_start(GTK_BOX(actions), report, FALSE, FALSE, 0);
    GtkWidget *snapshot = gtk_button_new_with_label("Save Screenshot");
    gtk_widget_set_tooltip_text(snapshot, "Save the entire RustyRig client canvas as a PNG");
-   g_signal_connect(snapshot, "clicked", G_CALLBACK(debug_save_screenshot), window);
+   g_signal_connect(snapshot, "clicked", G_CALLBACK(debug_save_screenshot), debug_panel);
    gtk_box_pack_start(GTK_BOX(actions), snapshot, FALSE, FALSE, 0);
    GtkWidget *action_scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(action_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
@@ -3639,8 +3644,8 @@ static void debug_window_open(GtkButton *button, gpointer unused) {
    GtkWidget *save = gtk_button_new_with_label("Save Config");
    g_signal_connect(save, "clicked", G_CALLBACK(on_save_config_button), NULL);
    gtk_box_pack_start(GTK_BOX(body), save, FALSE, FALSE, 0);
-   gtk_container_add(GTK_CONTAINER(window), body);
-   gtk_widget_show_all(window);
+   gtk_widget_show_all(body);
+   rr_floating_panel_present(debug_panel);
 }
 
 GtkWidget *gtk_debug_menu_button_new(void);
