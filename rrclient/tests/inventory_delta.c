@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <assert.h>
-#include <rustyrig/inventory.delta.h>
+#include <librustyrig/inventory.delta.h>
 typedef struct { GPtrArray *rows; guint ops; } fixture_t;
 static GPtrArray *rows(const char *const *values, guint n) {
    GPtrArray *a = g_ptr_array_new_with_free_func(g_free);
