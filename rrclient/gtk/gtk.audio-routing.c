@@ -741,7 +741,7 @@ static void routing_rackbay_updated(const char *event, const char *data, rrconn_
    }
 }
 
-static void routing_rackbay_changed(GtkToggleButton *button, gpointer unused);
+
 static void routing_rackbay_apply(gboolean enabled, gboolean persist);
 
 static GtkWidget *audio_tabs, *pipeline_editor_widget;
@@ -2938,10 +2938,6 @@ static void routing_rackbay_apply(gboolean enabled, gboolean persist) {
    if (graph_canvas) {
       gtk_widget_queue_draw(graph_canvas);
    }
-}
-static void routing_rackbay_changed(GtkToggleButton *button, gpointer unused) {
-   (void)unused;
-   routing_rackbay_apply(gtk_toggle_button_get_active(button), TRUE);
 }
 static double routing_node_x(const rr_ag_view_node_t *node) {
    routing_position_t *pos = routing_position(node->id);
@@ -17260,11 +17256,6 @@ void gtk_audio_graph_present(void) {
       gboolean saved_rackbay = rack_saved && !strcmp(rack_saved, "1");
       g_free(rack_saved);
       routing_rackbay_apply(saved_rackbay, FALSE);
-      GtkWidget *rack_toggle = gtk_check_button_new_with_label("Rackbay view?");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(rack_toggle), routing_rackbay_view);
-      gtk_widget_set_tooltip_text(rack_toggle, "Eurorack-inspired view; same live blocks, wires and pin permissions");
-      g_signal_connect(rack_toggle, "toggled", G_CALLBACK(routing_rackbay_changed), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), rack_toggle, FALSE, FALSE, 0);
    GtkWidget *visual_grid=rrui_gtk_patch_grid_control(routing_grid_read,routing_grid_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_box),visual_grid,FALSE,FALSE,0);
    GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
