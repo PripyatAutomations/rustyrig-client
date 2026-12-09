@@ -17,6 +17,11 @@
 extern GtkWidget *main_notebook;
 extern bool dying;
 static GtkLogView *shared_log;
+/* Read-only export on GTK owner thread for the bug-report review dialog. */
+gchar *gtk_bug_report_log_snapshot(void) {
+   return shared_log ? gtk_logview_report_csv(shared_log) : g_strdup("");
+}
+
 
 /* Logger and wire callbacks can originate on the core thread. Never touch GtkTextBuffer outside the GTK owner. Snapshot the entry first. */
 typedef struct {
