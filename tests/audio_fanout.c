@@ -38,6 +38,15 @@ int main(void) {
    assert(rr_audio_engine_stream_status(b, "test.source", &bs));
    assert(as.resampling && bs.resampling);
    assert(as.mixer_rate_hz == 48000 && bs.mixer_rate_hz == 48000);
+   rr_audio_engine_stats_t a_stats = {0}, b_stats = {0}, c_stats = {0};
+   rr_audio_engine_stats(a, &a_stats, false);
+   rr_audio_engine_stats(b, &b_stats, false);
+   rr_audio_engine_stats(c, &c_stats, false);
+   /* Five source pushes need five FIR conversions for the two 48k
+    * consumers, rather than ten. The 44.1k consumer has its own clock. */
+   assert(a_stats.shared_fir_batches == 5);
+   assert(b_stats.shared_fir_reuses == 5);
+   assert(c_stats.shared_fir_reuses == 0);
    /* Removing one consumer must not delete or change the other. */
    rr_audio_engine_remove_stream(a, "test.source");
    rr_audio_engine_t *remaining[] = {b, c};
