@@ -1,0 +1,34 @@
+[general]
+* make @username auto-complete once enough unique is typed
+  - save last typed before completing so backspace will remove the completed part
+    - continue completion only if user presses tab
+  - pressing tab at any point should list available username completions
+    dont do it with ui_print, make it a little popup like phones do
+
+* Make hotkeys context (tab/window) sensitive
+
+* Implement rest of controls typically used by hams
+
+* Finish reason dialog
+
+* Add a start/stop RX audio button for saving bw isntead of just muting
+  - or maybe send the mute/unmute to server who will start/stop sending samples
+    as well as sending a start/stop message so gstreamer can be paused
+
+* C4FM mode / dialog
+
+* strip of band buttons at the bottom of vfo populated with the bands
+  the radio supports & recall the last frequency on that band, maybe 
+  move to the parts of the band based on the mode too.
+
+[bluetooth]	LOW PRIORITY
+* Support bluetooth PTT buttons
+* Maybe automate routing of headsets when connected, if reasonably feasible?
+
+[Kiwi SDR parity - tonight]
+* Implement adjustable low/high passband edges and width, persist with mode/frequency.
+* Add SAM/NBFM, investigate DRM and IQ stream formats.
+* Receiver-side noise reduction (WDSP/LMS/spectral), notch, complete AGC and RF controls.
+* S-meter/dBm telemetry and routing graph control output.
+* Waterfall scaling/speed/averaging, frequency annotations.
+* Receiver occupants and status telemetry; investigate extensions.
