@@ -5999,7 +5999,7 @@ static void audio_marquee_update(void) {
       const gboolean inside = !node->hidden &&
          rrui_patch_marquee_contains(audio_marquee_x0,audio_marquee_y0,
               audio_marquee_x1,audio_marquee_y1,node->x,node->y,
-              RR_GTK_GRAPH_NODE_W,RR_GTK_GRAPH_NODE_H);
+              RR_GTK_GRAPH_NODE_W,rr_gtk_graph_node_height(node));
       audio_selected_nodes[i] = (audio_marquee_additive && audio_marquee_base[i]) || inside;
    }
    server_audio_view_clear(&view);
@@ -6756,10 +6756,16 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
                audio_drag_source_pin = hit.port;
             }
          } else {
-            audio_selected_nodes[hit.node] = TRUE;
-            audio_drag_node = (gint)hit.node;
-            audio_drag_offset_x = x - v.nodes[hit.node].x;
-            audio_drag_offset_y = y - v.nodes[hit.node].y;
+            const gboolean multi = (event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) != 0;
+            (void)rrui_patch_selection_index(audio_selected_nodes,
+                  MIN(v.count, G_N_ELEMENTS(audio_selected_nodes)), hit.node,
+                  (event->state & GDK_SHIFT_MASK) != 0,
+                  (event->state & GDK_CONTROL_MASK) != 0);
+            if (!multi) {
+               audio_drag_node = (gint)hit.node;
+               audio_drag_offset_x = x - v.nodes[hit.node].x;
+               audio_drag_offset_y = y - v.nodes[hit.node].y;
+            }
          }
       }
       audio_drag_x = x;

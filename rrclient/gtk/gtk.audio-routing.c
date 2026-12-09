@@ -613,13 +613,7 @@ gboolean rr_gtk_routing_auto_highlight_get(void) {
 }
 static void routing_auto_highlight_changed(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
-   routing_auto_highlight_loaded = TRUE;
-   routing_auto_highlight_enabled = gtk_toggle_button_get_active(toggle);
-   rrclient_database_setting_set(ROUTING_AUTO_HIGHLIGHT_KEY, routing_auto_highlight_enabled ? "1" : "0");
-   gtk_server_routing_auto_highlight_sync(routing_auto_highlight_enabled);
-   if (graph_canvas) {
-      gtk_widget_queue_draw(graph_canvas);
-   }
+   rr_gtk_routing_auto_highlight_set(gtk_toggle_button_get_active(toggle));
 }
 void rr_gtk_routing_auto_highlight_set(gboolean enabled) {
    routing_auto_highlight_loaded = TRUE;
