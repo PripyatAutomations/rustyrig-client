@@ -60,6 +60,8 @@ static void audio_arrange_menu(GtkWidget *menu);
 /* Server PCM graph state is staged in the v5 document, not in local
  * audio-engine widgets. Only an authenticated, revisioned Save mutates rrserver. */
 static GtkWidget *audio_canvas, *audio_status, *audio_revision_label, *audio_save_button;
+static GtkWidget *server_schematic_window;
+static guint server_schematic_refresh_source;
 static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_button;
 static void audio_add_controls_update(void);
 static GtkWidget *audio_pages_combo;
@@ -68,6 +70,7 @@ static gboolean audio_add_at_cursor;
 static double audio_add_x, audio_add_y;
 static gboolean audio_page_refilling;
 static void audio_size_canvas(void);
+static void server_schematic_refresh_schedule(void);
 static guint audio_trunk_base(void);
 static void audio_page_fill(unsigned wanted);
 static GtkWidget *audio_zoom_slider;
@@ -2237,6 +2240,7 @@ static void audio_size_canvas(void) {
    }
    gtk_widget_set_size_request(audio_canvas, (int)ceil(width * audio_zoom), (int)ceil(height * audio_zoom));
    gtk_widget_queue_draw(audio_canvas);
+   server_schematic_refresh_schedule();
 }
 /* Re-evaluate available pan room when the window/viewport is resized.
  * Needed when the canvas was first sized before GTK realized the tab. */
@@ -3357,7 +3361,6 @@ static void rig_visual_menu(GtkWidget *menu,const char *node) {
    }
 }
 static gboolean server_grid_loaded, server_grid_visible, server_schematic_requested;
-static GtkWidget *server_schematic_window;
 static bool server_grid_read(void *user) {
    (void)user;
    if (!server_grid_loaded) {
@@ -3391,6 +3394,33 @@ static void server_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    server_schematic_requested=TRUE;
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
+/* Coalesce live server graph updates outside GTK draw callbacks.
+ * The schematic owns only presentation state; this copies the current
+ * stage/snapshot into the shared immutable viewer representation. */
+static gboolean server_schematic_refresh_idle(gpointer unused) {
+   (void)unused;
+   server_schematic_refresh_source=0;
+   if (!server_schematic_window || !audio_loaded) return G_SOURCE_REMOVE;
+   rrui_schematic_viewer_t *viewer=g_object_get_data(
+      G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
+   if (!viewer || viewer->gesture_active) return G_SOURCE_REMOVE;
+   char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
+   if (!g_strcmp0(scope,viewer->scope)) {
+      server_audio_view_t graph={0};
+      server_audio_view_build(&graph);
+      rrui_schematic_viewer_refresh(viewer,graph.nodes,
+         (const char *const *)graph.ids,graph.count,graph.edges,graph.edge_count,
+         rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
+      server_audio_view_clear(&graph);
+   }
+   g_free(scope);
+   return G_SOURCE_REMOVE;
+}
+static void server_schematic_refresh_schedule(void) {
+   if (!server_schematic_window || server_schematic_refresh_source) return;
+   server_schematic_refresh_source=g_idle_add_full(
+      G_PRIORITY_LOW,server_schematic_refresh_idle,NULL,NULL);
 }
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    (void)widget;
