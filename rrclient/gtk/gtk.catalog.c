@@ -2050,7 +2050,7 @@ void gtk_resources_foreach_room(GtkCatalogRoomVisit visit, void *user) {
                site = branch->domain ? branch->domain : branch->profile;
             }
             visit(branch->profile, room, site,
-                  dict_get(row, "inventory.topic", ""), user);
+                  dict_get(row, "inventory.topic", ""), dict_get(row, "inventory.parent", ""), user);
          }
          dict_free(row);
       }
