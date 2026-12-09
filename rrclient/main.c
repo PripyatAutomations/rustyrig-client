@@ -2437,8 +2437,78 @@ static bool rrclient_tui_action(const char *id, void *input, void *data) {
    }
    return false;
 }
+/* Ctrl+C is an explicit confirmation in TUI mode, not a hard exit.
+ * Keep the prompt in the existing window system so input remains under
+ * termkey/GLib ownership and signal handlers never touch terminal state. */
+#define RR_TUI_EXIT_CONFIRM "Exit RustyRig?"
+static char tui_exit_return_window[128];
+void shutdown_app(int signum);
+
+static void rrclient_tui_exit_cancel(void) {
+   tui_window_t *dialog=tui_window_find(RR_TUI_EXIT_CONFIRM);
+   if (dialog) {
+      if (!tui_exit_return_window[0] ||
+          !tui_window_focus(tui_exit_return_window))
+         tui_window_focus("status");
+      tui_window_destroy(dialog);
+   }
+   tui_exit_return_window[0]=0;
+   tui_redraw_request();
+}
+
+static void rrclient_tui_exit_draw(tui_window_t *win,int rows,int cols,void *unused) {
+   (void)win;(void)unused;
+   printf("\033[2;1H Exit RustyRig?\033[K");
+   printf("\033[4;1H Press Y to exit, N or Escape to return.\033[K");
+   printf("\033[%d;1H Ctrl+C exit confirmation  |  Y: Exit  N/Esc: Cancel\033[K",
+      rows>0?rows:1);
+   (void)cols;
+}
+
+static bool rrclient_tui_exit_key(tui_window_t *win,unsigned key,
+                                  unsigned mods,void *unused) {
+   (void)win;(void)unused;
+   if (mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) return true;
+   if (key=='y' || key=='Y') {
+      Log(LOG_INFO,"tui","Exit confirmed by user");
+      shutdown_app(0);
+      return true;
+   }
+   if (key=='n' || key=='N' || key==TERMKEY_SYM_ESCAPE || key==27 ||
+       key==TERMKEY_SYM_ENTER || key==10) {
+      rrclient_tui_exit_cancel();
+   }
+   return true;
+}
+
+static void rrclient_tui_exit_ask(tui_window_t *win) {
+   if (tui_window_find(RR_TUI_EXIT_CONFIRM)) return;
+   g_strlcpy(tui_exit_return_window,win?win->title:"status",
+             sizeof(tui_exit_return_window));
+   tui_window_t *dialog=tui_window_create(RR_TUI_EXIT_CONFIRM);
+   if (!dialog) {
+      Log(LOG_WARN,"tui","Cannot open exit confirmation; ignoring Ctrl+C");
+      return;
+   }
+   dialog->view_draw=rrclient_tui_exit_draw;
+   dialog->view_key=rrclient_tui_exit_key;
+   dialog->view_full_height=true;
+   tui_window_focus(RR_TUI_EXIT_CONFIRM);
+   tui_redraw_request();
+}
 static bool rrclient_tui_dispatch(tui_window_t *win,const char *key,unsigned mods,void *unused) {
    (void)unused;
+   if ((mods & TERMKEY_KEYMOD_CTRL) &&
+       (!g_ascii_strcasecmp(key,"C") || (key[0]==3 && !key[1]))) {
+      rrclient_tui_exit_ask(win);
+      return true;
+   }
+   if (!(mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) &&
+       (!g_ascii_strcasecmp(key,"Escape") || !g_ascii_strcasecmp(key,"Esc")) &&
+       win && !g_ascii_strcasecmp(win->title,RR_TUI_SERVER_PICKER)) {
+      tui_server_picker_close();
+      return true;
+   }
    bool shift=!!(mods&TERMKEY_KEYMOD_SHIFT);
    if ((mods&TERMKEY_KEYMOD_ALT) && key[0]>='A' && key[0]<='Z' && !key[1]) shift=true;
    char *seq=rr_hotkey_sequence(key,shift,!!(mods&TERMKEY_KEYMOD_ALT),!!(mods&TERMKEY_KEYMOD_CTRL),false);
@@ -2683,6 +2753,17 @@ bool rrclient_cleanup(void) {
       }
    }
 
+   /* Once script.fini has finished, the TUI no longer needs to own the
+    * terminal. Restore cooked mode before potentially slow network/audio
+    * shutdown. If interrupted later, the user's shell retains echo. */
+   if (ui_mode == UI_MODE_TUI) {
+      sdr_shutdown();
+      rrclient_tui_workspace_shutdown();
+      rrclient_tui_script_picker_shutdown();
+      tui_fini();
+      rrclient_terminal_mouse_release();
+   }
+
    rrclient_receiver_connect_shutdown();
    receiver_directory_shutdown();
 
@@ -2727,14 +2808,6 @@ bool rrclient_cleanup(void) {
 
    free((void *)cfg_log_audio);
    cfg_log_audio = NULL;
-
-   if (ui_mode == UI_MODE_TUI) {
-      sdr_shutdown();
-      rrclient_tui_workspace_shutdown();
-      rrclient_tui_script_picker_shutdown();
-      tui_fini();
-      rrclient_terminal_mouse_release();
-   }
 
    rrclient_database_shutdown();
    logger_end();
@@ -2864,13 +2937,43 @@ static const char *configured_client_frontend(void) {
       if (!module) {
          break;
       }
-      if (g_str_has_prefix(module, "rrclient-") && g_strcmp0(options, "noload") && g_strcmp0(options, "disabled")) {
+      if (g_str_has_prefix(module, "rrclient-") &&
+          g_strcmp0(options, "noload") && g_strcmp0(options, "disabled") &&
+          g_strcmp0(options, "off")) {
          g_strlcpy(frontend, module, sizeof(frontend));
          break;
       }
    }
    return frontend[0] ? frontend : NULL;
 }
+#ifndef _WIN32
+static gboolean rrclient_tui_termination(gpointer signal_number) {
+   int signum = GPOINTER_TO_INT(signal_number);
+
+   if (!dying) {
+      shutdown_app(signum);
+   }
+   /* The TUI clock performs coordinated cleanup, restores termios, then
+    * exits. Never call curses or tcsetattr from an async signal handler. */
+   return G_SOURCE_REMOVE;
+}
+
+static void rrclient_tui_install_termination_signals(void) {
+   const int signals[] = {SIGINT, SIGTERM};
+
+   for (guint i = 0; i < G_N_ELEMENTS(signals); i++) {
+      GSource *source = g_unix_signal_source_new(signals[i]);
+
+      if (!source) {
+         continue;
+      }
+      g_source_set_callback(source, rrclient_tui_termination,
+                            GINT_TO_POINTER(signals[i]), NULL);
+      g_source_attach(source, rrclient_core_context());
+      g_source_unref(source);
+   }
+}
+#endif
 int main(int argc, char *argv[]) {
    char *display = getenv("DISPLAY");
    char *autoconnect_server = NULL; // -s: server profile to connect to on start
@@ -3236,7 +3339,15 @@ int main(int argc, char *argv[]) {
    const char *loaded_name = NULL;
 
    if (requested) {
-      Log(LOG_INFO, "core", "Requested module %s (path.modules=%s)", requested, cfg_get("path.modules"));
+      char *module_file=g_str_has_suffix(requested,".so") ? g_strdup(requested) : g_strconcat(requested,".so",NULL);
+      char *module_path=g_build_filename(cfg_get("path.modules") ? cfg_get("path.modules") : "",module_file,NULL);
+      g_free(module_file);
+      Log(LOG_INFO,"core","Requested frontend %s: resolved=%s readable=%s DISPLAY=%s WAYLAND_DISPLAY=%s",
+          requested,module_path?module_path:"(none)",
+          module_path && access(module_path,R_OK)==0?"yes":"no",
+          g_getenv("DISPLAY")?g_getenv("DISPLAY"):"(unset)",
+          g_getenv("WAYLAND_DISPLAY")?g_getenv("WAYLAND_DISPLAY"):"(unset)");
+      g_free(module_path);
 
       if (rr_load_module(requested)) {
          frontend_module = rr_find_loaded_module(requested);
@@ -3277,10 +3388,22 @@ int main(int argc, char *argv[]) {
             }
          }
       } else {
-         Log(LOG_INFO, "core", "Requested module %s not found (path.modules=%s); TUI mode", requested, cfg_get("path.modules"));
+         Log(LOG_WARN, "core", "Frontend %s failed to load; TUI fallback. Check preceding "
+             "module dlopen/ABI errors, path.modules=%s and package files "
+             "(dpkg -L rustyrig-client-gtk).", requested, cfg_get("path.modules"));
       }
    } else {
-      Log(LOG_INFO, "core", "No modules configured ([modules] section); TUI mode");
+      char *gtk_path=g_build_filename(cfg_get("path.modules") ? cfg_get("path.modules") : "",
+         "rrclient-gtk.so",NULL);
+      bool gtk_installed=gtk_path && access(gtk_path,R_OK)==0;
+      Log(gtk_installed && !force_tui ? LOG_WARN : LOG_INFO,"core",
+          "%s; GTK module %s at %s. To enable it, add [modules] "
+          "rrclient-gtk.so= to rrclient.cfg (and restart). "
+          "Use -T to request TUI explicitly.",
+          force_tui?"TUI forced by -T":"No enabled frontend selected in [modules]",
+          gtk_installed?"present":"not found",
+          gtk_path?gtk_path:"(unresolved)");
+      g_free(gtk_path);
    }
    (void)module_options;
    (void)loaded_name;
@@ -3298,6 +3421,10 @@ int main(int argc, char *argv[]) {
       tui_set_prompt_renderer(rrclient_tui_prompt);
       rrclient_tui_mouse_owned = true;
       atexit(rrclient_terminal_mouse_atexit);
+#ifndef _WIN32
+      /* Install signal sources before entering raw mode. */
+      rrclient_tui_install_termination_signals();
+#endif
       tui_init();
       // One shared tab per system output type, independent of server count.
       tui_window_create("host log");
