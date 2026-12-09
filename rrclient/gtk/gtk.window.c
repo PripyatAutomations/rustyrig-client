@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "gtk.toolbar-icons.h"
 #include "gtk.catalog.h"
+#include <rrclient/gtk/gtk.admin.command.h>
 #include <rrclient/rooms.h>
 #include "gtk.note.h"
 #include "gtk.window.h"
@@ -59,6 +60,7 @@ static unsigned toolbar_action_count;
 static bool toolbar_titles_visible;
 static GtkWidget *toolbar_action_viewport;
 static GtkWidget *panels_button;
+static GtkWidget *rooms_toolbar_button, *admin_toolbar_button;
 extern void gtk_webcam_show(bool show);
 
 static void toolbar_titles_update(int available) {
@@ -740,24 +742,124 @@ void gtk_local_sdr_dialog_show(void) {
 }
 
 
-/* Room Browser reads only authenticated, cached global catalog snapshots.
- * No IRC LIST is issued by opening, filtering or refreshing this window. */
-enum { RB_ROOM, RB_SITE, RB_PROFILE, RB_TOPIC, RB_COLS };
+/* An IRC connection or an SDR receiver is not an rrserver session. */
+static gboolean room_server_online(const char *profile) {
+   const rrconn_t *connection = profile ? rrclient_connection_find(profile) : NULL;
+   return connection && connection->is_ws && connection->authenticated &&
+          rrclient_connection_state(profile) == 1;
+}
+
+static gboolean room_any_server_online(void) {
+   for (unsigned i = 0;; i++) {
+      const char *profile = rrclient_connection_iter(i);
+      if (!profile) {
+         return FALSE;
+      }
+      if (room_server_online(profile)) {
+         return TRUE;
+      }
+   }
+}
+
+/* Never send a destructive request to a catalog relay instead of the owner. */
+static const char *room_owner_profile(const char *owner) {
+   if (!owner || !g_uuid_string_is_valid(owner)) {
+      return NULL;
+   }
+   for (unsigned i = 0;; i++) {
+      const char *profile = rrclient_connection_iter(i);
+      if (!profile) {
+         return NULL;
+      }
+      if (room_server_online(profile)) {
+         const char *uuid = rrclient_connection_server_uuid(rrclient_connection_find(profile));
+         if (uuid && !g_ascii_strcasecmp(owner, uuid)) {
+            return profile;
+         }
+      }
+   }
+}
+
+enum { RB_ROOM, RB_SITE, RB_PROFILE, RB_TOPIC, RB_STATE, RB_OWNER, RB_COLS };
 typedef struct {
-   GtkWidget *dialog, *tree, *search, *status;
+   char *room, *owner, *profile, *topic;
+} RoomBrowserRecord;
+typedef struct {
+   GtkWidget *dialog, *tree, *search, *status, *join, *moderate;
    GtkListStore *store;
    GtkTreeModelFilter *filter;
+   GHashTable *banned, *purged;
+   char *pending_room, *pending_profile, *pending_owner;
+   gboolean pending_purge;
+   guint timeout;
 } RoomBrowser;
 static RoomBrowser *room_browser;
 static rr_event_token_t room_browser_inventory_token;
 
+static void room_browser_record_free(gpointer data) {
+   RoomBrowserRecord *record = data;
+   g_free(record->room);
+   g_free(record->owner);
+   g_free(record->profile);
+   g_free(record->topic);
+   g_free(record);
+}
+
+static gchar *room_browser_key(const char *owner, const char *profile, const char *room) {
+   gchar *key = g_strdup_printf("%s:%s", owner && *owner ? owner : profile, room);
+   gchar *folded = g_ascii_strdown(key, -1);
+   g_free(key);
+   return folded;
+}
+
+static void room_browser_status(RoomBrowser *rb, const char *message) {
+   gtk_label_set_text(GTK_LABEL(rb->status), message);
+}
+
+static void room_browser_selection_changed(GtkTreeSelection *selection, gpointer data) {
+   RoomBrowser *rb = data;
+   GtkTreeModel *model;
+   GtkTreeIter it;
+   gchar *state = NULL, *profile = NULL, *owner = NULL;
+   if (gtk_tree_selection_get_selected(selection, &model, &it)) {
+      gtk_tree_model_get(model, &it, RB_STATE, &state, RB_PROFILE, &profile, RB_OWNER, &owner, -1);
+   }
+   gboolean banned = !g_strcmp0(state, "Banned");
+   gboolean direct = room_owner_profile(owner) != NULL;
+   gtk_widget_set_sensitive(rb->join, !banned && room_server_online(profile));
+   gtk_widget_set_sensitive(rb->moderate, direct && !rb->pending_room);
+   gtk_button_set_label(GTK_BUTTON(rb->moderate), banned ? "Delete room" : "Ban room");
+   gtk_widget_set_tooltip_text(rb->moderate, direct ?
+      (banned ? "Permanently delete the banned room" : "Ban the selected room") :
+      "Connect directly to the owning rrserver to moderate this room");
+   g_free(state);
+   g_free(profile);
+   g_free(owner);
+}
+
+void frontend_gtk_room_controls_refresh(void) {
+   gboolean online = room_any_server_online();
+   if (rooms_toolbar_button) {
+      gtk_widget_set_sensitive(rooms_toolbar_button, online);
+   }
+   if (admin_toolbar_button) {
+      gtk_widget_set_sensitive(admin_toolbar_button, online);
+   }
+   if (room_browser) {
+      room_browser_selection_changed(
+         gtk_tree_view_get_selection(GTK_TREE_VIEW(room_browser->tree)), room_browser);
+   }
+}
+
 static gboolean room_browser_filter(GtkTreeModel *model, GtkTreeIter *it, gpointer data) {
    RoomBrowser *rb = data;
    const char *needle = gtk_entry_get_text(GTK_ENTRY(rb->search));
-   if (!needle || !*needle) return TRUE;
-   gchar *room = NULL, *site = NULL, *topic = NULL;
-   gtk_tree_model_get(model, it, RB_ROOM, &room, RB_SITE, &site, RB_TOPIC, &topic, -1);
-   gchar *haystack = g_strjoin(" ", room ? room : "", site ? site : "", topic ? topic : "", NULL);
+   if (!needle || !*needle) {
+      return TRUE;
+   }
+   gchar *room = NULL, *site = NULL, *topic = NULL, *state = NULL;
+   gtk_tree_model_get(model, it, RB_ROOM, &room, RB_SITE, &site, RB_TOPIC, &topic, RB_STATE, &state, -1);
+   gchar *haystack = g_strjoin(" ", room ? room : "", site ? site : "", topic ? topic : "", state ? state : "", NULL);
    gchar *folded = g_utf8_casefold(haystack, -1);
    gchar *query = g_utf8_casefold(needle, -1);
    gboolean match = folded && query && strstr(folded, query);
@@ -767,71 +869,303 @@ static gboolean room_browser_filter(GtkTreeModel *model, GtkTreeIter *it, gpoint
    g_free(room);
    g_free(site);
    g_free(topic);
+   g_free(state);
    return match;
 }
+
 static void room_browser_search_changed(GtkEditable *entry, gpointer data) {
    (void)entry;
    gtk_tree_model_filter_refilter(((RoomBrowser *)data)->filter);
 }
+
 typedef struct {
    RoomBrowser *rb;
    GHashTable *seen;
    guint count;
 } RoomBrowserBuild;
+
 static void room_browser_add(const char *profile, const char *name, const char *site,
-                             const char *topic, void *data) {
+                             const char *topic, const char *owner, void *data) {
    RoomBrowserBuild *b = data;
-   gchar *key = g_strdup_printf("%s:%s", profile, name);
-   if (!g_hash_table_add(b->seen, key)) return;
+   gchar *key = room_browser_key(owner, profile, name);
+   if (g_hash_table_contains(b->rb->banned, key) || g_hash_table_contains(b->rb->purged, key) ||
+       g_hash_table_contains(b->seen, key)) {
+      g_free(key);
+      return;
+   }
+   g_hash_table_add(b->seen, key);
    GtkTreeIter it;
    gtk_list_store_append(b->rb->store, &it);
    gtk_list_store_set(b->rb->store, &it, RB_ROOM, name, RB_SITE, site,
-                      RB_PROFILE, profile, RB_TOPIC, topic, -1);
+                      RB_PROFILE, profile, RB_TOPIC, topic, RB_STATE, "Available",
+                      RB_OWNER, owner, -1);
    b->count++;
 }
+
 static void room_browser_rebuild(RoomBrowser *rb) {
-   if (!rb || !GTK_IS_LIST_STORE(rb->store)) return;
+   if (!rb || !GTK_IS_LIST_STORE(rb->store)) {
+      return;
+   }
+   GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree));
+   GtkTreeModel *model;
+   GtkTreeIter it;
+   gchar *selected_room = NULL, *selected_owner = NULL, *selected_profile = NULL;
+   if (gtk_tree_selection_get_selected(sel, &model, &it)) {
+      gtk_tree_model_get(model, &it, RB_ROOM, &selected_room, RB_OWNER, &selected_owner,
+                         RB_PROFILE, &selected_profile, -1);
+   }
+   gchar *selected = selected_room ? room_browser_key(selected_owner, selected_profile, selected_room) : NULL;
    gtk_list_store_clear(rb->store);
    RoomBrowserBuild b = {rb, g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL), 0};
    gtk_resources_foreach_room(room_browser_add, &b);
    g_hash_table_destroy(b.seen);
-   gchar *status = g_strdup_printf("%u rooms in authenticated catalogs. IRC LIST is disabled.", b.count);
-   gtk_label_set_text(GTK_LABEL(rb->status), status);
-   g_free(status);
+   GHashTableIter iter;
+   gpointer value;
+   guint banned = 0;
+   g_hash_table_iter_init(&iter, rb->banned);
+   while (g_hash_table_iter_next(&iter, NULL, &value)) {
+      RoomBrowserRecord *record = value;
+      const char *profile = room_owner_profile(record->owner);
+      if (!profile) {
+         continue;
+      }
+      const char *domain = rrclient_connection_domain(rrclient_connection_find(profile));
+      gtk_list_store_append(rb->store, &it);
+      gtk_list_store_set(rb->store, &it, RB_ROOM, record->room, RB_SITE, domain ? domain : profile,
+                         RB_PROFILE, profile, RB_TOPIC, record->topic, RB_STATE, "Banned",
+                         RB_OWNER, record->owner, -1);
+      banned++;
+   }
+   if (selected) {
+      model = GTK_TREE_MODEL(rb->filter);
+      for (gboolean more = gtk_tree_model_get_iter_first(model, &it); more;
+           more = gtk_tree_model_iter_next(model, &it)) {
+         gchar *name = NULL, *owner = NULL, *profile = NULL;
+         gtk_tree_model_get(model, &it, RB_ROOM, &name, RB_OWNER, &owner, RB_PROFILE, &profile, -1);
+         gchar *key = room_browser_key(owner, profile, name);
+         gboolean match = !g_strcmp0(key, selected);
+         g_free(name);
+         g_free(owner);
+         g_free(profile);
+         g_free(key);
+         if (match) {
+            gtk_tree_selection_select_iter(sel, &it);
+            break;
+         }
+      }
+   }
+   g_free(selected);
+   g_free(selected_room);
+   g_free(selected_owner);
+   g_free(selected_profile);
+   if (!rb->pending_room) {
+      gchar *status = g_strdup_printf("%u available rooms, %u banned rooms.", b.count, banned);
+      room_browser_status(rb, status);
+      g_free(status);
+   }
+   room_browser_selection_changed(sel, rb);
 }
+
 static void room_browser_inventory_changed(const char *event, const char *payload,
                                             rrconn_t *connection, void *data) {
    (void)event;
    (void)payload;
    (void)connection;
    (void)data;
-   if (room_browser) room_browser_rebuild(room_browser);
+   if (room_browser) {
+      room_browser_rebuild(room_browser);
+   }
 }
+
 static void room_browser_refresh(GtkButton *button, gpointer data) {
    (void)button;
    RoomBrowser *rb = data;
-   /* Existing asynchronous catalog pipeline; no giant synchronous fetch. */
    gtk_resources_ensure_sdr_inventory();
+   g_hash_table_remove_all(rb->purged);
    room_browser_rebuild(rb);
+   for (unsigned i = 0;; i++) {
+      const char *profile = rrclient_connection_iter(i);
+      if (!profile) {
+         break;
+      }
+      if (room_server_online(profile)) {
+         gtk_admin_command_event(rb->status, profile, "room-browser-list", "", NULL, NULL);
+      }
+   }
 }
+
 static void room_browser_join(GtkButton *button, gpointer data) {
    (void)button;
    RoomBrowser *rb = data;
    GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree));
    GtkTreeModel *model;
    GtkTreeIter it;
-   if (!gtk_tree_selection_get_selected(sel, &model, &it)) return;
-   gchar *room = NULL, *profile = NULL;
-   gtk_tree_model_get(model, &it, RB_ROOM, &room, RB_PROFILE, &profile, -1);
-   gboolean sent = room && profile && rrclient_room_request_join_on_server(profile, room);
-   gchar *status = g_strdup_printf(sent ? "JOIN requested: %s on %s" :
-                                          "JOIN could not be sent: %s on %s",
-                                   room ? room : "?", profile ? profile : "?");
-   gtk_label_set_text(GTK_LABEL(rb->status), status);
-   g_free(status);
+   if (!gtk_tree_selection_get_selected(sel, &model, &it)) {
+      return;
+   }
+   gchar *room = NULL, *profile = NULL, *state = NULL;
+   gtk_tree_model_get(model, &it, RB_ROOM, &room, RB_PROFILE, &profile, RB_STATE, &state, -1);
+   if (g_strcmp0(state, "Banned") && room_server_online(profile)) {
+      gboolean sent = room && rrclient_room_request_join_on_server(profile, room);
+      gchar *status = g_strdup_printf(sent ? "JOIN requested: %s on %s" :
+                                             "JOIN could not be sent: %s on %s", room ? room : "?", profile);
+      room_browser_status(rb, status);
+      g_free(status);
+   }
    g_free(room);
    g_free(profile);
+   g_free(state);
 }
+
+static void room_browser_clear_pending(RoomBrowser *rb) {
+   if (rb->timeout) {
+      g_source_remove(rb->timeout);
+      rb->timeout = 0;
+   }
+   g_clear_pointer(&rb->pending_room, g_free);
+   g_clear_pointer(&rb->pending_profile, g_free);
+   g_clear_pointer(&rb->pending_owner, g_free);
+   rb->pending_purge = FALSE;
+   room_browser_selection_changed(gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), rb);
+}
+
+static gboolean room_browser_timeout(gpointer data) {
+   RoomBrowser *rb = data;
+   rb->timeout = 0;
+   room_browser_clear_pending(rb);
+   room_browser_status(rb, "Room moderation timed out; refresh before retrying.");
+   return G_SOURCE_REMOVE;
+}
+
+static void room_browser_moderate(GtkButton *button, gpointer data) {
+   (void)button;
+   RoomBrowser *rb = data;
+   GtkTreeModel *model;
+   GtkTreeIter it;
+   if (rb->pending_room || !gtk_tree_selection_get_selected(
+          gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), &model, &it)) {
+      return;
+   }
+   gchar *room = NULL, *owner = NULL, *state = NULL;
+   gtk_tree_model_get(model, &it, RB_ROOM, &room, RB_OWNER, &owner, RB_STATE, &state, -1);
+   const char *profile = room_owner_profile(owner);
+   gboolean purge = !g_strcmp0(state, "Banned");
+   if (profile && room && *room) {
+      if (purge) {
+         GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(rb->dialog),
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING,
+            GTK_BUTTONS_OK_CANCEL, "Permanently delete %s?", room);
+         gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+            "This erases the room and its stored history. This cannot be undone.");
+         gboolean yes = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK;
+         gtk_widget_destroy(dialog);
+         profile = room_owner_profile(owner);
+         if (!yes || !profile) {
+            goto done;
+         }
+      }
+      rb->pending_room = g_strdup(room);
+      rb->pending_profile = g_strdup(profile);
+      rb->pending_owner = g_strdup(owner);
+      rb->pending_purge = purge;
+      room_browser_selection_changed(gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), rb);
+      if (gtk_admin_command_event(rb->status, profile, purge ? "room-browser-purge" : "room-browser-ban",
+                                  purge ? room : "", room, NULL)) {
+         room_browser_status(rb, purge ? "Deleting room; awaiting server…" : "Banning room; awaiting server…");
+         rb->timeout = g_timeout_add_seconds(15, room_browser_timeout, rb);
+      } else {
+         room_browser_clear_pending(rb);
+         room_browser_status(rb, "Unable to send moderation request");
+      }
+   }
+done:
+   g_free(room);
+   g_free(owner);
+   g_free(state);
+}
+
+static void room_browser_remember_banned(RoomBrowser *rb, const char *profile, const char *owner,
+                                         const char *room, const char *topic) {
+   RoomBrowserRecord *record = g_new0(RoomBrowserRecord, 1);
+   record->profile = g_strdup(profile);
+   record->owner = g_strdup(owner);
+   record->room = g_strdup(room);
+   record->topic = g_strdup(topic);
+   gchar *key = room_browser_key(owner, profile, room);
+   g_hash_table_remove(rb->purged, key);
+   g_hash_table_replace(rb->banned, key, record);
+}
+
+void gtk_room_browser_result(const char *data, const char *profile) {
+   RoomBrowser *rb = room_browser;
+   if (!rb || !room_server_online(profile)) {
+      return;
+   }
+   dict *reply = data ? json2dict(data) : NULL;
+   if (!reply) {
+      return;
+   }
+   dict *row = json2dict(dict_get(reply, "talk.data", "{}"));
+   const char *action = dict_get(reply, "talk.action", "");
+   const char *room = row ? dict_get(row, "room", "") : "";
+   const char *owner = rrclient_connection_server_uuid(rrclient_connection_find(profile));
+   if (!strcmp(action, "list-begin")) {
+      GHashTableIter it;
+      gpointer value;
+      g_hash_table_iter_init(&it, rb->banned);
+      while (g_hash_table_iter_next(&it, NULL, &value)) {
+         RoomBrowserRecord *record = value;
+         if (!g_strcmp0(owner, record->owner)) {
+            g_hash_table_iter_remove(&it);
+         }
+      }
+   } else if (!strcmp(action, "list-row") && *room && owner && *owner) {
+      room_browser_remember_banned(rb, profile, owner, room, dict_get(row, "topic", ""));
+   } else if (!strcmp(action, "list-end")) {
+      room_browser_rebuild(rb);
+   } else if (rb->pending_room && !g_strcmp0(profile, rb->pending_profile) &&
+              !g_strcmp0(room, rb->pending_room) && !g_strcmp0(owner, rb->pending_owner)) {
+      if (!strcmp(action, "confirm") && !rb->pending_purge) {
+         const char *token = dict_get(row, "confirmation", "");
+         if (rb->timeout) {
+            g_source_remove(rb->timeout);
+            rb->timeout = 0;
+         }
+         /* The original click authorizes the ban; the server's session-bound
+          * token is still required and is never reused for permanent deletion. */
+         if (*token && gtk_admin_command_event(rb->status, profile, "room-browser-ban", token, room, NULL)) {
+            rb->timeout = g_timeout_add_seconds(15, room_browser_timeout, rb);
+         } else {
+            room_browser_clear_pending(rb);
+            room_browser_status(rb, "Unable to confirm room ban");
+         }
+      } else if (!strcmp(action, "banned") && !rb->pending_purge) {
+         room_browser_remember_banned(rb, profile, owner, room, "");
+         room_browser_clear_pending(rb);
+         room_browser_rebuild(rb);
+         room_browser_status(rb, "Room banned. Select Delete room to permanently remove it.");
+      } else if (!strcmp(action, "purged") && rb->pending_purge) {
+         gchar *key = room_browser_key(owner, profile, room);
+         g_hash_table_remove(rb->banned, key);
+         g_hash_table_add(rb->purged, key);
+         room_browser_clear_pending(rb);
+         room_browser_rebuild(rb);
+         room_browser_status(rb, "Room permanently deleted.");
+      } else if (!strcmp(action, "error")) {
+         const char *message = dict_get(row, "message", "Room moderation denied");
+         room_browser_clear_pending(rb);
+         room_browser_status(rb, message);
+         GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(rb->dialog),
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR,
+            GTK_BUTTONS_CLOSE, "%s", message);
+         g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
+         gtk_widget_show(dialog);
+      }
+   }
+   dict_free(row);
+   dict_free(reply);
+}
+
 static void room_browser_row_activated(GtkTreeView *tree, GtkTreePath *path,
                                        GtkTreeViewColumn *column, gpointer data) {
    (void)tree;
@@ -839,6 +1173,7 @@ static void room_browser_row_activated(GtkTreeView *tree, GtkTreePath *path,
    (void)column;
    room_browser_join(NULL, data);
 }
+
 static void room_browser_destroy(GtkWidget *widget, gpointer data) {
    (void)widget;
    RoomBrowser *rb = data;
@@ -846,35 +1181,48 @@ static void room_browser_destroy(GtkWidget *widget, gpointer data) {
       event_off_token(room_browser_inventory_token);
       room_browser_inventory_token = NULL;
    }
+   if (rb->timeout) {
+      g_source_remove(rb->timeout);
+   }
    room_browser = NULL;
+   g_free(rb->pending_room);
+   g_free(rb->pending_profile);
+   g_free(rb->pending_owner);
+   g_hash_table_destroy(rb->banned);
+   g_hash_table_destroy(rb->purged);
+   g_object_unref(rb->filter);
+   g_object_unref(rb->store);
    g_free(rb);
 }
+
 static void room_browser_show(void) {
    if (room_browser) {
-      room_browser_rebuild(room_browser);
+      room_browser_refresh(NULL, room_browser);
       gtk_window_present(GTK_WINDOW(room_browser->dialog));
       return;
    }
    RoomBrowser *rb = g_new0(RoomBrowser, 1);
    room_browser = rb;
+   rb->banned = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, room_browser_record_free);
+   rb->purged = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    rb->dialog = gtk_dialog_new_with_buttons("Room Browser",
       GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
       GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, NULL);
-   gtk_window_set_default_size(GTK_WINDOW(rb->dialog), 680, 460);
+   gtk_window_set_default_size(GTK_WINDOW(rb->dialog), 740, 460);
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(rb->dialog));
    gtk_container_set_border_width(GTK_CONTAINER(box), 8);
    gtk_box_set_spacing(GTK_BOX(box), 7);
    rb->search = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(rb->search), "Search room, site or topic");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(rb->search), "Search room, site, topic or state");
    gtk_box_pack_start(GTK_BOX(box), rb->search, FALSE, FALSE, 0);
-   rb->store = gtk_list_store_new(RB_COLS, G_TYPE_STRING, G_TYPE_STRING,
-                                G_TYPE_STRING, G_TYPE_STRING);
+   rb->store = gtk_list_store_new(RB_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
+                                 G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(rb->store), RB_ROOM, GTK_SORT_ASCENDING);
    rb->filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(GTK_TREE_MODEL(rb->store), NULL));
    gtk_tree_model_filter_set_visible_func(rb->filter, room_browser_filter, rb, NULL);
    rb->tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(rb->filter));
-   const char *titles[] = {"Room", "Site / domain", "Connected profile", "Topic"};
-   for (int i = 0; i < RB_COLS; i++) {
+   const char *titles[] = {"Room", "Site / domain", "Connected profile", "Topic", "State"};
+   for (guint i = 0; i < G_N_ELEMENTS(titles); i++) {
       GtkCellRenderer *cell = gtk_cell_renderer_text_new();
       GtkTreeViewColumn *col = gtk_tree_view_column_new_with_attributes(titles[i], cell, "text", i, NULL);
       gtk_tree_view_column_set_resizable(col, TRUE);
@@ -887,18 +1235,24 @@ static void room_browser_show(void) {
    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
    GtkWidget *refresh = gtk_button_new_with_label("Refresh catalog");
-   GtkWidget *join = gtk_button_new_with_label("Join selected");
+   rb->join = gtk_button_new_with_label("Join selected");
+   rb->moderate = gtk_button_new_with_label("Ban room");
    gtk_box_pack_start(GTK_BOX(actions), refresh, FALSE, FALSE, 0);
-   gtk_box_pack_end(GTK_BOX(actions), join, FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(actions), rb->join, FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(actions), rb->moderate, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(box), actions, FALSE, FALSE, 0);
    rb->status = gtk_label_new("");
+   rr_gtk_status_watch(rb->status, "gtk.rooms", LOG_INFO);
    gtk_label_set_xalign(GTK_LABEL(rb->status), 0.);
    gtk_box_pack_start(GTK_BOX(box), rb->status, FALSE, FALSE, 0);
    g_signal_connect(rb->search, "changed", G_CALLBACK(room_browser_search_changed), rb);
    g_signal_connect(refresh, "clicked", G_CALLBACK(room_browser_refresh), rb);
-   g_signal_connect(join, "clicked", G_CALLBACK(room_browser_join), rb);
+   g_signal_connect(rb->join, "clicked", G_CALLBACK(room_browser_join), rb);
+   g_signal_connect(rb->moderate, "clicked", G_CALLBACK(room_browser_moderate), rb);
+   g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), "changed",
+                    G_CALLBACK(room_browser_selection_changed), rb);
    g_signal_connect(rb->tree, "row-activated", G_CALLBACK(room_browser_row_activated), rb);
-   g_signal_connect(rb->dialog, "response", G_CALLBACK(gtk_widget_destroy), NULL);
+   g_signal_connect_swapped(rb->dialog, "response", G_CALLBACK(gtk_widget_destroy), rb->dialog);
    g_signal_connect(rb->dialog, "destroy", G_CALLBACK(room_browser_destroy), rb);
    room_browser_inventory_token = event_on_domain_token(
       "client.resources.inventory-updated", room_browser_inventory_changed, NULL, "gtk");
@@ -909,6 +1263,9 @@ static void room_browser_show(void) {
 static void main_toolbar_tool_clicked(GtkButton *button, gpointer data) {
    (void)button;
    const char *tool = data;
+   if ((!strcmp(tool, "admin") || !strcmp(tool, "room-browser")) && !room_any_server_online()) {
+      return;
+   }
 
    if (!strcmp(tool, "explorer")) {
       event_emit("client.resources.open", NULL, NULL);
@@ -973,6 +1330,15 @@ static void main_toolbar_tool(GtkWidget *toolbar, const char *text, const char *
    gtk_widget_set_size_request(button, 30, 28);
    g_signal_connect(button, "clicked", G_CALLBACK(main_toolbar_tool_clicked), (gpointer)tool);
    gtk_box_pack_start(GTK_BOX(toolbar), button, FALSE, FALSE, 0);
+   if (!strcmp(tool, "room-browser")) {
+      rooms_toolbar_button = button;
+      g_object_add_weak_pointer(G_OBJECT(button), (gpointer *)&rooms_toolbar_button);
+      gtk_widget_set_sensitive(button, room_any_server_online());
+   } else if (!strcmp(tool, "admin")) {
+      admin_toolbar_button = button;
+      g_object_add_weak_pointer(G_OBJECT(button), (gpointer *)&admin_toolbar_button);
+      gtk_widget_set_sensitive(button, room_any_server_online());
+   }
 }
 
 /* The main window uses its own small chrome. Delegate drags to the WM so xfwm4 edge tiling and keyboard window operations keep working. */
