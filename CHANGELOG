@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Link rrclient-gtk.so against librustyui-gtk.so.1 explicitly so
+    rrui_gtk_schematic_draw and other shared schematic symbols resolve
+    during dlopen; require its Debian runtime package and verify ELF linkage
+    during package builds.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
@@ -46,7 +51,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 08 Dec 2026 14:20:00 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:54:00 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
