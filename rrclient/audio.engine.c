@@ -65,6 +65,14 @@ typedef struct {
    bool busy;
    int16_t pcm[AUDIO_CAPACITY * 2];
 } pcm_fanout_scratch_t;
+/* Filter *history* is inexpensive to replicate, while recomputing FIR
+ * output for each sink is not. A follower can take over conversion when
+ * the previous leader is disconnected without losing phase continuity. */
+typedef struct {
+   uint64_t received;
+   double source_position;
+   float history[PCM_HISTORY * 2];
+} pcm_fanout_state_t;
 static GPrivate pcm_fanout_tls = G_PRIVATE_INIT(g_free);
 /* Buffer 80 ms before startup/recovery, with a 240 ms queue ceiling. This absorbs bursty decoder output without depending on GTK scheduling. */
 /* Allow up to 240 ms of bursty decoded PCM before dropping the oldest samples. The fixed 160 ms ceiling was discarding bursts that arrived shortly after
@@ -695,7 +703,8 @@ static void converter_reset(stream_t *s) {
 
 static bool rr_audio_engine_push_pcm_capture(rr_audio_engine_t *e, const char *id,
                                              const void *interleaved, size_t frames,
-                                             int16_t *capture, size_t capacity, size_t *captured) {
+                                             int16_t *capture, size_t capacity, size_t *captured,
+                                             pcm_fanout_state_t *state) {
    if (!e || !id || !interleaved || !frames) {
       return false;
    }
@@ -714,10 +723,10 @@ static bool rr_audio_engine_push_pcm_capture(rr_audio_engine_t *e, const char *i
 
       return false;
    }
-   if (s->externally_resampled) {
-      converter_reset(s);
+   /* Mirrored followers already carry the leader's FIR history and
+    * fractional source position. Promotion should preserve both. */
+   if (s->externally_resampled)
       s->externally_resampled = false;
-   }
    rr_pcm_stream_format_t format = s->source_format;
    const size_t stride = (size_t)format.channels * (format.format == RR_PCM_S16LE ? sizeof(int16_t) : sizeof(float));
    if (!stride || frames > SIZE_MAX / stride) {
@@ -773,6 +782,11 @@ static bool rr_audio_engine_push_pcm_capture(rr_audio_engine_t *e, const char *i
 
    if (captured)
       *captured = s->fanout_count;
+   if (state) {
+      state->received = s->received;
+      state->source_position = s->source_position;
+      memcpy(state->history, s->history, sizeof(state->history));
+   }
    s->fanout_capture = NULL;
    s->fanout_count = s->fanout_limit = 0;
    g_mutex_unlock(&e->lock);
@@ -783,7 +797,7 @@ static bool rr_audio_engine_push_pcm_capture(rr_audio_engine_t *e, const char *i
 bool rr_audio_engine_push_pcm(rr_audio_engine_t *e, const char *id,
                               const void *interleaved, size_t frames) {
    return rr_audio_engine_push_pcm_capture(e, id, interleaved, frames,
-                                            NULL, 0, NULL);
+                                            NULL, 0, NULL, NULL);
 }
 
 /* A single producer batch may have many downstream mixers. Group only
@@ -855,8 +869,9 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
        * producer calls on this stream. No transient capture pointer
        * escapes the engine mutex. */
       size_t produced = 0;
+      pcm_fanout_state_t state = {0};
       bool ok = rr_audio_engine_push_pcm_capture(
-         leader, id, pcm, frames, converted, AUDIO_CAPACITY, &produced);
+         leader, id, pcm, frames, converted, AUDIO_CAPACITY, &produced, &state);
       handled[i] = true;
       if (!ok) continue;
       delivered++;
@@ -889,10 +904,13 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
                dest->fade_in = 0;
                converter_reset(dest);
             }
-            if (!dest->externally_resampled) {
-               converter_reset(dest);
-               dest->externally_resampled = true;
-            }
+            /* Mirror the FIR's phase/history but not its expensive
+             * convolution. All destination clocks and input formats in
+             * this group are identical. */
+            dest->received = state.received;
+            dest->source_position = state.source_position;
+            memcpy(dest->history, state.history, sizeof(dest->history));
+            dest->externally_resampled = true;
             for (size_t k = 0; k < produced; k++)
                enqueue_stereo(target, dest, converted[2*k], converted[2*k+1]);
             target->stats.push_calls++;
