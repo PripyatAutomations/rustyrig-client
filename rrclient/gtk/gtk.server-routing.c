@@ -9340,6 +9340,8 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_add_events(audio_canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
    gtk_container_add(GTK_CONTAINER(scroll), audio_canvas);
    server_view_stack=gtk_stack_new();
+   g_object_add_weak_pointer(G_OBJECT(server_view_stack),
+      (gpointer *)&server_view_stack);
    gtk_widget_set_hexpand(server_view_stack,TRUE);
    gtk_widget_set_vexpand(server_view_stack,TRUE);
    gtk_stack_add_named(GTK_STACK(server_view_stack),scroll,"graph");
