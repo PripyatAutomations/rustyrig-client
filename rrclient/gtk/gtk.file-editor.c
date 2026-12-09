@@ -3528,7 +3528,11 @@ static GtkWidget *debug_window;
 static void debug_window_open(GtkButton *button, gpointer unused) {
    (void)unused;
    if (debug_window) {
-      gtk_window_present(GTK_WINDOW(debug_window));
+      if (gtk_widget_get_visible(debug_window)) {
+         gtk_widget_hide(debug_window);
+      } else {
+         gtk_window_present(GTK_WINDOW(debug_window));
+      }
       return;
    }
    GtkWidget *parent = gtk_widget_get_toplevel(GTK_WIDGET(button));
