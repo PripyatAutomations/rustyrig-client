@@ -839,6 +839,7 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
       handled[i] = true;
       if (!ok) continue;
       delivered++;
+      size_t reused = 0;
       for (size_t j = i + 1; j < count; j++) {
          if (handled[j] || !engines[j] || engines[j] == leader ||
              rr_audio_engine_sample_rate(engines[j]) != clock) continue;
@@ -859,10 +860,18 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
                enqueue_stereo(target, dest, converted[2*k], converted[2*k+1]);
             target->stats.push_calls++;
             target->stats.pushed_samples += frames;
+            target->stats.max_push_samples = MAX(target->stats.max_push_samples, frames);
+            target->stats.shared_fir_reuses++;
+            reused++;
             delivered++;
             handled[j] = true;
          }
          g_mutex_unlock(&target->lock);
+      }
+      if (reused) {
+         g_mutex_lock(&leader->lock);
+         leader->stats.shared_fir_batches++;
+         g_mutex_unlock(&leader->lock);
       }
    }
    g_free(converted);
