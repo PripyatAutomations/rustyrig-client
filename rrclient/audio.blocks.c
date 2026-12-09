@@ -1250,11 +1250,13 @@ bool rr_audio_utility_wants(const char *source) {
    }
    return false;
 }
-static unsigned util_feed_mixer(const char *source, const void *pcm, size_t frames, const rr_pcm_stream_format_t *format) {
+static unsigned util_feed_mixer(const char *source, const void *pcm, size_t frames,
+                                const rr_pcm_stream_format_t *format, GPtrArray *shared) {
    /* Collect all utility mixer subscribers for this producer chunk.
     * The shared batch dispatcher converts each (source, output clock)
     * only once, rather than running one FIR per utility block. */
-   GPtrArray *destinations = g_ptr_array_new();
+   GPtrArray *destinations = shared ? shared : g_ptr_array_new();
+   size_t initial = destinations->len;
    for (unsigned s = 0; s < RR_AUDIO_UTILITY_MAX; s++) {
       utility_t *u = &utilities[s];
       if (!u->mixer) {
@@ -1296,6 +1298,8 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
          break;
       }
    }
+   if (shared)
+      return (unsigned)(destinations->len - initial);
    unsigned count = (unsigned)rr_audio_engine_push_pcm_fanout(
       (rr_audio_engine_t *const *)destinations->pdata,
       destinations->len, source, pcm, frames);
@@ -1351,11 +1355,12 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
    }
    return count;
 }
-unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames, const rr_pcm_stream_format_t *format) {
+unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
+                                              const rr_pcm_stream_format_t *format, GPtrArray *destinations) {
    if (!source || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format)) {
       return 0;
    }
-   unsigned count = util_feed_mixer(source, pcm, frames, format);
+   unsigned count = util_feed_mixer(source, pcm, frames, format, destinations);
    count += util_feed_af(source, pcm, frames, format);
    /* Inline processors run at their chosen clock (16/HQ).
     * A stereo producer is folded down explicitly
@@ -1402,6 +1407,10 @@ unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_
       count += util_feed_legacy(source, pcm, frames);
    }
    return count;
+}
+unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames,
+                                       const rr_pcm_stream_format_t *format) {
+   return rr_audio_utility_feed_format_collect(source, pcm, frames, format, NULL);
 }
 unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t frames) {
    const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
