@@ -8,6 +8,13 @@ rustyrig-fw (1.0.8) testing; urgency=medium
     rebuild page-scoped snapshots on page switches, and keep the existing
     floating schematic action available.
 
+  * Refresh local schematic snapshots independently of a mapped Patchbay;
+    coalesce graph and page changes, avoid Cairo painting during the
+    projection-only pass, and cancel queued work when the tab is destroyed.
+    Include stable serial trunk IDs for schematic documentation.
+
+  * Add a pinned-source rrpk client build workflow for GTK integration CI.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
@@ -54,7 +61,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:14:23 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:27:00 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
