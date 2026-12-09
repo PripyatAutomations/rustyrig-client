@@ -3360,7 +3360,7 @@ static void rig_visual_menu(GtkWidget *menu,const char *node) {
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu),choice);
    }
 }
-static gboolean server_grid_loaded, server_grid_visible, server_schematic_requested;
+static gboolean server_grid_loaded, server_grid_visible;
 static bool server_grid_read(void *user) {
    (void)user;
    if (!server_grid_loaded) {
@@ -3392,8 +3392,36 @@ static const rrui_schematic_storage_t server_schematic_store = {
 };
 static void server_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
-   server_schematic_requested=TRUE;
-   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+   if (!audio_loaded || !audio_canvas) {
+      audio_status_set("Load a server routing graph before opening its schematic.");
+      return;
+   }
+   server_audio_view_t graph={0};
+   server_audio_view_build(&graph);
+   char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
+   rrui_schematic_viewer_t *viewer=server_schematic_window?
+      g_object_get_data(G_OBJECT(server_schematic_window),"rrui-schematic-viewer"):NULL;
+   if (viewer && !g_strcmp0(viewer->scope,scope)) {
+      rrui_schematic_viewer_refresh(viewer,graph.nodes,
+         (const char *const *)graph.ids,graph.count,graph.edges,graph.edge_count,
+         rrui_schematic_storage_load,rrui_schematic_storage_rotation_load);
+      gtk_window_present(GTK_WINDOW(server_schematic_window));
+   } else {
+      if (server_schematic_window) gtk_widget_destroy(server_schematic_window);
+      GtkWidget *parent=gtk_widget_get_toplevel(audio_canvas);
+      server_schematic_window=rrui_gtk_schematic_viewer_open_ex(
+         GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
+         graph.nodes,(const char *const *)graph.ids,graph.count,graph.edges,
+         graph.edge_count,audio_snap_enabled,
+         rrui_schematic_storage_load,rrui_schematic_storage_save,
+         rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
+         (void *)&server_schematic_store);
+      if (server_schematic_window)
+         g_object_add_weak_pointer(G_OBJECT(server_schematic_window),
+            (gpointer *)&server_schematic_window);
+   }
+   g_free(scope);
+   server_audio_view_clear(&graph);
 }
 /* Coalesce live server graph updates outside GTK draw callbacks.
  * The schematic owns only presentation state; this copies the current
@@ -3453,31 +3481,6 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
-   if (server_schematic_requested) {
-      server_schematic_requested=FALSE;
-      char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
-      GtkWidget *parent=gtk_widget_get_toplevel(widget);
-      if (server_schematic_window) {
-         rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
-         if (viewer && !g_strcmp0(viewer->scope,scope)) {
-            if (rrui_schematic_viewer_refresh(viewer,graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,rrui_schematic_storage_load,rrui_schematic_storage_rotation_load))
-               gtk_window_present(GTK_WINDOW(server_schematic_window));
-         } else {
-            gtk_widget_destroy(server_schematic_window);
-         }
-      }
-      if (!server_schematic_window) {
-         server_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
-         graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,audio_snap_enabled,
-         rrui_schematic_storage_load,rrui_schematic_storage_save,
-         rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
-         (void *)&server_schematic_store);
-         if (server_schematic_window)
-            g_object_add_weak_pointer(G_OBJECT(server_schematic_window),
-               (gpointer *)&server_schematic_window);
-      }
-      g_free(scope);
-   }
    srvgpio_symbols_draw(cr,graph);
    GHashTable *roots = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    if (server_wire_highlights) {
