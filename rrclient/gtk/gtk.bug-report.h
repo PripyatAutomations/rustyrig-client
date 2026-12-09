@@ -37,14 +37,24 @@ static gchar *rr_report_path(const char *folder, const char *filename) {
  * the desktop are excluded; no desktop-wide screenshot permission needed. */
 static gchar *rr_report_main_screenshot(void) {
    if (!GTK_IS_WINDOW(main_window) || !gtk_widget_get_mapped(main_window)) {
+      Log(LOG_WARN, "gtk.bug-report", "Main client screenshot unavailable: window is not mapped");
       return NULL;
    }
    GdkWindow *window = gtk_widget_get_window(main_window);
-   if (!window) return NULL;
+   if (!window) {
+      Log(LOG_WARN, "gtk.bug-report", "Main client screenshot unavailable: no GDK window");
+      return NULL;
+   }
    int w = gdk_window_get_width(window), h = gdk_window_get_height(window);
-   if (w <= 0 || h <= 0) return NULL;
+   if (w <= 0 || h <= 0) {
+      Log(LOG_WARN, "gtk.bug-report", "Main client screenshot unavailable: empty window geometry");
+      return NULL;
+   }
    GdkPixbuf *pixbuf = gdk_pixbuf_get_from_window(window, 0, 0, w, h);
-   if (!pixbuf) return NULL;
+   if (!pixbuf) {
+      Log(LOG_WARN, "gtk.bug-report", "Unable to capture main client window pixels");
+      return NULL;
+   }
    GDateTime *date = g_date_time_new_now_local();
    gchar *stamp = g_date_time_format(date, "%Y-%m-%d %H-%M-%S");
    gchar *filename = g_strdup_printf("%s rrclient main.png", stamp);
