@@ -72,9 +72,11 @@ long-lived converter cache: there is no shared queue lifetime to
 invalidate when a panel or sound card disconnects. The temporary FIR
 leader is an ordinary destination stream; if it disconnects, the next
 source push selects a surviving destination without retaining pointers
-to the removed one. A source burst that resets the leader's queue also
-resets the receiving queues. Conversion capture is atomic under the
-producer engine lock, with thread-local scratch storage.
+to the removed one. Followers also mirror the FIR history and fractional
+sample position (but not the convolution), so taking over the leader
+does not reset the conversion clock. A source burst that resets the
+leader's queue also resets the receiving queues. Conversion capture is
+atomic under the producer engine lock, with thread-local scratch storage.
 
 `rr_audio_engine_stats_t` exposes `shared_fir_batches` (actual
 multi-subscriber FIR computations) and `shared_fir_reuses` (FIR results
