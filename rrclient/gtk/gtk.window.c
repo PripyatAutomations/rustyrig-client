@@ -1285,7 +1285,13 @@ static void main_toolbar_tool_clicked(GtkButton *button, gpointer data) {
    if (!strcmp(tool, "explorer")) {
       event_emit("client.resources.open", NULL, NULL);
    } else if (!strcmp(tool, "room-browser")) {
-      frontend_gtk_room_browser_open();
+      /* Keep the browser and any in-flight moderation request alive while
+       * hidden. Other callers of the open action still present the window. */
+      if (room_browser && gtk_widget_get_visible(room_browser->dialog)) {
+         gtk_widget_hide(room_browser->dialog);
+      } else {
+         frontend_gtk_room_browser_open();
+      }
    } else if (!strcmp(tool, "channel-memories")) {
       gtk_channel_presets_show();
    } else if (!strcmp(tool, "sdr-directory")) {
