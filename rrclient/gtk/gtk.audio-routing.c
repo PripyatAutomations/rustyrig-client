@@ -5751,6 +5751,8 @@ static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    routing_schematic_requested=TRUE;
    routing_schematic_floating_requested=TRUE;
+   if (routing_inline_selected && routing_view_stack)
+      gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
    if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
 /* The graph nodes are built in the paint path. Copy their stable,
@@ -5792,6 +5794,8 @@ static gboolean routing_schematic_present_idle(gpointer user) {
          (gpointer *)&routing_schematic_window);
    else
       rrui_schematic_viewer_free(pending);
+   if (routing_inline_selected && routing_view_stack && routing_schematic_inline)
+      gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
    return G_SOURCE_REMOVE;
 }
 static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
