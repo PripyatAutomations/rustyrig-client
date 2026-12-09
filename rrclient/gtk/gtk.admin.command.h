@@ -8,7 +8,6 @@
 
 bool gtk_admin_command_event(GtkWidget *status, const char *profile, const char *command, const char *tail, const char *target, dict *fields);
 const char *gtk_admin_selected_profile(void);
-void gtk_admin_physical_devices_open(void);
 void frontend_gtk_room_browser_open(void);
 
 #endif

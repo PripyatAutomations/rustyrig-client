@@ -57,7 +57,6 @@ typedef struct {
 static GHashTable *admin_pending_requests;
 static rr_event_token_t admin_password_notice_token, admin_command_result_token, admin_profile_token;
 static GtkWidget *admin_account_dialog;
-static GtkWidget *physical_devices_window;
 static char admin_selected_profile[128];
 static admin_table_t tables[] = {
    {.name = "users",
@@ -1738,8 +1737,7 @@ void gtk_admin_open_resource(const char *profile, const char *kind, const char *
 
 void gtk_admin_refresh(void) {
    for (size_t i = 0; i < G_N_ELEMENTS(tables); i++) {
-      if (!tables[i].store || (!strcmp(tables[i].name, "audio-devices") &&
-          (!physical_devices_window || !gtk_widget_get_visible(physical_devices_window)))) {
+      if (!tables[i].store) {
          continue;
       }
       admin_refresh(NULL, &tables[i]);
@@ -1778,22 +1776,6 @@ static GtkWidget *admin_bounded_page(GtkWidget *content) {
    gtk_container_add(GTK_CONTAINER(scroll), content);
    return scroll;
 }
-/* Shared audio inventory table lives outside the Admin notebook.
- * Hide rather than destroy on close; the main window owns its lifetime. */
-void gtk_admin_physical_devices_open(void) {
-   if (!physical_devices_window) {
-      return;
-   }
-   for (size_t i = 0; i < G_N_ELEMENTS(tables); i++) {
-      if (!strcmp(tables[i].name, "audio-devices") && tables[i].store) {
-         admin_refresh(NULL, &tables[i]);
-         break;
-      }
-   }
-   gtk_widget_show_all(physical_devices_window);
-   gtk_window_present(GTK_WINDOW(physical_devices_window));
-}
-
 static void admin_cluster_rooms_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -2150,15 +2132,6 @@ GtkWidget *init_admin_tab(void) {
          if (strcmp(table->name, "setentries")) {
             gtk_notebook_append_page(GTK_NOTEBOOK(privileges_page), box, gtk_label_new(section));
          }
-      } else if (!strcmp(table->name, "audio-devices")) {
-         physical_devices_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-         gtk_window_set_title(GTK_WINDOW(physical_devices_window), "Physical Audio Devices");
-         gtk_window_set_default_size(GTK_WINDOW(physical_devices_window), 900, 480);
-         gtk_window_set_transient_for(GTK_WINDOW(physical_devices_window), GTK_WINDOW(main_window));
-         gtk_window_set_destroy_with_parent(GTK_WINDOW(physical_devices_window), TRUE);
-         g_object_add_weak_pointer(G_OBJECT(physical_devices_window), (gpointer *)&physical_devices_window);
-         g_signal_connect(physical_devices_window, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
-         gtk_container_add(GTK_CONTAINER(physical_devices_window), box);
       } else {
          gtk_notebook_append_page(GTK_NOTEBOOK(admin_view), box,
                                   gtk_label_new(!strcmp(table->name, "audit")      ? "Audit Log"
@@ -2167,6 +2140,7 @@ GtkWidget *init_admin_tab(void) {
                                                 : !strcmp(table->name, "users")    ? "Users"
                                                 : !strcmp(table->name, "sessions") ? "Sessions"
                                                 : !strcmp(table->name, "rooms")    ? "Rooms"
+                                                : !strcmp(table->name, "audio-devices") ? "Audio Devices"
                                                                                    : table->name));
       }
    }
@@ -2176,7 +2150,7 @@ GtkWidget *init_admin_tab(void) {
    gtk_notebook_append_page(GTK_NOTEBOOK(admin_view), gtk_admin_controls_page(), gtk_label_new("Controls"));
    gtk_notebook_append_page(GTK_NOTEBOOK(admin_view), admin_bounded_page(gtk_admin_security_page()), gtk_label_new("Security & Trust"));
    /* Operator workflow first; diagnostics and history last. */
-   const char *order[] = {"Controls",      "Sessions",       "Users",  "Security & Trust", "Rooms",  "Assignments",
+   const char *order[] = {"Controls",      "Sessions",       "Users",  "Security & Trust", "Rooms", "Audio Devices", "Assignments",
                           "Direct Grants", "Privilege Sets", "Quotas", "Audit Log",        "PTT Log"};
 
    for (guint position = 0; position < G_N_ELEMENTS(order); ++position) {
