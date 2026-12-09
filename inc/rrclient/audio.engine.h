@@ -74,6 +74,7 @@ typedef struct {
    uint64_t underrun_blocks, overflow_samples;
    uint64_t startup_blocks, rebuffer_blocks, starvation_events;
    uint64_t push_calls, pushed_samples, max_push_samples, max_queued_samples;
+   uint64_t shared_fir_batches, shared_fir_reuses; /* Producer-side conversion reuse, never mixer-thread DSP. */
 } rr_audio_engine_stats_t;
 /* Native 16 kHz compatibility constructor; optional 44.1/48 kHz mix clock. */
 rr_audio_engine_t *rr_audio_engine_new(rr_audio_output_fn output, void *user);
