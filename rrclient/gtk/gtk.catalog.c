@@ -2015,6 +2015,42 @@ void gtk_resources_foreach_sdr_room(GtkCatalogSdrRoomVisit visit, void *user) {
       }
    }
 }
+/* Public room browser uses only authenticated, complete catalog snapshots.
+ * No IRC LIST, and no synchronous inventory request or GTK tree traversal.
+ * Room permission is enforced on JOIN by the owning server. */
+void gtk_resources_foreach_room(GtkCatalogRoomVisit visit, void *user) {
+   if (!visit || !browser || !browser->branches) {
+      return;
+   }
+   GHashTableIter branches;
+   gpointer value;
+   g_hash_table_iter_init(&branches, browser->branches);
+   while (g_hash_table_iter_next(&branches, NULL, &value)) {
+      resource_branch *branch = value;
+      if (!branch || branch->irc || !branch->online || !branch->loaded || !branch->inventory) {
+         continue;
+      }
+      for (guint i = 0; i < branch->inventory->len; ++i) {
+         const char *wire = g_ptr_array_index(branch->inventory, i);
+         dict *row = wire ? json2dict(wire) : NULL;
+         if (!row) {
+            continue;
+         }
+         const char *room = dict_get(row, "inventory.name", "");
+         if (!strcmp(dict_get(row, "inventory.kind", ""), "room") &&
+             ws_room_name_valid(room)) {
+            /* The profile is transport routing; labels are informational. */
+            const char *site = dict_get(row, "inventory.site", "");
+            if (!*site) {
+               site = branch->domain ? branch->domain : branch->profile;
+            }
+            visit(branch->profile, room, site,
+                  dict_get(row, "inventory.topic", ""), user);
+         }
+         dict_free(row);
+      }
+   }
+}
 /* Receiver Directory may be opened without Explorer. Ask the existing
  * asynchronous resource pipeline for missing snapshots; never fetch public
  * SDR directories or synchronously block GTK here. */
