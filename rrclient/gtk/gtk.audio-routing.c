@@ -122,6 +122,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          .name = port->label[0] ? port->label : routing_plugin_labels[index][slot],
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
+         .socket_id = port->socket_id,
          .x = RR_GTK_GRAPH_NODE_W * (port->output ? .91 : .09),
          .y = 55. + row * 26.
       };
