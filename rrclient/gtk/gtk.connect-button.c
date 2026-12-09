@@ -7,6 +7,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/connman.h>
 #include <rrclient/gtk/gtk.core.h>
+#include "gtk.window.h"
 #include <string.h>
 static GList *instances;
 static guint refresh_source;
@@ -89,6 +90,7 @@ void rr_connect_button_set_state(GtkWidget *button, int connected) {
 }
 
 void rr_connect_button_update_all(int connected) {
+   frontend_gtk_room_controls_refresh();
    for (GList *it = instances; it; it = it->next) {
       rr_connect_button_set_state(GTK_WIDGET(it->data), connected);
    }
