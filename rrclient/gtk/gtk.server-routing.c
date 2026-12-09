@@ -6542,8 +6542,33 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
 }
 static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, gpointer user);
+
+/* The second ordinary press arms a move before GTK emits 2BUTTON_PRESS.
+ * Clear it before any properties dialog grabs the release. */
+static void audio_end_block_gesture(gboolean deselect) {
+   gboolean active = audio_drag_node >= 0 || audio_drag_bounded || audio_group_controller;
+   audio_drag_node = -1;
+   audio_drag_bounded = FALSE;
+   server_audio_motion_clear();
+   g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
+   if (deselect) {
+      memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+   }
+   if (active) {
+      srvgpio_flush_positions();
+      audio_history_capture();
+      audio_size_canvas();
+   }
+   if ((active || deselect) && audio_canvas) {
+      gtk_widget_queue_draw(audio_canvas);
+   }
+}
+
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
+      audio_end_block_gesture(TRUE);
+   }
    if (event->button == GDK_BUTTON_MIDDLE || (event->button == GDK_BUTTON_PRIMARY && (event->state & GDK_MOD1_MASK))) {
       audio_wire_armed = FALSE;
       audio_drag_source = audio_drag_target = -1;
@@ -6854,7 +6879,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    /* SDR continuation nodes live after the modem list and before
     * independent sound cards; they have no sound-card sink indices. */
    if (hit.node >= audio_rigs->len * SB_COUNT + (audio_modems ? audio_modems->len : 0)) {
-      if (event->button == GDK_BUTTON_PRIMARY && !hit.on_port) {
+      if (event->button == GDK_BUTTON_PRIMARY && !hit.on_port && event->type == GDK_BUTTON_PRESS) {
          (void)rrui_patch_selection_index(audio_selected_nodes, MIN(v.count, G_N_ELEMENTS(audio_selected_nodes)), hit.node,
                                           (event->state & GDK_SHIFT_MASK) != 0, (event->state & GDK_CONTROL_MASK) != 0);
          if (audio_editable && !(event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK))) {
@@ -6989,6 +7014,19 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
 static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user) {
    (void)widget;
    (void)user;
+   if (!(event->state & GDK_BUTTON1_MASK) &&
+       (audio_drag_node >= 0 || audio_drag_bounded)) {
+      audio_end_block_gesture(FALSE);
+   }
+   if (!(event->state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK))) {
+      if (audio_panning) {
+         rrui_patch_cancel(&audio_patch_drag);
+         audio_panning = FALSE;
+      }
+      if (!audio_wire_armed) {
+         return FALSE;
+      }
+   }
    if (audio_panning && audio_scroller) {
       double dx = 0., dy = 0.;
       if (rrui_patch_pointer_move(&audio_patch_drag, &audio_patch_view, event->x_root, event->y_root, &dx, &dy)) {
@@ -6996,13 +7034,13 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
       }
       return TRUE;
    }
-   if (audio_marquee_active) {
+   if (audio_marquee_active && (event->state & GDK_BUTTON1_MASK)) {
       audio_marquee_x1 = event->x / audio_zoom;
       audio_marquee_y1 = event->y / audio_zoom;
       audio_marquee_update();
       return TRUE;
    }
-   if (server_mark_motion(event)) {
+   if ((event->state & GDK_BUTTON1_MASK) && server_mark_motion(event)) {
       return TRUE;
    }
    if (audio_drag_node >= 0) {

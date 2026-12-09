@@ -1403,6 +1403,16 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
    }
    return FALSE;
 }
+gboolean rr_logic_canvas_end_block_gesture(void) {
+   gboolean active = drag_block >= 0 || resize_note >= 0;
+   drag_block = resize_note = -1;
+   if (active) {
+      save_model();
+      changed();
+   }
+   return active;
+}
+
 gboolean rr_logic_canvas_motion(double x, double y, guint modifiers) {
    if (resize_note >= 0) {
       gate_view_t *b = &rr_logic_blocks[resize_note];

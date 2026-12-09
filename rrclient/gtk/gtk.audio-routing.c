@@ -14849,8 +14849,45 @@ static gboolean routing_blank_double_menu(GdkEventButton *event,double x,double 
    if (graph_snapshot && graph_link_at(x,y,&link,&channel)) return TRUE;
    return routing_canvas_add_menu(event,x,y);
 }
+/* GTK sends BUTTON_PRESS immediately before 2BUTTON_PRESS. The former
+ * arms movement; the latter may open a modal dialog which consumes the
+ * release. End the move before entering that dialog, not after it closes. */
+static void routing_end_block_gesture(gboolean deselect) {
+   gboolean active = group_dragging || graph_node_drag >= 0 || routing_trunk_drag[0] ||
+      routing_serial_move >= 0 || routing_control_drag_index >= 0 ||
+      routing_effect_drag_index >= 0 || onair_drag == 1 || onair_drag == 2;
+   if (group_dragging) {
+      group_release();
+   }
+   graph_node_drag = -1;
+   graph_node_moved = FALSE;
+   memset(graph_group_member, 0, sizeof(graph_group_member));
+   routing_trunk_drag[0] = 0;
+   routing_serial_move = -1;
+   routing_serial_moved = FALSE;
+   if (routing_control_drag_index >= 0 && !routing_control_drag_wire) {
+      routing_control_drag_index = -1;
+   }
+   routing_effect_drag_index = -1;
+   if (onair_drag == 1 || onair_drag == 2) {
+      onair_drag = 0;
+   }
+   active |= rr_logic_canvas_end_block_gesture();
+   if (deselect) {
+      routing_graph_clear_selection();
+      routing_trunk_selected[0] = 0;
+      routing_autopan_leave(NULL, NULL, NULL);
+   }
+   if ((active || deselect) && graph_canvas) {
+      gtk_widget_queue_draw(graph_canvas);
+   }
+}
+
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
+      routing_end_block_gesture(TRUE);
+   }
 
    if (routing_flow_edit_id[0] && event->button == GDK_BUTTON_PRIMARY) {
       if (event->type == GDK_BUTTON_PRESS) {
@@ -15288,8 +15325,21 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   /* A missed button release (e.g. during a modal GTK grab) must never
+    * let ordinary pointer motion move a block. Keep deliberate panning
+    * and normal pin/wire handling separate from this guard. */
+   if (!(event->state & GDK_BUTTON1_MASK)) {
+      routing_end_block_gesture(FALSE);
+   }
    routing_autopan_pointer(event->x, event->y, event->state);
 
+   if (!(event->state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK))) {
+      if (graph_pan_dragging) {
+         rrui_patch_cancel(&routing_patch_drag);
+         graph_pan_dragging = FALSE;
+      }
+      return FALSE;
+   }
    if (routing_trunk_wire_drag[0]) {
       graph_pointer(event->x, event->y, &routing_trunk_wire_x, &routing_trunk_wire_y);
       if (graph_canvas) {

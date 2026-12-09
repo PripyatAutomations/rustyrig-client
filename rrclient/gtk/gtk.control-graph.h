@@ -27,6 +27,8 @@ gboolean rr_logic_canvas_can_duplicate(const char *id);
 gboolean rr_logic_canvas_duplicate(const char *id);
 gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event);
 gboolean rr_logic_canvas_note_grip_at(double x, double y);
+/* Stop body movement/resize without completing a cable connection. */
+gboolean rr_logic_canvas_end_block_gesture(void);
 gboolean rr_logic_canvas_motion(double x, double y, guint modifiers);
 gboolean rr_logic_canvas_release(double x, double y, gboolean at_onair);
 gboolean rr_logic_canvas_connect_source(const char *source, double x, double y);
