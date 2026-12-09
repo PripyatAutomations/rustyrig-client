@@ -5110,9 +5110,14 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * formats; an AF viewer has a dedicated rate-aware tap in core. */
       gboolean af_view = info.kind == RR_UTILITY_AF_VIEW;
       gboolean flexible = mixer || af_view;
+      gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
+                            (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
       gboolean pcm = !utility_boolean && rr_audio_graph_pcm_output(other) &&
-                     (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000) : other->rate_hz == 16000) &&
-                     (other->channels == 1 || (flexible && other->channels == 2) || g_str_has_prefix(other->id, "soundboard."));
+                     (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000)
+                               : (inline_pcm && other->rate_hz == info.rate_hz) ||
+                                 (!inline_pcm && other->rate_hz == 16000)) &&
+                     (other->channels == 1 || ((flexible || inline_pcm) && other->channels == 2) ||
+                      g_str_has_prefix(other->id, "soundboard."));
       unsigned pin = graph_drag_mixer ? (unsigned)graph_drag_channel : 0;
       char action = 0;
       double px = 0., py = 0.;
@@ -13771,7 +13776,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                       : kind == 'P' ? "Multi-input Selector"
                                     : "A/B In";
    gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P';
-   gboolean clocked = mixer || kind == 'R';
+   /* All native-rate inline DSP except the 16 kHz-specific Beep Buster,
+    * CNG generator can run at either engine clock. */
+   gboolean clocked = mixer || strchr("GSLVCWDR", kind) != NULL;
    char *title = g_strdup_printf("%s %s", existing ? "Configure" : "Add", name);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons(title, parent && GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -13887,12 +13894,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       if (kind == 'R' && !existing) {
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "auto");
       }
-      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : "Mixer sample rate:"), 0, row, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : mixer ? "Mixer sample rate:" : "Processor PCM rate:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
       gtk_widget_set_sensitive(rate, !existing);
       gtk_grid_attach(GTK_GRID(grid),
                       gtk_label_new(kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
-                                                : "Connect and remove individual inputs on the canvas."),
+                                                : mixer ? "Connect and remove individual inputs on the canvas."
+                                                        : "Input and output use the selected clock; use an explicit resampler for rate changes."),
                       0, row++, 2, 1);
    }
    if (kind != 'N' && !mixer) {
@@ -13938,7 +13946,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), output_b, 1, row++, 1, 1);
    }
    GtkWidget *note =
-      gtk_label_new(clocked ? "Output clock is selected at creation. No implicit TX or PTT." : "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
+      gtk_label_new(clocked ? "PCM clock is selected at creation. No implicit TX or PTT." : "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
    gtk_grid_attach(GTK_GRID(grid), note, 0, row, 2, 1);
    gtk_widget_show_all(body);
    gboolean ok = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
