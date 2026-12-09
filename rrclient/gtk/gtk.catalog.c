@@ -2037,7 +2037,12 @@ void gtk_resources_foreach_room(GtkCatalogRoomVisit visit, void *user) {
             continue;
          }
          const char *room = dict_get(row, "inventory.name", "");
+         const char *state = dict_get(row, "inventory.state", "");
+         /* Never invite users into known disabled/deleted catalog entries;
+          * the owning server still makes the final authorization decision. */
          if (!strcmp(dict_get(row, "inventory.kind", ""), "room") &&
+             strcmp(state, "deleted") && strcmp(state, "banned") &&
+             strcmp(state, "disabled") && strcmp(state, "unavailable") &&
              ws_room_name_valid(room)) {
             /* The profile is transport routing; labels are informational. */
             const char *site = dict_get(row, "inventory.site", "");
