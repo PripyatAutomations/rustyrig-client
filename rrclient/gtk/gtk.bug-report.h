@@ -164,7 +164,7 @@ static void rr_report_preview_reset(GtkToggleButton *toggle, gpointer user) {
          "WARNING: SQL entries are included verbatim; review them manually. Changing options resets log edits.");
    else
       gtk_label_set_text(GTK_LABEL(report->status),
-         "Review and remove sensitive lines before saving. Changing options resets log edits.");
+         "Best-effort redaction only. Review log and screenshot before sharing. Changing options resets edits.");
 }
 static void rr_report_redact_selection(GtkButton *button, gpointer user) {
    (void)button;
@@ -188,8 +188,8 @@ static void rr_report_remove_lines(GtkButton *button, gpointer user) {
       return;
    }
    gtk_text_iter_set_line_offset(&start, 0);
-   if (gtk_text_iter_get_line_offset(&end) != 0)
-      gtk_text_iter_forward_line(&end);
+   if (gtk_text_iter_get_line_offset(&end) != 0 && !gtk_text_iter_forward_line(&end))
+      gtk_text_iter_forward_to_line_end(&end);
    gtk_text_buffer_delete(buffer, &start, &end);
 }
 static void rr_report_reload(GtkButton *button, gpointer user) {
