@@ -22,6 +22,8 @@ typedef struct {
    rr_audio_autonotch_t notch;
    rr_audio_switch_t sw;
    rr_speech_detector_t vad;
+   rr_audio_tone_detector_t tone;
+   gint64 tone_updated_us;
    rr_comfort_noise_t noise;
    rr_audio_engine_t *mixer;
    bool mixer_running;
@@ -71,6 +73,8 @@ unsigned rr_audio_utility_port_mask(char kind) {
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS;
       case 'E':
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B;
+      case 'Y':
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_COS;
       case 'V':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_THRESHOLD | RR_UTILITY_COS | RR_UTILITY_VALUE;
       case 'N':
@@ -117,7 +121,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
       if (total < capacity) {
          rr_audio_utility_port_t *p = &out[total];
          *p = (rr_audio_utility_port_t){0};
-         g_strlcpy(p->name, u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "REDUCTION_DB" : u->info.kind == 'F' && pins[i].bit == RR_UTILITY_COS ? "NOTCH ACTIVE" : pins[i].name, sizeof(p->name));
+         g_strlcpy(p->name, u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "REDUCTION_DB" : u->info.kind == 'F' && pins[i].bit == RR_UTILITY_COS ? "NOTCH ACTIVE" : u->info.kind == 'Y' && pins[i].bit == RR_UTILITY_COS ? "DETECT" : pins[i].name, sizeof(p->name));
          p->port_id = pins[i].bit;
          p->signal = pins[i].signal;
          p->output = pins[i].output;
@@ -138,8 +142,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                              ? 0 : u->info.rate_hz)
                         : 0;
          if (pins[i].bit == RR_UTILITY_COS || pins[i].bit == RR_UTILITY_VALUE) {
-            p->valid = u->info.kind == 'F' ? true : u->speech_updated_us > 0;
-            p->current = u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
+            p->valid = u->info.kind == 'Y' ? u->info.tone_valid : u->info.kind == 'F' ? true : u->speech_updated_us > 0;
+            p->current = u->info.kind == 'Y' ? (u->info.tone_detected ? 1. : 0.) : u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
             p->valid = true;
             p->current = u->info.threshold;
@@ -177,6 +181,15 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1, false, false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    switch (info.kind) {
+      case 'Y':
+         PROP("tone_hz", "Tone frequency", "Hz", info.tone_hz, 100, 7000, 1, true, false);
+         PROP("tone_tolerance_hz", "Frequency tolerance (+/-)", "Hz", info.tone_tolerance_hz, 5, 500, 1, true, false);
+         PROP("tone_minimum_dbfs", "Minimum tone level", "dBFS", info.tone_minimum_dbfs, -100, 0, 1, true, false);
+         PROP("tone_minimum_purity", "Minimum spectral purity", "", info.tone_minimum_purity, 0, 1, .05, true, false);
+         PROP("tone_detected_hz", "Measured frequency", "Hz", info.tone_detected_hz, 0, 24000, 1, false, false);
+         PROP("tone_level_dbfs", "Measured level", "dBFS", info.tone_level_dbfs, -120, 0, 1, false, false);
+         PROP("tone_detected", "DETECT", "", info.tone_detected, 0, 1, 1, false, true);
+         break;
       case 'F':
          PROP("reduction_db", "Tone suppression", "dB", info.reduction_db, 0, 60, 1, true, false);
          PROP("notch_cw_enabled", "Suppress CW", "", info.notch_cw_enabled, 0, 1, 1, true, true);
@@ -238,7 +251,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    return MIN(count, capacity);
 }
 static gboolean valid_kind(char kind) {
-   return kind != 0 && strchr("GSLVNWCDMTREPFHUX", kind) != NULL;
+   return kind != 0 && strchr("GSLVNWCDMTREPFHUXY", kind) != NULL;
 }
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
@@ -297,7 +310,23 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    rr_audio_limiter_init(&u->limiter, rate, 1);
    rr_audio_switch_init(&u->sw, rate, 1);
    rr_speech_detector_init(&u->vad, rate);
+   if (kind == 'Y') {
+      u->info.tone_hz = 2600.f;
+      u->info.tone_tolerance_hz = 50.f;
+      u->info.tone_minimum_dbfs = -40.f;
+      u->info.tone_minimum_purity = .65f;
+      u->info.tone_level_dbfs = -120.f;
+      rr_audio_tone_detector_set(&u->tone, rate, 2600.f, 50.f, -40.f, .65f);
+   }
    rr_comfort_noise_init(&u->noise, rate, 1, 0xface0000u + slot * 17u);
+}
+static void util_tone_reset(utility_t *u, const char *id) {
+   rr_audio_tone_detector_reset(&u->tone);
+   u->tone_updated_us = 0;
+   u->info.tone_valid = u->info.tone_detected = false;
+   u->info.tone_detected_hz = u->info.tone_purity = 0.f;
+   u->info.tone_level_dbfs = -120.f;
+   rr_logic_signal(id, false, false);
 }
 static bool util_reaches(unsigned current, unsigned target, unsigned depth) {
    if (current == target) {
@@ -488,7 +517,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       prop.value = (float)(val);                                                                                                                               \
       util_apply(&prop);                                                                                                                                       \
    } while (0)
-      if (original.kind == 'F') {
+      if (original.kind == 'Y') {
+         CLONE_PROP("tone_hz", original.tone_hz);
+         CLONE_PROP("tone_tolerance_hz", original.tone_tolerance_hz);
+         CLONE_PROP("tone_minimum_dbfs", original.tone_minimum_dbfs);
+         CLONE_PROP("tone_minimum_purity", original.tone_minimum_purity);
+      } else if (original.kind == 'F') {
          CLONE_PROP("reduction_db", original.reduction_db);
          CLONE_PROP("notch_cw_enabled", original.notch_cw_enabled);
          CLONE_PROP("notch_carrier_enabled", original.notch_carrier_enabled);
@@ -581,7 +615,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       bool auto_rate = r->kind == 'R' && r->value == 0.f;
       if (auto_rate) {
          rate = audio_hq_rate_hz();
-      } else if (strchr("GSLVCWDMTREP", r->kind) &&
+      } else if (strchr("GSLVCWDMTREPY", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -694,6 +728,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       util_save(slot, "route_b", "M");
       util_save(slot, "kind", "");
+      util_save(slot, "tone_hz", "");
+      util_save(slot, "tone_tolerance_hz", "");
+      util_save(slot, "tone_minimum_dbfs", "");
+      util_save(slot, "tone_minimum_purity", "");
       util_save(slot, "input", "");
       util_save(slot, "input_b", "");
       util_save(slot, "route", "M");
@@ -876,6 +914,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->af_rate = u->af_phase = u->af_count = 0;
          u->af_sum = 0;
       }
+      if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
+         util_tone_reset(u, id);
+      }
       g_strlcpy(dest, r->source, 64);
       if (r->action == 'J') {
          u->other_valid = false;
@@ -893,8 +934,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          unsigned parent = 0;
          char extra = 0;
          if (sscanf(r->source, "proc.utility.%u%c", &parent, &extra) != 1 || !parent || parent > RR_AUDIO_UTILITY_MAX || !utilities[parent - 1].info.active ||
-             utilities[parent - 1].info.kind != 'V') {
-            Log(LOG_WARN, "audio.graph.edit", "Cannot bind %s CONTROL to %s: source is not a Speech Detector COS", id, r->source);
+             (utilities[parent - 1].info.kind != 'V' && utilities[parent - 1].info.kind != 'Y' && utilities[parent - 1].info.kind != 'F')) {
+            Log(LOG_WARN, "audio.graph.edit", "Cannot bind %s CONTROL to %s: source is not a detector Boolean output", id, r->source);
             return;
          }
          if (util_reaches(slot, parent, 0)) {
@@ -944,7 +985,31 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!memchr(r->property, 0, sizeof(r->property)) || !isfinite(r->value)) {
          return;
       }
-      if (!strcmp(r->property, "threshold")) {
+      if (u->info.kind == 'Y' && g_str_has_prefix(r->property, "tone_")) {
+         float hz = u->info.tone_hz, tolerance = u->info.tone_tolerance_hz;
+         float level = u->info.tone_minimum_dbfs, purity = u->info.tone_minimum_purity;
+         if (!strcmp(r->property, "tone_hz")) {
+            hz = r->value;
+         } else if (!strcmp(r->property, "tone_tolerance_hz")) {
+            tolerance = r->value;
+         } else if (!strcmp(r->property, "tone_minimum_dbfs")) {
+            level = r->value;
+         } else if (!strcmp(r->property, "tone_minimum_purity")) {
+            purity = r->value;
+         } else {
+            return;
+         }
+         if (!rr_audio_tone_detector_set(&u->tone, u->info.rate_hz, hz, tolerance, level, purity)) {
+            Log(LOG_WARN, "audio.tone", "Invalid tone detector setting %s=%.3f", r->property, r->value);
+            return;
+         }
+         u->info.tone_hz = hz;
+         u->info.tone_tolerance_hz = tolerance;
+         u->info.tone_minimum_dbfs = level;
+         u->info.tone_minimum_purity = purity;
+         util_tone_reset(u, id);
+         util_save_num(slot, r->property, r->value);
+      } else if (!strcmp(r->property, "threshold")) {
          if (u->info.kind == 'V') {
             u->info.threshold = constrain(r->value, 0.f, 1.f);
          } else if (u->info.kind == 'S') {
@@ -1104,6 +1169,14 @@ bool rr_audio_utility_score(const char *id, double *out) {
       *out = u->info.notch_active ? 1.0 : 0.0;
       return true;
    }
+   if (u->info.kind == 'Y' && !legacy) {
+      if (!u->info.tone_valid || !u->tone_updated_us ||
+          g_get_monotonic_time() - u->tone_updated_us > 100000) {
+         return false;
+      }
+      *out = u->info.tone_detected ? 1. : 0.;
+      return true;
+   }
    if (u->info.kind != 'V') return false;
    /* A stale VAD score isn't a live COS. In particular, don't leave a
     * downstream squelch open after the detector's PCM source disappears. */
@@ -1187,6 +1260,22 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             u->info.notch_width_hz = u->info.notch_active ? u->notch.frequency_hz / 45.f : 0.f;
             u->notch_updated_us = g_get_monotonic_time();
             rr_logic_signal(id, true, u->info.notch_active);
+            break;
+         }
+         case 'Y': {
+            const gint64 now = g_get_monotonic_time();
+            if (u->tone_updated_us && now - u->tone_updated_us > 100000) {
+               util_tone_reset(u, id);
+            }
+            rr_audio_tone_detector_process(&u->tone, samples, n);
+            u->tone_updated_us = now;
+            u->info.tone_valid = u->tone.valid;
+            u->info.tone_detected = u->tone.detected;
+            u->info.tone_detected_hz = u->tone.detected_hz;
+            u->info.tone_level_dbfs = u->tone.level_dbfs;
+            u->info.tone_purity = u->tone.purity;
+            rr_logic_signal(id, u->tone.valid, u->tone.detected);
+            memcpy(out, samples, n * sizeof(float));
             break;
          }
          case 'V':
@@ -1458,6 +1547,14 @@ static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t 
 static gboolean noise_tick(gpointer unused) {
    (void)unused;
    if (!audio_enabled) {
+      for (unsigned s = 1; s <= RR_AUDIO_UTILITY_MAX; s++) {
+         utility_t *u = &utilities[s - 1];
+         if (u->info.active && u->info.kind == 'Y' && u->tone_updated_us) {
+            char id[64];
+            util_id(s, id, sizeof(id));
+            util_tone_reset(u, id);
+         }
+      }
       return G_SOURCE_CONTINUE;
    }
    util_listener_autofollow();
@@ -1474,6 +1571,11 @@ static gboolean noise_tick(gpointer unused) {
          char id[64];
          util_id(s, id, sizeof(id));
          rr_logic_signal(id, true, false);
+      }
+      if (u->info.kind == 'Y' && u->tone_updated_us && g_get_monotonic_time() - u->tone_updated_us > 100000) {
+         char id[64];
+         util_id(s, id, sizeof(id));
+         util_tone_reset(u, id);
       }
       if (u->info.kind == 'V' && u->speech_updated_us && g_get_monotonic_time() - u->speech_updated_us > 200000) {
          u->info.speech_detected = false;
@@ -1732,7 +1834,7 @@ void rr_audio_utility_init(void) {
          /* Manual checked inputs are tracked in mix_checked[], never by
           * the Auto-only selected_source field. */
       }
-      const char *props[] = {"threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+      const char *props[] = {"tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
       for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
          util_key(key, sizeof(key), slot, props[i]);
          char *value = rrclient_database_setting_get(key);

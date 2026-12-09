@@ -5973,6 +5973,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                   : state.kind == 'G'   ? "Noise Gate"
                                   : state.kind == 'S' ? "Squelch + CNG"
                                   : state.kind == 'L' ? "Limiter"
+                                  : state.kind == 'Y' ? "Tone Detector"
                                   : state.kind == 'V' ? "Speech Detector"
                                   : state.kind == 'N' ? "CNG"
                                   : state.kind == 'C' ? "CNG (inline)"
@@ -6006,6 +6007,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                if (state.kind == 'F') {
                   g_snprintf(node->rig, sizeof(node->rig), "Beep Buster\n%.0f dB · %s",
                              state.reduction_db, state.reduction_db <= 0.f ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
+               }
+               if (state.kind == 'Y') {
+                  g_snprintf(node->rig, sizeof(node->rig), "Tone Detector\n%.0f ± %.0f Hz\n%s",
+                             state.tone_hz, state.tone_tolerance_hz,
+                             !state.tone_valid ? "NO SIGNAL" : state.tone_detected ? "DETECTED" : "IDLE");
+                  node->signal_valid = state.tone_valid;
+                  node->signal_level = state.tone_detected ? 1.f : 0.f;
                }
                if (state.kind == 'V') {
                   /* Show a meaningful qualitative state on the block.

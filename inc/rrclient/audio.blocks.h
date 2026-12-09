@@ -103,6 +103,9 @@ typedef struct {
    float notch_width_hz; /* F: nominal -3dB width of the current IIR notch */
    bool notch_active;  /* F: DSP actually engaged, not merely detected */
    bool speech_detected;
+   float tone_hz, tone_tolerance_hz, tone_minimum_dbfs, tone_minimum_purity;
+   float tone_detected_hz, tone_level_dbfs, tone_purity;
+   bool tone_valid, tone_detected;
    unsigned limiter_mode;
    bool comfort, adaptive;
 } rr_audio_utility_info_t;
