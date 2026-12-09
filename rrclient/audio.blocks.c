@@ -1525,9 +1525,13 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       }
       rr_audio_graph_set_input_policy(graph, id, u->info.kind == 'R' || rr_audio_utility_radio_view(u->info.kind) ?
                                       RR_AG_INPUT_SINGLE : u->mixer ? RR_AG_INPUT_MIX : RR_AG_INPUT_PER_CHANNEL);
-      if (u->info.kind != RR_UTILITY_AF_VIEW)
-         rr_audio_graph_set_pcm_rates(graph, id, u->info.rate_hz, u->info.rate_hz);
-      /* AF viewer accepts variable-rate PCM, converted only for analysis. */
+      /* Mixers and the explicit resampler accept source-native PCM;
+       * only their outputs are fixed to the block clock. Inline DSP has
+       * matching input/output clocks and must not silently resample. */
+      if (u->info.kind != RR_UTILITY_AF_VIEW) {
+         guint32 input_rate = u->mixer || u->info.kind == 'N' ? 0 : u->info.rate_hz;
+         rr_audio_graph_set_pcm_rates(graph, id, input_rate, u->info.rate_hz);
+      }
       rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
       rr_audio_graph_set_route(graph, id, u->info.route);
    }
