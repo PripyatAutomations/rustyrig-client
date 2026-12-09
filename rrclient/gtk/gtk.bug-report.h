@@ -49,6 +49,12 @@ static gchar *rr_report_main_screenshot(void) {
    gchar *stamp = g_date_time_format(date, "%Y-%m-%d %H-%M-%S");
    gchar *filename = g_strdup_printf("%s rrclient main.png", stamp);
    gchar *path = rr_report_path("screenshots", filename);
+   for (guint attempt = 1; path && g_file_test(path, G_FILE_TEST_EXISTS) && attempt < 1000; attempt++) {
+      g_free(path);
+      g_free(filename);
+      filename = g_strdup_printf("%s rrclient main %03u.png", stamp, attempt);
+      path = rr_report_path("screenshots", filename);
+   }
    g_free(filename);
    g_free(stamp);
    g_date_time_unref(date);
@@ -215,6 +221,12 @@ static void rr_report_save(GtkButton *button, gpointer user) {
    gchar *stamp = g_date_time_format(date, "%Y-%m-%d %H-%M-%S");
    gchar *filename = g_strdup_printf("%s rrclient %s.tgz", stamp, RR_CLIENT_VERSION);
    gchar *archive = rr_report_path("bug-reports", filename);
+   for (guint attempt = 1; archive && g_file_test(archive, G_FILE_TEST_EXISTS) && attempt < 1000; attempt++) {
+      g_free(archive);
+      g_free(filename);
+      filename = g_strdup_printf("%s rrclient %s %03u.tgz", stamp, RR_CLIENT_VERSION, attempt);
+      archive = rr_report_path("bug-reports", filename);
+   }
    gchar *staging = g_dir_make_tmp("rustyrig-bug-report-XXXXXX", NULL);
    gchar *logs = staging ? g_build_filename(staging, "reviewed-log.csv", NULL) : NULL;
    gchar *details = staging ? g_build_filename(staging, "report.txt", NULL) : NULL;
@@ -239,7 +251,7 @@ static void rr_report_save(GtkButton *button, gpointer user) {
    if (ok) {
       gchar *argv[] = {"tar", "-czf", archive, "-C", staging,
                        "report.txt", "reviewed-log.csv", NULL, NULL};
-      if (include_image) argv[6] = "screenshot.png";
+      if (include_image) argv[7] = "screenshot.png";
       gint status = -1;
       GError *error = NULL;
       ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
