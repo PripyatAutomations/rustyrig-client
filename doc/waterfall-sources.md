@@ -354,3 +354,44 @@ rate metadata fall back to the analyzer's 0–8 kHz ceiling; this is a
 fallback, not a claim that the source necessarily has that bandwidth.
 Rate changes are picked up by periodic AF snapshots, without restarting
 an audio stream or changing decoding or DSP.
+
+## GTK PNG snapshots and RustyScript
+
+Both AF and RF waterfall widgets have a small camera button at bottom left.
+It saves the *currently displayed* spectrum/waterfall viewport as a PNG
+under `$XDG_DATA_HOME/rustyrig/snapshots/waterfall/` (normally
+`~/.local/share/rustyrig/snapshots/waterfall/`). The destination is
+created with owner-only permissions. Filenames follow:
+
+```
+YYYY-MM-DD_HH-MM-SS_Frequency_Mode_Receiver_Grid_AF.png
+YYYY-MM-DD_HH-MM-SS_Frequency_Mode_Receiver_Grid_RF.png
+```
+
+Collision suffixes are appended rather than overwriting captures from the
+same second. The image itself also includes a small receiver identification
+footer. PNG text fields contain the receiver, Maidenhead locator, mode and
+frequency in Hz. Dynamic fields are sanitized for filenames.
+
+RustyScript methods, on the ordinary dotted native API:
+
+```javascript
+waterfall.af.snapshot();               // first visible AF waterfall
+waterfall.rf.snapshot();               // first visible RF waterfall
+waterfall.rf.snapshot("receiver-panel"); // select by panel member ID
+```
+
+These functions return whether the request was **queued**, not whether
+disk I/O ultimately succeeded. The GTK event-domain handler performs the
+capture; the saved path or an error is logged under `gtk.waterfall`.
+Unmapped/closed displays cannot be captured.
+
+For local bridge receivers, the grid square is taken from the *same
+receiver's* published directory locator rather than the user's own
+grid. If there is no confirmed grid, the image/file says
+`GridUnknown`. For remote spectrum sources, stable stream IDs are
+retained as source identity, but the current RF spectrum message does
+not include a Maidenhead locator. That metadata must be added to the
+remote source descriptor to obtain the correct remote receiver grid;
+none is invented here.
+
