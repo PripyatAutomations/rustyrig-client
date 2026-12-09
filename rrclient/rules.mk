@@ -373,12 +373,6 @@ ${BUILD_DIR}/rrclient/%.o: rrclient/%.c ${BUILD_HEADERS} GNUmakefile rrclient/ru
 	@echo "[compile] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/%.o: ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
-	@${RM} -f $@
-	@mkdir -p $(shell dirname $@)
-	@echo "[compile] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
-
 ifeq ($(OS),DARWIN)
 RRCLIENT_AS_NEEDED_OFF :=
 RRCLIENT_AS_NEEDED_ON :=
@@ -401,7 +395,12 @@ test-client-hotkeys:
 	@$(CC) $(CFLAGS) -Iinc -o $(BUILD_DIR)/rrclient/test-hotkeys rrclient/tests/hotkeys.c rrclient/hotkeys.c $(GLIB_LIBS) $(AXE_SYSTEM_LDFLAGS) -lrustyaxe
 	@$(BUILD_DIR)/rrclient/test-hotkeys
 
-# Track actual C/header/implementation include dependencies for each target.
+# Dependency files are emitted by the C compiler as a side effect of
+# building objects. Never let Make's built-in %: %.o rule try to link
+# a missing .d file, especially while cleaning an old build tree.
 RRCLIENT_DEPFILES := $(rrclient_real_objs:.o=.d) $(gtk_module_real_objs:.o=.d)
+$(RRCLIENT_DEPFILES): ;
+ifneq ($(strip $(if $(MAKECMDGOALS),$(filter-out clean distclean debclean uninstall gmatrix-clean,$(MAKECMDGOALS)),all)),)
 -include $(RRCLIENT_DEPFILES)
+endif
 extra_clean += $(RRCLIENT_DEPFILES)
