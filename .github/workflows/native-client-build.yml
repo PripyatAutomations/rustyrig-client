@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: native-client-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   client:
     runs-on: ubuntu-latest
