@@ -130,5 +130,10 @@ bool rr_audio_utility_score(const char *id, double *out);
 /* Core-only, accepts 16 kHz mono S16LE; returns number of processors fed. */
 unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t frames);
 unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames, const rr_pcm_stream_format_t *format);
+/* Add utility mixer subscribers to an existing producer batch; process
+ * inline DSP/analysis as usual. Caller dispatches the collected engines
+ * once with rr_audio_engine_push_pcm_fanout(). NULL dispatches immediately. */
+unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
+                                              const rr_pcm_stream_format_t *format, GPtrArray *destinations);
 bool rr_audio_utility_wants(const char *source);
 #endif
