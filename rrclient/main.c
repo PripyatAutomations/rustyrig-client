@@ -2934,7 +2934,9 @@ static const char *configured_client_frontend(void) {
       if (!module) {
          break;
       }
-      if (g_str_has_prefix(module, "rrclient-") && g_strcmp0(options, "noload") && g_strcmp0(options, "disabled")) {
+      if (g_str_has_prefix(module, "rrclient-") &&
+          g_strcmp0(options, "noload") && g_strcmp0(options, "disabled") &&
+          g_strcmp0(options, "off")) {
          g_strlcpy(frontend, module, sizeof(frontend));
          break;
       }
@@ -3306,7 +3308,13 @@ int main(int argc, char *argv[]) {
    const char *loaded_name = NULL;
 
    if (requested) {
-      Log(LOG_INFO, "core", "Requested module %s (path.modules=%s)", requested, cfg_get("path.modules"));
+      char *module_path=rr_find_module(requested);
+      Log(LOG_INFO,"core","Requested frontend %s: resolved=%s readable=%s DISPLAY=%s WAYLAND_DISPLAY=%s",
+          requested,module_path?module_path:"(none)",
+          module_path && access(module_path,R_OK)==0?"yes":"no",
+          g_getenv("DISPLAY")?g_getenv("DISPLAY"):"(unset)",
+          g_getenv("WAYLAND_DISPLAY")?g_getenv("WAYLAND_DISPLAY"):"(unset)");
+      g_free(module_path);
 
       if (rr_load_module(requested)) {
          frontend_module = rr_find_loaded_module(requested);
@@ -3347,10 +3355,21 @@ int main(int argc, char *argv[]) {
             }
          }
       } else {
-         Log(LOG_INFO, "core", "Requested module %s not found (path.modules=%s); TUI mode", requested, cfg_get("path.modules"));
+         Log(LOG_WARN, "core", "Frontend %s failed to load; TUI fallback. Check preceding "
+             "module dlopen/ABI errors, path.modules=%s and package files "
+             "(dpkg -L rustyrig-client-gtk).", requested, cfg_get("path.modules"));
       }
    } else {
-      Log(LOG_INFO, "core", "No modules configured ([modules] section); TUI mode");
+      char *gtk_path=rr_find_module("rrclient-gtk");
+      bool gtk_installed=gtk_path && access(gtk_path,R_OK)==0;
+      Log(gtk_installed && !force_tui ? LOG_WARN : LOG_INFO,"core",
+          "%s; GTK module %s at %s. To enable it, add [modules] "
+          "rrclient-gtk.so= to rrclient.cfg (and restart). "
+          "Use -T to request TUI explicitly.",
+          force_tui?"TUI forced by -T":"No enabled frontend selected in [modules]",
+          gtk_installed?"present":"not found",
+          gtk_path?gtk_path:"(unresolved)");
+      g_free(gtk_path);
    }
    (void)module_options;
    (void)loaded_name;
