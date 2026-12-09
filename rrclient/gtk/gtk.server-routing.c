@@ -3438,14 +3438,48 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       cairo_set_dash(cr, dashes, 2, 0.);
       cairo_stroke(cr);
    }
-   if (audio_drag_source >= 0 && (guint)audio_drag_source < graph->count) {
-      const rr_gtk_graph_node_t *source = &graph->nodes[audio_drag_source];
-      const double x = source->x + RR_GTK_GRAPH_NODE_W, y = source->y + 56.;
-      cairo_set_source_rgb(cr, .34, .78, .93);
-      cairo_set_line_width(cr, 2.);
-      cairo_move_to(cr, x, y);
-      cairo_curve_to(cr, x + 85., y, audio_drag_x - 80., audio_drag_y, audio_drag_x, audio_drag_y);
-      cairo_stroke(cr);
+   /* Both input-first and output-first gestures use the actual socket
+    * coordinates. The old preview only painted output-first gestures
+    * and started every cable at a fixed, unrelated height. */
+   const gboolean from_output = audio_drag_source >= 0;
+   const gint drag_node = from_output ? audio_drag_source : audio_drag_target;
+   const guint drag_pin = from_output ? audio_drag_source_pin : audio_drag_target_pin;
+   if (drag_node >= 0 && (guint)drag_node < graph->count) {
+      const rr_gtk_graph_node_t *node = &graph->nodes[drag_node];
+      if (!node->hidden && node->ports && drag_pin < node->port_count) {
+         const rr_gtk_graph_port_t *port = &node->ports[drag_pin];
+         const double x = node->x + port->x;
+         const double y = node->y + port->y;
+         const double direction = port->x < RR_GTK_GRAPH_NODE_W * .5 ? -1. : 1.;
+         cairo_save(cr);
+         cairo_set_dash(cr, NULL, 0, 0.);
+         const char *name = port->name ? port->name : "";
+         if (port->unbound) {
+            cairo_set_source_rgb(cr, .65, .68, .72);
+         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
+            if (name[0] == 'R' || !strcmp(name, "FR") || !strcmp(name, "SR")) {
+               cairo_set_source_rgb(cr, .73, .48, 1.);
+            } else {
+               cairo_set_source_rgb(cr, .34, .78, .93);
+            }
+         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
+            if (port->role == RRUI_GTK_PORT_ROLE_COS || !strcmp(name, "COS")) {
+               cairo_set_source_rgb(cr, 1., .87, .13);
+            } else {
+               cairo_set_source_rgb(cr, .96, .20, .20);
+            }
+         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_NUMBER) {
+            cairo_set_source_rgb(cr, .29, .84, .46);
+         } else {
+            cairo_set_source_rgb(cr, .65, .68, .72);
+         }
+         cairo_set_line_width(cr, 2.);
+         cairo_move_to(cr, x, y);
+         cairo_curve_to(cr, x + direction * 85., y, audio_drag_x - direction * 80.,
+                        audio_drag_y, audio_drag_x, audio_drag_y);
+         cairo_stroke(cr);
+         cairo_restore(cr);
+      }
    }
    cairo_restore(cr);
    if (!audio_motion_view_valid) server_audio_view_clear(graph);
