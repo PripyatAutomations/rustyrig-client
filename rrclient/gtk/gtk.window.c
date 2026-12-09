@@ -1300,9 +1300,17 @@ static void main_toolbar_tool_clicked(GtkButton *button, gpointer data) {
    } else if (!strcmp(tool, "map")) {
       rr_gtk_map_show();
    } else if (!strcmp(tool, "recordings")) {
-      event_emit("client.recordings.open", NULL, NULL);
+      if (rr_floating_panel_visible_named("client-recordings")) {
+         rr_floating_panel_set_visible_named("client-recordings", FALSE);
+      } else {
+         event_emit("client.recordings.open", NULL, NULL);
+      }
    } else if (!strcmp(tool, "scripts")) {
-      gtk_scripts_open();
+      if (rr_floating_panel_visible_named("scripts-manager")) {
+         rr_floating_panel_set_visible_named("scripts-manager", FALSE);
+      } else {
+         gtk_scripts_open();
+      }
    } else if (!strcmp(tool, "macro-recorder")) {
       gtk_scripts_macro_open();
    } else if (!strcmp(tool, "audio")) {
