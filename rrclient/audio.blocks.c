@@ -1251,7 +1251,10 @@ bool rr_audio_utility_wants(const char *source) {
    return false;
 }
 static unsigned util_feed_mixer(const char *source, const void *pcm, size_t frames, const rr_pcm_stream_format_t *format) {
-   unsigned count = 0;
+   /* Collect all utility mixer subscribers for this producer chunk.
+    * The shared batch dispatcher converts each (source, output clock)
+    * only once, rather than running one FIR per utility block. */
+   GPtrArray *destinations = g_ptr_array_new();
    for (unsigned s = 0; s < RR_AUDIO_UTILITY_MAX; s++) {
       utility_t *u = &utilities[s];
       if (!u->mixer) {
@@ -1287,15 +1290,16 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
             }
             u->mixer_running = true;
          }
-         if (rr_audio_engine_push_pcm(u->mixer, source, pcm, frames)) {
-            count++;
-            if (u->info.kind == 'E' || u->info.kind == 'P') {
-               u->last_mix_input_us = g_get_monotonic_time();
-            }
-         }
+         g_ptr_array_add(destinations, u->mixer);
+         if (u->info.kind == 'E' || u->info.kind == 'P')
+            u->last_mix_input_us = g_get_monotonic_time();
          break;
       }
    }
+   unsigned count = (unsigned)rr_audio_engine_push_pcm_fanout(
+      (rr_audio_engine_t *const *)destinations->pdata,
+      destinations->len, source, pcm, frames);
+   g_ptr_array_free(destinations, TRUE);
    return count;
 }
 static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t frames);
