@@ -13,6 +13,17 @@ GtkWidget *rr_main_toolbar;
 static rrconn_t alpha = {.authenticated = true, .is_ws = true}, beta;
 
 static unsigned joins, subscribes, inventories;
+static GHashTable *explorer_preferences;
+char *rrclient_database_setting_get(const char *key) {
+   return explorer_preferences ? g_strdup(g_hash_table_lookup(explorer_preferences, key)) : NULL;
+}
+bool rrclient_database_setting_set(const char *key, const char *value) {
+   if (!explorer_preferences) {
+      explorer_preferences = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   }
+   g_hash_table_replace(explorer_preferences, g_strdup(key), g_strdup(value));
+   return true;
+}
 static rr_event_token_t core_test_tokens[4];
 static void core_refresh_request(const char *event, const char *profile, rrconn_t *connection, void *user) {
    (void)event;
@@ -405,6 +416,37 @@ int main(int argc, char **argv) {
    assert(browser != NULL);
    assert(gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook))) == other_page);
    resource_browser *view = browser;
+   /* Exercise the actual tree filter, not merely the menu checkbox. */
+   GtkTreeIter graph, block, group;
+   GtkTreeModel *raw = GTK_TREE_MODEL(view->store);
+   gtk_tree_store_append(view->store, &group, &view->local_root);
+   gtk_tree_store_set(view->store, &group, NAME, "Audio Routing", KIND, "group", -1);
+   gtk_tree_store_append(view->store, &graph, &group);
+   gtk_tree_store_set(view->store, &graph, NAME, "Test graph", KIND, "audio-graph", -1);
+   gtk_tree_store_append(view->store, &block, &graph);
+   gtk_tree_store_set(view->store, &block, NAME, "Test media child", KIND, "media", -1);
+   gtk_tree_model_filter_refilter(view->filter);
+   assert(!resource_type_visible(raw, &graph, NULL));
+   assert(!resource_type_visible(raw, &group, NULL));
+   GtkToggleButton *audio = NULL;
+   for (guint i = 0; i < view->type_checks->len; ++i) {
+      GtkToggleButton *check = g_ptr_array_index(view->type_checks, i);
+      if (!g_strcmp0(g_object_get_data(G_OBJECT(check), "rr-kind"), "audio-routing")) {
+         audio = check;
+         break;
+      }
+   }
+   assert(audio && !gtk_toggle_button_get_active(audio));
+   gtk_toggle_button_set_active(audio, TRUE);
+   assert(resource_type_visible(raw, &graph, NULL));
+   assert(resource_type_visible(raw, &group, NULL));
+   assert(resource_type_pref_get("audio-routing", FALSE));
+   gtk_toggle_button_set_active(audio, FALSE);
+   assert(!resource_type_visible(raw, &group, NULL));
+   assert(!resource_type_pref_get("audio-routing", TRUE));
+   resource_type_defaults(NULL, NULL);
+   assert(!gtk_toggle_button_get_active(audio));
+   gtk_tree_store_remove(view->store, &group);
    assert(gtk_tree_view_get_level_indentation(GTK_TREE_VIEW(view->tree)) == 0);
    assert(gtk_tree_view_get_n_columns(GTK_TREE_VIEW(view->tree)) == 5);
    assert(!strcmp(gtk_tree_view_column_get_title(gtk_tree_view_get_column(GTK_TREE_VIEW(view->tree), 4)), "Details"));
@@ -571,5 +613,8 @@ int main(int argc, char **argv) {
    dict_free(cfg);
    cfg = NULL;
    event_shutdown();
+   if (explorer_preferences) {
+      g_hash_table_destroy(explorer_preferences);
+   }
    puts("PASS: GTK resource hierarchy, server isolation, explicit room/media actions and teardown");
 }
