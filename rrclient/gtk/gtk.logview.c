@@ -332,6 +332,10 @@ static gchar *logview_csv(GtkLogView *v, gboolean selected) {
    }
    return g_string_free(out, FALSE);
 }
+gchar *gtk_logview_report_csv(GtkLogView *view) {
+   return view ? logview_csv(view, FALSE) : g_strdup("");
+}
+
 static void logview_io_error(GtkLogView *v, const char *title, const char *details) {
    GtkWidget *dialog =
       gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(v->page)), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", title);
