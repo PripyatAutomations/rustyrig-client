@@ -39,6 +39,29 @@ static gboolean clock_tick(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 
+/* Use the same corrected time as the display, including when the local
+ * and UTC calendars differ near midnight. Compute only on hover. */
+static gboolean clock_date_tooltip(GtkWidget *widget, gint x, gint y, gboolean keyboard_mode,
+                                   GtkTooltip *tooltip, gpointer unused) {
+   (void)widget;
+   (void)x;
+   (void)y;
+   (void)keyboard_mode;
+   (void)unused;
+   time_t t = (time_t)(rr_local_modem_corrected_time_us() / 1000000);
+   struct tm local_tm, utc_tm;
+   char local[128], utc[128];
+   if (!localtime_r(&t, &local_tm) || !gmtime_r(&t, &utc_tm) ||
+       !strftime(local, sizeof(local), "%A, %Y-%m-%d", &local_tm) ||
+       !strftime(utc, sizeof(utc), "%A, %Y-%m-%d", &utc_tm)) {
+      return FALSE;
+   }
+   char *text = g_strdup_printf("Local: %s\nUTC: %s", local, utc);
+   gtk_tooltip_set_text(tooltip, text);
+   g_free(text);
+   return TRUE;
+}
+
 static void clock_destroyed(GtkWidget *widget, gpointer unused) {
    (void)unused;
 
@@ -61,7 +84,8 @@ GtkWidget *gtk_clock_status_new(void) {
    rr_gtk_status_watch(status_clock,"gtk.clock",LOG_BLITZKREIG);
    gtk_label_set_single_line_mode(GTK_LABEL(status_clock), FALSE);
    gtk_label_set_xalign(GTK_LABEL(status_clock), 0.5);
-   gtk_widget_set_tooltip_text(status_clock, "Local and UTC display use the configured client time offset; * marks corrected values. OS clock unchanged.");
+   gtk_widget_set_has_tooltip(status_clock, TRUE);
+   g_signal_connect(status_clock, "query-tooltip", G_CALLBACK(clock_date_tooltip), NULL);
    GtkStyleContext *style = gtk_widget_get_style_context(status_clock);
    GtkCssProvider *css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(css,
