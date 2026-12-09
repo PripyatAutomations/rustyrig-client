@@ -1383,6 +1383,8 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
 
             if (!strncmp(command, "group-", 6) || !strncmp(command, "privset-", 8) || !strncmp(command, "resource-", 9) || !strcmp(command, "rig-access") ||
                 !strcmp(command, "room-access") || !strcmp(command, "user-edit") || !strcmp(command, "room-remove") || !strcmp(command, "room-purge-one") || !strcmp(command, "room-purge-deleted") ||
+                !strcmp(command, "identity-list") || !strcmp(command, "peer-remove") ||
+                !strcmp(command, "identity-revoke-local") || !strcmp(command, "identity-user-revoke") ||
                 !strcmp(command, "room-browser-ban") || !strcmp(command, "room-browser-purge") || !strcmp(command, "room-browser-list") ||
                 !strcmp(command, "session-kick") || !strcmp(command, "session-kick-all") || !strcmp(command, "routing-get") ||
                 !strcmp(command, "routing-put") || !strcmp(command, "audio-routing-get") || !strcmp(command, "audio-routing-put") ||

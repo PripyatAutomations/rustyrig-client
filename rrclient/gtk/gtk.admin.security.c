@@ -1,21 +1,39 @@
-#include <rrclient/gtk.status-log.h>
-// Admin security inventory and enrollment trust management.
-// Server signing keys and TLS certificates are never remotely manipulated.
 // SPDX-License-Identifier: GPL-2.0-only
 #include <gtk/gtk.h>
 #include <string.h>
 #include <librustyaxe/core.h>
+#include <rrclient/gtk.status-log.h>
 #include <rrclient/gtk/gtk.admin.command.h>
 #include <rrclient/gtk/gtk.admin.security.h>
 
-enum { SECURITY_DOMAIN, SECURITY_UUID, SECURITY_SIGNING, SECURITY_TLS, SECURITY_COLUMNS };
+enum { KIND, DOMAIN, SUBJECT, KEY_ID, SIGNING, TLS_PIN, STATE, COLUMNS };
 static GtkListStore *trust_rows;
-static GtkWidget *trust_tree, *trust_status, *trust_local, *trust_remove;
-static char trust_profile[128];
+static GtkWidget *trust_tree, *trust_status, *trust_local, *trust_remove, *trust_revoke;
+static char trust_profile[128], local_domain[254];
+static gboolean loading;
 
 static void trust_selection_changed(GtkTreeSelection *selection, gpointer unused) {
    (void)unused;
-   gtk_widget_set_sensitive(trust_remove, gtk_tree_selection_count_selected_rows(selection) == 1);
+   GtkTreeIter iter;
+   GtkTreeModel *model = NULL;
+   gboolean remove = FALSE, revoke = FALSE;
+   if (!loading && gtk_tree_selection_get_selected(selection, &model, &iter)) {
+      char *kind = NULL, *domain = NULL, *subject = NULL, *state = NULL, *key = NULL;
+      gtk_tree_model_get(model, &iter, KIND, &kind, DOMAIN, &domain, SUBJECT, &subject,
+                         STATE, &state, SIGNING, &key, -1);
+      gboolean server = !g_strcmp0(kind, "Server") && !g_strcmp0(domain, local_domain) &&
+                        subject && g_uuid_string_is_valid(subject);
+      gboolean active = g_strcmp0(state, "Revoked") && g_strcmp0(state, "Local");
+      remove = server && active && !g_strcmp0(state, "Enrolled");
+      revoke = active && ((server && key && *key) || !g_strcmp0(kind, "User"));
+      g_free(kind); g_free(domain); g_free(subject); g_free(state); g_free(key);
+   }
+   gtk_widget_set_sensitive(trust_remove, remove);
+   gtk_widget_set_sensitive(trust_revoke, revoke);
+}
+
+static void trust_update_buttons(void) {
+   trust_selection_changed(gtk_tree_view_get_selection(GTK_TREE_VIEW(trust_tree)), NULL);
 }
 
 void gtk_admin_security_refresh(void) {
@@ -24,9 +42,13 @@ void gtk_admin_security_refresh(void) {
    }
    const char *profile = gtk_admin_selected_profile();
    g_strlcpy(trust_profile, profile ? profile : "", sizeof(trust_profile));
+   loading = TRUE;
    gtk_list_store_clear(trust_rows);
-   gtk_label_set_text(GTK_LABEL(trust_status), "Loading trusted server identities...");
-   gtk_admin_command_event(trust_status, trust_profile, "identity-list", "", NULL, NULL);
+   trust_update_buttons();
+   gtk_label_set_text(GTK_LABEL(trust_status), "Loading public key inventory...");
+   if (!gtk_admin_command_event(trust_status, trust_profile, "identity-list", "", NULL, NULL)) {
+      loading = FALSE;
+   }
 }
 
 static void trust_refresh_click(GtkButton *button, gpointer unused) {
@@ -35,63 +57,81 @@ static void trust_refresh_click(GtkButton *button, gpointer unused) {
    gtk_admin_security_refresh();
 }
 
-static void trust_remove_click(GtkButton *button, gpointer unused) {
+static void trust_action(GtkButton *button, gpointer unused) {
    (void)unused;
-   (void)button;
+   if (loading || g_strcmp0(gtk_admin_selected_profile(), trust_profile)) {
+      return;
+   }
    GtkTreeIter iter;
    GtkTreeModel *model = NULL;
-   GtkTreeSelection *selection = gtk_tree_view_get_selection(GTK_TREE_VIEW(trust_tree));
-
-   if (!gtk_tree_selection_get_selected(selection, &model, &iter)) {
+   if (!gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(trust_tree)), &model, &iter)) {
       return;
    }
-   char *uuid = NULL;
-   gtk_tree_model_get(model, &iter, SECURITY_UUID, &uuid, -1);
-
-   if (!uuid || !*uuid) {
-      g_free(uuid);
-
-      return;
-   }
+   gboolean remove = GTK_WIDGET(button) == trust_remove;
+   char *kind = NULL, *subject = NULL, *key = NULL, *id = NULL;
+   gtk_tree_model_get(model, &iter, KIND, &kind, SUBJECT, &subject, SIGNING, &key, KEY_ID, &id, -1);
+   gboolean user = !g_strcmp0(kind, "User");
+   gchar *profile = g_strdup(trust_profile);
    GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
-                                              "Remove peering for server %s?\n\n"
-                                              "This removes enrollment/dial settings only. Existing keys, trust and catalog entries are unaffected.",
-                                              uuid);
+      "%s %s?", remove ? "Remove peering for" : "Revoke trust for", subject);
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s",
+      remove ? "Remove the saved enrollment/dial configuration while retaining identity trust." :
+      user ? "Disable this enrolled public key. Other keys and password login remain unchanged." :
+             "Deny this exact signing key on the selected server. This does not revoke the peer's key across the mesh.");
    gint response = gtk_dialog_run(GTK_DIALOG(dialog));
    gtk_widget_destroy(dialog);
-
-   if (response == GTK_RESPONSE_OK) {
-      gtk_admin_command_event(trust_status, trust_profile, "peer-remove", uuid, uuid, NULL);
+   if (response == GTK_RESPONSE_OK && !g_strcmp0(profile, trust_profile) &&
+       !g_strcmp0(profile, gtk_admin_selected_profile()) && !loading) {
+      const char *command = remove ? "peer-remove" : user ? "identity-user-revoke" : "identity-revoke-local";
+      const char *tail = remove ? subject : user ? id : key;
+      loading = gtk_admin_command_event(trust_status, profile, command, tail, subject, NULL);
+      trust_update_buttons();
    }
-   g_free(uuid);
+   g_free(profile); g_free(kind); g_free(subject); g_free(key); g_free(id);
+}
+
+static void trust_append(const char *kind, const char *domain, const char *subject,
+                         const char *id, const char *key, const char *pin, const char *state) {
+   GtkTreeIter iter;
+   gtk_list_store_append(trust_rows, &iter);
+   gtk_list_store_set(trust_rows, &iter, KIND, kind, DOMAIN, domain, SUBJECT, subject,
+      KEY_ID, id, SIGNING, key, TLS_PIN, pin, STATE, state, -1);
 }
 
 bool gtk_admin_security_result(const char *name, const char *action, dict *row, const char *profile) {
    if (!trust_rows || strcmp(name, "identities") || g_strcmp0(profile, trust_profile)) {
       return false;
    }
-
    if (!strcmp(action, "begin")) {
+      loading = TRUE;
       gtk_list_store_clear(trust_rows);
       const char *uuid = dict_get(row, "uuid", "");
-      const char *site = dict_get(row, "site", "");
       const char *domain = dict_get(row, "domain", "");
-      gchar *label = g_strdup_printf("Local server: %s.%s  |  UUID: %s", site, domain, uuid);
+      g_strlcpy(local_domain, domain, sizeof(local_domain));
+      gchar *label = g_strdup_printf("Local server: %s.%s  |  UUID: %s", dict_get(row, "site", ""), domain, uuid);
       gtk_label_set_text(GTK_LABEL(trust_local), label);
       g_free(label);
-      gtk_label_set_text(GTK_LABEL(trust_status), "Loading...");
+      trust_append("Server", domain, uuid, "", dict_get(row, "catalog_key", ""), "", "Local");
    } else if (!strcmp(action, "row")) {
-      GtkTreeIter iter;
-      gtk_list_store_append(trust_rows, &iter);
-      gtk_list_store_set(trust_rows, &iter, SECURITY_DOMAIN, dict_get(row, "domain", ""), SECURITY_UUID, dict_get(row, "uuid", ""), SECURITY_SIGNING,
-                         dict_get(row, "catalog_key", ""), SECURITY_TLS, dict_get(row, "tls_spki", ""), -1);
+      trust_append(dict_get(row, "kind", "Server"), dict_get(row, "domain", ""), dict_get(row, "uuid", ""),
+         dict_get(row, "key_id", ""), dict_get(row, "catalog_key", ""), dict_get(row, "tls_spki", ""),
+         dict_get(row, "state", "Enrolled"));
    } else if (!strcmp(action, "end")) {
-      gtk_label_set_text(GTK_LABEL(trust_status), "Trust inventory loaded.");
+      loading = FALSE;
+      gtk_label_set_text(GTK_LABEL(trust_status), "Public key inventory loaded.");
    } else if (!strcmp(action, "updated")) {
-      gtk_label_set_text(GTK_LABEL(trust_status), "Peering updated; refreshing inventory.");
+      gtk_label_set_text(GTK_LABEL(trust_status), dict_get(row, "message", "Trust updated."));
       gtk_admin_security_refresh();
+   } else if (!strcmp(action, "error")) {
+      loading = FALSE;
+      const char *message = dict_get(row, "message", "Security operation denied");
+      gtk_label_set_text(GTK_LABEL(trust_status), message);
+      GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR,
+                                                GTK_BUTTONS_CLOSE, "%s", message);
+      g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
+      gtk_widget_show(dialog);
    }
-
+   trust_update_buttons();
    return true;
 }
 
@@ -101,41 +141,41 @@ GtkWidget *gtk_admin_security_page(void) {
    trust_local = gtk_label_new("Select a connected server and Refresh");
    gtk_label_set_xalign(GTK_LABEL(trust_local), 0);
    gtk_box_pack_start(GTK_BOX(page), trust_local, FALSE, FALSE, 0);
-   GtkWidget *info =
-      gtk_label_new("Private keys and TLS certificates can only be rotated locally with rrserver maintenance.\n"
-                    "To re-enroll a rotated peer, get its UUID and run /link invite <UUID> on a trusted server, then use rrserver --mesh-join on the peer.");
+   GtkWidget *info = gtk_label_new("Public keys only. Remove Peering retains trust; Revoke Trust denies the selected key on this server. "
+                                  "Private key rotation remains a local maintenance operation.");
    gtk_label_set_xalign(GTK_LABEL(info), 0);
    gtk_label_set_line_wrap(GTK_LABEL(info), TRUE);
    gtk_box_pack_start(GTK_BOX(page), info, FALSE, FALSE, 0);
    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    GtkWidget *refresh = gtk_button_new_with_label("Refresh Trust");
    trust_remove = gtk_button_new_with_label("Remove Peering");
+   trust_revoke = gtk_button_new_with_label("Revoke Trust");
    gtk_widget_set_sensitive(trust_remove, FALSE);
+   gtk_widget_set_sensitive(trust_revoke, FALSE);
    trust_status = gtk_label_new("");
-   rr_gtk_status_watch(trust_status,"gtk.admin.security",LOG_INFO);
+   rr_gtk_status_watch(trust_status, "gtk.admin.security", LOG_INFO);
    gtk_box_pack_start(GTK_BOX(toolbar), refresh, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar), trust_remove, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(toolbar), trust_status, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(toolbar), trust_revoke, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(toolbar), trust_status, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(page), toolbar, FALSE, FALSE, 0);
-   trust_rows = gtk_list_store_new(SECURITY_COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+   trust_rows = gtk_list_store_new(COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
+                                   G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    trust_tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(trust_rows));
-   const char *headers[] = {"Domain", "Node UUID", "Ed25519 Public Key", "TLS SPKI Pin"};
-
-   for (int col = 0; col < SECURITY_COLUMNS; ++col) {
+   const char *headers[] = {"Kind", "Domain", "User / Node UUID", "Key ID", "Ed25519 Public Key", "TLS SPKI Pin", "State"};
+   for (int col = 0; col < COLUMNS; ++col) {
       GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
-      g_object_set(renderer, "ellipsize", PANGO_ELLIPSIZE_END, NULL);
       GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(headers[col], renderer, "text", col, NULL);
       gtk_tree_view_column_set_resizable(column, TRUE);
-      gtk_tree_view_column_set_expand(column, col == SECURITY_UUID);
+      gtk_tree_view_column_set_sort_column_id(column, col);
       gtk_tree_view_append_column(GTK_TREE_VIEW(trust_tree), column);
    }
-
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_container_add(GTK_CONTAINER(scroll), trust_tree);
    gtk_box_pack_start(GTK_BOX(page), scroll, TRUE, TRUE, 0);
    g_signal_connect(refresh, "clicked", G_CALLBACK(trust_refresh_click), NULL);
-   g_signal_connect(trust_remove, "clicked", G_CALLBACK(trust_remove_click), NULL);
+   g_signal_connect(trust_remove, "clicked", G_CALLBACK(trust_action), NULL);
+   g_signal_connect(trust_revoke, "clicked", G_CALLBACK(trust_action), NULL);
    g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(trust_tree)), "changed", G_CALLBACK(trust_selection_changed), NULL);
-
    return page;
 }
