@@ -148,9 +148,37 @@ static gchar *rr_report_preview_text(RRReport *report) {
                                gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->sql)));
    if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->disable_redaction)))
       return without_sql;
-   gchar *scrubbed = rr_report_scrub(without_sql);
+   /* When SQL inclusion is explicitly enabled, leave those rows
+    * verbatim and require manual review. Scrub each contiguous non-SQL
+    * region as one batch so thousands of log lines don't trigger a
+    * separate regex compilation per line. */
+   gchar **lines = g_strsplit(without_sql, "\n", -1);
+   GString *out = g_string_new("");
+   GString *ordinary = g_string_new("");
+   for (guint i = 0; lines[i]; i++) {
+      if (rr_report_sql_line(lines[i])) {
+         if (ordinary->len) {
+            gchar *clean = rr_report_scrub(ordinary->str);
+            g_string_append(out, clean);
+            g_free(clean);
+            g_string_truncate(ordinary, 0);
+         }
+         g_string_append(out, lines[i]);
+         if (lines[i+1]) g_string_append_c(out, '\n');
+      } else {
+         g_string_append(ordinary, lines[i]);
+         if (lines[i+1]) g_string_append_c(ordinary, '\n');
+      }
+   }
+   if (ordinary->len) {
+      gchar *clean = rr_report_scrub(ordinary->str);
+      g_string_append(out, clean);
+      g_free(clean);
+   }
+   g_string_free(ordinary, TRUE);
+   g_strfreev(lines);
    g_free(without_sql);
-   return scrubbed;
+   return g_string_free(out, FALSE);
 }
 static void rr_report_preview_reset(GtkToggleButton *toggle, gpointer user) {
    (void)toggle;
