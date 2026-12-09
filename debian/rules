@@ -1,5 +1,5 @@
 #!/usr/bin/make -f
-export DEB_BUILD_PROFILES := pkg.rustyrig.client-only
+export DEB_BUILD_PROFILES := $(filter-out pkg.rustyrig.server-only,$(DEB_BUILD_PROFILES)) pkg.rustyrig.client-only
 
 export DH_VERBOSE = 1
 .DEFAULT_GOAL := binary
@@ -100,27 +100,6 @@ override_dh_auto_build:
 	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) $(if $(filter no,$(RR_BUILD_SERVER)),BUILD_RRSERVER=false WITH_HAMLIB=no,) $(DEB_TRANSPORT_FLAGS) $(DEB_GPIO_FLAGS) $(DEB_RTL_FLAGS) $(DEB_HOST_AUDIO_FLAGS) $(if $(filter yes,$(RR_BUILD_SERVER)),$(OPTIONAL_MAKE_FLAGS),)
 # Single client profile: do not compile the same application twice.
 override_dh_auto_install: $(OPTIONAL_INSTALL_TARGETS)
-	# The firmware source owns its headers; the development package owns
-	# their installed copies. Preserve relative include paths for plugins,
-	# tools and downstream standalone worker repositories.
-	@set -eu; \
-		find inc -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
-			install -Dm644 "$$header" "debian/rustyrig-dev/usr/include/$${header#inc/}"; \
-		done; \
-		for directory in libfwdspmgr librrsdrutils librrsdrmgr; do \
-			for header in "$$directory"/*.h; do \
-				[ -f "$$header" ] || continue; \
-				install -Dm644 "$$header" "debian/rustyrig-dev/usr/include/$$header"; \
-			done; \
-		done
-	install -Dm644 packaging/rustyrig-worker.pc debian/rustyrig-dev/usr/share/pkgconfig/rustyrig-worker.pc
-	install -Dm755 packaging/admin-permissions.sh debian/rustyrig-common/usr/lib/rustyrig/admin-permissions
-	# This conffile belongs exclusively to rustyrig-callsign-lookup.
-	# Clear leftovers from older build trees, including prior misplaced copies.
-	rm -f debian/rustyrig-common/etc/rustyrig/callsign-lookup.cfg \
-		debian/rustyrig-server/etc/rustyrig/callsign-lookup.cfg
-	install -Dm755 packaging/mapdata-fetch.sh debian/rustyrig-common/usr/lib/rustyrig/mapdata-fetch
-	install -Dm644 tools/mapdata-import.py debian/rustyrig-common/usr/lib/rustyrig/mapdata-import
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm755 packaging/seed-remote-admin.py debian/rustyrig-server/usr/lib/rustyrig/seed-remote-admin
 	install -Dm755 packaging/configure-site.py debian/rustyrig-server/usr/lib/rustyrig/configure-site
@@ -236,9 +215,6 @@ ifeq ($(RR_BUILD_SERVER),yes)
 	install -Dm644 sql/sqlite.master.preload.sql debian/rustyrig-server/var/lib/rustyrig/sql/sqlite.master.preload.sql
 endif
 
-	# fwdsp and its manager shared library are one binary package.
-	install -Dm755 libfwdspmgr.so debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so.0
-	ln -sf libfwdspmgr.so.0 debian/rustyrig-fwdsp$(LIBDIR)/libfwdspmgr.so
 
 ifeq ($(RR_BUILD_SERVER),yes)
 	install -d debian/rustyrig-server/usr/share/doc/rustyrig/config
