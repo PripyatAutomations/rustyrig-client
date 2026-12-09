@@ -3,6 +3,11 @@ rustyrig-fw (1.0.8) testing; urgency=medium
   * Keep SrvRouting schematic graph refreshes pending during symbol drags;
     retry at a bounded 50 ms interval to apply the latest graph after release.
 
+  * Embed the shared schematic viewer in both Routing and SrvRouting through
+    a Patchbay/Rackbay/Schematic selector; preserve layout-only semantics,
+    rebuild page-scoped snapshots on page switches, and keep the existing
+    floating schematic action available.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
@@ -49,7 +54,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:05:21 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:14:23 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
