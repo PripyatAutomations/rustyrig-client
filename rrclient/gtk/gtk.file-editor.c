@@ -3511,6 +3511,17 @@ static void debug_open_log_settings(GtkButton *button, gpointer user) {
    gtk_popover_popdown(GTK_POPOVER(user));
    gtk_log_settings_open();
 }
+/* Client main-canvas capture and report dialog live in gtk.window.c. */
+extern void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused);
+extern void rr_gtk_bug_report_screenshot(GtkWidget *item, gpointer unused);
+static void debug_bug_report(GtkButton *button, gpointer data) {
+   gtk_popover_popdown(GTK_POPOVER(data));
+   rr_gtk_bug_report_open(GTK_WIDGET(button), NULL);
+}
+static void debug_save_screenshot(GtkButton *button, gpointer data) {
+   gtk_popover_popdown(GTK_POPOVER(data));
+   rr_gtk_bug_report_screenshot(GTK_WIDGET(button), NULL);
+}
 static void debug_popover_refresh(GtkWidget *popover, gpointer unused) {
    (void)unused;
    GtkWidget *old = gtk_bin_get_child(GTK_BIN(popover));
@@ -3528,6 +3539,14 @@ static void debug_popover_refresh(GtkWidget *popover, gpointer unused) {
    gtk_widget_set_tooltip_text(logs, "Open the Log tab's Logger Settings dialog");
    g_signal_connect(logs, "clicked", G_CALLBACK(debug_open_log_settings), popover);
    gtk_box_pack_start(GTK_BOX(actions), logs, FALSE, FALSE, 0);
+   GtkWidget *report = gtk_button_new_with_label("Bug Report…");
+   gtk_widget_set_tooltip_text(report, "Review logs, redact private data and export a bug report with screenshot");
+   g_signal_connect(report, "clicked", G_CALLBACK(debug_bug_report), popover);
+   gtk_box_pack_start(GTK_BOX(actions), report, FALSE, FALSE, 0);
+   GtkWidget *snapshot = gtk_button_new_with_label("Save Screenshot");
+   gtk_widget_set_tooltip_text(snapshot, "Save the entire RustyRig client canvas as a PNG");
+   g_signal_connect(snapshot, "clicked", G_CALLBACK(debug_save_screenshot), popover);
+   gtk_box_pack_start(GTK_BOX(actions), snapshot, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(body), actions, FALSE, FALSE, 0);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
