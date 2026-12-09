@@ -157,6 +157,9 @@ static bool ws_txtframe_dispatch(rrconn_t *cptr, dict *d) {
          if (rr_wire_feature_has(features, RR_WIRE_INVENTORY_DELTA_FEATURE)) {
             g_string_append(selected, " " RR_WIRE_INVENTORY_DELTA_FEATURE);
          }
+         if (rr_wire_feature_has(features, RR_WIRE_ROOM_TREE_FEATURE)) {
+            g_string_append(selected, " " RR_WIRE_ROOM_TREE_FEATURE);
+         }
          dict_add(request, "cap.features", selected->str);
          g_string_free(selected, TRUE);
          bool sent = ws_send_dict(NULL, cptr, request, WEBSOCKET_OP_TEXT);
@@ -180,7 +183,7 @@ static bool ws_txtframe_dispatch(rrconn_t *cptr, dict *d) {
       if (!login_user) {
          return false;
       }
-      unsigned allowed = required | RR_WIRE_FEATURE_INVENTORY_DELTA | (cfg_get_bool("server.cap.optional-meta", true) ? RR_WIRE_FEATURE_OPTIONAL_META : 0);
+      unsigned allowed = required | RR_WIRE_FEATURE_INVENTORY_DELTA | RR_WIRE_FEATURE_ROOM_TREE | (cfg_get_bool("server.cap.optional-meta", true) ? RR_WIRE_FEATURE_OPTIONAL_META : 0);
       rr_wire_peer_set(cptr, offered & allowed);
       Log(LOG_INFO, "ws.cap", "Negotiated capabilities: %s", features);
       ws_send_hello(cptr);
