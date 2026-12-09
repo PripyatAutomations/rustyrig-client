@@ -772,12 +772,13 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
                                       size_t count, const char *id,
                                       const void *pcm, size_t frames) {
    if (!engines || !count || !id || !*id || !pcm || !frames) return 0;
+   if (count == 1)
+      return engines[0] && rr_audio_engine_push_pcm(engines[0], id, pcm, frames) ? 1 : 0;
    size_t delivered = 0;
    bool *handled = g_new0(bool, count);
-   /* One 240ms output-clock block plus FIR lookahead fits in this
-    * bounded capture. Allocation is amortized per batched push, never
-    * performed on the mixer/output thread. */
-   int16_t *converted = g_new(int16_t, AUDIO_CAPACITY * 2);
+   /* Allocate the conversion capture lazily: native-rate and single
+    * subscriber paths must not allocate 48 KiB every 20 ms. */
+   int16_t *converted = NULL;
    for (size_t i = 0; i < count; i++) {
       if (handled[i] || !engines[i]) continue;
       rr_audio_engine_t *leader = engines[i];
@@ -811,6 +812,8 @@ size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines,
       /* Only use a routed live stream as leader; mute routes do not
        * advance FIR history. On failure, other members fall back to
        * their own converter so no subscription loses frames. */
+      if (!converted)
+         converted = g_new(int16_t, AUDIO_CAPACITY * 2);
       g_mutex_lock(&leader->lock);
       stream_t *source = find_stream(leader, id);
       bool usable = source && source->route != 'M' && !source->finishing;
