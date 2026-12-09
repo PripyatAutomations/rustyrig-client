@@ -112,6 +112,12 @@ bool rr_audio_engine_push(rr_audio_engine_t *engine, const char *id, const int16
 /* Push interleaved PCM in the stream's REGISTERED format; frames are sample frames, not individual interleaved channel values. Input is copied. Format/rate are
  * internal transport metadata, not listening codec choices. */
 bool rr_audio_engine_push_pcm(rr_audio_engine_t *engine, const char *id, const void *interleaved, size_t frames);
+/* Feed one source-native PCM chunk to multiple independent mixers.
+ * Identical destination sample clocks reuse one FIR conversion; each
+ * consumer retains its own buffer, gain and route. The producer owns
+ * graph-edit synchronization for the duration of this call. */
+size_t rr_audio_engine_push_pcm_fanout(rr_audio_engine_t *const *engines, size_t count,
+                                      const char *id, const void *interleaved, size_t frames);
 bool rr_audio_engine_route(rr_audio_engine_t *engine, const char *id, char route);
 void rr_audio_engine_gain(rr_audio_engine_t *engine, unsigned channel, int percent);
 /* Update both route gains under one lock to avoid mixed revisions. */
