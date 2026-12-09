@@ -6293,7 +6293,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             *sp = (rr_gtk_graph_port_t){.name = w->terminal_pin, .signal = RR_GTK_GRAPH_SIGNAL_SERIAL, .output = w->output, .x = w->offset_x, .y = w->offset_y};
             all[host] = (rr_gtk_graph_node_t){.x = sn->x, .y = sn->y,
                .title = sn->id, .ports = sp, .port_count = 1};
-            serial_ids[serial_nodes]=sn->id;
+            /* This temporary one-port drawing node represents one trunk
+             * connection, not the entire serial device. Give each endpoint
+             * a repeatable identity so multiple wires cannot collide. */
+            serial_ids[serial_nodes]=g_strdup_printf("%s/%s/%s/%u/%u",
+               sn->id,w->trunk,w->pin,(unsigned)w->channel,(unsigned)w->output);
             serial_nodes++;
             serial_terminal = TRUE;
             break;
@@ -6382,6 +6386,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       g_free(scope);g_free(combined);g_free(ids);
    }
    g_free(links);
+   for (guint i=0;i<serial_nodes;i++)
+      g_free((gpointer)serial_ids[i]);
    g_free(serial_ids);
    g_free(names);
    g_free(shapes);
