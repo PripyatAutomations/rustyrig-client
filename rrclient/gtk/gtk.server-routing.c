@@ -7691,14 +7691,6 @@ static void audio_wire_sag_changed(GtkSpinButton *spin, gpointer unused) {
 /* Reuse the exact same graph geometry and edge topology that the shared
  * renderer paints. AUTO is a placement action only: never touch PCM cables,
  * PTT privileges, engine settings or modem routing. */
-static void server_rackbay_changed(GtkToggleButton *button, gpointer unused) {
-   (void)unused;
-   server_rackbay_view = gtk_toggle_button_get_active(button);
-   rrclient_database_setting_set("server.audio.rackbay-view", server_rackbay_view ? "true" : "false");
-   if (audio_canvas) {
-      gtk_widget_queue_draw(audio_canvas);
-   }
-}
 static void server_show_inactive_changed(GtkToggleButton *button, gpointer unused) {
    (void)unused;
    server_show_inactive_blocks = gtk_toggle_button_get_active(button);
@@ -9122,11 +9114,6 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *settings_popover = gtk_popover_new(settings);
    GtkWidget *settings_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
    gtk_container_set_border_width(GTK_CONTAINER(settings_body), 8);
-   GtkWidget *rack_check = gtk_check_button_new_with_label("Rackbay view?");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(rack_check), server_rackbay_view);
-   gtk_widget_set_tooltip_text(rack_check, "Rackbay faceplates; server wiring is unchanged");
-   g_signal_connect(rack_check, "toggled", G_CALLBACK(server_rackbay_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), rack_check, FALSE, FALSE, 0);
    GtkWidget *visual_grid=rrui_gtk_patch_grid_control(server_grid_read,server_grid_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_body),visual_grid,FALSE,FALSE,0);
    GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
