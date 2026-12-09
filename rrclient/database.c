@@ -4,8 +4,8 @@
 /* Persistent client settings and network database. SQL lives in sql/. */
 #include <rrclient/database.h>
 #include <rrclient/channel.presets.h>
-#include <rustyrig/sql.trace.h>
-#include <rustyrig/db.vacuum.h>
+#include <librustyrig/sql.trace.h>
+#include <librustyrig/db.vacuum.h>
 #include <sqlite3.h>
 #include <glib.h>
 #include <glib/gstdio.h>
