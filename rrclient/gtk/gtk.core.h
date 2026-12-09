@@ -1,0 +1,148 @@
+//
+// rrclient/gtk/gtk.core.h: Gtk core stuff
+//    This is part of rustyrig-fw.
+// https://github.com/pripyatautomations/rustyrig-fw
+//
+// SPDX-License-Identifier: GPL-2.0-only
+//
+#if !defined(__rrclient_gtk_core_h)
+#define __rrclient_gtk_core_h
+#include <stddef.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <unistd.h>
+#include <string.h>
+#include <time.h>
+#include <librustyaxe/core.h>
+#include <librrprotocol/rrprotocol.h>
+#include <gtk/gtk.h>
+
+extern bool gtk_chat_room_widgets(const char *room, GtkTextBuffer **buffer, GtkWidget **view);
+extern bool ui_confirm_dialog(GtkWindow *parent, const char *message);
+
+// GUI (GTK) window
+struct GuiWindow {
+   char name[128]; // Window name
+   GdkEventConfigure *move_evt;
+   GtkWidget *gtk_win;                 // GTK window widget
+   int x, y, w, h;                     // Location and size
+   int last_x, last_y, last_w, last_h; // Previous locations (if moving)
+   bool is_moving;                     // Is the window being moved?
+   bool win_raised;                    // Raised?
+   bool win_minimized;                 // Is the window minimized?
+   bool win_modal;                     // Always on top
+   bool win_hidden;                    // Hidden from view
+   bool win_nohide;                    // Don't hide this window when main window is
+   // minimized
+   bool win_stashed; // Was the window hidden because main was
+   // minimized? This ensures it's restored
+   struct GuiWindow *next;
+};
+typedef struct GuiWindow gui_window_t;
+
+struct GuiWidget {
+   char name[128];
+   GtkWidget *gtk_widget;  // GtkWidget for the widget
+   struct GuiWidget *next; // next in list
+};
+typedef struct GuiWidget gui_widget_t;
+
+#include <rrclient/gtk/gtk.codecpicker.h>
+#include <rrclient/gtk/gtk.file-editor.h>
+#include <rrclient/gtk/gtk.freqentry.h>
+#include <rrclient/gtk/gtk.fm-mode.h>
+#include <rrclient/gtk/gtk.mode-box.h>
+#include <rrclient/gtk/gtk.ptt-btn.h>
+#include <rrclient/gtk/gtk.serverpick.h>
+#include <rrclient/gtk/gtk.txpower.h>
+#include <rrclient/gtk/gtk.vfo-box.h>
+#include <rrclient/gtk/gtk.vol-box.h>
+#include <rrclient/gtk/gtk.winmgr.h>
+#include <rrclient/gtk/gtk.chat.h>
+#include <rrclient/gtk/gtk.hotkey.h>
+#include <rrclient/gtk/gtk.alertdialog.h>
+#ifdef USE_LIBNOTIFY
+#include <rrclient/gtk/gtk.notify.h>
+#endif // USE_LIBNOTIFY
+
+extern void update_connection_button(int connected, GtkWidget *btn);
+extern void update_ptt_button_ui(GtkToggleButton *button, int active);
+extern void ptt_button_set_state(bool active);
+extern void set_combo_box_text_active_by_string(GtkComboBoxText *combo, const char *text);
+extern gboolean focus_main_later(gpointer data);
+extern bool place_window(GtkWidget *window);
+extern bool gui_init(void);
+typedef bool (*GtkTouchContextFunc)(GtkWidget *widget, double x, double y, guint32 time);
+extern char *gtk_zoom_css(const char *css);
+extern void gtk_ui_zoom_apply(void);
+extern void gtk_ui_zoom_widget_tree(GtkWidget *widget);
+extern void gtk_ui_zoom_recheck(void);
+extern void gtk_ui_zoom_attach(GtkWidget *window, GtkWidget *content);
+extern void gtk_ui_zoom_step(int direction);
+extern void gtk_ui_zoom_set(unsigned percent);
+extern void gtk_local_sdr_controls_show(void);
+extern gboolean gtk_ui_zoom_key(GtkWidget *widget, GdkEventKey *event, gpointer data);
+extern gboolean gtk_ui_zoom_key_release(GtkWidget *widget, GdkEventKey *event, gpointer data);
+extern void gtk_ui_zoom_shutdown(void);
+extern double gtk_ui_geometry_scale(void);
+extern double gtk_ui_font_scale(void);
+extern bool gtk_css_apply_cfg(void);               // cfg.gtkcss.c
+extern bool cmd_css_reload(int argc, char **args); // cfg.gtkcss.c
+extern GtkWidget *conn_button;
+extern bool log_print(logpriority_t priority, const char *subsys, const char *fmt, ...);
+extern bool log_print_va(logpriority_t priority, const char *subsys, const char *fmt, va_list ap);
+extern void gui_file_editor_open(const char *filepath);
+extern gboolean ui_scroll_to_end(gpointer data);
+extern GtkWidget *init_config_tab(void);
+extern GtkWidget *gtk_certificates_button_new(void);
+extern GtkWidget *mode_combo; // if mode_combo is a GtkWidget*
+extern GtkWidget *width_combo;
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+
+// Call this *after* the GtkWindow is realized (has a GdkWindow)
+extern void enable_windows_dark_mode_for_gtk_window(GtkWidget *window);
+#include <rrclient/gtk/gtk.icons.h>
+extern void disable_console_quick_edit(void);
+#endif // _WIN32
+
+extern GtkWidget *ptt_button_create(void);
+extern GtkWidget *create_codec_selector_vbox(GtkWidget **out_tx, GtkWidget **out_rx); // gtk.codecpicker.c
+extern void codec_pickers_refresh(void);                                              // gtk.codecpicker.c
+extern void codec_picker_set_active(bool is_tx, const char *codec);                   // gtk.codecpicker.c
+extern void populate_codec_combo(GtkComboBoxText *combo, const char *codec_list, const char *default_id);
+extern void modebox_update_state(const char *mode, int width);
+extern gulong mode_changed_handler_id;
+extern gulong freq_changed_handler_id;
+extern gboolean handle_global_hotkey(GtkWidget *widget, GdkEventKey *event, gpointer user_data);
+extern gboolean is_widget_or_descendant_focused(GtkWidget *ancestor);
+extern GtkWidget *ptt_button;
+extern GtkWidget *freq_entry;
+extern GtkWidget *mode_combo;
+
+/* GTK-owned snapshot; valid until the next GTK roster delivery. */
+extern const struct rr_user *gtk_roster_members(const char *profile, size_t *count);
+extern bool ui_print_gtk(const char *window, const char *fmt, va_list ap);
+extern char *gtk_colorize_string(const char *in);
+extern void gtk_irc_copy_record(GtkTextBuffer *buffer, gint first, const char *raw);
+extern char *gtk_chat_copy_formatted(GtkTextIter start, const GtkTextIter *end);
+extern const char *gtk_mirc_color_name(unsigned int n);
+extern guint8 gtk_formatting_control(gunichar token);
+extern const char *gtk_formatting_token(guint8 control);
+extern bool cfg_use_gtk;
+extern void gtk_trim_scrollback(GtkTextBuffer *buf, const char *cfg_key, int def);
+extern bool gui_fullscreen_toggle(void); // gui.core.c
+
+extern GtkWidget *main_window;
+extern GtkWidget *main_tab;
+extern GtkWidget *log_tab;
+extern GtkWidget *config_tab;
+extern GtkWidget *admin_tab;
+extern void gtk_admin_refresh(void);
+extern bool cfg_fullscreen; // gtk.core.c
+void rrclient_gtk_open_key_manager(void);
+#endif // !defined(__rrclient_gtk_core_h)
