@@ -5105,9 +5105,14 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                                  (graph_drag_mixer || graph_drag_channel == 1);
       gboolean numeric = g_str_has_prefix(other->id, "control.") || utility_boolean;
       gboolean mixer = info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P';
+      /* Passive AF taps accept either mixer clock and stereo sources.
+       * Inline DSP remains 16 kHz mono until its executor supports other
+       * formats; an AF viewer has a dedicated rate-aware tap in core. */
+      gboolean af_view = info.kind == RR_UTILITY_AF_VIEW;
+      gboolean flexible = mixer || af_view;
       gboolean pcm = !utility_boolean && rr_audio_graph_pcm_output(other) &&
-                     (mixer ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000) : other->rate_hz == 16000) &&
-                     (other->channels == 1 || (mixer && other->channels == 2) || g_str_has_prefix(other->id, "soundboard."));
+                     (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000) : other->rate_hz == 16000) &&
+                     (other->channels == 1 || (flexible && other->channels == 2) || g_str_has_prefix(other->id, "soundboard."));
       unsigned pin = graph_drag_mixer ? (unsigned)graph_drag_channel : 0;
       char action = 0;
       double px = 0., py = 0.;
