@@ -8,4 +8,7 @@
 void frontend_gtk_config_refresh(const char *key);
 bool frontend_gtk_config_refresh_cb(const char *key);
 bool gui_init(void);
+void frontend_gtk_room_controls_refresh(void);
+/* Consume browser-specific, profile-scoped admin replies. */
+void gtk_room_browser_result(const char *data, const char *profile);
 #endif
