@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Keep SrvRouting schematic graph refreshes pending during symbol drags;
+    retry at a bounded 50 ms interval to apply the latest graph after release.
+
   * Negotiate v2 baseline and optional metadata features before WebSocket login;
     downgrade descriptors for baseline peers, classify unsupported operations,
     and track capabilities for authenticated direct mesh neighbors.
@@ -46,7 +49,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 08 Dec 2026 14:20:00 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:05:21 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
