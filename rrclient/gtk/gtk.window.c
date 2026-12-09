@@ -3,6 +3,8 @@
 // Part of rustyrig-fw.
 // SPDX-License-Identifier: GPL-2.0-only
 #include "gtk.toolbar-icons.h"
+#include "gtk.catalog.h"
+#include <rrclient/rooms.h>
 #include "gtk.note.h"
 #include "gtk.window.h"
 #include "gtk.profile.h"
@@ -49,7 +51,7 @@ extern bool chat_init(void);
 extern bool cfg_fullscreen;
 
 /* Labels are separate widgets so the icon and hit target remain intact when the toolbar is compacted. The scroll viewport provides the usable width. */
-#define RR_TOOLBAR_ACTIONS 12
+#define RR_TOOLBAR_ACTIONS 16
 static GtkWidget *toolbar_action_labels[RR_TOOLBAR_ACTIONS];
 static unsigned toolbar_action_count;
 static bool toolbar_titles_visible;
@@ -735,12 +737,166 @@ void gtk_local_sdr_dialog_show(void) {
    local_sdr_dialog();
 }
 
+
+/* Room Browser reads only authenticated, cached global catalog snapshots.
+ * No IRC LIST is issued by opening, filtering or refreshing this window. */
+enum { RB_ROOM, RB_SITE, RB_PROFILE, RB_TOPIC, RB_COLS };
+typedef struct {
+   GtkWidget *dialog, *tree, *search, *status;
+   GtkListStore *store;
+   GtkTreeModelFilter *filter;
+} RoomBrowser;
+static RoomBrowser *room_browser;
+
+static gboolean room_browser_filter(GtkTreeModel *model, GtkTreeIter *it, gpointer data) {
+   RoomBrowser *rb = data;
+   const char *needle = gtk_entry_get_text(GTK_ENTRY(rb->search));
+   if (!needle || !*needle) return TRUE;
+   gchar *room = NULL, *site = NULL, *topic = NULL;
+   gtk_tree_model_get(model, it, RB_ROOM, &room, RB_SITE, &site, RB_TOPIC, &topic, -1);
+   gchar *haystack = g_strjoin(" ", room ? room : "", site ? site : "", topic ? topic : "", NULL);
+   gchar *folded = g_utf8_casefold(haystack, -1);
+   gchar *query = g_utf8_casefold(needle, -1);
+   gboolean match = folded && query && strstr(folded, query);
+   g_free(query);
+   g_free(folded);
+   g_free(haystack);
+   g_free(room);
+   g_free(site);
+   g_free(topic);
+   return match;
+}
+static void room_browser_search_changed(GtkEditable *entry, gpointer data) {
+   (void)entry;
+   gtk_tree_model_filter_refilter(((RoomBrowser *)data)->filter);
+}
+typedef struct {
+   RoomBrowser *rb;
+   GHashTable *seen;
+   guint count;
+} RoomBrowserBuild;
+static void room_browser_add(const char *profile, const char *name, const char *site,
+                             const char *topic, void *data) {
+   RoomBrowserBuild *b = data;
+   gchar *key = g_strdup_printf("%s:%s", profile, name);
+   if (!g_hash_table_add(b->seen, key)) return;
+   GtkTreeIter it;
+   gtk_list_store_append(b->rb->store, &it);
+   gtk_list_store_set(b->rb->store, &it, RB_ROOM, name, RB_SITE, site,
+                      RB_PROFILE, profile, RB_TOPIC, topic, -1);
+   b->count++;
+}
+static void room_browser_rebuild(RoomBrowser *rb) {
+   if (!rb || !GTK_IS_LIST_STORE(rb->store)) return;
+   gtk_list_store_clear(rb->store);
+   RoomBrowserBuild b = {rb, g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL), 0};
+   gtk_resources_foreach_room(room_browser_add, &b);
+   g_hash_table_destroy(b.seen);
+   gchar *status = g_strdup_printf("%u rooms in authenticated catalogs. IRC LIST is disabled.", b.count);
+   gtk_label_set_text(GTK_LABEL(rb->status), status);
+   g_free(status);
+}
+static void room_browser_refresh(GtkButton *button, gpointer data) {
+   (void)button;
+   RoomBrowser *rb = data;
+   /* Existing asynchronous catalog pipeline; no giant synchronous fetch. */
+   gtk_resources_ensure_sdr_inventory();
+   room_browser_rebuild(rb);
+}
+static void room_browser_join(GtkButton *button, gpointer data) {
+   (void)button;
+   RoomBrowser *rb = data;
+   GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree));
+   GtkTreeModel *model;
+   GtkTreeIter it;
+   if (!gtk_tree_selection_get_selected(sel, &model, &it)) return;
+   gchar *room = NULL, *profile = NULL;
+   gtk_tree_model_get(model, &it, RB_ROOM, &room, RB_PROFILE, &profile, -1);
+   gboolean sent = room && profile && rrclient_room_request_join_on_server(profile, room);
+   gchar *status = g_strdup_printf(sent ? "JOIN requested: %s on %s" :
+                                          "JOIN could not be sent: %s on %s",
+                                   room ? room : "?", profile ? profile : "?");
+   gtk_label_set_text(GTK_LABEL(rb->status), status);
+   g_free(status);
+   g_free(room);
+   g_free(profile);
+}
+static void room_browser_row_activated(GtkTreeView *tree, GtkTreePath *path,
+                                       GtkTreeViewColumn *column, gpointer data) {
+   (void)tree;
+   (void)path;
+   (void)column;
+   room_browser_join(NULL, data);
+}
+static void room_browser_destroy(GtkWidget *widget, gpointer data) {
+   (void)widget;
+   RoomBrowser *rb = data;
+   room_browser = NULL;
+   g_free(rb);
+}
+static void room_browser_show(void) {
+   if (room_browser) {
+      room_browser_rebuild(room_browser);
+      gtk_window_present(GTK_WINDOW(room_browser->dialog));
+      return;
+   }
+   RoomBrowser *rb = g_new0(RoomBrowser, 1);
+   room_browser = rb;
+   rb->dialog = gtk_dialog_new_with_buttons("Room Browser",
+      GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+      GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, NULL);
+   gtk_window_set_default_size(GTK_WINDOW(rb->dialog), 680, 460);
+   GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(rb->dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(box), 8);
+   gtk_box_set_spacing(GTK_BOX(box), 7);
+   rb->search = gtk_search_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(rb->search), "Search room, site or topic");
+   gtk_box_pack_start(GTK_BOX(box), rb->search, FALSE, FALSE, 0);
+   rb->store = gtk_list_store_new(RB_COLS, G_TYPE_STRING, G_TYPE_STRING,
+                                G_TYPE_STRING, G_TYPE_STRING);
+   gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(rb->store), RB_ROOM, GTK_SORT_ASCENDING);
+   rb->filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(GTK_TREE_MODEL(rb->store), NULL));
+   gtk_tree_model_filter_set_visible_func(rb->filter, room_browser_filter, rb, NULL);
+   rb->tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(rb->filter));
+   const char *titles[] = {"Room", "Site / domain", "Connected profile", "Topic"};
+   for (int i = 0; i < RB_COLS; i++) {
+      GtkCellRenderer *cell = gtk_cell_renderer_text_new();
+      GtkTreeViewColumn *col = gtk_tree_view_column_new_with_attributes(titles[i], cell, "text", i, NULL);
+      gtk_tree_view_column_set_resizable(col, TRUE);
+      gtk_tree_view_append_column(GTK_TREE_VIEW(rb->tree), col);
+   }
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   gtk_container_add(GTK_CONTAINER(scroll), rb->tree);
+   gtk_widget_set_vexpand(scroll, TRUE);
+   gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
+   GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+   GtkWidget *refresh = gtk_button_new_with_label("Refresh catalog");
+   GtkWidget *join = gtk_button_new_with_label("Join selected");
+   gtk_box_pack_start(GTK_BOX(actions), refresh, FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(actions), join, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(box), actions, FALSE, FALSE, 0);
+   rb->status = gtk_label_new("");
+   gtk_label_set_xalign(GTK_LABEL(rb->status), 0.);
+   gtk_box_pack_start(GTK_BOX(box), rb->status, FALSE, FALSE, 0);
+   g_signal_connect(rb->search, "changed", G_CALLBACK(room_browser_search_changed), rb);
+   g_signal_connect(refresh, "clicked", G_CALLBACK(room_browser_refresh), rb);
+   g_signal_connect(join, "clicked", G_CALLBACK(room_browser_join), rb);
+   g_signal_connect(rb->tree, "row-activated", G_CALLBACK(room_browser_row_activated), rb);
+   g_signal_connect(rb->dialog, "response", G_CALLBACK(gtk_widget_destroy), NULL);
+   g_signal_connect(rb->dialog, "destroy", G_CALLBACK(room_browser_destroy), rb);
+   gtk_widget_show_all(rb->dialog);
+   room_browser_refresh(NULL, rb);
+}
+
 static void main_toolbar_tool_clicked(GtkButton *button, gpointer data) {
    (void)button;
    const char *tool = data;
 
    if (!strcmp(tool, "explorer")) {
       event_emit("client.resources.open", NULL, NULL);
+   } else if (!strcmp(tool, "room-browser")) {
+      room_browser_show();
    } else if (!strcmp(tool, "channel-memories")) {
       gtk_channel_presets_show();
    } else if (!strcmp(tool, "sdr-directory")) {
@@ -1136,6 +1292,7 @@ bool gui_init(void) {
 
    /* Tool pages are selected from the toolbar, not the tab strip. */
    main_toolbar_tool(rr_main_toolbar, "Explorer", "explorer", "explorer", "Explorer: Explore available resources in the cluster");
+   main_toolbar_tool(rr_main_toolbar, "Rooms", "rooms", "room-browser", "Browse and join rooms from the authenticated global catalog");
    main_toolbar_tool(rr_main_toolbar, "SDR Directory", "directory", "sdr-directory",
                      "SDR Directory: Local SDRs, KiwiSDR, OpenWebRX, and Cluster RTL-SDR slices");
    main_toolbar_tool(rr_main_toolbar, "Channel Memories", "channels", "channel-memories", "Channel Memories: Browse, edit and tune saved channels");
