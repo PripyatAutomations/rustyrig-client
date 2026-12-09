@@ -5896,6 +5896,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
          node->pcm_output = !strcmp(node->id,"hq.mix") || !strcmp(node->id,"rx.mix") ||
+                            (node->type == RR_AG_PROCESSOR && g_str_has_prefix(node->id, "proc.utility.") &&
+                             audio_stream_engine(node->id) != NULL) ||
                             (node->type == RR_AG_SOURCE && !g_str_has_prefix(node->id, "osc.") && !g_str_has_prefix(node->id, "control.") &&
                              strcmp(node->id, "legacy.speaker") && (audio_stream_engine(node->id) != NULL || g_str_has_prefix(node->id, "rig.")));
 
