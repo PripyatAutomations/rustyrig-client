@@ -14,7 +14,7 @@
 #include <rrclient/connman.h>
 #include <rrclient/ui.h>
 #include <rrclient/files.h>
-#include <rustyrig/file.transfer-wire.h>
+#include <librustyrig/file.transfer-wire.h>
 #include <librustyaxe/transport.h>
 #include <librrprotocol/ws.binframe.h>
 #define CHUNK 24576
