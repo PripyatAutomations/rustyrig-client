@@ -21,7 +21,7 @@ void gtk_resources_foreach_sdr_room(GtkCatalogSdrRoomVisit visit, void *user);
  * during the callback. Profile is the connected route to the owner node.
  * IRC LIST is deliberately excluded (unbounded lists are prohibited). */
 typedef void (*GtkCatalogRoomVisit)(const char *profile, const char *room,
-                                    const char *site, const char *topic, void *user);
+                                    const char *site, const char *topic, const char *owner, void *user);
 void gtk_resources_foreach_room(GtkCatalogRoomVisit visit, void *user);
 /* Refresh missing/expired authenticated catalog inventory without opening Explorer. */
 void gtk_resources_ensure_sdr_inventory(void);
