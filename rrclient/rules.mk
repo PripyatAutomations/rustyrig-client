@@ -16,9 +16,6 @@ ifeq ($(filter -lrustyui-curses,$(RRCLIENT_UI_LIBS)),)
 $(error Invalid librustyui-curses pkg-config linker flags; reinstall librustyui-curses-dev)
 endif
 endif
-rrclient_headers += $(wildcard rrclient/*.h)
-rrclient_src = $(patsubst %.o,%.c,$(filter-out rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o,$(rrclient_objs)))
-gtk_headers := $(wildcard rrclient/gtk/*.h)
 
 rrclient := bin/rrclient
 rrclient_objs += ws.client.shared.o
@@ -51,7 +48,7 @@ rrclient_curl_cflags := $(shell pkg-config --cflags libcurl sqlite3)
 rrclient_curl_libs := $(shell pkg-config --libs libcurl sqlite3)
 ${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_curl_cflags}
 
-rrclient_objs += audio.o audio.pulse-profiles.o soundboard.o vrig.audio.o vrig.mix.o
+rrclient_objs += audio.o soundboard.o vrig.audio.o vrig.mix.o
 rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 rrclient_objs += recordings.codec.o # Native libFLAC and Ogg/Vorbis codec layer
 # rrclient always includes native recording codecs (even without GTK).
@@ -66,12 +63,9 @@ endif
 recording_codec_cflags := $(shell pkg-config --cflags $(recording_codec_pkgs) 2>/dev/null)
 recording_codec_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
 ${BUILD_DIR}/rrclient/recordings.codec.o: extra_cflags += ${recording_codec_cflags}
-rrclient_objs += audio.engine.o
-rrclient_objs += audio.processors.o # Shared switch/gate/VAD DSP, no GTK dependency
 rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instances
-rrclient_objs += audio.route.model.o # Shared client/server PCM graph parser and descriptors
-rrclient_objs += audio.graph.o # GTK-free logical routing and bypass policies
-rrclient_objs += control.graph.codec.o logic.model.o # Shared profile/import validation and topology
+rrclient_objs += logic.model.o
+# Graph topology, routing documents, control validation and profile restore are linked from librustyrig.
 rrclient_objs += cat.o
 rrclient_objs += cat.kpa500.o
 rrclient_objs += cat.pty.o		# PTY CAT interface (./dev/ttyCAT0)
@@ -150,7 +144,7 @@ gtk_module_objs += gtk/gtk.admin.sessions.o # Session actions
 gtk_module_objs += gtk/gtk.admin.privgroup.o # Privilege set editing
 gtk_module_objs += gtk/gtk.admin.selection.o # Administrative table selection and filtering
 gtk_module_objs += gtk/gtk.alertdialog.o # alert/error/warning dialogs
-gtk_module_objs += gtk/gtk.graph.o # Shared graph canvas for routing and pipeline editor
+gtk_module_objs += gtk/gtk.canvas-marks.o # Shared annotation model, selection and rendering
 gtk_module_objs += gtk/gtk.audio-routing.o # RX ear routing window
 gtk_module_objs += gtk/gtk.note.o
 gtk_module_objs += gtk/gtk.soundboard.o # Colored soundboard pad panels
@@ -263,7 +257,7 @@ RRCLIENT_SCRIPT_SDK_READY := $(shell pkg-config --exists librustyscript && echo 
 endif
 ifeq ($(RRCLIENT_SCRIPT_SDK_READY),yes)
 rrclient_objs += script.o
-rrclient_objs += rrscript/host.o rrscript/sequence.bindings.o rrscript/audio.bindings.o
+# RustyScript host and common bindings are supplied by librustyrig.
 CFLAGS_RRCLI += -DRR_HAVE_RUSTYSCRIPT $(shell pkg-config --cflags librustyscript 2>/dev/null)
 RRCLIENT_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
 # Check the actual linked runtime, not just the existence of librustyscript.pc.
@@ -274,16 +268,7 @@ rrclient-rustyscript-link-check:
 	   $(CC) $(CFLAGS) $(shell pkg-config --cflags librustyscript) -x c - -x none $(RRCLIENT_SCRIPT_LIBS) $(LDFLAGS) -o /dev/null || { \
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
-bin/rrclient: rrclient-rustyscript-link-check
-${BUILD_DIR}/rrclient/rrscript/audio.bindings.o: rrscript/audio.bindings.c inc/rrscript/audio.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrclient/rrscript/sequence.bindings.o: rrscript/sequence.bindings.c inc/rrscript/sequence.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) -o $@ -c $< || exit 2
-${BUILD_DIR}/rrclient/rrscript/host.o: rrscript/host.c inc/rrscript/host.h ${BUILD_HEADERS}
-	@mkdir -p $(dir $@)
-	@$(CC) $(CFLAGS_RRCLI) $(CFLAGS) $(CFLAGS_WARN) $(shell pkg-config --cflags libcurl) -o $@ -c $< || exit 2
+bin/rrclient: | rrclient-rustyscript-link-check
 else
 $(error Installed librustyscript development package required for shared control graph)
 endif
@@ -304,7 +289,7 @@ endif
 GTK_CFLAGS := ${GTK_MODULE_CFLAGS} ${VTE_CFLAGS}
 # Embed the canonical .version at compile time, not a separately maintained UI string.
 GTK_CFLAGS += -DRR_CLIENT_VERSION='"$(VERSION)"'
-# The schematic renderer is compiled into librustyui-gtk, not librustyui.
+# The entire graph and schematic renderer is supplied by librustyui-gtk.
 # Record a real DT_NEEDED dependency so dlopen never relies on accidentally
 # finding rrui_gtk_schematic_draw() in the client process.
 GTK_RENDERER_LIBS := $(shell $(RUSTYUI_PKG_CONFIG) --libs librustyui-gtk 2>/dev/null)
@@ -325,7 +310,7 @@ GTK_LDFLAGS += $(shell pkg-config --libs gstreamer-1.0 gstreamer-pbutils-1.0)
 endif
 
 # Generate a catalog of literal log subsystems for the GTK level composer.
-RR_LOG_SUBSYSTEM_SOURCES := $(shell find rrclient rrserver rrbridge fwdsp libfwdspmgr -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null)
+RR_LOG_SUBSYSTEM_SOURCES := $(shell find rrclient -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null)
 RR_LOG_SUBSYSTEM_HEADER := ${BUILD_DIR}/rrclient/log-subsystems.h
 ${RR_LOG_SUBSYSTEM_HEADER}: tools/releng-log-subsystems.pl ${RR_LOG_SUBSYSTEM_SOURCES}
 	@mkdir -p $(dir $@)
@@ -335,38 +320,38 @@ ${RR_LOG_SUBSYSTEM_HEADER}: tools/releng-log-subsystems.pl ${RR_LOG_SUBSYSTEM_SO
 ${BUILD_DIR}/rrclient/gtk/gtk.logview.o: ${RR_LOG_SUBSYSTEM_HEADER}
 ${BUILD_DIR}/rrclient/gtk/gtk.logview.o: extra_cflags += -I${BUILD_DIR}/rrclient
 
-${BUILD_DIR}/rrclient/gtk/%.o: rrclient/gtk/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h $(wildcard rrclient/*.h) ${gtk_headers} ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/%.o: rrclient/gtk/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -o $@ -c $< || exit 2
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/cfg.gtkcss.o: rrclient/gtk/cfg.gtkcss.c ${gtk_headers} ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/cfg.gtkcss.o: rrclient/gtk/cfg.gtkcss.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -o $@ -c $< || exit 2
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/module.o: rrclient/gtk/module.c ${gtk_headers} ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/module.o: rrclient/gtk/module.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -o $@ -c $< || exit 2
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${gtk_headers} ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -o $@ -c $< || exit 2
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
 # The pipeline editor and graph model belong to the GTK client.
 ${BUILD_DIR}/rrclient/gtk/gtk.pipeline-editor.o: rrclient/gtk/gtk.pipeline-editor.c rrclient/gtk/gtk.pipeline-editor.h rrclient/gtk/gtk.pipeline-model.h rrclient/gtk/gtk.graph.h ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${GTK_CFLAGS} -o $@ -c $<
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
 
 ${BUILD_DIR}/rrclient/gtk/gtk.pipeline-model.o: rrclient/gtk/gtk.pipeline-model.c rrclient/gtk/gtk.pipeline-model.h ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
 	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${GTK_CFLAGS} -o $@ -c $<
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
 
 # The GTK frontend module. It resolves the frontend host API (and all core
 # client API it uses) from the rrclient executable itself, which is linked
@@ -376,22 +361,23 @@ ${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs}
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
 	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${GTK_LDFLAGS} ${notify_ldflags} || exit 2
 	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo "ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1" >&2; exit 2; }
-	@nm -D $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
+	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
+	@if nm -D --defined-only $@ | grep -Eq " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$$"; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
 	@ls -a1ls $@
 	@file $@
 
 
-${BUILD_DIR}/rrclient/%.o: rrclient/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h $(wildcard rrclient/*.h) ${OBJECT_ORDER_ONLY}
+${BUILD_DIR}/rrclient/%.o: rrclient/%.c ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -o $@ -c $< || exit 2
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
 ${BUILD_DIR}/rrclient/%.o: ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${BUILD_DIR}/build_config.h ${OBJECT_ORDER_ONLY}
 	@${RM} -f $@
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile] $< => $@"
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -o $@ -c $< || exit 2
+	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
 ifeq ($(OS),DARWIN)
 RRCLIENT_AS_NEEDED_OFF :=
@@ -401,7 +387,7 @@ RRCLIENT_AS_NEEDED_OFF := -Wl,--no-as-needed
 RRCLIENT_AS_NEEDED_ON := -Wl,--as-needed
 endif
 
-bin/rrclient: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs} ${libfwdspmgr}
+bin/rrclient: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
 	@${CC} $(CLIENT_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_curl_libs} ${recording_codec_libs} $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
 	@ls -a1ls $@
@@ -414,3 +400,8 @@ test-client-hotkeys:
 	@mkdir -p $(BUILD_DIR)/rrclient
 	@$(CC) $(CFLAGS) -Iinc -o $(BUILD_DIR)/rrclient/test-hotkeys rrclient/tests/hotkeys.c rrclient/hotkeys.c $(GLIB_LIBS) $(AXE_SYSTEM_LDFLAGS) -lrustyaxe
 	@$(BUILD_DIR)/rrclient/test-hotkeys
+
+# Track actual C/header/implementation include dependencies for each target.
+RRCLIENT_DEPFILES := $(rrclient_real_objs:.o=.d) $(gtk_module_real_objs:.o=.d)
+-include $(RRCLIENT_DEPFILES)
+extra_clean += $(RRCLIENT_DEPFILES)

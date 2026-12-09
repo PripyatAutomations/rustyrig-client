@@ -3483,7 +3483,7 @@ void rrclient_script_init(void) {
    }
    script_gui_value_token = event_on_message_domain_token(RR_SCRIPT_GUI_CHANGE, script_gui_changed, NULL, "core");
    script_gui_command_token = event_on_message_domain_token(RR_SCRIPT_GUI_COMMAND, script_gui_core_command, NULL, "core");
-   rrclient_script_host = rrscript_host_open(path, true, register_window_api);
+   rrclient_script_host = rrscript_host_open_full(path, true, register_window_api, rr_hotkey_unregister_owner);
    g_free(default_path);
 }
 void rrclient_script_shutdown(void) {

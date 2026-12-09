@@ -5,8 +5,8 @@ if [[ ${RR_TEST_XVFB:-} != 1 ]]; then
 fi
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if ! pkg-config --exists gtk+-3.0 librustyaxe librrprotocol librustyui; then
-   echo 'SKIP: GTK server routing test requires installed GTK, librustyaxe and librrprotocol SDKs'
+if ! pkg-config --exists gtk+-3.0 librustyaxe librrprotocol librustyui-gtk librustyrig; then
+   echo 'SKIP: GTK server routing test requires installed GTK, librustyaxe, librrprotocol and librustyrig SDKs'
    exit 0
 fi
 work=$(mktemp -d)
@@ -14,8 +14,8 @@ trap 'rm -rf "$work"' EXIT
 ${CC:-cc} -std=gnu2x -DUSE_GTK=1 -Wno-deprecated-declarations \
    -I. -Iinc -Ibuild/${PROFILE:-radio} \
    -ffunction-sections -fdata-sections \
-   $(pkg-config --cflags gtk+-3.0 librustyaxe librrprotocol librustyui) \
-   rrclient/tests/gtk_server_routing.c rrclient/audio.route.model.c rrclient/audio.graph.c -Wl,--gc-sections \
-   $(pkg-config --libs gtk+-3.0 librustyaxe librrprotocol librustyui) -lm \
+   $(pkg-config --cflags gtk+-3.0 librustyaxe librrprotocol librustyui-gtk librustyrig) \
+   rrclient/tests/gtk_server_routing.c rrclient/gtk/gtk.canvas-marks.c -Wl,--gc-sections \
+   $(pkg-config --libs gtk+-3.0 librustyaxe librrprotocol librustyui-gtk librustyrig) -lm \
    -o "$work/gtk_server_routing"
 "$work/gtk_server_routing"

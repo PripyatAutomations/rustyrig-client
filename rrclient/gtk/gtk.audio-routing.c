@@ -613,13 +613,7 @@ gboolean rr_gtk_routing_auto_highlight_get(void) {
 }
 static void routing_auto_highlight_changed(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
-   routing_auto_highlight_loaded = TRUE;
-   routing_auto_highlight_enabled = gtk_toggle_button_get_active(toggle);
-   rrclient_database_setting_set(ROUTING_AUTO_HIGHLIGHT_KEY, routing_auto_highlight_enabled ? "1" : "0");
-   gtk_server_routing_auto_highlight_sync(routing_auto_highlight_enabled);
-   if (graph_canvas) {
-      gtk_widget_queue_draw(graph_canvas);
-   }
+   rr_gtk_routing_auto_highlight_set(gtk_toggle_button_get_active(toggle));
 }
 void rr_gtk_routing_auto_highlight_set(gboolean enabled) {
    routing_auto_highlight_loaded = TRUE;
@@ -13269,33 +13263,8 @@ static void routing_marquee_update(void) {
       }
    }
 
-   if (routing_marks && routing_marks->tool == RR_MARK_SELECT) {
-      for (guint i = 0; i < routing_marks->items->len; i++) {
-         RRMark *mark = g_ptr_array_index(routing_marks->items, i);
-         double left = G_MAXDOUBLE, right = -G_MAXDOUBLE, top = G_MAXDOUBLE, bottom = -G_MAXDOUBLE;
-
-         for (guint j = 0; j + 1 < mark->xy->len; j += 2) {
-            double x = g_array_index(mark->xy, double, j);
-            double y = g_array_index(mark->xy, double, j + 1);
-            left = MIN(left, x);
-            right = MAX(right, x);
-            top = MIN(top, y);
-            bottom = MAX(bottom, y);
-         }
-
-         if (left == G_MAXDOUBLE) {
-            continue;
-         }
-
-         if (mark->kind == RR_MARK_LABEL || mark->kind == RR_MARK_GROUP) {
-            right = MAX(right, left + MAX(90., mark->text ? strlen(mark->text) * 8. : 0.));
-            top -= 20.;
-            bottom += 12.;
-         }
-         mark->selected = (graph_marquee_marks_base && g_hash_table_contains(graph_marquee_marks_base, mark->uuid)) ||
-                          routing_marquee_contains(left, top, right - left, bottom - top);
-      }
-   }
+   rr_marks_marquee_select(routing_marks, graph_marquee_marks_base,
+                           graph_marquee_x0, graph_marquee_y0, graph_marquee_x1, graph_marquee_y1);
    graph_canvas_update_size();
 }
 
@@ -13324,7 +13293,7 @@ static gboolean routing_marquee_begin(double x, double y, guint modifiers) {
    if (graph_marquee_marks_base) {
       g_hash_table_unref(graph_marquee_marks_base);
    }
-   graph_marquee_marks_base = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   graph_marquee_marks_base = rr_marks_selection_snapshot(routing_marks, (modifiers & GDK_CONTROL_MASK) != 0);
 
    if (modifiers & GDK_CONTROL_MASK) {
       if (graph_selection) {
@@ -13336,15 +13305,6 @@ static gboolean routing_marquee_begin(double x, double y, guint modifiers) {
          }
       }
 
-      if (routing_marks) {
-         for (guint i = 0; i < routing_marks->items->len; i++) {
-            RRMark *mark = g_ptr_array_index(routing_marks->items, i);
-
-            if (mark->selected) {
-               g_hash_table_add(graph_marquee_marks_base, g_strdup(mark->uuid));
-            }
-         }
-      }
    }
    routing_marquee_update();
 
@@ -13361,20 +13321,8 @@ static void routing_marquee_end(void) {
 static void routing_marquee_draw(cairo_t *cr) {
    /* Called inside the graph transform, to match the object hit-test space. */
    if (graph_marquee_active) {
-      double x = MIN(graph_marquee_x0, graph_marquee_x1);
-      double y = MIN(graph_marquee_y0, graph_marquee_y1);
-      double w = fabs(graph_marquee_x1 - graph_marquee_x0);
-      double h = fabs(graph_marquee_y1 - graph_marquee_y0);
-      cairo_save(cr);
-      cairo_rectangle(cr, x, y, w, h);
-      cairo_set_source_rgba(cr, .20, .66, .96, .18);
-      cairo_fill_preserve(cr);
-      cairo_set_source_rgba(cr, .33, .78, 1., .95);
-      cairo_set_line_width(cr, 1.4 / MAX(.01, graph_scale));
-      const double dashes[] = {5. / MAX(.01, graph_scale), 3. / MAX(.01, graph_scale)};
-      cairo_set_dash(cr, dashes, 2, 0);
-      cairo_stroke(cr);
-      cairo_restore(cr);
+      rr_marks_marquee_draw(cr, graph_marquee_x0, graph_marquee_y0,
+                            graph_marquee_x1, graph_marquee_y1, graph_scale);
    }
    /* Other canvas objects use the same cyan selection emphasis as PCM blocks. */
    cairo_save(cr);
