@@ -5676,6 +5676,7 @@ static void routing_rackbay_rails(cairo_t *cr, guint ignored) {
    rr_gtk_graph_rack_rails(cr, width, height, RACKBAY_START_Y);
 }
 static gboolean routing_grid_loaded, routing_grid_visible, routing_schematic_requested;
+static GtkWidget *routing_schematic_window;
 static bool routing_grid_read(void *user) {
    (void)user;
    if (!routing_grid_loaded) {
@@ -6245,10 +6246,24 @@ static gboolean routing_graph_draw(GtkWidget *widget, cairo_t *cr, gpointer unus
       memcpy(combined+edge_count,links,wires*sizeof(*combined));
       char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
       GtkWidget *parent=gtk_widget_get_toplevel(widget);
-      rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
+      if (routing_schematic_window) {
+         rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer");
+         if (viewer && !g_strcmp0(viewer->scope,scope)) {
+            if (rrui_schematic_viewer_refresh(viewer,all,ids,total,combined,edge_count+wires,routing_schematic_load,routing_schematic_rotation_load))
+               gtk_window_present(GTK_WINDOW(routing_schematic_window));
+         } else {
+            gtk_widget_destroy(routing_schematic_window);
+         }
+      }
+      if (!routing_schematic_window) {
+         routing_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
          all,ids,total,combined,edge_count+wires,graph_snap_enabled,
          routing_schematic_load,routing_schematic_save,
          routing_schematic_rotation_load,routing_schematic_rotation_save,NULL);
+         if (routing_schematic_window)
+            g_object_add_weak_pointer(G_OBJECT(routing_schematic_window),
+               (gpointer *)&routing_schematic_window);
+      }
       g_free(scope);g_free(combined);g_free(ids);
    }
    g_free(links);

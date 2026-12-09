@@ -3356,6 +3356,7 @@ static void rig_visual_menu(GtkWidget *menu,const char *node) {
    }
 }
 static gboolean server_grid_loaded, server_grid_visible, server_schematic_requested;
+static GtkWidget *server_schematic_window;
 static bool server_grid_read(void *user) {
    (void)user;
    if (!server_grid_loaded) {
@@ -3475,10 +3476,24 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       server_schematic_requested=FALSE;
       char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
       GtkWidget *parent=gtk_widget_get_toplevel(widget);
-      rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
+      if (server_schematic_window) {
+         rrui_schematic_viewer_t *viewer=g_object_get_data(G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
+         if (viewer && !g_strcmp0(viewer->scope,scope)) {
+            if (rrui_schematic_viewer_refresh(viewer,graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,server_schematic_load,server_schematic_rotation_load))
+               gtk_window_present(GTK_WINDOW(server_schematic_window));
+         } else {
+            gtk_widget_destroy(server_schematic_window);
+         }
+      }
+      if (!server_schematic_window) {
+         server_schematic_window=rrui_gtk_schematic_viewer_open_ex(GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,scope,
          graph->nodes,(const char *const *)graph->ids,graph->count,graph->edges,graph->edge_count,audio_snap_enabled,
          server_schematic_load,server_schematic_save,
          server_schematic_rotation_load,server_schematic_rotation_save,NULL);
+         if (server_schematic_window)
+            g_object_add_weak_pointer(G_OBJECT(server_schematic_window),
+               (gpointer *)&server_schematic_window);
+      }
       g_free(scope);
    }
    srvgpio_symbols_draw(cr,graph);
