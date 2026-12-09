@@ -24,6 +24,121 @@
 #include "gtk.profile.h"
 #include "gtk.tuning-group.h"
 
+/* All buttons and RustyScript snapshot requests use this one GTK-thread
+ * exporter. A PNG is the displayed pixels, not a reconstructed RF FFT. */
+#define RR_WATERFALL_SNAPSHOT_REQUEST "client.waterfall.snapshot.request"
+static char *waterfall_safe_field(const char *value) {
+   GString *out = g_string_sized_new(48);
+   for (const unsigned char *p = (const unsigned char *)(value ? value : ""); *p && out->len < 96; p++) {
+      if (g_ascii_isalnum(*p) || *p == '-' || *p == '_') g_string_append_c(out, *p);
+      else if (*p == '.' || *p == ' ') {
+         if (out->len && out->str[out->len-1] != '_') g_string_append_c(out, '_');
+      }
+   }
+   if (!out->len) g_string_append(out, "Unknown");
+   return g_string_free(out, FALSE);
+}
+/* Only trust a real Maidenhead token. A place-name, receiver callsign or
+ * arbitrary URL must not be turned into a fictitious locator. */
+static char *waterfall_grid_from_location(const char *location) {
+   const char *p = location ? location : "";
+   for (; *p; p++) {
+      if (p != location && g_ascii_isalnum(p[-1])) continue;
+      for (int len = 8; len >= 4; len -= 2) {
+         bool valid = true;
+         if ((int)strlen(p) < len || g_ascii_isalnum(p[len])) continue;
+         for (int i = 0; i < len; i++) {
+            unsigned char c = g_ascii_toupper(p[i]);
+            if (i < 2) valid &= c >= 'A' && c <= 'R';
+            else if (i < 4) valid &= g_ascii_isdigit(c);
+            else if (i < 6) valid &= c >= 'A' && c <= 'X';
+            else valid &= g_ascii_isdigit(c);
+         }
+         if (valid) return g_ascii_strup(p, len);
+      }
+   }
+   return g_strdup("GridUnknown");
+}
+static gboolean waterfall_snapshot_export(GtkWidget *drawing, const char *kind,
+                                          guint64 hz, const char *mode,
+                                          const char *receiver, const char *location,
+                                          char **saved_path) {
+   if (saved_path) *saved_path = NULL;
+   if (!GTK_IS_WIDGET(drawing) || !gtk_widget_get_mapped(drawing) ||
+       !gtk_widget_get_window(drawing)) return FALSE;
+   GdkWindow *window = gtk_widget_get_window(drawing);
+   int x = 0, y = 0;
+   if (!gtk_widget_get_has_window(drawing)) {
+      GtkAllocation allocation;
+      gtk_widget_get_allocation(drawing, &allocation);
+      x = allocation.x;
+      y = allocation.y;
+   }
+   int w = gtk_widget_get_allocated_width(drawing);
+   int h = gtk_widget_get_allocated_height(drawing);
+   if (w <= 0 || h <= 0) return FALSE;
+   GdkPixbuf *image = gdk_pixbuf_get_from_window(window, x, y, w, h);
+   if (!image) return FALSE;
+   gchar *directory = g_build_filename(g_get_user_data_dir(), "rustyrig", "snapshots", "waterfall", NULL);
+   GError *error = NULL;
+   gboolean ok = g_mkdir_with_parents(directory, 0700) == 0;
+   if (!ok) {
+      Log(LOG_WARN, "gtk.waterfall", "Cannot create snapshot folder %s: %s", directory, g_strerror(errno));
+   } else {
+      GDateTime *date = g_date_time_new_now_local();
+      gchar *stamp = g_date_time_format(date, "%Y-%m-%d_%H-%M-%S");
+      gchar *safe_mode = waterfall_safe_field(mode);
+      gchar *safe_receiver = waterfall_safe_field(receiver);
+      gchar *grid = waterfall_grid_from_location(location);
+      gchar *frequency = hz ? g_strdup_printf("%.6fMHz", (double)hz / 1e6) : g_strdup("FreqUnknown");
+      gchar *filename = g_strdup_printf("%s_%s_%s_%s_%s_%s.png", stamp,
+                            frequency, safe_mode, safe_receiver, grid, kind);
+      gchar *path = g_build_filename(directory, filename, NULL);
+      /* Never overwrite an image captured in the same second. */
+      for (unsigned attempt = 1; g_file_test(path, G_FILE_TEST_EXISTS) && attempt < 1000; attempt++) {
+         g_free(path);
+         g_free(filename);
+         filename = g_strdup_printf("%s_%s_%s_%s_%s_%s_%03u.png",
+                           stamp, frequency, safe_mode, safe_receiver, grid, kind, attempt);
+         path = g_build_filename(directory, filename, NULL);
+      }
+      ok = gdk_pixbuf_save(image, path, "png", &error,
+                           "tEXt::Receiver", receiver && *receiver ? receiver : "Unknown",
+                           "tEXt::Grid", grid,
+                           "tEXt::Mode", mode && *mode ? mode : "Unknown",
+                           "tEXt::FrequencyHz", frequency, NULL);
+      if (ok) {
+         Log(LOG_INFO, "gtk.waterfall", "Saved %s waterfall snapshot: %s", kind, path);
+         if (saved_path) *saved_path = g_strdup(path);
+      } else {
+         Log(LOG_WARN, "gtk.waterfall", "Snapshot save failed: %s", error ? error->message : path);
+      }
+      g_free(path);
+      g_free(filename);
+      g_free(frequency);
+      g_free(grid);
+      g_free(safe_mode);
+      g_free(safe_receiver);
+      g_free(stamp);
+      g_date_time_unref(date);
+   }
+   g_clear_error(&error);
+   g_free(directory);
+   g_object_unref(image);
+   return ok;
+}
+static GtkWidget *waterfall_camera_button(void) {
+   /* Small corner camera; GTK draws it using the current icon theme. */
+   GtkWidget *button = gtk_button_new_from_icon_name("camera-photo-symbolic", GTK_ICON_SIZE_MENU);
+   gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
+   gtk_widget_set_tooltip_text(button, "Save waterfall snapshot as PNG");
+   gtk_widget_set_halign(button, GTK_ALIGN_START);
+   gtk_widget_set_valign(button, GTK_ALIGN_END);
+   gtk_widget_set_margin_start(button, 3);
+   gtk_widget_set_margin_bottom(button, 3);
+   return button;
+}
+
 #define HISTORY 48
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
