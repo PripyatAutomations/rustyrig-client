@@ -1,0 +1,385 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * GTK bug-report capture and review; included once by gtk.window.c.
+ * No credential/configuration files are attached implicitly.
+ */
+#ifndef RR_GTK_BUG_REPORT_IMPL
+#define RR_GTK_BUG_REPORT_IMPL
+#include <glib/gstdio.h>
+#include <gio/gio.h>
+#include <errno.h>
+#include <string.h>
+#include <librustyaxe/core.h>
+#ifndef RR_CLIENT_VERSION
+#define RR_CLIENT_VERSION "development"
+#endif
+extern gchar *gtk_bug_report_log_snapshot(void);
+
+typedef struct {
+   GtkWidget *dialog, *preview, *details, *screenshot, *disable_redaction, *sql, *status;
+   gchar *original;
+} RRReport;
+static RRReport *rr_report;
+
+static gchar *rr_report_path(const char *folder, const char *filename) {
+   gchar *dir = g_build_filename(g_get_user_data_dir(), "rustyrig", folder, NULL);
+   if (g_mkdir_with_parents(dir, 0700) != 0) {
+      Log(LOG_WARN, "gtk.bug-report", "Unable to create %s: %s", dir, g_strerror(errno));
+      g_free(dir);
+      return NULL;
+   }
+   gchar *path = g_build_filename(dir, filename, NULL);
+   g_free(dir);
+   return path;
+}
+
+/* Capture the entire client window, including the client chrome, toolbar
+ * and all currently visible docked panels. Other application windows and
+ * the desktop are excluded; no desktop-wide screenshot permission needed. */
+static gchar *rr_report_main_screenshot(void) {
+   if (!GTK_IS_WINDOW(main_window) || !gtk_widget_get_mapped(main_window)) {
+      return NULL;
+   }
+   GdkWindow *window = gtk_widget_get_window(main_window);
+   if (!window) return NULL;
+   int w = gdk_window_get_width(window), h = gdk_window_get_height(window);
+   if (w <= 0 || h <= 0) return NULL;
+   GdkPixbuf *pixbuf = gdk_pixbuf_get_from_window(window, 0, 0, w, h);
+   if (!pixbuf) return NULL;
+   GDateTime *date = g_date_time_new_now_local();
+   gchar *stamp = g_date_time_format(date, "%Y-%m-%d %H-%M-%S");
+   gchar *filename = g_strdup_printf("%s rrclient main.png", stamp);
+   gchar *path = rr_report_path("screenshots", filename);
+   g_free(filename);
+   g_free(stamp);
+   g_date_time_unref(date);
+   if (path) {
+      GError *error = NULL;
+      if (!gdk_pixbuf_save(pixbuf, path, "png", &error, NULL)) {
+         Log(LOG_WARN, "gtk.bug-report", "Screenshot failed: %s", error ? error->message : "unknown error");
+         g_clear_error(&error);
+         g_clear_pointer(&path, g_free);
+      } else {
+         Log(LOG_INFO, "gtk.bug-report", "Saved client screenshot %s", path);
+      }
+   }
+   g_object_unref(pixbuf);
+   return path;
+}
+
+static gchar *rr_report_replace(const char *input, const char *pattern, const char *placeholder) {
+   GError *error = NULL;
+   GRegex *re = g_regex_new(pattern, G_REGEX_CASELESS | G_REGEX_OPTIMIZE, 0, &error);
+   if (!re) {
+      g_clear_error(&error);
+      return g_strdup(input);
+   }
+   gchar *result = g_regex_replace_literal(re, input, -1, 0, placeholder, 0, &error);
+   g_regex_unref(re);
+   if (!result) {
+      g_clear_error(&error);
+      return g_strdup(input);
+   }
+   return result;
+}
+static gchar *rr_report_scrub(const char *raw) {
+   gchar *text = g_strdup(raw ? raw : "");
+   const char *patterns[][2] = {
+      { "(?i)\\b(?:password|passwd|access[_-]?token|session[_-]?token|authorization|secret|api[_-]?key)\\s*[:=]\\s*[^,\\s\";]+", "$SECRET" },
+      { "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", "$EMAIL" },
+      { "\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b", "$IP" },
+      { "(?i)\\b(?:https?|wss?|ircs?)://[^\\s\"',;]+", "$SERVER_URL" },
+      { "\\b[A-Ra-r]{2}[0-9]{2}(?:[A-Xa-x]{2}(?:[0-9]{2})?)?\\b", "$GRID" },
+      { "(?i)\\b(?:latitude|longitude|lat|lon|gps|location|city|country)\\s*[:=]\\s*[^,;\\r\\n]+", "$LOCATION" },
+      { "\\b[A-Z]{1,2}[0-9][A-Z]{1,4}\\b", "$CALLSIGN" }
+   };
+   for (guint i = 0; i < G_N_ELEMENTS(patterns); i++) {
+      gchar *next = rr_report_replace(text, patterns[i][0], patterns[i][1]);
+      g_free(text);
+      text = next;
+   }
+   const char *home = g_get_home_dir();
+   if (home && *home) {
+      gchar *pattern = g_regex_escape_string(home, -1);
+      gchar *next = rr_report_replace(text, pattern, "$HOME");
+      g_free(pattern);
+      g_free(text);
+      text = next;
+   }
+   const char *user = g_get_user_name();
+   if (user && *user) {
+      gchar *quoted = g_regex_escape_string(user, -1);
+      gchar *pattern = g_strdup_printf("(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])", quoted);
+      gchar *next = rr_report_replace(text, pattern, "$USER");
+      g_free(quoted);
+      g_free(pattern);
+      g_free(text);
+      text = next;
+   }
+   return text;
+}
+static gboolean rr_report_sql_line(const char *line) {
+   gchar *lower = g_ascii_strdown(line ? line : "", -1);
+   gboolean sql = strstr(lower, "sqlite") || strstr(lower, "sql.") ||
+                  strstr(lower, "select ") || strstr(lower, "insert into ") ||
+                  strstr(lower, "update ") || strstr(lower, "delete from ");
+   g_free(lower);
+   return sql;
+}
+static gchar *rr_report_filter_sql(const char *original, gboolean include) {
+   if (include) return g_strdup(original ? original : "");
+   GString *result = g_string_new("");
+   gchar **lines = g_strsplit(original ? original : "", "\n", -1);
+   for (guint i = 0; lines[i]; i++) {
+      if (rr_report_sql_line(lines[i])) continue;
+      g_string_append(result, lines[i]);
+      if (lines[i+1]) g_string_append_c(result, '\n');
+   }
+   g_strfreev(lines);
+   return g_string_free(result, FALSE);
+}
+static gchar *rr_report_preview_text(RRReport *report) {
+   gchar *without_sql = rr_report_filter_sql(report->original,
+                               gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->sql)));
+   if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->disable_redaction)))
+      return without_sql;
+   gchar *scrubbed = rr_report_scrub(without_sql);
+   g_free(without_sql);
+   return scrubbed;
+}
+static void rr_report_preview_reset(GtkToggleButton *toggle, gpointer user) {
+   (void)toggle;
+   RRReport *report = user;
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(report->preview));
+   gchar *text = rr_report_preview_text(report);
+   gtk_text_buffer_set_text(buffer, text, -1);
+   g_free(text);
+   if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->sql)))
+      gtk_label_set_text(GTK_LABEL(report->status),
+         "WARNING: SQL entries are included verbatim; review them manually. Changing options resets log edits.");
+   else
+      gtk_label_set_text(GTK_LABEL(report->status),
+         "Review and remove sensitive lines before saving. Changing options resets log edits.");
+}
+static void rr_report_reload(GtkButton *button, gpointer user) {
+   (void)button;
+   RRReport *report = user;
+   g_free(report->original);
+   report->original = gtk_bug_report_log_snapshot();
+   rr_report_preview_reset(NULL, report);
+}
+static void rr_report_closed(GtkWidget *widget, gpointer user) {
+   (void)widget;
+   RRReport *report = user;
+   if (rr_report == report) rr_report = NULL;
+   g_free(report->original);
+   g_free(report);
+}
+static void rr_report_alert(RRReport *report, GtkMessageType type, const char *message) {
+   GtkWidget *dialog = gtk_message_dialog_new(GTK_WINDOW(report->dialog), GTK_DIALOG_MODAL,
+                                              type, GTK_BUTTONS_CLOSE, "%s", message);
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+}
+static gboolean rr_report_copy(const char *src, const char *dest) {
+   if (!src || !dest) return FALSE;
+   GFile *from = g_file_new_for_path(src), *to = g_file_new_for_path(dest);
+   GError *error = NULL;
+   gboolean ok = g_file_copy(from, to, G_FILE_COPY_NONE, NULL, NULL, NULL, &error);
+   if (!ok) Log(LOG_WARN, "gtk.bug-report", "Cannot stage screenshot: %s", error ? error->message : "unknown");
+   g_clear_error(&error);
+   g_object_unref(from);
+   g_object_unref(to);
+   return ok;
+}
+static void rr_report_save(GtkButton *button, gpointer user) {
+   (void)button;
+   RRReport *report = user;
+   if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->sql))) {
+      GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(report->dialog), GTK_DIALOG_MODAL,
+         GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+         "SQL logs are not automatically redacted.");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
+         "SQL statements may include credentials or private data. Continue only after reviewing and editing the log.");
+      gint response = gtk_dialog_run(GTK_DIALOG(warning));
+      gtk_widget_destroy(warning);
+      if (response != GTK_RESPONSE_OK) return;
+   }
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(report->preview));
+   GtkTextIter start, end;
+   gtk_text_buffer_get_bounds(buffer, &start, &end);
+   gchar *log = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+   buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(report->details));
+   gtk_text_buffer_get_bounds(buffer, &start, &end);
+   gchar *description = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+   GDateTime *date = g_date_time_new_now_local();
+   gchar *stamp = g_date_time_format(date, "%Y-%m-%d %H-%M-%S");
+   gchar *filename = g_strdup_printf("%s rrclient %s.tgz", stamp, RR_CLIENT_VERSION);
+   gchar *archive = rr_report_path("bug-reports", filename);
+   gchar *staging = g_dir_make_tmp("rustyrig-bug-report-XXXXXX", NULL);
+   gchar *logs = staging ? g_build_filename(staging, "reviewed-log.csv", NULL) : NULL;
+   gchar *details = staging ? g_build_filename(staging, "report.txt", NULL) : NULL;
+   gchar *image = staging ? g_build_filename(staging, "screenshot.png", NULL) : NULL;
+   gchar *screenshot = NULL;
+   gboolean include_image = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->screenshot));
+   gboolean ok = archive && staging && logs && details;
+   if (ok) {
+      gchar *metadata = g_strdup_printf("RustyRig client bug report\nVersion: %s\nCreated: %s\nRedaction disabled: %s\nSQL log entries included: %s\nScreenshot included: %s\n\n%s\n",
+         RR_CLIENT_VERSION, stamp,
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->disable_redaction)) ? "yes" : "no",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->sql)) ? "yes" : "no",
+         include_image ? "yes" : "no", description);
+      ok = g_file_set_contents(logs, log, -1, NULL) &&
+           g_file_set_contents(details, metadata, -1, NULL);
+      g_free(metadata);
+   }
+   if (ok && include_image) {
+      screenshot = rr_report_main_screenshot();
+      ok = screenshot && rr_report_copy(screenshot, image);
+   }
+   if (ok) {
+      gchar *argv[] = {"tar", "-czf", archive, "-C", staging,
+                       "report.txt", "reviewed-log.csv", NULL, NULL};
+      if (include_image) argv[6] = "screenshot.png";
+      gint status = -1;
+      GError *error = NULL;
+      ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                        NULL, NULL, &status, &error) &&
+           g_spawn_check_wait_status(status, &error);
+      if (!ok) {
+         Log(LOG_WARN, "gtk.bug-report", "Archive creation failed: %s", error ? error->message : "tar exited unsuccessfully");
+         g_clear_error(&error);
+         g_remove(archive);
+      }
+   }
+   if (ok) {
+      Log(LOG_INFO, "gtk.bug-report", "Saved reviewed bug-report archive: %s", archive);
+      gchar *msg = g_strdup_printf("Bug report saved:\n%s\n\nReview this archive before sharing it.", archive);
+      rr_report_alert(report, GTK_MESSAGE_INFO, msg);
+      g_free(msg);
+   } else {
+      rr_report_alert(report, GTK_MESSAGE_ERROR,
+         "Unable to save the bug report. Check the gtk.bug-report log for details.");
+   }
+   if (logs) g_remove(logs);
+   if (details) g_remove(details);
+   if (image) g_remove(image);
+   if (staging) g_rmdir(staging);
+   g_free(screenshot);
+   g_free(logs);
+   g_free(details);
+   g_free(image);
+   g_free(staging);
+   g_free(archive);
+   g_free(filename);
+   g_free(stamp);
+   g_date_time_unref(date);
+   g_free(description);
+   g_free(log);
+}
+static void rr_report_open(GtkWidget *item, gpointer unused) {
+   (void)item;
+   (void)unused;
+   if (rr_report) {
+      gtk_window_present(GTK_WINDOW(rr_report->dialog));
+      return;
+   }
+   RRReport *report = g_new0(RRReport, 1);
+   rr_report = report;
+   report->original = gtk_bug_report_log_snapshot();
+   report->dialog = gtk_dialog_new_with_buttons("RustyRig Bug Report",
+      GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+      GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, NULL);
+   gtk_window_set_default_size(GTK_WINDOW(report->dialog), 850, 650);
+   GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(report->dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(body), 10);
+   gtk_box_set_spacing(GTK_BOX(body), 6);
+   GtkWidget *intro = gtk_label_new(
+      "The report stays on this computer until you choose to share it. Review all log lines and the screenshot for private information.");
+   gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(intro), 0);
+   gtk_box_pack_start(GTK_BOX(body), intro, FALSE, FALSE, 0);
+   report->screenshot = gtk_check_button_new_with_label("Include main client screenshot (may show private chat or station information)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(report->screenshot), TRUE);
+   report->disable_redaction = gtk_check_button_new_with_label("Disable automatic log redaction (unsafe; default off)");
+   report->sql = gtk_check_button_new_with_label("Include SQL log lines (not automatically redacted; default off)");
+   gtk_box_pack_start(GTK_BOX(body), report->screenshot, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(body), report->disable_redaction, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(body), report->sql, FALSE, FALSE, 0);
+   GtkWidget *label = gtk_label_new("Describe what happened and how to reproduce it:");
+   gtk_label_set_xalign(GTK_LABEL(label), 0);
+   gtk_box_pack_start(GTK_BOX(body), label, FALSE, FALSE, 0);
+   report->details = gtk_text_view_new();
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(report->details), GTK_WRAP_WORD_CHAR);
+   GtkWidget *description_scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_widget_set_size_request(description_scroll, -1, 85);
+   gtk_container_add(GTK_CONTAINER(description_scroll), report->details);
+   gtk_box_pack_start(GTK_BOX(body), description_scroll, FALSE, FALSE, 0);
+   GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   label = gtk_label_new("Review / edit / delete retained log lines:");
+   gtk_label_set_xalign(GTK_LABEL(label), 0);
+   gtk_box_pack_start(GTK_BOX(toolbar), label, TRUE, TRUE, 0);
+   GtkWidget *reload = gtk_button_new_with_label("Reload preview");
+   gtk_widget_set_tooltip_text(reload, "Discard edits and load the current log buffer");
+   gtk_box_pack_end(GTK_BOX(toolbar), reload, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(body), toolbar, FALSE, FALSE, 0);
+   report->preview = gtk_text_view_new();
+   gtk_text_view_set_monospace(GTK_TEXT_VIEW(report->preview), TRUE);
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(report->preview), GTK_WRAP_NONE);
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_container_add(GTK_CONTAINER(scroll), report->preview);
+   gtk_widget_set_vexpand(scroll, TRUE);
+   gtk_box_pack_start(GTK_BOX(body), scroll, TRUE, TRUE, 0);
+   report->status = gtk_label_new("");
+   gtk_label_set_line_wrap(GTK_LABEL(report->status), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(report->status), 0);
+   gtk_box_pack_start(GTK_BOX(body), report->status, FALSE, FALSE, 0);
+   GtkWidget *save = gtk_button_new_with_label("Save bug report (.tgz)");
+   gtk_box_pack_start(GTK_BOX(body), save, FALSE, FALSE, 0);
+   g_signal_connect(reload, "clicked", G_CALLBACK(rr_report_reload), report);
+   g_signal_connect(report->sql, "toggled", G_CALLBACK(rr_report_preview_reset), report);
+   g_signal_connect(report->disable_redaction, "toggled", G_CALLBACK(rr_report_preview_reset), report);
+   g_signal_connect(save, "clicked", G_CALLBACK(rr_report_save), report);
+   g_signal_connect(report->dialog, "response", G_CALLBACK(gtk_widget_destroy), NULL);
+   g_signal_connect(report->dialog, "destroy", G_CALLBACK(rr_report_closed), report);
+   rr_report_preview_reset(NULL, report);
+   gtk_widget_show_all(report->dialog);
+}
+static void rr_report_screenshot_action(GtkWidget *widget, gpointer data) {
+   (void)widget;
+   (void)data;
+   gchar *path = rr_report_main_screenshot();
+   if (path) {
+      Log(LOG_INFO, "gtk.bug-report", "Standalone screenshot saved: %s", path);
+      g_free(path);
+   }
+}
+/* Extend the installed Debug control instead of introducing another menu. */
+static void rr_report_debug_attach(GtkWidget *debug) {
+   if (!GTK_IS_MENU_BUTTON(debug)) return;
+   GtkWidget *menu = gtk_menu_button_get_popup(GTK_MENU_BUTTON(debug));
+   if (GTK_IS_MENU_SHELL(menu)) {
+      GtkWidget *divider = gtk_separator_menu_item_new();
+      GtkWidget *item = gtk_menu_item_new_with_label("Bug Report…");
+      GtkWidget *screenshot = gtk_menu_item_new_with_label("Save client screenshot");
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), divider);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), screenshot);
+      g_signal_connect(item, "activate", G_CALLBACK(rr_report_open), NULL);
+      g_signal_connect(screenshot, "activate", G_CALLBACK(rr_report_screenshot_action), NULL);
+      gtk_widget_show_all(menu);
+   } else {
+      /* A platform-specific popover can carry buttons too. */
+      GtkWidget *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(debug));
+      GtkWidget *child = GTK_IS_BIN(popover) ? gtk_bin_get_child(GTK_BIN(popover)) : NULL;
+      if (GTK_IS_BOX(child)) {
+         GtkWidget *item = gtk_button_new_with_label("Bug Report…");
+         GtkWidget *shot = gtk_button_new_with_label("Save client screenshot");
+         gtk_box_pack_start(GTK_BOX(child), item, FALSE, FALSE, 0);
+         gtk_box_pack_start(GTK_BOX(child), shot, FALSE, FALSE, 0);
+         g_signal_connect(item, "clicked", G_CALLBACK(rr_report_open), NULL);
+         g_signal_connect(shot, "clicked", G_CALLBACK(rr_report_screenshot_action), NULL);
+         gtk_widget_show_all(child);
+      }
+   }
+}
+#endif
