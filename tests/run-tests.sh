@@ -8,10 +8,6 @@ cd "$ROOT"
 # selected PROFILE explicitly. Export it through Xvfb and test supervisors.
 PROFILE=${PROFILE:-rrclient}
 export PROFILE
-# libfwdspmgr is still built in the source-tree root, unlike the split
-# librrprotocol/librustyaxe packages. Child processes inherit this path.
-LD_LIBRARY_PATH="$ROOT${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LD_LIBRARY_PATH
 if [[ ! -f "config/$PROFILE.config.json" ]]; then
   echo "FAIL: unknown build profile: $PROFILE" >&2
   exit 1
@@ -108,10 +104,10 @@ run_suite() {
   case "$suite" in
     libfwdspmgr) echo 'DSP manager tests belong to librustyrig' >&2; return 1 ;;
     rrbridge)    run_dir "$suite" rrbridge/tests ;;
-    fwdsp)       run_dir "$suite" fwdsp/tests ;;
+    fwdsp)       echo 'Run make test-worker in the librustyrig checkout' >&2; return 1 ;;
     librrprotocol) run_dir "$suite" librrprotocol/tests ;;
     rrclient)    run_dir "$suite" rrclient/tests ;;
-    rrserver)    run_dir "$suite" rrserver/tests ;;
+    rrserver)    echo 'Run server tests in rustyrig-rrserver' >&2; return 1 ;;
     selftest)    run_dir "$suite" tests/selftest ;;
     packaging)   run_dir "$suite" packaging/tests ;;
     librustyirc) run_dir "$suite" librustyaxe/librustyirc ;;

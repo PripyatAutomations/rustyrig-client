@@ -61,7 +61,7 @@ endif
 endif
 # Never link against stale local copies from pre-split checkouts.
 ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
-ifneq ($(strip $(wildcard librustyaxe.so* librrprotocol.so* librustyirc.so*)),)
+ifneq ($(strip $(wildcard librustyaxe.so* librrprotocol.so* librustyirc.so* libfwdspmgr.so* librrsdrutils.so* librrsdrmgr.so* librustyrig.so*)),)
 $(error Stale local shared libraries in checkout; run make distclean)
 endif
 endif
@@ -85,7 +85,7 @@ endif
 
 extra_clean += $(wildcard ${BUILD_DIR}/*.h) $(wildcard */compile_commands.json)
 extra_clean += ${EEPROM_FILE} librustyaxe.so librustyaxe.so.1 librrprotocol.so librrprotocol.so.1 librustyirc.so librustyirc.so.1
-extra_clean += firmware.log libmongoose.so
+extra_clean += firmware.log libmongoose.so $(wildcard libfwdspmgr.so* librrsdrutils.so* librrsdrmgr.so* librustyrig.so*) bin/fwdsp
 # Remove stale pre-integration standalone editor binaries on make clean.
 extra_clean += bin/rrpipelines
 extra_clean_targets += gmatrix-clean
@@ -110,19 +110,8 @@ ${BUILD_DIR}/%.o: | ${EEPROM_GENERATED}
 ifneq ($(filter true,$(WITH_BUNDLED_RECEIVER_TOOLS)),)
 $(error Bundled receiver tools were removed; build rustyrig-rrbridge instead)
 endif
-include rrgpio/rules.mk
-
-ifeq (${BUILD_RRCLIENT},true)
 include rrclient/rules.mk
-endif
 
-ifeq (${BUILD_RRSERVER},true)
-include rrserver/rules.mk
-endif
-
-ifeq (${BUILD_FWDSP},true)
-include fwdsp/rules.mk
-endif
 
 # Optional standalone GTK screensaver. Part of the ordinary build and
 # install-bin artifact list, so 'make install' and Debian packaging agree.
@@ -191,34 +180,6 @@ license-check:
 license-migrate:
 	perl tools/releng-gplv2-headers.pl
 
-# Build configured programs and run the maintained project test suites.
-.PHONY: test-hamlib-ipc
-test-hamlib-ipc:
-	@mkdir -p $(BUILD_DIR)/tests
-	$(CC) -std=gnu2x -Wall -Wextra $(RR_WARNING_FLAGS) -O2 -o $(BUILD_DIR)/tests/test-hamlib-ipc tests/rrserver/test_hamlib_ipc.c
-	$(BUILD_DIR)/tests/test-hamlib-ipc
-
-.PHONY: test-hamlib-transport
-test-hamlib-transport:
-	@mkdir -p $(BUILD_DIR)/tests
-	$(CC) -std=gnu2x -Wall -Wextra $(RR_WARNING_FLAGS) -O2 -pthread -o $(BUILD_DIR)/tests/test-hamlib-transport tests/rrserver/test_hamlib_transport.c rrserver/hamlib.transport.c
-	$(BUILD_DIR)/tests/test-hamlib-transport
-
-.PHONY: test-hamlib-leak-probe
-test-hamlib-leak-probe:
-	python3 tests/rrserver/run_hamlib_leak_probe.py
-
-.PHONY: test-hamlib-subprocess
-test-hamlib-subprocess: bin/rrhamlib
-	PROFILE='$(PROFILE)' bash rrserver/tests/test_hamlib_subprocess.sh
-
-.PHONY: test-hamlib-dummy
-test-hamlib-dummy: bin/rrhamlib
-	@mkdir -p $(BUILD_DIR)/tests
-	$(CC) -std=gnu2x -Wall -Wextra $(RR_WARNING_FLAGS) -O2 -pthread -o $(BUILD_DIR)/tests/test-hamlib-dummy tests/rrserver/test_hamlib_dummy.c rrserver/hamlib.transport.c
-	$(CC) $(CFLAGS) -DRR_HAMLIB_TEST_SLOW_IO -pthread $(shell pkg-config --cflags hamlib) -o $(BUILD_DIR)/tests/rrhamlib-slow rrserver/rrhamlib.c $(shell pkg-config --libs hamlib) $(LDFLAGS) -pthread
-	RR_HAMLIB_SLOW_WORKER="$(abspath $(BUILD_DIR)/tests/rrhamlib-slow)" python3 tests/rrserver/run_hamlib_dummy.py $(PROFILE)
-
 # Full regression suites for both transport implementations. Disposable
 # worktrees keep their shared bin/ outputs, generated headers and build objects
 # independent even though each uses a distinct build profile.
@@ -258,7 +219,7 @@ ptt-log:
 	./tools/rr-get-ptt-log
 
 # Native programs and the child share the codec list and fallback pipelines.
-${BUILD_DIR}/rrclient/defconfig.o ${BUILD_DIR}/rrserver/defconfig.o ${BUILD_DIR}/fwdsp/defconfig.o: /usr/include/fwdsp/default-pipelines.h
+${BUILD_DIR}/rrclient/defconfig.o: /usr/include/fwdsp/default-pipelines.h
 
 # Refresh tracked source-derived privilege catalogs for native and browser editors.
 .PHONY: privileges

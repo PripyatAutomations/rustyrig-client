@@ -1,7 +1,6 @@
 # Source installs deliberately target the files owned by Debian packages,
 # not /usr/local shadow copies. Paths are in mk/install-paths.mk.
-CONFIG_FILES = $(filter-out config/rrclient.callsign-lookup.cfg config/rrserver.callsign-lookup.cfg,$(wildcard config/*.cfg config/*.md)) config/ua-bans
-LOG_TOOLS = tools/rr-get-audit-log tools/rr-get-chat-log tools/rr-get-ptt-log tools/rr-audio-preflight
+CONFIG_FILES = $(filter-out config/rrclient.callsign-lookup.cfg,$(wildcard config/rrclient*.cfg config/rrclient*.md))
 # Only libraries still owned by rustyrig-fw may be installed here.
 RUSTYRIG_OWNED_LIBS = $(libs)
 
@@ -36,7 +35,7 @@ install: install-dependency-check
 			case "$answer" in y|Y|yes|YES) ;; *) echo 'Installation cancelled.'; exit 1;; esac; \
 		fi; \
 	fi
-	$(MAKE) install-bin install-modules install-libs install-assets install-tools install-sql
+	$(MAKE) install-bin install-modules install-libs install-assets install-sql
 	@echo "Installed runtime files at Debian package paths. Existing /etc/rustyrig config is untouched."
 	@echo "Run ldconfig after installing libraries on Linux."
 
@@ -70,17 +69,9 @@ install-dev: install-libs
 	@set -e; for src in $(RUSTYRIG_OWNED_LIBS); do \
 		ln -sfn "$$(basename "$$src").0" "$(DESTDIR)$(LIBDIR)/$$(basename "$$src")"; \
 	done
-	@set -e; \
-		find inc -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
-			install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$${header#inc/}"; \
-		done; \
-		for component in librrsdrutils librrsdrmgr; do \
-			for header in "$$component"/*.h; do \
-				[ -f "$$header" ] || continue; \
-				install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$$header"; \
-			done; \
-		done
-	install -Dm644 packaging/rustyrig-worker.pc "$(DESTDIR)$(PREFIX)/share/pkgconfig/rustyrig-worker.pc"
+	@set -e; find inc/rrclient -type f -name '*.h' ! -name autoconf.h -print | while IFS= read -r header; do \
+		install -Dm644 "$$header" "$(DESTDIR)$(PREFIX)/include/$${header#inc/}"; \
+	done
 
 install-assets:
 	install -Dm644 config/radio.channels.json "$(DESTDIR)$(PREFIX)/share/rustyrig/channels/radio.channels.json"
@@ -109,16 +100,11 @@ install-assets:
 # SQL templates are shipped runtime data, unlike operator-maintained config.
 # Update them on every source install; never overwrite the live master.db.
 install-sql:
-	install -Dm644 sql/sqlite.master.sql "$(DESTDIR)$(DATADIR)/sql/sqlite.master.sql"
-	install -Dm644 sql/sqlite.master.preload.sql "$(DESTDIR)$(DATADIR)/sql/sqlite.master.preload.sql"
 	install -Dm644 sql/sqlite.client.sql "$(DESTDIR)$(DATADIR)/sql/sqlite.client.sql"
-	@echo "[install-sql] schema and preload => $(DESTDIR)$(DATADIR)/sql/"
 
-install-tools: bin/rrhashpass
-	install -Dm755 bin/rrhashpass "$(DESTDIR)$(PREFIX)/lib/rustyrig/rrhashpass"
-	@set -e; for src in ${LOG_TOOLS}; do \
-		install -Dm755 "$$src" "$(DESTDIR)$(BINDIR)/$$(basename "$$src")"; \
-	done
+# Server-owned helpers are not installed by rrclient.
+install-tools:
+	@echo "No server tools in the client source package."
 
 # Explicit opt-in: never alter configuration as a side effect of make install.
 install-config:
@@ -165,14 +151,12 @@ uninstall:
 	@set -e; for src in $(RUSTYRIG_OWNED_LIBS); do \
 		rm -f "$(DESTDIR)$(LIBDIR)/$$(basename "$$src")" "$(DESTDIR)$(LIBDIR)/$$(basename "$$src").0"; \
 	done
-	@set -e; for src in $(LOG_TOOLS); do rm -f "$(DESTDIR)$(BINDIR)/$$(basename "$$src")"; done
 	@for src in rrscripts/ui/*.rrs rrscripts/ui/default.theme; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/${src##*/}"; done
 	@for src in rrscripts/ui/cfgwizard/*.rrs; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/cfgwizard/${src##*/}"; done
 	rm -f "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/autoload/cfgwizard.rrs"
 	rm -f "$(DESTDIR)$(CONF_DIR)/rrclient.css"
-	rm -f "$(DESTDIR)$(PREFIX)/lib/rustyrig/rrhashpass"
 	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/rustyrig.png"
 	rm -f "$(DESTDIR)$(PREFIX)/share/applications/rustyrig-client.desktop"
 	rm -f "$(DESTDIR)$(PREFIX)/share/applications/rustyrig-rrr.desktop"
-	rm -f "$(DESTDIR)$(DATADIR)/sql/sqlite.master.sql" "$(DESTDIR)$(DATADIR)/sql/sqlite.master.preload.sql" "$(DESTDIR)$(DATADIR)/sql/sqlite.client.sql"
+	rm -f "$(DESTDIR)$(DATADIR)/sql/sqlite.client.sql"
 	@echo "Removed RustyRig-owned installed files; retained configs, state and web data."
