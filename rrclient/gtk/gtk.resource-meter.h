@@ -23,10 +23,44 @@ typedef enum {
 static const char *const rr_meter_names[RR_METER_TYPES] = {
    "Client", "Bridge", "Audio/DSP", "Modem", "Rig backend", "Other"
 };
-static const double rr_meter_colors[RR_METER_TYPES][3] = {
+/* Process identity never changes between themes. On a light background
+ * use darker, saturated colors; on dark backgrounds use brighter accents. */
+static const double rr_meter_colors_dark[RR_METER_TYPES][3] = {
    {.27,.77,.94}, {.97,.65,.28}, {.42,.81,.46},
    {.78,.53,.94}, {.96,.31,.38}, {.73,.79,.86}
 };
+static const double rr_meter_colors_light[RR_METER_TYPES][3] = {
+   {.02,.38,.66}, {.65,.35,.02}, {.12,.48,.19},
+   {.43,.22,.66}, {.70,.08,.17}, {.27,.34,.41}
+};
+/* gtk-theme-name and prefer-dark-theme are only hints; user GTK CSS may
+ * override both. Resolve contrast from the effective text color instead. */
+static gboolean rr_meter_light_theme(GtkWidget *widget) {
+   GdkRGBA foreground = {0};
+   gtk_style_context_get_color(gtk_widget_get_style_context(widget),
+                               GTK_STATE_FLAG_NORMAL, &foreground);
+   return .2126 * foreground.red + .7152 * foreground.green +
+          .0722 * foreground.blue < .53;
+}
+static void rr_meter_color(GtkWidget *widget, unsigned type, GdkRGBA *color) {
+   const double (*palette)[3] = rr_meter_light_theme(widget) ?
+       rr_meter_colors_light : rr_meter_colors_dark;
+   *color = (GdkRGBA) {palette[type][0], palette[type][1], palette[type][2], 1.};
+}
+static gboolean rr_meter_legend_swatch(GtkWidget *widget, cairo_t *cr, gpointer data) {
+   unsigned type = GPOINTER_TO_UINT(data) - 1;
+   if (type >= RR_METER_TYPES) return FALSE;
+   GdkRGBA color;
+   rr_meter_color(widget, type, &color);
+   gdk_cairo_set_source_rgba(cr, &color);
+   cairo_rectangle(cr, 1., 2., 10., 10.);
+   cairo_fill(cr);
+   return FALSE;
+}
+static void rr_meter_style_updated(GtkWidget *widget, gpointer data) {
+   (void)widget;
+   if (GTK_IS_WIDGET(data)) gtk_widget_queue_draw(GTK_WIDGET(data));
+}
 typedef struct {
    gint64 timestamp_us;
    double cpu[RR_METER_TYPES];
@@ -227,7 +261,10 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    const double cpu_top = 17., ram_top = cpu_top + chart_h + 25.;
    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
    cairo_set_font_size(cr, 10.);
-   cairo_set_source_rgb(cr, .80, .85, .91);
+   GdkRGBA foreground;
+   gtk_style_context_get_color(gtk_widget_get_style_context(widget),
+                               GTK_STATE_FLAG_NORMAL, &foreground);
+   gdk_cairo_set_source_rgba(cr, &foreground);
    cairo_move_to(cr, left, 11);
    cairo_show_text(cr, "CPU  (100% = one core)");
    cairo_move_to(cr, left, ram_top - 5);
@@ -243,7 +280,8 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       max_cpu = MAX(max_cpu, cpu);
       max_ram = MAX(max_ram, ram);
    }
-   cairo_set_source_rgba(cr, .45, .48, .54, .18);
+   cairo_set_source_rgba(cr, foreground.red, foreground.green,
+                         foreground.blue, .07);
    cairo_rectangle(cr, left, cpu_top, span, chart_h);
    cairo_rectangle(cr, left, ram_top, span, chart_h);
    cairo_fill(cr);
@@ -256,8 +294,9 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
          double cpu_height = MIN(cpu_bottom - cpu_top, chart_h * p->cpu[type] / max_cpu);
          double ram_height = MIN(ram_bottom - ram_top, chart_h * p->rss_mib[type] / max_ram);
-         cairo_set_source_rgb(cr, rr_meter_colors[type][0],
-                             rr_meter_colors[type][1], rr_meter_colors[type][2]);
+         GdkRGBA color;
+         rr_meter_color(widget, type, &color);
+         gdk_cairo_set_source_rgba(cr, &color);
          if (cpu_height > 0.) {
             cairo_rectangle(cr, x, cpu_bottom - cpu_height, MAX(1., bw), cpu_height);
             cairo_fill(cr);
@@ -284,18 +323,24 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    GtkWidget *body = rr_floating_panel_body(m->panel);
    GtkWidget *legend = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    for (unsigned i = 0; i < RR_METER_TYPES; ++i) {
+      GtkWidget *entry = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+      GtkWidget *swatch = gtk_drawing_area_new();
+      gtk_widget_set_size_request(swatch, 12, 14);
+      g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch),
+                       GUINT_TO_POINTER(i + 1));
       GtkWidget *name = gtk_label_new(rr_meter_names[i]);
-      GdkRGBA color = {.red = rr_meter_colors[i][0],
-                       .green = rr_meter_colors[i][1],
-                       .blue = rr_meter_colors[i][2], .alpha = 1.};
-      gtk_widget_override_color(name, GTK_STATE_FLAG_NORMAL, &color);
-      gtk_box_pack_start(GTK_BOX(legend), name, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(entry), swatch, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(entry), name, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(legend), entry, FALSE, FALSE, 0);
    }
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
    m->canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->canvas, 320, 172);
    gtk_box_pack_start(GTK_BOX(body), m->canvas, TRUE, TRUE, 0);
    g_signal_connect(m->canvas, "draw", G_CALLBACK(rr_resource_meter_draw), NULL);
+   /* Re-evaluate the effective GTK theme immediately after style changes. */
+   g_signal_connect(m->canvas, "style-updated",
+                    G_CALLBACK(rr_meter_style_updated), legend);
    m->label = gtk_label_new("CPU / RAM: awaiting sample");
    gtk_widget_set_tooltip_text(m->label,
       "Resident memory (RSS), not live allocation count. RustyScript memory is "
