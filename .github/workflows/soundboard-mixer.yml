@@ -1,0 +1,27 @@
+name: Soundboard PCM mixer regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/soundboard-mixer.yml'
+      - 'inc/rrclient/soundboard.mix.h'
+      - 'rrclient/tests/soundboard_mix.c'
+      - 'rrclient/tests/test_soundboard_mix.sh'
+  pull_request:
+    paths:
+      - '.github/workflows/soundboard-mixer.yml'
+      - 'inc/rrclient/soundboard.mix.h'
+      - 'rrclient/tests/soundboard_mix.c'
+      - 'rrclient/tests/test_soundboard_mix.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pcm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install GLib development headers
+        run: sudo apt-get update -qq && sudo apt-get install -y libglib2.0-dev
+      - name: Exercise soundboard polyphony and stereo
+        run: bash rrclient/tests/test_soundboard_mix.sh
