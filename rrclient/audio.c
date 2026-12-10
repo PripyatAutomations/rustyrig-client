@@ -1906,7 +1906,15 @@ static gboolean rx_engine_maintenance(gpointer unused) {
 /* Legacy decoder/DCC playback remains 16 kHz stereo. It must enter the narrowband bus instead of writing directly into the HQ fwdsp appsrc:
  * otherwise the 16 kHz frames would be timestamped as 44.1/48 kHz PCM. */
 static void client_speaker_pcm(const void *samples, size_t len) {
-   if (!samples || !len || (len % (2 * sizeof(int16_t))) || !rx_engine) {
+   if (!samples || !len || (len % (2 * sizeof(int16_t)))) {
+      return;
+   }
+#ifdef RR_AUDIO_ROUTES_TEST
+   /* Test only: inspect the legacy stereo mix before it enters the
+    * shared 16 kHz audio engine. Never bypass the engine in production. */
+   rr_audio_routes_test_sink(samples, len);
+#endif
+   if (!rx_engine) {
       return;
    }
    rr_audio_engine_push_pcm(rx_engine, "legacy.speaker", samples, len / (2 * sizeof(int16_t)));
