@@ -55,14 +55,24 @@ static void status(Catalog *c, bool fetching, bool cached) {
    dict_free(message);
 }
 
+/* Start the delayed status phase without waiting for the wall clock. */
+static bool begin_request(Catalog *c, bool force) {
+   if (!request_one(c, &peer, force, 250)) return false;
+   assert(c->start_timer);
+   rrclient_core_source_cancel(&c->start_timer);
+   c->start_timer = 0;
+   catalog_start(c);
+   return true;
+}
+
 int main(void) {
    Catalog *c = &catalogs[0];
    assert(!statuses && !lists && !refreshes);
-   assert(request_one(c, &peer, false));
-   assert(c->awaiting_status && statuses == 1 && !lists);
+   assert(begin_request(c, false));
+   assert(c->awaiting_status && statuses == 1 && !lists && !c->start_timer);
    status(c, true, true); /* Stale cache while upstream HTTP runs. */
    assert(c->awaiting_status && !lists);
-   assert(request_one(c, &peer, false)); /* Reopening coalesces. */
+   assert(request_one(c, &peer, false, 250)); /* Reopening coalesces. */
    assert(statuses == 1 && !lists);
    rrclient_core_source_cancel(&c->timer);
    expired(c);
@@ -72,10 +82,10 @@ int main(void) {
    status(c, false, true); /* Status accompanying list is not a new request. */
    assert(lists == 1);
    reset(c);
-   assert(request_one(c, &peer, false));
+   assert(begin_request(c, false));
    status(c, false, false); /* Disabled or failed provider with no cache. */
    assert(!c->connection && !c->timer && lists == 1);
-   assert(request_one(c, &peer, true));
+   assert(begin_request(c, true));
    assert(refreshes == 1 && c->awaiting_status);
    status(c, true, false);
    assert(lists == 1);
