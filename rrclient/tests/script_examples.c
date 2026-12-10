@@ -45,8 +45,14 @@ static rrs_value_t *stub(rrs_vm_t *vm, int argc, const rrs_value_t *const args[]
       assert(rrs_dict_put(test_state, rrs_value_string(args[0]), args[1]));
       return rrs_boolean(true);
    }
-   if (!strcmp(kind, "add")) {
+   if (!strcmp(kind, "utility")) {
+      assert(argc == 2 && rrs_value_string(args[0]));
+      return rrs_widget(rrs_value_string(args[0]));
+   }
+   if (!strcmp(kind, "create")) {
+      assert(argc >= 4 && rrs_value_string(args[2]));
       added++;
+      return rrs_widget(rrs_value_string(args[2]));
    }
    return rrs_null();
 }
@@ -88,13 +94,14 @@ int main(int argc, char **argv) {
    }
    test_state = rrs_dictionary();
    assert(test_state);
-   static char data[] = "data", generic[] = "generic", add[] = "add", regex[] = "regex";
+   static char data[] = "data", generic[] = "generic", utility[] = "utility", create[] = "create", regex[] = "regex";
    static char hash[] = "hash", slug[] = "slug", slice[] = "slice", stamp[] = "stamp";
    static char chr[] = "chr", state_get[] = "state_get", state_set[] = "state_set";
    struct {
       const char *name;
       char *kind;
-   } bindings[] = {{"env.data_dir", data},  {"ui.utility", generic}, {"ui.add", add},          {"ui.show", generic},     {"ui.set", generic},
+   } bindings[] = {{"env.data_dir", data},  {"ui.utility.create", utility}, {"ui.widget.create", create},
+                   {"ui.show", generic}, {"ui.set", generic},
                    {"ui.message", generic}, {"string.regex", regex}, {"string.chr", chr},      {"string.hash", hash},    {"string.slug", slug},
                    {"string.slice", slice}, {"time.stamp", stamp},   {"state.get", state_get}, {"state.set", state_set}, {"timer.after", generic}};
    for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); i++) {
