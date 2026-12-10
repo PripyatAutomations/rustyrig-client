@@ -67,6 +67,12 @@ jobs:
           dpkg-parsechangelog -l client-under-test/CHANGELOG -S Version
           find rrpk/deb -name 'rustyrig-client*.deb' -print -quit | grep -q .
           for file in rrpk/deb/rustyrig-client*.deb; do dpkg-deb --info "$file" >/dev/null; done
+      - name: Exercise client routing, TUI formatting and soundboard regressions
+        run: |
+          cd rrpk/src/rustyrig-client
+          bash rrclient/tests/test_audio_routes.sh
+          bash rrclient/tests/test_status_line.sh
+          bash rrclient/tests/test_soundboard_mix.sh
       - name: Verify GTK renderer linkage
         run: |
           set -eu
