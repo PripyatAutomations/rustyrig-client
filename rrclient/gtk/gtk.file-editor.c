@@ -3524,6 +3524,17 @@ static void debug_save_screenshot(GtkButton *button, gpointer data) {
    rr_floating_panel_hide(data);
    rr_gtk_bug_report_screenshot(NULL, NULL);
 }
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+extern void gtk_resource_meter_present(void);
+static void debug_open_resource_meter(GtkButton *button, gpointer panel) {
+   (void)button;
+   if (panel) {
+      rr_floating_panel_hide(panel);
+   }
+   gtk_resource_meter_present();
+}
+#endif
+
 static RRFloatPanel *debug_panel;
 static void debug_panel_destroyed(GtkWidget *widget, gpointer unused) {
    (void)widget;
@@ -3575,6 +3586,14 @@ static void debug_window_open(GtkButton *button, gpointer unused) {
    gtk_widget_set_tooltip_text(logs, "Open the Log tab's Logger Settings dialog");
    g_signal_connect(logs, "clicked", G_CALLBACK(debug_open_log_settings), debug_panel);
    gtk_box_pack_start(GTK_BOX(actions), logs, FALSE, FALSE, 0);
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+   GtkWidget *meter = gtk_button_new_with_label("CPU / RAM Meter");
+   gtk_widget_set_tooltip_text(meter,
+      "Open a dockable two-minute CPU/RAM history meter, visible on all client views");
+   g_signal_connect(meter, "clicked", G_CALLBACK(debug_open_resource_meter), debug_panel);
+   gtk_box_pack_start(GTK_BOX(actions), meter, FALSE, FALSE, 0);
+#endif
+
    GtkWidget *report = gtk_button_new_with_label("Bug Report…");
    gtk_widget_set_tooltip_text(report, "Review logs, redact private data and export a bug report with screenshot");
    g_signal_connect(report, "clicked", G_CALLBACK(debug_bug_report), debug_panel);
