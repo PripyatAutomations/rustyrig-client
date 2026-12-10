@@ -15,14 +15,26 @@
 #include <rrclient/gtk/gtk.floating-panel.h>
 
 #define RR_RESOURCE_HISTORY 120
+typedef enum {
+   RR_METER_CLIENT, RR_METER_BRIDGE, RR_METER_AUDIO,
+   RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
+} RRResourceType;
+static const char *const rr_meter_names[RR_METER_TYPES] = {
+   "Client", "Bridge", "Audio/DSP", "Modem", "Other"
+};
+static const double rr_meter_colors[RR_METER_TYPES][3] = {
+   {.27,.77,.94}, {.97,.65,.28}, {.42,.81,.46},
+   {.78,.53,.94}, {.85,.40,.45}
+};
 typedef struct {
    gint64 timestamp_us;
-   double cpu_self, cpu_children;
-   double rss_self_mib, rss_children_mib;
+   double cpu[RR_METER_TYPES];
+   double rss_mib[RR_METER_TYPES];
 } RRResourcePoint;
 typedef struct {
    pid_t pid, ppid;
    guint64 ticks, rss_pages;
+   char name[64];
    gboolean descendant;
 } RRResourceProcess;
 typedef struct {
@@ -30,7 +42,7 @@ typedef struct {
    GtkWidget *canvas, *label, *capture;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
-   guint64 previous_self_ticks, previous_child_ticks;
+   guint64 previous_ticks[RR_METER_TYPES];
    gint64 previous_at;
 } RRResourceMeter;
 static RRResourceMeter rr_resource_meter;
@@ -49,6 +61,12 @@ static gboolean rr_resource_read_stat(pid_t pid, RRResourceProcess *out) {
    if (!end || end[1] != ' ') return FALSE;
    memset(out, 0, sizeof(*out));
    out->pid = pid;
+   const char *start = strchr(line, '(');
+   if (start && end > start + 1) {
+      size_t length = MIN((size_t)(end - start - 1), sizeof(out->name) - 1);
+      memcpy(out->name, start + 1, length);
+      out->name[length] = 0;
+   }
    unsigned field = 3;
    guint64 utime = 0, stime = 0;
    char *save = NULL;
@@ -65,13 +83,25 @@ static gboolean rr_resource_read_stat(pid_t pid, RRResourceProcess *out) {
    }
    return FALSE;
 }
-static gboolean rr_resource_family(guint64 *self_ticks, guint64 *child_ticks,
-                                   guint64 *self_pages, guint64 *child_pages) {
+/* Unknown workers remain in Other instead of disappearing from totals. */
+static RRResourceType rr_resource_type(const char *name) {
+   if (!name) return RR_METER_OTHER;
+   if (strstr(name, "rrbridge") || strstr(name, "bridge")) return RR_METER_BRIDGE;
+   if (strstr(name, "fwdsp") || strstr(name, "ffmpeg") ||
+       strstr(name, "audio") || strstr(name, "pulse")) return RR_METER_AUDIO;
+   if (strstr(name, "rrmodem") || strstr(name, "modem") ||
+       strstr(name, "decoder") || strstr(name, "direwolf"))
+      return RR_METER_MODEM;
+   return RR_METER_OTHER;
+}
+static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
+                                   guint64 pages[RR_METER_TYPES]) {
    RRResourceProcess self;
    if (!rr_resource_read_stat(getpid(), &self)) return FALSE;
-   *self_ticks = self.ticks;
-   *self_pages = self.rss_pages;
-   *child_ticks = *child_pages = 0;
+   memset(ticks, 0, sizeof(guint64) * RR_METER_TYPES);
+   memset(pages, 0, sizeof(guint64) * RR_METER_TYPES);
+   ticks[RR_METER_CLIENT] = self.ticks;
+   pages[RR_METER_CLIENT] = self.rss_pages;
 
    DIR *dir = opendir("/proc");
    if (!dir) return TRUE; /* Keep the client sample even if /proc is restricted. */
@@ -108,8 +138,9 @@ static gboolean rr_resource_family(guint64 *self_ticks, guint64 *child_ticks,
    for (guint i = 0; i < rows->len; ++i) {
       const RRResourceProcess *p = &g_array_index(rows, RRResourceProcess, i);
       if (!p->descendant) continue;
-      *child_ticks += p->ticks;
-      *child_pages += p->rss_pages;
+      RRResourceType type = rr_resource_type(p->name);
+      ticks[type] += p->ticks;
+      pages[type] += p->rss_pages;
    }
    g_array_free(rows, TRUE);
    return TRUE;
@@ -123,32 +154,33 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
       m->previous_at = 0;
       return G_SOURCE_CONTINUE;
    }
-   guint64 self_ticks = 0, child_ticks = 0, self_pages = 0, child_pages = 0;
-   if (!rr_resource_family(&self_ticks, &child_ticks, &self_pages, &child_pages))
-      return G_SOURCE_CONTINUE;
+   guint64 ticks[RR_METER_TYPES], pages[RR_METER_TYPES];
+   if (!rr_resource_family(ticks, pages)) return G_SOURCE_CONTINUE;
    gint64 now = g_get_monotonic_time();
    long hz = sysconf(_SC_CLK_TCK);
-   long page = sysconf(_SC_PAGESIZE);
-   if (hz <= 0 || page <= 0) return G_SOURCE_CONTINUE;
+   long page_size = sysconf(_SC_PAGESIZE);
+   if (hz <= 0 || page_size <= 0) return G_SOURCE_CONTINUE;
    RRResourcePoint point = {.timestamp_us = now};
-   point.rss_self_mib = self_pages * (double)page / 1048576.;
-   point.rss_children_mib = child_pages * (double)page / 1048576.;
-   if (m->previous_at && now > m->previous_at) {
-      const double seconds = (now - m->previous_at) / 1000000.;
-      if (self_ticks >= m->previous_self_ticks)
-         point.cpu_self = 100. * (self_ticks - m->previous_self_ticks) / ((double)hz * seconds);
-      if (child_ticks >= m->previous_child_ticks)
-         point.cpu_children = 100. * (child_ticks - m->previous_child_ticks) / ((double)hz * seconds);
+   double seconds = m->previous_at && now > m->previous_at ?
+                    (now - m->previous_at) / 1000000. : 0.;
+   for (unsigned i = 0; i < RR_METER_TYPES; i++) {
+      point.rss_mib[i] = pages[i] * (double)page_size / 1048576.;
+      if (seconds > 0. && ticks[i] >= m->previous_ticks[i])
+         point.cpu[i] = 100. * (ticks[i] - m->previous_ticks[i]) / ((double)hz * seconds);
+      m->previous_ticks[i] = ticks[i];
    }
-   m->previous_self_ticks = self_ticks;
-   m->previous_child_ticks = child_ticks;
    m->previous_at = now;
    m->points[m->next] = point;
    m->next = (m->next + 1) % RR_RESOURCE_HISTORY;
    if (m->used < RR_RESOURCE_HISTORY) m->used++;
+   double total_cpu = 0., total_ram = 0.;
+   for (unsigned i = 0; i < RR_METER_TYPES; i++) {
+      total_cpu += point.cpu[i];
+      total_ram += point.rss_mib[i];
+   }
    char label[160];
-   g_snprintf(label, sizeof(label), "CPU %.0f%% + %.0f%% child   RAM %.0f + %.0f MiB",
-              point.cpu_self, point.cpu_children, point.rss_self_mib, point.rss_children_mib);
+   g_snprintf(label, sizeof(label), "CPU %.0f%%   RAM %.0f MiB   (2 min / 1 Hz)",
+              total_cpu, total_ram);
    gtk_label_set_text(GTK_LABEL(m->label), label);
    gtk_widget_queue_draw(m->canvas);
    return G_SOURCE_CONTINUE;
@@ -172,8 +204,13 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    double max_cpu = 100., max_ram = 1.;
    for (guint i = 0; i < m->used; ++i) {
       const RRResourcePoint *p = &m->points[i];
-      max_cpu = MAX(max_cpu, p->cpu_self + p->cpu_children);
-      max_ram = MAX(max_ram, p->rss_self_mib + p->rss_children_mib);
+      double cpu = 0., ram = 0.;
+      for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
+         cpu += p->cpu[type];
+         ram += p->rss_mib[type];
+      }
+      max_cpu = MAX(max_cpu, cpu);
+      max_ram = MAX(max_ram, ram);
    }
    cairo_set_source_rgba(cr, .45, .48, .54, .18);
    cairo_rectangle(cr, left, cpu_top, span, chart_h);
@@ -184,22 +221,23 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       guint pos = (m->next + RR_RESOURCE_HISTORY - m->used + i) % RR_RESOURCE_HISTORY;
       const RRResourcePoint *p = &m->points[pos];
       const double x = left + span - (m->used - i) * bw;
-      const double cpu_self_h = MIN(chart_h, chart_h * p->cpu_self / max_cpu);
-      const double cpu_child_h = MIN(chart_h - cpu_self_h, chart_h * p->cpu_children / max_cpu);
-      const double ram_self_h = MIN(chart_h, chart_h * p->rss_self_mib / max_ram);
-      const double ram_child_h = MIN(chart_h - ram_self_h, chart_h * p->rss_children_mib / max_ram);
-      cairo_set_source_rgb(cr, .27, .77, .94); /* client CPU */
-      cairo_rectangle(cr, x, cpu_top + chart_h - cpu_self_h, MAX(1., bw), cpu_self_h);
-      cairo_fill(cr);
-      cairo_set_source_rgb(cr, .97, .65, .28); /* child CPU */
-      cairo_rectangle(cr, x, cpu_top + chart_h - cpu_self_h - cpu_child_h, MAX(1., bw), cpu_child_h);
-      cairo_fill(cr);
-      cairo_set_source_rgb(cr, .42, .81, .46); /* client RAM */
-      cairo_rectangle(cr, x, ram_top + chart_h - ram_self_h, MAX(1., bw), ram_self_h);
-      cairo_fill(cr);
-      cairo_set_source_rgb(cr, .78, .53, .94); /* child RAM */
-      cairo_rectangle(cr, x, ram_top + chart_h - ram_self_h - ram_child_h, MAX(1., bw), ram_child_h);
-      cairo_fill(cr);
+      double cpu_bottom = cpu_top + chart_h, ram_bottom = ram_top + chart_h;
+      for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
+         double cpu_height = MIN(cpu_bottom - cpu_top, chart_h * p->cpu[type] / max_cpu);
+         double ram_height = MIN(ram_bottom - ram_top, chart_h * p->rss_mib[type] / max_ram);
+         cairo_set_source_rgb(cr, rr_meter_colors[type][0],
+                             rr_meter_colors[type][1], rr_meter_colors[type][2]);
+         if (cpu_height > 0.) {
+            cairo_rectangle(cr, x, cpu_bottom - cpu_height, MAX(1., bw), cpu_height);
+            cairo_fill(cr);
+            cpu_bottom -= cpu_height;
+         }
+         if (ram_height > 0.) {
+            cairo_rectangle(cr, x, ram_bottom - ram_height, MAX(1., bw), ram_height);
+            cairo_fill(cr);
+            ram_bottom -= ram_height;
+         }
+      }
    }
    return FALSE;
 }
@@ -213,9 +251,15 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU / RAM");
    if (!m->panel) return;
    GtkWidget *body = rr_floating_panel_body(m->panel);
-   GtkWidget *legend = gtk_label_new("CPU: blue client / amber children    RAM: green client / purple children");
-   gtk_label_set_line_wrap(GTK_LABEL(legend), TRUE);
-   gtk_label_set_xalign(GTK_LABEL(legend), 0.);
+   GtkWidget *legend = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+   for (unsigned i = 0; i < RR_METER_TYPES; ++i) {
+      GtkWidget *name = gtk_label_new(rr_meter_names[i]);
+      GdkRGBA color = {.red = rr_meter_colors[i][0],
+                       .green = rr_meter_colors[i][1],
+                       .blue = rr_meter_colors[i][2], .alpha = 1.};
+      gtk_widget_override_color(name, GTK_STATE_FLAG_NORMAL, &color);
+      gtk_box_pack_start(GTK_BOX(legend), name, FALSE, FALSE, 0);
+   }
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
    m->canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->canvas, 320, 172);
