@@ -517,6 +517,15 @@ static void on_progress(const rr_event_message_t *m, void *unused) {
       return;
    }
    GtkWidget *canvas = dialogs ? g_hash_table_lookup(dialogs, v.profile) : NULL;
+   /* A transport retry is not a new interactive login. Keep status and
+    * watchdog processing in the core, but never steal GTK focus with the
+    * animated modal (including its 3.5s welcome hold). */
+   if (v.background) {
+      if (canvas) {
+         connect_panel_dismiss(canvas, FALSE);
+      }
+      return;
+   }
 
    if (dismissed && g_hash_table_contains(dismissed, v.profile)) {
       if (v.phase == RR_CONNECT_PHASE_FAILED || v.phase == RR_CONNECT_PHASE_COMPLETE) {
