@@ -1,0 +1,35 @@
+name: RustyScript lifecycle fixture
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/rustyscript-lifecycle.yml'
+      - 'rrclient/tests/script_lifecycle.c'
+      - 'rrscripts/wire-sag.rrs'
+      - 'rrscripts/callsign-az.rrs'
+  pull_request:
+    paths:
+      - '.github/workflows/rustyscript-lifecycle.yml'
+      - 'rrclient/tests/script_lifecycle.c'
+      - 'rrscripts/wire-sag.rrs'
+      - 'rrscripts/callsign-az.rrs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Retrieve shared RustyScript runtime
+        run: git clone --depth 1 https://github.com/PripyatAutomations/librustyaxe.git /tmp/librustyaxe
+      - name: Compile and exercise actual shipped script APIs
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/rrscript-sdk/librustyscript
+          ln -s /tmp/librustyaxe/rustyscript/runtime.h /tmp/rrscript-sdk/librustyscript/runtime.h
+          cc -std=gnu2x -Wall -Wextra -I/tmp/rrscript-sdk \
+            rrclient/tests/script_lifecycle.c \
+            /tmp/librustyaxe/rustyscript/runtime.c \
+            /tmp/librustyaxe/rustyscript/rrscript.c -lm -o /tmp/rr-script-lifecycle
+          /tmp/rr-script-lifecycle
