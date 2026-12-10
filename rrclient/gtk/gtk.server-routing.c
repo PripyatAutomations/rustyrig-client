@@ -9037,7 +9037,7 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
    }
    const gboolean switched = g_strcmp0(old, gtk_entry_get_text(GTK_ENTRY(entry))) != 0;
    g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_ID, changed_signal, 0, NULL, NULL, NULL);
-   if (switched) {
+   if (switched && !dirty) {
       server_selector_refreshing = TRUE;
       g_signal_emit_by_name(combo, "changed");
       server_selector_refreshing = FALSE;
