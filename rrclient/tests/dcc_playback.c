@@ -4,6 +4,18 @@
 #include <assert.h>
 #include <rrclient/audio.c>
 bool ptt_active;
+/* The playback fixture has no patchbay utility, modem or virtual rig. */
+unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t frames) {
+   (void)source; (void)pcm; (void)frames;
+   return 0;
+}
+void rr_local_modem_feed(const char *source, const int16_t *pcm, size_t frames) {
+   (void)source; (void)pcm; (void)frames;
+}
+void rr_vrig_rx_feed(const char *source, const void *pcm, size_t frames, const rr_pcm_stream_format_t *format) {
+   (void)source; (void)pcm; (void)frames; (void)format;
+}
+
 time_t now;
 rrconn_t *ws_conn;
 static unsigned starts, writes, stops, captured;

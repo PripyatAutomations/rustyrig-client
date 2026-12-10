@@ -6,6 +6,10 @@
 #include <rrclient/gtk/gtk.help.c>
 #include <rrclient/cmd.h>
 #include <rrclient/database.h>
+/* No patchbay is open in this help-window fixture. */
+gboolean gtk_audio_graph_patchbay_active(void) {
+   return FALSE;
+}
 bool dying, restarting;
 time_t now;
 enum GuiMode ui_mode = UI_MODE_GTK;

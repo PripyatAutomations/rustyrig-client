@@ -555,7 +555,26 @@ int main(int argc, char **argv) {
    assert(gtk_tree_model_iter_n_children(GTK_TREE_MODEL(browser->store), other) == 1);
    /* Health is a separate read-only projection: same-domain alternate connections must not duplicate nodes, while other domains remain distinct. */
    resource_health_update();
-   assert(gtk_tree_model_iter_n_children(GTK_TREE_MODEL(browser->store), &browser->health_root) == 3);
+   /* Health is now a separate child of each domain, not a global root. */
+   GtkTreeModel *health_model = GTK_TREE_MODEL(browser->store);
+   GtkTreeIter *domains[] = {mesh, other};
+   const int expected[] = {2, 1};
+   for (unsigned k = 0; k < G_N_ELEMENTS(domains); k++) {
+      GtkTreeIter health;
+      bool found_health = false;
+      for (gboolean ok = gtk_tree_model_iter_children(health_model, &health, domains[k]); ok;
+           ok = gtk_tree_model_iter_next(health_model, &health)) {
+         char *kind = NULL;
+         gtk_tree_model_get(health_model, &health, KIND, &kind, -1);
+         found_health = !g_strcmp0(kind, "cluster-health");
+         g_free(kind);
+         if (found_health) {
+            break;
+         }
+      }
+      assert(found_health);
+      assert(gtk_tree_model_iter_n_children(health_model, &health) == expected[k]);
+   }
    GtkTreeIter found;
    assert(resource_find_uuid(mesh, "node-alpha", &found));
    assert(resource_find_uuid(mesh, "node-beta", &found));

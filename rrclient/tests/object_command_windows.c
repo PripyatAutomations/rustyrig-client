@@ -36,6 +36,11 @@ void rr_serial_foreach(rr_serial_visit_fn visit, void *user) {
    (void)visit;
    (void)user;
 }
+/* No connection dialog is present in this command routing fixture. */
+void rrclient_connect_progress(const char *profile, unsigned phase) {
+   (void)profile;
+   (void)phase;
+}
 const char *rrclient_selected_server(void) {
    return "test";
 }

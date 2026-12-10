@@ -8,7 +8,7 @@
 bool dying;
 rrconn_t *ws_conn;
 const char *rrclient_selected_server(void) {
-   return rrclient_connection_name(ws_conn);
+   return "test";
 }
 GtkWidget *main_window, *main_notebook;
 bool rr_module_token_add(rr_event_token_t token) {

@@ -9,6 +9,52 @@
 #include "rrclient/gtk/gtk.chat.highlight.c"
 /* Standalone chat/formatting fixture: no real WS, local SDR, or RF stream. */
 char session_token[HTTP_TOKEN_LEN + 1] = "test-session";
+/* RF widgets and graph utility requests are outside this chat fixture.
+ * Keep the actual GTK chat, routing, roster and formatting paths. */
+bool rrclient_media_sdr_vfo(const char *room, char *slice, size_t capacity, uint32_t *frequency, uint32_t *center, const char **mode) {
+   (void)room; (void)slice; (void)capacity; (void)frequency; (void)center; (void)mode;
+   return false;
+}
+void gtk_freq_entry_set_unavailable(GtkFreqEntry *fi) {
+   (void)fi;
+}
+void set_combo_box_text_active_by_string(GtkComboBoxText *combo, const char *text) {
+   GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(combo));
+   GtkTreeIter iter;
+   int i = 0;
+   for (gboolean ok = gtk_tree_model_get_iter_first(model, &iter); ok; ok = gtk_tree_model_iter_next(model, &iter), i++) {
+      char *value = NULL;
+      gtk_tree_model_get(model, &iter, 0, &value, -1);
+      bool match = !g_strcmp0(value, text);
+      g_free(value);
+      if (match) {
+         gtk_combo_box_set_active(GTK_COMBO_BOX(combo), i);
+         return;
+      }
+   }
+   gtk_combo_box_set_active(GTK_COMBO_BOX(combo), -1);
+}
+void rr_audio_utility_request(const rr_audio_utility_request_t *request) {
+   (void)request;
+}
+void rr_gtk_spectrum_refresh_group(GtkWidget *view) {
+   (void)view;
+}
+void modebox_vfo_switched(void) {
+}
+void rr_floating_panel_cap_restored_size(RRFloatPanel *panel, guint percent) {
+   (void)panel; (void)percent;
+}
+void rr_floating_panel_set_default_dimensions(RRFloatPanel *panel, gint width, gint height) {
+   (void)panel; (void)width; (void)height;
+}
+void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
+   (void)view; (void)member;
+}
+void rr_floating_panel_set_content_sized(RRFloatPanel *panel) {
+   (void)panel;
+}
+
 
 bool ui_print_gtk(const char *window, const char *fmt, va_list ap) {
    /* Preserve the captured profile when draining queued core-thread text.
