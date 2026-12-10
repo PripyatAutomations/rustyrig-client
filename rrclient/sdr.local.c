@@ -5,6 +5,9 @@
  * rrbridge is intentionally never involved.
  */
 #include <rrclient/sdr.local.h>
+#include <rrclient/process.roles.h>
+extern void rrclient_process_role_add(pid_t, rr_client_process_role_t) __attribute__((weak));
+extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/connman.h>
 #include <librustyaxe/transport.h>
 #include <rrclient/audio.h>
@@ -114,6 +117,7 @@ static void stop_worker(void) {
       kill(local.pid, SIGKILL);
       (void)waitpid(local.pid, &status, 0);
    }
+   if (rrclient_process_role_remove) rrclient_process_role_remove(local.pid);
    g_spawn_close_pid(local.pid);
    local.pid = 0;
 }
@@ -526,6 +530,7 @@ bool rrclient_sdr_local_start(const char *serial, uint32_t center_hz) {
       rrclient_sdr_local_stop();
       return false;
    }
+   if (rrclient_process_role_add) rrclient_process_role_add(local.pid, RR_CLIENT_PROCESS_SDR);
    g_strlcpy(local.serial, serial, sizeof(local.serial));
    local.center = center_hz;
    local.waterfall_fd = -1;
