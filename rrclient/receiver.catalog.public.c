@@ -20,7 +20,8 @@ typedef struct {
    const char *id;
    rrconn_t *connection;
    GPtrArray *chunks;
-   guint total, received, page, retries, timer, serial;
+   guint total, received, page, retries, timer, start_timer, serial;
+   bool start_force;
    guint64 generation;
    time_t fetched;
    bool awaiting_status;
@@ -49,7 +50,8 @@ typedef struct {
 static void free_chunk(gpointer v) { if (v) g_bytes_unref(v); }
 static void reset(Catalog *c) {
    if (c->timer) rrclient_core_source_cancel(&c->timer);
-   c->timer=0;
+   if (c->start_timer) rrclient_core_source_cancel(&c->start_timer);
+   c->timer=c->start_timer=0;
    if (c->chunks) g_ptr_array_unref(c->chunks);
    c->chunks=NULL;
    c->connection=NULL;c->total=0;c->received=0;c->page=0;c->retries=0;
@@ -132,23 +134,52 @@ static gboolean expired(gpointer user) {
    reset(c);
    return G_SOURCE_REMOVE;
 }
-static bool request_one(Catalog *c,rrconn_t *conn,bool force) {
+/* Opening the directory must not dispatch seven provider requests in the
+ * same network poll. Schedule them on the core context 250ms apart; the
+ * installed source is cancelled if the connection drops or changes. */
+static gboolean catalog_start(gpointer user) {
+   Catalog *c=user;
+   c->start_timer=0;
+   rrconn_t *conn=c->connection;
+   if (!conn || !conn->is_ws || !conn->authenticated) {
+      reset(c);
+      return G_SOURCE_REMOVE;
+   }
+   if (c->start_force && !catalog_send_request(c,conn,"refresh",0)) {
+      reset(c);
+      return G_SOURCE_REMOVE;
+   }
+   if (!catalog_send_request(c,conn,"status",0)) {
+      reset(c);
+      return G_SOURCE_REMOVE;
+   }
+   arm(c);
+   return G_SOURCE_REMOVE;
+}
+static bool request_one(Catalog *c,rrconn_t *conn,bool force,guint delay_ms) {
    if (!force && c->connection == conn) return true;
    reset(c);
    c->connection=conn;
    c->awaiting_status=true;
+   c->start_force=force;
    snprintf(c->token,sizeof(c->token),"%s-%u",c->id,++c->serial);
-   if (force && !catalog_send_request(c,conn,"refresh",0)) {reset(c);return false;}
-   if (!catalog_send_request(c,conn,"status",0)) {reset(c);return false;}
-   arm(c);
+   GSource *timer=g_timeout_source_new(delay_ms);
+   g_source_set_callback(timer,catalog_start,c,NULL);
+   c->start_timer=g_source_attach(timer,rrclient_core_context());
+   g_source_unref(timer);
+   if (!c->start_timer) {
+      reset(c);
+      return false;
+   }
    return true;
 }
 bool rrclient_public_catalog_request(bool force) {
    rrconn_t *conn=rrclient_receiver_catalog_connection();
    if (!conn || !conn->is_ws || !conn->authenticated) return false;
    bool any=false;
-   for (guint i=0;i<G_N_ELEMENTS(catalogs);++i)
-      any=request_one(&catalogs[i],conn,force)||any;
+   for (guint i=0;i<G_N_ELEMENTS(catalogs);++i) {
+      if (request_one(&catalogs[i],conn,force,250*(i+1))) any=true;
+   }
    return any;
 }
 static void received(const char *event,const char *data,rrconn_t *conn,void *unused) {
