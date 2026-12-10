@@ -14465,8 +14465,49 @@ static rrui_patch_group_t *group_controller;
 static double group_last_dx, group_last_dy;
 static gboolean group_moved;
 /* Movement and collision behavior now belong to the common RustyUI core. */
-static guint group_obstacle_mode;
+static guint group_obstacle_mode = 2;
 static double group_push_threshold = 28.;
+static gboolean routing_dock_enabled = TRUE;
+static double routing_dock_capture = 18., routing_dock_release = 96., routing_dock_speed = 900.;
+/* Both editors use one persisted movement policy, and reload it on gesture
+ * start so changing one view takes effect in the other without restart. */
+static double routing_movement_number(const char *key, double fallback, double lo, double hi) {
+   char *value = rrclient_database_setting_get(key);
+   if (!value) return fallback;
+   char *end = NULL;
+   double number = g_ascii_strtod(value, &end);
+   gboolean valid = end != value && !*end && isfinite(number);
+   g_free(value);
+   return valid ? CLAMP(number, lo, hi) : fallback;
+}
+static void routing_movement_load(void) {
+   char *mode = rrclient_database_setting_get("ui.patchbay.panning.obstacle-mode");
+   group_obstacle_mode = !mode || !strcmp(mode, "hybrid") ? 2 :
+                         !strcmp(mode, "glide") ? 0 : 1;
+   g_free(mode);
+   group_push_threshold = routing_movement_number("ui.patchbay.panning.push-threshold", 28., 8., 96.);
+   char *enabled = rrclient_database_setting_get("ui.patchbay.docking.enabled");
+   routing_dock_enabled = !enabled || (strcmp(enabled, "false") && strcmp(enabled, "0"));
+   g_free(enabled);
+   routing_dock_capture = routing_movement_number("ui.patchbay.docking.capture-px", 18., 4., 64.);
+   routing_dock_release = routing_movement_number("ui.patchbay.docking.release-px", 96., 32., 256.);
+   routing_dock_speed = routing_movement_number("ui.patchbay.docking.release-speed", 900., 200., 2000.);
+}
+static void routing_docking_changed(GtkWidget *widget, gpointer unused) {
+   (void)unused;
+   const char *key = g_object_get_data(G_OBJECT(widget), "rr-dock-key");
+   if (!key) return;
+   char value[40];
+   if (GTK_IS_TOGGLE_BUTTON(widget)) {
+      g_strlcpy(value, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "true" : "false", sizeof(value));
+   } else if (GTK_IS_SPIN_BUTTON(widget)) {
+      g_snprintf(value, sizeof(value), "%.0f", gtk_spin_button_get_value(GTK_SPIN_BUTTON(widget)));
+   } else {
+      return;
+   }
+   rrclient_database_setting_set(key, value);
+   routing_movement_load();
+}
 static void group_block_free(gpointer data) {
    group_block_t *b = data;
    g_free(b->id);
@@ -14649,6 +14690,7 @@ static gboolean routing_flow_member_click(double x, double y) {
    return TRUE; /* absorb empty-space left clicks during editing as well */
 }
 static gboolean group_begin(double x, double y, guint modifiers) {
+   routing_movement_load();
    GPtrArray *list = group_collect();
    group_block_t *hit = group_hit(list, x, y);
    if (!hit) {
@@ -14719,6 +14761,33 @@ static gboolean group_begin(double x, double y, guint modifiers) {
    graph_drag_limit_y = rrui_patch_drag_max(height, vh - graph_offset_y, zoom, 0., 220.);
    g_clear_pointer(&group_controller, rrui_patch_group_free);
    group_controller = rrui_patch_group_begin(boxes, list->len, anchor, x, y);
+   if (group_controller && routing_dock_enabled && graph_snapshot) {
+      /* Use the core-provided rig identity, never parse block ID prefixes.
+       * User-created widgets without an owning rig remain independent. */
+      uint32_t *owners = g_new0(uint32_t, list->len);
+      GHashTable *identities = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      guint next_owner = 1;
+      for (guint j = 0; j < list->len; j++) {
+         const group_block_t *b = g_ptr_array_index(list, j);
+         if (b->kind != GROUP_PCM) continue;
+         for (guint i = 0; i < graph_snapshot->node_count; i++) {
+            const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+            if (strcmp(node->id, b->id)) continue;
+            if (!node->rig[0] || strpbrk(node->rig, " \t\n")) break;
+            guint owner = GPOINTER_TO_UINT(g_hash_table_lookup(identities, node->rig));
+            if (!owner) {
+               owner = next_owner++;
+               g_hash_table_insert(identities, g_strdup(node->rig), GUINT_TO_POINTER(owner));
+            }
+            owners[j] = owner;
+            break;
+         }
+      }
+      (void)rrui_patch_group_set_owners(group_controller, owners, list->len,
+                                         routing_dock_capture, graph_scale);
+      g_hash_table_destroy(identities);
+      g_free(owners);
+   }
    g_free(boxes);
    if (!group_controller) {
       g_ptr_array_unref(list);
@@ -14813,7 +14882,11 @@ static gboolean group_motion(double x, double y, guint modifiers) {
       .push_threshold = group_push_threshold,
       .hybrid_delay_us = 500 * G_TIME_SPAN_MILLISECOND,
       .jump_over = (modifiers & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0,
-      .jump_speed_px_s = 900.
+      .jump_speed_px_s = 900.,
+      .dock_enabled = routing_dock_enabled,
+      .dock_capture_px = routing_dock_capture,
+      .dock_release_px = routing_dock_release,
+      .dock_release_speed_px_s = routing_dock_speed
    };
    if (!rrui_patch_group_motion(group_controller, x, y,
            (modifiers & GDK_SHIFT_MASK) != 0,
@@ -17449,6 +17522,20 @@ void gtk_audio_graph_present(void) {
    g_signal_connect(schematic_button,"clicked",G_CALLBACK(routing_schematic_open),NULL);
    gtk_box_pack_start(GTK_BOX(settings_box),schematic_button,FALSE,FALSE,0);
       routing_autopan_settings_ui(settings_box);
+      routing_movement_load();
+      rrui_gtk_patch_docking_controls_t docking = rrui_gtk_patch_docking_settings(
+         settings_box, routing_dock_enabled, routing_dock_capture,
+         routing_dock_release, routing_dock_speed, NULL, NULL);
+      GtkWidget *dock_widgets[] = {docking.enabled, docking.capture, docking.release, docking.speed};
+      static const char *const dock_keys[] = {
+         "ui.patchbay.docking.enabled", "ui.patchbay.docking.capture-px",
+         "ui.patchbay.docking.release-px", "ui.patchbay.docking.release-speed"
+      };
+      for (guint i = 0; i < G_N_ELEMENTS(dock_widgets); i++) {
+         g_object_set_data(G_OBJECT(dock_widgets[i]), "rr-dock-key", (gpointer)dock_keys[i]);
+         g_signal_connect(dock_widgets[i], i ? "value-changed" : "toggled",
+                          G_CALLBACK(routing_docking_changed), NULL);
+      }
       GtkWidget *autoplace = gtk_check_button_new_with_label("Automatically place newly discovered blocks");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), routing_auto_placement_enabled);
       gtk_widget_set_tooltip_text(autoplace, "When off, new blocks are not rearranged automatically. AUTO still works on demand.");
