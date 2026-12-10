@@ -15,6 +15,11 @@ static rrs_value_t *stub(rrs_vm_t *vm, int argc, const rrs_value_t *const args[]
    if (!strcmp(kind, "data")) {
       return rrs_string("/tmp");
    }
+   if (!strcmp(kind, "length")) {
+      assert(argc == 1);
+      const char *value = rrs_value_string(args[0]);
+      return rrs_integer(value ? (int64_t)strlen(value) : 0);
+   }
    if (!strcmp(kind, "regex")) {
       const char *text = rrs_value_string(args[0]);
       const char *pattern = rrs_value_string(args[1]);
@@ -95,14 +100,14 @@ int main(int argc, char **argv) {
    test_state = rrs_dictionary();
    assert(test_state);
    static char data[] = "data", generic[] = "generic", utility[] = "utility", create[] = "create", regex[] = "regex";
-   static char hash[] = "hash", slug[] = "slug", slice[] = "slice", stamp[] = "stamp";
+   static char hash[] = "hash", slug[] = "slug", slice[] = "slice", stamp[] = "stamp", length_kind[] = "length";
    static char chr[] = "chr", state_get[] = "state_get", state_set[] = "state_set";
    struct {
       const char *name;
       char *kind;
    } bindings[] = {{"env.data_dir", data},  {"ui.utility.create", utility}, {"ui.widget.create", create},
                    {"ui.show", generic}, {"ui.set", generic},
-                   {"ui.message", generic}, {"string.regex", regex}, {"string.chr", chr},      {"string.hash", hash},    {"string.slug", slug},
+                   {"ui.message", generic}, {"string.regex", regex}, {"string.length", length_kind}, {"string.chr", chr},      {"string.hash", hash},    {"string.slug", slug},
                    {"string.slice", slice}, {"time.stamp", stamp},   {"state.get", state_get}, {"state.set", state_set}, {"timer.after", generic}};
    for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); i++) {
       assert(rrs_vm_register_native(vm, bindings[i].name, stub, bindings[i].kind));
@@ -143,7 +148,10 @@ int main(int argc, char **argv) {
    rrs_value_t *own = rrs_boolean(true);
    assert(rrs_dict_put(event, "self", own));
    rrs_value_free(own);
-   assert(rrs_vm_invoke(vm, RRSCRIPT_EVENT, "talk.msg", event));
+   if (!rrs_vm_invoke(vm, RRSCRIPT_EVENT, "talk.msg", event)) {
+      fprintf(stderr, "artwork self-message handler: %s\n", rrs_vm_error(vm));
+      return 1;
+   }
    assert(!rrs_value_field(test_state, "artwork.capture-capturetest.body"));
    own = rrs_boolean(false);
    assert(rrs_dict_put(event, "self", own));
