@@ -15,8 +15,10 @@ GMainContext *rrclient_core_context(void) {
 }
 
 /* Remote catalog requests are outside this directory parser fixture. */
+static rrconn_t global_peer;
+static bool global_online;
 rrconn_t *rrclient_receiver_catalog_connection(void) {
-   return NULL;
+   return global_online ? &global_peer : NULL;
 }
 void rrclient_receiver_catalog_init(void) {
 }
@@ -243,6 +245,27 @@ int main(int argc, char **argv) {
    next_request = now - 1;
    assert(receiver_directory_import_snapshot(fixture, strlen(fixture), "rrserver"));
    assert(next_request == now - 1);
+   /* Stale global data remains browseable without extending its TTL.
+    * A fresh validation of the identical payload can extend it. */
+   time_t checked = time(NULL) - 2 * DIRECTORY_INTERVAL;
+   assert(receiver_directory_import_global_snapshot(fixture, strlen(fixture), "rrserver", checked));
+   assert(next_request == now - 1);
+   checked = time(NULL) - 60;
+   assert(receiver_directory_import_global_snapshot(fixture, strlen(fixture), "rrserver", checked));
+   assert(next_request == checked + DIRECTORY_INTERVAL);
+   global_online = true;
+   assert(!receiver_directory_refresh_due());
+   assert(!receiver_directory_refresh_force(false));
+   assert(!receiver_directory_refresh_force(true));
+   assert(!job);
+   global_online = false;
+   receiver_directory_clear_server_snapshot();
+   assert(receiver_directory_find_url("http://allowed.invalid:8073/"));
+   receiver_directory_shutdown();
+   assert(receiver_directory_find_url("http://allowed.invalid:8073/"));
+   assert(next_request == checked + DIRECTORY_INTERVAL);
+   assert(!receiver_directory_import_global_snapshot("invalid", 7, "rrserver", time(NULL)));
+   assert(receiver_directory_find_url("http://allowed.invalid:8073/"));
    next_request = now + DIRECTORY_INTERVAL;
    assert(receiver_directory_find_url("http://allowed.invalid:8073/") == receiver_directory_find_url("http://allowed.invalid:8073"));
    assert(receiver_directory_find_url("http://allowed.invalid:8073/") != NULL);

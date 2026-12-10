@@ -19,7 +19,7 @@ const char *receiver_directory_source_url(void) {
 time_t now;
 static rrconn_t alpha = {.is_ws = true, .authenticated = true}, beta;
 static unsigned catalog_checks, upstream_checks, forced_checks;
-static bool due = true;
+static bool due = true, catalog_send_ok = true;
 /* Standalone core/test environment: all the receiver lifecycle and
  * request assertions below still run against receiver.connect.c itself. */
 GMainContext *rrclient_core_context(void) {
@@ -68,7 +68,7 @@ bool rrclient_receiver_catalog_request(bool force) {
    if (force) {
       forced_checks++;
    }
-   return true;
+   return catalog_send_ok;
 }
 bool receiver_directory_refresh_force(bool force) {
    upstream_checks++;
@@ -226,7 +226,16 @@ int main(void) {
    alpha.authenticated = true;
    event_emit_message(&demand);
    assert(catalog_checks == 2 && upstream_checks == 2 && forced_checks == 2);
-   puts("PASS: no startup/paint requests; explicit directory entry honors cache and cluster preference");
+   catalog_send_ok = false;
+   due = true;
+   force = 0;
+   event_emit_message(&demand);
+   assert(catalog_checks == 3 && upstream_checks == 2);
+   force = 1;
+   event_emit_message(&demand);
+   assert(catalog_checks == 4 && upstream_checks == 2);
+   catalog_send_ok = true;
+   puts("PASS: demand-driven refresh, no online HTTP fallback even when catalog requests fail");
    assert(rrclient_receiver_connect_room_ex(receiver.url, false, NULL, true));
    assert(sent && !strcmp(dict_get(sent, "msg.type", ""), "bridge"));
    assert(!strcmp(dict_get(sent, "bridge.cmd", ""), "connect"));
