@@ -14,6 +14,7 @@
 #include <math.h>
 #include <rrclient/gtk/gtk.floating-panel.h>
 #include <rrclient/memory.trend.h>
+#include <rrclient/database.h>
 
 #define RR_RESOURCE_HISTORY 120
 typedef enum {
@@ -110,8 +111,9 @@ static gboolean rr_meter_system_scale(const RRResourceMeter *meter) {
        gtk_combo_box_get_active(GTK_COMBO_BOX(meter->scale_mode)) == 1;
 }
 static void rr_meter_scale_changed(GtkComboBox *selector, gpointer unused) {
-   (void)selector;
    (void)unused;
+   rrclient_database_setting_set("ui.resource-meter.scale",
+      gtk_combo_box_get_active(selector) == 1 ? "system" : "auto");
    if (rr_resource_meter.canvas)
       gtk_widget_queue_draw(rr_resource_meter.canvas);
 }
@@ -404,7 +406,10 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    m->scale_mode = gtk_combo_box_text_new();
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "Auto (256 MiB / 1 GiB steps)");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "System (all CPU cores / physical RAM)");
-   gtk_combo_box_set_active(GTK_COMBO_BOX(m->scale_mode), 0);
+   char *saved_scale = rrclient_database_setting_get("ui.resource-meter.scale");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(m->scale_mode),
+                            !g_strcmp0(saved_scale, "system") ? 1 : 0);
+   g_free(saved_scale);
    g_signal_connect(m->scale_mode, "changed", G_CALLBACK(rr_meter_scale_changed), NULL);
    gtk_box_pack_start(GTK_BOX(scale_row), m->scale_mode, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(body), scale_row, FALSE, FALSE, 0);
