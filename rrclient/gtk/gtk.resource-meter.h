@@ -195,25 +195,27 @@ static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
       if (rr_resource_read_stat((pid_t)number, &row)) g_array_append_val(rows, row);
    }
    closedir(dir);
-   /* Resolve nested descendants, not merely children with PPID==getpid().
-    * The fixed-point walk terminates after at most descendant-depth passes. */
-   gboolean changed;
-   do {
-      changed = FALSE;
-      for (guint i = 0; i < rows->len; ++i) {
-         RRResourceProcess *p = &g_array_index(rows, RRResourceProcess, i);
-         if (p->descendant) continue;
-         gboolean parent_found = p->ppid == self.pid;
-         for (guint j = 0; !parent_found && j < rows->len; ++j) {
-            const RRResourceProcess *other = &g_array_index(rows, RRResourceProcess, j);
-            if (other->pid == p->ppid && other->descendant) parent_found = TRUE;
-         }
-         if (parent_found) {
-            p->descendant = TRUE;
-            changed = TRUE;
-         }
+   /* Index PIDs once. The old nested full-array search ran O(N^2)
+    * per pass, every second, on the GTK core context. A hash lookup keeps
+    * this walk bounded by the process count and ancestor depth. */
+   GHashTable *by_pid = g_hash_table_new(g_direct_hash, g_direct_equal);
+   for (guint i = 0; i < rows->len; i++) {
+      RRResourceProcess *p = &g_array_index(rows, RRResourceProcess, i);
+      g_hash_table_insert(by_pid, GINT_TO_POINTER(p->pid), p);
+   }
+   for (guint i = 0; i < rows->len; i++) {
+      RRResourceProcess *p = &g_array_index(rows, RRResourceProcess, i);
+      pid_t ancestor = p->ppid;
+      guint depth = 0;
+      while (ancestor > 0 && ancestor != self.pid && depth++ < rows->len) {
+         RRResourceProcess *parent = g_hash_table_lookup(
+            by_pid, GINT_TO_POINTER(ancestor));
+         if (!parent || parent->pid == parent->ppid) break;
+         ancestor = parent->ppid;
       }
-   } while (changed);
+      p->descendant = ancestor == self.pid;
+   }
+   g_hash_table_destroy(by_pid);
    for (guint i = 0; i < rows->len; ++i) {
       const RRResourceProcess *p = &g_array_index(rows, RRResourceProcess, i);
       if (!p->descendant) continue;
