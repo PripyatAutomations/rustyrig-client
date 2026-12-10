@@ -148,11 +148,19 @@ int main(int argc, char **argv) {
    rrs_value_t *own = rrs_boolean(true);
    assert(rrs_dict_put(event, "self", own));
    rrs_value_free(own);
+   /* A self-post is suppressed only while an artwork macro is being sent.
+    * Normal manually posted art can be captured by the user as usual. */
+   rrs_value_t *playing = rrs_string("outbound macro");
+   assert(rrs_dict_put(test_state, "artwork.play.body", playing));
+   rrs_value_free(playing);
    if (!rrs_vm_invoke(vm, RRSCRIPT_EVENT, "talk.msg", event)) {
       fprintf(stderr, "artwork self-message handler: %s\n", rrs_vm_error(vm));
       return 1;
    }
    assert(!rrs_value_field(test_state, "artwork.capture-capturetest.body"));
+   playing = rrs_null();
+   assert(rrs_dict_put(test_state, "artwork.play.body", playing));
+   rrs_value_free(playing);
    own = rrs_boolean(false);
    assert(rrs_dict_put(event, "self", own));
    rrs_value_free(own);
