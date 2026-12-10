@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <rrclient/gtk/gtk.floating-panel.h>
+#include <rrclient/memory.trend.h>
 
 #define RR_RESOURCE_HISTORY 120
 typedef enum {
@@ -39,11 +40,13 @@ typedef struct {
 } RRResourceProcess;
 typedef struct {
    RRFloatPanel *panel;
-   GtkWidget *canvas, *label, *capture;
+   GtkWidget *canvas, *label, *trend_label, *capture;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
    guint64 previous_ticks[RR_METER_TYPES];
    gint64 previous_at;
+   gint64 last_trend_at;
+   rr_memory_trend_t memory_trend;
 } RRResourceMeter;
 static RRResourceMeter rr_resource_meter;
 
@@ -170,6 +173,28 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
       m->previous_ticks[i] = ticks[i];
    }
    m->previous_at = now;
+   /* Every 15 seconds, retain a client-only RSS baseline across 15 minutes.
+    * Child processes may come and go; their RSS is charted but never used
+    * to infer a persistent leak in the client. */
+   if (!m->last_trend_at || now - m->last_trend_at >= 15 * G_USEC_PER_SEC) {
+      rr_memory_trend_add(&m->memory_trend, point.rss_mib[RR_METER_CLIENT]);
+      m->last_trend_at = now;
+      double growth = 0.;
+      rr_memory_trend_result_t trend = rr_memory_trend_check(&m->memory_trend, &growth);
+      char summary[180];
+      if (trend == RR_MEMORY_SUSTAINED_GROWTH) {
+         g_snprintf(summary, sizeof(summary),
+                    "Possible sustained client RSS growth: +%.1f MiB; check caches and allocations.", growth);
+      } else if (trend == RR_MEMORY_STEP) {
+         g_snprintf(summary, sizeof(summary),
+                    "Memory increased by %.1f MiB, mostly in a step (possibly cache or new buffers).", growth);
+      } else {
+         g_snprintf(summary, sizeof(summary),
+                    "Memory trend: stable or insufficient history (%u/60 samples, 15s spacing).",
+                    m->memory_trend.used);
+      }
+      gtk_label_set_text(GTK_LABEL(m->trend_label), summary);
+   }
    m->points[m->next] = point;
    m->next = (m->next + 1) % RR_RESOURCE_HISTORY;
    if (m->used < RR_RESOURCE_HISTORY) m->used++;
@@ -271,6 +296,13 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       "included within the client; child RSS can double-count shared pages.");
    gtk_label_set_xalign(GTK_LABEL(m->label), 0.);
    gtk_box_pack_start(GTK_BOX(body), m->label, FALSE, FALSE, 0);
+   m->trend_label = gtk_label_new("Memory trend: collecting 15-minute RSS baseline");
+   gtk_label_set_line_wrap(GTK_LABEL(m->trend_label), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(m->trend_label), 0.);
+   gtk_widget_set_tooltip_text(m->trend_label,
+      "Trend detects repeated RSS growth, not allocations leaked. Cache warmup and "
+      "allocator retention may grow RSS without leaking.");
+   gtk_box_pack_start(GTK_BOX(body), m->trend_label, FALSE, FALSE, 0);
    m->capture = gtk_check_button_new_with_label("Collect while visible (1 Hz)");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(m->capture), TRUE);
    gtk_box_pack_start(GTK_BOX(body), m->capture, FALSE, FALSE, 0);
@@ -296,9 +328,11 @@ static void rr_resource_meter_stop(void) {
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
    m->panel = NULL;
-   m->canvas = m->label = m->capture = NULL;
+   m->canvas = m->label = m->trend_label = m->capture = NULL;
    m->previous_at = 0;
    m->used = m->next = 0;
+   m->last_trend_at = 0;
+   memset(&m->memory_trend, 0, sizeof(m->memory_trend));
 }
 #endif /* Linux and feature enabled */
 #endif /* header */
