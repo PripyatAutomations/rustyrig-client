@@ -76,7 +76,22 @@ static void vfo_sdr_button_update(void) {
    g_free(generic);
 }
 
-/* Preserve RX frequency, mode and audio while removing TX affordances from receive-only rooms and remotely sliced SDR VFOs. */
+/* A transceiver's PTT is a persistent control, including when offline or
+ * temporarily missing TX capability. Only an actual SDR context hides it.
+ * Sensitivity is independent of visibility; the button's own state and
+ * the server's existing permission checks remain authoritative. */
+static void vfo_ptt_visibility_update(void) {
+   if (!vfo_ptt_box) {
+      return;
+   }
+   const char *room = gtk_chat_controls_room();
+   bool sdr = vfo_local_sdr || (room && rrclient_media_sdr_vfo(room, NULL, 0, NULL, NULL, NULL));
+   gtk_widget_set_visible(vfo_ptt_box, !sdr);
+   gtk_widget_set_sensitive(vfo_ptt_box, !sdr && !vfo_rx_only);
+   gtk_widget_set_tooltip_text(vfo_ptt_box, vfo_rx_only ? "TX unavailable in the selected room" : NULL);
+}
+
+/* Preserve RX frequency, mode and audio in receive-only contexts. */
 void vfo_controls_set_rx_only(bool rx_only) {
    vfo_rx_only = rx_only;
 
@@ -86,9 +101,7 @@ void vfo_controls_set_rx_only(bool rx_only) {
       /* RTL-SDR demodulators have AM/NFM, not a rig IF-width control. */
       gtk_widget_set_visible(width_combo, !sdr);
    }
-   if (vfo_ptt_box) {
-      gtk_widget_set_visible(vfo_ptt_box, !rx_only);
-   }
+   vfo_ptt_visibility_update();
 
    if (vfo_tx_power_box) {
       gtk_widget_set_visible(vfo_tx_power_box, !rx_only && !vfo_local_sdr);
@@ -106,6 +119,7 @@ void vfo_controls_set_rx_only(bool rx_only) {
 
 void vfo_controls_set_local_sdr(bool local) {
    vfo_local_sdr = local;
+   vfo_ptt_visibility_update();
 
    if (vfo_codec_box) {
       gtk_widget_set_visible(vfo_codec_box, !local);
@@ -752,6 +766,8 @@ GtkWidget *create_vfo_box(void) {
    gtk_widget_show(ptt_box);
    vfo_control_add(ptt_box, "⋮⋮ PTT");
    vfo_layout_restore();
+   vfo_ptt_visibility_update();
+   gtk_flow_box_invalidate_filter(GTK_FLOW_BOX(vfo_controls_row));
    vfo_sdr_button_update();
 
    // This will sort out tab order between previous/next widget
