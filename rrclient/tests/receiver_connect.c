@@ -18,7 +18,8 @@ const char *receiver_directory_source_url(void) {
 
 time_t now;
 static rrconn_t alpha = {.is_ws = true, .authenticated = true}, beta;
-static unsigned catalog_checks, upstream_checks;
+static unsigned catalog_checks, upstream_checks, forced_checks;
+static bool due = true;
 /* Standalone core/test environment: all the receiver lifecycle and
  * request assertions below still run against receiver.connect.c itself. */
 GMainContext *rrclient_core_context(void) {
@@ -56,14 +57,38 @@ bool receiver_directory_set_state(const char *url, const char *state, const char
    (void)reason;
    return false;
 }
+rrconn_t *rrclient_receiver_catalog_connection(void) {
+   return alpha.authenticated ? &alpha : NULL;
+}
 bool rrclient_receiver_catalog_request(bool force) {
-   assert(!force);
+   if (!rrclient_receiver_catalog_connection()) {
+      return false;
+   }
    catalog_checks++;
+   if (force) {
+      forced_checks++;
+   }
    return true;
 }
 bool receiver_directory_refresh_force(bool force) {
-   (void)force;
+   upstream_checks++;
+   if (force) {
+      forced_checks++;
+   }
+   return true;
+}
+bool receiver_directory_settings_export(const char *path, unsigned sections) {
+   (void)path;
+   (void)sections;
    return false;
+}
+bool receiver_directory_settings_import(const char *path, unsigned sections) {
+   (void)path;
+   (void)sections;
+   return false;
+}
+char *receiver_directory_display(const char *url) {
+   return g_strdup(url);
 }
 const char *receiver_directory_status(void) {
    return "";
@@ -72,11 +97,10 @@ char *receiver_directory_info(void) {
    return g_strdup("");
 }
 bool receiver_directory_refresh_due(void) {
-   return true;
+   return due;
 }
 bool receiver_directory_refresh(void) {
-   upstream_checks++;
-   return true;
+   return receiver_directory_refresh_force(false);
 }
 void rrclient_receiver_catalog_init(void) {
 }
@@ -105,6 +129,9 @@ const receiver_directory_entry_t *receiver_directory_receiver(size_t index) {
 
 bool receiver_directory_entry_accessible(const receiver_directory_entry_t *r) {
    return r && r->ext_api > 0;
+}
+bool receiver_directory_entry_can_retry(const receiver_directory_entry_t *r) {
+   return receiver_directory_entry_accessible(r);
 }
 
 const char *rrclient_selected_server(void) {
@@ -176,16 +203,30 @@ int main(void) {
    event_init();
    assert(event_domain_register("core", dispatch_immediately, NULL));
    rrclient_receiver_connect_init();
-   /* An authenticated cluster forbids implicit upstream requests. The
-    * standalone client retains a daily direct-fetch fallback. */
-   catalog_next_check = 0;
-   receiver_directory_maintenance(NULL);
+   /* Initialization and rendering are disk-only. Opening a directory
+    * requests the server first; only offline, due sources fetch directly. */
+   assert(!catalog_checks && !upstream_checks);
+   receiver_snapshot_request(NULL, NULL);
+   assert(!catalog_checks && !upstream_checks);
+   char force = 0;
+   rr_event_message_t demand = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
+   event_emit_message(&demand);
    assert(catalog_checks == 1 && upstream_checks == 0);
    alpha.authenticated = false;
-   catalog_next_check = 0;
-   receiver_directory_maintenance(NULL);
-   assert(upstream_checks == 1);
+   due = false;
+   event_emit_message(&demand);
+   assert(catalog_checks == 1 && upstream_checks == 0);
+   due = true;
+   event_emit_message(&demand);
+   assert(catalog_checks == 1 && upstream_checks == 1);
+   force = 1;
+   due = false;
+   event_emit_message(&demand);
+   assert(upstream_checks == 2 && forced_checks == 1);
    alpha.authenticated = true;
+   event_emit_message(&demand);
+   assert(catalog_checks == 2 && upstream_checks == 2 && forced_checks == 2);
+   puts("PASS: no startup/paint requests; explicit directory entry honors cache and cluster preference");
    assert(rrclient_receiver_connect_room_ex(receiver.url, false, NULL, true));
    assert(sent && !strcmp(dict_get(sent, "msg.type", ""), "bridge"));
    assert(!strcmp(dict_get(sent, "bridge.cmd", ""), "connect"));
