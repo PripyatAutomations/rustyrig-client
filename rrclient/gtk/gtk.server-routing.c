@@ -736,6 +736,8 @@ static void audio_marquee_end(void);
 static gboolean audio_panning;
 static double audio_push_threshold = 28.;
 static guint audio_obstacle_mode = 2;
+static gboolean audio_dock_enabled = TRUE;
+static double audio_dock_capture = 18., audio_dock_release = 96., audio_dock_speed = 900.;
 static gboolean server_rackbay_view;
 static gboolean audio_edge_scroll_enabled = TRUE;
 static rrui_patch_view_t audio_patch_view;
@@ -6534,7 +6536,25 @@ static void audio_sdr_block_menu(GdkEventButton *event, guint node) {
 }
 /* Both patchbays use the same saved obstacle policy. Read at the
  * beginning of each gesture so changes in Routing take effect here too. */
+static double audio_docking_value(const char *key, double fallback, double minimum, double maximum) {
+   char *text = rrclient_database_setting_get(key);
+   if (!text) return fallback;
+   char *end = NULL;
+   double value = g_ascii_strtod(text, &end);
+   gboolean valid = end != text && !*end && isfinite(value);
+   g_free(text);
+   return valid ? CLAMP(value, minimum, maximum) : fallback;
+}
+static void audio_docking_settings_load(void) {
+   char *enabled = rrclient_database_setting_get("ui.patchbay.docking.enabled");
+   audio_dock_enabled = !enabled || (strcmp(enabled, "false") && strcmp(enabled, "0"));
+   g_free(enabled);
+   audio_dock_capture = audio_docking_value("ui.patchbay.docking.capture-px", 18., 4., 64.);
+   audio_dock_release = audio_docking_value("ui.patchbay.docking.release-px", 96., 32., 256.);
+   audio_dock_speed = audio_docking_value("ui.patchbay.docking.release-speed", 900., 200., 2000.);
+}
 static void audio_obstacle_settings_load(void) {
+   audio_docking_settings_load();
    char *mode = rrclient_database_setting_get("ui.patchbay.panning.obstacle-mode");
    audio_obstacle_mode = !mode || !strcmp(mode, "hybrid") ? 2 : !strcmp(mode, "glide") ? 0 : 1;
    g_free(mode);
@@ -7498,6 +7518,15 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
          }
          audio_group_controller = rrui_patch_group_begin(initial, count, index,
              old_x + audio_drag_offset_x, old_y + audio_drag_offset_y);
+         if (audio_group_controller && audio_dock_enabled) {
+            uint32_t *owners = g_new0(uint32_t, count);
+            for (guint n = 0; n < count; n++) {
+               owners[n] = rig_visual_owner(graph, n);
+            }
+            (void)rrui_patch_group_set_owners(audio_group_controller, owners,
+                                               count, audio_dock_capture, audio_zoom);
+            g_free(owners);
+         }
          g_free(initial);
       }
       if (audio_group_controller) {
@@ -7513,7 +7542,11 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
             .push_threshold=audio_push_threshold,
             .hybrid_delay_us=500 * G_TIME_SPAN_MILLISECOND,
             .jump_over=(event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0,
-            .jump_speed_px_s=900.
+            .jump_speed_px_s=900.,
+            .dock_enabled=audio_dock_enabled,
+            .dock_capture_px=audio_dock_capture,
+            .dock_release_px=audio_dock_release,
+            .dock_release_speed_px_s=audio_dock_speed
          };
          if (!rrui_patch_group_motion(audio_group_controller,x,y,
                  (event->state&GDK_SHIFT_MASK)!=0,
@@ -8082,6 +8115,21 @@ static void server_push_resistance_changed(GtkSpinButton *spin, gpointer unused)
    char value[24];
    g_snprintf(value, sizeof(value), "%.0f", audio_push_threshold);
    rrclient_database_setting_set("ui.patchbay.panning.push-threshold", value);
+}
+static void server_docking_changed(GtkWidget *widget, gpointer unused) {
+   (void)unused;
+   const char *key = g_object_get_data(G_OBJECT(widget), "rr-dock-key");
+   if (!key) return;
+   char value[40];
+   if (GTK_IS_TOGGLE_BUTTON(widget)) {
+      g_strlcpy(value, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "true" : "false", sizeof(value));
+   } else if (GTK_IS_SPIN_BUTTON(widget)) {
+      g_snprintf(value, sizeof(value), "%.0f", gtk_spin_button_get_value(GTK_SPIN_BUTTON(widget)));
+   } else {
+      return;
+   }
+   rrclient_database_setting_set(key, value);
+   audio_docking_settings_load();
 }
 static void server_edge_scroll_toggled(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
@@ -9639,6 +9687,19 @@ GtkWidget *gtk_server_routing_page(void) {
       G_CALLBACK(audio_snap_toggled),
       G_CALLBACK(server_obstacle_mode_changed),
       G_CALLBACK(server_push_resistance_changed),NULL);
+   rrui_gtk_patch_docking_controls_t docking = rrui_gtk_patch_docking_settings(
+      settings_body, audio_dock_enabled, audio_dock_capture,
+      audio_dock_release, audio_dock_speed, NULL, NULL);
+   GtkWidget *widgets[] = {docking.enabled, docking.capture, docking.release, docking.speed};
+   static const char *const keys[] = {
+      "ui.patchbay.docking.enabled", "ui.patchbay.docking.capture-px",
+      "ui.patchbay.docking.release-px", "ui.patchbay.docking.release-speed"
+   };
+   for (unsigned i = 0; i < G_N_ELEMENTS(widgets); i++) {
+      g_object_set_data(G_OBJECT(widgets[i]), "rr-dock-key", (gpointer)keys[i]);
+      g_signal_connect(widgets[i], i ? "value-changed" : "toggled",
+                       G_CALLBACK(server_docking_changed), NULL);
+   }
    char *place_saved = rrclient_database_setting_get(SERVER_AUTO_PLACE_KEY);
    server_auto_place_enabled = !place_saved || g_ascii_strcasecmp(place_saved, "false");
    g_free(place_saved);
