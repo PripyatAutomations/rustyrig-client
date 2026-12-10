@@ -73,6 +73,8 @@ jobs:
           bash rrclient/tests/test_audio_routes.sh
           bash rrclient/tests/test_status_line.sh
           bash rrclient/tests/test_soundboard_mix.sh
+          bash rrclient/tests/test_receiver_directory.sh
+          bash rrclient/tests/test_script_lifecycle.sh
       - name: Verify GTK renderer linkage
         run: |
           set -eu
