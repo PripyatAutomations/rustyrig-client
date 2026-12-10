@@ -12,7 +12,8 @@
 
 typedef struct {
    int16_t pcm[RR_AF_FFT_N];
-   unsigned head, count;
+   unsigned head, count, rate, channels;
+   guint64 generation;
    float spectrum[RR_AF_BINS];
    bool ready;
    gint64 last_pcm_us;
@@ -23,6 +24,7 @@ static GHashTable *af_streams;
 static gint af_listeners;
 static gint af_stopping;
 static GThread *af_worker;
+static guint64 af_generation; /* protected by af_lock */
 
 /* Static analysis coefficients do not depend on incoming PCM. Computing trig functions for every FFT bin was unnecessarily expensive with several remote/local
  * RX streams open simultaneously. */
@@ -126,6 +128,7 @@ static gpointer analyze(gpointer unused) {
             int16_t pcm[RR_AF_FFT_N];
             float bins[RR_AF_BINS];
             bool present = false;
+            guint64 generation = 0;
             g_mutex_lock(&af_lock);
             af_stream_t *stream = af_streams ? g_hash_table_lookup(af_streams, name) : NULL;
 
@@ -134,6 +137,7 @@ static gpointer analyze(gpointer unused) {
                   pcm[n] = stream->pcm[(stream->head + n) % RR_AF_FFT_N];
                }
 
+               generation = stream->generation;
                present = true;
             }
             g_mutex_unlock(&af_lock);
@@ -145,7 +149,7 @@ static gpointer analyze(gpointer unused) {
             g_mutex_lock(&af_lock);
             stream = af_streams ? g_hash_table_lookup(af_streams, name) : NULL;
 
-            if (stream) {
+            if (stream && stream->generation == generation) {
                memcpy(stream->spectrum, bins, sizeof(bins));
                stream->ready = true;
             }
@@ -186,6 +190,13 @@ void rr_af_spectrum_listen(bool enabled) {
 }
 
 void rr_af_spectrum_push(const char *name, const int16_t *pcm, size_t frames) {
+   rr_af_spectrum_push_rate(name, pcm, frames, RR_AF_SAMPLE_RATE, 1);
+}
+void rr_af_spectrum_push_rate(const char *name, const int16_t *pcm, size_t frames, unsigned rate, unsigned channels) {
+   if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2) ||
+       frames > SIZE_MAX / channels) {
+      return;
+   }
    if (g_atomic_int_get(&af_listeners) <= 0 || g_atomic_int_get(&af_stopping) || !name || !*name || !pcm || !frames) {
       return;
    }
@@ -205,13 +216,20 @@ void rr_af_spectrum_push(const char *name, const int16_t *pcm, size_t frames) {
       g_hash_table_insert(af_streams, g_strdup(name), stream);
    }
 
+   if (stream->rate != rate || stream->channels != channels) {
+      stream->rate = rate;
+      stream->channels = channels;
+      stream->head = stream->count = 0;
+      stream->ready = false;
+      stream->generation = ++af_generation;
+   }
    if (frames > RR_AF_FFT_N) {
-      pcm += frames - RR_AF_FFT_N;
+      pcm += (frames - RR_AF_FFT_N) * channels;
       frames = RR_AF_FFT_N;
    }
 
    for (size_t i = 0; i < frames; i++) {
-      stream->pcm[stream->head] = pcm[i];
+      stream->pcm[stream->head] = channels == 2 ? (int16_t)(((int32_t)pcm[2*i] + pcm[2*i+1])/2) : pcm[i];
       stream->head = (stream->head + 1) % RR_AF_FFT_N;
 
       if (stream->count < RR_AF_FFT_N) {
@@ -224,6 +242,9 @@ void rr_af_spectrum_push(const char *name, const int16_t *pcm, size_t frames) {
 }
 
 bool rr_af_spectrum_read(const char *name, float bins[RR_AF_BINS]) {
+   return rr_af_spectrum_read_rate(name, bins, NULL);
+}
+bool rr_af_spectrum_read_rate(const char *name, float bins[RR_AF_BINS], unsigned *rate) {
    if (!name || !bins) {
       return false;
    }
@@ -231,6 +252,9 @@ bool rr_af_spectrum_read(const char *name, float bins[RR_AF_BINS]) {
    af_stream_t *stream = af_streams ? g_hash_table_lookup(af_streams, name) : NULL;
    bool ready = stream && stream->ready && g_get_monotonic_time() - stream->last_pcm_us <= G_USEC_PER_SEC;
 
+   if (rate) {
+      *rate = stream ? stream->rate : 0;
+   }
    if (ready) {
       memcpy(bins, stream->spectrum, sizeof(stream->spectrum));
    }

@@ -6496,7 +6496,7 @@ static void audio_af_spectrum_request(const rr_event_message_t *message, void *u
    if (!memchr(req.server, 0, sizeof(req.server)) || !memchr(req.room, 0, sizeof(req.room))) {
       return;
    }
-   rrclient_af_spectrum_result_t result = {.request_id = req.request_id, .max_hz = RR_AF_MAX_HZ};
+   rrclient_af_spectrum_result_t result = {.request_id = req.request_id, .max_hz = RR_AF_MAX_HZ, .fft_rate_hz = RR_AF_SAMPLE_RATE};
 
    /* Resolve source capabilities on the core thread (where the RX route and local SDR native clock are owned), not in the GTK redraw path. */
    if (req.source == 'S') {
@@ -6520,7 +6520,10 @@ static void audio_af_spectrum_request(const rr_event_message_t *message, void *u
       if (memchr(req.stream, 0, sizeof(req.stream)) &&
           sscanf(req.stream, "proc.utility.%u%c", &slot, &tail) == 1 &&
           rr_audio_utility_get(slot, &view) && view.kind == RR_UTILITY_AF_VIEW && view.source_a[0])
-         result.ready = rr_af_spectrum_read(req.stream, result.bins);
+         result.ready = rr_af_spectrum_read_rate(req.stream, result.bins, &result.fft_rate_hz);
+      if (result.fft_rate_hz) {
+         result.max_hz = result.fft_rate_hz / 2;
+      }
    } else if (req.source == 'L' || req.source == 'R' || req.source == 'M' || req.source == 'A') {
       if (req.source == 'A') {
          bool l = rr_af_spectrum_read("output:left", result.left);

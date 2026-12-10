@@ -264,7 +264,7 @@ typedef struct {
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
    unsigned zoom, palette_index, style;
-   uint32_t max_hz; /* source's real Nyquist, independent of the 16 kHz FFT */
+   uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
    double pan_hz, drag_start_x, drag_start_pan;
    bool dragging, drag_moved;
    float rows[HISTORY][RR_AF_BINS];
@@ -423,7 +423,8 @@ static bool af_in_modem_mode(void) {
 
 /* The FFT is always 0..8 kHz. The display instead uses the selected source's true upstream Nyquist, and zoom/panning remain within it. */
 static unsigned af_limit(const spectrum_panel_t *p) {
-   return p->max_hz && p->max_hz <= RR_AF_MAX_HZ ? p->max_hz : RR_AF_MAX_HZ;
+   unsigned nyquist = p->fft_rate_hz ? p->fft_rate_hz / 2 : RR_AF_MAX_HZ;
+   return p->max_hz && p->max_hz <= nyquist ? p->max_hz : nyquist;
 }
 
 static void af_view_bounds(const spectrum_panel_t *p, double *low, double *high) {
@@ -441,7 +442,8 @@ static unsigned af_source_bin(const spectrum_panel_t *p, unsigned x_bin) {
    af_view_bounds(p, &low, &high);
    double hz = low + (high - low) * x_bin / (RR_AF_BINS - 1.);
 
-   return (unsigned)CLAMP(round(hz * (RR_AF_BINS - 1.) / RR_AF_MAX_HZ), 0., RR_AF_BINS - 1.);
+   const double nyquist = p->fft_rate_hz ? p->fft_rate_hz / 2. : RR_AF_MAX_HZ;
+   return (unsigned)CLAMP(round(hz * (RR_AF_BINS - 1.) / nyquist), 0., RR_AF_BINS - 1.);
 }
 
 static double af_hz_to_x(const spectrum_panel_t *p, unsigned hz, int width) {
@@ -521,7 +523,7 @@ static gboolean af_release(GtkWidget *widget, GdkEventButton *event, gpointer da
 }
 
 static void af_offset_update(spectrum_panel_t *p, bool tx, unsigned hz) {
-   hz = MIN(hz, RR_AF_MAX_HZ);
+   hz = MIN(hz, af_limit(p));
    GtkWidget *spin = tx ? p->modem_tx_spin : p->modem_rx_spin;
    unsigned *current = tx ? &p->modem_tx_hz : &p->modem_rx_hz;
 
@@ -804,9 +806,11 @@ static void af_result_event(const rr_event_message_t *message, void *data) {
    if (spectrum_profile_enabled()) {
       spectrum_af_received++;
    }
-   unsigned max_hz = result->max_hz && result->max_hz <= RR_AF_MAX_HZ ? result->max_hz : RR_AF_MAX_HZ;
+   unsigned rate = result->fft_rate_hz ? result->fft_rate_hz : RR_AF_SAMPLE_RATE;
+   unsigned max_hz = result->max_hz && result->max_hz <= rate / 2 ? result->max_hz : rate / 2;
 
-   if (max_hz != af_limit(p)) {
+   if (max_hz != af_limit(p) || rate != p->fft_rate_hz) {
+      p->fft_rate_hz = rate;
       p->max_hz = max_hz;
       p->pan_hz = 0.;
       p->head = p->count = 0; /* no mixed frequency axes in history */
@@ -961,6 +965,7 @@ static void source_changed(GtkComboBox *combo, gpointer data) {
       return;
    }
    p->source_mode = next;
+   p->fft_rate_hz = RR_AF_SAMPLE_RATE;
    p->max_hz = RR_AF_MAX_HZ; /* replaced by next core spectrum reply */
    p->pan_hz = 0.;
    p->source_id[0] = 0;
@@ -1171,6 +1176,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    g_object_set_data_full(G_OBJECT(overlay), "rr-spectrum", p, destroy_panel);
    p->source_mode = 'M';
    p->zoom = 2; /* Default to the most useful lower 0..Nyquist/2 range. */
+   p->fft_rate_hz = RR_AF_SAMPLE_RATE;
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
    p->palette_index = waterfall_pref("waterfall.af.palette", 0, G_N_ELEMENTS(palettes) - 1);

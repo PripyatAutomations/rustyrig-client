@@ -62,6 +62,15 @@ int main(void) {
    assert(strongest(bins) == 1664);
    assert(await_spectrum("tone-1006", bins));
    assert(strongest(bins) >= 257 && strongest(bins) <= 258);
+   int16_t wide[RR_AF_FFT_N];
+   for (unsigned i = 0; i < RR_AF_FFT_N; i++) {
+      wide[i] = (int16_t)(14000.0 * sin(2.0 * G_PI * 12000.0 * i / 48000.0));
+   }
+   rr_af_spectrum_push_rate("tone-1000", wide, RR_AF_FFT_N, 48000, 1);
+   unsigned rate = 0;
+   assert(await_spectrum("tone-1000", bins));
+   assert(rr_af_spectrum_read_rate("tone-1000", bins, &rate) && rate == 48000);
+   assert(strongest(bins) == 1024);
    rr_af_spectrum_forget("tone-1000");
    assert(!rr_af_spectrum_read("tone-1000", bins));
    rr_af_spectrum_listen(false);

@@ -20,6 +20,8 @@ static inline uint32_t rr_af_source_nyquist(uint32_t source_rate_hz) {
 
 void rr_af_spectrum_listen(bool enabled);
 void rr_af_spectrum_push(const char *stream, const int16_t *pcm, size_t frames);
+void rr_af_spectrum_push_rate(const char *stream, const int16_t *pcm, size_t frames, unsigned rate, unsigned channels);
+bool rr_af_spectrum_read_rate(const char *stream, float bins[RR_AF_BINS], unsigned *rate);
 bool rr_af_spectrum_read(const char *stream, float bins[RR_AF_BINS]);
 void rr_af_spectrum_shutdown(void);
 void rr_af_spectrum_forget(const char *stream);
