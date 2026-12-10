@@ -44,6 +44,9 @@ static void local_bridge_request(const rr_event_message_t *message, void *unused
 /* Browser-only fixture: remote connections and local bridge operations are
  * absent; the directory parser, filtering and persistence remain real. */
 GtkWidget *main_window, *main_notebook;
+rrconn_t *rrclient_receiver_catalog_connection(void) {
+   return NULL;
+}
 void rrclient_receiver_catalog_init(void) {
 }
 void rrclient_receiver_catalog_shutdown(void) {

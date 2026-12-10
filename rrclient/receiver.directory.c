@@ -73,6 +73,12 @@ static bool force_openwebrx_next, force_openwebrx_after_kiwi;
 static bool force_spyserver_next, force_spyserver_after_kiwi;
 static bool force_fmdx_next, force_ubersdr_next, force_sdrlist_next, force_sdrx_next;
 
+static void clear_refresh_queue(void) {
+   force_openwebrx_next = force_openwebrx_after_kiwi = false;
+   force_spyserver_next = force_spyserver_after_kiwi = false;
+   force_fmdx_next = force_ubersdr_next = force_sdrlist_next = force_sdrx_next = false;
+}
+
 static void changed(void) {
    /* Log source status transitions at the model layer too: TUI users and
     * headless bug reports must not depend on an open GTK Directory tab. */
@@ -2540,8 +2546,21 @@ static void job_free(void) {
 static gboolean finish(gpointer unused) {
    (void)unused;
 
+   /* A connection can become available during an offline refresh.
+    * Discard its result and stop the remaining queued upstream checks. */
+   if (rrclient_receiver_catalog_connection()) {
+      g_atomic_int_set(&job->cancel, 1);
+   }
    if (!g_atomic_int_get(&job->done)) {
       return G_SOURCE_CONTINUE;
+   }
+   if (g_atomic_int_get(&job->cancel)) {
+      job_free();
+      completion_source = 0;
+      clear_refresh_queue();
+      g_snprintf(status_text, sizeof(status_text), "Using global catalog; retaining %u cached receivers.", receivers->len);
+      changed();
+      return G_SOURCE_REMOVE;
    }
    bool fetch_ok = job->parsed != NULL || (!strcmp(job->provider, "kiwi") && job->result == CURLE_OK && job->status == 304 && payload);
    Log(fetch_ok ? LOG_INFO : LOG_WARN, "receiver.directory",
@@ -2605,6 +2624,8 @@ static gboolean finish(gpointer unused) {
          directory_invalidate_published();
          g_free(payload);
          payload = g_strndup(job->body->str, job->body->len);
+         g_free(source);
+         source = g_strdup(job->url);
          g_free(etag);
          etag = g_strdup(job->response_etag);
          g_free(modified);
@@ -2659,6 +2680,14 @@ static gboolean finish(gpointer unused) {
 
 bool receiver_directory_refresh_force(bool force) {
    ensure();
+
+   if (rrclient_receiver_catalog_connection()) {
+      clear_refresh_queue();
+      if (job) {
+         g_atomic_int_set(&job->cancel, 1);
+      }
+      return false;
+   }
 
    if (job) {
       if (force) Log(LOG_INFO, "receiver.directory", "Directory refresh skipped: provider=%s already fetching", job->provider);
@@ -2857,14 +2886,8 @@ bool receiver_directory_refresh_force(bool force) {
          return false;
       }
    } else {
-      if (g_strcmp0(source, url)) {
-         directory_invalidate_published();
-         g_clear_pointer(&payload, g_free);
-         g_clear_pointer(&etag, g_free);
-         g_clear_pointer(&modified, g_free);
-      }
-      g_free(source);
-      source = g_strdup(url);
+      /* Preserve last successful payload and its origin until a new
+       * mirror response is accepted. The attempt deadline is independent. */
       next_request = current + DIRECTORY_INTERVAL;
       cache_write();
    }
@@ -2882,7 +2905,7 @@ bool receiver_directory_refresh_force(bool force) {
 /* Check persisted provider deadlines on explicit directory entry. This is disk-only and does not start network requests. */
 bool receiver_directory_refresh_due(void) {
    ensure();
-   if (job) {
+   if (job || rrclient_receiver_catalog_connection()) {
       return false;
    }
    g_autofree char *kiwi_url = kiwi_directory_url();
@@ -2910,16 +2933,14 @@ void receiver_directory_clear_server_snapshot(void) {
    ensure();
 
    /* A disconnected rrserver does not invalidate its last verified catalog. Keep the disk cache and the in-memory directory for standalone operation. */
-   if (source && !strcmp(source, "rrserver")) {
-      g_snprintf(status_text, sizeof(status_text), "Offline: showing %u cached receivers from the last server catalog.", receivers ? receivers->len : 0);
-      changed();
-   }
+   g_snprintf(status_text, sizeof(status_text), "Offline: showing %u cached receivers. Global snapshots retained.", receivers ? receivers->len : 0);
+   changed();
 }
 
-bool receiver_directory_import_snapshot(const char *data, size_t length, const char *origin) {
+static bool import_snapshot(const char *data, size_t length, const char *origin, bool global, time_t fetched) {
    ensure();
 
-   if (job || !data || !length || length > DIRECTORY_MAX_BODY) {
+   if ((!global && job) || !data || !length || length > DIRECTORY_MAX_BODY) {
       return false;
    }
    GPtrArray *list = parse(data, length);
@@ -2927,6 +2948,15 @@ bool receiver_directory_import_snapshot(const char *data, size_t length, const c
    if (!list) {
       return false;
    }
+   /* A verified global result supersedes an in-flight direct request. The
+    * HTTP worker owns its buffers until finish() observes cancellation. */
+   if (global && job) {
+      g_atomic_int_set(&job->cancel, 1);
+      clear_refresh_queue();
+   }
+   time_t current = time(NULL);
+   time_t checked = global ? (fetched > 0 && fetched <= current ? fetched : 0) : current;
+   time_t fresh_until = checked ? checked + DIRECTORY_INTERVAL : 0;
    dict *meta = json2dict(data);
    const char *provider = meta ? dict_get(meta, "provider", "kiwi") : "kiwi";
    bool secondary = !strcmp(provider, "openwebrx") || !strcmp(provider, "spyserver") ||
@@ -2951,8 +2981,31 @@ bool receiver_directory_import_snapshot(const char *data, size_t length, const c
          !strcmp(provider, "rbkiwi") ? rr_directory_source_url("rbkiwi", "https://www.receiverbook.de/map?type=kiwisdr") :
          g_strdup("https://www.receiverbook.de/map?type=openwebrx");
       if (feed && *feed && directory_url_allowed(feed)) {
-         provider_record_attempt(provider, feed, time(NULL) + DIRECTORY_INTERVAL);
-         provider_record_success(provider, feed, data, length);
+         if (global) {
+            /* Import the server's actual HTTP validation time, not the
+             * time the operator opened this directory. Keep local backoff. */
+            sqlite3_stmt *stmt = NULL;
+            if (cache_db && sqlite3_prepare_v2(cache_db,
+                  "INSERT INTO directory_provider_cache(provider,source,next_request,last_attempt,last_success,payload)"
+                  " VALUES(?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET "
+                  "source=excluded.source,next_request=MAX(directory_provider_cache.next_request,excluded.next_request),"
+                  "last_success=excluded.last_success,payload=excluded.payload",
+                  -1, &stmt, NULL) == SQLITE_OK) {
+               sqlite3_bind_text(stmt, 1, provider, -1, SQLITE_TRANSIENT);
+               sqlite3_bind_text(stmt, 2, feed, -1, SQLITE_TRANSIENT);
+               sqlite3_bind_int64(stmt, 3, fresh_until);
+               sqlite3_bind_int64(stmt, 4, checked);
+               sqlite3_bind_int64(stmt, 5, checked);
+               sqlite3_bind_text(stmt, 6, data, (int)length, SQLITE_TRANSIENT);
+               if (sqlite3_step(stmt) != SQLITE_DONE) {
+                  Log(LOG_WARN, "receiver.directory", "Cannot persist global %s snapshot metadata", provider);
+               }
+            }
+            sqlite3_finalize(stmt);
+         } else {
+            provider_record_attempt(provider, feed, fresh_until);
+            provider_record_success(provider, feed, data, length);
+         }
       }
       g_snprintf(status_text, sizeof(status_text), "Imported %s provider: %u receivers cached.", provider, receivers->len);
       dict_free(meta);
@@ -2968,6 +3021,10 @@ bool receiver_directory_import_snapshot(const char *data, size_t length, const c
 
    if (unchanged) {
       g_ptr_array_free(list, TRUE);
+      if (global && fresh_until > next_request) {
+         next_request = fresh_until;
+         cache_write();
+      }
       g_snprintf(status_text, sizeof(status_text), "Server catalog unchanged: %u cached receivers. Next mirror check retained.", receivers->len);
       changed();
 
@@ -2982,7 +3039,7 @@ bool receiver_directory_import_snapshot(const char *data, size_t length, const c
    source = g_strdup(origin ? origin : "server");
    g_clear_pointer(&etag, g_free);
    g_clear_pointer(&modified, g_free);
-   next_request = time(NULL) + DIRECTORY_INTERVAL;
+   next_request = global ? MAX(next_request, fresh_until) : fresh_until;
    merge_records("kiwi");
    restore_states();
    cache_write();
@@ -2990,6 +3047,14 @@ bool receiver_directory_import_snapshot(const char *data, size_t length, const c
    changed();
 
    return true;
+}
+
+bool receiver_directory_import_snapshot(const char *data, size_t length, const char *origin) {
+   return import_snapshot(data, length, origin, false, 0);
+}
+
+bool receiver_directory_import_global_snapshot(const char *data, size_t length, const char *origin, time_t fetched) {
+   return import_snapshot(data, length, origin, true, fetched);
 }
 
 /* Portable, selective settings bundle. Never copies SQLite pages, credentials
@@ -3300,8 +3365,7 @@ void receiver_directory_shutdown(void) {
       preferences_db = NULL;
    }
    next_request = 0;
-   force_openwebrx_after_kiwi = false;
-   force_openwebrx_next = false;
+   clear_refresh_queue();
    initialized = false;
 }
 

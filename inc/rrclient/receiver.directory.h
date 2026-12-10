@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 #include <librustyaxe/dict.h>
 typedef struct {
    const char *driver; // First provider: kiwi. Other receiver types use their own policy.
@@ -51,6 +52,8 @@ bool receiver_directory_refresh_force(bool force);
 bool receiver_directory_import(const char *path);
 /* Validated server snapshot, applied atomically to the client SQLite cache. */
 bool receiver_directory_import_snapshot(const char *data, size_t length, const char *origin);
+/* Verified global snapshot; fetched is the server's last successful upstream check. */
+bool receiver_directory_import_global_snapshot(const char *data, size_t length, const char *origin, time_t fetched);
 void receiver_directory_clear_server_snapshot(void);
 void receiver_directory_queue_learn(const char *url, dict *fields);
 /* Manual receivers are kept separate from refreshed public catalog entries.

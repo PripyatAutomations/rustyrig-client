@@ -15,6 +15,9 @@ GMainContext *rrclient_core_context(void) {
 }
 
 /* Remote catalog requests are outside this directory parser fixture. */
+rrconn_t *rrclient_receiver_catalog_connection(void) {
+   return NULL;
+}
 void rrclient_receiver_catalog_init(void) {
 }
 

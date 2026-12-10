@@ -31,7 +31,8 @@ bool ws_send_dict(rrconn_t *from, rrconn_t *to, dict *message, int opcode) {
    return true;
 }
 
-bool receiver_directory_import_snapshot(const char *data, size_t length, const char *origin) {
+bool receiver_directory_import_global_snapshot(const char *data, size_t length, const char *origin, time_t fetched) {
+   (void)fetched;
    (void)data;
    (void)length;
    (void)origin;

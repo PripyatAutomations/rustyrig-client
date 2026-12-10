@@ -792,22 +792,15 @@ static void receiver_refresh_request(const rr_event_message_t *message, void *un
       return;
    }
 
-   /* Opening the directory requests the cluster catalog, or checks due
-    * standalone feeds when offline. Only an explicit update bypasses TTLs.
-    * No automatic network timer runs when the directory has not been opened. */
-   if (force) {
-      Log(LOG_INFO, "receiver.directory", "Directory update requested by UI");
-      if (!rrclient_receiver_catalog_request(true)) {
-         Log(LOG_INFO, "receiver.directory", "No authenticated catalog server; refreshing standalone sources");
-         receiver_directory_refresh_force(true);
+   /* An authenticated cluster is authoritative even when its catalog
+    * request fails. Never fall back to upstream HTTP while online. */
+   if (rrclient_receiver_catalog_connection()) {
+      if (!rrclient_receiver_catalog_request(force != 0)) {
+         Log(LOG_WARN, "receiver.directory", "Global catalog unavailable; retaining locally cached receivers");
       }
-   } else if (!rrclient_receiver_catalog_request(false)) {
-      if (receiver_directory_refresh_due()) {
-         Log(LOG_INFO, "receiver.directory", "Offline directory opened: checking due standalone providers");
-         receiver_directory_refresh_force(false);
-      } else {
-         Log(LOG_INFO, "receiver.directory", "Offline directory opened: all enabled sources cached, deferred or currently fetching");
-      }
+   } else if (force || receiver_directory_refresh_due()) {
+      Log(LOG_INFO, "receiver.directory", "Offline directory opened: checking standalone providers");
+      receiver_directory_refresh_force(force != 0);
    }
    receiver_snapshot_request(NULL, NULL);
 }

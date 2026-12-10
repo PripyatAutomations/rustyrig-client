@@ -24,12 +24,14 @@ typedef struct {
    guint retry;
    bool awaiting_status;
    guint64 generation;
+   time_t fetched;
    GString *body;
 } catalog_download_t;
 typedef struct {
    GPtrArray *chunks; /* owned by worker; immutable GBytes */
    guint total;
    guint64 generation;
+   time_t fetched;
    char digest[65];
    GMainContext *context;
 } catalog_job_t;
@@ -39,12 +41,13 @@ typedef struct {
    bool verified;
    guint total;
    guint64 generation;
+   time_t fetched;
    GMainContext *context;
 } catalog_result_t;
 static gboolean catalog_apply(gpointer data) {
    catalog_result_t *r = data;
 
-   if (r->verified && receiver_directory_import_snapshot(r->body, r->len, "rrserver")) {
+   if (r->verified && receiver_directory_import_global_snapshot(r->body, r->len, "rrserver", r->fetched)) {
       Log(LOG_INFO, "receiver.directory", "Applied %u verified chunks of server SDR catalog (generation %llu)", r->total, (unsigned long long)r->generation);
    } else {
       Log(LOG_WARN, "receiver.directory", "Rejected incomplete or invalid server directory digest");
@@ -80,6 +83,7 @@ static gpointer catalog_verify_worker(gpointer data) {
    result->body = g_string_free(body, FALSE);
    result->total = job->total;
    result->generation = job->generation;
+   result->fetched = job->fetched;
    result->context = job->context;
    g_main_context_invoke(job->context, catalog_apply, result);
    g_free(sum);
@@ -259,6 +263,9 @@ static void received(const char *event, const char *data, rrconn_t *connection, 
       /* Preserve the distinction between the server's revalidation time and the timestamp published by the upstream directory provider. */
       time_t age = (time_t)dict_get_llong(d, "directory.published-age", 0);
       time_t checked = (time_t)dict_get_llong(d, "directory.fetched", 0);
+      if (!transfer.total) {
+         transfer.fetched = checked;
+      }
       time_t last_attempt = (time_t)dict_get_llong(d, "directory.last-attempt", 0);
 
       if (age > 6 * 3600) {
@@ -363,6 +370,7 @@ static void received(const char *event, const char *data, rrconn_t *connection, 
          transfer.chunks = NULL;
          job->total = transfer.total;
          job->generation = transfer.generation;
+         job->fetched = transfer.fetched;
          snprintf(job->digest, sizeof(job->digest), "%s", transfer.digest);
          job->context = g_main_context_ref(g_main_context_default());
          reset();

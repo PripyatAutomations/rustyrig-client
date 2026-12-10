@@ -22,6 +22,7 @@ typedef struct {
    GPtrArray *chunks;
    guint total, received, page, retries, timer, serial;
    guint64 generation;
+   time_t fetched;
    bool awaiting_status;
    char token[65], digest[65];
 } Catalog;
@@ -32,6 +33,7 @@ typedef struct {
    GPtrArray *chunks;
    guint total;
    guint64 generation;
+   time_t fetched;
    char digest[65], provider[16];
    GMainContext *context;
 } VerifyJob;
@@ -40,6 +42,7 @@ typedef struct {
    size_t len;
    guint total;
    guint64 generation;
+   time_t fetched;
    char provider[16];
    bool verified;
 } VerifyResult;
@@ -51,11 +54,11 @@ static void reset(Catalog *c) {
    c->chunks=NULL;
    c->connection=NULL;c->total=0;c->received=0;c->page=0;c->retries=0;
    c->digest[0]=0;c->token[0]=0;c->generation=0;
-   c->awaiting_status=false;
+   c->awaiting_status=false;c->fetched=0;
 }
 static gboolean apply(gpointer data) {
    VerifyResult *r=data;
-   if (r->verified && receiver_directory_import_snapshot(r->body,r->len,r->provider))
+   if (r->verified && receiver_directory_import_global_snapshot(r->body,r->len,r->provider,r->fetched))
       Log(LOG_INFO,"receiver.directory","Applied verified shared %s SDR catalog (%u chunks, generation %llu)",
           r->provider,r->total,(unsigned long long)r->generation);
    else Log(LOG_WARN,"receiver.directory","Rejected incomplete or invalid shared %s SDR catalog",r->provider);
@@ -80,6 +83,7 @@ static gpointer verify(gpointer data) {
    result->len=strlen(result->body);
    result->total=job->total;
    result->generation=job->generation;
+   result->fetched=job->fetched;
    g_strlcpy(result->provider,job->provider,sizeof(result->provider));
    /* Do not let g_main_context_invoke() run apply() immediately on the
     * verification worker if it happens to acquire an idle core context.
@@ -165,6 +169,7 @@ static void received(const char *event,const char *data,rrconn_t *conn,void *unu
       const char *hash=dict_get(d,"directory.digest","");
       const gboolean cached=strlen(hash)==64;
       const gboolean fetching=dict_get_bool(d,"directory.fetching",false);
+      if (!c->total) c->fetched=(time_t)dict_get_llong(d,"directory.fetched",0);
       Log(cached ? LOG_INFO : LOG_WARN,"receiver.catalog",
           "Cluster provider=%s cached=%s fetching=%s generation=%llu last_http=%lld next_refresh=%lld",
           c->id,cached?"yes":"no",fetching?"yes":"no",
@@ -215,7 +220,7 @@ static void received(const char *event,const char *data,rrconn_t *conn,void *unu
       if (c->received==c->total) {
          VerifyJob *job=g_new0(VerifyJob,1);
          job->chunks=c->chunks;c->chunks=NULL;
-         job->total=c->total;job->generation=c->generation;
+         job->total=c->total;job->generation=c->generation;job->fetched=c->fetched;
          g_strlcpy(job->digest,c->digest,sizeof(job->digest));
          g_strlcpy(job->provider,c->id,sizeof(job->provider));
          job->context=g_main_context_ref(rrclient_core_context());
