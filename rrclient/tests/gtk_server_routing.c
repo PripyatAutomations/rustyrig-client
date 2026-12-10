@@ -227,6 +227,50 @@ bool rrclient_room_request_join_on_server(const char *profile, const char *room)
    return true;
 }
 #include <rrclient/gtk/gtk.server-routing.c>
+/* The server editor uses application-wide presentation helpers supplied by
+ * Routing and the GTK hotkey controller. Keep this headless fixture focused
+ * on SrvRouting state rather than linking a second full patchbay frontend. */
+static gboolean fixture_wire_knob;
+void rr_gtk_routing_shadows_get(double *bs, double *bo, double *ws, double *wo) {
+   if (bs) *bs = 1.;
+   if (bo) *bo = 4.;
+   if (ws) *ws = 1.;
+   if (wo) *wo = 3.;
+}
+void rr_gtk_routing_shadows_set(double bs, double bo, double ws, double wo) {
+   (void)bs; (void)bo; (void)ws; (void)wo;
+}
+gboolean rr_gtk_routing_shadows_enabled_get(void) {
+   return TRUE;
+}
+void rr_gtk_routing_shadows_enabled_set(gboolean enabled) {
+   (void)enabled;
+}
+void rr_gtk_routing_wire_style_restore(void) {
+}
+void rr_gtk_routing_wire_style_controls(GtkWidget *box) {
+   (void)box;
+}
+double rr_gtk_routing_wire_sag_get(void) {
+   return graph_wire_sag;
+}
+gboolean gtk_patchbay_wire_knob_visible(void) {
+   return fixture_wire_knob;
+}
+void gtk_patchbay_wire_knob_set_visible(gboolean visible) {
+   fixture_wire_knob = visible;
+}
+bool rr_hotkey_register(const char *id, const char *label, const char *keys,
+                        const char *windows, const char *owner,
+                        rr_hotkey_handler_t handler, void *data) {
+   (void)id; (void)label; (void)keys; (void)windows;
+   (void)owner; (void)handler; (void)data;
+   return true;
+}
+gboolean gtk_hotkey_dispatch_canvas(GtkWidget *widget, GdkEventKey *event) {
+   (void)widget; (void)event;
+   return FALSE;
+}
 /* The real digit VFO is linked into rrclient; this standalone patchbay test
  * stubs its widget surface while verifying admin request payloads below. */
 GType gtk_freq_entry_get_type(void) {
