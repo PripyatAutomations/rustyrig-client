@@ -184,7 +184,7 @@ int main(void) {
    check(&window, "literal {json: value} ${active_vfo}", "literal {json: value} B");
    check(&window, "", "");
    cfg_tui_colors = true;
-   check(&window, "\00304${active_vfo}\017", "\033[91mB\033[0m");
+   check(&window, "\00304${active_vfo}\017", "\033[38;2;255;0;0mB\033[0m");
    cfg_tui_colors = false;
 
    // Exercise the real redraw path and prove the bottom status is independent.
