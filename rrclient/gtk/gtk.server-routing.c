@@ -2400,6 +2400,34 @@ static gboolean audio_tone_link(guint from, guint pin, guint to, guint target_pi
    }
    return FALSE;
 }
+/* A detector may drive the logical CW KEY input, not the PTT input.
+ * The radio driver consumes the logical signal through the server API. */
+static gboolean audio_key_link(guint from, guint pin, guint to, guint target_pin, gboolean enable) {
+   guint index;
+   if (!audio_editable || !audio_document || !audio_rigs ||
+       !audio_tone_index(from, &index) || pin != 1 ||
+       to >= audio_rigs->len * SB_COUNT || to % SB_COUNT != SB_RIG ||
+       target_pin != RR_AUDIO_ROUTE_RIG_KEY_PORT) {
+      return FALSE;
+   }
+   const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, to / SB_COUNT);
+   if (!rig->has_tx) {
+      return FALSE;
+   }
+   rr_audio_route_rig_t *saved = audio_edit_override(rig->id);
+   if (!saved) {
+      return FALSE;
+   }
+   char source[80];
+   g_snprintf(source, sizeof(source), "tone.%s", audio_document->tones[index].id);
+   if (!enable && strcmp(saved->key_source, source)) {
+      return FALSE;
+   }
+   g_strlcpy(saved->key_source, enable ? source : "", sizeof(saved->key_source));
+   audio_dirty = TRUE;
+   gtk_widget_queue_draw(audio_canvas);
+   return TRUE;
+}
 static void server_audio_view_build(server_audio_view_t *v) {
    memset(v, 0, sizeof(*v));
    guint rigs = audio_rigs ? audio_rigs->len : 0;
@@ -2423,7 +2451,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    v->titles = g_new0(gchar *, MAX(v->count, 1u));
    v->edges = g_new0(rr_gtk_graph_edge_t, MAX(rigs * 20u + modems * 5u + sdrs * 3u + (audio_document ? audio_document->sink_edge_count : 0) +
                                                  (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 1u) +
-                                                 (srvgpio_links ? srvgpio_links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES,
+                                                 (srvgpio_links ? srvgpio_links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES + rigs,
                                               1u));
    static const guint topology[][2] = {{SB_CAPTURE, SB_RX_HQ},      {SB_RX_HQ, SB_RX_SRC},       {SB_RX_SRC, SB_RX_16},      {SB_RX_16, SB_GAIN_CODEC},
                                        {SB_SERIAL, SB_GAIN_CODEC},  {SB_SERIAL, SB_TX_16},       {SB_GAIN_CODEC, SB_NET_RX}, {SB_RX_16, SB_GAIN_SERIAL},
@@ -2544,7 +2572,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                                                 .x = desc.output ? RR_GTK_GRAPH_NODE_W : 0.,
                                                                 /* Three pins per side must all fit inside the
                                                                  * 112px backend block and share aligned rows. */
-                                                                .y = 74. + ordinal * 24.};
+                                                                .y = 68. + ordinal * 22.,
+                                                                .disabled = p == RR_AUDIO_ROUTE_RIG_KEY_PORT && !rig->has_tx};
             }
          } else if (slot == SB_RX_HQ) {
             /* Preserve existing PCM OUT at pin 1 for modem HQ cables.
@@ -3157,6 +3186,27 @@ static void server_audio_view_build(server_audio_view_t *v) {
          .shape = RR_GTK_GRAPH_SHAPE_RECT, .io = RR_GTK_GRAPH_IO_BOTH,
          .ports = pins, .port_count = 2,
          .hidden = rr_audio_route_page_of(audio_document, v->ids[n]) != audio_active_page};
+      /* Logical KEY wiring is shown even before a physical driver is
+       * implemented. Its value is the detector's live Boolean, not a
+       * claim that a radio is transmitting. */
+      for (guint j = 0; j < rigs; j++) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, j);
+         guint dst = j * SB_COUNT + SB_RIG;
+         for (unsigned k = 0; k < audio_document->rig_count; k++) {
+            const rr_audio_route_rig_t *saved = &audio_document->rigs[k];
+            if (g_ascii_strcasecmp(saved->uuid, rig->id) || strcmp(saved->key_source, v->ids[n])) {
+               continue;
+            }
+            rr_gtk_graph_port_t *key = &v->ports[dst * 32u + RR_AUDIO_ROUTE_RIG_KEY_PORT];
+            key->show_boolean_state = TRUE;
+            key->boolean_valid = signal != 0;
+            key->boolean_high = signal == 2;
+            v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){
+               .from = n, .to = dst, .kind = RR_GTK_GRAPH_CONTROL,
+               .exact_ports = TRUE, .from_port = 1, .to_port = RR_AUDIO_ROUTE_RIG_KEY_PORT};
+            break;
+         }
+      }
       for (guint j = 0; t->source_rig[0] && j < rigs; j++) {
          const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, j);
          if (g_ascii_strcasecmp(rig->id, t->source_rig)) {
@@ -5920,6 +5970,9 @@ static gboolean audio_wire_disconnect(const server_audio_view_t *v, guint index)
       return FALSE;
    }
    const rr_gtk_graph_edge_t *edge = &v->edges[index];
+   if (edge->exact_ports && audio_tone_index(edge->from, NULL)) {
+      return audio_key_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
+   }
    if (edge->exact_ports && audio_tone_index(edge->to, NULL)) {
       return audio_tone_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
    }
@@ -6473,7 +6526,11 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
       return audio_tone_link(from, source_pin, to, target_pin, enable);
    }
    if (audio_tone_index(from, NULL)) {
-      return FALSE;
+      if (rr_audio_route_page_of(audio_document, v->ids[from]) !=
+          rr_audio_route_page_of(audio_document, v->ids[to])) {
+         return FALSE;
+      }
+      return audio_key_link(from, source_pin, to, target_pin, enable);
    }
    /* Monitor sockets may only feed explicitly supported tap consumers. */
    if (from < audio_rigs->len * SB_COUNT &&

@@ -3315,7 +3315,7 @@ static void routing_layout_auto(gboolean reset) {
  * stream transported to the server. */
 #define ROUTING_SERIAL_MAX_TARGETS 32
 #define ROUTING_SERIAL_W 210.
-#define ROUTING_SERIAL_H 188.
+#define ROUTING_SERIAL_H 212.
 typedef struct {
    char id[256], profile[128], rig[32], display_path[320];
    char pin_profile[2][128], pin_rig[2][32];
@@ -3560,8 +3560,8 @@ static void routing_serial_pin_position(const routing_serial_node_t *n, unsigned
    } else if (n->virtual) {
       /* Preserve logical pin IDs; this table is shared by hit testing,
        * wire drawing and labels. Audio first, then serial interfaces. */
-      static const double rows[] = {146., 168., 124., 124., 66., 88., 66.};
-      *x = n->x + ((k < 3 || k == 6) ? ROUTING_SERIAL_W : 0.);
+      static const double rows[] = {146., 168., 124., 124., 66., 88., 66., 190., 190.};
+      *x = n->x + ((k < 3 || k == 6 || k == 8) ? ROUTING_SERIAL_W : 0.);
       *y = n->y + rows[k];
    } else {
       *x = n->x;
@@ -4043,6 +4043,16 @@ static void routing_serial_draw(cairo_t *cr) {
             cairo_set_source_rgb(cr, .32, .86, .43);
             cairo_arc(cr, right ? px - 9. : px + 9., py - 8., 2.6, 0, 2 * G_PI);
             cairo_fill(cr);
+         }
+      }
+      if (n->virtual) {
+         for (unsigned k = 7; k < 9; k++) {
+            double px, py;
+            routing_serial_pin_position(n, k, &px, &py);
+            /* Reserved Boolean ports: invalid until CW transport exists.
+             * Keep logical IDs separate from the old serial port slots. */
+            rr_gtk_graph_named_port_draw(cr, px, py, RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+                                         k == 8, k == 8 ? "KEY OUT" : "KEY IN");
          }
       }
    }
