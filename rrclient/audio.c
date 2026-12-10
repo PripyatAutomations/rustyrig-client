@@ -5973,6 +5973,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                   : state.kind == 'G'   ? "Noise Gate"
                                   : state.kind == 'S' ? "Squelch + CNG"
                                   : state.kind == 'L' ? "Limiter"
+                                  : state.kind == 'l' ? "Low-pass Filter"
+                                  : state.kind == 'b' ? "Band-pass Filter"
+                                  : state.kind == 'h' ? "High-pass Filter"
                                   : state.kind == 'Y' ? "Tone Detector"
                                   : state.kind == 'V' ? "Speech Detector"
                                   : state.kind == 'N' ? "CNG"
@@ -6007,6 +6010,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                if (state.kind == 'F') {
                   g_snprintf(node->rig, sizeof(node->rig), "Beep Buster\n%.0f dB · %s",
                              state.reduction_db, state.reduction_db <= 0.f ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
+               }
+               if (rr_audio_utility_filter(state.kind)) {
+                  g_snprintf(node->rig, sizeof(node->rig), "%s\n%.0f Hz · Q %.2f",
+                     state.kind == 'l' ? "Low-pass Filter" : state.kind == 'b' ? "Band-pass Filter" : "High-pass Filter",
+                     state.filter_hz, state.filter_q);
                }
                if (state.kind == 'Y') {
                   g_snprintf(node->rig, sizeof(node->rig), "Tone Detector\n%.0f ± %.0f Hz\n%s",

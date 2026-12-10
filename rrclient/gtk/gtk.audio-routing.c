@@ -4907,6 +4907,23 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       if (count) *count = kind == RR_UTILITY_AF_VIEW ? 1 : 0;
       return &input;
    }
+   if (kind == 'Y' && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
+      static rr_gtk_graph_port_t live[RR_AUDIO_UTILITY_MAX][6];
+      guint n = 0;
+      const rr_gtk_graph_port_t *base = rr_gtk_graph_utility_ports(kind, &n);
+      rr_audio_utility_info_t info = {0};
+      rr_audio_utility_get(slot, &info);
+      memcpy(live[slot - 1], base, n * sizeof(*base));
+      for (guint i = 0; i < n; i++) {
+         if (live[slot - 1][i].output && live[slot - 1][i].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
+            live[slot - 1][i].name = !info.tone_valid ? "DETECT ?" : info.tone_detected ? "DETECT 1" : "DETECT 0";
+         }
+      }
+      if (count) {
+         *count = n;
+      }
+      return live[slot - 1];
+   }
    if (slot < 1 || slot > RR_AUDIO_UTILITY_MAX || (kind != 'E' && kind != 'P')) {
       return rr_gtk_graph_utility_ports(kind, count);
    }
@@ -5131,8 +5148,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             }
             if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                action = 'C';
-               if (info.kind == 'Y') {
-                  tone_port = rr_audio_tone_port_id(pin - 1);
+               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
+                  tone_port = rr_audio_utility_numeric_port(info.kind, pin - 1);
                   action = tone_port && !utility_boolean ? 'W' : 0;
                }
             } else if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm) {
@@ -5170,8 +5187,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                audio_index++;
             } else if (p->signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                candidate = 'C';
-               if (info.kind == 'Y') {
-                  candidate_port = rr_audio_tone_port_id(j - 1);
+               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
+                  candidate_port = rr_audio_utility_numeric_port(info.kind, j - 1);
                   candidate = candidate_port && !utility_boolean ? 'W' : 0;
                }
             }
@@ -11127,8 +11144,8 @@ static gboolean routing_compact_drag_release(double x, double y) {
                          y - routing_node_y(node) - ports[k].y) > routing_pin_radius() + 4.)
                   continue;
                rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
-               if (info.kind == 'Y') {
-                  req.port_id = rr_audio_tone_port_id(k - 1);
+               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
+                  req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
                   if (!req.port_id) {
                      continue;
                   }
@@ -12937,9 +12954,9 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          return FALSE;
       }
       rr_audio_utility_request_t req = {.slot = slot, .action = link->kind == RR_AG_NUMBER ? 'C' : channel ? 'J' : 'I'};
-      if (info.kind == 'Y' && link->kind == RR_AG_NUMBER) {
+      if ((info.kind == 'Y' || rr_audio_utility_filter(info.kind)) && link->kind == RR_AG_NUMBER) {
          req.action = 'W';
-         req.port_id = rr_audio_tone_port_id(link->control_pin);
+         req.port_id = rr_audio_utility_numeric_port(info.kind, link->control_pin);
          g_strlcpy(req.source, src, sizeof(req.source));
       }
       if (link->kind == RR_AG_NORMAL && (info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P')) {
@@ -13732,7 +13749,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    if (existing && kind == 'P') {
       return routing_selector_dialog(existing);
    }
-   if (!kind || !strchr("GSLVNWCDMTREPFY", kind)) {
+   if (!kind || !strchr("GSLVNWCDMTREPFYlbh", kind)) {
       return FALSE;
    }
    GtkWidget *parent = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
@@ -13740,6 +13757,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                       : kind == 'S' ? "Squelch + CNG"
                       : kind == 'L' ? "Limiter"
                       : kind == 'F' ? "Beep Buster"
+                      : kind == 'l' ? "Low-pass Filter"
+                      : kind == 'b' ? "Band-pass Filter"
+                      : kind == 'h' ? "High-pass Filter"
                       : kind == 'Y' ? "Tone Detector"
                        : kind == 'V' ? "Speech Detector"
                       : kind == 'N' ? "CNG"
@@ -13754,7 +13774,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P';
    /* All native-rate inline DSP except the 16 kHz-specific Beep Buster,
     * CNG generator can run at either engine clock. */
-   gboolean clocked = mixer || strchr("GSLVCWDRY", kind) != NULL;
+   gboolean clocked = mixer || strchr("GSLVCWDRYlbh", kind) != NULL;
    char *title = g_strdup_printf("%s %s", existing ? "Configure" : "Add", name);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons(title, parent && GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -13788,6 +13808,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                                                      : kind == 'N'                ? -18.
                                                                                   : 0.,
                                                      (kind == 'S' || kind == 'V') ? .05 : 1.);
+   GtkWidget *filter_hz = NULL, *filter_q = NULL;
+   if (rr_audio_utility_filter(kind)) {
+      filter_hz = gtk_spin_button_new_with_range(10., 22800., 1.);
+      filter_q = gtk_spin_button_new_with_range(.1, 30., .01);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_hz), 1000.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_q), .70710678);
+   }
    GtkWidget *tone_hz = NULL, *tone_tol = NULL, *tone_min = NULL, *tone_purity = NULL;
    if (kind == 'Y') {
       tone_hz = gtk_spin_button_new_with_range(100., 7000., 1.);
@@ -13862,6 +13889,10 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          g_snprintf(mode_id, sizeof(mode_id), "%u", info.limiter_mode);
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(limiter_mode), mode_id);
          gtk_spin_button_set_value(GTK_SPIN_BUTTON(level), kind == 'F' ? info.reduction_db : kind == 'N' ? info.value : info.threshold);
+         if (rr_audio_utility_filter(kind)) {
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_hz), info.filter_hz);
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_q), info.filter_q);
+         }
          if (kind == 'Y') {
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_hz), info.tone_hz);
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_tol), info.tone_tolerance_hz);
@@ -13907,6 +13938,12 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    if (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V' || kind == 'F') {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'F' ? "Reduction (dB) control source:" : "Control source (optional):"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), control, 1, row++, 1, 1);
+   }
+   if (rr_audio_utility_filter(kind)) {
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'b' ? "Center frequency (Hz):" : "Cutoff frequency (Hz):"), 0, row, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), filter_hz, 1, row++, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Resonance / Q:"), 0, row, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), filter_q, 1, row++, 1, 1);
    }
    if (kind == 'Y') {
       GtkWidget *fields[] = {tone_hz, tone_tol, tone_min, tone_purity};
@@ -13994,6 +14031,14 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          if (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V') {
             rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
             g_strlcpy(req.source, gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(control)))), sizeof(req.source));
+            rr_audio_utility_request(&req);
+         }
+         if (rr_audio_utility_filter(kind)) {
+            rr_audio_utility_request_t req = {.action = 'P', .slot = slot, .property = "filter_hz",
+               .value = (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_hz))};
+            rr_audio_utility_request(&req);
+            g_strlcpy(req.property, "filter_q", sizeof(req.property));
+            req.value = (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_q));
             rr_audio_utility_request(&req);
          }
          if (kind == 'Y') {
@@ -14270,6 +14315,9 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(processors, "Squelch + CNG…", "utility:S");
    routing_add_subitem(processors, "Speech Detector…", "utility:V");
    routing_add_subitem(processors, "Tone Detector…", "utility:Y");
+   routing_add_subitem(processors, "Low-pass Filter…", "utility:l");
+   routing_add_subitem(processors, "Band-pass Filter…", "utility:b");
+   routing_add_subitem(processors, "High-pass Filter…", "utility:h");
    routing_add_subitem(processors, "Limiter / Clipper…", "utility:L");
    routing_add_subitem(processors, "Beep Buster (mono)…", "utility:F");
    GtkWidget *audio_routing = routing_add_category(menu, "Routing");

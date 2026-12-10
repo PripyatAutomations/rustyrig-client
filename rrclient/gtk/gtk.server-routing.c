@@ -389,6 +389,27 @@ static GPtrArray *audio_rigs;
  * pushes only changed runtime values while SrvRouting is mapped. */
 #define SERVER_STATUS_HZ_KEY "server.audio.runtime-status-hz"
 static double audio_status_hz = 1.;
+static GHashTable *audio_tone_status;
+static gint64 audio_tone_status_us;
+static guint audio_tone_status_expiry;
+static gboolean audio_tone_status_expire(gpointer unused) {
+   (void)unused;
+   audio_tone_status_expiry = 0;
+   audio_tone_status_us = 0;
+   if (audio_tone_status) {
+      g_hash_table_remove_all(audio_tone_status);
+   }
+   if (audio_canvas) {
+      gtk_widget_queue_draw(audio_canvas);
+   }
+   return G_SOURCE_REMOVE;
+}
+static void audio_tone_status_clear(void) {
+   if (audio_tone_status_expiry) {
+      g_source_remove(audio_tone_status_expiry);
+   }
+   audio_tone_status_expire(NULL);
+}
 static GtkWidget *audio_status_rate_note;
 static guint audio_status_rate_timer;
 /* The inventory comes from the selected server's rrsdr process, not from
@@ -3125,10 +3146,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
          t->frequency_hz, t->tolerance_hz, t->threshold_dbfs, t->purity);
       pins[0] = (rr_gtk_graph_port_t){.name = "PCM IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
          .output = FALSE, .x = 0., .y = 98.};
-      /* DETECT is exposed to server RustyScript. Do not advertise an
-       * executable cable until the server owns the control graph sink. */
-      pins[1] = (rr_gtk_graph_port_t){.name = "DETECT", .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-         .output = TRUE, .disabled = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
+      const guint signal = audio_tone_status && audio_tone_status_us && t->source_rig[0] ?
+         GPOINTER_TO_UINT(g_hash_table_lookup(audio_tone_status, t->id)) : 0;
+      pins[1] = (rr_gtk_graph_port_t){.name = signal == 2 ? "DETECT 1" : signal == 1 ? "DETECT 0" : "DETECT ?",
+         .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
       v->nodes[n] = (rr_gtk_graph_node_t){
          .x = t->x, .y = t->y, .title = v->titles[n], .subtitle = v->details[n],
          .selected = n < AUDIO_SELECTION_CAPACITY && audio_selected_nodes[n],
@@ -7102,7 +7123,10 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       } else if (!hit.on_port && event->button == GDK_BUTTON_SECONDARY) {
          audio_tone_menu(event, tone_index);
       } else if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
-         if (hit.on_port && audio_editable && hit.port == 0) {
+         if (hit.on_port && audio_editable && hit.port == 1) {
+            audio_drag_source = (gint)hit.node;
+            audio_drag_source_pin = hit.port;
+         } else if (hit.on_port && audio_editable && hit.port == 0) {
             audio_drag_target = (gint)hit.node;
             audio_drag_target_pin = hit.port;
          } else if (!hit.on_port) {
@@ -8142,6 +8166,7 @@ static void audio_view_subscription(const char *profile) {
              audio_subscribed_owner, "audio-routing-unsubscribe", "");
    }
    audio_subscribed_profile[0] = audio_subscribed_owner[0] = 0;
+   audio_tone_status_clear();
    if (profile && *profile) {
       char rate[G_ASCII_DTOSTR_BUF_SIZE];
       g_ascii_dtostr(rate, sizeof(rate), audio_status_hz);
@@ -8189,6 +8214,38 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
        g_strcmp0(profile, audio_subscribed_profile) ||
        g_strcmp0(profile, audio_profile) || g_strcmp0(selected(), audio_profile))
       return TRUE;
+   if (!g_strcmp0(action, "status-tone")) {
+      const char *signals = dict_get(row, "signals", "");
+      if (strlen(signals) > RR_AUDIO_ROUTE_MAX_TONES * 68u) {
+         return TRUE;
+      }
+      GHashTable *next = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      gchar **entries = g_strsplit(signals, ";", -1);
+      gboolean ok = TRUE;
+      for (unsigned i = 0; entries[i] && *entries[i]; i++) {
+         char *eq = strchr(entries[i], '=');
+         if (!eq || eq == entries[i] || eq - entries[i] >= 64 ||
+             !eq[1] || eq[2] || !strchr("01?", eq[1]) || i >= RR_AUDIO_ROUTE_MAX_TONES) {
+            ok = FALSE;
+            break;
+         }
+         *eq = 0;
+         g_hash_table_insert(next, g_strdup(entries[i]), GUINT_TO_POINTER(eq[1] == '1' ? 2 : eq[1] == '0' ? 1 : 0));
+      }
+      g_strfreev(entries);
+      if (!ok) {
+         g_hash_table_unref(next);
+         return TRUE;
+      }
+      audio_tone_status_clear();
+      g_clear_pointer(&audio_tone_status, g_hash_table_unref);
+      audio_tone_status = next;
+      audio_tone_status_us = g_get_monotonic_time();
+      audio_tone_status_expiry = g_timeout_add((guint)MAX(3500., 3500. / audio_status_hz),
+         audio_tone_status_expire, NULL);
+      gtk_widget_queue_draw(audio_canvas);
+      return TRUE;
+   }
    const char *id = dict_get(row, "id", "");
    const char *rx = dict_get(row, "capture_runtime", "");
    const char *tx = dict_get(row, "playback_runtime", "");
@@ -9776,7 +9833,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          audio_fetch(NULL, NULL);
          return TRUE;
       }
-      if (!g_strcmp0(action, "status-rig"))
+      if (!g_strcmp0(action, "status-rig") || !g_strcmp0(action, "status-tone"))
          return audio_status_runtime_result(action, row, profile);
       if (!g_strcmp0(action, "snapshot")) {
          return audio_result(row, profile);
