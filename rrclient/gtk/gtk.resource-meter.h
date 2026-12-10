@@ -82,12 +82,29 @@ typedef struct {
    GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
-   guint64 previous_ticks[RR_METER_TYPES];
+   /* Previous per-PID totals, not aggregated class totals. A new helper
+    * must not inject its lifetime CPU ticks as an instantaneous spike. */
+   GHashTable *previous_processes;
    gint64 previous_at;
    gint64 last_trend_at;
    rr_memory_trend_t memory_trend;
 } RRResourceMeter;
 static RRResourceMeter rr_resource_meter;
+typedef struct {
+   guint64 ticks, start_ticks;
+} RRResourcePrevCPU;
+static void rr_resource_cpu_accumulate(RRResourceMeter *m,
+                                       GHashTable *current, RRResourceProcess *p,
+                                       RRResourceType type, guint64 delta_ticks[RR_METER_TYPES]) {
+   RRResourcePrevCPU *prev = m->previous_processes ?
+      g_hash_table_lookup(m->previous_processes, GINT_TO_POINTER(p->pid)) : NULL;
+   if (m->previous_at && prev && prev->start_ticks == p->start_ticks &&
+       p->ticks >= prev->ticks)
+      delta_ticks[type] += p->ticks - prev->ticks;
+   RRResourcePrevCPU *snapshot = g_new(RRResourcePrevCPU, 1);
+   *snapshot = (RRResourcePrevCPU){p->ticks, p->start_ticks};
+   g_hash_table_replace(current, GINT_TO_POINTER(p->pid), snapshot);
+}
 
 /* Readable RSS steps: 256 MiB, 512 MiB, 1 GiB, 2 GiB, etc. */
 static double rr_meter_ram_ceiling(double usage_mib) {
@@ -173,17 +190,24 @@ static RRResourceType rr_resource_type(const char *name) {
    if (g_str_has_prefix(name, "rrmodem-")) return RR_METER_MODEM;
    return RR_METER_OTHER;
 }
-static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
-                                   guint64 pages[RR_METER_TYPES]) {
+static gboolean rr_resource_family(RRResourceMeter *m,
+                                    guint64 ticks[RR_METER_TYPES],
+                                    guint64 pages[RR_METER_TYPES]) {
    RRResourceProcess self;
    if (!rr_resource_read_stat(getpid(), &self)) return FALSE;
    memset(ticks, 0, sizeof(guint64) * RR_METER_TYPES);
    memset(pages, 0, sizeof(guint64) * RR_METER_TYPES);
-   ticks[RR_METER_CLIENT] = self.ticks;
    pages[RR_METER_CLIENT] = self.rss_pages;
+   GHashTable *current = g_hash_table_new_full(
+      g_direct_hash, g_direct_equal, NULL, g_free);
+   rr_resource_cpu_accumulate(m, current, &self, RR_METER_CLIENT, ticks);
 
    DIR *dir = opendir("/proc");
-   if (!dir) return TRUE; /* Keep the client sample even if /proc is restricted. */
+   if (!dir) {
+      if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
+      m->previous_processes = current;
+      return TRUE;
+   }
    GArray *rows = g_array_new(FALSE, FALSE, sizeof(RRResourceProcess));
    struct dirent *entry;
    while ((entry = readdir(dir))) {
@@ -232,10 +256,12 @@ static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
             default: break; /* Discover unregistered workers by executable. */
          }
       }
-      ticks[type] += p->ticks;
+      rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)p, type, ticks);
       pages[type] += p->rss_pages;
    }
    g_array_free(rows, TRUE);
+   if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
+   m->previous_processes = current;
    return TRUE;
 }
 static gboolean rr_resource_meter_sample(gpointer unused) {
@@ -248,7 +274,7 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
       return G_SOURCE_CONTINUE;
    }
    guint64 ticks[RR_METER_TYPES], pages[RR_METER_TYPES];
-   if (!rr_resource_family(ticks, pages)) return G_SOURCE_CONTINUE;
+   if (!rr_resource_family(m, ticks, pages)) return G_SOURCE_CONTINUE;
    gint64 now = g_get_monotonic_time();
    long hz = sysconf(_SC_CLK_TCK);
    long page_size = sysconf(_SC_PAGESIZE);
@@ -258,9 +284,8 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
                     (now - m->previous_at) / 1000000. : 0.;
    for (unsigned i = 0; i < RR_METER_TYPES; i++) {
       point.rss_mib[i] = pages[i] * (double)page_size / 1048576.;
-      if (seconds > 0. && ticks[i] >= m->previous_ticks[i])
-         point.cpu[i] = 100. * (ticks[i] - m->previous_ticks[i]) / ((double)hz * seconds);
-      m->previous_ticks[i] = ticks[i];
+      if (seconds > 0.)
+         point.cpu[i] = 100. * ticks[i] / ((double)hz * seconds);
    }
    m->previous_at = now;
    /* Every 15 seconds, retain a client-only RSS baseline across 15 minutes.
@@ -482,6 +507,8 @@ static void rr_resource_meter_stop(void) {
    m->panel = NULL;
    m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = NULL;
    m->previous_at = 0;
+   if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
+   m->previous_processes = NULL;
    m->used = m->next = 0;
    m->last_trend_at = 0;
    memset(&m->memory_trend, 0, sizeof(m->memory_trend));
