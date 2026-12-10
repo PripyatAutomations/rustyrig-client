@@ -275,6 +275,9 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(m->capture), TRUE);
    gtk_box_pack_start(GTK_BOX(body), m->capture, FALSE, FALSE, 0);
    g_signal_connect(m->capture, "toggled", G_CALLBACK(rr_resource_meter_capture_changed), NULL);
+   /* The meter is a global diagnostic overlay: switching tabs, rooms or
+    * servers must not hide it. The user may still hide or dock it. */
+   rr_floating_panel_set_all_views(m->panel, TRUE);
    rr_floating_panel_set_default_dimensions(m->panel, 370, 270);
    rr_floating_panel_set_initial_bottom_right(m->panel, 32, 46);
    gtk_widget_show_all(body);
