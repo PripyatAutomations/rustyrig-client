@@ -308,7 +308,14 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
                     "Memory trend: stable or insufficient history (%u/60 samples, 15s spacing).",
                     m->memory_trend.used);
       }
-      gtk_label_set_text(GTK_LABEL(m->trend_label), summary);
+      gtk_widget_set_tooltip_text(m->trend_label, summary);
+       if (trend == RR_MEMORY_SUSTAINED_GROWTH)
+          g_snprintf(summary, sizeof(summary), "RSS rising: +%.1f MiB", growth);
+       else if (trend == RR_MEMORY_STEP)
+          g_snprintf(summary, sizeof(summary), "RSS step: +%.1f MiB", growth);
+       else
+          g_snprintf(summary, sizeof(summary), "RSS trend: %u/60 samples", m->memory_trend.used);
+       gtk_label_set_text(GTK_LABEL(m->trend_label), summary);
    }
    m->points[m->next] = point;
    m->next = (m->next + 1) % RR_RESOURCE_HISTORY;
@@ -341,9 +348,9 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
                                GTK_STATE_FLAG_NORMAL, &foreground);
    gdk_cairo_set_source_rgba(cr, &foreground);
    cairo_move_to(cr, left, 11);
-   cairo_show_text(cr, "CPU  (100% = one core)");
+   cairo_show_text(cr, width < 230. ? "CPU" : "CPU  (100% = one core)");
    cairo_move_to(cr, left, ram_top - 5);
-   cairo_show_text(cr, "Resident RAM  (MiB)");
+   cairo_show_text(cr, width < 230. ? "RAM" : "Resident RAM  (MiB)");
    double max_cpu = 0., max_ram = 0.;
    for (guint i = 0; i < m->used; ++i) {
       const RRResourcePoint *p = &m->points[i];
