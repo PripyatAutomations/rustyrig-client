@@ -2959,6 +2959,19 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
       gtk_box_pack_start(GTK_BOX(chat_box), scrolled, TRUE, TRUE, 0);
    }
 
+   /* Keep the composer as one nonexpanding bottom row. Two separate
+    * vertically packed controls could vanish below a compressed notebook
+    * when the top dock occupies most of the window. */
+   GtkWidget *composer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_widget_set_hexpand(composer, TRUE);
+   gtk_widget_set_vexpand(composer, FALSE);
+   gtk_widget_set_valign(composer, GTK_ALIGN_END);
+   gtk_widget_set_margin_top(composer, 3);
+   gtk_widget_set_margin_bottom(composer, 3);
+   gtk_widget_set_margin_start(composer, 3);
+   gtk_widget_set_margin_end(composer, 3);
+   gtk_box_pack_end(GTK_BOX(chat_box), composer, FALSE, FALSE, 0);
+
    // Chat INPUT
    chat_entry = gtk_entry_new();
    g_object_set_data(G_OBJECT(chat_entry), "rr-chat-input", GINT_TO_POINTER(1));
@@ -2978,7 +2991,7 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
    gtk_widget_set_hexpand(chat_entry, TRUE);
    // expand must be FALSE vertically, otherwise the box splits extra space
    // between the entry and the chat view, leaving a gap below the entry
-   gtk_box_pack_start(GTK_BOX(chat_box), chat_entry, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(composer), chat_entry, TRUE, TRUE, 0);
    g_signal_connect(chat_entry, "activate", G_CALLBACK(on_send_button_clicked), chat_entry);
    g_signal_connect(chat_entry, "key-press-event", G_CALLBACK(on_chat_entry_keypress), NULL);
    /* GtkEntry handles Return/space itself, so register the global shortcut handler directly on each chat input as well as the main window. */
@@ -2993,7 +3006,7 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
       gtk_label_set_ellipsize(GTK_LABEL(send_label), PANGO_ELLIPSIZE_END);
       gtk_label_set_max_width_chars(GTK_LABEL(send_label), 32);
    }
-   gtk_box_pack_start(GTK_BOX(chat_box), button, FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(composer), button, FALSE, FALSE, 0);
    g_signal_connect(button, "clicked", G_CALLBACK(on_send_button_clicked), chat_entry);
 
    if (!room || !*room) {
