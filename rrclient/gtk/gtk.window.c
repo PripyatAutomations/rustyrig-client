@@ -441,36 +441,9 @@ static void main_panel_move(GtkMenuItem *item, gpointer unused) {
    }
 }
 #if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
-static void main_debug_process_meter(GtkMenuItem *item, gpointer unused) {
-   (void)item;
-   (void)unused;
+/* GTK Debug Settings and the Window Tools launcher share the same panel. */
+void gtk_resource_meter_present(void) {
    rr_resource_meter_show();
-}
-
-/* Add to the existing Debug dropdown; don't replace its logger and bug
- * report actions. This panel is also reachable from Window Tools. */
-static void main_debug_add_process_meter(GtkWidget *debug_button) {
-   if (!GTK_IS_MENU_BUTTON(debug_button)) {
-      return;
-   }
-   GtkWidget *menu = gtk_menu_button_get_popup(GTK_MENU_BUTTON(debug_button));
-   if (GTK_IS_MENU_SHELL(menu)) {
-      GtkWidget *item = gtk_menu_item_new_with_label("CPU / RAM Meter (2 minutes)");
-      gtk_widget_set_tooltip_text(item,
-         "Dockable process meter; stays visible when switching RustyRig views");
-      g_signal_connect(item, "activate", G_CALLBACK(main_debug_process_meter), NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-      gtk_widget_show(item);
-   } else {
-      GtkWidget *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(debug_button));
-      GtkWidget *body = GTK_IS_BIN(popover) ? gtk_bin_get_child(GTK_BIN(popover)) : NULL;
-      if (GTK_IS_BOX(body)) {
-         GtkWidget *item = gtk_button_new_with_label("CPU / RAM Meter (2 minutes)");
-         g_signal_connect_swapped(item, "clicked", G_CALLBACK(rr_resource_meter_show), NULL);
-         gtk_box_pack_start(GTK_BOX(body), item, FALSE, FALSE, 0);
-         gtk_widget_show(item);
-      }
-   }
 }
 #endif
 
@@ -1777,11 +1750,7 @@ bool gui_init(void) {
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
    extern GtkWidget *gtk_debug_menu_button_new(void);
-   GtkWidget *debug_button = gtk_debug_menu_button_new();
-#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
-   main_debug_add_process_meter(debug_button);
-#endif
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), debug_button, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), gtk_debug_menu_button_new(), FALSE, FALSE, 0);
 
    // Shared serial console page, with top-aligned endpoint subtabs.
    extern GtkWidget *init_terminal_tab(void);
