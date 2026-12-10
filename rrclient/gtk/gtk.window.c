@@ -421,7 +421,13 @@ static void main_panel_visibility(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
-      rr_floating_panel_set_visible_named(id, !rr_floating_panel_visible_named(id));
+      gboolean show = !rr_floating_panel_visible_named(id);
+      if (show) {
+         /* A hidden view mask otherwise suppresses an explicit Show request:
+          * the menu reports Hidden, but presenting re-hides the panel. */
+         rr_floating_panel_set_visible_in_view(id, TRUE);
+      }
+      rr_floating_panel_set_visible_named(id, show);
    }
 }
 static void main_panel_view_visibility(GtkCheckMenuItem *item, gpointer unused) {
