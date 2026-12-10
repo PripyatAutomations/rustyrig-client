@@ -42,11 +42,15 @@ static rrs_value_t *stub(rrs_vm_t *vm, int argc, const rrs_value_t *const args[]
       return rrs_string(buffer);
    }
    if (!strcmp(kind, "state_get")) {
-      const rrs_value_t *value = rrs_value_field(test_state, rrs_value_string(args[0]));
+      const char *key = rrs_value_string(args[0]);
+      const rrs_value_t *value = rrs_value_field(test_state, key);
+      if (!strcmp(key, "artwork.play.body"))
+         fprintf(stderr, "DEBUG artwork state.get %s type=%d\n", key, value ? (int)rrs_value_type(value) : -1);
       return value ? rrs_value_copy(value) : rrs_null();
    }
    if (!strcmp(kind, "state_set")) {
       assert(argc == 2);
+      fprintf(stderr, "DEBUG artwork state.set %s\n", rrs_value_string(args[0]));
       assert(rrs_dict_put(test_state, rrs_value_string(args[0]), args[1]));
       return rrs_boolean(true);
    }
