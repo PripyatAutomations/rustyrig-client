@@ -15,6 +15,10 @@
 #include <rrclient/gtk/gtk.floating-panel.h>
 #include <rrclient/memory.trend.h>
 #include <rrclient/database.h>
+#include <rrclient/process.roles.h>
+/* Some standalone GUI fixtures do not link the client core. */
+extern rr_client_process_role_t rrclient_process_role_lookup(pid_t, uint64_t)
+   __attribute__((weak));
 
 #define RR_RESOURCE_HISTORY 120
 typedef enum {
@@ -69,7 +73,7 @@ typedef struct {
 } RRResourcePoint;
 typedef struct {
    pid_t pid, ppid;
-   guint64 ticks, rss_pages;
+   guint64 ticks, rss_pages, start_ticks;
    char name[64];
    gboolean descendant;
 } RRResourceProcess;
@@ -145,6 +149,7 @@ static gboolean rr_resource_read_stat(pid_t pid, RRResourceProcess *out) {
       if (field == 4) out->ppid = (pid_t)g_ascii_strtoll(tok, NULL, 10);
       if (field == 14) utime = g_ascii_strtoull(tok, NULL, 10);
       if (field == 15) stime = g_ascii_strtoull(tok, NULL, 10);
+      if (field == 22) out->start_ticks = g_ascii_strtoull(tok, NULL, 10);
       if (field == 24) {
          gint64 rss = g_ascii_strtoll(tok, NULL, 10);
          out->rss_pages = rss > 0 ? (guint64)rss : 0;
@@ -213,6 +218,18 @@ static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
       const RRResourceProcess *p = &g_array_index(rows, RRResourceProcess, i);
       if (!p->descendant) continue;
       RRResourceType type = rr_resource_type(p->name);
+      if (rrclient_process_role_lookup) {
+         rr_client_process_role_t registered =
+            rrclient_process_role_lookup(p->pid, p->start_ticks);
+         switch (registered) {
+            case RR_CLIENT_PROCESS_BRIDGE: type = RR_METER_BRIDGE; break;
+            case RR_CLIENT_PROCESS_SDR: type = RR_METER_SDR; break;
+            case RR_CLIENT_PROCESS_FWDSP: type = RR_METER_FWDSP; break;
+            case RR_CLIENT_PROCESS_MODEM: type = RR_METER_MODEM; break;
+            case RR_CLIENT_PROCESS_OTHER: type = RR_METER_OTHER; break;
+            default: break; /* Discover unregistered workers by executable. */
+         }
+      }
       ticks[type] += p->ticks;
       pages[type] += p->rss_pages;
    }
