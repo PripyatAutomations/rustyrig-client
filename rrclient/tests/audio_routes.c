@@ -242,6 +242,10 @@ int main(void) {
    audio_sync_rx_channels(channels, 2);
    assert(inventory_events == 1); // No idle redraws for unchanged inventories.
    decode_all();
+   if (starts != 2 || stops || decoded != 2 || played != 1) {
+      fprintf(stderr, "audio routes initial: starts=%u stops=%u decoded=%u played=%u rx_engine=%p routes=%p\\n",
+              starts, stops, decoded, played, (void *)rx_engine, (void *)rx_routes);
+   }
    assert(starts == 2 && !stops && decoded == 2 && played == 1);
    assert(last_stereo[0] == 1000 && last_stereo[1] == 2000);
    selected = "second"; // Selection never changes established output routing.
