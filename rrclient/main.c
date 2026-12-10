@@ -1282,7 +1282,9 @@ static void sdr_action(rrui_form_t *f, const char *id, const char *action, void 
       bool ok = receiver_directory_set_favorite(r->url, !r->favorite);
       sdr_notice(ok ? "Favorite updated." : "Unable to update favorite.");
    } else if (!strcmp(action, "refresh")) {
-      receiver_directory_refresh_force(true);
+      char force = 1;
+      rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
+      event_emit_message(&request);
       sdr_notice("Directory refresh requested.");
    }
    sdr_rebuild(false);
@@ -1302,6 +1304,9 @@ static bool sdr_init(tui_window_t *w) {
    }
    sdr_tab = w;
    sdr_rebuild(true);
+   char force = 0;
+   rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
+   event_emit_message(&request);
    rrui_form_set_focus(sdr_form, sdr_field(sdr_form, "receivers"));
    return true;
 }

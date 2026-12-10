@@ -792,16 +792,16 @@ static void receiver_refresh_request(const rr_event_message_t *message, void *un
       return;
    }
 
-   /* An explicit update asks the connected server first. A non-forced
-    * open checks standalone feeds only when their persisted deadline is due.
-    * This is asynchronous, preserves the cached rows and never probes SDRs. */
+   /* Opening the directory requests the cluster catalog, or checks due
+    * standalone feeds when offline. Only an explicit update bypasses TTLs.
+    * No automatic network timer runs when the directory has not been opened. */
    if (force) {
       Log(LOG_INFO, "receiver.directory", "Directory update requested by UI");
       if (!rrclient_receiver_catalog_request(true)) {
          Log(LOG_INFO, "receiver.directory", "No authenticated catalog server; refreshing standalone sources");
          receiver_directory_refresh_force(true);
       }
-   } else if (!rrclient_receiver_catalog_connection()) {
+   } else if (!rrclient_receiver_catalog_request(false)) {
       if (receiver_directory_refresh_due()) {
          Log(LOG_INFO, "receiver.directory", "Offline directory opened: checking due standalone providers");
          receiver_directory_refresh_force(false);
@@ -924,53 +924,9 @@ static void receiver_snapshot_request(const rr_event_message_t *message, void *u
    g_free(buffer);
 }
 
-/* An always-on, core-context maintenance tick refreshes the local mirror when its persisted deadline expires and checks the shared rrserver catalog
- * independently of whether the GTK Directory tab is open. */
-static guint directory_maintenance_id;
-static time_t catalog_next_check;
-static gboolean receiver_directory_maintenance(gpointer unused) {
-   (void)unused;
-   time_t current = time(NULL);
-   /* Prefer the cluster's verified catalog. While an authenticated server
-    * is available, don't make an independent public-directory HTTP fetch. */
-   bool server_available = false;
-   for (unsigned i = 0;; i++) {
-      const char *profile = rrclient_connection_iter(i);
-      if (!profile) {
-         break;
-      }
-      rrconn_t *connection = rrclient_connection_find(profile);
-      if (connection && connection->is_ws && connection->authenticated && rrclient_connection_state(profile) == 1) {
-         server_available = true;
-         break;
-      }
-   }
-   if (current >= catalog_next_check) {
-      if (server_available && rrclient_receiver_catalog_request(false)) {
-         catalog_next_check = current + 6 * 3600;
-      } else {
-         catalog_next_check = current + 3600;
-      }
-   }
-   /* Standalone clients retain a persistent local list. Fetch public
-    * directories only on the existing per-provider daily schedule. */
-   if (!server_available && receiver_directory_refresh_due()) {
-      Log(LOG_INFO, "receiver.directory", "Daily standalone SDR directory check is due");
-      receiver_directory_refresh();
-   }
-   return G_SOURCE_CONTINUE;
-}
-
 void rrclient_receiver_connect_init(void) {
    rrclient_receiver_catalog_init();
 
-   if (!directory_maintenance_id) {
-      /* Keep the network work out of the GTK event loop. The first check runs after startup; no synchronous HTTP fetch blocks the UI. */
-      GSource *timer = g_timeout_source_new_seconds(300);
-      g_source_set_callback(timer, receiver_directory_maintenance, NULL, NULL);
-      directory_maintenance_id = g_source_attach(timer, rrclient_core_context());
-      g_source_unref(timer);
-   }
    mutation_token = event_on_message_domain_token("client.receiver.directory.mutate", receiver_directory_mutation, NULL, "core");
 
    if (!mutation_token) {
@@ -999,11 +955,6 @@ void rrclient_receiver_connect_init(void) {
 }
 
 void rrclient_receiver_connect_shutdown(void) {
-   if (directory_maintenance_id) {
-      rrclient_core_source_cancel(&directory_maintenance_id);
-      directory_maintenance_id = 0;
-   }
-   catalog_next_check = 0;
 
    if (snapshot_token) {
       event_off_token(snapshot_token);

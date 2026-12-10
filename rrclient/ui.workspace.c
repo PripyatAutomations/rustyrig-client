@@ -5179,8 +5179,9 @@ static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) 
       sdr_connected = !sdr_connected;
       sdr_project();
    } else if (key == 'r' || key == 'R') {
-      receiver_directory_refresh_force(true);
-      rrclient_receiver_catalog_request(true);
+      char force = 1;
+      rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
+      event_emit_message(&request);
    } else if (key == 'n' || key == 'N') {
       sdr_add_open();
    } else if (key == 'd' || key == 'D') {
@@ -5262,6 +5263,9 @@ static void sdr_show(const char *event, const char *payload, rrconn_t *conn, voi
    w->view_full_height = true;
    sdr_project();
    tui_window_focus("SDR Directory");
+   char force = 0;
+   rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
+   event_emit_message(&request);
 }
 static void sdr_changed(const char *event, const char *payload, rrconn_t *conn, void *unused) {
    (void)event;

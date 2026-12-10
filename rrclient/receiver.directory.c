@@ -2879,7 +2879,7 @@ bool receiver_directory_refresh_force(bool force) {
    return true;
 }
 
-/* Called on the client core context by the passive daily scheduler. Do not emit UI change events or fetch anything while the cache is fresh. */
+/* Check persisted provider deadlines on explicit directory entry. This is disk-only and does not start network requests. */
 bool receiver_directory_refresh_due(void) {
    ensure();
    if (job) {

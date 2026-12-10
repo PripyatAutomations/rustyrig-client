@@ -4391,7 +4391,7 @@ static gboolean directory_finish_show(gpointer unused) {
    url_button = gtk_button_new_with_label("Copy URL");
    refresh_button = gtk_button_new_with_label("Update Directory (Network)");
    gtk_widget_set_tooltip_text(refresh_button, "Explicitly request fresh SDR catalog data from a connected server, or fetch an HTTPS directory without a "
-                                               "server. Normal view refresh never uses the network.");
+                                               "server. Opening the directory checks cached provider deadlines; ordinary view updates stay local.");
    gtk_box_pack_start(GTK_BOX(buttons), import, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(buttons), url_button, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(buttons), refresh_button, FALSE, FALSE, 0);
@@ -4455,6 +4455,9 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
       gtk_resources_ensure_sdr_inventory();
       /* Local USB discovery does not open the device or access the network. */
       g_idle_add(directory_populate_idle, NULL);
+      if (directory_store && !snapshot_busy && !refresh_request_pending) {
+         directory_refresh_with_wait(FALSE);
+      }
       return;
    }
    directory_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
