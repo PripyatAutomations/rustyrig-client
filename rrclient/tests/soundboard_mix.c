@@ -53,6 +53,8 @@ int main(void) {
    GBytes *stereo = tone(2000, -1000, 2, 640);
    assert(rr_soundboard_voices_start(&m, 4, stereo, 2, 640));
    assert(rr_soundboard_voices_mix(&m, l, r, 320, TRUE));
+   if (l[200] != 2000 || r[200] != -1000)
+      fprintf(stderr, "stereo soundboard mismatch at frame 200: L=%d R=%d (expected 2000/-1000)\n", l[200], r[200]);
    assert(l[200] == 2000 && r[200] == -1000);
    rr_soundboard_voices_clear(&m);
    assert(rr_soundboard_voices_start(&m, 4, stereo, 2, 640));
