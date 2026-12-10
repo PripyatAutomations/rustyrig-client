@@ -41,7 +41,7 @@ jobs:
       - name: Bootstrap build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils
+          apt-get install -y --no-install-recommends ca-certificates git bash make coreutils xvfb xauth python3
           printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
       - name: Check out exact client revision
         uses: actions/checkout@v5
@@ -75,6 +75,7 @@ jobs:
           export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
           cd rrpk/src/rustyrig-client
           bash rrclient/tests/test_audio_routes.sh
+          bash rrclient/tests/test_gtk_server_routing.sh
           bash rrclient/tests/test_status_line.sh
           bash rrclient/tests/test_soundboard_mix.sh
           bash rrclient/tests/test_receiver_directory.sh
