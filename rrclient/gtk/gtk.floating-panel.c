@@ -391,7 +391,17 @@ static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
     * docks if they would leave the center too small for a usable handle.
     * No temporary clamp is ever written back to the saved extents. */
    gint horizontal = MAX(2, w - MIN(80, w / 3));
-   gint vertical = MAX(2, h - MIN(48, h / 3));
+   /* The main notebook has a composer (entry + Send) and a tab strip.
+    * Those are usable controls, not spillable transcript content. Honor
+    * the GTK-derived minimum where possible when the top dock expands.
+    * Natural chat/history height is intentionally NOT a constraint. */
+   gint min_center = 0;
+   if (gtk_widget_get_visible(d->center)) {
+      gtk_widget_get_preferred_height(d->center, &min_center, NULL);
+   }
+   min_center = CLAMP(min_center + 2 * 9, 112, MAX(112, h / 2));
+   min_center = MIN(h, min_center);
+   gint vertical = MAX(2, h - min_center);
    if (l + r > horizontal) {
       l = MAX(1, l * horizontal / (l + r));
       r = MAX(1, horizontal - l);
