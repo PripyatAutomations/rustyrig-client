@@ -195,7 +195,11 @@ int main(int argc, char **argv) {
    /* Positive ext_api permits API clients even if some receiver
     * channels are reserved for the browser. */
    assert(first->users_max == 4 && first->ext_api == 2);
-   assert(receiver_directory_entry_listed_available(first));
+   /* The default listing filter hides API-limited Kiwi receivers; this
+    * does not make the endpoint unreachable for an explicit Connect or
+    * a favorite. Keep these separate policies independently tested. */
+   assert(!receiver_directory_entry_listed_available(first));
+   assert(receiver_directory_entry_accessible(first));
    /* Explicit operator retries must not be blocked by stale availability,
     * while published API opt-outs and flagged listings remain protected. */
    assert(receiver_directory_entry_can_retry(g_ptr_array_index(list, 3)));
