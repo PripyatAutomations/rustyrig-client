@@ -20,6 +20,7 @@ typedef struct {
    guint total, received, requested_page;
    char digest[65], token[65];
    guint retry;
+   bool awaiting_status;
    guint64 generation;
    GString *body;
 } catalog_download_t;
@@ -135,9 +136,9 @@ static gboolean expire(gpointer unused) {
       return G_SOURCE_REMOVE;
    }
 
-   if (++transfer.retry <= 5) {
-      /* Server may be fetching its initial cache asynchronously. */
-      if (send_request(transfer.connection, "list", transfer.requested_page)) {
+   if (++transfer.retry <= (transfer.awaiting_status ? 12 : 5)) {
+      /* Poll metadata while an upstream revalidation is in flight. */
+      if (send_request(transfer.connection, transfer.awaiting_status ? "status" : "list", transfer.requested_page)) {
          GSource *retry = g_timeout_source_new_seconds(3);
          g_source_set_callback(retry, expire, NULL, NULL);
          timer_id = g_source_attach(retry, rrclient_core_context());
@@ -169,21 +170,27 @@ bool rrclient_spyserver_catalog_request(bool force) {
       return false;
    }
 
+   /* Reopening while a transfer is active must not restart it. */
+   if (!force && transfer.connection == connection) {
+      return true;
+   }
+
    if (timer_id) {
       rrclient_core_source_cancel(&timer_id);
       timer_id = 0;
    }
    reset();
    transfer.connection = connection;
+   transfer.awaiting_status = true;
    snprintf(transfer.token, sizeof(transfer.token), "spyserver-%u", ++serial);
 
-   /* Only an explicit network update sends the privileged command. A list
-    * request still follows so denied operators can use the cached catalog. */
+   /* Status is a TTL-aware demand request. Fetch chunks only after the
+    * upstream check finishes. A denied forced update still gets status. */
    if (force && !send_request(connection, "refresh", 0)) {
       reset();
       return false;
    }
-   if (!send_request(connection, "list", 0)) {
+   if (!send_request(connection, "status", 0)) {
       reset();
       return false;
    }
@@ -234,8 +241,34 @@ static void received(const char *event, const char *data, rrconn_t *connection, 
       }
       const char *digest = dict_get(d, "directory.digest", "");
 
+      if (transfer.awaiting_status) {
+         if (dict_get_bool(d, "directory.fetching", false)) {
+            goto done; /* Keep the local snapshot while revalidation runs. */
+         }
+         if (strlen(digest) != 64) {
+            if (timer_id) {
+               rrclient_core_source_cancel(&timer_id);
+               timer_id = 0;
+            }
+            reset();
+            goto done;
+         }
+         transfer.awaiting_status = false;
+         transfer.retry = 0;
+         /* The list response carries its own generation and digest. */
+         if (send_request(connection, "list", 0)) {
+            arm();
+         } else {
+            if (timer_id) {
+               rrclient_core_source_cancel(&timer_id);
+               timer_id = 0;
+            }
+            reset();
+         }
+         goto done;
+      }
       if (strlen(digest) != 64) {
-         goto done; /* Empty cache; server still fetching. */
+         goto done;
       }
 
       if (transfer.total == 0) {
@@ -243,6 +276,9 @@ static void received(const char *event, const char *data, rrconn_t *connection, 
          transfer.generation = dict_get_ullong(d, "directory.generation", 0);
       }
    } else if (!strcmp(command, "chunk")) {
+      if (transfer.awaiting_status) {
+         goto done;
+      }
       const char *hex = dict_get(d, "directory.digest", "");
       const char *encoded = dict_get(d, "directory.data", "");
       const char *encoding = dict_get(d, "directory.encoding", "");

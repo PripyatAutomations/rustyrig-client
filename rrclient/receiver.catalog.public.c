@@ -22,6 +22,7 @@ typedef struct {
    GPtrArray *chunks;
    guint total, received, page, retries, timer, serial;
    guint64 generation;
+   bool awaiting_status;
    char token[65], digest[65];
 } Catalog;
 static Catalog catalogs[]={{.id="fmdx"},{.id="ubersdr"},{.id="sdrlist"},{.id="receiverbook"},{.id="sdrx"},{.id="cqdx"},{.id="rbkiwi"}};
@@ -50,6 +51,7 @@ static void reset(Catalog *c) {
    c->chunks=NULL;
    c->connection=NULL;c->total=0;c->received=0;c->page=0;c->retries=0;
    c->digest[0]=0;c->token[0]=0;c->generation=0;
+   c->awaiting_status=false;
 }
 static gboolean apply(gpointer data) {
    VerifyResult *r=data;
@@ -117,7 +119,8 @@ static gboolean expired(gpointer user) {
    Catalog *c=user;
    c->timer=0;
    if (!c->connection) return G_SOURCE_REMOVE;
-   if (++c->retries<=5 && catalog_send_request(c,c->connection,"list",c->page)) {
+   if (++c->retries<=(c->awaiting_status ? 12 : 5) &&
+       catalog_send_request(c,c->connection,c->awaiting_status ? "status" : "list",c->page)) {
       arm(c);
       return G_SOURCE_REMOVE;
    }
@@ -126,11 +129,13 @@ static gboolean expired(gpointer user) {
    return G_SOURCE_REMOVE;
 }
 static bool request_one(Catalog *c,rrconn_t *conn,bool force) {
+   if (!force && c->connection == conn) return true;
    reset(c);
    c->connection=conn;
+   c->awaiting_status=true;
    snprintf(c->token,sizeof(c->token),"%s-%u",c->id,++c->serial);
    if (force && !catalog_send_request(c,conn,"refresh",0)) {reset(c);return false;}
-   if (!catalog_send_request(c,conn,"list",0)) {reset(c);return false;}
+   if (!catalog_send_request(c,conn,"status",0)) {reset(c);return false;}
    arm(c);
    return true;
 }
@@ -166,11 +171,21 @@ static void received(const char *event,const char *data,rrconn_t *conn,void *unu
           (unsigned long long)dict_get_ullong(d,"directory.generation",0),
           (long long)dict_get_llong(d,"directory.last-http",0),
           (long long)dict_get_llong(d,"directory.next-refresh",0));
-      if (strlen(hash)==64 && !c->total) {
+      if (c->awaiting_status) {
+         if (fetching) goto done;
+         if (!cached) {reset(c);goto done;}
+         c->awaiting_status=false;
+         c->retries=0;
+         if (catalog_send_request(c,conn,"list",0)) arm(c);
+         else reset(c);
+         goto done;
+      }
+      if (cached && !c->total) {
          g_strlcpy(c->digest,hash,sizeof(c->digest));
          c->generation=dict_get_ullong(d,"directory.generation",0);
       }
    } else if (!strcmp(cmd,"chunk")) {
+      if (c->awaiting_status) goto done;
       const char *hash=dict_get(d,"directory.digest","");
       const char *encoded=dict_get(d,"directory.data","");
       guint total=dict_get_uint(d,"directory.total",0);
