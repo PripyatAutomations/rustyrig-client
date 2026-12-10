@@ -3,12 +3,22 @@ on:
   push:
     branches:
       - main
-      - 'fix/schematic-*'
     paths:
       - '.github/workflows/native-client-build.yml'
       - 'rrclient/**'
       - 'GNUmakefile'
       - 'CHANGELOG'
+      - 'inc/**'
+      - 'debian/**'
+      - 'tools/**'
+  pull_request:
+    paths:
+      - '**.c'
+      - '**.h'
+      - '**.mk'
+      - 'GNUmakefile'
+      - 'debian/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -21,7 +31,7 @@ concurrency:
 jobs:
   client:
     runs-on: ubuntu-latest
-    container: debian:testing
+    container: debian:trixie
     env:
       DEBIAN_FRONTEND: noninteractive
       DEB_BUILD_OPTIONS: parallel=2
@@ -34,7 +44,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git bash make coreutils
           printf 'APT::Get::Assume-Yes "true";\nAPT::Get::AllowUnauthenticated "false";\n' > /etc/apt/apt.conf.d/99rrpk-ci
       - name: Check out exact client revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: client-under-test
           persist-credentials: false
@@ -42,7 +52,7 @@ jobs:
         run: |
           git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
           cd rrpk
-          ./tools/update-all.sh --with-client -j2
+          ./tools/fetch-all.sh --with-client -j2
           rm -rf src/rustyrig-client
           cp -a ../client-under-test src/rustyrig-client
           git -C src/rustyrig-client rev-parse HEAD
@@ -55,3 +65,15 @@ jobs:
           dpkg-parsechangelog -l client-under-test/CHANGELOG -S Version
           find rrpk/deb -name 'rustyrig-client*.deb' -print -quit | grep -q .
           for file in rrpk/deb/rustyrig-client*.deb; do dpkg-deb --info "$file" >/dev/null; done
+      - name: Verify GTK renderer linkage
+        run: |
+          set -eu
+          pkg=$(find rrpk/deb -maxdepth 1 -name 'rustyrig-client-gtk*.deb' -print -quit)
+          test -n "$pkg"
+          mkdir -p unpack
+          dpkg-deb -x "$pkg" unpack
+          module=$(find unpack -name rrclient-gtk.so -print -quit)
+          test -n "$module"
+          readelf -d "$module" | grep -E 'NEEDED.*librustyui-gtk[.]so[.]1'
+          nm -D "$module" | grep -E '[[:space:]]U[[:space:]]rrui_gtk_schematic_draw$'
+          dpkg-deb -f "$pkg" Depends | grep 'librustyui-gtk1'
