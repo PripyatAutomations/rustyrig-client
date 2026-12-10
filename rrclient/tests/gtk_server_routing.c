@@ -255,6 +255,7 @@ static char last_mesh_owner[37];
 static unsigned requests, status_subscriptions, status_unsubscriptions;
 static char last_status_rate[32];
 static gboolean selector_b_known = TRUE, selector_a_online = TRUE;
+static const char *active_server = "node-a";
 static rrconn_t selector_a = {.is_ws = true, .authenticated = true};
 static rrconn_t selector_b = {.is_ws = true, .authenticated = true};
 const char *rrclient_connection_iter(unsigned i) {
@@ -282,7 +283,7 @@ const char *gtk_admin_selected_profile(void) {
    return "node-a";
 }
 const char *rrclient_selected_server(void) {
-   return "node-a";
+   return active_server;
 }
 bool gtk_admin_command_event(GtkWidget *label, const char *profile, const char *action, const char *tail, const char *target, dict *fields) {
    (void)label;
@@ -678,6 +679,14 @@ int main(void) {
     * not the stale connection list captured when the page was constructed. */
    GtkTreeModel *servers = gtk_combo_box_get_model(GTK_COMBO_BOX(server_entry));
    assert(gtk_tree_model_iter_n_children(servers, NULL) == 2);
+   assert(!strcmp(selected(), "node-a"));
+   /* Active connection changes must appear on tab activation, without
+    * opening the combo box. Deliberate manual selections remain pinned. */
+   active_server = "node-b";
+   audio_page_mapped(page, NULL);
+   assert(!strcmp(selected(), "node-b"));
+   active_server = "node-a";
+   audio_page_mapped(page, NULL);
    assert(!strcmp(selected(), "node-a"));
    selector_b_known = FALSE;
    server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
