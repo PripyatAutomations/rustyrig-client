@@ -74,6 +74,7 @@ static gboolean audio_page_refilling;
 static void audio_size_canvas(void);
 static void server_schematic_refresh_schedule(void);
 static guint audio_trunk_base(void);
+static guint audio_tone_base(void);
 static void audio_page_fill(unsigned wanted);
 static GtkWidget *audio_zoom_slider;
 static gboolean audio_snap_enabled;
@@ -673,7 +674,7 @@ static void audio_modems_clear(void) {
 /* Local selection state only: never transmitted as a server graph edit. */
 #define AUDIO_SELECTION_CAPACITY                                                                                                                               \
    (RR_AUDIO_ROUTE_MAX_RIGS * RR_AUDIO_ROUTE_RIG_BLOCKS + RR_SERVER_AUDIO_MODEMS_MAX * 4u + RR_AUDIO_ROUTE_MAX_SINKS + RR_AUDIO_ROUTE_MAX_CAPTURES +           \
-    RR_AUDIO_ROUTE_MAX_TRUNKS * 2u)
+    RR_AUDIO_ROUTE_MAX_TRUNKS * 2u + RR_AUDIO_ROUTE_MAX_TONES)
 static bool audio_selected_nodes[AUDIO_SELECTION_CAPACITY];
 static GHashTable *server_wire_highlights;
 static void server_auto_highlight_changed(GtkToggleButton *, gpointer);
@@ -2229,6 +2230,10 @@ static void audio_size_canvas(void) {
          height = MAX(height, t->y[side] + RRUI_TRUNK_HEADER_HEIGHT + (t->circuits + 1u) * RRUI_TRUNK_ROW_HEIGHT + RRUI_TRUNK_FOOTER_HEIGHT + 40.);
       }
    }
+   for (unsigned i = 0; audio_document && i < audio_document->tone_count; i++) {
+      width = MAX(width, audio_document->tones[i].x + RR_GTK_GRAPH_NODE_W + 40.);
+      height = MAX(height, audio_document->tones[i].y + RR_GTK_GRAPH_NODE_H + 40.);
+   }
    if (audio_drag_bounded) {
       width = MAX(width, audio_drag_limit_x + RR_GTK_GRAPH_NODE_W + 48.);
       height = MAX(height, audio_drag_limit_y + RR_GTK_GRAPH_NODE_H + 48.);
@@ -2322,6 +2327,58 @@ static gboolean audio_card_endpoint_in_inventory(const char *configured, gboolea
    }
    return FALSE;
 }
+/* The actual mixer tap is described by its stable bus ID. UI slots and
+ * socket indices are only the adapter to the existing patchbay geometry. */
+static const struct {
+   guint slot, pin;
+   rr_audio_tone_bus_t bus;
+} tone_ports[] = {
+   {SB_RX_16, 1, RR_AUDIO_TONE_RX_16},
+   {SB_RX_HQ, 1, RR_AUDIO_TONE_RX_HQ},
+   {SB_NET_RX, 1, RR_AUDIO_TONE_NETWORK_16},
+   {SB_SERIAL, 2, RR_AUDIO_TONE_AUX_16},
+   {SB_TX_HQ, 3, RR_AUDIO_TONE_TX_HQ}
+};
+static guint audio_tone_base(void) {
+   return audio_trunk_base() + (audio_document ? audio_document->trunk_count * 2u : 0u) +
+          (srvgpio_blocks ? srvgpio_blocks->len : 0u);
+}
+static gboolean audio_tone_index(guint node, guint *index) {
+   guint base = audio_tone_base();
+   if (!audio_document || node < base || node - base >= audio_document->tone_count) {
+      return FALSE;
+   }
+   if (index) {
+      *index = node - base;
+   }
+   return TRUE;
+}
+static gboolean audio_tone_link(guint from, guint pin, guint to, guint target_pin, gboolean enable) {
+   guint index;
+   if (!audio_document || !audio_editable || !audio_rigs || from >= audio_rigs->len * SB_COUNT ||
+       target_pin != 0 || !audio_tone_index(to, &index)) {
+      return FALSE;
+   }
+   rr_audio_route_tone_t *tone = &audio_document->tones[index];
+   const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, from / SB_COUNT);
+   for (guint i = 0; i < G_N_ELEMENTS(tone_ports); i++) {
+      if (from % SB_COUNT != tone_ports[i].slot || pin != tone_ports[i].pin) {
+         continue;
+      }
+      if (!enable && (g_ascii_strcasecmp(tone->source_rig, rig->id) || tone->source_bus != tone_ports[i].bus)) {
+         return FALSE;
+      }
+      if (enable) {
+         g_strlcpy(tone->source_rig, rig->id, sizeof(tone->source_rig));
+         tone->source_bus = tone_ports[i].bus;
+      } else {
+         tone->source_rig[0] = 0;
+      }
+      audio_dirty = TRUE;
+      return TRUE;
+   }
+   return FALSE;
+}
 static void server_audio_view_build(server_audio_view_t *v) {
    memset(v, 0, sizeof(*v));
    guint rigs = audio_rigs ? audio_rigs->len : 0;
@@ -2335,7 +2392,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
    }
    const guint existing = rigs * SB_COUNT + modems + sdrs * 3u + captures;
    const guint trunks = audio_document ? audio_document->trunk_count : 0;
-   v->count = existing + trunks * 2u + (srvgpio_blocks ? srvgpio_blocks->len : 0);
+   v->count = existing + trunks * 2u + (srvgpio_blocks ? srvgpio_blocks->len : 0) +
+      (audio_document ? audio_document->tone_count : 0u);
    v->nodes = g_new0(rr_gtk_graph_node_t, MAX(v->count, 1u));
    v->ports = g_new0(rr_gtk_graph_port_t, MAX(v->count, 1u) * 32u);
    v->port_labels = g_new0(gchar *, MAX(v->count, 1u) * 32u);
@@ -2344,7 +2402,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    v->titles = g_new0(gchar *, MAX(v->count, 1u));
    v->edges = g_new0(rr_gtk_graph_edge_t, MAX(rigs * 20u + modems * 5u + sdrs * 3u + (audio_document ? audio_document->sink_edge_count : 0) +
                                                  (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 1u) +
-                                                 (srvgpio_links ? srvgpio_links->len : 0),
+                                                 (srvgpio_links ? srvgpio_links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES,
                                               1u));
    static const guint topology[][2] = {{SB_CAPTURE, SB_RX_HQ},      {SB_RX_HQ, SB_RX_SRC},       {SB_RX_SRC, SB_RX_16},      {SB_RX_16, SB_GAIN_CODEC},
                                        {SB_SERIAL, SB_GAIN_CODEC},  {SB_SERIAL, SB_TX_16},       {SB_GAIN_CODEC, SB_NET_RX}, {SB_RX_16, SB_GAIN_SERIAL},
@@ -2516,6 +2574,14 @@ static void server_audio_view_build(server_audio_view_t *v) {
                pins[node->port_count++] =
                   (rr_gtk_graph_port_t){.name = "PCM OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
             }
+         }
+         /* Read-only monitor sockets on real PCM buses; they are not
+          * alternative codec/modem outputs or extra playback lanes. */
+         if (slot == SB_NET_RX || slot == SB_SERIAL || slot == SB_TX_HQ) {
+            pins[node->port_count++] = (rr_gtk_graph_port_t){
+               .name = slot == SB_TX_HQ ? "MONO TAP" : "MONITOR",
+               .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
+               .x = RR_GTK_GRAPH_NODE_W, .y = slot == SB_NET_RX ? 98. : 132.};
          }
       }
       for (guint link = 0; link < G_N_ELEMENTS(topology); link++) {
@@ -3048,6 +3114,45 @@ static void server_audio_view_build(server_audio_view_t *v) {
       if (from<v->count && to<v->count && l->pin<v->nodes[from].port_count)
          v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
              .from=from,.to=to,.exact_ports=TRUE,.from_port=l->pin,.to_port=0u};
+   }
+   for (guint i = 0; audio_document && i < audio_document->tone_count; i++) {
+      const rr_audio_route_tone_t *t = &audio_document->tones[i];
+      guint n = audio_tone_base() + i;
+      rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
+      v->ids[n] = g_strdup_printf("tone.%s", t->id);
+      v->titles[n] = g_strdup_printf("Tone Detector · %s", t->id);
+      v->details[n] = g_strdup_printf("%.0f Hz ± %.0f Hz · %.0f dBFS · purity %.2f",
+         t->frequency_hz, t->tolerance_hz, t->threshold_dbfs, t->purity);
+      pins[0] = (rr_gtk_graph_port_t){.name = "PCM IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+         .output = FALSE, .x = 0., .y = 98.};
+      /* DETECT is exposed to server RustyScript. Do not advertise an
+       * executable cable until the server owns the control graph sink. */
+      pins[1] = (rr_gtk_graph_port_t){.name = "DETECT", .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+         .output = TRUE, .disabled = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
+      v->nodes[n] = (rr_gtk_graph_node_t){
+         .x = t->x, .y = t->y, .title = v->titles[n], .subtitle = v->details[n],
+         .selected = n < AUDIO_SELECTION_CAPACITY && audio_selected_nodes[n],
+         .shape = RR_GTK_GRAPH_SHAPE_RECT, .io = RR_GTK_GRAPH_IO_BOTH,
+         .ports = pins, .port_count = 2,
+         .hidden = rr_audio_route_page_of(audio_document, v->ids[n]) != audio_active_page};
+      for (guint j = 0; t->source_rig[0] && j < rigs; j++) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, j);
+         if (g_ascii_strcasecmp(rig->id, t->source_rig)) {
+            continue;
+         }
+         for (guint k = 0; k < G_N_ELEMENTS(tone_ports); k++) {
+            if (tone_ports[k].bus == t->source_bus) {
+               guint src = j * SB_COUNT + tone_ports[k].slot;
+               if (tone_ports[k].pin < v->nodes[src].port_count) {
+                  v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){
+                     .from = src, .to = n, .kind = RR_GTK_GRAPH_NORMAL,
+                     .exact_ports = TRUE, .from_port = tone_ports[k].pin, .to_port = 0};
+               }
+               break;
+            }
+         }
+         break;
+      }
    }
    /* Page selection changes visibility only. Preserve original indices so
     * the staged executor and pointer hit tests never confuse node identity. */
@@ -4522,6 +4627,8 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
          guint n = ends[k];
          if (moving[n]) {
             final_page[k] = page;
+         } else if (audio_tone_index(n, NULL)) {
+            final_page[k] = rr_audio_route_page_of(audio_document, view.ids[n]);
          } else if (n >= audio_trunk_base()) {
             guint relative = n - audio_trunk_base();
             guint ti = relative / 2u, side = relative % 2u;
@@ -4559,7 +4666,9 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
       if (!moving[i] || !view.ids[i]) {
          continue;
       }
-      if (i >= audio_trunk_base()) {
+      if (audio_tone_index(i, NULL)) {
+         ok = rr_audio_route_page_move(staged, view.ids[i], page);
+      } else if (i >= audio_trunk_base()) {
          guint relative = i - audio_trunk_base();
          guint ti = relative / 2u, side = relative % 2u;
          if (ti >= staged->trunk_count) {
@@ -5122,6 +5231,123 @@ static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
       audio_status_set( "Trunk A/B created on this page; Send to Page moves either end.");
    }
 }
+static gboolean audio_tone_properties(rr_audio_route_tone_t *tone) {
+   GtkWidget *top = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Tone Detector",
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
+   GtkWidget *grid = gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+   gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid, TRUE, TRUE, 0);
+   const char *labels[] = {"Frequency (Hz)", "Tolerance (± Hz)", "Threshold (dBFS)", "Minimum purity"};
+   const double low[] = {100., 5., -100., 0.}, high[] = {7000., 500., 0., 1.};
+   const double values[] = {tone->frequency_hz, tone->tolerance_hz, tone->threshold_dbfs, tone->purity};
+   GtkWidget *spins[4];
+   for (unsigned i = 0; i < G_N_ELEMENTS(spins); i++) {
+      GtkWidget *label = gtk_label_new(labels[i]);
+      gtk_label_set_xalign(GTK_LABEL(label), 0.);
+      gtk_grid_attach(GTK_GRID(grid), label, 0, i, 1, 1);
+      spins[i] = gtk_spin_button_new_with_range(low[i], high[i], i == 3 ? .05 : 1.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spins[i]), values[i]);
+      gtk_grid_attach(GTK_GRID(grid), spins[i], 1, i, 1, 1);
+   }
+   gtk_widget_show_all(dialog);
+   gboolean accepted = FALSE;
+   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+      rr_audio_route_tone_t next = *tone;
+      next.frequency_hz = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[0]));
+      next.tolerance_hz = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[1]));
+      next.threshold_dbfs = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[2]));
+      next.purity = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[3]));
+      if (rr_audio_route_tone_valid(&next)) {
+         *tone = next;
+         accepted = TRUE;
+         break;
+      }
+      GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
+         GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE, "Frequency and tolerance exceed the detector's supported range.");
+      gtk_dialog_run(GTK_DIALOG(warning));
+      gtk_widget_destroy(warning);
+   }
+   gtk_widget_destroy(dialog);
+   return accepted;
+}
+static void audio_add_tone(GtkMenuItem *item, gpointer unused) {
+   (void)item;
+   (void)unused;
+   if (!audio_document || !audio_editable || audio_document->tone_count >= RR_AUDIO_ROUTE_MAX_TONES) {
+      return;
+   }
+   rr_audio_route_tone_t tone = {.frequency_hz = 2600.f, .threshold_dbfs = -40.f,
+      .tolerance_hz = 50.f, .purity = .65f, .x = 60., .y = 60.};
+   for (unsigned serial = 1;; serial++) {
+      gboolean used = FALSE;
+      g_snprintf(tone.id, sizeof(tone.id), "detector_%u", serial);
+      for (unsigned i = 0; i < audio_document->tone_count; i++) {
+         if (!strcmp(tone.id, audio_document->tones[i].id)) {
+            used = TRUE;
+         }
+      }
+      if (!used) {
+         break;
+      }
+   }
+   if (audio_add_at_cursor) {
+      tone.x = MAX(0., audio_add_x);
+      tone.y = MAX(0., audio_add_y);
+   } else if (audio_scroller) {
+      GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      tone.x = MAX(0., (gtk_adjustment_get_value(h) + gtk_adjustment_get_page_size(h) * .5) / MAX(.1, audio_zoom) - 120.);
+      tone.y = MAX(0., (gtk_adjustment_get_value(v) + gtk_adjustment_get_page_size(v) * .5) / MAX(.1, audio_zoom) - 60.);
+   }
+   if (!audio_tone_properties(&tone)) {
+      return;
+   }
+   char id[80];
+   g_snprintf(id, sizeof(id), "tone.%s", tone.id);
+   if (!rr_audio_route_page_move(audio_document, id, audio_active_page)) {
+      audio_status_set("No room for another detector on this page.");
+      return;
+   }
+   audio_document->tones[audio_document->tone_count++] = tone;
+   audio_dirty = TRUE;
+   audio_size_canvas();
+   audio_history_capture();
+}
+static void audio_tone_action(GtkMenuItem *item, gpointer data) {
+   const unsigned index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "tone-index"));
+   if (!audio_document || !audio_editable || index >= audio_document->tone_count) {
+      return;
+   }
+   if (GPOINTER_TO_UINT(data)) {
+      if (!rr_audio_route_tone_remove(audio_document, index)) {
+         return;
+      }
+      memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+   } else if (!audio_tone_properties(&audio_document->tones[index])) {
+      return;
+   }
+   audio_dirty = TRUE;
+   audio_size_canvas();
+   audio_history_capture();
+}
+static void audio_tone_menu(GdkEventButton *event, guint index) {
+   GtkWidget *menu = gtk_menu_new();
+   const char *labels[] = {"Properties", "Delete Detector"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(labels); i++) {
+      GtkWidget *item = gtk_menu_item_new_with_label(labels[i]);
+      gtk_widget_set_sensitive(item, audio_editable);
+      g_object_set_data(G_OBJECT(item), "tone-index", GUINT_TO_POINTER(index));
+      g_signal_connect(item, "activate", G_CALLBACK(audio_tone_action), GUINT_TO_POINTER(i));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   }
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Devices");
@@ -5131,6 +5357,7 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(audio, rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_PHYSICAL), G_CALLBACK(audio_add_soundcard_menu), NULL);
    rr_gtk_graph_menu_item(audio, rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_VIRTUAL), G_CALLBACK(audio_add_virtual_sound_menu), NULL);
    rr_gtk_graph_menu_item(audio, "Manage Sound Devices", G_CALLBACK(audio_add_devices_menu), NULL);
+   rr_gtk_graph_menu_item(audio, "Tone Detector", G_CALLBACK(audio_add_tone), NULL);
    GtkWidget *external = rr_gtk_graph_menu_category(menu, "External");
    GtkWidget *placeholder = gtk_menu_item_new_with_label("Placeholders");
    gtk_widget_set_sensitive(placeholder, FALSE);
@@ -5671,6 +5898,9 @@ static gboolean audio_wire_disconnect(const server_audio_view_t *v, guint index)
       return FALSE;
    }
    const rr_gtk_graph_edge_t *edge = &v->edges[index];
+   if (edge->exact_ports && audio_tone_index(edge->to, NULL)) {
+      return audio_tone_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
+   }
    const guint gpio_base=audio_trunk_base()+(audio_document?audio_document->trunk_count*2u:0u);
    if (edge->exact_ports && edge->from>=gpio_base && edge->to>=gpio_base)
       return srvgpio_link_edit(edge->from,edge->from_port,edge->to,edge->to_port,FALSE);
@@ -5881,6 +6111,10 @@ static void audio_arrange_set_position(guint n, double x, double y) {
                      n-(audio_trunk_base()+audio_document->trunk_count*2u));
       b->x=x;b->y=y;b->moved=TRUE;
       return;
+   } else if (audio_tone_index(n, NULL)) {
+      rr_audio_route_tone_t *tone = &audio_document->tones[n - audio_tone_base()];
+      tone->x = x;
+      tone->y = y;
    } else if (n>=audio_trunk_base()) {
       const guint relative=n-audio_trunk_base(), ti=relative/2, side=relative%2;
       if (ti>=audio_document->trunk_count) return;
@@ -6209,6 +6443,23 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
    }
    const guint gpio_base=audio_trunk_base()+
       (audio_document ? audio_document->trunk_count*2u : 0u);
+   if (audio_tone_index(to, NULL)) {
+      if (rr_audio_route_page_of(audio_document, v->ids[from]) !=
+          rr_audio_route_page_of(audio_document, v->ids[to])) {
+         return FALSE;
+      }
+      return audio_tone_link(from, source_pin, to, target_pin, enable);
+   }
+   if (audio_tone_index(from, NULL)) {
+      return FALSE;
+   }
+   /* Monitor sockets may only feed explicitly supported tap consumers. */
+   if (from < audio_rigs->len * SB_COUNT &&
+       ((from % SB_COUNT == SB_NET_RX && source_pin == 1) ||
+        (from % SB_COUNT == SB_SERIAL && source_pin == 2) ||
+        (from % SB_COUNT == SB_TX_HQ && source_pin == 3))) {
+      return FALSE;
+   }
    if (from>=gpio_base || to>=gpio_base)
       return srvgpio_link_edit(from,source_pin,to,target_pin,enable);
    gboolean accepted = FALSE;
@@ -6841,6 +7092,36 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    }
    const guint gpio_base=audio_trunk_base()+
           (audio_document ? audio_document->trunk_count*2u : 0);
+   guint tone_index;
+   if (audio_tone_index(hit.node, &tone_index)) {
+      if (!hit.on_port && event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS && audio_editable) {
+         if (audio_tone_properties(&audio_document->tones[tone_index])) {
+            audio_dirty = TRUE;
+            audio_history_capture();
+         }
+      } else if (!hit.on_port && event->button == GDK_BUTTON_SECONDARY) {
+         audio_tone_menu(event, tone_index);
+      } else if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
+         if (hit.on_port && audio_editable && hit.port == 0) {
+            audio_drag_target = (gint)hit.node;
+            audio_drag_target_pin = hit.port;
+         } else if (!hit.on_port) {
+            const gboolean multi = (event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0;
+            (void)rrui_patch_selection_index(audio_selected_nodes, MIN(v.count, G_N_ELEMENTS(audio_selected_nodes)), hit.node,
+               (event->state & GDK_SHIFT_MASK) != 0, (event->state & GDK_CONTROL_MASK) != 0);
+            if (!multi && audio_editable) {
+               audio_drag_node = (gint)hit.node;
+               audio_drag_offset_x = x - v.nodes[hit.node].x;
+               audio_drag_offset_y = y - v.nodes[hit.node].y;
+            }
+         }
+         audio_drag_x = x;
+         audio_drag_y = y;
+      }
+      server_audio_view_clear(&v);
+      gtk_widget_queue_draw(audio_canvas);
+      return TRUE;
+   }
    if (hit.node >= gpio_base && srvgpio_blocks &&
        hit.node < gpio_base+srvgpio_blocks->len) {
       const guint gpio_index=hit.node-gpio_base;
@@ -7195,6 +7476,11 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
                b->x=CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x);
                b->y=CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y);
                b->moved=TRUE;
+            } else if (audio_tone_index(n, NULL)) {
+               rr_audio_route_tone_t *tone = &audio_document->tones[n - audio_tone_base()];
+               tone->x = CLAMP(before_x[n] + move_dx, 0., audio_drag_limit_x);
+               tone->y = CLAMP(before_y[n] + move_dy, 0., audio_drag_limit_y);
+               audio_dirty = TRUE;
             } else if (n >= audio_trunk_base()) {
                guint relative = n - audio_trunk_base();
                guint ti = relative / 2u, side = relative % 2u;
@@ -7796,6 +8082,9 @@ static void audio_auto_layout(GtkButton *button, gpointer unused) {
                sdr->y[part] = y;
             }
          }
+      } else if (audio_tone_index(i, NULL)) {
+         audio_document->tones[i - audio_tone_base()].x = x;
+         audio_document->tones[i - audio_tone_base()].y = y;
       } else if (i - card_base < audio_document->capture_count) {
          rr_audio_route_capture_node_t *card = &audio_document->captures[i - card_base];
          card->x = x;
