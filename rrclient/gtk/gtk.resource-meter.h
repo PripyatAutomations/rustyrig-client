@@ -222,6 +222,9 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_box_pack_start(GTK_BOX(body), m->canvas, TRUE, TRUE, 0);
    g_signal_connect(m->canvas, "draw", G_CALLBACK(rr_resource_meter_draw), NULL);
    m->label = gtk_label_new("CPU / RAM: awaiting sample");
+   gtk_widget_set_tooltip_text(m->label,
+      "Resident memory (RSS), not live allocation count. RustyScript memory is "
+      "included within the client; child RSS can double-count shared pages.");
    gtk_label_set_xalign(GTK_LABEL(m->label), 0.);
    gtk_box_pack_start(GTK_BOX(body), m->label, FALSE, FALSE, 0);
    m->capture = gtk_check_button_new_with_label("Collect while visible (1 Hz)");
