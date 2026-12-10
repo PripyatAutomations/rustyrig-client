@@ -61,7 +61,7 @@ typedef struct bridge_instance {
    int32_t latitude_e7, longitude_e7;
    char location_grid[11];
    gint64 gps_last_emit, connect_started_us;
-   unsigned rate;
+   unsigned rate, audio_rate; /* wire clock and registered PCM clock */
    gint64 resampler_retry_at, audio_retry_at, iq_report_at, iq_notice_at;
    uint64_t iq_pcm_frames, iq_audio_failures;
    uint64_t rx_pcm_frames, rx_pcm_delivered, rx_pcm_rejected;
@@ -1374,6 +1374,28 @@ size_t rrclient_local_bridge_streams(char ids[][64], char vfos[], size_t capacit
    return count;
 }
 
+/* Core-owned registration: retain the source identity and saved route
+ * when the receiver changes PCM rate or the playback engine restarts. */
+static bool bridge_audio_register(bridge_instance *b, unsigned rate) {
+   if (b->audio_rate != rate) {
+      audio_local_rx_stop(b->stream);
+      b->audio_ready = false;
+      b->audio_rate = rate;
+      b->audio_retry_at = 0;
+   }
+   if (!b->audio_ready && g_get_monotonic_time() >= b->audio_retry_at) {
+      const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
+      b->audio_ready = audio_local_rx_start_format(b->stream, &format);
+      b->audio_retry_at = g_get_monotonic_time() + G_USEC_PER_SEC;
+      if (b->audio_ready) {
+         Log(LOG_INFO, "local.bridge.audio", "%s: RX source registered at %u Hz on the %s bus",
+             b->stream, rate, rate > 16000 ? "HQ" : "RX");
+         event_emit("client.audio.route.changed", NULL, NULL);
+      }
+   }
+   return b->audio_ready;
+}
+
 static void local_pcm(const char *name, const void *pcm, size_t bytes, void *user) {
    (void)name;
    bridge_instance *b = user;
@@ -1381,10 +1403,14 @@ static void local_pcm(const char *name, const void *pcm, size_t bytes, void *use
    if (b && b->online && bytes && !(bytes % sizeof(int16_t))) {
       b->rx_pcm_frames++;
       b->rx_pcm_samples += bytes / sizeof(int16_t);
-      if (audio_local_rx_push(b->stream, pcm, bytes / sizeof(int16_t))) {
+      if (b->audio_ready && audio_local_rx_push_pcm(b->stream, pcm, bytes / sizeof(int16_t))) {
          b->rx_pcm_delivered++;
       } else {
          b->rx_pcm_rejected++;
+         rr_audio_stream_status_t status = {0};
+         if (!audio_local_rx_status(b->stream, &status)) {
+            b->audio_ready = false;
+         }
          b->rx_pcm_lost_samples += bytes / sizeof(int16_t);
       }
       gint64 now_us = g_get_monotonic_time();
@@ -1658,13 +1684,7 @@ static gboolean poll_local(gpointer unused) {
    /* Standalone receivers may connect before audio_init has started the
     * speaker bus. Retry registration on the core thread without reopening
     * the SDR, rather than silently discarding every subsequent IQ block. */
-   if (!b->audio_ready && g_get_monotonic_time() >= b->audio_retry_at) {
-      b->audio_ready = audio_local_rx_start(b->stream);
-      b->audio_retry_at = g_get_monotonic_time() + G_USEC_PER_SEC;
-      if (b->audio_ready) {
-         Log(LOG_INFO, "local.bridge.audio", "%s: RX source registered on the 16 kHz playback bus", b->stream);
-      }
-   }
+   bridge_audio_register(b, b->audio_rate ? b->audio_rate : 16000);
 
    for (unsigned n = 0; n < 16; n++) {
       rrp_bridge_ipc_message_t m;
@@ -1857,15 +1877,21 @@ static gboolean poll_local(gpointer unused) {
          continue;
       }
 
-      /* Native 16 kHz mono already matches the RX bus. Avoid a second
-       * asynchronous DSP process, its pipe backpressure and startup loss. */
-      if (frame.rate == 16000) {
+      /* HQ PCM stays native until the common mixer converts it directly
+       * to the speaker clock. Keep the existing 16 kHz narrowband modem
+       * taps for lower-rate streams until typed decoder routes replace them. */
+      if (frame.rate >= 16000) {
          if (b->pcm_started) {
             fwdsp_processor_stop(b->resampler);
             b->pcm_started = false;
          }
          b->rate = frame.rate;
-         local_pcm(b->stream, frame.samples, frame.count * sizeof(int16_t), b);
+         if (bridge_audio_register(b, frame.rate)) {
+            local_pcm(b->stream, frame.samples, frame.count * sizeof(int16_t), b);
+         }
+         continue;
+      }
+      if (!bridge_audio_register(b, 16000)) {
          continue;
       }
       if (!b->pcm_started || b->rate != frame.rate) {
@@ -1940,7 +1966,7 @@ static gboolean poll_local(gpointer unused) {
       size_t frames = rr_bridge_iq_dsp_process(&b->iq_dsp, &frame, pcm, RRP_BRIDGE_IQ_SAMPLES);
       if (frames) {
          b->rate = 16000;
-         if (b->audio_ready && audio_local_rx_push(b->stream, pcm, frames)) {
+         if (bridge_audio_register(b, 16000) && audio_local_rx_push(b->stream, pcm, frames)) {
             b->iq_pcm_frames += frames;
          } else {
             b->iq_audio_failures++;
@@ -2408,9 +2434,8 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    }
    bridge_publish_ui();
    b->config = config;
-   b->audio_ready = audio_local_rx_start(b->stream);
-   if (!b->audio_ready) {
-      Log(LOG_WARN, "local.bridge.audio", "%s: 16 kHz RX mixer not ready; retrying registration as audio starts", b->stream);
+   if (!bridge_audio_register(b, 16000)) {
+      Log(LOG_WARN, "local.bridge.audio", "%s: RX mixer not ready; retrying registration as audio starts", b->stream);
    }
    GSource *watch = g_child_watch_source_new(pid);
    g_source_set_callback(watch, (GSourceFunc)local_child_exited, b, NULL);
