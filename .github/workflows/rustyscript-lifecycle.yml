@@ -28,7 +28,7 @@ jobs:
           set -euxo pipefail
           mkdir -p /tmp/rrscript-sdk/librustyscript
           ln -s /tmp/librustyaxe/rustyscript/runtime.h /tmp/rrscript-sdk/librustyscript/runtime.h
-          cc -std=gnu2x -Wall -Wextra -I/tmp/rrscript-sdk \
+          cc -std=gnu2x -Wall -Wextra -I/tmp/rrscript-sdk -I/tmp/librustyaxe/rustyscript \
             rrclient/tests/script_lifecycle.c \
             /tmp/librustyaxe/rustyscript/runtime.c \
             /tmp/librustyaxe/rustyscript/rrscript.c -lm -o /tmp/rr-script-lifecycle
