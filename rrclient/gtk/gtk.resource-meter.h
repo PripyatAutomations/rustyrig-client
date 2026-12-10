@@ -74,7 +74,7 @@ typedef struct {
 } RRResourceProcess;
 typedef struct {
    RRFloatPanel *panel;
-   GtkWidget *canvas, *label, *trend_label, *capture;
+   GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
    guint64 previous_ticks[RR_METER_TYPES];
@@ -83,6 +83,38 @@ typedef struct {
    rr_memory_trend_t memory_trend;
 } RRResourceMeter;
 static RRResourceMeter rr_resource_meter;
+
+/* Readable RSS steps: 256 MiB, 512 MiB, 1 GiB, 2 GiB, etc. */
+static double rr_meter_ram_ceiling(double usage_mib) {
+   double ceiling = 256.;
+   while (ceiling < usage_mib * 1.1 && ceiling < 1024. * 1024. * 1024.)
+      ceiling *= 2.;
+   return ceiling;
+}
+static double rr_meter_cpu_ceiling(double usage_percent) {
+   double ceiling = 100.;
+   while (ceiling < usage_percent * 1.1 && ceiling < 102400.)
+      ceiling += 100.;
+   return ceiling;
+}
+static double rr_meter_host_ram_mib(void) {
+   long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+   return pages > 0 && size > 0 ? (double)pages * size / 1048576. : 0.;
+}
+static double rr_meter_host_cpu_percent(void) {
+   long count = sysconf(_SC_NPROCESSORS_ONLN);
+   return count > 0 ? 100. * count : 100.;
+}
+static gboolean rr_meter_system_scale(const RRResourceMeter *meter) {
+   return meter->scale_mode &&
+       gtk_combo_box_get_active(GTK_COMBO_BOX(meter->scale_mode)) == 1;
+}
+static void rr_meter_scale_changed(GtkComboBox *selector, gpointer unused) {
+   (void)selector;
+   (void)unused;
+   if (rr_resource_meter.canvas)
+      gtk_widget_queue_draw(rr_resource_meter.canvas);
+}
 
 /* /proc/PID/stat contains a parenthesized command which may have spaces or
  * parentheses. Parse only after the final ')' and consume numbered fields. */
@@ -277,11 +309,47 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       max_cpu = MAX(max_cpu, cpu);
       max_ram = MAX(max_ram, ram);
    }
+   if (rr_meter_system_scale(m)) {
+      /* Host-wide limits may dwarf an idle client; never clip if the
+       * observed sum includes a rare transient exceeding the limit. */
+      max_cpu = MAX(max_cpu, rr_meter_host_cpu_percent());
+      max_ram = MAX(max_ram, rr_meter_host_ram_mib());
+   } else {
+      max_cpu = rr_meter_cpu_ceiling(max_cpu);
+      max_ram = rr_meter_ram_ceiling(max_ram);
+   }
+   /* Show numeric ceilings even in the compact view. */
+   char limit[80];
+   cairo_set_font_size(cr, 9.);
+   g_snprintf(limit, sizeof(limit), "%.0f%%", max_cpu);
+   cairo_text_extents_t extent;
+   cairo_text_extents(cr, limit, &extent);
+   gdk_cairo_set_source_rgba(cr, &foreground);
+   cairo_move_to(cr, MAX(left, width - 8. - extent.width), 11.);
+   cairo_show_text(cr, limit);
+   if (max_ram >= 1024.)
+      g_snprintf(limit, sizeof(limit), "%.1f GiB", max_ram / 1024.);
+   else
+      g_snprintf(limit, sizeof(limit), "%.0f MiB", max_ram);
+   cairo_text_extents(cr, limit, &extent);
+   cairo_move_to(cr, MAX(left, width - 8. - extent.width), ram_top - 5.);
+   cairo_show_text(cr, limit);
    cairo_set_source_rgba(cr, foreground.red, foreground.green,
                          foreground.blue, .07);
    cairo_rectangle(cr, left, cpu_top, span, chart_h);
    cairo_rectangle(cr, left, ram_top, span, chart_h);
    cairo_fill(cr);
+   cairo_set_source_rgba(cr, foreground.red, foreground.green,
+                         foreground.blue, .16);
+   cairo_set_line_width(cr, .6);
+   for (int i = 1; i < 4; ++i) {
+      double offset = chart_h * i / 4.;
+      cairo_move_to(cr, left, cpu_top + offset);
+      cairo_line_to(cr, left + span, cpu_top + offset);
+      cairo_move_to(cr, left, ram_top + offset);
+      cairo_line_to(cr, left + span, ram_top + offset);
+   }
+   cairo_stroke(cr);
    const double bw = span / RR_RESOURCE_HISTORY;
    for (guint i = 0; i < m->used; ++i) {
       guint pos = (m->next + RR_RESOURCE_HISTORY - m->used + i) % RR_RESOURCE_HISTORY;
@@ -331,6 +399,15 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       gtk_box_pack_start(GTK_BOX(legend), entry, FALSE, FALSE, 0);
    }
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
+   GtkWidget *scale_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_box_pack_start(GTK_BOX(scale_row), gtk_label_new("Scale"), FALSE, FALSE, 0);
+   m->scale_mode = gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "Auto (256 MiB / 1 GiB steps)");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "System (all CPU cores / physical RAM)");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(m->scale_mode), 0);
+   g_signal_connect(m->scale_mode, "changed", G_CALLBACK(rr_meter_scale_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(scale_row), m->scale_mode, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(body), scale_row, FALSE, FALSE, 0);
    m->canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->canvas, 320, 172);
    gtk_box_pack_start(GTK_BOX(body), m->canvas, TRUE, TRUE, 0);
@@ -376,7 +453,7 @@ static void rr_resource_meter_stop(void) {
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
    m->panel = NULL;
-   m->canvas = m->label = m->trend_label = m->capture = NULL;
+   m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = NULL;
    m->previous_at = 0;
    m->used = m->next = 0;
    m->last_trend_at = 0;
