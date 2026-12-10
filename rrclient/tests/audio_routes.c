@@ -319,6 +319,9 @@ int main(void) {
    ws_conn = &first;
    audio_sync_rx_channels(NULL, 0);
    assert(stops == 2);
+   /* The remaining stream was deliberately routed to stereo above.
+    * Mute it explicitly before testing the no-output condition. */
+   assert(audio_set_room_route("second", "#a", 'M'));
    unsigned before = played;
    decode_all();
    assert(played == before); // All remaining streams muted: no speaker writes.
