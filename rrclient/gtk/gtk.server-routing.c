@@ -3148,8 +3148,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
          .output = FALSE, .x = 0., .y = 98.};
       const guint signal = audio_tone_status && audio_tone_status_us && t->source_rig[0] ?
          GPOINTER_TO_UINT(g_hash_table_lookup(audio_tone_status, t->id)) : 0;
-      pins[1] = (rr_gtk_graph_port_t){.name = signal == 2 ? "DETECT 1" : signal == 1 ? "DETECT 0" : "DETECT ?",
-         .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
+      pins[1] = (rr_gtk_graph_port_t){.name = "DETECT", .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+         .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.,
+         .show_boolean_state = TRUE, .boolean_valid = signal != 0, .boolean_high = signal == 2};
       v->nodes[n] = (rr_gtk_graph_node_t){
          .x = t->x, .y = t->y, .title = v->titles[n], .subtitle = v->details[n],
          .selected = n < AUDIO_SELECTION_CAPACITY && audio_selected_nodes[n],

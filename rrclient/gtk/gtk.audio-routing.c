@@ -4916,7 +4916,9 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       memcpy(live[slot - 1], base, n * sizeof(*base));
       for (guint i = 0; i < n; i++) {
          if (live[slot - 1][i].output && live[slot - 1][i].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
-            live[slot - 1][i].name = !info.tone_valid ? "DETECT ?" : info.tone_detected ? "DETECT 1" : "DETECT 0";
+            live[slot - 1][i].show_boolean_state = TRUE;
+            live[slot - 1][i].boolean_valid = info.tone_valid;
+            live[slot - 1][i].boolean_high = info.tone_valid && info.tone_detected;
          }
       }
       if (count) {
