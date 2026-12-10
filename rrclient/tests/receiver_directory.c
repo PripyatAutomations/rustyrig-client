@@ -20,6 +20,18 @@ static bool global_online;
 rrconn_t *rrclient_receiver_catalog_connection(void) {
    return global_online ? &global_peer : NULL;
 }
+/* This fixture deliberately has no client database settings or proxy. */
+char *rrclient_database_setting_get(const char *key) {
+   (void)key;
+   return NULL;
+}
+char *rrclient_database_proxy_url(const char *name) {
+   (void)name;
+   return NULL;
+}
+bool rrclient_config_save(void) {
+   return true;
+}
 void rrclient_receiver_catalog_init(void) {
 }
 

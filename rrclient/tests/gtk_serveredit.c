@@ -12,6 +12,10 @@ static char stored_key[256], stored_value[512];
 struct rr_floating_panel {
    GtkWidget *frame, *body;
 };
+/* This editor fixture has no persisted certificate labels. */
+char *rrclient_identity_display_name(const char *path) {
+   return g_path_get_basename(path);
+}
 RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, const char *id, const char *title) {
    (void)tabs;
    (void)id;

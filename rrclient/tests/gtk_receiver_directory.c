@@ -47,6 +47,13 @@ GtkWidget *main_window, *main_notebook;
 rrconn_t *rrclient_receiver_catalog_connection(void) {
    return NULL;
 }
+char *rrclient_database_proxy_url(const char *name) {
+   (void)name;
+   return NULL;
+}
+bool rrclient_config_save(void) {
+   return true;
+}
 void rrclient_receiver_catalog_init(void) {
 }
 void rrclient_receiver_catalog_shutdown(void) {
@@ -81,8 +88,9 @@ void gtk_resources_ensure_sdr_inventory(void) {
 }
 void gtk_local_sdr_dialog_show(void) {
 }
+static bool local_worker_running;
 bool rrclient_sdr_local_running(void) {
-   return false;
+   return local_worker_running;
 }
 const char *rrclient_sdr_local_serial(void) {
    return "0000TEST";
@@ -565,13 +573,8 @@ int main(int argc, char **argv) {
    // must be displayed while requests still route through localhost.
    test_cluster_sdr = TRUE;
    test_cluster_room = TRUE;
-   if (!local_sdr_devices) {
-      local_sdr_devices = g_ptr_array_new_with_free_func(local_sdr_device_free);
-   }
-   LocalSdrDevice *usb = g_new0(LocalSdrDevice, 1);
-   usb->serial = g_strdup("0000TEST");
-   usb->model = g_strdup("RTL2832");
-   g_ptr_array_add(local_sdr_devices, usb);
+   /* The directory lists only client-owned running workers, not USB probes. */
+   local_worker_running = true;
    directory_connection_layout_count = 0;
    populate();
    GtkTreeModel *ordered = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
@@ -629,6 +632,7 @@ int main(int argc, char **argv) {
    assert(!g_strcmp0(route, "localhost"));
    g_free(label);
    g_free(route);
+   local_worker_running = false;
    test_cluster_sdr = FALSE;
    test_cluster_room = FALSE;
    // No URL configured: repeated opening/filtering causes zero fetches.

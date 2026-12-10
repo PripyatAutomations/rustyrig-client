@@ -47,6 +47,20 @@ const dict *rrclient_object_property(const char *uuid, const char *name) {
    return NULL;
 }
 
+/* Headless CAT fixture has no SDR bridge or remote slice. */
+bool rrclient_media_sdr_vfo(const char *room, char *slice, size_t capacity, uint32_t *frequency, uint32_t *center, const char **mode) {
+   (void)room; (void)slice; (void)capacity; (void)frequency; (void)center; (void)mode;
+   return false;
+}
+bool rrclient_local_bridge_state_vfo(char vfo, uint64_t *hz, const char **mode) {
+   (void)vfo; (void)hz; (void)mode;
+   return false;
+}
+bool rrclient_local_bridge_select_vfo(char vfo) {
+   (void)vfo;
+   return false;
+}
+
 static const char *test_prompt(tui_window_t *window) {
    return "SELECTED-SERVER";
 }

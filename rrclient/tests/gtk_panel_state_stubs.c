@@ -54,3 +54,18 @@ bool rrclient_database_window_load(const char *id, rrclient_window_state_t *out)
    *out = *saved;
    return true;
 }
+
+/* These fixtures exercise panel geometry, not profiling or global zoom.
+ * Their parent widgets remain at the default zoom. */
+#include <gtk/gtk.h>
+#include <rrclient/gtk/gtk.profile.h>
+__attribute__((weak)) gboolean rr_gtk_profile_enabled(void) {
+   return FALSE;
+}
+__attribute__((weak)) void rr_gtk_profile_metric(const char *name, const char *message) {
+   (void)name;
+   (void)message;
+}
+__attribute__((weak)) void gtk_ui_zoom_widget_tree(GtkWidget *widget) {
+   (void)widget;
+}

@@ -10,6 +10,9 @@
 #include "rrclient/frontend.c"
 #include "rrclient/media.c"
 
+/* Codec command fixture has no VFO frontend. */
+void vfo_update_ui(void) {
+}
 static rrconn_t connection;
 rrconn_t *rrclient_active_connection(void) {
    return &connection;

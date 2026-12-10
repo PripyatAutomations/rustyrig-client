@@ -102,6 +102,16 @@ void rr_floating_panel_show(RRFloatPanel *panel) {
    gtk_widget_show_all(panel->widget);
 }
 
+void rr_floating_panel_present(RRFloatPanel *panel) {
+   rr_floating_panel_show(panel);
+}
+void rr_floating_panel_set_floating_only(RRFloatPanel *panel) {
+   (void)panel;
+}
+void rr_floating_panel_set_all_views(RRFloatPanel *panel, gboolean all_views) {
+   (void)panel;
+   (void)all_views;
+}
 void rr_floating_panel_restore(RRFloatPanel *panel) {
    gtk_widget_show_all(panel->widget);
 }

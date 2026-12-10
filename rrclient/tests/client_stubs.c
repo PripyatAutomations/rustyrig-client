@@ -191,3 +191,8 @@ WEAK bool ws_room_same_rig(const char *room, const char *base) {
    size_t n = strlen(base);
    return !strncasecmp(room, base, n) && (!room[n] || (room[n] == '.' && room[n + 1]));
 }
+
+/* Headless fixtures have no selected profile beyond their connection. */
+WEAK const char *rrclient_selected_server(void) {
+   return rrclient_connection_name(ws_conn);
+}
