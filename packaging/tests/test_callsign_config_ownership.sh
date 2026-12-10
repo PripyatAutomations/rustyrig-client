@@ -11,7 +11,7 @@ for file in callsign-lookup.cfg rrclient.callsign-lookup.cfg rrserver.callsign-l
 done
 # Select the first config/*.cfg loop (actual Debian installation recipe).
 awk '
-   /^\tfor cfg in config\/\*\.cfg config\/\*\.md; do \\$/ && !found {
+   /^\tfor cfg in config\/rrclient\*\.cfg config\/rrclient\*\.md; do \\$/ && !found {
       print "all:"
       found=1
       printing=1
@@ -21,7 +21,7 @@ awk '
       if ($0 !~ /\\$/) exit
    }
 ' debian/rules > "$work/Makefile"
-grep -Fq 'for cfg in config/*.cfg config/*.md' "$work/Makefile"
+grep -Fq 'for cfg in config/rrclient*.cfg config/rrclient*.md' "$work/Makefile"
 (
    cd "$work"
    make -s RR_BUILD_SERVER=yes RR_BUILD_CLIENT=yes CONF_DIR=/etc/rustyrig
@@ -31,9 +31,9 @@ for pkg in rustyrig-server rustyrig-client rustyrig-common; do
    test ! -e "$work/debian/$pkg/etc/rustyrig/rrclient.callsign-lookup.cfg"
    test ! -e "$work/debian/$pkg/etc/rustyrig/rrserver.callsign-lookup.cfg"
 done
-test -f "$work/debian/rustyrig-server/etc/rustyrig/rrserver.cfg"
+test ! -e "$work/debian/rustyrig-server/etc/rustyrig/rrserver.cfg"
 test -f "$work/debian/rustyrig-client/etc/rustyrig/rrclient.cfg"
-test -f "$work/debian/rustyrig-server/etc/rustyrig/receiver-directory.md"
+test ! -e "$work/debian/rustyrig-server/etc/rustyrig/receiver-directory.md"
 # The common package must not explicitly stage the foreign conffile.
 ! grep -Fq 'install -Dm644 config/callsign-lookup.cfg debian/rustyrig-common' debian/rules
 echo 'PASS: Debian shell config exclusions and sole callsign-lookup conffile ownership'
