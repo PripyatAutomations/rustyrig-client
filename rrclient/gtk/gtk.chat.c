@@ -2683,14 +2683,16 @@ static void room_rf_panel_refresh(void) {
       }
    }
 
+   /* A temporarily unavailable receiver must not change the operator's
+    * panel visibility preference. The four-squares menu can still reopen
+    * an existing RF view while offline; source loss simply leaves it empty. */
    if (!available && !remote_available) {
-      if (room_rf_panel) {
-         rr_floating_panel_hide(room_rf_panel);
-      }
-
+      if (room_rf_panel)
+         rr_floating_panel_set_title(room_rf_panel, "RF Spectrum — No receiver");
       return;
    }
 
+   gboolean new_panel = !room_rf_panel;
    if (!room_rf_panel) {
       GtkWidget *root = gtk_bin_get_child(GTK_BIN(main_window));
 
@@ -2727,10 +2729,10 @@ static void room_rf_panel_refresh(void) {
    rr_floating_panel_set_title(room_rf_panel, title);
    g_free(title);
 
-   /* State reports may be frequent; do not continually raise this panel above other utilities merely because a receiver sent an update. */
-   if (!rr_floating_panel_is_minimized(room_rf_panel) && !gtk_widget_get_visible(rr_floating_panel_widget(room_rf_panel))) {
+   /* Receiver updates only present a newly created view. Never resurrect
+    * a panel the operator deliberately hid or minimized. */
+   if (new_panel)
       rr_floating_panel_show(room_rf_panel);
-   }
 }
 
 static void room_vfo_show(const char *name) {
