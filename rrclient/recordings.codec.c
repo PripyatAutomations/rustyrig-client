@@ -666,6 +666,20 @@ gboolean rr_recording_decoder_seek(rr_recording_decoder *d, double seconds) {
    return ov_pcm_seek(&d->ogg, (ogg_int64_t)frame) == 0;
 }
 
+unsigned rr_recording_decoder_rate(const rr_recording_decoder *d) {
+   return d ? d->sample_rate : 0;
+}
+gssize rr_recording_decoder_read_native(rr_recording_decoder *d, int16_t *pcm, size_t frames) {
+   if (!d || !pcm) {
+      return -1;
+   }
+   size_t done = 0;
+   while (done < frames && decoder_next(d, pcm + 2 * done)) {
+      done++;
+   }
+   return done ? (gssize)done : d->error ? -1 : 0;
+}
+
 gssize rr_recording_decoder_read(rr_recording_decoder *d, int16_t *pcm, size_t frames) {
    if (!d || !pcm) {
       return -1;

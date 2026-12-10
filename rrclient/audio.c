@@ -745,8 +745,10 @@ static gboolean tx_mix_drain(gpointer unused) {
 }
 
 #define HQ_BUS_LEGACY_ID "bus.rx16"
-static char recording_playback_route = 'S';
+static char recording_playback_route = 'M';
+static char recording_playback_hq_route = 'S';
 #define RECORDING_PLAYBACK_ID "recording.playback"
+#define RECORDING_PLAYBACK_HQ "recording.playback.hq"
 #define RECORDING_PLAYBACK_L "recording.playback.L"
 #define RECORDING_PLAYBACK_R "recording.playback.R"
 static GMutex rx_sink_lock;
@@ -1451,6 +1453,13 @@ static void recording_playback_apply_route(bool active) {
    if (!rx_engine) {
       return;
    }
+   if (hq_engine) {
+      if (active) {
+         rr_audio_engine_route_preserve(hq_engine, RECORDING_PLAYBACK_HQ, recording_playback_hq_route);
+      } else {
+         rr_audio_engine_route(hq_engine, RECORDING_PLAYBACK_HQ, 'M');
+      }
+   }
    const char left = recording_playback_route == 'S' ? 'L' : recording_playback_route;
    const char right = recording_playback_route == 'S' ? 'R' : recording_playback_route;
 
@@ -1517,6 +1526,14 @@ static void recording_playback_pcm(const int16_t *pcm, size_t frames) {
    rr_audio_engine_push(rx_engine, RECORDING_PLAYBACK_R, right, frames);
 }
 
+static void recording_playback_dual_pcm(const int16_t *pcm, size_t frames, unsigned rate) {
+   if (rate == 16000) {
+      recording_playback_pcm(pcm, frames);
+   } else {
+      audio_local_rx_push_pcm(RECORDING_PLAYBACK_HQ, pcm, frames);
+   }
+}
+
 bool audio_recording_play_at(const char *path, double seconds, bool reverse) {
    if (!rx_engine || !path) {
       Log(LOG_WARN,"audio.recording","Playback rejected: %s",!rx_engine ? "RX PCM engine unavailable" : "recording path missing");
@@ -1534,9 +1551,15 @@ bool audio_recording_play_at(const char *path, double seconds, bool reverse) {
    /* These source ports exist for the entire lifetime of the audio engine, even when the recorder/player is idle. Do not reset graph routing. */
    rr_audio_engine_reset_stream(rx_engine, RECORDING_PLAYBACK_L);
    rr_audio_engine_reset_stream(rx_engine, RECORDING_PLAYBACK_R);
+   if (hq_engine) {
+      rr_audio_engine_reset_stream(hq_engine, RECORDING_PLAYBACK_HQ);
+   }
    recording_playback_apply_route(true);
 
-   if (!rr_recordings_play_at(path, seconds, reverse, recording_playback_pcm)) {
+   unsigned hq_rate = audio_hq_rate_hz();
+   bool started = hq_rate ? rr_recordings_play_at_dual(path, seconds, reverse, hq_rate, recording_playback_dual_pcm)
+                          : rr_recordings_play_at(path, seconds, reverse, recording_playback_pcm);
+   if (!started) {
       recording_playback_apply_route(false);
       Log(LOG_WARN,"audio.recording","Playback start failed for '%s': decoder, file access, or PCM source unavailable",path);
       return false;
@@ -1608,7 +1631,8 @@ void audio_recording_control_core(const char *event, const void *data, size_t si
 static gboolean recording_playback_drain(gpointer unused) {
    (void)unused;
 
-   if (rr_audio_engine_pending(rx_engine, "recording.playback.L") || rr_audio_engine_pending(rx_engine, "recording.playback.R")) {
+   if (rr_audio_engine_pending(rx_engine, RECORDING_PLAYBACK_L) || rr_audio_engine_pending(rx_engine, RECORDING_PLAYBACK_R) ||
+       (hq_engine && rr_audio_engine_pending(hq_engine, RECORDING_PLAYBACK_HQ))) {
       return G_SOURCE_CONTINUE;
    }
    audio_recording_play_collect();
@@ -1628,8 +1652,11 @@ static void audio_recording_decoded_core(const char *event, const char *data, rr
 
       return;
    }
-   rr_audio_engine_finish_stream(rx_engine, "recording.playback.L");
-   rr_audio_engine_finish_stream(rx_engine, "recording.playback.R");
+   rr_audio_engine_finish_stream(rx_engine, RECORDING_PLAYBACK_L);
+   rr_audio_engine_finish_stream(rx_engine, RECORDING_PLAYBACK_R);
+   if (hq_engine) {
+      rr_audio_engine_finish_stream(hq_engine, RECORDING_PLAYBACK_HQ);
+   }
    GSource *timer = g_timeout_source_new(20);
    g_source_set_callback(timer, recording_playback_drain, NULL, NULL);
    g_source_attach(timer, rrclient_core_context());
@@ -3316,12 +3343,19 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       return false;
    }
 
-   if (!strcmp(id, RECORDING_PLAYBACK_ID)) {
-      recording_playback_route = output;
+   if (!strcmp(id, RECORDING_PLAYBACK_ID) || !strcmp(id, RECORDING_PLAYBACK_HQ)) {
+      bool hq = !strcmp(id, RECORDING_PLAYBACK_HQ);
+      const char value[2] = {output, 0};
+      if (!rrclient_database_setting_set(hq ? "audio.graph.playback.hq.route" : "audio.graph.playback.route", value)) {
+         return false;
+      }
+      if (hq) {
+         recording_playback_hq_route = output;
+      } else {
+         recording_playback_route = output;
+      }
       recording_playback_apply_route(rr_recordings_play_busy());
-      rrclient_database_setting_set("audio.graph.playback.route", output == 'S' ? "S" : output == 'L' ? "L" : output == 'R' ? "R" : "M");
       event_emit("client.audio.route.changed", NULL, NULL);
-
       return true;
    }
 
@@ -5591,6 +5625,18 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (play_channels) {
       rr_audio_graph_add_channel_link(graph, RECORDING_PLAYBACK_ID, "rx.mix", RR_AG_NORMAL, play_channels);
    }
+   unsigned playback_hq_rate = audio_hq_rate_hz();
+   if (playback_hq_rate && rr_audio_graph_add_node(graph, RECORDING_PLAYBACK_HQ, RR_AG_SOURCE)) {
+      rr_audio_graph_set_pcm_rates(graph, RECORDING_PLAYBACK_HQ, 0, playback_hq_rate);
+      rr_audio_graph_set_health(graph, RECORDING_PLAYBACK_HQ, RR_AG_HEALTHY);
+      rr_audio_graph_set_route(graph, RECORDING_PLAYBACK_HQ, recording_playback_hq_route);
+      unsigned channels = recording_playback_hq_route == 'S' ? RR_AG_CHANNEL_STEREO
+                          : recording_playback_hq_route == 'L' ? RR_AG_CHANNEL_LEFT
+                          : recording_playback_hq_route == 'R' ? RR_AG_CHANNEL_RIGHT : 0;
+      if (channels) {
+         rr_audio_graph_add_channel_link(graph, RECORDING_PLAYBACK_HQ, "hq.mix", RR_AG_NORMAL, channels);
+      }
+   }
 
    for (size_t i = 0; i < count && i < RR_AUDIO_GRAPH_MAX_NODES - 11 - 4 * RR_LOCAL_MODEM_MAX; i++) {
       const struct rrclient_rx_stream *stream = &streams[i];
@@ -6331,13 +6377,22 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
 
          if (!strcmp(node->id, RECORDING_PLAYBACK_ID)) {
             node->pcm_output = true;
-            node->rate_hz = rr_audio_engine_sample_rate(rx_engine);
+            node->rate_hz = node->downstream_rate_hz = 16000;
+            node->read_only = false;
             node->channels = 2;
             node->sample_format = RR_PCM_S16LE;
             g_strlcpy(node->rig, "Recording Playback", sizeof(node->rig));
             node->input_gain_db[0] = rr_audio_engine_input_gain_get(rx_engine, RECORDING_PLAYBACK_L, 0);
             node->input_gain_db[1] = rr_audio_engine_input_gain_get(rx_engine, RECORDING_PLAYBACK_R, 1);
             continue;
+         }
+         if (!strcmp(node->id, RECORDING_PLAYBACK_HQ)) {
+            node->pcm_output = true;
+            node->read_only = false;
+            node->rate_hz = node->downstream_rate_hz = audio_hq_rate_hz();
+            node->channels = 2;
+            node->sample_format = RR_PCM_S16LE;
+            g_strlcpy(node->rig, "Recording Playback HQ", sizeof(node->rig));
          }
          if (g_str_has_prefix(node->id, "local.sdr.")) {
             g_snprintf(node->rig, sizeof(node->rig), "Local SDR: %.72s", node->id + 10);
@@ -7452,12 +7507,26 @@ bool audio_init(void) {
    /* Create the permanent recording playback source before the graph's first snapshot; preserve user L/R routing across repeated Play actions. */
    rr_audio_engine_add_stream(rx_engine, RECORDING_PLAYBACK_L);
    rr_audio_engine_add_stream(rx_engine, RECORDING_PLAYBACK_R);
+   if (hq_engine) {
+      const rr_pcm_stream_format_t hq_playback = {audio_hq_rate_hz(), 2, RR_PCM_S16LE};
+      rr_audio_engine_add_stream_format(hq_engine, RECORDING_PLAYBACK_HQ, &hq_playback);
+      audio_input_gain_load(hq_engine, RECORDING_PLAYBACK_HQ);
+   }
    char *saved_play_route = rrclient_database_setting_get("audio.graph.playback.route");
 
    if (saved_play_route && strlen(saved_play_route) == 1 && strchr("LRSM", saved_play_route[0])) {
       recording_playback_route = saved_play_route[0];
+      recording_playback_hq_route = 'M'; /* preserve an existing explicit patch */
    }
    g_free(saved_play_route);
+   char *saved_hq_route = rrclient_database_setting_get("audio.graph.playback.hq.route");
+   if (saved_hq_route && strlen(saved_hq_route) == 1 && strchr("LRSM", saved_hq_route[0])) {
+      recording_playback_hq_route = saved_hq_route[0];
+   }
+   g_free(saved_hq_route);
+   if (!hq_engine && recording_playback_route == 'M') {
+      recording_playback_route = 'S';
+   }
    recording_playback_apply_route(false);
    audio_input_gain_load(rx_engine, RECORDING_PLAYBACK_L);
    audio_input_gain_load(rx_engine, RECORDING_PLAYBACK_R);

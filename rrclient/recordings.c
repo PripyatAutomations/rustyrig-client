@@ -6,6 +6,7 @@
 #include <librustyaxe/event-bus.h>
 #include <rrclient/recordings.h>
 #include <rrclient/recordings.codec.h>
+#include <librustyrig/audio.engine.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <stdint.h>
@@ -87,6 +88,8 @@ static gboolean playback_stop;
 static GThread *playback_thread;
 static char *playback_path;
 static rr_recording_playback_fn playback_output;
+static rr_recording_playback_dual_fn playback_dual_output;
+static unsigned playback_hq_rate;
 static GMutex wave_lock;
 static GCond wave_finished;
 static guint64 wave_generation;
@@ -500,15 +503,53 @@ static gboolean playback_control(double *seek_to, gboolean *reverse, gboolean *s
    return seek;
 }
 
+typedef struct {
+   rr_pcm_resampler_t *rx, *hq;
+   unsigned source_rate, hq_rate;
+   rr_recording_playback_dual_fn output;
+} playback_conversion_t;
+static void playback_conversion_reset(playback_conversion_t *c) {
+   rr_pcm_resampler_free(c->rx);
+   rr_pcm_resampler_free(c->hq);
+   c->rx = c->hq = NULL;
+   c->source_rate = 0;
+}
+static gboolean playback_conversion_init(playback_conversion_t *c, unsigned source_rate) {
+   if (c->rx && c->hq && c->source_rate == source_rate) {
+      return TRUE;
+   }
+   playback_conversion_reset(c);
+   c->source_rate = source_rate;
+   c->rx = rr_pcm_resampler_new(source_rate, RATE);
+   c->hq = rr_pcm_resampler_new(source_rate, c->hq_rate);
+   return c->rx && c->hq;
+}
+static void playback_convert(playback_conversion_t *c, const int16_t *pcm, size_t frames, gboolean finish) {
+   rr_pcm_resampler_t *converters[] = {c->rx, c->hq};
+   unsigned rates[] = {RATE, c->hq_rate};
+   int16_t out[1024 * 2];
+   for (unsigned i = 0; i < G_N_ELEMENTS(converters); i++) {
+      size_t produced = 0;
+      gboolean ok = finish ? rr_pcm_resampler_finish(converters[i], out, 1024, &produced)
+                           : rr_pcm_resampler_process(converters[i], pcm, frames, out, 1024, &produced);
+      if (ok && produced) {
+         c->output(out, produced, rates[i]);
+      }
+   }
+}
+
 static gpointer playback_worker(gpointer unused) {
    (void)unused;
    char *path;
    rr_recording_playback_fn output;
+   playback_conversion_t conversion = {0};
    double position;
    gboolean reverse;
    g_mutex_lock(&playback_lock);
    path = g_strdup(playback_path);
    output = playback_output;
+   conversion.output = playback_dual_output;
+   conversion.hq_rate = playback_hq_rate;
    position = playback_target;
    reverse = playback_reverse;
    playback_seek = FALSE;
@@ -523,6 +564,7 @@ static gpointer playback_worker(gpointer unused) {
       if (playback_control(&requested, &next_direction, &stop)) {
          position = MAX(0.0, requested);
          reverse = next_direction;
+         playback_conversion_reset(&conversion);
       }
 
       if (stop || (reverse && position <= 0.0)) {
@@ -536,12 +578,18 @@ static gpointer playback_worker(gpointer unused) {
          rr_recording_decoder_close(decoder);
          break;
       }
+      const unsigned rate = conversion.output ? rr_recording_decoder_rate(decoder) : RATE;
+      if (rate < 8000 || rate > 192000 || (conversion.output && !playback_conversion_init(&conversion, rate))) {
+         rr_recording_decoder_close(decoder);
+         break;
+      }
+      const size_t chunk_frames = rate / 50u;
       gboolean restart = FALSE, ended = FALSE;
-      int16_t block[320 * 2];
+      int16_t block[3840 * 2];
 
       if (reverse) {
          /* Reverse bounded four-second windows, not entire recordings. */
-         size_t wanted = (size_t)((position - start) * RATE);
+         size_t wanted = (size_t)((position - start) * rate);
          int16_t *segment = g_new(int16_t, (wanted + 1) * 2);
          size_t count = 0;
          while (count < wanted && !stop && !restart) {
@@ -555,7 +603,9 @@ static gpointer playback_worker(gpointer unused) {
             if (stop) {
                break;
             }
-            gssize got = rr_recording_decoder_read(decoder, segment + count * 2, MIN(wanted - count, (size_t)320));
+            gssize got = conversion.output
+               ? rr_recording_decoder_read_native(decoder, segment + count * 2, MIN(wanted - count, chunk_frames))
+               : rr_recording_decoder_read(decoder, segment + count * 2, MIN(wanted - count, chunk_frames));
 
             if (got <= 0) {
                break;
@@ -575,17 +625,19 @@ static gpointer playback_worker(gpointer unused) {
                if (stop) {
                   break;
                }
-               size_t frames = MIN(off, (size_t)320);
+               size_t frames = MIN(off, chunk_frames);
 
                for (size_t i = 0; i < frames; ++i) {
                   block[i * 2] = segment[(off - 1 - i) * 2];
                   block[i * 2 + 1] = segment[(off - 1 - i) * 2 + 1];
                }
 
-               if (output) {
+               if (conversion.output) {
+                  playback_convert(&conversion, block, frames, FALSE);
+               } else if (output) {
                   output(block, frames);
                }
-               double elapsed = (double)frames / RATE;
+               double elapsed = (double)frames / rate;
                position = MAX(0.0, position - elapsed);
                off -= frames;
                gint64 tick = g_get_monotonic_time();
@@ -613,7 +665,8 @@ static gpointer playback_worker(gpointer unused) {
             if (stop) {
                break;
             }
-            gssize got = rr_recording_decoder_read(decoder, block, 320);
+            gssize got = conversion.output ? rr_recording_decoder_read_native(decoder, block, chunk_frames)
+                                          : rr_recording_decoder_read(decoder, block, chunk_frames);
 
             if (got <= 0) {
                if (got < 0) {
@@ -623,10 +676,12 @@ static gpointer playback_worker(gpointer unused) {
                break;
             }
 
-            if (output) {
+            if (conversion.output) {
+               playback_convert(&conversion, block, (size_t)got, FALSE);
+            } else if (output) {
                output(block, (size_t)got);
             }
-            double elapsed = (double)got / RATE;
+            double elapsed = (double)got / rate;
             position += elapsed;
             gint64 tick = g_get_monotonic_time();
 
@@ -646,6 +701,7 @@ static gpointer playback_worker(gpointer unused) {
       }
 
       if (restart) {
+         playback_conversion_reset(&conversion);
          continue;
       }
 
@@ -655,16 +711,21 @@ static gpointer playback_worker(gpointer unused) {
       // Reverse uses four-second segments, keeping PCM memory bounded.
    }
 
+   if (!stop && conversion.rx && conversion.hq) {
+      playback_convert(&conversion, NULL, 0, TRUE);
+   }
+   playback_conversion_reset(&conversion);
    g_free(path);
    event_emit("client.recordings.playback-decoded", NULL, stop ? "stopped" : "eof");
 
    return NULL;
 }
 
-gboolean rr_recordings_play_at(const char *path, double seconds, gboolean reverse, rr_recording_playback_fn output) {
+static gboolean playback_start(const char *path, double seconds, gboolean reverse, rr_recording_playback_fn output,
+                                rr_recording_playback_dual_fn dual, unsigned hq_rate) {
    ensure_init();
 
-   if (!path || !output) {
+   if (!path || (!output && !dual) || (dual && hq_rate != 44100 && hq_rate != 48000)) {
       return FALSE;
    }
    g_mutex_lock(&playback_lock);
@@ -679,10 +740,19 @@ gboolean rr_recordings_play_at(const char *path, double seconds, gboolean revers
    playback_target = MAX(seconds, 0.0);
    playback_path = g_strdup(path);
    playback_output = output;
+   playback_dual_output = dual;
+   playback_hq_rate = hq_rate;
    playback_thread = g_thread_new("rr-record-playback", playback_worker, NULL);
    g_mutex_unlock(&playback_lock);
 
    return TRUE;
+}
+
+gboolean rr_recordings_play_at(const char *path, double seconds, gboolean reverse, rr_recording_playback_fn output) {
+   return playback_start(path, seconds, reverse, output, NULL, 0);
+}
+gboolean rr_recordings_play_at_dual(const char *path, double seconds, gboolean reverse, unsigned hq_rate, rr_recording_playback_dual_fn output) {
+   return playback_start(path, seconds, reverse, NULL, output, hq_rate);
 }
 
 gboolean rr_recordings_play(const char *path, rr_recording_playback_fn output) {

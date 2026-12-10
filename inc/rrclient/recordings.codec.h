@@ -26,6 +26,9 @@ gboolean rr_recording_encoder_close(rr_recording_encoder *);
 rr_recording_decoder *rr_recording_decoder_open(const char *path);
 gboolean rr_recording_decoder_seek(rr_recording_decoder *, double seconds);
 gssize rr_recording_decoder_read(rr_recording_decoder *, int16_t *pcm, size_t frames);
+/* Native stereo S16 output; do not mix read modes on one decoder. */
+unsigned rr_recording_decoder_rate(const rr_recording_decoder *);
+gssize rr_recording_decoder_read_native(rr_recording_decoder *, int16_t *pcm, size_t frames);
 double rr_recording_decoder_duration(rr_recording_decoder *);
 void rr_recording_decoder_close(rr_recording_decoder *);
 #endif

@@ -27,6 +27,7 @@ typedef struct {
 } rr_recording_waveform;
 void rr_recordings_waveform_request(const char *path);
 typedef void (*rr_recording_playback_fn)(const int16_t *stereo, size_t frames);
+typedef void (*rr_recording_playback_dual_fn)(const int16_t *stereo, size_t frames, unsigned rate);
 char *rr_recordings_directory(void);
 gboolean rr_recordings_start(rr_recording_format format, const rr_recording_tags *tags);
 /* Source is auto (primary HQ), rx.mix or a stable playback endpoint ID.
@@ -50,6 +51,8 @@ void rr_recordings_status(rr_recording_status *status);
 void rr_recordings_collect(void);
 gboolean rr_recordings_play(const char *path, rr_recording_playback_fn output);
 gboolean rr_recordings_play_at(const char *path, double seconds, gboolean reverse, rr_recording_playback_fn output);
+/* Decode once at the file rate, independently convert to 16 kHz and HQ. */
+gboolean rr_recordings_play_at_dual(const char *path, double seconds, gboolean reverse, unsigned hq_rate, rr_recording_playback_dual_fn output);
 gboolean rr_recordings_play_busy(void);
 gboolean rr_recordings_play_reposition(const char *path, double seconds, gboolean reverse);
 void rr_recordings_play_pause(gboolean pause);
