@@ -9033,7 +9033,11 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
          gtk_entry_set_text(GTK_ENTRY(entry), old);
       }
    } else {
-      gtk_entry_set_text(GTK_ENTRY(entry), dirty ? old : "");
+      /* Preserve the real profile ID for an offline server with staged
+       * changes. The editable combo may display a human-readable label,
+       * which is not a routable server identity. */
+      gtk_entry_set_text(GTK_ENTRY(entry),
+         dirty ? (old_id && *old_id ? old_id : old) : "");
    }
    const gboolean switched = g_strcmp0(old, gtk_entry_get_text(GTK_ENTRY(entry))) != 0;
    g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_ID, changed_signal, 0, NULL, NULL, NULL);
