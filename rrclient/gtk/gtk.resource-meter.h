@@ -457,7 +457,10 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    /* The meter is a global diagnostic overlay: switching tabs, rooms or
     * servers must not hide it. The user may still hide or dock it. */
    rr_floating_panel_set_all_views(m->panel, TRUE);
-   rr_floating_panel_set_default_dimensions(m->panel, 370, 270);
+   /* Auto-fit starts at the controls' natural size while retaining all
+    * eight resize grips. The first border drag switches to manually sized
+    * geometry, so the user can enlarge the charts and dock the panel. */
+   rr_floating_panel_set_auto_fit(m->panel);
    rr_floating_panel_set_initial_bottom_right(m->panel, 32, 46);
    gtk_widget_show_all(body);
    gtk_widget_set_no_show_all(rr_floating_panel_widget(m->panel), TRUE);
