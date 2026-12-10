@@ -5,12 +5,16 @@ on:
     paths:
       - '.github/workflows/rustyscript-lifecycle.yml'
       - 'rrclient/tests/script_lifecycle.c'
+      - 'rrclient/tests/script_examples.c'
+      - 'rrscripts/ascii-art.rrs'
       - 'rrscripts/wire-sag.rrs'
       - 'rrscripts/callsign-az.rrs'
   pull_request:
     paths:
       - '.github/workflows/rustyscript-lifecycle.yml'
       - 'rrclient/tests/script_lifecycle.c'
+      - 'rrclient/tests/script_examples.c'
+      - 'rrscripts/ascii-art.rrs'
       - 'rrscripts/wire-sag.rrs'
       - 'rrscripts/callsign-az.rrs'
   workflow_dispatch:
@@ -33,3 +37,8 @@ jobs:
             /tmp/librustyaxe/rustyscript/runtime.c \
             /tmp/librustyaxe/rustyscript/rrscript.c -lm -o /tmp/rr-script-lifecycle
           /tmp/rr-script-lifecycle
+          cc -std=gnu2x -Wall -Wextra -I/tmp/rrscript-sdk -I/tmp/librustyaxe/rustyscript \
+            rrclient/tests/script_examples.c \
+            /tmp/librustyaxe/rustyscript/runtime.c \
+            /tmp/librustyaxe/rustyscript/rrscript.c -lm -o /tmp/rr-artwork-fixture
+          /tmp/rr-artwork-fixture rrscripts/ascii-art.rrs
