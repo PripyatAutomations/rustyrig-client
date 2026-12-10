@@ -247,9 +247,11 @@ int main(int argc, char **argv) {
    assert(next_request == now - 1);
    /* Stale global data remains browseable without extending its TTL.
     * A fresh validation of the identical payload can extend it. */
+   time_t expired_at = time(NULL) - 1;
+   next_request = expired_at;
    time_t checked = time(NULL) - 2 * DIRECTORY_INTERVAL;
    assert(receiver_directory_import_global_snapshot(fixture, strlen(fixture), "rrserver", checked));
-   assert(next_request == now - 1);
+   assert(next_request == expired_at);
    checked = time(NULL) - 60;
    assert(receiver_directory_import_global_snapshot(fixture, strlen(fixture), "rrserver", checked));
    assert(next_request == checked + DIRECTORY_INTERVAL);
@@ -372,7 +374,8 @@ int main(int argc, char **argv) {
    assert(owrx && !owrx->deleted && !owrx->missing_upstream);
    assert(provider_record_attempt("openwebrx", "https://feed.example.invalid/openwebrx.json", time(NULL) + DIRECTORY_INTERVAL));
    assert(provider_next_request("openwebrx", "https://feed.example.invalid/openwebrx.json") > time(NULL));
-   assert(provider_next_request("openwebrx", "https://other.example.invalid/openwebrx.json") == 0);
+   /* Changing a configured URL must not evade the per-provider cooldown. */
+   assert(provider_next_request("openwebrx", "https://other.example.invalid/openwebrx.json") > time(NULL));
    puts("PASS: OpenWebRX disjoint profiles and separate daily provider cache");
    /* Airspy status.json is a metadata feed, not a ready-to-use audio API.
     * Verify normalization, malformed-host rejection, offline hints, pinned
@@ -430,7 +433,20 @@ int main(int argc, char **argv) {
    g_unlink(database);
 
    if (argc == 3) {
+      /* All HTTP in this fixture must go to the loopback test server.
+       * Disable every real public provider, including migration presets. */
+      char *profile = g_strconcat(database, ".sources.ini", NULL);
+      GString *disabled = g_string_new("[catalog]\npresets_v6=true\n");
+      const char *providers[] = {"kiwi", "openwebrx", "spyserver", "fmdx", "ubersdr", "sdrlist", "sdrx", "receiverbook", "cqdx", "rbkiwi"};
+      for (unsigned i = 0; i < G_N_ELEMENTS(providers); i++) {
+         g_string_append_printf(disabled, "\n[source:%s]\nname=%s\nprovider=%s\nurl=\nenabled=false\npriority=0\n",
+                                providers[i], providers[i], providers[i]);
+      }
+      assert(g_file_set_contents(profile, disabled->str, disabled->len, NULL));
+      g_string_free(disabled, TRUE);
+      g_setenv("RR_SDR_SOURCE_CONFIG_PATH", profile, TRUE);
       g_setenv("RRCLIENT_RECEIVER_DIRECTORY_URL", argv[2], TRUE);
+      g_unsetenv("RRCLIENT_OPENWEBRX_DIRECTORY_URL");
       now = time(NULL);
       assert(receiver_directory_refresh());
       assert(!receiver_directory_refresh()); // Coalesced while in flight.
@@ -456,6 +472,10 @@ int main(int argc, char **argv) {
       pump(); // A changed/broken mirror also preserves cached records.
       assert(receiver_directory_count() == 1);
       assert(strstr(receiver_directory_status(), "failed"));
+      g_unlink(profile);
+      g_free(profile);
+      g_unsetenv("RR_SDR_SOURCE_CONFIG_PATH");
+      g_unsetenv("RRCLIENT_RECEIVER_DIRECTORY_URL");
    }
    char *user_groups_file = g_strconcat(database, ".user-groups.ini", NULL);
    g_setenv("RR_SDR_FAVORITES_PATH", user_groups_file, TRUE);
