@@ -77,6 +77,7 @@ typedef struct client_server {
    bool reconnect_enabled, reconnect_pending;
    bool login_challenge_pending; /* handshake reached credential verification */
    bool signon_pending;
+   bool signon_background; /* Automatic reconnections are nonmodal. */
    unsigned signon_phase;
    gint64 signon_deadline; /* monotonic, entire attempt including catalog */
    unsigned reconnect_tries;
@@ -105,6 +106,11 @@ static client_server_t *find_server(const char *name) {
    return NULL;
 }
 
+bool rrclient_connect_background(const char *profile) {
+   client_server_t *s = find_server(profile);
+   return s && s->signon_background;
+}
+
 /* Core-owned per-profile watchdog; UI progress is only a projection.
  * Repeated catalog begin/milestones must not extend the login deadline. */
 bool rrclient_connect_track(const char *profile, unsigned phase) {
@@ -112,6 +118,7 @@ bool rrclient_connect_track(const char *profile, unsigned phase) {
    if (!s) return false;
    if (phase == RR_CONNECT_PHASE_LOOKUP) {
       if (s->signon_pending) return false;
+      s->signon_background = reconnect_attempting;
       int seconds = cfg_get_int("server.login-timeout", 120);
       if (seconds <= 0) seconds = 120;
       s->signon_deadline = g_get_monotonic_time() + (gint64)seconds * G_USEC_PER_SEC;
