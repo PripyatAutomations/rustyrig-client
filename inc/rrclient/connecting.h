@@ -16,8 +16,11 @@ enum {
 typedef struct {
    char profile[128];
    unsigned phase;
+   bool background; /* Automatic reconnect: keep the GTK sign-on modal hidden. */
 } rr_connect_progress_t;
 void rrclient_connect_progress(const char *profile, unsigned phase);
 /* Internal core connection-manager watchdog. False suppresses stale/duplicate progress. */
 bool rrclient_connect_track(const char *profile, unsigned phase);
+/* Informational only; the core always tracks timeouts even for hidden retries. */
+bool rrclient_connect_background(const char *profile);
 #endif
