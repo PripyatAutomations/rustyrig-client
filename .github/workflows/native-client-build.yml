@@ -68,6 +68,16 @@ jobs:
           find rrpk/deb -name 'rustyrig-client*.deb' -print -quit | grep -q .
           for file in rrpk/deb/rustyrig-client*.deb; do dpkg-deb --info "$file" >/dev/null; done
       - name: Exercise client routing, TUI formatting and soundboard regressions
+        env:
+          # CI must not query public SDR directories. Local HTTP fixtures bypass proxy.
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          all_proxy: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1,::1
+          no_proxy: localhost,127.0.0.1,::1
         run: |
           cd rrpk/src/rustyrig-client
           bash rrclient/tests/test_audio_routes.sh
