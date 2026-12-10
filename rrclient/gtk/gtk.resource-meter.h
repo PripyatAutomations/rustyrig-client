@@ -93,7 +93,7 @@ static double rr_meter_ram_ceiling(double usage_mib) {
 }
 static double rr_meter_cpu_ceiling(double usage_percent) {
    double ceiling = 100.;
-   while (ceiling < usage_percent * 1.1 && ceiling < 102400.)
+   while (ceiling < usage_percent * 1.05 && ceiling < 102400.)
       ceiling += 100.;
    return ceiling;
 }
@@ -298,7 +298,7 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    cairo_show_text(cr, "CPU  (100% = one core)");
    cairo_move_to(cr, left, ram_top - 5);
    cairo_show_text(cr, "Resident RAM  (MiB)");
-   double max_cpu = 100., max_ram = 1.;
+   double max_cpu = 0., max_ram = 0.;
    for (guint i = 0; i < m->used; ++i) {
       const RRResourcePoint *p = &m->points[i];
       double cpu = 0., ram = 0.;
@@ -312,8 +312,8 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    if (rr_meter_system_scale(m)) {
       /* Host-wide limits may dwarf an idle client; never clip if the
        * observed sum includes a rare transient exceeding the limit. */
-      max_cpu = MAX(max_cpu, rr_meter_host_cpu_percent());
-      max_ram = MAX(max_ram, rr_meter_host_ram_mib());
+      max_cpu = MAX(MAX(100., max_cpu), rr_meter_host_cpu_percent());
+      max_ram = MAX(MAX(256., max_ram), rr_meter_host_ram_mib());
    } else {
       max_cpu = rr_meter_cpu_ceiling(max_cpu);
       max_ram = rr_meter_ram_ceiling(max_ram);
