@@ -15,6 +15,9 @@
 #include <rrclient/local.bridge.h>
 #include <rrclient/sdr.local.h>
 #include <rrclient/local.modem.h>
+#include <rrclient/process.roles.h>
+extern void rrclient_process_role_add(pid_t, rr_client_process_role_t) __attribute__((weak));
+extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/time.offset.h>
 #include <rrclient/modem.capabilities.h>
 #include <librustyrig/kiss.h>
@@ -159,6 +162,8 @@ static void stop_one(unsigned index) {
    d->line_len = 0;
 
    if (d->active) {
+      if (rrclient_process_role_remove)
+         rrclient_process_role_remove(d->worker.pid);
       rr_dsp_worker_stop(&d->worker);
       d->active = false;
    }
@@ -1505,6 +1510,8 @@ static bool start_one(const rr_local_modem_request_t *req) {
       Log(LOG_WARN, "modem", "%s", last_status);
       return false;
    }
+   if (rrclient_process_role_add)
+      rrclient_process_role_add(d->worker.pid, RR_CLIENT_PROCESS_MODEM);
    g_mutex_lock(&decoder_lock);
    d->active = true;
    g_strlcpy(d->source, req->source, sizeof(d->source));
