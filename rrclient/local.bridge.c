@@ -934,7 +934,7 @@ bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode) {
       ui_print("&local-sdr","%s: unable to send tune command to SDR helper",b->stream);
       return false;
    }
-   Log(LOG_INFO,"local.bridge","%s [%s] tune sent: request=%" G_GUINT64_FORMAT " target=%" G_GUINT64_FORMAT " Hz mode=%s",
+   Log(LOG_DEBUG,"profiling.rrbridge","%s [%s] tune sent: request=%" G_GUINT64_FORMAT " target=%" G_GUINT64_FORMAT " Hz mode=%s",
        b->stream,b->driver,command.request,hz,mode);
    b->pending = command.request;
    b->pending_hz = hz;
@@ -1210,7 +1210,7 @@ static void bridge_diagnostic_emit(bridge_instance *b) {
                             strstr(b->diagnostic,"@crit]") || strstr(b->diagnostic,"@error]") ? LOG_CRIT :
                             strstr(b->diagnostic,"@warn>") || strstr(b->diagnostic,"@warn]") ? LOG_WARN :
                             strstr(b->diagnostic,"@debug>") || strstr(b->diagnostic,"@debug]") ? LOG_DEBUG : LOG_INFO;
-   Log(priority, "local.bridge.stdio", "%s: %s", b->stream, b->diagnostic);
+   Log(priority, priority == LOG_INFO || priority == LOG_DEBUG ? "profiling.rrbridge" : "local.bridge.stdio", "%s: %s", b->stream, b->diagnostic);
    b->diagnostic_len = 0;
 }
 static void bridge_diagnostic_drain(bridge_instance *b) {
@@ -1393,7 +1393,7 @@ static bool bridge_audio_register(bridge_instance *b, unsigned rate, unsigned ch
       b->audio_ready = audio_local_rx_start_format(b->stream, &format);
       b->audio_retry_at = g_get_monotonic_time() + G_USEC_PER_SEC;
       if (b->audio_ready) {
-         Log(LOG_INFO, "local.bridge.audio", "%s: RX source registered at %u Hz (%u channels) on the %s bus",
+         Log(LOG_INFO, "profiling.rrbridge", "%s: RX source registered at %u Hz (%u channels) on the %s bus",
              b->stream, rate, channels, rate > 16000 ? "HQ" : "RX");
          event_emit("client.audio.route.changed", NULL, NULL);
       }
@@ -1461,7 +1461,7 @@ static void bridge_stop(bridge_instance *b) {
       return;
    }
    if (!b->stopping) {
-      Log(LOG_INFO, "local.bridge.lifecycle",
+      Log(LOG_INFO, "profiling.rrbridge",
           "%s driver=%s shutdown requested pid=%ld online=%s audio=%s",
           b->stream,b->driver,(long)b->process.pid,b->online?"yes":"no",
           b->audio_ready?"ready":"unavailable");
@@ -1582,7 +1582,8 @@ static void local_child_exited(GPid pid, gint status, gpointer user) {
       }
       gboolean expected = b->stopping;
       gboolean success = WIFEXITED(status) && WEXITSTATUS(status)==0;
-      Log(!expected && !success ? LOG_WARN : LOG_INFO, "local.bridge.lifecycle",
+      Log(!expected && !success ? LOG_WARN : LOG_INFO,
+          !expected && !success ? "local.bridge.lifecycle" : "profiling.rrbridge",
           "%s driver=%s worker exited pid=%ld status=%s shutdown=%s result=%s",
           b->stream,b->driver,(long)pid,detail,expected?"requested":"unexpected",
           success?"success":expected?"terminated during shutdown":"failed");
@@ -1760,7 +1761,7 @@ static gboolean poll_local(gpointer unused) {
             }
 
             if (m.success)
-               Log(LOG_INFO,"local.bridge","%s [%s] tune acknowledged: request=%" G_GUINT64_FORMAT " target=%" G_GUINT64_FORMAT " Hz mode=%s",
+               Log(LOG_DEBUG,"profiling.rrbridge","%s [%s] tune acknowledged: request=%" G_GUINT64_FORMAT " target=%" G_GUINT64_FORMAT " Hz mode=%s",
                    b->stream,b->driver,m.request,b->pending_hz,b->pending_mode);
             if (b->queued_tune) {
                uint64_t hz = b->queued_hz;
@@ -1863,7 +1864,7 @@ static gboolean poll_local(gpointer unused) {
             const char *line = m.metadata_value;
             logpriority_t level = strstr(line, "@crit]") || strstr(line, "@error]") ? LOG_CRIT :
                                   strstr(line, "@warn]") ? LOG_WARN : LOG_INFO;
-            Log(level, "local.bridge", "%s: %s", b->stream, line);
+            Log(level, level == LOG_INFO ? "profiling.rrbridge" : "local.bridge", "%s: %s", b->stream, line);
          }
       }
    }
@@ -1992,7 +1993,7 @@ static gboolean poll_local(gpointer unused) {
 
    if (b->iq_frames && (!b->iq_report_at || g_get_monotonic_time() - b->iq_report_at >= 10 * G_USEC_PER_SEC)) {
       b->iq_report_at = g_get_monotonic_time();
-      Log(LOG_INFO, "local.bridge.audio",
+      Log(LOG_INFO, "profiling.rrbridge",
           "%s: IQ packets=%" G_GUINT64_FORMAT " decoded PCM=%" G_GUINT64_FORMAT " frames rejected=%" G_GUINT64_FORMAT
           " speaker-queue failures=%" G_GUINT64_FORMAT,
           b->stream, b->iq_frames, b->iq_pcm_frames, b->iq_bad, b->iq_audio_failures);
@@ -2044,7 +2045,7 @@ static gboolean poll_local(gpointer unused) {
       gint64 current = g_get_monotonic_time();
 
       if (!b->rf_report_at || current - b->rf_report_at >= 10000000) {
-         Log(LOG_DEBUG, "local.bridge.rf", "%s RF/10s received=%llu published=%llu active-vfo=%c socket=%s", b->stream, (unsigned long long)b->rf_rows_received,
+         Log(LOG_DEBUG, "profiling.rrbridge", "%s RF/10s received=%llu published=%llu active-vfo=%c socket=%s", b->stream, (unsigned long long)b->rf_rows_received,
              (unsigned long long)b->rf_rows_published, rrclient_room_active_vfo("&local-sdr"), b->spectrum >= 0 ? "open" : "closed");
          b->rf_report_at = current;
          b->rf_rows_received = b->rf_rows_published = 0;
@@ -2211,7 +2212,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
          }
       }
    }
-   Log(LOG_INFO, "local.bridge.lifecycle", "%s driver=%s requested initial frequency=%" G_GUINT64_FORMAT " mode=%s",
+   Log(LOG_INFO, "profiling.rrbridge", "%s driver=%s requested initial frequency=%" G_GUINT64_FORMAT " mode=%s",
        b->stream, driver, start_hz, start_mode);
    const receiver_directory_entry_t *manual_entry = receiver_directory_find_url(url);
    const char *lookup_url = manual_entry ? manual_entry->url : url;
@@ -2442,7 +2443,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       b->latitude_e7 = (int32_t)llround(location.latitude * 10000000.0);
       b->longitude_e7 = (int32_t)llround(location.longitude * 10000000.0);
       g_strlcpy(b->location_grid, directory->grid, sizeof(b->location_grid));
-      Log(LOG_INFO, "local.bridge.gps", "%s: approximate location from %s: %.5f, %.5f", b->stream, b->location_grid, location.latitude, location.longitude);
+      Log(LOG_DEBUG, "profiling.rrbridge", "%s: approximate location from %s: %.5f, %.5f", b->stream, b->location_grid, location.latitude, location.longitude);
    }
    bridge_publish_ui();
    b->config = config;
@@ -2472,7 +2473,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       rrclient_tui_local_sdr_open();
    }
    g_free(status);
-   Log(LOG_INFO, "local.bridge.lifecycle",
+   Log(LOG_INFO, "profiling.rrbridge",
        "%s driver=%s launch succeeded pid=%ld endpoint=%s RX-source=%s; awaiting plugin handshake and stream",
        b->stream,driver,(long)pid,url,b->audio_ready?"registered":"pending");
 
