@@ -3,6 +3,9 @@
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 // Muted rig streams keep decoding; only selected PCM reaches the speaker.
 #include <assert.h>
+#include <stddef.h>
+static void rr_audio_routes_test_sink(const void *pcm, size_t bytes);
+#define RR_AUDIO_ROUTES_TEST 1
 #include <rrclient/audio.c>
 /* This unit test includes audio.c without media.c. Simulate two independently subscribed radios and exercise the stable selected-radio alias. */
 /* Only client audio routing is under test; external features are inactive. */
@@ -199,6 +202,11 @@ bool fwdsp_cmd_start_record_named(const char *codec, bool tx, const char *identi
    return false;
 }
 
+/* Inspect the legacy mixer output before the real shared engine boundary.
+ * This fixture has no active audio engine or physical playback process. */
+static void rr_audio_routes_test_sink(const void *pcm, size_t bytes) {
+   (void)fwdsp_processor_write("sink.client.dsp0", pcm, bytes);
+}
 bool fwdsp_processor_write(const char *name, const void *data, size_t length) {
    assert(!strcmp(name, "sink.client.dsp0"));
 
