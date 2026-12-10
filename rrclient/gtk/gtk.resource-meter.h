@@ -18,14 +18,14 @@
 #define RR_RESOURCE_HISTORY 120
 typedef enum {
    RR_METER_CLIENT, RR_METER_BRIDGE, RR_METER_AUDIO,
-   RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
+   RR_METER_MODEM, RR_METER_RIG, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "Client", "Bridge", "Audio/DSP", "Modem", "Other"
+   "Client", "Bridge", "Audio/DSP", "Modem", "Rig backend", "Other"
 };
 static const double rr_meter_colors[RR_METER_TYPES][3] = {
    {.27,.77,.94}, {.97,.65,.28}, {.42,.81,.46},
-   {.78,.53,.94}, {.85,.40,.45}
+   {.78,.53,.94}, {.96,.31,.38}, {.73,.79,.86}
 };
 typedef struct {
    gint64 timestamp_us;
@@ -95,6 +95,12 @@ static RRResourceType rr_resource_type(const char *name) {
    if (strstr(name, "rrmodem") || strstr(name, "modem") ||
        strstr(name, "decoder") || strstr(name, "direwolf"))
       return RR_METER_MODEM;
+   /* Linux /proc/PID/stat comm is truncated to TASK_COMM_LEN-1 bytes:
+    * recognize both the shortened rrhamlib and standard rig workers. */
+   if (strstr(name, "rrhamlib") || strstr(name, "hamlib") ||
+       strstr(name, "rigctld") || strstr(name, "rigctl") ||
+       strstr(name, "flrig"))
+      return RR_METER_RIG;
    return RR_METER_OTHER;
 }
 static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
