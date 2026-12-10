@@ -6,6 +6,10 @@
 #define RR_LIBEXECDIR "/usr/libexec/rustyrig"
 #endif
 #include <rrclient/local.bridge.h>
+#include <rrclient/process.roles.h>
+/* Standalone fixtures may omit the client-wide process-role registry. */
+extern void rrclient_process_role_add(pid_t, rr_client_process_role_t) __attribute__((weak));
+extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/rrclient.h>
 #include <rrclient/database.h>
 #include <librrprotocol/rig.command.h>
@@ -1558,6 +1562,7 @@ void rrclient_local_bridge_disconnect(void) {
 
 static void local_child_exited(GPid pid, gint status, gpointer user) {
    bridge_instance *b = user;
+   if (rrclient_process_role_remove) rrclient_process_role_remove(pid);
 
    if (b) {
       char detail[96];
@@ -2415,6 +2420,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       return local_bridge_start_failed(driver, reason);
    }
    pid_t pid = b->process.pid;
+   if (rrclient_process_role_add) rrclient_process_role_add(pid, RR_CLIENT_PROCESS_BRIDGE);
    fcntl(control[0], F_SETFL, fcntl(control[0], F_GETFL) | O_NONBLOCK);
    fcntl(media[0], F_SETFL, fcntl(media[0], F_GETFL) | O_NONBLOCK);
    fcntl(spectrum[0], F_SETFL, fcntl(spectrum[0], F_GETFL) | O_NONBLOCK);
