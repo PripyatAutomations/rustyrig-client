@@ -26,6 +26,52 @@ void rr_local_modem_feed(const char *source, const int16_t *pcm, size_t frames) 
    (void)frames;
 }
 
+/* The routing fixture intentionally has no physical rig, virtual rig,
+ * utility viewers, soundboard or modem TX. The client core now calls
+ * these interfaces from the shared PCM fanout; model their *absent*
+ * endpoints explicitly rather than linking unrelated live backends. */
+bool ptt_active;
+unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t frames) {
+   (void)source;
+   (void)pcm;
+   (void)frames;
+   return 0;
+}
+void rr_vrig_rx_feed(const char *source, const void *pcm, size_t frames,
+                     const rr_pcm_stream_format_t *format) {
+   (void)source;
+   (void)pcm;
+   (void)frames;
+   (void)format;
+}
+bool rr_local_modem_tx_in_progress(void) {
+   return false;
+}
+bool rr_local_modem_source_wants(const char *source) {
+   (void)source;
+   return false;
+}
+void rr_soundboard_request(const rr_soundboard_request_t *request) {
+   (void)request;
+}
+bool rr_soundboard_get(unsigned board, rr_soundboard_info_t *info) {
+   (void)board;
+   (void)info;
+   return false;
+}
+char vfo_state_get_active(void) {
+   return 'A';
+}
+bool vfo_state_get_bool(const char *vfo, const char *key, bool fallback) {
+   (void)vfo;
+   (void)key;
+   return fallback;
+}
+const char *rrclient_media_current_codec(bool tx) {
+   (void)tx;
+   return NULL;
+}
+
 static const char *active_rx_uuid;
 bool rrclient_media_rx_is_active_rx(const char *uuid) {
    return active_rx_uuid && !strcmp(active_rx_uuid, uuid);
