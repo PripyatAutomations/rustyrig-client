@@ -44,6 +44,8 @@
 
 static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
 static gulong server_changed_handler;
+/* Distinguish user-pinned servers from automatically selected active servers. */
+static gboolean server_selector_manual, server_selector_refreshing;
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
@@ -9023,8 +9025,9 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
    }
    /* A staged draft is never redirected to another server on refresh. */
    const gboolean dirty = GTK_WIDGET(combo) == server_entry && audio_dirty;
-   const char *wanted = preserved ? preserved :
-                        dirty ? NULL : preferred ? preferred : first;
+   const char *wanted = dirty ? preserved :
+                         server_selector_manual && preserved ? preserved :
+                         preferred ? preferred : preserved ? preserved : first;
    if (wanted) {
       if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), wanted)) {
          gtk_entry_set_text(GTK_ENTRY(entry), old);
@@ -9034,8 +9037,10 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
    }
    const gboolean switched = g_strcmp0(old, gtk_entry_get_text(GTK_ENTRY(entry))) != 0;
    g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_ID, changed_signal, 0, NULL, NULL, NULL);
-   if (switched && !preserved) {
+   if (switched) {
+      server_selector_refreshing = TRUE;
       g_signal_emit_by_name(combo, "changed");
+      server_selector_refreshing = FALSE;
    }
    g_free(preserved);
    g_free(old_id);
@@ -9325,6 +9330,9 @@ static const char *selected(void) {
 }
 static void server_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
+   if (!server_selector_refreshing) {
+      server_selector_manual = TRUE;
+   }
    const char *next_profile = selected();
    const char *next_owner = routing_mesh_owner();
    if (audio_dirty && audio_loaded &&
@@ -9421,6 +9429,9 @@ static void audio_entry_activate(GtkEntry *entry, gpointer user) {
 static void audio_page_mapped(GtkWidget *widget, gpointer user) {
    (void)widget;
    (void)user;
+   if (GTK_IS_COMBO_BOX_TEXT(server_entry)) {
+      server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+   }
    if (selected()[0])
       audio_view_subscription(selected());
    if (!audio_loaded && !audio_dirty && selected()[0])
