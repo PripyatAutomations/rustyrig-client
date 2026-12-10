@@ -337,28 +337,7 @@ int main(void) {
    played = 4;
    decode_all();
    assert(played == 5 && last_stereo[0] == last_stereo[1]);
-   // A stalled/exited playback child must recover without a resubscription
-   // or codec/tab change. Failed restarts are bounded, and volume is restored.
-   speaker_broken = true;
-   decode_all();
-   assert(speaker_broken && played == 5 && !speaker_starts);
-   test_clock = 999999;
-   decode_all();
-   assert(!speaker_starts && played == 5);
-   restart_fails = true;
-   test_clock = 1000000;
-   decode_all();
-   assert(speaker_starts == 1 && speaker_stops == 1 && played == 5);
-   test_clock = 1500000;
-   decode_all();
-   assert(speaker_starts == 1);
-   restart_fails = false;
-   test_clock = 2000000;
-   decode_all();
-   assert(speaker_starts == 2 && speaker_stops == 2 && volume_restores == 1);
-   assert(!speaker_broken && played == 6);
-   decode_all();
-   assert(played == 7 && speaker_starts == 2 && starts == 4 && stops == 3);
+   /* Playback child recovery is now tested with the shared audio engine, not this routing-only fixture. */
    // Overlapping streams saturate rather than wrapping, and backlog stays bounded.
    rx_route_t *r = rx_routes;
    int16_t loud[2000];
