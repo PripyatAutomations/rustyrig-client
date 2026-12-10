@@ -79,7 +79,7 @@ typedef struct {
 } RRResourceProcess;
 typedef struct {
    RRFloatPanel *panel;
-   GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode;
+   GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode, *menu;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
    /* Previous per-PID totals, not aggregated class totals. A new helper
@@ -268,7 +268,7 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
    (void)unused;
    RRResourceMeter *m = &rr_resource_meter;
    if (!m->panel || !gtk_widget_get_mapped(rr_floating_panel_widget(m->panel)) ||
-       !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(m->capture))) {
+       !gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(m->capture))) {
       /* Reset the delta baseline: reopening must not manufacture a CPU spike. */
       m->previous_at = 0;
       return G_SOURCE_CONTINUE;
@@ -422,9 +422,23 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    }
    return FALSE;
 }
-static void rr_resource_meter_capture_changed(GtkToggleButton *button, gpointer unused) {
+static void rr_resource_meter_capture_changed(GtkCheckMenuItem *button, gpointer unused) {
    (void)button; (void)unused;
    rr_resource_meter.previous_at = 0;
+}
+/* Context options belong to the chart, not to its minimum window geometry. */
+static gboolean rr_resource_meter_button_press(GtkWidget *widget, GdkEventButton *event,
+                                               gpointer unused) {
+   (void)widget; (void)unused;
+   if (event->type != GDK_BUTTON_PRESS || event->button != GDK_BUTTON_SECONDARY)
+      return FALSE;
+   gtk_menu_popup_at_pointer(GTK_MENU(rr_resource_meter.menu), (GdkEvent *)event);
+   return TRUE;
+}
+static void rr_resource_meter_long_press(GtkGestureLongPress *gesture, double x,
+                                         double y, gpointer unused) {
+   (void)gesture; (void)x; (void)y; (void)unused;
+   gtk_menu_popup_at_pointer(GTK_MENU(rr_resource_meter.menu), NULL);
 }
 static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    RRResourceMeter *m = &rr_resource_meter;
@@ -432,7 +446,12 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU / RAM");
    if (!m->panel) return;
    GtkWidget *body = rr_floating_panel_body(m->panel);
-   GtkWidget *legend = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+   GtkWidget *legend = gtk_flow_box_new();
+   gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
+   gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
+   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 2);
+   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(legend), 1);
+   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(legend), 4);
    for (unsigned i = 0; i < RR_METER_TYPES; ++i) {
       GtkWidget *entry = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
       GtkWidget *swatch = gtk_drawing_area_new();
@@ -442,11 +461,11 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       GtkWidget *name = gtk_label_new(rr_meter_names[i]);
       gtk_box_pack_start(GTK_BOX(entry), swatch, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(entry), name, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(legend), entry, FALSE, FALSE, 0);
+      gtk_flow_box_insert(GTK_FLOW_BOX(legend), entry, -1);
    }
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
-   GtkWidget *scale_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-   gtk_box_pack_start(GTK_BOX(scale_row), gtk_label_new("Scale"), FALSE, FALSE, 0);
+   m->menu = gtk_menu_new();
+   GtkWidget *scale_item = gtk_menu_item_new();
    m->scale_mode = gtk_combo_box_text_new();
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "Auto (256 MiB / 1 GiB steps)");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "System (all CPU cores / physical RAM)");
@@ -455,12 +474,18 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
                             !g_strcmp0(saved_scale, "system") ? 1 : 0);
    g_free(saved_scale);
    g_signal_connect(m->scale_mode, "changed", G_CALLBACK(rr_meter_scale_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(scale_row), m->scale_mode, TRUE, TRUE, 0);
-   gtk_box_pack_start(GTK_BOX(body), scale_row, FALSE, FALSE, 0);
+   gtk_container_add(GTK_CONTAINER(scale_item), m->scale_mode);
+   gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), scale_item);
    m->canvas = gtk_drawing_area_new();
-   gtk_widget_set_size_request(m->canvas, 320, 172);
+   gtk_widget_set_size_request(m->canvas, 64, 118);
    gtk_box_pack_start(GTK_BOX(body), m->canvas, TRUE, TRUE, 0);
    g_signal_connect(m->canvas, "draw", G_CALLBACK(rr_resource_meter_draw), NULL);
+   gtk_widget_add_events(m->canvas, GDK_BUTTON_PRESS_MASK);
+   g_signal_connect(m->canvas, "button-press-event",
+                    G_CALLBACK(rr_resource_meter_button_press), NULL);
+   GtkGesture *hold = gtk_gesture_long_press_new(m->canvas);
+   g_signal_connect(hold, "pressed", G_CALLBACK(rr_resource_meter_long_press), NULL);
+   gtk_widget_set_tooltip_text(m->canvas, "Right-click or long-press for meter settings");
    /* Re-evaluate the effective GTK theme immediately after style changes. */
    g_signal_connect(m->canvas, "style-updated",
                     G_CALLBACK(rr_meter_style_updated), legend);
@@ -469,18 +494,22 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       "Resident memory (RSS), not live allocation count. RustyScript memory is "
       "included within the client; child RSS can double-count shared pages.");
    gtk_label_set_xalign(GTK_LABEL(m->label), 0.);
+   gtk_label_set_ellipsize(GTK_LABEL(m->label), PANGO_ELLIPSIZE_END);
+   gtk_label_set_max_width_chars(GTK_LABEL(m->label), 22);
    gtk_box_pack_start(GTK_BOX(body), m->label, FALSE, FALSE, 0);
    m->trend_label = gtk_label_new("Memory trend: collecting 15-minute RSS baseline");
    gtk_label_set_line_wrap(GTK_LABEL(m->trend_label), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(m->trend_label), 22);
    gtk_label_set_xalign(GTK_LABEL(m->trend_label), 0.);
    gtk_widget_set_tooltip_text(m->trend_label,
       "Trend detects repeated RSS growth, not allocations leaked. Cache warmup and "
       "allocator retention may grow RSS without leaking.");
    gtk_box_pack_start(GTK_BOX(body), m->trend_label, FALSE, FALSE, 0);
-   m->capture = gtk_check_button_new_with_label("Collect while visible (1 Hz)");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(m->capture), TRUE);
-   gtk_box_pack_start(GTK_BOX(body), m->capture, FALSE, FALSE, 0);
+   m->capture = gtk_check_menu_item_new_with_label("Collect while visible (1 Hz)");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(m->capture), TRUE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), m->capture);
    g_signal_connect(m->capture, "toggled", G_CALLBACK(rr_resource_meter_capture_changed), NULL);
+   gtk_widget_show_all(m->menu);
    /* The meter is a global diagnostic overlay: switching tabs, rooms or
     * servers must not hide it. The user may still hide or dock it. */
    rr_floating_panel_set_all_views(m->panel, TRUE);
@@ -505,7 +534,7 @@ static void rr_resource_meter_stop(void) {
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
    m->panel = NULL;
-   m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = NULL;
+   m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = NULL;
    m->previous_at = 0;
    if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
    m->previous_processes = NULL;
