@@ -17,11 +17,11 @@
 
 #define RR_RESOURCE_HISTORY 120
 typedef enum {
-   RR_METER_CLIENT, RR_METER_BRIDGE, RR_METER_AUDIO,
-   RR_METER_MODEM, RR_METER_RIG, RR_METER_OTHER, RR_METER_TYPES
+   RR_METER_CLIENT, RR_METER_BRIDGE, RR_METER_SDR,
+   RR_METER_FWDSP, RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "Client", "Bridge", "Audio/DSP", "Modem", "Rig backend", "Other"
+   "Client", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
 };
 /* Process identity never changes between themes. On a light background
  * use darker, saturated colors; on dark backgrounds use brighter accents. */
@@ -123,18 +123,15 @@ static gboolean rr_resource_read_stat(pid_t pid, RRResourceProcess *out) {
 /* Unknown workers remain in Other instead of disappearing from totals. */
 static RRResourceType rr_resource_type(const char *name) {
    if (!name) return RR_METER_OTHER;
-   if (strstr(name, "rrbridge") || strstr(name, "bridge")) return RR_METER_BRIDGE;
-   if (strstr(name, "fwdsp") || strstr(name, "ffmpeg") ||
-       strstr(name, "audio") || strstr(name, "pulse")) return RR_METER_AUDIO;
-   if (strstr(name, "rrmodem") || strstr(name, "modem") ||
-       strstr(name, "decoder") || strstr(name, "direwolf"))
-      return RR_METER_MODEM;
-   /* Linux /proc/PID/stat comm is truncated to TASK_COMM_LEN-1 bytes:
-    * recognize both the shortened rrhamlib and standard rig workers. */
-   if (strstr(name, "rrhamlib") || strstr(name, "hamlib") ||
-       strstr(name, "rigctld") || strstr(name, "rigctl") ||
-       strstr(name, "flrig"))
-      return RR_METER_RIG;
+   /* Only classify workers the client actually starts. Substring matches
+    * against generic words like "bridge" or "audio" can accidentally absorb
+    * unrelated commands launched by scripts. */
+   if (g_str_has_prefix(name, "rrbridge")) return RR_METER_BRIDGE;
+   if (g_str_has_prefix(name, "rrsdr")) return RR_METER_SDR;
+   /* LV2 GStreamer pipelines execute within fwdsp processes; they are not
+    * distinct child PIDs and cannot be split out using /proc accounting. */
+   if (g_str_has_prefix(name, "fwdsp")) return RR_METER_FWDSP;
+   if (g_str_has_prefix(name, "rrmodem-")) return RR_METER_MODEM;
    return RR_METER_OTHER;
 }
 static gboolean rr_resource_family(guint64 ticks[RR_METER_TYPES],
