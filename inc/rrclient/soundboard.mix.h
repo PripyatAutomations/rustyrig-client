@@ -158,16 +158,16 @@ static inline gboolean rr_soundboard_voices_mix(rr_soundboard_voices_t *m, gint1
             const guint64 remaining = v->frames - 1 - v->cursor;
             const guint64 fade = MIN((guint64)RR_SOUNDBOARD_VOICE_FADE,
                                        MIN(v->cursor, remaining));
-            v->last_l = (gint16)(mono * (gint32)fade / RR_SOUNDBOARD_VOICE_FADE);
-            v->last_r = (gint16)(r * (gint32)fade / RR_SOUNDBOARD_VOICE_FADE);
+            v->last_l = (gint16)(mono * (gint32)fade / (gint32)RR_SOUNDBOARD_VOICE_FADE);
+            v->last_r = (gint16)(r * (gint32)fade / (gint32)RR_SOUNDBOARD_VOICE_FADE);
             lsum += v->last_l;
             rsum += v->last_r;
             v->cursor++;
             if (v->cursor == v->frames) g_clear_pointer(&v->pcm, g_bytes_unref);
          }
          if (v->tail_frames) {
-            lsum += (gint32)v->tail_l * (gint32)v->tail_frames / RR_SOUNDBOARD_VOICE_FADE;
-            rsum += (gint32)v->tail_r * (gint32)v->tail_frames / RR_SOUNDBOARD_VOICE_FADE;
+            lsum += (gint32)v->tail_l * (gint32)v->tail_frames / (gint32)RR_SOUNDBOARD_VOICE_FADE;
+            rsum += (gint32)v->tail_r * (gint32)v->tail_frames / (gint32)RR_SOUNDBOARD_VOICE_FADE;
             v->tail_frames--;
          }
       }

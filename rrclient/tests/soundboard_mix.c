@@ -52,17 +52,16 @@ int main(void) {
    /* Channels remain separate when the right output is routed. */
    GBytes *stereo = tone(2000, -1000, 2, 640);
    assert(rr_soundboard_voices_start(&m, 4, stereo, 2, 640));
-   const guint8 *stereo_raw = g_bytes_get_data(stereo, NULL);
-   const gint16 raw_right = rr_soundboard_read_s16le(stereo_raw + (200 * 2 + 1) * sizeof(gint16));
-   const gint16 voice_right = rr_soundboard_read_s16le((const guint8 *)g_bytes_get_data(m.voice[0].pcm, NULL) + (200 * 2 + 1) * sizeof(gint16));
    assert(rr_soundboard_voices_mix(&m, l, r, 320, TRUE));
-   if (l[200] != 2000 || r[200] != -1000)
-      fprintf(stderr, "right diagnostics: raw=%d voice=%d last=%d tail=%u count=%u\n",
-              raw_right, voice_right, m.voice[0].last_r, m.voice[0].tail_frames,
-              rr_soundboard_voices_count(&m));
-   if (l[200] != 2000 || r[200] != -1000)
-      fprintf(stderr, "stereo soundboard mismatch at frame 200: L=%d R=%d (expected 2000/-1000)\n", l[200], r[200]);
    assert(l[200] == 2000 && r[200] == -1000);
+   /* Negative PCM and negative release tails must stay negative, never
+    * be converted to an unsigned dividend during fade scaling. */
+   rr_soundboard_voices_stop_pad(&m, 4);
+   assert(rr_soundboard_voices_mix(&m, l, r, 320, TRUE));
+   assert(r[0] < 0 && r[0] >= -1000);
+   assert(r[80] < 0 && r[80] > r[0]);
+   assert(r[160] == 0);
+   rr_soundboard_voices_clear(&m);
    rr_soundboard_voices_clear(&m);
    assert(rr_soundboard_voices_start(&m, 4, stereo, 2, 640));
    assert(rr_soundboard_voices_mix(&m, l, r, 320, FALSE));
