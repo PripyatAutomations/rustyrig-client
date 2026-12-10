@@ -1778,6 +1778,12 @@ bool gui_init(void) {
 
    // Make the main window on screen
    gtk_widget_show_all(main_window);
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+   /* Keep the meter initially hidden, then restore ordinary show_all()
+    * semantics for the standard Panels menu and dock management. */
+   if (rr_resource_meter.panel)
+      gtk_widget_set_no_show_all(rr_floating_panel_widget(rr_resource_meter.panel), FALSE);
+#endif
    gtk_notes_start();
    main_panels_page_switched(GTK_NOTEBOOK(main_notebook),
                              gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook))),
