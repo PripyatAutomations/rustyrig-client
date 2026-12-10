@@ -9,6 +9,7 @@
 #include "gtk.note.h"
 #include "gtk.window.h"
 #include "gtk.profile.h"
+#include "gtk.resource-meter.h"
 #include "gtk.core.h"
 #include "gtk.screensaver.h"
 #include "gtk.freqentry.h"
@@ -461,6 +462,10 @@ static void main_panel_open_tool(GtkMenuItem *item, gpointer unused) {
       gtk_scripts_open();
    } else if (!strcmp(action, "scripts-debugger")) {
       gtk_scripts_debug_open();
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+   } else if (!strcmp(action, "process-meter")) {
+      rr_resource_meter_show();
+#endif
    } else if (!strcmp(action, "server-setup") || !strcmp(action, "client-setup")) {
       dict *request = dict_new();
       if (request) {
@@ -504,6 +509,9 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
                     {"webcam", "Webcam", 0},
                     {"scripts", "Scripts Manager", 1},
                     {"scripts-debugger", "Script Console", 1},
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+                    {"process-meter", "CPU / RAM meter (2 min)", 4},
+#endif
                     {"serverpick", "Server Picker", 2},
                     {"server-setup", "Server Configuration Wizard", 2},
                     {"client-setup", "Client Configuration Wizard", 2},
@@ -1518,6 +1526,9 @@ static void main_toolbar_quit(GtkButton *button, gpointer unused) {
 
 static void frontend_gtk_main_window_destroy(GtkWidget *widget, gpointer unused) {
    (void)unused;
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+   rr_resource_meter_stop();
+#endif
 
    gtk_notes_stop();
    if (main_window == widget) {
@@ -1666,6 +1677,9 @@ bool gui_init(void) {
    GtkWidget *upper_extra = cfg_ui_gtk_main_tabstrip == GTK_POS_TOP ? tab_strip : NULL;
    GtkWidget *lower = cfg_ui_gtk_main_tabstrip == GTK_POS_BOTTOM ? tab_strip : NULL;
    rr_floating_panel_set_reserved_widgets(GTK_OVERLAY(rr_client_overlay), rr_main_toolbar, upper_extra, lower, RR_FLOATING_PANEL_SCROLLBAR_INSET);
+#if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
+   rr_resource_meter_init(GTK_OVERLAY(rr_client_overlay), GTK_NOTEBOOK(main_notebook));
+#endif
    g_object_unref(viewport);
    g_signal_connect(main_window, "key-press-event", G_CALLBACK(gtk_screensaver_key_press), NULL);
    g_signal_connect(main_window, "event", G_CALLBACK(gtk_screensaver_activity_event), NULL);
