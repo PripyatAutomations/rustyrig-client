@@ -88,6 +88,7 @@ size_t rr_logic_page_count(void);
 gboolean rr_logic_page_at(size_t index, rr_page_info_t *out);
 gboolean rr_logic_page_add(const char *name, const char *description, uint32_t *id);
 gboolean rr_logic_page_update(uint32_t id, const char *name, const char *description);
+gboolean rr_logic_pages_reorder(const uint32_t *ids, size_t count);
 gboolean rr_logic_page_remove(uint32_t id);
 uint32_t rr_logic_page_of(const char *node);
 gboolean rr_logic_page_move(const char *node, uint32_t id);

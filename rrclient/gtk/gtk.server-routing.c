@@ -1649,6 +1649,50 @@ static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
    g_free(saved);
    g_free(key);
 }
+static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
+   (void)item;
+   (void)user;
+   if (!audio_loaded || !audio_document || !audio_editable || *audio_pending_kind) {
+      return;
+   }
+   const size_t count = audio_document->page_count;
+   if (!count || count > RR_AUDIO_ROUTE_MAX_PAGES) {
+      return;
+   }
+   /* Own all dialog strings: server responses can replace the document
+    * while the modal GTK loop is running. */
+   rr_audio_route_page_t saved[RR_AUDIO_ROUTE_MAX_PAGES];
+   rrui_gtk_patch_page_item_t items[RR_AUDIO_ROUTE_MAX_PAGES];
+   unsigned order[RR_AUDIO_ROUTE_MAX_PAGES];
+   memcpy(saved, audio_document->pages, count * sizeof(saved[0]));
+   for (size_t i = 0; i < count; i++) {
+      items[i] = (rrui_gtk_patch_page_item_t){saved[i].id, saved[i].title, saved[i].description};
+   }
+   if (!rrui_gtk_patch_pages_manage(audio_canvas, items, count, order)) {
+      return;
+   }
+   if (!audio_loaded || !audio_document || !audio_editable || *audio_pending_kind ||
+       audio_document->page_count != count ||
+       memcmp(saved, audio_document->pages, count * sizeof(saved[0]))) {
+      audio_status_set("Pages changed while the manager was open; reopen it to reorder.");
+      return;
+   }
+   gboolean changed = FALSE;
+   for (size_t i = 0; i < count; i++) {
+      changed |= saved[i].id != order[i];
+   }
+   if (!changed) {
+      return;
+   }
+   audio_history_capture();
+   if (rr_audio_route_pages_reorder(audio_document, order, count)) {
+      audio_dirty = TRUE;
+      audio_page_fill(audio_active_page);
+      audio_history_capture();
+      audio_size_canvas();
+      audio_status_set("Page order staged; APPLY to persist.");
+   }
+}
 static void audio_page_edit(GtkButton *button, gpointer user) {
    if (!audio_loaded || !audio_document || !audio_editable) return;
    const gboolean create = GPOINTER_TO_INT(user) != 0;
@@ -9728,14 +9772,11 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo), "1", "Page 1");
    gtk_combo_box_set_active(GTK_COMBO_BOX(audio_pages_combo), 0);
    g_signal_connect(audio_pages_combo, "changed", G_CALLBACK(audio_page_changed), NULL);
-   GtkWidget *add_page = gtk_button_new_with_label("+ Page");
-   GtkWidget *edit_page = gtk_button_new_with_label("Edit Page");
-   audio_add_page_button = add_page;
-   audio_edit_page_button = edit_page;
-   gtk_widget_set_sensitive(add_page, FALSE);
-   gtk_widget_set_sensitive(edit_page, FALSE);
-   g_signal_connect(add_page, "clicked", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(1));
-   g_signal_connect(edit_page, "clicked", G_CALLBACK(audio_page_edit), NULL);
+   GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
+      G_CALLBACK(audio_page_edit), G_CALLBACK(audio_pages_manage), NULL);
+   audio_add_page_button = pages_button;
+   audio_edit_page_button = NULL;
+   gtk_widget_set_sensitive(pages_button, FALSE);
    GtkWidget *view_selector=gtk_combo_box_text_new();
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
@@ -9745,8 +9786,7 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),view_selector,-1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), audio_pages_combo, -1);
-   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), add_page, -1);
-   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), edit_page, -1);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), pages_button, -1);
    server_annotation_tools = toolbar;
    GtkWidget *setup = gtk_button_new_with_label("Setup Wizard");
    gtk_widget_set_tooltip_text(setup, "Open the RustyScript configuration wizard for the selected server");

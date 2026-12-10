@@ -1574,6 +1574,40 @@ static void routing_page_background_draw(cairo_t *cr) {
    g_free(key);
 }
 static void routing_logic_history_capture(void);
+static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user) {
+   (void)item;
+   (void)user;
+   const size_t count = rr_logic_page_count();
+   if (!count || count > RR_PAGES_MAX) {
+      return;
+   }
+   rr_page_info_t pages[RR_PAGES_MAX];
+   rrui_gtk_patch_page_item_t items[RR_PAGES_MAX];
+   unsigned order[RR_PAGES_MAX];
+   uint32_t ids[RR_PAGES_MAX];
+   for (size_t i = 0; i < count; i++) {
+      if (!rr_logic_page_at(i, &pages[i])) {
+         return;
+      }
+      items[i] = (rrui_gtk_patch_page_item_t){pages[i].id, pages[i].name, pages[i].description};
+   }
+   if (!rrui_gtk_patch_pages_manage(graph_canvas, items, count, order)) {
+      return;
+   }
+   gboolean changed = FALSE;
+   for (size_t i = 0; i < count; i++) {
+      ids[i] = order[i];
+      changed |= ids[i] != pages[i].id;
+   }
+   if (!changed) {
+      return;
+   }
+   routing_logic_history_capture();
+   if (rr_logic_pages_reorder(ids, count)) {
+      routing_logic_history_capture();
+      routing_logic_page_fill(rr_logic_canvas_get_page());
+   }
+}
 static void routing_logic_page_edit(GtkButton *button, gpointer user) {
    const gboolean create = GPOINTER_TO_INT(user) != 0;
    const gint index = routing_logic_pages_combo ?
@@ -17502,12 +17536,9 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),view_selector,-1);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools), routing_logic_pages_combo, -1);
-      GtkWidget *new_page = gtk_button_new_with_label("+ Page");
-      g_signal_connect(new_page, "clicked", G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(1));
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), new_page, -1);
-      GtkWidget *edit_page = gtk_button_new_with_label("Edit Page");
-      g_signal_connect(edit_page, "clicked", G_CALLBACK(routing_logic_page_edit), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), edit_page, -1);
+      GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
+         G_CALLBACK(routing_logic_page_edit), G_CALLBACK(routing_logic_pages_manage), NULL);
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools), pages_button, -1);
       /* The actions stay at the front of the same wrapping toolbar.
        * Annotation buttons follow with icon AND caption; hiding drawing
        * tools never hides Add/Refresh/Settings/Auto. */

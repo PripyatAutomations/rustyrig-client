@@ -1650,6 +1650,14 @@ gboolean rr_logic_page_add(const char *name, const char *description, uint32_t *
    rr_logic_save();
    return TRUE;
 }
+gboolean rr_logic_pages_reorder(const uint32_t *ids, size_t count) {
+   rr_logic_model_init();
+   if (!rr_pages_reorder(logic_pages, ids, count)) {
+      return FALSE;
+   }
+   rr_logic_save();
+   return TRUE;
+}
 gboolean rr_logic_page_update(uint32_t id, const char *name, const char *description) {
    rr_logic_model_init();
    if (!rr_pages_update(logic_pages, id, name ? name : "", description ? description : "")) {
