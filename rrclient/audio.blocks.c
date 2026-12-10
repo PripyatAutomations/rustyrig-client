@@ -23,6 +23,8 @@ typedef struct {
    rr_audio_switch_t sw;
    rr_speech_detector_t vad;
    rr_audio_tone_detector_t tone;
+   rr_audio_filter_t filter;
+   gint64 filter_updated_us;
    gint64 tone_updated_us;
    rr_comfort_noise_t noise;
    rr_audio_engine_t *mixer;
@@ -73,6 +75,10 @@ unsigned rr_audio_utility_port_mask(char kind) {
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS;
       case 'E':
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B;
+      case 'l':
+      case 'b':
+      case 'h':
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_FILTER_FREQ | RR_UTILITY_FILTER_Q;
       case 'Y':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_COS |
                 RR_UTILITY_TONE_FREQ | RR_UTILITY_TONE_THRESH | RR_UTILITY_TONE_TOL;
@@ -116,7 +122,9 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_VALUE, "VALUE", RR_UTILITY_NUMBER, true, "normalized", true, 0, 1},
                {RR_UTILITY_TONE_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 100, 7000},
                {RR_UTILITY_TONE_THRESH, "THRESH", RR_UTILITY_NUMBER, false, "dBFS", true, -100, 0},
-               {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500}};
+               {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500},
+               {RR_UTILITY_FILTER_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 10, 22800},
+               {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30}};
    size_t total = 0;
    for (size_t i = 0; i < G_N_ELEMENTS(pins); i++) {
       if (!(mask & pins[i].bit)) {
@@ -145,7 +153,16 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                         ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW)
                              ? 0 : u->info.rate_hz)
                         : 0;
-         if (u->info.kind == 'Y' && pins[i].bit >= RR_UTILITY_TONE_FREQ) {
+         if (rr_audio_utility_filter(u->info.kind) && (pins[i].bit == RR_UTILITY_FILTER_FREQ || pins[i].bit == RR_UTILITY_FILTER_Q)) {
+            unsigned k = pins[i].bit == RR_UTILITY_FILTER_FREQ ? 0 : 1;
+            if (!k) {
+               p->maximum = .475 * u->info.rate_hz;
+            }
+            p->current = k ? u->info.filter_q : u->info.filter_hz;
+            p->valid = !u->info.filter_sources[k][0] ||
+               (audio_numeric_source_value(u->info.filter_sources[k], &p->current) &&
+                isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
+         } else if (u->info.kind == 'Y' && pins[i].bit >= RR_UTILITY_TONE_FREQ) {
             unsigned k = pins[i].bit == RR_UTILITY_TONE_FREQ ? 0 : pins[i].bit == RR_UTILITY_TONE_THRESH ? 1 : 2;
             const double saved[] = {u->info.tone_hz, u->info.tone_minimum_dbfs, u->info.tone_tolerance_hz};
             p->current = saved[k];
@@ -192,6 +209,12 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1, false, false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    switch (info.kind) {
+      case 'l':
+      case 'b':
+      case 'h':
+         PROP("filter_hz", info.kind == 'b' ? "Center frequency" : "Cutoff frequency", "Hz", info.filter_hz, 10, .475 * info.rate_hz, 1, true, false);
+         PROP("filter_q", "Resonance / Q", "", info.filter_q, .1, 30, .01, true, false);
+         break;
       case 'Y':
          PROP("tone_hz", "Tone frequency", "Hz", info.tone_hz, 100, 7000, 1, true, false);
          PROP("tone_tolerance_hz", "Frequency tolerance (+/-)", "Hz", info.tone_tolerance_hz, 5, 500, 1, true, false);
@@ -262,7 +285,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    return MIN(count, capacity);
 }
 static gboolean valid_kind(char kind) {
-   return kind != 0 && strchr("GSLVNWCDMTREPFHUXY", kind) != NULL;
+   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYlbh", kind) != NULL;
 }
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
@@ -283,6 +306,10 @@ static void util_id(unsigned slot, char *id, size_t size) {
 static float constrain(float x, float lo, float hi) {
    return isfinite(x) ? CLAMP(x, lo, hi) : lo;
 }
+static rr_audio_filter_kind_t util_filter_kind(char kind) {
+   return kind == 'l' ? RR_AUDIO_FILTER_LOW_PASS : kind == 'b' ? RR_AUDIO_FILTER_BAND_PASS : RR_AUDIO_FILTER_HIGH_PASS;
+}
+static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_q_source"};
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
@@ -321,6 +348,11 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    rr_audio_limiter_init(&u->limiter, rate, 1);
    rr_audio_switch_init(&u->sw, rate, 1);
    rr_speech_detector_init(&u->vad, rate);
+   if (rr_audio_utility_filter(kind)) {
+      u->info.filter_hz = 1000.f;
+      u->info.filter_q = .70710678f;
+      rr_audio_filter_set(&u->filter, util_filter_kind(kind), rate, 1, u->info.filter_hz, u->info.filter_q);
+   }
    if (kind == 'Y') {
       u->info.tone_hz = 2600.f;
       u->info.tone_tolerance_hz = 50.f;
@@ -562,7 +594,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       prop.value = (float)(val);                                                                                                                               \
       util_apply(&prop);                                                                                                                                       \
    } while (0)
-      if (original.kind == 'Y') {
+      if (rr_audio_utility_filter(original.kind)) {
+         CLONE_PROP("filter_hz", original.filter_hz);
+         CLONE_PROP("filter_q", original.filter_q);
+      } else if (original.kind == 'Y') {
          CLONE_PROP("tone_hz", original.tone_hz);
          CLONE_PROP("tone_tolerance_hz", original.tone_tolerance_hz);
          CLONE_PROP("tone_minimum_dbfs", original.tone_minimum_dbfs);
@@ -623,6 +658,21 @@ static void util_apply(const rr_audio_utility_request_t *r) {
           (r->value != 0.f && r->value != 1.f)) {
          return;
       }
+      if (rr_audio_utility_filter(u->info.kind) && (r->port_id == RR_UTILITY_FILTER_FREQ || r->port_id == RR_UTILITY_FILTER_Q)) {
+         unsigned k = r->port_id == RR_UTILITY_FILTER_FREQ ? 0 : 1;
+         if ((r->value == 1.f && (!g_str_has_prefix(r->source, "control.") || !r->source[8])) ||
+             (r->value == 0.f && r->source[0] && strcmp(r->source, u->info.filter_sources[k]))) {
+            return;
+         }
+         g_strlcpy(u->info.filter_sources[k], r->value == 1.f ? r->source : "", 64);
+         util_save(slot, filter_binding_keys[k], u->info.filter_sources[k]);
+         rr_audio_filter_reset(&u->filter);
+         if (!utility_restoring) {
+            event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_APPLIED_EVENT, .payload = r, .length = sizeof(*r)});
+         }
+         event_emit("client.audio.route.changed", NULL, NULL);
+         return;
+      }
       if (u->info.kind == 'Y' && (r->port_id == RR_UTILITY_TONE_FREQ ||
           r->port_id == RR_UTILITY_TONE_THRESH || r->port_id == RR_UTILITY_TONE_TOL)) {
          const unsigned k = r->port_id == RR_UTILITY_TONE_FREQ ? 0 : r->port_id == RR_UTILITY_TONE_THRESH ? 1 : 2;
@@ -680,7 +730,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       bool auto_rate = r->kind == 'R' && r->value == 0.f;
       if (auto_rate) {
          rate = audio_hq_rate_hz();
-      } else if (strchr("GSLVCWDMTREPY", r->kind) &&
+      } else if (strchr("GSLVCWDMTREPYlbh", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -793,6 +843,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       util_save(slot, "route_b", "M");
       util_save(slot, "kind", "");
+      util_save(slot, "filter_hz", "");
+      util_save(slot, "filter_q", "");
+      for (unsigned k = 0; k < 2; k++) {
+         util_save(slot, filter_binding_keys[k], "");
+      }
       util_save(slot, "tone_hz", "");
       util_save(slot, "tone_tolerance_hz", "");
       util_save(slot, "tone_minimum_dbfs", "");
@@ -982,6 +1037,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->af_rate = u->af_phase = u->af_count = 0;
          u->af_sum = 0;
       }
+      if (rr_audio_utility_filter(u->info.kind) && strcmp(dest, r->source)) {
+         rr_audio_filter_reset(&u->filter);
+         u->filter_updated_us = 0;
+      }
       if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
          util_tone_reset(u, id);
       }
@@ -1053,7 +1112,22 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!memchr(r->property, 0, sizeof(r->property)) || !isfinite(r->value)) {
          return;
       }
-      if (u->info.kind == 'Y' && g_str_has_prefix(r->property, "tone_")) {
+      if (rr_audio_utility_filter(u->info.kind) && g_str_has_prefix(r->property, "filter_")) {
+         double hz = u->info.filter_hz, q = u->info.filter_q;
+         if (!strcmp(r->property, "filter_hz")) {
+            hz = r->value;
+         } else if (!strcmp(r->property, "filter_q")) {
+            q = r->value;
+         } else {
+            return;
+         }
+         if (!rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, hz, q)) {
+            return;
+         }
+         u->info.filter_hz = (float)hz;
+         u->info.filter_q = (float)q;
+         util_save_num(slot, r->property, r->value);
+      } else if (u->info.kind == 'Y' && g_str_has_prefix(r->property, "tone_")) {
          float hz = u->info.tone_hz, tolerance = u->info.tone_tolerance_hz;
          float level = u->info.tone_minimum_dbfs, purity = u->info.tone_minimum_purity;
          if (!strcmp(r->property, "tone_hz")) {
@@ -1291,6 +1365,29 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
       }
       float control = util_control(u);
       switch (u->info.kind) {
+         case 'l':
+         case 'b':
+         case 'h': {
+            double values[] = {u->info.filter_hz, u->info.filter_q};
+            bool valid = true;
+            for (unsigned k = 0; k < 2; k++) {
+               if (u->info.filter_sources[k][0] &&
+                   !audio_numeric_source_value(u->info.filter_sources[k], &values[k])) {
+                  valid = false;
+               }
+            }
+            const gint64 now = g_get_monotonic_time();
+            if (!u->filter_updated_us || now - u->filter_updated_us > 100000) {
+               rr_audio_filter_reset(&u->filter);
+            }
+            u->filter_updated_us = now;
+            if (!valid || !rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, values[0], values[1]) ||
+                !rr_audio_filter_process(&u->filter, samples, out, n)) {
+               rr_audio_filter_reset(&u->filter);
+               memset(out, 0, n * sizeof(float));
+            }
+            break;
+         }
          case 'G':
          case 'S':
          case 'C':
@@ -1772,6 +1869,13 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       if (u->info.source_b[0]) {
          rr_audio_graph_add_port_link(graph, u->info.source_b, id, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_RIGHT);
       }
+      if (rr_audio_utility_filter(u->info.kind)) {
+         for (unsigned k = 0; k < 2; k++) {
+            if (u->info.filter_sources[k][0]) {
+               rr_audio_graph_add_numeric_link(graph, u->info.filter_sources[k], id, k);
+            }
+         }
+      }
       if (u->info.kind == 'Y') {
          for (unsigned k = 0; k < 3; k++) {
             if (u->info.tone_sources[k][0]) {
@@ -1839,6 +1943,19 @@ void rr_audio_utility_init(void) {
             util_apply(&req);
          }
          g_free(value);
+      }
+      if (rr_audio_utility_filter(utilities[slot - 1].info.kind)) {
+         for (unsigned k = 0; k < 2; k++) {
+            util_key(key, sizeof(key), slot, filter_binding_keys[k]);
+            char *value = rrclient_database_setting_get(key);
+            if (value && *value) {
+               rr_audio_utility_request_t req = {.slot = slot, .action = 'W',
+                  .port_id = rr_audio_utility_numeric_port(utilities[slot - 1].info.kind, k), .value = 1.f};
+               g_strlcpy(req.source, value, sizeof(req.source));
+               util_apply(&req);
+            }
+            g_free(value);
+         }
       }
       if (utilities[slot - 1].info.kind == 'Y') {
          for (unsigned k = 0; k < 3; k++) {
@@ -1925,7 +2042,7 @@ void rr_audio_utility_init(void) {
          /* Manual checked inputs are tracked in mix_checked[], never by
           * the Auto-only selected_source field. */
       }
-      const char *props[] = {"tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+      const char *props[] = {"filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
       for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
          util_key(key, sizeof(key), slot, props[i]);
          char *value = rrclient_database_setting_get(key);

@@ -43,11 +43,22 @@ enum {
    RR_UTILITY_VALUE = 1u << 7,
    RR_UTILITY_TONE_FREQ = 1u << 8,
    RR_UTILITY_TONE_THRESH = 1u << 9,
-   RR_UTILITY_TONE_TOL = 1u << 10
+   RR_UTILITY_TONE_TOL = 1u << 10,
+   RR_UTILITY_FILTER_FREQ = 1u << 11,
+   RR_UTILITY_FILTER_Q = 1u << 12
 };
 unsigned rr_audio_utility_port_mask(char kind);
 static inline unsigned rr_audio_tone_port_id(unsigned ordinal) {
    return ordinal < 3 ? RR_UTILITY_TONE_FREQ << ordinal : 0;
+}
+static inline bool rr_audio_utility_filter(char kind) {
+   return kind == 'l' || kind == 'b' || kind == 'h';
+}
+static inline unsigned rr_audio_utility_numeric_port(char kind, unsigned ordinal) {
+   if (rr_audio_utility_filter(kind)) {
+      return ordinal < 2 ? RR_UTILITY_FILTER_FREQ << ordinal : 0;
+   }
+   return kind == 'Y' ? rr_audio_tone_port_id(ordinal) : 0;
 }
 /* Graph-owned radio display endpoints: only AF accepts PCM.
  * VFO and RF use receiver identity; neither exposes a fake audio output. */
@@ -113,6 +124,8 @@ typedef struct {
    float tone_detected_hz, tone_level_dbfs, tone_purity;
    bool tone_valid, tone_detected;
    char tone_sources[3][64]; /* FREQ, THRESH, TOL; native Hz/dBFS/Hz */
+   float filter_hz, filter_q;
+   char filter_sources[2][64];
    unsigned limiter_mode;
    bool comfort, adaptive;
 } rr_audio_utility_info_t;
