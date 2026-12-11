@@ -79,7 +79,9 @@ typedef struct {
 } RRResourceProcess;
 typedef struct {
    RRFloatPanel *panel;
-   GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode, *menu;
+   GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode, *menu, *legend;
+   GtkWidget *legend_labels[RR_METER_TYPES];
+   guint legend_density;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
    /* Previous per-PID totals, not aggregated class totals. A new helper
@@ -328,6 +330,9 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
    char label[160];
    g_snprintf(label, sizeof(label), "CPU %.0f%%   RAM %.0f MiB   (2 min / 1 Hz)",
               total_cpu, total_ram);
+   gtk_widget_set_tooltip_text(m->label, label);
+   if (gtk_widget_get_allocated_width(m->canvas) < 230)
+      g_snprintf(label, sizeof(label), "CPU %.0f%% · RAM %.0fM", total_cpu, total_ram);
    gtk_label_set_text(GTK_LABEL(m->label), label);
    gtk_widget_queue_draw(m->canvas);
    return G_SOURCE_CONTINUE;
@@ -455,13 +460,34 @@ static void rr_resource_meter_long_press(GtkGestureLongPress *gesture, double x,
                                NULL);
    }
 }
+/* Never request a fixed graph width. Narrow panels use shorter legend
+ * captions; full names remain accessible through the legend tooltips. */
+static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocation,
+                                      gpointer unused) {
+   (void)widget; (void)unused;
+   RRResourceMeter *m = &rr_resource_meter;
+   if (!GTK_IS_FLOW_BOX(m->legend)) return;
+   guint density = allocation->width < 205 ? 1 : allocation->width < 330 ? 2 : 3;
+   if (density == m->legend_density) return;
+   m->legend_density = density;
+   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
+                                           density == 3 ? 3 : 2);
+   static const char *const compact[RR_METER_TYPES] = {
+      "Client", "Bridge", "SDR", "DSP", "Modem", "Other"
+   };
+   for (guint i = 0; i < RR_METER_TYPES; i++)
+      if (GTK_IS_LABEL(m->legend_labels[i]))
+         gtk_label_set_text(GTK_LABEL(m->legend_labels[i]),
+                            density == 1 ? compact[i] : rr_meter_names[i]);
+}
 static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    RRResourceMeter *m = &rr_resource_meter;
    if (m->panel) return;
-   m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU / RAM");
+   m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU/RAM");
    if (!m->panel) return;
    GtkWidget *body = rr_floating_panel_body(m->panel);
    GtkWidget *legend = gtk_flow_box_new();
+   m->legend = legend;
    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 2);
@@ -474,11 +500,14 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch),
                        GUINT_TO_POINTER(i + 1));
       GtkWidget *name = gtk_label_new(rr_meter_names[i]);
+      m->legend_labels[i] = name;
+      gtk_widget_set_tooltip_text(entry, rr_meter_names[i]);
       gtk_box_pack_start(GTK_BOX(entry), swatch, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(entry), name, FALSE, FALSE, 0);
       gtk_flow_box_insert(GTK_FLOW_BOX(legend), entry, -1);
    }
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
+   g_signal_connect(body, "size-allocate", G_CALLBACK(rr_resource_meter_layout), NULL);
    m->menu = gtk_menu_new();
    GtkWidget *scale_item = gtk_menu_item_new();
    m->scale_mode = gtk_combo_box_text_new();
@@ -492,7 +521,8 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_container_add(GTK_CONTAINER(scale_item), m->scale_mode);
    gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), scale_item);
    m->canvas = gtk_drawing_area_new();
-   gtk_widget_set_size_request(m->canvas, 64, 118);
+   gtk_widget_set_size_request(m->canvas, 36, 94);
+   gtk_widget_set_vexpand(m->canvas, TRUE);
    gtk_widget_set_hexpand(m->canvas, TRUE);
    gtk_widget_set_halign(m->canvas, GTK_ALIGN_FILL);
    gtk_box_pack_start(GTK_BOX(body), m->canvas, TRUE, TRUE, 0);
@@ -512,11 +542,16 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       "included within the client; child RSS can double-count shared pages.");
    gtk_label_set_xalign(GTK_LABEL(m->label), 0.);
    gtk_label_set_ellipsize(GTK_LABEL(m->label), PANGO_ELLIPSIZE_END);
-   gtk_label_set_max_width_chars(GTK_LABEL(m->label), 22);
+   gtk_label_set_max_width_chars(GTK_LABEL(m->label), 18);
+   gtk_widget_set_hexpand(m->label, TRUE);
+   gtk_widget_set_halign(m->label, GTK_ALIGN_FILL);
    gtk_box_pack_start(GTK_BOX(body), m->label, FALSE, FALSE, 0);
    m->trend_label = gtk_label_new("Memory trend: collecting 15-minute RSS baseline");
-   gtk_label_set_line_wrap(GTK_LABEL(m->trend_label), TRUE);
-   gtk_label_set_max_width_chars(GTK_LABEL(m->trend_label), 22);
+   gtk_label_set_line_wrap(GTK_LABEL(m->trend_label), FALSE);
+   gtk_label_set_ellipsize(GTK_LABEL(m->trend_label), PANGO_ELLIPSIZE_END);
+   gtk_label_set_max_width_chars(GTK_LABEL(m->trend_label), 18);
+   gtk_widget_set_hexpand(m->trend_label, TRUE);
+   gtk_widget_set_halign(m->trend_label, GTK_ALIGN_FILL);
    gtk_label_set_xalign(GTK_LABEL(m->trend_label), 0.);
    gtk_widget_set_tooltip_text(m->trend_label,
       "Trend detects repeated RSS growth, not allocations leaked. Cache warmup and "
@@ -534,6 +569,8 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
     * eight resize grips. The first border drag switches to manually sized
     * geometry, so the user can enlarge the charts and dock the panel. */
    rr_floating_panel_set_auto_fit(m->panel);
+   /* Charts reflow to their allocation, so scrollbars are always wrong. */
+   rr_floating_panel_set_never_scroll(m->panel);
    /* The titlebar/legend can be wider than the chart's 64px minimum.
     * Keep natural initial size but never leave unused space beside the plot,
     * including after dragging either resize edge or toggling Shrinkwrap. */
@@ -555,7 +592,9 @@ static void rr_resource_meter_stop(void) {
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
    m->panel = NULL;
-   m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = NULL;
+   m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = m->legend = NULL;
+   memset(m->legend_labels, 0, sizeof(m->legend_labels));
+   m->legend_density = 0;
    m->previous_at = 0;
    if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
    m->previous_processes = NULL;
