@@ -2482,6 +2482,36 @@ static void panel_vfo_control_core(const rr_event_message_t *message, void *unus
       Log(LOG_WARN, "vfo.panel", "Control refused or unavailable for %s / %s VFO %c", t->profile, t->room, t->vfo);
 }
 
+/* This is room-only PTT/status, not the RF transmitter indicator. */
+static void rrclient_handle_roomvoice(const char *event, const char *data,
+                                      rrconn_t *client, void *user) {
+   (void)event;
+   (void)client;
+   (void)user;
+   dict *d = data ? json2dict(data) : NULL;
+   if (!d) {
+      return;
+   }
+   const char *room = dict_get(d, "roomvoice.room", "");
+   const char *cmd = dict_get(d, "roomvoice.cmd", "");
+   const char *codec = dict_get(d, "roomvoice.codec", "");
+   const char *reason = dict_get(d, "roomvoice.reason", "");
+   if (*room && (*room == '#' || *room == '&')) {
+      if (!strcmp(cmd, "changed")) {
+         ui_print(room, "Room voice codec: %s (%s); room PTT reset",
+                  *codec ? codec : "unavailable", *reason ? reason : "membership changed");
+      } else if (!strcmp(cmd, "joined")) {
+         ui_print(room, "Joined room voice (codec %s, stream %u)",
+                  *codec ? codec : "unavailable", dict_get_uint(d, "roomvoice.stream", 0));
+      } else if (!strcmp(cmd, "left")) {
+         ui_print(room, "Left room voice");
+      } else if (!strcmp(cmd, "status") && *reason) {
+         ui_print(room, "%s", reason);
+      }
+   }
+   dict_free(d);
+}
+
 void rrclient_register_events(void) {
    event_on_domain_token(RRCLIENT_VFO_PANELS_REQUEST, panel_vfo_snapshot_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_VFO_PANEL_CONTROL, panel_vfo_control_core, NULL, "core");
@@ -2543,6 +2573,7 @@ void rrclient_register_events(void) {
    event_on("ws.msg.cat", rrclient_handle_cat, NULL);
    event_on("ws.msg.hello", rrclient_handle_hello, NULL);
    event_on("ws.msg.media", rrclient_handle_media, NULL);
+   event_on("ws.msg.roomvoice", rrclient_handle_roomvoice, NULL);
 
    // this is where notices in the client come from
    event_on("notice.msg", rrclient_handle_notice, NULL);
