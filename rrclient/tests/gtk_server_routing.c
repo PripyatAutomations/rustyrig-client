@@ -1084,7 +1084,12 @@ int main(void) {
    GdkEventButton ptt_release = ptt_click;
    ptt_release.type = GDK_BUTTON_RELEASE;
    assert(audio_canvas_release(audio_canvas, &ptt_release, NULL));
-   assert(audio_drag_source < 0 && audio_drag_target < 0 && audio_drag_node < 0);
+   /* Click-to-wire intentionally arms an input socket on button release.
+    * A second click on that same socket must cancel the pending cable. */
+   assert(audio_wire_armed && audio_drag_target == SB_RIG && audio_drag_node < 0);
+   assert(audio_canvas_press(audio_canvas, &ptt_click, NULL));
+   assert(!audio_wire_armed && audio_drag_source < 0 &&
+          audio_drag_target < 0 && audio_drag_node < 0);
    assert(audio_rig_state(((rr_server_audio_rig_view_t *)g_ptr_array_index(audio_rigs, 0))->id).ptt_control_enabled == ptt_before);
    const rr_gtk_graph_node_t *modem = &view.nodes[SB_SERIAL];
    assert(modem->port_count == 3);
