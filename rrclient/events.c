@@ -2479,8 +2479,12 @@ static void panel_vfo_control_core(const rr_event_message_t *message, void *unus
       if (conn && conn->is_ws && conn->authenticated && rrclient_connection_state(t->profile) == 1)
          rrclient_connection_dispatch(conn, panel_vfo_command_server, &ctx);
    }
-   if (!ctx.sent)
+   if (!ctx.sent) {
       Log(LOG_WARN, "vfo.panel", "Control refused or unavailable for %s / %s VFO %c", t->profile, t->room, t->vfo);
+   } else if (r->action == RR_VFO_PANEL_FREQUENCY && r->number > 0 && r->number <= LONG_MAX && t->uuid[0]) {
+      char letter[2] = {t->vfo, '\0'};
+      vfo_note_tune_request(t->profile, t->room, letter, (unsigned long)r->number);
+   }
 }
 
 /* This is room-only PTT/status, not the RF transmitter indicator. */
