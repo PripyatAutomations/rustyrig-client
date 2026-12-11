@@ -83,6 +83,13 @@ static void serial_modem_input(serial_binding_t *b, const char *data, size_t len
 /* Protect the default PTY namespace against concurrent rrclient instances. Clean only symlinks to devpts within HOME/dev, and do so before registering any
  * serial endpoint. A stale link may point at a PTY number that the kernel has reassigned to another program. */
 static bool serial_pty_startup_cleanup(void) {
+#ifdef _WIN32
+   /* Unix PTY symlinks and flock() are not Windows serial primitives.
+    * Refuse virtual endpoints until the Windows named-pipe/COM backend
+    * exists; never delete arbitrary files under the user's home. */
+   Log(LOG_WARN, "serial", "Virtual ttyCAT/ttyGPS/ttyMODEM ports require the Windows named-pipe backend");
+   return false;
+#else
    if (pty_directory_lock >= 0) {
       return true;
    }
@@ -157,6 +164,7 @@ static bool serial_pty_startup_cleanup(void) {
    pty_directory_lock = fd; /* Retain lock for the client lifetime. */
 
    return true;
+#endif
 }
 
 static rr_event_token_t gps_output_token, serial_message_token, serial_binary_token, modem_message_token;
