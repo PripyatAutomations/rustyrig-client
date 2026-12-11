@@ -42,6 +42,7 @@
 #include <librrprotocol/connman.h>
 #include <rrclient/dcc.h>
 #include <rrclient/audio.h>
+#include <rrclient/roomvoice.h>
 #include <rrscript/audio.h>
 #include <rrclient/soundboard.h>
 #include <rrclient/audio.blocks.h>
@@ -151,6 +152,7 @@ static void audio_primary_native_playback_stop(void);
 static bool primary_modem_hq_running;
 static unsigned primary_modem_hq_rate_hz;
 static bool voice_capture_active;
+static bool roomvoice_capture_active;
 /* The HQ output mixer keeps the same clock while fwdsp hardware changes. */
 static uint32_t active_hq_output_rate;
 /* Secondary physical/synthetic endpoints use stable IDs derived from the
@@ -2182,6 +2184,7 @@ static void client_mic_pcm(const char *name, const void *samples, size_t len, vo
       rr_local_modem_feed("local.src.dsp0", samples, len / sizeof(int16_t));
    }
    rrclient_dcc_capture(samples, len);
+   rrclient_roomvoice_capture(samples, len);
    /* Capture is already 16 kHz mono S16 here. Feed LV2 before TX gating so
     * monitoring/processing is not conditional on PTT. The normal microphone
     * TX path remains unchanged until a processed-TX output is explicitly wired. */
@@ -2963,7 +2966,8 @@ static bool audio_primary_capture_connected(void) {
     * disabled microphone is still respected. */
    return audio_primary_capture_selected() &&
           (rr_audio_utility_wants("local.src.dsp0") || rr_local_modem_source_wants("local.src.dsp0") ||
-           voice_capture_active || (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
+           voice_capture_active || roomvoice_capture_active ||
+           (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
 }
 static bool audio_client_capture_start(void) {
    const char *device = cfg_get("audio.capture-device");
@@ -3165,6 +3169,19 @@ static void audio_voice_demand(const char *event, const char *value, rrconn_t *c
       return;
    }
    voice_capture_active = active;
+   if (audio_enabled) {
+      audio_primary_capture_reconcile();
+   }
+}
+
+static void audio_roomvoice_demand(const char *event, const char *value,
+                                   rrconn_t *conn, void *user) {
+   (void)event; (void)conn; (void)user;
+   bool active = value && !strcmp(value, "on");
+   if (roomvoice_capture_active == active) {
+      return;
+   }
+   roomvoice_capture_active = active;
    if (audio_enabled) {
       audio_primary_capture_reconcile();
    }
@@ -7326,6 +7343,8 @@ bool audio_init(void) {
    // otherwise be decoded twice (both events fire per packet).
    event_on_binary(RR_AUDIO_FRAME_EVENT, audio_full_frame_cb, NULL);
    event_on("client.audio.voice.changed", audio_voice_demand, NULL);
+   event_on("client.audio.roomvoice.changed", audio_roomvoice_demand, NULL);
+   rrclient_roomvoice_init();
    event_on_binary(IRC_AUDIO_PCM_EVENT, dcc_pcm, NULL);
    event_on(IRC_AUDIO_CLOSED_EVENT, dcc_closed, NULL);
    event_on("media.quality-hint", audio_quality_hint, NULL);
