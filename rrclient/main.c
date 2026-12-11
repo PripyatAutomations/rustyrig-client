@@ -2965,7 +2965,23 @@ static const char *configured_client_frontend(void) {
          break;
       }
    }
+#ifdef _WIN32
+   /* Native Windows ships only the GTK frontend, not curses or a TUI.
+    * Accept legacy .so entries from transplanted Unix configs, but never
+    * allow a missing [modules] section to select the terminal backend. */
+   if (frontend[0]) {
+      if (g_str_has_suffix(frontend, ".so")) {
+         frontend[strlen(frontend) - 3] = '\0';
+         g_strlcat(frontend, ".dll", sizeof(frontend));
+      }
+      if (g_strcmp0(frontend, "rrclient-gtk.dll")) {
+         Log(LOG_WARN, "core", "Ignoring unsupported Windows frontend '%s'; using GTK3", frontend);
+      }
+   }
+   return "rrclient-gtk.dll";
+#else
    return frontend[0] ? frontend : NULL;
+#endif
 }
 #ifndef _WIN32
 static gboolean rrclient_tui_termination(gpointer signal_number) {
@@ -3109,10 +3125,15 @@ int main(int argc, char *argv[]) {
          }
 
          case 'S': {
+#ifdef _WIN32
+            fprintf(stderr, "SSH/TUI mode is not supported by the Windows GTK client.\n");
+            return EXIT_FAILURE;
+#else
             printf("Setting ssh mode!\n");
             tui_over_ssh = true;
             ui_mode = UI_MODE_TUI;
             break;
+#endif
          }
 
          case 'h': {
@@ -3122,9 +3143,14 @@ int main(int argc, char *argv[]) {
          }
 
          case 'T': {
+#ifdef _WIN32
+            fprintf(stderr, "The Windows client is GTK-only; -T is unavailable.\n");
+            return EXIT_FAILURE;
+#else
             ui_mode = UI_MODE_TUI;
             force_tui = true;
             break;
+#endif
          }
 
          case 's': {
@@ -3376,7 +3402,8 @@ int main(int argc, char *argv[]) {
    const char *loaded_name = NULL;
 
    if (requested) {
-      char *module_file=g_str_has_suffix(requested,".so") ? g_strdup(requested) : g_strconcat(requested,".so",NULL);
+      const char *suffix = "." RR_DYNLIB_SUFFIX;
+      char *module_file=g_str_has_suffix(requested,suffix) ? g_strdup(requested) : g_strconcat(requested,suffix,NULL);
       char *module_path=g_build_filename(cfg_get("path.modules") ? cfg_get("path.modules") : "",module_file,NULL);
       g_free(module_file);
       Log(LOG_INFO,"core","Requested frontend %s: resolved=%s readable=%s DISPLAY=%s WAYLAND_DISPLAY=%s",
@@ -3444,6 +3471,13 @@ int main(int argc, char *argv[]) {
    }
    (void)module_options;
    (void)loaded_name;
+#ifdef _WIN32
+   if (ui_mode != UI_MODE_GTK || !frontend_module) {
+      Log(LOG_CRIT, "core", "Windows GTK frontend failed to load; no TUI backend is installed");
+      fprintf(stderr, "RustyRig Windows requires rrclient-gtk.dll. Check path.modules and the preceding DLL errors.\n");
+      return EXIT_FAILURE;
+   }
+#endif
 
    if (ui_mode == UI_MODE_TUI) {
       /* A requested graphical frontend may have failed during startup.
