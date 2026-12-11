@@ -25,6 +25,11 @@ endif
 endif
 
 rrclient := $(if $(filter WIN64,$(OS)),bin/rrclient.exe,bin/rrclient)
+ifeq ($(OS),WIN64)
+# GTK is the sole Windows frontend. These are no-op compatibility symbols
+# for older core code that still references the POSIX terminal API.
+rrclient_objs += tui.win32.o
+endif
 rrclient_objs += ws.client.shared.o
 rrclient_objs += files.o
 rrclient_objs += objects.o
