@@ -2927,7 +2927,10 @@ static bool gtk_roomvoice_room_eligible(const char *room, bool is_rig, bool is_q
    if (rig && g_ascii_isdigit(rig[4])) {
       return false;
    }
-   return true;
+   char *lower = g_ascii_strdown(room, -1);
+   bool receiver = strstr(lower, "-sdr") != NULL;
+   g_free(lower);
+   return !receiver;
 }
 
 static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool is_query) {
