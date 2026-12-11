@@ -87,7 +87,7 @@ static void refresh_servers(PresetUI *ui) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(ui->server), active_index);
    g_free(prior);
 }
-static void tell(PresetUI *ui, const char *message) {
+static void preset_status(PresetUI *ui, const char *message) {
    gtk_label_set_text(GTK_LABEL(ui->status), message);
 }
 /* Include user-created empty groups as visible expandable headings. */
@@ -270,11 +270,11 @@ static void memory_drag_received(GtkWidget *widget, GdkDragContext *context,
       if (ok) {
          refresh(ui);
          memory_select_moved(ui, group, slot);
-         tell(ui, slot == ui->drag_slot ?
+         preset_status(ui, slot == ui->drag_slot ?
               "Memory moved to selected group." :
               "Memory moved to selected group (free slot assigned).");
       } else {
-         tell(ui, "Unable to move memory; the destination may be full.");
+         preset_status(ui, "Unable to move memory; the destination may be full.");
       }
    }
    gtk_drag_finish(context, ok, FALSE, time);
@@ -348,14 +348,14 @@ static void save_clicked(GtkButton *button, gpointer user) {
    PresetUI *ui = user;
    rr_channel_preset_t p;
    if (!read_form(ui, &p)) {
-      tell(ui, "Invalid preset: check group/name/mode, frequency Hz and bandwidth.");
+      preset_status(ui, "Invalid preset: check group/name/mode, frequency Hz and bandwidth.");
       return;
    }
    if (rr_channel_preset_save(&p)) {
       refresh(ui);
-      tell(ui, "Preset saved.");
+      preset_status(ui, "Preset saved.");
    } else {
-      tell(ui, "Unable to save preset.");
+      preset_status(ui, "Unable to save preset.");
    }
 }
 static void delete_clicked(GtkButton *button, gpointer user) {
@@ -365,9 +365,9 @@ static void delete_clicked(GtkButton *button, gpointer user) {
    unsigned slot = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(ui->slot));
    if (rr_channel_preset_delete(group, slot)) {
       refresh(ui);
-      tell(ui, "Preset deleted.");
+      preset_status(ui, "Preset deleted.");
    } else {
-      tell(ui, "Unable to delete preset.");
+      preset_status(ui, "Unable to delete preset.");
    }
 }
 typedef struct {
@@ -399,7 +399,7 @@ static gchar *group_prompt(PresetUI *ui, const char *title, const char *original
       if (rrui_group_name_valid(value, 64))
          result = g_strdup(value);
       else
-         tell(ui, "Group name must be 1–63 bytes, without surrounding whitespace or control characters.");
+         preset_status(ui, "Group name must be 1–63 bytes, without surrounding whitespace or control characters.");
    }
    gtk_widget_destroy(dialog);
    return result;
@@ -412,8 +412,8 @@ static void group_create_clicked(GtkButton *button, gpointer user) {
    if (rr_channel_group_create(name)) {
       refresh(ui);
       gtk_entry_set_text(GTK_ENTRY(ui->group), name);
-      tell(ui, "Group created.");
-   } else tell(ui, "Unable to create group (check for an existing name).");
+      preset_status(ui, "Group created.");
+   } else preset_status(ui, "Unable to create group (check for an existing name).");
    g_free(name);
 }
 static void group_rename_clicked(GtkButton *button, gpointer user) {
@@ -421,7 +421,7 @@ static void group_rename_clicked(GtkButton *button, gpointer user) {
    PresetUI *ui = user;
    gchar *old_name = g_strdup(gtk_entry_get_text(GTK_ENTRY(ui->group)));
    if (!*old_name || !g_ascii_strcasecmp(old_name, "Ungrouped")) {
-      tell(ui, "Ungrouped is a permanent group and cannot be renamed.");
+      preset_status(ui, "Ungrouped is a permanent group and cannot be renamed.");
       g_free(old_name);
       return;
    }
@@ -430,8 +430,8 @@ static void group_rename_clicked(GtkButton *button, gpointer user) {
       if (rr_channel_group_rename(old_name, new_name)) {
          refresh(ui);
          gtk_entry_set_text(GTK_ENTRY(ui->group), new_name);
-         tell(ui, "Group renamed, including its memories.");
-      } else tell(ui, "Unable to rename group (new name may already exist).");
+         preset_status(ui, "Group renamed, including its memories.");
+      } else preset_status(ui, "Unable to rename group (new name may already exist).");
       g_free(new_name);
    }
    g_free(old_name);
@@ -441,7 +441,7 @@ static void group_delete_clicked(GtkButton *button, gpointer user) {
    PresetUI *ui = user;
    gchar *name = g_strdup(gtk_entry_get_text(GTK_ENTRY(ui->group)));
    if (!*name || !g_ascii_strcasecmp(name, "Ungrouped")) {
-      tell(ui, "Ungrouped is permanent and cannot be deleted.");
+      preset_status(ui, "Ungrouped is permanent and cannot be deleted.");
       g_free(name);
       return;
    }
@@ -458,8 +458,8 @@ static void group_delete_clicked(GtkButton *button, gpointer user) {
       if (rr_channel_group_delete(name)) {
          refresh(ui);
          gtk_entry_set_text(GTK_ENTRY(ui->group), "");
-         tell(ui, "Group deleted; its memories were moved to Ungrouped.");
-      } else tell(ui, "Unable to delete group.");
+         preset_status(ui, "Group deleted; its memories were moved to Ungrouped.");
+      } else preset_status(ui, "Unable to delete group.");
    }
    g_free(name);
 }
@@ -504,7 +504,7 @@ static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    const rrclient_vfo_snapshot_t *v = &memory_vfo_snapshot;
    if (!memory_vfo_known || !v->available || !v->has_mode || v->freq <= 0 ||
        !v->mode[0]) {
-      tell(ui, "No current VFO snapshot available; select a receiver first.");
+      preset_status(ui, "No current VFO snapshot available; select a receiver first.");
       return;
    }
    guint64 frequency = (guint64)v->freq;
@@ -518,7 +518,7 @@ static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    while (slot < G_N_ELEMENTS(slots->used) && slots->used[slot]) slot++;
    g_free(slots);
    if (slot == 100000) {
-      tell(ui, "No free channel slots in this group.");
+      preset_status(ui, "No free channel slots in this group.");
       g_free(group);
       return;
    }
@@ -541,7 +541,7 @@ static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    gtk_entry_set_text(GTK_ENTRY(ui->name), value);
    gtk_widget_grab_focus(ui->name);
    gtk_editable_select_region(GTK_EDITABLE(ui->name), 0, -1);
-   tell(ui, "Copied active VFO into a new unsaved memory. Edit its name and click Save.");
+   preset_status(ui, "Copied active VFO into a new unsaved memory. Edit its name and click Save.");
    g_free(group);
 }
 static void use_current_clicked(GtkButton *button, gpointer user) {
@@ -566,23 +566,23 @@ static void use_current_clicked(GtkButton *button, gpointer user) {
    }
    char vfo = vfo_state_get_active();
    gtk_combo_box_set_active(GTK_COMBO_BOX(ui->vfo), vfo == 'B' ? 1 : 0);
-   tell(ui, "Using current receiver controls as the target.");
+   preset_status(ui, "Using current receiver controls as the target.");
 }
 static void apply_clicked(GtkButton *button, gpointer user) {
    (void)button;
    PresetUI *ui = user;
    rr_channel_preset_t p;
    if (!read_form(ui, &p)) {
-      tell(ui, "Correct the preset fields before applying.");
+      preset_status(ui, "Correct the preset fields before applying.");
       return;
    }
    const char *room = gtk_entry_get_text(GTK_ENTRY(ui->room));
    const char *vfo = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ui->vfo));
    const char *profile = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ui->server));
    if (rr_channel_preset_request_apply(&p, profile, room, vfo)) {
-      tell(ui, "Tuning requested for target receiver (TX power unchanged).");
+      preset_status(ui, "Tuning requested for target receiver (TX power unchanged).");
    } else {
-      tell(ui, "Unable to tune selected receiver; verify room and connection.");
+      preset_status(ui, "Unable to tune selected receiver; verify room and connection.");
    }
    g_free((char *)profile);
    g_free((char *)vfo);
@@ -621,9 +621,9 @@ static void import_export(GtkButton *button, gpointer user) {
          bool ok = importing ? rr_channel_preset_import(filename, replace, &error) : rr_channel_preset_export(filename, &error);
          if (ok) {
             refresh(ui);
-            tell(ui, importing ? "Channels imported." : "Channels exported.");
+            preset_status(ui, importing ? "Channels imported." : "Channels exported.");
          } else {
-            tell(ui, error ? error : "File operation failed.");
+            preset_status(ui, error ? error : "File operation failed.");
          }
          g_free(error);
       }
