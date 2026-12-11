@@ -45,6 +45,7 @@ typedef struct {
    bool armed, confirmed;
 } vfo_cat_sync_t;
 static vfo_cat_sync_t vfo_cat_sync[26];
+static gint64 vfo_mismatch_log_us[26];
 
 // The VFO the UI is currently displaying (single upper case letter).
 // NB: NOT `active_vfo' - that's the server-side rr_vfo_t from librrprotocol/vfo.h
@@ -301,6 +302,7 @@ void vfo_state_disconnect(void) {
    dict_free(vfo_state);
    vfo_state = dict_new();
    memset(vfo_cat_sync, 0, sizeof(vfo_cat_sync));
+   memset(vfo_mismatch_log_us, 0, sizeof(vfo_mismatch_log_us));
    vfo_update_ui();
 }
 
@@ -344,10 +346,26 @@ bool vfo_set_dict(const char *vfo, dict *d) {
 
    /* A successful send alone must never falsify the display. Only a CAT
     * observation matching that setpoint can bridge a stale object version. */
-   if (current_room && dict_get_type(d, "cat.state.freq") != VAL_END) {
+   if (current_room && dict_get_type(d, "cat.state.freq") != VAL_END &&
+       dict_get_bool(d, "cat.state.freq-available", true)) {
       vfo_cat_sync_t *sync = &vfo_cat_sync[vfo_id - 'A'];
       const char *uuid = rrclient_media_vfo_uuid(update_room, vfo_id);
       unsigned long observed = (unsigned long)dict_get_ullong(d, "cat.state.freq", 0);
+      const dict *property = uuid ? rrclient_object_property(uuid, "frequency") : NULL;
+      if (observed && property &&
+          dict_get_bool((dict *)property, "property.known", false) &&
+          dict_get_bool((dict *)property, "property.available", false)) {
+         uint64_t cached = dict_get_ullong((dict *)property, "property.value", 0);
+         gint64 now_us = g_get_monotonic_time();
+         if (cached != observed && now_us - vfo_mismatch_log_us[vfo_id - 'A'] >= 10 * G_USEC_PER_SEC) {
+            Log(LOG_WARN, "vfo.sync",
+                "VFO telemetry differs: room=%s VFO=%c CAT=%luHz object=%lluHz object-version=%llu pending=%luHz confirmed=%d",
+                update_room, vfo_id, observed, (unsigned long long)cached,
+                (unsigned long long)dict_get_ullong((dict *)property, "property.version", 0),
+                sync->armed ? sync->requested : 0UL, sync->confirmed);
+            vfo_mismatch_log_us[vfo_id - 'A'] = now_us;
+         }
+      }
       if (vfo_sync_target(sync, update_room, uuid)) {
          if (observed == sync->requested && !sync->confirmed) {
             sync->confirmed = true;
