@@ -4,13 +4,20 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <grp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <termios.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <grp.h>
+#include <termios.h>
+#else
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include <stdint.h>
+#endif
 #include <glib.h>
 #include <rrclient/serial.h>
 #include <librustyaxe/core.h>
@@ -31,6 +38,40 @@ struct rr_serial {
    struct rr_serial *next;
 };
 static rr_serial_t *ports;
+
+#ifdef _WIN32
+static gboolean serial_win_read_timer(gpointer user);
+static gboolean serial_win_write_timer(gpointer user);
+/* Open the reparse point itself, never its target. Mirrors Unix O_NOFOLLOW
+ * without making the dangerous global substitution O_NOFOLLOW=0. */
+static int serial_win_secure_append(const char *path) {
+   gunichar2 *wide = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
+   if (!wide) {
+      errno = EINVAL;
+      return -1;
+   }
+   HANDLE handle = CreateFileW((LPCWSTR)wide, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+   g_free(wide);
+   if (handle == INVALID_HANDLE_VALUE) {
+      errno = EACCES;
+      return -1;
+   }
+   FILE_ATTRIBUTE_TAG_INFO attributes = {0};
+   if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+       (attributes.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
+      CloseHandle(handle);
+      errno = EACCES;
+      return -1;
+   }
+   int fd = _open_osfhandle((intptr_t)handle, _O_APPEND | _O_WRONLY | _O_BINARY | _O_NOINHERIT);
+   if (fd < 0) {
+      CloseHandle(handle);
+   }
+   return fd;
+}
+#endif
 
 const char *rr_serial_name(const rr_serial_t *p) {
    return p ? p->name : NULL;
@@ -63,6 +104,7 @@ void rr_serial_foreach(rr_serial_visit_fn visit, void *user) {
 }
 
 static gboolean writable(GIOChannel *channel, GIOCondition condition, gpointer user) {
+   (void)channel;
    rr_serial_t *p = user;
 
    if (condition & (G_IO_ERR | G_IO_HUP | G_IO_NVAL)) {
@@ -93,6 +135,12 @@ failed:
    return G_SOURCE_REMOVE;
 }
 
+#ifdef _WIN32
+static gboolean serial_win_write_timer(gpointer user) {
+   return writable(NULL, G_IO_OUT, user);
+}
+#endif
+
 bool rr_serial_set_output_policy(rr_serial_t *p, rr_serial_output_policy_t policy) {
    if (!p || policy < RR_SERIAL_OUTPUT_ORDERED || policy > RR_SERIAL_OUTPUT_DROP) {
       return false;
@@ -117,7 +165,11 @@ bool rr_serial_write(rr_serial_t *p, const char *data, size_t len) {
    g_byte_array_append(p->pending, (const guint8 *)data, len);
 
    if (!p->output && p->pending->len) {
+#ifdef _WIN32
+      p->output = g_timeout_add(10, serial_win_write_timer, p);
+#else
       p->output = g_io_add_watch(p->channel, G_IO_OUT | G_IO_ERR | G_IO_HUP, writable, p);
+#endif
    }
 
    return true;
@@ -130,9 +182,11 @@ bool rr_serial_write_latest(rr_serial_t *p, const char *data, size_t len) {
 
    /* PTY masters can have an internal keeper slave open even without a consumer. Drop bytes sitting in the kernel output queue, along with our own deferred
     * writes, before publishing the current GPS fix. */
+#ifndef _WIN32
    if (p->keeper >= 0 && tcflush(p->fd, TCOFLUSH) < 0) {
       return false;
    }
+#endif
    g_byte_array_set_size(p->pending, 0);
    rr_serial_output_policy_t old = p->output_policy;
    p->output_policy = RR_SERIAL_OUTPUT_ORDERED;
@@ -143,6 +197,7 @@ bool rr_serial_write_latest(rr_serial_t *p, const char *data, size_t len) {
 }
 
 static gboolean readable(GIOChannel *channel, GIOCondition condition, gpointer user) {
+   (void)channel;
    rr_serial_t *p = user;
    char buffer[512];
 
@@ -166,6 +221,13 @@ static gboolean readable(GIOChannel *channel, GIOCondition condition, gpointer u
       if (count < 0 && errno == EAGAIN && !(condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))) {
          return G_SOURCE_CONTINUE;
       }
+#ifdef _WIN32
+      /* A Win32 COM port in immediate-return mode reports zero available
+       * bytes rather than the Unix nonblocking EAGAIN. */
+      if (count == 0 && !(condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))) {
+         return G_SOURCE_CONTINUE;
+      }
+#endif
       p->input = 0;
 
       return G_SOURCE_REMOVE;
@@ -173,6 +235,28 @@ static gboolean readable(GIOChannel *channel, GIOCondition condition, gpointer u
 
    return G_SOURCE_CONTINUE;
 }
+
+#ifdef _WIN32
+static gboolean serial_win_read_timer(gpointer user) {
+   rr_serial_t *p = user;
+   intptr_t native = _get_osfhandle(p->fd);
+   if (native == -1) {
+      p->input = 0;
+      return G_SOURCE_REMOVE;
+   }
+   COMSTAT status = {0};
+   DWORD error = 0;
+   if (!ClearCommError((HANDLE)native, &error, &status)) {
+      Log(LOG_WARN, "serial", "COM port %s disconnected", p->path);
+      p->input = 0;
+      return G_SOURCE_REMOVE;
+   }
+   if (!status.cbInQue) {
+      return G_SOURCE_CONTINUE;
+   }
+   return readable(NULL, G_IO_IN, user);
+}
+#endif
 
 void rr_serial_read_enabled(rr_serial_t *p, bool enabled) {
    if (!p || p->file) {
@@ -183,7 +267,11 @@ void rr_serial_read_enabled(rr_serial_t *p, bool enabled) {
       g_source_remove(p->input);
       p->input = 0;
    } else if (enabled && !p->input) {
+#ifdef _WIN32
+      p->input = g_timeout_add(10, serial_win_read_timer, p);
+#else
       p->input = g_io_add_watch(p->channel, G_IO_IN | G_IO_ERR | G_IO_HUP, readable, p);
+#endif
    }
 }
 
@@ -246,9 +334,16 @@ void rr_serial_close(rr_serial_t *p) {
       g_io_channel_unref(p->channel);
    }
 
+#ifdef _WIN32
+   if (p->restore && p->fd >= 0) {
+      rr_serial_device_close(p->fd, &p->original);
+      p->fd = -1;
+   }
+#else
    if (p->restore) {
       tcsetattr(p->fd, TCSANOW, &p->original);
    }
+#endif
 
    if (p->fd >= 0) {
       close(p->fd);
@@ -258,6 +353,7 @@ void rr_serial_close(rr_serial_t *p) {
       close(p->keeper);
    }
 
+#ifndef _WIN32
    if (p->slave && p->path) {
       char target[256];
       ssize_t len = readlink(p->path, target, sizeof(target) - 1);
@@ -270,6 +366,7 @@ void rr_serial_close(rr_serial_t *p) {
          }
       }
    }
+#endif
 
    if (p->pending) {
       g_byte_array_unref(p->pending);
@@ -306,6 +403,17 @@ rr_serial_t *rr_serial_open(const char *name, bool pty, const char *path, unsign
    }
    int settings_fd;
 
+#ifdef _WIN32
+   if (pty) {
+      Log(LOG_WARN, "serial", "%s: Unix PTYs are not available on Win64; configure a real COM port or virtual COM driver", name);
+      errno = ENOTSUP;
+      goto failed;
+   }
+   rr_serial_settings_t line = {.baud = baud, .bits = 8, .parity = 'n', .stops = 1};
+   p->fd = rr_serial_device_open(path, &line, &p->original);
+   if (p->fd < 0) goto failed;
+   p->restore = true;
+#else
    if (pty) {
       /* A prior unclean exit can leave $HOME/dev/ttyCAT0 (or another PTY link) pointing at a slave that no longer exists. Remove only a dangling symbolic link.
        * Never replace a regular file, device, directory, or a symlink whose target is still accessible. */
@@ -370,12 +478,19 @@ rr_serial_t *rr_serial_open(const char *name, bool pty, const char *path, unsign
    if (!rr_serial_settings_apply(settings_fd, &line)) {
       goto failed;
    }
+#endif
    p->pending = g_byte_array_new();
    p->buffer_limit = 8192;
    p->receive = receive;
    p->user = user;
+#ifdef _WIN32
+   /* Windows COM CRT descriptors cannot be registered as GLib sockets;
+    * read only after ClearCommError reports queued input. */
+   p->input = g_timeout_add(10, serial_win_read_timer, p);
+#else
    p->channel = g_io_channel_unix_new(p->fd);
    p->input = g_io_add_watch(p->channel, G_IO_IN | G_IO_ERR | G_IO_HUP, readable, p);
+#endif
    p->next = ports;
    ports = p;
 
@@ -395,7 +510,11 @@ rr_serial_t *rr_serial_open_file(const char *name, const char *path) {
 
       return NULL;
    }
+#ifdef _WIN32
+   int fd = serial_win_secure_append(path);
+#else
    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY, 0600);
+#endif
 
    if (fd < 0) {
       return NULL;
@@ -429,7 +548,9 @@ rr_serial_t *rr_serial_open_file(const char *name, const char *path) {
    p->pending = g_byte_array_new();
    p->buffer_limit = 8192;
    p->file_settings = (rr_serial_settings_t){.baud = 9600, .bits = 8, .parity = 'n', .stops = 1};
+#ifndef _WIN32
    p->channel = g_io_channel_unix_new(fd);
+#endif
    p->next = ports;
    ports = p;
 
