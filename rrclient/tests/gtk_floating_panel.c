@@ -272,6 +272,17 @@ int main(int argc, char **argv) {
    drain_events();
    g_assert_true(auto_fit->resizable && auto_fit->content_sized);
    g_assert_cmpint(gtk_widget_get_allocated_height(auto_fit->frame), >=, 180);
+   /* Auto-fit panels must also roll to chrome height despite their
+    * scroller's previous natural requisition, then recover that height. */
+   gint auto_expanded_height = gtk_widget_get_allocated_height(auto_fit->frame);
+   panel_roll(NULL, auto_fit);
+   drain_events();
+   g_assert_false(gtk_widget_get_visible(auto_fit->content_scroller));
+   g_assert_cmpint(gtk_widget_get_allocated_height(auto_fit->frame), <, 75);
+   panel_roll(NULL, auto_fit);
+   drain_events();
+   g_assert_true(gtk_widget_get_visible(auto_fit->content_scroller));
+   g_assert_cmpint(gtk_widget_get_allocated_height(auto_fit->frame), >=, auto_expanded_height);
    gtk_widget_set_size_request(auto_content, 240, 260);
    drain_events();
    g_assert_cmpint(gtk_widget_get_allocated_height(auto_fit->frame), >=, 260);
@@ -289,12 +300,16 @@ int main(int argc, char **argv) {
    panel_roll(NULL, first);
    drain_events();
    g_assert_true(first->rolled);
-   g_assert_false(gtk_widget_get_visible(first->scale_wrapper));
+   g_assert_false(gtk_widget_get_visible(first->content_scroller));
+   g_assert_cmpint(gtk_widget_get_allocated_height(first_frame), <, 75);
    g_assert_cmpint(gtk_widget_get_allocated_height(first_frame), <, expanded_h);
+   rr_floating_panel_show(first);
+   drain_events();
+   g_assert_false(gtk_widget_get_visible(first->content_scroller));
    panel_roll(NULL, first);
    drain_events();
    g_assert_false(first->rolled);
-   g_assert_true(gtk_widget_get_visible(first->scale_wrapper));
+   g_assert_true(gtk_widget_get_visible(first->content_scroller));
    g_assert_cmpint(gtk_widget_get_allocated_height(first_frame), >=, expanded_h);
 
    /* A utility must stay in the overlay, never become a dock child. */
