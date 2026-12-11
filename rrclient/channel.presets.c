@@ -363,6 +363,11 @@ bool rr_channel_preset_apply_profile(const rr_channel_preset_t *p, const char *p
    }
    ApplyContext ctx = {.preset = p, .room = room, .vfo = target_vfo, .connection = connection};
    rrclient_connection_dispatch(connection, apply_on_connection, &ctx);
+   if (ctx.success) {
+      /* The server accepted our command for dispatch, but the displayed
+       * frequency changes only after a matching CAT observation. */
+      vfo_note_tune_request(profile, room, target_vfo, (unsigned long)p->frequency_hz);
+   }
    return ctx.success;
 }
 bool rr_channel_preset_apply(const rr_channel_preset_t *p, const char *room, const char *vfo) {
