@@ -6,6 +6,16 @@
 #ifdef _WIN32
 #include <time.h>
 #include <process.h>
+#include <fcntl.h>
+#include <io.h>
+/* CRT descriptors use _O_NOINHERIT, the native equivalent of FD_CLOEXEC. */
+#ifndef O_CLOEXEC
+#define O_CLOEXEC _O_NOINHERIT
+#endif
+/* _commit() flushes an open CRT file descriptor to the storage device. */
+#ifndef fsync
+#define fsync _commit
+#endif
 static inline struct tm *rrclient_win_localtime_r(const time_t *timestamp, struct tm *output) {
    return localtime_s(output, timestamp) == 0 ? output : NULL;
 }
