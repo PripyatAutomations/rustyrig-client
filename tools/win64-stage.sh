@@ -61,6 +61,12 @@ for dir in glib-2.0/schemas icons/hicolor icons/Adwaita themes; do
     cp -a "$prefix/share/$dir/." "$stage/share/$dir/"
   fi
 done
+# GStreamer may run its plugin scanner as an auxiliary Win64 process.
+# Bundle it alongside the plugins instead of depending on MSYS2 at runtime.
+if [[ -d "$prefix/libexec/gstreamer-1.0" ]]; then
+  mkdir -p "$stage/libexec/gstreamer-1.0"
+  cp -a "$prefix/libexec/gstreamer-1.0/." "$stage/libexec/gstreamer-1.0/"
+fi
 # Avoid the Linux paths in the sample config. No installed config is replaced.
 sed -e 's@^path.modules=.*@path.modules=./bin@' \
     -e 's@^path.help-dir=.*@path.help-dir=./share/rustyrig/help@' \
@@ -68,7 +74,7 @@ sed -e 's@^path.modules=.*@path.modules=./bin@' \
     "$root/config/rrclient.cfg" > "$stage/config/rrclient.cfg.example"
 # The config uses a relative module directory. Launch from the installation
 # root, regardless of the Start Menu / Explorer working directory.
-printf '@echo off\r\ncd /d "%%~dp0"\r\n"%%~dp0bin\\rrclient.exe" %%*\r\n' > "$stage/RustyRig.cmd"
+printf '@echo off\r\ncd /d "%%~dp0"\r\nset "PATH=%%~dp0bin;%%PATH%%"\r\nset "GST_PLUGIN_SYSTEM_PATH_1_0=%%~dp0lib\\gstreamer-1.0"\r\nset "GST_PLUGIN_SCANNER=%%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"\r\nset "GSETTINGS_SCHEMA_DIR=%%~dp0share\\glib-2.0\\schemas"\r\n"%%~dp0bin\\rrclient.exe" %%*\r\n' > "$stage/RustyRig.cmd"
 # Resolve MinGW import dependencies for the executable, local DLLs and plugins.
 # Fail loudly on unknown missing imports instead of silently shipping a broken
 # archive. Windows system libraries are supplied by the OS.
