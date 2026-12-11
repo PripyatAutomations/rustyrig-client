@@ -179,10 +179,12 @@ static gboolean room_vfo_follow_chat = TRUE;
 static void gtk_chat_update_vfo_controls(GtkRoomTab *tab);
 static gboolean gtk_chat_view_at_end(GtkWidget *view);
 
+void gtk_chat_roomvoice_hotkey_release(void);
 static void gtk_chat_select_tab(GtkNotebook *notebook, GtkWidget *page, guint page_num, gpointer user_data) {
    (void)notebook;
    (void)page_num;
    (void)user_data;
+   gtk_chat_roomvoice_hotkey_release();
    GtkRoomTab *tab = page ? g_object_get_data(G_OBJECT(page), "rr-room-tab") : NULL;
 
    if (tab && tab->view && GTK_IS_TEXT_VIEW(tab->view)) {
@@ -2927,9 +2929,16 @@ static void gtk_roomvoice_mute_toggled(GtkToggleButton *toggle, gpointer chat_bo
       : "Microphone ready. Room PTT controls transmission; radio PTT is separate.");
    if (muted) {
       gtk_chat_roomvoice_hotkey_release();
-      const char *room = g_object_get_data(G_OBJECT(toggle), "rr-roomvoice-room");
-      gtk_roomvoice_command("off", room);
+      if (g_object_get_data(G_OBJECT(toggle), "rr-roomvoice-initialized")) {
+         const char *room = g_object_get_data(G_OBJECT(toggle), "rr-roomvoice-room");
+         GtkWidget *talk = g_object_get_data(G_OBJECT(box), "rr-roomvoice-button");
+         if (talk && GPOINTER_TO_INT(g_object_get_data(
+             G_OBJECT(talk), "rr-roomvoice-listening")))
+            gtk_roomvoice_command("off", room);
+      }
    }
+   g_object_set_data(G_OBJECT(toggle), "rr-roomvoice-initialized",
+                     GINT_TO_POINTER(1));
    if (talk) {
       bool joined = GPOINTER_TO_INT(g_object_get_data(
          G_OBJECT(talk), "rr-roomvoice-listening")) != 0;
@@ -2992,6 +3001,28 @@ static bool gtk_roomvoice_room_eligible(const char *room, bool is_rig, bool is_q
    bool receiver = strstr(lower, "-sdr") != NULL;
    g_free(lower);
    return !receiver;
+}
+
+/* The same Alt+Enter/Ctrl+Space binding means room PTT on eligible
+ * chat tabs and hardware/radio PTT elsewhere. A local mute wins. */
+bool gtk_chat_roomvoice_hotkey_press(void) {
+   if (!GTK_IS_NOTEBOOK(main_notebook)) return false;
+   GtkWidget *page = gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),
+      gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)));
+   GtkRoomTab *tab = page ? g_object_get_data(G_OBJECT(page), "rr-room-tab") : NULL;
+   if (!tab || !gtk_roomvoice_room_eligible(tab->room, false, tab->is_query))
+      return false;
+   if (!tab->voice_mute ||
+       gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tab->voice_mute)) ||
+       !tab->voice_button ||
+       !GPOINTER_TO_INT(g_object_get_data(G_OBJECT(tab->voice_button),
+                                           "rr-roomvoice-listening"))) {
+      return true; /* Consume; never key the last selected rig. */
+   }
+   g_strlcpy(roomvoice_hotkey_room, tab->room, sizeof(roomvoice_hotkey_room));
+   g_strlcpy(roomvoice_hotkey_server, tab->server, sizeof(roomvoice_hotkey_server));
+   gtk_roomvoice_command("on", tab->room);
+   return true;
 }
 
 static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool is_query) {
