@@ -1,3 +1,4 @@
+#include <rrclient/secure-file.h>
 /* Receiver-side archive for reconstructed modem rasters.
  * Never accept an image filename from a worker or remote decoder. Only
  * locally reconstructed, completed GdkPixbufs may be written here. */
@@ -194,7 +195,7 @@ static void decoder_archive_image(const char *mode,const GdkPixbuf *pix,
       *site?"_site-":"",*site?site:"",
       uuid?uuid:"unique");
    gchar *path=g_build_filename(directory,filename,NULL);
-   int fd=open(path,O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
+   int fd=rr_secure_open(path,O_CREAT|O_EXCL|O_WRONLY,0600);
    if(fd>=0) {
       GError *error=NULL;
       gboolean ok=gdk_pixbuf_save_to_callback((GdkPixbuf *)pix,
@@ -257,7 +258,7 @@ static void decoder_archive_text_event(const rr_local_modem_decode_t *d,
    gchar *name=g_strconcat(day,".csv",NULL);
    gchar *path=g_build_filename(directory,name,NULL);
    g_free(name);
-   int fd=open(path,O_CREAT|O_APPEND|O_WRONLY|O_CLOEXEC|O_NOFOLLOW,0600);
+   int fd=rr_secure_open(path,O_CREAT|O_APPEND|O_WRONLY,0600);
    if(fd<0) {
       g_warning("Cannot append decode CSV %s: %s",path,g_strerror(errno));
       g_free(path);goto done;
