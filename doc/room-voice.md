@@ -21,8 +21,20 @@ The native client package depends on `libopus0` for the 16 kHz Opus codec.
 
 A room uses a single compressed codec negotiated from its participating
 clients and their declared usable voice bandwidth. PCM16 is never selected.
-The presently implemented client-side room encoder/decoder is 16-kHz mono Opus,
-using a 20-ms packet clock. Each server-authorized speaking participant
+The client-side room encoder/decoder uses mono Opus with a 20-ms packet clock.
+Normal rooms run at 16 kHz. If the room owner enables `/mode #room +H`,
+all participating clients advertise HQ support, and their shared voice
+bandwidth is at least 96 kbps, the room negotiates **48 kHz Opus** (20 ms,
+960 samples per packet). This uses an independent native-rate microphone
+capture pipeline and routes decoded speakers directly to the HQ playback
+mixer. The server does not transcode. A legacy/limited listener triggers
+a safe room-wide fallback to 16 kHz, with a codec/rate-change announcement
+and microphone re-key required. Native 44.1 kHz capture currently falls
+back to 16 kHz until the 44.1→48 kHz microphone resampler is integrated;
+Opus itself has no 44.1 kHz mode.
+For rigs and SDRs, `+H` is already persistent and announced as an HQ
+*requested* media policy. Their existing 16 kHz encoding paths are not
+yet upgraded to an automatically switching 44.1/48 kHz transport. Each server-authorized speaking participant
 receives a distinct slot (1..128); the room owner forwards the original
 compressed packet with the slot byte prefixed. Each listening client uses an
 independent Opus decoder per speaker and sums the streams through its normal
