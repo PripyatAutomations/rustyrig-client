@@ -45,6 +45,8 @@ void rr_floating_panel_set_content_sized(RRFloatPanel *panel);
 /* Fit visible contents until the user drags a border. Reselect
  * Shrinkwrap to restore automatic sizing. */
 void rr_floating_panel_set_auto_fit(RRFloatPanel *panel);
+/* Even in shrinkwrap mode, stretch graphical content to the titlebar width. */
+void rr_floating_panel_set_content_fill_width(RRFloatPanel *panel, gboolean enabled);
 /* Transient artwork/progress panels must not display content scrollbars. */
 void rr_floating_panel_set_never_scroll(RRFloatPanel *panel);
 /* Explicit outer-panel size after shrinkwrap, in pixels. */
