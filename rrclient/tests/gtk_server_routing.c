@@ -832,8 +832,8 @@ int main(void) {
    GtkWidget *audio_submenu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(audio_category));
    GList *audio_actions = gtk_container_get_children(GTK_CONTAINER(audio_submenu));
    assert(g_list_length(audio_actions) == 4);
-   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 0))), "Physical Sound Device"));
-   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 1))), "Virtual Sound Device"));
+   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 0))), rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_PHYSICAL)));
+   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 1))), rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_VIRTUAL)));
    assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 2))), "Manage Sound Devices"));
    assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 3))), "Tone Detector"));
    g_list_free(audio_actions);
