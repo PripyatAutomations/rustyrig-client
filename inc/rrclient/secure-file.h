@@ -174,13 +174,23 @@ static inline int rr_secure_open(const char *path, int flags, int mode) {
 #include <unistd.h>
 static inline bool rr_secure_file_private(const char *path) {
    struct stat st;
-   return path && lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
-          st.st_uid == geteuid() && !(st.st_mode & 0077);
+   if (!path) { errno = EINVAL; return false; }
+   if (lstat(path, &st) < 0) return false;
+   if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
+      errno = EACCES;
+      return false;
+   }
+   return true;
 }
 static inline bool rr_secure_dir_private(const char *path) {
    struct stat st;
-   return path && lstat(path, &st) == 0 && S_ISDIR(st.st_mode) &&
-          st.st_uid == geteuid() && !(st.st_mode & 0077);
+   if (!path) { errno = EINVAL; return false; }
+   if (lstat(path, &st) < 0) return false;
+   if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
+      errno = EACCES;
+      return false;
+   }
+   return true;
 }
 static inline int rr_secure_open(const char *path, int flags, int mode) {
    return open(path, flags | O_NOFOLLOW | O_CLOEXEC, mode);
