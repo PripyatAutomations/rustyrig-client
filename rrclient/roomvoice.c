@@ -384,7 +384,8 @@ static void roomvoice_room_parted(const char *event, const char *room,
 #define RR_ROOMVOICE_PCM_EVENT "client.roomvoice.pcm"
 typedef struct {
    size_t bytes;
-   uint8_t pcm[640];
+   unsigned sample_rate;
+   uint8_t pcm[1920]; /* 20ms at 48kHz mono S16. */
 } rr_roomvoice_pcm_t;
 static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
    (void)unused;
@@ -397,6 +398,7 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
    if (!chunk->bytes || chunk->bytes > sizeof(chunk->pcm) || (chunk->bytes & 1u)) {
       return;
    }
+   if (chunk->sample_rate != 16000 && chunk->sample_rate != 48000) return;
    const int16_t *samples = (const int16_t *)chunk->pcm;
    size_t remaining = chunk->bytes / sizeof(int16_t);
    while (remaining) {
@@ -405,33 +407,38 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
       rrconn_t *server;
       unsigned stream, seq = 0;
       g_mutex_lock(&voice.mutex);
-      if (!voice.joined || !voice.keyed || strcmp(voice.codec, "opus") ||
-          !roomvoice_load_opus()) {
+      if (!voice.joined || !voice.keyed ||
+          voice.sample_rate != chunk->sample_rate ||
+          strcmp(voice.codec, "opus") || !roomvoice_load_opus()) {
          g_mutex_unlock(&voice.mutex);
          return;
       }
       if (!voice.encoder) {
          int error = 0;
-         voice.encoder = opus.create_encoder(16000, 1, 2048, &error);
+         voice.encoder = opus.create_encoder((int)voice.sample_rate,
+                                             1, 2048, &error);
          if (error || !voice.encoder) {
             voice.encoder = NULL;
             g_mutex_unlock(&voice.mutex);
             return;
          }
          unsigned budget = voice.bandwidth_kbps ? voice.bandwidth_kbps : 128;
-         int bitrate = (int)MIN(64000u, budget * 700u);
+         int bitrate = (int)MIN(voice.sample_rate == 48000 ?
+                                96000u : 64000u, budget * 700u);
          opus.ctl(voice.encoder, 4002, bitrate); /* OPUS_SET_BITRATE_REQUEST */
       }
-      size_t count = MIN(remaining, (size_t)(320 - voice.input_used));
+      unsigned frame_samples = voice.sample_rate / 50;
+      size_t count = MIN(remaining, (size_t)(frame_samples - voice.input_used));
       memcpy(voice.input + voice.input_used, samples, count * sizeof(*samples));
       voice.input_used += count;
       samples += count;
       remaining -= count;
       server = voice.server;
       stream = voice.stream;
-      if (voice.input_used == 320) {
+      if (voice.input_used == frame_samples) {
          seq = ++voice.sequence;
-         encoded_bytes = opus.encode(voice.encoder, voice.input, 320, encoded, sizeof(encoded));
+         encoded_bytes = opus.encode(voice.encoder, voice.input,
+                                    (int)frame_samples, encoded, sizeof(encoded));
          voice.input_used = 0;
       }
       g_mutex_unlock(&voice.mutex);
@@ -449,19 +456,21 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
       free(packet);
    }
 }
-void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
+void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes,
+                                      unsigned sample_rate) {
    if (!voice.initialized || !pcm || !bytes || (bytes & 1u) ||
        g_atomic_int_get(&roomvoice_local_muted) ||
-       !g_atomic_int_get(&roomvoice_capture_armed)) {
-      return;
-   }
+       (sample_rate == 16000 ?
+        !g_atomic_int_get(&roomvoice_capture_armed) :
+        sample_rate == 48000 ?
+        !g_atomic_int_get(&roomvoice_hq_capture_armed) : true)) return;
    const uint8_t *samples = pcm;
-   for (size_t off = 0; off < bytes; off += 640) {
-      rr_roomvoice_pcm_t chunk = {0};
-      chunk.bytes = MIN(bytes - off, sizeof(chunk.pcm));
+   size_t frame_bytes = sample_rate / 50u * sizeof(int16_t);
+   for (size_t off = 0; off < bytes; off += frame_bytes) {
+      rr_roomvoice_pcm_t chunk = {.sample_rate = sample_rate};
+      chunk.bytes = MIN(bytes - off, frame_bytes);
       memcpy(chunk.pcm, samples + off, chunk.bytes);
-      /* 12 frames = 240 ms maximum pending speech: drop rather than
-       * buffering stale audio when a low-bandwidth transport blocks. */
+      /* Drop instead of allowing a stalled queue to produce late speech. */
       if (g_atomic_int_add(&roomvoice_pending, 1) >= 12) {
          g_atomic_int_add(&roomvoice_pending, -1);
          continue;
@@ -471,6 +480,9 @@ void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
          .payload = &chunk, .length = sizeof(chunk)
       });
    }
+}
+void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
+   rrclient_roomvoice_capture_rate(pcm, bytes, 16000);
 }
 void rrclient_roomvoice_init(void) {
    if (voice.initialized) {
