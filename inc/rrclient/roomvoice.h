@@ -13,4 +13,7 @@ typedef struct {
 void rrclient_roomvoice_init(void);
 void rrclient_roomvoice_capture(const void *pcm, size_t bytes);
 bool rrclient_roomvoice_opus_available(void);
+/* Local hard mute closes microphone capture independently of server PTT. */
+bool rrclient_roomvoice_local_muted(void);
+void rrclient_roomvoice_set_local_mute(bool muted);
 #endif
