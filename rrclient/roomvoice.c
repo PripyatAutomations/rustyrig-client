@@ -125,6 +125,17 @@ static void roomvoice_status(const char *event, const char *payload,
    const char *room = dict_get(d, "roomvoice.room", "");
    const char *cmd = dict_get(d, "roomvoice.cmd", "");
    if (!strcmp(cmd, "frame")) {
+      /* The active room and server must still match; stream numbers are
+       * scoped to an owner and may be reused after leaving a room. */
+      bool same_room;
+      g_mutex_lock(&voice.mutex);
+      same_room = voice.joined && voice.server == sender &&
+                  !g_strcmp0(voice.room, room);
+      g_mutex_unlock(&voice.mutex);
+      if (!same_room) {
+         dict_free(d);
+         return;
+      }
       const char *encoded = dict_get(d, "roomvoice.data", "");
       size_t chars = strlen(encoded);
       if (sender && sender->authenticated && chars && chars <= 5600 &&
