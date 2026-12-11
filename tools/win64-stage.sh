@@ -32,14 +32,14 @@ done
 # the installer. Do not erase an arbitrary populated destination.
 if [[ -d "$stage" ]]; then
   if [[ -f "$stage/.rustyrig-win64-stage" ]]; then
-    rm -rf -- "$stage/bin" "$stage/lib" "$stage/share" "$stage/config"
+    rm -rf -- "$stage/bin" "$stage/lib" "$stage/libexec" "$stage/share" "$stage/config"
     rm -f -- "$stage/RustyRig.cmd" "$stage/manifest.txt"
   elif [[ -n "$(find "$stage" -mindepth 1 -print -quit)" ]]; then
     echo "Nonempty directory is not a RustyRig stage: $stage" >&2
     exit 1
   fi
 fi
-mkdir -p "$stage/bin" "$stage/lib" "$stage/share" "$stage/config"
+mkdir -p "$stage/bin" "$stage/lib" "$stage/libexec" "$stage/share" "$stage/config"
 touch "$stage/.rustyrig-win64-stage"
 cp -f "$root/bin/rrclient.exe" "$root/bin/rrclient-gtk.dll" "$stage/bin/"
 # The client is not usable without its separately built audio worker.
@@ -80,7 +80,7 @@ printf '@echo off\r\ncd /d "%%~dp0"\r\nset "PATH=%%~dp0bin;%%PATH%%"\r\nset "GST
 # archive. Windows system libraries are supplied by the OS.
 declare -A seen=()
 queue=()
-while IFS= read -r -d '' file; do queue+=("$file"); done < <(find "$stage/bin" "$stage/lib" -type f \( -iname '*.dll' -o -iname '*.exe' \) -print0)
+while IFS= read -r -d '' file; do queue+=("$file"); done < <(find "$stage/bin" "$stage/lib" "$stage/libexec" -type f \( -iname '*.dll' -o -iname '*.exe' \) -print0)
 for (( i=0; i<${#queue[@]}; i++ )); do
   binary=${queue[i]}
   while IFS= read -r dep; do
