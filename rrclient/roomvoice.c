@@ -79,6 +79,14 @@ static bool roomvoice_load_opus(void) {
 bool rrclient_roomvoice_opus_available(void) {
    return roomvoice_load_opus();
 }
+bool rrclient_roomvoice_hq_capable(void) {
+   /* Opus requires 48k, not 44.1k. A selected 44.1k native capture
+    * clock currently uses the safe 16k path until a SRC is attached. */
+   const char *capture_rate = cfg_get("audio.capture-rate");
+   return roomvoice_load_opus() &&
+          (!capture_rate || strcmp(capture_rate, "44100"));
+}
+
 static void roomvoice_encoder_clear(void) {
    if (voice.encoder && opus.destroy_encoder) {
       opus.destroy_encoder(voice.encoder);
