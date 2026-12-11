@@ -444,8 +444,8 @@ static gboolean rr_resource_meter_button_press(GtkWidget *widget, GdkEventButton
 }
 static void rr_resource_meter_long_press(GtkGestureLongPress *gesture, double x,
                                          double y, gpointer unused) {
-   (void)x; (void)y; (void)unused;
-   GtkWidget *widget = gtk_gesture_get_widget(GTK_GESTURE(gesture));
+   (void)gesture; (void)x; (void)y;
+   GtkWidget *widget = GTK_IS_WIDGET(unused) ? GTK_WIDGET(unused) : NULL;
    if (widget && gtk_widget_get_realized(widget) &&
        GTK_IS_MENU(rr_resource_meter.menu)) {
       /* A gesture has no current button event; a NULL pointer event causes
@@ -501,7 +501,7 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    g_signal_connect(m->canvas, "button-press-event",
                     G_CALLBACK(rr_resource_meter_button_press), NULL);
    GtkGesture *hold = gtk_gesture_long_press_new(m->canvas);
-   g_signal_connect(hold, "pressed", G_CALLBACK(rr_resource_meter_long_press), NULL);
+   g_signal_connect(hold, "pressed", G_CALLBACK(rr_resource_meter_long_press), m->canvas);
    gtk_widget_set_tooltip_text(m->canvas, "Right-click or long-press for meter settings");
    /* Re-evaluate the effective GTK theme immediately after style changes. */
    g_signal_connect(m->canvas, "style-updated",
