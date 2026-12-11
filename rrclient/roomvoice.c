@@ -118,7 +118,11 @@ static void roomvoice_decoder_clear(void) {
 }
 static void roomvoice_microphone(bool active) {
    bool capturing = active && !g_atomic_int_get(&roomvoice_local_muted);
-   bool hq = capturing && voice.sample_rate == 48000;
+   /* Core events and GTK mute clicks may arrive on different threads. */
+   g_mutex_lock(&voice.mutex);
+   unsigned rate = voice.sample_rate;
+   g_mutex_unlock(&voice.mutex);
+   bool hq = capturing && rate == 48000;
    g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
    g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
    /* Keep HQ and narrow capture requests distinct from all rig TX/PTT. */
