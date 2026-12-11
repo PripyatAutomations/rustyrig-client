@@ -802,8 +802,7 @@ static void keys_action(const char *act) {
       return;
    }
    const char *path = rrui_form_value(form, "keys");
-   struct stat st;
-   if (!path || !*path || lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
+   if (!rr_secure_file_private(path)) {
       notice("Select an available private identity.");
       return;
    }
