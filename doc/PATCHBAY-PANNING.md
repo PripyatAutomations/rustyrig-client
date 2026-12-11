@@ -38,3 +38,16 @@ timer.
 offset. Panning preferences are persisted in the local client database under
 `ui.patchbay.panning.*` and apply immediately. They do not modify saved
 block positions.
+
+## Keyboard navigation (Routing and SrvRouting)
+
+Click the canvas to focus it. **Arrow keys** and the number pad pan when
+movement is not armed; numpad **1/3/7/9** pan diagonally (including with
+NumLock disabled). Select one or more blocks and press **Enter** (or numpad
+Enter) to enter keyboard move mode; now the same directions nudge selected
+blocks. **Shift** makes a 1-unit fine adjustment. Press **Enter** again to
+leave move mode, or **Escape** to cancel it and clear selection.
+
+Keyboard nudges change only the block layout. They do not create or remove
+wires, change signal permissions, or transmit. SrvRouting nudges update the
+local staged draft and undo history; server routing still requires **APPLY**.
