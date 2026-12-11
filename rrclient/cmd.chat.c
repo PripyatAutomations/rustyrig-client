@@ -272,14 +272,16 @@ bool cmd_query(int argc, char **args) {
 
 bool cmd_invite(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
-   const char *room = argc > 2 ? args[2] : rrclient_active_room();
-   if (!connection || argc < 2 || argc > 3 || !args[1] || !*args[1] ||
-       !room || (*room != '#' && *room != '&')) {
-      ui_print(ui_active_window_name(), "Usage: /INVITE USER [#room]");
+   if (!connection || argc != 3 || !args[1] || !args[2] ||
+       (args[1][0] != '#' && args[1][0] != '&') ||
+       !*args[2] || strpbrk(args[1], " \t\r\n,;") ||
+       strpbrk(args[2], " \t\r\n,;")) {
+      ui_print(ui_active_window_name(), "Usage: /invite #room USER");
       return false;
    }
    if (!connection->is_ws) {
-      return !irc_send(connection, "INVITE %s %s", args[1], room);
+      /* IRC wire convention still puts the nick first. */
+      return !irc_send(connection, "INVITE %s %s", args[2], args[1]);
    }
    dict *request = dict_new();
    if (!request) {
@@ -287,8 +289,8 @@ bool cmd_invite(int argc, char **args) {
    }
    dict_add(request, "msg.type", "talk");
    dict_add(request, "talk.cmd", "invite");
-   dict_add(request, "talk.target", room);
-   dict_add(request, "talk.data", args[1]);
+   dict_add(request, "talk.target", args[1]);
+   dict_add(request, "talk.data", args[2]);
    bool sent = ws_send_dict(NULL, connection, request, WEBSOCKET_OP_TEXT);
    dict_free(request);
    return !sent;
