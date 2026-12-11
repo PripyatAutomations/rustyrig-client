@@ -2,6 +2,7 @@
  * ciphertext, tag(16). PBKDF2-HMAC-SHA256 600k iterations. All payloads authenticated.
  */
 #include <rrclient/backup.h>
+#include <rrclient/secure-file.h>
 #include <rrclient/database.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/event-bus.h>
@@ -109,15 +110,8 @@ static bool tar_entry(struct archive *tar, const char *path, const guint8 *data,
 static bool tar_keys(struct archive *tar) {
    char *dir = g_build_filename(g_get_user_config_dir(), "rustyrig", "identity", NULL);
    struct stat st;
-   bool exists = lstat(dir, &st) == 0, ok = true;
-
-   if (exists && (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077))) {
-      ok = false;
-   }
-
-   if (!exists && errno != ENOENT) {
-      ok = false;
-   }
+   bool exists = rr_secure_dir_private(dir);
+   bool ok = exists || errno == ENOENT;
    GDir *entries = ok && exists ? g_dir_open(dir, 0, NULL) : NULL;
 
    if (ok && exists && !entries) {
@@ -135,9 +129,10 @@ static bool tar_keys(struct archive *tar) {
          break;
       }
       char *path = g_build_filename(dir, name, NULL);
-      int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+      int fd = rr_secure_open(path, O_RDONLY, 0);
 
-      if (fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) || st.st_size <= 0 || st.st_size > 1048576) {
+      if (fd < 0 || !rr_secure_file_private(path) || fstat(fd, &st) < 0 ||
+          !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 1048576) {
          if (fd >= 0) {
             close(fd);
          }
@@ -307,7 +302,7 @@ static GByteArray *backup_crypt(bool encrypt, const guint8 *input, gsize length,
 }
 
 static bool write_archive(const char *path, GByteArray *bytes) {
-   int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+   int fd = rr_secure_open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
    if (fd < 0) {
       return false;
@@ -456,11 +451,10 @@ static bool restore(GByteArray *payload) {
       return false;
    }
    char *dir = g_build_filename(g_get_user_config_dir(), "rustyrig", "identity", NULL);
-   struct stat st;
-   bool ok = (g_lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 0077));
+   bool ok = rr_secure_dir_private(dir);
 
-   if (g_lstat(dir, &st) != 0 && errno == ENOENT) {
-      ok = g_mkdir_with_parents(dir, 0700) == 0;
+   if (!ok && errno == ENOENT) {
+      ok = g_mkdir_with_parents(dir, 0700) == 0 && rr_secure_dir_private(dir);
    }
 
    for (guint i = 0; ok && i < keys->len; i++) {
