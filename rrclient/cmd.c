@@ -218,6 +218,8 @@ client_cmd_t client_cmds[] = {
     .desc = "List configured/connected servers; connect: /server [-proxy socks5h://host[:port]] <name|URL>"},
    {.cmd = "j", .help_section = "Chat and rooms", .cb = cmd_join, .desc = "Alias for /join"},
    {.cmd = "join", .help_section = "Chat and rooms", .cb = cmd_join, .desc = "Join a channel"},
+   {.cmd = "invite", .help_section = "Chat and rooms", .cb = cmd_invite, .max_args = 2,
+    .desc = "Invite a verified username to join a room: /INVITE USER [#room]"},
    {.cmd = "list", .help_section = "Chat and rooms", .cb = cmd_list, .desc = "List available rooms"},
    {.cmd = "me", .help_section = "Chat and rooms", .cb = cmd_me, .desc = "Send an action to the current channel"},
    {.cmd = "msg", .help_section = "Chat and rooms", .cb = cmd_msg, .max_args = 31, .desc = "Send a private message"},
