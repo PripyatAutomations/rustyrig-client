@@ -238,6 +238,8 @@ client_cmd_t client_cmds[] = {
     .cb = cmd_room,
     .max_args = 5,
     .desc = "/room list; add #room; remove #room [-f [-h]] [token]; #room vfo ..."},
+   {.cmd = "roomvoice", .help_section = "Chat and rooms", .cb = cmd_roomvoice, .max_args = 2,
+    .desc = "Ordinary-room voice: JOIN|LEAVE|ON|OFF|STATUS [#room]; independent of rig PTT"},
    {.cmd = "topic", .help_section = "Chat and rooms", .cb = cmd_topic, .desc = "Get or set the current room topic"},
    {.cmd = "whois", .help_section = "Chat and rooms", .cb = cmd_whois, .desc = "Show client information"},
    {.cmd = "gps",
