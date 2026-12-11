@@ -232,6 +232,9 @@ gtk_module_objs += gtk/gtk.vfo-box.o	# VFO box element
 gtk_module_objs += gtk/gtk.vol-box.o	# Volume widget
 gtk_module_objs += gtk/gtk.winmgr.o	# window management
 gtk_module_objs += gtk/gtk.window.o # Main window layout, fullscreen and dialogs
+ifeq ($(OS),WIN64)
+gtk_module_objs += gtk/gtk.win32.o # Native DWM theme integration stays inside GTK DLL
+endif
 gtk_module_objs += gtk/gtk.webcam.o	# webcam/video viewer window
 gtk_module_objs += gtk/gtk.zoom.o       # Whole-interface GTK zoom
 gtk_module_objs += gtk/module.o	        # Module entry points
@@ -317,6 +320,9 @@ endif
 endif
 endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
+ifeq ($(OS),WIN64)
+GTK_LDFLAGS += -ldwmapi
+endif
 ifeq (${USE_GSTREAMER},true)
 GTK_CFLAGS += $(shell pkg-config --cflags gstreamer-1.0 gstreamer-pbutils-1.0) -DRR_HAVE_GSTREAMER=1
 GTK_LDFLAGS += $(shell pkg-config --libs gstreamer-1.0 gstreamer-pbutils-1.0)
