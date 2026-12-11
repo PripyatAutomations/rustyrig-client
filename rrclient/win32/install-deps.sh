@@ -6,7 +6,9 @@ set -euo pipefail
   exit 1
 }
 prefix=mingw-w64-ucrt-x86_64
-pacman -S --needed -- \
+pacman_flags=(--needed)
+if [[ ${CI:-} == true ]]; then pacman_flags+=(--noconfirm); fi
+pacman -S "${pacman_flags[@]}" -- \
   base-devel git make jq python pkgconf nsis \
   "${prefix}-toolchain" "${prefix}-pkgconf" \
   "${prefix}-gtk3" "${prefix}-gstreamer" \
