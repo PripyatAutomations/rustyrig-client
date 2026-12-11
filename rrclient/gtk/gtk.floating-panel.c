@@ -1982,7 +1982,13 @@ static void panel_enforce_viewport(RRFloatPanel *p) {
     * another tab or a HiDPI reflow is not a new resize request. */
    int width = request_w > 1 ? request_w : allocated_w;
    int height = request_h > 1 ? request_h : allocated_h;
-   if (p->content_sized && p->content_scroller) {
+   if (p->rolled) {
+      /* An unrolled allocation is stale here. The hidden scroller must not
+       * contribute size to viewport enforcement or saved geometry. */
+      gint header_min = 0, header_nat = 0;
+      gtk_widget_get_preferred_height(p->header_scale_wrapper, &header_min, &header_nat);
+      height = MAX(1, header_nat + 8);
+   } else if (p->content_sized && p->content_scroller) {
       /* Measure real child requisition rather than an old saved rectangle.
        * Keep natural sizing until the controls exceed the viewport. */
       gint child_min_w = 0, child_nat_w = 0, child_min_h = 0, child_nat_h = 0;
@@ -2803,11 +2809,13 @@ static void panel_chrome(RRFloatPanel *p) {
       return;
    }
 
-   /* Hide the entire content wrapper, not just its inner box: otherwise the wrapper can still contribute spacing to a rolled-up panel. */
-   if (p->rolled || p->minimized) {
-      gtk_widget_hide(p->scale_wrapper);
-   } else {
-      gtk_widget_show(p->scale_wrapper);
+   /* Hide the actual scroller when shaded: its min-content-height (80px)
+    * remains a layout requirement even if only its child is hidden.
+    * Prevent show_all() from redisplaying it until roll-down. */
+   gboolean expanded = !p->rolled && !p->minimized;
+   if (p->content_scroller) {
+      gtk_widget_set_no_show_all(p->content_scroller, !expanded);
+      gtk_widget_set_visible(p->content_scroller, expanded);
    }
    /* The resize grip belongs to the expanded panel only. */
    panel_resize_targets_visibility(p);
@@ -2898,6 +2906,10 @@ static void panel_roll(GtkButton *button, gpointer data) {
       }
    }
    p->rolled = !p->rolled;
+   /* Chrome visibility must change BEFORE requesting geometry. Otherwise
+    * GTK still measures the visible scroller and retains the expanded
+    * height even when the frame's height request is cleared. */
+   panel_chrome(p);
    gtk_widget_set_size_request(
       p->frame, p->content_sized ? -1 : (p->dock_edge >= 0 && p->dock_width > 0 ? p->dock_width : (p->saved_width > 1 ? p->saved_width : -1)),
       p->content_sized || p->rolled ? -1 : (p->dock_edge >= 0 && p->dock_height > 0 ? p->dock_height : (p->saved_height > 1 ? p->saved_height : -1)));
@@ -2906,7 +2918,6 @@ static void panel_roll(GtkButton *button, gpointer data) {
    if (!p->rolled) {
       panel_raise(p);
    }
-   panel_chrome(p);
    panel_state_save(p);
 }
 
