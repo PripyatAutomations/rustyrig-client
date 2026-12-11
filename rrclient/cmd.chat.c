@@ -299,7 +299,8 @@ bool cmd_invite(int argc, char **args) {
 bool cmd_join(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
 
-   if (argc < 2 || !connection) {
+   if (argc < 2 || argc > 3 || !connection) {
+      ui_print(ui_active_window_name(), "Usage: /join #room [KEY]");
       return true;
    }
 
@@ -311,12 +312,16 @@ bool cmd_join(int argc, char **args) {
       }
 
       /* Wait for the server-confirmed JOIN before creating/focusing a channel tab. */
-      return !irc_send(connection, "JOIN %s", args[1]);
+      return argc > 2 ? !irc_send(connection, "JOIN %s %s", args[1], args[2])
+                      : !irc_send(connection, "JOIN %s", args[1]);
    }
    dict *d = dict_new();
    dict_add(d, "msg.type", "talk");
    dict_add(d, "talk.cmd", "join");
    dict_add(d, "talk.target", args[1]);
+   if (argc > 2 && args[2] && *args[2]) {
+      dict_add(d, "talk.key", args[2]);
+   }
    bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
 
