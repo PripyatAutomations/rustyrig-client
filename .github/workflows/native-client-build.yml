@@ -76,6 +76,7 @@ jobs:
           cd rrpk/src/rustyrig-client
           bash rrclient/tests/test_audio_routes.sh
           bash rrclient/tests/test_gtk_server_routing.sh
+          bash rrclient/tests/test_gtk_floating_panel.sh
           bash rrclient/tests/test_status_line.sh
           bash rrclient/tests/test_soundboard_mix.sh
           bash rrclient/tests/test_receiver_directory.sh
