@@ -8,6 +8,7 @@
 #include "gtk.toolbar-icons.h"
 #include "gtk.core.h"
 #include <rrclient/identity.store.h>
+#include <rrclient/secure-file.h>
 #include <rrclient/database.h>
 #include <librrprotocol/crypto.h>
 #include <librustyaxe/core.h>
@@ -240,9 +241,7 @@ static void gtk_manage_certificates(GtkWidget *unused, gpointer unused_data) {
                continue;
             }
             char *candidate = g_build_filename(dir, filename, NULL);
-            struct stat st;
-
-            if (lstat(candidate, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
+            if (!rr_secure_file_private(candidate)) {
                g_free(candidate);
                continue;
             }
@@ -534,7 +533,7 @@ static void gtk_manage_certificates(GtkWidget *unused, gpointer unused_data) {
             if (gtk_dialog_run(GTK_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT) {
                char *destination = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
                /* Create with 0600, not fopen's process-umask-dependent mode. */
-               int fd = open(destination, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+               int fd = rr_secure_open(destination, O_WRONLY | O_CREAT | O_TRUNC, 0600);
                bool ok = false;
 
                if (fd >= 0) {
