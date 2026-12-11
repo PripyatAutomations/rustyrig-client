@@ -10,6 +10,12 @@
 #include <rrclient/dcc.c>
 #undef offered
 rrconn_t *ws_conn;
+/* This IRC-only attachment never sends server-side WebSocket room voice. */
+bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int opcode) {
+   (void)sender; (void)dest; (void)message; (void)opcode;
+   return false;
+}
+
 /* The standalone DCC test includes the full rrclient/dcc.c translation
  * unit, including rrprotocol voice's separate WS PCM sender. */
 bool rrclient_send_tx_audio_frame(rrconn_t *connection, const void *data, size_t size, bool setup) {
