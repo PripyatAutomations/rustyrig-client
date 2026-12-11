@@ -187,6 +187,11 @@ static void gtk_chat_select_tab(GtkNotebook *notebook, GtkWidget *page, guint pa
    gtk_chat_roomvoice_hotkey_release();
    GtkRoomTab *tab = page ? g_object_get_data(G_OBJECT(page), "rr-room-tab") : NULL;
 
+   /* One physical microphone gate: other chat tabs mirror the same state. */
+   if (tab && tab->voice_mute) {
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tab->voice_mute),
+                                   rrclient_roomvoice_local_muted());
+   }
    if (tab && tab->view && GTK_IS_TEXT_VIEW(tab->view)) {
       if (tab->server[0]) {
          rrclient_connection_select(tab->server);
