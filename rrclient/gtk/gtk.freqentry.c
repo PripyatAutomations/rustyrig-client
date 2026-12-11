@@ -492,10 +492,9 @@ static gboolean on_freq_focus_in(GtkWidget *entry, GdkEventFocus *event, gpointe
    }
    gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
 
-   if (!fe->updating_digits) {
-      fe->editing = true;
-   }
-
+   /* Focusing a digit to inspect or select it is not an edit.
+    * External CAT/memory/spectrum tuning must still repaint the receiver.
+    * Actual digit changes set editing in the input handlers. */
    for (int i = 0; i < fe->num_digits; i++) {
       if (fe->digits[i] == entry) {
          fe->last_focused_idx = i;
@@ -863,6 +862,11 @@ void gtk_freq_entry_set_frequency(GtkFreqEntry *fe, unsigned long freq) {
    if (!fe || fe->num_digits <= 0) {
       return;
    }
+   /* A remote tune invalidates an armed long-press on the old digits.
+    * Internal digit bumps have updating_digits set and cancel their own hold. */
+   if (!fe->updating_digits && freq != fe->freq) {
+      freqentry_hold_cancel(fe);
+   }
    // Convert frequency to string with leading zeros
    char buf[MAX_DIGITS + 1];
    snprintf(buf, sizeof(buf), "%0*lu", fe->num_digits, freq);
@@ -893,7 +897,10 @@ bool gtk_freq_entry_is_editing(GtkFreqEntry *fe) {
       return false;
    }
 
-   return fe->editing;
+   /* A focused-but-unchanged digit is not a pending edit. Previously the
+    * focus-in handler set editing=true indefinitely, preventing a memory or
+    * RF-spectrum tune from updating the displayed VFO until focus changed. */
+   return fe->updating_digits || (fe->editing && freqentry_read_value(fe) != fe->freq);
 }
 
 GtkWidget *gtk_freq_entry_last_touched_digit(GtkFreqEntry *fe) {
