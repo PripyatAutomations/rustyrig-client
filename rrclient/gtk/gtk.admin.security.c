@@ -6,7 +6,7 @@
 #include <rrclient/gtk/gtk.admin.command.h>
 #include <rrclient/gtk/gtk.admin.security.h>
 
-enum { KIND, DOMAIN, SITE, SUBJECT, KEY_ID, SIGNING, TLS_PIN, STATE, PEER_STATE, COLUMNS };
+enum { TRUST_COL_KIND, TRUST_COL_DOMAIN, TRUST_COL_SITE, TRUST_COL_SUBJECT, TRUST_COL_KEY_ID, TRUST_COL_SIGNING, TRUST_COL_TLS_PIN, TRUST_COL_STATE, TRUST_COL_PEER_STATE, TRUST_COL_COLUMNS };
 static GtkListStore *trust_rows;
 static GtkWidget *trust_tree, *trust_status, *trust_local, *trust_remove, *trust_revoke, *trust_disconnect, *trust_restore;
 static char trust_profile[128], local_domain[254];
@@ -19,8 +19,8 @@ static void trust_selection_changed(GtkTreeSelection *selection, gpointer unused
    gboolean remove = FALSE, revoke = FALSE, disconnect = FALSE, restore = FALSE;
    if (!loading && gtk_tree_selection_get_selected(selection, &model, &iter)) {
       char *kind = NULL, *domain = NULL, *subject = NULL, *state = NULL, *key = NULL, *peer = NULL;
-      gtk_tree_model_get(model, &iter, KIND, &kind, DOMAIN, &domain, SUBJECT, &subject,
-                         STATE, &state, SIGNING, &key, PEER_STATE, &peer, -1);
+      gtk_tree_model_get(model, &iter, TRUST_COL_KIND, &kind, TRUST_COL_DOMAIN, &domain, TRUST_COL_SUBJECT, &subject,
+                         TRUST_COL_STATE, &state, TRUST_COL_SIGNING, &key, TRUST_COL_PEER_STATE, &peer, -1);
       gboolean server = !g_strcmp0(kind, "Server") && !g_strcmp0(domain, local_domain) &&
                         subject && g_uuid_string_is_valid(subject);
       gboolean active = g_strcmp0(state, "Revoked") && g_strcmp0(state, "Local");
@@ -76,7 +76,7 @@ static void trust_action(GtkButton *button, gpointer unused) {
    gboolean disconnect = GTK_WIDGET(button) == trust_disconnect;
    gboolean restore = GTK_WIDGET(button) == trust_restore;
    char *kind = NULL, *subject = NULL, *key = NULL, *id = NULL;
-   gtk_tree_model_get(model, &iter, KIND, &kind, SUBJECT, &subject, SIGNING, &key, KEY_ID, &id, -1);
+   gtk_tree_model_get(model, &iter, TRUST_COL_KIND, &kind, TRUST_COL_SUBJECT, &subject, TRUST_COL_SIGNING, &key, TRUST_COL_KEY_ID, &id, -1);
    gboolean user = !g_strcmp0(kind, "User");
    gchar *profile = g_strdup(trust_profile);
    GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
@@ -105,8 +105,8 @@ static void trust_append(const char *kind, const char *domain, const char *site,
                          const char *id, const char *key, const char *pin, const char *state, const char *peer) {
    GtkTreeIter iter;
    gtk_list_store_append(trust_rows, &iter);
-   gtk_list_store_set(trust_rows, &iter, KIND, kind, DOMAIN, domain, SITE, site, SUBJECT, subject,
-      KEY_ID, id, SIGNING, key, TLS_PIN, pin, STATE, state, PEER_STATE, peer, -1);
+   gtk_list_store_set(trust_rows, &iter, TRUST_COL_KIND, kind, TRUST_COL_DOMAIN, domain, TRUST_COL_SITE, site, TRUST_COL_SUBJECT, subject,
+      TRUST_COL_KEY_ID, id, TRUST_COL_SIGNING, key, TRUST_COL_TLS_PIN, pin, TRUST_COL_STATE, state, TRUST_COL_PEER_STATE, peer, -1);
 }
 
 bool gtk_admin_security_result(const char *name, const char *action, dict *row, const char *profile) {
@@ -181,14 +181,14 @@ GtkWidget *gtk_admin_security_page(void) {
    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(action_scroll), TRUE);
    gtk_container_add(GTK_CONTAINER(action_scroll), toolbar);
    gtk_box_pack_start(GTK_BOX(page), action_scroll, FALSE, FALSE, 0);
-   GType types[COLUMNS];
-   for (unsigned col = 0; col < COLUMNS; ++col) {
+   GType types[TRUST_COL_COLUMNS];
+   for (unsigned col = 0; col < TRUST_COL_COLUMNS; ++col) {
       types[col] = G_TYPE_STRING;
    }
-   trust_rows = gtk_list_store_newv(COLUMNS, types);
+   trust_rows = gtk_list_store_newv(TRUST_COL_COLUMNS, types);
    trust_tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(trust_rows));
    const char *headers[] = {"Kind", "Domain", "Site", "User / Node UUID", "Key ID", "Ed25519 Public Key", "TLS SPKI Pin", "Trust", "Peering"};
-   for (int col = 0; col < COLUMNS; ++col) {
+   for (int col = 0; col < TRUST_COL_COLUMNS; ++col) {
       GtkCellRenderer *renderer = gtk_cell_renderer_text_new();
       GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(headers[col], renderer, "text", col, NULL);
       gtk_tree_view_column_set_resizable(column, TRUE);
