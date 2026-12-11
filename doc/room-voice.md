@@ -5,10 +5,11 @@
 The voice path is separate from rig CAT/PTT, private calls and SDR receivers.
 Only an authenticated member of an ordinary (non-rig/non-SDR) room can join
 room voice. The protocol is `msg.type=roomvoice`, with `join`, `joined`,
-`leave`, `left`, `talk`, `status`, `changed`, and `speaker-left` operations.
+`leave`, `left`, `talk`, `status`, `changed`, `speaker-left` and mesh `frame` operations.
 
 `/roomvoice join|leave|on|off|status [#room]` exercises the core. In GTK,
-hold the microphone button in an ordinary room and release to stop transmitting.
+use the speaker button to join for listening without opening the microphone,
+then hold the microphone button and release to stop transmitting.
 The active speaker count appears on the button. This PTT never asserts CAT/PTT.
 
 A room uses a single compressed codec negotiated from its participating
@@ -18,7 +19,7 @@ using a 20-ms packet clock. Each server-authorized speaking participant
 receives a distinct slot (1..128); the room owner forwards the original
 compressed packet with the slot byte prefixed. Each listening client uses an
 independent Opus decoder per speaker and sums the streams through its normal
-speaker mixer. The sender does not receive its own track. On departure, the
+speaker mixer. The sender does not receive its own track. On microphone release or participant departure, the
 server issues `speaker-left` and every listener closes that single decoder
 and mixer input.
 
@@ -49,15 +50,28 @@ template with arbitrary audio/CV pins and server DSP execution.
 ## Mesh boundary
 
 Only the authoritative owner of a room may instantiate its voice graph.
-Joining voice on a known remote-owned room currently fails explicitly:
-`Remote room voice requires a mesh media attachment`. **No cross-server
-room-voice audio relay is implemented.** Do not bypass the admission check.
-Mesh support needs authenticated owner-scoped stream grants, end-to-end
-speaker-slot mapping and revocation, bounded transport forwarding, and
-recipient room-membership enforcement at both ends. Radio media-channel
-mapping and its rig PTT permission are not substitutes for room voice grants.
+When a room is owned by a different mesh node, the home server forwards
+`roomvoice.join|leave|talk|status` through the existing signed relay to
+the authoritative owner. The owner independently verifies the authenticated
+user@home-site resource grant, JOIN membership and room PTT before accepting
+audio. A successful `joined` reply binds the owner-provided stream to that
+client session and room. This grant is revoked on leave/PART/disconnect.
 
-## Verification gates (not yet certified by a live two-client test)
+Opus packets use `roomvoice.frame` over signed owner-scoped mesh application
+messages. The owner validates every encoded frame, then forwards it only to
+current listeners using distinct speaker slots; the home server verifies
+the signed owner's response and forwards it to the client. The client accepts
+the frame only for its currently joined room. A bounded per-client home-side
+rate limiter prevents arbitrary mesh-signature work.
+
+The mesh forwarding path currently uses base64 in signed application
+messages. It is functional in the control-plane design but **not the final
+low-overhead binary mesh data plane**: the extra signing, database nonce
+checks and base64 overhead should be profiled over LTE under simultaneous
+speaker load. Native mesh media transport optimization remains to be done.
+Radio media/PTT grants are never reused for room voice.
+
+## Verification gates
 
 1. Two local clients in an ordinary room: join, hold PTT, hear Opus,
    release; no rig PTT, KEY, CAT or modem TX state changes.
@@ -68,12 +82,14 @@ mapping and its rig PTT permission are not substitutes for room voice grants.
 4. Speaker disconnect, PART and reconnect: decoder stops, slot is safely
    reused and no orphan mixer inputs remain.
 5. Rig/VFO and any SDR namespace: voice join denied even if receiver metadata
-   has not yet arrived. Remote-owned rooms: denied until proper mesh grants.
+   has not yet arrived. Remote-owned rooms: denied without explicit owner-side mesh grants.
 6. Delayed/replayed/wrong-session/unauthenticated frame: no capture or playout.
 7. Under load: bounded capture, server packet rate, bandwidth and WS queues;
    frame drops rather than stale audio playback.
 8. GTK and TUI: microphone UI and command controls remain independent of rig
    TX; no unexpected microphone activation when joining a room.
 
-The native package CI is not a substitute for tests with two running clients
-and real (or loopback) audio devices.
+The native suite now includes a two-WebSocket local-room encoded-frame test
+and a two-node pinned-mesh relay test. These do not prove that physical
+microphone devices, continuous Opus speech, all platforms or LTE load behave
+correctly. A real two-client microphone/playback test remains required.
