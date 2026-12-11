@@ -546,6 +546,7 @@ static void drag_block(void) {
    press.y = y + 70.;
    assert(audio_canvas_press(audio_canvas, &press, NULL));
    GdkEventMotion motion = {0};
+   motion.state = GDK_BUTTON1_MASK;
    motion.x = x + 98.;
    motion.y = y + 103.;
    assert(audio_canvas_motion(audio_canvas, &motion, NULL));
@@ -572,6 +573,7 @@ static void drag_control_block(guint slot) {
    assert(audio_canvas_press(audio_canvas, &press, NULL));
    assert(audio_drag_node == (gint)slot);
    GdkEventMotion motion = {0};
+   motion.state = GDK_BUTTON1_MASK;
    motion.x = press.x + 28. * audio_zoom;
    motion.y = press.y + 22. * audio_zoom;
    assert(audio_canvas_motion(audio_canvas, &motion, NULL));
@@ -604,6 +606,7 @@ static void drag_selected_blocks(void) {
    press.y = (y + 70.) * audio_zoom;
    assert(audio_canvas_press(audio_canvas, &press, NULL));
    GdkEventMotion motion = {0};
+   motion.state = GDK_BUTTON1_MASK;
    motion.x = press.x + 40. * audio_zoom;
    motion.y = press.y + 28. * audio_zoom;
    assert(audio_canvas_motion(audio_canvas, &motion, NULL));
@@ -631,6 +634,7 @@ static void drag_selected_blocks(void) {
    assert(audio_canvas_press(audio_canvas, &pan, NULL));
    assert(audio_panning);
    GdkEventMotion pan_motion = {0};
+   pan_motion.state = GDK_BUTTON2_MASK;
    pan_motion.x_root = 80.;
    pan_motion.y_root = 70.;
    assert(audio_canvas_motion(audio_canvas, &pan_motion, NULL));
@@ -1102,6 +1106,7 @@ int main(void) {
    assert(audio_canvas_press(audio_canvas, &modem_press, NULL));
    assert(audio_drag_node == SB_COUNT && audio_drag_source < 0 && audio_drag_target < 0);
    GdkEventMotion modem_move = {0};
+   modem_move.state = GDK_BUTTON1_MASK;
    modem_move.x = (mx + 100.) * audio_zoom;
    modem_move.y = (my + 110.) * audio_zoom;
    assert(audio_canvas_motion(audio_canvas, &modem_move, NULL));
@@ -1133,6 +1138,7 @@ int main(void) {
    assert(audio_canvas_press(audio_canvas, &group_press, NULL));
    assert(audio_drag_node == SB_COUNT);
    GdkEventMotion group_move = {0};
+   group_move.state = GDK_BUTTON1_MASK;
    group_move.x = group_press.x + 40. * audio_zoom;
    group_move.y = group_press.y + 20. * audio_zoom;
    assert(audio_canvas_motion(audio_canvas, &group_move, NULL));
