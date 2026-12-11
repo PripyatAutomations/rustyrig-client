@@ -4,6 +4,12 @@
 #define RRCLIENT_ROOMVOICE_H
 #include <stddef.h>
 #include <stdbool.h>
+#define RR_ROOMVOICE_STATUS_UI_EVENT "client.ui.roomvoice.status"
+typedef struct {
+   char profile[512], room[128], codec[5];
+   unsigned speakers;
+   bool joined, keyed;
+} rr_roomvoice_status_ui_t;
 void rrclient_roomvoice_init(void);
 void rrclient_roomvoice_capture(const void *pcm, size_t bytes);
 bool rrclient_roomvoice_opus_available(void);
