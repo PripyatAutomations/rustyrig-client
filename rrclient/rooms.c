@@ -322,8 +322,12 @@ bool rrclient_room_part(const char *room) {
 
       if (!strcasecmp(r->name, name)) {
          *pp = r->next;
+         char *parted = g_strdup(name);
          free(r);
-         event_emit("client.room.parted", rrclient_connection_context(), name);
+         if (parted) {
+            event_emit("client.room.parted", rrclient_connection_context(), parted);
+            g_free(parted);
+         }
          return true;
       }
       pp = &r->next;
