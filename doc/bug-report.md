@@ -54,3 +54,23 @@ with explicit argv (not a shell). Missing tar or file-write failures are
 reported in the GTK Log tab. This pass has not been exercised against a live
 GTK client; test both screenshot inclusion states and SQL/redaction options
 before distributing reports externally.
+
+## Optional GDB snapshots
+
+The GTK bug report dialog offers three **mutually exclusive**, default-off
+GDB recipes: all-thread backtraces, detailed stacks (including potentially
+sensitive locals), or a thread/library inventory. The command files ship in
+`/usr/libexec/rustyrig/gdb/support-*.gdb`. If GDB is absent, the UI explains
+that `gdb` and matching `-dbgsym` packages may need installation. GDB is a
+Debian `Suggests`, not a runtime dependency.
+
+On Linux, the client temporarily authorizes its specific GDB child via
+`PR_SET_PTRACER`, with an independent watchdog that kills a stuck debugger
+after eight seconds. No root permission or global ptrace policy changes are
+requested. The resulting `gdb-diagnostics.txt` is staged into the archive
+and removed afterward. **This file is not automatically redacted**, and can
+expose function arguments, memory addresses, symbols, and absolute paths.
+Review it before sharing the archive. Debugging can briefly suspend audio.
+
+This is currently an opt-in snapshot of **rrclient itself**; managed subprocess
+collection and remote server requests remain separate follow-up integrations.
