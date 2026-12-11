@@ -2937,6 +2937,37 @@ void receiver_directory_clear_server_snapshot(void) {
    changed();
 }
 
+/* Repeated byte-identical catalogs do not refresh upstream timestamps, but
+ * deleted records still need to age out. Prune only already-deleted,
+ * unpinned entries; never touch existing records' last_seen or backoff. */
+static void prune_expired_records(void) {
+   if (!cache_db) {
+      return;
+   }
+   char *sql = sqlite3_mprintf(
+      "BEGIN IMMEDIATE;"
+      "DELETE FROM receiver_details WHERE url IN("
+      "SELECT url FROM receiver_records WHERE deleted=1 AND pinned=0 AND provider!='manual' AND last_seen<%lld);"
+      "DELETE FROM receiver_records WHERE deleted=1 AND pinned=0 AND provider!='manual' AND last_seen<%lld;"
+      "COMMIT;",
+      (long long)now - 90 * 86400, (long long)now - 90 * 86400);
+   if (!sql) {
+      return;
+   }
+   int before = sqlite3_total_changes(cache_db);
+   int result = sqlite3_exec(cache_db, sql, NULL, NULL, NULL);
+   sqlite3_free(sql);
+   if (result != SQLITE_OK) {
+      sqlite3_exec(cache_db, "ROLLBACK", NULL, NULL, NULL);
+      Log(LOG_WARN, "receiver.directory", "Unable to prune expired cache: %s", sqlite3_errmsg(cache_db));
+      return;
+   }
+   if (sqlite3_total_changes(cache_db) != before) {
+      reload_records();
+      restore_states();
+   }
+}
+
 static bool import_snapshot(const char *data, size_t length, const char *origin, bool global, time_t fetched) {
    ensure();
 
@@ -3021,6 +3052,9 @@ static bool import_snapshot(const char *data, size_t length, const char *origin,
 
    if (unchanged) {
       g_ptr_array_free(list, TRUE);
+      /* Without this, an identical (including empty) catalog forever
+       * bypasses the ninety-day expiry sweep. */
+      prune_expired_records();
       if (global && fresh_until > next_request) {
          next_request = fresh_until;
          cache_write();
