@@ -96,6 +96,7 @@ extern bool cmd_disconnect(int argc, char **args);
 extern bool cmd_css_reload(int argc, char **args); // cfg.gtkcss.c
 extern bool cmd_help(int argc, char **args);
 extern bool cmd_join(int argc, char **args);
+extern bool cmd_invite(int argc, char **args);
 extern bool cmd_list(int argc, char **args);
 extern bool cmd_query(int argc, char **args);
 extern rrconn_t *rrclient_active_connection(void);
