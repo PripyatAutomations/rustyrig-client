@@ -8,9 +8,16 @@ room voice. The protocol is `msg.type=roomvoice`, with `join`, `joined`,
 `leave`, `left`, `talk`, `status`, `changed`, `speaker-left` and mesh `frame` operations.
 
 `/roomvoice join|leave|on|off|status [#room]` exercises the core. In GTK,
-use the speaker button to join for listening without opening the microphone,
-then hold the microphone button and release to stop transmitting.
-The active speaker count appears on the button. This PTT never asserts CAT/PTT.
+use the speaker button to join listening without transmitting. A floating
+**Mic muted / Mic ready** control at the top-right of the chat transcript is
+a **local hard mute**: it closes microphone capture immediately, discards
+queued speech, and never touches rig PTT. It starts muted in GTK. Click it
+to permit room voice, then hold the room microphone button (or press
+Alt+Enter / Ctrl+Space in an ordinary chat tab) to speak; release to stop.
+A room-voice tab intercepts these shortcuts even when muted, so no radio
+is accidentally keyed. Rig/SDR tabs retain their radio PTT bindings.
+The speaker count appears on the room microphone button.
+The native client package depends on `libopus0` for the 16 kHz Opus codec.
 
 A room uses a single compressed codec negotiated from its participating
 clients and their declared usable voice bandwidth. PCM16 is never selected.
