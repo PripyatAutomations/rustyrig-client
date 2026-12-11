@@ -126,6 +126,7 @@ typedef struct {
    GtkWidget *entry;
    GtkWidget *voice_button;
    GtkWidget *voice_listen;
+   GtkWidget *voice_mute;
 } GtkRoomTab;
 
 static GHashTable *room_tabs = NULL;
@@ -2893,6 +2894,48 @@ static void rr_wrapping_chat_view_init(RRWrappingChatView *self) {
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(self), GTK_WRAP_CHAR);
 }
 
+/* Local hard mute is distinct from room PTT and never touches rig TX. */
+static char roomvoice_hotkey_room[128];
+static char roomvoice_hotkey_server[512];
+static void gtk_roomvoice_command(const char *operation, const char *room) {
+   if (!room || !*room) return;
+   char *line = g_strdup_printf("/roomvoice %s %s", operation, room);
+   parse_chat_input_real(line);
+   g_free(line);
+}
+void gtk_chat_roomvoice_hotkey_release(void) {
+   if (!roomvoice_hotkey_room[0]) return;
+   char room[sizeof(roomvoice_hotkey_room)];
+   char profile[sizeof(roomvoice_hotkey_server)];
+   g_strlcpy(room, roomvoice_hotkey_room, sizeof(room));
+   g_strlcpy(profile, roomvoice_hotkey_server, sizeof(profile));
+   roomvoice_hotkey_room[0] = 0;
+   roomvoice_hotkey_server[0] = 0;
+   const char *selected = rrclient_selected_server();
+   char *restore = g_strdup(selected ? selected : "");
+   if (rrclient_connection_select(profile)) gtk_roomvoice_command("off", room);
+   if (*restore && strcmp(restore, profile)) rrclient_connection_select(restore);
+   g_free(restore);
+}
+static void gtk_roomvoice_mute_toggled(GtkToggleButton *toggle, gpointer chat_box) {
+   GtkWidget *box = GTK_WIDGET(chat_box);
+   GtkWidget *talk = g_object_get_data(G_OBJECT(box), "rr-roomvoice-button");
+   bool muted = gtk_toggle_button_get_active(toggle);
+   gtk_button_set_label(GTK_BUTTON(toggle), muted ? "Mic muted" : "Mic ready");
+   gtk_widget_set_tooltip_text(GTK_WIDGET(toggle), muted
+      ? "Local microphone muted. Click to allow room voice PTT."
+      : "Microphone ready. Room PTT controls transmission; radio PTT is separate.");
+   if (muted) {
+      gtk_chat_roomvoice_hotkey_release();
+      const char *room = g_object_get_data(G_OBJECT(toggle), "rr-roomvoice-room");
+      gtk_roomvoice_command("off", room);
+   }
+   if (talk) {
+      bool joined = GPOINTER_TO_INT(g_object_get_data(
+         G_OBJECT(talk), "rr-roomvoice-listening")) != 0;
+      gtk_widget_set_sensitive(talk, !muted && joined);
+   }
+}
 /* Room PTT has no relationship to VFO/CAT PTT. Press to speak, release
  * to stop. Send JOIN before PTT on first use on this chat tab. */
 static void gtk_roomvoice_listen(GtkButton *button, gpointer unused) {
@@ -2912,6 +2955,8 @@ static void gtk_roomvoice_pressed(GtkButton *button, gpointer unused) {
    if (!room || !*room) {
       return;
    }
+   GtkWidget *mute = g_object_get_data(G_OBJECT(button), "rr-roomvoice-mute");
+   if (mute && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(mute))) return;
    if (!GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "rr-roomvoice-listening"))) {
       char *join = g_strdup_printf("/roomvoice join %s", room);
       parse_chat_input_real(join);
@@ -3008,6 +3053,29 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
    gtk_widget_set_halign(chat_textview, GTK_ALIGN_FILL);
    gtk_container_add(GTK_CONTAINER(scrolled), chat_textview);
 
+   /* The mic mute switch floats over the transcript, not the composer.
+    * Keep the scrollbar and message editor independent of its allocation. */
+   if (gtk_roomvoice_room_eligible(room, is_rig, is_query)) {
+      GtkWidget *overlay = gtk_overlay_new();
+      gtk_widget_set_hexpand(overlay, TRUE);
+      gtk_widget_set_vexpand(overlay, TRUE);
+      gtk_widget_set_size_request(overlay, 1, 1);
+      gtk_container_add(GTK_CONTAINER(overlay), scrolled);
+      GtkWidget *mute = gtk_toggle_button_new_with_label("Mic muted");
+      gtk_widget_set_halign(mute, GTK_ALIGN_END);
+      gtk_widget_set_valign(mute, GTK_ALIGN_START);
+      gtk_widget_set_margin_top(mute, 5);
+      gtk_widget_set_margin_end(mute, 20);
+      g_object_set_data_full(G_OBJECT(mute), "rr-roomvoice-room",
+                             g_strdup(room), g_free);
+      g_object_set_data(G_OBJECT(chat_box), "rr-roomvoice-mute", mute);
+      gtk_overlay_add_overlay(GTK_OVERLAY(overlay), mute);
+      g_signal_connect(mute, "toggled", G_CALLBACK(gtk_roomvoice_mute_toggled),
+                       chat_box);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute), TRUE);
+      scrolled = overlay;
+   }
+
    /* Every room owns its detachable roster, including authoritative rooms on different servers. Private query tabs stay chat-only. */
    if ((is_rig || (!is_query && room && *room)) && !(room && !g_ascii_strcasecmp(room, "&local-sdr"))) {
       GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -3074,6 +3142,9 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
       gtk_widget_set_tooltip_text(voice, "Hold for room voice (Opus); releases without keying any radio");
       g_object_set_data_full(G_OBJECT(voice), "rr-roomvoice-room", g_strdup(room), g_free);
       g_object_set_data(G_OBJECT(chat_box), "rr-roomvoice-button", voice);
+      g_object_set_data(G_OBJECT(voice), "rr-roomvoice-mute",
+                        g_object_get_data(G_OBJECT(chat_box), "rr-roomvoice-mute"));
+      gtk_widget_set_sensitive(voice, FALSE);
       gtk_box_pack_end(GTK_BOX(composer), voice, FALSE, FALSE, 0);
       GtkWidget *listen = gtk_button_new_with_label("🔊");
       gtk_widget_set_tooltip_text(listen, "Join room voice to listen without opening your microphone");
@@ -3211,6 +3282,7 @@ static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
    tab->entry = chat_entry;
    tab->voice_button = g_object_get_data(G_OBJECT(box), "rr-roomvoice-button");
    tab->voice_listen = g_object_get_data(G_OBJECT(box), "rr-roomvoice-listen");
+   tab->voice_mute = g_object_get_data(G_OBJECT(box), "rr-roomvoice-mute");
    g_object_set_data_full(G_OBJECT(tab->entry), "rr-server-name", g_strdup(tab->server), g_free);
    /* The shared main workspace owns edge docks; this page owns only chat. */
    g_object_set_data_full(G_OBJECT(tab->page), "rr-chat-name", g_strdup(tab->room), g_free);
@@ -4130,6 +4202,9 @@ static void gtk_roomvoice_status(const rr_event_message_t *message, void *unused
          g_strlcpy(label, "🎙", sizeof(label));
       }
       gtk_button_set_label(GTK_BUTTON(button), label);
+      gtk_widget_set_sensitive(button, status->joined &&
+         (!tab->voice_mute || !gtk_toggle_button_get_active(
+            GTK_TOGGLE_BUTTON(tab->voice_mute))));
       GtkStyleContext *style = gtk_widget_get_style_context(button);
       if (status->keyed) {
          gtk_style_context_add_class(style, "suggested-action");
