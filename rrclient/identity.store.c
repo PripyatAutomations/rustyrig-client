@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: GPL-2.0-only
 #include <rrclient/identity.store.h>
+#include <rrclient/secure-file.h>
 #include <rrclient/database.h>
 #include <glib.h>
 #include <sys/stat.h>
@@ -12,9 +13,7 @@
 #include <string.h>
 static GHashTable *unlocked;
 static bool identity_file_safe(const char *path) {
-   struct stat st;
-
-   return path && lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 0077);
+   return rr_secure_file_private(path);
 }
 
 rr_crypto_key_t *rrclient_identity_get(const char *path) {
@@ -29,9 +28,13 @@ bool rrclient_identity_unlock(const char *path, const char *password) {
    if (rrclient_identity_get(path)) {
       return true;
    }
-   FILE *f = fopen(path, "rb");
+   /* Open with no final-component reparse/symlink traversal. A separate
+    * preflight lstat followed by fopen would be vulnerable to replacement. */
+   int fd = rr_secure_open(path, O_RDONLY, 0);
+   FILE *f = fd >= 0 ? fdopen(fd, "rb") : NULL;
 
    if (!f) {
+      if (fd >= 0) close(fd);
       return false;
    }
    rr_crypto_key_t *key = rr_crypto_key_read_encrypted_pem(f, password);
@@ -125,14 +128,12 @@ bool rrclient_identity_set_display_name(const char *path, const char *name) {
 bool rrclient_identity_save_new(rr_crypto_key_t *key, const char *path) {
    char *dir = g_path_get_dirname(path);
    bool ok = g_mkdir_with_parents(dir, 0700) == 0;
-   struct stat st;
-
    if (ok) {
-      ok = lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 0077);
+      ok = rr_secure_dir_private(dir);
    }
 
    if (ok) {
-      int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      int fd = rr_secure_open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
       if (fd >= 0) {
          FILE *f = fdopen(fd, "wb");
