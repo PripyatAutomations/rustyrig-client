@@ -275,10 +275,12 @@ RRCLIENT_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
 # A stale .so can satisfy pkg-config but lack the required VM symbols.
 .PHONY: rrclient-rustyscript-link-check
 rrclient-rustyscript-link-check:
+	@mkdir -p $(BUILD_DIR)
 	@printf '%s\n' '#include <librustyscript/control.graph.h>' 'extern void *rrs_vm_new(void); int main(void) { rr_control_graph_t *g=rr_control_graph_new(); rr_control_graph_free(g); return !rrs_vm_new(); }' | \
-	   $(CC) $(CFLAGS) $(shell pkg-config --cflags librustyscript) -x c - -x none $(RRCLIENT_SCRIPT_LIBS) $(LDFLAGS) -o /dev/null || { \
+	   $(CC) $(CFLAGS) $(shell pkg-config --cflags librustyscript) -x c - -x none $(RRCLIENT_SCRIPT_LIBS) $(LDFLAGS) -o $(BUILD_DIR)/rustyscript-link-check$(if $(filter WIN64,$(OS)),.exe,) || { \
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
+	@rm -f $(BUILD_DIR)/rustyscript-link-check$(if $(filter WIN64,$(OS)),.exe,)
 ${rrclient}: | rrclient-rustyscript-link-check
 else
 $(error Installed librustyscript development package required for shared control graph)
