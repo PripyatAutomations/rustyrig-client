@@ -3933,7 +3933,11 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    /* The input descriptor belongs to this worker thread, not to the fwdsp registry. Shutdown unblocks any in-flight framed write before joining, so a wedged
     * LV2 plugin cannot freeze the core on removal. */
    if (fx->name[0] && fx->input_fd >= 0 && writer) {
+#ifdef _WIN32
+      shutdown((SOCKET)fx->input_fd, SD_SEND);
+#else
       shutdown(fx->input_fd, SHUT_WR);
+#endif
    }
 
    if (writer) {
@@ -4119,11 +4123,29 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
 
       return FALSE;
    }
+#ifdef _WIN32
+   /* DSP worker input must be a nonblocking Winsock transport on Windows.
+    * Reject incompatible descriptors instead of risking a stalled UI on
+    * worker shutdown. */
+   u_long nonblocking = 1;
+   if (ioctlsocket((SOCKET)fx->input_fd, FIONBIO, &nonblocking) != 0) {
+      Log(LOG_WARN, "audio.lv2", "No native nonblocking DSP worker socket (Winsock error %d)", WSAGetLastError());
+      fwdsp_processor_stop(fx->name);
+      close(fx->input_fd);
+      fx->input_fd = -1;
+      for (guint ch = 0; ch < fx->channels; ch++) {
+         audio_local_rx_stop(fx->output_stream[ch]);
+      }
+      fx->name[0] = 0;
+      return FALSE;
+   }
+#else
    int flags = fcntl(fx->input_fd, F_GETFL, 0);
 
    if (flags >= 0) {
       fcntl(fx->input_fd, F_SETFL, flags | O_NONBLOCK);
    }
+#endif
    fx->queue = g_async_queue_new();
    fx->available = g_async_queue_new();
 
@@ -4284,10 +4306,18 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    if (root->input_fd < 0) {
       goto failed;
    }
+#ifdef _WIN32
+   u_long nonblocking = 1;
+   if (ioctlsocket((SOCKET)root->input_fd, FIONBIO, &nonblocking) != 0) {
+      Log(LOG_WARN, "audio.lv2", "No native nonblocking DSP chain socket (Winsock error %d)", WSAGetLastError());
+      goto failed;
+   }
+#else
    int flags = fcntl(root->input_fd, F_GETFL, 0);
    if (flags >= 0) {
       fcntl(root->input_fd, F_SETFL, flags | O_NONBLOCK);
    }
+#endif
    root->queue = g_async_queue_new();
    root->available = g_async_queue_new();
    for (guint j = 0; j < G_N_ELEMENTS(root->packets); j++) {
