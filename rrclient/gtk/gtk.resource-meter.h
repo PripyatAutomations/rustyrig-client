@@ -131,12 +131,12 @@ static double rr_meter_host_cpu_percent(void) {
 }
 static gboolean rr_meter_system_scale(const RRResourceMeter *meter) {
    return meter->scale_mode &&
-       gtk_combo_box_get_active(GTK_COMBO_BOX(meter->scale_mode)) == 1;
+       gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(meter->scale_mode));
 }
-static void rr_meter_scale_changed(GtkComboBox *selector, gpointer unused) {
+static void rr_meter_scale_changed(GtkCheckMenuItem *selector, gpointer unused) {
    (void)unused;
    rrclient_database_setting_set("ui.resource-meter.scale",
-      gtk_combo_box_get_active(selector) == 1 ? "system" : "auto");
+      gtk_check_menu_item_get_active(selector) ? "system" : "auto");
    if (rr_resource_meter.canvas)
       gtk_widget_queue_draw(rr_resource_meter.canvas);
 }
@@ -509,17 +509,15 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
    g_signal_connect(body, "size-allocate", G_CALLBACK(rr_resource_meter_layout), NULL);
    m->menu = gtk_menu_new();
-   GtkWidget *scale_item = gtk_menu_item_new();
-   m->scale_mode = gtk_combo_box_text_new();
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "Auto (256 MiB / 1 GiB steps)");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(m->scale_mode), "System (all CPU cores / physical RAM)");
+   m->scale_mode = gtk_check_menu_item_new_with_label("Scale to system CPU / RAM");
+   gtk_widget_set_tooltip_text(m->scale_mode,
+      "Unchecked: auto-scale to measured usage; checked: total cores and physical RAM.");
    char *saved_scale = rrclient_database_setting_get("ui.resource-meter.scale");
-   gtk_combo_box_set_active(GTK_COMBO_BOX(m->scale_mode),
-                            !g_strcmp0(saved_scale, "system") ? 1 : 0);
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(m->scale_mode),
+                                  !g_strcmp0(saved_scale, "system"));
    g_free(saved_scale);
-   g_signal_connect(m->scale_mode, "changed", G_CALLBACK(rr_meter_scale_changed), NULL);
-   gtk_container_add(GTK_CONTAINER(scale_item), m->scale_mode);
-   gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), scale_item);
+   g_signal_connect(m->scale_mode, "toggled", G_CALLBACK(rr_meter_scale_changed), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), m->scale_mode);
    m->canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->canvas, 36, 94);
    gtk_widget_set_vexpand(m->canvas, TRUE);
