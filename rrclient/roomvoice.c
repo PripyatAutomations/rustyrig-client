@@ -7,6 +7,7 @@
 #include <glib.h>
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/codecneg.h>
 #include <rrclient/audio.h>
 #include <rrclient/roomvoice.h>
 #ifdef __linux__
@@ -175,8 +176,11 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    }
    /* Server prefixes raw compressed Opus with the authorized 1-based
     * speaker slot. Each speaker gets its own decoder and RX mixer input. */
-   unsigned speaker = frame.data[0];
-   if (!speaker || speaker > 128) {
+   unsigned speaker = 0;
+   const uint8_t *opus_packet = NULL;
+   size_t opus_length = 0;
+   if (!rr_room_voice_payload_unwrap(frame.data, frame.len, &speaker,
+                                      &opus_packet, &opus_length)) {
       return;
    }
    int16_t decoded[960];
@@ -196,8 +200,8 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
          }
       }
       if (rx->decoder) {
-         frames = opus.decode(rx->decoder, frame.data + 1,
-                              (int)frame.len - 1, decoded, 960, 0);
+         frames = opus.decode(rx->decoder, opus_packet,
+                              (int)opus_length, decoded, 960, 0);
          g_snprintf(source, sizeof(source), "roomvoice.%u.%u", voice.stream, speaker);
          started = rx->started;
       }
