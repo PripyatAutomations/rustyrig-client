@@ -25,6 +25,7 @@
 #include <rrclient/irc.whois.h>
 #include <rrclient/rooms.h>
 #include <rrclient/media.h>
+#include <rrclient/roomvoice.h>
 #include <rrclient/ui.h>
 #include <rrclient/ui.navigation.h>
 #include <rrclient/vfo.h>
@@ -2486,7 +2487,6 @@ static void panel_vfo_control_core(const rr_event_message_t *message, void *unus
 static void rrclient_handle_roomvoice(const char *event, const char *data,
                                       rrconn_t *client, void *user) {
    (void)event;
-   (void)client;
    (void)user;
    dict *d = data ? json2dict(data) : NULL;
    if (!d) {
@@ -2508,6 +2508,20 @@ static void rrclient_handle_roomvoice(const char *event, const char *data,
       } else if (!strcmp(cmd, "status") && *reason) {
          ui_print(room, "%s", reason);
       }
+      /* GTK must receive a value copy on its own domain, not the core's
+       * borrowed dict or connection pointer. */
+      rr_roomvoice_status_ui_t status = {0};
+      const char *profile = client ? rrclient_connection_name(client) : NULL;
+      g_strlcpy(status.profile, profile ? profile : "", sizeof(status.profile));
+      g_strlcpy(status.room, room, sizeof(status.room));
+      g_strlcpy(status.codec, codec, sizeof(status.codec));
+      status.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
+      status.joined = strcmp(cmd, "left") != 0;
+      status.keyed = dict_get_bool(d, "roomvoice.talk", false);
+      event_emit_message(&(rr_event_message_t){
+         .name = RR_ROOMVOICE_STATUS_UI_EVENT, .sender = "core",
+         .payload = &status, .length = sizeof(status)
+      });
    }
    dict_free(d);
 }
