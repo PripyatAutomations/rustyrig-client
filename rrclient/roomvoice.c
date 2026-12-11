@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Ordinary rooms: one compressed Opus talker, room-only PTT, no RF path. */
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <glib.h>
+#include <librustyaxe/core.h>
+#include <librrprotocol/rrprotocol.h>
+#include <rrclient/audio.h>
+#include <rrclient/roomvoice.h>
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
+
+typedef struct {
+   void *module;
+   void *(*create_encoder)(int, int, int, int *);
+   void *(*create_decoder)(int, int, int *);
+   void (*destroy_encoder)(void *);
+   void (*destroy_decoder)(void *);
+   int (*encode)(void *, const int16_t *, int, unsigned char *, int);
+   int (*decode)(void *, const unsigned char *, int, int16_t *, int, int);
+} roomvoice_opus_api;
+static roomvoice_opus_api opus;
+
+typedef struct {
+   GMutex mutex;
+   bool initialized, joined, keyed;
+   rrconn_t *server;
+   char room[128], codec[5], source[40];
+   unsigned stream, sequence;
+   void *encoder, *decoder;
+   int16_t input[320];
+   unsigned input_used;
+} rr_client_roomvoice;
+static rr_client_roomvoice voice;
+
+static bool roomvoice_load_opus(void) {
+#ifdef __linux__
+   if (opus.module) {
+      return true;
+   }
+   void *module = dlopen("libopus.so.0", RTLD_NOW | RTLD_LOCAL);
+   if (!module) {
+      return false;
+   }
+#define OPUS_SYMBOL(field, name) do { \
+   void *symbol = dlsym(module, name); \
+   if (!symbol) { dlclose(module); return false; } \
+   memcpy(&opus.field, &symbol, sizeof(symbol)); \
+} while (0)
+   OPUS_SYMBOL(create_encoder, "opus_encoder_create");
+   OPUS_SYMBOL(create_decoder, "opus_decoder_create");
+   OPUS_SYMBOL(destroy_encoder, "opus_encoder_destroy");
+   OPUS_SYMBOL(destroy_decoder, "opus_decoder_destroy");
+   OPUS_SYMBOL(encode, "opus_encode");
+   OPUS_SYMBOL(decode, "opus_decode");
+#undef OPUS_SYMBOL
+   opus.module = module;
+   return true;
+#else
+   return false;
+#endif
+}
+bool rrclient_roomvoice_opus_available(void) {
+   return roomvoice_load_opus();
+}
+static void roomvoice_encoder_clear(void) {
+   if (voice.encoder && opus.destroy_encoder) {
+      opus.destroy_encoder(voice.encoder);
+   }
+   voice.encoder = NULL;
+   voice.input_used = 0;
+   voice.sequence = 0;
+}
+static void roomvoice_decoder_clear(void) {
+   if (voice.decoder && opus.destroy_decoder) {
+      opus.destroy_decoder(voice.decoder);
+   }
+   voice.decoder = NULL;
+}
+static void roomvoice_microphone(bool active) {
+   /* This is a separate capture demand; no call to any radio PTT setter. */
+   event_emit("client.audio.roomvoice.changed", NULL, active ? "on" : "off");
+}
+static void roomvoice_status(const char *event, const char *payload,
+                             rrconn_t *sender, void *user) {
+   (void)event;
+   (void)user;
+   dict *d = payload ? json2dict(payload) : NULL;
+   if (!d) {
+      return;
+   }
+   const char *room = dict_get(d, "roomvoice.room", "");
+   const char *cmd = dict_get(d, "roomvoice.cmd", "");
+   const char *codec = dict_get(d, "roomvoice.codec", "");
+   unsigned stream = dict_get_uint(d, "roomvoice.stream", 0);
+   if (!room[0] || stream < 128 || stream >= 160) {
+      dict_free(d);
+      return;
+   }
+   bool was_keyed, now_keyed = false, stop_source = false;
+   char old_source[40] = "";
+   g_mutex_lock(&voice.mutex);
+   was_keyed = voice.keyed;
+   if (!strcmp(cmd, "joined")) {
+      if (voice.joined && strcmp(voice.room, room)) {
+         g_strlcpy(old_source, voice.source, sizeof(old_source));
+         stop_source = true;
+      }
+      roomvoice_encoder_clear();
+      roomvoice_decoder_clear();
+      voice.joined = true;
+      voice.server = sender;
+      voice.stream = stream;
+      g_strlcpy(voice.room, room, sizeof(voice.room));
+      g_snprintf(voice.source, sizeof(voice.source), "roomvoice.%u", stream);
+      g_strlcpy(voice.codec, codec, sizeof(voice.codec));
+      voice.keyed = false;
+   } else if (voice.joined && voice.server == sender && !g_strcmp0(voice.room, room)) {
+      if (!strcmp(cmd, "left")) {
+         stop_source = true;
+         g_strlcpy(old_source, voice.source, sizeof(old_source));
+         roomvoice_encoder_clear();
+         roomvoice_decoder_clear();
+         voice.joined = false;
+         voice.keyed = false;
+         voice.codec[0] = '\0';
+         voice.server = NULL;
+      } else if (!strcmp(cmd, "changed")) {
+         roomvoice_encoder_clear();
+         roomvoice_decoder_clear();
+         voice.keyed = false;
+         g_strlcpy(voice.codec, codec, sizeof(voice.codec));
+      } else if (!strcmp(cmd, "status")) {
+         voice.keyed = dict_get_bool(d, "roomvoice.talk", false) && !strcmp(voice.codec, "opus");
+      }
+   }
+   now_keyed = voice.keyed;
+   g_mutex_unlock(&voice.mutex);
+   if (stop_source && old_source[0]) {
+      audio_local_rx_stop(old_source);
+   }
+   if (was_keyed != now_keyed) {
+      roomvoice_microphone(now_keyed);
+   }
+   dict_free(d);
+}
+static void roomvoice_frame(const char *event, const void *payload, size_t length,
+                            rrconn_t *sender, void *user) {
+   (void)event;
+   (void)user;
+   struct rr_binframe frame;
+   if (!payload || rr_binframe_parse(payload, length, &frame) < 0 ||
+       length != RR_BINFRAME_HDR_LEN + frame.len ||
+       frame.hdr.direction != RR_BINFRAME_DIR_RX || frame.len > 4096) {
+      return;
+   }
+   int16_t decoded[960];
+   int frames = -1;
+   char source[40];
+   g_mutex_lock(&voice.mutex);
+   if (voice.joined && voice.server == sender && voice.stream == frame.hdr.stream &&
+       !strcmp(voice.codec, "opus") && !memcmp(frame.hdr.codec, "opus", 4) &&
+       roomvoice_load_opus()) {
+      if (!voice.decoder) {
+         int error = 0;
+         voice.decoder = opus.create_decoder(16000, 1, &error);
+         if (error || !voice.decoder) {
+            voice.decoder = NULL;
+         }
+      }
+      if (voice.decoder) {
+         frames = opus.decode(voice.decoder, frame.data, (int)frame.len, decoded, 960, 0);
+      }
+   }
+   g_strlcpy(source, voice.source, sizeof(source));
+   g_mutex_unlock(&voice.mutex);
+   if (frames > 0 && source[0] && audio_local_rx_start(source)) {
+      audio_local_rx_push(source, decoded, (size_t)frames);
+   }
+}
+static void roomvoice_closed(const char *event, const char *payload,
+                             rrconn_t *sender, void *user) {
+   (void)event;
+   (void)payload;
+   (void)user;
+   char source[40];
+   bool was_keyed;
+   g_mutex_lock(&voice.mutex);
+   if (!voice.joined || (sender && sender != voice.server)) {
+      g_mutex_unlock(&voice.mutex);
+      return;
+   }
+   was_keyed = voice.keyed;
+   g_strlcpy(source, voice.source, sizeof(source));
+   roomvoice_encoder_clear();
+   roomvoice_decoder_clear();
+   voice.joined = voice.keyed = false;
+   voice.server = NULL;
+   voice.source[0] = '\0';
+   g_mutex_unlock(&voice.mutex);
+   if (was_keyed) {
+      roomvoice_microphone(false);
+   }
+   if (source[0]) {
+      audio_local_rx_stop(source);
+   }
+}
+/* The normal client microphone callback supplies S16 mono at 16 kHz.
+ * Buffer fractional blocks; Opus always receives exactly 20 ms (320 frames).
+ * A room voice capture never writes into the rig's transmit mixer. */
+void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
+   if (!voice.initialized || !pcm || (bytes & 1u)) {
+      return;
+   }
+   const int16_t *samples = pcm;
+   size_t remaining = bytes / sizeof(int16_t);
+   while (remaining) {
+      unsigned char encoded[1500];
+      int encoded_bytes = -1;
+      rrconn_t *server;
+      unsigned stream, seq;
+      g_mutex_lock(&voice.mutex);
+      if (!voice.joined || !voice.keyed || strcmp(voice.codec, "opus") ||
+          !roomvoice_load_opus()) {
+         g_mutex_unlock(&voice.mutex);
+         return;
+      }
+      if (!voice.encoder) {
+         int error = 0;
+         voice.encoder = opus.create_encoder(16000, 1, 2048, &error);
+         if (error || !voice.encoder) {
+            voice.encoder = NULL;
+            g_mutex_unlock(&voice.mutex);
+            return;
+         }
+      }
+      size_t count = MIN(remaining, (size_t)(320 - voice.input_used));
+      memcpy(voice.input + voice.input_used, samples, count * sizeof(*samples));
+      voice.input_used += count;
+      samples += count;
+      remaining -= count;
+      server = voice.server;
+      stream = voice.stream;
+      seq = ++voice.sequence;
+      if (voice.input_used == 320) {
+         encoded_bytes = opus.encode(voice.encoder, voice.input, 320, encoded, sizeof(encoded));
+         voice.input_used = 0;
+      }
+      g_mutex_unlock(&voice.mutex);
+      if (encoded_bytes <= 0) {
+         continue;
+      }
+      uint8_t *packet = NULL;
+      int size = rr_binframe_frame(&packet, RR_BINFRAME_SUBSYS_AUDIO, "opus",
+                                   RR_BINFRAME_DIR_TX, RR_BINFRAME_VFO_NA,
+                                   RR_BINFRAME_RIG_NA, stream, seq, mono_us(),
+                                   encoded, (size_t)encoded_bytes);
+      if (size > 0 && packet) {
+         rrclient_send_tx_audio_frame(server, packet, (size_t)size, false);
+      }
+      free(packet);
+   }
+}
+void rrclient_roomvoice_init(void) {
+   if (voice.initialized) {
+      return;
+   }
+   g_mutex_init(&voice.mutex);
+   voice.initialized = true;
+   event_on("ws.msg.roomvoice", roomvoice_status, NULL);
+   event_on_binary("roomvoice.frame", roomvoice_frame, NULL);
+   event_on("disconnected", roomvoice_closed, NULL);
+}
