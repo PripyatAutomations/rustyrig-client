@@ -290,6 +290,23 @@ static void roomvoice_closed(const char *event, const char *payload,
       roomvoice_microphone(false);
    }
 }
+/* PART can precede an owner-side mesh cleanup notification. Stop local
+ * microphone capture immediately rather than waiting for a round trip. */
+static void roomvoice_room_parted(const char *event, const char *room,
+                                  rrconn_t *sender, void *user) {
+   (void)event;
+   (void)user;
+   if (!room) {
+      return;
+   }
+   g_mutex_lock(&voice.mutex);
+   bool matches = voice.joined && (!sender || sender == voice.server) &&
+                  !g_ascii_strcasecmp(voice.room, room);
+   g_mutex_unlock(&voice.mutex);
+   if (matches) {
+      roomvoice_closed("client.room.parted", NULL, sender, NULL);
+   }
+}
 /* Capture callback is not the core thread. Never call rr_transport_* or
  * the Opus encoder from a physical microphone/GStreamer callback. */
 #define RR_ROOMVOICE_PCM_EVENT "client.roomvoice.pcm"
@@ -391,4 +408,5 @@ void rrclient_roomvoice_init(void) {
    event_on("ws.msg.roomvoice", roomvoice_status, NULL);
    event_on_binary("roomvoice.frame", roomvoice_frame, NULL);
    event_on("disconnected", roomvoice_closed, NULL);
+   event_on("client.room.parted", roomvoice_room_parted, NULL);
 }
