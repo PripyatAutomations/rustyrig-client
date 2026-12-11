@@ -36,6 +36,7 @@ typedef struct {
    unsigned input_used;
 } rr_client_roomvoice;
 static rr_client_roomvoice voice;
+static volatile gint roomvoice_capture_armed, roomvoice_pending;
 
 static bool roomvoice_load_opus(void) {
 #ifdef __linux__
@@ -238,7 +239,6 @@ typedef struct {
    size_t bytes;
    uint8_t pcm[640];
 } rr_roomvoice_pcm_t;
-static volatile gint roomvoice_capture_armed, roomvoice_pending;
 static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
    (void)unused;
    g_atomic_int_add(&roomvoice_pending, -1);
