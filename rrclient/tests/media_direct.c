@@ -129,6 +129,7 @@ static dict *message(const char *cmd, const char *uuid) {
    dict *d = dict_new();
    dict_add(d, "msg.type", "media");
    dict_add(d, "media.cmd", cmd);
+   dict_add_ulong(d, "media.subsys", RR_BINFRAME_SUBSYS_AUDIO);
    dict_add(d, "media.chan-uuid", uuid);
 
    return d;
