@@ -163,6 +163,8 @@ bool cmd_roomvoice(int argc, char **args) {
          return false;
       }
       dict_add(d, "roomvoice.codecs", "opus");
+      dict_add_bool(d, "roomvoice.hq-capable",
+                    rrclient_roomvoice_hq_capable());
       int bandwidth = cfg_get_int("media.voice.bandwidth-kbps", 128);
       dict_add_uint(d, "roomvoice.bandwidth-kbps", (unsigned)CLAMP(bandwidth, 24, 8192));
    } else if (!strcmp(command, "talk")) {
