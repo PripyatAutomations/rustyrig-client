@@ -22,6 +22,7 @@ struct rr_floating_panel {
    GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize;
    gboolean fit_content, content_sized, floating_only, never_scroll, all_views;
    gboolean resize_from_content; /* opt-in natural sizing with resize grips */
+   gboolean content_fill_width; /* Graphs fill width even in shrinkwrap mode. */
    gboolean maximize_enabled, maximized;
    gint restore_x, restore_y, restore_width, restore_height;
    unsigned property_mask, property_values, property_baseline;
@@ -4794,6 +4795,7 @@ void rr_floating_panel_set_dimensions(RRFloatPanel *p, gint width, gint height) 
    if (p->body) {
       gtk_widget_set_hexpand(p->body, TRUE);
       gtk_widget_set_vexpand(p->body, TRUE);
+      gtk_widget_set_halign(p->body, GTK_ALIGN_FILL);
    }
    p->saved_width = width;
    p->saved_height = height;
@@ -4824,6 +4826,20 @@ void rr_floating_panel_set_never_scroll(RRFloatPanel *p) {
    }
    p->never_scroll = TRUE;
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(p->content_scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
+}
+
+void rr_floating_panel_set_content_fill_width(RRFloatPanel *p, gboolean enabled) {
+   if (!p) {
+      return;
+   }
+   p->content_fill_width = enabled;
+   if (p->content_sized) {
+      gtk_widget_set_hexpand(p->scale_wrapper, enabled);
+      gtk_widget_set_halign(p->scale_wrapper, enabled ? GTK_ALIGN_FILL : GTK_ALIGN_START);
+      gtk_widget_set_hexpand(p->body, enabled);
+      gtk_widget_set_halign(p->body, enabled ? GTK_ALIGN_FILL : GTK_ALIGN_START);
+   }
+   gtk_widget_queue_resize(p->frame);
 }
 
 void rr_floating_panel_set_auto_fit(RRFloatPanel *p) {
@@ -4863,13 +4879,13 @@ void rr_floating_panel_set_content_sized(RRFloatPanel *p) {
    gtk_widget_set_vexpand(p->header_scale_wrapper, FALSE);
    gtk_widget_set_halign(p->header_scale_wrapper, GTK_ALIGN_FILL);
    gtk_widget_set_valign(p->header_scale_wrapper, GTK_ALIGN_START);
-   gtk_widget_set_hexpand(p->scale_wrapper, FALSE);
+   gtk_widget_set_hexpand(p->scale_wrapper, p->content_fill_width);
    gtk_widget_set_vexpand(p->scale_wrapper, FALSE);
-   gtk_widget_set_halign(p->scale_wrapper, GTK_ALIGN_START);
+   gtk_widget_set_halign(p->scale_wrapper, p->content_fill_width ? GTK_ALIGN_FILL : GTK_ALIGN_START);
    gtk_widget_set_valign(p->scale_wrapper, GTK_ALIGN_START);
-   gtk_widget_set_hexpand(p->body, FALSE);
+   gtk_widget_set_hexpand(p->body, p->content_fill_width);
    gtk_widget_set_vexpand(p->body, FALSE);
-   gtk_widget_set_halign(p->body, GTK_ALIGN_START);
+   gtk_widget_set_halign(p->body, p->content_fill_width ? GTK_ALIGN_FILL : GTK_ALIGN_START);
    p->saved_width = p->saved_height = 0;
    p->dock_width = p->dock_height = -1;
    p->last_saved_valid = FALSE;
