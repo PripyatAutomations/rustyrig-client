@@ -1,6 +1,9 @@
 /* Local RustyScript manager using the reusable local file browser.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <gtk/gtk.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <glib/gstdio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -998,6 +1001,41 @@ static void macro_copy_clicked(GtkButton *button, gpointer unused) {
       gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), macro_result, -1);
    }
 }
+/* Resolve the actual directory behind a chooser path before allowing a
+ * macro save. Canonicalizing only ".." is insufficient on Windows because
+ * directory junctions/reparse points can redirect outside scripts/. */
+static char *macro_canonical_directory(const char *path) {
+#ifdef _WIN32
+   if (!path) {
+      return NULL;
+   }
+   wchar_t *wide_path = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
+   if (!wide_path) {
+      return NULL;
+   }
+   HANDLE directory = CreateFileW(wide_path, FILE_READ_ATTRIBUTES,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+   g_free(wide_path);
+   if (directory == INVALID_HANDLE_VALUE) {
+      return NULL;
+   }
+   DWORD capacity = GetFinalPathNameByHandleW(directory, NULL, 0, FILE_NAME_NORMALIZED);
+   wchar_t *resolved = capacity ? g_new(wchar_t, capacity + 1) : NULL;
+   DWORD used = resolved ? GetFinalPathNameByHandleW(directory, resolved, capacity + 1, FILE_NAME_NORMALIZED) : 0;
+   CloseHandle(directory);
+   if (!used || used > capacity) {
+      g_free(resolved);
+      return NULL;
+   }
+   char *result = g_utf16_to_utf8(resolved, -1, NULL, NULL, NULL);
+   g_free(resolved);
+   return result;
+#else
+   return path ? realpath(path, NULL) : NULL;
+#endif
+}
+
 static void macro_save_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -1021,9 +1059,21 @@ static void macro_save_clicked(GtkButton *button, gpointer unused) {
        * script root: it is a manually loaded, explicitly invoked command. */
       char *dir = path ? g_path_get_dirname(path) : NULL;
       char *base = path ? g_path_get_basename(path) : NULL;
-      char *real_dir = dir ? realpath(dir, NULL) : NULL;
-      char *real_root = realpath(root, NULL);
-      gboolean allowed = path && real_dir && real_root && !strcmp(real_dir, real_root) &&
+      char *real_dir = macro_canonical_directory(dir);
+      char *real_root = macro_canonical_directory(root);
+      gboolean same_directory = FALSE;
+      if (real_dir && real_root) {
+#ifdef _WIN32
+         char *fold_dir = g_utf8_casefold(real_dir, -1);
+         char *fold_root = g_utf8_casefold(real_root, -1);
+         same_directory = !g_strcmp0(fold_dir, fold_root);
+         g_free(fold_dir);
+         g_free(fold_root);
+#else
+         same_directory = !strcmp(real_dir, real_root);
+#endif
+      }
+      gboolean allowed = path && same_directory &&
          valid_script_name(base) && !g_file_test(path, G_FILE_TEST_IS_SYMLINK);
       GError *error = NULL;
       if (!allowed) {
@@ -1035,8 +1085,8 @@ static void macro_save_clicked(GtkButton *button, gpointer unused) {
          rr_local_browser_refresh(script_browser);
       }
       g_clear_error(&error);
-      free(real_dir);
-      free(real_root);
+      g_free(real_dir);
+      g_free(real_root);
       g_free(dir);
       g_free(base);
       g_free(path);
