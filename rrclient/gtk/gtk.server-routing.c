@@ -2686,8 +2686,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
       }
       for (guint link = 0; link < G_N_ELEMENTS(topology); link++) {
          guint src = topology[link][0], dst = topology[link][1];
+         /* Preserve the stereo TX->playback topology even when legacy
+          * audio.sink=none hides the retired rig-owned device block.
+          * Inactive routes must survive until an independent sound sink
+          * is configured; dropping the edges loses saved L/R wiring. */
          if ((src == SB_CAPTURE && !g_str_has_prefix(rig_capture,"src.")) ||
-             (dst == SB_PLAYBACK && !g_str_has_prefix(rig_playback,"sink.")) || (src == SB_RX_HQ && dst == SB_TX_HQ && (!rig->has_rx || !rig->has_tx))) {
+             (src == SB_RX_HQ && dst == SB_TX_HQ && (!rig->has_rx || !rig->has_tx))) {
             continue;
          }
          if (audio_link_on(&state, src, dst)) {
