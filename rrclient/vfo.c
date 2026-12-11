@@ -228,11 +228,10 @@ bool vfo_set_dict(const char *vfo, dict *d) {
 
    // The VFO this dict applies to: explicit arg wins, then the id in the
    // dict itself (cat.state.vfo), else the active VFO.
-   char vfo_id = (vfo && vfo[0]) ? vfo_state_check_id(vfo) : 0;
-
-   if (!vfo_id) {
-      vfo_id = vfo_state_check_id(dict_get(d, "cat.state.vfo", NULL));
-   }
+   const char *message_vfo = dict_get(d, "cat.state.vfo", dict_get(d, "cat.vfo", NULL));
+   char vfo_id = vfo && vfo[0] ? vfo_state_check_id(vfo)
+                  : message_vfo && *message_vfo ? vfo_state_check_id(message_vfo)
+                                                : vfo_state_get_active();
    char vfo_str[2] = {vfo_id, 0};
    //   Log(LOG_CRAZY, "vfo", "vfo_set_dict: VFO %c", vfo_id);
 
