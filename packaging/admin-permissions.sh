@@ -21,6 +21,10 @@ for tree in "$data/sql" "$data/help" "$data/tools"; do
     find "$tree" -type f -exec setfacl -b {} +
     find "$tree" -type f -exec chmod u+rw,go+r,go-w {} +
 done
+# Help documents are data too; never retain executable bits inherited from stale ACL masks.
+if [ -d "$data/help" ] && [ ! -L "$data/help" ]; then
+    find "$data/help" -type f -exec chmod a-x {} +
+fi
 # SQL is data, not executable code.
 if [ -d "$data/sql" ] && [ ! -L "$data/sql" ]; then
     find "$data/sql" -maxdepth 1 -type f -name 'sqlite.*.sql' -exec chmod 0644 {} +
