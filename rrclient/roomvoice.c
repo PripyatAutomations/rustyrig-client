@@ -37,13 +37,15 @@ typedef struct {
    rrconn_t *server;
    char room[128], codec[5];
    unsigned stream, sequence, bandwidth_kbps, speakers;
+   unsigned sample_rate;
    void *encoder;
    rr_roomvoice_rx rx[129]; /* 1-based server-assigned speaker IDs. */
-   int16_t input[320];
+   int16_t input[960];
    unsigned input_used;
 } rr_client_roomvoice;
 static rr_client_roomvoice voice;
 static volatile gint roomvoice_capture_armed, roomvoice_pending;
+static volatile gint roomvoice_hq_capture_armed;
 static volatile gint roomvoice_local_muted;
 
 static bool roomvoice_load_opus(void) {
@@ -108,9 +110,16 @@ static void roomvoice_decoder_clear(void) {
 }
 static void roomvoice_microphone(bool active) {
    bool capturing = active && !g_atomic_int_get(&roomvoice_local_muted);
-   g_atomic_int_set(&roomvoice_capture_armed, capturing ? 1 : 0);
-   /* This is a separate capture demand; no call to any radio PTT setter. */
-   event_emit("client.audio.roomvoice.changed", NULL, capturing ? "on" : "off");
+   bool hq = capturing && voice.sample_rate == 48000;
+   g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
+   g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
+   /* Keep HQ and narrow capture requests distinct from all rig TX/PTT. */
+   event_emit("client.audio.roomvoice.changed", NULL,
+              capturing && !hq ? "on" : "off");
+   event_emit("client.audio.roomvoice.hq.changed", NULL, hq ? "on" : "off");
+}
+bool rrclient_roomvoice_hq_capture_needed(void) {
+   return g_atomic_int_get(&roomvoice_hq_capture_armed) != 0;
 }
 bool rrclient_roomvoice_local_muted(void) {
    return g_atomic_int_get(&roomvoice_local_muted) != 0;
@@ -176,6 +185,11 @@ static void roomvoice_status(const char *event, const char *payload,
    const char *codec = dict_get(d, "roomvoice.codec", "");
    unsigned stream = dict_get_uint(d, "roomvoice.stream", 0);
    unsigned bandwidth_kbps = dict_get_uint(d, "roomvoice.bandwidth-kbps", 128);
+   unsigned rate = dict_get_uint(d, "roomvoice.sample-rate", 16000);
+   if (rate != 16000 && rate != 48000) {
+      dict_free(d);
+      return; /* Unknown format: don't key the microphone. */
+   }
    if (!room[0] || stream < 128 || stream >= 160) {
       dict_free(d);
       return;
@@ -190,6 +204,7 @@ static void roomvoice_status(const char *event, const char *payload,
       voice.server = sender;
       voice.stream = stream;
       voice.bandwidth_kbps = bandwidth_kbps;
+      voice.sample_rate = rate;
       voice.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
       g_strlcpy(voice.room, room, sizeof(voice.room));
       g_strlcpy(voice.codec, codec, sizeof(voice.codec));
@@ -201,6 +216,7 @@ static void roomvoice_status(const char *event, const char *payload,
          voice.joined = false;
          voice.keyed = false;
          voice.codec[0] = '\0';
+         voice.sample_rate = 0;
          voice.speakers = 0;
          voice.server = NULL;
       } else if (!strcmp(cmd, "changed")) {
@@ -208,6 +224,7 @@ static void roomvoice_status(const char *event, const char *payload,
          roomvoice_decoder_clear();
          voice.keyed = false;
          g_strlcpy(voice.codec, codec, sizeof(voice.codec));
+         voice.sample_rate = rate;
          voice.bandwidth_kbps = bandwidth_kbps;
          voice.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
       } else if (!strcmp(cmd, "speaker-left")) {
@@ -216,10 +233,18 @@ static void roomvoice_status(const char *event, const char *payload,
       } else if (!strcmp(cmd, "status")) {
          voice.bandwidth_kbps = bandwidth_kbps;
          voice.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
+         if (voice.sample_rate != rate) {
+            roomvoice_encoder_clear();
+            roomvoice_decoder_clear();
+            voice.sample_rate = rate;
+            voice.keyed = false;
+         }
          voice.keyed = dict_get_bool(d, "roomvoice.talk", false) && !strcmp(voice.codec, "opus");
          if (voice.encoder && opus.ctl) {
             unsigned budget = voice.bandwidth_kbps ? voice.bandwidth_kbps : 128;
-            opus.ctl(voice.encoder, 4002, (int)MIN(64000u, budget * 700u));
+            opus.ctl(voice.encoder, 4002,
+                     (int)MIN(voice.sample_rate == 48000 ? 96000u : 64000u,
+                              budget * 700u));
          }
       }
    }
@@ -232,6 +257,7 @@ static void roomvoice_status(const char *event, const char *payload,
    status.joined = voice.joined;
    status.keyed = voice.keyed;
    status.speakers = voice.speakers;
+   status.sample_rate = voice.sample_rate;
    g_mutex_unlock(&voice.mutex);
    if (was_keyed != now_keyed) {
       roomvoice_microphone(now_keyed);
@@ -273,7 +299,9 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
       rr_roomvoice_rx *rx = &voice.rx[speaker];
       if (!rx->decoder) {
          int error = 0;
-         rx->decoder = opus.create_decoder(16000, 1, &error);
+         rx->decoder = opus.create_decoder(voice.sample_rate ?
+                                            (int)voice.sample_rate : 16000,
+                                            1, &error);
          if (error || !rx->decoder) {
             rx->decoder = NULL;
          }
@@ -288,7 +316,10 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    g_mutex_unlock(&voice.mutex);
    if (frames > 0 && source[0]) {
       if (!started) {
-         started = audio_local_rx_start(source);
+         const rr_pcm_stream_format_t format = {
+            voice.sample_rate ? voice.sample_rate : 16000, 1, RR_PCM_S16LE
+         };
+         started = audio_local_rx_start_format(source, &format);
          if (started) {
             g_mutex_lock(&voice.mutex);
             if (voice.joined && voice.server == sender &&
