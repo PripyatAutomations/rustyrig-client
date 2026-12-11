@@ -588,8 +588,7 @@ void gtk_identity_first_run(void) {
             continue;
          }
          char *candidate = g_build_filename(keydir, entry, NULL);
-         struct stat st;
-         any = lstat(candidate, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 0077);
+         any = rr_secure_file_private(candidate);
          g_free(candidate);
 
          if (any) {
