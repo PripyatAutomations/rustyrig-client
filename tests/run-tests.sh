@@ -92,9 +92,14 @@ run_dir() {
           echo "SKIP (--skip-codecs): $t"; continue ;;
       esac
     fi
-    if [[ ${RR_SKIP_GTK_TESTS:-0} == 1 && "$t" == */test_gtk_*.sh ]]; then
-      echo "SKIP (RR_SKIP_GTK_TESTS=1): $t"
-      continue
+    # GTK fixtures do not all use the test_gtk_* naming convention.
+    # CI may suspend them without suppressing headless regressions.
+    if [[ ${RR_SKIP_GTK_TESTS:-0} == 1 ]]; then
+      case "$t" in
+        */test_gtk_*.sh|*/test_mode_box.sh|*/test_server_picker.sh|*/test_userlist_vfo.sh|*/test_userlist_width.sh)
+          echo "SKIP (RR_SKIP_GTK_TESTS=1): $t"
+          continue ;;
+      esac
     fi
     echo "--- test: $t ---"
     if run_test bash "$t"; then :; else total=$((total+1)); fi
