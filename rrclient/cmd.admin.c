@@ -228,10 +228,33 @@ bool cmd_mode(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
    const char *room = rrclient_active_room();
 
-   if (!connection || connection->is_ws) {
-      ui_print(ui_active_window_name(), "/mode is only available on IRC connections");
-
+   if (!connection) {
       return false;
+   }
+   if (connection->is_ws) {
+      int start = argc > 1 && (args[1][0] == '#' || args[1][0] == '&') ? 2 : 1;
+      const char *target = start == 2 ? args[1] : room;
+      if (!target || (*target != '#' && *target != '&') || argc > start + 2) {
+         ui_print(ui_active_window_name(), "Usage: /mode #room [+m|-m|+v USER|-v USER|+o USER|-o USER]");
+         return false;
+      }
+      char data[160] = "";
+      if (argc > start) {
+         snprintf(data, sizeof(data), "%s%s%s", args[start],
+                  argc > start + 1 ? " " : "",
+                  argc > start + 1 ? args[start + 1] : "");
+      }
+      dict *request = dict_new();
+      if (!request) {
+         return false;
+      }
+      dict_add(request, "msg.type", "talk");
+      dict_add(request, "talk.cmd", "mode");
+      dict_add(request, "talk.target", target);
+      dict_add(request, "talk.data", data);
+      bool sent = ws_send_dict(NULL, connection, request, WEBSOCKET_OP_TEXT);
+      dict_free(request);
+      return sent;
    }
    int first_mode = 1;
 
