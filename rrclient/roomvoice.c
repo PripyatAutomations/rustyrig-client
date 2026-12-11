@@ -83,19 +83,25 @@ static void roomvoice_encoder_clear(void) {
    voice.input_used = 0;
    voice.sequence = 0;
 }
+static void roomvoice_speaker_clear(unsigned speaker) {
+   if (!speaker || speaker > RR_ROOM_VOICE_SPEAKER_MAX) {
+      return;
+   }
+   rr_roomvoice_rx *rx = &voice.rx[speaker];
+   if (rx->decoder && opus.destroy_decoder) {
+      opus.destroy_decoder(rx->decoder);
+   }
+   rx->decoder = NULL;
+   if (rx->started) {
+      char name[48];
+      g_snprintf(name, sizeof(name), "roomvoice.%u.%u", voice.stream, speaker);
+      audio_local_rx_stop(name);
+      rx->started = false;
+   }
+}
 static void roomvoice_decoder_clear(void) {
-   for (unsigned speaker = 1; speaker <= 128; ++speaker) {
-      rr_roomvoice_rx *rx = &voice.rx[speaker];
-      if (rx->decoder && opus.destroy_decoder) {
-         opus.destroy_decoder(rx->decoder);
-      }
-      rx->decoder = NULL;
-      if (rx->started) {
-         char name[48];
-         g_snprintf(name, sizeof(name), "roomvoice.%u.%u", voice.stream, speaker);
-         audio_local_rx_stop(name);
-         rx->started = false;
-      }
+   for (unsigned speaker = 1; speaker <= RR_ROOM_VOICE_SPEAKER_MAX; ++speaker) {
+      roomvoice_speaker_clear(speaker);
    }
 }
 static void roomvoice_microphone(bool active) {
@@ -147,6 +153,8 @@ static void roomvoice_status(const char *event, const char *payload,
          voice.keyed = false;
          g_strlcpy(voice.codec, codec, sizeof(voice.codec));
          voice.bandwidth_kbps = bandwidth_kbps;
+      } else if (!strcmp(cmd, "speaker-left")) {
+         roomvoice_speaker_clear(dict_get_uint(d, "roomvoice.speaker", 0));
       } else if (!strcmp(cmd, "status")) {
          voice.bandwidth_kbps = bandwidth_kbps;
          voice.keyed = dict_get_bool(d, "roomvoice.talk", false) && !strcmp(voice.codec, "opus");
