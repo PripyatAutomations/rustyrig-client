@@ -235,7 +235,7 @@ bool cmd_mode(int argc, char **args) {
       int start = argc > 1 && (args[1][0] == '#' || args[1][0] == '&') ? 2 : 1;
       const char *target = start == 2 ? args[1] : room;
       if (!target || (*target != '#' && *target != '&') || argc > start + 2) {
-         ui_print(ui_active_window_name(), "Usage: /mode #room [+m|-m|+H|-H|+v USER|-v USER|+o USER|-o USER|+b REGEX|-b REGEX]");
+         ui_print(ui_active_window_name(), "Usage: /mode #room [+m|-m|+H|-H|+v USER|-v USER|+o USER|-o USER|+b REGEX|-b REGEX|+i|-i|+s|-s]");
          return false;
       }
       char data[160] = "";
