@@ -315,14 +315,21 @@ static void roomvoice_closed(const char *event, const char *payload,
       return;
    }
    was_keyed = voice.keyed;
+   rr_roomvoice_status_ui_t status = {0};
+   const char *profile = voice.server ? rrclient_connection_name(voice.server) : NULL;
+   g_strlcpy(status.profile, profile ? profile : "", sizeof(status.profile));
+   g_strlcpy(status.room, voice.room, sizeof(status.room));
    roomvoice_encoder_clear();
    roomvoice_decoder_clear();
    voice.joined = voice.keyed = false;
+   voice.speakers = 0;
    voice.server = NULL;
    g_mutex_unlock(&voice.mutex);
-   if (was_keyed) {
-      roomvoice_microphone(false);
-   }
+   if (was_keyed) roomvoice_microphone(false);
+   event_emit_message(&(rr_event_message_t){
+      .name = RR_ROOMVOICE_STATUS_UI_EVENT, .sender = "roomvoice",
+      .payload = &status, .length = sizeof(status)
+   });
 }
 /* PART can precede an owner-side mesh cleanup notification. Stop local
  * microphone capture immediately rather than waiting for a round trip. */
