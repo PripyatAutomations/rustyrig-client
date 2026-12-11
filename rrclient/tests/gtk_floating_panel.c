@@ -292,6 +292,34 @@ int main(int argc, char **argv) {
    auto_fit->resizing = FALSE;
    rr_floating_panel_destroy(auto_fit);
 
+   /* Graph-like panels fill the titlebar's natural width while shrinkwrapped
+    * and expand their canvas when resized; shrinking back must not strand a
+    * narrow chart with a blank right-hand strip. */
+   RRFloatPanel *graph = rr_floating_panel_new(GTK_OVERLAY(overlay), GTK_NOTEBOOK(tabs),
+                                              "meter-width-test", "CPU / RAM");
+   GtkWidget *graph_canvas = gtk_drawing_area_new();
+   gtk_widget_set_size_request(graph_canvas, 64, 118);
+   gtk_widget_set_hexpand(graph_canvas, TRUE);
+   gtk_widget_set_halign(graph_canvas, GTK_ALIGN_FILL);
+   gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(graph)),
+                      graph_canvas, TRUE, TRUE, 0);
+   rr_floating_panel_set_auto_fit(graph);
+   rr_floating_panel_set_content_fill_width(graph, TRUE);
+   rr_floating_panel_show(graph);
+   drain_events();
+   gint first_chart_width = gtk_widget_get_allocated_width(graph_canvas);
+   g_assert_cmpint(first_chart_width, >=, 64);
+   g_assert_true(gtk_widget_get_halign(graph->scale_wrapper) == GTK_ALIGN_FILL);
+   rr_floating_panel_set_dimensions(graph, 420, 260);
+   drain_events();
+   g_assert_cmpint(gtk_widget_get_allocated_width(graph_canvas), >, first_chart_width);
+   g_assert_true(gtk_widget_get_halign(graph->body) == GTK_ALIGN_FILL);
+   rr_floating_panel_set_auto_fit(graph);
+   drain_events();
+   g_assert_true(gtk_widget_get_halign(graph->scale_wrapper) == GTK_ALIGN_FILL);
+   g_assert_true(gtk_widget_get_halign(graph->body) == GTK_ALIGN_FILL);
+   rr_floating_panel_destroy(graph);
+
    /* Roll-up hides the complete body and releases its height request.
     * Roll-down restores the expanded dimensions. */
    gtk_widget_set_size_request(first_frame, 300, 260);
