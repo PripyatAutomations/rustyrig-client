@@ -699,6 +699,7 @@ static void audio_modems_clear(void) {
    (RR_AUDIO_ROUTE_MAX_RIGS * RR_AUDIO_ROUTE_RIG_BLOCKS + RR_SERVER_AUDIO_MODEMS_MAX * 4u + RR_AUDIO_ROUTE_MAX_SINKS + RR_AUDIO_ROUTE_MAX_CAPTURES +           \
     RR_AUDIO_ROUTE_MAX_TRUNKS * 2u + RR_AUDIO_ROUTE_MAX_TONES)
 static bool audio_selected_nodes[AUDIO_SELECTION_CAPACITY];
+static gboolean audio_keyboard_move_mode;
 static GHashTable *server_wire_highlights;
 static void server_auto_highlight_changed(GtkToggleButton *, gpointer);
 static GtkWidget *server_auto_highlight_check;
@@ -7965,6 +7966,68 @@ static gboolean audio_canvas_tooltip(GtkWidget *widget, gint px, gint py, gboole
    server_audio_view_clear(&graph);
    return found;
 }
+/* Keyboard movement uses the same layout-only draft setters as alignment.
+ * Nothing here touches live audio wiring or bypasses Apply permissions. */
+static gboolean audio_keyboard_navigation(GdkEventKey *event) {
+   rrui_gtk_patch_navigation_t nav = rrui_gtk_patch_navigation(event);
+   if (!nav.toggle_move && !nav.dx && !nav.dy) return FALSE;
+   gboolean has_selection = FALSE;
+   for (guint i = 0; i < G_N_ELEMENTS(audio_selected_nodes); i++) {
+      if (audio_selected_nodes[i]) {
+         has_selection = TRUE;
+         break;
+      }
+   }
+   if (nav.toggle_move) {
+      if (!has_selection || !audio_editable) {
+         audio_keyboard_move_mode = FALSE;
+         return FALSE;
+      }
+      audio_keyboard_move_mode = !audio_keyboard_move_mode;
+      if (audio_status) audio_status_set(audio_keyboard_move_mode ?
+         "MOVE: arrows/numpad nudge selected blocks; Enter finishes, Escape cancels." :
+         "Keyboard move finished; arrow keys pan the canvas.");
+      return TRUE;
+   }
+   if (!has_selection || !audio_keyboard_move_mode || !audio_editable) {
+      if (!GTK_IS_SCROLLED_WINDOW(audio_scroller)) return FALSE;
+      GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      const double step = 36.;
+      gtk_adjustment_set_value(h, CLAMP(gtk_adjustment_get_value(h) + nav.dx * step,
+                                      gtk_adjustment_get_lower(h),
+                                      MAX(gtk_adjustment_get_lower(h),
+                                          gtk_adjustment_get_upper(h) - gtk_adjustment_get_page_size(h))));
+      gtk_adjustment_set_value(v, CLAMP(gtk_adjustment_get_value(v) + nav.dy * step,
+                                      gtk_adjustment_get_lower(v),
+                                      MAX(gtk_adjustment_get_lower(v),
+                                          gtk_adjustment_get_upper(v) - gtk_adjustment_get_page_size(v))));
+      return TRUE;
+   }
+   if (!audio_loaded || !audio_document || !audio_rigs) return TRUE;
+   server_audio_view_t view;
+   server_audio_view_build(&view);
+   gboolean changed = FALSE;
+   const double step = (event->state & GDK_SHIFT_MASK) ? 1. :
+                       (server_rackbay_view || audio_snap_enabled) ? 20. : 8.;
+   for (guint i = 0; i < MIN(view.count, G_N_ELEMENTS(audio_selected_nodes)); i++) {
+      if (!audio_selected_nodes[i] || view.nodes[i].hidden || !view.ids[i]) continue;
+      const double x = MAX(0., view.nodes[i].x + nav.dx * step);
+      const double y = MAX(0., view.nodes[i].y + nav.dy * step);
+      if (x == view.nodes[i].x && y == view.nodes[i].y) continue;
+      audio_arrange_set_position(i, x, y);
+      changed = TRUE;
+   }
+   server_audio_view_clear(&view);
+   if (changed) {
+      srvgpio_flush_positions();
+      audio_history_capture();
+      audio_size_canvas();
+      gtk_widget_queue_draw(audio_canvas);
+   }
+   return TRUE;
+}
+
 static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, gpointer user) {
    (void)widget;
    (void)user;
@@ -8024,6 +8087,7 @@ static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, g
          }
       }
    } else if (shortcut == RRUI_GTK_PATCH_KEY_CANCEL) {
+      audio_keyboard_move_mode = FALSE;
       g_clear_pointer(&audio_group_controller,rrui_patch_group_free);
       audio_drag_node = -1;
       audio_wire_armed = FALSE;
@@ -8063,6 +8127,7 @@ static void srvrouting_hotkeys_register(void) {
 }
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
+   if (audio_keyboard_navigation(event)) return TRUE;
    return gtk_hotkey_dispatch_canvas(widget,event);
 }
 
