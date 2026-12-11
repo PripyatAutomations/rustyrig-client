@@ -26,7 +26,7 @@ static roomvoice_opus_api opus;
 
 typedef struct {
    GMutex mutex;
-   bool initialized, joined, keyed;
+   bool initialized, joined, keyed, rx_started;
    rrconn_t *server;
    char room[128], codec[5], source[40];
    unsigned stream, sequence;
@@ -112,6 +112,7 @@ static void roomvoice_status(const char *event, const char *payload,
       roomvoice_encoder_clear();
       roomvoice_decoder_clear();
       voice.joined = true;
+      voice.rx_started = false;
       voice.server = sender;
       voice.stream = stream;
       g_strlcpy(voice.room, room, sizeof(voice.room));
@@ -126,6 +127,7 @@ static void roomvoice_status(const char *event, const char *payload,
          roomvoice_decoder_clear();
          voice.joined = false;
          voice.keyed = false;
+         voice.rx_started = false;
          voice.codec[0] = '\0';
          voice.server = NULL;
       } else if (!strcmp(cmd, "changed")) {
@@ -159,6 +161,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    }
    int16_t decoded[960];
    int frames = -1;
+   bool source_started = false;
    char source[40];
    g_mutex_lock(&voice.mutex);
    if (voice.joined && voice.server == sender && voice.stream == frame.hdr.stream &&
@@ -176,9 +179,22 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
       }
    }
    g_strlcpy(source, voice.source, sizeof(source));
+   source_started = voice.rx_started;
    g_mutex_unlock(&voice.mutex);
-   if (frames > 0 && source[0] && audio_local_rx_start(source)) {
-      audio_local_rx_push(source, decoded, (size_t)frames);
+   if (frames > 0 && source[0]) {
+      if (!source_started) {
+         source_started = audio_local_rx_start(source);
+         if (source_started) {
+            g_mutex_lock(&voice.mutex);
+            if (!strcmp(source, voice.source)) {
+               voice.rx_started = true;
+            }
+            g_mutex_unlock(&voice.mutex);
+         }
+      }
+      if (source_started) {
+         audio_local_rx_push(source, decoded, (size_t)frames);
+      }
    }
 }
 static void roomvoice_closed(const char *event, const char *payload,
@@ -197,7 +213,7 @@ static void roomvoice_closed(const char *event, const char *payload,
    g_strlcpy(source, voice.source, sizeof(source));
    roomvoice_encoder_clear();
    roomvoice_decoder_clear();
-   voice.joined = voice.keyed = false;
+   voice.joined = voice.keyed = voice.rx_started = false;
    voice.server = NULL;
    voice.source[0] = '\0';
    g_mutex_unlock(&voice.mutex);
