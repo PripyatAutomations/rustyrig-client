@@ -321,7 +321,8 @@ endif
 endif
 GTK_LDFLAGS := $(shell pkg-config --libs gtk+-3.0 sqlite3) ${VTE_LIBS} $(RRCLIENT_UI_LIBS) $(GTK_RENDERER_LIBS) -lm
 ifeq ($(OS),WIN64)
-GTK_LDFLAGS += -ldwmapi
+GTK_LDFLAGS += -ldwmapi -ladvapi32
+LDFLAGS_RRCLI += -ladvapi32
 endif
 ifeq (${USE_GSTREAMER},true)
 GTK_CFLAGS += $(shell pkg-config --cflags gstreamer-1.0 gstreamer-pbutils-1.0) -DRR_HAVE_GSTREAMER=1
