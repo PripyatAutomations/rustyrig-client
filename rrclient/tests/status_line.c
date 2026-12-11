@@ -279,22 +279,21 @@ int main(void) {
    assert(columns == (unsigned)tui_cols() - 1);
    free(screen);
 
+   /* The terminal backend owns raw mouse/cursor cleanup now.
+    * Verify the TUI invokes its backend exactly once, including on repeated
+    * shutdown, without asserting on obsolete ncurses-independent escape codes. */
+   extern unsigned rrclient_test_renderer_shutdowns(void);
    capture_reset(output);
    tui_fini();
    screen = capture_read(output);
-   assert(strstr(screen, "\033[0m"));
-   assert(strstr(screen, "\033[?25h"));
-   assert(strstr(screen, "\033[?1000l"));
-   assert(strstr(screen, "\033[?1006l"));
-   assert(strstr(screen, "\033[?2004l"));
-   assert(strstr(screen, "\033[r"));
-   assert(strstr(screen, "\033[999;1H\033[2K\r\n"));
+   assert(rrclient_test_renderer_shutdowns() == 1);
    free(screen);
 
    capture_reset(output);
    tui_fini();
    screen = capture_read(output);
-   assert(!*screen); // shutdown is safe when cleanup and atexit both invoke it
+   assert(rrclient_test_renderer_shutdowns() == 1);
+   assert(!*screen);
    free(screen);
 
    fflush(stdout);
