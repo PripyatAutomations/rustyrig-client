@@ -46,7 +46,7 @@ static void rr_list_zebra_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell,
    }
 }
 
-enum { NAME, PATH, DIRECTORY, SIZE, READABLE, WRITABLE, LOADED, COLS };
+enum { NAME, PATH, DIRECTORY, FILE_COL_SIZE, READABLE, WRITABLE, LOADED, COLS };
 static struct {
    GtkWidget *window, *tree, *server, *status;
    GtkTreeStore *store;
@@ -66,7 +66,7 @@ static void size_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTreeM
    guint64 bytes = 0;
    gboolean directory = FALSE;
    char *path = NULL;
-   gtk_tree_model_get(model, iter, SIZE, &bytes, DIRECTORY, &directory, PATH, &path, -1);
+   gtk_tree_model_get(model, iter, FILE_COL_SIZE, &bytes, DIRECTORY, &directory, PATH, &path, -1);
    char size[48] = "";
 
    if (path && *path && !directory) {
@@ -248,7 +248,7 @@ static char *selection(gboolean *directory, gboolean *readable, gboolean *writab
    char *path = NULL;
 
    if (gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser.tree)), &model, &iter)) {
-      gtk_tree_model_get(model, &iter, PATH, &path, DIRECTORY, directory, READABLE, readable, WRITABLE, writable, SIZE, size, -1);
+      gtk_tree_model_get(model, &iter, PATH, &path, DIRECTORY, directory, READABLE, readable, WRITABLE, writable, FILE_COL_SIZE, size, -1);
    }
 
    return path;
@@ -648,7 +648,7 @@ static void row(const char *event, const char *text, rrconn_t *c, void *data) {
          g_free(base);
          gboolean directory = !strcmp(dict_get(d, "file.kind", ""), "directory");
          gtk_tree_store_append(browser.store, &child, &parent);
-         gtk_tree_store_set(browser.store, &child, NAME, name, PATH, full, DIRECTORY, directory, SIZE, dict_get_ullong(d, "file.size", 0), READABLE,
+         gtk_tree_store_set(browser.store, &child, NAME, name, PATH, full, DIRECTORY, directory, FILE_COL_SIZE, dict_get_ullong(d, "file.size", 0), READABLE,
                             dict_get_bool(d, "file.readable", false), WRITABLE, dict_get_bool(d, "file.writable", false), -1);
          remove_placeholders(&parent);
 
@@ -957,13 +957,13 @@ static void open_browser(const char *event, const char *text, rrconn_t *c, void 
          gtk_tree_view_column_new_with_attributes(labels[col], cell, col == READABLE || col == WRITABLE ? "active" : "text", col, NULL);
       g_object_set_data(G_OBJECT(column), "rr-zebra-view", browser.tree);
 
-      gtk_tree_view_column_set_cell_data_func(column, cell, col == SIZE ? size_cell : rr_list_zebra_cell, NULL, NULL);
+      gtk_tree_view_column_set_cell_data_func(column, cell, col == FILE_COL_SIZE ? size_cell : rr_list_zebra_cell, NULL, NULL);
       gtk_tree_view_column_set_resizable(column, TRUE);
 
       if (col == NAME) {
          gtk_tree_view_column_set_expand(column, TRUE);
          gtk_tree_view_column_set_min_width(column, 260);
-      } else if (col == SIZE) {
+      } else if (col == FILE_COL_SIZE) {
          gtk_tree_view_column_set_sizing(column, GTK_TREE_VIEW_COLUMN_FIXED);
          gtk_tree_view_column_set_fixed_width(column, 95);
          g_object_set(cell, "xalign", 1.0f, NULL);
