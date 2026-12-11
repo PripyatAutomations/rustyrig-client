@@ -8,6 +8,13 @@
 #include "rrclient/gtk/gtk.chat.links.c"
 #include "rrclient/gtk/gtk.chat.highlight.c"
 /* Standalone chat/formatting fixture: no real WS, local SDR, or RF stream. */
+static bool test_roomvoice_muted = true;
+bool rrclient_roomvoice_local_muted(void) {
+   return test_roomvoice_muted;
+}
+void rrclient_roomvoice_set_local_mute(bool muted) {
+   test_roomvoice_muted = muted;
+}
 char session_token[HTTP_TOKEN_LEN + 1] = "test-session";
 /* RF widgets and graph utility requests are outside this chat fixture.
  * Keep the actual GTK chat, routing, roster and formatting paths. */
