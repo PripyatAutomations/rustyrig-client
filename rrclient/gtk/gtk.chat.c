@@ -2912,11 +2912,13 @@ static void gtk_roomvoice_pressed(GtkButton *button, gpointer unused) {
    if (!room || !*room) {
       return;
    }
-   char *join = g_strdup_printf("/roomvoice join %s", room);
+   if (!GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "rr-roomvoice-listening"))) {
+      char *join = g_strdup_printf("/roomvoice join %s", room);
+      parse_chat_input_real(join);
+      g_free(join);
+   }
    char *on = g_strdup_printf("/roomvoice on %s", room);
-   parse_chat_input_real(join);
    parse_chat_input_real(on);
-   g_free(join);
    g_free(on);
 }
 static void gtk_roomvoice_released(GtkButton *button, gpointer unused) {
@@ -4117,6 +4119,8 @@ static void gtk_roomvoice_status(const rr_event_message_t *message, void *unused
             : "Join room voice to listen without transmitting");
       }
       GtkWidget *button = tab->voice_button;
+      g_object_set_data(G_OBJECT(button), "rr-roomvoice-listening",
+                        GINT_TO_POINTER(status->joined));
       char label[32];
       if (status->keyed) {
          g_strlcpy(label, "🎙 ON", sizeof(label));
