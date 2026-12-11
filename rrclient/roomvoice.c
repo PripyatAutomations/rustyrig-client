@@ -20,6 +20,7 @@ typedef struct {
    void (*destroy_encoder)(void *);
    void (*destroy_decoder)(void *);
    int (*encode)(void *, const int16_t *, int, unsigned char *, int);
+   int (*ctl)(void *, int, ...);
    int (*decode)(void *, const unsigned char *, int, int16_t *, int, int);
 } roomvoice_opus_api;
 static roomvoice_opus_api opus;
@@ -29,7 +30,7 @@ typedef struct {
    bool initialized, joined, keyed, rx_started;
    rrconn_t *server;
    char room[128], codec[5], source[40];
-   unsigned stream, sequence;
+   unsigned stream, sequence, bandwidth_kbps;
    void *encoder, *decoder;
    int16_t input[320];
    unsigned input_used;
@@ -55,6 +56,7 @@ static bool roomvoice_load_opus(void) {
    OPUS_SYMBOL(destroy_encoder, "opus_encoder_destroy");
    OPUS_SYMBOL(destroy_decoder, "opus_decoder_destroy");
    OPUS_SYMBOL(encode, "opus_encode");
+   OPUS_SYMBOL(ctl, "opus_encoder_ctl");
    OPUS_SYMBOL(decode, "opus_decode");
 #undef OPUS_SYMBOL
    opus.module = module;
@@ -96,6 +98,7 @@ static void roomvoice_status(const char *event, const char *payload,
    const char *cmd = dict_get(d, "roomvoice.cmd", "");
    const char *codec = dict_get(d, "roomvoice.codec", "");
    unsigned stream = dict_get_uint(d, "roomvoice.stream", 0);
+   unsigned bandwidth_kbps = dict_get_uint(d, "roomvoice.bandwidth-kbps", 128);
    if (!room[0] || stream < 128 || stream >= 160) {
       dict_free(d);
       return;
@@ -115,6 +118,7 @@ static void roomvoice_status(const char *event, const char *payload,
       voice.rx_started = false;
       voice.server = sender;
       voice.stream = stream;
+      voice.bandwidth_kbps = bandwidth_kbps;
       g_strlcpy(voice.room, room, sizeof(voice.room));
       g_snprintf(voice.source, sizeof(voice.source), "roomvoice.%u", stream);
       g_strlcpy(voice.codec, codec, sizeof(voice.codec));
@@ -135,7 +139,9 @@ static void roomvoice_status(const char *event, const char *payload,
          roomvoice_decoder_clear();
          voice.keyed = false;
          g_strlcpy(voice.codec, codec, sizeof(voice.codec));
+         voice.bandwidth_kbps = bandwidth_kbps;
       } else if (!strcmp(cmd, "status")) {
+         voice.bandwidth_kbps = bandwidth_kbps;
          voice.keyed = dict_get_bool(d, "roomvoice.talk", false) && !strcmp(voice.codec, "opus");
       }
    }
@@ -252,6 +258,11 @@ void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
             g_mutex_unlock(&voice.mutex);
             return;
          }
+         /* Opus 16 kHz mono can use all appropriate room bandwidth without
+          * allocating the whole transport ceiling to one encoder. */
+         unsigned budget = voice.bandwidth_kbps ? voice.bandwidth_kbps : 128;
+         int bitrate = (int)MIN(64000u, budget * 700u);
+         opus.ctl(voice.encoder, 4002, bitrate); /* OPUS_SET_BITRATE_REQUEST */
       }
       size_t count = MIN(remaining, (size_t)(320 - voice.input_used));
       memcpy(voice.input + voice.input_used, samples, count * sizeof(*samples));
