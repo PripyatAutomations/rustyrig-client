@@ -512,6 +512,15 @@ int main(int argc, char **argv) {
    g_strlcpy(manual.password, "test-secret", sizeof(manual.password));
    assert(receiver_directory_add_manual(&manual));
    const receiver_directory_entry_t *added = receiver_directory_find_url(manual.url);
+   if (!added || !receiver_directory_entry_accessible(added)) {
+      g_printerr("Manual receiver unexpectedly inaccessible: exists=%d driver=%s ext_api=%d "
+                 "manual=%d deleted=%d offline=%d flagged=%d state=%s\\n",
+                 added != NULL, added && added->driver ? added->driver : "(null)",
+                 added ? added->ext_api : -1, added ? added->manual : 0,
+                 added ? added->deleted : 0, added ? added->offline : 0,
+                 added ? added->flagged : 0,
+                 added && added->local_state ? added->local_state : "(null)");
+   }
    assert(added && receiver_directory_entry_accessible(added));
    assert(!strcmp(added->name, "Manual test Kiwi"));
    assert(added->manual && !added->favorite);
