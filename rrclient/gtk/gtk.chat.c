@@ -125,6 +125,7 @@ typedef struct {
    GtkWidget *view;
    GtkWidget *entry;
    GtkWidget *voice_button;
+   GtkWidget *voice_listen;
 } GtkRoomTab;
 
 static GHashTable *room_tabs = NULL;
@@ -2894,6 +2895,17 @@ static void rr_wrapping_chat_view_init(RRWrappingChatView *self) {
 
 /* Room PTT has no relationship to VFO/CAT PTT. Press to speak, release
  * to stop. Send JOIN before PTT on first use on this chat tab. */
+static void gtk_roomvoice_listen(GtkButton *button, gpointer unused) {
+   (void)unused;
+   const char *room = g_object_get_data(G_OBJECT(button), "rr-roomvoice-room");
+   if (!room || !*room) {
+      return;
+   }
+   bool listening = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "rr-roomvoice-listening")) != 0;
+   char *command = g_strdup_printf("/roomvoice %s %s", listening ? "leave" : "join", room);
+   parse_chat_input_real(command);
+   g_free(command);
+}
 static void gtk_roomvoice_pressed(GtkButton *button, gpointer unused) {
    (void)unused;
    const char *room = g_object_get_data(G_OBJECT(button), "rr-roomvoice-room");
@@ -3061,6 +3073,12 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
       g_object_set_data_full(G_OBJECT(voice), "rr-roomvoice-room", g_strdup(room), g_free);
       g_object_set_data(G_OBJECT(chat_box), "rr-roomvoice-button", voice);
       gtk_box_pack_end(GTK_BOX(composer), voice, FALSE, FALSE, 0);
+      GtkWidget *listen = gtk_button_new_with_label("🔊");
+      gtk_widget_set_tooltip_text(listen, "Join room voice to listen without opening your microphone");
+      g_object_set_data_full(G_OBJECT(listen), "rr-roomvoice-room", g_strdup(room), g_free);
+      g_object_set_data(G_OBJECT(chat_box), "rr-roomvoice-listen", listen);
+      gtk_box_pack_end(GTK_BOX(composer), listen, FALSE, FALSE, 0);
+      g_signal_connect(listen, "clicked", G_CALLBACK(gtk_roomvoice_listen), NULL);
       g_signal_connect(voice, "pressed", G_CALLBACK(gtk_roomvoice_pressed), NULL);
       g_signal_connect(voice, "released", G_CALLBACK(gtk_roomvoice_released), NULL);
    }
@@ -3190,6 +3208,7 @@ static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
    tab->view = chat_textview;
    tab->entry = chat_entry;
    tab->voice_button = g_object_get_data(G_OBJECT(box), "rr-roomvoice-button");
+   tab->voice_listen = g_object_get_data(G_OBJECT(box), "rr-roomvoice-listen");
    g_object_set_data_full(G_OBJECT(tab->entry), "rr-server-name", g_strdup(tab->server), g_free);
    /* The shared main workspace owns edge docks; this page owns only chat. */
    g_object_set_data_full(G_OBJECT(tab->page), "rr-chat-name", g_strdup(tab->room), g_free);
@@ -4087,6 +4106,15 @@ static void gtk_roomvoice_status(const rr_event_message_t *message, void *unused
       if (!tab || !tab->voice_button || g_strcmp0(tab->room, status->room) ||
           g_strcmp0(tab->server, status->profile)) {
          continue;
+      }
+      if (tab->voice_listen) {
+         GtkWidget *listen = tab->voice_listen;
+         g_object_set_data(G_OBJECT(listen), "rr-roomvoice-listening",
+                           GINT_TO_POINTER(status->joined));
+         gtk_button_set_label(GTK_BUTTON(listen), status->joined ? "🔊 ✓" : "🔊");
+         gtk_widget_set_tooltip_text(listen, status->joined
+            ? "Leave room voice (microphone stays off)"
+            : "Join room voice to listen without transmitting");
       }
       GtkWidget *button = tab->voice_button;
       char label[32];
