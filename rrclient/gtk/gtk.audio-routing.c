@@ -21,6 +21,7 @@
 #include <librustyui/patchbay.blocks.h>
 #include <librustyui/gtk.patchbay.page.h>
 #include <librustyui/gtk.patchbay.controls.h>
+#include <librustyui/gtk.patchbay.render.h>
 #include <librustyui/gtk.schematic.viewer.h>
 #include <librustyui/gtk.schematic.storage.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
@@ -3799,6 +3800,7 @@ static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, do
    cairo_line_to(cr, bx, by);
    cairo_stroke(cr);
    cairo_set_dash(cr, NULL, 0, 0);
+   rr_gtk_graph_wire_az(cr, ax, ay, bx, by, FALSE);
 }
 
 static const char *routing_serial_full_path(const routing_serial_node_t *n) {
@@ -3922,6 +3924,7 @@ static void routing_serial_draw(cairo_t *cr) {
                   cairo_move_to(cr, px, py);
                   cairo_curve_to(cr, (x + px) / 2, py, (x + px) / 2, y, x, y);
                   cairo_stroke(cr);
+                  rr_gtk_graph_wire_az(cr, px, py, x, y, FALSE);
                   break;
                }
                break;
@@ -3945,6 +3948,7 @@ static void routing_serial_draw(cairo_t *cr) {
                      cairo_move_to(cr, x, y);
                      cairo_curve_to(cr, (x + px) / 2, y, (x + px) / 2, py, px, py);
                      cairo_stroke(cr);
+                     rr_gtk_graph_wire_az(cr, x, y, px, py, FALSE);
                      break;
                   }
                }
@@ -4460,6 +4464,7 @@ static void onair_draw(cairo_t *cr) {
       cairo_line_to(cr, dx, dy);
       cairo_stroke(cr);
       cairo_restore(cr);
+      rr_gtk_graph_wire_az(cr, sx, sy, dx, dy, FALSE);
    }
    if (ptt_visible && routing_block_on_page("ui.ptt")) {
       cairo_set_source_rgb(cr, .15, .20, .25);
@@ -5731,6 +5736,7 @@ static void soundboard_trigger_draw(cairo_t *cr) {
       cairo_curve_to(cr, cx, cy0, cx, cy1, end, y1);
       cairo_line_to(cr, x1, y1);
       cairo_stroke(cr);
+      rr_gtk_graph_wire_az(cr, x0, y0, x1, y1, FALSE);
    }
    cairo_restore(cr);
 }
@@ -10920,6 +10926,7 @@ static void routing_compact_draw(cairo_t *cr) {
          }
          cairo_stroke(cr);
          cairo_set_dash(cr, NULL, 0, 0);
+         rr_gtk_graph_wire_az(cr, start_x, start_y, tx, ty, FALSE);
          cairo_arc(cr, tx, ty, 5.5, 0, 2 * G_PI);
          cairo_set_line_width(cr, 2.);
          cairo_stroke(cr);
