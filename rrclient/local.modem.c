@@ -9,6 +9,52 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <limits.h>
+#endif
+
+/* Decoder PCM and control traffic are never allowed to block audio.
+ * Windows lacks MSG_DONTWAIT and MSG_NOSIGNAL; use a zero-time Winsock
+ * readiness check and retain the same EAGAIN/EINTR contract as POSIX. */
+static ssize_t modem_send_nowait(int fd, const void *data, size_t bytes) {
+#ifdef _WIN32
+   WSAPOLLFD ready = {.fd = (SOCKET)(unsigned)fd, .events = POLLOUT};
+   if (WSAPoll(&ready, 1, 0) != 1 || !(ready.revents & POLLOUT)) {
+      errno = EAGAIN;
+      return -1;
+   }
+   int n = send((SOCKET)(unsigned)fd, (const char *)data,
+                (int)MIN(bytes, (size_t)INT_MAX), 0);
+   if (n == SOCKET_ERROR) {
+      int error = WSAGetLastError();
+      errno = error == WSAEWOULDBLOCK ? EAGAIN : error == WSAEINTR ? EINTR : EIO;
+      return -1;
+   }
+   return n;
+#else
+   return send(fd, data, bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+#endif
+}
+static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
+#ifdef _WIN32
+   WSAPOLLFD ready = {.fd = (SOCKET)(unsigned)fd, .events = POLLIN};
+   if (WSAPoll(&ready, 1, 0) != 1 || !(ready.revents & POLLIN)) {
+      errno = EAGAIN;
+      return -1;
+   }
+   int n = recv((SOCKET)(unsigned)fd, (char *)data,
+                (int)MIN(bytes, (size_t)INT_MAX), 0);
+   if (n == SOCKET_ERROR) {
+      int error = WSAGetLastError();
+      errno = error == WSAEWOULDBLOCK ? EAGAIN : error == WSAEINTR ? EINTR : EIO;
+      return -1;
+   }
+   return n;
+#else
+   return recv(fd, data, bytes, MSG_DONTWAIT);
+#endif
+}
 #include <libfwdspmgr/dsp-worker.h>
 #include <rrclient/audio.h>
 #include <rrclient/objects.h>
@@ -87,7 +133,7 @@ static void apply_ft8_offset(decoder_t *d) {
    char command[48];
    int len = g_snprintf(command, sizeof(command), "OFFSET_MS %d\n", rr_local_modem_time_offset_ms());
    if (len > 0 && (size_t)len < sizeof(command)) {
-      (void)send(d->worker.serial_fd, command, (size_t)len, MSG_DONTWAIT | MSG_NOSIGNAL);
+      (void)modem_send_nowait(d->worker.serial_fd, command, (size_t)len);
    }
 }
 
@@ -150,7 +196,7 @@ static void modem_cancel_waveform(decoder_t *d) {
    static const char cancel[] = "CANCEL\n";
 
    if (d->active && d->worker.serial_fd >= 0) {
-      send(d->worker.serial_fd, cancel, sizeof(cancel) - 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+      modem_send_nowait(d->worker.serial_fd, cancel, sizeof(cancel) - 1);
    }
 }
 
@@ -797,7 +843,7 @@ static bool modem_stream_send(decoder_t *d, const char *cmd, size_t bytes) {
    if (d->worker.serial_fd < 0) {
       return false;
    }
-   return send(d->worker.serial_fd, cmd, bytes, MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)bytes;
+   return modem_send_nowait(d->worker.serial_fd, cmd, bytes) == (ssize_t)bytes;
 }
 static bool modem_stream_flush(decoder_t *d) {
    if (!d->stream_len) {
@@ -838,7 +884,7 @@ static gboolean poll_decoders(gpointer unused) {
       char bytes[256];
 
       for (unsigned k = 0; k < 8; k++) {
-         ssize_t n = recv(d->worker.serial_fd, bytes, sizeof(bytes), MSG_DONTWAIT);
+         ssize_t n = modem_recv_nowait(d->worker.serial_fd, bytes, sizeof(bytes));
 
          if (n > 0) {
             const bool binary_kiss = !strcmp(d->engine, "aprs") && g_str_has_suffix(d->option, "-kiss");
@@ -893,7 +939,7 @@ static gboolean poll_decoders(gpointer unused) {
       if (d->worker.control_fd >= 0) {
          for (unsigned k = 0; k < 8; k++) {
             char status[32];
-            ssize_t n = recv(d->worker.control_fd, status, sizeof(status), MSG_DONTWAIT);
+            ssize_t n = modem_recv_nowait(d->worker.control_fd, status, sizeof(status));
 
             if (n <= 0) {
                break;
@@ -938,7 +984,7 @@ static gboolean poll_decoders(gpointer unused) {
          }
       } else if (d->ptt_owned && d->pending_text[0] && allowed) {
          gchar *command = g_strdup_printf("TX %s\n", d->pending_text);
-         ssize_t nw = send(d->worker.serial_fd, command, strlen(command), MSG_DONTWAIT | MSG_NOSIGNAL);
+         ssize_t nw = modem_send_nowait(d->worker.serial_fd, command, strlen(command));
 
          if (nw == (ssize_t)strlen(command)) {
             d->tx_running = true;
@@ -960,7 +1006,7 @@ static gboolean poll_decoders(gpointer unused) {
       if (d->worker.tx_pcm_fd >= 0) {
          for (unsigned k = 0; k < 16; k++) {
             int16_t samples[1024];
-            ssize_t n = recv(d->worker.tx_pcm_fd, samples, sizeof(samples), MSG_DONTWAIT);
+            ssize_t n = modem_recv_nowait(d->worker.tx_pcm_fd, samples, sizeof(samples));
 
             if (n <= 0) {
                break;
@@ -1054,7 +1100,7 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          continue;
       }
       const size_t bytes = frames * sizeof(*pcm);
-      ssize_t n = send(d->worker.rx_pcm_fd, pcm, bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
+      ssize_t n = modem_send_nowait(d->worker.rx_pcm_fd, pcm, bytes);
       if (n != (ssize_t)bytes) {
          d->drops++;
       }
