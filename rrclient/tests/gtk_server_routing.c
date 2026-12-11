@@ -1136,6 +1136,11 @@ int main(void) {
    assert(audio_canvas_release(audio_canvas, &modem_release, NULL));
    double moved_x = 0., moved_y = 0.;
    assert(audio_modem_position(0, &moved_x, &moved_y, NULL));
+   if (!(moved_x > mx && moved_y > my)) {
+      fprintf(stderr, "modem drag: before=(%.1f,%.1f) after=(%.1f,%.1f) limits=(%.1f,%.1f) dock=%d obstacles=%u snap=%d\\n",
+              mx, my, moved_x, moved_y, audio_drag_limit_x, audio_drag_limit_y,
+              audio_dock_enabled, audio_obstacle_mode, audio_snap_enabled);
+   }
    assert(moved_x > mx && moved_y > my);
    rr_audio_route_modem_t *position_only = rr_audio_route_document_modem(audio_document, "a1234567-1234-1234-1234-123456789abc", "test-fwdsp", FALSE);
    assert(position_only && position_only->placed);
