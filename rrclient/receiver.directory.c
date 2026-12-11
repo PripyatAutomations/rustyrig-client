@@ -683,7 +683,12 @@ bool receiver_directory_entry_web_only(const receiver_directory_entry_t *r) {
 }
 
 bool receiver_directory_entry_listed_available(const receiver_directory_entry_t *r) {
-   if (!r || !r->driver || receiver_directory_entry_web_only(r) || r->flagged || r->offline || r->deleted ||
+   /* SpyServer catalog rows are intentionally discoverable as metadata,
+    * even when the upstream has not granted native receiver access.
+    * The connection gate below remains strict: listing is not permission. */
+   if (!r || !r->driver ||
+       (receiver_directory_entry_web_only(r) && strcmp(r->driver, "spyserver")) ||
+       r->flagged || r->offline || r->deleted ||
        (r->local_state && strcmp(r->local_state, "unknown") && strcmp(r->local_state, "good"))) {
       return false;
    }
