@@ -87,6 +87,8 @@ bool ws_handle_talk_msg(rrconn_t *cptr, dict *d) {
       event_emit_dict("join", cptr, d);
    } else if (cmd && strcasecmp(cmd, "part") == 0) {
       event_emit_dict("part", cptr, d);
+   } else if (cmd && strcasecmp(cmd, "invite") == 0) {
+      event_emit_dict("room.invite", cptr, d);
    } else if (cmd && strcasecmp(cmd, "mode") == 0) {
       /* Room modes and offline +v/+o grants are owner-side durable
        * state; deliver JOIN and /mode snapshots to every UI frontend. */
