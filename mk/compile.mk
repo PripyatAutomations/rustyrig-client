@@ -4,33 +4,21 @@ WITH_RTP ?= $(shell pkg-config --exists libsrtp2 && echo true || echo false)
 WITH_RTP_ENCRYPTION ?= false
 SRTP_CFLAGS ?= $(shell pkg-config --cflags libsrtp2 2>/dev/null)
 SRTP_LIBS ?= $(shell pkg-config --libs libsrtp2 2>/dev/null)
-ifeq ($(findstring MINGW64_NT,$(UNAME_S)),MINGW64_NT)
-OS := MINGW64
-else ifeq ($(findstring MSYS_NT,$(UNAME_S)),MSYS_NT)
-OS := MSYS
+# MSYS2 UCRT64 runs on an MSYS shell kernel; choose the actual target.
+ifeq ($(MSYSTEM),UCRT64)
+OS := WIN64
 else ifeq ($(UNAME_S),Darwin)
 OS := DARWIN
 else
 OS := POSIX
 endif
 
-# msys2 windows 64bit
-ifeq ($(findstring MSYS_NT,$(UNAME_S)),MSYS_NT)
-
-bin := ./rrgtk.exe
-CC := /mingw64/bin/x86_64-w64-mingw32-gcc.exe
-LD := /mingw64/bin/x86_64-w64-mingw32-gcc.exe
+ifeq ($(OS),WIN64)
+CFLAGS += -DMG_ARCH=MG_ARCH_WIN32 -DHOST_WINDOWS=1
 LDFLAGS += -lws2_32 -luser32 -lkernel32
-CFLAGS += -DMG_ARCH=MG_ARCH_WIN32
-export PKG_CONFIG_PATH := /mingw64/lib/pkgconfig/
-objs += ${OBJ_DIR}/icon.res
-
 else
-
-# POSIX compliant hosts
 INSTALL_DIR ?= /usr
 CFLAGS += -DMG_ARCH=MG_ARCH_UNIX
-
 endif
 
 # GTK is only used by the rrclient GTK frontend module (rrclient/rules.mk
@@ -111,6 +99,14 @@ LIB_LDFLAGS := -dynamiclib -Wl,-undefined,dynamic_lookup
 SHARED_ID_FLAG = -Wl,-install_name,@rpath/$(1)
 CLIENT_EXPORT_FLAGS := -Wl,-export_dynamic
 SERVER_EXPORT_FLAGS := -Wl,-export_dynamic
+else ifeq ($(OS),WIN64)
+# PE/COFF cannot load ELF modules. Provide an import archive for the
+# host API exported by rrclient.exe and consumed by rrclient-gtk.dll.
+LDFLAGS += -L/ucrt64/lib -lm -g -lbsd
+LIB_LDFLAGS := -shared
+SHARED_ID_FLAG =
+CLIENT_EXPORT_FLAGS := -Wl,--export-all-symbols -Wl,--out-implib,$(BUILD_DIR)/rrclient.exe.a
+SERVER_EXPORT_FLAGS := -Wl,--export-all-symbols
 else
 LDFLAGS += -L. -Wl,-rpath,'$ORIGIN:$ORIGIN/../lib:$ORIGIN/..'
 LDFLAGS += -lc -lm -g -ggdb -lcrypt -lbsd
