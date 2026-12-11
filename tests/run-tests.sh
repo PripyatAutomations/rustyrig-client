@@ -92,6 +92,10 @@ run_dir() {
           echo "SKIP (--skip-codecs): $t"; continue ;;
       esac
     fi
+    if [[ ${RR_SKIP_GTK_TESTS:-0} == 1 && "$t" == */test_gtk_*.sh ]]; then
+      echo "SKIP (RR_SKIP_GTK_TESTS=1): $t"
+      continue
+    fi
     echo "--- test: $t ---"
     if run_test bash "$t"; then :; else total=$((total+1)); fi
   done
