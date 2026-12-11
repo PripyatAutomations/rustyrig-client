@@ -915,6 +915,7 @@ int main(void) {
    assert(audio_canvas_press(audio_canvas, &marquee_down, NULL));
    assert(audio_marquee_active);
    GdkEventMotion marquee_move = {0};
+   marquee_move.state = GDK_BUTTON1_MASK;
    marquee_move.x = (x0 + RR_GTK_GRAPH_NODE_W + 8.) * audio_zoom;
    marquee_move.y = (y0 + RR_GTK_GRAPH_NODE_H + 8.) * audio_zoom;
    assert(audio_canvas_motion(audio_canvas, &marquee_move, NULL));
