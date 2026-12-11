@@ -299,6 +299,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    int16_t decoded[960];
    int frames = -1;
    bool started = false;
+   unsigned decoded_rate = 16000;
    char source[48] = "";
    g_mutex_lock(&voice.mutex);
    if (voice.joined && voice.server == sender && voice.stream == frame.hdr.stream &&
@@ -315,6 +316,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
          }
       }
       if (rx->decoder) {
+         decoded_rate = voice.sample_rate ? voice.sample_rate : 16000;
          frames = opus.decode(rx->decoder, opus_packet,
                               (int)opus_length, decoded, 960, 0);
          g_snprintf(source, sizeof(source), "roomvoice.%u.%u", voice.stream, speaker);
@@ -325,7 +327,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    if (frames > 0 && source[0]) {
       if (!started) {
          const rr_pcm_stream_format_t format = {
-            voice.sample_rate ? voice.sample_rate : 16000, 1, RR_PCM_S16LE
+            decoded_rate, 1, RR_PCM_S16LE
          };
          started = audio_local_rx_start_format(source, &format);
          if (started) {
