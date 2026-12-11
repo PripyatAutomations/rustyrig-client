@@ -1010,7 +1010,13 @@ int main(void) {
    assert(!strcmp(view.nodes[SB_NET_TX].title, "rig0.transport.tx"));
    assert(view.nodes[SB_NET_RX].io == RR_GTK_GRAPH_IO_SINK);
    assert(view.nodes[SB_NET_TX].io == RR_GTK_GRAPH_IO_SOURCE);
-   assert(view.nodes[SB_NET_RX].port_count == 1 && !view.nodes[SB_NET_RX].ports[0].output);
+   /* The RX transport exposes the PCM sink plus an independent read-only
+    * monitoring tap. Neither is an implicit TX path. */
+   assert(view.nodes[SB_NET_RX].port_count == 2);
+   assert(!view.nodes[SB_NET_RX].ports[0].output);
+   assert(!strcmp(view.nodes[SB_NET_RX].ports[0].name, "RX TO NET"));
+   assert(view.nodes[SB_NET_RX].ports[1].output);
+   assert(!strcmp(view.nodes[SB_NET_RX].ports[1].name, "MONITOR"));
    assert(view.nodes[SB_NET_TX].port_count == 1 && view.nodes[SB_NET_TX].ports[0].output);
    assert(strstr(view.ids[SB_NET_RX], ".transport.rx"));
    assert(strstr(view.ids[SB_NET_TX], ".transport.tx"));
@@ -1043,9 +1049,9 @@ int main(void) {
    assert(view.nodes[SB_RIG].port_count == rr_audio_route_rig_control_port_count());
    assert(!strcmp(view.nodes[SB_RIG].ports[0].name, "PTT"));
    assert(view.nodes[SB_RIG].ports[0].x == 0.);
-   assert(view.nodes[SB_RIG].ports[0].y == 74.);
+   assert(view.nodes[SB_RIG].ports[0].y == 68.);
    assert(view.nodes[SB_RIG].ports[1].x == RR_GTK_GRAPH_NODE_W);
-   assert(view.nodes[SB_RIG].ports[1].y == 74.);
+   assert(view.nodes[SB_RIG].ports[1].y == 68.);
    /* The backend owns PTT; there is no separate Authorized PTT source node. */
    assert(view.count == SB_COUNT);
    /* All six backend control sockets remain on the rectangular block,
@@ -1081,13 +1087,15 @@ int main(void) {
    assert(audio_drag_source < 0 && audio_drag_target < 0 && audio_drag_node < 0);
    assert(audio_rig_state(((rr_server_audio_rig_view_t *)g_ptr_array_index(audio_rigs, 0))->id).ptt_control_enabled == ptt_before);
    const rr_gtk_graph_node_t *modem = &view.nodes[SB_SERIAL];
-   assert(modem->port_count == 2);
+   assert(modem->port_count == 3);
    assert(!strcmp(modem->ports[0].name, "PCM_IN"));
    assert(!modem->ports[0].output);
    assert(!strcmp(modem->ports[1].name, "PCM_OUT"));
    assert(modem->ports[1].output);
    assert(modem->ports[0].signal == RR_GTK_GRAPH_SIGNAL_AUDIO);
    assert(modem->ports[1].signal == RR_GTK_GRAPH_SIGNAL_AUDIO);
+   assert(!strcmp(modem->ports[2].name, "MONITOR"));
+   assert(modem->ports[2].output && modem->ports[2].signal == RR_GTK_GRAPH_SIGNAL_AUDIO);
    server_audio_view_clear(&view);
    /* A real worker's PCM pins are rendered as separate inventory-backed
     * blocks, not fabricated rig slots or implicit PTT endpoints. */
