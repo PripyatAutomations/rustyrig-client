@@ -2,6 +2,23 @@
 //
 // SPDX-License-Identifier: GPL-2.0-only
 // Native local shell commands; stdout forwarding is explicit and asynchronous.
+#ifdef _WIN32
+/* /exec currently depends on Unix process groups and nonblocking pipe fds.
+ * A Windows port must preserve cancellation, bounded output and the
+ * originating-session guard. Do not substitute system() or a detached shell:
+ * it would bypass the existing injection and teardown guarantees. */
+#include <rrclient/cmd.h>
+#include <rrclient/ui.h>
+bool cmd_exec(int argc, char **args) {
+   (void)argc;
+   (void)args;
+   ui_print(ui_active_window_name(),
+            "/exec is unavailable on Windows until the native process supervisor is implemented.");
+   return true;
+}
+void rrclient_exec_shutdown(void) {
+}
+#else
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -443,3 +460,5 @@ void rrclient_exec_shutdown(void) {
       exec_free(job);
    }
 }
+
+#endif /* !_WIN32 */
