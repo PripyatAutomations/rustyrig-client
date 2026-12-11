@@ -48,10 +48,17 @@ rrclient_objs += receiver.catalog.spyserver.o
 rrclient_objs += receiver.catalog.public.o
 rrclient_objs += receiver.failover.o # Priority sequential/random connection candidate planner
 rrclient_objs += receiver.favorite-groups.o # Local Favorites folders survive upstream refreshes
-rrclient_objs += local.bridge.o
+ifeq ($(OS),WIN64)
+# The Windows client can connect to remote SDRs and run fwdsp audio.
+# The local rrbridge and rrsdr subprocess transports still require native
+# workers/IPC. Explicitly mark them unavailable rather than compiling
+# Unix socketpair/fork code or faking a successful local connection.
+rrclient_objs += local.bridge.win32.o sdr.local.win32.o
+else
+rrclient_objs += local.bridge.o sdr.local.o
+endif
 rrclient_objs += rig.group.o # Server-scoped visual rig labels and script-safe names
 rrclient_objs += rrr.uri.o # Safe receive-only desktop protocol dispatcher
-rrclient_objs += sdr.local.o # Client-owned RTL-SDR via rrsdr; no rrbridge/rrserver
 rrclient_objs += local.modem.o # RX-only local worker for remote and local SDR PCM
 rrclient_objs += spectrum.af.o
 rrclient_curl_cflags := $(shell pkg-config --cflags libcurl sqlite3)
