@@ -103,6 +103,9 @@ extern GtkWidget *chat_textview;            // gtk.chat.c
 extern GtkWidget *admin_tab, *config_tab;   // gtk.core.c (this file)
 extern bool cfg_gtkcss_init(void);          // cfg.gtkcss.c
 
+static guint pending_vfo_retry_source;
+static gboolean frontend_gtk_retry_vfo_paint(gpointer unused);
+
 static void frontend_gtk_apply_vfo_state(const char *vfo, const char *room, bool available, long freq, const char *mode, int width, int power, bool ptt) {
    GtkWidget *entry = freq_entry;
 
@@ -123,18 +126,27 @@ static void frontend_gtk_apply_vfo_state(const char *vfo, const char *room, bool
       bool switching = !displayed || strcmp(displayed, selection);
       /* Until a new tuning setpoint is observed, do not repaint the entry from an older bridge/poll echo. That stale repaint made the next digit +/- operation
        * jump back to the receiver's original frequency. Scope the guard to this displayed VFO; never carry it across rooms. */
-      extern time_t freqentry_last_send;
+      extern gint64 freqentry_last_send_us;
+      gint64 now_us = g_get_monotonic_time();
 
-      if (!switching && freqentry_last_send > 0 && gtk_freq_entry_get_frequency(fe) == (unsigned long)freq) {
+      if (!switching && freqentry_last_send_us > 0 && gtk_freq_entry_get_frequency(fe) == (unsigned long)freq) {
          /* The bridge acknowledged the latest displayed setpoint. */
-         freqentry_last_send = 0;
+         freqentry_last_send_us = 0;
       }
-      bool recent_local_tune = !switching && freqentry_last_send > 0 && now >= freqentry_last_send && now - freqentry_last_send < 5;
+      bool recent_local_tune = !switching && freqentry_last_send_us > 0 &&
+                               now_us >= freqentry_last_send_us && now_us - freqentry_last_send_us < 5 * G_USEC_PER_SEC;
       bool awaiting_echo = recent_local_tune && gtk_freq_entry_get_frequency(fe) != (unsigned long)freq;
+      bool unsent_edit = gtk_freq_entry_is_editing(fe);
 
-      if (switching || (!gtk_freq_entry_is_editing(fe) && !awaiting_echo)) {
+      if (switching || (!unsent_edit && !awaiting_echo)) {
          g_object_set_data_full(G_OBJECT(entry), "rr-displayed-vfo", g_strdup(selection), g_free);
          gtk_freq_entry_set_frequency(fe, freq);
+      } else if (awaiting_echo && !unsent_edit && !pending_vfo_retry_source) {
+         /* An old poll may arrive after a local digit tune. Repaint the
+          * latest received snapshot when the guard expires even if no new
+          * CAT/property event arrives in the meantime. */
+         guint delay = (guint)CLAMP((5 * G_USEC_PER_SEC - (now_us - freqentry_last_send_us)) / 1000 + 10, 10, 5010);
+         pending_vfo_retry_source = g_timeout_add(delay, frontend_gtk_retry_vfo_paint, NULL);
       }
    }
    modebox_update_state(mode, width);
@@ -147,6 +159,17 @@ static struct {
    int width, power;
    bool ptt, has_mode, available;
 } pending_vfo_paint;
+static gboolean frontend_gtk_retry_vfo_paint(gpointer unused) {
+   (void)unused;
+   pending_vfo_retry_source = 0;
+   if (!dying) {
+      frontend_gtk_apply_vfo_state(pending_vfo_paint.vfo, pending_vfo_paint.room,
+                                   pending_vfo_paint.available, pending_vfo_paint.freq,
+                                   pending_vfo_paint.has_mode ? pending_vfo_paint.mode : NULL,
+                                   pending_vfo_paint.width, pending_vfo_paint.power, pending_vfo_paint.ptt);
+   }
+   return G_SOURCE_REMOVE;
+}
 static gboolean frontend_gtk_flush_vfo(gpointer unused) {
    pending_vfo_paint.source = 0;
 
