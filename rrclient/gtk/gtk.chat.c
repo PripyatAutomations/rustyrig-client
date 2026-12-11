@@ -2890,6 +2890,45 @@ static void rr_wrapping_chat_view_init(RRWrappingChatView *self) {
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(self), GTK_WRAP_CHAR);
 }
 
+/* Room PTT has no relationship to VFO/CAT PTT. Press to speak, release
+ * to stop. Send JOIN before PTT on first use on this chat tab. */
+static void gtk_roomvoice_pressed(GtkButton *button, gpointer unused) {
+   (void)unused;
+   const char *room = g_object_get_data(G_OBJECT(button), "rr-roomvoice-room");
+   if (!room || !*room) {
+      return;
+   }
+   char *join = g_strdup_printf("/roomvoice join %s", room);
+   char *on = g_strdup_printf("/roomvoice on %s", room);
+   parse_chat_input_real(join);
+   parse_chat_input_real(on);
+   g_free(join);
+   g_free(on);
+}
+static void gtk_roomvoice_released(GtkButton *button, gpointer unused) {
+   (void)unused;
+   const char *room = g_object_get_data(G_OBJECT(button), "rr-roomvoice-room");
+   if (!room || !*room) {
+      return;
+   }
+   char *off = g_strdup_printf("/roomvoice off %s", room);
+   parse_chat_input_real(off);
+   g_free(off);
+}
+static bool gtk_roomvoice_room_eligible(const char *room, bool is_rig, bool is_query) {
+   if (!room || !*room || is_rig || is_query || (*room != '#' && *room != '&') ||
+       !g_ascii_strncasecmp(room, "#sdr-", 5) ||
+       rrclient_room_vfo_mask(room)) {
+      return false;
+   }
+   /* Rig rooms are excluded even before the VFO catalog arrives. */
+   const char *rig = g_strrstr(room, "-rig");
+   if (rig && g_ascii_isdigit(rig[4])) {
+      return false;
+   }
+   return true;
+}
+
 static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool is_query) {
    GtkWidget *chat_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
    /* A replay line must never establish the notebook page minimum width. */
@@ -3010,6 +3049,14 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
    }
    gtk_box_pack_end(GTK_BOX(composer), button, FALSE, FALSE, 0);
    g_signal_connect(button, "clicked", G_CALLBACK(on_send_button_clicked), chat_entry);
+   if (gtk_roomvoice_room_eligible(room, is_rig, is_query)) {
+      GtkWidget *voice = gtk_button_new_with_label("🎙");
+      gtk_widget_set_tooltip_text(voice, "Hold for room voice (Opus); releases without keying any radio");
+      g_object_set_data_full(G_OBJECT(voice), "rr-roomvoice-room", g_strdup(room), g_free);
+      gtk_box_pack_end(GTK_BOX(composer), voice, FALSE, FALSE, 0);
+      g_signal_connect(voice, "pressed", G_CALLBACK(gtk_roomvoice_pressed), NULL);
+      g_signal_connect(voice, "released", G_CALLBACK(gtk_roomvoice_released), NULL);
+   }
 
    if (!room || !*room) {
       status_send_button = button;
