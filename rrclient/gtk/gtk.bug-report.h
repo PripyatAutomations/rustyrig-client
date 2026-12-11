@@ -310,6 +310,8 @@ static gboolean rr_report_gdb_snapshot(const gchar *recipe, const gchar *output)
       g_free(gdb);
       return FALSE;
    }
+   char target_pid[32];
+   snprintf(target_pid, sizeof(target_pid), "%ld", (long)getpid());
    pid_t debugger = fork();
    if (debugger == 0) {
       close(syncpipe[1]);
@@ -323,7 +325,7 @@ static gboolean rr_report_gdb_snapshot(const gchar *recipe, const gchar *output)
       close(out);
       execl(gdb, gdb, "-q", "-nx", "-nh", "-batch",
             "-iex", "set auto-load off", "-p",
-            g_strdup_printf("%ld", (long)getppid()), "-x", file, (char *)NULL);
+            target_pid, "-x", file, (char *)NULL);
       _exit(127);
    }
    close(syncpipe[0]);
@@ -343,10 +345,22 @@ static gboolean rr_report_gdb_snapshot(const gchar *recipe, const gchar *output)
          kill(debugger, SIGKILL);
          _exit(0);
       }
+      if (watchdog < 0) {
+         close(syncpipe[1]);
+         waitpid(debugger, NULL, 0);
+         prctl(PR_SET_PTRACER, 0, 0, 0, 0);
+         g_file_set_contents(output, "Unable to create debugger timeout watchdog.\\n", -1, NULL);
+         g_free(file);
+         g_free(gdb);
+         return TRUE;
+      }
       (void)write(syncpipe[1], "R", 1);
       close(syncpipe[1]);
       int status = 0;
-      while (waitpid(debugger, &status, 0) < 0 && errno == EINTR) {}
+      pid_t waited;
+      do {
+         waited = waitpid(debugger, &status, 0);
+      } while (waited < 0 && errno == EINTR);
       prctl(PR_SET_PTRACER, 0, 0, 0, 0);
       if (watchdog > 0) {
          kill(watchdog, SIGTERM);
