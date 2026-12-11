@@ -25,6 +25,16 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
    (void)profile;
    return FALSE;
 }
+/* Resource browser and server lifecycle screens are independent GTK modules;
+ * their behavior is covered by separate integration tests. */
+void gtk_room_browser_result(const char *data, const char *profile) {
+   (void)data; (void)profile;
+}
+void gtk_resources_server_lifecycle_result(const char *profile, const char *owner, const char *operation) {
+   (void)profile; (void)owner; (void)operation;
+}
+void frontend_gtk_room_browser_open(void) {
+}
 const char *rrclient_connection_name(const rrconn_t *connection) {
    return "alpha";
 }
