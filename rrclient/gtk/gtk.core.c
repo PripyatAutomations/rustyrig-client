@@ -94,7 +94,6 @@ bool cfg_fullscreen = false;
 
 #include <rrclient/frontend.h>
 #include <rrclient/connman.h>
-#include <dlfcn.h>
 
 extern bool ptt_button_hotkey_toggle(void); // gtk.ptt-btn.c
 extern bool syslog_clear(void);             // gtk.syslog.c
