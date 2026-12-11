@@ -2496,6 +2496,12 @@ static void rrclient_handle_roomvoice(const char *event, const char *data,
    const char *cmd = dict_get(d, "roomvoice.cmd", "");
    const char *codec = dict_get(d, "roomvoice.codec", "");
    const char *reason = dict_get(d, "roomvoice.reason", "");
+   if (!strcmp(cmd, "speaker-left")) {
+      /* Decoder teardown is handled by the core roomvoice subsystem.
+       * Do not clear a listener's GTK microphone status. */
+      dict_free(d);
+      return;
+   }
    if (*room && (*room == '#' || *room == '&')) {
       if (!strcmp(cmd, "changed")) {
          ui_print(room, "Room voice codec: %s (%s); room PTT reset",
