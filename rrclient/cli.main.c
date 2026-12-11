@@ -193,7 +193,7 @@ static bool ws_txtframe_dispatch(rrconn_t *cptr, dict *d) {
    }
 
    if (msg_type &&
-       (!strcmp(msg_type, "voice") || !strcmp(msg_type, "file") || !strcmp(msg_type, "sdr") || !strcmp(msg_type, "bridge") || !strcmp(msg_type, "modem"))) {
+       (!strcmp(msg_type, "roomvoice") || !strcmp(msg_type, "voice") || !strcmp(msg_type, "file") || !strcmp(msg_type, "sdr") || !strcmp(msg_type, "bridge") || !strcmp(msg_type, "modem"))) {
       /* Delivered through ws.msg.* to the owning application subsystem. */
       return true;
    }
@@ -302,6 +302,18 @@ bool ws_binframe_process_client(rrconn_t *client, const char *data, size_t len) 
    if (rv < 0) {
       // invalid/unrecognized frame; parse already logged the reason
       return false;
+   }
+   /* Room voice uses its own compressed media range, never a rig channel.
+    * The receiving audio decoder subscribes to roomvoice.frame. */
+   if (f.hdr.subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+       f.hdr.stream >= 128 && f.hdr.stream < 160 &&
+       f.hdr.rig == RR_BINFRAME_RIG_NA && f.hdr.vfo == RR_BINFRAME_VFO_NA) {
+      if (!client || !client->authenticated || f.hdr.direction != RR_BINFRAME_DIR_RX ||
+          !f.len || f.len > 4096 || len != RR_BINFRAME_HDR_LEN + f.len) {
+         return false;
+      }
+      event_emit_binary("roomvoice.frame", client, data, len);
+      return true;
    }
    /* Accepted peer calls have independent reserved streams and cannot
     * enter rig audio routing or be treated as an unsolicited radio RX. */
