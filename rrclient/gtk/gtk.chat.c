@@ -2923,6 +2923,7 @@ static void gtk_roomvoice_mute_toggled(GtkToggleButton *toggle, gpointer chat_bo
    GtkWidget *box = GTK_WIDGET(chat_box);
    GtkWidget *talk = g_object_get_data(G_OBJECT(box), "rr-roomvoice-button");
    bool muted = gtk_toggle_button_get_active(toggle);
+   rrclient_roomvoice_set_local_mute(muted);
    gtk_button_set_label(GTK_BUTTON(toggle), muted ? "Mic muted" : "Mic ready");
    gtk_widget_set_tooltip_text(GTK_WIDGET(toggle), muted
       ? "Local microphone muted. Click to allow room voice PTT."
@@ -3103,7 +3104,10 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
       gtk_overlay_add_overlay(GTK_OVERLAY(overlay), mute);
       g_signal_connect(mute, "toggled", G_CALLBACK(gtk_roomvoice_mute_toggled),
                        chat_box);
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute), TRUE);
+      gtk_button_set_label(GTK_BUTTON(mute),
+                           rrclient_roomvoice_local_muted() ? "Mic muted" : "Mic ready");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute),
+                                   rrclient_roomvoice_local_muted());
       scrolled = overlay;
    }
 
@@ -4252,6 +4256,9 @@ static void gtk_roomvoice_status(const rr_event_message_t *message, void *unused
 }
 bool chat_init(void) {
    typing_shutting_down = FALSE;
+   /* GTK starts with the *local* microphone gate closed, independently
+    * of server voice-floor permissions or rig PTT. */
+   rrclient_roomvoice_set_local_mute(true);
    extern bool rr_module_token_add(rr_event_token_t token);
    rr_module_token_add(event_on_domain_token("client.server.selected", gtk_chat_server_selected, NULL, "gtk"));
    rr_module_token_add(event_on_message_domain_token(RR_VOICE_OFFER_UI_EVENT, voice_offer_gtk, NULL, "gtk"));
