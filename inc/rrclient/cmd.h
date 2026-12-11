@@ -87,6 +87,7 @@ extern char *client_chat_complete(const char *line, size_t *cursor, void **state
 extern void client_chat_completion_free(void *state);
 extern bool cmd_admin(int argc, char **args);
 extern bool cmd_room(int argc, char **args);
+extern bool cmd_roomvoice(int argc, char **args);
 extern bool cmd_clear(int argc, char **args);
 extern bool cmd_clearlog(int argc, char **args);
 extern bool cmd_config(int argc, char **args);
