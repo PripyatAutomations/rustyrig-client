@@ -147,14 +147,14 @@ static void routing_autopan_pointer(double x,double y,guint modifiers) {
    double vw=gtk_widget_get_allocated_width(graph_canvas);
    double vh=gtk_widget_get_allocated_height(graph_canvas);
    gboolean inside=x>=0. && y>=0. && x<=vw && y<=vh;
-   gboolean near=inside &&
+   gboolean near_edge=inside &&
       (rrui_patch_autopan_axis(x,vw,routing_autopan.edge_px)!=0. ||
        rrui_patch_autopan_axis(y,vh,routing_autopan.edge_px)!=0.);
    gint64 now=g_get_monotonic_time();
-   if(!near || !routing_autopan.inside)
+   if(!near_edge || !routing_autopan.inside)
       routing_autopan.entered_us=now;
    routing_autopan.inside=inside;
-   if(near && routing_autopan.enabled &&
+   if(near_edge && routing_autopan.enabled &&
       (routing_autopan_dragging() || routing_autopan.hover) &&
       !graph_pan_dragging && !routing_autopan.source &&
       !routing_flow_edit_id[0]) {
