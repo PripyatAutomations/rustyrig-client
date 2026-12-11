@@ -12,7 +12,7 @@ const char *rrclient_selected_server(void) {
 rrconn_t *ws_conn = &connection, *ws_tx_conn;
 static struct rr_client_media_chan channel = {.uuid = "stream-rx", .room = "#testsite-rig0"};
 
-static bool fail_select, selected_context = true;
+static bool selected_context = true;
 static unsigned selections;
 static const char *confirmed_rx = "pc16", *confirmed_tx = "mu08";
 static const char *negotiated_codecs = "pc16 mu08 g722 opus";
@@ -33,12 +33,14 @@ const struct rr_client_media_chan *rrclient_media_codec_target_channel(bool is_t
    return &channel;
 }
 
-bool rrclient_media_select_codec_channel(rrconn_t *cptr, bool is_tx, const char *codec, const char *uuid) {
-   assert(uuid && !strcmp(uuid, "stream-rx"));
-   assert(cptr == &connection && !is_tx && !strcmp(codec, "pc1P"));
+static void codec_request(const rr_event_message_t *message, void *user) {
+   (void)user;
+   assert(message && !strcmp(message->name, RRCLIENT_MEDIA_CODEC_SELECT_REQUEST));
+   assert(message->payload && message->length == sizeof(rrclient_media_codec_select_request_t));
+   const rrclient_media_codec_select_request_t *request = message->payload;
+   assert(!request->is_tx && !strcmp(request->profile, "test"));
+   assert(!strcmp(request->codec, "pc1P"));
    selections++;
-
-   return fail_select;
 }
 
 void rrclient_media_description(const char *uuid, char *out, size_t capacity) {
@@ -62,20 +64,22 @@ bool ui_print(const char *room, const char *format, ...) {
 
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
+   event_init();
+   event_on_message_token(RRCLIENT_MEDIA_CODEC_SELECT_REQUEST, codec_request, NULL, NULL, NULL);
    GtkWidget *combo = gtk_combo_box_text_new();
    g_object_ref_sink(combo);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "pc1P", "pc1P");
    gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
    CodecSelectorCtx ctx = {.is_tx = false};
    codec_changed_cb(GTK_COMBO_BOX_TEXT(combo), &ctx);
-   assert(!strcmp(reply_room, "#testsite-rig0"));
-   assert(strstr(reply, "Requested RX codec pc1P for testsite.rig0.rx"));
-   reply[0] = 0;
-   fail_select = true;
+   assert(selections == 1);
+   /* Programmatic updates must not send commands back to the core. */
+   updating_codecs = true;
    codec_changed_cb(GTK_COMBO_BOX_TEXT(combo), &ctx);
-   assert(!reply[0]);
+   updating_codecs = false;
+   assert(selections == 1);
    g_object_unref(combo);
-   puts("PASS: GTK codec picker routes successful requests to the media room");
+   puts("PASS: GTK codec picker emits a typed core-domain codec request");
    rx_combo = gtk_combo_box_text_new();
    tx_combo = gtk_combo_box_text_new();
    g_object_ref_sink(rx_combo);
@@ -120,6 +124,7 @@ int main(int argc, char **argv) {
    g_object_unref(tx_combo);
    rx_combo = tx_combo = NULL;
    puts("PASS: VFO codec refresh restores rig/server RX/TX observations, NONE and negotiated lists without command echoes or background overwrites");
+   event_shutdown();
 
    return 0;
 }
