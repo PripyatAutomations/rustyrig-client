@@ -9,7 +9,7 @@ prefix=mingw-w64-ucrt-x86_64
 pacman_flags=(--needed)
 if [[ ${CI:-} == true ]]; then pacman_flags+=(--noconfirm); fi
 pacman -S "${pacman_flags[@]}" -- \
-  base-devel git make jq python pkgconf nsis \
+  base-devel git make jq python pkgconf \
   "${prefix}-toolchain" "${prefix}-pkgconf" \
   "${prefix}-gtk3" "${prefix}-gstreamer" \
   "${prefix}-gst-plugins-base" "${prefix}-gst-plugins-good" \
