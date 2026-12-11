@@ -384,7 +384,7 @@ typedef struct {
    char audio_rate[16], audio_backend[16], audio_mode[24];
    gboolean rx_independent, audio_per_vfo;
    gboolean backend_tx_enabled;
-   gboolean backend_enabled;
+   gboolean backend_enabled, room_key_set;
 } rr_server_audio_rig_view_t;
 static GPtrArray *audio_rigs;
 /* Live status is never written to the v5 graph or undo history. The server
@@ -826,6 +826,7 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->backend_vfos, dict_get(row, "backend_vfos", "A B"), sizeof(view->backend_vfos));
    view->backend_tx_enabled = !strcmp(dict_get(row, "backend_tx_enabled", "false"), "true");
    view->backend_enabled = dict_get_bool(row, "backend_enabled", TRUE);
+   view->room_key_set = dict_get_bool(row, "room_key_set", FALSE);
    g_strlcpy(view->rig_name, dict_get(row, "rig_name", alias), sizeof(view->rig_name));
    g_strlcpy(view->reconnect_interval, dict_get(row, "reconnect_interval", "30"), sizeof(view->reconnect_interval));
    g_strlcpy(view->state_interval, dict_get(row, "state_interval", "15"), sizeof(view->state_interval));
@@ -5004,6 +5005,7 @@ typedef struct {
    GtkWidget *type, *device, *model, *baud, *tx, *vfos;
    GtkWidget *name, *reconnect, *state_interval, *hamlib_timeout;
    GtkWidget *audio_rate, *audio_backend, *audio_mode, *rx_independent, *audio_per_vfo;
+   GtkWidget *room_key, *room_key_clear;
 } server_backend_form_t;
 static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    server_backend_form_t *f = user;
@@ -5158,6 +5160,16 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_mode), "configured", "Configured legacy pipeline");
    if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_mode), existing ? existing->audio_mode : "generated"))
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_mode), "generated");
+   /* Secret remains a write-only owner/superadmin backend setting.
+    * Blank preserves current value; explicit Clear removes +k. */
+   form.room_key = backend_form_row(grid, 16, "Room join key (+k)", gtk_entry_new());
+   gtk_entry_set_visibility(GTK_ENTRY(form.room_key), FALSE);
+   gtk_entry_set_max_length(GTK_ENTRY(form.room_key), 128);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(form.room_key),
+       existing && existing->room_key_set ? "Key configured (leave blank to retain)" : "Optional room join key");
+   form.room_key_clear = backend_form_row(grid, 17, "Remove configured key", gtk_check_button_new());
+   gtk_widget_set_tooltip_text(form.room_key, "Configured on the owning rig backend. Never sent in room or client catalog snapshots.");
+   gtk_widget_set_tooltip_text(form.room_key_clear, "Clearing this setting disables +k for the rig and its VFO rooms.");
    gtk_widget_set_tooltip_text(form.audio_backend, "This selects the server rig's physical audio provider; it does not create a client vRig.");
    gtk_widget_set_tooltip_text(form.audio_mode, "Sound cards are connected separately as SrvRouting blocks; configured mode uses legacy custom pipelines.");
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
@@ -5192,6 +5204,12 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       g_key_file_set_string(kf, "backend", "audio_backend", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_backend)));
       g_key_file_set_string(kf, "backend", "audio_rate", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_rate)));
       g_key_file_set_string(kf, "backend", "audio_mode", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_mode)));
+      const char *new_key = gtk_entry_get_text(GTK_ENTRY(form.room_key));
+      if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.room_key_clear))) {
+         g_key_file_set_string(kf, "backend", "room_key", "");
+      } else if (new_key && *new_key) {
+         g_key_file_set_string(kf, "backend", "room_key", new_key);
+      }
       gchar *data = g_key_file_to_data(kf, NULL, NULL);
       g_key_file_unref(kf);
       gboolean sent = data && routing_admin_command_event(audio_status, audio_profile, "rig-backend-stage", data, NULL, NULL);
