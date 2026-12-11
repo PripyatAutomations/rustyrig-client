@@ -710,8 +710,8 @@ static void patch_layout(bool reset) {
           * snapshot, rather than freezing a far-away initial position. */
          bool pending = patch_pending_connected && g_hash_table_contains(patch_pending_connected, p->id);
          if (!found || pending) {
-            bool near = patch_place_by_connection(p, old, old_count);
-            if (near) {
+            bool placed_near = patch_place_by_connection(p, old, old_count);
+            if (placed_near) {
                patch_save(p);
                if (pending) {
                   g_hash_table_remove(patch_pending_connected, p->id);
