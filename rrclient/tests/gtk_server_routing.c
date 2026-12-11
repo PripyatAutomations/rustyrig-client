@@ -935,12 +935,18 @@ int main(void) {
    audio_marquee_active = TRUE;
    audio_marquee_additive = TRUE;
    memcpy(audio_marquee_base, audio_selected_nodes, sizeof(audio_marquee_base));
-   audio_marquee_x0 = marquee_view.nodes[1].x - 8.;
-   audio_marquee_y0 = marquee_view.nodes[1].y - 8.;
-   audio_marquee_x1 = marquee_view.nodes[1].x + RR_GTK_GRAPH_NODE_W + 8.;
-   audio_marquee_y1 = marquee_view.nodes[1].y + RR_GTK_GRAPH_NODE_H + 8.;
+   guint next_visible = 1;
+   while (next_visible < marquee_view.count && marquee_view.nodes[next_visible].hidden) {
+      next_visible++;
+   }
+   assert(next_visible < marquee_view.count);
+   audio_marquee_x0 = marquee_view.nodes[next_visible].x - 8.;
+   audio_marquee_y0 = marquee_view.nodes[next_visible].y - 8.;
+   audio_marquee_x1 = marquee_view.nodes[next_visible].x + RR_GTK_GRAPH_NODE_W + 8.;
+   audio_marquee_y1 = marquee_view.nodes[next_visible].y +
+                       rr_gtk_graph_node_height(&marquee_view.nodes[next_visible]) + 8.;
    audio_marquee_update();
-   assert(audio_selected_nodes[0] && audio_selected_nodes[1]);
+   assert(audio_selected_nodes[0] && audio_selected_nodes[next_visible]);
    audio_marquee_end();
    memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
    server_annotations_set_visible(TRUE);
