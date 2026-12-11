@@ -8,7 +8,9 @@
 #include <rrclient/database.h>
 #include <rrclient/hotkeys.h>
 #include <rrclient/channel.presets.h>
+#ifndef _WIN32
 #include <reset.files.h>
+#endif
 #include <rrclient/backup.h>
 #include <getopt.h>
 #include <stddef.h>
@@ -2825,6 +2827,7 @@ bool rrclient_cleanup(void) {
    return false;
 }
 
+#ifndef _WIN32
 static int rrclient_reset_local(const char *option, bool factory) {
    char *identity = g_build_filename(g_get_user_config_dir(), "rustyrig", "identity", NULL);
    char *config = g_build_filename(g_get_user_config_dir(), "rustyrig", NULL);
@@ -2866,6 +2869,17 @@ static int rrclient_reset_local(const char *option, bool factory) {
    g_free(recordings);
    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
+#else
+static int rrclient_reset_local(const char *option, bool factory) {
+   (void)option;
+   (void)factory;
+   /* Unix openat(O_NOFOLLOW) safety cannot be emulated with CRT unlink.
+    * Refuse destructive operations until Windows handle-based traversal
+    * can guarantee no junction or reparse point escapes the target. */
+   fprintf(stderr, "Secure reset is not yet available on Windows; no files changed.\n");
+   return EXIT_FAILURE;
+}
+#endif
 
 void show_arg_help(int argc, char **argv) {
    printf("%s [-T] [-f config] [-s server] [-S] [--rrr URI] [--ignore-db-config] [--profile-gtk] [--reset-db|--reset-certs|--factory-reset] [-h]\n", argv[0]);
