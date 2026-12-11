@@ -4,6 +4,11 @@
 #include <assert.h>
 #include <rrclient/audio.c>
 bool ptt_active;
+/* The room-voice engine has its own suite; DCC playback must not feed it. */
+void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
+   (void)pcm; (void)bytes;
+}
+
 /* The playback fixture has no patchbay utility, modem or virtual rig. */
 unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t frames) {
    (void)source; (void)pcm; (void)frames;
