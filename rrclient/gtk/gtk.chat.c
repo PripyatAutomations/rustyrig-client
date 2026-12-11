@@ -2916,7 +2916,8 @@ static void gtk_roomvoice_released(GtkButton *button, gpointer unused) {
    g_free(off);
 }
 static bool gtk_roomvoice_room_eligible(const char *room, bool is_rig, bool is_query) {
-   if (!room || !*room || is_rig || is_query || (*room != '#' && *room != '&') ||
+   (void)is_rig; /* The station lobby can be an ordinary non-VFO room. */
+   if (!room || !*room || is_query || (*room != '#' && *room != '&') ||
        !g_ascii_strncasecmp(room, "#sdr-", 5) ||
        rrclient_room_vfo_mask(room)) {
       return false;
