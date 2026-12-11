@@ -1,33 +1,43 @@
-# The terminal renderer belongs to RustyUI, not RustyAxe.
+# The terminal renderer belongs to RustyUI, not RustyAxe. Native
+# Windows initially uses GTK and the backend-neutral UI (no POSIX TUI).
 RUSTYUI_PKG_CONFIG ?= pkg-config
+RRCLIENT_UI_PKGS := $(if $(filter WIN64,$(OS)),librustyui,librustyui-curses librustyui)
 ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
-ifneq ($(shell $(RUSTYUI_PKG_CONFIG) --exists librustyui-curses && echo yes),yes)
+ifneq ($(shell $(RUSTYUI_PKG_CONFIG) --exists $(RRCLIENT_UI_PKGS) && echo yes),yes)
 $(error Installed librustyui-curses development headers/library required for rrclient)
 endif
 endif
-CFLAGS_RRCLI += $(shell $(RUSTYUI_PKG_CONFIG) --cflags librustyui-curses 2>/dev/null)
+CFLAGS_RRCLI += $(shell $(RUSTYUI_PKG_CONFIG) --cflags $(RRCLIENT_UI_PKGS) 2>/dev/null)
 # Soundboard GSubprocess/GInputStream live in libgio (core, not GTK).
 CFLAGS_RRCLI += $(shell pkg-config --cflags gio-2.0)
 LDFLAGS_RRCLI += $(shell pkg-config --libs gio-2.0)
-RRCLIENT_UI_LIBS := $(shell $(RUSTYUI_PKG_CONFIG) --libs librustyui-curses librustyui 2>/dev/null)
+RRCLIENT_UI_LIBS := $(shell $(RUSTYUI_PKG_CONFIG) --libs $(RRCLIENT_UI_PKGS) 2>/dev/null)
 # Fail before compiling if the installed backend metadata is broken.
 ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
+ifeq ($(filter -lrustyui,$(RRCLIENT_UI_LIBS)),)
+$(error Invalid librustyui pkg-config linker flags; reinstall librustyui-dev)
+endif
+ifneq ($(OS),WIN64)
 ifeq ($(filter -lrustyui-curses,$(RRCLIENT_UI_LIBS)),)
 $(error Invalid librustyui-curses pkg-config linker flags; reinstall librustyui-curses-dev)
 endif
 endif
+endif
 
-rrclient := bin/rrclient
+rrclient := $(if $(filter WIN64,$(OS)),bin/rrclient.exe,bin/rrclient)
 rrclient_objs += ws.client.shared.o
 rrclient_objs += files.o
 rrclient_objs += objects.o
 rrclient_objs += objects.events.o
 bins += ${rrclient}
+# Linux-only polkit helper; Windows requires a separate time-setting path.
+ifneq ($(OS),WIN64)
 # This tool is only launched via pkexec on an explicit WWV Sync system time click.
 bins += bin/rr-time-set-helper
 bin/rr-time-set-helper: systime-helper/rr-time-set-helper.c
 	@mkdir -p bin
 	${CC} ${CFLAGS} -std=gnu11 -Wall -Wextra -o $@ $<
+endif
 
 rrclient_objs += receiver.directory.o
 rrclient_objs += receiver.connect.o
@@ -131,7 +141,7 @@ rrclient_objs += irc.stats.o
 # Core rrclient never links GTK; the module carries the GTK dependency.
 ifneq (${USE_GTK},false)
 USE_GTK := ${USE_GTK}
-gtk_module := bin/rrclient-gtk.so
+gtk_module := $(if $(filter WIN64,$(OS)),bin/rrclient-gtk.dll,bin/rrclient-gtk.so)
 bins += ${gtk_module}
 
 gtk_module_objs += gtk/cfg.gtkcss.o	# GTK CSS from config file
@@ -269,7 +279,7 @@ rrclient-rustyscript-link-check:
 	   $(CC) $(CFLAGS) $(shell pkg-config --cflags librustyscript) -x c - -x none $(RRCLIENT_SCRIPT_LIBS) $(LDFLAGS) -o /dev/null || { \
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
-bin/rrclient: | rrclient-rustyscript-link-check
+${rrclient}: | rrclient-rustyscript-link-check
 else
 $(error Installed librustyscript development package required for shared control graph)
 endif
@@ -358,12 +368,18 @@ ${BUILD_DIR}/rrclient/gtk/gtk.pipeline-model.o: rrclient/gtk/gtk.pipeline-model.
 # client API it uses) from the rrclient executable itself, which is linked
 # with -rdynamic so the module's undefined symbols bind against the host at
 # dlopen() time. Link the separate RustyUI GTK renderer explicitly.
-${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs}
+# Windows DLLs need the client executable's generated PE import library.
+GTK_HOST_IMPORT := $(if $(filter WIN64,$(OS)),-L$(BUILD_DIR) -l:rrclient.exe.a,)
+${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs} $(if $(filter WIN64,$(OS)),${rrclient})
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
-	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${GTK_LDFLAGS} ${notify_ldflags} || exit 2
+	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${GTK_LDFLAGS} ${notify_ldflags} $(GTK_HOST_IMPORT) || exit 2
+ifeq ($(OS),WIN64)
+	@objdump -f $@ | grep -Fq pei-x86-64 || { echo "ERROR: GTK module is not Win64 PE" >&2; exit 2; }
+else
 	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo "ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1" >&2; exit 2; }
 	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
-	@if nm -D --defined-only $@ | grep -Eq " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$$"; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
+	@if nm -D --defined-only $@ | grep -Eq " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$"; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
+endif
 	@ls -a1ls $@
 	@file $@
 
@@ -382,7 +398,7 @@ RRCLIENT_AS_NEEDED_OFF := -Wl,--no-as-needed
 RRCLIENT_AS_NEEDED_ON := -Wl,--as-needed
 endif
 
-bin/rrclient: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
+${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
 	@${CC} $(CLIENT_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_curl_libs} ${recording_codec_libs} $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
 	@ls -a1ls $@
