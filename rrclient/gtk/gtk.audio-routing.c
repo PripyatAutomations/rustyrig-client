@@ -1438,6 +1438,7 @@ static double graph_scale = 1.0, graph_offset_x, graph_offset_y;
 static gboolean group_dragging;
 /* Horizontal panning cannot expose space before the graph's left edge. Zero is the auto-centered starting position when the graph fits. */
 static double graph_pan_x, graph_pan_y;
+static gboolean routing_keyboard_move_mode;
 
 static GtkWidget *routing_zoom_slider;
 static gboolean routing_zoom_sync;
@@ -2329,6 +2330,7 @@ static gboolean routing_marks_release_event(GdkEventButton *e) {
 
 static void routing_select_all_blocks(void);
 static void routing_graph_clear_selection(void);
+static gboolean routing_keyboard_navigation(GdkEventKey *event);
 static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer unused) {
    (void)w;
    (void)unused;
@@ -2338,6 +2340,7 @@ static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer 
       return TRUE;
    }
    if (shortcut == RRUI_GTK_PATCH_KEY_CANCEL) {
+      routing_keyboard_move_mode = FALSE;
       routing_graph_clear_selection();
       graph_canvas_update_size();
       return TRUE;
@@ -2392,6 +2395,7 @@ static void routing_hotkeys_register(void) {
 }
 static gboolean routing_marks_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
+   if (routing_keyboard_navigation(event)) return TRUE;
    return gtk_hotkey_dispatch_canvas(widget,event);
 }
 
@@ -14944,6 +14948,51 @@ static gboolean group_release(void) {
    return TRUE;
 }
 
+/* Enter arms/disarms keyboard move for the current selection. Without
+ * an armed selection, arrows (including keypad diagonals) pan the canvas.
+ * Nudge only the presentation positions; do not change connections. */
+static gboolean routing_keyboard_navigation(GdkEventKey *event) {
+   rrui_gtk_patch_navigation_t nav = rrui_gtk_patch_navigation(event);
+   if (!nav.toggle_move && !nav.dx && !nav.dy) return FALSE;
+   const gboolean selected = graph_selection && g_hash_table_size(graph_selection) > 0;
+   if (nav.toggle_move) {
+      if (!selected) {
+         routing_keyboard_move_mode = FALSE;
+         return FALSE;
+      }
+      routing_keyboard_move_mode = !routing_keyboard_move_mode;
+      if (graph_canvas)
+         gtk_widget_set_tooltip_text(graph_canvas, routing_keyboard_move_mode ?
+            "MOVE: arrows and numpad move selected blocks; Enter finishes; Escape cancels." :
+            "Enter arms keyboard movement of selected blocks; arrows pan the view.");
+      return TRUE;
+   }
+   if (!selected || !routing_keyboard_move_mode) {
+      graph_pan_x = MAX(-100000., MIN(0., graph_pan_x - nav.dx * 36.));
+      graph_pan_y = MAX(-100000., MIN(0., graph_pan_y - nav.dy * 36.));
+      routing_page_view_save(rr_logic_canvas_get_page());
+      graph_canvas_update_size();
+      return TRUE;
+   }
+   GPtrArray *blocks = group_collect();
+   gboolean logic = FALSE, changed = FALSE;
+   const double step = (event->state & GDK_SHIFT_MASK) ? 1. :
+                       graph_snap_enabled ? GRAPH_SNAP_STEP : 8.;
+   for (guint i = 0; i < blocks->len; i++) {
+      const group_block_t *block = g_ptr_array_index(blocks, i);
+      if (!routing_graph_is_selected(block->id)) continue;
+      const double nx = CLAMP(block->x + nav.dx * step, 0., 100000.);
+      const double ny = CLAMP(block->y + nav.dy * step, 0., 100000.);
+      if (nx == block->x && ny == block->y) continue;
+      group_move_block(block, nx, ny, TRUE);
+      logic |= block->kind == GROUP_LOGIC;
+      changed = TRUE;
+   }
+   if (logic) rr_logic_canvas_save_positions();
+   g_ptr_array_unref(blocks);
+   if (changed) graph_canvas_update_size();
+   return TRUE;
+}
 /* Rackbay knobs are an alternate presentation of the existing gain
  * endpoints. No script-supplied name may authorize an arbitrary write. */
 static gint rack_drag_node = -1;
