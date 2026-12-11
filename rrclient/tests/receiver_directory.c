@@ -384,7 +384,12 @@ int main(int argc, char **argv) {
    assert(owrx->high_hz == 0 && owrx->low_hz == 0);
    receiver_directory_shutdown();
    owrx = receiver_directory_find_url("https://owrx.example.invalid/");
-   assert(owrx && owrx->profile_count == 2 && strstr(owrx->profile_summary, "145."));
+   /* The UI shows profile passband edges, not the center frequency.
+    * A 145 MHz center with 2.048 MHz sample rate spans 143.976–146.024. */
+   assert(owrx && owrx->profile_count == 2 &&
+          strstr(owrx->profile_summary, "2 meters") &&
+          strstr(owrx->profile_summary, "143.976000") &&
+          strstr(owrx->profile_summary, "146.024000"));
    /* A Kiwi-only refresh cannot hide a different provider. */
    assert(receiver_directory_import_snapshot(fixture, strlen(fixture), "rrserver"));
    owrx = receiver_directory_find_url("https://owrx.example.invalid/");
