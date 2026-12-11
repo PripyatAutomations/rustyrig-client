@@ -6,6 +6,7 @@
 #include "gtk.core.h"
 #include "gtk.chat.h"
 #include <rrclient/userlist.h>
+#include <rrclient/ui.h>
 #include <rrclient/irc.stats.h>
 #include <rrclient/irc.whois.h>
 
