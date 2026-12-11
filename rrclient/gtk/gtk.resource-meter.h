@@ -444,8 +444,16 @@ static gboolean rr_resource_meter_button_press(GtkWidget *widget, GdkEventButton
 }
 static void rr_resource_meter_long_press(GtkGestureLongPress *gesture, double x,
                                          double y, gpointer unused) {
-   (void)gesture; (void)x; (void)y; (void)unused;
-   gtk_menu_popup_at_pointer(GTK_MENU(rr_resource_meter.menu), NULL);
+   (void)x; (void)y; (void)unused;
+   GtkWidget *widget = gtk_gesture_get_widget(GTK_GESTURE(gesture));
+   if (widget && gtk_widget_get_realized(widget) &&
+       GTK_IS_MENU(rr_resource_meter.menu)) {
+      /* A gesture has no current button event; a NULL pointer event causes
+       * gtk_menu_popup_at_pointer() to warn and choose an invalid rect. */
+      gtk_menu_popup_at_widget(GTK_MENU(rr_resource_meter.menu), widget,
+                               GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+                               NULL);
+   }
 }
 static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    RRResourceMeter *m = &rr_resource_meter;
@@ -485,6 +493,8 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_menu_shell_append(GTK_MENU_SHELL(m->menu), scale_item);
    m->canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->canvas, 64, 118);
+   gtk_widget_set_hexpand(m->canvas, TRUE);
+   gtk_widget_set_halign(m->canvas, GTK_ALIGN_FILL);
    gtk_box_pack_start(GTK_BOX(body), m->canvas, TRUE, TRUE, 0);
    g_signal_connect(m->canvas, "draw", G_CALLBACK(rr_resource_meter_draw), NULL);
    gtk_widget_add_events(m->canvas, GDK_BUTTON_PRESS_MASK);
@@ -524,6 +534,10 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
     * eight resize grips. The first border drag switches to manually sized
     * geometry, so the user can enlarge the charts and dock the panel. */
    rr_floating_panel_set_auto_fit(m->panel);
+   /* The titlebar/legend can be wider than the chart's 64px minimum.
+    * Keep natural initial size but never leave unused space beside the plot,
+    * including after dragging either resize edge or toggling Shrinkwrap. */
+   rr_floating_panel_set_content_fill_width(m->panel, TRUE);
    rr_floating_panel_set_initial_bottom_right(m->panel, 32, 46);
    gtk_widget_show_all(body);
    gtk_widget_set_no_show_all(rr_floating_panel_widget(m->panel), TRUE);
