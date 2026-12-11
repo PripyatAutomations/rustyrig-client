@@ -12,7 +12,7 @@ Build-Depends:
  librustyaxe-dev (>= 0.2.7),
  librustyrig-dev (>= 1.1.3),
  librustyui-dev,
- librustyui-gtk-dev (>= 0.2.9-1),
+ librustyui-gtk-dev (>= 0.2.9-1) <!pkg.rustyrig.no-gtk>,
  librustyui-curses-dev,
  librustyscript-dev,
  librrprotocol-dev (>= 0.2.6-1),
@@ -31,7 +31,7 @@ Build-Depends:
  librtlsdr-dev <!pkg.rustyrig.no-rtlsdr>,
  libliquid-dev <!pkg.rustyrig.no-rtlsdr>,
  libfftw3-dev <!pkg.rustyrig.no-rtlsdr>,
- libgtk-3-dev,
+ libgtk-3-dev <!pkg.rustyrig.no-gtk>,
  libgstreamer1.0-dev,
  libgstreamer-plugins-base1.0-dev,
  libncurses-dev,
@@ -47,14 +47,14 @@ Build-Profiles: <!pkg.rustyrig.server-only>
 Architecture: any
 Pre-Depends: librustyrig1 (>= 1.1.3), adduser
 Depends: hamradio-files, rustyrig-common (>= 1.1.0), acl, debconf, libopus0, rustyrig-fwdsp (>= 1.1.0~split3), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
-Recommends: rustyrig-rrbridge (>= 1.0.8), rustyrig-callsign-lookup (>= 1.0.3), rustyrig-modems (>= 1.0.8), libasound2-plugins
-Suggests: rrclient-screensaver, rustyrig-testdata, librustyaxe-pulseaudio, librustyaxe-alsa
+Recommends: libasound2-plugins
+Suggests: rrclient-screensaver, rustyrig-testdata, librustyaxe-pulseaudio, librustyaxe-alsa, rustyrig-rrbridge, rustyrig-callsign-lookup, rustyrig-modems
 Description: RustyRig client
  RustyRig client with TUI interface; the GTK interface ships separately
  in rustyrig-client-gtk as a loadable module.
 
 Package: rustyrig-client-gtk
-Build-Profiles: <!pkg.rustyrig.server-only>
+Build-Profiles: <!pkg.rustyrig.server-only !pkg.rustyrig.no-gtk>
 Architecture: any
 Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus, ${shlibs:Depends}, ${misc:Depends}
 Recommends: pkexec
@@ -65,7 +65,7 @@ Description: RustyRig GTK client module
  client's [modules] configuration.
 
 Package: gmatrix
-Build-Profiles: <!pkg.rustyrig.server-only>
+Build-Profiles: <!pkg.rustyrig.server-only !pkg.rustyrig.no-gtk>
 Architecture: any
 Provides: rrclient-screensaver
 Depends: ${shlibs:Depends}, ${misc:Depends}
