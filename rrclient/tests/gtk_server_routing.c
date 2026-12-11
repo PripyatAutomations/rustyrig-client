@@ -1117,6 +1117,10 @@ int main(void) {
    assert(view.nodes[SB_COUNT].ports[1].output == TRUE);
    double mx = view.nodes[SB_COUNT].x, my = view.nodes[SB_COUNT].y;
    server_audio_view_clear(&view);
+   /* Verify independent worker placement without magnetic rig-group docking.
+    * Docking behavior has separate coverage in the grouped-drag test. */
+   const gboolean previous_dock_enabled = audio_dock_enabled;
+   audio_dock_enabled = FALSE;
    GdkEventButton modem_press = {0};
    modem_press.type = GDK_BUTTON_PRESS;
    modem_press.button = GDK_BUTTON_PRIMARY;
@@ -1142,6 +1146,7 @@ int main(void) {
               audio_dock_enabled, audio_obstacle_mode, audio_snap_enabled);
    }
    assert(moved_x > mx && moved_y > my);
+   audio_dock_enabled = previous_dock_enabled;
    rr_audio_route_modem_t *position_only = rr_audio_route_document_modem(audio_document, "a1234567-1234-1234-1234-123456789abc", "test-fwdsp", FALSE);
    assert(position_only && position_only->placed);
    assert(position_only->inherit_routing);
