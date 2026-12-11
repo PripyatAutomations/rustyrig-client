@@ -22,6 +22,29 @@
 #include <rrclient/irc.h>
 #include <rrclient/connman.h>
 #include <poll.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#define RR_IRC_SEND_FLAGS 0
+#define RR_IRC_RECV_FLAGS 0
+static int irc_socket_error(void) {
+   int error = WSAGetLastError();
+   if (error == WSAEWOULDBLOCK) {
+      return EAGAIN;
+   }
+   if (error == WSAEINTR) {
+      return EINTR;
+   }
+   return EIO;
+}
+#else
+#define RR_IRC_SEND_FLAGS (MSG_DONTWAIT | MSG_NOSIGNAL)
+#define RR_IRC_RECV_FLAGS MSG_DONTWAIT
+static int irc_socket_error(void) {
+   return errno;
+}
+#endif
+
 #include <rrclient/irc.dcc.h>
 #include <librrprotocol/server.events.h>
 
@@ -44,7 +67,11 @@ static void irc_close_connection(rrconn_t *cptr) {
    if (cptr->fd < 0) {
       return;
    }
+#ifdef _WIN32
+   closesocket((SOCKET)cptr->fd);
+#else
    close(cptr->fd);
+#endif
    cptr->fd = -1;
    cptr->connected = 0;
    cptr->authenticated = false;
@@ -127,11 +154,12 @@ static void irc_try_send(rrconn_t *cptr) {
    if (len == 0) {
       return;
    }
-   ssize_t n = send(cptr->fd, cptr->sendq, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+   ssize_t n = send(cptr->fd, cptr->sendq, (int)len, RR_IRC_SEND_FLAGS);
 
    if (n < 0) {
-      if (errno != EAGAIN && errno != EINTR) {
-         Log(LOG_CRIT, "irc", "send failed: %s", strerror(errno));
+      int error = irc_socket_error();
+      if (error != EAGAIN && error != EINTR) {
+         Log(LOG_CRIT, "irc", "send failed: %s", strerror(error));
          irc_close_connection(cptr);
       }
 
@@ -241,9 +269,14 @@ void irc_io_poll(rrconn_t *cptr) {
          return;
       }
       int error = 0;
+#ifdef _WIN32
+      int length = sizeof(error);
+      int socket_result = getsockopt((SOCKET)cptr->fd, SOL_SOCKET, SO_ERROR, (char *)&error, &length);
+#else
       socklen_t length = sizeof(error);
-
-      if (getsockopt(cptr->fd, SOL_SOCKET, SO_ERROR, &error, &length) < 0 || error) {
+      int socket_result = getsockopt(cptr->fd, SOL_SOCKET, SO_ERROR, &error, &length);
+#endif
+      if (socket_result < 0 || error) {
          irc_close_connection(cptr);
 
          return;
@@ -256,7 +289,7 @@ void irc_io_poll(rrconn_t *cptr) {
    }
 
    char buf[IRC_MSGLEN];
-   ssize_t n = recv(cptr->fd, buf, sizeof(buf) - 1, MSG_DONTWAIT);
+   ssize_t n = recv(cptr->fd, buf, (int)sizeof(buf) - 1, RR_IRC_RECV_FLAGS);
 
    if (n == 0) {
       irc_close_connection(cptr);
@@ -265,8 +298,9 @@ void irc_io_poll(rrconn_t *cptr) {
    }
 
    if (n < 0) {
-      if (errno != EAGAIN && errno != EINTR) {
-         Log(LOG_CRIT, "irc", "recv failed: %s", strerror(errno));
+      int error = irc_socket_error();
+      if (error != EAGAIN && error != EINTR) {
+         Log(LOG_CRIT, "irc", "recv failed: %s", strerror(error));
          irc_close_connection(cptr);
       }
       // fallthrough: flush any pending sendq
