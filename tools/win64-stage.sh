@@ -16,6 +16,14 @@ done
 [[ -f "$root/bin/rrclient.exe" ]] || { echo "Missing bin/rrclient.exe: build the Windows target first." >&2; exit 1; }
 [[ -f "$root/bin/rrclient-gtk.dll" ]] || { echo "Missing bin/rrclient-gtk.dll: GTK frontend DLL has not been linked." >&2; exit 1; }
 [[ -d "$prefix/bin" ]] || { echo "Missing MSYS2 runtime $prefix/bin" >&2; exit 1; }
+[[ -f "$prefix/bin/fwdsp.exe" ]] || {
+  echo "Missing native fwdsp.exe: audio codecs and PCM processing require the GStreamer child." >&2
+  exit 1
+}
+[[ -f "$prefix/bin/libfwdspmgr.dll" ]] || {
+  echo "Missing native libfwdspmgr.dll: the client cannot manage audio workers." >&2
+  exit 1
+}
 [[ "$stage" != "$root" && "$stage" != / && "$stage" != "$prefix" ]] || {
   echo "Refusing to stage over source root, /, or the toolchain." >&2
   exit 1
@@ -34,6 +42,8 @@ fi
 mkdir -p "$stage/bin" "$stage/lib" "$stage/share" "$stage/config"
 touch "$stage/.rustyrig-win64-stage"
 cp -f "$root/bin/rrclient.exe" "$root/bin/rrclient-gtk.dll" "$stage/bin/"
+# The client is not usable without its separately built audio worker.
+cp -f "$prefix/bin/fwdsp.exe" "$prefix/bin/libfwdspmgr.dll" "$stage/bin/"
 # Copy locally built RustyRig DLLs (including librrprotocol and librustyaxe).
 shopt -s nullglob
 project_dlls=("$root"/*.dll "$root/bin"/*.dll)
