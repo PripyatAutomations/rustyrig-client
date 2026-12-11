@@ -55,6 +55,7 @@
 #include <rrclient/irc.whois.h>
 #include <rrclient/irc.audio.session.h>
 #include <rrclient/voice.h>
+#include <rrclient/roomvoice.h>
 
 extern dict *cfg;  // main.c
 extern time_t now; // main.c
@@ -123,6 +124,7 @@ typedef struct {
    GtkWidget *page;
    GtkWidget *view;
    GtkWidget *entry;
+   GtkWidget *voice_button;
 } GtkRoomTab;
 
 static GHashTable *room_tabs = NULL;
@@ -3057,6 +3059,7 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
       GtkWidget *voice = gtk_button_new_with_label("🎙");
       gtk_widget_set_tooltip_text(voice, "Hold for room voice (Opus); releases without keying any radio");
       g_object_set_data_full(G_OBJECT(voice), "rr-roomvoice-room", g_strdup(room), g_free);
+      g_object_set_data(G_OBJECT(chat_box), "rr-roomvoice-button", voice);
       gtk_box_pack_end(GTK_BOX(composer), voice, FALSE, FALSE, 0);
       g_signal_connect(voice, "pressed", G_CALLBACK(gtk_roomvoice_pressed), NULL);
       g_signal_connect(voice, "released", G_CALLBACK(gtk_roomvoice_released), NULL);
@@ -3186,6 +3189,7 @@ static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
    g_object_set_data(G_OBJECT(tab->page), "rr-chat-box", box);
    tab->view = chat_textview;
    tab->entry = chat_entry;
+   tab->voice_button = g_object_get_data(G_OBJECT(box), "rr-roomvoice-button");
    g_object_set_data_full(G_OBJECT(tab->entry), "rr-server-name", g_strdup(tab->server), g_free);
    /* The shared main workspace owns edge docks; this page owns only chat. */
    g_object_set_data_full(G_OBJECT(tab->page), "rr-chat-name", g_strdup(tab->room), g_free);
@@ -4063,11 +4067,57 @@ static void voice_offer_gtk(const rr_event_message_t *message, void *user) {
       voice_prompt_source = g_timeout_add(200, voice_prompt_idle, NULL);
    }
 }
+static void gtk_roomvoice_status(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || message->length != sizeof(rr_roomvoice_status_ui_t) ||
+       !message->payload || !room_tabs) {
+      return;
+   }
+   const rr_roomvoice_status_ui_t *status = message->payload;
+   if (!memchr(status->profile, 0, sizeof(status->profile)) ||
+       !memchr(status->room, 0, sizeof(status->room)) ||
+       !memchr(status->codec, 0, sizeof(status->codec))) {
+      return;
+   }
+   GHashTableIter iterator;
+   gpointer key, value;
+   g_hash_table_iter_init(&iterator, room_tabs);
+   while (g_hash_table_iter_next(&iterator, &key, &value)) {
+      GtkRoomTab *tab = value;
+      if (!tab || !tab->voice_button || g_strcmp0(tab->room, status->room) ||
+          g_strcmp0(tab->server, status->profile)) {
+         continue;
+      }
+      GtkWidget *button = tab->voice_button;
+      char label[32];
+      if (status->keyed) {
+         g_strlcpy(label, "🎙 ON", sizeof(label));
+      } else if (status->speakers) {
+         g_snprintf(label, sizeof(label), "🎙 %u", status->speakers);
+      } else {
+         g_strlcpy(label, "🎙", sizeof(label));
+      }
+      gtk_button_set_label(GTK_BUTTON(button), label);
+      GtkStyleContext *style = gtk_widget_get_style_context(button);
+      if (status->keyed) {
+         gtk_style_context_add_class(style, "suggested-action");
+      } else {
+         gtk_style_context_remove_class(style, "suggested-action");
+      }
+      char *tooltip = g_strdup_printf("Room voice: %s, codec %s, %u active microphone%s",
+                                       status->keyed ? "transmitting" : status->joined ? "listening" : "disconnected",
+                                       *status->codec ? status->codec : "unavailable",
+                                       status->speakers, status->speakers == 1 ? "" : "s");
+      gtk_widget_set_tooltip_text(button, tooltip);
+      g_free(tooltip);
+   }
+}
 bool chat_init(void) {
    typing_shutting_down = FALSE;
    extern bool rr_module_token_add(rr_event_token_t token);
    rr_module_token_add(event_on_domain_token("client.server.selected", gtk_chat_server_selected, NULL, "gtk"));
    rr_module_token_add(event_on_message_domain_token(RR_VOICE_OFFER_UI_EVENT, voice_offer_gtk, NULL, "gtk"));
+   rr_module_token_add(event_on_message_domain_token(RR_ROOMVOICE_STATUS_UI_EVENT, gtk_roomvoice_status, NULL, "gtk"));
    rr_module_token_add(event_on_domain_token("client.vfo.changed", room_vfo_selection_event, NULL, "gtk"));
    rr_module_token_add(event_on_domain_token("client.local-bridge.vfo", room_rf_source_changed, NULL, "gtk"));
    /* Capabilities may arrive after the VFO goes online; do not wait for another room/VFO switch before displaying the RF spectrum panel. */
