@@ -22,6 +22,7 @@
 #include <librustyaxe/core.h>
 #include <librustyui/tui.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/ws.mediachan.h>
 #include <rrclient/irc.h>
 #include <rrclient/connman.h>
 #include <rrclient/userlist.h>
@@ -116,6 +117,53 @@ bool cmd_room(int argc, char **args) {
    dict_free(d);
 
    return false;
+}
+
+/* Ordinary-room voice control deliberately does not touch rig PTT. The
+ * server negotiates the best available compressed codec automatically. */
+bool cmd_roomvoice(int argc, char **args) {
+   rrconn_t *connection = rrclient_connection_context();
+   if (!connection || !connection->is_ws) {
+      ui_print(ui_active_window_name(), "Room voice requires a connected RustyRig server");
+      return false;
+   }
+   const char *action = argc > 1 ? args[1] : "status";
+   const char *room = argc > 2 ? args[2] : rrclient_current_room();
+   if (!room || (*room != '#' && *room != '&')) {
+      ui_print(ui_active_window_name(), "Select an ordinary room or specify #room");
+      return false;
+   }
+   const char *command = !strcasecmp(action, "on") ? "talk" :
+                         !strcasecmp(action, "off") ? "talk" :
+                         !strcasecmp(action, "ptt") ? "talk" : action;
+   if (strcasecmp(command, "join") && strcasecmp(command, "leave") &&
+       strcasecmp(command, "talk") && strcasecmp(command, "status")) {
+      ui_print(ui_active_window_name(), "Usage: /roomvoice join|leave|on|off|status [#room]");
+      return false;
+   }
+   dict *d = dict_new();
+   if (!d) {
+      return false;
+   }
+   dict_add(d, "msg.type", "roomvoice");
+   dict_add(d, "roomvoice.cmd", command);
+   dict_add(d, "roomvoice.room", room);
+   if (!strcmp(command, "join")) {
+      const char *codecs = media_get_common_codecs();
+      if (!codecs || !*codecs) {
+         ui_print(room, "No media codecs negotiated; room voice unavailable");
+         dict_free(d);
+         return false;
+      }
+      dict_add(d, "roomvoice.codecs", codecs);
+      int bandwidth = cfg_get_int("media.voice.bandwidth-kbps", 128);
+      dict_add_uint(d, "roomvoice.bandwidth-kbps", (unsigned)CLAMP(bandwidth, 24, 8192));
+   } else if (!strcmp(command, "talk")) {
+      dict_add_bool(d, "roomvoice.talk", !strcasecmp(action, "on") || !strcasecmp(action, "ptt"));
+   }
+   bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
+   dict_free(d);
+   return sent;
 }
 
 /* PARITY: rustyrig-www/js/webui.chat.js /users forwarding. */
