@@ -822,18 +822,22 @@ int main(void) {
    /* Toolbar and empty-canvas context share the exact menu builder. */
    GtkWidget *add_menu = audio_add_menu_items();
    GList *categories = gtk_container_get_children(GTK_CONTAINER(add_menu));
-   assert(g_list_length(categories) == 3);
-   GtkWidget *category = categories->data;
-   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(category)), "Devices"));
+   assert(g_list_length(categories) == 5);
+   const char *expected_categories[] = {"Devices", "Audio", "External", "Routing", "Annotations"};
+   for (guint i = 0; i < G_N_ELEMENTS(expected_categories); i++) {
+      GtkWidget *category = g_list_nth_data(categories, i);
+      assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(category)), expected_categories[i]));
+   }
    GtkWidget *audio_category = g_list_nth_data(categories, 1);
-   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(audio_category)), "Audio"));
    GtkWidget *audio_submenu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(audio_category));
    GList *audio_actions = gtk_container_get_children(GTK_CONTAINER(audio_submenu));
-   assert(g_list_length(audio_actions) == 3);
+   assert(g_list_length(audio_actions) == 4);
    assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 0))), "Physical Sound Device"));
    assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 1))), "Virtual Sound Device"));
+   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 2))), "Manage Sound Devices"));
+   assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(g_list_nth_data(audio_actions, 3))), "Tone Detector"));
    g_list_free(audio_actions);
-   GtkWidget *annotation_category = g_list_nth_data(categories, 2);
+   GtkWidget *annotation_category = g_list_nth_data(categories, 4);
    assert(!strcmp(gtk_menu_item_get_label(GTK_MENU_ITEM(annotation_category)), "Annotations"));
    GtkWidget *annotation_menu = gtk_menu_item_get_submenu(GTK_MENU_ITEM(annotation_category));
    GList *annotation_entries = gtk_container_get_children(GTK_CONTAINER(annotation_menu));
