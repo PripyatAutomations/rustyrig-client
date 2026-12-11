@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Ordinary rooms: one compressed Opus talker, room-only PTT, no RF path. */
+/* Ordinary rooms: independent compressed Opus tracks, local speaker mix, no RF PTT. */
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -26,12 +26,17 @@ typedef struct {
 static roomvoice_opus_api opus;
 
 typedef struct {
+   void *decoder;
+   bool started;
+} rr_roomvoice_rx;
+typedef struct {
    GMutex mutex;
-   bool initialized, joined, keyed, rx_started;
+   bool initialized, joined, keyed;
    rrconn_t *server;
-   char room[128], codec[5], source[40];
+   char room[128], codec[5];
    unsigned stream, sequence, bandwidth_kbps;
-   void *encoder, *decoder;
+   void *encoder;
+   rr_roomvoice_rx rx[129]; /* 1-based server-assigned speaker IDs. */
    int16_t input[320];
    unsigned input_used;
 } rr_client_roomvoice;
@@ -78,10 +83,19 @@ static void roomvoice_encoder_clear(void) {
    voice.sequence = 0;
 }
 static void roomvoice_decoder_clear(void) {
-   if (voice.decoder && opus.destroy_decoder) {
-      opus.destroy_decoder(voice.decoder);
+   for (unsigned speaker = 1; speaker <= 128; ++speaker) {
+      rr_roomvoice_rx *rx = &voice.rx[speaker];
+      if (rx->decoder && opus.destroy_decoder) {
+         opus.destroy_decoder(rx->decoder);
+      }
+      rx->decoder = NULL;
+      if (rx->started) {
+         char name[48];
+         g_snprintf(name, sizeof(name), "roomvoice.%u.%u", voice.stream, speaker);
+         audio_local_rx_stop(name);
+         rx->started = false;
+      }
    }
-   voice.decoder = NULL;
 }
 static void roomvoice_microphone(bool active) {
    g_atomic_int_set(&roomvoice_capture_armed, active ? 1 : 0);
@@ -105,35 +119,25 @@ static void roomvoice_status(const char *event, const char *payload,
       dict_free(d);
       return;
    }
-   bool was_keyed, now_keyed = false, stop_source = false;
-   char old_source[40] = "";
+   bool was_keyed, now_keyed = false;
    g_mutex_lock(&voice.mutex);
    was_keyed = voice.keyed;
    if (!strcmp(cmd, "joined")) {
-      if (voice.joined && strcmp(voice.room, room)) {
-         g_strlcpy(old_source, voice.source, sizeof(old_source));
-         stop_source = true;
-      }
       roomvoice_encoder_clear();
       roomvoice_decoder_clear();
       voice.joined = true;
-      voice.rx_started = false;
       voice.server = sender;
       voice.stream = stream;
       voice.bandwidth_kbps = bandwidth_kbps;
       g_strlcpy(voice.room, room, sizeof(voice.room));
-      g_snprintf(voice.source, sizeof(voice.source), "roomvoice.%u", stream);
       g_strlcpy(voice.codec, codec, sizeof(voice.codec));
       voice.keyed = false;
    } else if (voice.joined && voice.server == sender && !g_strcmp0(voice.room, room)) {
       if (!strcmp(cmd, "left")) {
-         stop_source = true;
-         g_strlcpy(old_source, voice.source, sizeof(old_source));
          roomvoice_encoder_clear();
          roomvoice_decoder_clear();
          voice.joined = false;
          voice.keyed = false;
-         voice.rx_started = false;
          voice.codec[0] = '\0';
          voice.server = NULL;
       } else if (!strcmp(cmd, "changed")) {
@@ -145,13 +149,14 @@ static void roomvoice_status(const char *event, const char *payload,
       } else if (!strcmp(cmd, "status")) {
          voice.bandwidth_kbps = bandwidth_kbps;
          voice.keyed = dict_get_bool(d, "roomvoice.talk", false) && !strcmp(voice.codec, "opus");
+         if (voice.encoder && opus.ctl) {
+            unsigned budget = voice.bandwidth_kbps ? voice.bandwidth_kbps : 128;
+            opus.ctl(voice.encoder, 4002, (int)MIN(64000u, budget * 700u));
+         }
       }
    }
    now_keyed = voice.keyed;
    g_mutex_unlock(&voice.mutex);
-   if (stop_source && old_source[0]) {
-      audio_local_rx_stop(old_source);
-   }
    if (was_keyed != now_keyed) {
       roomvoice_microphone(now_keyed);
    }
@@ -164,43 +169,53 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    struct rr_binframe frame;
    if (!payload || rr_binframe_parse(payload, length, &frame) < 0 ||
        length != RR_BINFRAME_HDR_LEN + frame.len ||
-       frame.hdr.direction != RR_BINFRAME_DIR_RX || frame.len > 4096) {
+       frame.hdr.direction != RR_BINFRAME_DIR_RX ||
+       frame.len < 2 || frame.len > 4096) {
+      return;
+   }
+   /* Server prefixes raw compressed Opus with the authorized 1-based
+    * speaker slot. Each speaker gets its own decoder and RX mixer input. */
+   unsigned speaker = frame.data[0];
+   if (!speaker || speaker > 128) {
       return;
    }
    int16_t decoded[960];
    int frames = -1;
-   bool source_started = false;
-   char source[40];
+   bool started = false;
+   char source[48] = "";
    g_mutex_lock(&voice.mutex);
    if (voice.joined && voice.server == sender && voice.stream == frame.hdr.stream &&
        !strcmp(voice.codec, "opus") && !memcmp(frame.hdr.codec, "opus", 4) &&
        roomvoice_load_opus()) {
-      if (!voice.decoder) {
+      rr_roomvoice_rx *rx = &voice.rx[speaker];
+      if (!rx->decoder) {
          int error = 0;
-         voice.decoder = opus.create_decoder(16000, 1, &error);
-         if (error || !voice.decoder) {
-            voice.decoder = NULL;
+         rx->decoder = opus.create_decoder(16000, 1, &error);
+         if (error || !rx->decoder) {
+            rx->decoder = NULL;
          }
       }
-      if (voice.decoder) {
-         frames = opus.decode(voice.decoder, frame.data, (int)frame.len, decoded, 960, 0);
+      if (rx->decoder) {
+         frames = opus.decode(rx->decoder, frame.data + 1,
+                              (int)frame.len - 1, decoded, 960, 0);
+         g_snprintf(source, sizeof(source), "roomvoice.%u.%u", voice.stream, speaker);
+         started = rx->started;
       }
    }
-   g_strlcpy(source, voice.source, sizeof(source));
-   source_started = voice.rx_started;
    g_mutex_unlock(&voice.mutex);
    if (frames > 0 && source[0]) {
-      if (!source_started) {
-         source_started = audio_local_rx_start(source);
-         if (source_started) {
+      if (!started) {
+         started = audio_local_rx_start(source);
+         if (started) {
             g_mutex_lock(&voice.mutex);
-            if (!strcmp(source, voice.source)) {
-               voice.rx_started = true;
+            if (voice.joined && voice.server == sender &&
+                voice.stream == frame.hdr.stream) {
+               voice.rx[speaker].started = true;
             }
             g_mutex_unlock(&voice.mutex);
          }
       }
-      if (source_started) {
+      if (started) {
          audio_local_rx_push(source, decoded, (size_t)frames);
       }
    }
@@ -210,7 +225,6 @@ static void roomvoice_closed(const char *event, const char *payload,
    (void)event;
    (void)payload;
    (void)user;
-   char source[40];
    bool was_keyed;
    g_mutex_lock(&voice.mutex);
    if (!voice.joined || (sender && sender != voice.server)) {
@@ -218,18 +232,13 @@ static void roomvoice_closed(const char *event, const char *payload,
       return;
    }
    was_keyed = voice.keyed;
-   g_strlcpy(source, voice.source, sizeof(source));
    roomvoice_encoder_clear();
    roomvoice_decoder_clear();
-   voice.joined = voice.keyed = voice.rx_started = false;
+   voice.joined = voice.keyed = false;
    voice.server = NULL;
-   voice.source[0] = '\0';
    g_mutex_unlock(&voice.mutex);
    if (was_keyed) {
       roomvoice_microphone(false);
-   }
-   if (source[0]) {
-      audio_local_rx_stop(source);
    }
 }
 /* Capture callback is not the core thread. Never call rr_transport_* or
