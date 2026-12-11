@@ -755,8 +755,7 @@ static bool open_keys(void) {
          continue;
       }
       char *path = g_build_filename(dir, entry, NULL);
-      struct stat st;
-      if (!lstat(path, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 0077)) {
+      if (rr_secure_file_private(path)) {
          char *name = rrclient_identity_display_name(path);
          char *label = g_strdup_printf("%s%s", name, rrclient_identity_get(path) ? " [unlocked]" : "");
          rrui_form_list_append(next, "keys", path, label);
