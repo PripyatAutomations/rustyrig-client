@@ -1009,11 +1009,11 @@ static char *macro_canonical_directory(const char *path) {
    if (!path) {
       return NULL;
    }
-   wchar_t *wide_path = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
+   gunichar2 *wide_path = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
    if (!wide_path) {
       return NULL;
    }
-   HANDLE directory = CreateFileW(wide_path, FILE_READ_ATTRIBUTES,
+   HANDLE directory = CreateFileW((LPCWSTR)wide_path, FILE_READ_ATTRIBUTES,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                   NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
    g_free(wide_path);
@@ -1021,8 +1021,8 @@ static char *macro_canonical_directory(const char *path) {
       return NULL;
    }
    DWORD capacity = GetFinalPathNameByHandleW(directory, NULL, 0, FILE_NAME_NORMALIZED);
-   wchar_t *resolved = capacity ? g_new(wchar_t, capacity + 1) : NULL;
-   DWORD used = resolved ? GetFinalPathNameByHandleW(directory, resolved, capacity + 1, FILE_NAME_NORMALIZED) : 0;
+   gunichar2 *resolved = capacity ? g_new(gunichar2, capacity + 1) : NULL;
+   DWORD used = resolved ? GetFinalPathNameByHandleW(directory, (LPWSTR)resolved, capacity + 1, FILE_NAME_NORMALIZED) : 0;
    CloseHandle(directory);
    if (!used || used > capacity) {
       g_free(resolved);
