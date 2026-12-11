@@ -378,7 +378,7 @@ ifeq ($(OS),WIN64)
 else
 	@readelf -d $@ | grep -Fq librustyui-gtk.so.1 || { echo "ERROR: rrclient-gtk.so does not depend on librustyui-gtk.so.1" >&2; exit 2; }
 	@nm -D --undefined-only $@ | grep -Fq rrui_gtk_schematic_draw || { echo "ERROR: schematic renderer reference missing from GTK module" >&2; exit 2; }
-	@if nm -D --defined-only $@ | grep -Eq " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$"; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
+	@if nm -D --defined-only $@ | grep -Eq " [TW] (rr_gtk_graph_draw|rr_gtk_graph_hit|rrui_gtk_schematic_draw)$$"; then echo "ERROR: GTK module embeds a duplicate graph renderer" >&2; exit 2; fi
 endif
 	@ls -a1ls $@
 	@file $@
