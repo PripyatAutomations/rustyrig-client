@@ -2249,6 +2249,8 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
    (void)unused;
    if (frames) {
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, frames, primary_modem_hq_rate_hz);
+      if (primary_modem_hq_rate_hz == 48000)
+         rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
    }
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
@@ -3048,6 +3050,8 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    (void)unused;
    if (pcm && bytes && !(bytes & 1)) {
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), primary_modem_hq_rate_hz);
+      if (primary_modem_hq_rate_hz == 48000)
+         rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
    }
 }
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
@@ -3065,7 +3069,9 @@ static void audio_modem_hq_capture_reconcile(void) {
       return;
    }
    unsigned rate = audio_hq_capture_rate();
-   bool need_primary = audio_primary_capture_selected() && rr_local_modem_source_wants("local.src.dsp0.hq");
+   bool need_primary = audio_primary_capture_selected() &&
+                       (rr_local_modem_source_wants("local.src.dsp0.hq") ||
+                        rrclient_roomvoice_hq_capture_needed());
    if (primary_modem_hq_running && (!need_primary || primary_modem_hq_rate_hz != rate)) {
       if (primary_native_hq) {
          rr_audio_host_endpoint_close(primary_native_hq);
@@ -3178,6 +3184,13 @@ static void audio_voice_demand(const char *event, const char *value, rrconn_t *c
    }
 }
 
+static void audio_roomvoice_hq_demand(const char *event, const char *value,
+                                      rrconn_t *conn, void *user) {
+   (void)event; (void)value; (void)conn; (void)user;
+   /* Reuse the single native-rate capture endpoint shared with modem HQ.
+    * It runs only while explicitly needed and never touches radio PTT. */
+   if (audio_enabled) audio_modem_hq_capture_reconcile();
+}
 static void audio_roomvoice_demand(const char *event, const char *value,
                                    rrconn_t *conn, void *user) {
    (void)event; (void)conn; (void)user;
@@ -7348,6 +7361,7 @@ bool audio_init(void) {
    event_on_binary(RR_AUDIO_FRAME_EVENT, audio_full_frame_cb, NULL);
    event_on("client.audio.voice.changed", audio_voice_demand, NULL);
    event_on("client.audio.roomvoice.changed", audio_roomvoice_demand, NULL);
+   event_on("client.audio.roomvoice.hq.changed", audio_roomvoice_hq_demand, NULL);
    rrclient_roomvoice_init();
    event_on_binary(IRC_AUDIO_PCM_EVENT, dcc_pcm, NULL);
    event_on(IRC_AUDIO_CLOSED_EVENT, dcc_closed, NULL);
