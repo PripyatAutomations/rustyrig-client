@@ -33,7 +33,7 @@ extern time_t poll_block_expire, poll_block_delay;
 // Timestamp of the last freq command sent by the entry; vfo_update_ui()
 // suppresses freq updates for a couple seconds after a local send, since
 // the server's poll echo may still carry the pre-change frequency.
-time_t freqentry_last_send = 0;
+gint64 freqentry_last_send_us = 0;
 
 // This should be private. Use the accessor functions below in Public API
 struct _GtkFreqEntry {
@@ -460,7 +460,7 @@ static void freqentry_finalize(GtkFreqEntry *fe) {
       // The rig takes a moment to apply the change; the next poll echo may
       // still carry the OLD frequency. Suppress UI updates briefly so the
       // entry doesn't get stomped back to the stale value.
-      if (!fe->tune_callback) freqentry_last_send = now;
+      if (!fe->tune_callback) freqentry_last_send_us = g_get_monotonic_time();
    }
 }
 
@@ -519,7 +519,7 @@ static gboolean freqentry_focus_left_idle(gpointer user_data) {
    freqentry_hold_cancel(fe);
    /* This echo suppression belongs to the frequency editor, not to the
     * receiver: once the editor is unfocused, incoming VFO state may paint. */
-   if (!fe->tune_callback) freqentry_last_send = 0;
+   if (!fe->tune_callback) freqentry_last_send_us = 0;
    return G_SOURCE_REMOVE;
 }
 
