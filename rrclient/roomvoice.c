@@ -83,6 +83,7 @@ static void roomvoice_decoder_clear(void) {
    voice.decoder = NULL;
 }
 static void roomvoice_microphone(bool active) {
+   g_atomic_int_set(&roomvoice_capture_armed, active ? 1 : 0);
    /* This is a separate capture demand; no call to any radio PTT setter. */
    event_emit("client.audio.roomvoice.changed", NULL, active ? "on" : "off");
 }
@@ -230,20 +231,31 @@ static void roomvoice_closed(const char *event, const char *payload,
       audio_local_rx_stop(source);
    }
 }
-/* The normal client microphone callback supplies S16 mono at 16 kHz.
- * Buffer fractional blocks; Opus always receives exactly 20 ms (320 frames).
- * A room voice capture never writes into the rig's transmit mixer. */
-void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
-   if (!voice.initialized || !pcm || (bytes & 1u)) {
+/* Capture callback is not the core thread. Never call rr_transport_* or
+ * the Opus encoder from a physical microphone/GStreamer callback. */
+#define RR_ROOMVOICE_PCM_EVENT "client.roomvoice.pcm"
+typedef struct {
+   size_t bytes;
+   uint8_t pcm[640];
+} rr_roomvoice_pcm_t;
+static volatile gint roomvoice_capture_armed, roomvoice_pending;
+static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
+   (void)unused;
+   g_atomic_int_add(&roomvoice_pending, -1);
+   if (!msg || msg->length != sizeof(rr_roomvoice_pcm_t) || !msg->payload) {
       return;
    }
-   const int16_t *samples = pcm;
-   size_t remaining = bytes / sizeof(int16_t);
+   const rr_roomvoice_pcm_t *chunk = msg->payload;
+   if (!chunk->bytes || chunk->bytes > sizeof(chunk->pcm) || (chunk->bytes & 1u)) {
+      return;
+   }
+   const int16_t *samples = (const int16_t *)chunk->pcm;
+   size_t remaining = chunk->bytes / sizeof(int16_t);
    while (remaining) {
       unsigned char encoded[1500];
       int encoded_bytes = -1;
       rrconn_t *server;
-      unsigned stream, seq;
+      unsigned stream, seq = 0;
       g_mutex_lock(&voice.mutex);
       if (!voice.joined || !voice.keyed || strcmp(voice.codec, "opus") ||
           !roomvoice_load_opus()) {
@@ -258,8 +270,6 @@ void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
             g_mutex_unlock(&voice.mutex);
             return;
          }
-         /* Opus 16 kHz mono can use all appropriate room bandwidth without
-          * allocating the whole transport ceiling to one encoder. */
          unsigned budget = voice.bandwidth_kbps ? voice.bandwidth_kbps : 128;
          int bitrate = (int)MIN(64000u, budget * 700u);
          opus.ctl(voice.encoder, 4002, bitrate); /* OPUS_SET_BITRATE_REQUEST */
@@ -271,8 +281,8 @@ void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
       remaining -= count;
       server = voice.server;
       stream = voice.stream;
-      seq = ++voice.sequence;
       if (voice.input_used == 320) {
+         seq = ++voice.sequence;
          encoded_bytes = opus.encode(voice.encoder, voice.input, 320, encoded, sizeof(encoded));
          voice.input_used = 0;
       }
@@ -291,12 +301,35 @@ void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
       free(packet);
    }
 }
+void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
+   if (!voice.initialized || !pcm || !bytes || (bytes & 1u) ||
+       !g_atomic_int_get(&roomvoice_capture_armed)) {
+      return;
+   }
+   const uint8_t *samples = pcm;
+   for (size_t off = 0; off < bytes; off += 640) {
+      rr_roomvoice_pcm_t chunk = {0};
+      chunk.bytes = MIN(bytes - off, sizeof(chunk.pcm));
+      memcpy(chunk.pcm, samples + off, chunk.bytes);
+      /* 12 frames = 240 ms maximum pending speech: drop rather than
+       * buffering stale audio when a low-bandwidth transport blocks. */
+      if (g_atomic_int_add(&roomvoice_pending, 1) >= 12) {
+         g_atomic_int_add(&roomvoice_pending, -1);
+         continue;
+      }
+      event_emit_message(&(rr_event_message_t){
+         .name = RR_ROOMVOICE_PCM_EVENT, .sender = "capture",
+         .payload = &chunk, .length = sizeof(chunk)
+      });
+   }
+}
 void rrclient_roomvoice_init(void) {
    if (voice.initialized) {
       return;
    }
    g_mutex_init(&voice.mutex);
    voice.initialized = true;
+   event_on_message_domain_token(RR_ROOMVOICE_PCM_EVENT, roomvoice_pcm_core, NULL, "core");
    event_on("ws.msg.roomvoice", roomvoice_status, NULL);
    event_on_binary("roomvoice.frame", roomvoice_frame, NULL);
    event_on("disconnected", roomvoice_closed, NULL);
