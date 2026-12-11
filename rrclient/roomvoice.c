@@ -9,6 +9,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <librrprotocol/codecneg.h>
 #include <rrclient/audio.h>
+#include <rrclient/connman.h>
 #include <rrclient/roomvoice.h>
 #ifdef __linux__
 #include <dlfcn.h>
@@ -35,7 +36,7 @@ typedef struct {
    bool initialized, joined, keyed;
    rrconn_t *server;
    char room[128], codec[5];
-   unsigned stream, sequence, bandwidth_kbps;
+   unsigned stream, sequence, bandwidth_kbps, speakers;
    void *encoder;
    rr_roomvoice_rx rx[129]; /* 1-based server-assigned speaker IDs. */
    int16_t input[320];
@@ -173,6 +174,7 @@ static void roomvoice_status(const char *event, const char *payload,
       voice.server = sender;
       voice.stream = stream;
       voice.bandwidth_kbps = bandwidth_kbps;
+      voice.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
       g_strlcpy(voice.room, room, sizeof(voice.room));
       g_strlcpy(voice.codec, codec, sizeof(voice.codec));
       voice.keyed = false;
@@ -183,6 +185,7 @@ static void roomvoice_status(const char *event, const char *payload,
          voice.joined = false;
          voice.keyed = false;
          voice.codec[0] = '\0';
+         voice.speakers = 0;
          voice.server = NULL;
       } else if (!strcmp(cmd, "changed")) {
          roomvoice_encoder_clear();
@@ -190,10 +193,13 @@ static void roomvoice_status(const char *event, const char *payload,
          voice.keyed = false;
          g_strlcpy(voice.codec, codec, sizeof(voice.codec));
          voice.bandwidth_kbps = bandwidth_kbps;
+         voice.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
       } else if (!strcmp(cmd, "speaker-left")) {
          roomvoice_speaker_clear(dict_get_uint(d, "roomvoice.speaker", 0));
+         if (voice.speakers) voice.speakers--;
       } else if (!strcmp(cmd, "status")) {
          voice.bandwidth_kbps = bandwidth_kbps;
+         voice.speakers = dict_get_uint(d, "roomvoice.speakers", 0);
          voice.keyed = dict_get_bool(d, "roomvoice.talk", false) && !strcmp(voice.codec, "opus");
          if (voice.encoder && opus.ctl) {
             unsigned budget = voice.bandwidth_kbps ? voice.bandwidth_kbps : 128;
@@ -202,10 +208,22 @@ static void roomvoice_status(const char *event, const char *payload,
       }
    }
    now_keyed = voice.keyed;
+   rr_roomvoice_status_ui_t status = {0};
+   const char *profile = sender ? rrclient_connection_name(sender) : NULL;
+   g_strlcpy(status.profile, profile ? profile : "", sizeof(status.profile));
+   g_strlcpy(status.room, room, sizeof(status.room));
+   g_strlcpy(status.codec, voice.codec, sizeof(status.codec));
+   status.joined = voice.joined;
+   status.keyed = voice.keyed;
+   status.speakers = voice.speakers;
    g_mutex_unlock(&voice.mutex);
    if (was_keyed != now_keyed) {
       roomvoice_microphone(now_keyed);
    }
+   event_emit_message(&(rr_event_message_t){
+      .name = RR_ROOMVOICE_STATUS_UI_EVENT, .sender = "roomvoice",
+      .payload = &status, .length = sizeof(status)
+   });
    dict_free(d);
 }
 static void roomvoice_frame(const char *event, const void *payload, size_t length,
