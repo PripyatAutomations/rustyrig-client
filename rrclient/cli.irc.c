@@ -14,7 +14,13 @@
 #include <fcntl.h>
 #include <ctype.h>
 #include <time.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <limits.h>
+#else
 #include <netdb.h>
+#endif
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 
@@ -50,6 +56,37 @@ rrconn_t *irc_cli_connect(server_cfg_t *srv) {
    int fd = -1;
 
    for (rp = res; rp != NULL; rp = rp->ai_next) {
+#ifdef _WIN32
+      SOCKET native_fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
+      /* rrconn_t currently stores legacy socket IDs as int. Fail closed
+       * rather than truncating a native SOCKET to a different handle. */
+      if (native_fd == INVALID_SOCKET) {
+         continue;
+      }
+      if (native_fd > INT_MAX) {
+         closesocket(native_fd);
+         continue;
+      }
+      u_long nonblocking = 1;
+      if (ioctlsocket(native_fd, FIONBIO, &nonblocking) == SOCKET_ERROR) {
+         Log(LOG_WARN, "irc.net", "Unable to make Winsock socket nonblocking: %d", WSAGetLastError());
+         closesocket(native_fd);
+         continue;
+      }
+      fd = (int)native_fd;
+      int rc = connect(native_fd, rp->ai_addr, (int)rp->ai_addrlen);
+      int last_error = rc == 0 ? 0 : WSAGetLastError();
+      Log(LOG_DEBUG, "irc.net", "connect(socket=%d) rc=%d winsock_error=%d", fd, rc, last_error);
+      if (rc == 0) {
+         cptr->connected = now;
+         break;
+      }
+      if (last_error == WSAEWOULDBLOCK || last_error == WSAEINPROGRESS) {
+         cptr->connected = false;
+         break;
+      }
+      closesocket(native_fd);
+#else
       fd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
 
       if (fd < 0) {
@@ -75,6 +112,7 @@ rrconn_t *irc_cli_connect(server_cfg_t *srv) {
          break;
       }
       close(fd);
+#endif
       fd = -1;
    }
 
