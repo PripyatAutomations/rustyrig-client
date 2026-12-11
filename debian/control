@@ -58,6 +58,7 @@ Build-Profiles: <!pkg.rustyrig.server-only>
 Architecture: any
 Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus, ${shlibs:Depends}, ${misc:Depends}
 Recommends: pkexec
+Suggests: gdb
 Description: RustyRig GTK client module
  GTK frontend for the RustyRig client and standalone GStreamer pipeline editor.
  The module is loaded from /usr/lib/rustyrig/modules/rrclient by the core
