@@ -24,4 +24,9 @@ extern bool vfo_state_get_bool(const char *vfo, const char *key, bool def);
 extern void vfo_state_disconnect(void);
 extern char vfo_state_get_active(void); // single upper case letter
 extern void vfo_state_set_active(const char *vfo);
+/* Record a frequency setpoint actually sent to a selected rig. The object
+ * model remains authoritative, but a subsequently observed CAT confirmation
+ * can bridge a lagging object-property stream until its version advances.
+ * Call only from the core/connection domain after a successful send. */
+extern void vfo_note_tune_request(const char *profile, const char *room, const char *vfo, unsigned long hz);
 #endif // __rclient_vfo_h
