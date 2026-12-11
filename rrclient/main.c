@@ -29,7 +29,9 @@
 #include <errno.h>
 #include <ctype.h>
 #include <time.h>
+#ifndef _WIN32
 #include <termios.h>
+#endif
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
