@@ -270,6 +270,30 @@ bool cmd_query(int argc, char **args) {
    return argc > 2 ? cmd_msg(argc, args) : false;
 }
 
+bool cmd_invite(int argc, char **args) {
+   rrconn_t *connection = rrclient_active_connection();
+   const char *room = argc > 2 ? args[2] : rrclient_active_room();
+   if (!connection || argc < 2 || argc > 3 || !args[1] || !*args[1] ||
+       !room || (*room != '#' && *room != '&')) {
+      ui_print(ui_active_window_name(), "Usage: /INVITE USER [#room]");
+      return false;
+   }
+   if (!connection->is_ws) {
+      return !irc_send(connection, "INVITE %s %s", args[1], room);
+   }
+   dict *request = dict_new();
+   if (!request) {
+      return false;
+   }
+   dict_add(request, "msg.type", "talk");
+   dict_add(request, "talk.cmd", "invite");
+   dict_add(request, "talk.target", room);
+   dict_add(request, "talk.data", args[1]);
+   bool sent = ws_send_dict(NULL, connection, request, WEBSOCKET_OP_TEXT);
+   dict_free(request);
+   return !sent;
+}
+
 bool cmd_join(int argc, char **args) {
    rrconn_t *connection = rrclient_active_connection();
 
