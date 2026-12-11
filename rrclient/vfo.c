@@ -34,6 +34,18 @@
 // GTK widgets) must read via vfo_state_get_*() passing the VFO letter.
 static dict *vfo_state = NULL;
 
+/* A CAT observation is sometimes delivered before the matching versioned
+ * VFO object-property update. Never let the still-old property override an
+ * explicitly requested frequency which the rig has subsequently reported.
+ * Per-VFO state is swapped with its connection context below. */
+typedef struct {
+   char room[128], uuid[64];
+   unsigned long requested;
+   uint64_t object_version;
+   bool armed, confirmed;
+} vfo_cat_sync_t;
+static vfo_cat_sync_t vfo_cat_sync[26];
+
 // The VFO the UI is currently displaying (single upper case letter).
 // NB: NOT `active_vfo' - that's the server-side rr_vfo_t from librrprotocol/vfo.h
 static char s_active_vfo = 'A';
@@ -88,6 +100,65 @@ static const dict *room_vfo_property(const char *vfo, const char *key, bool *sco
    return state && dict_get_bool((dict *)state, "property.known", false) && dict_get_bool((dict *)state, "property.available", false) ? state : NULL;
 }
 
+static bool vfo_sync_target(const vfo_cat_sync_t *sync, const char *room, const char *uuid) {
+   return sync->armed && sync->room[0] && room && uuid &&
+          !strcasecmp(sync->room, room) && !strcmp(sync->uuid, uuid);
+}
+
+/* Called only from the core after a successful CAT frequency command.
+ * The request itself is NOT an observed frequency: wait for rig CAT to
+ * confirm before overriding a potentially lagging object snapshot. */
+void vfo_note_tune_request(const char *profile, const char *room, const char *vfo, unsigned long hz) {
+   const char *selected = rrclient_selected_server();
+   const char *active_room = rrclient_media_active_room();
+   if (!hz || !room || !active_room || strcasecmp(room, active_room) ||
+       (profile && *profile && (!selected || strcmp(profile, selected))) ||
+       !vfo || vfo[0] < 'A' || vfo[0] > 'Z' || vfo[1]) {
+      return;
+   }
+   const char *uuid = rrclient_media_vfo_uuid(room, vfo[0]);
+   const dict *state = uuid ? rrclient_object_property(uuid, "frequency") : NULL;
+   if (!state || !dict_get_bool((dict *)state, "property.known", false) ||
+       !dict_get_bool((dict *)state, "property.available", false)) {
+      return;
+   }
+   if (dict_get_ullong((dict *)state, "property.value", 0) == hz) {
+      memset(&vfo_cat_sync[vfo[0] - 'A'], 0, sizeof(vfo_cat_sync[0]));
+      return;
+   }
+   vfo_cat_sync_t *sync = &vfo_cat_sync[vfo[0] - 'A'];
+   memset(sync, 0, sizeof(*sync));
+   snprintf(sync->room, sizeof(sync->room), "%s", room);
+   snprintf(sync->uuid, sizeof(sync->uuid), "%s", uuid);
+   sync->requested = hz;
+   sync->object_version = dict_get_ullong((dict *)state, "property.version", 0);
+   sync->armed = true;
+   Log(LOG_DEBUG, "vfo.sync",
+       "Awaiting CAT observation: room=%s VFO=%c requested=%lu Hz object=%llu Hz version=%llu",
+       room, vfo[0], hz, (unsigned long long)dict_get_ullong((dict *)state, "property.value", 0),
+       (unsigned long long)sync->object_version);
+}
+
+/* The CAT frequency must actually have been observed by the rig AFTER our
+ * request. If a newer object version arrives, it wins immediately; an old
+ * CAT response cannot override a newer hardware observation. */
+static bool vfo_confirmed_cat_frequency(const char *vfo, const dict *property, unsigned long *frequency) {
+   if (!vfo || !property || !frequency) return false;
+   char id = vfo_state_check_id(vfo);
+   vfo_cat_sync_t *sync = &vfo_cat_sync[id - 'A'];
+   const char *room = rrclient_media_active_room();
+   const char *uuid = room ? rrclient_media_vfo_uuid(room, id) : NULL;
+   if (!sync->confirmed || !vfo_sync_target(sync, room, uuid)) return false;
+   uint64_t version = dict_get_ullong((dict *)property, "property.version", 0);
+   uint64_t observed = dict_get_ullong((dict *)property, "property.value", 0);
+   if (version != sync->object_version || observed == sync->requested) {
+      memset(sync, 0, sizeof(*sync));
+      return false;
+   }
+   *frequency = sync->requested;
+   return true;
+}
+
 // Accessors for other modules.  `vfo` is the single upper case VFO letter
 // (see librrprotocol/vfo.h).  These read only the saved state, never the
 // widgets, so both UIs share the same copy of the truth.
@@ -137,6 +208,13 @@ const char *vfo_state_get(const char *vfo, const char *key, const char *def) {
    const dict *state = room_vfo_property(vfo, key, &scoped);
 
    if (scoped) {
+      unsigned long confirmed = 0;
+      if (key && !strcmp(key, "cat.state.freq") && state &&
+          vfo_confirmed_cat_frequency(vfo, state, &confirmed)) {
+         static char recent_cat_frequency[32];
+         snprintf(recent_cat_frequency, sizeof(recent_cat_frequency), "%lu", confirmed);
+         return recent_cat_frequency;
+      }
       return state ? dict_get((dict *)state, "property.value", def) : def;
    }
 
@@ -166,6 +244,11 @@ long vfo_state_get_long(const char *vfo, const char *key, long def) {
    const dict *state = room_vfo_property(vfo, key, &scoped);
 
    if (scoped) {
+      unsigned long confirmed = 0;
+      if (key && !strcmp(key, "cat.state.freq") && state &&
+          vfo_confirmed_cat_frequency(vfo, state, &confirmed) && confirmed <= LONG_MAX) {
+         return (long)confirmed;
+      }
       return state ? dict_get_long((dict *)state, "property.value", def) : def;
    }
 
@@ -217,6 +300,7 @@ void vfo_state_set_active(const char *vfo) {
 void vfo_state_disconnect(void) {
    dict_free(vfo_state);
    vfo_state = dict_new();
+   memset(vfo_cat_sync, 0, sizeof(vfo_cat_sync));
    vfo_update_ui();
 }
 
@@ -257,6 +341,25 @@ bool vfo_set_dict(const char *vfo, dict *d) {
    // When the active VFO just changed, force a refresh so the UI follows.
    bool current_room = !strcasecmp(update_room, rrclient_media_active_room());
    bool is_active = current_room && (vfo_id == vfo_state_get_active() || vfo_state_get_active() != prev_active);
+
+   /* A successful send alone must never falsify the display. Only a CAT
+    * observation matching that setpoint can bridge a stale object version. */
+   if (current_room && dict_get_type(d, "cat.state.freq") != VAL_END) {
+      vfo_cat_sync_t *sync = &vfo_cat_sync[vfo_id - 'A'];
+      const char *uuid = rrclient_media_vfo_uuid(update_room, vfo_id);
+      unsigned long observed = (unsigned long)dict_get_ullong(d, "cat.state.freq", 0);
+      if (vfo_sync_target(sync, update_room, uuid)) {
+         if (observed == sync->requested && !sync->confirmed) {
+            sync->confirmed = true;
+            Log(LOG_INFO, "vfo.sync",
+                "Rig confirmed tune: room=%s VFO=%c frequency=%lu Hz (waiting for object version)",
+                update_room, vfo_id, observed);
+         } else if (sync->confirmed && observed > 0 && observed != sync->requested) {
+            /* A further CAT observation supersedes the original setpoint. */
+            memset(sync, 0, sizeof(*sync));
+         }
+      }
+   }
 
    /* PARITY: rustyrig-www/js/webui.rigctl.js: unavailable observations clear the displayed value rather than leaving the last successful poll live. */
    const char *fields[] = {"freq", "mode", "width"};
@@ -435,6 +538,7 @@ bool vfo_update_ui(void) {
 typedef struct {
    dict *vfo_state;
    char s_active_vfo;
+   vfo_cat_sync_t cat_sync[26];
 } rrclient_vfo_context;
 void rrclient_vfo_context_swap(void **saved) {
    if (!*saved) {
@@ -457,6 +561,12 @@ void rrclient_vfo_context_swap(void **saved) {
       memcpy(&temporary, &s_active_vfo, sizeof(s_active_vfo));
       memcpy(&s_active_vfo, &state->s_active_vfo, sizeof(s_active_vfo));
       memcpy(&state->s_active_vfo, &temporary, sizeof(s_active_vfo));
+   }
+   {
+      vfo_cat_sync_t temporary[26];
+      memcpy(temporary, vfo_cat_sync, sizeof(temporary));
+      memcpy(vfo_cat_sync, state->cat_sync, sizeof(temporary));
+      memcpy(state->cat_sync, temporary, sizeof(temporary));
    }
 }
 
