@@ -10,7 +10,11 @@
 #include <stdarg.h>
 #include <librustyaxe/logger.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/resource.h>
+#endif
 #include <unistd.h>
 #include <errno.h>
 #ifdef __linux__
@@ -115,11 +119,24 @@ void rr_gtk_profile_metric(const char *name, const char *message) {
    profile_emit("GTK METRIC %s %s", name, message);
 }
 static double cpu_ms(void) {
+#ifdef _WIN32
+   FILETIME created, exited, kernel, user;
+   if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+      return 0.;
+   }
+   ULARGE_INTEGER k, u;
+   k.LowPart = kernel.dwLowDateTime;
+   k.HighPart = kernel.dwHighDateTime;
+   u.LowPart = user.dwLowDateTime;
+   u.HighPart = user.dwHighDateTime;
+   return (double)(k.QuadPart + u.QuadPart) / 10000.;
+#else
    struct rusage usage;
    if (getrusage(RUSAGE_SELF, &usage)) {
       return 0.;
    }
    return usage.ru_utime.tv_sec * 1000. + usage.ru_utime.tv_usec / 1000. + usage.ru_stime.tv_sec * 1000. + usage.ru_stime.tv_usec / 1000.;
+#endif
 }
 #ifdef __linux__
 static void profile_threads(void) {
