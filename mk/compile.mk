@@ -14,7 +14,7 @@ OS := POSIX
 endif
 
 ifeq ($(OS),WIN64)
-CFLAGS += -DMG_ARCH=MG_ARCH_WIN32 -DHOST_WINDOWS=1
+CFLAGS += -DMG_ARCH=MG_ARCH_WIN32 -DHOST_WINDOWS=1 -include ./inc/rrclient.win32-time.h
 LDFLAGS += -lws2_32 -luser32 -lkernel32
 else
 INSTALL_DIR ?= /usr
