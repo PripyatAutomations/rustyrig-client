@@ -27,6 +27,7 @@
 #include <rrclient/connman.h>
 #include <rrclient/userlist.h>
 #include <rrclient/rooms.h>
+#include <rrclient/roomvoice.h>
 #include <rrclient/cmd.h>
 #include <rrclient/ui.h>
 #include <rrclient/frontend.h>
@@ -149,13 +150,19 @@ bool cmd_roomvoice(int argc, char **args) {
    dict_add(d, "roomvoice.cmd", command);
    dict_add(d, "roomvoice.room", room);
    if (!strcmp(command, "join")) {
+      /* The room transport currently implements raw Opus packets only.
+       * Do not advertise radio codecs that have no room decoder. */
       const char *codecs = media_get_common_codecs();
-      if (!codecs || !*codecs) {
-         ui_print(room, "No media codecs negotiated; room voice unavailable");
+      char *opus = codecs ? codec_filter_common("opus", codecs) : NULL;
+      bool available = opus && !strcmp(opus, "opus") &&
+                       rrclient_roomvoice_opus_available();
+      free(opus);
+      if (!available) {
+         ui_print(room, "Compressed Opus room voice unavailable (codec or libopus missing)");
          dict_free(d);
          return false;
       }
-      dict_add(d, "roomvoice.codecs", codecs);
+      dict_add(d, "roomvoice.codecs", "opus");
       int bandwidth = cfg_get_int("media.voice.bandwidth-kbps", 128);
       dict_add_uint(d, "roomvoice.bandwidth-kbps", (unsigned)CLAMP(bandwidth, 24, 8192));
    } else if (!strcmp(command, "talk")) {
