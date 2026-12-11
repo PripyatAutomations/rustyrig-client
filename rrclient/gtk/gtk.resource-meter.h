@@ -568,12 +568,11 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    /* Auto-fit starts at the controls' natural size while retaining all
     * eight resize grips. The first border drag switches to manually sized
     * geometry, so the user can enlarge the charts and dock the panel. */
-   rr_floating_panel_set_auto_fit(m->panel);
-   /* Charts reflow to their allocation, so scrollbars are always wrong. */
+   /* Use manually resizable geometry from the outset. Auto-fit erases
+    * saved dimensions on every startup and makes a narrow dock fight its
+    * content requisition. Reuse explicit user sizing when available. */
    rr_floating_panel_set_never_scroll(m->panel);
-   /* The titlebar/legend can be wider than the chart's 64px minimum.
-    * Keep natural initial size but never leave unused space beside the plot,
-    * including after dragging either resize edge or toggling Shrinkwrap. */
+   rr_floating_panel_set_default_dimensions(m->panel, 208, 248);
    rr_floating_panel_set_content_fill_width(m->panel, TRUE);
    rr_floating_panel_set_initial_bottom_right(m->panel, 32, 46);
    gtk_widget_show_all(body);
