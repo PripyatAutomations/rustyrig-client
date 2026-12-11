@@ -2981,7 +2981,21 @@ static void rrclient_tui_install_termination_signals(void) {
    }
 }
 #endif
+#ifdef _WIN32
+static void rrclient_winsock_cleanup(void) {
+   WSACleanup();
+}
+#endif
+
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+   WSADATA winsock_data;
+   if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0) {
+      fprintf(stderr, "Unable to initialize Windows Winsock2\n");
+      return 1;
+   }
+   atexit(rrclient_winsock_cleanup);
+#endif
    char *display = getenv("DISPLAY");
    char *autoconnect_server = NULL; // -s: server profile to connect to on start
    const char *reset_option = NULL;
