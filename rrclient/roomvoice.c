@@ -44,6 +44,7 @@ typedef struct {
 } rr_client_roomvoice;
 static rr_client_roomvoice voice;
 static volatile gint roomvoice_capture_armed, roomvoice_pending;
+static volatile gint roomvoice_local_muted;
 
 static bool roomvoice_load_opus(void) {
 #ifdef __linux__
@@ -106,9 +107,24 @@ static void roomvoice_decoder_clear(void) {
    }
 }
 static void roomvoice_microphone(bool active) {
-   g_atomic_int_set(&roomvoice_capture_armed, active ? 1 : 0);
+   bool capturing = active && !g_atomic_int_get(&roomvoice_local_muted);
+   g_atomic_int_set(&roomvoice_capture_armed, capturing ? 1 : 0);
    /* This is a separate capture demand; no call to any radio PTT setter. */
-   event_emit("client.audio.roomvoice.changed", NULL, active ? "on" : "off");
+   event_emit("client.audio.roomvoice.changed", NULL, capturing ? "on" : "off");
+}
+bool rrclient_roomvoice_local_muted(void) {
+   return g_atomic_int_get(&roomvoice_local_muted) != 0;
+}
+void rrclient_roomvoice_set_local_mute(bool muted) {
+   /* Stop physical capture before requesting any server-side PTT release.
+    * Clear buffered samples so unmute cannot replay pre-mute speech. */
+   g_atomic_int_set(&roomvoice_local_muted, muted ? 1 : 0);
+   if (!voice.initialized) return;
+   g_mutex_lock(&voice.mutex);
+   if (muted) roomvoice_encoder_clear();
+   bool keyed = voice.keyed;
+   g_mutex_unlock(&voice.mutex);
+   roomvoice_microphone(keyed);
 }
 /* The authenticated mesh owner returns the original RX packet in a
  * signed relay reply. The home server verifies owner/session/room before
@@ -339,6 +355,7 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
       return;
    }
    const rr_roomvoice_pcm_t *chunk = msg->payload;
+   if (g_atomic_int_get(&roomvoice_local_muted)) return;
    if (!chunk->bytes || chunk->bytes > sizeof(chunk->pcm) || (chunk->bytes & 1u)) {
       return;
    }
@@ -388,7 +405,7 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
                                    RR_BINFRAME_DIR_TX, RR_BINFRAME_VFO_NA,
                                    RR_BINFRAME_RIG_NA, stream, seq, mono_us(),
                                    encoded, (size_t)encoded_bytes);
-      if (size > 0 && packet) {
+      if (size > 0 && packet && !g_atomic_int_get(&roomvoice_local_muted)) {
          rrclient_send_tx_audio_frame(server, packet, (size_t)size, false);
       }
       free(packet);
@@ -396,6 +413,7 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
 }
 void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
    if (!voice.initialized || !pcm || !bytes || (bytes & 1u) ||
+       g_atomic_int_get(&roomvoice_local_muted) ||
        !g_atomic_int_get(&roomvoice_capture_armed)) {
       return;
    }
