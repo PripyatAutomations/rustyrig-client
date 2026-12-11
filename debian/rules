@@ -74,6 +74,8 @@ override_dh_auto_install:
 	install -d debian/rustyrig-client$(CONF_DIR)/scripts/client/ui/cfgwizard
 	install -Dm644 rrscripts/ui/README.md debian/rustyrig-client$(CONF_DIR)/scripts/README.md
 	install -Dm755 bin/rrclient-gtk.so debian/rustyrig-client-gtk$(MODULEDIR)/rrclient/rrclient-gtk.so
+	install -d debian/rustyrig-client-gtk$(LIBEXECDIR)/gdb
+	install -m644 gdb/support-*.gdb debian/rustyrig-client-gtk$(LIBEXECDIR)/gdb/
 	$(MAKE) -C gmatrix -f debian/package.mk install DEB_DESTDIR=../debian/gmatrix
 	install -Dm644 packaging/rustyrig-client.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-client.desktop
 	install -Dm644 packaging/rustyrig-rrr.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-rrr.desktop
