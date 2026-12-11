@@ -116,7 +116,7 @@ include rrclient/rules.mk
 # Optional standalone GTK screensaver. Part of the ordinary build and
 # install-bin artifact list, so 'make install' and Debian packaging agree.
 ifneq ($(filter true,$(USE_GTK)),)
-ifneq ($(OS),DARWIN)
+ifeq ($(filter DARWIN WIN64,$(OS)),)
 bins += gmatrix/gmatrix
 gmatrix/gmatrix: gmatrix/gmatrix.c gmatrix/gmatrix.h gmatrix/Makefile
 	$(MAKE) -C gmatrix all
@@ -219,7 +219,7 @@ ptt-log:
 	./tools/rr-get-ptt-log
 
 # Native programs and the child share the codec list and fallback pipelines.
-${BUILD_DIR}/rrclient/defconfig.o: /usr/include/fwdsp/default-pipelines.h
+${BUILD_DIR}/rrclient/defconfig.o: $(if $(filter WIN64,$(OS)),/ucrt64/include/fwdsp/default-pipelines.h,/usr/include/fwdsp/default-pipelines.h)
 
 # Refresh tracked source-derived privilege catalogs for native and browser editors.
 .PHONY: privileges
