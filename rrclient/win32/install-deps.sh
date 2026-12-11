@@ -15,7 +15,7 @@ pacman -S "${pacman_flags[@]}" -- \
   "${prefix}-gst-plugins-base" "${prefix}-gst-plugins-good" \
   "${prefix}-gst-plugins-bad" "${prefix}-gst-libav" \
   "${prefix}-sqlite3" "${prefix}-curl" \
-  "${prefix}-openssl" "${prefix}-mbedtls" "${prefix}-libmd" \
+  "${prefix}-openssl" "${prefix}-mbedtls" "${prefix}-libmd" "${prefix}-wslay" \
   "${prefix}-libogg" "${prefix}-libvorbis" \
   "${prefix}-opus" "${prefix}-flac" \
   "${prefix}-libsndfile" "${prefix}-libsamplerate"
