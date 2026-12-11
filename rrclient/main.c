@@ -3402,7 +3402,11 @@ int main(int argc, char *argv[]) {
    const char *loaded_name = NULL;
 
    if (requested) {
-      const char *suffix = "." RR_DYNLIB_SUFFIX;
+#ifdef _WIN32
+      const char *suffix = ".dll";
+#else
+      const char *suffix = ".so";
+#endif
       char *module_file=g_str_has_suffix(requested,suffix) ? g_strdup(requested) : g_strconcat(requested,suffix,NULL);
       char *module_path=g_build_filename(cfg_get("path.modules") ? cfg_get("path.modules") : "",module_file,NULL);
       g_free(module_file);
