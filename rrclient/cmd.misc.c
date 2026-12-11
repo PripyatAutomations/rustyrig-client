@@ -24,7 +24,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/wait.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/maidenhead.h>
 #include <librustyaxe/event-bus.h>
@@ -251,80 +250,51 @@ static bool run_local_lookup(const char *program, const char *config, const char
       return false;
    }
 
-   int output_pipe[2];
+   /* GLib's spawn API is native on Windows and POSIX and never uses a shell.
+    * Pass each untrusted callsign argument separately, not via command text. */
+   gchar *argv[8];
+   unsigned argc = 0;
+   argv[argc++] = (gchar *)program;
+   argv[argc++] = "-q";
+   argv[argc++] = "-f";
+   argv[argc++] = (gchar *)config;
+   if (grid) {
+      argv[argc++] = "-g";
+   } else if (no_cache) {
+      argv[argc++] = "-n";
+   }
+   argv[argc++] = (gchar *)query;
+   argv[argc] = NULL;
 
-   if (pipe(output_pipe) != 0) {
-      return false;
+   gchar *output = NULL;
+   gchar *error_output = NULL;
+   GError *error = NULL;
+   gint status = -1;
+   gboolean launched = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                                    NULL, NULL, &output, &error_output, &status, &error);
+   if (!launched) {
+      Log(LOG_WARN, "client.lookup", "callsign lookup exec failed: %s",
+          error ? error->message : "unknown error");
+   }
+   if (error_output && *error_output) {
+      Log(LOG_WARN, "client.lookup", "%s", error_output);
    }
 
-   pid_t child = fork();
-
-   if (child < 0) {
-      close(output_pipe[0]);
-      close(output_pipe[1]);
-
-      return false;
-   }
-
-   if (child == 0) {
-      close(output_pipe[0]);
-
-      if (dup2(output_pipe[1], STDOUT_FILENO) < 0 || dup2(output_pipe[1], STDERR_FILENO) < 0) {
-         _exit(126);
-      }
-      close(output_pipe[1]);
-      // Keep the configured absolute/relative path behavior, while also
-      // preserving the old popen() behavior for a bare helper name by using
-      // PATH lookup when no directory component was configured.
-      bool has_dir = strchr(program, '/') != NULL;
-
-      if (grid) {
-         if (has_dir) {
-            execl(program, program, "-q", "-f", config, "-g", query, (char *)NULL);
-         } else {
-            execlp(program, program, "-q", "-f", config, "-g", query, (char *)NULL);
-         }
-      } else {
-         if (has_dir) {
-            if (no_cache) {
-               execl(program, program, "-q", "-f", config, "-n", query, (char *)NULL);
-            } else {
-               execl(program, program, "-q", "-f", config, query, (char *)NULL);
-            }
-         } else {
-            if (no_cache) {
-               execlp(program, program, "-q", "-f", config, "-n", query, (char *)NULL);
-            } else {
-               execlp(program, program, "-q", "-f", config, query, (char *)NULL);
-            }
+   if (output) {
+      gchar **lines = g_strsplit_set(output, "\r\n", -1);
+      for (gchar **line = lines; *line; ++line) {
+         const char *value = *line;
+         if (*value && strncmp(value, "+NOTICE ", 8) != 0 && strncmp(value, "+OK ", 4) != 0 &&
+             strncmp(value, "+PROTO ", 7) != 0 && strncmp(value, "+GOODBYE", 8) != 0 &&
+             strcmp(value, "+EOR") != 0 && value[0] != '[' && value[0] != '<' &&
+             strncmp(value, "==", 2) != 0) {
+            rrclient_print_callsign_line(value);
          }
       }
-      dprintf(STDERR_FILENO, "callsign lookup exec failed for %s: %s\n", program, strerror(errno));
-      _exit(127);
+      g_strfreev(lines);
    }
 
-   close(output_pipe[1]);
-   FILE *output = fdopen(output_pipe[0], "r");
-
-   if (!output) {
-      close(output_pipe[0]);
-      (void)waitpid(child, NULL, 0);
-
-      return false;
-   }
-
-   char line[1024];
-   while (fgets(line, sizeof(line), output)) {
-      line[strcspn(line, "\r\n")] = '\0';
-
-      if (*line && strncmp(line, "+NOTICE ", 8) != 0 && strncmp(line, "+OK ", 4) != 0 && strncmp(line, "+PROTO ", 7) != 0 &&
-          strncmp(line, "+GOODBYE", 8) != 0 && strcmp(line, "+EOR") != 0 && line[0] != '[' && line[0] != '<' && strncmp(line, "==", 2) != 0) {
-         rrclient_print_callsign_line(line);
-      }
-   }
-   fclose(output);
-   int status = 0;
-   bool success = waitpid(child, &status, 0) >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+   gboolean success = launched && g_spawn_check_wait_status(status, NULL);
    dict *completed = dict_new();
    if (completed) {
       dict_add_bool(completed, "done", true);
@@ -332,6 +302,9 @@ static bool run_local_lookup(const char *program, const char *config, const char
       event_emit_dict("client.lookup.line", NULL, completed);
       dict_free(completed);
    }
+   g_clear_error(&error);
+   g_free(output);
+   g_free(error_output);
    return success;
 }
 
