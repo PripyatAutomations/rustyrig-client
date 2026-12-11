@@ -607,7 +607,7 @@ void gtk_identity_first_run(void) {
    if (g_file_test(path, G_FILE_TEST_EXISTS)) {
       struct stat st;
 
-      if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
+      if (!rr_secure_file_private(path)) {
          Log(LOG_WARN, "client.identity", "Client key has unsafe ownership or permissions: %s", path);
       }
       g_free(path);
