@@ -49,6 +49,7 @@ rrclient_curl_libs := $(shell pkg-config --libs libcurl sqlite3)
 ${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_curl_cflags}
 
 rrclient_objs += audio.o soundboard.o vrig.audio.o vrig.mix.o
+rrclient_objs += roomvoice.o # Compressed room-only voice; independent of RF PTT
 rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 rrclient_objs += recordings.codec.o # Native libFLAC and Ogg/Vorbis codec layer
 # rrclient always includes native recording codecs (even without GTK).
