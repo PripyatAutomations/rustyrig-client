@@ -71,6 +71,7 @@ fi
 sed -e 's@^path.modules=.*@path.modules=./bin@' \
     -e 's@^path.help-dir=.*@path.help-dir=./share/rustyrig/help@' \
     -e '/^\[fwdsp\]$/a path=./bin/fwdsp.exe' \
+    -e 's@^recording.path=\$HOME/rrclient-recordings/.*@recording.path=%LOCALAPPDATA%/RustyRig/recordings@' \
     -e 's@^log.file=/var/log/fwdsp-cli.log$@log.file=@' \
     -e 's@pulsesrc name=processor-mic client-name=rrclient-mic do-timestamp=true@autoaudiosrc name=processor-mic@g' \
     -e 's@pulsesink device=default name=processor-speaker client-name=rrclient-speaker@autoaudiosink name=processor-speaker@g' \
