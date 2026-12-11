@@ -322,8 +322,8 @@ static gboolean rr_report_gdb_snapshot(const gchar *recipe, const gchar *output)
       dup2(out, STDERR_FILENO);
       close(out);
       execl(gdb, gdb, "-q", "-nx", "-nh", "-batch",
-            "-iex", "set auto-load off", "-x", file, "-p",
-            g_strdup_printf("%ld", (long)getppid()), (char *)NULL);
+            "-iex", "set auto-load off", "-p",
+            g_strdup_printf("%ld", (long)getppid()), "-x", file, (char *)NULL);
       _exit(127);
    }
    close(syncpipe[0]);
