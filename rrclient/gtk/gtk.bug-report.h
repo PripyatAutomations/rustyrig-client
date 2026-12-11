@@ -8,6 +8,14 @@
 #include <gio/gio.h>
 #include <errno.h>
 #include <string.h>
+#ifdef __linux__
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <sys/prctl.h>
+#endif
 #include <librustyaxe/core.h>
 #ifndef RR_CLIENT_VERSION
 #define RR_CLIENT_VERSION "development"
@@ -15,7 +23,7 @@
 extern gchar *gtk_bug_report_log_snapshot(void);
 
 typedef struct {
-   GtkWidget *dialog, *preview, *details, *screenshot, *disable_redaction, *sql, *status;
+   GtkWidget *dialog, *preview, *details, *screenshot, *disable_redaction, *sql, *status, *gdb_threads, *gdb_detailed, *gdb_libraries;
    gchar *original;
 } RRReport;
 static RRReport *rr_report;
@@ -271,6 +279,91 @@ static gboolean rr_report_copy(const char *src, const char *dest) {
    g_object_unref(to);
    return ok;
 }
+
+/* A child debugger cannot normally ptrace its parent with Yama enabled.
+ * Authorize precisely the GDB PID; a separate watchdog survives the pause
+ * when GDB attaches to this process. Never elevate privileges. */
+static gboolean rr_report_gdb_snapshot(const gchar *recipe, const gchar *output) {
+#ifndef __linux__
+   (void)recipe;
+   return g_file_set_contents(output, "GDB snapshots are supported on Linux only.\\n", -1, NULL);
+#else
+   gchar *gdb = g_find_program_in_path("gdb");
+   if (!gdb)
+      return g_file_set_contents(output,
+         "GDB is not installed. Install gdb and matching -dbgsym packages for useful stacks.\\n",
+         -1, NULL);
+   gchar *file = g_build_filename("/usr/libexec/rustyrig/gdb", recipe, NULL);
+   if (!g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
+      g_free(file);
+      file = g_build_filename("gdb", recipe, NULL);
+   }
+   if (!g_file_test(file, G_FILE_TEST_IS_REGULAR)) {
+      gboolean ok = g_file_set_contents(output, "GDB recipe not installed.\\n", -1, NULL);
+      g_free(file);
+      g_free(gdb);
+      return ok;
+   }
+   int syncpipe[2];
+   if (pipe(syncpipe) != 0) {
+      g_free(file);
+      g_free(gdb);
+      return FALSE;
+   }
+   pid_t debugger = fork();
+   if (debugger == 0) {
+      close(syncpipe[1]);
+      char ready = 0;
+      if (read(syncpipe[0], &ready, 1) != 1 || ready != 'R') _exit(125);
+      close(syncpipe[0]);
+      int out = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      if (out < 0) _exit(126);
+      dup2(out, STDOUT_FILENO);
+      dup2(out, STDERR_FILENO);
+      close(out);
+      execl(gdb, gdb, "-q", "-nx", "-nh", "-batch",
+            "-iex", "set auto-load off", "-x", file, "-p",
+            g_strdup_printf("%ld", (long)getppid()), (char *)NULL);
+      _exit(127);
+   }
+   close(syncpipe[0]);
+   if (debugger < 0) {
+      close(syncpipe[1]);
+      g_free(file);
+      g_free(gdb);
+      return FALSE;
+   }
+   gboolean permitted = (prctl(PR_SET_PTRACER, (unsigned long)debugger, 0, 0, 0) == 0);
+   if (permitted) {
+      /* A sibling watchdog is not stopped by debugger attachment. */
+      pid_t watchdog = fork();
+      if (watchdog == 0) {
+         close(syncpipe[1]);
+         sleep(8);
+         kill(debugger, SIGKILL);
+         _exit(0);
+      }
+      (void)write(syncpipe[1], "R", 1);
+      close(syncpipe[1]);
+      int status = 0;
+      while (waitpid(debugger, &status, 0) < 0 && errno == EINTR) {}
+      prctl(PR_SET_PTRACER, 0, 0, 0, 0);
+      if (watchdog > 0) {
+         kill(watchdog, SIGTERM);
+         waitpid(watchdog, NULL, 0);
+      }
+   } else {
+      close(syncpipe[1]);
+      waitpid(debugger, NULL, 0);
+      g_file_set_contents(output,
+          "Unable to authorize debugger (PR_SET_PTRACER); check ptrace policy.\\n", -1, NULL);
+   }
+   g_free(file);
+   g_free(gdb);
+   return TRUE;
+#endif
+}
+
 static void rr_report_save(GtkButton *button, gpointer user) {
    (void)button;
    RRReport *report = user;
@@ -306,6 +399,11 @@ static void rr_report_save(GtkButton *button, gpointer user) {
    gchar *details = staging ? g_build_filename(staging, "report.txt", NULL) : NULL;
    gchar *image = staging ? g_build_filename(staging, "screenshot.png", NULL) : NULL;
    gchar *screenshot = NULL;
+   gchar *trace = staging ? g_build_filename(staging, "gdb-diagnostics.txt", NULL) : NULL;
+   const gchar *recipe = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->gdb_detailed)) ? "support-detailed.gdb" :
+                         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->gdb_threads)) ? "support-threads.gdb" :
+                         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->gdb_libraries)) ? "support-libraries.gdb" : NULL;
+   gboolean include_trace = recipe != NULL;
    gboolean include_image = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(report->screenshot));
    gboolean ok = archive && staging && logs && details;
    if (ok) {
@@ -318,14 +416,20 @@ static void rr_report_save(GtkButton *button, gpointer user) {
            g_file_set_contents(details, metadata, -1, NULL);
       g_free(metadata);
    }
+   if (ok && include_trace) {
+      if (!rr_report_gdb_snapshot(recipe, trace))
+         g_file_set_contents(trace, "Failed to collect GDB diagnostics.\\n", -1, NULL);
+   }
    if (ok && include_image) {
       screenshot = rr_report_main_screenshot();
       ok = screenshot && rr_report_copy(screenshot, image);
    }
    if (ok) {
       gchar *argv[] = {"tar", "-czf", archive, "-C", staging,
-                       "report.txt", "reviewed-log.csv", NULL, NULL};
-      if (include_image) argv[7] = "screenshot.png";
+                       "report.txt", "reviewed-log.csv", NULL, NULL, NULL};
+      guint arg = 7;
+      if (include_image) argv[arg++] = "screenshot.png";
+      if (include_trace) argv[arg++] = "gdb-diagnostics.txt";
       gint status = -1;
       GError *error = NULL;
       ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
@@ -349,11 +453,13 @@ static void rr_report_save(GtkButton *button, gpointer user) {
    if (logs) g_remove(logs);
    if (details) g_remove(details);
    if (image) g_remove(image);
+   if (trace) g_remove(trace);
    if (staging) g_rmdir(staging);
    g_free(screenshot);
    g_free(logs);
    g_free(details);
    g_free(image);
+   g_free(trace);
    g_free(staging);
    g_free(archive);
    g_free(filename);
@@ -391,6 +497,29 @@ void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    gtk_box_pack_start(GTK_BOX(body), report->screenshot, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(body), report->disable_redaction, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(body), report->sql, FALSE, FALSE, 0);
+   GtkWidget *gdb_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+   gtk_box_pack_start(GTK_BOX(body), gdb_box, FALSE, FALSE, 0);
+   gchar *gdb_binary = g_find_program_in_path("gdb");
+   GtkWidget *gdb_label = gtk_label_new(gdb_binary ?
+      "Optional GDB diagnostics (briefly pauses the client; examine output before sharing):" :
+      "GDB missing: install gdb and matching -dbgsym packages for stack traces.");
+   gtk_label_set_xalign(GTK_LABEL(gdb_label), 0);
+   gtk_label_set_line_wrap(GTK_LABEL(gdb_label), TRUE);
+   gtk_box_pack_start(GTK_BOX(gdb_box), gdb_label, FALSE, FALSE, 0);
+   report->gdb_threads = gtk_radio_button_new_with_label(NULL, "No GDB diagnostics (default)");
+   GSList *group = gtk_radio_button_get_group(GTK_RADIO_BUTTON(report->gdb_threads));
+   GtkWidget *none = report->gdb_threads;
+   report->gdb_threads = gtk_radio_button_new_with_label(group, "All-thread backtraces");
+   group = gtk_radio_button_get_group(GTK_RADIO_BUTTON(report->gdb_threads));
+   report->gdb_detailed = gtk_radio_button_new_with_label(group, "Detailed stacks (may contain secrets)");
+   group = gtk_radio_button_get_group(GTK_RADIO_BUTTON(report->gdb_detailed));
+   report->gdb_libraries = gtk_radio_button_new_with_label(group, "Thread and shared library inventory");
+   gtk_box_pack_start(GTK_BOX(gdb_box), none, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(gdb_box), report->gdb_threads, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(gdb_box), report->gdb_detailed, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(gdb_box), report->gdb_libraries, FALSE, FALSE, 0);
+   gtk_widget_set_sensitive(gdb_box, gdb_binary != NULL);
+   g_free(gdb_binary);
    GtkWidget *label = gtk_label_new("Describe what happened and how to reproduce it:");
    gtk_label_set_xalign(GTK_LABEL(label), 0);
    gtk_box_pack_start(GTK_BOX(body), label, FALSE, FALSE, 0);
