@@ -9,6 +9,10 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#endif
 #include <glib.h>
 #include <librustyaxe/core.h>
 #include <rrclient/connman.h>
@@ -225,11 +229,19 @@ bool rrclient_files_transfer(rrconn_t *c, const char *remote, const char *local,
 
       return false;
    }
+#ifdef _WIN32
+   /* Match FD_CLOEXEC: uploaded/downloaded files must never leak into child processes. */
+   intptr_t native_handle = _get_osfhandle(_fileno(t->file));
+   if (native_handle != -1) {
+      SetHandleInformation((HANDLE)native_handle, HANDLE_FLAG_INHERIT, 0);
+   }
+#else
    int flags = fcntl(fileno(t->file), F_GETFD);
 
    if (flags >= 0) {
       fcntl(fileno(t->file), F_SETFD, flags | FD_CLOEXEC);
    }
+#endif
    t->next = transfers;
    transfers = t;
    t->activity = mono_us();
