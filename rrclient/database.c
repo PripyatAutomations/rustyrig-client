@@ -243,7 +243,7 @@ int rrclient_database_reset(void) {
       return EXIT_FAILURE;
    }
 
-   struct stat st;
+   GStatBuf st;
 
    if (g_lstat(path, &st) != 0) {
       int err = errno;
@@ -334,7 +334,7 @@ int rrclient_database_reset(void) {
 
    if (ok) {
       /* Recheck the inode to avoid replacing a path during confirmation. */
-      struct stat current;
+      GStatBuf current;
 
       if (g_lstat(path, &current) != 0 || !S_ISREG(current.st_mode) || st.st_dev != current.st_dev || st.st_ino != current.st_ino) {
          fprintf(stderr, "Client database changed during reset; aborting.\n");
