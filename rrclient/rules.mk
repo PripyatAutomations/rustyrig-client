@@ -398,7 +398,7 @@ ${BUILD_DIR}/rrclient/%.o: rrclient/%.c ${BUILD_HEADERS} GNUmakefile rrclient/ru
 	@echo "[compile] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
 
-ifeq ($(OS),DARWIN)
+ifneq ($(filter DARWIN WIN64,$(OS)),)
 RRCLIENT_AS_NEEDED_OFF :=
 RRCLIENT_AS_NEEDED_ON :=
 else
