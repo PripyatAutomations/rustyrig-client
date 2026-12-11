@@ -104,11 +104,15 @@ static void ptt_online(bool online) {
 int main(void) {
    rr_frontend_ops_t ops = {.name = "test", .ptt_set_state = acknowledge, .conn_button_update = connection_update, .ptt_set_online = ptt_online};
    registered_ops = &ops;
+   /* LIST is requested only for the authorized RustyRig WebSocket session,
+    * never for an IRC network or a connectionless callback. */
+   rrconn_t session = {.is_ws = true, .authenticated = true};
+   ws_conn = &session;
    login_user = strdup("operator");
    observed = dict_new();
    rrclient_handle_connection("connected", "{\"auth\":{\"user\":\"operator\"}}", NULL, NULL);
    assert(room_list_requests == 0);
-   rrclient_handle_connection("authorized", NULL, NULL, NULL);
+   rrclient_handle_connection("authorized", NULL, ws_conn, NULL);
    assert(room_list_requests == 1);
    rrclient_handle_room_list(NULL, "{\"talk\":{\"rooms\":\"#rig #channel\"}}", NULL, NULL);
    assert(!strcmp(listed_rooms, "#rig #channel") && room_rejoin_calls == 1);
