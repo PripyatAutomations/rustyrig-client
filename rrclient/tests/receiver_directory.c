@@ -138,8 +138,8 @@ int main(int argc, char **argv) {
    assert(sdrx_catalog && strstr(sdrx_catalog->str,"\"provider\":\"sdrx\""));
    assert(strstr(sdrx_catalog->str,"\"driver\":\"spyserver\""));
    assert(strstr(sdrx_catalog->str,"\"driver\":\"openwebrx\""));
-   assert(receiver_directory_import_snapshot(sdrx_catalog->str,sdrx_catalog->len,"rrserver.sdrx"));
-   g_string_free(sdrx_catalog,TRUE);
+   /* Import after the legacy Kiwi count/migration checks: provider snapshots
+    * intentionally coexist, so an earlier import changes their fixture size. */
    assert(!sdrx_normalize("<html>invalid</html>"));
    const char *fmdx_api = "{\"dataset\":[{\"status\":1,\"url\":\"https://fm.example.invalid/\","
       "\"name\":\"FM Test\",\"city\":\"Somewhere\",\"countryName\":\"Testland\",\"tuner\":\"TEF\"},"
@@ -394,6 +394,10 @@ int main(int argc, char **argv) {
    /* Changing a configured URL must not evade the per-provider cooldown. */
    assert(provider_next_request("openwebrx", "https://other.example.invalid/openwebrx.json") > time(NULL));
    puts("PASS: OpenWebRX disjoint profiles and separate daily provider cache");
+   assert(receiver_directory_import_snapshot(sdrx_catalog->str, sdrx_catalog->len, "rrserver.sdrx"));
+   assert(receiver_directory_find_url("spyserver://iq.example.invalid:5555"));
+   assert(receiver_directory_find_url("https://web.example.invalid/"));
+   g_string_free(sdrx_catalog, TRUE);
    /* Airspy status.json is a metadata feed, not a ready-to-use audio API.
     * Verify normalization, malformed-host rejection, offline hints, pinned
     * favorites and coexistence with both existing provider caches. */
