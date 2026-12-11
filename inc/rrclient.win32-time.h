@@ -4,6 +4,7 @@
 #ifndef RRCLIENT_WIN32_TIME_H
 #define RRCLIENT_WIN32_TIME_H
 #ifdef _WIN32
+#include <winsock2.h>
 #include <time.h>
 #include <process.h>
 #include <fcntl.h>
