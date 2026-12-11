@@ -70,8 +70,16 @@ fi
 # Avoid the Linux paths in the sample config. No installed config is replaced.
 sed -e 's@^path.modules=.*@path.modules=./bin@' \
     -e 's@^path.help-dir=.*@path.help-dir=./share/rustyrig/help@' \
+    -e '/^\[fwdsp\]$/a path=./bin/fwdsp.exe' \
+    -e 's@^log.file=/var/log/fwdsp-cli.log$@log.file=@' \
+    -e 's@pulsesrc name=processor-mic client-name=rrclient-mic do-timestamp=true@autoaudiosrc name=processor-mic@g' \
+    -e 's@pulsesink device=default name=processor-speaker client-name=rrclient-speaker@autoaudiosink name=processor-speaker@g' \
     -e 's@rrclient-gtk\.so@rrclient-gtk.dll@g' \
     "$root/config/rrclient.cfg" > "$stage/config/rrclient.cfg.example"
+if grep -Eq 'pulsesrc|pulsesink|/var/log|/usr/libexec/rustyrig/fwdsp' "$stage/config/rrclient.cfg.example"; then
+  echo "Linux-only fwdsp defaults leaked into the Windows client config." >&2
+  exit 1
+fi
 # The config uses a relative module directory. Launch from the installation
 # root, regardless of the Start Menu / Explorer working directory.
 printf '@echo off\r\ncd /d "%%~dp0"\r\nset "PATH=%%~dp0bin;%%PATH%%"\r\nset "GST_PLUGIN_SYSTEM_PATH_1_0=%%~dp0lib\\gstreamer-1.0"\r\nset "GST_PLUGIN_SCANNER=%%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"\r\nset "GSETTINGS_SCHEMA_DIR=%%~dp0share\\glib-2.0\\schemas"\r\n"%%~dp0bin\\rrclient.exe" %%*\r\n' > "$stage/RustyRig.cmd"
