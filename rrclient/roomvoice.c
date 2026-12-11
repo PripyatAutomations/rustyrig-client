@@ -109,6 +109,11 @@ static void roomvoice_microphone(bool active) {
    /* This is a separate capture demand; no call to any radio PTT setter. */
    event_emit("client.audio.roomvoice.changed", NULL, active ? "on" : "off");
 }
+/* The authenticated mesh owner returns the original RX packet in a
+ * signed relay reply. The home server verifies owner/session/room before
+ * passing the compact roomvoice.frame control to this client. */
+static void roomvoice_frame(const char *event, const void *payload, size_t length,
+                            rrconn_t *sender, void *user);
 static void roomvoice_status(const char *event, const char *payload,
                              rrconn_t *sender, void *user) {
    (void)event;
@@ -119,6 +124,27 @@ static void roomvoice_status(const char *event, const char *payload,
    }
    const char *room = dict_get(d, "roomvoice.room", "");
    const char *cmd = dict_get(d, "roomvoice.cmd", "");
+   if (!strcmp(cmd, "frame")) {
+      const char *encoded = dict_get(d, "roomvoice.data", "");
+      size_t chars = strlen(encoded);
+      if (sender && sender->authenticated && chars && chars <= 5600 &&
+          !(chars % 4) &&
+          strspn(encoded, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") == chars) {
+         gsize length = 0;
+         uint8_t *packet = g_base64_decode(encoded, &length);
+         struct rr_binframe frame;
+         if (packet && length >= RR_BINFRAME_HDR_LEN &&
+             length <= RR_BINFRAME_HDR_LEN + 4096 &&
+             !rr_binframe_parse(packet, length, &frame) &&
+             length == RR_BINFRAME_HDR_LEN + frame.len &&
+             frame.hdr.direction == RR_BINFRAME_DIR_RX) {
+            roomvoice_frame("roomvoice.frame", packet, length, sender, NULL);
+         }
+         g_free(packet);
+      }
+      dict_free(d);
+      return;
+   }
    const char *codec = dict_get(d, "roomvoice.codec", "");
    unsigned stream = dict_get_uint(d, "roomvoice.stream", 0);
    unsigned bandwidth_kbps = dict_get_uint(d, "roomvoice.bandwidth-kbps", 128);
