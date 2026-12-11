@@ -10,6 +10,7 @@
 #include <rrclient/audio.blocks.h>
 #include <rrclient/database.h>
 #include <rrclient/gtk/gtk.graph.h>
+#include <librustyui/gtk.patchbay.render.h>
 #include "gtk.wire-sag.h"
 #include <math.h>
 #include <stdio.h>
@@ -678,6 +679,7 @@ void rr_logic_canvas_draw(cairo_t *cr) {
          cairo_path_destroy(wire_path);
       }
       cairo_stroke(cr);
+      rr_gtk_graph_wire_az(cr, sx, sy, dx, dy, FALSE);
    }
    if (drag_wire >= 0) {
       double sx = mouse_x, sy = mouse_y, dx = mouse_x, dy = mouse_y;
@@ -704,6 +706,7 @@ void rr_logic_canvas_draw(cairo_t *cr) {
       cairo_line_to(cr, dx, dy);
       cairo_stroke(cr);
       cairo_set_dash(cr, NULL, 0, 0);
+      rr_gtk_graph_wire_az(cr, sx, sy, dx, dy, FALSE);
    }
 skip_preview:;
    for (unsigned i = 0; i < rr_logic_block_count; i++) {
