@@ -4251,10 +4251,12 @@ static void gtk_roomvoice_status(const rr_event_message_t *message, void *unused
       } else {
          gtk_style_context_remove_class(style, "suggested-action");
       }
-      char *tooltip = g_strdup_printf("Room voice: %s, codec %s, %u active microphone%s",
-                                       status->keyed ? "transmitting" : status->joined ? "listening" : "disconnected",
-                                       *status->codec ? status->codec : "unavailable",
-                                       status->speakers, status->speakers == 1 ? "" : "s");
+      char *tooltip = g_strdup_printf(
+         "Room voice: %s, %s %u kHz, %u active microphone%s",
+         status->keyed ? "transmitting" : status->joined ? "listening" : "disconnected",
+         *status->codec ? status->codec : "unavailable",
+         status->sample_rate ? status->sample_rate / 1000u : 16u,
+         status->speakers, status->speakers == 1 ? "" : "s");
       gtk_widget_set_tooltip_text(button, tooltip);
       g_free(tooltip);
    }
