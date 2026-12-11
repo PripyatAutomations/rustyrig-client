@@ -908,8 +908,10 @@ int main(void) {
    marquee_down.type = GDK_BUTTON_PRESS;
    marquee_down.button = GDK_BUTTON_PRIMARY;
    marquee_down.state = GDK_SHIFT_MASK;
-   marquee_down.x = (x0 - 8.) * audio_zoom;
-   marquee_down.y = (y0 - 8.) * audio_zoom;
+   /* Rig-group frames extend beyond block bounds. Start outside the
+    * group header rather than hitting the draggable green group frame. */
+   marquee_down.x = (x0 - 96.) * audio_zoom;
+   marquee_down.y = (y0 - 96.) * audio_zoom;
    assert(audio_canvas_press(audio_canvas, &marquee_down, NULL));
    assert(audio_marquee_active);
    GdkEventMotion marquee_move = {0};
