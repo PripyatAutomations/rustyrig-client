@@ -119,6 +119,24 @@ static char *capture_read(FILE *file) {
    rewind(file);
    assert(fread(text, 1, size, file) == (size_t)size);
 
+   /* RustyUI now emits theme styles through the renderer before text.
+    * Strip only CSI SGR sequences, retaining cursor moves, clear-to-end,
+    * redraw boundaries, and the actual text/layout under test. */
+   char *out = text;
+   for (char *p = text; *p;) {
+      if (p[0] == '\033' && p[1] == '[') {
+         char *q = p + 2;
+         while ((*q >= '0' && *q <= '9') || *q == ';') {
+            q++;
+         }
+         if (*q == 'm') {
+            p = q + 1;
+            continue;
+         }
+      }
+      *out++ = *p++;
+   }
+   *out = 0;
    return text;
 }
 
