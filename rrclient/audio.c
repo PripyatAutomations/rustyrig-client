@@ -1066,7 +1066,11 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    if (!target || (existing && existing != target) || !rr_audio_engine_add_stream_format(target, id, format)) {
       return false;
    }
-   if (!existing && g_str_has_prefix(id, "local.sdr.")) {
+   if (!existing && g_str_has_prefix(id, "roomvoice.")) {
+      /* A separate room speaker should be audible by default even when
+       * the operator disables automatic radio/SDR graph patching. */
+      rr_audio_engine_route(target, id, 'S');
+   } else if (!existing && g_str_has_prefix(id, "local.sdr.")) {
       char route = audio_local_sdr_route(id);
       rr_audio_engine_route(target, id, route);
       if (!audio_local_sdr_save_route(id, route)) {
