@@ -17,6 +17,16 @@ static char *test_expand_path(const char *path) {
 }
 
 rrconn_t *ws_conn;
+/* DCC command parsing does not start WebSocket voice or transmit media. */
+bool ws_send_dict(rrconn_t *sender, rrconn_t *dest, dict *message, int opcode) {
+   (void)sender; (void)dest; (void)message; (void)opcode;
+   return false;
+}
+bool rrclient_send_tx_audio_frame(rrconn_t *connection, const void *data, size_t size, bool setup) {
+   (void)connection; (void)data; (void)size; (void)setup;
+   return false;
+}
+
 rrconn_t *rrclient_connection_context(void) {
    return ws_conn;
 }
