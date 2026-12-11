@@ -10,6 +10,7 @@
 #include <librustyui/tui.workspace.h>
 #include <rrclient/database.h>
 #include <rrclient/identity.store.h>
+#include <rrclient/secure-file.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <rrclient/ui.h>
@@ -504,8 +505,7 @@ static void open_editor(const char *profile) {
          continue;
       }
       char *path = g_build_filename(dir, entry, NULL);
-      struct stat st;
-      if (!lstat(path, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 0077)) {
+      if (rr_secure_file_private(path)) {
          char *label = rrclient_identity_display_name(path);
          if (rrui_form_list_append(next, "identity", path, label)) {
             if (!strcmp(saved, path) || (!name && !strcmp(entry, "client-ed25519.pem"))) {
