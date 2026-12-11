@@ -472,7 +472,7 @@ static bool restore(GByteArray *payload) {
    for (guint i = 0; ok && i < keys->len; i++) {
       restored_key_t *key = g_ptr_array_index(keys, i);
       char *path = g_build_filename(dir, key->name, NULL);
-      int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+      int fd = rr_secure_open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
       if (fd < 0) {
          g_free(path);
