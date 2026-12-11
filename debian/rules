@@ -7,6 +7,8 @@ PROFILE ?= rrclient
 DEB_TRANSPORT_FLAGS := USE_MONGOOSE=false
 USE_RTLSDR ?= $(if $(filter pkg.rustyrig.no-rtlsdr,$(DEB_BUILD_PROFILES)),false,true)
 DEB_RTL_FLAGS := USE_RTLSDR=$(USE_RTLSDR)
+DEB_WITH_GTK := $(if $(filter pkg.rustyrig.no-gtk,$(DEB_BUILD_PROFILES)),false,true)
+DEB_GTK_PACKAGES := $(if $(filter false,$(DEB_WITH_GTK)),-Nrustyrig-client-gtk -Ngmatrix,)
 include mk/install-paths.mk
 
 # Debian builds are parallel by default, including direct debian/rules and
@@ -40,7 +42,7 @@ $(error Invalid build job count '$(DEB_BUILD_JOBS)'; use DEB_BUILD_JOBS=N or DEB
 endif
 
 %:
-	dh $@
+	dh $@ $(DEB_GTK_PACKAGES)
 
 # Keep package builds independent of the optional hardware/integration test suite.
 override_dh_auto_test:
@@ -52,7 +54,7 @@ override_dh_auto_clean:
 
 override_dh_auto_build:
 	rm -f bin/rrclient bin/rrclient-gtk.so bin/rr-time-set-helper
-	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_RRSERVER=false WITH_HAMLIB=no USE_GPIO=false $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS)
+	$(MAKE) -j$(DEB_BUILD_JOBS) PROFILE=$(PROFILE) BUILD_RRSERVER=false WITH_HAMLIB=no USE_GPIO=false USE_GTK=$(DEB_WITH_GTK) $(DEB_TRANSPORT_FLAGS) $(DEB_RTL_FLAGS)
 
 override_dh_auto_install:
 	install -Dm755 bin/rrclient debian/rustyrig-client$(BINDIR)/rrclient
@@ -73,6 +75,7 @@ override_dh_auto_install:
 	install -m644 rrscripts/rackbay/*.rrs debian/rustyrig-client/usr/share/rustyrig/scripts/client/rackbay/
 	install -d debian/rustyrig-client$(CONF_DIR)/scripts/client/ui/cfgwizard
 	install -Dm644 rrscripts/ui/README.md debian/rustyrig-client$(CONF_DIR)/scripts/README.md
+ifeq ($(DEB_WITH_GTK),true)
 	install -Dm755 bin/rrclient-gtk.so debian/rustyrig-client-gtk$(MODULEDIR)/rrclient/rrclient-gtk.so
 	install -d debian/rustyrig-client-gtk$(LIBEXECDIR)/gdb
 	install -m644 gdb/support-*.gdb debian/rustyrig-client-gtk$(LIBEXECDIR)/gdb/
@@ -80,6 +83,7 @@ override_dh_auto_install:
 	install -Dm644 packaging/rustyrig-client.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-client.desktop
 	install -Dm644 packaging/rustyrig-rrr.desktop debian/rustyrig-client-gtk/usr/share/applications/rustyrig-rrr.desktop
 	install -Dm644 res/rustyrig.png debian/rustyrig-client-gtk/usr/share/icons/hicolor/48x48/apps/rustyrig.png
+endif
 	install -d -m0775 debian/rustyrig-client/var/lib/rustyrig/db
 	install -d debian/rustyrig-client/var/lib/rustyrig/help
 	install -d -m0775 debian/rustyrig-client/var/lib/rustyrig/recordings/client
