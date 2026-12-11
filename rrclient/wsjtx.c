@@ -14,7 +14,11 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <glib.h>
+#ifdef _WIN32
+#include <gio/gio.h>
+#else
 #include <glib-unix.h>
+#endif
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/media.h>
@@ -40,7 +44,13 @@ typedef struct {
    gboolean has_status;
 } wsjtx_peer_t;
 static wsjtx_peer_t clients[WSJTX_MAX_CLIENTS];
+#ifdef _WIN32
+static GSocket *udp_socket;
+#define WSJTX_LISTENING (udp_socket != NULL)
+#else
 static int udp_fd = -1;
+#define WSJTX_LISTENING (udp_fd >= 0)
+#endif
 static guint udp_source;
 static char current_grid[7];
 
@@ -174,7 +184,7 @@ static void wsjtx_parse_status(wsjtx_peer_t *peer, const uint8_t *buf, size_t le
 }
 
 static void send_packet(wsjtx_peer_t *peer, uint32_t type, const char *extra) {
-   if (udp_fd < 0 || !peer || !peer->id[0]) {
+   if (!WSJTX_LISTENING || !peer || !peer->id[0]) {
       return;
    }
    uint8_t buf[512];
@@ -215,7 +225,15 @@ static void send_packet(wsjtx_peer_t *peer, uint32_t type, const char *extra) {
       }
       len += n;
    }
+#ifdef _WIN32
+   GInetAddress *loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+   GSocketAddress *target = g_inet_socket_address_new(loopback, ntohs(peer->address.sin_port));
+   (void)g_socket_send_to(udp_socket, target, (const gchar *)buf, len, NULL, NULL);
+   g_object_unref(target);
+   g_object_unref(loopback);
+#else
    sendto(udp_fd, buf, len, 0, (struct sockaddr *)&peer->address, sizeof(peer->address));
+#endif
 }
 
 static void send_location(wsjtx_peer_t *peer) {
@@ -236,7 +254,31 @@ static gboolean udp_ready(gint fd, GIOCondition condition, gpointer unused) {
 
    for (;;) {
       uint8_t buf[4096];
-      struct sockaddr_in from;
+      struct sockaddr_in from = {0};
+#ifdef _WIN32
+      GSocketAddress *remote = NULL;
+      GError *receive_error = NULL;
+      gssize n = g_socket_receive_from(udp_socket, &remote, (gchar *)buf,
+                                       sizeof(buf), NULL, &receive_error);
+      if (n < 0) {
+         g_clear_object(&remote);
+         g_clear_error(&receive_error);
+         break;
+      }
+      if (!G_IS_INET_SOCKET_ADDRESS(remote)) {
+         g_clear_object(&remote);
+         continue;
+      }
+      GInetAddress *source = g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(remote));
+      if (g_inet_address_get_family(source) != G_SOCKET_FAMILY_IPV4) {
+         g_clear_object(&remote);
+         continue;
+      }
+      from.sin_family = AF_INET;
+      from.sin_port = htons(g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(remote)));
+      memcpy(&from.sin_addr, g_inet_address_to_bytes(source), sizeof(from.sin_addr));
+      g_object_unref(remote);
+#else
       socklen_t fromlen = sizeof(from);
       ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fromlen);
 
@@ -246,6 +288,7 @@ static gboolean udp_ready(gint fd, GIOCondition condition, gpointer unused) {
          }
          break;
       }
+#endif
 
       if (from.sin_family != AF_INET || ntohl(from.sin_addr.s_addr) != INADDR_LOOPBACK || n < 16 || read32(buf) != WSJTX_MAGIC) {
          continue;
@@ -365,7 +408,7 @@ static void on_gps(const char *event, const char *json, rrconn_t *client, void *
    (void)client;
    (void)unused;
 
-   if (udp_fd < 0 || !json) {
+   if (!WSJTX_LISTENING || !json) {
       return;
    }
    dict *d = json2dict(json);
@@ -445,6 +488,13 @@ static void on_selection(const char *event, const char *data, rrconn_t *client, 
    rrclient_media_emit_gps_for_room(rrclient_media_active_room());
 }
 
+#ifdef _WIN32
+static gboolean udp_ready_socket(GSocket *socket, GIOCondition condition, gpointer user) {
+   (void)socket;
+   return udp_ready(0, condition, user);
+}
+#endif
+
 void rrclient_wsjtx_init(void) {
    if (!cfg_get_bool("wsjtx.enabled", true)) {
       return;
@@ -456,6 +506,34 @@ void rrclient_wsjtx_init(void) {
 
       return;
    }
+#ifdef _WIN32
+   GError *socket_error = NULL;
+   udp_socket = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_DATAGRAM,
+                             G_SOCKET_PROTOCOL_UDP, &socket_error);
+   if (!udp_socket) {
+      Log(LOG_WARN, "wsjtx", "Cannot create UDP socket: %s",
+          socket_error ? socket_error->message : "unknown error");
+      g_clear_error(&socket_error);
+      return;
+   }
+   g_socket_set_blocking(udp_socket, FALSE);
+   GInetAddress *loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+   GSocketAddress *bind_address = g_inet_socket_address_new(loopback, port);
+   gboolean bound = g_socket_bind(udp_socket, bind_address, FALSE, &socket_error);
+   g_object_unref(bind_address);
+   g_object_unref(loopback);
+   if (!bound) {
+      Log(LOG_WARN, "wsjtx", "Cannot listen on 127.0.0.1:%d: %s", port,
+          socket_error ? socket_error->message : "unknown error");
+      g_clear_error(&socket_error);
+      g_clear_object(&udp_socket);
+      return;
+   }
+   GSource *source = g_socket_create_source(udp_socket, G_IO_IN | G_IO_ERR | G_IO_HUP, NULL);
+   g_source_set_callback(source, (GSourceFunc)udp_ready_socket, NULL, NULL);
+   udp_source = g_source_attach(source, NULL);
+   g_source_unref(source);
+#else
    udp_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 
    if (udp_fd < 0) {
@@ -474,6 +552,7 @@ void rrclient_wsjtx_init(void) {
       return;
    }
    udp_source = g_unix_fd_add(udp_fd, G_IO_IN | G_IO_ERR | G_IO_HUP, udp_ready, NULL);
+#endif
    (void)udp_source;
    event_on("serial.gps.output", on_gps, NULL);
    event_on("client.server.selected", on_selection, NULL);
@@ -496,7 +575,7 @@ void rrclient_wsjtx_status(char *state, size_t state_len, char *connection, size
       return;
    }
 
-   if (udp_fd < 0) {
+   if (!WSJTX_LISTENING) {
       g_snprintf(state, state_len, "Not listening");
       g_snprintf(connection, connection_len, "UDP listener unavailable");
       g_snprintf(details, details_len, "Cannot receive WSJT-X on 127.0.0.1:%d; check port availability and logs", port);
