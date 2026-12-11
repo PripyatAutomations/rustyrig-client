@@ -119,6 +119,17 @@ int main(int argc, char **argv) {
       assert(!parse(invalid[i], strlen(invalid[i])));
    }
 
+   /* Seed old cache before opening the directory, exercising migration. */
+   sqlite3 *legacy = NULL;
+   assert(sqlite3_open(database, &legacy) == SQLITE_OK);
+   assert(sqlite3_exec(legacy,
+                       "CREATE TABLE receiver_favorites(url TEXT PRIMARY KEY);"
+                       "INSERT INTO receiver_favorites VALUES('http://allowed.invalid:8073');"
+                       "CREATE TABLE receiver_state(url TEXT PRIMARY KEY,state TEXT NOT NULL,reason TEXT NOT NULL,updated_at INTEGER NOT NULL);"
+                       "INSERT INTO receiver_state VALUES('http://allowed.invalid:8073','good','Legacy mark',123);",
+                       NULL, NULL, NULL) == SQLITE_OK);
+   sqlite3_close(legacy);
+
    const char *sdrx_json="[{\"host\":\"iq.example.invalid\",\"port\":5555,"
       "\"protocol\":\"spyserver\",\"name\":\"VHF I/Q\"},"
       "{\"url\":\"https://web.example.invalid/\",\"protocol\":\"openwebrx\","
@@ -222,16 +233,6 @@ int main(int argc, char **argv) {
    g_ptr_array_free(list, TRUE);
    char *path = g_strconcat(database, ".json", NULL);
    assert(g_file_set_contents(path, fixture, -1, NULL));
-   /* Seed old cache before opening the directory, exercising migration. */
-   sqlite3 *legacy = NULL;
-   assert(sqlite3_open(database, &legacy) == SQLITE_OK);
-   assert(sqlite3_exec(legacy,
-                       "CREATE TABLE receiver_favorites(url TEXT PRIMARY KEY);"
-                       "INSERT INTO receiver_favorites VALUES('http://allowed.invalid:8073');"
-                       "CREATE TABLE receiver_state(url TEXT PRIMARY KEY,state TEXT NOT NULL,reason TEXT NOT NULL,updated_at INTEGER NOT NULL);"
-                       "INSERT INTO receiver_state VALUES('http://allowed.invalid:8073','good','Legacy mark',123);",
-                       NULL, NULL, NULL) == SQLITE_OK);
-   sqlite3_close(legacy);
    assert(receiver_directory_import(path));
    assert(receiver_directory_count() == 6);
    const receiver_directory_entry_t *web_only = receiver_directory_find_url("http://web.invalid/");
