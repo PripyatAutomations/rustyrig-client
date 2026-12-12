@@ -92,9 +92,15 @@ static void gtk_theme_font_apply(void) {
    GtkSettings *settings = gtk_settings_get_default();
    const char *ui = cfg_get("theme.font.ui");
    const char *mono = cfg_get("theme.font.mono");
-   if (settings && ui && *ui) {
-      g_object_set(settings, "gtk-font-name", ui, NULL);
+   if (settings) {
+      if (ui && *ui) g_object_set(settings, "gtk-font-name", ui, NULL);
+      else gtk_settings_reset_property(settings, "gtk-font-name");
    }
+   /* Removing an override must also remove its previously installed CSS;
+    * otherwise clearing the font field leaves the old font stuck. */
+   GdkScreen *screen = gdk_screen_get_default();
+   if (theme_font_provider && screen)
+      gtk_style_context_remove_provider_for_screen(screen, GTK_STYLE_PROVIDER(theme_font_provider));
    if (!mono || !*mono) return;
    PangoFontDescription *font = pango_font_description_from_string(mono);
    if (!font) return;
@@ -112,7 +118,6 @@ static void gtk_theme_font_apply(void) {
       escaped ? escaped : "Monospace", size, unit);
    if (!theme_font_provider) theme_font_provider = gtk_css_provider_new();
    gtk_css_provider_load_from_data(theme_font_provider, css, -1, NULL);
-   GdkScreen *screen = gdk_screen_get_default();
    if (screen) gtk_style_context_add_provider_for_screen(
       screen, GTK_STYLE_PROVIDER(theme_font_provider), GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
    g_free(css);
