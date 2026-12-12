@@ -2803,6 +2803,9 @@ bool rrclient_cleanup(void) {
    if (rr_find_loaded_module("librustyaxe-alsa")) {
       rr_unload_module("librustyaxe-alsa");
    }
+   if (rr_find_loaded_module("librustyaxe-wasapi")) {
+      rr_unload_module("librustyaxe-wasapi");
+   }
    event_shutdown();
 
    // Persist the running config (including window placements learned while
@@ -3391,11 +3394,17 @@ int main(int argc, char *argv[]) {
    //    rrclient-gtk.so=
    bool pulse_loaded = rr_autoload_optional_module("librustyaxe-pulse");
    bool alsa_loaded = rr_autoload_optional_module("librustyaxe-alsa");
+#ifdef _WIN32
+   bool wasapi_loaded = rr_autoload_optional_module("librustyaxe-wasapi");
+#else
+   bool wasapi_loaded = false;
+#endif
 
-   Log(pulse_loaded || alsa_loaded ? LOG_INFO : LOG_WARN, "audio.device",
-       "Host audio discovery: pulse=%s alsa=%s; path.audio-modules=%s. "
-       "Install librustyaxe-pulseaudio / librustyaxe-alsa when missing",
-       rr_audio_host_available("pulse") ? "loaded" : "unavailable", rr_audio_host_available("alsa") ? "loaded" : "unavailable",
+   Log(pulse_loaded || alsa_loaded || wasapi_loaded ? LOG_INFO : LOG_WARN, "audio.device",
+       "Host audio discovery: pulse=%s alsa=%s wasapi=%s; path.audio-modules=%s",
+       rr_audio_host_available("pulse") ? "loaded" : "unavailable",
+       rr_audio_host_available("alsa") ? "loaded" : "unavailable",
+       rr_audio_host_available("wasapi") ? "loaded" : "unavailable",
        cfg_get("path.audio-modules") ? cfg_get("path.audio-modules") : "(default)");
    rr_gtk_frontend_state_t gtk_frontend = {0};
    GThread *gtk_worker = NULL;
