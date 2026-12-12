@@ -57,14 +57,16 @@ static rrs_value_t *script_graph_node(const rr_ag_view_node_t *n,
  * and do not mutate existing connections or old utility port IDs. */
 static char *script_graph_audio_address(const rr_ag_view_node_t *n,
                                         gboolean output,unsigned channel) {
-   const char *side=n->channels==1?"mono":channel==RR_AG_CHANNEL_RIGHT?"right":"left";
-   return g_strdup_printf("%s/%s.%s",n->id,output?"output":"input",side);
+   char address[128];
+   return rr_audio_graph_pcm_port_address(n,output,channel,address,sizeof(address))
+      ? g_strdup(address) : NULL;
 }
 static rrs_value_t *script_graph_audio_port(const rr_ag_view_node_t *n,
                                            gboolean output,unsigned channel) {
    rrs_value_t *item=rrs_dictionary();
    if (!item) return NULL;
    char *address=script_graph_audio_address(n,output,channel);
+   if (!address) {rrs_value_free(item);return NULL;}
    script_graph_put(item,"address",rrs_string(address));
    script_graph_put(item,"node",rrs_string(n->id));
    script_graph_put(item,"pin",rrs_string(address+strlen(n->id)+1));
@@ -85,7 +87,7 @@ static void script_graph_link_addresses(rrs_value_t *item,
       if (!(mask & channel) || (node->channels==1 && channel==RR_AG_CHANNEL_RIGHT))
          continue;
       char *address=script_graph_audio_address(node,output,channel);
-      rrs_value_t *value=rrs_string(address);
+      rrs_value_t *value=address?rrs_string(address):NULL;
       if (value) (void)rrs_array_append(ports,value);
       rrs_value_free(value);
       g_free(address);
