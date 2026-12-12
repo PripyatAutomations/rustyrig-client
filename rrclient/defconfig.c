@@ -193,6 +193,7 @@ defconfig_t defcfg[] = {
    {"ui.gtk.panel.snap-distance", "12", "Floating panel magnetic snap distance in logical pixels (0-256)", DEFCONFIG_UINT, NULL},
    {"ui.gtk.panel.snap-release", "26", "Floating panel snap release and undock resistance in logical pixels (0-256)", DEFCONFIG_UINT, NULL},
    {"ui.gtk.panel.dock-push-distance", "4", "Panel push beyond any workspace edge before docking, in logical pixels (0-256)", DEFCONFIG_UINT, NULL},
+   {"ui.gtk.appearance", "system", "GTK appearance: system, dark or light", DEFCONFIG_ENUM, "system|dark|light"},
    {"ui.gtk.vfo-on-top", "false", "Place VFO controls at top of the rig window?", DEFCONFIG_BOOL, NULL},
    {"ui.gtk.main-tabstrip", "bottom", "Placement of main tabstrip: left,right,bottom,top", DEFCONFIG_ENUM, "left|right|bottom|top"},
    {"ui.gtk.vfo-docked", "true", "NYI: Docked or floating VFO?", DEFCONFIG_BOOL, NULL},
