@@ -400,8 +400,12 @@ static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
    if (gtk_widget_get_visible(d->center)) {
       gtk_widget_get_preferred_height(d->center, &min_center, NULL);
    }
-   min_center = CLAMP(min_center + 2 * 9, 112, MAX(112, h / 2));
-   min_center = MIN(h, min_center);
+   /* The center's GTK minimum is often just the notebook viewport: it
+    * excludes the active room's tab strip, composer and voice controls.
+    * In particular the 112px fallback allowed a tall top dock to push
+    * Send/Listen/PTT below the clipped page. Reserve a genuine chat
+    * viewport before allocating the discretionary dock space. */
+   min_center = MIN(h, MAX(200, min_center + 2 * 9));
    gint vertical = MAX(2, h - min_center);
    if (l + r > horizontal) {
       l = MAX(1, l * horizontal / (l + r));
