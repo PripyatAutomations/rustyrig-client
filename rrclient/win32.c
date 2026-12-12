@@ -17,6 +17,67 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
+/* Native GUI launch: make the installed resources available without cmd.exe
+ * or an MSYS2 shell, regardless of Explorer's working directory. */
+void rrclient_windows_gui_startup(void) {
+   char exe[32768];
+   DWORD len = GetModuleFileNameA(NULL, exe, sizeof(exe));
+   if (!len || len >= sizeof(exe)) return;
+   char *slash = strrchr(exe, '\\');
+   if (!slash) return;
+   *slash = '\0'; /* ...\\bin */
+   char *bin = _strdup(exe);
+   if (!bin) return;
+   slash = strrchr(exe, '\\');
+   if (!slash) { free(bin); return; }
+   *slash = '\0'; /* installation root */
+   SetCurrentDirectoryA(exe);
+
+   const char *original_path = getenv("PATH");
+   size_t plen = strlen(bin) + (original_path ? strlen(original_path) : 0) + 2;
+   char *path = malloc(plen);
+   if (path) {
+      snprintf(path, plen, "%s;%s", bin, original_path ? original_path : "");
+      SetEnvironmentVariableA("PATH", path);
+      free(path);
+   }
+   size_t rootlen = strlen(exe);
+   char *value = malloc(rootlen + 128);
+   if (value) {
+      snprintf(value, rootlen + 128, "%s\\lib\\gstreamer-1.0", exe);
+      SetEnvironmentVariableA("GST_PLUGIN_SYSTEM_PATH_1_0", value);
+      snprintf(value, rootlen + 128, "%s\\libexec\\gstreamer-1.0\\gst-plugin-scanner.exe", exe);
+      SetEnvironmentVariableA("GST_PLUGIN_SCANNER", value);
+      snprintf(value, rootlen + 128, "%s\\share\\glib-2.0\\schemas", exe);
+      SetEnvironmentVariableA("GSETTINGS_SCHEMA_DIR", value);
+      free(value);
+   }
+   free(bin);
+
+   /* Only the explicitly named debug launcher uses a visible console. */
+   if (getenv("RUSTYRIG_DEBUG_CONSOLE")) {
+      if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+         freopen("CONOUT$", "w", stdout);
+         freopen("CONOUT$", "w", stderr);
+      }
+      return;
+   }
+
+   const char *local = getenv("LOCALAPPDATA");
+   if (!local || !*local) return;
+   size_t n = strlen(local) + 64;
+   char *logs = malloc(n);
+   if (!logs) return;
+   snprintf(logs, n, "%s\\RustyRig", local);
+   CreateDirectoryA(logs, NULL);
+   snprintf(logs, n, "%s\\RustyRig\\logs", local);
+   CreateDirectoryA(logs, NULL);
+   snprintf(logs, n, "%s\\RustyRig\\logs\\client-console.log", local);
+   freopen(logs, "a", stdout);
+   freopen(logs, "a", stderr);
+   free(logs);
+}
+
 void disable_console_quick_edit(void) {
    HANDLE hStdin = GetStdHandle(STD_INPUT_HANDLE);
    DWORD mode = 0;
