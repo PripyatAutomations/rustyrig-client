@@ -245,6 +245,32 @@ Remaining integration work includes:
   rrprotocol; enforce subscriptions, leases, authorization and fail-safe
   invalidation. Never replay PTT authority.
 
+## Confirmed utility property actions (macro recorder)
+
+The shared semantic action registry also supports `routing.utility.property.set`
+with GVariant signature `(usd)`: 1-based utility slot, property name, and
+numeric value. For example, RustyScript can call:
+
+```c
+action.invoke("routing.utility.property.set", "(1, 'threshold', 0.45)");
+```
+
+The action invokes the existing core utility-property validator synchronously
+on the client core context; a rejected edit is not recorded. Regular UI and
+RustyScript utility requests are captured only upon the
+`client.audio.utility.applied` success event, never upon enqueue. Replayed
+action requests carry an internal origin marker so they are not recorded a
+second time. Only property edits are implemented in this initial bridge;
+other utility mutations invalidate an unpaused recording as incomplete, not
+silently omit changes. This is an irreversible action for history purposes,
+not a claim that arbitrary utility edits support undo.
+
+This does not cover live PCM/sample data, PTT, hardware TX state or remote
+server actions. Replay rechecks current permissions and block availability,
+and does not recreate missing utility blocks. Existing UI actions must be
+migrated into this shared registry with authoritative commit confirmations
+before the recorder can reproduce them safely.
+
 ## Semantic action recorder — client control-layout integration
 
 The shared RustyUI registry is now bound into the client RustyScript host
