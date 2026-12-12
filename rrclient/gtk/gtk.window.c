@@ -1212,7 +1212,7 @@ void gtk_room_browser_result(const char *data, const char *profile) {
    dict *row = json2dict(dict_get(reply, "talk.data", "{}"));
    const char *action = dict_get(reply, "talk.action", "");
    const char *room = row ? dict_get(row, "room", "") : "";
-   const char *reported_owner = dict_get(row, "owner", "");
+   const char *reported_owner = row ? dict_get(row, "owner", "") : "";
    const char *routed_owner = dict_get(reply, "talk.server", "");
    const char *owner = g_uuid_string_is_valid(reported_owner) ? reported_owner :
                        g_uuid_string_is_valid(routed_owner) ? routed_owner :
