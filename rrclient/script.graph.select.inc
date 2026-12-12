@@ -60,6 +60,28 @@ static gboolean script_graph_selector_matches(const rrs_value_t *selector,
       return g_regex_match_simple(s+3,id,0,0);
    return !strcmp(s,id);
 }
+/* Typed sockets have stable module-local numeric IDs; their labels are
+ * presentation metadata, never lookup keys. */
+static rrs_value_t *script_graph_typed_port(
+   const rr_ag_view_node_t *node,const rr_ag_view_port_t *port) {
+   rrs_value_t *item=rrs_dictionary();
+   if(!item)return NULL;
+   char *name=g_strdup_printf("socket.%u",port->socket_id);
+   char *address=g_strdup_printf("%s/%s",node->id,name);
+   script_graph_put(item,"address",rrs_string(address));
+   script_graph_put(item,"node",rrs_string(node->id));
+   script_graph_put(item,"pin",rrs_string(name));
+   script_graph_put(item,"label",rrs_string(port->label));
+   script_graph_put(item,"socket_id",rrs_integer(port->socket_id));
+   script_graph_put(item,"signal_type",rrs_integer(port->signal_type));
+   script_graph_put(item,"signal",rrs_string("typed"));
+   script_graph_put(item,"direction",rrs_string(port->output?"output":"input"));
+   script_graph_put(item,"rate_hz",rrs_integer(port->rate_hz));
+   script_graph_put(item,"allow_mix",rrs_boolean(port->allow_mix));
+   g_free(name);
+   g_free(address);
+   return item;
+}
 static rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
    const rrs_value_t *const args[],void *user) {
    /* 1=blocks, 2=block, 3=pins, 4=pin. */
@@ -126,6 +148,25 @@ static rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
                rrs_value_free(item);
                if(!ok)goto failure;
             }
+         }
+      }
+      if(op>=3) {
+         for(guint j=0;j<snap->typed_port_count && j<RR_AUDIO_GRAPH_MAX_TYPED_PORTS;j++) {
+            const rr_ag_view_port_t *port=&snap->typed_ports[j];
+            if(port->node!=i)continue;
+            char *name=g_strdup_printf("socket.%u",port->socket_id);
+            char *address=g_strdup_printf("%s/%s",n->id,name);
+            gboolean matched=op==4?!strcmp(address,rrs_value_string(args[0])):
+               script_graph_selector_matches(pin_selector,name);
+            g_free(address);
+            g_free(name);
+            if(!matched)continue;
+            rrs_value_t *item=script_graph_typed_port(n,port);
+            if(!item)goto failure;
+            if(op==4) {result=item;goto finished;}
+            gboolean ok=rrs_array_append(result,item);
+            rrs_value_free(item);
+            if(!ok)goto failure;
          }
       }
    }
