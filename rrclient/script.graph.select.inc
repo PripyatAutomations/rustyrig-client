@@ -34,7 +34,7 @@ static gboolean script_graph_selector_valid(rrs_vm_t *vm,
       GError *error=NULL;
       GRegex *regex=g_regex_new(s+3,G_REGEX_OPTIMIZE,0,&error);
       if(error) {
-         rrs_vm_raise(vm,error->message);
+         rrs_vm_raise(vm,"Invalid graph selector regular expression");
          g_error_free(error);
          return FALSE;
       }
