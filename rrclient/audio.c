@@ -7437,6 +7437,9 @@ bool audio_init(void) {
 
       return true;
    }
+   Log(LOG_INFO, "audio", "fwdsp manager initialized; starting client audio endpoints (playback=%s, capture=%s)",
+       cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
+       cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)");
 
    /* Apply saved physical card configurations before opening the first
     * capture/playback worker. The active channel map is rediscovered by
