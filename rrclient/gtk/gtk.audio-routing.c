@@ -7009,44 +7009,19 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
 static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    unsigned slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "modem-slot"));
-
-   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX) {
+   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX)
       return;
-   }
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dialog =
-      gtk_dialog_new_with_buttons("Modem Properties", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel",
-                                  GTK_RESPONSE_CANCEL, "_Apply", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-   gtk_container_set_border_width(GTK_CONTAINER(box), 16);
-   gchar *title = g_strdup_printf("Modem %u", slot);
-   GtkWidget *name = gtk_label_new(title);
-   g_free(title);
-   gtk_label_set_xalign(GTK_LABEL(name), 0);
-   GtkWidget *tx = gtk_check_button_new_with_label("Enable TX routing");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tx), routing_modem_tx_enabled[slot]);
-   gboolean supported = rr_modem_has_cap(routing_modem_engine[slot], RR_MODEM_CAP_TX_AUDIO);
-   gtk_widget_set_sensitive(tx, supported);
-   gtk_widget_set_tooltip_text(tx, supported ? "Requires wired TX audio/PTT and transmit privileges" : "This worker is RX-only");
-   gtk_widget_set_size_request(tx, 220, 44);
-   GtkWidget *info = gtk_label_new("Disabling TX removes TX/PTT routes. A PSK/Olivia text send "
-                                   "requests PTT via its red pin, waits for confirmation, "
-                                   "then transmits encoded audio and releases PTT.");
-   gtk_label_set_line_wrap(GTK_LABEL(info), TRUE);
-   gtk_label_set_xalign(GTK_LABEL(info), 0);
-   gtk_box_pack_start(GTK_BOX(box), name, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(box), tx, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(box), info, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(area), box, TRUE, TRUE, 0);
-   gtk_widget_show_all(dialog);
-
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-      rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_SET_TX_ENABLED, .slot = slot};
-      req.tx_enabled = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tx));
-      rr_local_modem_request(&req);
-      routing_queue();
-   }
+   GtkWidget *dialog = gtk_message_dialog_new(
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
+      "Modem %u — %s", slot, routing_modem_engine[slot][0] ? routing_modem_engine[slot] : "Unknown");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+      "TX capability: %s. Configure transmit capability when creating the modem. "
+      "Use the Routing canvas to connect, disconnect or disable the PCM and PTT pins.",
+      routing_modem_tx_enabled[slot] ? "enabled" : "disabled");
+   gtk_dialog_run(GTK_DIALOG(dialog));
    gtk_widget_destroy(dialog);
 }
 
