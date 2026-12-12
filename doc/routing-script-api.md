@@ -58,8 +58,8 @@ Blocks can also be selected using snapshot descriptors and structured filters:
 
 ```javascript
 var sources = routing.graph.blocks({type: "source", health: "healthy"});
-var devices = routing.graph.blocks("re:^local\\\\.dsp");
-var outputs = routing.graph.pins(devices, "re:^output\\\\.");
+var devices = routing.graph.blocks("re:^local\\.dsp");
+var outputs = routing.graph.pins(devices, "re:^output\\.");
 var active_mixers = routing.graph.blocks({type: "mixer", pcm_output: true});
 var forty_eight_k = routing.graph.blocks({rate_hz: 48000});
 ```
