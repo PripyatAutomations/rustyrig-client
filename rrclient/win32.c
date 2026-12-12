@@ -51,6 +51,12 @@ void rrclient_windows_gui_startup(void) {
       _putenv_s("GST_PLUGIN_SCANNER", value);
       snprintf(value, rootlen + 128, "%s\\share\\glib-2.0\\schemas", exe);
       _putenv_s("GSETTINGS_SCHEMA_DIR", value);
+      /* GTK3's theme loader needs the relocatable installation data root.
+       * Set these before gtk_init(); otherwise the preference changes but
+       * GTK falls back to the unthemed/Adwaita appearance. */
+      _putenv_s("GTK_DATA_PREFIX", exe);
+      snprintf(value, rootlen + 128, "%s\\share", exe);
+      _putenv_s("XDG_DATA_DIRS", value);
       free(value);
    }
    free(bin);
