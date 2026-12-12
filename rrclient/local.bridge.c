@@ -2427,6 +2427,22 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       g_free(b);
       return false;
    }
+#ifdef _WIN32
+   /* The WinSock loopback datagram pairs start blocking; IPC recv() is
+    * polled on the GTK/core main context, so both peers must be nonblocking. */
+   const int sockets[] = {control[0], control[1], media[0], media[1],
+                          spectrum[0], spectrum[1], iq[0], iq[1]};
+   for (unsigned si = 0; si < G_N_ELEMENTS(sockets); si++) {
+      u_long nonblocking = 1;
+      if (ioctlsocket((SOCKET)sockets[si], FIONBIO, &nonblocking) == SOCKET_ERROR) {
+         Log(LOG_WARN, "local.bridge", "Cannot mark native bridge IPC socket nonblocking");
+         for (unsigned sj = 0; sj < G_N_ELEMENTS(sockets); sj++) close(sockets[sj]);
+         g_unlink(config); g_free(config); g_free(program);
+         bridge_stop(b); g_free(b);
+         return false;
+      }
+   }
+#endif
    int iq_buffer = 262144;
    setsockopt(iq[1], SOL_SOCKET, SO_SNDBUF, &iq_buffer, sizeof(iq_buffer));
    int diagnostic[2] = {-1, -1};
