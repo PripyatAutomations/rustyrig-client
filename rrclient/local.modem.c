@@ -237,8 +237,9 @@ static bool modem_binary_name(const char *name, char engine[16]) {
    if (!len || len >= 16) {
       return false;
    }
-   for (const unsigned char *p = (const unsigned char *)suffix; *p; p++) {
-      if (!g_ascii_islower(*p) && !g_ascii_isdigit(*p) && *p != '-') {
+   for (size_t i = 0; i < len; i++) {
+      const unsigned char p = (unsigned char)suffix[i];
+      if (!g_ascii_islower(p) && !g_ascii_isdigit(p) && p != '-') {
          return false;
       }
    }
