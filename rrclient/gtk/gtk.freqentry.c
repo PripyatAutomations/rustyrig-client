@@ -386,6 +386,11 @@ static gboolean on_digit_key_press(GtkWidget *widget, GdkEventKey *event, gpoint
       if (digit == 0) {
          freqentry_clear_from(fe, idx);
       } else {
+         /* Unlike +/- and place-clearing, typed nonzero digits used to
+          * leave editing=false, so finalize() silently skipped the tune.
+          * Mark the user edit BEFORE focus advances (which can run the
+          * blur commit handler). */
+         fe->editing = TRUE;
          gtk_entry_set_text(entry, buf);
       }
 
