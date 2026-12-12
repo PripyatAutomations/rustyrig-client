@@ -524,7 +524,8 @@ int main(int argc, char **argv) {
    assert(added && receiver_directory_entry_accessible(added));
    assert(!strcmp(added->name, "Manual test Kiwi"));
    assert(added->manual && !added->favorite);
-   char *user_group_name = rr_receiver_user_group_of(manual.url);
+   /* Manual Add stores group membership under the canonical endpoint URL. */
+   char *user_group_name = rr_receiver_user_group_of(added->url);
    assert(user_group_name && !strcmp(user_group_name, "Listening stations"));
    g_free(user_group_name);
    /* Neither catalog replacement nor the aging purge may discard manual
