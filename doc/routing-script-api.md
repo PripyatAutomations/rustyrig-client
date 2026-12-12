@@ -54,13 +54,36 @@ array of PCM pin descriptors in graph order, and `routing.graph.pin(address)`
 returns a descriptor or `null`. Unmatched arrays are empty. Selector arrays
 contain at most 256 patterns.
 
+Blocks can also be selected using snapshot descriptors and structured filters:
+
+```javascript
+var sources = routing.graph.blocks({type: "source", health: "healthy"});
+var devices = routing.graph.blocks("re:^local\\\\.dsp");
+var outputs = routing.graph.pins(devices, "re:^output\\\\.");
+var active_mixers = routing.graph.blocks({type: "mixer", pcm_output: true});
+var forty_eight_k = routing.graph.blocks({rate_hz: 48000});
+```
+
+Supported block-filter keys are `id`, `type`, `health`, `rate_hz`,
+`channels`, `pcm_output`, and `read_only`. The first three accept exact
+strings, `re:` regular expressions, or arrays of them; the others are
+exact integer or boolean comparisons. A descriptor returned by `blocks()`
+can be passed to `pins()`, as can an array of descriptors. Results are
+still snapshots in deterministic graph order, not live pointers.
+
+`type` describes a graph role (`source`, `processor`, `mixer`, or `sink`),
+not necessarily a device family. Selecting sound devices by their ID
+namespace remains necessary until graph producers publish a stable
+`device_class` descriptor; don't infer hardware from a generic `source`.
+
+
 These calls inspect the local graph snapshot, including registered typed
 sockets. A typed socket is addressed as `block.id/socket.N`, where N is its
 stable module-local numeric socket ID. Its human-readable `label` is included
 for display but is **not** an identity. Typed descriptors include `socket_id`,
 `signal_type`, `rate_hz`, and `allow_mix`. PCM pins retain their familiar
-`input.left`/`output.right` naming. Remote endpoints, property-based device
-classification, and object-style `block.pins()` are not yet covered.
+`input.left`/`output.right` naming. Remote endpoints, authoritative device-family classification, and object-style
+`block.pins()` are not yet covered.
 Graph mutations and transmit permissions remain enforced by the core.
 
 ## Utility blocks
