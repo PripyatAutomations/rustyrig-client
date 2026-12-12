@@ -3807,7 +3807,7 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       }
    }
    if (g_hash_table_size(roots)) {
-      rr_gtk_graph_edge_t *marked = g_new(rr_gtk_graph_edge_t, graph->edge_count);
+      guint *marked = g_new(guint, graph->edge_count);
       guint count = 0;
       for (guint i = 0; i < graph->edge_count; i++) {
          const rr_gtk_graph_edge_t *e = &graph->edges[i];
@@ -3815,11 +3815,11 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
             continue;
          }
          if (g_hash_table_contains(roots, graph->ids[e->from]) || g_hash_table_contains(roots, graph->ids[e->to])) {
-            marked[count++] = *e;
+            marked[count++] = i;
          }
       }
       if (count) {
-         rr_gtk_graph_draw_highlight(cr, graph->nodes, graph->count, marked, count);
+         rr_gtk_graph_draw_highlight_indices(cr, graph->nodes, graph->count, graph->edges, graph->edge_count, marked, count);
       }
       g_free(marked);
    }
