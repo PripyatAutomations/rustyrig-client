@@ -20,23 +20,31 @@
 extern rr_client_process_role_t rrclient_process_role_lookup(pid_t, uint64_t)
    __attribute__((weak));
 
-#define RR_RESOURCE_HISTORY 120
+/* Compact graph retains 2 min; expanded graph can show 10 min. */
+#define RR_RESOURCE_HISTORY 600
+#define RR_RESOURCE_COMPACT_HISTORY 120
 typedef enum {
+   RR_METER_UI, RR_METER_AUDIO, RR_METER_NETWORK, RR_METER_SCRIPT,
    RR_METER_CLIENT, RR_METER_BRIDGE, RR_METER_SDR,
    RR_METER_FWDSP, RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "Client", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
+   "UI thread", "Audio threads", "Network threads", "Scripting threads",
+   "Client other / RSS", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
 };
 /* Process identity never changes between themes. On a light background
  * use darker, saturated colors; on dark backgrounds use brighter accents. */
 static const double rr_meter_colors_dark[RR_METER_TYPES][3] = {
-   {.27,.77,.94}, {.97,.65,.28}, {.42,.81,.46},
-   {.78,.53,.94}, {.96,.31,.38}, {.73,.79,.86}
+   {.18,.79,.94}, /* UI: cyan */        {.48,.88,.28}, /* Audio: lime */
+   {1.,.62,.18},  /* Network: amber */  {.70,.48,1.},  /* Script: violet */
+   {.72,.75,.79}, /* Client other */    {.23,.56,1.},  /* rrbridge: blue */
+   {1.,.82,.24},  /* SDR: yellow */     {1.,.44,.71},  /* fwdsp: pink */
+   {1.,.30,.36},  /* Modems: red */     {.33,.75,.66}  /* Other: teal */
 };
 static const double rr_meter_colors_light[RR_METER_TYPES][3] = {
-   {.02,.38,.66}, {.65,.35,.02}, {.12,.48,.19},
-   {.43,.22,.66}, {.70,.08,.17}, {.27,.34,.41}
+   {.00,.43,.62}, {.23,.55,.02}, {.66,.34,.00}, {.42,.18,.66},
+   {.36,.40,.44}, {.02,.26,.72}, {.66,.48,.00}, {.67,.16,.42},
+   {.68,.08,.15}, {.02,.43,.36}
 };
 /* gtk-theme-name and prefer-dark-theme are only hints; user GTK CSS may
  * override both. Resolve contrast from the effective text color instead. */
@@ -80,6 +88,7 @@ typedef struct {
 typedef struct {
    RRFloatPanel *panel;
    GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode, *menu, *legend;
+   GtkWidget *history_window, *history_canvas;
    GtkWidget *legend_labels[RR_METER_TYPES];
    guint legend_density;
    guint timer, used, next;
@@ -178,6 +187,83 @@ static gboolean rr_resource_read_stat(pid_t pid, RRResourceProcess *out) {
    }
    return FALSE;
 }
+/* Per-thread CPU is real /proc/<pid>/task/<tid>/stat accounting.
+ * Names are advisory labels; unknown threads remain in Client other, rather
+ * than misclassifying all GLib worker threads as GTK or network threads. */
+static gboolean rr_resource_read_task_stat(pid_t pid, pid_t tid, RRResourceProcess *out) {
+   char path[128], line[4096];
+   g_snprintf(path, sizeof(path), "/proc/%ld/task/%ld/stat", (long)pid, (long)tid);
+   FILE *file = fopen(path, "r");
+   if (!file) return FALSE;
+   gboolean ok = fgets(line, sizeof(line), file) != NULL;
+   fclose(file);
+   if (!ok) return FALSE;
+   char *end = strrchr(line, ')');
+   if (!end || end[1] != ' ') return FALSE;
+   memset(out, 0, sizeof(*out));
+   out->pid = tid;
+   const char *name = strchr(line, '(');
+   if (name && end > name + 1) {
+      size_t n = MIN((size_t)(end - name - 1), sizeof(out->name)-1);
+      memcpy(out->name, name + 1, n);
+   }
+   unsigned field = 3;
+   guint64 utime = 0, stime = 0;
+   char *save = NULL;
+   for (char *tok = strtok_r(end + 2, " ", &save); tok; tok = strtok_r(NULL, " ", &save), ++field) {
+      if (field == 14) utime = g_ascii_strtoull(tok, NULL, 10);
+      if (field == 15) stime = g_ascii_strtoull(tok, NULL, 10);
+      if (field == 22) { out->start_ticks = g_ascii_strtoull(tok, NULL, 10);
+                         out->ticks = utime + stime; return TRUE; }
+   }
+   return FALSE;
+}
+static RRResourceType rr_resource_thread_role(pid_t pid, const RRResourceProcess *thread) {
+   if (thread->pid == pid) return RR_METER_UI; /* main GTK thread */
+   char *name = g_ascii_strdown(thread->name, -1);
+   RRResourceType role = RR_METER_CLIENT;
+   if (strstr(name, "audio") || strstr(name, "pcm") ||
+       strstr(name, "pulse") || strstr(name, "alsa") || strstr(name, "sound") ||
+       strstr(name, "gst") || strstr(name, "fwdsp"))
+      role = RR_METER_AUDIO;
+   else if (strstr(name, "script") || strstr(name, "macro") ||
+            strstr(name, "rustyscript") || strstr(name, "rrs-vm"))
+      role = RR_METER_SCRIPT;
+   else if (strstr(name, "network") || strstr(name, "websocket") ||
+            strstr(name, "rrproto") || strstr(name, "wss") ||
+            strstr(name, "socket") || strstr(name, "http") ||
+            strstr(name, "curl"))
+      role = RR_METER_NETWORK;
+   g_free(name);
+   return role;
+}
+static void rr_resource_client_threads(RRResourceMeter *m, GHashTable *current,
+                                       const RRResourceProcess *self,
+                                       guint64 ticks[RR_METER_TYPES]) {
+   char path[80];
+   g_snprintf(path, sizeof(path), "/proc/%ld/task", (long)self->pid);
+   DIR *dir = opendir(path);
+   if (!dir) {
+      rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self, RR_METER_CLIENT, ticks);
+      return;
+   }
+   struct dirent *entry;
+   guint seen = 0;
+   while ((entry = readdir(dir))) {
+      if (!g_ascii_isdigit(entry->d_name[0])) continue;
+      char *end = NULL;
+      long tid = strtol(entry->d_name, &end, 10);
+      if (!end || *end || tid <= 0) continue;
+      RRResourceProcess thread;
+      if (!rr_resource_read_task_stat(self->pid, (pid_t)tid, &thread)) continue;
+      rr_resource_cpu_accumulate(m, current, &thread,
+                                 rr_resource_thread_role(self->pid, &thread), ticks);
+      ++seen;
+   }
+   closedir(dir);
+   if (!seen) rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self,
+                                        RR_METER_CLIENT, ticks);
+}
 /* Unknown workers remain in Other instead of disappearing from totals. */
 static RRResourceType rr_resource_type(const char *name) {
    if (!name) return RR_METER_OTHER;
@@ -202,7 +288,7 @@ static gboolean rr_resource_family(RRResourceMeter *m,
    pages[RR_METER_CLIENT] = self.rss_pages;
    GHashTable *current = g_hash_table_new_full(
       g_direct_hash, g_direct_equal, NULL, g_free);
-   rr_resource_cpu_accumulate(m, current, &self, RR_METER_CLIENT, ticks);
+   rr_resource_client_threads(m, current, &self, ticks);
 
    DIR *dir = opendir("/proc");
    if (!dir) {
@@ -328,13 +414,14 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
       total_ram += point.rss_mib[i];
    }
    char label[160];
-   g_snprintf(label, sizeof(label), "CPU %.0f%%   RAM %.0f MiB   (2 min / 1 Hz)",
+   g_snprintf(label, sizeof(label), "CPU %.0f%%   RAM %.0f MiB   (10 min / 1 Hz)",
               total_cpu, total_ram);
    gtk_widget_set_tooltip_text(m->label, label);
    if (gtk_widget_get_allocated_width(m->canvas) < 230)
       g_snprintf(label, sizeof(label), "CPU %.0f%% · RAM %.0fM", total_cpu, total_ram);
    gtk_label_set_text(GTK_LABEL(m->label), label);
    gtk_widget_queue_draw(m->canvas);
+   if (m->history_canvas) gtk_widget_queue_draw(m->history_canvas);
    return G_SOURCE_CONTINUE;
 }
 static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
