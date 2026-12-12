@@ -873,6 +873,23 @@ static void room_browser_status(RoomBrowser *rb, const char *message) {
    gtk_label_set_text(GTK_LABEL(rb->status), message);
 }
 
+/* Catalog UUID is the mutation destination; profile is only a transport. */
+static const char *room_browser_route(const char *owner, const char *transport) {
+   const char *direct = room_owner_profile(owner);
+   if (direct) return direct;
+   return owner && g_uuid_string_is_valid(owner) && room_server_online(transport) ? transport : NULL;
+}
+static gboolean room_browser_send(RoomBrowser *rb, const char *profile, const char *owner,
+                                  const char *command, const char *tail, const char *target) {
+   dict *fields = dict_new();
+   if (!fields) return FALSE;
+   if (!room_owner_profile(owner) && owner && g_uuid_string_is_valid(owner))
+      dict_add(fields, "mesh.owner", owner);
+   gboolean sent = gtk_admin_command_event(rb->status, profile, command, tail, target, fields);
+   dict_free(fields);
+   return sent;
+}
+
 static void room_browser_selection_changed(GtkTreeSelection *selection, gpointer data) {
    RoomBrowser *rb = data;
    GtkTreeModel *model;
@@ -882,16 +899,17 @@ static void room_browser_selection_changed(GtkTreeSelection *selection, gpointer
       gtk_tree_model_get(model, &it, RB_STATE, &state, RB_PROFILE, &profile, RB_OWNER, &owner, -1);
    }
    gboolean banned = !g_strcmp0(state, "Banned");
-   gboolean direct = room_owner_profile(owner) != NULL;
+   gboolean reachable = room_browser_route(owner, profile) != NULL;
    gtk_widget_set_sensitive(rb->join, !banned && room_server_online(profile));
-   gtk_widget_set_sensitive(rb->moderate, direct && !rb->pending_room);
+   gtk_widget_set_sensitive(rb->moderate, reachable && !rb->pending_room);
    const char *label = banned ? "Delete room" : "Ban room";
    if (g_strcmp0(gtk_button_get_label(GTK_BUTTON(rb->moderate)), label)) {
       gtk_button_set_label(GTK_BUTTON(rb->moderate), label);
    }
-   const char *tip = direct ?
-      (banned ? "Permanently delete the banned room" : "Ban the selected room") :
-      "Connect directly to the owning rrserver to moderate this room";
+   const char *tip = reachable ?
+      (banned ? "Delete on the owner server (destination permissions required)" :
+                "Ban on owner server (remote-admin plus admin/owner if relayed)") :
+      "Owning server unreachable or signed owner UUID unavailable";
    if (g_strcmp0(g_object_get_data(G_OBJECT(rb->moderate), "rr-room-tip"), tip)) {
       gtk_widget_set_tooltip_text(rb->moderate, tip);
       g_object_set_data(G_OBJECT(rb->moderate), "rr-room-tip", (gpointer)tip);
@@ -989,7 +1007,7 @@ static void room_browser_rebuild(RoomBrowser *rb) {
    g_hash_table_iter_init(&iter, rb->banned);
    while (g_hash_table_iter_next(&iter, NULL, &value)) {
       RoomBrowserRecord *record = value;
-      const char *profile = room_owner_profile(record->owner);
+      const char *profile = room_browser_route(record->owner, record->profile);
       if (!profile) {
          continue;
       }
@@ -1110,9 +1128,10 @@ static void room_browser_moderate(GtkButton *button, gpointer data) {
           gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), &model, &it)) {
       return;
    }
-   gchar *room = NULL, *owner = NULL, *state = NULL;
-   gtk_tree_model_get(model, &it, RB_ROOM, &room, RB_OWNER, &owner, RB_STATE, &state, -1);
-   const char *profile = room_owner_profile(owner);
+   gchar *room = NULL, *owner = NULL, *state = NULL, *transport = NULL;
+   gtk_tree_model_get(model, &it, RB_ROOM, &room, RB_OWNER, &owner,
+                      RB_STATE, &state, RB_PROFILE, &transport, -1);
+   const char *profile = room_browser_route(owner, transport);
    gboolean purge = !g_strcmp0(state, "Banned");
    if (profile && room && *room) {
       if (purge) {
@@ -1123,7 +1142,7 @@ static void room_browser_moderate(GtkButton *button, gpointer data) {
             "This erases the room and its stored history. This cannot be undone.");
          gboolean yes = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK;
          gtk_widget_destroy(dialog);
-         profile = room_owner_profile(owner);
+         profile = room_browser_route(owner, transport);
          if (!yes || !profile) {
             goto done;
          }
@@ -1133,8 +1152,8 @@ static void room_browser_moderate(GtkButton *button, gpointer data) {
       rb->pending_owner = g_strdup(owner);
       rb->pending_purge = purge;
       room_browser_selection_changed(gtk_tree_view_get_selection(GTK_TREE_VIEW(rb->tree)), rb);
-      if (gtk_admin_command_event(rb->status, profile, purge ? "room-browser-purge" : "room-browser-ban",
-                                  purge ? room : "", room, NULL)) {
+      if (room_browser_send(rb, profile, owner, purge ? "room-browser-purge" : "room-browser-ban",
+                            purge ? room : "", room)) {
          room_browser_status(rb, purge ? "Deleting room; awaiting server…" : "Banning room; awaiting server…");
          rb->timeout = g_timeout_add_seconds(15, room_browser_timeout, rb);
       } else {
@@ -1146,6 +1165,7 @@ done:
    g_free(room);
    g_free(owner);
    g_free(state);
+   g_free(transport);
 }
 
 static void room_browser_remember_banned(RoomBrowser *rb, const char *profile, const char *owner,
@@ -1172,7 +1192,11 @@ void gtk_room_browser_result(const char *data, const char *profile) {
    dict *row = json2dict(dict_get(reply, "talk.data", "{}"));
    const char *action = dict_get(reply, "talk.action", "");
    const char *room = row ? dict_get(row, "room", "") : "";
-   const char *owner = rrclient_connection_server_uuid(rrclient_connection_find(profile));
+   const char *reported_owner = dict_get(row, "owner", "");
+   const char *routed_owner = dict_get(reply, "talk.server", "");
+   const char *owner = g_uuid_string_is_valid(reported_owner) ? reported_owner :
+                       g_uuid_string_is_valid(routed_owner) ? routed_owner :
+                       rrclient_connection_server_uuid(rrclient_connection_find(profile));
    if (!strcmp(action, "list-begin")) {
       GHashTableIter it;
       gpointer value;
@@ -1197,7 +1221,7 @@ void gtk_room_browser_result(const char *data, const char *profile) {
          }
          /* The original click authorizes the ban; the server's session-bound
           * token is still required and is never reused for permanent deletion. */
-         if (*token && gtk_admin_command_event(rb->status, profile, "room-browser-ban", token, room, NULL)) {
+         if (*token && room_browser_send(rb, profile, owner, "room-browser-ban", token, room)) {
             rb->timeout = g_timeout_add_seconds(15, room_browser_timeout, rb);
          } else {
             room_browser_clear_pending(rb);
