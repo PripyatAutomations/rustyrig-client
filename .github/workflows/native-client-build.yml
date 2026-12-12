@@ -67,6 +67,16 @@ jobs:
           dpkg-parsechangelog -l client-under-test/CHANGELOG -S Version
           find rrpk/deb -name 'rustyrig-client*.deb' -print -quit | grep -q .
           for file in rrpk/deb/rustyrig-client*.deb; do dpkg-deb --info "$file" >/dev/null; done
+      - name: Audit client core has no USB/FFT hardware dependencies
+        run: |
+          set -eu
+          executable=rrpk/src/rustyrig-client/bin/rrclient
+          test -x "$executable"
+          ! readelf -d "$executable" | grep -Ei 'NEEDED.*(librtlsdr|libliquid|libfftw|libudev)'
+          core=$(find rrpk/deb -name 'rustyrig-client_[0-9]*_*.deb' -print -quit)
+          test -s "$core"
+          ! dpkg-deb --field "$core" Depends | grep -Ei '(librtlsdr|libliquid|libfftw|libudev)'
+          echo 'PASS: client core has no USB SDR/FFT/udev dependencies'
       - name: Exercise client routing, TUI formatting and soundboard regressions
         run: |
           # Public SDR providers are never contacted by this test stage.
