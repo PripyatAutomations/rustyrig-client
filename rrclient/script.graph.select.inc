@@ -30,6 +30,17 @@ static gboolean script_graph_selector_valid(rrs_vm_t *vm,
          const rrs_value_t *v=rrs_value_field(selector,text_keys[i]);
          if(!v)continue;
          seen=TRUE;
+         if(rrs_value_type(v)!=RRS_STRING && rrs_value_type(v)!=RRS_ARRAY) {
+            rrs_vm_raise(vm,"Text graph filter requires a string or string array");
+            return FALSE;
+         }
+         if(rrs_value_type(v)==RRS_ARRAY) {
+            for(size_t j=0;j<rrs_array_length(v);j++)
+               if(rrs_value_type(rrs_array_get(v,j))!=RRS_STRING) {
+                  rrs_vm_raise(vm,"Text graph filter arrays must contain strings");
+                  return FALSE;
+               }
+         }
          if(!script_graph_selector_valid(vm,v))return FALSE;
       }
       for(size_t i=0;i<G_N_ELEMENTS(int_keys);i++) {
