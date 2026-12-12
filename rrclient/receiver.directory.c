@@ -14,6 +14,7 @@
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/json.h>
 #include <librustyrig/directory.schema.h>
+#include <librustyrig/directory.normalize.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.favorite-groups.h>
@@ -2307,108 +2308,13 @@ static GString *sdrlist_normalize(const char *body) {
    return out;
 }
 
-/* Convert Airspy's public "servers" listing to RustyRig schema 1.
- * Treat it strictly as catalog metadata; do not probe listed hosts or
- * mistake fullControlAllowed for permission to open a receiver.
- * Conversion is bounded and skips malformed endpoints individually. */
+/* Shared with rrserver: public SpyServer listing is metadata only.
+ * Keep the caller's historical GString buffer ownership. */
 static GString *spyserver_normalize(const char *input) {
-   if (!input || strlen(input) > DIRECTORY_MAX_BODY) {
-      Log(LOG_WARN, "receiver.directory", "SpyServer normalization failed: absent or oversized payload");
-      return NULL;
-   }
-   dict *src = json2dict(input);
-   if (!src) {
-      Log(LOG_WARN, "receiver.directory", "SpyServer normalization failed: invalid JSON");
-      return NULL;
-   }
-   if (!strstr(input, "\"servers\"") || dict_get_type(src, "servers[0].streamingHost") == VAL_END) {
-      Log(LOG_WARN, "receiver.directory", "SpyServer normalization failed: missing servers[0].streamingHost (empty feed or changed schema)");
-      dict_free(src);
-      return NULL;
-   }
-   GString *out = g_string_new("{\"schema\":1,\"provider\":\"spyserver\",\"receivers\":[");
-   unsigned added = 0;
-   for (unsigned i = 0; i < DIRECTORY_MAX_ROWS; i++) {
-      char prefix[64], key[128];
-      g_snprintf(prefix, sizeof(prefix), "servers[%u]", i);
-      entry_key(key, prefix, "streamingHost");
-      if (dict_get_type(src, key) == VAL_END) {
-         break;
-      }
-      char *host = entry_field(src, prefix, "streamingHost");
-      entry_key(key, prefix, "streamingPort");
-      long long port = dict_get_llong(src, key, 0);
-      /* Hostnames and IPv4 addresses only for now; do not embed URLs,
-       * IPv6 syntax, whitespace, path separators or credentials. */
-      bool valid = *host && strlen(host) <= 253 && port > 0 && port <= 65535 &&
-                   strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == strlen(host);
-      if (valid) {
-         char *name = entry_field(src, prefix, "generalDescription");
-         char *hw = entry_field(src, prefix, "deviceType");
-         char *antenna = entry_field(src, prefix, "antennaType");
-         entry_key(key, prefix, "currentClientCount");
-         long long users = dict_get_llong(src, key, 0);
-         entry_key(key, prefix, "maxClients");
-         long long capacity = dict_get_llong(src, key, 0);
-         entry_key(key, prefix, "minimumFrequency");
-         long long low = dict_get_llong(src, key, 0);
-         entry_key(key, prefix, "maximumFrequency");
-         long long high = dict_get_llong(src, key, 0);
-         /* Airspy publishes approximate antenna coordinates. Preserve them
-          * as searchable location text, without reverse-geocoding guesses. */
-         entry_key(key, prefix, "antennaLocation.lat");
-         bool have_lat = dict_get_type(src, key) != VAL_END;
-         double lat = dict_get_double(src, key, 0);
-         entry_key(key, prefix, "antennaLocation.long");
-         bool have_lon = dict_get_type(src, key) != VAL_END;
-         double lon = dict_get_double(src, key, 0);
-         char lat_text[G_ASCII_DTOSTR_BUF_SIZE], lon_text[G_ASCII_DTOSTR_BUF_SIZE];
-         bool coords = have_lat && have_lon && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
-         if (coords) {
-            g_ascii_dtostr(lat_text, sizeof(lat_text), lat);
-            g_ascii_dtostr(lon_text, sizeof(lon_text), lon);
-         }
-         entry_key(key, prefix, "online");
-         bool online = dict_get_type(src, key) == VAL_BOOL ? dict_get_bool(src, key, false) : false;
-         entry_key(key, prefix, "fullControlAllowed");
-         bool control = dict_get_type(src, key) == VAL_BOOL ? dict_get_bool(src, key, false) : false;
-         char *safe_name = directory_json_fragment(*name ? name : host);
-         char *safe_hw = directory_json_fragment(hw);
-         char *safe_ant = directory_json_fragment(antenna);
-         g_string_append_printf(out,
-                                "%s{\"url\":\"spyserver://%s:%lld\",\"driver\":\"spyserver\","
-                                "\"name\":\"%s\",\"sdr_hw\":\"%s\",\"antenna\":\"%s\","
-                                "\"users\":%lld,\"users_max\":%lld,\"offline\":%s,"
-                                "\"ext_api\":0,\"full_control_allowed\":%s",
-                                added ? "," : "", host, port, safe_name, safe_hw, safe_ant, CLAMP(users, 0, INT_MAX), CLAMP(capacity, 0, INT_MAX),
-                                online ? "false" : "true", control ? "true" : "false");
-         if (coords) {
-            g_string_append_printf(out, ",\"loc\":\"%s, %s\",\"latitude\":%s,\"longitude\":%s", lat_text, lon_text, lat_text, lon_text);
-         }
-         if (low >= 0 && high > low && high <= 1000000000000LL) {
-            g_string_append_printf(out, ",\"bands\":[%lld,%lld]", low, high);
-         }
-         g_string_append_c(out, '}');
-         added++;
-         g_free(safe_name);
-         g_free(safe_hw);
-         g_free(safe_ant);
-         g_free(name);
-         g_free(hw);
-         g_free(antenna);
-      }
-      g_free(host);
-      if (out->len > DIRECTORY_MAX_BODY) {
-         break;
-      }
-   }
-   dict_free(src);
-   g_string_append(out, "]}");
-   if (!added || out->len > DIRECTORY_MAX_BODY) {
-      Log(LOG_WARN, "receiver.directory", "SpyServer normalization failed: accepted=%u bytes=%zu (check streamingHost and streamingPort) ", added, out->len);
-      g_string_free(out, TRUE);
-      return NULL;
-   }
+   char *canonical = rr_directory_spyserver_normalize(input);
+   if (!canonical) return NULL;
+   GString *out = g_string_new(canonical);
+   g_free(canonical);
    return out;
 }
 
