@@ -3,6 +3,9 @@ rustyrig-fw (1.0.8) testing; urgency=medium
   * Validate imported SDR catalogs using the same canonical provider schema
     parser as rrserver, preserving existing local favorites and cache policy.
 
+  * Reuse the same SpyServer directory normalizer as the server for standalone
+    fallback without changing server-first fetching or local preferences.
+
   * Resolve manual SDR User group lookups with equivalent root-URL spelling,
     and pin all manually added non-Kiwi receivers as persistent favorites.
   * Select only the real GTK runtime package (never its dbgsym archive)
