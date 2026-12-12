@@ -14346,7 +14346,7 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *audio = routing_add_category(menu, "Audio");
    routing_add_subitem(audio, "LV2 Effect…", "effect");
    GtkWidget *sources = routing_add_category(audio, "Sources");
-   routing_add_subitem(sources, "PulseAudio / PipeWire Device…", "pulse-device");
+   routing_add_subitem(sources, "Sound Device (Pulse / ALSA / WASAPI)…", "pulse-device");
    routing_add_subitem(sources, "Oscillator (I/Q)…", "oscillator");
    routing_add_subitem(sources, "CNG…", "utility:N");
    routing_add_subitem(sources, "Soundboard…", "soundboard");
