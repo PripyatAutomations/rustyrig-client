@@ -11,6 +11,9 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <winsock2.h>
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
 #include <limits.h>
 #endif
 
@@ -19,43 +22,37 @@
  * readiness check and retain the same EAGAIN/EINTR contract as POSIX. */
 static ssize_t modem_send_nowait(int fd, const void *data, size_t bytes) {
 #ifdef _WIN32
-   WSAPOLLFD ready = {.fd = (SOCKET)(unsigned)fd, .events = POLLOUT};
-   if (WSAPoll(&ready, 1, 0) != 1 || !(ready.revents & POLLOUT)) {
-      errno = EAGAIN;
-      return -1;
-   }
-   int n = send((SOCKET)(unsigned)fd, (const char *)data,
-                (int)MIN(bytes, (size_t)INT_MAX), 0);
-   if (n == SOCKET_ERROR) {
-      int error = WSAGetLastError();
-      errno = error == WSAEWOULDBLOCK ? EAGAIN : error == WSAEINTR ? EINTR : EIO;
-      return -1;
-   }
-   return n;
+   /* The decoder supervisor owns binary CRT pipes, not Winsock sockets.
+    * Use bounded writes; future backpressure queues can make large writes
+    * fully asynchronous, without pretending a CRT fd is a SOCKET. */
+   return _write(fd, data, (unsigned)MIN(bytes, (size_t)INT_MAX));
 #else
    return send(fd, data, bytes, MSG_DONTWAIT | MSG_NOSIGNAL);
 #endif
 }
 static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #ifdef _WIN32
-   WSAPOLLFD ready = {.fd = (SOCKET)(unsigned)fd, .events = POLLIN};
-   if (WSAPoll(&ready, 1, 0) != 1 || !(ready.revents & POLLIN)) {
-      errno = EAGAIN;
+   intptr_t native = _get_osfhandle(fd);
+   if (native == -1 || native == -2) { errno = EBADF; return -1; }
+   DWORD available = 0;
+   if (!PeekNamedPipe((HANDLE)native, NULL, 0, NULL, &available, NULL)) {
+      DWORD error = GetLastError();
+      if (error == ERROR_BROKEN_PIPE) return 0;
+      errno = EIO;
       return -1;
    }
-   int n = recv((SOCKET)(unsigned)fd, (char *)data,
-                (int)MIN(bytes, (size_t)INT_MAX), 0);
-   if (n == SOCKET_ERROR) {
-      int error = WSAGetLastError();
-      errno = error == WSAEWOULDBLOCK ? EAGAIN : error == WSAEINTR ? EINTR : EIO;
-      return -1;
-   }
-   return n;
+   if (!available) { errno = EAGAIN; return -1; }
+   return _read(fd, data, (unsigned)MIN(bytes, (size_t)available));
 #else
    return recv(fd, data, bytes, MSG_DONTWAIT);
 #endif
 }
 #include <libfwdspmgr/dsp-worker.h>
+#ifdef _WIN32
+#define MODEM_SERIAL_WRITE_FD(worker) ((worker).serial_write_fd)
+#else
+#define MODEM_SERIAL_WRITE_FD(worker) ((worker).serial_fd)
+#endif
 #include <rrclient/audio.h>
 #include <rrclient/objects.h>
 #include <rrclient/local.bridge.h>
@@ -133,7 +130,7 @@ static void apply_ft8_offset(decoder_t *d) {
    char command[48];
    int len = g_snprintf(command, sizeof(command), "OFFSET_MS %d\n", rr_local_modem_time_offset_ms());
    if (len > 0 && (size_t)len < sizeof(command)) {
-      (void)modem_send_nowait(d->worker.serial_fd, command, (size_t)len);
+      (void)modem_send_nowait(MODEM_SERIAL_WRITE_FD(d->worker), command, (size_t)len);
    }
 }
 
@@ -223,13 +220,20 @@ static void stop_one(unsigned index) {
 static GMutex modem_registry_lock;
 static rr_local_modem_worker_t modem_dynamic[RR_MODEM_DYNAMIC_MAX];
 static size_t modem_dynamic_count;
+#ifdef _WIN32
+static const char *const modem_worker_dirs[] = {"bin/modems", "modems"};
+#else
 static const char *const modem_worker_dirs[] = {"/usr/libexec/rustyrig/modems", "/usr/lib/rustyrig/modems", "modems", "modems/ft8"};
+#endif
 static bool modem_binary_name(const char *name, char engine[16]) {
    if (!name || !g_str_has_prefix(name, "rrmodem-")) {
       return false;
    }
    const char *suffix = name + 8;
    size_t len = strlen(suffix);
+#ifdef _WIN32
+   if (len > 4 && !g_ascii_strcasecmp(suffix + len - 4, ".exe")) len -= 4;
+#endif
    if (!len || len >= 16) {
       return false;
    }
@@ -238,7 +242,8 @@ static bool modem_binary_name(const char *name, char engine[16]) {
          return false;
       }
    }
-   g_strlcpy(engine, suffix, 16);
+   memcpy(engine, suffix, len);
+   engine[len] = '\0';
    return true;
 }
 bool rr_local_modem_engine_cap(const char *engine, unsigned capability) {
@@ -309,9 +314,13 @@ static const char *worker_path(const char *engine) {
    if (!*executable) {
       return NULL;
    }
-   static _Thread_local char candidate[256];
+   static _Thread_local char candidate[1024];
    for (size_t i = 0; i < G_N_ELEMENTS(modem_worker_dirs); i++) {
+#ifdef _WIN32
+      g_snprintf(candidate, sizeof(candidate), "%s/%s.exe", modem_worker_dirs[i], executable);
+#else
       g_snprintf(candidate, sizeof(candidate), "%s/%s", modem_worker_dirs[i], executable);
+#endif
       if (g_file_test(candidate, G_FILE_TEST_IS_REGULAR) && !access(candidate, X_OK)) {
          return candidate;
       }
@@ -319,13 +328,6 @@ static const char *worker_path(const char *engine) {
    return NULL;
 }
 bool rr_local_modem_worker_available(const char *engine) {
-#ifdef _WIN32
-   /* The native Windows rr_dsp_worker_spawn_ports() is still a stub.
-    * Do not present an executable found on disk as a working decoder:
-    * its PCM/control transport cannot be started on this platform yet. */
-   (void)engine;
-   return false;
-#else
    if (!rr_local_modem_engine_cap(engine, RR_MODEM_CAP_RX)) {
       return false;
    }
@@ -337,7 +339,6 @@ bool rr_local_modem_worker_available(const char *engine) {
       g_free(upstream);
    }
    return worker_path(engine) != NULL;
-#endif
 }
 /* File names are discovery candidates, never shell commands. Only installed
  * executable regular files with valid bounded engine names are admitted.
@@ -429,13 +430,8 @@ static void modem_inventory_scan(const char *reason) {
          missing++;
       }
    }
-#ifdef _WIN32
-   Log(LOG_WARN, "modem", "Windows modem decoder IPC is not implemented: %u registered modes unavailable; installing worker executables alone will not enable decoding",
-       missing + installed);
-#else
    Log(LOG_INFO, "modem", "Worker scan (%s): %u built-in modes available, %u missing, %zu newly registered RX-only modes", reason ? reason : "startup",
        installed, missing, added);
-#endif
 }
 static void modem_inventory_rehash(const char *event, const char *data, rrconn_t *conn, void *unused) {
    (void)event;
