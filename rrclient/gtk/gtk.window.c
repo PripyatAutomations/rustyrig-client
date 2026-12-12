@@ -518,7 +518,9 @@ static const char *main_appearance_mode(void) {
    }
    return "system";
 }
-static void main_appearance_apply(void) {
+/* Shared with Config > Theme: empty override delegates to GTK's theme.
+ * Windows defaults are configured in defconfig, never hard-coded here. */
+void rr_gtk_appearance_apply(void) {
    GtkSettings *settings = gtk_settings_get_default();
    if (!settings) return;
    const char *mode = main_appearance_mode();
@@ -526,16 +528,19 @@ static void main_appearance_apply(void) {
 #ifdef _WIN32
    extern bool is_windows_dark_mode(void);
    if (!strcmp(mode, "system")) dark = is_windows_dark_mode();
-   g_object_set(settings, "gtk-theme-name", dark ? "Windows10-Dark" : "Windows10",
-                "gtk-application-prefer-dark-theme", dark, NULL);
 #else
    if (!strcmp(mode, "system")) {
       gtk_settings_reset_property(settings, "gtk-theme-name");
       gtk_settings_reset_property(settings, "gtk-application-prefer-dark-theme");
-   } else {
-      g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
+      return;
    }
 #endif
+   const char *theme = cfg_get(dark ? "ui.gtk.theme.dark" : "ui.gtk.theme");
+   g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
+   if (theme && *theme)
+      g_object_set(settings, "gtk-theme-name", theme, NULL);
+   else
+      gtk_settings_reset_property(settings, "gtk-theme-name");
 }
 static void main_appearance_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
@@ -543,7 +548,7 @@ static void main_appearance_clicked(GtkButton *button, gpointer unused) {
    const char *next = !strcmp(mode, "dark") ? "light" : !strcmp(mode, "light") ? "system" : "dark";
    if (!cfg_set_value("ui.gtk.appearance", next)) return;
    rrclient_config_mark_dirty();
-   main_appearance_apply();
+   rr_gtk_appearance_apply();
    if (rrclient_config_save()) rrclient_config_clear_dirty();
    gtk_button_set_label(button, !strcmp(next, "dark") ? "Appearance: Dark  →  Light" :
                               !strcmp(next, "light") ? "Appearance: Light  →  System" :
@@ -1608,7 +1613,7 @@ static void frontend_gtk_main_window_destroy(GtkWidget *widget, gpointer unused)
 }
 
 bool gui_init(void) {
-   main_appearance_apply();
+   rr_gtk_appearance_apply();
    // Apply user CSS (from [gtk-css] config section) or the default from
    // defconfig.c. See cfg.gtkcss.c, reloadable at runtime with /css-reload
    gtk_css_apply_cfg();
