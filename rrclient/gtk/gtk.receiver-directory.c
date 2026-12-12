@@ -3534,6 +3534,13 @@ static void connection_status(const char *event, const char *data, rrconn_t *con
    }
 
    if (data) {
+      /* A previous SDR's terminal failure must not override a new
+       * connection or the next immutable directory snapshot. */
+      if (g_str_has_prefix(data, "Connected:") ||
+          strstr(data, ": Connecting to ") ||
+          g_str_has_prefix(data, "Connecting to ")) {
+         g_clear_pointer(&receiver_failure, g_free);
+      }
       gtk_label_set_text(GTK_LABEL(directory_status), data);
 
       /* Acknowledgement or rejection ends the optimistic disconnect state. In either case rebuild from the core's actual connection table. */
