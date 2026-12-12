@@ -133,7 +133,8 @@ static bool audio_native_device(const char *device, const char **backend, const 
        g_str_has_prefix(device, "fwdsp:") || g_str_has_prefix(device, "gst:")) {
       return false;
    }
-   const bool explicit_native = g_str_has_prefix(device, "alsa://") || g_str_has_prefix(device, "pulse://");
+   const bool windows_native = g_str_has_prefix(device, "wasapi:") || g_str_has_prefix(device, "wasapi://");
+   const bool explicit_native = windows_native || g_str_has_prefix(device, "alsa://") || g_str_has_prefix(device, "pulse://");
    if ((strstr(device, "://") && !explicit_native) ||
        (!explicit_native && g_strcmp0(cfg_get("audio.pipeline-mode"), "generated"))) {
       return false;
@@ -141,7 +142,12 @@ static bool audio_native_device(const char *device, const char **backend, const 
    /* A physical sound-card block with an explicit native URL opts into the
     * RustyAxe backend regardless of legacy pipeline-mode. Match SrvRouting
     * semantics, without overriding existing custom fwdsp pipelines. */
-   *backend = rr_audio_device_uri_backend(device, name);
+   if (windows_native) {
+      *backend = "wasapi";
+      *name = device + (g_str_has_prefix(device, "wasapi://") ? 9 : 7);
+   } else {
+      *backend = rr_audio_device_uri_backend(device, name);
+   }
    return true;
 }
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused);
