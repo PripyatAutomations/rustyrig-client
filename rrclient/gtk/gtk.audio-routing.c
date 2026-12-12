@@ -5827,6 +5827,7 @@ static const rrui_schematic_storage_t routing_schematic_store = {
    .set=routing_schematic_db_set
 };
 /* The view selector changes presentation only, never the executable graph. */
+static void routing_schematic_open(GtkButton *button,gpointer user);
 static void routing_view_changed(GtkComboBox *combo,gpointer user) {
    (void)user;
    gint choice=gtk_combo_box_get_active(combo);
