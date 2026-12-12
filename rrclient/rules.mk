@@ -64,9 +64,9 @@ rrclient_objs += rig.group.o # Server-scoped visual rig labels and script-safe n
 rrclient_objs += rrr.uri.o # Safe receive-only desktop protocol dispatcher
 rrclient_objs += local.modem.o # RX-only local worker for remote and local SDR PCM
 rrclient_objs += spectrum.af.o
-rrclient_curl_cflags := $(shell pkg-config --cflags libcurl sqlite3)
-rrclient_curl_libs := $(shell pkg-config --libs libcurl sqlite3)
-${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_curl_cflags}
+rrclient_directory_cflags := $(shell pkg-config --cflags sqlite3)
+rrclient_directory_libs := $(shell pkg-config --libs sqlite3)
+${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_directory_cflags}
 
 rrclient_objs += audio.o soundboard.o vrig.audio.o vrig.mix.o
 rrclient_objs += roomvoice.o # Compressed room-only voice; independent of RF PTT
@@ -447,7 +447,7 @@ endif
 
 ${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
-	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_curl_libs} $(recording_codec_core_libs) $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
+	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_directory_libs} $(recording_codec_core_libs) $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
 	@ls -a1ls $@
 	@file $@
 	@size $@
