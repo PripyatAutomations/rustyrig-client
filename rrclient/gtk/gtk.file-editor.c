@@ -2290,7 +2290,7 @@ typedef struct {
    GtkWidget *capture, *playback;
    GHashTable *cards; /* stable physical card name -> profile metadata */
    char *default_source, *default_sink;
-   unsigned pulse_inputs, pulse_outputs, alsa_inputs, alsa_outputs;
+   unsigned pulse_inputs, pulse_outputs, alsa_inputs, alsa_outputs, wasapi_inputs, wasapi_outputs;
 } client_audio_scan_t;
 static void client_audio_setup_free(gpointer data) {
    client_audio_setup_t *ui = data;
@@ -2564,10 +2564,14 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
       } else {
          scan->alsa_outputs++;
       }
+   } else if (!strcmp(device->backend, "wasapi")) {
+      if (capture) scan->wasapi_inputs++;
+      else scan->wasapi_outputs++;
    }
    /* Existing Pulse names remain unchanged in saved profiles. ALSA devices
     * carry a prefix to prevent clashing with Pulse device names. */
-   char *id = !strcmp(device->backend, "alsa") ? g_strdup_printf("alsa:%s", device->name) : g_strdup(device->name);
+   char *id = !strcmp(device->backend, "alsa") ? g_strdup_printf("alsa:%s", device->name) :
+              !strcmp(device->backend, "wasapi") ? g_strdup_printf("wasapi:%s", device->name) : g_strdup(device->name);
    GtkWidget *list = capture ? scan->capture : scan->playback;
    const char *saved = cfg_get(capture ? "audio.capture-devices" : "audio.playback-devices");
    const char *selected = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
@@ -2614,7 +2618,7 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_add(ui->playback, "none", "None (no speaker opened)", saved_play, FALSE);
    client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback};
    scan.cards = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, client_audio_card_free);
-   bool ready = rr_audio_host_available("pulse") || rr_audio_host_available("alsa");
+   bool ready = rr_audio_host_available("pulse") || rr_audio_host_available("alsa") || rr_audio_host_available("wasapi");
    rr_audio_host_inventory_profiles(client_audio_profile_info, &scan);
    rr_audio_host_inventory_foreach(client_audio_device_info, &scan);
    client_audio_keep_missing(ui->capture, saved_cap);
@@ -2640,15 +2644,13 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    g_free(scan.default_source);
    g_free(scan.default_sink);
    if (!ready) {
-      gtk_label_set_text(GTK_LABEL(ui->status), "No audio discovery backend loaded. Install librustyaxe-pulseaudio "
-                                                "or librustyaxe-alsa and restart rrclient. Previously saved "
-                                                "devices appear as unavailable.");
+      gtk_label_set_text(GTK_LABEL(ui->status), "No sound backend loaded (Pulse / ALSA / WASAPI). Check the installed audio modules.");
    } else {
       char status[320];
       g_snprintf(status, sizeof(status),
-                 "Discovery: Pulse %u inputs / %u outputs; ALSA %u inputs / %u outputs. "
+                 "Discovery: Pulse %u/%u, ALSA %u/%u, WASAPI %u/%u (inputs/outputs). "
                  "%s%s",
-                 scan.pulse_inputs, scan.pulse_outputs, scan.alsa_inputs, scan.alsa_outputs,
+                 scan.pulse_inputs, scan.pulse_outputs, scan.alsa_inputs, scan.alsa_outputs, scan.wasapi_inputs, scan.wasapi_outputs,
                  !scan.default_source ? "No microphone detected. " : "Select microphone and Apply. ",
                  rr_audio_host_available("pulse") && !scan.pulse_inputs && !scan.pulse_outputs
                     ? "Pulse backend loaded but returned no endpoints; check pactl info/list sources."
@@ -2815,7 +2817,7 @@ void gtk_client_audio_setup_open(void) {
    if (!GTK_IS_OVERLAY(root) || !GTK_IS_NOTEBOOK(main_notebook)) {
       return;
    }
-   client_audio_picker = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), "pulse-pipewire-devices", "PulseAudio / PipeWire Devices");
+   client_audio_picker = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), "host-audio-devices", "Sound Devices (Pulse / ALSA / WASAPI)");
    if (!client_audio_picker) {
       return;
    }
