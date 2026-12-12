@@ -14,7 +14,7 @@ pacman -S "${pacman_flags[@]}" -- \
   "${prefix}-gtk3" "${prefix}-gstreamer" \
   "${prefix}-gst-plugins-base" "${prefix}-gst-plugins-good" \
   "${prefix}-gst-plugins-bad" "${prefix}-gst-libav" \
-  "${prefix}-sqlite3" "${prefix}-curl" "${prefix}-libarchive" \
+  "${prefix}-sqlite3" "${prefix}-curl" "${prefix}-ca-certificates" "${prefix}-libarchive" \
   "${prefix}-openssl" "${prefix}-mbedtls" "${prefix}-libmd" "${prefix}-wslay" "${prefix}-argon2" \
   "${prefix}-libogg" "${prefix}-libvorbis" \
   "${prefix}-opus" "${prefix}-flac" \
