@@ -13,6 +13,7 @@
 #include <librustyaxe/core.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/json.h>
+#include <librustyrig/directory.schema.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/receiver.favorite-groups.h>
@@ -526,34 +527,14 @@ static bool rtl_tcp_url_valid(const char *url) {
 }
 
 static GPtrArray *parse_kiwi(const char *data, size_t length) {
-   if (!data || !length || length > DIRECTORY_MAX_BODY || memchr(data, 0, length)) {
-      Log(LOG_WARN, "receiver.directory", "Directory schema rejected: absent, empty, oversized or embedded-NUL payload (bytes=%zu)", length);
-      return NULL;
-   }
-   const char *begin = data;
-   while (*begin && g_ascii_isspace(*begin)) {
-      begin++;
-   }
-
-   if (*begin != '{') {
-      Log(LOG_WARN, "receiver.directory", "Directory schema rejected: expected JSON object");
-      return NULL;
-   }
-   dict *json = json2dict(data);
-
+   /* The server and standalone client must accept exactly the same
+    * canonical provider envelopes and bounded receiver indexes. */
+   dict *json = rr_directory_schema_parse(data, length, NULL);
    if (!json) {
-      Log(LOG_WARN, "receiver.directory", "Directory schema rejected: JSON parser failed");
+      Log(LOG_WARN, "receiver.directory", "Directory schema rejected by shared parser (bytes=%zu)", length);
       return NULL;
    }
-
    const char *provider = dict_get(json, "provider", "kiwi");
-   if (integer(json, "schema", -1) != 1 || (strcmp(provider, "kiwi") && strcmp(provider, "openwebrx") && strcmp(provider, "spyserver") && strcmp(provider, "fmdx") && strcmp(provider, "ubersdr") && strcmp(provider, "sdrlist") && strcmp(provider, "receiverbook") && strcmp(provider, "sdrx") && strcmp(provider, "cqdx") && strcmp(provider, "rbkiwi")) ||
-       !strstr(data, "\"receivers\"")) {
-      Log(LOG_WARN, "receiver.directory", "Directory schema rejected: expected schema=1, supported provider and receivers array (schema=%lld, receivers key=%s)", (long long)integer(json, "schema", -1), strstr(data, "\"receivers\"") ? "present" : "absent");
-      dict_free(json);
-
-      return NULL;
-   }
    GPtrArray *list = g_ptr_array_new_with_free_func(receiver_free);
    size_t count = 0, bad_driver = 0, bad_url = 0, web_only = 0;
 
