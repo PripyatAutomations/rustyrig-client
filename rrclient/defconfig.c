@@ -153,7 +153,11 @@ defconfig_t defcfg[] = {
    {"site:coordinates", NULL, "Station coordinates as latitude,longitude (optional)"},
    {"site:gridsquare", NULL, "Station Maidenhead grid square (optional)"},
    {"path.modules", "/usr/lib/rustyrig/modules/rrclient", "Where to find loadable modules"},
+#ifdef _WIN32
+   {"path.audio-modules", "./bin", "Windows WASAPI backend module directory"},
+#else
    {"path.audio-modules", "/usr/lib/rustyrig/modules/audio", "Shared optional Pulse/ALSA module directory"},
+#endif
    {"ui.edit-delay", "3", "Seconds to suppress freq echoes after a local freq edit", DEFCONFIG_UINT, NULL},
    {"server.auto-connect", NULL, "Profile name to autoconnect on start"},
    {"server.sasl.user", "", "IRC SASL account; empty disables PLAIN authentication"},
