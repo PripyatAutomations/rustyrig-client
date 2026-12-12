@@ -1521,7 +1521,7 @@ static gboolean frontend_gtk_database_startup_alert(gpointer unused) {
       GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
       "RustyRig could not initialize its settings database");
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
-      "%s\\n\\nCheck the installation's SQL template and database folder permissions, then restart RustyRig. No database reset has been attempted.", detail);
+      "%s\n\nCheck the installation's SQL template and database folder permissions, then restart RustyRig. No database reset has been attempted.", detail);
    gtk_window_set_title(GTK_WINDOW(dialog), "RustyRig — Database Error");
    gtk_dialog_run(GTK_DIALOG(dialog));
    gtk_widget_destroy(dialog);
