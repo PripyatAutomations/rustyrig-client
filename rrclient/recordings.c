@@ -231,7 +231,7 @@ static gpointer recorder_worker(gpointer unused) {
    gboolean ok = encoder != NULL;
 
    if (!ok) {
-      g_warning("Unable to initialize native Ogg/FLAC recording encoder");
+      g_warning("Unable to initialize Ogg/FLAC recording encoder (install rustyrig-client-codecs and check path.modules)");
    }
    while (ok) {
       g_mutex_lock(&rec.lock);
