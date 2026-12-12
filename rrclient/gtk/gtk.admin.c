@@ -1797,8 +1797,8 @@ GtkWidget *init_admin_tab(void) {
    gtk_style_context_add_class(gtk_widget_get_style_context(admin_view), "rr-admin-compact");
    GtkCssProvider *compact_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(compact_css,
-      ".rr-admin-compact button { padding: 3px 8px; min-height: 20px; min-width: 0; }"
-      ".rr-admin-compact entry { min-height: 22px; }",
+      ".rr-admin-compact button, .rr-config-compact button { padding: 3px 8px; min-height: 20px; min-width: 0; }"
+      ".rr-admin-compact entry, .rr-config-compact entry { min-height: 22px; }",
       -1, NULL);
    gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(admin_view),
       GTK_STYLE_PROVIDER(compact_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
