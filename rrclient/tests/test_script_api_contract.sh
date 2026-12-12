@@ -17,6 +17,7 @@ sources = [
     root / "rrclient/script.c",
     root / "rrclient/script.rackbay.inc",
     root / "rrclient/script.graph.inc",
+    root / "rrclient/script.graph.select.inc",
 ]
 registrations = set()
 for path in sources:
@@ -25,6 +26,12 @@ for path in sources:
             r'rrs_vm_register_native\s*\(\s*vm\s*,\s*"([^"]+)"',
             path.read_text(),
         ))
+selectors = {"routing.graph.blocks", "routing.graph.block",
+             "routing.graph.pins", "routing.graph.pin"}
+if not selectors <= registrations:
+    raise SystemExit("Missing graph selector native registration")
+if '#include "script.graph.select.inc"' not in (root / "rrclient/script.c").read_text():
+    raise SystemExit("Graph selector implementation not included")
 missing = [name for name in advertised if name not in registrations]
 if missing:
     raise SystemExit("Advertised but unregistered RustyScript API(s): " + ", ".join(missing))
