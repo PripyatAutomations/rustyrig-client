@@ -791,8 +791,13 @@ static void admin_control_refresh(GtkButton *button, gpointer user) {
    (void)button;
    (void)user;
    control_refresh_pending = TRUE;
-
-   if (!admin_control_hosts_refresh(NULL)) {
+   /* An Admin-wide server switch may have already queued its desired
+    * profile. Do not let the immediate page refresh overwrite it with
+    * the old combo selection while the site list is still arriving. */
+   char *wanted = g_strdup(control_hosts_wanted);
+   bool requested = admin_control_hosts_refresh(wanted);
+   g_free(wanted);
+   if (!requested) {
       control_refresh_pending = FALSE;
 
       if (control_status) {
