@@ -104,7 +104,7 @@ jobs:
       - name: Verify GTK renderer linkage
         run: |
           set -eu
-          pkg=$(find rrpk/deb -maxdepth 1 -name 'rustyrig-client-gtk*.deb' -print -quit)
+          pkg=$(find rrpk/deb -maxdepth 1 -name 'rustyrig-client-gtk_[0-9]*_*.deb' -print -quit)
           test -n "$pkg"
           mkdir -p unpack
           dpkg-deb -x "$pkg" unpack

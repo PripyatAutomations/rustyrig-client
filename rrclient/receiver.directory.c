@@ -1618,10 +1618,9 @@ bool receiver_directory_add_manual(const rr_receiver_manual_add_t *request) {
          ok = rr_receiver_user_group_assign(url, request->user_group);
       else ok = false;
    }
-   /* Native TCP-only receivers have no public directory lifecycle to
-    * rediscover them. Make the operator-added endpoint a persistent favorite
-    * immediately, like the receiver-directory regression expects. */
-   if (ok && (rtl || spy))
+   /* Manually entered non-Kiwi endpoints may never appear in the Kiwi
+    * catalog. Pin them as favorites across cache refreshes and restarts. */
+   if (ok && (rtl || spy || owrx || fm || ns || uber))
       ok = receiver_directory_set_favorite(url, true);
    if (ok) {
       /* receiver_directory_learn() broadcasts before folder assignment;

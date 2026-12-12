@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Resolve manual SDR User group lookups with equivalent root-URL spelling,
+    and pin all manually added non-Kiwi receivers as persistent favorites.
+  * Select only the real GTK runtime package (never its dbgsym archive)
+    when checking renderer ELF dependencies in client CI.
+
+  * Persist manually entered OpenWebRX, FM-DX, NovaSDR and UberSDR
+    receivers in Favorites, matching rtl_tcp and SpyServer manual entries.
+    Keep manually added Kiwi behavior and provider opt-out rules unchanged.
+
   * Link rrclient-gtk.so against librustyui-gtk.so.1 explicitly so
     rrui_gtk_schematic_draw and other shared schematic symbols resolve
     during dlopen; require its Debian runtime package and verify ELF linkage
@@ -71,7 +80,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Wed, 09 Dec 2026 08:54:00 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sat, 12 Dec 2026 12:16:07 +0000
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

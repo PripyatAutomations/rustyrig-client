@@ -243,6 +243,14 @@ char *rr_receiver_user_group_of(const char *url) {
    char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, url, -1);
    GKeyFile *key = load();
    char *name = g_key_file_get_string(key, "user-members", hash, NULL);
+   /* Manual Add stores the canonical URL (root slash omitted); callers
+    * may still supply the original spelling with a trailing root slash.
+    * Resolve both spellings without creating duplicate membership entries. */
+   if (!name && g_str_has_suffix(url, "/")) {
+      g_autofree char *alias = g_strndup(url, strlen(url) - 1);
+      g_autofree char *alias_hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, alias, -1);
+      name = g_key_file_get_string(key, "user-members", alias_hash, NULL);
+   }
    GPtrArray *groups = rr_receiver_user_groups();
    if (name && !contains(groups, name)) g_clear_pointer(&name, g_free);
    g_ptr_array_unref(groups);
