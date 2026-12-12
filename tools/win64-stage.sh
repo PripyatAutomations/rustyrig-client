@@ -63,6 +63,16 @@ if [[ -f "$bridge_root/rrbridge.exe" ]]; then
     echo "Network rrbridge host built without the KiwiSDR module" >&2; exit 1;
   }
 fi
+# Native RX modem workers: keep external decoders in a private directory
+# instead of placing 24 unavailable Linux-only names on the user's PATH.
+modem_root="$root/../rustyrig-modems"
+mkdir -p "$stage/bin/modems"
+for modem in cw rtty hell mfsk navtex thor time wefax; do
+  binary="$modem_root/rrmodem-$modem.exe"
+  [[ -s "$binary" ]] || { echo "Missing Win64 modem worker: $binary" >&2; exit 1; }
+  cp -f "$binary" "$stage/bin/modems/"
+done
+echo "Bundled eight native UCRT64 modem decoders"
 # NovaSDR/UberSDR load Opus dynamically; PE import scanning cannot find it.
 # Ship the native UCRT64 runtime explicitly for compressed SDR reception.
 if [[ -f "$prefix/bin/libopus-0.dll" ]]; then
