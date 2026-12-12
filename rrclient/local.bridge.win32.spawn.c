@@ -25,8 +25,19 @@ bool rr_local_bridge_spawn_win32(subproc_t *process, const char *program, const 
    SECURITY_ATTRIBUTES sa = {.nLength = sizeof(sa), .bInheritHandle = TRUE};
    HANDLE input = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-   HANDLE output = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+   /* Keep worker diagnostics out of a visible console, but do not discard
+    * early DLL/config errors. All children append to the same user log. */
+   char log_path[MAX_PATH] = {0};
+   const char *local = getenv("LOCALAPPDATA");
+   if (local && strlen(local) + 50 < sizeof(log_path)) {
+      snprintf(log_path, sizeof(log_path), "%s\\RustyRig\\logs\\rrbridge.log", local);
+   }
+   HANDLE output = log_path[0] ? CreateFileA(log_path, FILE_APPEND_DATA,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+   if (output == INVALID_HANDLE_VALUE)
+      output = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
    if (input == INVALID_HANDLE_VALUE || output == INVALID_HANDLE_VALUE) goto failed;
    HANDLE inherited[6] = {
       (HANDLE)(uintptr_t)child_sockets[0], (HANDLE)(uintptr_t)child_sockets[1],
