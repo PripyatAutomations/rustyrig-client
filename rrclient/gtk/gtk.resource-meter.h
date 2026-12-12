@@ -20,23 +20,31 @@
 extern rr_client_process_role_t rrclient_process_role_lookup(pid_t, uint64_t)
    __attribute__((weak));
 
-#define RR_RESOURCE_HISTORY 120
+/* Compact graph retains 2 min; expanded graph can show 10 min. */
+#define RR_RESOURCE_HISTORY 600
+#define RR_RESOURCE_COMPACT_HISTORY 120
 typedef enum {
+   RR_METER_UI, RR_METER_AUDIO, RR_METER_NETWORK, RR_METER_SCRIPT,
    RR_METER_CLIENT, RR_METER_BRIDGE, RR_METER_SDR,
    RR_METER_FWDSP, RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "Client", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
+   "UI thread", "Audio threads", "Network threads", "Scripting threads",
+   "Client other / RSS", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
 };
 /* Process identity never changes between themes. On a light background
  * use darker, saturated colors; on dark backgrounds use brighter accents. */
 static const double rr_meter_colors_dark[RR_METER_TYPES][3] = {
-   {.27,.77,.94}, {.97,.65,.28}, {.42,.81,.46},
-   {.78,.53,.94}, {.96,.31,.38}, {.73,.79,.86}
+   {.18,.79,.94}, /* UI: cyan */        {.48,.88,.28}, /* Audio: lime */
+   {1.,.62,.18},  /* Network: amber */  {.70,.48,1.},  /* Script: violet */
+   {.72,.75,.79}, /* Client other */    {.23,.56,1.},  /* rrbridge: blue */
+   {1.,.82,.24},  /* SDR: yellow */     {1.,.44,.71},  /* fwdsp: pink */
+   {1.,.30,.36},  /* Modems: red */     {.33,.75,.66}  /* Other: teal */
 };
 static const double rr_meter_colors_light[RR_METER_TYPES][3] = {
-   {.02,.38,.66}, {.65,.35,.02}, {.12,.48,.19},
-   {.43,.22,.66}, {.70,.08,.17}, {.27,.34,.41}
+   {.00,.43,.62}, {.23,.55,.02}, {.66,.34,.00}, {.42,.18,.66},
+   {.36,.40,.44}, {.02,.26,.72}, {.66,.48,.00}, {.67,.16,.42},
+   {.68,.08,.15}, {.02,.43,.36}
 };
 /* gtk-theme-name and prefer-dark-theme are only hints; user GTK CSS may
  * override both. Resolve contrast from the effective text color instead. */
@@ -80,6 +88,7 @@ typedef struct {
 typedef struct {
    RRFloatPanel *panel;
    GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode, *menu, *legend;
+   GtkWidget *history_window, *history_canvas;
    GtkWidget *legend_labels[RR_METER_TYPES];
    guint legend_density;
    guint timer, used, next;
@@ -178,6 +187,83 @@ static gboolean rr_resource_read_stat(pid_t pid, RRResourceProcess *out) {
    }
    return FALSE;
 }
+/* Per-thread CPU is real /proc/<pid>/task/<tid>/stat accounting.
+ * Names are advisory labels; unknown threads remain in Client other, rather
+ * than misclassifying all GLib worker threads as GTK or network threads. */
+static gboolean rr_resource_read_task_stat(pid_t pid, pid_t tid, RRResourceProcess *out) {
+   char path[128], line[4096];
+   g_snprintf(path, sizeof(path), "/proc/%ld/task/%ld/stat", (long)pid, (long)tid);
+   FILE *file = fopen(path, "r");
+   if (!file) return FALSE;
+   gboolean ok = fgets(line, sizeof(line), file) != NULL;
+   fclose(file);
+   if (!ok) return FALSE;
+   char *end = strrchr(line, ')');
+   if (!end || end[1] != ' ') return FALSE;
+   memset(out, 0, sizeof(*out));
+   out->pid = tid;
+   const char *name = strchr(line, '(');
+   if (name && end > name + 1) {
+      size_t n = MIN((size_t)(end - name - 1), sizeof(out->name)-1);
+      memcpy(out->name, name + 1, n);
+   }
+   unsigned field = 3;
+   guint64 utime = 0, stime = 0;
+   char *save = NULL;
+   for (char *tok = strtok_r(end + 2, " ", &save); tok; tok = strtok_r(NULL, " ", &save), ++field) {
+      if (field == 14) utime = g_ascii_strtoull(tok, NULL, 10);
+      if (field == 15) stime = g_ascii_strtoull(tok, NULL, 10);
+      if (field == 22) { out->start_ticks = g_ascii_strtoull(tok, NULL, 10);
+                         out->ticks = utime + stime; return TRUE; }
+   }
+   return FALSE;
+}
+static RRResourceType rr_resource_thread_role(pid_t pid, const RRResourceProcess *thread) {
+   if (thread->pid == pid) return RR_METER_UI; /* main GTK thread */
+   char *name = g_ascii_strdown(thread->name, -1);
+   RRResourceType role = RR_METER_CLIENT;
+   if (strstr(name, "audio") || strstr(name, "pcm") ||
+       strstr(name, "pulse") || strstr(name, "alsa") || strstr(name, "sound") ||
+       strstr(name, "gst") || strstr(name, "fwdsp"))
+      role = RR_METER_AUDIO;
+   else if (strstr(name, "script") || strstr(name, "macro") ||
+            strstr(name, "rustyscript") || strstr(name, "rrs-vm"))
+      role = RR_METER_SCRIPT;
+   else if (strstr(name, "network") || strstr(name, "websocket") ||
+            strstr(name, "rrproto") || strstr(name, "wss") ||
+            strstr(name, "socket") || strstr(name, "http") ||
+            strstr(name, "curl"))
+      role = RR_METER_NETWORK;
+   g_free(name);
+   return role;
+}
+static void rr_resource_client_threads(RRResourceMeter *m, GHashTable *current,
+                                       const RRResourceProcess *self,
+                                       guint64 ticks[RR_METER_TYPES]) {
+   char path[80];
+   g_snprintf(path, sizeof(path), "/proc/%ld/task", (long)self->pid);
+   DIR *dir = opendir(path);
+   if (!dir) {
+      rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self, RR_METER_CLIENT, ticks);
+      return;
+   }
+   struct dirent *entry;
+   guint seen = 0;
+   while ((entry = readdir(dir))) {
+      if (!g_ascii_isdigit(entry->d_name[0])) continue;
+      char *end = NULL;
+      long tid = strtol(entry->d_name, &end, 10);
+      if (!end || *end || tid <= 0) continue;
+      RRResourceProcess thread;
+      if (!rr_resource_read_task_stat(self->pid, (pid_t)tid, &thread)) continue;
+      rr_resource_cpu_accumulate(m, current, &thread,
+                                 rr_resource_thread_role(self->pid, &thread), ticks);
+      ++seen;
+   }
+   closedir(dir);
+   if (!seen) rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self,
+                                        RR_METER_CLIENT, ticks);
+}
 /* Unknown workers remain in Other instead of disappearing from totals. */
 static RRResourceType rr_resource_type(const char *name) {
    if (!name) return RR_METER_OTHER;
@@ -202,7 +288,7 @@ static gboolean rr_resource_family(RRResourceMeter *m,
    pages[RR_METER_CLIENT] = self.rss_pages;
    GHashTable *current = g_hash_table_new_full(
       g_direct_hash, g_direct_equal, NULL, g_free);
-   rr_resource_cpu_accumulate(m, current, &self, RR_METER_CLIENT, ticks);
+   rr_resource_client_threads(m, current, &self, ticks);
 
    DIR *dir = opendir("/proc");
    if (!dir) {
@@ -269,7 +355,9 @@ static gboolean rr_resource_family(RRResourceMeter *m,
 static gboolean rr_resource_meter_sample(gpointer unused) {
    (void)unused;
    RRResourceMeter *m = &rr_resource_meter;
-   if (!m->panel || !gtk_widget_get_mapped(rr_floating_panel_widget(m->panel)) ||
+   if (!m->panel ||
+       (!gtk_widget_get_mapped(rr_floating_panel_widget(m->panel)) &&
+        (!m->history_window || !gtk_widget_get_mapped(m->history_window))) ||
        !gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(m->capture))) {
       /* Reset the delta baseline: reopening must not manufacture a CPU spike. */
       m->previous_at = 0;
@@ -328,13 +416,14 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
       total_ram += point.rss_mib[i];
    }
    char label[160];
-   g_snprintf(label, sizeof(label), "CPU %.0f%%   RAM %.0f MiB   (2 min / 1 Hz)",
+   g_snprintf(label, sizeof(label), "CPU %.0f%%   RAM %.0f MiB   (10 min / 1 Hz)",
               total_cpu, total_ram);
    gtk_widget_set_tooltip_text(m->label, label);
    if (gtk_widget_get_allocated_width(m->canvas) < 230)
       g_snprintf(label, sizeof(label), "CPU %.0f%% · RAM %.0fM", total_cpu, total_ram);
    gtk_label_set_text(GTK_LABEL(m->label), label);
    gtk_widget_queue_draw(m->canvas);
+   if (m->history_canvas) gtk_widget_queue_draw(m->history_canvas);
    return G_SOURCE_CONTINUE;
 }
 static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
@@ -356,9 +445,12 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    cairo_show_text(cr, width < 230. ? "CPU" : "CPU  (100% = one core)");
    cairo_move_to(cr, left, ram_top - 5);
    cairo_show_text(cr, width < 230. ? "RAM" : "Resident RAM  (MiB)");
+   guint visible = widget == m->canvas ?
+       MIN(m->used, RR_RESOURCE_COMPACT_HISTORY) : m->used;
    double max_cpu = 0., max_ram = 0.;
-   for (guint i = 0; i < m->used; ++i) {
-      const RRResourcePoint *p = &m->points[i];
+   for (guint i = 0; i < visible; ++i) {
+      guint pos = (m->next + RR_RESOURCE_HISTORY - visible + i) % RR_RESOURCE_HISTORY;
+      const RRResourcePoint *p = &m->points[pos];
       double cpu = 0., ram = 0.;
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
          cpu += p->cpu[type];
@@ -408,11 +500,12 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       cairo_line_to(cr, left + span, ram_top + offset);
    }
    cairo_stroke(cr);
-   const double bw = span / RR_RESOURCE_HISTORY;
-   for (guint i = 0; i < m->used; ++i) {
-      guint pos = (m->next + RR_RESOURCE_HISTORY - m->used + i) % RR_RESOURCE_HISTORY;
+   const double bw = span / (widget == m->canvas ?
+                                 RR_RESOURCE_COMPACT_HISTORY : RR_RESOURCE_HISTORY);
+   for (guint i = 0; i < visible; ++i) {
+      guint pos = (m->next + RR_RESOURCE_HISTORY - visible + i) % RR_RESOURCE_HISTORY;
       const RRResourcePoint *p = &m->points[pos];
-      const double x = left + span - (m->used - i) * bw;
+      const double x = left + span - (visible - i) * bw;
       double cpu_bottom = cpu_top + chart_h, ram_bottom = ram_top + chart_h;
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
          double cpu_height = MIN(cpu_bottom - cpu_top, chart_h * p->cpu[type] / max_cpu);
@@ -438,10 +531,65 @@ static void rr_resource_meter_capture_changed(GtkCheckMenuItem *button, gpointer
    (void)button; (void)unused;
    rr_resource_meter.previous_at = 0;
 }
+/* Share one history buffer between compact and full views. */
+static void rr_resource_meter_history_destroy(GtkWidget *widget, gpointer unused) {
+   (void)widget; (void)unused;
+   rr_resource_meter.history_window = NULL;
+   rr_resource_meter.history_canvas = NULL;
+}
+static void rr_resource_meter_show_history(void) {
+   RRResourceMeter *m = &rr_resource_meter;
+   if (m->history_window) {
+      gtk_window_present(GTK_WINDOW(m->history_window));
+      return;
+   }
+   GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   m->history_window = window;
+   gtk_window_set_title(GTK_WINDOW(window), "RustyRig - CPU and RAM history");
+   gtk_window_set_default_size(GTK_WINDOW(window), 1100, 580);
+   gtk_window_set_resizable(GTK_WINDOW(window), TRUE);
+   GtkWidget *parent = m->canvas ? gtk_widget_get_toplevel(m->canvas) : NULL;
+   if (GTK_IS_WINDOW(parent))
+      gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(parent));
+   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+   gtk_container_set_border_width(GTK_CONTAINER(box), 8);
+   gtk_container_add(GTK_CONTAINER(window), box);
+   GtkWidget *caption = gtk_label_new("Client CPU by thread role and child processes | "
+      "RAM by process (thread RSS not additive) | 10-minute history at 1 Hz");
+   gtk_label_set_xalign(GTK_LABEL(caption), 0.);
+   gtk_box_pack_start(GTK_BOX(box), caption, FALSE, FALSE, 0);
+   GtkWidget *legend = gtk_flow_box_new();
+   gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
+   gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
+   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 10);
+   for (unsigned i=0; i<RR_METER_TYPES; ++i) {
+      GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+      GtkWidget *swatch = gtk_drawing_area_new();
+      gtk_widget_set_size_request(swatch, 12, 14);
+      g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch),
+                       GUINT_TO_POINTER(i+1));
+      gtk_box_pack_start(GTK_BOX(row), swatch, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(row), gtk_label_new(rr_meter_names[i]), FALSE, FALSE, 0);
+      gtk_flow_box_insert(GTK_FLOW_BOX(legend), row, -1);
+   }
+   gtk_box_pack_start(GTK_BOX(box), legend, FALSE, FALSE, 0);
+   m->history_canvas = gtk_drawing_area_new();
+   gtk_widget_set_size_request(m->history_canvas, 480, 280);
+   gtk_widget_set_hexpand(m->history_canvas, TRUE);
+   gtk_widget_set_vexpand(m->history_canvas, TRUE);
+   gtk_box_pack_start(GTK_BOX(box), m->history_canvas, TRUE, TRUE, 0);
+   g_signal_connect(m->history_canvas, "draw", G_CALLBACK(rr_resource_meter_draw), NULL);
+   g_signal_connect(window, "destroy", G_CALLBACK(rr_resource_meter_history_destroy), NULL);
+   gtk_widget_show_all(window);
+}
 /* Context options belong to the chart, not to its minimum window geometry. */
 static gboolean rr_resource_meter_button_press(GtkWidget *widget, GdkEventButton *event,
                                                gpointer unused) {
    (void)widget; (void)unused;
+   if (event->type == GDK_2BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY) {
+      rr_resource_meter_show_history();
+      return TRUE;
+   }
    if (event->type != GDK_BUTTON_PRESS || event->button != GDK_BUTTON_SECONDARY)
       return FALSE;
    gtk_menu_popup_at_pointer(GTK_MENU(rr_resource_meter.menu), (GdkEvent *)event);
@@ -473,7 +621,8 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
                                            density == 3 ? 3 : 2);
    static const char *const compact[RR_METER_TYPES] = {
-      "Client", "Bridge", "SDR", "DSP", "Modem", "Other"
+      "UI", "Audio", "Network", "Scripts", "Client", "Bridge", "SDR",
+      "DSP", "Modems", "Other"
    };
    for (guint i = 0; i < RR_METER_TYPES; i++)
       if (GTK_IS_LABEL(m->legend_labels[i]))
@@ -530,7 +679,8 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
                     G_CALLBACK(rr_resource_meter_button_press), NULL);
    GtkGesture *hold = gtk_gesture_long_press_new(m->canvas);
    g_signal_connect(hold, "pressed", G_CALLBACK(rr_resource_meter_long_press), m->canvas);
-   gtk_widget_set_tooltip_text(m->canvas, "Right-click or long-press for meter settings");
+   gtk_widget_set_tooltip_text(m->canvas,
+       "Double-click the graph for 10-minute full history; right-click for settings");
    /* Re-evaluate the effective GTK theme immediately after style changes. */
    g_signal_connect(m->canvas, "style-updated",
                     G_CALLBACK(rr_meter_style_updated), legend);
@@ -588,6 +738,7 @@ static void rr_resource_meter_stop(void) {
    RRResourceMeter *m = &rr_resource_meter;
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
+   if (m->history_window) gtk_widget_destroy(m->history_window);
    m->panel = NULL;
    m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = m->legend = NULL;
    memset(m->legend_labels, 0, sizeof(m->legend_labels));
