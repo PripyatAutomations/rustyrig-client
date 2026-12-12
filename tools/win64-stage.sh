@@ -63,6 +63,11 @@ if [[ -f "$bridge_root/rrbridge.exe" ]]; then
     echo "Network rrbridge host built without the KiwiSDR module" >&2; exit 1;
   }
 fi
+# NovaSDR/UberSDR load Opus dynamically; PE import scanning cannot find it.
+# Ship the native UCRT64 runtime explicitly for compressed SDR reception.
+if [[ -f "$prefix/bin/libopus-0.dll" ]]; then
+  cp -f "$prefix/bin/libopus-0.dll" "$stage/bin/"
+fi
 # Copy locally built RustyRig DLLs (including librrprotocol and librustyaxe).
 shopt -s nullglob
 project_dlls=("$root"/*.dll "$root/bin"/*.dll)
