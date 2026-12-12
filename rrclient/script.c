@@ -3354,6 +3354,7 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "routing.graph.ready", native_routing_graph, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.graph.nodes", native_routing_graph, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "routing.graph.links", native_routing_graph, GINT_TO_POINTER(3)) &&
+          rrs_vm_register_native(vm, "routing.graph.ports", native_routing_graph, GINT_TO_POINTER(8)) &&
           rrs_vm_register_native(vm, "routing.graph.upstream", native_routing_graph, GINT_TO_POINTER(4)) &&
           rrs_vm_register_native(vm, "routing.graph.downstream", native_routing_graph, GINT_TO_POINTER(5)) &&
           rrs_vm_register_native(vm, "routing.graph.incoming", native_routing_graph, GINT_TO_POINTER(6)) &&
