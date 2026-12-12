@@ -1584,7 +1584,7 @@ void rrclient_local_bridge_disconnect(void) {
 
 static void local_child_exited(GPid pid, gint status, gpointer user) {
    bridge_instance *b = user;
-   if (rrclient_process_role_remove) rrclient_process_role_remove(pid);
+   if (rrclient_process_role_remove) rrclient_process_role_remove(b ? b->pid : -1);
 
    if (b) {
       char detail[96];
@@ -1615,7 +1615,7 @@ static void local_child_exited(GPid pid, gint status, gpointer user) {
       Log(!expected && !success ? LOG_WARN : LOG_INFO,
           !expected && !success ? "local.bridge.lifecycle" : "profiling.rrbridge",
           "%s driver=%s worker exited pid=%ld status=%s shutdown=%s result=%s",
-          b->stream,b->driver,(long)pid,detail,expected?"requested":"unexpected",
+          b->stream,b->driver,(long)b->pid,detail,expected?"requested":"unexpected",
           success?"success":expected?"terminated during shutdown":"failed");
       ui_print("&local-sdr", "%s: rrbridge terminated (%s)", b->stream, detail);
       /* A worker that never reached STATE=online generally died before the
@@ -2453,7 +2453,11 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    setsockopt((SOCKET)spectrum[0], SOL_SOCKET, SO_RCVBUF, (const char *)&receive_buffer, sizeof(receive_buffer));
 #endif
    int iq_buffer = 262144;
+#ifdef _WIN32
+   setsockopt((SOCKET)iq[1], SOL_SOCKET, SO_SNDBUF, (const char *)&iq_buffer, sizeof(iq_buffer));
+#else
    setsockopt(iq[1], SOL_SOCKET, SO_SNDBUF, &iq_buffer, sizeof(iq_buffer));
+#endif
    int diagnostic[2] = {-1, -1};
 #ifndef _WIN32
    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, diagnostic) < 0) {
