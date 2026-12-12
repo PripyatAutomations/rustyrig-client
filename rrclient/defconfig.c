@@ -159,8 +159,10 @@ defconfig_t defcfg[] = {
    {"path.modules", "/usr/lib/rustyrig/modules/rrclient", "Where to find loadable modules"},
 #ifdef _WIN32
    {"path.audio-modules", "./bin", "Windows WASAPI backend module directory"},
+   {"path.http-modules", "./bin", "Windows optional HTTP backend module directory"},
 #else
    {"path.audio-modules", "/usr/lib/rustyrig/modules/audio", "Shared optional Pulse/ALSA module directory"},
+   {"path.http-modules", "/usr/lib/rustyrig/modules/http", "Shared optional HTTP backend module directory"},
 #endif
    {"ui.edit-delay", "3", "Seconds to suppress freq echoes after a local freq edit", DEFCONFIG_UINT, NULL},
    {"server.auto-connect", NULL, "Profile name to autoconnect on start"},
