@@ -29,6 +29,40 @@ existing utility-specific port identifiers (`IN_L`, `IN_R`, etc.) are
 unchanged. Non-PCM and plugin-specific ports require their native
 descriptors rather than fabricated audio endpoints.
 
+## Graph block and pin selection (local PCM snapshot)
+
+The script control plane can query the core-owned routing snapshot without
+holding DSP pointers or GTK objects. Selectors accept exact IDs,
+a `re:`-prefixed GLib regular expression, or arrays mixing them. Regexes
+match substrings unless anchored with `^` and `$`. Other strings are literal
+IDs, including dots. Invalid patterns raise a script error.
+
+```javascript
+var all_blocks = routing.graph.blocks();
+var sound = routing.graph.blocks("re:^local\\.dsp");
+var several = routing.graph.blocks(["rx.mix", "re:^local\\.dsp"]);
+var mix = routing.graph.block("rx.mix");
+var inputs = routing.graph.pins("rx.mix", "re:^input\\.");
+var left = routing.graph.pin("rx.mix/input.left");
+var outputs = routing.graph.pins("re:^local\\.dsp", "re:^output\\.");
+```
+
+`routing.graph.blocks([selector])` returns an array of node descriptors;
+`routing.graph.block(id)` returns a descriptor or `null`.
+`routing.graph.pins([block_selector[, pin_selector]])` returns a flattened
+array of PCM pin descriptors in graph order, and `routing.graph.pin(address)`
+returns a descriptor or `null`. Unmatched arrays are empty. Selector arrays
+contain at most 256 patterns.
+
+These calls inspect the local graph snapshot, including registered typed
+sockets. A typed socket is addressed as `block.id/socket.N`, where N is its
+stable module-local numeric socket ID. Its human-readable `label` is included
+for display but is **not** an identity. Typed descriptors include `socket_id`,
+`signal_type`, `rate_hz`, and `allow_mix`. PCM pins retain their familiar
+`input.left`/`output.right` naming. Remote endpoints, property-based device
+classification, and object-style `block.pins()` are not yet covered.
+Graph mutations and transmit permissions remain enforced by the core.
+
 ## Utility blocks
 
 `routing.utility.create(kind, slot, rate_hz)` creates a utility using a

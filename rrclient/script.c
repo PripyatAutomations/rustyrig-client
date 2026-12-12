@@ -3202,6 +3202,7 @@ static rrs_value_t *native_routing_page(rrs_vm_t *vm, int argc, const rrs_value_
    return NULL;
 }
 #include "script.graph.inc"
+#include "script.graph.select.inc"
 #include "script.trace.inc"
 #include "script.rackbay.inc"
 #include "script.api.inc"
@@ -3355,6 +3356,10 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "routing.graph.nodes", native_routing_graph, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "routing.graph.links", native_routing_graph, GINT_TO_POINTER(3)) &&
           rrs_vm_register_native(vm, "routing.graph.ports", native_routing_graph, GINT_TO_POINTER(8)) &&
+          rrs_vm_register_native(vm, "routing.graph.blocks", native_routing_graph_select, GINT_TO_POINTER(1)) &&
+          rrs_vm_register_native(vm, "routing.graph.block", native_routing_graph_select, GINT_TO_POINTER(2)) &&
+          rrs_vm_register_native(vm, "routing.graph.pins", native_routing_graph_select, GINT_TO_POINTER(3)) &&
+          rrs_vm_register_native(vm, "routing.graph.pin", native_routing_graph_select, GINT_TO_POINTER(4)) &&
           rrs_vm_register_native(vm, "routing.graph.upstream", native_routing_graph, GINT_TO_POINTER(4)) &&
           rrs_vm_register_native(vm, "routing.graph.downstream", native_routing_graph, GINT_TO_POINTER(5)) &&
           rrs_vm_register_native(vm, "routing.graph.incoming", native_routing_graph, GINT_TO_POINTER(6)) &&

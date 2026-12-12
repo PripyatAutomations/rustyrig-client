@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Read-only RustyScript selectors over the core-owned local PCM snapshot.
+ * Selectors: exact ID, "re:<GLib regex>", or arrays mixing both.
+ * No graph or DSP objects escape the snapshot.
+ */
+static gboolean script_graph_selector_valid(rrs_vm_t *vm,
+                                             const rrs_value_t *selector) {
+   if(!selector)return TRUE;
+   if(rrs_value_type(selector)==RRS_ARRAY) {
+      if(rrs_array_length(selector)>256) {
+         rrs_vm_raise(vm,"Graph selector array too large (max 256)");
+         return FALSE;
+      }
+      for(size_t i=0;i<rrs_array_length(selector);i++) {
+         const rrs_value_t *item=rrs_array_get(selector,i);
+         if(!item || rrs_value_type(item)!=RRS_STRING) {
+            rrs_vm_raise(vm,"Graph selector arrays must contain strings");
+            return FALSE;
+         }
+         if(!script_graph_selector_valid(vm,item))return FALSE;
+      }
+      return TRUE;
+   }
+   if(rrs_value_type(selector)!=RRS_STRING) {
+      rrs_vm_raise(vm,"Graph selector must be a string or array of strings");
+      return FALSE;
+   }
+   const char *s=rrs_value_string(selector);
+   if(!s || strlen(s)>1024) {
+      rrs_vm_raise(vm,"Graph selector exceeds 1024 bytes");
+      return FALSE;
+   }
+   if(g_str_has_prefix(s,"re:")) {
+      GError *error=NULL;
+      GRegex *regex=g_regex_new(s+3,G_REGEX_OPTIMIZE,0,&error);
+      if(error) {
+         rrs_vm_raise(vm,"Invalid graph selector regular expression");
+         g_error_free(error);
+         return FALSE;
+      }
+      if(regex)g_regex_unref(regex);
+      else {
+         rrs_vm_raise(vm,"Cannot compile graph selector");
+         return FALSE;
+      }
+   }
+   return TRUE;
+}
+static gboolean script_graph_selector_matches(const rrs_value_t *selector,
+                                               const char *id) {
+   if(!selector)return TRUE;
+   if(rrs_value_type(selector)==RRS_ARRAY) {
+      for(size_t i=0;i<rrs_array_length(selector);i++)
+         if(script_graph_selector_matches(rrs_array_get(selector,i),id))
+            return TRUE;
+      return FALSE;
+   }
+   const char *s=rrs_value_string(selector);
+   if(g_str_has_prefix(s,"re:"))
+      return g_regex_match_simple(s+3,id,0,0);
+   return !strcmp(s,id);
+}
+/* Typed sockets have stable module-local numeric IDs; their labels are
+ * presentation metadata, never lookup keys. */
+static rrs_value_t *script_graph_typed_port(
+   const rr_ag_view_node_t *node,const rr_ag_view_port_t *port) {
+   rrs_value_t *item=rrs_dictionary();
+   if(!item)return NULL;
+   char *name=g_strdup_printf("socket.%u",port->socket_id);
+   char *address=g_strdup_printf("%s/%s",node->id,name);
+   script_graph_put(item,"address",rrs_string(address));
+   script_graph_put(item,"node",rrs_string(node->id));
+   script_graph_put(item,"pin",rrs_string(name));
+   script_graph_put(item,"label",rrs_string(port->label));
+   script_graph_put(item,"socket_id",rrs_integer(port->socket_id));
+   script_graph_put(item,"signal_type",rrs_integer(port->signal_type));
+   script_graph_put(item,"signal",rrs_string("typed"));
+   script_graph_put(item,"direction",rrs_string(port->output?"output":"input"));
+   script_graph_put(item,"rate_hz",rrs_integer(port->rate_hz));
+   script_graph_put(item,"allow_mix",rrs_boolean(port->allow_mix));
+   g_free(name);
+   g_free(address);
+   return item;
+}
+static rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
+   const rrs_value_t *const args[],void *user) {
+   /* 1=blocks, 2=block, 3=pins, 4=pin. */
+   unsigned op=GPOINTER_TO_UINT(user);
+   if((op==2 || op==4) &&
+      (argc!=1 || rrs_value_type(args[0])!=RRS_STRING ||
+       !*rrs_value_string(args[0]) ||
+       g_str_has_prefix(rrs_value_string(args[0]),"re:"))) {
+      rrs_vm_raise(vm,"graph.block(id) / graph.pin(address) require an exact string");
+      return NULL;
+   }
+   if((op==1 && argc>1) || (op==3 && argc>2)) {
+      rrs_vm_raise(vm,"graph.blocks([selector]) / graph.pins([blocks[, pins]])");
+      return NULL;
+   }
+   for(int i=0;i<argc;i++)
+      if(!script_graph_selector_valid(vm,args[i]))return NULL;
+   rr_audio_graph_snapshot_t *snap=g_new0(rr_audio_graph_snapshot_t,1);
+   if(!snap)return NULL;
+   g_mutex_lock(&script_pcm_graph_lock);
+   gboolean ready=script_pcm_graph_ready;
+   if(ready)memcpy(snap,&script_pcm_graph_snapshot,sizeof(*snap));
+   g_mutex_unlock(&script_pcm_graph_lock);
+   if(!ready || snap->node_count>RR_AUDIO_GRAPH_MAX_NODES) {
+      g_free(snap);
+      rrs_vm_raise(vm,"Graph snapshot not received yet; use routing.graph.ready()");
+      return NULL;
+   }
+   rrs_value_t *result=(op==2 || op==4)?NULL:rrs_array();
+   if((op==1 || op==3) && !result){g_free(snap);return NULL;}
+   const rrs_value_t *block_selector=argc?args[0]:NULL;
+   const rrs_value_t *pin_selector=(op==3 && argc==2)?args[1]:NULL;
+   for(guint i=0;i<snap->node_count;i++) {
+      const rr_ag_view_node_t *n=&snap->nodes[i];
+      if(op==4) {
+         /* Exact full address: avoid treating a slash-containing block ID
+          * as a delimiter by comparing generated canonical addresses. */
+      } else if(!script_graph_selector_matches(block_selector,n->id))
+         continue;
+      if(op<=2) {
+         rrs_value_t *item=script_graph_node(n,0);
+         if(!item)goto failure;
+         if(op==2) {result=item;break;}
+         gboolean ok=rrs_array_append(result,item);
+         rrs_value_free(item);
+         if(!ok)goto failure;
+      } else {
+         for(unsigned dir=0;dir<2;dir++) {
+            if((!dir && n->type==RR_AG_SOURCE) ||
+               (dir && (n->type==RR_AG_SINK || !n->pcm_output)))continue;
+            for(unsigned ch=RR_AG_CHANNEL_LEFT;ch<=RR_AG_CHANNEL_RIGHT;ch<<=1) {
+               if(n->channels==1 && ch==RR_AG_CHANNEL_RIGHT)continue;
+               char *address=script_graph_audio_address(n,dir!=0,ch);
+               if(!address)goto failure;
+               const char *name=address+strlen(n->id)+1;
+               gboolean matched=op==4?!strcmp(address,rrs_value_string(args[0])):
+                  script_graph_selector_matches(pin_selector,name);
+               g_free(address);
+               if(!matched)continue;
+               rrs_value_t *item=script_graph_audio_port(n,dir!=0,ch);
+               if(!item)goto failure;
+               if(op==4) {result=item;goto finished;}
+               gboolean ok=rrs_array_append(result,item);
+               rrs_value_free(item);
+               if(!ok)goto failure;
+            }
+         }
+      }
+      if(op>=3) {
+         for(guint j=0;j<snap->typed_port_count && j<RR_AUDIO_GRAPH_MAX_TYPED_PORTS;j++) {
+            const rr_ag_view_port_t *port=&snap->typed_ports[j];
+            if(port->node!=i)continue;
+            char *name=g_strdup_printf("socket.%u",port->socket_id);
+            char *address=g_strdup_printf("%s/%s",n->id,name);
+            gboolean matched=op==4?!strcmp(address,rrs_value_string(args[0])):
+               script_graph_selector_matches(pin_selector,name);
+            g_free(address);
+            g_free(name);
+            if(!matched)continue;
+            rrs_value_t *item=script_graph_typed_port(n,port);
+            if(!item)goto failure;
+            if(op==4) {result=item;goto finished;}
+            gboolean ok=rrs_array_append(result,item);
+            rrs_value_free(item);
+            if(!ok)goto failure;
+         }
+      }
+   }
+finished:
+   g_free(snap);
+   return result?result:rrs_null();
+failure:
+   rrs_value_free(result);
+   g_free(snap);
+   return NULL;
+}
