@@ -33,7 +33,7 @@ done
 if [[ -d "$stage" ]]; then
   if [[ -f "$stage/.rustyrig-win64-stage" ]]; then
     rm -rf -- "$stage/bin" "$stage/lib" "$stage/libexec" "$stage/share" "$stage/config"
-    rm -f -- "$stage/RustyRig.cmd" "$stage/manifest.txt"
+    rm -f -- "$stage/RustyRig.cmd" "$stage/RustyRig-Debug.cmd" "$stage/manifest.txt"
   elif [[ -n "$(find "$stage" -mindepth 1 -print -quit)" ]]; then
     echo "Nonempty directory is not a RustyRig stage: $stage" >&2
     exit 1
@@ -83,7 +83,30 @@ if grep -Eq 'pulsesrc|pulsesink|/var/log|/usr/libexec/rustyrig/fwdsp' "$stage/co
 fi
 # The config uses a relative module directory. Launch from the installation
 # root, regardless of the Start Menu / Explorer working directory.
-printf '@echo off\r\ncd /d "%%~dp0"\r\nset "PATH=%%~dp0bin;%%PATH%%"\r\nset "GST_PLUGIN_SYSTEM_PATH_1_0=%%~dp0lib\\gstreamer-1.0"\r\nset "GST_PLUGIN_SCANNER=%%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"\r\nset "GSETTINGS_SCHEMA_DIR=%%~dp0share\\glib-2.0\\schemas"\r\n"%%~dp0bin\\rrclient.exe" %%*\r\n' > "$stage/RustyRig.cmd"
+# The ordinary launcher redirects high-volume diagnostics to a file. Writing
+# every log character to a QEMU/Windows console is surprisingly expensive and
+# can stall the application in synchronous stdout/stderr writes.
+# A separate debug launcher keeps console output available on demand.
+printf '%s\r\n' \
+  '@echo off' \
+  'cd /d "%~dp0"' \
+  'set "PATH=%~dp0bin;%PATH%"' \
+  'set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\\gstreamer-1.0"' \
+  'set "GST_PLUGIN_SCANNER=%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"' \
+  'set "GSETTINGS_SCHEMA_DIR=%~dp0share\\glib-2.0\\schemas"' \
+  'if not exist "%LOCALAPPDATA%\\RustyRig\\logs" mkdir "%LOCALAPPDATA%\\RustyRig\\logs"' \
+  'echo RustyRig session %DATE% %TIME%>>"%LOCALAPPDATA%\\RustyRig\\logs\\client-console.log"' \
+  '"%~dp0bin\\rrclient.exe" %* >>"%LOCALAPPDATA%\\RustyRig\\logs\\client-console.log" 2>&1' \
+  > "$stage/RustyRig.cmd"
+printf '%s\r\n' \
+  '@echo off' \
+  'cd /d "%~dp0"' \
+  'set "PATH=%~dp0bin;%PATH%"' \
+  'set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\\gstreamer-1.0"' \
+  'set "GST_PLUGIN_SCANNER=%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"' \
+  'set "GSETTINGS_SCHEMA_DIR=%~dp0share\\glib-2.0\\schemas"' \
+  '"%~dp0bin\\rrclient.exe" %*' \
+  > "$stage/RustyRig-Debug.cmd"
 # Resolve MinGW import dependencies for the executable, local DLLs and plugins.
 # Fail loudly on unknown missing imports instead of silently shipping a broken
 # archive. Windows system libraries are supplied by the OS.
