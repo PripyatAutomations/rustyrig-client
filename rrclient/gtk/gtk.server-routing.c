@@ -81,11 +81,9 @@ static void audio_page_fill(unsigned wanted);
 static GtkWidget *audio_zoom_slider;
 static gboolean audio_snap_enabled;
 static gboolean server_auto_place_enabled = TRUE;
-static gboolean server_auto_route_enabled = TRUE;
 static gboolean server_show_inactive_blocks = TRUE;
 #define SERVER_SHOW_INACTIVE_KEY "server.audio.show-inactive-blocks"
 #define SERVER_AUTO_PLACE_KEY "server.audio.auto-placement"
-#define SERVER_AUTO_ROUTE_KEY "server.audio.auto-route-new-rx"
 /* Keep unsaved local graph edits when a new SDR is added/removed remotely. */
 static gboolean audio_sdr_refresh_preserve_draft;
 static void audio_sdr_refresh_graph(void);
@@ -4240,6 +4238,26 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
    gtk_label_set_xalign(GTK_LABEL(note), 0.);
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
    gtk_box_pack_start(GTK_BOX(body), note, FALSE, FALSE, 2);
+   /* Creation-only wiring: no auto-connect from a global preference, and
+    * an existing card's cables can only be changed on the patchbay. */
+   GtkWidget *initial_rig = NULL;
+   if (!editing && !rig_card) {
+      GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+      initial_rig = gtk_combo_box_text_new();
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(initial_rig), "none",
+                                "Unconnected — wire on the canvas");
+      for (guint i = 0; audio_rigs && i < audio_rigs->len; i++) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
+         char id[24];
+         g_snprintf(id, sizeof(id), "%u", i);
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(initial_rig), id,
+                                    rig->alias[0] ? rig->alias : rig->id);
+      }
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(initial_rig), "none");
+      gtk_box_pack_start(GTK_BOX(line), gtk_label_new("Initial RX target:"), FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(line), initial_rig, TRUE, TRUE, 0);
+      gtk_box_pack_start(GTK_BOX(body), line, FALSE, FALSE, 2);
+   }
    GtkWidget *source = gtk_combo_box_text_new();
    GtkWidget *speaker = gtk_combo_box_text_new();
    gtk_widget_set_hexpand(source, TRUE);
@@ -4564,18 +4582,15 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
          }
          if (!editing) {
             audio_new_card_place(index);
-            if (!rig_card && server_auto_route_enabled && mic_on && audio_rigs) {
-               /* Only RX capture is automatically patched. Never create a
-                * TX/playback/PTT wire merely because a card was added. */
-               for (guint ri = 0; ri < audio_rigs->len; ri++) {
-                  /* A fresh rig frequently reports has_rx=false until
-                   * its first graph capture is wired. Never use that
-                   * derived state as a prerequisite for creating the wire. */
-                  (void)audio_physical_capture_link(index, 0, ri, 0, TRUE);
-                  if (card->channels > 1) {
-                     (void)audio_physical_capture_link(index, 1, ri, 1, TRUE);
+            if (initial_rig && mic_on && audio_rigs) {
+               const char *chosen = gtk_combo_box_get_active_id(GTK_COMBO_BOX(initial_rig));
+               if (chosen && strcmp(chosen, "none")) {
+                  guint ri = (guint)g_ascii_strtoull(chosen, NULL, 10);
+                  if (ri < audio_rigs->len) {
+                     (void)audio_physical_capture_link(index, 0, ri, 0, TRUE);
+                     if (card->channels > 1)
+                        (void)audio_physical_capture_link(index, 1, ri, 1, TRUE);
                   }
-                  break;
                }
             }
          }
@@ -4593,9 +4608,8 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
             gtk_widget_queue_draw(audio_canvas);
          }
          if (audio_status) {
-            audio_status_set( rig_card ? "New rig sound device and RX/TX cables staged. APPLY to activate." :
-                              server_auto_route_enabled ? "Sound card staged; optional RX cables added. APPLY to save."
-                                                                                  : "Sound card staged. Wire PCM pins and APPLY.");
+            audio_status_set(rig_card ? "New rig sound device and RX/TX cables staged. APPLY to activate."
+               : "Sound card staged. Initial RX cables added only when a target was selected; APPLY to save.");
          }
          staged = TRUE;
       }
@@ -8271,11 +8285,6 @@ static void server_live_apply_changed(GtkToggleButton *toggle, gpointer unused) 
        enabled ? "Live Apply enabled. Edits are debounced, revision-checked, and saved automatically."
                : "Live Apply disabled. Changes remain staged until APPLY.");
 }
-static void server_auto_route_changed(GtkToggleButton *button, gpointer unused) {
-   (void)unused;
-   server_auto_route_enabled = gtk_toggle_button_get_active(button);
-   rrclient_database_setting_set(SERVER_AUTO_ROUTE_KEY, server_auto_route_enabled ? "true" : "false");
-}
 static void audio_wire_sag_changed(GtkSpinButton *spin, gpointer unused) {
    (void)unused;
    rr_gtk_routing_wire_sag_set(gtk_spin_button_get_value(spin));
@@ -9805,21 +9814,11 @@ GtkWidget *gtk_server_routing_page(void) {
    char *place_saved = rrclient_database_setting_get(SERVER_AUTO_PLACE_KEY);
    server_auto_place_enabled = !place_saved || g_ascii_strcasecmp(place_saved, "false");
    g_free(place_saved);
-   char *route_saved = rrclient_database_setting_get(SERVER_AUTO_ROUTE_KEY);
-   /* RX-only capture autowiring is the safe default. A saved user
-    * preference (including false) always wins. TX stays disconnected. */
-   server_auto_route_enabled = !route_saved || !g_ascii_strcasecmp(route_saved, "true");
-   g_free(route_saved);
    GtkWidget *autoplace = gtk_check_button_new_with_label("Auto-place new sound devices");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), server_auto_place_enabled);
    gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
    g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
-   GtkWidget *autoroute = gtk_check_button_new_with_label("Auto-route new card capture to first RX rig");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoroute), server_auto_route_enabled);
-   gtk_widget_set_tooltip_text(autoroute, "Optional RX-only wiring; never auto-connect TX or PTT.");
-   g_signal_connect(autoroute, "toggled", G_CALLBACK(server_auto_route_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), autoroute, FALSE, FALSE, 0);
    GtkWidget *live_apply = gtk_check_button_new_with_label("Live Apply changes (Undo/Redo supported)");
    server_live_apply_toggle = live_apply;
    gtk_widget_set_tooltip_text(live_apply,
