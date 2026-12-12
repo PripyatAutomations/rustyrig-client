@@ -11,6 +11,8 @@
 /* Current schema version, kept in sync with sql/sqlite.client.sql. */
 #define RRCLIENT_DB_SCHEMA_VERSION 4
 bool rrclient_database_init(void);
+/* Non-NULL after a failed initialization; retained until the next attempt. */
+const char *rrclient_database_startup_error(void);
 void rrclient_database_log_startup(void);
 /* Snapshot as a restorable SQLite SQL script; caller frees with g_free(). */
 char *rrclient_database_dump_sql(size_t *length);
