@@ -135,6 +135,15 @@ if [[ -d "$prefix/libexec/gstreamer-1.0" ]]; then
   mkdir -p "$stage/libexec/gstreamer-1.0"
   cp -a "$prefix/libexec/gstreamer-1.0/." "$stage/libexec/gstreamer-1.0/"
 fi
+# SQLite must initialize new user databases from a read-only installed
+# template. The database itself lives in the user's GLib state directory.
+schema="$root/sql/sqlite.client.sql"
+[[ -s "$schema" ]] || { echo "Missing client SQLite schema: $schema" >&2; exit 1; }
+mkdir -p "$stage/share/rustyrig/sql"
+cp -f "$schema" "$stage/share/rustyrig/sql/sqlite.client.sql"
+[[ -s "$stage/share/rustyrig/sql/sqlite.client.sql" ]] || {
+  echo "Client SQL template was not staged" >&2; exit 1;
+}
 # Avoid the Linux paths in the sample config. No installed config is replaced.
 sed -e 's@^path.modules=.*@path.modules=./bin@' \
     -e 's@^path.help-dir=.*@path.help-dir=./share/rustyrig/help@' \
