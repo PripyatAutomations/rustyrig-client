@@ -67,12 +67,12 @@ fi
 # instead of placing 24 unavailable Linux-only names on the user's PATH.
 modem_root="$root/../rustyrig-modems"
 mkdir -p "$stage/bin/modems"
-for modem in cw rtty hell mfsk navtex thor time wefax; do
+for modem in cw rtty hell mfsk navtex thor time wefax ft8 ft4; do
   binary="$modem_root/rrmodem-$modem.exe"
   [[ -s "$binary" ]] || { echo "Missing Win64 modem worker: $binary" >&2; exit 1; }
   cp -f "$binary" "$stage/bin/modems/"
 done
-echo "Bundled eight native UCRT64 modem decoders"
+echo "Bundled ten native UCRT64 modem decoders, including FT8/FT4"
 # NovaSDR/UberSDR load Opus dynamically; PE import scanning cannot find it.
 # Ship the native UCRT64 runtime explicitly for compressed SDR reception.
 if [[ -f "$prefix/bin/libopus-0.dll" ]]; then
