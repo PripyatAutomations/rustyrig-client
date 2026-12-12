@@ -946,9 +946,9 @@ static void macro_refresh(void) {
    gtk_widget_set_sensitive(macro_save, macro_result != NULL);
    const char *status = !macro_ready ? "Connecting to the recorder…" :
       !macro_available ? "Recorder action registry unavailable on the core thread" :
-      macro_state == RRUI_RECORD_ACTIVE ? "Recording control graph layout edits" :
+      macro_state == RRUI_RECORD_ACTIVE ? "Recording supported control-graph and audio utility edits" :
       macro_state == RRUI_RECORD_PAUSED ? "Paused — subsequent edits are intentionally omitted" :
-      macro_state == RRUI_RECORD_INCOMPLETE ? "Incomplete: unsupported control graph edit; stop and start again" :
+      macro_state == RRUI_RECORD_INCOMPLETE ? "Incomplete: unsupported edit encountered; stop and start again" :
       macro_result ? "Recording ready; copy or save the RustyScript source" : "Ready";
    gtk_label_set_text(GTK_LABEL(macro_status), status);
 }

@@ -10,6 +10,7 @@
 #include <rrclient/rrclient.h>
 #include <rrclient/database.h>
 #include <librustyaxe/event-bus.h>
+#include <librustyui/action.h>
 #include <glib.h>
 #include <math.h>
 #include <string.h>
@@ -547,6 +548,16 @@ static void util_listener_autofollow(void) {
       util_listener_choose(u, util_listener_has(u, active) ? active : "");
    }
 }
+static guint64 utility_applied_serial;
+#define UTILITY_PROPERTY_ACTION "routing.utility.property.set"
+#define UTILITY_PROPERTY_SIGNATURE "(usd)"
+static rr_event_token_t utility_macro_token;
+
+static void utility_confirmed_emit(const rr_audio_utility_request_t *r) {
+   ++utility_applied_serial;
+   event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_APPLIED_EVENT,
+      .payload = r, .length = sizeof(*r)});
+}
 static guint64 utility_graph_edit_revision;
 static void util_apply(const rr_audio_utility_request_t *r) {
    if (!r) {
@@ -664,7 +675,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          util_save(slot, filter_binding_keys[k], u->info.filter_sources[k]);
          rr_audio_filter_reset(&u->filter);
          if (!utility_restoring) {
-            event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_APPLIED_EVENT, .payload = r, .length = sizeof(*r)});
+            utility_confirmed_emit(r);
          }
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
@@ -684,7 +695,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          util_id(slot, id, sizeof(id));
          util_tone_reset(u, id);
          if (!utility_restoring) {
-            event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_APPLIED_EVENT, .payload = r, .length = sizeof(*r)});
+            utility_confirmed_emit(r);
          }
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
@@ -1233,9 +1244,78 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (elapsed > 20000) {
          Log(LOG_WARN, "audio.graph.edit", "slow graph operation action=%c block=%s elapsed_us=%" G_GINT64_FORMAT, r->action, id, elapsed);
       }
-      event_emit_message(&(rr_event_message_t){.name = RR_AUDIO_UTILITY_APPLIED_EVENT, .payload = r, .length = sizeof(*r)});
+      utility_confirmed_emit(r);
    }
    event_emit("client.audio.route.changed", NULL, NULL);
+}
+/* All confirmed UI edits and RustyScript actions converge on the core.
+ * Recording observes the applied event, not the request submission.
+ * Never turn signal samples or PTT state into replayable UI macros. */
+static gboolean utility_macro_apply(GVariant *args, char **inverse_id,
+   GVariant **inverse_args, GError **error, void *user) {
+   (void)inverse_id;
+   (void)inverse_args;
+   (void)user;
+   guint32 slot=0;
+   const char *property=NULL;
+   double value=0.;
+   g_variant_get(args,"(u&sd)",&slot,&property,&value);
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !property || !*property ||
+      strlen(property)>=sizeof(((rr_audio_utility_request_t *)0)->property) ||
+      !isfinite(value) || value>G_MAXFLOAT || value< -G_MAXFLOAT ||
+      !g_main_context_is_owner(rrclient_core_context()) || utility_restoring) {
+      g_set_error_literal(error,g_quark_from_static_string("rrclient-utility-action"),1,
+         "Invalid utility property or execution context");
+      return FALSE;
+   }
+   rr_audio_utility_request_t request={.action='P',.slot=slot,
+      .value=(float)value,.macro_origin=1};
+   g_strlcpy(request.property,property,sizeof(request.property));
+   guint64 prior=utility_applied_serial;
+   util_apply(&request);
+   if(utility_applied_serial==prior) {
+      g_set_error_literal(error,g_quark_from_static_string("rrclient-utility-action"),2,
+         "Utility property change was rejected by the core");
+      return FALSE;
+   }
+   return TRUE;
+}
+static void utility_macro_confirmed(const rr_event_message_t *msg, void *unused) {
+   (void)unused;
+   if(!msg || !msg->payload || msg->length!=sizeof(rr_audio_utility_request_t))
+      return;
+   const rr_audio_utility_request_t *r=msg->payload;
+   if(r->macro_origin==1)return; /* Action invocation records itself. */
+   rrui_actions_t *actions=rr_logic_actions();
+   if(!actions)return;
+   if(r->action!='P' || !r->slot || r->slot>RR_AUDIO_UTILITY_MAX ||
+      !r->property[0] || !memchr(r->property,0,sizeof(r->property)) ||
+      !isfinite(r->value)) {
+      rrui_actions_invalidate_history(actions);
+      return;
+   }
+   GVariant *args=g_variant_ref_sink(g_variant_new(UTILITY_PROPERTY_SIGNATURE,
+      (guint32)r->slot,r->property,(double)r->value));
+   if(!rrui_actions_observe_applied(actions,UTILITY_PROPERTY_ACTION,args,NULL))
+      rrui_actions_invalidate_history(actions);
+   g_variant_unref(args);
+}
+static void utility_macro_register(void) {
+   rrui_actions_t *actions=rr_logic_actions();
+   if(!actions)return;
+   if(!rrui_actions_find(actions,UTILITY_PROPERTY_ACTION)) {
+      const rrui_action_desc_t desc={
+         .id=UTILITY_PROPERTY_ACTION,
+         .description="Set a validated audio utility property",
+         .signature=UTILITY_PROPERTY_SIGNATURE,
+         .flags=RRUI_ACTION_RECORD,
+         .apply=utility_macro_apply
+      };
+      if(!rrui_actions_register(actions,&desc,NULL))return;
+   }
+   if(!utility_macro_token)
+      utility_macro_token=event_on_message_domain_token(
+         RR_AUDIO_UTILITY_APPLIED_EVENT,utility_macro_confirmed,NULL,"core");
 }
 static void util_request_core(const rr_event_message_t *msg, void *unused) {
    (void)unused;
@@ -2025,6 +2105,7 @@ void rr_audio_utility_init(void) {
       }
    }
    utility_restoring = false;
+   utility_macro_register();
    if (!noise_timer) {
       noise_timer = g_timeout_source_new(20);
       g_source_set_callback(noise_timer, noise_tick, NULL, NULL);

@@ -94,6 +94,8 @@ typedef struct {
    unsigned port_id; /* W: destination socket ID, value: connect/disconnect. */
    char source[64], property[32];
    float value;
+   /* Internal origin marker, never an authorization capability. */
+   unsigned char macro_origin; /* 1 = semantic action replay; 0 = ordinary UI/core */
 } rr_audio_utility_request_t;
 typedef struct {
    bool active;
