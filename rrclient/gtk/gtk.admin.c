@@ -263,9 +263,10 @@ static void admin_profile_result(const char *event, const char *data, rrconn_t *
    dict *reply = data ? json2dict(data) : NULL;
 
    if (reply) {
-      const char *profile = dict_get(reply, "profile", "");
+      char *profile = g_strdup(dict_get(reply, "profile", ""));
       dict_free(reply);
       admin_apply_profile(profile, TRUE);
+      g_free(profile);
    }
 }
 
