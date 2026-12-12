@@ -1074,6 +1074,26 @@ static void room_browser_refresh(GtkButton *button, gpointer data) {
          gtk_admin_command_event(rb->status, profile, "room-browser-list", "", NULL, NULL);
       }
    }
+   /* Query each distinct remote owner via the authenticated transport
+    * profile supplied by signed inventory. Deduplicate by owner UUID so
+    * a busy catalog cannot trigger one admin request per room. */
+   GHashTable *queried = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   GtkTreeModel *model = GTK_TREE_MODEL(rb->store);
+   GtkTreeIter iter;
+   for (gboolean valid = gtk_tree_model_get_iter_first(model, &iter); valid;
+        valid = gtk_tree_model_iter_next(model, &iter)) {
+      gchar *owner = NULL, *profile = NULL;
+      gtk_tree_model_get(model, &iter, RB_OWNER, &owner, RB_PROFILE, &profile, -1);
+      if (owner && g_uuid_string_is_valid(owner) &&
+          !room_owner_profile(owner) && room_server_online(profile) &&
+          !g_hash_table_contains(queried, owner)) {
+         g_hash_table_add(queried, g_strdup(owner));
+         room_browser_send(rb, profile, owner, "room-browser-list", "", NULL);
+      }
+      g_free(owner);
+      g_free(profile);
+   }
+   g_hash_table_destroy(queried);
 }
 
 static void room_browser_join(GtkButton *button, gpointer data) {
