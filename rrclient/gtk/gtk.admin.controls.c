@@ -968,6 +968,16 @@ bool gtk_admin_controls_result(const char *name, const char *action, dict *row, 
    return false;
 }
 
+void gtk_admin_controls_select_profile(const char *profile) {
+   if (!control_hosts) return;
+   const char *wanted = profile && *profile ? profile : "local";
+   g_free(control_server_profile);
+   control_server_profile = strcmp(wanted, "local") && strcmp(wanted, "all") ? g_strdup(wanted) : NULL;
+   admin_control_rows_clear();
+   if (control_combo) gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(control_combo));
+   control_refresh_pending = TRUE;
+   if (!admin_control_hosts_refresh(wanted)) control_refresh_pending = FALSE;
+}
 void gtk_admin_controls_refresh(void) {
    if (control_combo) {
       admin_control_refresh(NULL, NULL);
@@ -993,10 +1003,11 @@ GtkWidget *gtk_admin_controls_page(void) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(control_filter), "Filter controls… (=key, ^prefix)");
    gtk_box_pack_start(GTK_BOX(filter_header), gtk_label_new("Filter:"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(filter_header), control_filter, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(filter_header), gtk_label_new("Host / Node:"), FALSE, FALSE, 0);
+   /* Server selection is shared by every Admin page. Keep this combo
+    * as the internal host/list state machine, without a second UI picker. */
    control_hosts = gtk_combo_box_text_new();
-   gtk_widget_set_hexpand(control_hosts, TRUE);
-   gtk_box_pack_start(GTK_BOX(filter_header), control_hosts, TRUE, TRUE, 0);
+   gtk_widget_set_no_show_all(control_hosts, TRUE);
+   gtk_box_pack_start(GTK_BOX(box), control_hosts, FALSE, FALSE, 0);
    control_host_handler = g_signal_connect(control_hosts, "changed", G_CALLBACK(admin_control_host_changed), NULL);
    g_signal_connect(main_window, "key-press-event", G_CALLBACK(admin_controls_star), NULL);
    gtk_box_pack_start(GTK_BOX(box), admin_controls_bounded_row(filter_header), FALSE, FALSE, 0);
