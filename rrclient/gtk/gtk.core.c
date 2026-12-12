@@ -1513,6 +1513,20 @@ static gboolean frontend_gtk_first_station_setup(gpointer unused) {
    rr_gtk_map_station_setup_prompt();
    return G_SOURCE_REMOVE;
 }
+static gboolean frontend_gtk_database_startup_alert(gpointer unused) {
+   (void)unused;
+   const char *detail = rrclient_database_startup_error();
+   if (!detail) return G_SOURCE_REMOVE;
+   GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL,
+      GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
+      "RustyRig could not initialize its settings database");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+      "%s\\n\\nCheck the installation's SQL template and database folder permissions, then restart RustyRig. No database reset has been attempted.", detail);
+   gtk_window_set_title(GTK_WINDOW(dialog), "RustyRig — Database Error");
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+   return G_SOURCE_REMOVE;
+}
 static bool frontend_gtk_init(int *argc, char ***argv) {
    frontend_gtk_owner = g_thread_self();
    frontend_gtk_assert_owner();
@@ -1546,6 +1560,9 @@ static bool frontend_gtk_init(int *argc, char ***argv) {
 
    if (gui_init()) {
       return true; // gui_init failed; module loader will unload us
+   }
+   if (rrclient_database_startup_error()) {
+      g_idle_add(frontend_gtk_database_startup_alert, NULL);
    }
    /* The window must exist before the first-run station prompt can be modal.
     * Run it on the GTK loop, never the core transport/event thread. */
