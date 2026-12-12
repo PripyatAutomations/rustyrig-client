@@ -54,8 +54,13 @@ array of PCM pin descriptors in graph order, and `routing.graph.pin(address)`
 returns a descriptor or `null`. Unmatched arrays are empty. Selector arrays
 contain at most 256 patterns.
 
-These calls currently inspect only the local PCM graph snapshot; other typed
-pins, remote endpoints, and object-style `block.pins()` are not yet covered.
+These calls inspect the local graph snapshot, including registered typed
+sockets. A typed socket is addressed as `block.id/socket.N`, where N is its
+stable module-local numeric socket ID. Its human-readable `label` is included
+for display but is **not** an identity. Typed descriptors include `socket_id`,
+`signal_type`, `rate_hz`, and `allow_mix`. PCM pins retain their familiar
+`input.left`/`output.right` naming. Remote endpoints, property-based device
+classification, and object-style `block.pins()` are not yet covered.
 Graph mutations and transmit permissions remain enforced by the core.
 
 ## Utility blocks
