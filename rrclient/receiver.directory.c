@@ -2452,6 +2452,15 @@ static gpointer fetch(gpointer user) {
          /* Do not silently inherit environment proxy settings. */
          curl_easy_setopt(curl, CURLOPT_PROXY, "");
       }
+#ifdef _WIN32
+      /* MSYS2 libcurl has an absolute build-host default CA path. The GUI
+       * launcher sets SSL_CERT_FILE to the packaged trust roots. Pass it
+       * explicitly because libcurl's compiled CURLOPT_CAINFO can otherwise
+       * win over OpenSSL's SSL_CERT_FILE environment setting. Verification
+       * and hostname checks remain enabled. */
+      const char *ca_file = getenv("SSL_CERT_FILE");
+      if (ca_file && *ca_file) curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
+#endif
       curl_easy_setopt(curl, CURLOPT_URL, j->url);
       curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
       curl_easy_setopt(curl, CURLOPT_USERAGENT, "RustyRig/" VERSION " ReceiverDirectory");
