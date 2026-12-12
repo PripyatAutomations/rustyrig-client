@@ -106,7 +106,7 @@ for (( i=0; i<${#queue[@]}; i++ )); do
       continue
     fi
     case "$key" in
-      api-ms-win-*|ext-ms-*|kernel32.dll|user32.dll|gdi32.dll|gdiplus.dll|advapi32.dll|shell32.dll|ole32.dll|oleaut32.dll|ws2_32.dll|ntdll.dll|msvcrt.dll|ucrtbase.dll|comdlg32.dll|comctl32.dll|rpcrt4.dll|crypt32.dll|bcrypt.dll|secur32.dll|shlwapi.dll|version.dll|winmm.dll|imm32.dll|dwmapi.dll|setupapi.dll|iphlpapi.dll|dnsapi.dll|dbghelp.dll|psapi.dll|winspool.drv|msimg32.dll|netapi32.dll|userenv.dll|wtsapi32.dll|hid.dll|cfgmgr32.dll|normaliz.dll|usp10.dll|opengl32.dll|glu32.dll|d3d11.dll|dxgi.dll|dxguid.dll|dwrite.dll|d2d1.dll|propsys.dll|winhttp.dll|wininet.dll|wldap32.dll|wsock32.dll|imagehlp.dll|powrprof.dll|mpr.dll|avrt.dll|mfplat.dll|mf.dll|mfreadwrite.dll|mfuuid.dll|strmiids.dll|quartz.dll) ;;
+      api-ms-win-*|ext-ms-*|kernel32.dll|user32.dll|gdi32.dll|gdiplus.dll|advapi32.dll|shell32.dll|ole32.dll|oleaut32.dll|ws2_32.dll|ntdll.dll|msvcrt.dll|ucrtbase.dll|comdlg32.dll|comctl32.dll|rpcrt4.dll|crypt32.dll|bcrypt.dll|bcryptprimitives.dll|secur32.dll|shlwapi.dll|version.dll|winmm.dll|imm32.dll|dwmapi.dll|setupapi.dll|iphlpapi.dll|dnsapi.dll|dbghelp.dll|psapi.dll|winspool.drv|msimg32.dll|netapi32.dll|userenv.dll|wtsapi32.dll|hid.dll|cfgmgr32.dll|normaliz.dll|usp10.dll|opengl32.dll|glu32.dll|d3d11.dll|dxgi.dll|dxguid.dll|dwrite.dll|d2d1.dll|propsys.dll|winhttp.dll|wininet.dll|wldap32.dll|wsock32.dll|imagehlp.dll|powrprof.dll|mpr.dll|avrt.dll|mfplat.dll|mf.dll|mfreadwrite.dll|mfuuid.dll|strmiids.dll|quartz.dll) ;;
       *) echo "Unresolved DLL import: $dep (required by $binary)" >&2; exit 1 ;;
     esac
   done < <(objdump -p "$binary" 2>/dev/null | awk '/DLL Name:/{print $3}')
