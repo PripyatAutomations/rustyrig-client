@@ -91,6 +91,13 @@ typedef struct {
    size_t line_len;
    rr_aprs_kiss_decoder_t kiss;
 } decoder_t;
+static ssize_t modem_worker_write_nowait(decoder_t *d, int fd, const void *bytes, size_t length) {
+#ifdef _WIN32
+   return rr_dsp_worker_write_nowait(&d->worker, fd, bytes, length);
+#else
+   return modem_send_nowait(fd, bytes, length);
+#endif
+}
 static decoder_t decoders[RR_LOCAL_MODEM_MAX];
 static rr_event_token_t decode_watch_token;
 /* TX audio is routed to the 16 kHz encoder mix bus. The direct rig
@@ -130,7 +137,7 @@ static void apply_ft8_offset(decoder_t *d) {
    char command[48];
    int len = g_snprintf(command, sizeof(command), "OFFSET_MS %d\n", rr_local_modem_time_offset_ms());
    if (len > 0 && (size_t)len < sizeof(command)) {
-      (void)modem_send_nowait(MODEM_SERIAL_WRITE_FD(d->worker), command, (size_t)len);
+      (void)modem_worker_write_nowait(d, MODEM_SERIAL_WRITE_FD(d->worker), command, (size_t)len);
    }
 }
 
@@ -1120,7 +1127,7 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          continue;
       }
       const size_t bytes = frames * sizeof(*pcm);
-      ssize_t n = modem_send_nowait(d->worker.rx_pcm_fd, pcm, bytes);
+      ssize_t n = modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes);
       if (n != (ssize_t)bytes) {
          d->drops++;
       }
