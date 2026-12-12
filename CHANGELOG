@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Use the shared RustyAxe HTTP provider for standalone directory refreshes,
+    retaining conditional headers, proxy and CA overrides, cache deadlines,
+    cancellation and global catalog priority.
+
   * Validate imported SDR catalogs using the same canonical provider schema
     parser as rrserver, preserving existing local favorites and cache policy.
 

@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <glib/gstdio.h>
-#include <curl/curl.h>
+#include <librustyaxe/http.client.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/json.h>
@@ -67,7 +67,8 @@ struct directory_job {
    long status;
    time_t started;
    unsigned delay, retry_after;
-   CURLcode result;
+   int result;
+   char result_error[256];
    gint done, cancel;
    GThread *thread;
 };
@@ -1897,22 +1898,6 @@ char *receiver_directory_info(void) {
    return g_string_free(info,FALSE);
 }
 
-static size_t receive_body(char *data, size_t size, size_t count, void *user) {
-   struct directory_job *j = user;
-
-   if (size && count > DIRECTORY_MAX_BODY / size) {
-      return 0;
-   }
-   size_t bytes = size * count;
-
-   if (j->body->len + bytes > DIRECTORY_MAX_BODY) {
-      return 0;
-   }
-   g_string_append_len(j->body, data, bytes);
-
-   return bytes;
-}
-
 static size_t receive_header(char *data, size_t size, size_t count, void *user) {
    struct directory_job *j = user;
    size_t bytes = size * count;
@@ -1945,7 +1930,7 @@ static size_t receive_header(char *data, size_t size, size_t count, void *user) 
       unsigned long seconds = strtoul(value, &end, 10);
 
       if (*end) {
-         time_t date = curl_getdate(value, NULL);
+         gint64 date = rr_http_parse_date(value);
          seconds = date > j->started ? date - j->started : 0;
       }
       j->retry_after = MIN(seconds, 604800);
@@ -1956,13 +1941,8 @@ static size_t receive_header(char *data, size_t size, size_t count, void *user) 
    return bytes;
 }
 
-static int cancel_fetch(void *user, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
-   (void)a;
-   (void)b;
-   (void)c;
-   (void)d;
-
-   return g_atomic_int_get(&((struct directory_job *)user)->cancel);
+static void directory_http_header(const char *line, size_t len, void *user) {
+   if (line && len) receive_header((char *)line, 1, len, user);
 }
 
 static bool safe_validator(const char *value) {
@@ -2320,69 +2300,36 @@ static GString *spyserver_normalize(const char *input) {
 
 static gpointer fetch(gpointer user) {
    struct directory_job *j = user;
-   CURL *curl = curl_easy_init();
-   j->result = CURLE_FAILED_INIT;
-
-   if (curl) {
-      struct curl_slist *headers = NULL;
-
-      if (safe_validator(j->etag) && *j->etag) {
-         char *h = g_strdup_printf("If-None-Match: %s", j->etag);
-         headers = curl_slist_append(headers, h);
-         g_free(h);
-      } else if (safe_validator(j->modified) && *j->modified) {
-         char *h = g_strdup_printf("If-Modified-Since: %s", j->modified);
-         headers = curl_slist_append(headers, h);
-         g_free(h);
-      }
-
-      if (j->proxy && *j->proxy) {
-         /* Explicit outbound HTTP proxy, not a server-link or media proxy. */
-         curl_easy_setopt(curl, CURLOPT_PROXY, j->proxy);
-         curl_easy_setopt(curl, CURLOPT_PROXYTYPE, g_str_has_prefix(j->proxy, "socks5h://") ? CURLPROXY_SOCKS5_HOSTNAME : CURLPROXY_SOCKS5);
-      } else {
-         /* Do not silently inherit environment proxy settings. */
-         curl_easy_setopt(curl, CURLOPT_PROXY, "");
-      }
+   const bool etag = safe_validator(j->etag) && *j->etag;
 #ifdef _WIN32
-      /* MSYS2 libcurl has an absolute build-host default CA path. The GUI
-       * launcher sets SSL_CERT_FILE to the packaged trust roots. Pass it
-       * explicitly because libcurl's compiled CURLOPT_CAINFO can otherwise
-       * win over OpenSSL's SSL_CERT_FILE environment setting. Verification
-       * and hostname checks remain enabled. */
-      const char *ca_file = getenv("SSL_CERT_FILE");
-      if (ca_file && *ca_file) curl_easy_setopt(curl, CURLOPT_CAINFO, ca_file);
-#endif
-      curl_easy_setopt(curl, CURLOPT_URL, j->url);
-      curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-      curl_easy_setopt(curl, CURLOPT_USERAGENT, "RustyRig/" VERSION " ReceiverDirectory");
-#if LIBCURL_VERSION_NUM >= 0x075500
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https,http");
+   const char *ca_file = getenv("SSL_CERT_FILE");
 #else
-      curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS | CURLPROTO_HTTP);
+   const char *ca_file = NULL;
 #endif
-      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-      curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-      curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
-      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
-      curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
-      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_body);
-      curl_easy_setopt(curl, CURLOPT_WRITEDATA, j);
-      curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, receive_header);
-      curl_easy_setopt(curl, CURLOPT_HEADERDATA, j);
-      curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cancel_fetch);
-      curl_easy_setopt(curl, CURLOPT_XFERINFODATA, j);
-      curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-      j->result = curl_easy_perform(curl);
-      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &j->status);
-      char *content_type = NULL;
-      curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &content_type);
-      Log(LOG_INFO, "receiver.directory", "Directory HTTP response: provider=%s HTTP=%ld bytes=%zu content-type=%.100s", j->provider, j->status, j->body->len, content_type ? content_type : "(none)");
-      curl_slist_free_all(headers);
-      curl_easy_cleanup(curl);
-   }
+   rr_http_request_t req = {
+      .url = j->url,
+      .user_agent = "RustyRig/" VERSION " ReceiverDirectory",
+      .if_none_match = etag ? j->etag : NULL,
+      .if_modified_since = !etag && safe_validator(j->modified) ? j->modified : NULL,
+      .proxy = j->proxy && *j->proxy ? j->proxy : "",
+      .ca_file = ca_file,
+      .connect_timeout_ms = 8000, .timeout_ms = 20000,
+      .max_body = DIRECTORY_MAX_BODY, .cancelled = &j->cancel,
+      .allow_http = true
+   };
+   rr_http_response_t response = {0};
+   bool received = rr_http_perform_extended(&req, &response, directory_http_header, j);
+   j->result = received ? 0 : (response.transport_code ? response.transport_code : 2);
+   j->status = response.status;
+   if (!received)
+      g_strlcpy(j->result_error, response.error ? response.error : "HTTP backend unavailable", sizeof(j->result_error));
+   if (response.body && response.length)
+      g_string_append_len(j->body, response.body, response.length);
+   Log(LOG_INFO, "receiver.directory", "Directory HTTP response: provider=%s HTTP=%ld bytes=%zu content-type=%.100s",
+       j->provider, j->status, j->body->len, response.content_type ? response.content_type : "(none)");
+   rr_http_response_clear(&response);
 
-   if (j->result == CURLE_OK && j->status == 200) {
+   if (j->result == 0 && j->status == 200) {
       if (!strcmp(j->provider, "sdrx")) {
          GString *normalized=sdrx_normalize(j->body->str);
          if (normalized) {g_string_free(j->body,TRUE);j->body=normalized;}
@@ -2468,11 +2415,11 @@ static gboolean finish(gpointer unused) {
       changed();
       return G_SOURCE_REMOVE;
    }
-   bool fetch_ok = job->parsed != NULL || (!strcmp(job->provider, "kiwi") && job->result == CURLE_OK && job->status == 304 && payload);
+   bool fetch_ok = job->parsed != NULL || (!strcmp(job->provider, "kiwi") && job->result == 0 && job->status == 304 && payload);
    Log(fetch_ok ? LOG_INFO : LOG_WARN, "receiver.directory",
-       "Directory fetch %s: provider=%s HTTP=%ld curl=%d (%s)%s",
+       "Directory fetch %s: provider=%s HTTP=%ld transport=%d (%s)%s",
        fetch_ok ? "succeeded" : "failed", job->provider, job->status, (int)job->result,
-       curl_easy_strerror(job->result), !fetch_ok && job->result == CURLE_OK && job->status == 200 ? " (invalid payload)" : "");
+       (job->result_error[0] ? job->result_error : "OK"), !fetch_ok && job->result == 0 && job->status == 200 ? " (invalid payload)" : "");
    /* The OpenWebRX provider has a wholly separate cache and deadline. A
     * malformed/failed response cannot modify Kiwi rows or mark stale SDRs. */
    if (job->provider && (!strcmp(job->provider, "openwebrx") || !strcmp(job->provider, "spyserver") ||
@@ -2489,7 +2436,7 @@ static gboolean finish(gpointer unused) {
          last_fetch_error[0] = 0;
          g_snprintf(status_text, sizeof(status_text), "%s directory updated; %u cached receivers across providers.", job->provider, receivers->len);
       } else {
-         const char *reason = job->result != CURLE_OK ? curl_easy_strerror(job->result)
+         const char *reason = job->result != 0 ? (job->result_error[0] ? job->result_error : "OK")
                               : job->status == 200 ? "Invalid or unsupported directory payload"
                               : "Unexpected HTTP response";
          GUri *origin = g_uri_parse(job->url, G_URI_FLAGS_NONE, NULL);
@@ -2519,7 +2466,7 @@ static gboolean finish(gpointer unused) {
    }
    GPtrArray *list = job->parsed;
    job->parsed = NULL;
-   bool unchanged = job->result == CURLE_OK && job->status == 304 && payload;
+   bool unchanged = job->result == 0 && job->status == 304 && payload;
 
    if (list || unchanged) {
       last_fetch_error[0] = 0;
@@ -2541,7 +2488,7 @@ static gboolean finish(gpointer unused) {
       g_snprintf(status_text, sizeof(status_text), "%u receivers; directory published %s. Availability is a cached hint.", receivers->len,
                  *published ? published : "at an unknown time");
    } else {
-      const char *reason = job->result != CURLE_OK ? curl_easy_strerror(job->result)
+      const char *reason = job->result != 0 ? (job->result_error[0] ? job->result_error : "OK")
                            : job->status == 200    ? "Invalid or unsupported directory JSON"
                            : job->status == 304    ? "Server returned Not Modified, but there is no cached directory"
                                                    : "Unexpected HTTP response";
@@ -2700,16 +2647,6 @@ bool receiver_directory_refresh_force(bool force) {
    if (!directory_url_allowed(url)) {
       g_strlcpy(status_text, "Invalid directory HTTPS URL; no request sent.", sizeof(status_text));
       changed();
-      return false;
-   }
-   static gsize curl_ready;
-
-   if (g_once_init_enter(&curl_ready)) {
-      CURLcode result = curl_global_init(CURL_GLOBAL_DEFAULT);
-      g_once_init_leave(&curl_ready, result == CURLE_OK ? 1 : 2);
-   }
-
-   if (curl_ready != 1) {
       return false;
    }
    last_fetch_error[0] = 0;
