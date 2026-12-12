@@ -355,7 +355,9 @@ static gboolean rr_resource_family(RRResourceMeter *m,
 static gboolean rr_resource_meter_sample(gpointer unused) {
    (void)unused;
    RRResourceMeter *m = &rr_resource_meter;
-   if (!m->panel || !gtk_widget_get_mapped(rr_floating_panel_widget(m->panel)) ||
+   if (!m->panel ||
+       (!gtk_widget_get_mapped(rr_floating_panel_widget(m->panel)) &&
+        (!m->history_window || !gtk_widget_get_mapped(m->history_window))) ||
        !gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(m->capture))) {
       /* Reset the delta baseline: reopening must not manufacture a CPU spike. */
       m->previous_at = 0;
@@ -443,9 +445,12 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
    cairo_show_text(cr, width < 230. ? "CPU" : "CPU  (100% = one core)");
    cairo_move_to(cr, left, ram_top - 5);
    cairo_show_text(cr, width < 230. ? "RAM" : "Resident RAM  (MiB)");
+   guint visible = widget == m->canvas ?
+       MIN(m->used, RR_RESOURCE_COMPACT_HISTORY) : m->used;
    double max_cpu = 0., max_ram = 0.;
-   for (guint i = 0; i < m->used; ++i) {
-      const RRResourcePoint *p = &m->points[i];
+   for (guint i = 0; i < visible; ++i) {
+      guint pos = (m->next + RR_RESOURCE_HISTORY - visible + i) % RR_RESOURCE_HISTORY;
+      const RRResourcePoint *p = &m->points[pos];
       double cpu = 0., ram = 0.;
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
          cpu += p->cpu[type];
@@ -495,11 +500,12 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       cairo_line_to(cr, left + span, ram_top + offset);
    }
    cairo_stroke(cr);
-   const double bw = span / RR_RESOURCE_HISTORY;
-   for (guint i = 0; i < m->used; ++i) {
-      guint pos = (m->next + RR_RESOURCE_HISTORY - m->used + i) % RR_RESOURCE_HISTORY;
+   const double bw = span / (widget == m->canvas ?
+                                 RR_RESOURCE_COMPACT_HISTORY : RR_RESOURCE_HISTORY);
+   for (guint i = 0; i < visible; ++i) {
+      guint pos = (m->next + RR_RESOURCE_HISTORY - visible + i) % RR_RESOURCE_HISTORY;
       const RRResourcePoint *p = &m->points[pos];
-      const double x = left + span - (m->used - i) * bw;
+      const double x = left + span - (visible - i) * bw;
       double cpu_bottom = cpu_top + chart_h, ram_bottom = ram_top + chart_h;
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
          double cpu_height = MIN(cpu_bottom - cpu_top, chart_h * p->cpu[type] / max_cpu);
@@ -525,10 +531,65 @@ static void rr_resource_meter_capture_changed(GtkCheckMenuItem *button, gpointer
    (void)button; (void)unused;
    rr_resource_meter.previous_at = 0;
 }
+/* Share one history buffer between compact and full views. */
+static void rr_resource_meter_history_destroy(GtkWidget *widget, gpointer unused) {
+   (void)widget; (void)unused;
+   rr_resource_meter.history_window = NULL;
+   rr_resource_meter.history_canvas = NULL;
+}
+static void rr_resource_meter_show_history(void) {
+   RRResourceMeter *m = &rr_resource_meter;
+   if (m->history_window) {
+      gtk_window_present(GTK_WINDOW(m->history_window));
+      return;
+   }
+   GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   m->history_window = window;
+   gtk_window_set_title(GTK_WINDOW(window), "RustyRig - CPU and RAM history");
+   gtk_window_set_default_size(GTK_WINDOW(window), 1100, 580);
+   gtk_window_set_resizable(GTK_WINDOW(window), TRUE);
+   GtkWidget *parent = m->canvas ? gtk_widget_get_toplevel(m->canvas) : NULL;
+   if (GTK_IS_WINDOW(parent))
+      gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(parent));
+   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+   gtk_container_set_border_width(GTK_CONTAINER(box), 8);
+   gtk_container_add(GTK_CONTAINER(window), box);
+   GtkWidget *caption = gtk_label_new("Client CPU by thread role and child processes | "
+      "RAM by process (thread RSS not additive) | 10-minute history at 1 Hz");
+   gtk_label_set_xalign(GTK_LABEL(caption), 0.);
+   gtk_box_pack_start(GTK_BOX(box), caption, FALSE, FALSE, 0);
+   GtkWidget *legend = gtk_flow_box_new();
+   gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
+   gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
+   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 10);
+   for (unsigned i=0; i<RR_METER_TYPES; ++i) {
+      GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+      GtkWidget *swatch = gtk_drawing_area_new();
+      gtk_widget_set_size_request(swatch, 12, 14);
+      g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch),
+                       GUINT_TO_POINTER(i+1));
+      gtk_box_pack_start(GTK_BOX(row), swatch, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(row), gtk_label_new(rr_meter_names[i]), FALSE, FALSE, 0);
+      gtk_flow_box_insert(GTK_FLOW_BOX(legend), row, -1);
+   }
+   gtk_box_pack_start(GTK_BOX(box), legend, FALSE, FALSE, 0);
+   m->history_canvas = gtk_drawing_area_new();
+   gtk_widget_set_size_request(m->history_canvas, 480, 280);
+   gtk_widget_set_hexpand(m->history_canvas, TRUE);
+   gtk_widget_set_vexpand(m->history_canvas, TRUE);
+   gtk_box_pack_start(GTK_BOX(box), m->history_canvas, TRUE, TRUE, 0);
+   g_signal_connect(m->history_canvas, "draw", G_CALLBACK(rr_resource_meter_draw), NULL);
+   g_signal_connect(window, "destroy", G_CALLBACK(rr_resource_meter_history_destroy), NULL);
+   gtk_widget_show_all(window);
+}
 /* Context options belong to the chart, not to its minimum window geometry. */
 static gboolean rr_resource_meter_button_press(GtkWidget *widget, GdkEventButton *event,
                                                gpointer unused) {
    (void)widget; (void)unused;
+   if (event->type == GDK_2BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY) {
+      rr_resource_meter_show_history();
+      return TRUE;
+   }
    if (event->type != GDK_BUTTON_PRESS || event->button != GDK_BUTTON_SECONDARY)
       return FALSE;
    gtk_menu_popup_at_pointer(GTK_MENU(rr_resource_meter.menu), (GdkEvent *)event);
@@ -560,7 +621,8 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
                                            density == 3 ? 3 : 2);
    static const char *const compact[RR_METER_TYPES] = {
-      "Client", "Bridge", "SDR", "DSP", "Modem", "Other"
+      "UI", "Audio", "Network", "Scripts", "Client", "Bridge", "SDR",
+      "DSP", "Modems", "Other"
    };
    for (guint i = 0; i < RR_METER_TYPES; i++)
       if (GTK_IS_LABEL(m->legend_labels[i]))
@@ -617,7 +679,8 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
                     G_CALLBACK(rr_resource_meter_button_press), NULL);
    GtkGesture *hold = gtk_gesture_long_press_new(m->canvas);
    g_signal_connect(hold, "pressed", G_CALLBACK(rr_resource_meter_long_press), m->canvas);
-   gtk_widget_set_tooltip_text(m->canvas, "Right-click or long-press for meter settings");
+   gtk_widget_set_tooltip_text(m->canvas,
+       "Double-click the graph for 10-minute full history; right-click for settings");
    /* Re-evaluate the effective GTK theme immediately after style changes. */
    g_signal_connect(m->canvas, "style-updated",
                     G_CALLBACK(rr_meter_style_updated), legend);
@@ -675,6 +738,7 @@ static void rr_resource_meter_stop(void) {
    RRResourceMeter *m = &rr_resource_meter;
    if (m->timer) g_source_remove(m->timer);
    m->timer = 0;
+   if (m->history_window) gtk_widget_destroy(m->history_window);
    m->panel = NULL;
    m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = m->legend = NULL;
    memset(m->legend_labels, 0, sizeof(m->legend_labels));
