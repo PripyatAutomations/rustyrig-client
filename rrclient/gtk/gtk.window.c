@@ -1,4 +1,5 @@
 #include <rrclient/gtk.status-log.h>
+#include <rrclient/config.layers.h>
 // GTK main window construction, layout, fullscreen and confirmation dialogs.
 // Part of rustyrig-fw.
 // SPDX-License-Identifier: GPL-2.0-only
