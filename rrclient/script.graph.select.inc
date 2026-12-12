@@ -166,6 +166,22 @@ static rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
    }
    for(int i=0;i<argc;i++)
       if(!script_graph_selector_valid(vm,args[i]))return NULL;
+   /* Pin-name filters select strings only; descriptor dictionaries are block
+    * filters, not names, and must never reach the string matcher. */
+   if(op==3 && argc==2) {
+      const rrs_value_t *s=args[1];
+      if(rrs_value_type(s)==RRS_DICT) {
+         rrs_vm_raise(vm,"Pin selector must be a name or array of names");
+         return NULL;
+      }
+      if(rrs_value_type(s)==RRS_ARRAY) {
+         for(size_t i=0;i<rrs_array_length(s);i++)
+            if(rrs_value_type(rrs_array_get(s,i))!=RRS_STRING) {
+               rrs_vm_raise(vm,"Pin selector array must contain names");
+               return NULL;
+            }
+      }
+   }
    rr_audio_graph_snapshot_t *snap=g_new0(rr_audio_graph_snapshot_t,1);
    if(!snap)return NULL;
    g_mutex_lock(&script_pcm_graph_lock);
