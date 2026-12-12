@@ -18,9 +18,9 @@ Build-Depends:
  librrprotocol-dev (>= 0.2.6-1),
  librustyirc-dev (>= 0.2.6),
  libcurl4-openssl-dev,
- libflac-dev,
- libogg-dev,
- libvorbis-dev,
+ libflac-dev <!pkg.rustyrig.no-codecs>,
+ libogg-dev <!pkg.rustyrig.no-codecs>,
+ libvorbis-dev <!pkg.rustyrig.no-codecs>,
  libssl-dev,
  libarchive-dev,
  libargon2-dev,
@@ -43,10 +43,19 @@ Build-Profiles: <!pkg.rustyrig.server-only>
 Architecture: any
 Pre-Depends: librustyrig1 (>= 1.1.3), adduser
 Depends: hamradio-files, rustyrig-common (>= 1.1.0), acl, debconf, libopus0, rustyrig-fwdsp (>= 1.1.0~split3), librustyaxe1 (>= 0.2.7), ${shlibs:Depends}, ${misc:Depends}
-Suggests: libasound2-plugins, rrclient-screensaver, rustyrig-testdata, librustyaxe-pulseaudio, librustyaxe-alsa, rustyrig-rrbridge, rustyrig-callsign-lookup, rustyrig-modems
+Suggests: libasound2-plugins, rrclient-screensaver, rustyrig-testdata, librustyaxe-pulseaudio, librustyaxe-alsa, rustyrig-rrbridge, rustyrig-callsign-lookup, rustyrig-modems, rustyrig-client-codecs
 Description: RustyRig client
  RustyRig client with TUI interface; the GTK interface ships separately
  in rustyrig-client-gtk as a loadable module.
+
+Package: rustyrig-client-codecs
+Build-Profiles: <!pkg.rustyrig.server-only !pkg.rustyrig.no-codecs>
+Architecture: any
+Depends: rustyrig-client (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Description: Optional FLAC and Ogg/Vorbis recording codecs for RustyRig
+ Loadable native recorder and playback codec provider. The RustyRig client
+ can connect, decode SDR audio and operate without these libraries.
+ Install this package to record and play back Ogg/Vorbis and FLAC files.
 
 Package: rustyrig-client-gtk
 Build-Profiles: <!pkg.rustyrig.server-only !pkg.rustyrig.no-gtk>
