@@ -9,7 +9,7 @@ if ! pkg-config --exists "${deps[@]}"; then
 fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-"${CC:-cc}" -std=gnu2x -Wall -Wextra ${RR_WARNING_FLAGS:-} -I. \
+"${CC:-cc}" -std=gnu2x -Wall -Wextra ${RR_WARNING_FLAGS:-} -I. -Iinc \
    $(pkg-config --cflags "${deps[@]}") \
    rrclient/tests/recording_codecs.c rrclient/recordings.codec.c \
    $(pkg-config --libs "${deps[@]}") -lm -o "$tmp/recording-codecs"
@@ -18,7 +18,7 @@ trap 'rm -rf "$tmp"' EXIT
 # not merely its original source object. This protects optional packages
 # from exporting an incomplete or ABI-incompatible codec provider.
 if [[ -f bin/rrclient-recording-codecs.so ]]; then
-   "${CC:-cc}" -std=gnu2x -Wall -Wextra -I. \
+   "${CC:-cc}" -std=gnu2x -Wall -Wextra -I. -Iinc \
       $(pkg-config --cflags "${deps[@]}") \
       rrclient/tests/recording_codecs.c \
       -Lbin -Wl,-rpath,"$PWD/bin" -l:rrclient-recording-codecs.so \
