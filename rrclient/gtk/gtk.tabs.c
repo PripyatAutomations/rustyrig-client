@@ -33,11 +33,12 @@ static void rr_adaptive_notebook_width_for_height(GtkWidget *widget, gint height
 /* Inactive pages (particularly the Routing graph) may have very tall
  * minimum requisitions. Without the same constraint on the vertical axis,
  * GtkNotebook allocates the active chat taller than its non-scrolling page
- * viewport and the message composer is clipped below the window. Keep the
+ * viewport and the message composer is clipped below the window. Allow the
+ * notebook to shrink to a tabless composer-height viewport. Keep the
  * natural height intact; active pages with scrollable content can shrink. */
 static void rr_adaptive_notebook_height(GtkWidget *widget, gint *minimum, gint *natural) {
    GTK_WIDGET_CLASS(rr_adaptive_notebook_parent_class)->get_preferred_height(widget, minimum, natural);
-   *minimum = MIN(*minimum, 240);
+   *minimum = MIN(*minimum, 64);
 }
 
 static void rr_adaptive_notebook_height_for_width(GtkWidget *widget, gint width, gint *minimum, gint *natural) {
@@ -47,7 +48,7 @@ static void rr_adaptive_notebook_height_for_width(GtkWidget *widget, gint width,
    } else {
       parent->get_preferred_height(widget, minimum, natural);
    }
-   *minimum = MIN(*minimum, 240);
+   *minimum = MIN(*minimum, 64);
 }
 
 static void rr_adaptive_notebook_class_init(RRAdaptiveNotebookClass *klass) {
@@ -770,6 +771,7 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    GtkWidget *page_viewport = gtk_scrolled_window_new(NULL, NULL);
    /* The active notebook page must not impose a desktop-window minimum. */
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(page_viewport), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(page_viewport), 1);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(page_viewport), FALSE);
    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(page_viewport), 1);
    gtk_widget_set_hexpand(page_viewport, TRUE);
