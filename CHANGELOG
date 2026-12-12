@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Persist manually entered OpenWebRX, FM-DX, NovaSDR and UberSDR
+    receivers in Favorites, matching rtl_tcp and SpyServer manual entries.
+    Keep manually added Kiwi behavior and provider opt-out rules unchanged.
+
   * Link rrclient-gtk.so against librustyui-gtk.so.1 explicitly so
     rrui_gtk_schematic_draw and other shared schematic symbols resolve
     during dlopen; require its Debian runtime package and verify ELF linkage
