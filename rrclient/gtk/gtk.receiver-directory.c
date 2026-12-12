@@ -146,7 +146,7 @@ static void rr_list_zebra_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell,
 
 extern GtkWidget *main_window, *main_notebook;
 static GtkWidget *directory_page, *search_entry, *show_unavailable, *show_web_only, *connected_only, *favorites_only, *directory_tree;
-static GtkWidget *directory_status, *directory_details, *refresh_button, *url_button;
+static GtkWidget *directory_status, *directory_failure_dismiss, *directory_details, *refresh_button, *url_button;
 static guint directory_sources_mask = RR_SDR_SOURCE_ALL;
 static gboolean show_unreachable_pref;
 static guint unreachable_expiry_source;
@@ -3498,6 +3498,16 @@ static void connect_clicked(GtkButton *button, gpointer save) {
    gtk_receiver_directory_connect(r->url, r->driver, GPOINTER_TO_INT(save));
 }
 
+static void directory_failure_dismiss_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   g_clear_pointer(&receiver_failure, g_free);
+   if (directory_status && GTK_IS_LABEL(directory_status))
+      gtk_label_set_text(GTK_LABEL(directory_status), snapshot_status);
+   if (directory_failure_dismiss)
+      gtk_widget_hide(directory_failure_dismiss);
+}
+
 static void receiver_failed(const char *event, const char *data, rrconn_t *connection, void *unused) {
    (void)event;
    (void)connection;
@@ -3518,10 +3528,13 @@ static void receiver_failed(const char *event, const char *data, rrconn_t *conne
       gtk_label_set_text(GTK_LABEL(directory_status), receiver_failure);
    }
    directory_disconnect_clear();
-   GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", receiver_failure);
-   gtk_window_set_title(GTK_WINDOW(dialog), "SDR connection failed");
-   g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
-   gtk_widget_show(dialog);
+   /* This asynchronous failure used to create an unparented top-level GTK
+    * dialog. It could slip behind the main window and make the application
+    * appear impossible to quit. Keep failures in the directory status row
+    * instead: no extra window, grab or nested GTK event loop. */
+   Log(LOG_WARN, "gtk.receiver-directory", "SDR connection failed: %s", receiver_failure);
+   if (directory_failure_dismiss)
+      gtk_widget_show(directory_failure_dismiss);
 }
 
 static void connection_status(const char *event, const char *data, rrconn_t *connection, void *unused) {
@@ -3540,6 +3553,8 @@ static void connection_status(const char *event, const char *data, rrconn_t *con
           strstr(data, ": Connecting to ") ||
           g_str_has_prefix(data, "Connecting to ")) {
          g_clear_pointer(&receiver_failure, g_free);
+         if (directory_failure_dismiss)
+            gtk_widget_hide(directory_failure_dismiss);
       }
       gtk_label_set_text(GTK_LABEL(directory_status), data);
 
@@ -4369,7 +4384,16 @@ static gboolean directory_finish_show(gpointer unused) {
    gtk_label_set_max_width_chars(GTK_LABEL(directory_status), 110);
    g_signal_connect(directory_status, "notify::label", G_CALLBACK(directory_status_tooltip), NULL);
    gtk_label_set_xalign(GTK_LABEL(directory_status), 0);
-   gtk_box_pack_start(GTK_BOX(box), directory_status, FALSE, FALSE, 0);
+   GtkWidget *status_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_box_pack_start(GTK_BOX(box), status_row, FALSE, FALSE, 0);
+   gtk_widget_set_hexpand(directory_status, TRUE);
+   gtk_box_pack_start(GTK_BOX(status_row), directory_status, TRUE, TRUE, 0);
+   directory_failure_dismiss = gtk_button_new_with_label("Dismiss");
+   gtk_widget_set_tooltip_text(directory_failure_dismiss, "Clear the last SDR connection failure");
+   gtk_widget_set_no_show_all(directory_failure_dismiss, TRUE);
+   gtk_widget_hide(directory_failure_dismiss);
+   g_signal_connect(directory_failure_dismiss, "clicked", G_CALLBACK(directory_failure_dismiss_clicked), NULL);
+   gtk_box_pack_start(GTK_BOX(status_row), directory_failure_dismiss, FALSE, FALSE, 0);
    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    gtk_box_pack_start(GTK_BOX(box), buttons, FALSE, FALSE, 0);
    GtkWidget *add_sdr = gtk_button_new_with_label("Add SDR…");
@@ -4666,6 +4690,7 @@ void gtk_receiver_directory_shutdown(void) {
 
    download_status = download_spinner = NULL;
    cluster_tune_button = NULL;
+   directory_failure_dismiss = NULL;
 
    if (directory_page) {
       gtk_widget_destroy(directory_page);
