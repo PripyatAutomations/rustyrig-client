@@ -6041,13 +6041,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                          : n->health == RR_AG_FAILED ? "Audio device failed"
                                          : routing_modem_slot_id(n->id) ? "" : format_details[i],
                                .failed = n->health == RR_AG_FAILED,
-                               /* Idle/stopped and opening are not failed or
-                                * missing. The renderer colors stale blocks
-                                * red, so reserve stale for absent resources.
-                                * The runtime LED distinguishes idle (grey),
-                                * opening (amber), healthy (green) and failed
-                                * (red) without obscuring block type colors. */
-                               .stale = graph_missing_since[i] != 0,
+                               /* The renderer's red inactive outline applies to
+                                * both missing and stopped sources; keep the
+                                * runtime LED to distinguish stopped from absent. */
+                               .stale = graph_missing_since[i] != 0 || n->health == RR_AG_STOPPED,
                                .runtime_led = graph_missing_since[i] != 0 || n->health == RR_AG_FAILED ? 3
                                             : n->health == RR_AG_STARTING ? 2
                                             : n->health == RR_AG_STOPPED ? 4 : 1,
