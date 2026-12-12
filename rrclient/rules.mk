@@ -426,7 +426,7 @@ endif
 
 # Keep the linker comma outside GNU Make function argument parsing.
 ifeq ($(OS),WIN64)
-WIN64_HOST_EXPORT_FLAGS := -Wl,--export-all-symbols
+WIN64_HOST_EXPORT_FLAGS := -Wl,--export-all-symbols -mwindows
 endif
 
 ${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
