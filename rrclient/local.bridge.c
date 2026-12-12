@@ -2412,7 +2412,8 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    }
    int iq_buffer = 262144;
    setsockopt(iq[1], SOL_SOCKET, SO_SNDBUF, &iq_buffer, sizeof(iq_buffer));
-   int diagnostic[2];
+   int diagnostic[2] = {-1, -1};
+#ifndef _WIN32
    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, diagnostic) < 0) {
       close(control[0]);
       close(control[1]);
@@ -2447,6 +2448,8 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       return false;
    }
    b->diagnostic_fd = diagnostic[0];
+#endif
+
    const char *const argv[] = {program, "--config", config, "--bridge", "local", NULL};
    subproc_fd_t mappings[] = {{control[1], RRP_BRIDGE_IPC_FD}, {media[1], RRP_BRIDGE_MEDIA_FD}, {spectrum[1], RR_BRIDGE_SPECTRUM_FD},
                               {iq[1], RRP_BRIDGE_IQ_FD},       {diagnostic[1], STDOUT_FILENO},  {diagnostic[1], STDERR_FILENO}};
@@ -2456,7 +2459,12 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    if (!profile || !*profile) {
       profile = "normal";
    }
+#ifdef _WIN32
+   const int child_sockets[4] = {control[1], media[1], spectrum[1], iq[1]};
+   bool spawned = rr_local_bridge_spawn_win32(&b->process, program, config, child_sockets);
+#else
    bool spawned = subproc_spawn_fds_profile(&b->process, program, argv, mappings, G_N_ELEMENTS(mappings), closes, G_N_ELEMENTS(closes), profile);
+#endif
    close(control[1]);
    close(media[1]);
    close(spectrum[1]);
@@ -2482,10 +2490,12 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    }
    pid_t pid = b->process.pid;
    if (rrclient_process_role_add) rrclient_process_role_add(pid, RR_CLIENT_PROCESS_BRIDGE);
+#ifndef _WIN32
    fcntl(control[0], F_SETFL, fcntl(control[0], F_GETFL) | O_NONBLOCK);
    fcntl(media[0], F_SETFL, fcntl(media[0], F_GETFL) | O_NONBLOCK);
    fcntl(spectrum[0], F_SETFL, fcntl(spectrum[0], F_GETFL) | O_NONBLOCK);
    fcntl(iq[0], F_SETFL, fcntl(iq[0], F_GETFL) | O_NONBLOCK);
+#endif
    b->control = control[0];
    b->media = media[0];
    b->spectrum = spectrum[0];
@@ -2510,7 +2520,13 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    if (!bridge_audio_register(b, 16000, 1)) {
       Log(LOG_WARN, "local.bridge.audio", "%s: RX mixer not ready; retrying registration as audio starts", b->stream);
    }
-   GSource *watch = g_child_watch_source_new(pid);
+   GSource *watch = g_child_watch_source_new(
+#ifdef _WIN32
+      (GPid)b->process.native_handle
+#else
+      pid
+#endif
+   );
    g_source_set_callback(watch, (GSourceFunc)local_child_exited, b, NULL);
    g_source_attach(watch, rrclient_core_context());
    g_source_unref(watch);
