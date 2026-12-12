@@ -1420,7 +1420,10 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
                                 g_str_has_prefix(command, "audio-") ||
                                 g_str_has_prefix(command, "gpio-") ||
                                 g_str_has_prefix(command, "server-config-") ||
-                                !strcmp(command, "server-manage"))) {
+                                !strcmp(command, "server-manage") ||
+                                !strcmp(command, "room-browser-ban") ||
+                                !strcmp(command, "room-browser-purge") ||
+                                !strcmp(command, "room-browser-list"))) {
                dict_add(message, "talk.server", mesh_owner);
             }
             const char *target = dict_get(request, "target", "");
