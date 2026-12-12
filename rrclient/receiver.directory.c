@@ -6,6 +6,7 @@
 #include <glib.h>
 #include <sqlite3.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <limits.h>
 #include <glib/gstdio.h>
 #include <curl/curl.h>
