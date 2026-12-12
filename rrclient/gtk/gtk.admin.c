@@ -1791,6 +1791,18 @@ GtkWidget *init_admin_tab(void) {
    }
    admin_view = gtk_notebook_new();
    gtk_notebook_set_scrollable(GTK_NOTEBOOK(admin_view), TRUE);
+   /* Compact actions across Admin without shrinking their text or hit
+    * targets to invisible sizes. The previous GTK theme button minimums
+    * made Controls headers and table toolbars unusually tall. */
+   gtk_style_context_add_class(gtk_widget_get_style_context(admin_view), "rr-admin-compact");
+   GtkCssProvider *compact_css = gtk_css_provider_new();
+   gtk_css_provider_load_from_data(compact_css,
+      ".rr-admin-compact button { padding: 3px 8px; min-height: 20px; min-width: 0; }"
+      ".rr-admin-compact entry { min-height: 22px; }",
+      -1, NULL);
+   gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(admin_view),
+      GTK_STYLE_PROVIDER(compact_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(compact_css);
    admin_password_notice_token = event_on_domain_token("client.ui.admin.notice", admin_password_notice, NULL, "gtk");
    admin_command_result_token = event_on_domain_token("client.admin.command-result", admin_command_result, NULL, "gtk");
    admin_profile_token = event_on_domain_token("client.admin.profile", admin_profile_result, NULL, "gtk");
@@ -1927,7 +1939,9 @@ GtkWidget *init_admin_tab(void) {
          gtk_widget_set_tooltip_text(purge, "Permanently erase all deleted rooms and their chat history on the selected server");
          g_signal_connect(purge, "clicked", G_CALLBACK(admin_purge_deleted_rooms), table);
          gtk_box_pack_start(GTK_BOX(room_actions), purge, FALSE, FALSE, 0);
-         gtk_box_pack_start(GTK_BOX(box), admin_toolbar_viewport(room_actions), FALSE, FALSE, 0);
+         /* Rooms shares the same single compact toolbar as the other
+          * Admin tables rather than reserving a second full-height row. */
+         gtk_box_pack_start(GTK_BOX(buttons), room_actions, FALSE, FALSE, 0);
       }
       table->store = gtk_list_store_new(10, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
                                         G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
