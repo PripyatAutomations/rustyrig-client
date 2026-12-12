@@ -19,7 +19,6 @@ Build-Depends:
  librustyirc-dev (>= 0.2.6),
  libcurl4-openssl-dev,
  libflac-dev,
- libudev-dev,
  libogg-dev,
  libvorbis-dev,
  libssl-dev,
