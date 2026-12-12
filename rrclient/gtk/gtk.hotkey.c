@@ -363,7 +363,55 @@ static void gtk_register_actions(void) {
          Log(LOG_WARN, "gtk.hotkey", "Cannot register %s", b->id);
    }
 }
+/* Ctrl+Left/Right selects the active tool's inner notebook, not only
+ * Admin. Prefer the notebook containing keyboard focus (for nested tabs),
+ * then discover a visible inner notebook in the current main page. */
+static GtkNotebook *gtk_find_inner_notebook(GtkWidget *widget) {
+   if (!widget || !gtk_widget_get_visible(widget)) return NULL;
+   if (GTK_IS_NOTEBOOK(widget) && widget != GTK_WIDGET(main_notebook) &&
+       gtk_notebook_get_show_tabs(GTK_NOTEBOOK(widget)) &&
+       gtk_notebook_get_n_pages(GTK_NOTEBOOK(widget)) > 1)
+      return GTK_NOTEBOOK(widget);
+   if (!GTK_IS_CONTAINER(widget)) return NULL;
+   GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+   GtkNotebook *found = NULL;
+   for (GList *item = children; item && !found; item = item->next)
+      found = gtk_find_inner_notebook(GTK_WIDGET(item->data));
+   g_list_free(children);
+   return found;
+}
+static gboolean gtk_inner_page_hotkey(GtkWidget *widget, GdkEventKey *event) {
+   if (widget != main_window || !GTK_IS_NOTEBOOK(main_notebook) ||
+       (event->keyval != GDK_KEY_Left && event->keyval != GDK_KEY_Right))
+      return FALSE;
+   GdkModifierType mods = event->state & gtk_accelerator_get_default_mod_mask();
+   if (mods != GDK_CONTROL_MASK) return FALSE;
+   GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(main_window));
+   /* Preserve standard Ctrl+arrow word navigation in text controls. */
+   if (GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus)) return FALSE;
+   GtkWidget *page = gtk_notebook_get_nth_page(main_notebook,
+      gtk_notebook_get_current_page(main_notebook));
+   if (!page) return FALSE;
+   GtkNotebook *inner = NULL;
+   for (GtkWidget *walk = focus; walk && walk != page; walk = gtk_widget_get_parent(walk)) {
+      if (GTK_IS_NOTEBOOK(walk) && walk != GTK_WIDGET(main_notebook) &&
+          gtk_notebook_get_show_tabs(GTK_NOTEBOOK(walk)) &&
+          gtk_notebook_get_n_pages(GTK_NOTEBOOK(walk)) > 1) {
+         inner = GTK_NOTEBOOK(walk);
+         break;
+      }
+   }
+   if (!inner) inner = gtk_find_inner_notebook(page);
+   if (!inner) return FALSE;
+   int count = gtk_notebook_get_n_pages(inner);
+   int current = gtk_notebook_get_current_page(inner);
+   if (count < 2 || current < 0) return FALSE;
+   gtk_notebook_set_current_page(inner,
+      (current + (event->keyval == GDK_KEY_Left ? count - 1 : 1)) % count);
+   return TRUE;
+}
 static gboolean gtk_dispatch_key(GtkWidget *widget, GdkEventKey *event) {
+   if (gtk_inner_page_hotkey(widget, event)) return TRUE;
    GtkWidget *top = gtk_widget_get_toplevel(widget);
    gui_window_t *window = GTK_IS_WINDOW(top) ? gui_find_window(top, NULL) : NULL;
    const char *context = window ? window->name : top == main_window ? "main" : "dialog";
