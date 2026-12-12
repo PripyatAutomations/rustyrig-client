@@ -1959,333 +1959,24 @@ static bool safe_validator(const char *value) {
    return true;
 }
 
-/* Temporary, explicitly configured test source. The public map embeds a JSON
- * array of sites; do not execute JavaScript or contact individual receivers.
- * A listing is not consent to third-party streaming, nor a hardware profile. */
+/* Receiverbook's opt-in legacy HTML endpoint is not auto-discovered. */
 #define RECEIVERBOOK_TEST_URL "https://www.receiverbook.de/map?type=openwebrx"
 static bool receiverbook_test_url(const char *url) {
    return !g_strcmp0(url, RECEIVERBOOK_TEST_URL);
 }
-
-/* json_escape() includes surrounding JSON quotes. The legacy registry
- * formatters already supply those quotes around each %s placeholder.
- * Remove just the wrapper, keeping the JSON-escaped inner bytes. */
-static char *directory_json_fragment(const char *value) {
-   char *quoted = json_escape(value);
-   if (!quoted) return NULL;
-   size_t len = strlen(quoted);
-   if (len < 2 || quoted[0] != '"' || quoted[len - 1] != '"') {
-      free(quoted);
-      return NULL;
-   }
-   memmove(quoted, quoted + 1, len - 2);
-   quoted[len - 2] = '\0';
-   return quoted;
+/* Canonical normalization is shared with rrserver. The client's directory
+ * job retains GString ownership and handles local preferences/cache alone. */
+static GString *shared_directory_string(char *canonical) {
+   if (!canonical) return NULL;
+   GString *value = g_string_new(canonical);
+   g_free(canonical);
+   return value;
 }
-
+static GString *public_normalize(const char *raw, const char *provider) {
+   return shared_directory_string(rr_directory_public_normalize(provider, raw));
+}
 static GString *receiverbook_normalize(const char *html) {
-   GRegex *regex = g_regex_new("\\bvar\\s+receivers\\s*=\\s*(\\[.*?\\])\\s*;", G_REGEX_DOTALL, 0, NULL);
-   GMatchInfo *match = NULL;
-   char *array = NULL;
-   if (regex && g_regex_match(regex, html, 0, &match)) {
-      array = g_match_info_fetch(match, 1);
-   }
-   if (match) {
-      g_match_info_free(match);
-   }
-   if (regex) {
-      g_regex_unref(regex);
-   }
-   if (!array) {
-      Log(LOG_WARN, "receiver.directory", "Receiverbook normalization failed: expected embedded var receivers array not found");
-      return NULL;
-   }
-   char *wrapped = g_strdup_printf("{\"sites\":%s}", array);
-   g_free(array);
-   dict *data = json2dict(wrapped);
-   g_free(wrapped);
-   if (!data) {
-      Log(LOG_WARN, "receiver.directory", "Receiverbook normalization failed: embedded receiver array is not valid JSON");
-      return NULL;
-   }
-   GString *out = g_string_new("{\"schema\":1,\"provider\":\"openwebrx\",\"receivers\":[");
-   unsigned count = 0;
-   for (unsigned i = 0; i < DIRECTORY_MAX_ROWS && count < DIRECTORY_MAX_ROWS; i++) {
-      char site[64], key[128];
-      g_snprintf(site, sizeof(site), "sites[%u]", i);
-      entry_key(key, site, "label");
-      if (dict_get_type(data, key) == VAL_END) {
-         break;
-      }
-      char *location = entry_field(data, site, "label");
-      for (unsigned j = 0; j < DIRECTORY_MAX_ROWS && count < DIRECTORY_MAX_ROWS; j++) {
-         char rx[100];
-         g_snprintf(rx, sizeof(rx), "%s.receivers[%u]", site, j);
-         entry_key(key, rx, "url");
-         if (dict_get_type(data, key) == VAL_END) {
-            break;
-         }
-         char *url = entry_field(data, rx, "url");
-         GUri *uri = http_uri(url);
-         if (uri) {
-            char *label = entry_field(data, rx, "label");
-            char *version = entry_field(data, rx, "version");
-            char *u = directory_json_fragment(url);
-            char *n = directory_json_fragment(*label ? label : location);
-            char *l = directory_json_fragment(location);
-            char *v = directory_json_fragment(version);
-            g_string_append_printf(out,
-                                   "%s{\"url\":\"%s\",\"name\":\"%s\",\"loc\":\"%s\","
-                                   "\"description\":\"Receiverbook (experimental): %s\","
-                                   "\"driver\":\"openwebrx\"}",
-                                   count ? "," : "", u, n, l, v);
-            count++;
-            g_free(u);
-            g_free(n);
-            g_free(l);
-            g_free(v);
-            g_free(label);
-            g_free(version);
-            g_uri_unref(uri);
-         }
-         g_free(url);
-      }
-      g_free(location);
-   }
-   dict_free(data);
-   g_string_append(out, "]}");
-   if (!count || count >= DIRECTORY_MAX_ROWS || out->len > DIRECTORY_MAX_BODY) {
-      g_string_free(out, TRUE);
-      return NULL;
-   }
-   return out;
-}
-
-/* Public directory adapters produce browser-first metadata. Listings do not
- * grant third-party access to a receiver's tuner/audio protocol. */
-static GString *web_directory_normalize(const char *body, const char *provider) {
-   if (!body || strlen(body) > DIRECTORY_MAX_BODY ||
-       (strcmp(provider, "fmdx") && strcmp(provider, "ubersdr")))
-      return NULL;
-   dict *src = json2dict(body);
-   if (!src) { Log(LOG_WARN, "receiver.directory", "Directory normalization failed: provider=%s invalid JSON", provider); return NULL; }
-   const bool fmdx = !strcmp(provider, "fmdx");
-   const char *root = fmdx ? "dataset" : "instances";
-   /* Reject unrelated/error JSON rather than treating it as an empty
-    * directory and marking all previously cached stations deleted. */
-   /* json2dict flattens object/array members: there is deliberately no
-    * entry for the container itself (e.g. "dataset" or "instances").
-    * Probe a concrete row field instead of rejecting every valid feed. */
-   char first[128];
-   g_snprintf(first, sizeof(first), "%s[0].%s", root, fmdx ? "url" : "host");
-   bool first_present = dict_get_type(src, first) != VAL_END;
-   if (!fmdx && !first_present) {
-      g_snprintf(first, sizeof(first), "%s[0].public_url", root);
-      first_present = dict_get_type(src, first) != VAL_END;
-   }
-   if (!first_present) {
-      Log(LOG_WARN, "receiver.directory", "Directory normalization failed: provider=%s missing expected first receiver field %s (empty or changed schema)", provider, first);
-      dict_free(src);
-      return NULL;
-   }
-   GString *out = g_string_new(NULL);
-   g_string_append_printf(out, "{\"schema\":1,\"provider\":\"%s\",\"receivers\":[", provider);
-   guint count = 0;
-   for (guint i = 0; i < DIRECTORY_MAX_ROWS; i++) {
-      char prefix[64], key[128];
-      g_snprintf(prefix, sizeof(prefix), "%s[%u]", root, i);
-      entry_key(key, prefix, fmdx ? "url" : "host");
-      if (dict_get_type(src, key) == VAL_END) {
-         if (fmdx) break;
-         entry_key(key, prefix, "public_url");
-         if (dict_get_type(src, key) == VAL_END) break;
-      }
-      if (fmdx && entry_integer(src, prefix, "status", 0) != 1) continue;
-      char *url = entry_field(src, prefix, fmdx ? "url" : "public_url");
-      if (!fmdx && !*url) {
-         char *host = entry_field(src, prefix, "host");
-         long long port = entry_integer(src, prefix, "port", 0);
-         bool tls = entry_flag(src, prefix, "tls");
-         if (*host && port >= 0 && port <= 65535) {
-            g_free(url);
-            url = port ? g_strdup_printf("%s://%s:%lld", tls ? "https" : "http", host, port)
-                       : g_strdup_printf("%s://%s", tls ? "https" : "http", host);
-         }
-         g_free(host);
-      }
-      GUri *uri = http_uri(url);
-      if (!uri) { g_free(url); continue; }
-      g_uri_unref(uri);
-      char *name = entry_field(src, prefix, "name");
-      if (!*name && !fmdx) {
-         g_free(name);
-         name = entry_field(src, prefix, "callsign");
-      }
-      char *loc = entry_field(src, prefix, fmdx ? "city" : "location");
-      char *country = entry_field(src, prefix, fmdx ? "countryName" : "country_code");
-      char *description = entry_field(src, prefix, fmdx ? "tuner" : "callsign");
-      char *u = directory_json_fragment(url), *n = directory_json_fragment(*name ? name : (fmdx ? "FM-DX" : "UberSDR"));
-      char *l = directory_json_fragment(loc), *c = directory_json_fragment(country), *d = directory_json_fragment(description);
-      if (u && n && l && c && d) {
-         entry_key(key, prefix, "is_online");
-         const bool online = fmdx || dict_get_type(src, key) == VAL_END || entry_flag(src, prefix, "is_online");
-         g_string_append_printf(out,
-             "%s{\"url\":\"%s\",\"name\":\"%s\",\"loc\":\"%s\","
-             "\"country\":\"%s\",\"driver\":\"%s\",\"description\":\"%s\","
-             "\"ext_api\":%d,\"offline\":%s}",
-             count ? "," : "", u, n, l, c, provider, d, 1, online ? "false" : "true");
-         count++;
-      }
-      g_free(u); g_free(n); g_free(l); g_free(c); g_free(d);
-      g_free(url); g_free(name); g_free(loc); g_free(country); g_free(description);
-      if (out->len > DIRECTORY_MAX_BODY) break;
-   }
-   dict_free(src);
-   g_string_append(out, "]}");
-   if (!count || out->len > DIRECTORY_MAX_BODY) {
-      Log(LOG_WARN, "receiver.directory", "Directory normalization failed: provider=%s accepted=%u bytes=%zu", provider, count, out->len);
-      g_string_free(out, TRUE);
-      return NULL;
-   }
-   Log(LOG_INFO, "receiver.directory", "Normalized %u public %s entries (%s)", count, provider,
-       fmdx ? "experimental native MP3 receive" : "native Opus receive");
-   return out;
-}
-
-/* Standalone rrclient uses the same strict, metadata-only SDRx policy
- * as rrserver. Cache last-good data, don't probe listed stations. */
-static GString *sdrx_normalize(const char *body) {
-   if (!body || strlen(body)>DIRECTORY_MAX_BODY) return NULL;
-   const char *p=body;
-   while (g_ascii_isspace(*p)) ++p;
-   char *wrapped=*p=='[' ? g_strdup_printf("{\"stations\":%s}",p) : g_strdup(p);
-   dict *d=json2dict(wrapped);
-   g_free(wrapped);
-   if (!d) { Log(LOG_WARN, "receiver.directory", "SDRx normalization failed: invalid JSON"); return NULL; }
-   if (dict_get_type(d,"stations[0].url")==VAL_END &&
-       dict_get_type(d,"stations[0].host")==VAL_END &&
-       dict_get_type(d,"stations[0].hostname")==VAL_END) {
-      dict_free(d);return NULL;
-   }
-   GString *out=g_string_new("{\"schema\":1,\"provider\":\"sdrx\",\"receivers\":[");
-   unsigned added=0;
-   for (unsigned i=0;i<DIRECTORY_MAX_ROWS && out->len<DIRECTORY_MAX_BODY;++i) {
-      char prefix[64],key[128];
-      g_snprintf(prefix,sizeof(prefix),"stations[%u]",i);
-      entry_key(key,prefix,"url");
-      if (dict_get_type(d,key)==VAL_END) {
-         entry_key(key,prefix,"host");
-         if (dict_get_type(d,key)==VAL_END) {
-            entry_key(key,prefix,"hostname");
-            if (dict_get_type(d,key)==VAL_END) break;
-         }
-      }
-      char *protocol=entry_field(d,prefix,"protocol");
-      if (!*protocol) {g_free(protocol);protocol=entry_field(d,prefix,"type");}
-      const char *driver=NULL;
-      if (!g_ascii_strcasecmp(protocol,"rtl_tcp") || !g_ascii_strcasecmp(protocol,"rtl-tcp"))
-         driver="rtl_tcp";
-      else if (!g_ascii_strcasecmp(protocol,"spyserver")) driver="spyserver";
-      else if (!g_ascii_strcasecmp(protocol,"openwebrx")) driver="openwebrx";
-      g_free(protocol);
-      if (!driver) continue;
-      char *url=entry_field(d,prefix,"url");
-      if (!*url) {
-         char *host=entry_field(d,prefix,"host");
-         if (!*host) {g_free(host);host=entry_field(d,prefix,"hostname");}
-         long long port=entry_integer(d,prefix,"port",0);
-         if (port<1 || port>65535 || strlen(host)>253 ||
-             strspn(host,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")!=strlen(host)) {
-            g_free(host);g_free(url);continue;
-         }
-         g_free(url);
-         url=g_strdup_printf("%s://%s:%lld",
-            !strcmp(driver,"rtl_tcp")?"rtl_tcp":!strcmp(driver,"spyserver")?"spyserver":"http",host,port);
-         g_free(host);
-      }
-      gboolean native=!strcmp(driver,"rtl_tcp") || !strcmp(driver,"spyserver");
-      GUri *parsed=native ? NULL : http_uri(url);
-      gboolean okay=native ? g_str_has_prefix(url,!strcmp(driver,"rtl_tcp")?"rtl_tcp://":"spyserver://")
-                            : parsed!=NULL;
-      if (parsed) g_uri_unref(parsed);
-      if (!okay || strlen(url)>511) {g_free(url);continue;}
-      char *name=entry_field(d,prefix,"name");
-      if (!*name) {g_free(name);name=entry_field(d,prefix,"label");}
-      char *u=directory_json_fragment(url),*n=directory_json_fragment(*name?name:"SDRx receiver");
-      if (u && n) {
-         g_string_append_printf(out,"%s{\"url\":\"%s\",\"driver\":\"%s\","
-             "\"name\":\"%s\",\"description\":\"SDRx.io public listing\","
-             "\"ext_api\":%d}",added?",":"",u,driver,n,native?0:1);
-         ++added;
-      }
-      g_free(u);g_free(n);g_free(name);g_free(url);
-   }
-   dict_free(d);
-   g_string_append(out,"]}");
-   if (!added || out->len>DIRECTORY_MAX_BODY) {g_string_free(out,TRUE);return NULL;}
-   return out;
-}
-
-/* sdr-list.xyz publishes a top-level JSON array. Wrap it only for
- * json2dict's existing field access; never query individual SDR hosts. */
-static GString *sdrlist_normalize(const char *body) {
-   if (!body || strlen(body) > DIRECTORY_MAX_BODY) return NULL;
-   const char *p = body;
-   while (g_ascii_isspace(*p)) p++;
-   if (*p != '[') { Log(LOG_WARN, "receiver.directory", "SDR List normalization failed: expected top-level array"); return NULL; }
-   char *wrapped = g_strdup_printf("{\"items\":%s}", p);
-   dict *src = json2dict(wrapped);
-   g_free(wrapped);
-   if (!src) { Log(LOG_WARN, "receiver.directory", "SDR List normalization failed: invalid JSON"); return NULL; }
-   GString *out = g_string_new("{\"schema\":1,\"provider\":\"sdrlist\",\"receivers\":[");
-   guint added = 0;
-   for (guint i = 0; i < DIRECTORY_MAX_ROWS; i++) {
-      char prefix[64], key[128];
-      g_snprintf(prefix, sizeof(prefix), "items[%u]", i);
-      entry_key(key, prefix, "hostname");
-      if (dict_get_type(src, key) == VAL_END) break;
-      char *host = entry_field(src, prefix, "hostname");
-      if (!*host || strlen(host) > 253 || strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != strlen(host)) {
-         g_free(host);
-         continue;
-      }
-      long long port = entry_integer(src, prefix, "port", 80);
-      if (port < 1 || port > 65535) { g_free(host); continue; }
-      char *url = g_strdup_printf("http://%s:%lld/", host, port);
-      char *name = entry_field(src, prefix, "name");
-      char *software = entry_field(src, prefix, "software");
-      char *city = entry_field(src, prefix, "location_city");
-      char *country = entry_field(src, prefix, "location_country");
-      char *grid = entry_field(src, prefix, "grid_locator");
-      char *loc = *city && *country ? g_strdup_printf("%s, %s", city, country)
-                                   : g_strdup(*city ? city : country);
-      char *u = directory_json_fragment(url), *n = directory_json_fragment(*name ? name : host);
-      char *d = directory_json_fragment(software), *l = directory_json_fragment(loc), *c = directory_json_fragment(country), *g = directory_json_fragment(grid);
-      if (u && n && d && l && c && g) {
-         /* NovaSDR has a public native audio protocol. Other families retain
-          * browser-only status until their protocol is explicitly supported. */
-         const bool native_nova = !g_ascii_strncasecmp(software, "NovaSDR", 7);
-         g_string_append_printf(out,
-            "%s{\"url\":\"%s\",\"name\":\"%s\",\"driver\":\"%s\","
-            "\"description\":\"%s\",\"loc\":\"%s\",\"country\":\"%s\",\"grid\":\"%s\","
-            "\"ext_api\":%d,\"users\":%lld,\"users_max\":%lld}",
-            added ? "," : "", u, n, native_nova ? "novasdr" : "sdrlist", d, l, c, g, native_nova ? 1 : 0,
-            MAX(0, entry_integer(src, prefix, "users", 0)),
-            MAX(0, entry_integer(src, prefix, "max_users", 0)));
-         added++;
-      }
-      g_free(u);g_free(n);g_free(d);g_free(l);g_free(c);g_free(g);
-      g_free(host);g_free(url);g_free(name);g_free(software);g_free(city);g_free(country);g_free(grid);g_free(loc);
-      if (out->len > DIRECTORY_MAX_BODY) break;
-   }
-   dict_free(src);
-   g_string_append(out, "]}");
-   if (!added || out->len > DIRECTORY_MAX_BODY) {
-      g_string_free(out, TRUE);
-      return NULL; /* Retain last-known-good cache on empty/invalid feed. */
-   }
-   Log(LOG_INFO, "receiver.directory", "Normalized %u SDR List browser-only receivers", added);
-   return out;
+   return shared_directory_string(rr_directory_receiverbook_openwebrx_normalize(html));
 }
 
 /* Shared with rrserver: public SpyServer listing is metadata only.
@@ -2331,18 +2022,18 @@ static gpointer fetch(gpointer user) {
 
    if (j->result == 0 && j->status == 200) {
       if (!strcmp(j->provider, "sdrx")) {
-         GString *normalized=sdrx_normalize(j->body->str);
+         GString *normalized=public_normalize(j->body->str, "sdrx");
          if (normalized) {g_string_free(j->body,TRUE);j->body=normalized;}
       }
       if (!strcmp(j->provider, "sdrlist")) {
-         GString *normalized = sdrlist_normalize(j->body->str);
+         GString *normalized = public_normalize(j->body->str, "sdrlist");
          if (normalized) {
             g_string_free(j->body, TRUE);
             j->body = normalized;
          }
       }
       if (!strcmp(j->provider, "fmdx") || !strcmp(j->provider, "ubersdr")) {
-         GString *normalized = web_directory_normalize(j->body->str, j->provider);
+         GString *normalized = public_normalize(j->body->str, j->provider);
          if (normalized) {
             g_string_free(j->body, TRUE);
             j->body = normalized;
