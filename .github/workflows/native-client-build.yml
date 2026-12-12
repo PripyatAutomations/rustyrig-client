@@ -82,6 +82,11 @@ jobs:
           dpkg-deb --contents "$codecs" | grep -q '/rrclient/rrclient-recording-codecs.so'
           dpkg-deb --field "$codecs" Depends | grep -Ei '(libflac|libvorbis|libogg)'
           echo 'PASS: client core has no USB SDR/FFT/udev/FLAC/Ogg dependencies'
+      - name: Verify optional recording codec module roundtrip
+        run: |
+          cd rrpk/src/rustyrig-client
+          test -s bin/rrclient-recording-codecs.so
+          bash rrclient/tests/test_recording_codecs.sh
       - name: Exercise client routing, TUI formatting and soundboard regressions
         run: |
           # Public SDR providers are never contacted by this test stage.
