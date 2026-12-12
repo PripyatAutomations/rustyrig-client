@@ -1300,6 +1300,9 @@ static void theme_field_changed(GtkEditable *editable, gpointer data) {
    if (g_str_has_prefix(field->definition->key, "theme.map.")) {
       rr_gtk_map_theme_refresh();
    }
+   if (g_str_has_prefix(field->definition->key, "theme.font.")) {
+      gtk_css_apply_cfg();
+   }
    if (g_str_has_prefix(field->definition->key, "theme.patchbay.") || g_str_has_prefix(field->definition->key, "theme.rackbay.")) {
       gtk_audio_routing_theme_refresh();
    }
@@ -1324,7 +1327,7 @@ static void theme_field_pick(GtkButton *button, gpointer data) {
    theme_field_t *field = data;
    GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(button));
    GtkWindow *parent = GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL;
-   if (g_str_has_suffix(field->definition->key, ".label.font")) {
+   if (g_str_has_suffix(field->definition->key, ".label.font") || g_str_has_prefix(field->definition->key, "theme.font.")) {
       GtkWidget *dialog = gtk_font_chooser_dialog_new("Choose label font", parent);
       const char *current = gtk_entry_get_text(GTK_ENTRY(field->value));
       if (current && *current) {
@@ -1370,6 +1373,7 @@ static void theme_selected(GtkComboBox *combo, gpointer data) {
       return;
    }
    rrclient_theme_apply();
+   gtk_css_apply_cfg();
    rr_gtk_map_theme_refresh();
    gtk_audio_routing_theme_refresh();
    rrclient_config_mark_dirty();
@@ -1507,6 +1511,12 @@ static GtkWidget *cfg_theme_panel(void) {
       theme_field_t *field = g_new0(theme_field_t, 1);
       field->definition = def;
       GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+      if (!strcmp(def->key, "theme.font.ui")) {
+         GtkWidget *heading = gtk_label_new("Typography — Interface & Console");
+         gtk_label_set_xalign(GTK_LABEL(heading), 0);
+         gtk_widget_set_margin_top(heading, 12);
+         gtk_box_pack_start(GTK_BOX(list), heading, FALSE, FALSE, 0);
+      }
       if (!strcmp(def->key, "theme.patchbay.label.font") || !strcmp(def->key, "theme.rackbay.label.font")) {
          GtkWidget *heading = gtk_label_new(!strcmp(def->key, "theme.patchbay.label.font") ? "PatchBay — Label Maker" : "RackBay — Label Maker");
          gtk_label_set_xalign(GTK_LABEL(heading), 0);
@@ -1545,7 +1555,7 @@ static GtkWidget *cfg_theme_panel(void) {
       gtk_box_pack_start(GTK_BOX(row), field->value, TRUE, TRUE, 0);
       g_object_set_data_full(G_OBJECT(row), "theme-field", field, theme_field_free);
       GtkWidget *pick = gtk_button_new_with_label(
-         g_str_has_suffix(def->key, ".label.font")                                                                                           ? "Font…"
+         (g_str_has_suffix(def->key, ".label.font") || g_str_has_prefix(def->key, "theme.font."))                                              ? "Font…"
          : g_str_has_prefix(def->key, "theme.map.") || g_str_has_suffix(def->key, ".label.tape") || g_str_has_suffix(def->key, ".label.ink") ? "Choose…"
                                                                                                                                              : "Palette…");
       g_signal_connect(pick, "clicked", G_CALLBACK(theme_field_pick), field);
