@@ -107,20 +107,19 @@ static rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
                (dir && (n->type==RR_AG_SINK || !n->pcm_output)))continue;
             for(unsigned ch=RR_AG_CHANNEL_LEFT;ch<=RR_AG_CHANNEL_RIGHT;ch<<=1) {
                if(n->channels==1 && ch==RR_AG_CHANNEL_RIGHT)continue;
-               rrs_value_t *item=script_graph_audio_port(n,dir!=0,ch);
-               if(!item)goto failure;
-               const rrs_value_t *address_value=rrs_dict_get(item,"address");
-               const rrs_value_t *name_value=rrs_dict_get(item,"pin");
-               const char *address=rrs_value_string(address_value);
-               const char *name=rrs_value_string(name_value);
+               char *address=script_graph_audio_address(n,dir!=0,ch);
+               if(!address)goto failure;
+               const char *name=address+strlen(n->id)+1;
                gboolean matched=op==4?!strcmp(address,rrs_value_string(args[0])):
                   script_graph_selector_matches(pin_selector,name);
-               if(matched) {
-                  if(op==4) {result=item;goto finished;}
-                  gboolean ok=rrs_array_append(result,item);
-                  rrs_value_free(item);
-                  if(!ok)goto failure;
-               } else rrs_value_free(item);
+               g_free(address);
+               if(!matched)continue;
+               rrs_value_t *item=script_graph_audio_port(n,dir!=0,ch);
+               if(!item)goto failure;
+               if(op==4) {result=item;goto finished;}
+               gboolean ok=rrs_array_append(result,item);
+               rrs_value_free(item);
+               if(!ok)goto failure;
             }
          }
       }
