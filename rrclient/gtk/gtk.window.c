@@ -841,7 +841,8 @@ typedef struct {
    char *room, *owner, *profile, *topic;
 } RoomBrowserRecord;
 typedef struct {
-   GtkWidget *dialog, *tree, *search, *status, *join, *moderate;
+   GtkWidget *dialog, *tree, *search, *servers, *status, *join, *moderate;
+   gulong servers_handler;
    GtkListStore *store;
    GtkTreeModelFilter *filter;
    GtkTreeSelection *selection;
@@ -852,6 +853,7 @@ typedef struct {
 } RoomBrowser;
 static RoomBrowser *room_browser;
 static rr_event_token_t room_browser_inventory_token;
+static rr_event_token_t room_browser_server_token;
 
 static void room_browser_record_free(gpointer data) {
    RoomBrowserRecord *record = data;
@@ -941,8 +943,53 @@ void frontend_gtk_room_controls_refresh(void) {
    }
 }
 
+static void room_browser_servers_refresh(RoomBrowser *rb, const char *wanted) {
+   if (!rb || !rb->servers) return;
+   gchar *prior = gtk_combo_box_get_active_id(GTK_COMBO_BOX(rb->servers)) ?
+      g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(rb->servers))) : NULL;
+   if (rb->servers_handler) g_signal_handler_block(rb->servers, rb->servers_handler);
+   gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(rb->servers));
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rb->servers), "all", "All rrservers");
+   for (unsigned i = 0;; ++i) {
+      const char *profile = rrclient_connection_iter(i);
+      if (!profile) break;
+      if (room_server_online(profile))
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rb->servers), profile, profile);
+   }
+   const char *selected = wanted && *wanted ? wanted : prior && *prior ? prior : "all";
+   if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(rb->servers), selected))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(rb->servers), "all");
+   if (rb->servers_handler) g_signal_handler_unblock(rb->servers, rb->servers_handler);
+   g_free(prior);
+}
+static void room_browser_server_changed(GtkComboBox *combo, gpointer data) {
+   RoomBrowser *rb = data;
+   const char *profile = gtk_combo_box_get_active_id(combo);
+   if (profile && strcmp(profile, "all"))
+      event_emit("client.admin.select-profile", NULL, profile);
+   gtk_tree_model_filter_refilter(rb->filter);
+   room_browser_selection_changed(rb->selection, rb);
+}
+static void room_browser_profile_selected(const char *event, const char *profile,
+                                          rrconn_t *connection, void *unused) {
+   (void)event; (void)connection; (void)unused;
+   if (!room_browser || !profile || !*profile) return;
+   room_browser_servers_refresh(room_browser, profile);
+   gtk_tree_model_filter_refilter(room_browser->filter);
+   room_browser_selection_changed(room_browser->selection, room_browser);
+}
+
 static gboolean room_browser_filter(GtkTreeModel *model, GtkTreeIter *it, gpointer data) {
    RoomBrowser *rb = data;
+   const char *selected_server = rb->servers ?
+      gtk_combo_box_get_active_id(GTK_COMBO_BOX(rb->servers)) : NULL;
+   if (selected_server && strcmp(selected_server, "all")) {
+      gchar *row_profile = NULL;
+      gtk_tree_model_get(model, it, RB_PROFILE, &row_profile, -1);
+      gboolean selected = !g_strcmp0(row_profile, selected_server);
+      g_free(row_profile);
+      if (!selected) return FALSE;
+   }
    const char *needle = gtk_entry_get_text(GTK_ENTRY(rb->search));
    if (!needle || !*needle) {
       return TRUE;
@@ -1072,6 +1119,7 @@ static void room_browser_refresh(GtkButton *button, gpointer data) {
    (void)button;
    RoomBrowser *rb = data;
    gtk_resources_ensure_sdr_inventory();
+   room_browser_servers_refresh(rb, NULL);
    g_hash_table_remove_all(rb->purged);
    room_browser_rebuild(rb);
    for (unsigned i = 0;; i++) {
@@ -1299,6 +1347,10 @@ static void room_browser_destroy(GtkWidget *widget, gpointer data) {
       event_off_token(room_browser_inventory_token);
       room_browser_inventory_token = NULL;
    }
+   if (room_browser_server_token) {
+      event_off_token(room_browser_server_token);
+      room_browser_server_token = NULL;
+   }
    if (rb->timeout) {
       g_source_remove(rb->timeout);
    }
@@ -1337,9 +1389,20 @@ void frontend_gtk_room_browser_open(void) {
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(rb->dialog));
    gtk_container_set_border_width(GTK_CONTAINER(box), 8);
    gtk_box_set_spacing(GTK_BOX(box), 7);
+   GtkWidget *filters = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_box_pack_start(GTK_BOX(filters), gtk_label_new("rrserver:"), FALSE, FALSE, 0);
+   rb->servers = gtk_combo_box_text_new();
+   gtk_widget_set_tooltip_text(rb->servers,
+      "Choose the connected rrserver for this browser; All rrservers shows the cluster catalog");
+   gtk_box_pack_start(GTK_BOX(filters), rb->servers, FALSE, FALSE, 0);
    rb->search = gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(rb->search), "Search room, site, topic or state");
-   gtk_box_pack_start(GTK_BOX(box), rb->search, FALSE, FALSE, 0);
+   gtk_widget_set_hexpand(rb->search, TRUE);
+   gtk_box_pack_start(GTK_BOX(filters), rb->search, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(box), filters, FALSE, FALSE, 0);
+   rb->servers_handler = g_signal_connect(rb->servers, "changed",
+      G_CALLBACK(room_browser_server_changed), rb);
+   room_browser_servers_refresh(rb, gtk_admin_selected_profile());
    rb->store = gtk_list_store_new(RB_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
                                  G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(rb->store), RB_ROOM, GTK_SORT_ASCENDING);
@@ -1381,6 +1444,8 @@ void frontend_gtk_room_browser_open(void) {
    g_signal_connect(rb->dialog, "destroy", G_CALLBACK(room_browser_destroy), rb);
    room_browser_inventory_token = event_on_domain_token(
       "client.resources.inventory-updated", room_browser_inventory_changed, NULL, "gtk");
+   room_browser_server_token = event_on_domain_token(
+      "client.server.selected", room_browser_profile_selected, NULL, "gtk");
    gtk_widget_show_all(rb->dialog);
    room_browser_refresh(NULL, rb);
 }
