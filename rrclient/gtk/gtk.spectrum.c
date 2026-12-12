@@ -1287,6 +1287,7 @@ typedef struct {
    char click_vfo;
    gint64 recenter_at;
    uint64_t recenter_low_hz, recenter_high_hz;
+   uint64_t last_confirmed_hz; /* recenters only on actual frequency changes */
    rr_bridge_spectrum_row rows[32];
    bool vfo_boundary[32];
    char last_vfo;
@@ -1351,6 +1352,7 @@ static void rf_clear_history(rf_strip_t *p) {
    /* Transient source history can be cleared without forgetting the user's
     * zoom selection on this specific waterfall widget. */
    p->pan_hz = 0;
+   p->last_confirmed_hz = 0;
    p->zoom_initialized = false;
    gtk_widget_queue_draw(p->drawing);
 }
@@ -2010,6 +2012,24 @@ static void rf_caps_changed(const char *event, const void *data, size_t len, rrc
       p->zoom_initialized = true;
 
       return;
+   }
+
+   /* Observe the receiver's confirmed VFO state, not the tentative
+    * frequency edit. Recenter only on a real change: unchanged events
+    * must not override deliberate manual RF panning. */
+   rr_local_bridge_ui_state_t tuned = {0};
+   if (available && rf_selected_state(p, &tuned) && tuned.frequency_hz) {
+      if (p->last_confirmed_hz && tuned.frequency_hz != p->last_confirmed_hz) {
+         p->pan_hz = 0;
+         p->recenter_at = 0;
+         unsigned native = CLAMP(p->zoom, min_zoom, max_zoom);
+         rf_request(p, p->rf_enabled, native, tuned.frequency_hz);
+         gtk_widget_queue_draw(p->drawing);
+         if (p->fullscreen_drawing) gtk_widget_queue_draw(p->fullscreen_drawing);
+      }
+      p->last_confirmed_hz = tuned.frequency_hz;
+   } else {
+      p->last_confirmed_hz = 0;
    }
 
    if (available && !p->zoom_initialized) {
