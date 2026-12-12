@@ -3235,18 +3235,21 @@ int main(int argc, char *argv[]) {
       exit(1);
    }
 
-   /* Check even when an existing database does not need the template yet. */
+   /* Check the same installed template location used by database.c. */
+#ifdef _WIN32
+   const char *schema_path = "share/rustyrig/sql/sqlite.client.sql";
+#else
    const char *schema_path = "/var/lib/rustyrig/sql/sqlite.client.sql";
+#endif
    const bool schema_missing = !g_file_test(schema_path, G_FILE_TEST_IS_REGULAR) || access(schema_path, R_OK) != 0;
    const char *schema_warning = NULL;
 
    if (schema_missing) {
       const char *source_schema = "sql/sqlite.client.sql";
       schema_warning = g_file_test(source_schema, G_FILE_TEST_IS_REGULAR) && access(source_schema, R_OK) == 0
-                          ? "Installed client SQL template /var/lib/rustyrig/sql/sqlite.client.sql is missing or unreadable; using source checkout fallback."
-                          : "Client SQL template /var/lib/rustyrig/sql/sqlite.client.sql is missing or unreadable (no source fallback). Reinstall "
-                            "rustyrig-client; new databases cannot be initialized.";
-      fprintf(stderr, "WARNING: %s\n", schema_warning);
+                          ? "Installed client SQL template missing or unreadable; using source checkout fallback."
+                          : "Client SQL template missing or unreadable (no source fallback). Reinstall rustyrig-client; new databases cannot be initialized.";
+      fprintf(stderr, "WARNING: %s (%s)\n", schema_warning, schema_path);
    }
 
    /* Load persistent overrides before selecting GTK/TUI, initializing the logger, or creating frontend modules. --ignore-db-config is a recovery boot: no DB
