@@ -2901,6 +2901,31 @@ static void rr_wrapping_chat_view_init(RRWrappingChatView *self) {
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(self), GTK_WRAP_CHAR);
 }
 
+/* The roster must yield height to the bottom chat composer when a
+ * dock grows. The natural height remains unchanged. */
+typedef struct { GtkPaned parent; } RRChatPaned;
+typedef struct { GtkPanedClass parent_class; } RRChatPanedClass;
+G_DEFINE_TYPE(RRChatPaned, rr_chat_paned, GTK_TYPE_PANED)
+static void rr_chat_paned_height(GtkWidget *widget, gint *minimum, gint *natural) {
+   GTK_WIDGET_CLASS(rr_chat_paned_parent_class)->get_preferred_height(widget, minimum, natural);
+   *minimum = MIN(*minimum, 1);
+}
+static void rr_chat_paned_height_for_width(GtkWidget *widget, gint width,
+                                           gint *minimum, gint *natural) {
+   GtkWidgetClass *parent = GTK_WIDGET_CLASS(rr_chat_paned_parent_class);
+   if (parent->get_preferred_height_for_width)
+      parent->get_preferred_height_for_width(widget, width, minimum, natural);
+   else parent->get_preferred_height(widget, minimum, natural);
+   *minimum = MIN(*minimum, 1);
+}
+static void rr_chat_paned_class_init(RRChatPanedClass *klass) {
+   GtkWidgetClass *widget = GTK_WIDGET_CLASS(klass);
+   widget->get_preferred_height = rr_chat_paned_height;
+   widget->get_preferred_height_for_width = rr_chat_paned_height_for_width;
+}
+static void rr_chat_paned_init(RRChatPaned *self) {
+   gtk_orientable_set_orientation(GTK_ORIENTABLE(self), GTK_ORIENTATION_HORIZONTAL);
+}
 /* Local hard mute is distinct from room PTT and never touches rig TX. */
 static char roomvoice_hotkey_room[128];
 static char roomvoice_hotkey_server[512];
@@ -3118,7 +3143,8 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
 
    /* Every room owns its detachable roster, including authoritative rooms on different servers. Private query tabs stay chat-only. */
    if ((is_rig || (!is_query && room && *room)) && !(room && !g_ascii_strcasecmp(room, "&local-sdr"))) {
-      GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+      GtkWidget *paned = g_object_new(rr_chat_paned_get_type(), NULL);
+      gtk_widget_set_vexpand(paned, TRUE);
       gtk_box_pack_start(GTK_BOX(chat_box), paned, TRUE, TRUE, 0);
       /* Both children must be shrinkable: otherwise the chat view's preferred width clamps the handle and prevents the roster from expanding again. */
       gtk_paned_pack1(GTK_PANED(paned), scrolled, TRUE, TRUE);
