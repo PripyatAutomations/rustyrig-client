@@ -210,6 +210,13 @@ defconfig_t defcfg[] = {
    {"ui.gtk.theme.dark", NULL, "Chosen dark theme"},
 #endif // _WIN32
    {"theme", "Stock", "Selected named theme (Stock uses built-in defaults)"},
+#if defined(_WIN32)
+   {"theme.font.ui", "Segoe UI 11", "Application controls and menu font", DEFCONFIG_STRING, NULL},
+   {"theme.font.mono", "Consolas 11", "Chat, logs, terminals and frequency readouts font", DEFCONFIG_STRING, NULL},
+#else
+   {"theme.font.ui", "Sans 11", "Application controls and menu font", DEFCONFIG_STRING, NULL},
+   {"theme.font.mono", "Monospace 11", "Chat, logs, terminals and frequency readouts font", DEFCONFIG_STRING, NULL},
+#endif
    {"theme.patchbay.label.font", "Sans Bold 11", "PatchBay label tape font (Pango face, size, Bold/Italic; overridden per label)"},
    {"theme.patchbay.label.tape", "#f1eac8", "PatchBay label tape color (#RRGGBB)"},
    {"theme.patchbay.label.ink", "#182129", "PatchBay label ink color (#RRGGBB)"},
