@@ -9,7 +9,7 @@ Unicode true
   !error "Pass /DSTAGE_DIR=<absolute Windows path to staged runtime>"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "rustyrig-win64-unsigned.exe"
+  !define OUTFILE "rustyrig-client-win64-unsigned.exe"
 !endif
 
 Name "RustyRig Client (experimental Win64)"
