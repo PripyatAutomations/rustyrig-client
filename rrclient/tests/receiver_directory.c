@@ -98,9 +98,9 @@ int main(int argc, char **argv) {
    assert(DIRECTORY_INTERVAL == 24 * 3600);
    /* Regression: json_escape returns a complete quoted JSON literal, but
     * public feed normalizers embed fragments inside their own quotes. */
-   char *escaped = directory_json_fragment("SDR \"quoted\" \\ path");
+   char *escaped = json_escape("SDR \"quoted\" \\ path");
    assert(escaped);
-   gchar *quoted_json = g_strdup_printf("{\"value\":\"%s\"}", escaped);
+   gchar *quoted_json = g_strdup_printf("{\"value\":%s}", escaped);
    dict *decoded = json2dict(quoted_json);
    assert(decoded && !strcmp(dict_get(decoded, "value", ""), "SDR \"quoted\" \\ path"));
    dict_free(decoded);
@@ -134,17 +134,17 @@ int main(int argc, char **argv) {
       "\"protocol\":\"spyserver\",\"name\":\"VHF I/Q\"},"
       "{\"url\":\"https://web.example.invalid/\",\"protocol\":\"openwebrx\","
       "\"name\":\"VHF listening\"}]";
-   GString *sdrx_catalog=sdrx_normalize(sdrx_json);
+   GString *sdrx_catalog=public_normalize(sdrx_json, "sdrx");
    assert(sdrx_catalog && strstr(sdrx_catalog->str,"\"provider\":\"sdrx\""));
    assert(strstr(sdrx_catalog->str,"\"driver\":\"spyserver\""));
    assert(strstr(sdrx_catalog->str,"\"driver\":\"openwebrx\""));
    /* Import after the legacy Kiwi count/migration checks: provider snapshots
     * intentionally coexist, so an earlier import changes their fixture size. */
-   assert(!sdrx_normalize("<html>invalid</html>"));
+   assert(!public_normalize("<html>invalid</html>", "sdrx"));
    const char *fmdx_api = "{\"dataset\":[{\"status\":1,\"url\":\"https://fm.example.invalid/\","
       "\"name\":\"FM Test\",\"city\":\"Somewhere\",\"countryName\":\"Testland\",\"tuner\":\"TEF\"},"
       "{\"status\":2,\"url\":\"https://inactive.example.invalid/\",\"name\":\"Offline\"}]}";
-   GString *fmdx_catalog = web_directory_normalize(fmdx_api, "fmdx");
+   GString *fmdx_catalog = public_normalize(fmdx_api, "fmdx");
    assert(fmdx_catalog);
    GPtrArray *fmdx_entries = parse(fmdx_catalog->str, fmdx_catalog->len);
    assert(fmdx_entries && fmdx_entries->len == 1);
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
       "\"is_online\":true,\"max_clients\":5},"
       "{\"name\":\"Offline Uber\",\"public_url\":\"https://offline-uber.example.invalid/\","
       "\"is_online\":false}]}";
-   GString *uber_catalog = web_directory_normalize(uber_api, "ubersdr");
+   GString *uber_catalog = public_normalize(uber_api, "ubersdr");
    assert(uber_catalog);
    GPtrArray *uber_entries = parse(uber_catalog->str, uber_catalog->len);
    assert(uber_entries && uber_entries->len == 2);
@@ -181,7 +181,7 @@ int main(int argc, char **argv) {
       "\"location_country\":\"Example Country\",\"grid_locator\":\"FN20\","
       "\"users\":2,\"max_users\":10},"
       "{\"name\":\"No hostname\",\"software\":\"PhantomSDR+\"}]";
-   GString *sdrlist_catalog = sdrlist_normalize(sdrlist_api);
+   GString *sdrlist_catalog = public_normalize(sdrlist_api, "sdrlist");
    assert(sdrlist_catalog);
    GPtrArray *sdrlist_entries = parse(sdrlist_catalog->str, sdrlist_catalog->len);
    assert(sdrlist_entries && sdrlist_entries->len == 1);
@@ -195,7 +195,7 @@ int main(int argc, char **argv) {
    assert(new_sdr->users == 2 && new_sdr->users_max == 10);
    g_ptr_array_unref(sdrlist_entries);
    g_string_free(sdrlist_catalog, TRUE);
-   assert(!sdrlist_normalize("{\"error\":\"denied\"}"));
+   assert(!public_normalize("{\"error\":\"denied\"}", "sdrlist"));
    puts("PASS: SDR List NovaSDR native adapter, host validation, and metadata policy");
 
    GPtrArray *list = parse(fixture, strlen(fixture));
