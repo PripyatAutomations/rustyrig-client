@@ -111,7 +111,11 @@ defconfig_t defcfg[] = {
    {"audio.capture-devices", "", "Audio Device Setup: selected microphone/synthetic endpoints for the live patchbay"},
    {"audio.playback-devices", "", "Audio Device Setup: selected PulseAudio/PipeWire speaker endpoints for the live patchbay"},
    {"audio.capture-device", "none", "Audio Device Setup: primary capture endpoint; none disables microphone capture"},
+#ifdef _WIN32
+   {"audio.playback-device", "wasapi:default", "Default Windows speaker via native WASAPI (shared mode)"},
+#else
    {"audio.playback-device", "default", "Audio Device Setup: primary playback endpoint for fwdsp/PulseAudio/PipeWire"},
+#endif
    {"audio.capture-rate", "auto", "Audio Device Setup: capture rate; auto prefers 48000, codec PCM remains 16000"},
    {"audio.playback-rate", "auto", "Audio Device Setup: playback rate; auto prefers 48000, codec PCM remains 16000"},
    {"audio.volume.rx", "30", "Default RX volume", DEFCONFIG_UINT, NULL},
