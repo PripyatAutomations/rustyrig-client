@@ -89,6 +89,27 @@ for name in Windows10 Windows10-Dark; do
 done
 # GTK can fall back to its built-in Adwaita variant on GTK3 builds
 # without an external Adwaita folder.
+# The MSYS2 UCRT64 libcurl uses an MSYS2 installation-time CA path,
+# which is absent on end-user Windows hosts. Ship the distro-maintained
+# Mozilla-trust bundle and fail the build if it cannot be located.
+ca_bundle=""
+for candidate in \
+  "$prefix/etc/ssl/certs/ca-bundle.crt" \
+  "$prefix/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem" \
+  "$prefix/etc/pki/ca-trust/extracted/openssl/ca-bundle.trust.crt"; do
+  if [[ -s "$candidate" ]] && grep -q -- 'BEGIN CERTIFICATE' "$candidate"; then
+    ca_bundle=$candidate
+    break
+  fi
+done
+[[ -n "$ca_bundle" ]] || {
+  echo "Missing native UCRT64 certificate trust bundle. Install mingw-w64-ucrt-x86_64-ca-certificates and run update-ca-trust." >&2
+  exit 1
+}
+mkdir -p "$stage/share/ca-certificates"
+cp -f -- "$ca_bundle" "$stage/share/ca-certificates/ca-bundle.crt"
+test -s "$stage/share/ca-certificates/ca-bundle.crt" || exit 1
+echo "Bundled CA certificate roots from $ca_bundle"
 # GStreamer may run its plugin scanner as an auxiliary Win64 process.
 # Bundle it alongside the plugins instead of depending on MSYS2 at runtime.
 if [[ -d "$prefix/libexec/gstreamer-1.0" ]]; then
