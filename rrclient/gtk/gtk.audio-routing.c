@@ -13988,7 +13988,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                                                         : "Input and output use the selected clock; use an explicit resampler for rate changes."),
                       0, row++, 2, 1);
    }
-   if (kind != 'N' && !mixer) {
+   if (!existing && kind != 'N' && !mixer) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'W' ? "Audio A:" : "Audio source:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), source, 1, row++, 1, 1);
       if (kind == 'W' || kind == 'M') {
@@ -13996,7 +13996,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          gtk_grid_attach(GTK_GRID(grid), second, 1, row++, 1, 1);
       }
    }
-   if (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V' || kind == 'F') {
+   if (!existing && (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V' || kind == 'F')) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'F' ? "Reduction (dB) control source:" : "Control source (optional):"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), control, 1, row++, 1, 1);
    }
@@ -14038,11 +14038,20 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Limiter mode:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), limiter_mode, 1, row++, 1, 1);
    }
-   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Audio output:"), 0, row, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), output, 1, row++, 1, 1);
-   if (kind == 'T' || kind == 'D' || kind == 'E') {
-      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'E' ? "Audio output R:" : "Audio output B:"), 0, row, 1, 1);
-      gtk_grid_attach(GTK_GRID(grid), output_b, 1, row++, 1, 1);
+   /* Existing blocks are rewired exclusively on the canvas. Exposing
+    * connection pickers in Properties creates a second, competing routing
+    * editor and was silently replacing patchbay cables on every Apply. */
+   if (!existing) {
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Initial audio output:"), 0, row, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), output, 1, row++, 1, 1);
+      if (kind == 'T' || kind == 'D' || kind == 'E') {
+         gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'E' ? "Initial audio output R:" : "Initial audio output B:"), 0, row, 1, 1);
+         gtk_grid_attach(GTK_GRID(grid), output_b, 1, row++, 1, 1);
+      }
+   } else {
+      gtk_grid_attach(GTK_GRID(grid),
+         gtk_label_new("Connections are edited by wiring pins on the Routing canvas."),
+         0, row++, 2, 1);
    }
    GtkWidget *note =
       gtk_label_new(clocked ? "PCM clock is selected at creation. No implicit TX or PTT." : "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
@@ -14079,17 +14088,17 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          }
          GtkWidget *w = gtk_bin_get_child(GTK_BIN(source));
          const char *a = gtk_entry_get_text(GTK_ENTRY(w));
-         if (kind != 'N' && !mixer) {
+         if (!existing && kind != 'N' && !mixer) {
             rr_audio_utility_request_t req = {.action = 'I', .slot = slot};
             g_strlcpy(req.source, a, sizeof(req.source));
             rr_audio_utility_request(&req);
          }
-         if (kind == 'W') {
+         if (!existing && kind == 'W') {
             rr_audio_utility_request_t req = {.action = 'J', .slot = slot};
             g_strlcpy(req.source, gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(second)))), sizeof(req.source));
             rr_audio_utility_request(&req);
          }
-         if (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V') {
+         if (!existing && (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V')) {
             rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
             g_strlcpy(req.source, gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(control)))), sizeof(req.source));
             rr_audio_utility_request(&req);
@@ -14137,11 +14146,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             g_strlcpy(req.property, "mode", sizeof(req.property));
             rr_audio_utility_request(&req);
          }
-         const char *route = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output));
-         rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'O', .slot = slot, .route = route && *route ? *route : 'M'});
-         if (kind == 'T' || kind == 'D' || kind == 'E') {
-            const char *b = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output_b));
-            rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'Q', .slot = slot, .route = b && *b ? *b : 'M'});
+         if (!existing) {
+            const char *route = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output));
+            rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'O', .slot = slot, .route = route && *route ? *route : 'M'});
+            if (kind == 'T' || kind == 'D' || kind == 'E') {
+               const char *b = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output_b));
+               rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'Q', .slot = slot, .route = b && *b ? *b : 'M'});
+            }
          }
          routing_queue();
       }
