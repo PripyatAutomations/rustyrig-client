@@ -35,6 +35,7 @@ extern char session_token[HTTP_TOKEN_LEN + 1]; // Compatibility view of the sele
 /* Native keys are user+server scoped and created with owner-only permissions.
  * A successful enrollment ACK is stored separately from the private key so a
  * failed first enrollment can still fall back to the bootstrap password. */
+#ifndef _WIN32
 static char *ws_identity_path(const char *user, bool enrolled) {
    if (!user || !*user || !server_name || !*server_name) return NULL;
    char *identity = g_strdup_printf("%s\n%s", server_name, user);
@@ -194,6 +195,14 @@ static void ws_mark_identity_enrolled(const char *user, const char *key_id) {
    rr_crypto_key_free(key);
 }
 
+#else
+/* The Win64 client retains password login until secure native key storage is available. */
+static bool ws_identity_enrolled(const char *user) { (void)user; return false; }
+static bool ws_send_key_proof(rrconn_t *c, const char *u, const char *n) { (void)c; (void)u; (void)n; return false; }
+static bool ws_enroll_native_identity(rrconn_t *c, const char *u) { (void)c; (void)u; return false; }
+static void ws_mark_identity_enrolled(const char *u, const char *k) { (void)u; (void)k; }
+#endif
+
 bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
    bool rv = true;
 
@@ -225,6 +234,16 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
    /* Password changes are acknowledged explicitly by the server. Never store the new password until the success reply is received. */
    if (cmd && !strcasecmp(cmd, "password-changed")) {
       event_emit_dict("client.password-change.accepted", cptr, d);
+      if (cptr->authenticated && cptr->chatname[0])
+         ws_enroll_native_identity(cptr, cptr->chatname);
+      goto cleanup;
+   }
+   if (cmd && !strcasecmp(cmd, "key-enrolled")) {
+      ws_mark_identity_enrolled(dict_get(d, "auth.user", ""), dict_get(d, "auth.key-id", ""));
+      goto cleanup;
+   }
+   if (cmd && !strcasecmp(cmd, "key-enrollment-failed")) {
+      Log(LOG_WARN, "auth.ws", "Server refused device key enrollment");
       goto cleanup;
    }
 
@@ -254,7 +273,11 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
       const char *login_pass = cptr->server ? cptr->server->pass : get_server_property(server_name, "server.pass");
       Log(LOG_AUDIT, "auth.ws", "Got login challenge from server %s", server_name);
 
-      if (strcmp(dict_get(d, "auth.method", ""), "tls-password-v1") || !ws_send_passwd(cptr, user, login_pass, nonce)) {
+      const char *method = dict_get(d, "auth.method", "");
+      bool sent = !strcmp(method, "ed25519-v1")
+                  ? ws_send_key_proof(cptr, user, nonce)
+                  : !strcmp(method, "tls-password-v1") && ws_send_passwd(cptr, user, login_pass, nonce);
+      if (!sent) {
          Log(LOG_WARN, "auth.ws", "Server authentication method is unsupported or TLS is unverified");
          event_emit_dict("auth.error", cptr, d);
          rv = false;
@@ -268,6 +291,8 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
 
       if (dict_get_bool(d, "auth.password-change-required", false)) {
          event_emit_dict("client.password-change.required", cptr, d);
+      } else {
+         ws_enroll_native_identity(cptr, user);
       }
    }
 
@@ -289,7 +314,7 @@ bool ws_send_login(rrconn_t *cptr, const char *login_user) {
       return false;
    }
    dict_add(auth_msg, "msg.type", "auth");
-   dict_add(auth_msg, "auth.cmd", "login");
+   dict_add(auth_msg, "auth.cmd", ws_identity_enrolled(login_user) ? "key-login" : "login");
    dict_add(auth_msg, "auth.user", login_user);
    bool sent = ws_send_dict(NULL, cptr, auth_msg, WEBSOCKET_OP_TEXT);
    dict_free(auth_msg);
