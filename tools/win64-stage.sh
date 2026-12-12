@@ -44,6 +44,11 @@ touch "$stage/.rustyrig-win64-stage"
 cp -f "$root/bin/rrclient.exe" "$root/bin/rrclient-gtk.dll" "$stage/bin/"
 # The client is not usable without its separately built audio worker.
 cp -f "$prefix/bin/fwdsp.exe" "$prefix/bin/libfwdspmgr.dll" "$stage/bin/"
+# The native host-audio plugin is a runtime module, not linked into rrclient.
+wasapi="$prefix/lib/rustyrig/modules/audio/librustyaxe-wasapi.dll"
+[[ -f "$wasapi" ]] || { echo "Missing native WASAPI backend: $wasapi" >&2; exit 1; }
+cp -f "$wasapi" "$stage/bin/"
+
 # Copy locally built RustyRig DLLs (including librrprotocol and librustyaxe).
 shopt -s nullglob
 project_dlls=("$root"/*.dll "$root/bin"/*.dll)
