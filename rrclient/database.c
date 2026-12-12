@@ -226,6 +226,17 @@ static bool window_state_schema(void) {
    return true;
 }
 
+/* Keep the SQLite database writable and stable across upgrades. The Win64
+ * installation tree contains only templates; persistent state belongs to
+ * the current user's LOCALAPPDATA, never the executable directory. */
+static gchar *rrclient_db_directory(void) {
+#ifdef _WIN32
+   const char *local = g_getenv("LOCALAPPDATA");
+   if (local && *local) return g_build_filename(local, "RustyRig", "state", NULL);
+#endif
+   return g_build_filename(g_get_user_state_dir(), "rustyrig", NULL);
+}
+
 /* Standalone maintenance action. Run before rrclient_database_init() and before opening any frontend. This intentionally does not touch certificates, user
  * configuration files, receiver caches, or other application state. */
 int rrclient_database_reset(void) {
@@ -235,7 +246,7 @@ int rrclient_database_reset(void) {
       return EXIT_FAILURE;
    }
 
-   gchar *dir = g_build_filename(g_get_user_state_dir(), "rustyrig", NULL);
+   gchar *dir = rrclient_db_directory();
    gchar *path = g_build_filename(dir, "client.db", NULL);
    g_free(dir);
 
@@ -385,7 +396,7 @@ bool rrclient_database_init(void) {
    if (client_db) {
       return true;
    }
-   gchar *dir = g_build_filename(g_get_user_state_dir(), "rustyrig", NULL);
+   gchar *dir = rrclient_db_directory();
    gchar *path = g_build_filename(dir, "client.db", NULL);
    startup_db_existed = g_file_test(path, G_FILE_TEST_EXISTS);
    bool ok = g_mkdir_with_parents(dir, 0700) == 0;
