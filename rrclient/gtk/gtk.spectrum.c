@@ -1476,7 +1476,7 @@ static void rf_vfo_changed(GtkComboBox *combo, gpointer data) {
       rr_local_bridge_ui_state_t state = {0};
 
       if (rf_selected_state(p, &state)) {
-         p->zoom = state.min_zoom + (state.max_zoom - state.min_zoom) / 2;
+         p->zoom = state.min_zoom;
          p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
       }
    }
@@ -2009,8 +2009,8 @@ static void rf_caps_changed(const char *event, const void *data, size_t len, rrc
    }
 
    if (available && !p->zoom_initialized) {
-      /* The bridge may already be running at its own default zoom (Kiwi: 6). Establish a shared starting point before accepting wheel events. */
-      p->zoom = min_zoom + (max_zoom - min_zoom) / 2;
+      /* Initialize native RF views at the widest zoom supported by their receiver. */
+      p->zoom = min_zoom;
       p->zoom_fraction = 0;
       p->pan_hz = 0;
       p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
