@@ -542,18 +542,6 @@ void rr_gtk_appearance_apply(void) {
    else
       gtk_settings_reset_property(settings, "gtk-theme-name");
 }
-static void main_appearance_clicked(GtkButton *button, gpointer unused) {
-   (void)unused;
-   const char *mode = main_appearance_mode();
-   const char *next = !strcmp(mode, "dark") ? "light" : !strcmp(mode, "light") ? "system" : "dark";
-   if (!cfg_set_value("ui.gtk.appearance", next)) return;
-   rrclient_config_mark_dirty();
-   rr_gtk_appearance_apply();
-   if (rrclient_config_save()) rrclient_config_clear_dirty();
-   gtk_button_set_label(button, !strcmp(next, "dark") ? "Appearance: Dark  →  Light" :
-                              !strcmp(next, "light") ? "Appearance: Light  →  System" :
-                              "Appearance: System  →  Dark");
-}
 static void main_panels_popup(GtkButton *button, gpointer unused) {
    (void)unused;
    static const char *groups[] = {"Radio & Audio", "Scripting", "Connections", "Resources", "Window Tools", "Other Panels"};
@@ -586,18 +574,6 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    rr_floating_panel_foreach(main_panel_collect, panels);
    g_ptr_array_sort(panels, main_panel_compare);
    GtkWidget *menu = gtk_menu_new();
-   const char *appearance = main_appearance_mode();
-   GtkWidget *appearance_row = gtk_menu_item_new();
-   GtkWidget *appearance_button = gtk_button_new_with_label(
-      !strcmp(appearance, "dark") ? "Appearance: Dark  →  Light" :
-      !strcmp(appearance, "light") ? "Appearance: Light  →  System" :
-      "Appearance: System  →  Dark");
-   gtk_button_set_relief(GTK_BUTTON(appearance_button), GTK_RELIEF_NONE);
-   gtk_widget_set_tooltip_text(appearance_button, "Cycle Dark → Light → System, without closing this menu");
-   gtk_container_add(GTK_CONTAINER(appearance_row), appearance_button);
-   g_signal_connect(appearance_button, "clicked", G_CALLBACK(main_appearance_clicked), NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), appearance_row);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    GtkWidget *sections[G_N_ELEMENTS(groups)];
    for (guint group = 0; group < G_N_ELEMENTS(groups); group++) {
       GtkWidget *item = gtk_menu_item_new_with_label(groups[group]);
