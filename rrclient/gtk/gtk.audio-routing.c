@@ -7009,44 +7009,19 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
 static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    unsigned slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "modem-slot"));
-
-   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX) {
+   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX)
       return;
-   }
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dialog =
-      gtk_dialog_new_with_buttons("Modem Properties", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel",
-                                  GTK_RESPONSE_CANCEL, "_Apply", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-   gtk_container_set_border_width(GTK_CONTAINER(box), 16);
-   gchar *title = g_strdup_printf("Modem %u", slot);
-   GtkWidget *name = gtk_label_new(title);
-   g_free(title);
-   gtk_label_set_xalign(GTK_LABEL(name), 0);
-   GtkWidget *tx = gtk_check_button_new_with_label("Enable TX routing");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tx), routing_modem_tx_enabled[slot]);
-   gboolean supported = rr_modem_has_cap(routing_modem_engine[slot], RR_MODEM_CAP_TX_AUDIO);
-   gtk_widget_set_sensitive(tx, supported);
-   gtk_widget_set_tooltip_text(tx, supported ? "Requires wired TX audio/PTT and transmit privileges" : "This worker is RX-only");
-   gtk_widget_set_size_request(tx, 220, 44);
-   GtkWidget *info = gtk_label_new("Disabling TX removes TX/PTT routes. A PSK/Olivia text send "
-                                   "requests PTT via its red pin, waits for confirmation, "
-                                   "then transmits encoded audio and releases PTT.");
-   gtk_label_set_line_wrap(GTK_LABEL(info), TRUE);
-   gtk_label_set_xalign(GTK_LABEL(info), 0);
-   gtk_box_pack_start(GTK_BOX(box), name, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(box), tx, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(box), info, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(area), box, TRUE, TRUE, 0);
-   gtk_widget_show_all(dialog);
-
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-      rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_SET_TX_ENABLED, .slot = slot};
-      req.tx_enabled = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tx));
-      rr_local_modem_request(&req);
-      routing_queue();
-   }
+   GtkWidget *dialog = gtk_message_dialog_new(
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
+      "Modem %u — %s", slot, routing_modem_engine[slot][0] ? routing_modem_engine[slot] : "Unknown");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+      "TX capability: %s. Configure transmit capability when creating the modem. "
+      "Use the Routing canvas to connect, disconnect or disable the PCM and PTT pins.",
+      routing_modem_tx_enabled[slot] ? "enabled" : "disabled");
+   gtk_dialog_run(GTK_DIALOG(dialog));
    gtk_widget_destroy(dialog);
 }
 
@@ -13988,7 +13963,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                                                         : "Input and output use the selected clock; use an explicit resampler for rate changes."),
                       0, row++, 2, 1);
    }
-   if (kind != 'N' && !mixer) {
+   if (!existing && kind != 'N' && !mixer) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'W' ? "Audio A:" : "Audio source:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), source, 1, row++, 1, 1);
       if (kind == 'W' || kind == 'M') {
@@ -13996,7 +13971,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          gtk_grid_attach(GTK_GRID(grid), second, 1, row++, 1, 1);
       }
    }
-   if (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V' || kind == 'F') {
+   if (!existing && (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V' || kind == 'F')) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'F' ? "Reduction (dB) control source:" : "Control source (optional):"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), control, 1, row++, 1, 1);
    }
@@ -14038,11 +14013,20 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Limiter mode:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), limiter_mode, 1, row++, 1, 1);
    }
-   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Audio output:"), 0, row, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), output, 1, row++, 1, 1);
-   if (kind == 'T' || kind == 'D' || kind == 'E') {
-      gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'E' ? "Audio output R:" : "Audio output B:"), 0, row, 1, 1);
-      gtk_grid_attach(GTK_GRID(grid), output_b, 1, row++, 1, 1);
+   /* Existing blocks are rewired exclusively on the canvas. Exposing
+    * connection pickers in Properties creates a second, competing routing
+    * editor and was silently replacing patchbay cables on every Apply. */
+   if (!existing) {
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Initial audio output:"), 0, row, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), output, 1, row++, 1, 1);
+      if (kind == 'T' || kind == 'D' || kind == 'E') {
+         gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'E' ? "Initial audio output R:" : "Initial audio output B:"), 0, row, 1, 1);
+         gtk_grid_attach(GTK_GRID(grid), output_b, 1, row++, 1, 1);
+      }
+   } else {
+      gtk_grid_attach(GTK_GRID(grid),
+         gtk_label_new("Connections are edited by wiring pins on the Routing canvas."),
+         0, row++, 2, 1);
    }
    GtkWidget *note =
       gtk_label_new(clocked ? "PCM clock is selected at creation. No implicit TX or PTT." : "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
@@ -14079,17 +14063,17 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          }
          GtkWidget *w = gtk_bin_get_child(GTK_BIN(source));
          const char *a = gtk_entry_get_text(GTK_ENTRY(w));
-         if (kind != 'N' && !mixer) {
+         if (!existing && kind != 'N' && !mixer) {
             rr_audio_utility_request_t req = {.action = 'I', .slot = slot};
             g_strlcpy(req.source, a, sizeof(req.source));
             rr_audio_utility_request(&req);
          }
-         if (kind == 'W') {
+         if (!existing && kind == 'W') {
             rr_audio_utility_request_t req = {.action = 'J', .slot = slot};
             g_strlcpy(req.source, gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(second)))), sizeof(req.source));
             rr_audio_utility_request(&req);
          }
-         if (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V') {
+         if (!existing && (kind == 'W' || kind == 'D' || kind == 'S' || kind == 'N' || kind == 'C' || kind == 'V')) {
             rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
             g_strlcpy(req.source, gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(control)))), sizeof(req.source));
             rr_audio_utility_request(&req);
@@ -14137,11 +14121,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             g_strlcpy(req.property, "mode", sizeof(req.property));
             rr_audio_utility_request(&req);
          }
-         const char *route = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output));
-         rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'O', .slot = slot, .route = route && *route ? *route : 'M'});
-         if (kind == 'T' || kind == 'D' || kind == 'E') {
-            const char *b = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output_b));
-            rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'Q', .slot = slot, .route = b && *b ? *b : 'M'});
+         if (!existing) {
+            const char *route = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output));
+            rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'O', .slot = slot, .route = route && *route ? *route : 'M'});
+            if (kind == 'T' || kind == 'D' || kind == 'E') {
+               const char *b = gtk_combo_box_get_active_id(GTK_COMBO_BOX(output_b));
+               rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'Q', .slot = slot, .route = b && *b ? *b : 'M'});
+            }
          }
          routing_queue();
       }

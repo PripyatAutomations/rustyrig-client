@@ -1432,8 +1432,19 @@ bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t fra
       audio_lv2_feed(id, interleaved, frames * sizeof(int16_t));
    }
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
-
-   return engine && rr_audio_engine_push_pcm(engine, id, interleaved, frames);
+   if (!engine)
+      return false;
+   /* A graph source is accepted even when it has no direct connection to
+    * the legacy speaker mix. Modem, LV2, utility, vrig and secondary-sink
+    * pins were fed above; a muted primary output is not dropped PCM.
+    * Keep reporting genuine push failures when a live speaker route exists. */
+   bool accepted = rr_audio_engine_push_pcm(engine, id, interleaved, frames);
+   if (!accepted) {
+      rr_audio_stream_status_t status = {0};
+      if (rr_audio_engine_stream_status(engine, id, &status) && status.route == 'M')
+         return true;
+   }
+   return accepted;
 }
 
 bool audio_local_rx_push(const char *id, const int16_t *pcm, size_t frames) {
