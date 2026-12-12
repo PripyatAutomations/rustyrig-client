@@ -49,6 +49,20 @@ wasapi="$prefix/lib/rustyrig/modules/audio/librustyaxe-wasapi.dll"
 [[ -f "$wasapi" ]] || { echo "Missing native WASAPI backend: $wasapi" >&2; exit 1; }
 cp -f "$wasapi" "$stage/bin/"
 
+# Network SDR bridge host and drivers are separate binaries.
+# Never bundle USB RTL-SDR/rrsdr into the Windows client.
+bridge_root="$root/../rustyrig-rrbridge/bin"
+if [[ -f "$bridge_root/rrbridge.exe" ]]; then
+  cp -f "$bridge_root/rrbridge.exe" "$stage/bin/"
+  shopt -s nullglob
+  for module in "$bridge_root"/rrbridge-*.dll; do
+    cp -f "$module" "$stage/bin/"
+  done
+  shopt -u nullglob
+  [[ -f "$stage/bin/rrbridge-kiwi.dll" ]] || {
+    echo "Network rrbridge host built without the KiwiSDR module" >&2; exit 1;
+  }
+fi
 # Copy locally built RustyRig DLLs (including librrprotocol and librustyaxe).
 shopt -s nullglob
 project_dlls=("$root"/*.dll "$root/bin"/*.dll)
