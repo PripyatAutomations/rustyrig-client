@@ -39,18 +39,18 @@ void rrclient_windows_gui_startup(void) {
    char *path = malloc(plen);
    if (path) {
       snprintf(path, plen, "%s;%s", bin, original_path ? original_path : "");
-      SetEnvironmentVariableA("PATH", path);
+      _putenv_s("PATH", path);
       free(path);
    }
    size_t rootlen = strlen(exe);
    char *value = malloc(rootlen + 128);
    if (value) {
       snprintf(value, rootlen + 128, "%s\\lib\\gstreamer-1.0", exe);
-      SetEnvironmentVariableA("GST_PLUGIN_SYSTEM_PATH_1_0", value);
+      _putenv_s("GST_PLUGIN_SYSTEM_PATH_1_0", value);
       snprintf(value, rootlen + 128, "%s\\libexec\\gstreamer-1.0\\gst-plugin-scanner.exe", exe);
-      SetEnvironmentVariableA("GST_PLUGIN_SCANNER", value);
+      _putenv_s("GST_PLUGIN_SCANNER", value);
       snprintf(value, rootlen + 128, "%s\\share\\glib-2.0\\schemas", exe);
-      SetEnvironmentVariableA("GSETTINGS_SCHEMA_DIR", value);
+      _putenv_s("GSETTINGS_SCHEMA_DIR", value);
       free(value);
    }
    free(bin);
