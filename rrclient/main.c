@@ -3019,6 +3019,8 @@ static void rrclient_winsock_cleanup(void) {
 
 int main(int argc, char *argv[]) {
 #ifdef _WIN32
+   extern void rrclient_windows_gui_startup(void);
+   rrclient_windows_gui_startup();
    WSADATA winsock_data;
    if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0) {
       fprintf(stderr, "Unable to initialize Windows Winsock2\n");
