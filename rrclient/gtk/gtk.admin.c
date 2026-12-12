@@ -1364,6 +1364,19 @@ static void admin_action(GtkButton *button, gpointer data) {
                }
             }
 
+            if (changed && dict_get_type(fields, "password_login_enabled") != VAL_END &&
+                !strcmp(dict_get(fields, "password_login_enabled", ""), "1") &&
+                g_strcmp0(original[10], "1")) {
+               GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
+                  GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+                  "Enable password login for %s?", name);
+               gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
+                  "This reopens password authentication. Prefer a verified device key and enable passwords only for recovery.");
+               gboolean consent = gtk_dialog_run(GTK_DIALOG(warning)) == GTK_RESPONSE_OK;
+               gtk_widget_destroy(warning);
+               if (consent) dict_add(fields, "password_login_confirm", "ENABLE PASSWORD LOGIN");
+               else changed = false;
+            }
             char *json = dict2json(fields);
 
             if (!changed) {
