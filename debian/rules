@@ -5,7 +5,9 @@ export DH_VERBOSE = 1
 .DEFAULT_GOAL := binary
 PROFILE ?= rrclient
 DEB_TRANSPORT_FLAGS := USE_MONGOOSE=false
-USE_RTLSDR ?= $(if $(filter pkg.rustyrig.no-rtlsdr,$(DEB_BUILD_PROFILES)),false,true)
+# USB acquisition now lives in rustyrig-rrbridge-rtlsdr. The core
+# client/server speak to its subprocess over IPC and need no hardware SDK.
+USE_RTLSDR ?= false
 DEB_RTL_FLAGS := USE_RTLSDR=$(USE_RTLSDR)
 DEB_WITH_GTK := $(if $(filter pkg.rustyrig.no-gtk,$(DEB_BUILD_PROFILES)),false,true)
 DEB_GTK_PACKAGES := $(if $(filter false,$(DEB_WITH_GTK)),-Nrustyrig-client-gtk -Ngmatrix,)
