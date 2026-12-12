@@ -66,6 +66,29 @@ for dir in glib-2.0/schemas icons/hicolor icons/Adwaita themes; do
     cp -a "$prefix/share/$dir/." "$stage/share/$dir/"
   fi
 done
+# Include the project-bundled GTK3 Windows themes. MSYS2 does not ship
+# these, so copying only $prefix/share/themes leaves the theme toggle inert.
+# GTK3 always looks for share/themes/NAME/gtk-3.0/gtk.css.
+for name in Windows10 Windows10-Dark; do
+  source_theme="$root/rrclient/win32/share/themes/$name"
+  dest_theme="$stage/share/themes/$name"
+  [[ -d "$source_theme" ]] || { echo "Missing bundled GTK theme: $source_theme" >&2; exit 1; }
+  mkdir -p "$dest_theme"
+  if [[ -d "$source_theme/gtk-3.0" ]]; then
+    cp -a "$source_theme/gtk-3.0" "$dest_theme/"
+  elif [[ -d "$source_theme/gtk-3.20" ]]; then
+    # The light theme's upstream GTK 3.20 assets must be installed under
+    # gtk-3.0; the 3.20 folder is an upstream source-layout convention.
+    cp -a "$source_theme/gtk-3.20" "$dest_theme/gtk-3.0"
+  fi
+  [[ -s "$dest_theme/gtk-3.0/gtk.css" ]] || {
+    echo "Theme $name lacks gtk-3.0/gtk.css; refusing broken installer" >&2
+    exit 1
+  }
+  echo "Bundled GTK3 theme $name ($dest_theme/gtk-3.0/gtk.css)"
+done
+# GTK can fall back to its built-in Adwaita variant on GTK3 builds
+# without an external Adwaita folder.
 # GStreamer may run its plugin scanner as an auxiliary Win64 process.
 # Bundle it alongside the plugins instead of depending on MSYS2 at runtime.
 if [[ -d "$prefix/libexec/gstreamer-1.0" ]]; then
