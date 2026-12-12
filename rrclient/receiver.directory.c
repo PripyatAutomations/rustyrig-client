@@ -1495,8 +1495,8 @@ bool receiver_directory_learn(const char *endpoint, dict *fields) {
    bool ok = sqlite3_exec(cache_db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK;
    sqlite3_stmt *statement = NULL;
    char *escaped = json_escape(url);
-   char *record = escaped ? (manual ? g_strdup_printf("{\"url\":\"%s\",\"name\":\"Manual SDR\",\"driver\":\"%s\",\"ext_api\":1}", escaped, driver)
-                                    : g_strdup_printf("{\"url\":\"%s\",\"driver\":\"%s\"}", escaped, driver))
+   char *record = escaped ? (manual ? g_strdup_printf("{\"url\":%s,\"name\":\"Manual SDR\",\"driver\":\"%s\",\"ext_api\":1}", escaped, driver)
+                                    : g_strdup_printf("{\"url\":%s,\"driver\":\"%s\"}", escaped, driver))
                           : NULL;
    free(escaped);
 
