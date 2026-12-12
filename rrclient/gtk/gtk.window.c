@@ -1805,6 +1805,7 @@ bool gui_init(void) {
    }
 
    if (config_tab) {
+      gtk_style_context_add_class(gtk_widget_get_style_context(config_tab), "rr-config-compact");
       g_object_set_data(G_OBJECT(config_tab), "rr-tab-hidden", GINT_TO_POINTER(1));
       g_object_set_data(G_OBJECT(config_tab), "rr-main-zoom", GINT_TO_POINTER(1));
       GtkWidget *label = gtk_label_new("Config");
