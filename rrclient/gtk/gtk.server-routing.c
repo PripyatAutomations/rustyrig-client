@@ -4451,6 +4451,10 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
       const char *out = !strcmp(out_id, "pulse:default") ? "default" : out_id;
       const gboolean mic_on = valid_mic && strcmp(mic, "none");
       const gboolean out_on = valid_out && strcmp(out, "none");
+      const char *initial_target = initial_rig ? gtk_combo_box_get_active_id(GTK_COMBO_BOX(initial_rig)) : NULL;
+      const gboolean initial_wiring = !editing && !rig_card && mic_on &&
+         initial_target && strcmp(initial_target, "none");
+      const guint initial_ri = initial_wiring ? (guint)g_ascii_strtoull(initial_target, NULL, 10) : 0;
       const server_pulse_device_t *md = mic_on ? audio_card_endpoint(mic, TRUE) : NULL;
       const server_pulse_device_t *sd = out_on ? audio_card_endpoint(out, FALSE) : NULL;
       gboolean same_backend = TRUE;
@@ -4491,13 +4495,13 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
                                                                  : "Capture and playback must belong to the same physical card/backend.");
       } else if (out_on && !old_sink && audio_document->sink_count >= RR_AUDIO_ROUTE_MAX_SINKS) {
          gtk_label_set_text(GTK_LABEL(inventory_note), "Maximum speaker endpoints reached.");
-      } else if (rig_card &&
+      } else if ((rig_card || initial_wiring) &&
                  ((mic_on && audio_document->capture_edge_count +
                     (unsigned)g_ascii_strtoull(gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels)), NULL, 10) > RR_AUDIO_ROUTE_MAX_CAPTURE_EDGES) ||
-                  (out_on && audio_document->sink_edge_count + 2u > RR_AUDIO_ROUTE_MAX_SINK_EDGES))) {
+                  (rig_card && out_on && audio_document->sink_edge_count + 2u > RR_AUDIO_ROUTE_MAX_SINK_EDGES))) {
          gtk_label_set_text(GTK_LABEL(inventory_note), "Not enough free PCM cable slots for this rig.");
       } else {
-         rr_audio_route_document_t *backup = rig_card ? g_new(rr_audio_route_document_t, 1) : NULL;
+         rr_audio_route_document_t *backup = (rig_card || initial_wiring) ? g_new(rr_audio_route_document_t, 1) : NULL;
          if (backup) {
             *backup = *audio_document;
          }
@@ -4582,16 +4586,23 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
          }
          if (!editing) {
             audio_new_card_place(index);
-            if (initial_rig && mic_on && audio_rigs) {
-               const char *chosen = gtk_combo_box_get_active_id(GTK_COMBO_BOX(initial_rig));
-               if (chosen && strcmp(chosen, "none")) {
-                  guint ri = (guint)g_ascii_strtoull(chosen, NULL, 10);
-                  if (ri < audio_rigs->len) {
-                     (void)audio_physical_capture_link(index, 0, ri, 0, TRUE);
-                     if (card->channels > 1)
-                        (void)audio_physical_capture_link(index, 1, ri, 1, TRUE);
-                  }
+            if (initial_wiring) {
+               gboolean ok = audio_rigs && initial_ri < audio_rigs->len &&
+                             audio_physical_capture_link(index, 0, initial_ri, 0, TRUE);
+               if (ok && card->channels > 1)
+                  ok = audio_physical_capture_link(index, 1, initial_ri, 1, TRUE);
+               if (!ok) {
+                  /* Creation and its optional wiring form one transaction.
+                   * Do not leave a half-wired capture or orphan card. */
+                  *audio_document = *backup;
+                  audio_dirty = was_dirty;
+                  g_free(backup);
+                  gtk_widget_queue_draw(audio_canvas);
+                  gtk_label_set_text(GTK_LABEL(inventory_note),
+                     "Unable to connect the selected RX target; no changes staged.");
+                  continue;
                }
+               g_free(backup);
             }
          }
          audio_dirty = TRUE;
