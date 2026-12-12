@@ -877,7 +877,16 @@ static void room_browser_status(RoomBrowser *rb, const char *message) {
 static const char *room_browser_route(const char *owner, const char *transport) {
    const char *direct = room_owner_profile(owner);
    if (direct) return direct;
-   return owner && g_uuid_string_is_valid(owner) && room_server_online(transport) ? transport : NULL;
+   if (!owner || !g_uuid_string_is_valid(owner)) return NULL;
+   if (room_server_online(transport)) return transport;
+   /* A signed catalog entry may have been discovered through a different
+    * connected rrserver. Any authenticated hop may route to its owner UUID;
+    * the relay and destination enforce reachability and authorization. */
+   for (unsigned i = 0;; ++i) {
+      const char *profile = rrclient_connection_iter(i);
+      if (!profile) return NULL;
+      if (room_server_online(profile)) return profile;
+   }
 }
 static gboolean room_browser_send(RoomBrowser *rb, const char *profile, const char *owner,
                                   const char *command, const char *tail, const char *target) {
@@ -1084,11 +1093,12 @@ static void room_browser_refresh(GtkButton *button, gpointer data) {
         valid = gtk_tree_model_iter_next(model, &iter)) {
       gchar *owner = NULL, *profile = NULL;
       gtk_tree_model_get(model, &iter, RB_OWNER, &owner, RB_PROFILE, &profile, -1);
+      const char *route = room_browser_route(owner, profile);
       if (owner && g_uuid_string_is_valid(owner) &&
-          !room_owner_profile(owner) && room_server_online(profile) &&
+          !room_owner_profile(owner) && route &&
           !g_hash_table_contains(queried, owner)) {
          g_hash_table_add(queried, g_strdup(owner));
-         room_browser_send(rb, profile, owner, "room-browser-list", "", NULL);
+         room_browser_send(rb, route, owner, "room-browser-list", "", NULL);
       }
       g_free(owner);
       g_free(profile);
