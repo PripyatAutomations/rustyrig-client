@@ -31,7 +31,8 @@ Section "RustyRig Client" SEC_MAIN
   File /r "${STAGE_DIR}\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\RustyRig"
-  CreateShortCut "$SMPROGRAMS\RustyRig\RustyRig Client.lnk" "$INSTDIR\RustyRig.cmd" "" "$INSTDIR\bin\rrclient.exe" 0 SW_SHOWNORMAL "" "Start RustyRig Client"
+  CreateShortCut "$SMPROGRAMS\RustyRig\RustyRig Client.lnk" "$INSTDIR\RustyRig.cmd" "" "$INSTDIR\bin\rrclient.exe" 0 SW_HIDE "" "Start RustyRig Client"
+  CreateShortCut "$SMPROGRAMS\RustyRig\RustyRig Debug Console.lnk" "$INSTDIR\RustyRig-Debug.cmd" "" "$INSTDIR\bin\rrclient.exe" 0 SW_SHOWNORMAL "" "Start RustyRig with a diagnostic console"
   CreateShortCut "$SMPROGRAMS\RustyRig\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
 
   ; First-run configuration only: never overwrite an existing profile.
@@ -48,6 +49,7 @@ SectionEnd
 
 Section "Uninstall"
   Delete "$SMPROGRAMS\RustyRig\RustyRig Client.lnk"
+  Delete "$SMPROGRAMS\RustyRig\RustyRig Debug Console.lnk"
   Delete "$SMPROGRAMS\RustyRig\Uninstall.lnk"
   RMDir "$SMPROGRAMS\RustyRig"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\RustyRigClient"
