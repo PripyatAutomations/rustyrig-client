@@ -127,7 +127,7 @@ static bool ws_send_key_proof(rrconn_t *cptr, const char *user, const char *nonc
    unsigned char public_key[32], signature[64];
    bool ok = key && rr_crypto_ed25519_public_bytes(key, public_key);
    char *id = ok ? ws_identity_key_id(public_key) : NULL;
-   char *payload = id ? g_strdup_printf("rustyrig-key-login-v1\\n%s\\n%s\\n%s", user, nonce, cptr->token) : NULL;
+   char *payload = id ? g_strdup_printf("rustyrig-key-login-v1\n%s\n%s\n%s", user, nonce, cptr->token) : NULL;
    ok = payload && rr_crypto_ed25519_sign(key, payload, strlen(payload), signature);
    char *encoded = ok ? g_base64_encode(signature, sizeof(signature)) : NULL;
    dict *msg = encoded ? dict_new() : NULL;
@@ -151,7 +151,7 @@ static bool ws_send_key_proof(rrconn_t *cptr, const char *user, const char *nonc
 }
 
 static bool ws_enroll_native_identity(rrconn_t *cptr, const char *user) {
-   if (!cptr || !cptr->authenticated || !user || ws_identity_enrolled(user) ||
+   if (!cptr || !cptr->authenticated || !user || !strcasecmp(user, "guest") || ws_identity_enrolled(user) ||
        !cptr->native_transport ||
        !(rr_transport_capabilities(cptr->native_transport) & RR_TRANSPORT_TLS_AUTHENTICATED))
       return false;
@@ -160,7 +160,7 @@ static bool ws_enroll_native_identity(rrconn_t *cptr, const char *user) {
    bool ok = key && rr_crypto_ed25519_public_bytes(key, public_key);
    char *id = ok ? ws_identity_key_id(public_key) : NULL;
    char *b64 = ok ? g_base64_encode(public_key, sizeof(public_key)) : NULL;
-   char *payload = b64 ? g_strdup_printf("rustyrig-enroll-key-v1\\n%s\\n%s\\n%s", user, cptr->token, b64) : NULL;
+   char *payload = b64 ? g_strdup_printf("rustyrig-enroll-key-v1\n%s\n%s\n%s", user, cptr->token, b64) : NULL;
    ok = payload && rr_crypto_ed25519_sign(key, payload, strlen(payload), signature);
    char *sig = ok ? g_base64_encode(signature, sizeof(signature)) : NULL;
    dict *msg = sig ? dict_new() : NULL;
@@ -181,18 +181,51 @@ static bool ws_enroll_native_identity(rrconn_t *cptr, const char *user) {
    return ok;
 }
 
-static void ws_mark_identity_enrolled(const char *user, const char *key_id) {
+static bool ws_mark_identity_enrolled(const char *user, const char *key_id) {
    rr_crypto_key_t *key = ws_local_identity(user, false);
    unsigned char public_key[32];
    bool valid = key && rr_crypto_ed25519_public_bytes(key, public_key);
    char *expected = valid ? ws_identity_key_id(public_key) : NULL;
    char *path = expected && key_id && !strcmp(key_id, expected) ? ws_identity_path(user, true) : NULL;
-   if (path) {
+   bool written = path && ws_ensure_private_directory(path);
+   if (written) {
       int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
       if (fd >= 0) close(fd);
+      else if (errno != EEXIST) written = false;
    }
    g_free(path); g_free(expected);
    rr_crypto_key_free(key);
+   return written;
+}
+
+
+static bool ws_confirm_native_identity(rrconn_t *cptr, const char *user) {
+   if (!cptr || !cptr->authenticated || !user || !ws_identity_enrolled(user) ||
+       !cptr->native_transport ||
+       !(rr_transport_capabilities(cptr->native_transport) & RR_TRANSPORT_TLS_AUTHENTICATED))
+      return false;
+   rr_crypto_key_t *key = ws_local_identity(user, false);
+   unsigned char public_key[32], signature[64];
+   bool ok = key && rr_crypto_ed25519_public_bytes(key, public_key);
+   char *id = ok ? ws_identity_key_id(public_key) : NULL;
+   char *payload = id ? g_strdup_printf("rustyrig-confirm-key-v1\n%s\n%s", user, cptr->token) : NULL;
+   ok = payload && rr_crypto_ed25519_sign(key, payload, strlen(payload), signature);
+   char *sig = ok ? g_base64_encode(signature, sizeof(signature)) : NULL;
+   dict *msg = sig ? dict_new() : NULL;
+   if (msg) {
+      dict_add(msg, "msg.type", "auth");
+      dict_add(msg, "auth.cmd", "confirm-key");
+      dict_add(msg, "auth.user", user);
+      dict_add(msg, "auth.token", cptr->token);
+      dict_add(msg, "auth.key-id", id);
+      dict_add(msg, "auth.signature", sig);
+      ok = ws_send_dict(NULL, cptr, msg, WEBSOCKET_OP_TEXT);
+      dict_free(msg);
+   } else ok = false;
+   explicit_bzero(signature, sizeof(signature));
+   g_free(sig); g_free(payload); g_free(id);
+   rr_crypto_key_free(key);
+   return ok;
 }
 
 #else
@@ -200,7 +233,8 @@ static void ws_mark_identity_enrolled(const char *user, const char *key_id) {
 static bool ws_identity_enrolled(const char *user) { (void)user; return false; }
 static bool ws_send_key_proof(rrconn_t *c, const char *u, const char *n) { (void)c; (void)u; (void)n; return false; }
 static bool ws_enroll_native_identity(rrconn_t *c, const char *u) { (void)c; (void)u; return false; }
-static void ws_mark_identity_enrolled(const char *u, const char *k) { (void)u; (void)k; }
+static bool ws_mark_identity_enrolled(const char *u, const char *k) { (void)u; (void)k; return false; }
+static bool ws_confirm_native_identity(rrconn_t *c, const char *u) { (void)c; (void)u; return false; }
 #endif
 
 bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
@@ -239,7 +273,17 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
       goto cleanup;
    }
    if (cmd && !strcasecmp(cmd, "key-enrolled")) {
-      ws_mark_identity_enrolled(dict_get(d, "auth.user", ""), dict_get(d, "auth.key-id", ""));
+      const char *enrolled_user = dict_get(d, "auth.user", "");
+      if (ws_mark_identity_enrolled(enrolled_user, dict_get(d, "auth.key-id", "")))
+         ws_confirm_native_identity(cptr, enrolled_user);
+      goto cleanup;
+   }
+   if (cmd && !strcasecmp(cmd, "key-confirmed")) {
+      Log(LOG_AUDIT, "auth.ws", "Device key confirmed and password login disabled for %s", dict_get(d, "auth.user", ""));
+      goto cleanup;
+   }
+   if (cmd && !strcasecmp(cmd, "key-confirmation-failed")) {
+      Log(LOG_WARN, "auth.ws", "Device key confirmation failed; password login remains enabled");
       goto cleanup;
    }
    if (cmd && !strcasecmp(cmd, "key-enrollment-failed")) {
