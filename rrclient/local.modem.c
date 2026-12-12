@@ -319,6 +319,13 @@ static const char *worker_path(const char *engine) {
    return NULL;
 }
 bool rr_local_modem_worker_available(const char *engine) {
+#ifdef _WIN32
+   /* The native Windows rr_dsp_worker_spawn_ports() is still a stub.
+    * Do not present an executable found on disk as a working decoder:
+    * its PCM/control transport cannot be started on this platform yet. */
+   (void)engine;
+   return false;
+#else
    if (!rr_local_modem_engine_cap(engine, RR_MODEM_CAP_RX)) {
       return false;
    }
@@ -330,6 +337,7 @@ bool rr_local_modem_worker_available(const char *engine) {
       g_free(upstream);
    }
    return worker_path(engine) != NULL;
+#endif
 }
 /* File names are discovery candidates, never shell commands. Only installed
  * executable regular files with valid bounded engine names are admitted.
@@ -421,8 +429,13 @@ static void modem_inventory_scan(const char *reason) {
          missing++;
       }
    }
+#ifdef _WIN32
+   Log(LOG_WARN, "modem", "Windows modem decoder IPC is not implemented: %u registered modes unavailable; installing worker executables alone will not enable decoding",
+       missing + installed);
+#else
    Log(LOG_INFO, "modem", "Worker scan (%s): %u built-in modes available, %u missing, %zu newly registered RX-only modes", reason ? reason : "startup",
        installed, missing, added);
+#endif
 }
 static void modem_inventory_rehash(const char *event, const char *data, rrconn_t *conn, void *unused) {
    (void)event;
