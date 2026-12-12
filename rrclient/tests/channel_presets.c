@@ -141,6 +141,14 @@ bool rrclient_local_bridge_request_tune(rr_local_tune_kind_t kind, char vfo, uin
    if (kind == RR_LOCAL_TUNE_WIDTH) local_width++;
    return true;
 }
+/* Production code tracks requested VFO tuning; this standalone test supplies
+ * the no-UI observer without linking the full VFO implementation. */
+void vfo_note_tune_request(const char *profile, const char *room, const char *vfo, unsigned long hz) {
+   assert(profile && !strcmp(profile, "test"));
+   assert(room && !strcmp(room, "#test-rig0"));
+   assert(vfo && !strcmp(vfo, "B"));
+   assert(hz == 3840000UL);
+}
 bool ws_send_freq_cmd_in_room(rrconn_t *c, const char *vfo, long hz, const char *room) {
    assert(c == &connection);
    sent_freq++;
