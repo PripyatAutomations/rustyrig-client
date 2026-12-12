@@ -322,9 +322,15 @@ static const char *worker_path(const char *engine) {
 #else
       g_snprintf(candidate, sizeof(candidate), "%s/%s", modem_worker_dirs[i], executable);
 #endif
+#ifdef _WIN32
+      /* Windows does not use POSIX executable permission bits; the .exe
+       * suffix and regular-file check are the relevant local constraints. */
+      if (g_file_test(candidate, G_FILE_TEST_IS_REGULAR)) return candidate;
+#else
       if (g_file_test(candidate, G_FILE_TEST_IS_REGULAR) && !access(candidate, X_OK)) {
          return candidate;
       }
+#endif
    }
    return NULL;
 }
@@ -359,7 +365,11 @@ static void modem_inventory_scan(const char *reason) {
             continue;
          }
          gchar *path = g_build_filename(modem_worker_dirs[dir], name, NULL);
-         bool executable = g_file_test(path, G_FILE_TEST_IS_REGULAR) && !access(path, X_OK);
+   #ifdef _WIN32
+      bool executable = g_file_test(path, G_FILE_TEST_IS_REGULAR);
+#else
+      bool executable = g_file_test(path, G_FILE_TEST_IS_REGULAR) && !access(path, X_OK);
+#endif
          g_free(path);
          if (!executable) {
             continue;
