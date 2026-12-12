@@ -4,6 +4,31 @@ The routing graph belongs to the client core. GTK, TUI, and RustyScript
 must submit changes to the same core APIs; none may maintain independent
 wiring or bypass permission checks.
 
+## Addressing individual mono PCM pins
+
+Each audio cable carries one mono channel. The patchbay displays **AUDIO**
+regardless of whether its endpoint belongs to the left or right side of a
+stereo block; the endpoint ID retains that distinction.
+
+Use the read-only `routing.graph.ports(id)` to inspect the PCM input/output
+ports visible in the current graph snapshot. Each entry has `address`,
+`node`, `pin`, `signal`, `direction`, and `channel`. For example:
+
+```c
+var ports = routing.graph.ports("rx.mix");
+// rx.mix/input.left, rx.mix/input.right
+// rx.mix/output.left, rx.mix/output.right
+```
+
+`routing.graph.links()`, `incoming()`, and `outgoing()` now include
+`from_pins` and `to_pins` for PCM edges. These arrays preserve true
+channel masks: an L/R link contains *two separate mono addresses*, not an
+imaginary stereo cable. Mono nodes expose `input.mono` or `output.mono`.
+This is discovery/inspection only: graph wiring permissions and the
+existing utility-specific port identifiers (`IN_L`, `IN_R`, etc.) are
+unchanged. Non-PCM and plugin-specific ports require their native
+descriptors rather than fabricated audio endpoints.
+
 ## Utility blocks
 
 `routing.utility.create(kind, slot, rate_hz)` creates a utility using a

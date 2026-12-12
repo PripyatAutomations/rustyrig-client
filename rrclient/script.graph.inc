@@ -52,6 +52,48 @@ static rrs_value_t *script_graph_node(const rr_ag_view_node_t *n,
       script_graph_put(v,"declared_grid",rrs_string(n->receiver_grid));
    return v;
 }
+/* Stable, script-addressable PCM endpoint names. Graph links retain
+ * their authoritative channel masks; names are a read-only projection
+ * and do not mutate existing connections or old utility port IDs. */
+static char *script_graph_audio_address(const rr_ag_view_node_t *n,
+                                        gboolean output,unsigned channel) {
+   char address[128];
+   return rr_audio_graph_pcm_port_address(n,output,channel,address,sizeof(address))
+      ? g_strdup(address) : NULL;
+}
+static rrs_value_t *script_graph_audio_port(const rr_ag_view_node_t *n,
+                                           gboolean output,unsigned channel) {
+   rrs_value_t *item=rrs_dictionary();
+   if (!item) return NULL;
+   char *address=script_graph_audio_address(n,output,channel);
+   if (!address) {rrs_value_free(item);return NULL;}
+   script_graph_put(item,"address",rrs_string(address));
+   script_graph_put(item,"node",rrs_string(n->id));
+   script_graph_put(item,"pin",rrs_string(address+strlen(n->id)+1));
+   script_graph_put(item,"signal",rrs_string("audio"));
+   script_graph_put(item,"direction",rrs_string(output?"output":"input"));
+   script_graph_put(item,"channel",rrs_string(n->channels==1?"mono":
+      channel==RR_AG_CHANNEL_RIGHT?"right":"left"));
+   g_free(address);
+   return item;
+}
+static void script_graph_link_addresses(rrs_value_t *item,
+   const rr_ag_view_node_t *node,unsigned mask,gboolean output,
+   const char *key) {
+   rrs_value_t *ports=rrs_array();
+   if (!ports) return;
+   /* Stereo edges represent two independent mono endpoints. */
+   for (unsigned channel=RR_AG_CHANNEL_LEFT;channel<=RR_AG_CHANNEL_RIGHT;channel<<=1) {
+      if (!(mask & channel) || (node->channels==1 && channel==RR_AG_CHANNEL_RIGHT))
+         continue;
+      char *address=script_graph_audio_address(node,output,channel);
+      rrs_value_t *value=address?rrs_string(address):NULL;
+      if (value) (void)rrs_array_append(ports,value);
+      rrs_value_free(value);
+      g_free(address);
+   }
+   script_graph_put(item,key,ports);
+}
 static rrs_value_t *script_graph_link(
    const rr_audio_graph_snapshot_t *snap,const rr_ag_view_link_t *edge) {
    if(edge->src>=snap->node_count || edge->dst>=snap->node_count)return NULL;
@@ -73,6 +115,12 @@ static rrs_value_t *script_graph_link(
    script_graph_put(item,"source_channels",rrs_integer(edge->src_channels));
    script_graph_put(item,"destination_channels",rrs_integer(edge->dst_channels));
    script_graph_put(item,"control_pin",rrs_integer(edge->control_pin));
+   if (edge->kind==RR_AG_NORMAL || edge->kind==RR_AG_BYPASS) {
+      unsigned src=edge->src_channels?edge->src_channels:edge->channels;
+      unsigned dst=edge->dst_channels?edge->dst_channels:edge->channels;
+      script_graph_link_addresses(item,&snap->nodes[edge->src],src,TRUE,"from_pins");
+      script_graph_link_addresses(item,&snap->nodes[edge->dst],dst,FALSE,"to_pins");
+   }
    return item;
 }
 static rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
@@ -89,7 +137,12 @@ static rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
       rrs_vm_raise(vm,"routing.graph.nodes()/links() take no arguments");
       return NULL;
    }
-   if(op>=4 && (argc<1 || argc>2 ||
+   if(op==8 && (argc!=1 || rrs_value_type(args[0])!=RRS_STRING ||
+       !*rrs_value_string(args[0]))) {
+      rrs_vm_raise(vm,"routing.graph.ports(id)");
+      return NULL;
+   }
+   if(op>=4 && op!=8 && (argc<1 || argc>2 ||
       rrs_value_type(args[0])!=RRS_STRING || !*rrs_value_string(args[0]))) {
       rrs_vm_raise(vm,op<=5?
          "routing.graph.upstream/downstream(id[, max_depth])":
@@ -98,7 +151,7 @@ static rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
    }
    unsigned max_depth=RR_AUDIO_GRAPH_MAX_NODES;
    unsigned channel_mask=RR_AG_CHANNEL_STEREO;
-   if(op>=4 && argc==2) {
+   if(op>=4 && op!=8 && argc==2) {
       if(rrs_value_type(args[1])!=RRS_INT ||
          rrs_value_int(args[1])<1 ||
          rrs_value_int(args[1])>(op<=5?32:3)) {
@@ -123,7 +176,25 @@ static rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
    }
    rrs_value_t *list=rrs_array();
    if(!list){g_free(snap);return NULL;}
-   if(op==2) {
+   if(op==8) {
+      for(guint i=0;i<snap->node_count;i++) {
+         const rr_ag_view_node_t *n=&snap->nodes[i];
+         if(strcmp(n->id,rrs_value_string(args[0])))continue;
+         for(unsigned dir=0;dir<2;dir++) {
+            if((!dir && n->type==RR_AG_SOURCE) ||
+               (dir && (n->type==RR_AG_SINK || !n->pcm_output)))continue;
+            for(unsigned ch=RR_AG_CHANNEL_LEFT;ch<=RR_AG_CHANNEL_RIGHT;ch<<=1) {
+               if(n->channels==1 && ch==RR_AG_CHANNEL_RIGHT)continue;
+               rrs_value_t *port=script_graph_audio_port(n,dir!=0,ch);
+               if(!port || !rrs_array_append(list,port)) {
+                  rrs_value_free(port);rrs_value_free(list);g_free(snap);return NULL;
+               }
+               rrs_value_free(port);
+            }
+         }
+         break;
+      }
+   } else if(op==2) {
       for(guint i=0;i<snap->node_count;i++) {
          rrs_value_t *node=script_graph_node(&snap->nodes[i],0);
          if(!node || !rrs_array_append(list,node)) {

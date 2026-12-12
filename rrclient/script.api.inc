@@ -20,6 +20,7 @@ static const char *const script_api_capabilities[]={
    "routing.graph.ready",
    "routing.graph.nodes",
    "routing.graph.links",
+   "routing.graph.ports",
    "routing.graph.upstream",
    "routing.graph.downstream",
    "routing.graph.incoming",
