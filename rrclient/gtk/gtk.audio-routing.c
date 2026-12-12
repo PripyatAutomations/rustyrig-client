@@ -6513,7 +6513,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
    }
    if (g_hash_table_size(effective)) {
-      rr_gtk_graph_edge_t marked[RR_AUDIO_GRAPH_MAX_LINKS * 2];
+      guint marked[RR_AUDIO_GRAPH_MAX_LINKS * 2];
       guint n_marked = 0;
       for (guint i = 0; i < edge_count; i++) {
          const rr_gtk_graph_edge_t *wire = &edges[i];
@@ -6523,12 +6523,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          const char *src = g->nodes[wire->from].id;
          const char *dst = g->nodes[wire->to].id;
          if (g_hash_table_contains(effective, src) || g_hash_table_contains(effective, dst)) {
-            marked[n_marked++] = *wire;
+            marked[n_marked++] = i;
          }
       }
       if (n_marked) {
          rr_gtk_graph_set_rackbay_style(routing_rackbay_view);
-         rr_gtk_graph_draw_highlight(cr, nodes, g->node_count, marked, n_marked);
+         rr_gtk_graph_draw_highlight_indices(cr, nodes, g->node_count, edges, edge_count, marked, n_marked);
          rr_gtk_graph_set_rackbay_style(FALSE);
       }
    }
