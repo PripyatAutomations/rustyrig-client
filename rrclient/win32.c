@@ -57,6 +57,14 @@ void rrclient_windows_gui_startup(void) {
       _putenv_s("GTK_DATA_PREFIX", exe);
       snprintf(value, rootlen + 128, "%s\\share", exe);
       _putenv_s("XDG_DATA_DIRS", value);
+      /* Native libcurl/OpenSSL was built with an MSYS2-specific CA path.
+       * The installer places the same trusted CA bundle under our data
+       * directory. Do not override an administrator-provided CA choice. */
+      snprintf(value, rootlen + 128, "%s\\share\\ca-certificates\\ca-bundle.crt", exe);
+      if (GetFileAttributesA(value) != INVALID_FILE_ATTRIBUTES) {
+         if (!getenv("SSL_CERT_FILE")) _putenv_s("SSL_CERT_FILE", value);
+         if (!getenv("CURL_CA_BUNDLE")) _putenv_s("CURL_CA_BUNDLE", value);
+      }
       free(value);
    }
    free(bin);
