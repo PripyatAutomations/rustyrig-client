@@ -366,6 +366,12 @@ static void workspace_child(GtkWidget *child, const GtkAllocation *outer, gint x
    gtk_widget_set_clip(child, &allocation);
 }
 
+/* Reserve the chat composer and tab strip even when GtkNotebook reports a
+ * minimal scrolled-page height. The requested dock extents remain intact. */
+static gint workspace_center_min_height(gint preferred, gint viewport_height) {
+   return MIN(viewport_height, MAX(200, preferred + 18));
+}
+
 static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
    gtk_widget_set_allocation(widget, allocation);
    /* GtkFixed normally manages its clip during size_allocate. Our custom
@@ -400,8 +406,12 @@ static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
    if (gtk_widget_get_visible(d->center)) {
       gtk_widget_get_preferred_height(d->center, &min_center, NULL);
    }
-   min_center = CLAMP(min_center + 2 * 9, 112, MAX(112, h / 2));
-   min_center = MIN(h, min_center);
+   /* The center's GTK minimum is often just the notebook viewport: it
+    * excludes the active room's tab strip, composer and voice controls.
+    * In particular the 112px fallback allowed a tall top dock to push
+    * Send/Listen/PTT below the clipped page. Reserve a genuine chat
+    * viewport before allocating the discretionary dock space. */
+   min_center = workspace_center_min_height(min_center, h);
    gint vertical = MAX(2, h - min_center);
    if (l + r > horizontal) {
       l = MAX(1, l * horizontal / (l + r));
