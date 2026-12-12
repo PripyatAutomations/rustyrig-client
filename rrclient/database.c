@@ -22,6 +22,8 @@ static GMutex client_vacuum_lock;
 static int client_vacuum_interval, client_vacuum_restarts;
 static int startup_schema_version = -1;
 static bool startup_db_existed;
+static gchar *startup_db_error;
+const char *rrclient_database_startup_error(void) { return startup_db_error; }
 /* SQLite's profile callback fires after execution without requiring callers
  * to sprinkle stopwatches through hundreds of prepared statements. SQL
  * tracing is opt-in; literals are masked by default, and bindings never expanded. */
@@ -393,6 +395,8 @@ int rrclient_database_reset(void) {
 }
 
 bool rrclient_database_init(void) {
+   g_clear_pointer(&startup_db_error, g_free);
+   const char *failure_stage = "opening or initializing the database";
    if (client_db) {
       return true;
    }
@@ -465,6 +469,7 @@ bool rrclient_database_init(void) {
    }
 
    if (!sql) {
+      failure_stage = "locating the installed SQL schema template";
       fprintf(stderr, "Client SQL schema not found (sql/sqlite.client.sql)\n");
       goto fail;
    }
@@ -473,6 +478,7 @@ bool rrclient_database_init(void) {
         sqlite3_exec(client_db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK;
 
    if (!ok) {
+      failure_stage = "populating the database schema";
       sqlite3_exec(client_db, "ROLLBACK", NULL, NULL, NULL);
       fprintf(stderr, "Client SQL initialization failed: %s\n", error ? error : sqlite3_errmsg(client_db));
    }
@@ -491,6 +497,9 @@ bool rrclient_database_init(void) {
 
    return true;
 fail:
+   startup_db_error = g_strdup_printf("Database: %s\nFailure: %s\nDetails: %s\n\nSaved profiles, routing, themes and settings will not be available in this session. Your existing database has not been reset.",
+      path, failure_stage,
+      client_db ? sqlite3_errmsg(client_db) : (errno ? g_strerror(errno) : "The database directory could not be created or opened"));
 
    fprintf(stderr, "WARNING: Client database initialization failed (initial schema version %d, expected %d); saved settings unavailable.\n",
            startup_schema_version, RRCLIENT_DB_SCHEMA_VERSION);
