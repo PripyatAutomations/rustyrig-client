@@ -48,6 +48,16 @@ cp -f "$prefix/bin/fwdsp.exe" "$prefix/bin/libfwdspmgr.dll" "$stage/bin/"
 wasapi="$prefix/lib/rustyrig/modules/audio/librustyaxe-wasapi.dll"
 [[ -f "$wasapi" ]] || { echo "Missing native WASAPI backend: $wasapi" >&2; exit 1; }
 cp -f "$wasapi" "$stage/bin/"
+# RustyAxe's HTTP backend is deliberately not linked into the client.
+# Ship it as a sibling module so standalone directory refreshes and
+# RustyScript net.http.* continue working in the installed Win64 client.
+http_curl="$prefix/lib/rustyrig/modules/http/librustyaxe-http-curl.dll"
+[[ -s "$http_curl" ]] || {
+  echo "Missing optional RustyAxe HTTP provider: $http_curl (build/install librustyaxe with WITH_HTTP_CURL=true)" >&2
+  exit 1
+}
+cp -f "$http_curl" "$stage/bin/"
+[[ -s "$stage/bin/librustyaxe-http-curl.dll" ]] || exit 1
 
 # Network SDR bridge host and drivers are separate binaries.
 # Never bundle USB RTL-SDR/rrsdr into the Windows client.
