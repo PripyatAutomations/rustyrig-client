@@ -29,6 +29,69 @@ existing utility-specific port identifiers (`IN_L`, `IN_R`, etc.) are
 unchanged. Non-PCM and plugin-specific ports require their native
 descriptors rather than fabricated audio endpoints.
 
+## Graph block and pin selection (local PCM snapshot)
+
+The script control plane can query the core-owned routing snapshot without
+holding a DSP pointer or a GTK object. The selectors accept an exact ID,
+a `re:`-prefixed GLib regular expression, or an array mixing those. Regexes
+match substrings unless anchored with `^` and `# RustyRig patchbay scripting contract
+
+The routing graph belongs to the client core. GTK, TUI, and RustyScript
+must submit changes to the same core APIs; none may maintain independent
+wiring or bypass permission checks.
+
+## Addressing individual mono PCM pins
+
+Each audio cable carries one mono channel. The patchbay displays **AUDIO**
+regardless of whether its endpoint belongs to the left or right side of a
+stereo block; the endpoint ID retains that distinction.
+
+Use the read-only `routing.graph.ports(id)` to inspect the PCM input/output
+ports visible in the current graph snapshot. Each entry has `address`,
+`node`, `pin`, `signal`, `direction`, and `channel`. For example:
+
+```c
+var ports = routing.graph.ports("rx.mix");
+// rx.mix/input.left, rx.mix/input.right
+// rx.mix/output.left, rx.mix/output.right
+```
+
+`routing.graph.links()`, `incoming()`, and `outgoing()` now include
+`from_pins` and `to_pins` for PCM edges. These arrays preserve true
+channel masks: an L/R link contains *two separate mono addresses*, not an
+imaginary stereo cable. Mono nodes expose `input.mono` or `output.mono`.
+This is discovery/inspection only: graph wiring permissions and the
+existing utility-specific port identifiers (`IN_L`, `IN_R`, etc.) are
+unchanged. Non-PCM and plugin-specific ports require their native
+descriptors rather than fabricated audio endpoints.
+
+. Strings without the prefix
+are literal IDs (including dots). Invalid patterns raise a script error.
+
+```javascript
+var all_blocks = routing.graph.blocks(); // array of descriptors
+var sound = routing.graph.blocks("re:^local\\.dsp");
+var several = routing.graph.blocks(["rx.mix", "re:^local\\.dsp"]);
+var mix = routing.graph.block("rx.mix"); // descriptor or null
+var inputs = routing.graph.pins("rx.mix", "re:^input\\.");
+var left = routing.graph.pin("rx.mix/input.left"); // descriptor or null
+var outputs = routing.graph.pins("re:^local\\.dsp", "re:^output\\.");
+```
+
+`routing.graph.blocks([selector])` returns an array of node descriptors.
+`routing.graph.block(id)` returns one descriptor or `null`.
+`routing.graph.pins([block_selector[, pin_selector]])` returns a
+flattened array of canonical PCM pin descriptors in graph/snapshot order.
+`routing.graph.pin(address)` returns one descriptor or `null`.
+Unmatched selections return empty arrays; exact missing lookups return null.
+Selectors can be arrays of up to 256 exact strings and/or `re:` expressions.
+
+These are **read-only, local PCM graph** queries. At present the snapshot does
+not publish a complete catalog of typed control, KEY/PTT, device capabilities,
+or remote server pins. A generic object-method API (such as `block.pins()`)
+and full cross-module descriptors will be future extensions. No script call
+can use these selectors to bypass existing routing or PTT permissions.
+
 ## Utility blocks
 
 `routing.utility.create(kind, slot, rate_hz)` creates a utility using a
