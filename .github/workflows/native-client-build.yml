@@ -75,8 +75,13 @@ jobs:
           ! readelf -d "$executable" | grep -Ei 'NEEDED.*(librtlsdr|libliquid|libfftw|libudev)'
           core=$(find rrpk/deb -name 'rustyrig-client_[0-9]*_*.deb' -print -quit)
           test -s "$core"
-          ! dpkg-deb --field "$core" Depends | grep -Ei '(librtlsdr|libliquid|libfftw|libudev)'
-          echo 'PASS: client core has no USB SDR/FFT/udev dependencies'
+          ! dpkg-deb --field "$core" Depends | grep -Ei '(librtlsdr|libliquid|libfftw|libudev|libflac|libvorbis|libogg)'
+          ! readelf -d "$executable" | grep -Ei 'NEEDED.*(libFLAC|libvorbis|libogg)'
+          codecs=$(find rrpk/deb -name 'rustyrig-client-codecs_[0-9]*_*.deb' -print -quit)
+          test -s "$codecs"
+          dpkg-deb --contents "$codecs" | grep -q '/rrclient/rrclient-recording-codecs.so'
+          dpkg-deb --field "$codecs" Depends | grep -Ei '(libflac|libvorbis|libogg)'
+          echo 'PASS: client core has no USB SDR/FFT/udev/FLAC/Ogg dependencies'
       - name: Exercise client routing, TUI formatting and soundboard regressions
         run: |
           # Public SDR providers are never contacted by this test stage.
