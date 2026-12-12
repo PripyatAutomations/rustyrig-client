@@ -83,28 +83,13 @@ if grep -Eq 'pulsesrc|pulsesink|/var/log|/usr/libexec/rustyrig/fwdsp' "$stage/co
 fi
 # The config uses a relative module directory. Launch from the installation
 # root, regardless of the Start Menu / Explorer working directory.
-# The ordinary launcher redirects high-volume diagnostics to a file. Writing
-# every log character to a QEMU/Windows console is surprisingly expensive and
-# can stall the application in synchronous stdout/stderr writes.
-# A separate debug launcher keeps console output available on demand.
+# No normal .cmd launcher: the installed executable is a native Windows GUI
+# program and initializes its own runtime paths / persistent diagnostic log.
+# The optional debug entrypoint explicitly attaches to the caller's console.
 printf '%s\r\n' \
   '@echo off' \
   'cd /d "%~dp0"' \
-  'set "PATH=%~dp0bin;%PATH%"' \
-  'set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\\gstreamer-1.0"' \
-  'set "GST_PLUGIN_SCANNER=%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"' \
-  'set "GSETTINGS_SCHEMA_DIR=%~dp0share\\glib-2.0\\schemas"' \
-  'if not exist "%LOCALAPPDATA%\\RustyRig\\logs" mkdir "%LOCALAPPDATA%\\RustyRig\\logs"' \
-  'echo RustyRig session %DATE% %TIME%>>"%LOCALAPPDATA%\\RustyRig\\logs\\client-console.log"' \
-  '"%~dp0bin\\rrclient.exe" %* >>"%LOCALAPPDATA%\\RustyRig\\logs\\client-console.log" 2>&1' \
-  > "$stage/RustyRig.cmd"
-printf '%s\r\n' \
-  '@echo off' \
-  'cd /d "%~dp0"' \
-  'set "PATH=%~dp0bin;%PATH%"' \
-  'set "GST_PLUGIN_SYSTEM_PATH_1_0=%~dp0lib\\gstreamer-1.0"' \
-  'set "GST_PLUGIN_SCANNER=%~dp0libexec\\gstreamer-1.0\\gst-plugin-scanner.exe"' \
-  'set "GSETTINGS_SCHEMA_DIR=%~dp0share\\glib-2.0\\schemas"' \
+  'set "RUSTYRIG_DEBUG_CONSOLE=1"' \
   '"%~dp0bin\\rrclient.exe" %*' \
   > "$stage/RustyRig-Debug.cmd"
 # Resolve MinGW import dependencies for the executable, local DLLs and plugins.
