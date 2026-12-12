@@ -14,3 +14,15 @@ trap 'rm -rf "$tmp"' EXIT
    rrclient/tests/recording_codecs.c rrclient/recordings.codec.c \
    $(pkg-config --libs "${deps[@]}") -lm -o "$tmp/recording-codecs"
 "$tmp/recording-codecs" "$tmp"
+# Also run the same real encode/decode/seek fixtures against the module ABI,
+# not merely its original source object. This protects optional packages
+# from exporting an incomplete or ABI-incompatible codec provider.
+if [[ -f bin/rrclient-recording-codecs.so ]]; then
+   "${CC:-cc}" -std=gnu2x -Wall -Wextra -I. \
+      $(pkg-config --cflags "${deps[@]}") \
+      rrclient/tests/recording_codecs.c \
+      -Lbin -Wl,-rpath,"$PWD/bin" -l:rrclient-recording-codecs.so \
+      $(pkg-config --libs "${deps[@]}") -lm -o "$tmp/recording-codecs-module"
+   "$tmp/recording-codecs-module" "$tmp"
+   echo "PASS: loadable recording module exports complete native codec ABI"
+fi
