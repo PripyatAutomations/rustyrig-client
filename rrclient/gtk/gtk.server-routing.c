@@ -3693,6 +3693,13 @@ static void server_view_changed(GtkComboBox *combo,gpointer user) {
    (void)user;
    gint choice=gtk_combo_box_get_active(combo);
    if (choice<0) return;
+   if (choice==3) {
+      gboolean inline_selected=server_schematic_inline && server_view_stack &&
+         gtk_stack_get_visible_child(GTK_STACK(server_view_stack))==server_schematic_inline;
+      gtk_combo_box_set_active(combo,inline_selected?2:(server_rackbay_view?1:0));
+      server_schematic_open(NULL,NULL);
+      return;
+   }
    if (choice==2) {
       if (!audio_loaded) {
          audio_status_set("Load a server routing graph before opening its schematic.");
@@ -9777,9 +9784,6 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_container_set_border_width(GTK_CONTAINER(settings_body), 8);
    GtkWidget *visual_grid=rrui_gtk_patch_grid_control(server_grid_read,server_grid_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_body),visual_grid,FALSE,FALSE,0);
-   GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
-   g_signal_connect(schematic_button,"clicked",G_CALLBACK(server_schematic_open),NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body),schematic_button,FALSE,FALSE,0);
    audio_obstacle_settings_load();
    char *edge_setting = rrclient_database_setting_get("ui.patchbay.panning.enabled");
    audio_edge_scroll_enabled = !edge_setting || strcmp(edge_setting, "0");
@@ -9954,6 +9958,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window…");
    gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),server_rackbay_view?1:0);
    gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
