@@ -35,13 +35,16 @@ rrclient_objs += files.o
 rrclient_objs += objects.o
 rrclient_objs += objects.events.o
 bins += ${rrclient}
-# Linux-only polkit helper; Windows requires a separate time-setting path.
-ifneq ($(OS),WIN64)
+# Linux-only polkit/capability helper. Darwin and Windows must not
+# compile it: their privilege escalation/time-setting path is separate.
+ifeq ($(OS),POSIX)
+ifeq ($(shell uname -s),Linux)
 # This tool is only launched via pkexec on an explicit WWV Sync system time click.
 bins += bin/rr-time-set-helper
 bin/rr-time-set-helper: systime-helper/rr-time-set-helper.c
 	@mkdir -p bin
 	${CC} ${CFLAGS} -std=gnu11 -Wall -Wextra -o $@ $<
+endif
 endif
 
 rrclient_objs += receiver.directory.o
