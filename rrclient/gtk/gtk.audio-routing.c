@@ -6831,13 +6831,8 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, installed);
    }
    if (GTK_IS_LABEL(availability)) {
-#ifdef _WIN32
-      char *message = g_strdup_printf("%s: Windows modem worker IPC is not implemented yet; decoding is unavailable in this build.",
+      char *message = g_strdup_printf(installed ? "%s: native decoder installed — ready for RX testing" : "%s: worker not installed in this build",
                                       selected ? selected : "No decoder selected");
-#else
-      char *message = g_strdup_printf(installed ? "%s: installed — ready for testing" : "%s: worker not installed (listed for testing after rebuild)",
-                                      selected ? selected : "No decoder selected");
-#endif
       gtk_label_set_text(GTK_LABEL(availability), message);
       g_free(message);
    }
@@ -6897,13 +6892,8 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
        * the actual station names in the Add Modem UI. CHU requires a
        * different decoder and must not be advertised by this worker. */
       const char *display = !strcmp(item.engine, "time") ? "WWV / WWVH (Radio time)" : item.engine;
-#ifdef _WIN32
-      gchar *label = g_strdup_printf("%s — %s [Windows worker unavailable]", display,
-                                    (item.capabilities & RR_MODEM_CAP_TX_AUDIO) ? "RX/TX" : "RX only");
-#else
       gchar *label =
          g_strdup_printf("%s — %s%s", display, (item.capabilities & RR_MODEM_CAP_TX_AUDIO) ? "RX/TX" : "RX only", item.available ? "" : " [not installed]");
-#endif
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(engine), item.engine, label);
       if (item.available) {
          available++;
