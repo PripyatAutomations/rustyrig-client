@@ -1566,12 +1566,18 @@ static gboolean visible_receiver(GtkTreeModel *model, GtkTreeIter *iter, gpointe
       if (favorite_branch && !r->favorite) return FALSE;
    }
    if (user_branch && !r->manual) return FALSE;
-   if (!show_unreachable_pref && rrclient_local_bridge_ui_failed(r->url) &&
-       !directory_connected_local(r->url) && !directory_connected_remote(r->url) &&
-       !directory_pending_local(r->url)) return FALSE;
    if (connected_branch)
       return directory_connected_local(r->url) || directory_connected_remote(r->url) ||
              directory_pending_local(r->url);
+   /* Local bridge failures are transient connection outcomes, not a change
+    * to the user's saved favorite. In particular, do not hide exhausted
+    * failover candidates from Favorites: their rows must survive retries
+    * and remain visible even when Show unavailable is unchecked. */
+   if (!show_unreachable_pref && !favorite_branch && !user_branch &&
+       !(show_unavailable && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable))) &&
+       rrclient_local_bridge_ui_failed(r->url) &&
+       !directory_connected_local(r->url) && !directory_connected_remote(r->url) &&
+       !directory_pending_local(r->url)) return FALSE;
    if (receiver_directory_entry_web_only(r) &&
        (!show_web_only || !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_web_only)))) return FALSE;
    if (!user_branch && !rr_sdr_source_visible(r->driver, r->catalog, r->manual, directory_sources_mask)) return FALSE;
