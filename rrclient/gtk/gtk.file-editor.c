@@ -2616,6 +2616,12 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", saved_cap, FALSE);
    client_audio_add(ui->playback, "none", "None (no speaker opened)", saved_play, FALSE);
+   if (rr_audio_host_available("wasapi")) {
+      client_audio_add(ui->capture, "wasapi:default", "Windows default microphone (WASAPI)", saved_cap,
+                       !g_strcmp0(cfg_get("audio.capture-device"), "wasapi:default"));
+      client_audio_add(ui->playback, "wasapi:default", "Windows default speaker (WASAPI)", saved_play,
+                       !g_strcmp0(cfg_get("audio.playback-device"), "wasapi:default"));
+   }
    client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback};
    scan.cards = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, client_audio_card_free);
    bool ready = rr_audio_host_available("pulse") || rr_audio_host_available("alsa") || rr_audio_host_available("wasapi");
