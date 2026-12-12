@@ -11,9 +11,14 @@ static gboolean script_graph_selector_valid(rrs_vm_t *vm,
          rrs_vm_raise(vm,"Graph selector array too large (max 256)");
          return FALSE;
       }
-      for(size_t i=0;i<rrs_array_length(selector);i++)
-         if(!script_graph_selector_valid(vm,rrs_array_get(selector,i)))
+      for(size_t i=0;i<rrs_array_length(selector);i++) {
+         const rrs_value_t *item=rrs_array_get(selector,i);
+         if(!item || rrs_value_type(item)!=RRS_STRING) {
+            rrs_vm_raise(vm,"Graph selector arrays must contain strings");
             return FALSE;
+         }
+         if(!script_graph_selector_valid(vm,item))return FALSE;
+      }
       return TRUE;
    }
    if(rrs_value_type(selector)!=RRS_STRING) {
