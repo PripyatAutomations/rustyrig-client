@@ -75,7 +75,7 @@ rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 # Windows retains the existing builtin codec path until DLL staging is updated.
 USE_RECORDING_CODECS ?= true
 recording_codec_pkgs := flac vorbisenc vorbisfile vorbis ogg
-ifeq ($(OS),WIN64)
+ifneq ($(filter DARWIN WIN64,$(OS)),)
 rrclient_objs += recordings.codec.o
 recording_codec_core_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
 RECORDING_CODECS_BUILD := true
@@ -101,7 +101,7 @@ endif
 endif
 recording_codec_cflags := $(shell pkg-config --cflags $(recording_codec_pkgs) 2>/dev/null)
 recording_codec_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
-$(BUILD_DIR)/rrclient/recordings.codec.o: extra_cflags += $(recording_codec_cflags) $(if $(filter WIN64,$(OS)),,-fPIC)
+$(BUILD_DIR)/rrclient/recordings.codec.o: extra_cflags += $(recording_codec_cflags) $(if $(filter DARWIN WIN64,$(OS)),,-fPIC)
 rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instances
 rrclient_objs += logic.model.o
 # Graph topology, routing documents, control validation and profile restore are linked from librustyrig.
