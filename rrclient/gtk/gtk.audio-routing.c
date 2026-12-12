@@ -17439,10 +17439,10 @@ void gtk_audio_graph_present(void) {
          GtkCssProvider *css = gtk_css_provider_new();
          gtk_css_provider_load_from_data(css,
                                          ".rr-routing-page button, .rr-routing-page checkbutton,"
-                                         " .rr-routing-page radiobutton { min-height: 24px;"
-                                         " min-width: 24px; padding: 1px 4px; margin: 0; }"
+                                         " .rr-routing-page radiobutton { min-height: 20px;"
+                                         " min-width: 20px; padding: 1px 4px; margin: 0; }"
                                          ".rr-routing-page flowboxchild { padding: 0; margin: 0; }"
-                                         ".rr-routing-page combobox button { min-height: 24px; padding: 0 3px; }",
+                                         ".rr-routing-page combobox button { min-height: 20px; padding: 0 3px; }",
                                          -1, NULL);
          GdkScreen *screen = gdk_screen_get_default();
 
