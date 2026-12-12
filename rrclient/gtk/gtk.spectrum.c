@@ -1348,7 +1348,9 @@ static void rf_clear_history(rf_strip_t *p) {
    p->head = p->count = 0;
    p->received_at = 0;
    p->last_vfo = 0;
-   p->pan_hz = p->zoom_fraction = 0;
+   /* Transient source history can be cleared without forgetting the user's
+    * zoom selection on this specific waterfall widget. */
+   p->pan_hz = 0;
    p->zoom_initialized = false;
    gtk_widget_queue_draw(p->drawing);
 }
@@ -1469,14 +1471,16 @@ static void rf_vfo_changed(GtkComboBox *combo, gpointer data) {
    rf_clear_history(p);
 
    if (p->remote_id[0]) {
-      /* Remote RF acquisition is controlled by the authorized media subscription. Display zoom is a local crop, never a CAT command. */
-      p->zoom_fraction = 0;
+      /* Remote subscription uses local-only cropping; do not reset this
+       * widget's zoom when switching sources or reconnecting. */
+      p->zoom_fraction = CLAMP(p->zoom_fraction, 0., 6.);
       p->zoom_initialized = true;
    } else {
       rr_local_bridge_ui_state_t state = {0};
 
       if (rf_selected_state(p, &state)) {
-         p->zoom = state.min_zoom + (state.max_zoom - state.min_zoom) / 2;
+         p->zoom = CLAMP(p->zoom, state.min_zoom, state.max_zoom);
+         p->zoom_fraction = CLAMP(p->zoom_fraction, 0., .99);
          p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
       }
    }
@@ -2009,13 +2013,14 @@ static void rf_caps_changed(const char *event, const void *data, size_t len, rrc
    }
 
    if (available && !p->zoom_initialized) {
-      /* The bridge may already be running at its own default zoom (Kiwi: 6). Establish a shared starting point before accepting wheel events. */
-      p->zoom = min_zoom + (max_zoom - min_zoom) / 2;
-      p->zoom_fraction = 0;
-      p->pan_hz = 0;
+      /* The freshly created widget defaults to zoom zero. Later source
+       * changes and capability updates retain its own last zoom instead of
+       * resetting to wide or adopting the bridge's initial zoom. */
+      p->zoom = CLAMP(p->zoom, min_zoom, max_zoom);
+      p->zoom_fraction = CLAMP(p->zoom_fraction, 0., .99);
       p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
    } else if (available && (p->zoom < min_zoom || p->zoom > max_zoom)) {
-      p->zoom = min_zoom;
+      p->zoom = CLAMP(p->zoom, min_zoom, max_zoom);
       p->zoom_fraction = 0;
       rf_request(p, p->rf_enabled, p->zoom, 0);
    }
@@ -2456,6 +2461,9 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    rf_viewers = g_list_append(rf_viewers, p);
    waterfall_script_enable();
    p->rf_enabled = true;
+   /* Widget-local state: the initial value is wide, then controlled only
+    * by this view's zoom actions until it is destroyed. */
+   p->zoom = 0;
    p->palette_index = waterfall_pref("waterfall.rf.palette", 0, G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
    GtkWidget *overlay = gtk_overlay_new();
