@@ -1288,8 +1288,9 @@ static void utility_macro_confirmed(const rr_event_message_t *msg, void *unused)
    if(r->macro_origin==1)return; /* Action invocation records itself. */
    rrui_actions_t *actions=rr_logic_actions();
    if(!actions)return;
-   if(r->action!='P' || !r->slot || !r->property[0] ||
-      !memchr(r->property,0,sizeof(r->property))) {
+   if(r->action!='P' || !r->slot || r->slot>RR_AUDIO_UTILITY_MAX ||
+      !r->property[0] || !memchr(r->property,0,sizeof(r->property)) ||
+      !isfinite(r->value)) {
       rrui_actions_invalidate_history(actions);
       return;
    }
