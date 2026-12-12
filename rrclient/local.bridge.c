@@ -1436,14 +1436,17 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
       if (now_us - b->rx_pcm_report_at >= 10 * G_USEC_PER_SEC) {
          rr_audio_stream_status_t status = {0};
          bool registered = audio_local_rx_status(b->stream, &status);
-         bool muted = registered && status.route == 'M';
-         Log(b->rx_pcm_rejected && !muted ? LOG_WARN : LOG_INFO, "local.bridge.audio",
-             "%s [%s] PCM: interval_ms=%lld callbacks=%llu mixer_accepted=%llu mixer_not_accepted=%llu samples=%llu mixer_not_accepted_samples=%llu rx-source=%s route=%c input_rate=%u Hz mixer_queued=%zu mixer_dropped_total=%llu mixer_starvation_total=%llu",
+         /* PCM ingress and graph taps are independent of the old speaker
+          * mixer route. 'M' describes only that legacy destination, never
+          * whether the SDR produced or delivered usable PCM. */
+         Log(b->rx_pcm_rejected ? LOG_WARN : LOG_INFO, "local.bridge.audio",
+             "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s primary_speaker=%s input_rate=%u Hz speaker_queue=%zu speaker_dropped_total=%llu speaker_starvation_total=%llu",
              b->stream, b->driver, (long long)((now_us - b->rx_pcm_report_at) / 1000),
              (unsigned long long)b->rx_pcm_frames, (unsigned long long)b->rx_pcm_delivered,
              (unsigned long long)b->rx_pcm_rejected, (unsigned long long)b->rx_pcm_samples,
-             (unsigned long long)b->rx_pcm_lost_samples, registered ? (muted ? "not routed to primary mix" : "registered") : "missing",
-             registered ? status.route : '?', b->rate, status.queued_frames,
+             (unsigned long long)b->rx_pcm_lost_samples, registered ? "registered" : "missing",
+             !registered ? "unknown" : status.route == 'M' ? "disconnected" : "connected",
+             b->rate, status.queued_frames,
              (unsigned long long)status.dropped_frames, (unsigned long long)status.starvation_events);
          b->rx_pcm_frames = b->rx_pcm_delivered = b->rx_pcm_rejected = 0;
          b->rx_pcm_samples = b->rx_pcm_lost_samples = 0;
