@@ -2443,6 +2443,15 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       }
    }
 #endif
+#ifdef _WIN32
+   /* High-rate IQ and RF rows need substantially more queue headroom than
+    * WinSock's small default datagram receive buffers. */
+   int receive_buffer = 1048576;
+   setsockopt((SOCKET)iq[0], SOL_SOCKET, SO_RCVBUF, (const char *)&receive_buffer, sizeof(receive_buffer));
+   receive_buffer = 262144;
+   setsockopt((SOCKET)media[0], SOL_SOCKET, SO_RCVBUF, (const char *)&receive_buffer, sizeof(receive_buffer));
+   setsockopt((SOCKET)spectrum[0], SOL_SOCKET, SO_RCVBUF, (const char *)&receive_buffer, sizeof(receive_buffer));
+#endif
    int iq_buffer = 262144;
    setsockopt(iq[1], SOL_SOCKET, SO_SNDBUF, &iq_buffer, sizeof(iq_buffer));
    int diagnostic[2] = {-1, -1};
