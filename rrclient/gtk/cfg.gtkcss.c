@@ -85,6 +85,41 @@ const char *gtk_css_get(void) {
 // Base provider: the compiled-in default CSS. Applied first so a syntax
 // error in the user's [gtk-css] section can never leave the UI unstyled.
 static GtkCssProvider *base_css_provider = NULL;
+/* Font choices are stored with the named Theme and applied independently of
+ * the editable [gtk-css] stylesheet. */
+static GtkCssProvider *theme_font_provider = NULL;
+static void gtk_theme_font_apply(void) {
+   GtkSettings *settings = gtk_settings_get_default();
+   const char *ui = cfg_get("theme.font.ui");
+   const char *mono = cfg_get("theme.font.mono");
+   if (settings && ui && *ui) {
+      g_object_set(settings, "gtk-font-name", ui, NULL);
+   }
+   if (!mono || !*mono) return;
+   PangoFontDescription *font = pango_font_description_from_string(mono);
+   if (!font) return;
+   const char *family = pango_font_description_get_family(font);
+   char *escaped = g_strescape(family ? family : "Monospace", NULL);
+   double size = pango_font_description_get_size(font) > 0 ?
+      (double)pango_font_description_get_size(font) / PANGO_SCALE : 11.0;
+   const char *unit = pango_font_description_get_size_is_absolute(font) ? "px" : "pt";
+   char *css = g_strdup_printf(
+      "#chat-view, #chat-view text, #log-view, #host-log-view, "
+      "#log-view text, #host-log-view text, "
+      "#freq-digit, #freq-digit-button, #room-vfo-frequency, "
+      "textview.rr-monospace, textview.rr-monospace text "
+      "{ font-family: \"%s\"; font-size: %.2f%s; }",
+      escaped ? escaped : "Monospace", size, unit);
+   if (!theme_font_provider) theme_font_provider = gtk_css_provider_new();
+   gtk_css_provider_load_from_data(theme_font_provider, css, -1, NULL);
+   GdkScreen *screen = gdk_screen_get_default();
+   if (screen) gtk_style_context_add_provider_for_screen(
+      screen, GTK_STYLE_PROVIDER(theme_font_provider), GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
+   g_free(css);
+   g_free(escaped);
+   pango_font_description_free(font);
+}
+
 #endif
 
 // Load the CSS into GTK.  Returns false on success
@@ -154,8 +189,10 @@ bool gtk_css_apply_cfg(void) {
    }
 #endif
 
-   // The fallback is already installed as the base provider. Only install a
-   // second provider when the user supplied a [gtk-css] section.
+   // Apply saved font choices even when user CSS is empty.
+#ifdef USE_GTK
+   gtk_theme_font_apply();
+#endif
    return gtk_css_apply(gtk_css_buf && *gtk_css_buf ? gtk_css_buf : NULL);
 }
 
