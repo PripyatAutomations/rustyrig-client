@@ -10,7 +10,7 @@ Build-Depends:
  pkg-config,
  libbsd-dev,
  librustyaxe-dev (>= 0.2.11),
- librustyrig-dev (>= 1.1.5),
+ librustyrig-dev (>= 1.1.6),
  librustyui-dev,
  librustyui-gtk-dev (>= 0.2.9-1) <!pkg.rustyrig.no-gtk>,
  librustyui-curses-dev,
