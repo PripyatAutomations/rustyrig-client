@@ -43,6 +43,7 @@
 #include "gtk.profile.h"
 #include "gtk.scripts.h"
 #include "gtk.logview.h"
+#include "gtk.window.h"
 extern GtkWidget *main_window;
 
 extern dict *cfg;
@@ -1456,12 +1457,114 @@ static void theme_save_clicked(GtkButton *button, gpointer user_data) {
    gtk_widget_destroy(dialog);
 }
 
+/* Only offer themes with a real GTK3 stylesheet. The package may provide
+ * themes under its relocatable GTK_DATA_PREFIX, while desktop installs use
+ * XDG_DATA_DIRS or ~/.themes. */
+static void cfg_gtk_theme_scan_dir(GtkComboBoxText *combo, GHashTable *seen, const char *base) {
+   if (!base || !*base) return;
+   GDir *dir = g_dir_open(base, 0, NULL);
+   if (!dir) return;
+   const char *entry;
+   while ((entry = g_dir_read_name(dir))) {
+      if (!*entry || entry[0] == '.') continue;
+      char *css = g_build_filename(base, entry, "gtk-3.0", "gtk.css", NULL);
+      if (g_file_test(css, G_FILE_TEST_IS_REGULAR) && g_hash_table_add(seen, g_strdup(entry)))
+         gtk_combo_box_text_append(combo, entry, entry);
+      g_free(css);
+   }
+   g_dir_close(dir);
+}
+static void cfg_gtk_theme_scan_prefix(GtkComboBoxText *combo, GHashTable *seen, const char *prefix) {
+   if (!prefix || !*prefix) return;
+   char *dir = g_build_filename(prefix, "share", "themes", NULL);
+   cfg_gtk_theme_scan_dir(combo, seen, dir);
+   g_free(dir);
+}
+static GtkWidget *cfg_gtk_theme_combo(const char *key) {
+   GtkWidget *combo = gtk_combo_box_text_new();
+   GtkComboBoxText *choices = GTK_COMBO_BOX_TEXT(combo);
+   gtk_combo_box_text_append(choices, "", "Use GTK theme default (no override)");
+   GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   /* Adwaita is compiled into many GTK3 runtimes. */
+   g_hash_table_add(seen, g_strdup("Adwaita"));
+   gtk_combo_box_text_append(choices, "Adwaita", "Adwaita (built-in)");
+   cfg_gtk_theme_scan_prefix(choices, seen, g_getenv("GTK_DATA_PREFIX"));
+   char *user = g_build_filename(g_get_user_data_dir(), "themes", NULL);
+   cfg_gtk_theme_scan_dir(choices, seen, user);
+   g_free(user);
+   char *legacy = g_build_filename(g_get_home_dir(), ".themes", NULL);
+   cfg_gtk_theme_scan_dir(choices, seen, legacy);
+   g_free(legacy);
+   const gchar *const *dirs = g_get_system_data_dirs();
+   for (guint i = 0; dirs && dirs[i]; i++) {
+      char *dir = g_build_filename(dirs[i], "themes", NULL);
+      cfg_gtk_theme_scan_dir(choices, seen, dir);
+      g_free(dir);
+   }
+   const char *current = cfg_get(key);
+   if (current && *current && !g_hash_table_contains(seen, current)) {
+      gchar *label = g_strdup_printf("%s (not installed)", current);
+      gtk_combo_box_text_append(choices, current, label);
+      g_free(label);
+   }
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), current && *current ? current : "");
+   g_hash_table_destroy(seen);
+   g_object_set_data_full(G_OBJECT(combo), "rr-theme-key", g_strdup(key), g_free);
+   return combo;
+}
+static void cfg_gtk_theme_changed(GtkComboBox *combo, gpointer unused) {
+   (void)unused;
+   const char *key = g_object_get_data(G_OBJECT(combo), "rr-theme-key");
+   const char *value = gtk_combo_box_get_active_id(combo);
+   if (!key || !value || !cfg_set_value(key, value)) return;
+   rrclient_config_mark_dirty();
+   rr_gtk_appearance_apply();
+}
+static void cfg_gtk_appearance_changed(GtkComboBox *combo, gpointer unused) {
+   (void)unused;
+   const char *value = gtk_combo_box_get_active_id(combo);
+   if (!value || !cfg_set_value("ui.gtk.appearance", value)) return;
+   rrclient_config_mark_dirty();
+   rr_gtk_appearance_apply();
+}
+static void cfg_gtk_theme_row(GtkWidget *parent, const char *label, GtkWidget *combo) {
+   GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+   GtkWidget *title = gtk_label_new(label);
+   gtk_label_set_xalign(GTK_LABEL(title), 0);
+   gtk_widget_set_size_request(title, 145, -1);
+   gtk_box_pack_start(GTK_BOX(row), title, FALSE, FALSE, 0);
+   gtk_widget_set_hexpand(combo, TRUE);
+   gtk_box_pack_start(GTK_BOX(row), combo, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(parent), row, FALSE, FALSE, 0);
+}
+
 static GtkWidget *cfg_theme_panel(void) {
    GtkWidget *container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
    gtk_container_set_border_width(GTK_CONTAINER(container), 8);
    GtkWidget *description = gtk_label_new("Live theme settings (stored in the active configuration). Save Config to persist changes.");
    gtk_label_set_xalign(GTK_LABEL(description), 0);
    gtk_box_pack_start(GTK_BOX(container), description, FALSE, FALSE, 0);
+   GtkWidget *appearance = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(appearance), "system", "System (follow OS / GTK)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(appearance), "light", "Light");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(appearance), "dark", "Dark");
+   const char *appearance_mode = cfg_get("ui.gtk.appearance");
+   if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(appearance), appearance_mode ? appearance_mode : "system"))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(appearance), "system");
+   cfg_gtk_theme_row(container, "Appearance", appearance);
+   g_signal_connect(appearance, "changed", G_CALLBACK(cfg_gtk_appearance_changed), NULL);
+   GtkWidget *light_theme = cfg_gtk_theme_combo("ui.gtk.theme");
+   cfg_gtk_theme_row(container, "Light GTK theme", light_theme);
+   g_signal_connect(light_theme, "changed", G_CALLBACK(cfg_gtk_theme_changed), NULL);
+   GtkWidget *dark_theme = cfg_gtk_theme_combo("ui.gtk.theme.dark");
+   cfg_gtk_theme_row(container, "Dark GTK theme", dark_theme);
+   g_signal_connect(dark_theme, "changed", G_CALLBACK(cfg_gtk_theme_changed), NULL);
+   GtkWidget *theme_help = gtk_label_new(
+      "Only installed GTK3 themes are listed. Clear either override to let GTK choose its own theme.");
+   gtk_label_set_xalign(GTK_LABEL(theme_help), 0);
+   gtk_label_set_line_wrap(GTK_LABEL(theme_help), TRUE);
+   gtk_box_pack_start(GTK_BOX(container), theme_help, FALSE, FALSE, 0);
+
    GtkWidget *chooser_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
    gtk_box_pack_start(GTK_BOX(container), chooser_row, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(chooser_row), gtk_label_new("Theme:"), FALSE, FALSE, 0);
