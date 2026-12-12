@@ -548,6 +548,10 @@ int main(int argc, char **argv) {
    assert(receiver_directory_import_snapshot(fixture, strlen(fixture), "rrserver"));
    favorite = receiver_directory_find_url("http://allowed.invalid:8073/");
    assert(favorite && favorite->favorite && !favorite->missing_upstream);
+   /* Snapshot import can replace the entry array: never dereference the
+    * previous 'added' pointer after an import/reload. */
+   added = receiver_directory_find_url(manual.url);
+   assert(added && added->manual);
    assert(receiver_directory_manual_password(added->url) && !strcmp(receiver_directory_manual_password(added->url), "test-secret"));
    receiver_directory_shutdown();
    added = receiver_directory_find_url(manual.url);
