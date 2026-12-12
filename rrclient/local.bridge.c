@@ -35,8 +35,14 @@ extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <librustyaxe/event-bus.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <io.h>
+#else
 #include <sys/socket.h>
 #include <sys/wait.h>
+#endif
 #include <fcntl.h>
 #include <librustyaxe/subproc.h>
 #include <signal.h>
@@ -45,6 +51,16 @@ extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <librustyaxe/net.win32.h>
+extern bool rr_local_bridge_spawn_win32(subproc_t *, const char *, const char *, const int[4]);
+#ifndef AF_UNIX
+#define AF_UNIX AF_INET
+#endif
+#ifndef SOCK_SEQPACKET
+#define SOCK_SEQPACKET SOCK_DGRAM
+#endif
+#endif
 
 typedef struct bridge_instance {
    int control, media, spectrum, iq_fd, diagnostic_fd;
@@ -2128,14 +2144,38 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
     * same build before an older installed worker. Mixed binaries and driver
     * modules can fail ABI negotiation before the first Kiwi packet. */
    char *program = NULL;
+#ifdef _WIN32
+   char executable[MAX_PATH];
+   DWORD executable_length = GetModuleFileNameA(NULL, executable, sizeof(executable));
+   char *client_exe = executable_length && executable_length < sizeof(executable) ? g_strdup(executable) : NULL;
+#else
    char *client_exe = g_file_read_link("/proc/self/exe", NULL);
+#endif
    if (client_exe) {
       char *client_dir = g_path_get_dirname(client_exe);
-      char *sibling = g_build_filename(client_dir, "rrbridge", NULL);
-      char *driver_file = g_strdup_printf("rrbridge-%s.so", driver);
+      char *sibling = g_build_filename(client_dir,
+#ifdef _WIN32
+                                       "rrbridge.exe",
+#else
+                                       "rrbridge",
+#endif
+                                       NULL);
+      char *driver_file = g_strdup_printf("rrbridge-%s%s", driver,
+#ifdef _WIN32
+                                         ".dll"
+#else
+                                         ".so"
+#endif
+                                         );
       char *module = g_build_filename(client_dir, driver_file, NULL);
-      if (g_str_has_suffix(client_dir, "/bin") && !g_str_has_prefix(client_dir, "/usr/") &&
-          !g_str_has_prefix(client_dir, "/opt/") && g_file_test(sibling, G_FILE_TEST_IS_EXECUTABLE) &&
+      if (
+#ifdef _WIN32
+          TRUE &&
+#else
+          g_str_has_suffix(client_dir, "/bin") && !g_str_has_prefix(client_dir, "/usr/") &&
+          !g_str_has_prefix(client_dir, "/opt/") &&
+#endif
+          g_file_test(sibling, G_FILE_TEST_IS_EXECUTABLE) &&
           g_file_test(module, G_FILE_TEST_IS_REGULAR)) {
          program = g_strdup(sibling);
       }
@@ -2146,17 +2186,33 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       g_free(client_exe);
    }
    if (!program) {
+#ifdef _WIN32
+      program = g_find_program_in_path("rrbridge.exe");
+#else
       program = g_build_filename(RR_LIBEXECDIR, "rrbridge", NULL);
+#endif
    }
 
    if (!g_file_test(program, G_FILE_TEST_IS_EXECUTABLE)) {
       g_clear_pointer(&program, g_free);
       /* Running from the source tree should work without installing the
        * server package first. Do not silently spawn a shell here. */
-      program = g_build_filename(".", "bin", "rrbridge", NULL);
+      program = g_build_filename(".", "bin",
+#ifdef _WIN32
+                                 "rrbridge.exe",
+#else
+                                 "rrbridge",
+#endif
+                                 NULL);
       if (!g_file_test(program, G_FILE_TEST_IS_EXECUTABLE)) {
          g_clear_pointer(&program, g_free);
-         program = g_find_program_in_path("rrbridge");
+         program = g_find_program_in_path(
+#ifdef _WIN32
+                                                "rrbridge.exe"
+#else
+                                                "rrbridge"
+#endif
+                                                );
       }
    }
 
@@ -2193,7 +2249,11 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
 
       return false;
    }
+#ifdef _WIN32
+   _close(tmp);
+#else
    close(tmp);
+#endif
    kiwi_session_settings_t *prior = !strcmp(driver, "kiwi") ? kiwi_settings_for(url, FALSE) : NULL;
    uint64_t start_hz = prior && prior->hz ? prior->hz : bridge_plugin_initial_frequency(driver);
    const char *start_mode = prior && *prior->mode ? prior->mode : bridge_plugin_initial_mode(driver);
