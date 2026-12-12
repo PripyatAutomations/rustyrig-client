@@ -1783,7 +1783,19 @@ static gboolean poll_local(gpointer unused) {
                         b->stream,b->pending_hz,b->pending_mode);
                bridge_publish_ui();
                local_bridge_vfo_changed();
-            } else if (!strcmp(b->driver, "kiwi") && b->pending_hz >= 1000 && b->pending_hz <= 30000000) {
+            } else {
+               /* A successful SET acknowledgement is authoritative for
+                * the pending request. Some SDR drivers update their RF
+                * spectrum before emitting another STATE frame (or never
+                * emit one), leaving the displayed VFO at its old value.
+                * Commit the acknowledged state and notify every consumer
+                * immediately; queued newer tunes still run below. */
+               b->frequency_hz = b->pending_hz;
+               g_strlcpy(b->mode, b->pending_mode, sizeof(b->mode));
+               bridge_publish_ui();
+               local_bridge_vfo_changed();
+            }
+            if (m.success && !strcmp(b->driver, "kiwi") && b->pending_hz >= 1000 && b->pending_hz <= 30000000) {
                char value[32];
                g_snprintf(value, sizeof(value), "%" G_GUINT64_FORMAT, b->pending_hz);
                rrclient_database_setting_set(KIWI_LAST_FREQUENCY_KEY, value);
