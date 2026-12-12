@@ -438,8 +438,15 @@ bool rrclient_database_init(void) {
       fprintf(stderr, "Unsupported client database schema version %d\n", version);
       goto fail;
    }
-   /* Installed schema is preferred; source checkout works without make install. */
+   /* Windows packages the schema relative to the client installation root,
+    * which rrclient_windows_gui_startup() selects before database startup.
+    * The writable database stays in g_get_user_state_dir(), never Program Files.
+    * On POSIX, retain the installed path and source checkout fallback. */
+#ifdef _WIN32
+   const char *sources[] = {"share/rustyrig/sql/sqlite.client.sql", "sql/sqlite.client.sql"};
+#else
    const char *sources[] = {"/var/lib/rustyrig/sql/sqlite.client.sql", "sql/sqlite.client.sql"};
+#endif
    gchar *sql = NULL;
 
    for (unsigned i = 0; i < G_N_ELEMENTS(sources) && !sql; i++) {
