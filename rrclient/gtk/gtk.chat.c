@@ -504,7 +504,7 @@ static bool gtk_chat_do_completion(GtkEntry *entry) {
    word[word_len] = '\0';
 
    char *prefix = g_strndup(line, tui_cursor_pos);
-   char **matches = completion_collect(prefix, word);
+   char **matches = client_cmd_completions(prefix, word);
    g_free(prefix);
 
    if (!matches || !matches[0]) {
@@ -592,7 +592,7 @@ static bool gtk_chat_do_completion(GtkEntry *entry) {
       int nshown = nmatch > TUI_MAX_COMPLETIONS_SHOWN ? TUI_MAX_COMPLETIONS_SHOWN : nmatch;
 
       for (int i = 0; i < nshown; i++) {
-         completion_describe(gtk_entry_get_text(entry), matches[i], labels[i], sizeof(labels[i]));
+         client_cmd_completion_describe(gtk_entry_get_text(entry), matches[i], labels[i], sizeof(labels[i]));
          int l = (int)strlen(labels[i]);
 
          if (l > maxlen) {
