@@ -119,6 +119,10 @@ static gboolean script_graph_block_matches(const rrs_value_t *selector,
       return script_graph_selector_matches(selector,node->id);
    if(rrs_value_type(selector)!=RRS_DICT)return FALSE;
    const rrs_value_t *id=rrs_value_field(selector,"id");
+   /* Descriptors returned by blocks() carry depth. When reused as handles,
+    * match only their immutable ID, never transient health/rate fields. */
+   if(id && rrs_value_field(selector,"depth"))
+      return script_graph_selector_matches(id,node->id);
    const rrs_value_t *type=rrs_value_field(selector,"type");
    const rrs_value_t *health=rrs_value_field(selector,"health");
    const rrs_value_t *rate=rrs_value_field(selector,"rate_hz");
