@@ -71,19 +71,37 @@ ${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_curl_cfla
 rrclient_objs += audio.o soundboard.o vrig.audio.o vrig.mix.o
 rrclient_objs += roomvoice.o # Compressed room-only voice; independent of RF PTT
 rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
-rrclient_objs += recordings.codec.o # Native libFLAC and Ogg/Vorbis codec layer
-# rrclient always includes native recording codecs (even without GTK).
-# Do not silently strip missing libraries from the linker command. Show an
-# actionable error before compiling, but allow dependency-free clean targets.
+# Linux recording codecs are an optional module, not a core dependency.
+# Windows retains the existing builtin codec path until DLL staging is updated.
+USE_RECORDING_CODECS ?= true
 recording_codec_pkgs := flac vorbisenc vorbisfile vorbis ogg
+ifeq ($(OS),WIN64)
+rrclient_objs += recordings.codec.o
+recording_codec_core_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
+RECORDING_CODECS_BUILD := true
+else
+rrclient_objs += recordings.codec.loader.o
+CFLAGS_RRCLI += $(shell pkg-config --cflags gmodule-2.0)
+LDFLAGS_RRCLI += $(shell pkg-config --libs gmodule-2.0)
+RECORDING_CODECS_BUILD := $(USE_RECORDING_CODECS)
+ifeq ($(USE_RECORDING_CODECS),true)
+bins += bin/rrclient-recording-codecs.so
+extra_clean += bin/rrclient-recording-codecs.so
+bin/rrclient-recording-codecs.so: $(BUILD_DIR)/rrclient/recordings.codec.o
+	@mkdir -p bin
+	@$(CC) $(LIB_LDFLAGS) -Wl,-Bsymbolic-functions -o $@ $< $(recording_codec_libs) $(GLIB_LIBS) -lm
+endif
+endif
+ifeq ($(RECORDING_CODECS_BUILD),true)
 ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
 ifneq ($(shell pkg-config --exists $(recording_codec_pkgs) && echo yes),yes)
-$(error rrclient requires native recording codec development packages: libflac-dev libogg-dev libvorbis-dev (Debian/Devuan). Install them or run ./install-deps.sh deb; missing pkg-config modules: $(shell for p in $(recording_codec_pkgs); do pkg-config --exists $p || printf '%s ' $p; done))
+$(error Recording codec module requires libflac-dev libogg-dev libvorbis-dev; disable USE_RECORDING_CODECS or install development packages)
+endif
 endif
 endif
 recording_codec_cflags := $(shell pkg-config --cflags $(recording_codec_pkgs) 2>/dev/null)
 recording_codec_libs := $(shell pkg-config --libs $(recording_codec_pkgs) 2>/dev/null)
-${BUILD_DIR}/rrclient/recordings.codec.o: extra_cflags += ${recording_codec_cflags}
+$(BUILD_DIR)/rrclient/recordings.codec.o: extra_cflags += $(recording_codec_cflags) $(if $(filter WIN64,$(OS)),,-fPIC)
 rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instances
 rrclient_objs += logic.model.o
 # Graph topology, routing documents, control validation and profile restore are linked from librustyrig.
@@ -429,7 +447,7 @@ endif
 
 ${rrclient}: ${BUILD_HEADERS} ${libmongoose} ${rrclient_real_objs}
 	@echo "[link] $@ from $(words ${rrclient_real_objs}) objects"
-	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_curl_libs} ${recording_codec_libs} $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
+	@${CC} $(CLIENT_EXPORT_FLAGS) $(WIN64_HOST_EXPORT_FLAGS) -o $@ ${rrclient_real_objs} ${LDFLAGS_RRCLI} ${rrclient_curl_libs} $(recording_codec_core_libs) $(RRCLIENT_SCRIPT_LIBS) $(RRCLIENT_UI_LIBS) -lrustyaxe -lrrprotocol -lrustyirc -lcrypto -larchive $(RRCLIENT_AS_NEEDED_OFF) -lfwdspmgr $(RRCLIENT_AS_NEEDED_ON) -lm ${LDFLAGS} $(if $(filter true,$(USE_MONGOOSE)),-lmongoose,) || exit 2
 	@ls -a1ls $@
 	@file $@
 	@size $@
