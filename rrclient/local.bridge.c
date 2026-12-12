@@ -1466,7 +1466,11 @@ static gboolean bridge_kill_timeout(gpointer user) {
    b->kill_timer = 0;
 
    if (b->process.pid > 0 && b->pid > 0) {
+#ifdef _WIN32
+      if (b->process.native_handle) TerminateProcess((HANDLE)b->process.native_handle, 9);
+#else
       kill(b->process.pid, SIGKILL);
+#endif
    }
 
    return G_SOURCE_REMOVE;
@@ -1534,7 +1538,9 @@ static void bridge_stop(bridge_instance *b) {
    b->online = false;
 
    if (b->process.pid > 0) {
+#ifndef _WIN32
       kill(b->process.pid, SIGTERM);
+#endif
 
       if (!b->kill_timer) {
          b->kill_timer = bridge_core_kill_timer(bridge_kill_timeout, b);
@@ -1583,6 +1589,9 @@ static void local_child_exited(GPid pid, gint status, gpointer user) {
    if (b) {
       char detail[96];
 
+#ifdef _WIN32
+      g_snprintf(detail, sizeof(detail), "exit code %d", status);
+#else
       if (WIFEXITED(status)) {
          g_snprintf(detail, sizeof(detail), "exit code %d", WEXITSTATUS(status));
       } else if (WIFSIGNALED(status)) {
@@ -1596,8 +1605,13 @@ static void local_child_exited(GPid pid, gint status, gpointer user) {
       } else {
          g_snprintf(detail, sizeof(detail), "wait status %d", status);
       }
+#endif
       gboolean expected = b->stopping;
+#ifdef _WIN32
+      gboolean success = status == 0;
+#else
       gboolean success = WIFEXITED(status) && WEXITSTATUS(status)==0;
+#endif
       Log(!expected && !success ? LOG_WARN : LOG_INFO,
           !expected && !success ? "local.bridge.lifecycle" : "profiling.rrbridge",
           "%s driver=%s worker exited pid=%ld status=%s shutdown=%s result=%s",
@@ -1635,6 +1649,9 @@ static void local_child_exited(GPid pid, gint status, gpointer user) {
          b->kill_timer = 0;
       }
       b->process.pid = -1; /* GChildWatch already reaped this child. */
+#ifdef _WIN32
+      b->process.native_handle = NULL; /* g_spawn_close_pid owns the HANDLE. */
+#endif
       subproc_close(&b->process);
    }
    g_free(b);
