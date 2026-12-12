@@ -5831,6 +5831,12 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
    (void)user;
    gint choice=gtk_combo_box_get_active(combo);
    if (choice<0) return;
+   if (choice==3) {
+      /* Floating schematic is an action, not a persistent view mode. */
+      gtk_combo_box_set_active(combo,routing_inline_selected?2:(routing_rackbay_view?1:0));
+      routing_schematic_open(NULL,NULL);
+      return;
+   }
    if (choice==2) {
       routing_inline_selected=TRUE;
       char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
@@ -17578,9 +17584,6 @@ void gtk_audio_graph_present(void) {
       routing_rackbay_apply(saved_rackbay, FALSE);
    GtkWidget *visual_grid=rrui_gtk_patch_grid_control(routing_grid_read,routing_grid_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_box),visual_grid,FALSE,FALSE,0);
-   GtkWidget *schematic_button=gtk_button_new_with_label("Open Schematic…");
-   g_signal_connect(schematic_button,"clicked",G_CALLBACK(routing_schematic_open),NULL);
-   gtk_box_pack_start(GTK_BOX(settings_box),schematic_button,FALSE,FALSE,0);
       routing_autopan_settings_ui(settings_box);
       routing_movement_load();
       rrui_gtk_patch_docking_controls_t docking = rrui_gtk_patch_docking_settings(
@@ -17678,6 +17681,7 @@ void gtk_audio_graph_present(void) {
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window…");
       gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
