@@ -29,4 +29,4 @@ IDs must be globally unique. Actions deliver an owner-scoped event:
 Script unload unregisters its actions but retains overrides. Legacy hotkey
 declarations still work as fallback. GTK tracks the physical PTT key until
 release; terminal input supports PTT toggle only. Rebuild/install librustyui
-before building this client. GTK Routing and SrvRouting register their canvas undo, redo, select, cancel and delete actions. Other toolkit-local editing/navigation shortcuts are not yet migrated.
+before building this client. Ctrl+Left and Ctrl+Right move between the visible inner tabs of Admin, Config, Routing, SrvRouting and other multi-page tools, preferring the notebook containing keyboard focus. Text fields keep their normal Ctrl+arrow word navigation. Alt+Left/Right still navigate main tabs.\n\nGTK Routing and SrvRouting register their canvas undo, redo, select, cancel and delete actions. Other toolkit-local editing/navigation shortcuts are not yet migrated.
