@@ -54,11 +54,9 @@ rrclient_objs += receiver.catalog.public.o
 rrclient_objs += receiver.failover.o # Priority sequential/random connection candidate planner
 rrclient_objs += receiver.favorite-groups.o # Local Favorites folders survive upstream refreshes
 ifeq ($(OS),WIN64)
-# The Windows client can connect to remote SDRs and run fwdsp audio.
-# The local rrbridge and rrsdr subprocess transports still require native
-# workers/IPC. Explicitly mark them unavailable rather than compiling
-# Unix socketpair/fork code or faking a successful local connection.
-rrclient_objs += local.bridge.win32.o sdr.local.win32.o
+# Use the same full client SDR routing implementation on Windows.
+# Only the process/socket-handle inheritance is platform-specific.
+rrclient_objs += local.bridge.o local.bridge.win32.spawn.o sdr.local.win32.o
 else
 rrclient_objs += local.bridge.o sdr.local.o
 endif
