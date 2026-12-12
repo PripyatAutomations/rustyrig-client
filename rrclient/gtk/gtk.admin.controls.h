@@ -9,6 +9,7 @@
 
 GtkWidget *gtk_admin_controls_page(void);
 void gtk_admin_controls_refresh(void);
+void gtk_admin_controls_select_profile(const char *profile);
 bool gtk_admin_controls_result(const char *name, const char *action, dict *row, const char *profile);
 void gtk_admin_open_control_on_server(const char *profile, const char *name);
 void gtk_admin_open_control(const char *name);
