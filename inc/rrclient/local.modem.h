@@ -54,7 +54,8 @@ typedef enum {
    RR_LOCAL_MODEM_STREAM_DATA,
    RR_LOCAL_MODEM_STREAM_END,
    RR_LOCAL_MODEM_STREAM_ABORT,
-   RR_LOCAL_MODEM_SET_TIME_OFFSET
+   RR_LOCAL_MODEM_SET_TIME_OFFSET,
+   RR_LOCAL_MODEM_RECONFIGURE /* Change worker in the same slot; rollback on launch failure. */
 } rr_local_modem_action_t;
 typedef struct {
    rr_local_modem_action_t action;
@@ -78,6 +79,8 @@ typedef struct {
    rr_modem_link_status_t link; /* TNC telemetry, never PTT authority */
    char text[RR_LOCAL_MODEM_TEXT];
 } rr_local_modem_entry_t;
+/* Snapshot one slot under the decoder lock; safe for RustyScript and UIs. */
+bool rr_local_modem_get(unsigned slot, rr_local_modem_entry_t *out);
 typedef struct {
    unsigned count, sources;
    rr_local_modem_entry_t entries[RR_LOCAL_MODEM_MAX];

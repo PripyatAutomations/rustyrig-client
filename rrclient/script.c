@@ -16,6 +16,7 @@
 #include <rrclient/vrig.audio.h>
 #include <rrclient/rig.group.h>
 #include <rrclient/local.modem.h>
+#include <rrclient/modem.ui.h>
 #include <rrclient/receiver.connect.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/rrclient.h>
@@ -927,6 +928,78 @@ static bool register_gui_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "gui.destroy", script_gui_native, GINT_TO_POINTER(RR_GUI_DESTROY)) &&
           rrs_vm_register_native(vm, "control.set", script_gui_native, GINT_TO_POINTER(RR_GUI_SET)) &&
           rrs_vm_register_native(vm, "control.val", script_gui_value, NULL);
+}
+
+/* Readback is immediate; configure() only queues a core-domain mutation.
+ * Scripts can poll modem.get(slot).engine/mode after a restart. */
+static rrs_value_t *native_modem_get(rrs_vm_t *vm, int argc,
+                                      const rrs_value_t *const argv[], void *userdata) {
+   (void)userdata;
+   if (argc != 1 || rrs_value_type(argv[0]) != RRS_INT ||
+       rrs_value_int(argv[0]) < 1 || rrs_value_int(argv[0]) > RR_LOCAL_MODEM_MAX) {
+      rrs_vm_raise(vm, "modem.get(slot): expected a slot from 1..8");
+      return NULL;
+   }
+   rr_local_modem_entry_t entry;
+   if (!rr_local_modem_get((unsigned)rrs_value_int(argv[0]), &entry))
+      return rrs_null();
+   rrs_value_t *out = rrs_dictionary();
+   rrs_value_t *val = rrs_integer(entry.slot);
+   rrs_dict_put(out, "slot", val); rrs_value_free(val);
+   val = rrs_boolean(entry.running);
+   rrs_dict_put(out, "running", val); rrs_value_free(val);
+   val = rrs_boolean(entry.tx_enabled);
+   rrs_dict_put(out, "tx_enabled", val); rrs_value_free(val);
+   val = rrs_string(entry.engine);
+   rrs_dict_put(out, "engine", val); rrs_value_free(val);
+   val = rrs_string(entry.option);
+   rrs_dict_put(out, "mode", val); rrs_value_free(val);
+   val = rrs_string(entry.source);
+   rrs_dict_put(out, "source", val); rrs_value_free(val);
+   val = rrs_integer(entry.value);
+   rrs_dict_put(out, "value", val); rrs_value_free(val);
+   return out;
+}
+
+/* Queue the same validated core restart used by the modem Properties dialog.
+ * Successful return means accepted for dispatch, not that worker launch
+ * has completed; consumers can observe client.modem.decoder.snapshot. */
+static rrs_value_t *native_modem_configure(rrs_vm_t *vm, int argc,
+                                            const rrs_value_t *const argv[], void *userdata) {
+   (void)userdata;
+   if (argc < 2 || argc > 4 ||
+       rrs_value_type(argv[0]) != RRS_INT ||
+       rrs_value_type(argv[1]) != RRS_STRING ||
+       (argc >= 3 && rrs_value_type(argv[2]) != RRS_STRING) ||
+       (argc == 4 && rrs_value_type(argv[3]) != RRS_INT)) {
+      rrs_vm_raise(vm, "modem.configure(slot, engine[, mode[, value]])");
+      return NULL;
+   }
+   const int64_t slot = rrs_value_int(argv[0]);
+   const char *engine = rrs_value_string(argv[1]);
+   const rr_modem_ui_descriptor_t *schema = rr_modem_ui_find(engine);
+   const char *mode = argc >= 3 ? rrs_value_string(argv[2]) :
+                      rr_modem_ui_default_mode(schema);
+   int64_t value = argc == 4 ? rrs_value_int(argv[3]) :
+                   (int64_t)rr_modem_ui_default_value(schema);
+   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX || !schema ||
+       strlen(engine) >= sizeof(((rr_local_modem_request_t *)0)->engine) ||
+       strlen(mode) >= sizeof(((rr_local_modem_request_t *)0)->option) ||
+       value < 0 || value > UINT32_MAX ||
+       !rr_modem_ui_mode_supported(schema, mode) ||
+       !rr_modem_ui_value_allowed(schema, (unsigned)value)) {
+      rrs_vm_raise(vm, "Invalid modem slot, decoder, mode or value");
+      return NULL;
+   }
+   rr_local_modem_request_t request = {
+      .action = RR_LOCAL_MODEM_RECONFIGURE,
+      .slot = (unsigned)slot,
+      .value = (unsigned)value
+   };
+   g_strlcpy(request.engine, engine, sizeof(request.engine));
+   g_strlcpy(request.option, mode, sizeof(request.option));
+   rr_local_modem_request(&request);
+   return rrs_boolean(true);
 }
 
 /* A typed, backend-neutral scripting entry point for routing blocks.
@@ -3460,6 +3533,8 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "setting.set", native_script_settings, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "chat.send", native_script_chat, GINT_TO_POINTER(0)) &&
           rrs_vm_register_native(vm, "chat.cancel", native_script_chat, GINT_TO_POINTER(1)) &&
+          rrs_vm_register_native(vm, "modem.get", native_modem_get, NULL) &&
+          rrs_vm_register_native(vm, "modem.configure", native_modem_configure, NULL) &&
           rrs_vm_register_native(vm, "routing.block.create", native_routing_block, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.block.set", native_routing_block, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "routing.block.remove", native_routing_block, GINT_TO_POINTER(3)) &&
