@@ -6907,6 +6907,7 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"rsid", "auto", 1500},
                                                                {"pi4", "OZ7IGY", 800},
                                                                {"fmlink", "0|1|2|3", 0},
+                                                                {"acars", "auto", 0},
                                                                 {"modem73", "auto", 0},
                                                                {"mercury", "auto", 0},
                                                                {"data2g", "auto", 0}};

@@ -235,3 +235,18 @@ source exist. TX waveform synthesis is implemented in the worker as an
 is not granted RR_MODEM_CAP_TX_AUDIO and cannot request PTT. Future TX must
 reuse the common server-authorized route/PTT lease and confirmation gate;
 the worker must never reach a physical radio backend directly.
+
+## Optional ACARS receiver
+
+`acars` is a separate, RX-only external `acarsdec` (GPLv2) worker. It
+accepts 48 kHz mono S16LE on FD4 and emits bounded `acars.decode` JSON
+events on FD1. The Python adapter always invokes `acarsdec` with a fixed
+stdin raw-audio input and local one-line output; no SDR backend, network
+destination, ALSA device, radio or PTT is available to the child. A
+separately installed `acarsdec` with libsndfile support and Python 3
+are required, and this worker remains deselected by default in rrpk.
+
+ACARS is broadcast receive only: it has no TX waveform encoder or
+host-granted transmit capability. An SDR must supply an appropriate
+AM-demodulated voice/data audio stream at a *real* 48 kHz sample rate.
+This is not VDL2 or HFDL decoding; those need their own workers.
