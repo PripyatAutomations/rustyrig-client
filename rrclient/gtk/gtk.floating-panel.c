@@ -2416,10 +2416,15 @@ static void panel_raise_later(RRFloatPanel *p) {
 }
 static void panel_raise_gesture(GtkGestureMultiPress *gesture, gint n_press, gdouble x, gdouble y, gpointer data) {
    (void)gesture;
-   (void)n_press;
    (void)x;
    (void)y;
-   panel_raise_later(data);
+   RRFloatPanel *p=data;
+   if (!p || !p->frame) return;
+   if (n_press>=2) panel_raise_later(p);
+   else {
+      gtk_widget_set_can_focus(p->frame,TRUE);
+      gtk_widget_grab_focus(p->frame);
+   }
 }
 
 static void panel_modal_release(RRFloatPanel *p) {
@@ -3049,7 +3054,8 @@ static gboolean drag_press(GtkWidget *widget, GdkEventButton *event, gpointer da
    RRFloatPanel *p = data;
 
    if (event->type == GDK_BUTTON_PRESS) {
-      panel_raise_later(p);
+      gtk_widget_set_can_focus(p->frame,TRUE);
+      gtk_widget_grab_focus(p->frame);
    }
    if (widget == p->header && panel_header_control_hit(p, widget, event)) {
       return FALSE; /* Let GTK's actual button handle the press. */
@@ -3061,20 +3067,18 @@ static gboolean drag_press(GtkWidget *widget, GdkEventButton *event, gpointer da
 
    /* Title-bar double-click restores a rolled panel and puts it in front. The same drag_press is used by both the normal title handle and the optional
     * clickable VFO title, so this works for every floating panel. Do not start a drag or invoke the title's single-click action. */
-   if (event->type == GDK_2BUTTON_PRESS && p->rolled && !p->modal) {
+   if (event->type == GDK_2BUTTON_PRESS && !p->modal) {
       p->dragging = FALSE;
       panel_drag_cancel_tick(p);
-      panel_roll(NULL, p);
+      if (p->rolled) panel_roll(NULL, p);
       panel_raise_later(p);
-
       return TRUE;
    }
 
    if (event->type != GDK_BUTTON_PRESS) {
       return TRUE;
    }
-   /* A press on a docked title starts an in-dock move. We undock only on release outside every eligible dock. */
-   panel_raise_later(p);
+   /* Single click focuses; a genuine drag or double-click raises. */
 
    if (active_chat_docks && !p->modal && !p->floating_only) {
       gtk_style_context_add_class(gtk_widget_get_style_context(p->frame), "rr-dock-drag");
@@ -3133,6 +3137,8 @@ static gboolean drag_move(GtkWidget *widget, GdkEventMotion *event, gpointer dat
          p->drag_y = event->y_root;
       }
    }
+   if (fabs(event->x_root-p->drag_x)>6. || fabs(event->y_root-p->drag_y)>6.)
+      panel_raise_later(p);
    p->drag_pending_x = event->x_root;
    p->drag_pending_y = event->y_root;
    p->drag_pending = TRUE;
@@ -4222,7 +4228,8 @@ static gboolean panel_title_press(GtkWidget *widget, GdkEventButton *event, gpoi
 
       return drag_press(widget, event, p);
    }
-   panel_raise_later(p);
+   gtk_widget_set_can_focus(p->frame,TRUE);
+   gtk_widget_grab_focus(p->frame);
    p->title_press_time = event->time;
    p->title_moved = FALSE;
 
