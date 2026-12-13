@@ -1142,14 +1142,8 @@ static void audio_chat_capture_restore(void) {
 /* Private call audio ingress is an explicit mono PCM graph connection.
  * The only currently supported capture producer is the 16 kHz local mic.
  * New profiles start disconnected; never reinstate the old implicit tap. */
-/* A graph-routed capture is a generic microphone service, not a DCC
- * callback. DCC AUDIO and private voice share this authorized input. */
-static void rrclient_mic_capture(const void *pcm, size_t length) {
-   if (!cfg_get_bool("dcc.audio.mute", false))
-      irc_audio_send_pcm(NULL, pcm, length);
-   if (!cfg_get_bool("voice.audio.mute", false))
-      rrclient_voice_capture(pcm, length);
-}
+/* A graph-routed PCM source may feed private-call transports only through
+ * their explicit input. The microphone callback itself remains generic. */
 static volatile gint mic_call_capture_input;
 void audio_request_mic_call_capture_source(const char *source) {
    if (source && strcmp(source, "local.src.dsp0")) return;
@@ -1694,7 +1688,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0") &&
        g_atomic_int_get(&mic_call_capture_input)) {
-      rrclient_mic_capture(pcm, frames * sizeof(int16_t));
+      rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
@@ -2529,7 +2523,7 @@ bool audio_modem_tx_pcm(unsigned slot, const char *target, const int16_t *pcm, s
    return tx_engine && rr_audio_engine_push(tx_engine, id, pcm, frames);
 }
 
-static void client_mic_pcm(const char *name, const void *samples, size_t len, void *user_data) {
+static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
    (void)name;
    (void)user_data;
    if (audio_source_graph_muted("local.src.dsp0")) return;
@@ -2589,7 +2583,7 @@ static void audio_native_extra_hq_feed(const int16_t *pcm, size_t frames, void *
 }
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
-   client_mic_pcm("local.src.dsp0", pcm, frames * sizeof(*pcm), NULL);
+   rrclient_mic_capture("local.src.dsp0", pcm, frames * sizeof(*pcm), NULL);
 }
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
@@ -3367,7 +3361,7 @@ static bool audio_client_capture_start(void) {
       generated = audio_client_pipeline_recipe(true);
    }
    const char *pipeline = generated ? generated : cfg_get("pipeline:local.src.dsp0");
-   bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(), client_mic_pcm, NULL);
+   bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(), rrclient_mic_capture, NULL);
    if (!ok) {
       Log(LOG_WARN, "audio.capture",
           "Microphone worker failed to start: device=%.96s mode=%s rate=%u pipeline=%s; "
