@@ -847,3 +847,11 @@ void rrclient_dcc_poll(void) {
    irc_dcc_poll();
 }
 
+
+/* Receives only PCM explicitly patched to the private-call graph sink. */
+void rrclient_private_call_capture(const void *pcm, size_t length) {
+   if (!cfg_get_bool("dcc.audio.mute", false))
+      irc_audio_send_pcm(NULL, pcm, length);
+   if (!cfg_get_bool("voice.audio.mute", false))
+      rrclient_voice_capture(pcm, length);
+}
