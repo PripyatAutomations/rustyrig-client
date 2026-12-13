@@ -1273,6 +1273,8 @@ static void admin_action(GtkButton *button, gpointer data) {
                entries[col] = gtk_check_button_new();
                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(entries[col]), text && (!strcmp(text, "1") || !g_ascii_strcasecmp(text, "true")));
                gtk_widget_set_halign(entries[col], GTK_ALIGN_START);
+               if (col == 10 && (!text || !*text))
+                  gtk_widget_set_sensitive(entries[col], FALSE); /* Older servers lack this field. */
             } else {
                entries[col] = gtk_entry_new();
                gtk_entry_set_text(GTK_ENTRY(entries[col]), text ? text : "");
@@ -1342,7 +1344,7 @@ static void admin_action(GtkButton *button, gpointer data) {
             bool changed = false;
 
             for (int col = 1; col < 11 && table->fields[col]; col++) {
-               if (col == 5 || col == 8) {
+               if (col == 5 || col == 8 || (col == 10 && (!original[10] || !*original[10]))) {
                   continue;
                }
 
