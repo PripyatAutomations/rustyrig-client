@@ -66,6 +66,7 @@ extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/time.offset.h>
 #include <rrclient/modem.capabilities.h>
 #include <rrclient/modem.ui.h>
+#include <rrclient/modem.ui.h>
 #include <rrclient/modem.wiring.h>
 #include <librustyrig/modem-link.h>
 #include <librustyrig/kiss.h>
@@ -1935,6 +1936,73 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       }
    } else if (req->action == RR_LOCAL_MODEM_START) {
       start_one(req);
+   } else if (req->action == RR_LOCAL_MODEM_RECONFIGURE) {
+      /* The slot owns stable graph pin IDs. Do not delete/recreate it:
+       * preserve the input and all graph-side connections across restart.
+       * Reject active transmit before touching the worker or its PTT. */
+      if (req->slot < 1 || req->slot > RR_LOCAL_MODEM_MAX ||
+          !memchr(req->engine, 0, sizeof(req->engine)) ||
+          !memchr(req->option, 0, sizeof(req->option))) {
+         g_strlcpy(last_status, "Invalid modem reconfigure request", sizeof(last_status));
+      } else {
+         const unsigned index = req->slot - 1;
+         decoder_t *d = &decoders[index];
+         const rr_modem_ui_descriptor_t *schema = rr_modem_ui_find(req->engine);
+         if (!d->active) {
+            g_strlcpy(last_status, "Modem is not running; cannot reconfigure", sizeof(last_status));
+         } else if (d->ptt_owned || d->tx_running || d->stream_active ||
+                    d->pending_text[0]) {
+            g_strlcpy(last_status, "Modem is transmitting or has pending TX; cancel TX before changing decoder", sizeof(last_status));
+         } else if (!schema || !rr_local_modem_engine_cap(req->engine, RR_MODEM_CAP_RX) ||
+                    !worker_path(req->engine)) {
+            g_strlcpy(last_status, "New decoder is unavailable or not registered", sizeof(last_status));
+         } else if (!rr_modem_pcm_rate_compatible(req->engine,
+                    audio_modem_capture_source_rate(d->source)) && d->source[0]) {
+            g_strlcpy(last_status, "Existing PCM source is incompatible with the selected decoder", sizeof(last_status));
+         } else if (!rr_modem_ui_mode_supported(schema, req->option) ||
+                    !rr_modem_ui_value_allowed(schema, req->value)) {
+            g_strlcpy(last_status, "Invalid modem mode or parameter", sizeof(last_status));
+         } else {
+            rr_local_modem_request_t previous = {
+               .action = RR_LOCAL_MODEM_START, .slot = req->slot,
+               .value = d->value, .tx_enabled = d->tx_enabled
+            };
+            g_strlcpy(previous.engine, d->engine, sizeof(previous.engine));
+            g_strlcpy(previous.option, d->option, sizeof(previous.option));
+            g_strlcpy(previous.source, d->source, sizeof(previous.source));
+            char old_tx[64], old_ptt[64];
+            g_strlcpy(old_tx, d->tx_target, sizeof(old_tx));
+            g_strlcpy(old_ptt, d->ptt_target, sizeof(old_ptt));
+            rr_local_modem_request_t next = *req;
+            next.action = RR_LOCAL_MODEM_START;
+            g_strlcpy(next.source, previous.source, sizeof(next.source));
+            /* Switching decoder types must not inherit armed TX capability. */
+            next.tx_enabled = !strcmp(previous.engine, next.engine) && previous.tx_enabled;
+            if (start_one(&next)) {
+               if (next.tx_enabled && d->tx_enabled) {
+                  g_strlcpy(d->tx_target, old_tx, sizeof(d->tx_target));
+                  g_strlcpy(d->ptt_target, old_ptt, sizeof(d->ptt_target));
+               }
+               g_snprintf(last_status, sizeof(last_status),
+                          "Modem %u reconfigured: %s -> %s", req->slot,
+                          previous.engine, next.engine);
+            } else {
+               char failure[sizeof(last_status)];
+               g_strlcpy(failure, last_status, sizeof(failure));
+               if (start_one(&previous)) {
+                  if (previous.tx_enabled && d->tx_enabled) {
+                     g_strlcpy(d->tx_target, old_tx, sizeof(d->tx_target));
+                     g_strlcpy(d->ptt_target, old_ptt, sizeof(d->ptt_target));
+                  }
+                  g_snprintf(last_status, sizeof(last_status),
+                             "Modem %u change rejected; previous decoder restored (%s)",
+                             req->slot, failure);
+               } else {
+                  Log(LOG_WARN, "modem", "Modem %u rollback failed after: %s", req->slot, failure);
+               }
+            }
+         }
+      }
    } else if (req->action == RR_LOCAL_MODEM_SEND_TEXT) {
       if (req->slot < 1 || req->slot > RR_LOCAL_MODEM_MAX || !memchr(req->text, 0, sizeof(req->text)) || !req->text[0]) {
          g_strlcpy(last_status, "Invalid modem TX text request", sizeof(last_status));
@@ -2111,7 +2179,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
 
    publish_snapshot();
 
-   if (req->action == RR_LOCAL_MODEM_START || req->action == RR_LOCAL_MODEM_STOP || req->action == RR_LOCAL_MODEM_ROUTE ||
+   if (req->action == RR_LOCAL_MODEM_RECONFIGURE || req->action == RR_LOCAL_MODEM_START || req->action == RR_LOCAL_MODEM_STOP || req->action == RR_LOCAL_MODEM_ROUTE ||
        req->action == RR_LOCAL_MODEM_TX_ROUTE || req->action == RR_LOCAL_MODEM_PTT_ROUTE) {
       event_emit("client.audio.route.changed", NULL, NULL);
    }
