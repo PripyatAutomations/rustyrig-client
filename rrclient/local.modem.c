@@ -367,6 +367,13 @@ bool rr_local_modem_worker_available(const char *engine) {
    if (!rr_local_modem_engine_cap(engine, RR_MODEM_CAP_RX)) {
       return false;
    }
+   if (!strcmp(engine, "acars")) {
+      gchar *python = g_find_program_in_path("python3");
+      gchar *decoder = g_find_program_in_path("acarsdec");
+      bool ready = python && decoder;
+      g_free(python); g_free(decoder);
+      if (!ready) return false;
+   }
    if (!strcmp(engine, "fmlink")) {
       /* No runtime downloads; upstream must be preinstalled at a known
        * path or selected explicitly in RR_FMLINK_PATH. */
@@ -1505,7 +1512,16 @@ static bool start_one(const rr_local_modem_request_t *req) {
          return false;
       }
       g_snprintf(command, sizeof(command), "%s %s %u %u", exe, call, carrier, rate);
-   } else if (!strcmp(engine, "fmlink")) {
+   } else if (!strcmp(engine, "acars")) {
+       unsigned rate = audio_modem_capture_source_rate(req->source);
+       if (rate != 48000 || (req->option[0] && strcmp(req->option, "auto"))) {
+          g_strlcpy(last_status,
+             "ACARS requires real 48 kHz PCM and an installed acarsdec with libsndfile support",
+             sizeof(last_status));
+          return false;
+       }
+       g_snprintf(command, sizeof(command), "%s 48000", exe);
+    } else if (!strcmp(engine, "fmlink")) {
        static const char *const modes[] = {"0", "1", "2", "3"};
        const char *mode = req->option[0] ? req->option : "0";
        unsigned rate = audio_modem_capture_source_rate(req->source);
