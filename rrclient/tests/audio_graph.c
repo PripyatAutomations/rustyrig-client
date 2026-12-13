@@ -4,7 +4,35 @@
 #include <assert.h>
 #include <stdio.h>
 #include <rrclient/audio.graph.h>
+#include <librustyrig/audio.engine.h>
 #include <rrclient/signal.gate.h>
+
+/* Legacy modem workers take 16 kHz, even when a receiver's native PCM
+ * is 44.1 or 48 kHz. Verify the shared FIR accepts both source clocks
+ * with continuous history and preserves the duplicated mono channel. */
+static void modem_rate_bridge_test(void) {
+   const unsigned rates[] = {44100, 48000};
+   for (size_t r = 0; r < G_N_ELEMENTS(rates); r++) {
+      rr_pcm_resampler_t *converter = rr_pcm_resampler_new(rates[r], 16000);
+      assert(converter);
+      const size_t frames = rates[r] / 50;
+      int16_t stereo[960 * 2] = {0}, output[1024 * 2] = {0};
+      for (size_t k = 0; k < frames; k++)
+         stereo[k * 2] = stereo[k * 2 + 1] = (int16_t)(k % 400);
+      size_t total = 0;
+      for (unsigned block = 0; block < 5; block++) {
+         size_t produced = 0;
+         assert(rr_pcm_resampler_output_bound(converter, frames) <= 1024);
+         assert(rr_pcm_resampler_process(converter, stereo, frames, output, 1024, &produced));
+         assert(produced > 0 && produced <= 1024);
+         total += produced;
+         for (size_t k = 0; k < produced; k++)
+            assert(output[k * 2] == output[k * 2 + 1]);
+      }
+      assert(total > 1500 && total < 1620);
+      rr_pcm_resampler_free(converter);
+   }
+}
 
 typedef struct {
    unsigned calls;
@@ -259,6 +287,7 @@ static void graph_capacity_test(void) {
    rr_audio_graph_free(g);
 }
 int main(void) {
+   modem_rate_bridge_test();
    typed_port_graph_tests();
    global_rig_graph_tests();
    clock_domain_tests();
