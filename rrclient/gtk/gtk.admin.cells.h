@@ -6,7 +6,7 @@
 #include <gtk/gtk.h>
 typedef struct {
    const char *name;
-   const char *fields[10];
+   const char *fields[11];
    GtkListStore *store;
    GtkWidget *tree, *older, *status;
    char profile[128], next[32];

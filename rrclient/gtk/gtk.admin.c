@@ -68,7 +68,7 @@ static void admin_apply_profile(const char *profile, gboolean refresh);
 static admin_table_t tables[] = {
    {.name = "users",
     .fields = {"name", "enabled", "permissions", "email", "maxsessions", "password_set", "password_expires", "password_change_required", "uid",
-               "full_rig_access"}
+               "full_rig_access", "password_login_enabled"}
 
    },
    {.name = "rooms", .fields = {"name", "uuid", "deleted", "topic", "has_vfos", "vfo_mask"}
@@ -1127,7 +1127,7 @@ static gboolean admin_table_context_menu(GtkWidget *widget, GdkEventButton *even
          }
       }
 
-      for (int i = 0; i < 10 && table->fields[i]; ++i) {
+      for (int i = 0; i < 11 && table->fields[i]; ++i) {
          char *value = NULL;
          gtk_tree_model_get(model, &iter, i, &value, -1);
 
@@ -1234,14 +1234,14 @@ static void admin_action(GtkButton *button, gpointer data) {
       g_free(uid_line);
       g_free(server_line);
       admin_account_dialog = dialog;
-      GtkWidget *grid = gtk_grid_new(), *entries[10];
+      GtkWidget *grid = gtk_grid_new(), *entries[11];
       GtkWidget *full_rig_check = NULL;
-      char *original[10] = {0};
+      char *original[11] = {0};
       gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
       gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
       gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid);
 
-      for (int col = 0; col < 10 && table->fields[col]; col++) {
+      for (int col = 0; col < 11 && table->fields[col]; col++) {
          gchar *text = NULL;
          gtk_tree_model_get(model, &iter, col, &text, -1);
 
@@ -1255,10 +1255,12 @@ static void admin_action(GtkButton *button, gpointer data) {
             entries[col] = NULL;
          } else {
             /* Boolean account fields are controls, not integer strings. */
-            if (col == 1 || col == 7) {
+            if (col == 1 || col == 7 || col == 10) {
                entries[col] = gtk_check_button_new();
                gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(entries[col]), text && (!strcmp(text, "1") || !g_ascii_strcasecmp(text, "true")));
                gtk_widget_set_halign(entries[col], GTK_ALIGN_START);
+               if (col == 10 && (!text || !*text))
+                  gtk_widget_set_sensitive(entries[col], FALSE); /* Older servers lack this field. */
             } else {
                entries[col] = gtk_entry_new();
                gtk_entry_set_text(GTK_ENTRY(entries[col]), text ? text : "");
@@ -1303,7 +1305,7 @@ static void admin_action(GtkButton *button, gpointer data) {
          g_free(name);
          g_free(value);
 
-         for (int col = 0; col < 10; col++) {
+         for (int col = 0; col < 11; col++) {
             g_free(original[col]);
          }
 
@@ -1327,8 +1329,8 @@ static void admin_action(GtkButton *button, gpointer data) {
          if (fields) {
             bool changed = false;
 
-            for (int col = 1; col < 10 && table->fields[col]; col++) {
-               if (col == 5 || col == 8) {
+            for (int col = 1; col < 11 && table->fields[col]; col++) {
+               if (col == 5 || col == 8 || (col == 10 && (!original[10] || !*original[10]))) {
                   continue;
                }
 
@@ -1341,7 +1343,7 @@ static void admin_action(GtkButton *button, gpointer data) {
                   }
                   continue;
                }
-               const char *edited = (col == 1 || col == 7) ? (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(entries[col])) ? "1" : "0")
+               const char *edited = (col == 1 || col == 7 || col == 10) ? (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(entries[col])) ? "1" : "0")
                                                            : gtk_entry_get_text(GTK_ENTRY(entries[col]));
 
                if (g_strcmp0(edited, original[col] ? original[col] : "")) {
@@ -1350,6 +1352,19 @@ static void admin_action(GtkButton *button, gpointer data) {
                }
             }
 
+            if (changed && dict_get_type(fields, "password_login_enabled") != VAL_END &&
+                !strcmp(dict_get(fields, "password_login_enabled", ""), "1") &&
+                g_strcmp0(original[10], "1")) {
+               GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
+                  GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+                  "Enable password login for %s?", name);
+               gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
+                  "This reopens password authentication. Prefer a verified device key and enable passwords only for recovery.");
+               gboolean consent = gtk_dialog_run(GTK_DIALOG(warning)) == GTK_RESPONSE_OK;
+               gtk_widget_destroy(warning);
+               if (consent) dict_add(fields, "password_login_confirm", "ENABLE PASSWORD LOGIN");
+               else changed = false;
+            }
             char *json = dict2json(fields);
 
             if (!changed) {
@@ -1378,7 +1393,7 @@ static void admin_action(GtkButton *button, gpointer data) {
       admin_account_dialog = NULL;
       gtk_widget_destroy(dialog);
 
-      for (int col = 0; col < 10; col++) {
+      for (int col = 0; col < 11; col++) {
          g_free(original[col]);
       }
 
@@ -1655,7 +1670,7 @@ void gtk_admin_result_profile(const char *data, const char *profile) {
          GtkTreeIter iter;
          gtk_list_store_append(table->store, &iter);
 
-         for (int col = 0; col < 10 && table->fields[col]; col++) {
+         for (int col = 0; col < 11 && table->fields[col]; col++) {
             const char *raw = dict_get(row, table->fields[col], "");
             char *formatted = NULL;
 
@@ -2062,8 +2077,8 @@ GtkWidget *init_admin_tab(void) {
       }
       g_signal_connect(table->tree, "button-press-event", G_CALLBACK(admin_uuid_menu), table);
 
-      const int user_order[] = {1, 0, 3, 4, 5, 6, 2, 7, 9};
-      const char *user_titles[] = {"Enabled", "Name", "Email", "MaxClones", "Pass Set", "Pass Exp", "Privileges", "Chg Req", "Full Rig Access"};
+      const int user_order[] = {1, 0, 3, 4, 5, 6, 2, 7, 10, 9};
+      const char *user_titles[] = {"Enabled", "Name", "Email", "MaxClones", "Pass Set", "Pass Exp", "Privileges", "Chg Req", "Password Login", "Full Rig Access"};
       const int room_order[] = {0, 3, 2, 4, 5, 1};
       const char *room_titles[] = {"Name", "Topic", "Banned", "HasVFO", "VFOs", "UUID"};
       const int ptt_order[] = {0, 9, 1, 2, 3, 4, 5, 6, 7, 8};
@@ -2088,10 +2103,10 @@ GtkWidget *init_admin_tab(void) {
          priv_titles = group_entry_titles;
       }
 
-      for (int col = 0; col < 10 && table->fields[col] && (!users || col < 9); col++) {
+      for (int col = 0; col < 11 && table->fields[col] && (!users || col < 10); col++) {
          int field = users ? user_order[col] : ptt ? ptt_order[col] : rooms ? room_order[col] : col;
          bool privilege_remote = (!strcmp(table->name, "assignments") && field == 6) || (!strcmp(table->name, "grants") && field == 7);
-         bool flag = privilege_remote || (users && (field == 1 || field == 7)) || (rooms && (field == 2 || field == 4));
+         bool flag = privilege_remote || (users && (field == 1 || field == 7 || field == 10)) || (rooms && (field == 2 || field == 4));
          GtkCellRenderer *renderer = flag ? gtk_cell_renderer_toggle_new() : gtk_cell_renderer_text_new();
          g_object_set(renderer, "ypad", 1, NULL);
          GtkTreeViewColumn *column = gtk_tree_view_column_new();

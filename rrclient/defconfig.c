@@ -75,6 +75,7 @@ defconfig_t defcfg[] = {
    {"db.vacuum.restarts", "3", "Client launches since last successful VACUUM (0 disables restart trigger)", DEFCONFIG_UINT, NULL},
    {"debug.db.show-sql", "false", "Developer diagnostic: log SQLite statements with all string literals masked as ********; bound parameters never shown (sensitive, default off)", DEFCONFIG_BOOL, NULL},
    {"debug.db.show-sql-unredacted", "false", "DANGER: when SQL logging is enabled, expose SQL literals including possible credentials; bound parameters remain unexpanded", DEFCONFIG_BOOL, NULL},
+   {"security.prefer-cert-auth", "false", "Opt into experimental enrolled device-key authentication with compatible servers (default off)", DEFCONFIG_BOOL, NULL},
    {"security.scripting.path", "", "Script root; startup loads only *.rrs from its autoload/ subdirectory"},
    {"security.scripting.allow-unsafe-exec", "false", "Permit user scripts to spawn arbitrary binaries via exec or subproc (default off)", DEFCONFIG_BOOL, NULL},
    {"ui.status.collapse-buttons", "true", "GTK upper toolbar: true uses icon-only tool buttons; false shows labels when space allows", DEFCONFIG_BOOL, NULL},
