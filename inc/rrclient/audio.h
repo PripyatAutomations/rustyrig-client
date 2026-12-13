@@ -20,6 +20,18 @@
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/spectrum.af.h>
 
+/* Boolean control sockets on ordinary SOURCE blocks and chat.capture.
+ * These IDs are stable independent of source ordering or GTK layout. */
+#define RR_AUDIO_SOURCE_MUTE_SOCKET 0x7001u
+#define RR_AUDIO_CHAT_TALKING_SOCKET 0x7002u
+#define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.capture"
+#define RRCLIENT_AUDIO_SOURCE_MUTE_BIND "client.audio.source-mute.bind"
+typedef struct {
+   char source[64];     /* existing PCM source node */
+   char controller[64]; /* chat.capture, or empty to disconnect */
+} rr_audio_source_mute_bind_t;
+void audio_request_source_mute_binding(const char *source, const char *controller);
+
 /* Control pins carry source-qualified logical signals, not rig status. The initial emitter is the local client's PTT command output. */
 #define RRCLIENT_ROUTING_PTT_SIGNAL "client.routing.ptt.signal"
 #define RRCLIENT_ROUTING_PTT_LOCAL "local.ptt.manual"
