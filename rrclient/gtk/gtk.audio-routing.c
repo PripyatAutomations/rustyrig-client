@@ -16668,6 +16668,7 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
             case RR_GTK_GRAPH_SIGNAL_AUDIO:
                return RR_SIGNAL_PCM;
             case RR_GTK_GRAPH_SIGNAL_NUMBER:
+            case RR_GTK_GRAPH_SIGNAL_REAL:
                return RR_SIGNAL_NUMBER;
             case RR_GTK_GRAPH_SIGNAL_BOOLEAN:
                return RR_SIGNAL_BOOL;
