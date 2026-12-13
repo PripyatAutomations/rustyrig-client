@@ -2782,6 +2782,7 @@ static void routing_shared_selection_click(const char *id, guint modifiers) {
 /* The snap setting affects only interactive node movement. Stored coordinates remain exact, and Shift temporarily bypasses snapping for fine placement. */
 #define GRAPH_LAYOUT_MARGIN 28.0
 #define GRAPH_SNAP_STEP 20.0
+static double routing_grid_size_read(unsigned view,void *user);
 #define GRAPH_SNAP_KEY "audio.graph.snap-grid"
 static gboolean graph_snap_enabled;
 #define GRAPH_AUTO_PLACE_KEY "audio.graph.auto-placement"
@@ -2794,7 +2795,7 @@ static void routing_auto_placement_changed(GtkToggleButton *toggle, gpointer unu
 
 static double routing_snap_coordinate(double value) {
    /* Keep RustyRig's layout margin, delegate grid quantization to RustyUI. */
-   const rrui_patch_view_t policy = {.grid = GRAPH_SNAP_STEP, .snap = true};
+   const rrui_patch_view_t policy = {.grid = routing_grid_size_read(routing_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL), .snap = true};
    return CLAMP(GRAPH_LAYOUT_MARGIN + rrui_patch_snap(&policy, value - GRAPH_LAYOUT_MARGIN), 0., 100000.);
 }
 
@@ -5785,7 +5786,8 @@ static void routing_rackbay_rails(cairo_t *cr, guint ignored) {
    routing_rackbay_extent(&width, &height, NULL);
    rr_gtk_graph_rack_rails(cr, width, height, RACKBAY_START_Y);
 }
-static gboolean routing_grid_loaded, routing_grid_visible, routing_schematic_requested;
+static gboolean routing_grid_loaded, routing_grid_visible[RRUI_VIEW_COUNT], routing_schematic_requested;
+static double routing_grid_size[RRUI_VIEW_COUNT];
 static GtkWidget *routing_schematic_window;
 static GtkWidget *routing_schematic_inline;
 static GtkWidget *routing_view_stack;
@@ -5822,22 +5824,80 @@ static void routing_schematic_stack_destroy(GtkWidget *widget,gpointer unused) {
    routing_schematic_floating_requested=FALSE;
    routing_inline_selected=FALSE;
 }
-static bool routing_grid_read(void *user) {
-   (void)user;
-   if (!routing_grid_loaded) {
-      char *saved=rrclient_database_setting_get("audio.graph.show-grid");
-      routing_grid_visible=saved && (!strcmp(saved,"true") || !strcmp(saved,"1"));
+static void routing_grid_load(void) {
+   if (routing_grid_loaded) return;
+   const char *names[]={"patchbay","rackbay","schematic"};
+   for (unsigned i=0;i<RRUI_VIEW_COUNT;i++) {
+      char key[96];
+      g_snprintf(key,sizeof(key),"audio.graph.%s.show-grid",names[i]);
+      char *saved=rrclient_database_setting_get(key);
+      if (!saved && i==RRUI_VIEW_PATCHBAY)
+         saved=rrclient_database_setting_get("audio.graph.show-grid");
+      routing_grid_visible[i]=!saved || (!g_ascii_strcasecmp(saved,"true") || !strcmp(saved,"1"));
       g_free(saved);
-      routing_grid_loaded=TRUE;
+      g_snprintf(key,sizeof(key),"audio.graph.%s.grid-size",names[i]);
+      saved=rrclient_database_setting_get(key);
+      routing_grid_size[i]=saved?CLAMP(g_ascii_strtod(saved,NULL),8.,128.):20.;
+      g_free(saved);
    }
-   return routing_grid_visible;
-}
-static void routing_grid_write(bool visible,void *user) {
-   (void)user;
    routing_grid_loaded=TRUE;
-   routing_grid_visible=visible;
-   rrclient_database_setting_set("audio.graph.show-grid",visible?"true":"false");
+}
+static bool routing_grid_visible_read(unsigned view,void *user) {
+   (void)user;
+   routing_grid_load();
+   return view<RRUI_VIEW_COUNT?routing_grid_visible[view]:true;
+}
+static double routing_grid_size_read(unsigned view,void *user) {
+   (void)user;
+   routing_grid_load();
+   return view<RRUI_VIEW_COUNT?routing_grid_size[view]:20.;
+}
+static void routing_grid_sync_schematic(void) {
+   rrui_schematic_viewer_t *v[]={routing_schematic_inline?
+      g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL,
+      routing_schematic_window?
+      g_object_get_data(G_OBJECT(routing_schematic_window),"rrui-schematic-viewer"):NULL};
+   for (unsigned i=0;i<G_N_ELEMENTS(v);i++) {
+      if (v[i]) rrui_schematic_viewer_grid_configure(v[i],
+         routing_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
+         routing_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL));
+   }
+}
+static void routing_grid_visible_write(unsigned view,bool visible,void *user) {
+   (void)user;
+   if (view>=RRUI_VIEW_COUNT) return;
+   routing_grid_load();
+   if (routing_grid_visible[view]==visible) return;
+   routing_grid_visible[view]=visible;
+   const char *names[]={"patchbay","rackbay","schematic"};
+   char key[96];
+   g_snprintf(key,sizeof(key),"audio.graph.%s.show-grid",names[view]);
+   rrclient_database_setting_set(key,visible?"true":"false");
+   if (view==RRUI_VIEW_SCHEMATIC) routing_grid_sync_schematic();
    if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+static void routing_grid_size_write(unsigned view,double size,void *user) {
+   (void)user;
+   if (view>=RRUI_VIEW_COUNT) return;
+   routing_grid_load();
+   size=CLAMP(size,8.,128.);
+   if (routing_grid_size[view]==size) return;
+   routing_grid_size[view]=size;
+   const char *names[]={"patchbay","rackbay","schematic"};
+   char key[96],value[24];
+   g_snprintf(key,sizeof(key),"audio.graph.%s.grid-size",names[view]);
+   g_snprintf(value,sizeof(value),"%g",size);
+   rrclient_database_setting_set(key,value);
+   if (view==RRUI_VIEW_SCHEMATIC) routing_grid_sync_schematic();
+   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+static void routing_schematic_grid_save(bool visible,double size,void *user) {
+   (void)user;
+   routing_grid_visible_write(RRUI_VIEW_SCHEMATIC,visible,NULL);
+   routing_grid_size_write(RRUI_VIEW_SCHEMATIC,size,NULL);
+}
+static bool routing_grid_read(void *user) {
+   return routing_grid_visible_read(routing_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,user);
 }
 static char *routing_schematic_db_get(const char *key,void *user) {
    (void)user;
@@ -6243,11 +6303,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    cairo_save(cr);
    cairo_translate(cr, graph_offset_x, graph_offset_y);
    cairo_scale(cr, graph_scale, graph_scale);
-   if (routing_rackbay_view) {
+   if (routing_grid_read(NULL))
+      rrui_gtk_patch_grid_draw(cr,routing_grid_size_read(
+         routing_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL),graph_scale,false);
+   if (routing_rackbay_view)
       routing_rackbay_rails(cr, g->node_count);
-    } else if (routing_grid_read(NULL)) {
-      rrui_gtk_patch_grid_draw(cr,20.,graph_scale,false);
-   }
    routing_marks_sync_anchors();
    /* Theme changes affect tape on the next redraw; individual marks may
     * override the font without changing the selected global theme. */
@@ -14903,7 +14963,7 @@ static void group_move_block(const group_block_t *b, double x, double y, gboolea
 static gboolean group_motion(double x, double y, guint modifiers) {
    if (!group_dragging || !group_controller || !group_blocks) return FALSE;
    rrui_patch_group_policy_t policy = {
-      .grid = GRAPH_SNAP_STEP,
+      .grid = routing_grid_size_read(routing_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL),
       .snap_origin = GRAPH_LAYOUT_MARGIN,
       .grid_y = routing_rackbay_view ? RRUI_GTK_RACK_UNIT_H : 0.,
       .snap_origin_y = RACKBAY_START_Y,
@@ -15007,7 +15067,7 @@ static gboolean routing_keyboard_navigation(GdkEventKey *event) {
    GPtrArray *blocks = group_collect();
    gboolean logic = FALSE, changed = FALSE;
    const double step = (event->state & GDK_SHIFT_MASK) ? 1. :
-                       graph_snap_enabled ? GRAPH_SNAP_STEP : 8.;
+                       graph_snap_enabled ? routing_grid_size_read(routing_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL) : 8.;
    for (guint i = 0; i < blocks->len; i++) {
       const group_block_t *block = g_ptr_array_index(blocks, i);
       if (!routing_graph_is_selected(block->id)) continue;
@@ -17595,7 +17655,9 @@ void gtk_audio_graph_present(void) {
       gboolean saved_rackbay = rack_saved && !strcmp(rack_saved, "1");
       g_free(rack_saved);
       routing_rackbay_apply(saved_rackbay, FALSE);
-   GtkWidget *visual_grid=rrui_gtk_patch_grid_control(routing_grid_read,routing_grid_write,NULL);
+   GtkWidget *visual_grid=rrui_gtk_patch_grid_preferences(
+      routing_grid_visible_read,routing_grid_size_read,
+      routing_grid_visible_write,routing_grid_size_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_box),visual_grid,FALSE,FALSE,0);
       routing_autopan_settings_ui(settings_box);
       routing_movement_load();
