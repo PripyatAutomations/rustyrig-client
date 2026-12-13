@@ -88,7 +88,10 @@ typedef struct {
 typedef struct {
    RRFloatPanel *panel;
    GtkWidget *canvas, *label, *trend_label, *capture, *scale_mode, *menu, *legend;
-   GtkWidget *history_window, *history_canvas;
+   GtkWidget *history_window, *history_canvas, *history_totals;
+   GtkWidget *legend_buttons[2][RR_METER_TYPES];
+   gboolean series_visible[RR_METER_TYPES];
+   gboolean legend_ready;
    unsigned history_zoom; /* 0: both, 1: CPU, 2: RAM */
    GtkWidget *legend_labels[RR_METER_TYPES];
    guint legend_density;
@@ -102,6 +105,66 @@ typedef struct {
    rr_memory_trend_t memory_trend;
 } RRResourceMeter;
 static RRResourceMeter rr_resource_meter;
+/* A hidden category is excluded from chart stacking/scaling, but remains
+ * sampled and included in the all-process totals. */
+static gboolean rr_meter_series_enabled(const RRResourceMeter *m, unsigned type) {
+   return type < RR_METER_TYPES && (!m->legend_ready || m->series_visible[type]);
+}
+static void rr_meter_legend_toggled(GtkToggleButton *button, gpointer user_data) {
+   RRResourceMeter *m = &rr_resource_meter;
+   unsigned type = GPOINTER_TO_UINT(user_data) - 1;
+   if (type >= RR_METER_TYPES) return;
+   gboolean active = gtk_toggle_button_get_active(button);
+   m->series_visible[type] = active;
+   for (unsigned view = 0; view < 2; view++) {
+      GtkWidget *other = m->legend_buttons[view][type];
+      if (other && other != GTK_WIDGET(button) &&
+          gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(other)) != active)
+         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(other), active);
+   }
+   if (m->canvas) gtk_widget_queue_draw(m->canvas);
+   if (m->history_canvas) gtk_widget_queue_draw(m->history_canvas);
+}
+static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
+   RRResourceMeter *m = &rr_resource_meter;
+   GtkWidget *button = gtk_toggle_button_new();
+   GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+   GtkWidget *swatch = gtk_drawing_area_new();
+   gtk_widget_set_size_request(swatch, 12, 14);
+   g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch), GUINT_TO_POINTER(type + 1));
+   GtkWidget *label = gtk_label_new(rr_meter_names[type]);
+   if (!view) m->legend_labels[type] = label;
+   gtk_box_pack_start(GTK_BOX(row), swatch, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
+   gtk_container_add(GTK_CONTAINER(button), row);
+   gtk_widget_set_tooltip_text(button, "Toggle this category in both graphs (totals remain unchanged)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), rr_meter_series_enabled(m, type));
+   m->legend_buttons[view][type] = button;
+   g_signal_connect(button, "toggled", G_CALLBACK(rr_meter_legend_toggled), GUINT_TO_POINTER(type + 1));
+   return button;
+}
+static void rr_meter_update_history_totals(RRResourceMeter *m) {
+   if (!GTK_IS_LABEL(m->history_totals)) return;
+   if (!m->used) {
+      gtk_label_set_text(GTK_LABEL(m->history_totals), "CPU / RAM totals: awaiting sample");
+      return;
+   }
+   const RRResourcePoint *last = &m->points[(m->next + RR_RESOURCE_HISTORY - 1) % RR_RESOURCE_HISTORY];
+   const guint first_index = (m->next + RR_RESOURCE_HISTORY - m->used) % RR_RESOURCE_HISTORY;
+   const RRResourcePoint *first = &m->points[first_index];
+   double cpu = 0., rss = 0., baseline = 0.;
+   for (unsigned i = 0; i < RR_METER_TYPES; i++) {
+      cpu += last->cpu[i];
+      rss += last->rss_mib[i];
+      baseline += first->rss_mib[i];
+   }
+   char summary[192];
+   g_snprintf(summary, sizeof(summary),
+              "Total CPU: %.1f%%   Total RSS: %.1f MiB   RSS change (history): %+.1f MiB",
+              cpu, rss, rss - baseline);
+   gtk_label_set_text(GTK_LABEL(m->history_totals), summary);
+}
+
 typedef struct {
    guint64 ticks, start_ticks;
 } RRResourcePrevCPU;
@@ -423,6 +486,7 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
    if (gtk_widget_get_allocated_width(m->canvas) < 230)
       g_snprintf(label, sizeof(label), "CPU %.0f%% · RAM %.0fM", total_cpu, total_ram);
    gtk_label_set_text(GTK_LABEL(m->label), label);
+   rr_meter_update_history_totals(m);
    gtk_widget_queue_draw(m->canvas);
    if (m->history_canvas) gtk_widget_queue_draw(m->history_canvas);
    return G_SOURCE_CONTINUE;
@@ -459,6 +523,7 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       const RRResourcePoint *p = &m->points[pos];
       double cpu = 0., ram = 0.;
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
+         if (!rr_meter_series_enabled(m, type)) continue;
          cpu += p->cpu[type];
          ram += p->rss_mib[type];
       }
@@ -522,6 +587,7 @@ static gboolean rr_resource_meter_draw(GtkWidget *widget, cairo_t *cr, gpointer 
       const double x = left + span - (visible - i) * bw;
       double cpu_bottom = cpu_top + chart_h, ram_bottom = ram_top + chart_h;
       for (unsigned type = 0; type < RR_METER_TYPES; ++type) {
+         if (!rr_meter_series_enabled(m, type)) continue;
          double cpu_height = MIN(cpu_bottom - cpu_top, chart_h * p->cpu[type] / max_cpu);
          double ram_height = MIN(ram_bottom - ram_top, chart_h * p->rss_mib[type] / max_ram);
          GdkRGBA color;
@@ -603,6 +669,8 @@ static void rr_resource_meter_history_destroy(GtkWidget *widget, gpointer unused
    (void)widget; (void)unused;
    rr_resource_meter.history_window = NULL;
    rr_resource_meter.history_canvas = NULL;
+   rr_resource_meter.history_totals = NULL;
+   memset(rr_resource_meter.legend_buttons[1], 0, sizeof(rr_resource_meter.legend_buttons[1]));
 }
 static void rr_resource_meter_show_history(void) {
    RRResourceMeter *m = &rr_resource_meter;
@@ -625,20 +693,16 @@ static void rr_resource_meter_show_history(void) {
       "RAM by process (thread RSS not additive) | 10-minute history at 1 Hz");
    gtk_label_set_xalign(GTK_LABEL(caption), 0.);
    gtk_box_pack_start(GTK_BOX(box), caption, FALSE, FALSE, 0);
+   m->history_totals = gtk_label_new("CPU / RAM totals: awaiting sample");
+   gtk_label_set_xalign(GTK_LABEL(m->history_totals), 0.);
+   gtk_box_pack_start(GTK_BOX(box), m->history_totals, FALSE, FALSE, 0);
+   rr_meter_update_history_totals(m);
    GtkWidget *legend = gtk_flow_box_new();
    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 10);
-   for (unsigned i=0; i<RR_METER_TYPES; ++i) {
-      GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
-      GtkWidget *swatch = gtk_drawing_area_new();
-      gtk_widget_set_size_request(swatch, 12, 14);
-      g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch),
-                       GUINT_TO_POINTER(i+1));
-      gtk_box_pack_start(GTK_BOX(row), swatch, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(row), gtk_label_new(rr_meter_names[i]), FALSE, FALSE, 0);
-      gtk_flow_box_insert(GTK_FLOW_BOX(legend), row, -1);
-   }
+   for (unsigned i=0; i<RR_METER_TYPES; ++i)
+      gtk_flow_box_insert(GTK_FLOW_BOX(legend), rr_meter_legend_button(i, 1), -1);
    gtk_box_pack_start(GTK_BOX(box), legend, FALSE, FALSE, 0);
    m->history_canvas = gtk_drawing_area_new();
    gtk_widget_set_size_request(m->history_canvas, 480, 280);
@@ -714,19 +778,9 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 2);
    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(legend), 1);
    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(legend), 4);
-   for (unsigned i = 0; i < RR_METER_TYPES; ++i) {
-      GtkWidget *entry = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-      GtkWidget *swatch = gtk_drawing_area_new();
-      gtk_widget_set_size_request(swatch, 12, 14);
-      g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch),
-                       GUINT_TO_POINTER(i + 1));
-      GtkWidget *name = gtk_label_new(rr_meter_names[i]);
-      m->legend_labels[i] = name;
-      gtk_widget_set_tooltip_text(entry, rr_meter_names[i]);
-      gtk_box_pack_start(GTK_BOX(entry), swatch, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(entry), name, FALSE, FALSE, 0);
-      gtk_flow_box_insert(GTK_FLOW_BOX(legend), entry, -1);
-   }
+   for (unsigned i = 0; i < RR_METER_TYPES; ++i)
+      gtk_flow_box_insert(GTK_FLOW_BOX(legend), rr_meter_legend_button(i, 0), -1);
+   m->legend_ready = TRUE;
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
    g_signal_connect(body, "size-allocate", G_CALLBACK(rr_resource_meter_layout), NULL);
    m->menu = gtk_menu_new();
@@ -815,6 +869,8 @@ static void rr_resource_meter_stop(void) {
    m->panel = NULL;
    m->canvas = m->label = m->trend_label = m->capture = m->scale_mode = m->menu = m->legend = NULL;
    memset(m->legend_labels, 0, sizeof(m->legend_labels));
+   memset(m->legend_buttons, 0, sizeof(m->legend_buttons));
+   m->legend_ready = FALSE;
    m->legend_density = 0;
    m->previous_at = 0;
    if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
