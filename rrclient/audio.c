@@ -981,12 +981,17 @@ bool audio_source_graph_muted(const char *source) {
    g_mutex_unlock(&audio_graph_mute_lock);
    return muted;
 }
+static bool audio_chat_controller_matches(const char *controller) {
+   return controller && (!strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
+                         !strcmp(controller, RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE));
+}
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static unsigned audio_mute_node_count;
 static bool audio_mute_source_id_valid(const char *id) {
    return id && *id && strlen(id) < 64 &&
           g_utf8_validate(id, -1, NULL) &&
           strcmp(id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+          strcmp(id, RR_AUDIO_CHAT_PTT_SOURCE) &&
           !g_str_has_prefix(id, "control.");
 }
 static char *audio_mute_key(const char *source) {
@@ -995,7 +1000,7 @@ static char *audio_mute_key(const char *source) {
 static bool audio_mute_control_active(const char *source) {
    char *key = audio_mute_key(source);
    char *controller = rrclient_database_setting_get(key);
-   bool active = controller && !strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+   bool active = audio_chat_controller_matches(controller) &&
                  rrclient_roomvoice_talking();
    g_free(controller);
    g_free(key);
@@ -1007,7 +1012,7 @@ static void audio_source_mute_apply_one(const char *source) {
    /* Save source-qualified binding separately from live TALKING level. */
    char *key = audio_mute_key(source);
    char *binding = rrclient_database_setting_get(key);
-   bool bound = binding && !strcmp(binding, RR_AUDIO_CHAT_CONTROL_SOURCE);
+   bool bound = audio_chat_controller_matches(binding);
    g_mutex_lock(&audio_graph_mute_lock);
    if (audio_graph_muted_sources) {
       if (bound) g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
@@ -1061,6 +1066,40 @@ static void audio_source_mute_talking_changed(const char *event, const char *val
                                                rrconn_t *connection, void *unused) {
    (void)event; (void)value; (void)connection; (void)unused;
    audio_source_mute_apply_all();
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+
+/* Chat PTT is a typed Boolean graph connection. The built-in momentary
+ * UI/keyboard key is chat.ptt; the room endpoint accepts it only when the
+ * saved control cable exists. The server still authorizes actual TALKING. */
+static volatile gint chat_ptt_link;
+bool audio_chat_room_ptt_connected(void) {
+   return g_atomic_int_get(&chat_ptt_link) != 0;
+}
+static void audio_chat_ptt_restore(void) {
+   char *source = rrclient_database_setting_get("audio.chat.room.ptt.source");
+   /* Existing installations retain their momentary room PTT. This
+    * default is an explicit visible control cable, not an audio bypass. */
+   g_atomic_int_set(&chat_ptt_link,
+      !source || !strcmp(source, RR_AUDIO_CHAT_PTT_SOURCE));
+   g_free(source);
+}
+void audio_request_chat_ptt_binding(bool connected) {
+   rr_event_message_t msg = {
+      .name = RRCLIENT_AUDIO_CHAT_PTT_BIND,
+      .payload = &connected, .length = sizeof(connected)
+   };
+   event_emit_message(&msg);
+}
+static void audio_chat_ptt_bind_core(const rr_event_message_t *msg, void *unused) {
+   (void)unused;
+   if (!msg || !msg->payload || msg->length != sizeof(bool)) return;
+   bool connected = *(const bool *)msg->payload;
+   if (!rrclient_database_setting_set("audio.chat.room.ptt.source",
+         connected ? RR_AUDIO_CHAT_PTT_SOURCE : ""))
+      return;
+   g_atomic_int_set(&chat_ptt_link, connected ? 1 : 0);
+   if (!connected) rrclient_roomvoice_set_ptt_requested(false);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 
@@ -7009,6 +7048,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Every PCM-producing SOURCE has an independent Boolean MUTE input.
     * chat.capture is the voice-channel control source and asserts TALKING
     * only while this client's room microphone is active. */
+   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_PTT_SOURCE, RR_AG_SOURCE);
+   rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_PTT_SOURCE, RR_AG_HEALTHY);
    rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_PROCESSOR);
    rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_TRANSPORT, RR_AG_SINK);
    rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_HEALTHY);
@@ -7022,6 +7063,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_AUDIO_CHAT_TRANSPORT,
       RR_AUDIO_CHAT_TRANSPORT_SOCKET, NULL);
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      RR_AUDIO_CHAT_PTT_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "PTT");
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_PTT_SOURCE,
+      RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET, RR_SIGNAL_BOOL, TRUE, 0, FALSE, "PTT");
+   if (audio_chat_room_ptt_connected())
+      rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_PTT_SOURCE,
+         RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET, RR_AUDIO_CHAT_CONTROL_SOURCE,
+         RR_AUDIO_CHAT_PTT_SOCKET, NULL);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_TALKING_SOCKET, RR_SIGNAL_BOOL, TRUE, 0, TRUE, "TALKING");
    /* Only an operator-selected physical source can feed this processor.
@@ -7054,8 +7103,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          g_strlcpy(audio_mute_nodes[audio_mute_node_count++], node->id, 64);
          char *key = audio_mute_key(node->id);
          char *controller = rrclient_database_setting_get(key);
-         if (controller && !strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE))
-            rr_audio_graph_port_connect(graph, controller, RR_AUDIO_CHAT_TALKING_SOCKET,
+         if (audio_chat_controller_matches(controller))
+            rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AUDIO_CHAT_TALKING_SOCKET,
                                         node->id, RR_AUDIO_SOURCE_MUTE_SOCKET, NULL);
          g_free(controller);
          g_free(key);
@@ -8467,6 +8516,7 @@ bool audio_init(void) {
    event_on("client.audio.roomvoice.changed", audio_roomvoice_demand, NULL);
    event_on("client.audio.roomvoice.hq.changed", audio_roomvoice_hq_demand, NULL);
    event_on("client.audio.roomvoice.talking", audio_source_mute_talking_changed, NULL);
+   audio_chat_ptt_restore();
    audio_chat_capture_restore();
    rrclient_roomvoice_init();
    event_on_binary(IRC_AUDIO_PCM_EVENT, dcc_pcm, NULL);
@@ -8488,6 +8538,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_PTT_BIND, audio_chat_ptt_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");
