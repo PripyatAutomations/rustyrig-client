@@ -6940,7 +6940,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                             (node->type == RR_AG_PROCESSOR && g_str_has_prefix(node->id, "proc.utility.") &&
                              audio_stream_engine(node->id) != NULL) ||
                             (node->type == RR_AG_SOURCE && !g_str_has_prefix(node->id, "osc.") && !g_str_has_prefix(node->id, "control.") &&
-                             strcmp(node->id, "legacy.speaker") && (audio_stream_engine(node->id) != NULL || g_str_has_prefix(node->id, "rig.")));
+                             strcmp(node->id, "legacy.speaker") &&
+                             (audio_stream_engine(node->id) != NULL || g_str_has_prefix(node->id, "rig.") ||
+                              g_str_has_prefix(node->id, "local.src.")));
 
          /* Runtime PCM readiness belongs to the actual RustyAxe worker,
           * not the inventory or the graph configuration. Publish it in the
