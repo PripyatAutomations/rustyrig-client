@@ -13,7 +13,9 @@ typedef struct {
    const char *mode_label, *value_label, *rx_pin_label;
 } rr_modem_ui_descriptor_t;
 static const rr_modem_ui_descriptor_t rr_modem_ui_descriptors[] = {
-   {"ft8", "ft8", "auto", 0, 0, 5000, "Mode", "Audio center (Hz)", "AUDIO IN (mono)"},
+   {"ft8", "FT8", "auto", 0, 0, 5000, "Mode", "Audio center (Hz)", "AUDIO IN (mono)"},
+   {"ft4", "FT4", "auto", 0, 0, 5000, "Mode", "Audio center (Hz)", "AUDIO IN (mono)"},
+   {"wspr", "WSPR", "auto", 0, 0, 5000, "Mode", "Audio center (Hz)", "AUDIO IN (mono)"},
    {"sstv", "sstv", "auto", 0, 0, 5000, "Mode", "Audio center (Hz)", "AUDIO IN (mono)"},
    {"wefax", "wefax", "576|288", 120, 0, 5000, "Image rate (LPM)", "Audio center (Hz)", "AUDIO IN (mono)"},
    {"psk", "psk", "BPSK31|QPSK31|BPSK63|BPSK125|QPSK63|QPSK125", 1500, 0, 5000, "Mode", "Audio center (Hz)", "AUDIO IN (mono)"},
