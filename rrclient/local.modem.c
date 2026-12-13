@@ -15,6 +15,7 @@
 #include <io.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <glib/gwin32.h>
 #endif
 
 /* Decoder PCM and control traffic are never allowed to block audio.
@@ -256,11 +257,50 @@ static void stop_one(unsigned index) {
 static GMutex modem_registry_lock;
 static rr_local_modem_worker_t modem_dynamic[RR_MODEM_DYNAMIC_MAX];
 static size_t modem_dynamic_count;
+/* Installed, bundled, and developer workers share the same lookup.
+ * A user-selected directory wins on every host; no downloads or shell.
+ * The macOS locations cover both Homebrew prefixes. */
 #ifdef _WIN32
 static const char *const modem_worker_dirs[] = {"bin/modems", "modems"};
+#elif defined(__APPLE__)
+static const char *const modem_worker_dirs[] = {
+   "/opt/homebrew/libexec/rustyrig/modems",
+   "/usr/local/libexec/rustyrig/modems",
+   "modems", "modems/ft8"
+};
 #else
-static const char *const modem_worker_dirs[] = {"/usr/libexec/rustyrig/modems", "/usr/lib/rustyrig/modems", "modems", "modems/ft8"};
+static const char *const modem_worker_dirs[] = {
+   "/usr/libexec/rustyrig/modems", "/usr/lib/rustyrig/modems",
+   "/usr/local/libexec/rustyrig/modems", "modems", "modems/ft8"
+};
 #endif
+static size_t modem_worker_dir_count(void) {
+   return G_N_ELEMENTS(modem_worker_dirs) + (g_getenv("RR_MODEM_WORKER_DIR") && *g_getenv("RR_MODEM_WORKER_DIR") ? 1 : 0)
+#ifdef _WIN32
+      + 2
+#endif
+      ;
+}
+static const char *modem_worker_directory(size_t index) {
+   const char *override = g_getenv("RR_MODEM_WORKER_DIR");
+   const bool configured = override && *override;
+   if (configured && !index) return override;
+   if (configured) index--;
+#ifdef _WIN32
+   if (index < 2) {
+      /* Installed Windows clients must not depend on their working directory. */
+      static _Thread_local char installed[2][1024];
+      gchar *root = g_win32_get_package_installation_directory_of_module(NULL);
+      if (!root) return NULL;
+      g_snprintf(installed[index], sizeof(installed[index]), "%s/%s",
+                 root, index ? "bin/modems" : "modems");
+      g_free(root);
+      return installed[index];
+   }
+   index -= 2;
+#endif
+   return index < G_N_ELEMENTS(modem_worker_dirs) ? modem_worker_dirs[index] : NULL;
+}
 static bool modem_binary_name(const char *name, char engine[16]) {
    if (!name || !g_str_has_prefix(name, "rrmodem-")) {
       return false;
@@ -352,11 +392,13 @@ static const char *worker_path(const char *engine) {
       return NULL;
    }
    static _Thread_local char candidate[1024];
-   for (size_t i = 0; i < G_N_ELEMENTS(modem_worker_dirs); i++) {
+   for (size_t i = 0; i < modem_worker_dir_count(); i++) {
+      const char *directory = modem_worker_directory(i);
+      if (!directory) continue;
 #ifdef _WIN32
-      g_snprintf(candidate, sizeof(candidate), "%s/%s.exe", modem_worker_dirs[i], executable);
+      g_snprintf(candidate, sizeof(candidate), "%s/%s.exe", directory, executable);
 #else
-      g_snprintf(candidate, sizeof(candidate), "%s/%s", modem_worker_dirs[i], executable);
+      g_snprintf(candidate, sizeof(candidate), "%s/%s", directory, executable);
 #endif
 #ifdef _WIN32
       /* Windows does not use POSIX executable permission bits; the .exe
@@ -447,8 +489,10 @@ bool rr_local_modem_worker_available(const char *engine) {
 static void modem_inventory_scan(const char *reason) {
    rr_local_modem_worker_t found[RR_MODEM_DYNAMIC_MAX] = {0};
    size_t added = 0;
-   for (size_t dir = 0; dir < G_N_ELEMENTS(modem_worker_dirs); dir++) {
-      GDir *entries = g_dir_open(modem_worker_dirs[dir], 0, NULL);
+   for (size_t dir = 0; dir < modem_worker_dir_count(); dir++) {
+      const char *directory = modem_worker_directory(dir);
+      if (!directory) continue;
+      GDir *entries = g_dir_open(directory, 0, NULL);
       if (!entries) {
          continue;
       }
@@ -458,7 +502,7 @@ static void modem_inventory_scan(const char *reason) {
          if (!modem_binary_name(name, engine)) {
             continue;
          }
-         gchar *path = g_build_filename(modem_worker_dirs[dir], name, NULL);
+         gchar *path = g_build_filename(directory, name, NULL);
    #ifdef _WIN32
       bool executable = g_file_test(path, G_FILE_TEST_IS_REGULAR);
 #else
