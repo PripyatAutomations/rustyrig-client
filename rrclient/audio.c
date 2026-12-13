@@ -1070,16 +1070,19 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
    if (!id || !format || !rr_pcm_stream_format_valid(format)) {
       return false;
    }
+   rr_audio_utility_rate_plan_t *rate_plan =
+      rr_audio_utility_rate_plan_prepare(id, format);
+   if (!rate_plan) return false;
    rr_audio_engine_t *target = format->sample_rate_hz <= 16000 ? rx_engine : hq_engine;
    rr_audio_engine_t *existing = audio_stream_engine(id);
 
-   if (!target) return false;
+   if (!target) goto failed;
    if (existing && existing != target) {
       /* Source-clock and mixer-bus changes share one publication boundary.
        * If FIR preparation or validation fails, neither engine changes. */
       const char *ids[] = {id};
       if (!rr_audio_engine_migrate_streams_formats(existing, target, ids, format, 1))
-         return false;
+         goto failed;
       existing = target;
    }
    rr_pcm_stream_format_t previous = {0};
@@ -1093,7 +1096,7 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
        !(previously_registered ?
          rr_audio_engine_replace_stream_format(target, id, format) :
          rr_audio_engine_add_stream_format(target, id, format)))
-      return false;
+      goto failed;
    if (!existing && g_str_has_prefix(id, "roomvoice.")) {
       /* A separate room speaker should be audible by default even when
        * the operator disables automatic radio/SDR graph patching. */
@@ -1111,9 +1114,12 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
       audio_input_gain_load(target, id);
    /* Stage inline FX rate boundaries before this stream publishes its
     * first PCM. Never allocate FIR history from an audio callback. */
-   rr_audio_utility_source_format_changed(id, format);
-
+   rr_audio_utility_rate_plan_commit(rate_plan);
+   rr_audio_utility_rate_plan_free(rate_plan);
    return true;
+failed:
+   rr_audio_utility_rate_plan_free(rate_plan);
+   return false;
 }
 
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format) {
