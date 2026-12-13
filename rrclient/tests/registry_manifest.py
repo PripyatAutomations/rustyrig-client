@@ -11,6 +11,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 descriptors = (root / "inc/rrclient/modem.capabilities.h").read_text()
 routing = (root / "rrclient/gtk/gtk.audio-routing.c").read_text()
+ui_descriptors = (root / "inc/rrclient/modem.ui.h").read_text()
 entries = re.findall(
     r'\{\s*"([a-z][a-z0-9-]*)"\s*,\s*"(rrmodem-[a-z0-9-]+)"\s*,\s*RR_MODEM_CAP_RX',
     descriptors,
@@ -25,7 +26,7 @@ assert re.search(r"GTK_RESPONSE_ACCEPT,\s*installed", routing)
 for engine in ("acars", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
                "contestia", "domino", "throb", "thor", "olivia", "psk"):
     assert engine in dict(entries), f"Missing decoder registration: {engine}"
-    assert re.search(r'\{\s*"' + re.escape(engine) + r'"\s*,', routing), f"Missing Add Modem options: {engine}"
+    assert re.search(r'\{\s*"' + re.escape(engine) + r'"\s*,', ui_descriptors), f"Missing Add Modem options: {engine}"
 # ACARS is a separate RX-only text worker, not a packet TNC or TX encoder.
 acars = re.search(r'\{"acars",\s*"rrmodem-acars",\s*([^}]+)\}', descriptors)
 assert acars and "RR_MODEM_CAP_NATIVE_PCM" in acars.group(1)
