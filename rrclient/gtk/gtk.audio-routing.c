@@ -4917,10 +4917,18 @@ static gboolean routing_same_source(const char *node_id, const char *real_id) {
    return actual && !strcmp(actual, real_id);
 }
 
+/* The same rate contract is used by the block creation chooser and by
+ * dragging cables: a 16 kHz stream must never masquerade as native 48 kHz. */
+static gboolean routing_modem_source_compatible(const char *engine, const char *id);
 static void routing_modem_connect(unsigned slot, const char *source, unsigned pin) {
    const char *actual = routing_real_source(source);
 
-   if (!actual) {
+   if (!actual || slot < 1 || slot > RR_LOCAL_MODEM_MAX ||
+       !routing_modem_source_compatible(routing_modem_engine[slot], actual)) {
+      Log(LOG_WARN, "routing.modem",
+          "Rejected incompatible AUDIO IN: modem=%u engine=%s source=%s",
+          slot, slot >= 1 && slot <= RR_LOCAL_MODEM_MAX ? routing_modem_engine[slot] : "?",
+          source ? source : "(null)");
       return;
    }
    rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_ROUTE, .slot = slot};
@@ -5409,7 +5417,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
       unsigned target_slot = 0;
       gboolean is_modem = routing_modem_slot(n, &target_slot);
-      gboolean modem_connection = from_modem ? routing_modem_source(n) : (!graph_drag_mixer && routing_modem_source(origin_node) && is_modem);
+      gboolean modem_connection =
+         from_modem ? (routing_modem_source(n) &&
+                        routing_modem_source_compatible(routing_modem_engine[modem_slot],n->id))
+                    : (!graph_drag_mixer && routing_modem_source(origin_node) && is_modem &&
+                        routing_modem_source_compatible(routing_modem_engine[target_slot],origin_node->id));
       gboolean to_lv2 = !graph_drag_mixer && (routing_lv2_source(origin_node) || from_lv2) && n->type == RR_AG_PROCESSOR &&
                         g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
       gboolean lv2_reverse_output = graph_drag_mixer && (!strcmp(origin_node->id, "rx.mix") || !strcmp(origin_node->id, "tx.mix")) &&
