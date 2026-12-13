@@ -1278,7 +1278,8 @@ static bool multimon_mode_supported(const char *mode) {
  * interpolate an untrusted mode string into a worker command. */
 static bool rtty_mode_supported(const char *mode) {
    static const char *const modes[] = {"45", "45R", "45-425", "45-425R", "45-850", "45-850R", "50",  "50R",  "50-425",  "50-425R",  "50-850",  "50-850R",
-                                       "75", "75R", "75-425", "75-425R", "75-850", "75-850R", "100", "100R", "100-425", "100-425R", "100-850", "100-850R"};
+                                       "75", "75R", "75-425", "75-425R", "75-850", "75-850R", "100", "100R", "100-425", "100-425R", "100-850", "100-850R", "110", "110R", "110-425", "110-425R", "110-850", "110-850R",
+                                        "150", "150R", "150-425", "150-425R", "150-850", "150-850R"};
    if (!mode) {
       return false;
    }
@@ -1450,7 +1451,7 @@ static bool start_one(const rr_local_modem_request_t *req) {
          rate = 16000;
       }
       if (!rtty_mode_supported(mode) || mark < 300 || mark > 5000 || mark + 850 >= rate / 2 - 200) {
-         g_strlcpy(last_status, "RTTY: choose 45/50/75/100, optional -425/-850 and R; mark 300..5000 Hz", sizeof(last_status));
+         g_strlcpy(last_status, "RTTY: choose 45/50/75/100/110/150, optional -425/-850 and R; mark 300..5000 Hz", sizeof(last_status));
          return false;
       }
       g_snprintf(command, sizeof(command), "%s %s %u %u", exe, mode, mark, rate);
