@@ -22,5 +22,9 @@ grep -Fq 'rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate
 grep -Fq 'rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL)' "$core"
 grep -Fq 'rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL)' "$core"
 grep -Fq 'if (need_primary && primary_mic_native_capture &&' "$core"
+grep -Fq 'primary_modem_hq_shared = true;' "$core"
+grep -Fq '(primary_mic_native_capture && !primary_modem_hq_shared)' "$core"
+grep -Fq 'if (!primary_modem_hq_shared) {' "$core"
+
 grep -Fq 'audio_mic_src16_release();' "$core"
 echo 'PASS: native mic source has one prepared graph rate adapter and no duplicate HQ device'
