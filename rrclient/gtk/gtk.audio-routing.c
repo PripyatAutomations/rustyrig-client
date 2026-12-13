@@ -769,6 +769,8 @@ static gboolean routing_effects_visible = TRUE;
 static gboolean routing_modems_visible = TRUE;
 static gboolean routing_logic_visible = TRUE;
 static gboolean routing_show_inactive_blocks = TRUE;
+/* Visual-only: implicit converters remain in the live PCM graph. */
+static gboolean routing_show_implicit_processing = TRUE;
 /* Hide only the view representation. Underlying DSP/modem graph stays intact. */
 /* A voltage probe is a real number-only sink. Its script-created face
  * may be placed independently; the socket follows this graph block. */
@@ -1397,6 +1399,8 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
 }
 static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
    if (!routing_pcm_node_reserved(node))
+      return FALSE;
+   if (!routing_show_implicit_processing && !strcmp(node->id, "rx16.resample"))
       return FALSE;
    gboolean inactive = node->health != RR_AG_HEALTHY;
    if (graph_snapshot) {
@@ -10903,6 +10907,14 @@ static gboolean routing_saved_visible(const char *key) {
    return visible;
 }
 #define GRAPH_SHOW_INACTIVE_KEY "audio.graph.show-inactive-blocks"
+#define GRAPH_SHOW_IMPLICIT_KEY "audio.graph.show-implicit-processing"
+static void routing_show_implicit_changed(GtkToggleButton *toggle, gpointer unused) {
+   (void)unused;
+   routing_show_implicit_processing = gtk_toggle_button_get_active(toggle);
+   rrclient_database_setting_set(GRAPH_SHOW_IMPLICIT_KEY, routing_show_implicit_processing ? "true" : "false");
+   graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
+}
 static void routing_show_inactive_toggled(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
    routing_show_inactive_blocks = gtk_toggle_button_get_active(toggle);
@@ -17632,6 +17644,7 @@ void gtk_audio_graph_present(void) {
       routing_modems_visible = routing_saved_visible("audio.graph.show-modems");
       routing_logic_visible = routing_saved_visible("audio.graph.show-logic");
       routing_show_inactive_blocks = routing_saved_visible(GRAPH_SHOW_INACTIVE_KEY);
+      routing_show_implicit_processing = routing_saved_visible(GRAPH_SHOW_IMPLICIT_KEY);
 
       GtkWidget *gear = gtk_menu_button_new();
       GtkWidget *gear_icon = gtk_image_new_from_icon_name("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON);
@@ -17697,6 +17710,13 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(inactive_check, RRUI_PATCH_SHOW_INACTIVE_HELP);
       g_signal_connect(inactive_check, "toggled", G_CALLBACK(routing_show_inactive_toggled), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), inactive_check, FALSE, FALSE, 0);
+      GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), routing_show_implicit_processing);
+      gtk_widget_set_tooltip_text(implicit_check,
+         "Show internally managed PCM processing nodes such as the 16 kHz to HQ resampler. "
+         "Visibility only; changing this does not create, remove, or reconfigure DSP.");
+      g_signal_connect(implicit_check, "toggled", G_CALLBACK(routing_show_implicit_changed), NULL);
+      gtk_box_pack_start(GTK_BOX(settings_box), implicit_check, FALSE, FALSE, 0);
       /* Rackbay is a view, not a separate audio/control graph. */
       char *rack_saved = rrclient_database_setting_get("audio.graph.rackbay-view");
       gboolean saved_rackbay = rack_saved && !strcmp(rack_saved, "1");
