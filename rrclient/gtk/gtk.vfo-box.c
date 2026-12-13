@@ -324,9 +324,11 @@ static void local_vfo_refresh(const char *event, const char *data, rrconn_t *con
    uint64_t hz = state.frequency_hz;
    GtkFreqEntry *fe = GTK_FREQ_ENTRY(freq_entry);
 
-   if (!gtk_freq_entry_is_editing(fe)) {
+   if (!state.tune_rejected && !gtk_freq_entry_is_editing(fe)) {
       gtk_freq_entry_set_frequency(fe, (unsigned long)hz);
    }
+   gtk_freq_entry_set_rejection(fe, state.tune_rejected,
+                                state.rejected_frequency_hz, state.tune_rejection_serial);
    modebox_update_state(state.mode, 0);
    vfo_controls_set_rx_only(true);
 
