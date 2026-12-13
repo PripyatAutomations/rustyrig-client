@@ -112,6 +112,8 @@ void rr_floating_panel_default_dock(RRFloatPanel *panel, guint edge);
  * by caller. Regex matches titles; location is N/E/W/S/M or *.
  * A returned ID is a stable name, not a borrowed GTK pointer. */
 gboolean rr_floating_panel_find_match(const char *pattern, const char *location, char **id, char **title, char **where);
+/* Reorder one panel within the workspace, respecting Always on Top and modal layers. */
+gboolean rr_floating_panel_stack_named(const char *id, const char *action);
 gboolean rr_floating_panel_move_named(const char *id, const char *location, gint x, gint y);
 gboolean rr_floating_panel_zoom_named(const char *id, gint percent);
 gboolean rr_floating_panel_opacity_named(const char *id, gint percent);
