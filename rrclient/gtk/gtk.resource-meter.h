@@ -29,8 +29,8 @@ typedef enum {
    RR_METER_FWDSP, RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "UI thread", "Audio threads", "Network threads", "Scripting threads",
-   "Client other / RSS", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
+   "UI thr", "Audio thr", "Network thr", "Script thr",
+   "Client / RSS", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
 };
 /* Process identity never changes between themes. On a light background
  * use darker, saturated colors; on dark backgrounds use brighter accents. */
@@ -78,6 +78,7 @@ typedef struct {
    gint64 timestamp_us;
    double cpu[RR_METER_TYPES];
    double rss_mib[RR_METER_TYPES];
+   guint thread_count[RR_METER_TYPES];
 } RRResourcePoint;
 typedef struct {
    pid_t pid, ppid;
@@ -303,12 +304,14 @@ static RRResourceType rr_resource_thread_role(pid_t pid, const RRResourceProcess
 }
 static void rr_resource_client_threads(RRResourceMeter *m, GHashTable *current,
                                        const RRResourceProcess *self,
-                                       guint64 ticks[RR_METER_TYPES]) {
+                                       guint64 ticks[RR_METER_TYPES],
+                                       guint counts[RR_METER_TYPES]) {
    char path[80];
    g_snprintf(path, sizeof(path), "/proc/%ld/task", (long)self->pid);
    DIR *dir = opendir(path);
    if (!dir) {
       rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self, RR_METER_CLIENT, ticks);
+      counts[RR_METER_CLIENT]++;
       return;
    }
    struct dirent *entry;
@@ -320,13 +323,17 @@ static void rr_resource_client_threads(RRResourceMeter *m, GHashTable *current,
       if (!end || *end || tid <= 0) continue;
       RRResourceProcess thread;
       if (!rr_resource_read_task_stat(self->pid, (pid_t)tid, &thread)) continue;
-      rr_resource_cpu_accumulate(m, current, &thread,
-                                 rr_resource_thread_role(self->pid, &thread), ticks);
+      RRResourceType role = rr_resource_thread_role(self->pid, &thread);
+      rr_resource_cpu_accumulate(m, current, &thread, role, ticks);
+      counts[role]++;
       ++seen;
    }
    closedir(dir);
-   if (!seen) rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self,
-                                        RR_METER_CLIENT, ticks);
+   if (!seen) {
+      rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)self,
+                                 RR_METER_CLIENT, ticks);
+      counts[RR_METER_CLIENT]++;
+   }
 }
 /* Unknown workers remain in Other instead of disappearing from totals. */
 static RRResourceType rr_resource_type(const char *name) {
@@ -342,17 +349,36 @@ static RRResourceType rr_resource_type(const char *name) {
    if (g_str_has_prefix(name, "rrmodem-")) return RR_METER_MODEM;
    return RR_METER_OTHER;
 }
+/* Number of threads (not processes) in a child; /proc/status is a
+ * single cheap read, unlike walking /proc/PID/task for every helper. */
+static guint rr_meter_process_thread_count(pid_t pid) {
+   char path[64], line[128];
+   g_snprintf(path, sizeof(path), "/proc/%ld/status", (long)pid);
+   FILE *fp = fopen(path, "r");
+   if (!fp) return 0;
+   guint count = 0;
+   while (fgets(line, sizeof(line), fp)) {
+      if (g_str_has_prefix(line, "Threads:")) {
+         count = (guint)g_ascii_strtoull(line + 8, NULL, 10);
+         break;
+      }
+   }
+   fclose(fp);
+   return count;
+}
 static gboolean rr_resource_family(RRResourceMeter *m,
                                     guint64 ticks[RR_METER_TYPES],
-                                    guint64 pages[RR_METER_TYPES]) {
+                                    guint64 pages[RR_METER_TYPES],
+                                    guint counts[RR_METER_TYPES]) {
    RRResourceProcess self;
    if (!rr_resource_read_stat(getpid(), &self)) return FALSE;
    memset(ticks, 0, sizeof(guint64) * RR_METER_TYPES);
    memset(pages, 0, sizeof(guint64) * RR_METER_TYPES);
+   memset(counts, 0, sizeof(guint) * RR_METER_TYPES);
    pages[RR_METER_CLIENT] = self.rss_pages;
    GHashTable *current = g_hash_table_new_full(
       g_direct_hash, g_direct_equal, NULL, g_free);
-   rr_resource_client_threads(m, current, &self, ticks);
+   rr_resource_client_threads(m, current, &self, ticks, counts);
 
    DIR *dir = opendir("/proc");
    if (!dir) {
@@ -410,6 +436,7 @@ static gboolean rr_resource_family(RRResourceMeter *m,
       }
       rr_resource_cpu_accumulate(m, current, (RRResourceProcess *)p, type, ticks);
       pages[type] += p->rss_pages;
+      counts[type] += rr_meter_process_thread_count(p->pid);
    }
    g_array_free(rows, TRUE);
    if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
@@ -428,7 +455,8 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
       return G_SOURCE_CONTINUE;
    }
    guint64 ticks[RR_METER_TYPES], pages[RR_METER_TYPES];
-   if (!rr_resource_family(m, ticks, pages)) return G_SOURCE_CONTINUE;
+   guint counts[RR_METER_TYPES];
+   if (!rr_resource_family(m, ticks, pages, counts)) return G_SOURCE_CONTINUE;
    gint64 now = g_get_monotonic_time();
    long hz = sysconf(_SC_CLK_TCK);
    long page_size = sysconf(_SC_PAGESIZE);
@@ -438,6 +466,7 @@ static gboolean rr_resource_meter_sample(gpointer unused) {
                     (now - m->previous_at) / 1000000. : 0.;
    for (unsigned i = 0; i < RR_METER_TYPES; i++) {
       point.rss_mib[i] = pages[i] * (double)page_size / 1048576.;
+      point.thread_count[i] = counts[i];
       if (seconds > 0.)
          point.cpu[i] = 100. * ticks[i] / ((double)hz * seconds);
    }
@@ -635,9 +664,10 @@ static gboolean rr_resource_meter_tooltip(GtkWidget *widget, gint x, gint y,
    GString *info=g_string_new(cpu?"CPU by category":"Resident RAM by category");
    for (unsigned t=0;t<RR_METER_TYPES;t++) {
       double val=cpu?p->cpu[t]:p->rss_mib[t];
-      if (val<=0.) continue;
-      g_string_append_printf(info,"\n%s: %.1f%s (%.1f%% of total)",
-         rr_meter_names[t],val,cpu?"%":" MiB",total>0.?100.*val/total:0.);
+      if (val<=0. && !p->thread_count[t]) continue;
+      g_string_append_printf(info,"\n%s: %.1f%s (%.1f%% of total; %u thr)%s",
+         rr_meter_names[t],val,cpu?"%":" MiB",total>0.?100.*val/total:0.,
+         p->thread_count[t],rr_meter_series_enabled(m,t)?"":" [hidden]");
    }
    g_string_append_printf(info,"\nTotal: %.1f%s",total,cpu?"%":" MiB");
    gtk_tooltip_set_text(tooltip,info->str);
@@ -757,7 +787,7 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
                                            density == 3 ? 3 : 2);
    static const char *const compact[RR_METER_TYPES] = {
-      "UI", "Audio", "Network", "Scripts", "Client", "Bridge", "SDR",
+      "UI", "Audio", "Network", "Script", "Client", "Bridge", "SDR",
       "DSP", "Modems", "Other"
    };
    for (guint i = 0; i < RR_METER_TYPES; i++)
