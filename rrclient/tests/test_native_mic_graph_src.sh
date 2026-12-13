@@ -7,6 +7,11 @@ core=rrclient/audio.c
 grep -Fq 'RR_PIPELINE_CAPTURE_NATIVE_MONO' "$core"
 grep -Fq 'capture ? audio_hq_capture_rate() : audio_hq_output_rate()' "$core"
 grep -Fq 'const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = 1};' "$core"
+grep -Fq '"audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "' "$core"
+grep -Fq 'native_rate,' "$core"
+grep -Fq 'Native capture recipe unavailable; refusing legacy 16k fallback' "$core"
+grep -Fq 'if (!primary_capture_running) audio_mic_src16_release();' "$core"
+
 grep -Fq 'rr_pcm_resampler_new(rate, 16000)' "$core"
 grep -Fq 'rr_pcm_resampler_process(primary_mic_src16,' "$core"
 grep -Fq 'rrclient_mic_capture_native("local.src.dsp0.hq",' "$core"
