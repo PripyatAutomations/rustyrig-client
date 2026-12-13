@@ -7,6 +7,8 @@ ui=rrclient/gtk/gtk.audio-routing.c
 grep -Fq 'routing_copy_wiring_clicked(GtkButton *button, gpointer unused)' "$ui"
 grep -Fq 'graph_snapshot->links[i]' "$ui"
 grep -Fq 'graph_snapshot->typed_wires[i]' "$ui"
+grep -Fq 'if (node->resampling)' "$ui"
+grep -Fq '# SRC %s: %u -> %u Hz' "$ui"
 grep -Fq 'wire->source_socket' "$ui"
 grep -Fq 'wire->destination_socket' "$ui"
 grep -Fq 'gtk_clipboard_set_text(clipboard, wires->str, -1);' "$ui"
