@@ -7082,17 +7082,15 @@ static void routing_modem_source_changed(GtkComboBox *source, gpointer engine_pt
    const char *selected = gtk_combo_box_get_active_id(engine);
    const char *id = gtk_combo_box_get_active_id(source);
    const gboolean installed = selected && rr_local_modem_worker_available(selected);
-   const gboolean strict = selected &&
-      (!strcmp(selected,"acars") || !strcmp(selected,"fmlink") ||
-       !strcmp(selected,"mt63") || !strcmp(selected,"pskr") || !strcmp(selected,"psk8"));
+   const gboolean strict = selected && !strcmp(selected, "acars");
    const gboolean compatible = id && strcmp(id,"unconnected") &&
       routing_modem_source_compatible(selected,id);
    if (GTK_IS_DIALOG(dialog))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT,
           installed && (!strict || compatible));
    if (GTK_IS_LABEL(availability)) {
-      const char *message = !installed ? "Decoder worker or optional upstream runtime unavailable"
-         : strict && !compatible ? "Select a compatible real PCM input (48 kHz for ACARS/FMlink; 16/44.1/48 kHz for MT63/PSK)"
+      const char *message = !installed ? "Native decoder worker unavailable"
+         : strict && !compatible ? "Select a real 48 kHz PCM input for ACARS"
          : compatible ? "Ready to create an RX block with this source"
          : "RX block will start disconnected; wire AUDIO IN to a compatible source.";
       gtk_label_set_text(GTK_LABEL(availability), message);
