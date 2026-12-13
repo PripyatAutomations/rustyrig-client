@@ -5,8 +5,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 file=rrclient/audio.blocks.c
 # No implicit or default source assignment in the AF viewer creation branch.
-if sed -n '/if (r->action == '\''A'\'')/,/} else if (!u->info.active/p' "$file" |
-    grep -Eq 'g_strlcpy\(u->info.source_a, "local.src.dsp0"'; then
+if grep -Fq 'g_strlcpy(u->info.source_a, "local.src.dsp0"' "$file"; then
     echo 'FAIL: AF viewer auto-attaches microphone' >&2
     exit 1
 fi
