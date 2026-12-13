@@ -1424,12 +1424,15 @@ bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t fra
    }
 
    if (id && interleaved && frames && frames <= 2048 && audio_stream_engine(id) && rr_audio_engine_stream_format(audio_stream_engine(id), id, &fmt) &&
-       fmt.sample_rate_hz == 16000 && fmt.channels == 1 && fmt.format == RR_PCM_S16LE) {
-      /* Feed the modem from the common source-native PCM path. Local rrsdr
-       * slices and other direct producers bypass audio_local_rx_push(). */
-      rr_af_spectrum_push(id, interleaved, frames);
-      rr_local_modem_feed(id, interleaved, frames);
-      audio_lv2_feed(id, interleaved, frames * sizeof(int16_t));
+       fmt.channels == 1 && fmt.format == RR_PCM_S16LE &&
+       (fmt.sample_rate_hz == 16000 || fmt.sample_rate_hz == 44100 || fmt.sample_rate_hz == 48000)) {
+      /* The modem path can consume native 44.1/48k PCM or convert it at
+       * the worker boundary; do not discard HQ sources on this shared tap. */
+      rr_local_modem_feed_rate(id, interleaved, frames, fmt.sample_rate_hz);
+      if (fmt.sample_rate_hz == 16000) {
+         rr_af_spectrum_push(id, interleaved, frames);
+         audio_lv2_feed(id, interleaved, frames * sizeof(int16_t));
+      }
    }
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
    if (!engine)
@@ -2492,6 +2495,13 @@ unsigned audio_modem_capture_source_rate(const char *source) {
          return audio_hq_capture_rate();
       }
    }
+   /* Remote SDR and processed PCM streams have their own source clocks.
+    * A worker's native-rate capability applies equally to those sources. */
+   rr_audio_engine_t *engine = audio_stream_engine(source);
+   rr_pcm_stream_format_t fmt = {0};
+   if (engine && rr_audio_engine_stream_format(engine, source, &fmt) &&
+       fmt.channels == 1 && fmt.format == RR_PCM_S16LE)
+      return fmt.sample_rate_hz;
    return 0;
 }
 size_t audio_modem_capture_sources(char out[][64], size_t capacity) {
