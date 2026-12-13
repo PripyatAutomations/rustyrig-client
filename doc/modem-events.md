@@ -202,3 +202,9 @@ identifier. They need reviewed workers and test vectors. Future
 encoders can reuse the FD5 TX PCM and host PTT gate but must gain an
 explicit, per-mode TX capability only after testing. No decoder
 announcement may turn on a transmitter.
+
+For unidentified signals, `PAGERS` runs POCSAG512/1200/2400 and
+FLEX/FLEX_NEXT concurrently; `PACKET` runs AFSK1200/2400 variants,
+HAPN4800, and UFSK1200 concurrently. Both are bounded, RX-only
+multimon-ng group presets in a *single* worker process, not distinct
+transmitter protocols. Neither accepts outbound KISS packets or requests PTT.
