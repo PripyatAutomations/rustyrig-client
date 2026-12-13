@@ -14,6 +14,7 @@ extern dict *cfg;
 #include <time.h>
 #include <librustyaxe/logger.h>
 #include <rrclient/database.h>
+#include <rrclient/log.presets.h>
 #include <rrclient/config.layers.h>
 #include "log-subsystems.h"
 #include <rrclient/gtk/gtk.logview.h>
@@ -666,6 +667,7 @@ typedef struct {
    gchar *client_draft, *server_draft;
    int current_target;
 } LogComposer;
+/* Read the same startup/default profile as the core, including TUI. */
 /* Debugging recipes are intentionally narrow: keep the default noise low
  * and opt into the subsystem implicated by a user's bug report. */
 typedef struct {
@@ -674,7 +676,7 @@ typedef struct {
 static const LogPreset log_presets[] = {
    /* Keep normal operational INFO, but only WARN+ from the two
     * profiling namespaces. Users can opt into the profiling preset. */
-   {"Normal", "*:info,profiling.*:warn,profile.*:warn"},
+   {"Normal", RRCLIENT_LOG_NORMAL_RULES},
    /* A cross-subsystem report with latency, audio quality and stall context.
     * Keep unrelated network, chat and hardware traffic at WARN. */
    {"Profiling / performance", "*:warn,profiling.*:debug,profile.*:debug,core.scheduler:debug,core.thread:debug,core.event:debug,audio.*:info,fwdsp.*:info,gtk."
@@ -748,15 +750,22 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
       return;
    }
    const char *spec = NULL;
-   for (unsigned i = 0; i < G_N_ELEMENTS(log_presets); i++) {
-      if (!strcmp(name, log_presets[i].name)) {
-         spec = log_presets[i].rules;
-         break;
-      }
-   }
    gchar *saved = NULL;
+   /* Normal is a user-editable startup recipe. A saved override takes
+    * precedence over the bundled fallback, unlike the other built-ins. */
+   if (!g_ascii_strcasecmp(name, "Normal"))
+      saved = rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY);
+   if (saved && *saved) spec = saved;
+   if (!spec) {
+      for (unsigned i = 0; i < G_N_ELEMENTS(log_presets); i++)
+         if (!strcmp(name, log_presets[i].name)) {
+            spec = log_presets[i].rules;
+            break;
+         }
+   }
    if (!spec) {
       gchar *key = composer_profile_key(name);
+      g_free(saved);
       saved = rrclient_database_setting_get(key);
       g_free(key);
       spec = saved;
@@ -774,7 +783,9 @@ static void composer_profile_save(GtkButton *button, gpointer data) {
                                               "_Cancel", GTK_RESPONSE_CANCEL,
                                               "_Save", GTK_RESPONSE_ACCEPT, NULL);
    GtkWidget *entry = gtk_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Profile name");
+   const char *selected_name = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->profile));
+   if (selected_name) gtk_entry_set_text(GTK_ENTRY(entry), selected_name);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Profile name (Normal is the startup default)");
    gtk_container_set_border_width(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(d))), 12);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))), entry, FALSE, FALSE, 0);
    gtk_widget_show_all(d);
@@ -786,13 +797,18 @@ static void composer_profile_save(GtkButton *button, gpointer data) {
       if (!valid) {
          logview_io_error(c->view, "Invalid profile name",
                           "Use a nonempty UTF-8 name of up to 80 bytes without line breaks.");
-      } else if (composer_profile_builtin(name)) {
+      } else if (composer_profile_builtin(name) && g_ascii_strcasecmp(name, "Normal")) {
          logview_io_error(c->view, "Reserved profile name",
                           "That name belongs to a system-supplied log profile. Choose another name.");
       } else {
-         gchar *stored_name = composer_profile_user_name(name);
-         gboolean registered = stored_name != NULL;
-         gboolean existing = registered;
+         const gboolean normal = !g_ascii_strcasecmp(name, "Normal");
+         if (normal) {
+            g_free(name);
+            name = g_strdup("Normal");
+         }
+         gchar *stored_name = normal ? NULL : composer_profile_user_name(name);
+         gboolean registered = normal || stored_name != NULL;
+         gboolean existing = stored_name != NULL;
          /* Use the existing user's canonical spelling for the key and
           * overwrite confirmation. */
          if (stored_name) {
@@ -1012,7 +1028,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
    c.profile = gtk_combo_box_text_new();
    gtk_widget_set_hexpand(c.profile, TRUE);
    GtkWidget *load = gtk_button_new_with_label("Load");
-   GtkWidget *save = gtk_button_new_with_label("Save as…");
+   GtkWidget *save = gtk_button_new_with_label("Save…");
    gtk_box_pack_start(GTK_BOX(profile_row), c.profile, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(profile_row), load, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(profile_row), save, FALSE, FALSE, 0);
@@ -1068,7 +1084,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_label_set_xalign(GTK_LABEL(runtime_hint), 0.);
    gtk_grid_attach(GTK_GRID(layout), runtime_hint, 0, 9, 3, 1);
 
-   c.client_draft = g_strdup(cfg_get("log.level") ? cfg_get("log.level") : "*:info");
+   c.client_draft = g_strdup(cfg_get("log.level") ? cfg_get("log.level") : RRCLIENT_LOG_NORMAL_RULES);
    c.server_draft = g_strdup("*:info");
    gtk_combo_box_set_active(GTK_COMBO_BOX(c.target), 0);
    gtk_entry_set_text(GTK_ENTRY(c.spec), c.client_draft);
