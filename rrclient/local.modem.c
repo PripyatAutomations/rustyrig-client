@@ -374,10 +374,11 @@ bool rr_local_modem_worker_available(const char *engine) {
       return false;
    }
    if (!strcmp(engine, "acars")) {
-      gchar *python = g_find_program_in_path("python3");
+      /* The worker and its external acarsdec decoder are native C now.
+       * Never require Python merely to show/launch an ACARS block. */
       gchar *decoder = g_find_program_in_path("acarsdec");
-      bool ready = python && decoder;
-      g_free(python); g_free(decoder);
+      bool ready = decoder != NULL;
+      g_free(decoder);
       if (!ready) return false;
    }
    if (!strcmp(engine, "fmlink")) {
