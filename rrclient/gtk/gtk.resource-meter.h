@@ -92,7 +92,7 @@ typedef struct {
    GtkWidget *history_window, *history_canvas, *history_totals;
    GtkWidget *legend_buttons[2][RR_METER_TYPES];
    gboolean series_visible[RR_METER_TYPES];
-   gboolean legend_ready;
+   gboolean legend_ready, visibility_initialized;
    unsigned history_zoom; /* 0: both, 1: CPU, 2: RAM */
    GtkWidget *legend_labels[RR_METER_TYPES];
    guint legend_density;
@@ -128,16 +128,18 @@ static void rr_meter_legend_toggled(GtkToggleButton *button, gpointer user_data)
 }
 static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
    RRResourceMeter *m = &rr_resource_meter;
-   GtkWidget *button = gtk_toggle_button_new();
-   /* A legend is a row of tiny toggles, not a set of equal-width panels.
-    * Make the button content-sized even if GtkFlowBox allocates a wider cell.
-    * Use local CSS so large global GTK button minimums don't enlarge it. */
+   GtkWidget *button = gtk_check_button_new();
+   /* Keep the check indicator small and the button surface transparent.
+    * The separate swatch, not the clickable background, represents color. */
    GtkStyleContext *style = gtk_widget_get_style_context(button);
-   gtk_style_context_add_class(style, "rr-meter-legend-button");
+   gtk_style_context_add_class(style, "rr-meter-legend-check");
    GtkCssProvider *css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(css,
-      ".rr-meter-legend-button { min-width: 0; min-height: 0;"
-      " padding: 0px 3px; margin: 0; }", -1, NULL);
+      ".rr-meter-legend-check { min-width: 0; min-height: 0;"
+      " padding: 0; margin: 0; border: 0; box-shadow: none;"
+      " background: transparent; background-image: none; }"
+      ".rr-meter-legend-check check { min-width: 12px; min-height: 12px;"
+      " margin-right: 2px; }", -1, NULL);
    gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(css),
                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
    g_object_unref(css);
@@ -820,6 +822,12 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    if (m->panel) return;
    m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU/RAM");
    if (!m->panel) return;
+   /* Begin with all categories checked. Preserve visibility when the
+    * floating panel is recreated within the same client session. */
+   if (!m->visibility_initialized) {
+      for (unsigned i=0;i<RR_METER_TYPES;i++) m->series_visible[i] = TRUE;
+      m->visibility_initialized = TRUE;
+   }
    GtkWidget *body = rr_floating_panel_body(m->panel);
    GtkWidget *legend = gtk_flow_box_new();
    m->legend = legend;
