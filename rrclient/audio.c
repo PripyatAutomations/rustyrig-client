@@ -791,19 +791,8 @@ static gboolean rx_pcm_audible(const int16_t *pcm, size_t count) {
 static void rx_analysis_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
 
-   if (frames && frames <= 1024) {
-      int16_t left[1024], right[1024], mixed[1024];
-
-      for (size_t i = 0; i < frames; i++) {
-         left[i] = pcm[2 * i];
-         right[i] = pcm[2 * i + 1];
-         mixed[i] = (int16_t)(((int32_t)left[i] + right[i]) / 2);
-      }
-
-      rr_af_spectrum_push("output:left", left, frames);
-      rr_af_spectrum_push("output:right", right, frames);
-      rr_af_spectrum_push("output:mixed", mixed, frames);
-   }
+   /* Graph-owned AF Waterfall sinks subscribe through their AUDIO IN
+    * graph edge; never publish a second implicit FFT stream. */
    /* Mixer outputs are independent PCM fan-out sources, not exclusive
     * destinations. Passive AF viewers can tap the same bus without
     * stealing the existing resampler, recorder or speaker connection. */
@@ -1706,10 +1695,7 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
          rr_local_modem_feed_rate(id, mono + offset, chunk, fmt.sample_rate_hz);
          offset += chunk;
       }
-      if (fmt.sample_rate_hz == 16000 && frames <= 2048) {
-         /* Preserve the legacy AF analyzer's narrowband contract. */
-         rr_af_spectrum_push(id, interleaved, frames);
-      }
+
       /* An LV2 worker advertises its actual clock. Feed native-rate
        * samples without slipping a hidden HQ -> 16k -> HQ conversion into
        * an otherwise entirely high-rate signal path. */
@@ -5946,7 +5932,7 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
       return;
    }
    /* AF analysis is independent of speaker muting or ear routing. */
-   rr_af_spectrum_push(route->identity, samples, len / sizeof(int16_t));
+
    rr_local_modem_feed(route->identity, samples, len / sizeof(int16_t));
 
    const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
