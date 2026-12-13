@@ -29,7 +29,7 @@ typedef enum {
    RR_METER_FWDSP, RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "UI", "Audio", "Network", "Script",
+   "UI", "Audio", "Net", "Script",
    "Client / RSS", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
 };
 /* Process identity never changes between themes. On a light background
@@ -787,7 +787,7 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
                                            density == 3 ? 3 : 2);
    static const char *const compact[RR_METER_TYPES] = {
-      "UI", "Audio", "Network", "Script", "Client", "Bridge", "SDR",
+      "UI", "Audio", "Net", "Script", "Client", "Bridge", "SDR",
       "DSP", "Modems", "Other"
    };
    for (guint i = 0; i < RR_METER_TYPES; i++)
