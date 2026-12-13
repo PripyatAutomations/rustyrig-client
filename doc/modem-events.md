@@ -156,3 +156,25 @@ connections, SSTV/WFAX event gaps, and decoder cleanup on disconnect.
 The optional SSTV roundtrip test verifies reconstructed RGB pixels against
 an optional PPM archive. These tests are not a
 substitute for a live receiver-to-GTK integration test.
+
+## RSID-assisted decoder selection
+
+Add an RX-only `rsid` modem block in Routing and patch its FD4 input from
+the desired radio/SDR source. Its `rsid.detect` records identify an advertised
+mode, *not* an authenticated or verified signal identity. In the native GTK
+Decoder tab a supported, installed matching worker gets a
+**Start matching decoder (RX)** action. The action is operator-confirmed,
+retains the RSID monitor, and requests a new decoder slot on the same PCM
+source. Repeated suggestions for the same mode are throttled to one per
+30 seconds. If all eight slots are occupied, the core refuses the new launch.
+
+Only exact, currently implemented modes are mapped (selected PSK, Olivia,
+Contestia, RTTY, MFSK, DominoEX, THOR, Throb and AMTOR-FEC variants).
+Unsupported variants, absent workers and remote decoder announcements do
+not launch local processes. The UI never executes an RSID name as an arbitrary
+command or changes rig frequency/mode in response to telemetry.
+
+Every RSID-assisted decoder starts with `tx_enabled=false`. The existing
+experimental PSK/Olivia TX paths must still be enabled *separately*, patched
+to both TX audio and PTT, and approved by the rig/server's PTT confirmation
+and lease checks. RSID itself never keys or transmits.
