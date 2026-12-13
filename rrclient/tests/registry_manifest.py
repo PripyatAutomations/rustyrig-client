@@ -15,7 +15,7 @@ entries = re.findall(
     r'\{\s*"([a-z][a-z0-9-]*)"\s*,\s*"(rrmodem-[a-z0-9-]+)"\s*,\s*RR_MODEM_CAP_RX',
     descriptors,
 )
-assert len(entries) >= 18, f"Expected >=22 registered modes, got {len(entries)}"
+assert len(entries) >= 18, f"Expected >=18 registered modes, got {len(entries)}"
 assert len({name for name, _ in entries}) == len(entries), "Duplicate engine IDs"
 assert "rr_local_modem_registry_count()" in routing
 assert re.search(r"if\s*\(\s*!rr_local_modem_registry_at\(i,\s*&item\)\s*\)\s*\{?\s*continue;", routing)
