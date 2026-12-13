@@ -367,6 +367,17 @@ bool rr_local_modem_worker_available(const char *engine) {
    if (!rr_local_modem_engine_cap(engine, RR_MODEM_CAP_RX)) {
       return false;
    }
+   /* IQ routing uses distinct complex-sample FD6. Until the host graph
+    * supplies it, never falsely launch IQ workers with mono FD4 PCM. */
+   if (rr_modem_has_cap(engine, RR_MODEM_CAP_IQ)) return false;
+   if (!strcmp(engine,"mt63")) {
+      gchar *node=g_find_program_in_path("node");
+      if (!node) return false;
+      g_free(node);
+      const char *path=g_getenv("RR_MT63_MODULE_PATH");
+      if (!path || !*path) return false; /* explicit reviewed runtime path */
+      if (!g_file_test(path,G_FILE_TEST_IS_REGULAR)) return false;
+   }
    if (!strcmp(engine, "acars")) {
       gchar *python = g_find_program_in_path("python3");
       gchar *decoder = g_find_program_in_path("acarsdec");
@@ -1337,6 +1348,12 @@ static bool start_one(const rr_local_modem_request_t *req) {
 
       return false;
    }
+   if (rr_modem_has_cap(engine, RR_MODEM_CAP_IQ)) {
+      g_strlcpy(last_status,
+          "HFDL/VDL2 require native complex IQ on FD6; IQ graph route not yet wired",
+          sizeof(last_status));
+      return false;
+   }
    unsigned index = RR_LOCAL_MODEM_MAX;
 
    if (req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX) {
@@ -1512,7 +1529,21 @@ static bool start_one(const rr_local_modem_request_t *req) {
          return false;
       }
       g_snprintf(command, sizeof(command), "%s %s %u %u", exe, call, carrier, rate);
-   } else if (!strcmp(engine, "acars")) {
+   } else if (!strcmp(engine, "mt63")) {
+       const char *mode=req->option[0]?req->option:"1000S";
+       static const char *const modes[]={"500S","500L","1000S","1000L","2000S","2000L"};
+       bool valid=false;
+       for(unsigned i=0;i<G_N_ELEMENTS(modes);i++)
+          if(!strcmp(mode,modes[i])) valid=true;
+       unsigned rate=audio_modem_capture_source_rate(req->source);
+       if(!valid || (rate!=16000 && rate!=44100 && rate!=48000)) {
+          g_strlcpy(last_status,
+             "MT63 requires 500/1000/2000 S/L and genuine 16/44.1/48k PCM",
+             sizeof(last_status));
+          return false;
+       }
+       g_snprintf(command,sizeof(command),"%s %s %u",exe,mode,rate);
+    } else if (!strcmp(engine, "acars")) {
        unsigned rate = audio_modem_capture_source_rate(req->source);
        if (rate != 48000 || (req->option[0] && strcmp(req->option, "auto"))) {
           g_strlcpy(last_status,
