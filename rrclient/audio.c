@@ -1633,15 +1633,6 @@ static void audio_secondary_collect(const char *id, const void *interleaved, siz
    }
 }
 
-static void audio_secondary_feed(const char *id, const void *interleaved, size_t frames,
-                                 const rr_pcm_stream_format_t *format) {
-   GPtrArray *destinations = g_ptr_array_new();
-   audio_secondary_collect(id, interleaved, frames, format, destinations);
-   rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
-                                   destinations->len, id, interleaved, frames);
-   g_ptr_array_free(destinations, TRUE);
-}
-
 /* Publish source-native PCM to explicitly subscribed graph consumers.
  * The producer does not know individual modem/LV2/VRIG/utility destinations.
  * Every subscriber resolves its own saved input connection; unpatched
@@ -1835,12 +1826,14 @@ static void recording_playback_pcm(const int16_t *pcm, size_t frames) {
    /* The graph exposes one recording.playback source with two output
     * channels. Feed both explicit ear taps and its canonical mono modem
     * source; no decoded sample is gated by output mute or gain. */
+   /* The historic mono fold-down remains an explicit modem input until
+    * its converter becomes a separately executable graph node. */
    rr_local_modem_feed(RECORDING_PLAYBACK_ID, mono, frames);
-   rr_local_modem_feed(RECORDING_PLAYBACK_L, left, frames);
-   rr_local_modem_feed(RECORDING_PLAYBACK_R, right, frames);
    const rr_pcm_stream_format_t stereo = {16000, 2, RR_PCM_S16LE};
-   rr_audio_utility_feed_format(RECORDING_PLAYBACK_ID, pcm, frames, &stereo);
-   audio_secondary_feed(RECORDING_PLAYBACK_ID, pcm, frames, &stereo);
+   const rr_pcm_stream_format_t single = {16000, 1, RR_PCM_S16LE};
+   audio_pcm_publish_subscribers(RECORDING_PLAYBACK_ID, pcm, frames, &stereo);
+   audio_pcm_publish_subscribers(RECORDING_PLAYBACK_L, left, frames, &single);
+   audio_pcm_publish_subscribers(RECORDING_PLAYBACK_R, right, frames, &single);
    rr_audio_engine_push(rx_engine, RECORDING_PLAYBACK_L, left, frames);
    rr_audio_engine_push(rx_engine, RECORDING_PLAYBACK_R, right, frames);
 }
@@ -2560,9 +2553,8 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
    (void)unused;
    if (audio_source_graph_muted("local.src.dsp0.hq")) return;
    if (frames) {
-      audio_lv2_feed_format("local.src.dsp0.hq", pcm, frames * sizeof(*pcm),
-                            primary_modem_hq_rate_hz);
-      rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, frames, primary_modem_hq_rate_hz);
+      const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
+      audio_pcm_publish_subscribers("local.src.dsp0.hq", pcm, frames, &format);
       if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
          rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
    }
