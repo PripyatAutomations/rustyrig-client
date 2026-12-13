@@ -1,0 +1,23 @@
+name: One-off GTK chat composer resize regression
+on:
+  pull_request:
+    paths:
+      - 'rrclient/gtk/gtk.tabs.c'
+      - 'rrclient/tests/gtk_tabs.c'
+      - '.github/workflows/gtk-tabs-once.yml'
+permissions:
+  contents: read
+jobs:
+  gtk-tabs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install GTK3 and virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev xvfb libxtst-dev libx11-dev
+      - name: Run GTK tab viewport and composer regression
+        run: bash rrclient/tests/test_gtk_tabs.sh
