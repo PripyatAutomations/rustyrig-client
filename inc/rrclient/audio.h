@@ -43,6 +43,8 @@ typedef struct {
    char controller[64]; /* chat.capture, or empty to disconnect */
 } rr_audio_source_mute_bind_t;
 void audio_request_source_mute_binding(const char *source, const char *controller);
+/* Gate source PCM at producer boundaries, before DSP/decoder/monitor fanout. */
+bool audio_source_graph_muted(const char *source);
 
 /* Control pins carry source-qualified logical signals, not rig status. The initial emitter is the local client's PTT command output. */
 #define RRCLIENT_ROUTING_PTT_SIGNAL "client.routing.ptt.signal"
