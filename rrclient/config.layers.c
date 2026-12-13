@@ -67,7 +67,7 @@ void rrclient_config_apply_startup_normal_profile(void) {
       strlen(saved) < sizeof(((rrclient_log_level_request_t *)0)->spec) &&
       !strchr(saved, '\n') && !strchr(saved, '\r');
    dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);
-   free(saved);
+   g_free(saved);
 }
 
 bool rrclient_config_save(void) {
