@@ -570,10 +570,10 @@ static gboolean rr_resource_meter_tooltip(GtkWidget *widget, gint x, gint y,
    for (unsigned t=0;t<RR_METER_TYPES;t++) {
       double val=cpu?p->cpu[t]:p->rss_mib[t];
       if (val<=0.) continue;
-      g_string_append_printf(info,"\\n%s: %.1f%s (%.1f%% of total)",
+      g_string_append_printf(info,"\n%s: %.1f%s (%.1f%% of total)",
          rr_meter_names[t],val,cpu?"%":" MiB",total>0.?100.*val/total:0.);
    }
-   g_string_append_printf(info,"\\nTotal: %.1f%s",total,cpu?"%":" MiB");
+   g_string_append_printf(info,"\nTotal: %.1f%s",total,cpu?"%":" MiB");
    gtk_tooltip_set_text(tooltip,info->str);
    g_string_free(info,TRUE);
    return TRUE;
