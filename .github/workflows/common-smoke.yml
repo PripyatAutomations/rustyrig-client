@@ -25,6 +25,8 @@ jobs:
         run: bash rrclient/tests/test_rf_zoom_prefs.sh
       - name: Native soundboard PCM regression
         run: bash rrclient/tests/test_soundboard_mix.sh
+      - name: Resource meter responsive legend layout (logical-pixel widths)
+        run: bash rrclient/tests/test_resource_meter_layout.sh
       - name: Validate modem inventory and RX-only packet candidates
         run: bash rrclient/tests/test_modem_registry_manifest.sh
       - name: Multimon mode inventory and RX policy
