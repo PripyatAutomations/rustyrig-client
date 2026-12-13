@@ -2764,10 +2764,10 @@ static char *audio_client_pipeline_recipe(bool capture) {
    const char *configured_device = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
    const char *host_device = audio_fwdsp_device(configured_device);
    rr_pipeline_recipe_t recipe = {.backend = audio_fwdsp_backend(configured_device),
-                                  .endpoint = capture         ? RR_PIPELINE_CAPTURE_MONO
+                                  .endpoint = capture         ? RR_PIPELINE_CAPTURE_NATIVE_MONO
                                               : channels == 2 ? RR_PIPELINE_PLAYBACK_STEREO
                                                               : RR_PIPELINE_PLAYBACK_MULTICHANNEL,
-                                  .pcm_rate_hz = capture ? 16000u : audio_hq_output_rate(),
+                                  .pcm_rate_hz = capture ? audio_hq_capture_rate() : audio_hq_output_rate(),
                                   .device_rate_hz = capture ? audio_hq_capture_rate() : audio_hq_device_rate(),
                                   .channels = channels,
                                   .device = host_device};
@@ -3276,10 +3276,10 @@ static void audio_extra_start(void) {
       if (ep->capture && audio_synthetic_source(device)) {
          recipe = g_strdup_printf("audiotestsrc is-live=true do-timestamp=true wave=%s %s ! "
                                   "audioconvert ! audioresample ! "
-                                  "audio/x-raw,format=S16LE,rate=16000,channels=1,layout=interleaved ! "
+                                  "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
                                   "queue max-size-buffers=8 leaky=downstream ! "
                                   "appsink name=processor-sink emit-signals=false sync=false max-buffers=5 drop=true",
-                                  !strcmp(device, "src.pink") ? "pink-noise" : "sine",
+                                  !strcmp(device, "src.pink") ? "pink-noise" : "sine", native_rate,
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
                                                                  : "");
@@ -3410,17 +3410,26 @@ static bool audio_client_capture_start(void) {
    if (primary_capture_running) {
       return true;
    }
+   const bool generated_capture = generated_mode || audio_native_device(device, &(const char *){0}, &(const char *){0});
+   const unsigned native_rate = audio_hq_capture_rate();
+   /* Custom legacy pipelines remain 16k until imported as native graph
+    * resources. The generated/native device path must prepare SRC first. */
+   if (generated_capture && !audio_mic_src16_prepare(native_rate)) {
+      Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
+      return false;
+   }
    const char *backend = NULL, *name = NULL;
    if (audio_native_device(device, &backend, &name)) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
          return false;
       }
-      const rr_audio_host_pcm_format_t format = {.sample_rate = 16000, .channels = 1};
+      const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = 1};
       primary_native_capture = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_CAPTURE, &format, "rrclient-dsp0");
       primary_capture_running = primary_native_capture != NULL;
       Log(primary_capture_running ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
           primary_capture_running ? "worker started" : "unavailable");
+      if (!primary_capture_running) audio_mic_src16_release();
       return primary_capture_running;
    }
    char *generated = NULL;
@@ -3439,7 +3448,8 @@ static bool audio_client_capture_start(void) {
       generated = audio_client_pipeline_recipe(true);
    }
    const char *pipeline = generated ? generated : cfg_get("pipeline:local.src.dsp0");
-   bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(), rrclient_mic_capture, NULL);
+   bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(),
+                                            generated_capture ? rrclient_mic_capture_native : rrclient_mic_capture, NULL);
    if (!ok) {
       Log(LOG_WARN, "audio.capture",
           "Microphone worker failed to start: device=%.96s mode=%s rate=%u pipeline=%s; "
@@ -3452,7 +3462,7 @@ static bool audio_client_capture_start(void) {
       audio_restore_effect_parameters("local.src.dsp0");
    }
    g_free(generated);
-
+   if (!ok) audio_mic_src16_release();
    return ok;
 }
 static void audio_primary_capture_reconcile(void) {
@@ -3461,6 +3471,7 @@ static void audio_primary_capture_reconcile(void) {
          audio_primary_native_capture_stop();
          fwdsp_processor_stop("local.src.dsp0");
          primary_capture_running = false;
+         audio_mic_src16_release();
       }
    } else if (!primary_capture_running) {
       if (!audio_client_capture_start()) {
