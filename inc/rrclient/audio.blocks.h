@@ -52,6 +52,10 @@ unsigned rr_audio_utility_port_mask(char kind);
  * actual DSP variants, not implicit SRC and not permission to retune a live
  * block in place. The graph planner uses this as an input constraint. */
 guint8 rr_audio_utility_native_rate_mask(char kind);
+/* Prepare/retire inline PCM rate boundaries when a producer is registered.
+ * No allocations are permitted in the source audio callback. */
+void rr_audio_utility_source_format_changed(const char *source,
+                                             const rr_pcm_stream_format_t *format);
 
 static inline unsigned rr_audio_tone_port_id(unsigned ordinal) {
    return ordinal < 3 ? RR_UTILITY_TONE_FREQ << ordinal : 0;
