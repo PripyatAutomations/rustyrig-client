@@ -281,3 +281,16 @@ Older `gui.*`, `control.val/set`, and `panel.*` aliases are retained for compati
 Before shipping a script, check: every command has a description, events filter `event.id`, timers are cancelled on unload, held keys release on focus loss, a call that can affect RF has proper host authorization, and new APIs are listed in `api.capabilities()` if they are advertised for discovery. Prefer a small reproducible test for every new native function. `/script debug` and the built-in scripting log are your starting point for errors.
 
 **Next references:** [complete language/API](RUSTYSCRIPT.md) · [UI and placement](RUSTYSCRIPT-UI.md) · [RackBay modules and voltage](RACKBAY.md) · [worked examples](../rrscripts/)
+
+## Modem configuration (client)
+
+Modem settings use named dictionaries; the first argument is the local modem slot (1..8):
+
+```javascript
+modem.configure(1, { type: "olivia", tones: 8, bandwidth: 500 });
+modem.configure(1, { bandwidth: 1000 }); // retain type and tones
+let current = modem.get_config(1);
+let schema = modem.get_schema("olivia");
+```
+
+`type` selects the registered decoder. A type change resets omitted parameters to that decoder's defaults; otherwise omitted parameters retain their values. For Olivia and Contestia, `tones` and `bandwidth` map onto the shared worker's mode/value fields. Other decoders use `mode` and `value` until their descriptors define more specific names. `get_schema(type)` provides legal modes, numeric limits/choices and defaults. Changes are validated and queued through the same core restart request as the block Properties dialog, not applied synchronously. Observe modem state to confirm the restart.
