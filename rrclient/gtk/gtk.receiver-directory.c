@@ -212,7 +212,7 @@ static GtkWidget *connect_button, *favorite_button, *cluster_tune_button;
 static GtkWidget *download_status, *download_spinner;
 static GtkTreeStore *directory_store;
 static GtkTreeModelFilter *directory_filter;
-static rr_event_token_t directory_token, show_token, connection_token, failure_token, local_vfo_token;
+static rr_event_token_t directory_token, show_token, connection_token, failure_token, restriction_token, local_vfo_token;
 static char *receiver_failure;
 extern bool rr_module_token_add(rr_event_token_t token);
 /* GTK owns these copies. They can never be invalidated by a core refresh. */
@@ -3514,6 +3514,16 @@ static void directory_failure_dismiss_clicked(GtkButton *button, gpointer unused
       gtk_widget_hide(directory_failure_dismiss);
 }
 
+static void receiver_restricted(const char *event, const char *data, rrconn_t *connection, void *unused) {
+   (void)event; (void)connection; (void)unused;
+   /* Inline, dismissible alert instead of a modal dialog. This is vital for
+    * waterfall-only 403/429 responses: working receiver audio must continue. */
+   g_free(receiver_failure);
+   receiver_failure = g_strdup(data && *data ? data : "SDR endpoint denied this connection.");
+   if (directory_status) gtk_label_set_text(GTK_LABEL(directory_status), receiver_failure);
+   if (directory_failure_dismiss) gtk_widget_show(directory_failure_dismiss);
+   Log(LOG_WARN,"gtk.receiver-directory","SDR access alert: %s", receiver_failure);
+}
 static void receiver_failed(const char *event, const char *data, rrconn_t *connection, void *unused) {
    (void)event;
    (void)connection;
@@ -4644,6 +4654,7 @@ void gtk_receiver_directory_init(void) {
    }
    show_token = event_on_domain_token("client.receiver-directory.show", show_directory, NULL, "gtk");
    failure_token = event_on_domain_token("client.receiver-directory.failed", receiver_failed, NULL, "gtk");
+   restriction_token = event_on_domain_token("client.receiver-directory.restriction", receiver_restricted, NULL, "gtk");
    rr_event_token_t transfer_token = event_on_domain_token("client.receiver-directory.favorites-transfer", favorites_transfer_feedback, NULL, "gtk");
    if (transfer_token) {
       rr_module_token_add(transfer_token);
@@ -4691,6 +4702,8 @@ void gtk_receiver_directory_shutdown(void) {
       event_off_token(failure_token);
    }
    failure_token = 0;
+   if (restriction_token) event_off_token(restriction_token);
+   restriction_token = 0;
    g_clear_pointer(&receiver_failure, g_free);
    directory_token = show_token = 0;
 
