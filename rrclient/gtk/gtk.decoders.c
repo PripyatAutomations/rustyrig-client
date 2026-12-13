@@ -1342,6 +1342,35 @@ static void decode_remote_reset(const rr_event_message_t *message, void *unused)
    }
 }
 
+
+/* TNC status is telemetry only. Never map LINK status to TX permission. */
+static void decode_packet_status_show(GtkWidget *label,
+                                      const rr_modem_link_status_t *st) {
+   if (!label || !st) return;
+   static const char *const names[]={"Disconnected","Idle","Connecting",
+      "Connected","Draining","Error"};
+   unsigned index=(unsigned)st->phase;
+   const char *phase=index<G_N_ELEMENTS(names)?names[index]:"Unknown";
+   char line[256];
+   if (st->snr_known)
+      g_snprintf(line,sizeof(line),"TNC: %s | %.1f dB SNR | %u bps | %u bytes queued",
+         phase,(double)st->snr_tenths/10.,st->rate_bps,st->buffered_bytes);
+   else
+      g_snprintf(line,sizeof(line),"TNC: %s | %u bps | %u bytes queued",
+         phase,st->rate_bps,st->buffered_bytes);
+   gtk_label_set_text(GTK_LABEL(label),line);
+}
+static void decode_packet_status_received(const rr_event_message_t *message,void *unused) {
+   (void)unused;
+   if (!message || !message->payload ||
+       message->length!=sizeof(rr_local_modem_link_status_event_t)) return;
+   const rr_local_modem_link_status_event_t *event=message->payload;
+   if (!event->slot || event->slot>RR_LOCAL_MODEM_MAX ||
+       !rr_modem_has_cap(event->engine,RR_MODEM_CAP_PACKET)) return;
+   decode_tab_t *tab=&decode_tabs[event->slot-1];
+   if (tab->page && tab->packet_status)
+      decode_packet_status_show(tab->packet_status,&event->status);
+}
 static void decode_snapshot_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -1371,6 +1400,11 @@ static void decode_snapshot_received(const rr_event_message_t *message, void *un
       g_strlcpy(sample.engine, entry->engine, sizeof(sample.engine));
       g_strlcpy(sample.source, entry->source, sizeof(sample.source));
       decode_tab_t *tab = decode_tab_for(&sample);
+      if (tab && tab->packet_status) {
+         gboolean packet=rr_modem_has_cap(entry->engine,RR_MODEM_CAP_PACKET);
+         gtk_widget_set_visible(tab->packet_status,packet);
+         if (packet) decode_packet_status_show(tab->packet_status,&entry->link);
+      }
       if (tab && tab->compose) {
          /* Hide the whole composer when TX is disabled; a later snapshot
           * can reveal it without recreating the decoder tab or losing RX. */
@@ -1582,6 +1616,8 @@ void gtk_decoder_view_init(GtkWidget *notebook, GtkWidget *toolbar) {
    decoder_graph_token = event_on_message_domain_token(RRCLIENT_AUDIO_GRAPH_RESULT, decoder_graph_received, NULL, "gtk");
    decode_reset_token = event_on_message_domain_token(RR_LOCAL_MODEM_REMOTE_RESET, decode_remote_reset, NULL, "gtk");
    decode_snapshot_token = event_on_message_domain_token(RR_LOCAL_MODEM_RESULT, decode_snapshot_received, NULL, "gtk");
+   packet_status_token = event_on_message_domain_token(RR_LOCAL_MODEM_LINK_STATUS,
+      decode_packet_status_received,NULL,"gtk");
    rr_local_modem_request_t request = {.action = RR_LOCAL_MODEM_SNAPSHOT};
    rr_local_modem_request(&request);
    GtkCssProvider *css = gtk_css_provider_new();
@@ -1608,6 +1644,10 @@ void gtk_decoder_view_shutdown(void) {
 
    if (decode_snapshot_token) {
       event_off_token(decode_snapshot_token);
+   }
+   if (packet_status_token) {
+      event_off_token(packet_status_token);
+      packet_status_token=0;
    }
    if (decoder_graph_token) {
       event_off_token(decoder_graph_token);
