@@ -2376,6 +2376,7 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
       }
       double hz = low + (high - low) * event->x / (width - 1);
       int direction = (event->state & GDK_SHIFT_MASK) ? -1 : 1;
+      const double before = p->zoom + p->zoom_fraction;
       if (p->remote_id[0]) {
          double next = CLAMP(p->preferred_zoom + direction, 0., 6.);
          double span = ((double)row->high_hz - row->low_hz) / exp2(next);
@@ -2384,7 +2385,6 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
          p->pan_hz = hz - span * event->x / (width - 1) - (center - span / 2.);
       } else {
          unsigned min_zoom, max_zoom;
-         const double before = p->zoom + p->zoom_fraction;
          if (rf_ui_caps(p, &min_zoom, &max_zoom)) {
             int target = CLAMP((int)p->zoom + direction, (int)min_zoom, (int)max_zoom);
             if (direction < 0 && p->zoom_fraction > 0.) {
