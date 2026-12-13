@@ -18,6 +18,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <fwdsp/default-pipelines.h>
 #include <rrclient/ui.statusbar.h>
+#include <rrclient/log.presets.h>
 
 const char *configs[] = {
 #ifdef _WIN32
