@@ -35,6 +35,10 @@ jobs:
           git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
           cd rrpk
           ./scripts/fetch-all.sh --with-client -j2
+          # Verify the exact pending shared-worker readiness API before its
+          # dependency PR merges; the normal main build will follow.
+          git -C src/librustyrig fetch --depth 1 origin feature/fwdsp-native-ready-ack
+          git -C src/librustyrig checkout --detach FETCH_HEAD
           rm -rf src/rustyrig-client
           cp -a ../client-under-test src/rustyrig-client
           git -C src/rustyrig-client rev-parse HEAD
