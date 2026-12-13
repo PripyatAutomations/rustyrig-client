@@ -2576,7 +2576,8 @@ static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
 static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
    (void)name;
    (void)user_data;
-   if (!samples || !len || (len & 1) || audio_source_graph_muted("local.src.dsp0")) return;
+   if (audio_source_graph_muted("local.src.dsp0")) return;
+   if (!samples || !len || (len & 1)) return;
    const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
    /* All microphone consumers (including TX and private voice) are routed
     * from one source publisher; this device callback cannot bypass wires. */
