@@ -20,4 +20,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev xvfb libxtst-dev libx11-dev
       - name: Run GTK tab viewport and composer regression
-        run: bash rrclient/tests/test_gtk_tabs.sh
+        run: NO_AT_BRIDGE=1 bash rrclient/tests/test_gtk_tabs.sh
