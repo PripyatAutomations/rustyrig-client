@@ -6439,14 +6439,30 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    /* The capture endpoint is a local TX source. LV2 taps are explicit
     * connections; its TX path is unaffected until a processed TX route exists. */
-   rr_audio_graph_add_node(graph, "local.src.dsp0", RR_AG_SOURCE);
-   rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0", 0, 16000);
+   /* Native capture is the true source; 16 kHz microphone PCM is a
+    * processor output, not a second independent physical microphone. */
+   rr_audio_graph_add_node(graph, "local.src.dsp0",
+      primary_mic_native_capture ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+   rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0",
+      primary_mic_native_capture ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
    rr_audio_graph_set_health(graph, "local.src.dsp0", no_microphone ? RR_AG_STOPPED : (audio_enabled ? RR_AG_HEALTHY : RR_AG_FAILED));
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.src.dsp0.hq", RR_AG_SOURCE)) {
       const unsigned rate = audio_hq_capture_rate();
       rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", rate, rate);
       rr_audio_graph_set_health(graph, "local.src.dsp0.hq", primary_modem_hq_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
+   }
+   if (!no_microphone && primary_mic_native_capture && primary_mic_native_rate) {
+      /* The same streaming FIR that the runtime uses is represented by a
+       * real processor and two explicit native->16k graph edges. */
+      const char *converter = "local.src.dsp0.resample16";
+      if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
+         rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate, 16000);
+         rr_audio_graph_set_health(graph, converter,
+            primary_mic_src16 ? RR_AG_HEALTHY : RR_AG_FAILED);
+         rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL);
+         rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL);
+      }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
    rr_audio_graph_set_route(graph, "local.src.dsp0", mic_route_from_mask(mic_channels));
