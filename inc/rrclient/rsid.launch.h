@@ -37,6 +37,20 @@ static inline bool rr_rsid_launch_plan(const char *mode,unsigned center,
       strcpy(p.engine,"hell");strcpy(p.option,"auto");
       p.value=center;*out=p;return true;
    }
+   /* MT63's current upstream library has fixed audio carrier centers.
+    * Do not launch a wrong-frequency worker from an arbitrary RSID offset. */
+   static const struct {const char *rsid,*preset;unsigned hz;} mt63[]={
+      {"MT63_500_ST","500S",750}, {"MT63_500_LG","500L",750},
+      {"MT63_1000_ST","1000S",1000},{"MT63_1000_LG","1000L",1000},
+      {"MT63_2000_ST","2000S",1500},{"MT63_2000_LG","2000L",1500}
+   };
+   for(unsigned i=0;i<sizeof(mt63)/sizeof(mt63[0]);i++) {
+      if(!strcmp(mode,mt63[i].rsid)) {
+         if(center+100<mt63[i].hz || center>mt63[i].hz+100) return false;
+         strcpy(p.engine,"mt63"); strcpy(p.option,mt63[i].preset);
+         p.value=0; *out=p; return true;
+      }
+   }
    unsigned tones=0,bw=0;
    char canonical[48];
    if (sscanf(mode,"OLIVIA_%u_%u",&tones,&bw)==2) {
