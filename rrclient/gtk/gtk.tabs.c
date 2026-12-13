@@ -711,6 +711,30 @@ static void tabs_keep_page_left(GtkAdjustment *adjustment, gpointer unused) {
       gtk_adjustment_set_value(adjustment, left);
    }
 }
+/* The transcript owns its own scrolling. The outer page viewport is only
+ * needed when the top dock squeezes a chat below its preferred height.
+ * Keep the Entry/Send composer visible when that viewport changes size;
+ * other tabs keep their normal independent scroll position. */
+static void tabs_keep_chat_composer_visible(GtkAdjustment *adjustment, gpointer user_data) {
+   GtkNotebook *book = GTK_NOTEBOOK(user_data);
+   GtkWidget *page = gtk_notebook_get_nth_page(book,
+                               gtk_notebook_get_current_page(book));
+   if (!page || !g_object_get_data(G_OBJECT(page), "rr-chat-box")) return;
+   double bottom = MAX(gtk_adjustment_get_lower(adjustment),
+                       gtk_adjustment_get_upper(adjustment) -
+                       gtk_adjustment_get_page_size(adjustment));
+   if (gtk_adjustment_get_value(adjustment) + 0.5 < bottom)
+      gtk_adjustment_set_value(adjustment, bottom);
+}
+static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
+                                    guint index, gpointer user_data) {
+   (void)page; (void)index;
+   GtkWidget *viewport = GTK_WIDGET(user_data);
+   if (GTK_IS_SCROLLED_WINDOW(viewport))
+      tabs_keep_chat_composer_visible(
+         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)),
+         book);
+}
 
 GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position) {
    g_signal_connect(notebook, "switch-page", G_CALLBACK(tab_activity_read), NULL);
@@ -770,8 +794,12 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
     * viewport; tab buttons continue to wrap normally. */
    GtkWidget *page_viewport = gtk_scrolled_window_new(NULL, NULL);
    /* The active notebook page must not impose a desktop-window minimum. */
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(page_viewport), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(page_viewport), 1);
+   /* With NEVER, an oversized notebook child gets clipped below the top
+    * dock and the chat message entry becomes unreachable. */
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(page_viewport),
+                                  GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(page_viewport), 1);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(page_viewport), FALSE);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(page_viewport), FALSE);
    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(page_viewport), 1);
    gtk_widget_set_hexpand(page_viewport, TRUE);
@@ -779,6 +807,10 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_widget_set_vexpand(page_viewport, TRUE);
    /* Never offer horizontal panning of the entire notebook. Oversized leaf pages must manage their own width and scrolling. */
    g_signal_connect(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(page_viewport)), "value-changed", G_CALLBACK(tabs_keep_page_left), NULL);
+   g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(page_viewport)),
+                    "changed", G_CALLBACK(tabs_keep_chat_composer_visible), notebook);
+   g_signal_connect(notebook, "switch-page",
+                    G_CALLBACK(tabs_chat_page_selected), page_viewport);
    /* GtkNotebook's preferred width is the largest request of *all* pages, including inactive resource views. Prevent that requisition from setting a large
     * minimum for the room/chat layout. */
    gtk_widget_set_size_request(GTK_WIDGET(notebook), 1, -1);
