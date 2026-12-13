@@ -3,9 +3,9 @@
 from pathlib import Path
 import re
 
-ui = Path("rrclient/gtk/gtk.audio-routing.c").read_text()
+ui = Path("inc/rrclient/modem.ui.h").read_text()
 core = Path("rrclient/local.modem.c").read_text()
-m = re.search(r'\{"rtty", "([^"]+)", 2125\}', ui)
+m = re.search(r'\{"rtty", "[^"]+", "([^"]+)", 2125,', ui)
 assert m, "RTTY modem picker missing"
 present = set(m.group(1).split("|"))
 start = core.index("static bool rtty_mode_supported(")
