@@ -1605,6 +1605,7 @@ bool audio_local_rx_start(const char *id) {
    return audio_local_rx_start_format(id, &legacy);
 }
 
+static bool audio_is_active_rig_source(const char *id);
 static void audio_secondary_collect(const char *id, const void *interleaved, size_t frames,
                                     const rr_pcm_stream_format_t *format, GPtrArray *destinations) {
    if (!id || !interleaved || !frames || !format || !destinations) {
@@ -1674,6 +1675,12 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
       GPtrArray *destinations = g_ptr_array_new();
       rr_audio_utility_feed_format_collect(id, interleaved, frames, &source_format, destinations);
       audio_secondary_collect(id, interleaved, frames, &source_format, destinations);
+      /* The selected-rig alias is another explicit graph output name,
+       * not a second decode or a callback-owned consumer path. */
+      if (audio_is_active_rig_source(id)) {
+         rr_audio_utility_feed_format_collect("rig.src", interleaved, frames, &source_format, destinations);
+         audio_secondary_collect("rig.src", interleaved, frames, &source_format, destinations);
+      }
       rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
                                       destinations->len, id, interleaved, frames);
       g_ptr_array_free(destinations, TRUE);
@@ -3614,6 +3621,13 @@ static const char *audio_resolve_rig_source(const char *id) {
    }
 
    return NULL;
+}
+
+/* Used by the common PCM publisher to resolve a selected-rig alias
+ * without allowing individual decoder callbacks to dispatch consumers. */
+static bool audio_is_active_rig_source(const char *id) {
+   const char *active = audio_resolve_rig_source("rig.src");
+   return id && active && !strcmp(active, id);
 }
 
 bool audio_set_rx_stream_route(const char *id, char output) {
@@ -5891,11 +5905,6 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
    else if (route->output != 'M' && rx_pcm_audible(samples, frames))
       g_atomic_int_inc(&rx_legacy_pcm_blocks);
    (void)audio_local_rx_push_pcm(route->identity, samples, frames);
-   /* rig.src is a selectable alias, not a second source or speaker path.
-    * Keep existing explicitly patched utility consumers of the alias. */
-   const char *active = audio_resolve_rig_source("rig.src");
-   if (active && !strcmp(active, route->identity))
-      rr_audio_utility_feed("rig.src", samples, frames);
 }
 
 struct talkback_check {
