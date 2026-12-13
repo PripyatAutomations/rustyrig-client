@@ -36,6 +36,15 @@ typedef struct {
 void audio_request_chat_capture_source(const char *source);
 bool audio_chat_capture_source_connected(unsigned sample_rate);
 
+/* DCC/legacy voice PCM must be patched from a graph source. No implicit mic tap. */
+#define RR_AUDIO_DCC_CAPTURE "dcc.capture"
+#define RR_AUDIO_DCC_TRANSPORT "dcc.transport"
+#define RR_AUDIO_DCC_PCM_SOCKET 0x7010u
+#define RR_AUDIO_DCC_PCM_OUTPUT_SOCKET 0x7011u
+#define RR_AUDIO_DCC_TRANSPORT_SOCKET 0x7012u
+#define RRCLIENT_AUDIO_DCC_SOURCE_BIND "client.audio.dcc.source.bind"
+void audio_request_dcc_capture_source(const char *source);
+
 #define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
 #define RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE "chat.capture"
 #define RR_AUDIO_CHAT_PTT_SOURCE "chat.ptt"
