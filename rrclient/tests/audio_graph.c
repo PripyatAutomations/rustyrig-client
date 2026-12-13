@@ -194,9 +194,10 @@ static void clock_domain_tests(void) {
    assert(rr_audio_graph_add_link(g, "mix.16", "up.16to48", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "up.16to48", "mix.48", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "mix.48", "playback.48", RR_AG_NORMAL));
-   /* Conversion back to 16k would create 16 -> 48 -> 16. */
-   assert(!rr_audio_graph_add_link(g, "mix.48", "down.48to16", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 4);
+   /* A genuinely fixed 16k downstream consumer may require a second
+    * boundary; the planner minimizes SRC, but validation permits it. */
+   assert(rr_audio_graph_add_link(g, "mix.48", "down.48to16", RR_AG_NORMAL));
+   assert(rr_audio_graph_link_count(g) == 5);
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, snapshot));
    assert(snapshot->nodes[2].rate_hz == 16000);
@@ -224,8 +225,8 @@ static void clock_domain_tests(void) {
    assert(rr_audio_graph_link_count(g) == 3);
    rr_audio_graph_free(g);
 
-   /* A graph wired before rate configuration must reject a second
-    * converter just as reliably, rolling back the failed update. */
+   /* Configuring a graph after wiring permits a required second SRC
+    * while preserving exact downstream clock validation. */
    g = rr_audio_graph_new();
    assert(g);
    assert(rr_audio_graph_add_node(g, "src", RR_AG_SOURCE));
@@ -237,9 +238,9 @@ static void clock_domain_tests(void) {
    assert(rr_audio_graph_add_link(g, "conv.b", "sink", RR_AG_NORMAL));
    assert(rr_audio_graph_set_pcm_rates(g, "src", 0, 16000));
    assert(rr_audio_graph_set_pcm_rates(g, "conv.a", 16000, 48000));
-   assert(!rr_audio_graph_set_pcm_rates(g, "conv.b", 48000, 16000));
-   assert(rr_audio_graph_set_pcm_rates(g, "conv.b", 48000, 48000));
-   assert(rr_audio_graph_set_pcm_rates(g, "sink", 48000, 0));
+   assert(rr_audio_graph_set_pcm_rates(g, "conv.b", 48000, 16000));
+   assert(!rr_audio_graph_set_pcm_rates(g, "sink", 48000, 0));
+   assert(rr_audio_graph_set_pcm_rates(g, "sink", 16000, 0));
    rr_audio_graph_free(g);
 }
 static void graph_capacity_test(void) {
