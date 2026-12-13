@@ -48,6 +48,7 @@ static volatile gint roomvoice_capture_armed, roomvoice_pending;
 static volatile gint roomvoice_hq_capture_armed;
 static volatile gint roomvoice_local_muted;
 static volatile gint roomvoice_talking;
+static volatile gint roomvoice_ptt_requested;
 
 static bool roomvoice_load_opus(void) {
 #ifdef __linux__
@@ -123,7 +124,12 @@ static void roomvoice_microphone(bool active) {
    g_mutex_lock(&voice.mutex);
    unsigned rate = voice.sample_rate;
    g_mutex_unlock(&voice.mutex);
-   capturing = capturing && audio_chat_capture_source_connected(rate);
+   /* The live PTT input is an independent Boolean graph edge.  The
+    * server's authoritative voice grant and a physical PCM connection
+    * must ALSO be present: PTT never directly writes radio TX. */
+   capturing = capturing && g_atomic_int_get(&roomvoice_ptt_requested) &&
+               audio_chat_room_ptt_connected() &&
+               audio_chat_capture_source_connected(rate);
    bool hq = capturing && rate == 48000;
    g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
    g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
@@ -144,6 +150,14 @@ void rrclient_roomvoice_capture_routing_changed(void) {
 }
 bool rrclient_roomvoice_hq_capture_needed(void) {
    return g_atomic_int_get(&roomvoice_hq_capture_armed) != 0;
+}
+bool rrclient_roomvoice_ptt_requested(void) {
+   return g_atomic_int_get(&roomvoice_ptt_requested) != 0;
+}
+void rrclient_roomvoice_set_ptt_requested(bool active) {
+   g_atomic_int_set(&roomvoice_ptt_requested, active ? 1 : 0);
+   rrclient_roomvoice_capture_routing_changed();
+   event_emit("client.audio.route.changed", NULL, NULL);
 }
 bool rrclient_roomvoice_talking(void) {
    return g_atomic_int_get(&roomvoice_talking) != 0;
@@ -385,6 +399,7 @@ static void roomvoice_closed(const char *event, const char *payload,
    voice.speakers = 0;
    voice.server = NULL;
    g_mutex_unlock(&voice.mutex);
+   g_atomic_int_set(&roomvoice_ptt_requested, 0);
    if (was_keyed) roomvoice_microphone(false);
    event_emit_message(&(rr_event_message_t){
       .name = RR_ROOMVOICE_STATUS_UI_EVENT, .sender = "roomvoice",
@@ -423,7 +438,7 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
       return;
    }
    const rr_roomvoice_pcm_t *chunk = msg->payload;
-   if (g_atomic_int_get(&roomvoice_local_muted)) return;
+   if (!rrclient_roomvoice_talking() || g_atomic_int_get(&roomvoice_local_muted)) return;
    if (!chunk->bytes || chunk->bytes > sizeof(chunk->pcm) || (chunk->bytes & 1u)) {
       return;
    }

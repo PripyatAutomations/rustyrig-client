@@ -23,6 +23,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libglib2.0-dev
       - name: SOURCE MUTE gates all PCM consumers
         run: bash rrclient/tests/test_source_mute_fanout.sh
+      - name: Voice speaker PCM must run through chat.mix graph
+        run: bash rrclient/tests/test_chat_mix_graph_only.sh
       - name: Voice PCM requires explicit graph AUDIO IN wire
         run: bash rrclient/tests/test_chat_explicit_pcm.sh
       - name: Inactive HQ hardware source remains plumbable

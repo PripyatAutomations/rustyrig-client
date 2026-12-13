@@ -30,6 +30,7 @@
 #include <rrclient/userlist.h>
 #include <rrclient/rooms.h>
 #include <rrclient/roomvoice.h>
+#include <rrclient/audio.h>
 #include <rrclient/cmd.h>
 #include <rrclient/ui.h>
 #include <rrclient/frontend.h>
@@ -144,6 +145,13 @@ bool cmd_roomvoice(int argc, char **args) {
       ui_print(ui_active_window_name(), "Usage: /roomvoice join|leave|on|off|status [#room]");
       return false;
    }
+   const bool room_ptt = !strcmp(command, "talk");
+   const bool ptt_on = room_ptt &&
+      (!strcasecmp(action, "on") || !strcasecmp(action, "ptt"));
+   if (ptt_on && !audio_chat_room_ptt_connected()) {
+      ui_print(room, "Room PTT control is disconnected in Routing (chat.ptt → chat.room/PTT)");
+      return false;
+   }
    dict *d = dict_new();
    if (!d) {
       return false;
@@ -174,6 +182,8 @@ bool cmd_roomvoice(int argc, char **args) {
    }
    bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    dict_free(d);
+   if (sent && room_ptt)
+      rrclient_roomvoice_set_ptt_requested(ptt_on);
    return sent;
 }
 

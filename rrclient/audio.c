@@ -208,6 +208,10 @@ static rr_audio_engine_t *rx_engine;  /* 16 kHz legacy radio/AF bus */
 static rr_audio_engine_t *hq_engine;  /* 44.1/48 kHz final playback bus */
 static rr_audio_engine_t *osc_engine; /* Independent 16 kHz DSP source bank (not started as a mixer) */
 static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
+static rr_audio_engine_t *chat_engine; /* Independent native 48k chat speaker mixer */
+static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owned */
+static char chat_mix_route = 'M';
+static volatile gint chat_mix_output_connected; /* Published graph edge, audio-thread safe */
 
 static rr_audio_osc_config_t oscillator_configs[RR_AUDIO_OSC_MAX];
 /* Independent destination bitmask per I/Q output: RX=1, HQ=2, TX=4. */
@@ -822,6 +826,20 @@ static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
    }
 }
 
+/* Voice speaker PCM is mixed independently from every radio bus and is
+ * published under one graph-owned output port. No implicit speaker route. */
+static void audio_chat_mix_output(const int16_t *pcm, size_t frames, void *unused) {
+   (void)unused;
+   if (!pcm || !frames) return;
+   const rr_pcm_stream_format_t format = {48000, 2, RR_PCM_S16LE};
+   /* AF, recordings and other analyzers receive this named graph output
+    * only through their independently saved AUDIO IN connections. */
+   rr_audio_utility_feed_format("chat.mix", pcm, frames, &format);
+   rr_recordings_push_source("chat.mix", 48000, pcm, frames);
+   /* Never push disconnected chat audio to the HQ playback executor. */
+   if (g_atomic_int_get(&chat_mix_output_connected) && hq_engine)
+      (void)rr_audio_engine_push_pcm(hq_engine, "chat.mix", pcm, frames);
+}
 /* Post-fader HQ PCM goes exclusively to the speaker's fwdsp sink. */
 static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
@@ -942,6 +960,8 @@ static void audio_lv2_route_source(const char *id, char output);
 static GRecMutex rx_source_epoch_lock;
 static rr_audio_engine_t *audio_stream_engine(const char *id) {
    rr_pcm_stream_format_t format;
+   if (chat_engine && rr_audio_engine_stream_format(chat_engine, id, &format))
+      return chat_engine;
 
    if (hq_engine && rr_audio_engine_stream_format(hq_engine, id, &format)) {
       return hq_engine;
@@ -969,12 +989,17 @@ bool audio_source_graph_muted(const char *source) {
    g_mutex_unlock(&audio_graph_mute_lock);
    return muted;
 }
+static bool audio_chat_controller_matches(const char *controller) {
+   return controller && (!strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
+                         !strcmp(controller, RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE));
+}
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static unsigned audio_mute_node_count;
 static bool audio_mute_source_id_valid(const char *id) {
    return id && *id && strlen(id) < 64 &&
           g_utf8_validate(id, -1, NULL) &&
           strcmp(id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+          strcmp(id, RR_AUDIO_CHAT_PTT_SOURCE) &&
           !g_str_has_prefix(id, "control.");
 }
 static char *audio_mute_key(const char *source) {
@@ -983,7 +1008,7 @@ static char *audio_mute_key(const char *source) {
 static bool audio_mute_control_active(const char *source) {
    char *key = audio_mute_key(source);
    char *controller = rrclient_database_setting_get(key);
-   bool active = controller && !strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+   bool active = audio_chat_controller_matches(controller) &&
                  rrclient_roomvoice_talking();
    g_free(controller);
    g_free(key);
@@ -995,7 +1020,7 @@ static void audio_source_mute_apply_one(const char *source) {
    /* Save source-qualified binding separately from live TALKING level. */
    char *key = audio_mute_key(source);
    char *binding = rrclient_database_setting_get(key);
-   bool bound = binding && !strcmp(binding, RR_AUDIO_CHAT_CONTROL_SOURCE);
+   bool bound = audio_chat_controller_matches(binding);
    g_mutex_lock(&audio_graph_mute_lock);
    if (audio_graph_muted_sources) {
       if (bound) g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
@@ -1007,6 +1032,7 @@ static void audio_source_mute_apply_one(const char *source) {
    if (rx_engine) rr_audio_engine_stream_mute(rx_engine, source, mute);
    if (hq_engine) rr_audio_engine_stream_mute(hq_engine, source, mute);
    if (tx_engine) rr_audio_engine_stream_mute(tx_engine, source, mute);
+   if (chat_engine) rr_audio_engine_stream_mute(chat_engine, source, mute);
    for (unsigned i = 0; i < extra_audio_count; i++)
       if (extra_audio[i].mixer)
          rr_audio_engine_stream_mute(extra_audio[i].mixer, source, mute);
@@ -1048,6 +1074,40 @@ static void audio_source_mute_talking_changed(const char *event, const char *val
                                                rrconn_t *connection, void *unused) {
    (void)event; (void)value; (void)connection; (void)unused;
    audio_source_mute_apply_all();
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+
+/* Chat PTT is a typed Boolean graph connection. The built-in momentary
+ * UI/keyboard key is chat.ptt; the room endpoint accepts it only when the
+ * saved control cable exists. The server still authorizes actual TALKING. */
+static volatile gint chat_ptt_link;
+bool audio_chat_room_ptt_connected(void) {
+   return g_atomic_int_get(&chat_ptt_link) != 0;
+}
+static void audio_chat_ptt_restore(void) {
+   char *source = rrclient_database_setting_get("audio.chat.room.ptt.source");
+   /* Existing installations retain their momentary room PTT. This
+    * default is an explicit visible control cable, not an audio bypass. */
+   g_atomic_int_set(&chat_ptt_link,
+      !source || !strcmp(source, RR_AUDIO_CHAT_PTT_SOURCE));
+   g_free(source);
+}
+void audio_request_chat_ptt_binding(bool connected) {
+   rr_event_message_t msg = {
+      .name = RRCLIENT_AUDIO_CHAT_PTT_BIND,
+      .payload = &connected, .length = sizeof(connected)
+   };
+   event_emit_message(&msg);
+}
+static void audio_chat_ptt_bind_core(const rr_event_message_t *msg, void *unused) {
+   (void)unused;
+   if (!msg || !msg->payload || msg->length != sizeof(bool)) return;
+   bool connected = *(const bool *)msg->payload;
+   if (!rrclient_database_setting_set("audio.chat.room.ptt.source",
+         connected ? RR_AUDIO_CHAT_PTT_SOURCE : ""))
+      return;
+   g_atomic_int_set(&chat_ptt_link, connected ? 1 : 0);
+   if (!connected) rrclient_roomvoice_set_ptt_requested(false);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 
@@ -1218,7 +1278,10 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
    rr_audio_utility_rate_plan_t *rate_plan =
       rr_audio_utility_rate_plan_prepare(id, format);
    if (!rate_plan) return false;
-   rr_audio_engine_t *target = format->sample_rate_hz <= 16000 ? rx_engine : hq_engine;
+   /* Voice tracks are decoded into their own 48 kHz mixer; nothing may
+    * inject individual speakers directly into radio RX or the HQ sink. */
+   rr_audio_engine_t *target = g_str_has_prefix(id, "roomvoice.") ? chat_engine :
+      format->sample_rate_hz <= 16000 ? rx_engine : hq_engine;
    rr_audio_engine_t *existing = audio_stream_engine(id);
 
    if (!target) goto failed;
@@ -1243,8 +1306,11 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
          rr_audio_engine_add_stream_format(target, id, format)))
       goto failed;
    if (!existing && g_str_has_prefix(id, "roomvoice.")) {
-      /* A separate room speaker should be audible by default even when
-       * the operator disables automatic radio/SDR graph patching. */
+      /* Each active speaker is a graph-visible source connected to chat.mix.
+       * Its own L/R route can still be changed independently. */
+      if (!chat_pcm_streams)
+         chat_pcm_streams = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      g_hash_table_add(chat_pcm_streams, g_strdup(id));
       rr_audio_engine_route(target, id, 'S');
    } else if (!existing && g_str_has_prefix(id, "local.sdr.")) {
       char route = audio_local_sdr_route(id);
@@ -1269,9 +1335,13 @@ failed:
 }
 
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format) {
+   const bool chat = id && g_str_has_prefix(id, "roomvoice.");
    g_rec_mutex_lock(&rx_source_epoch_lock);
+   const bool existed = chat && chat_pcm_streams && g_hash_table_contains(chat_pcm_streams, id);
    const bool ok = audio_local_rx_start_format_locked(id, format);
    g_rec_mutex_unlock(&rx_source_epoch_lock);
+   if (ok && chat && !existed)
+      event_emit("client.audio.route.changed", NULL, NULL);
    return ok;
 }
 
@@ -1595,6 +1665,19 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
     * while retaining independent queues and trims. Never route HQ input
     * through the legacy 16 kHz bus just to feed an HQ consumer. */
    rr_audio_engine_t *source_engine = id ? audio_stream_engine(id) : NULL;
+   /* Voice speakers are graph-owned inputs to the ordinary chat.mix
+    * executor. They must NOT enter RX mixer, RF/AF taps, utility/modem
+    * dispatchers, VRIG, or secondary playback via legacy callbacks. */
+   if (id && g_str_has_prefix(id, "roomvoice.")) {
+      if (!chat_engine || source_engine != chat_engine) return false;
+      const bool accepted = rr_audio_engine_push_pcm(chat_engine, id, interleaved, frames);
+      if (!accepted) {
+         rr_audio_stream_status_t status = {0};
+         return rr_audio_engine_stream_status(chat_engine, id, &status) &&
+                status.route == 'M';
+      }
+      return true;
+   }
    rr_pcm_stream_format_t source_format = {0};
    if (id && interleaved && frames && source_engine && rr_audio_engine_stream_format(source_engine, id, &source_format)) {
       /* Collect every downstream utility and secondary speaker mixer
@@ -1677,12 +1760,16 @@ bool audio_local_rx_status(const char *id, rr_audio_stream_status_t *status) {
 
 void audio_local_rx_stop(const char *id) {
    g_rec_mutex_lock(&rx_source_epoch_lock);
+   const bool was_chat = id && chat_pcm_streams &&
+      g_hash_table_remove(chat_pcm_streams, id);
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
    if (engine) {
       rr_audio_utility_source_format_changed(id, NULL);
       rr_audio_engine_remove_stream(engine, id);
    }
    g_rec_mutex_unlock(&rx_source_epoch_lock);
+   if (was_chat)
+      event_emit("client.audio.route.changed", NULL, NULL);
 }
 
 /* Recorded files enter the existing PCM hub as individually routed ear streams. */
@@ -3593,6 +3680,24 @@ static const char *audio_resolve_rig_source(const char *id) {
 bool audio_set_rx_stream_route(const char *id, char output) {
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
+   }
+   if (g_str_has_prefix(id, "roomvoice.")) {
+      if (!chat_engine || !chat_pcm_streams ||
+          !g_hash_table_contains(chat_pcm_streams, id) ||
+          !rr_audio_engine_route(chat_engine, id, output))
+         return false;
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return true;
+   }
+   if (!strcmp(id, "chat.mix")) {
+      const char value[2] = {output, 0};
+      if (!rrclient_database_setting_set("audio.graph.chat.mix.route", value))
+         return false;
+      chat_mix_route = output;
+      if (hq_engine) rr_audio_engine_route(hq_engine, "chat.mix", output);
+      g_atomic_int_set(&chat_mix_output_connected, output != 'M');
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return true;
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_extra_audio_t *ep = &extra_audio[i];
@@ -6536,6 +6641,18 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_add_node(graph, osc_numeric[i].id, RR_AG_SOURCE);
       rr_audio_graph_set_health(graph, osc_numeric[i].id, osc_numeric[i].valid ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
+   /* Real 48 kHz voice speaker mixer. The explicit output connection is
+    * reflected here and enforced by the registered hq_engine stream route. */
+   if (rr_audio_graph_add_node(graph, "chat.mix", RR_AG_MIXER)) {
+      rr_audio_graph_set_pcm_rates(graph, "chat.mix", 48000, 48000);
+      rr_audio_graph_set_health(graph, "chat.mix",
+         chat_engine ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_graph_set_route(graph, "chat.mix", chat_mix_route);
+      if (chat_mix_route != 'M')
+         rr_audio_graph_add_channel_link(graph, "chat.mix", "hq.mix",
+            RR_AG_NORMAL, chat_mix_route == 'L' ? RR_AG_CHANNEL_LEFT :
+            chat_mix_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
+   }
    /* The playback source is always present, including while stopped. */
    rr_audio_graph_add_node(graph, RECORDING_PLAYBACK_ID, RR_AG_SOURCE);
    rr_audio_graph_add_node(graph, "legacy.speaker", RR_AG_SOURCE);
@@ -6590,6 +6707,37 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_add_channel_link(graph, source_id, owner == hq_engine ? "hq.mix" : "rx.mix", RR_AG_NORMAL, channels);
       }
    }
+
+   /* Voice speakers are real PCM-producing graph sources.  Display the
+    * current per-speaker mixer routes, rather than hiding the decoder
+    * fanout behind a callback. */
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+   if (chat_engine && chat_pcm_streams) {
+      GHashTableIter speaker_iter;
+      gpointer speaker_key;
+      g_hash_table_iter_init(&speaker_iter, chat_pcm_streams);
+      while (g_hash_table_iter_next(&speaker_iter, &speaker_key, NULL)) {
+         const char *speaker_id = speaker_key;
+         rr_audio_stream_status_t speaker_status = {0};
+         rr_pcm_stream_format_t speaker_format = {0};
+         if (!rr_audio_engine_stream_status(chat_engine, speaker_id, &speaker_status) ||
+             !rr_audio_engine_stream_format(chat_engine, speaker_id, &speaker_format) ||
+             !rr_audio_graph_add_node(graph, speaker_id, RR_AG_SOURCE))
+            continue;
+         rr_audio_graph_set_pcm_rates(graph, speaker_id,
+                                      speaker_format.sample_rate_hz, 48000);
+         rr_audio_graph_set_health(graph, speaker_id, RR_AG_HEALTHY);
+         rr_audio_graph_set_route(graph, speaker_id, speaker_status.route);
+         const unsigned speaker_mask =
+            speaker_status.route == 'L' ? RR_AG_CHANNEL_LEFT :
+            speaker_status.route == 'R' ? RR_AG_CHANNEL_RIGHT :
+            speaker_status.route == 'S' ? RR_AG_CHANNEL_STEREO : 0;
+         if (speaker_mask)
+            rr_audio_graph_add_channel_link(graph, speaker_id,
+                                             "chat.mix", RR_AG_NORMAL, speaker_mask);
+      }
+   }
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
 
    /* Locally attached RTL-SDR slices are physical RX sources, not network
     * media channels: show independent blocks and real PCM mixer links. */
@@ -6909,6 +7057,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Every PCM-producing SOURCE has an independent Boolean MUTE input.
     * chat.capture is the voice-channel control source and asserts TALKING
     * only while this client's room microphone is active. */
+   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_PTT_SOURCE, RR_AG_SOURCE);
+   rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_PTT_SOURCE, RR_AG_HEALTHY);
    rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_PROCESSOR);
    rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_TRANSPORT, RR_AG_SINK);
    rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_HEALTHY);
@@ -6922,6 +7072,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_AUDIO_CHAT_TRANSPORT,
       RR_AUDIO_CHAT_TRANSPORT_SOCKET, NULL);
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      RR_AUDIO_CHAT_PTT_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "PTT");
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_PTT_SOURCE,
+      RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET, RR_SIGNAL_BOOL, TRUE, 0, FALSE, "PTT");
+   if (audio_chat_room_ptt_connected())
+      rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_PTT_SOURCE,
+         RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET, RR_AUDIO_CHAT_CONTROL_SOURCE,
+         RR_AUDIO_CHAT_PTT_SOCKET, NULL);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_TALKING_SOCKET, RR_SIGNAL_BOOL, TRUE, 0, TRUE, "TALKING");
    /* Only an operator-selected physical source can feed this processor.
@@ -6954,8 +7112,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          g_strlcpy(audio_mute_nodes[audio_mute_node_count++], node->id, 64);
          char *key = audio_mute_key(node->id);
          char *controller = rrclient_database_setting_get(key);
-         if (controller && !strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE))
-            rr_audio_graph_port_connect(graph, controller, RR_AUDIO_CHAT_TALKING_SOCKET,
+         if (audio_chat_controller_matches(controller))
+            rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AUDIO_CHAT_TALKING_SOCKET,
                                         node->id, RR_AUDIO_SOURCE_MUTE_SOCKET, NULL);
          g_free(controller);
          g_free(key);
@@ -6970,6 +7128,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
          node->pcm_output = !strcmp(node->id,"hq.mix") || !strcmp(node->id,"rx.mix") ||
+                            !strcmp(node->id,"chat.mix") ||
                             (node->type == RR_AG_PROCESSOR && g_str_has_prefix(node->id, "proc.utility.") &&
                              audio_stream_engine(node->id) != NULL) ||
                             (node->type == RR_AG_SOURCE && !g_str_has_prefix(node->id, "osc.") && !g_str_has_prefix(node->id, "control.") &&
@@ -8366,6 +8525,7 @@ bool audio_init(void) {
    event_on("client.audio.roomvoice.changed", audio_roomvoice_demand, NULL);
    event_on("client.audio.roomvoice.hq.changed", audio_roomvoice_hq_demand, NULL);
    event_on("client.audio.roomvoice.talking", audio_source_mute_talking_changed, NULL);
+   audio_chat_ptt_restore();
    audio_chat_capture_restore();
    rrclient_roomvoice_init();
    event_on_binary(IRC_AUDIO_PCM_EVENT, dcc_pcm, NULL);
@@ -8387,6 +8547,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_PTT_BIND, audio_chat_ptt_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");
@@ -8500,6 +8661,25 @@ bool audio_init(void) {
    }
    /* Independent TX mixer, mixed before the negotiated codec/transport. The PCM worker sends only to a bounded core-context queue. */
    tx_pcm_queue = g_async_queue_new();
+   /* Dedicated voice-channel speaker mix and explicit graph output to HQ.
+    * The output is disconnected until wired to hq.mix. */
+   const rr_pcm_stream_format_t chat_format = {48000, 2, RR_PCM_S16LE};
+   if (hq_engine && rr_audio_engine_add_stream_format(hq_engine, "chat.mix", &chat_format)) {
+      char *saved_chat_route = rrclient_database_setting_get("audio.graph.chat.mix.route");
+      chat_mix_route = saved_chat_route && strlen(saved_chat_route) == 1 &&
+                       strchr("LRSM", saved_chat_route[0]) ?
+                       saved_chat_route[0] : 'M';
+      g_free(saved_chat_route);
+      rr_audio_engine_route(hq_engine, "chat.mix", chat_mix_route);
+      g_atomic_int_set(&chat_mix_output_connected, chat_mix_route != 'M');
+      chat_engine = rr_audio_engine_new_rate(48000, audio_chat_mix_output, NULL);
+      if (chat_engine && !rr_audio_engine_start(chat_engine)) {
+         rr_audio_engine_free(chat_engine);
+         chat_engine = NULL;
+      }
+   }
+   if (!chat_engine)
+      Log(LOG_WARN, "audio.chat", "Independent chat.mix PCM mixer unavailable");
    tx_engine = rr_audio_engine_new(tx_mix_output, NULL);
    gboolean tx_ok = tx_engine && rr_audio_engine_add_stream(tx_engine, "local.src.dsp0");
    /* Modem workers produce 16 kHz mono S16LE; the mixer resamples when
@@ -8896,6 +9076,12 @@ void ws_audio_shutdown(void) {
    }
 
    /* Stop the producer bus before the HQ consumer to prevent a callback attempting to enqueue into an already freed output engine. */
+   g_atomic_int_set(&chat_mix_output_connected, 0);
+   if (chat_engine) {
+      rr_audio_engine_free(chat_engine);
+      chat_engine = NULL;
+   }
+   g_clear_pointer(&chat_pcm_streams, g_hash_table_destroy);
    if (rx_engine) {
       rr_audio_engine_free(rx_engine);
       rx_engine = NULL;

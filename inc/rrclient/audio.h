@@ -24,7 +24,7 @@
  * These IDs are stable independent of source ordering or GTK layout. */
 #define RR_AUDIO_SOURCE_MUTE_SOCKET 0x7001u
 #define RR_AUDIO_CHAT_TALKING_SOCKET 0x7002u
-#define RR_AUDIO_CHAT_PCM_SOCKET 0x7003u
+#define RR_AUDIO_CHAT_PCM_SOCKET 0x7003u /* Endpoint AUDIO IN */
 #define RR_AUDIO_CHAT_TRANSPORT_SOCKET 0x7004u
 #define RR_AUDIO_CHAT_SOURCE_PCM_SOCKET 0x7005u
 #define RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET 0x7006u
@@ -36,7 +36,14 @@ typedef struct {
 void audio_request_chat_capture_source(const char *source);
 bool audio_chat_capture_source_connected(unsigned sample_rate);
 
-#define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.capture"
+#define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
+#define RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE "chat.capture"
+#define RR_AUDIO_CHAT_PTT_SOURCE "chat.ptt"
+#define RR_AUDIO_CHAT_PTT_SOCKET 0x7007u
+#define RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET 0x7008u
+#define RRCLIENT_AUDIO_CHAT_PTT_BIND "client.audio.chat.ptt.bind"
+void audio_request_chat_ptt_binding(bool connected);
+bool audio_chat_room_ptt_connected(void);
 #define RRCLIENT_AUDIO_SOURCE_MUTE_BIND "client.audio.source-mute.bind"
 typedef struct {
    char source[64];     /* existing PCM source node */

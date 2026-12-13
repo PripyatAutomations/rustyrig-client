@@ -130,10 +130,17 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          .socket_id = port->socket_id,
          .x = RR_GTK_GRAPH_NODE_W * (port->output ? .91 : .09),
          .y = 55. + row * 26.,
-         .show_boolean_state = !strcmp(node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
-                                port->socket_id == RR_AUDIO_CHAT_TALKING_SOCKET,
+         .show_boolean_state =
+            (!strcmp(node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+             (port->socket_id == RR_AUDIO_CHAT_TALKING_SOCKET ||
+              port->socket_id == RR_AUDIO_CHAT_PTT_SOCKET)) ||
+            (!strcmp(node->id, RR_AUDIO_CHAT_PTT_SOURCE) &&
+             port->socket_id == RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET),
          .boolean_valid = TRUE,
-         .boolean_high = rrclient_roomvoice_talking()
+         .boolean_high = port->socket_id == RR_AUDIO_CHAT_TALKING_SOCKET ?
+            rrclient_roomvoice_talking() :
+            rrclient_roomvoice_ptt_requested() &&
+            audio_chat_room_ptt_connected()
       };
    }
    return *count ? routing_plugin_ports[index] : NULL;
@@ -4975,6 +4982,12 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (!source || !mix) {
       return FALSE;
    }
+   /* Voice speakers feed their dedicated chat mixer, whose sole
+    * listening destination is the explicit hq.mix graph output. */
+   if (g_str_has_prefix(source->id, "roomvoice."))
+      return !strcmp(mix, "chat.mix");
+   if (!strcmp(source->id, "chat.mix"))
+      return !strcmp(mix, "hq.mix");
    /* Independent mixers accept native PCM from any registered output.
     * Utility processors publish the same PCM streams as local receivers. */
    if (g_str_has_prefix(mix, "mix.sink.client.")) {
@@ -5110,7 +5123,8 @@ static double routing_stereo_drop_y(gint channel) {
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer);
 static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input, guint *role);
 static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input. */
-static gint routing_chat_capture_target = -1; /* Explicit chat.capture AUDIO IN */
+static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
+static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5161,7 +5175,34 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    }
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
    routing_chat_capture_target = -1;
+   routing_chat_ptt_target = -1;
    routing_mute_target = -1;
+   /* Typed Boolean PTT input is separate from actual server grant and
+    * from TALKING output. Disconnecting it cannot key any radio rig. */
+   if ((!graph_drag_mixer && graph_drag_channel == 0 &&
+        !strcmp(origin_node->id, RR_AUDIO_CHAT_PTT_SOURCE)) ||
+       (graph_drag_mixer && graph_drag_channel == 1 &&
+        !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE))) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input)) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const char *other = graph_snapshot->nodes[peer].id;
+            gboolean forward = !graph_drag_mixer && input && pin == 1 &&
+                               !strcmp(other, RR_AUDIO_CHAT_CONTROL_SOURCE);
+            gboolean reverse = graph_drag_mixer && !input && pin == 0 &&
+                               !strcmp(other, RR_AUDIO_CHAT_PTT_SOURCE);
+            if (forward || reverse) {
+               routing_chat_ptt_target = 1;
+               *source_index = forward ? origin : peer;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
    routing_offline_target = -1;
    /* Match the exact TALKING and MUTE sockets in either drag direction.
     * Unlike legacy audio drags, this never connects or changes a PCM route. */
@@ -6249,7 +6290,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : g_str_has_prefix(n->id, "modem")          ? ""
                                            : g_str_has_prefix(n->id, "rig.")           ? "Rig TX audio / PTT"
                                            : g_str_has_prefix(n->id, "meter.voltage.") ? "Scriptable voltmeter probe"
-                                           : !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ? "Room voice capture state"
+                                           : !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ? "Voice room · audio/PTT/TALKING"
+                                           : !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE) ? "Local room PTT control"
                                            : g_str_has_prefix(n->id, "control.")       ? "Numeric control"
                                            : n->type == RR_AG_PROCESSOR                ? "Audio processor"
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
@@ -6337,7 +6379,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (!nodes[i].ports) {
          nodes[i].ports = routing_plugin_descriptors(n, &nodes[i].port_count);
          if (nodes[i].ports && (n->type != RR_AG_SOURCE ||
-                                 !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE))) {
+                                 !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
+                                 !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE))) {
             nodes[i].stereo_pins = FALSE;
             nodes[i].gain_pins = FALSE;
          }
@@ -13029,7 +13072,8 @@ static void routing_board_patch(const char *id, const char *bus, unsigned port, 
 }
 static void graph_set_channel(guint source, gint channel, gboolean connect) {
    if (!graph_snapshot || source >= graph_snapshot->node_count ||
-       graph_snapshot->nodes[source].type != RR_AG_SOURCE) {
+       (graph_snapshot->nodes[source].type != RR_AG_SOURCE &&
+        strcmp(graph_snapshot->nodes[source].id, "chat.mix"))) {
       return;
    }
    rr_ag_view_node_t *node = &graph_snapshot->nodes[source];
@@ -13127,6 +13171,13 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    }
    const char *from = graph_snapshot->nodes[link->src].id;
    const char *to = graph_snapshot->nodes[link->dst].id;
+
+   if (!strcmp(from, RR_AUDIO_CHAT_PTT_SOURCE) &&
+       !strcmp(to, RR_AUDIO_CHAT_CONTROL_SOURCE))
+      return TRUE;
+   if ((!strcmp(from, "chat.mix") && !strcmp(to, "hq.mix")) ||
+       (g_str_has_prefix(from, "roomvoice.") && !strcmp(to, "chat.mix")))
+      return TRUE;
 
    if (link->kind == RR_AG_NUMBER) {
       return TRUE;
@@ -13296,6 +13347,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (!strcmp(src, RR_AUDIO_CHAT_PTT_SOURCE) &&
+       !strcmp(dst, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+      audio_request_chat_ptt_binding(false);
+      routing_queue();
+      return TRUE;
+   }
    if (graph_missing_since[link->src] || graph_missing_since[link->dst] ||
        routing_wire_is_pending(graph_snapshot, link)) {
       /* An unconfirmed wire has no live worker route to disconnect. */
@@ -13459,6 +13516,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       }
       rr_audio_effect_request_t req = {.action = 'O', .slot = fx, .channel = (unsigned)channel, .output = 'M'};
       audio_request_effect_block(&req);
+   } else if (!strcmp(src, "chat.mix") && !strcmp(dst, "hq.mix")) {
+      graph_set_channel(link->src, channel, FALSE);
    } else if (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE) {
       graph_set_channel(link->src, channel, FALSE);
    } else {
@@ -16239,6 +16298,16 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if (routing_chat_ptt_target >= 0) {
+      routing_chat_ptt_target = -1;
+      if (source_index >= 0 && graph_snapshot &&
+          (guint)source_index < graph_snapshot->node_count &&
+          !strcmp(graph_snapshot->nodes[source_index].id, RR_AUDIO_CHAT_PTT_SOURCE)) {
+         audio_request_chat_ptt_binding(true);
+         routing_queue();
+      }
+      return;
+   }
    if (routing_chat_capture_target >= 0) {
       gint selected = routing_chat_capture_target;
       routing_chat_capture_target = -1;
