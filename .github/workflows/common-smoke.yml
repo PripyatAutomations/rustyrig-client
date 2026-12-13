@@ -27,6 +27,8 @@ jobs:
         run: bash rrclient/tests/test_soundboard_mix.sh
       - name: Resource meter responsive legend layout (logical-pixel widths)
         run: bash rrclient/tests/test_resource_meter_layout.sh
+      - name: Patchbay Wire Settings grouping
+        run: python3 rrclient/tests/routing_wire_settings.py
       - name: Logger Normal profile excludes profiling noise
         run: python3 rrclient/tests/logger_normal_profile.py
       - name: Validate modem inventory and RX-only packet candidates
