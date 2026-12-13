@@ -209,6 +209,7 @@ static rr_audio_engine_t *hq_engine;  /* 44.1/48 kHz final playback bus */
 static rr_audio_engine_t *osc_engine; /* Independent 16 kHz DSP source bank (not started as a mixer) */
 static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
 static rr_audio_engine_t *chat_engine; /* Independent native 48k chat speaker mixer */
+static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owned */
 static char chat_mix_route = 'M';
 
 static rr_audio_osc_config_t oscillator_configs[RR_AUDIO_OSC_MAX];
@@ -1258,8 +1259,11 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
          rr_audio_engine_add_stream_format(target, id, format)))
       goto failed;
    if (!existing && g_str_has_prefix(id, "roomvoice.")) {
-      /* Joining a voice room registers a chat.mix input, not a hidden
-       * route from the room to physical speakers. */
+      /* Each active speaker is a graph-visible source connected to chat.mix.
+       * Its own L/R route can still be changed independently. */
+      if (!chat_pcm_streams)
+         chat_pcm_streams = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      g_hash_table_add(chat_pcm_streams, g_strdup(id));
       rr_audio_engine_route(target, id, 'S');
    } else if (!existing && g_str_has_prefix(id, "local.sdr.")) {
       char route = audio_local_sdr_route(id);
@@ -1284,9 +1288,13 @@ failed:
 }
 
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format) {
+   const bool chat = id && g_str_has_prefix(id, "roomvoice.");
    g_rec_mutex_lock(&rx_source_epoch_lock);
+   const bool existed = chat && chat_pcm_streams && g_hash_table_contains(chat_pcm_streams, id);
    const bool ok = audio_local_rx_start_format_locked(id, format);
    g_rec_mutex_unlock(&rx_source_epoch_lock);
+   if (ok && chat && !existed)
+      event_emit("client.audio.route.changed", NULL, NULL);
    return ok;
 }
 
@@ -1692,12 +1700,16 @@ bool audio_local_rx_status(const char *id, rr_audio_stream_status_t *status) {
 
 void audio_local_rx_stop(const char *id) {
    g_rec_mutex_lock(&rx_source_epoch_lock);
+   const bool was_chat = id && chat_pcm_streams &&
+      g_hash_table_remove(chat_pcm_streams, id);
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
    if (engine) {
       rr_audio_utility_source_format_changed(id, NULL);
       rr_audio_engine_remove_stream(engine, id);
    }
    g_rec_mutex_unlock(&rx_source_epoch_lock);
+   if (was_chat)
+      event_emit("client.audio.route.changed", NULL, NULL);
 }
 
 /* Recorded files enter the existing PCM hub as individually routed ear streams. */
@@ -3608,6 +3620,14 @@ static const char *audio_resolve_rig_source(const char *id) {
 bool audio_set_rx_stream_route(const char *id, char output) {
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
+   }
+   if (g_str_has_prefix(id, "roomvoice.")) {
+      if (!chat_engine || !chat_pcm_streams ||
+          !g_hash_table_contains(chat_pcm_streams, id) ||
+          !rr_audio_engine_route(chat_engine, id, output))
+         return false;
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return true;
    }
    if (!strcmp(id, "chat.mix")) {
       const char value[2] = {output, 0};
@@ -6627,6 +6647,37 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
 
+   /* Voice speakers are real PCM-producing graph sources.  Display the
+    * current per-speaker mixer routes, rather than hiding the decoder
+    * fanout behind a callback. */
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+   if (chat_engine && chat_pcm_streams) {
+      GHashTableIter speaker_iter;
+      gpointer speaker_key;
+      g_hash_table_iter_init(&speaker_iter, chat_pcm_streams);
+      while (g_hash_table_iter_next(&speaker_iter, &speaker_key, NULL)) {
+         const char *speaker_id = speaker_key;
+         rr_audio_stream_status_t speaker_status = {0};
+         rr_pcm_stream_format_t speaker_format = {0};
+         if (!rr_audio_engine_stream_status(chat_engine, speaker_id, &speaker_status) ||
+             !rr_audio_engine_stream_format(chat_engine, speaker_id, &speaker_format) ||
+             !rr_audio_graph_add_node(graph, speaker_id, RR_AG_SOURCE))
+            continue;
+         rr_audio_graph_set_pcm_rates(graph, speaker_id,
+                                      speaker_format.sample_rate_hz, 48000);
+         rr_audio_graph_set_health(graph, speaker_id, RR_AG_HEALTHY);
+         rr_audio_graph_set_route(graph, speaker_id, speaker_status.route);
+         const unsigned speaker_mask =
+            speaker_status.route == 'L' ? RR_AG_CHANNEL_LEFT :
+            speaker_status.route == 'R' ? RR_AG_CHANNEL_RIGHT :
+            speaker_status.route == 'S' ? RR_AG_CHANNEL_STEREO : 0;
+         if (speaker_mask)
+            rr_audio_graph_add_channel_link(graph, speaker_id,
+                                             "chat.mix", RR_AG_NORMAL, speaker_mask);
+      }
+   }
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
+
    /* Locally attached RTL-SDR slices are physical RX sources, not network
     * media channels: show independent blocks and real PCM mixer links. */
    char local_sdr_sources[8][64] = {0};
@@ -7006,6 +7057,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
          node->pcm_output = !strcmp(node->id,"hq.mix") || !strcmp(node->id,"rx.mix") ||
+                            !strcmp(node->id,"chat.mix") ||
                             (node->type == RR_AG_PROCESSOR && g_str_has_prefix(node->id, "proc.utility.") &&
                              audio_stream_engine(node->id) != NULL) ||
                             (node->type == RR_AG_SOURCE && !g_str_has_prefix(node->id, "osc.") && !g_str_has_prefix(node->id, "control.") &&
@@ -8954,6 +9006,7 @@ void ws_audio_shutdown(void) {
       rr_audio_engine_free(chat_engine);
       chat_engine = NULL;
    }
+   g_clear_pointer(&chat_pcm_streams, g_hash_table_destroy);
    if (rx_engine) {
       rr_audio_engine_free(rx_engine);
       rx_engine = NULL;
