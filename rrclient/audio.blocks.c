@@ -861,6 +861,17 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       bool auto_rate = r->kind == 'R' && r->value == 0.f;
       if (auto_rate) {
          rate = audio_hq_rate_hz();
+      } else if (r->value == 0.f && r->source[0] && r->kind != 'R') {
+         /* Native-rate effect at creation: select the producer clock
+          * only if this DSP has a real implementation for that rate.
+          * The resulting rate is persisted, not silently retuned while
+          * the effect is executing. A later clock change uses staged FIR. */
+         const unsigned offered = audio_modem_capture_source_rate(r->source);
+         const guint8 offered_mask = offered == 48000 ? RR_AG_RATE_48K :
+                                     offered == 44100 ? RR_AG_RATE_441K :
+                                     offered == 16000 ? RR_AG_RATE_16K : 0;
+         if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
+            rate = offered;
       } else if (strchr("GSLVCWDMTREPYlbh", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
