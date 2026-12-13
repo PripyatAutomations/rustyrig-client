@@ -438,6 +438,12 @@ static void main_panel_view_visibility(GtkCheckMenuItem *item, gpointer unused) 
       rr_floating_panel_set_visible_in_view(id, gtk_check_menu_item_get_active(item));
    }
 }
+static void main_panel_stacking(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"rr-panel-id");
+   const char *action=g_object_get_data(G_OBJECT(item),"rr-panel-stack-action");
+   if(id && action) rr_floating_panel_stack_named(id,action);
+}
 static void main_panel_move(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
@@ -607,6 +613,18 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
          for (guint j = 0; j < G_N_ELEMENTS(labels); j++) {
             main_panel_action(places, labels[j], G_CALLBACK(main_panel_move), panel->id, locations[j]);
          }
+      }
+      /* Follow Move To, including for float-only panels. */
+      GtkWidget *stack = gtk_menu_item_new_with_label("Stacking");
+      GtkWidget *levels = gtk_menu_new();
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(stack),levels);
+      gtk_menu_shell_append(GTK_MENU_SHELL(submenu),stack);
+      static const char *stack_labels[]={"Send to Back","Bring to Front","Raise","Lower"};
+      static const char *stack_actions[]={"back","front","raise","lower"};
+      for(guint j=0;j<G_N_ELEMENTS(stack_labels);j++) {
+         GtkWidget *action_item=main_panel_action(levels,stack_labels[j],
+                  G_CALLBACK(main_panel_stacking),panel->id,NULL);
+         g_object_set_data(G_OBJECT(action_item),"rr-panel-stack-action",(gpointer)stack_actions[j]);
       }
    }
    for (guint i = 0; i < G_N_ELEMENTS(launchers); i++) {

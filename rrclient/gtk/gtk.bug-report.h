@@ -23,7 +23,7 @@
 extern gchar *gtk_bug_report_log_snapshot(void);
 
 typedef struct {
-   GtkWidget *dialog, *preview, *details, *screenshot, *disable_redaction, *sql, *status, *gdb_threads, *gdb_detailed, *gdb_libraries;
+   GtkWidget *dialog, *editor, *preview, *details, *screenshot, *disable_redaction, *sql, *status, *gdb_threads, *gdb_detailed, *gdb_libraries;
    gchar *original;
 } RRReport;
 static RRReport *rr_report;
@@ -259,6 +259,7 @@ static void rr_report_closed(GtkWidget *widget, gpointer user) {
    (void)widget;
    RRReport *report = user;
    if (rr_report == report) rr_report = NULL;
+   if (report->editor) gtk_widget_destroy(report->editor);
    g_free(report->original);
    g_free(report);
 }
@@ -482,6 +483,14 @@ static void rr_report_save(GtkButton *button, gpointer user) {
    g_free(description);
    g_free(log);
 }
+static void rr_report_open_editor(GtkButton *button, gpointer user) {
+   (void)button;
+   RRReport *report = user;
+   if (report->editor) {
+      gtk_widget_show_all(report->editor);
+      gtk_window_present(GTK_WINDOW(report->editor));
+   }
+}
 void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    (void)item;
    (void)unused;
@@ -495,7 +504,7 @@ void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    report->dialog = gtk_dialog_new_with_buttons("RustyRig Bug Report",
       GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
       GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, NULL);
-   gtk_window_set_default_size(GTK_WINDOW(report->dialog), 850, 650);
+   gtk_window_set_default_size(GTK_WINDOW(report->dialog), 570, 445);
    GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(report->dialog));
    gtk_container_set_border_width(GTK_CONTAINER(body), 10);
    gtk_box_set_spacing(GTK_BOX(body), 6);
@@ -543,6 +552,17 @@ void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    gtk_widget_set_size_request(description_scroll, -1, 85);
    gtk_container_add(GTK_CONTAINER(description_scroll), report->details);
    gtk_box_pack_start(GTK_BOX(body), description_scroll, FALSE, FALSE, 0);
+   GtkWidget *edit = gtk_button_new_with_label("Edit Report");
+   gtk_widget_set_tooltip_text(edit, "Open the complete log in a separate resizable editor with redact/remove tools");
+   gtk_box_pack_start(GTK_BOX(body), edit, FALSE, FALSE, 0);
+   report->editor = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   gtk_window_set_title(GTK_WINDOW(report->editor), "RustyRig - Edit Bug Report");
+   gtk_window_set_default_size(GTK_WINDOW(report->editor), 960, 650);
+   gtk_window_set_transient_for(GTK_WINDOW(report->editor), GTK_WINDOW(report->dialog));
+   g_signal_connect(report->editor, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
+   GtkWidget *editor_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+   gtk_container_set_border_width(GTK_CONTAINER(editor_body), 8);
+   gtk_container_add(GTK_CONTAINER(report->editor), editor_body);
    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    label = gtk_label_new("Review / edit / delete retained log lines:");
    gtk_label_set_xalign(GTK_LABEL(label), 0);
@@ -556,20 +576,21 @@ void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    gtk_widget_set_tooltip_text(remove, "Delete all log lines touched by the selection");
    gtk_box_pack_end(GTK_BOX(toolbar), remove, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(toolbar), redact, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(body), toolbar, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(editor_body), toolbar, FALSE, FALSE, 0);
    report->preview = gtk_text_view_new();
    gtk_text_view_set_monospace(GTK_TEXT_VIEW(report->preview), TRUE);
    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(report->preview), GTK_WRAP_NONE);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_container_add(GTK_CONTAINER(scroll), report->preview);
    gtk_widget_set_vexpand(scroll, TRUE);
-   gtk_box_pack_start(GTK_BOX(body), scroll, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(editor_body), scroll, TRUE, TRUE, 0);
    report->status = gtk_label_new("");
    gtk_label_set_line_wrap(GTK_LABEL(report->status), TRUE);
    gtk_label_set_xalign(GTK_LABEL(report->status), 0);
-   gtk_box_pack_start(GTK_BOX(body), report->status, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(editor_body), report->status, FALSE, FALSE, 0);
    GtkWidget *save = gtk_button_new_with_label("Save bug report (.tgz)");
    gtk_box_pack_start(GTK_BOX(body), save, FALSE, FALSE, 0);
+   g_signal_connect(edit, "clicked", G_CALLBACK(rr_report_open_editor), report);
    g_signal_connect(redact, "clicked", G_CALLBACK(rr_report_redact_selection), report);
    g_signal_connect(remove, "clicked", G_CALLBACK(rr_report_remove_lines), report);
    g_signal_connect(reload, "clicked", G_CALLBACK(rr_report_reload), report);
