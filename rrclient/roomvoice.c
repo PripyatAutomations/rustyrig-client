@@ -123,6 +123,7 @@ static void roomvoice_microphone(bool active) {
    g_mutex_lock(&voice.mutex);
    unsigned rate = voice.sample_rate;
    g_mutex_unlock(&voice.mutex);
+   capturing = capturing && audio_chat_capture_source_connected(rate);
    bool hq = capturing && rate == 48000;
    g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
    g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
@@ -133,6 +134,13 @@ static void roomvoice_microphone(bool active) {
    event_emit("client.audio.roomvoice.changed", NULL,
               capturing && !hq ? "on" : "off");
    event_emit("client.audio.roomvoice.hq.changed", NULL, hq ? "on" : "off");
+}
+void rrclient_roomvoice_capture_routing_changed(void) {
+   if (!voice.initialized) return;
+   g_mutex_lock(&voice.mutex);
+   bool keyed = voice.keyed;
+   g_mutex_unlock(&voice.mutex);
+   roomvoice_microphone(keyed);
 }
 bool rrclient_roomvoice_hq_capture_needed(void) {
    return g_atomic_int_get(&roomvoice_hq_capture_armed) != 0;
