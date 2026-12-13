@@ -3048,15 +3048,8 @@ int main(int argc, char *argv[]) {
 
    cfg = default_cfg;
 
-#ifndef _WIN32
-#ifdef USE_COREDUMPS_CLIENT
-   struct rlimit rl = {.rlim_cur = RLIM_INFINITY, .rlim_max = RLIM_INFINITY};
-   setrlimit(RLIMIT_CORE, &rl);
-#else
-   struct rlimit rl = {0, 0};
-   setrlimit(RLIMIT_CORE, &rl);
-#endif // USE_COREDUMPS_CLIENT
-#endif // !_WIN32 (Windows crash dump policy is managed by the OS)
+   /* Never change RLIMIT_CORE: honor the invoking user's ulimit/system policy.
+    * Disabling it here prevents diagnosing crashes in packaged clients. */
 
    // Set a time stamp so logging will work
    now = time(NULL);
