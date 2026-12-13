@@ -1871,7 +1871,6 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
    g_ptr_array_free(destinations, TRUE);
    return count;
 }
-static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t frames);
 /* Passive AF tap: preserve the producer clock; no decimation. */
 static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t frames,
                              const rr_pcm_stream_format_t *format) {
@@ -1895,9 +1894,12 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
 unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
                                               const rr_pcm_stream_format_t *format, GPtrArray *destinations) {
    if (!source || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
-       audio_source_graph_muted(source)) {
+       audio_source_graph_muted(source) || recursion_depth >= RR_AUDIO_UTILITY_MAX) {
       return 0;
    }
+   /* One executor for 16k and native-rate utility PCM. Protect against
+    * recursive producer feedback regardless of the input sample rate. */
+   recursion_depth++;
    unsigned count = util_feed_mixer(source, pcm, frames, format, destinations);
    count += util_feed_af(source, pcm, frames, format);
    /* Inline processors run at their chosen clock (16/HQ).
@@ -1915,9 +1917,6 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          if (!u->info.active || u->mixer ||
              u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == 'N' ||
              (u->info.kind == 'F' && u->info.rate_hz != 16000)) continue;
-         /* Leave the existing fast path for 16k mono untouched. */
-         if (format->channels == 1 && format->sample_rate_hz == 16000 &&
-             u->info.rate_hz == 16000) continue;
          gboolean primary = !strcmp(u->info.source_a, source);
          gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
          if (!primary && !secondary) continue;
@@ -1974,9 +1973,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          count++;
       }
    }
-   if (format->sample_rate_hz == 16000 && format->channels == 1 && format->format == RR_PCM_S16LE) {
-      count += util_feed_legacy(source, pcm, frames);
-   }
+   recursion_depth--;
    return count;
 }
 unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames,
@@ -1986,45 +1983,6 @@ unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_
 unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t frames) {
    const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
    return rr_audio_utility_feed_format(source, pcm, frames, &format);
-}
-static unsigned util_feed_legacy(const char *source, const int16_t *pcm, size_t frames) {
-   if (!source || !pcm || !frames || recursion_depth >= RR_AUDIO_UTILITY_MAX) {
-      return 0;
-   }
-   recursion_depth++;
-   unsigned count = 0;
-   for (unsigned s = 1; s <= RR_AUDIO_UTILITY_MAX; s++) {
-      utility_t *u = &utilities[s - 1];
-      if (!u->info.active || u->info.rate_hz != 16000 ||
-          u->info.kind == 'N' || u->info.kind == RR_UTILITY_AF_VIEW) {
-         continue;
-      }
-      if (u->mixer) {
-         continue;
-      }
-      if (u->info.kind == 'W' && !strcmp(u->info.source_b, source)) {
-         /* Keep a bounded latest-frame cache, never replay an old B stream
-          * indefinitely after its source disconnects or stops producing. */
-         size_t n = MIN(frames, (size_t)320);
-         for (size_t i = 0; i < 320; i++) {
-            u->other[i] = i < n ? (float)pcm[i] / 32768.f : 0.f;
-         }
-         u->other_valid = true;
-         u->other_updated_us = g_get_monotonic_time();
-      }
-      if (strcmp(u->info.source_a, source)) {
-         continue;
-      }
-      if (u->info.kind == 'W' && u->other_valid && g_get_monotonic_time() - u->other_updated_us > 120000) {
-         u->other_valid = false;
-      }
-      char id[64];
-      util_id(s, id, sizeof(id));
-      util_process(u, id, pcm, frames);
-      count++;
-   }
-   recursion_depth--;
-   return count;
 }
 static gboolean noise_tick(gpointer unused) {
    (void)unused;
