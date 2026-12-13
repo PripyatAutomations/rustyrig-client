@@ -27,7 +27,7 @@ typedef struct {
    rr_audio_filter_t filter;
    /* One prepared, clock-continuous FIR for each explicitly wired inline
     * input. Never construct or destroy a converter from PCM dispatch. */
-   rr_pcm_resampler_t *input_src[2];
+   rr_ag_rate_transition_t *input_src[2];
    unsigned input_src_rate[2];
    GMutex input_src_lock; /* Protect FIR lifetime/history against core edits. */
    gint64 filter_updated_us;
@@ -328,6 +328,29 @@ static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_
 /* Stage a replacement rate boundary before changing a PCM wire. Existing
  * FIR state stays live if allocation fails, so no half-configured effect
  * can be published. Called on the routing/core side, not from util_process. */
+/* A control-thread candidate owns its own SRC state. Publishing is the
+ * only operation that makes it reachable by live PCM. The current graph
+ * and FIR history remain untouched if any preparation step fails. */
+typedef struct {
+   utility_t *block;
+   unsigned input;
+   rr_ag_rate_transition_t *old;
+} util_rate_publish_t;
+static bool util_input_rate_publish(const rr_audio_graph_snapshot_t *graph,
+                                    const rr_ag_rate_transition_t *transition,
+                                    gpointer context) {
+   util_rate_publish_t *ctx = context;
+   if (!ctx || !ctx->block || ctx->input > 1 || !graph ||
+       graph != rr_audio_graph_rate_transition_graph(transition) ||
+       graph->node_count != 3 || graph->link_count != 2 ||
+       !rr_audio_graph_rate_transition_converter(transition, 2))
+      return false;
+   /* The caller owns input_src_lock, so no PCM callback can observe
+    * a half-published converter or retain a pointer after retirement. */
+   ctx->old = ctx->block->input_src[ctx->input];
+   ctx->block->input_src[ctx->input] = (rr_ag_rate_transition_t *)transition;
+   return true;
+}
 static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_rate) {
    if (!u || input > 1) return false;
    if (source_rate && source_rate != u->info.rate_hz &&
@@ -342,19 +365,50 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
       return true;
    }
    g_mutex_unlock(&u->input_src_lock);
-   /* Prepare all heap resources outside the lock. Existing PCM callbacks
-    * continue with the previous clock until a complete replacement exists. */
-   rr_pcm_resampler_t *next = NULL;
+   rr_ag_rate_transition_t *next = NULL;
    if (source_rate && source_rate != u->info.rate_hz) {
-      next = rr_pcm_resampler_new(source_rate, u->info.rate_hz);
+      /* The single physical edge is intentionally fixed-rate. The shared
+       * planner must insert exactly one real converter at its boundary. */
+      rr_audio_graph_snapshot_t *topology = g_new0(rr_audio_graph_snapshot_t, 1);
+      topology->node_count = 2;
+      topology->link_count = 1;
+      g_strlcpy(topology->nodes[0].id, "inline.src", sizeof(topology->nodes[0].id));
+      g_strlcpy(topology->nodes[1].id, "inline.dst", sizeof(topology->nodes[1].id));
+      topology->nodes[0].type = RR_AG_SOURCE;
+      topology->nodes[0].rate_hz = source_rate;
+      topology->nodes[0].channels = 1;
+      topology->nodes[0].sample_format = RR_PCM_S16LE;
+      topology->nodes[1].type = RR_AG_PROCESSOR;
+      topology->nodes[1].rate_hz = u->info.rate_hz;
+      topology->links[0] = (rr_ag_view_link_t){
+         .src = 0, .dst = 1, .kind = RR_AG_NORMAL,
+         .src_channels = RR_AG_CHANNEL_LEFT,
+         .dst_channels = RR_AG_CHANNEL_LEFT
+      };
+      const guint8 capabilities[RR_AUDIO_GRAPH_MAX_NODES] = {0};
+      next = rr_audio_graph_rate_transition_prepare(topology, capabilities,
+                                                      NULL, NULL, NULL);
+      g_free(topology);
       if (!next) return false;
    }
+   util_rate_publish_t ctx = {.block = u, .input = input};
    g_mutex_lock(&u->input_src_lock);
-   rr_pcm_resampler_t *old = u->input_src[input];
-   u->input_src[input] = next;
-   u->input_src_rate[input] = next ? source_rate : 0;
+   bool committed = true;
+   if (next) {
+      committed = rr_audio_graph_rate_transition_publish(
+         next, util_input_rate_publish, &ctx);
+   } else {
+      ctx.old = u->input_src[input];
+      u->input_src[input] = NULL;
+   }
+   if (committed)
+      u->input_src_rate[input] = next ? source_rate : 0;
    g_mutex_unlock(&u->input_src_lock);
-   rr_pcm_resampler_free(old);
+   if (!committed) {
+      rr_audio_graph_rate_transition_free(next);
+      return false;
+   }
+   rr_audio_graph_rate_transition_free(ctx.old);
    return true;
 }
 void rr_audio_utility_source_format_changed(const char *source,
@@ -906,7 +960,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_mix_close(u);
       g_mutex_lock(&u->input_src_lock);
       for (unsigned in = 0; in < 2; in++) {
-         rr_pcm_resampler_free(u->input_src[in]);
+         rr_audio_graph_rate_transition_free(u->input_src[in]);
          u->input_src[in] = NULL;
       }
       g_mutex_unlock(&u->input_src_lock);
@@ -1797,23 +1851,21 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                /* The shared FIR operates on interleaved stereo; duplicate
                 * mono only within a bounded stack buffer. The stage was
                 * allocated when the source format/wire was registered. */
-               int16_t stereo[640], converted[2048];
-               for (size_t i = 0; i < n; i++)
-                  stereo[i * 2] = stereo[i * 2 + 1] = mono[i];
                g_mutex_lock(&u->input_src_lock);
-               rr_pcm_resampler_t *src = u->input_src[input];
-               const bool staged = src &&
+               rr_ag_rate_transition_t *tx = u->input_src[input];
+               const bool staged = tx &&
                   u->input_src_rate[input] == format->sample_rate_hz;
-               const size_t capacity = staged ?
-                  rr_pcm_resampler_output_bound(src, n) : 0;
-               const bool converted_ok = staged && capacity && capacity <= 1024 &&
-                  rr_pcm_resampler_process(src, stereo, n, converted,
-                                           capacity, &output_frames);
+               /* The transition was published only after its FIR and
+                * bounded scratch buffers were prepared successfully.
+                * The PCM path holds the lock through the conversion,
+                * then releases it before invoking downstream effects. */
+               const bool converted_ok = staged &&
+                  rr_audio_graph_rate_transition_convert(
+                     tx, 2, mono, n, 1, output_mono,
+                     G_N_ELEMENTS(output_mono), &output_frames);
                g_mutex_unlock(&u->input_src_lock);
                if (!converted_ok)
                   continue;
-               for (size_t i = 0; i < output_frames; i++)
-                  output_mono[i] = converted[i * 2];
                processed = output_mono;
             }
             for (size_t begin = 0; begin < output_frames; begin += 320) {
@@ -2273,7 +2325,7 @@ void rr_audio_utility_stop(void) {
          util_mix_close(&utilities[slot - 1]);
          g_mutex_lock(&utilities[slot - 1].input_src_lock);
          for (unsigned in = 0; in < 2; in++) {
-            rr_pcm_resampler_free(utilities[slot - 1].input_src[in]);
+            rr_audio_graph_rate_transition_free(utilities[slot - 1].input_src[in]);
             utilities[slot - 1].input_src[in] = NULL;
          }
          g_mutex_unlock(&utilities[slot - 1].input_src_lock);
