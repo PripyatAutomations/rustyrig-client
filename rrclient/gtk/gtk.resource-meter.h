@@ -16,6 +16,7 @@
 #include <rrclient/memory.trend.h>
 #include <rrclient/database.h>
 #include <rrclient/process.roles.h>
+#include <rrclient/resource.meter.layout.h>
 /* Some standalone GUI fixtures do not link the client core. */
 extern rr_client_process_role_t rrclient_process_role_lookup(pid_t, uint64_t)
    __attribute__((weak));
@@ -814,12 +815,9 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    RRResourceMeter *m = &rr_resource_meter;
    if (!GTK_IS_GRID(m->legend) || allocation->width <= 0) return;
 
-   const guint density = allocation->width < 245 ? 1 :
-                         allocation->width < 485 ? 2 : 3;
-   const guint cell_width = density == 1 ? 36 : density == 2 ? 80 : 128;
-   const guint max_columns = density == 1 ? 5 : RR_METER_TYPES;
-   const guint available = (guint)MAX(1, allocation->width - 14);
-   const guint columns = CLAMP(available / cell_width, 1u, max_columns);
+   const rr_meter_legend_plan_t plan =
+      rr_meter_legend_plan((unsigned)allocation->width);
+   const guint density = plan.density, columns = plan.columns;
    if (density == m->legend_density && columns == m->legend_columns)
       return;
    m->legend_density = density;
