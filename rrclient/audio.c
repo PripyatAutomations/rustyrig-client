@@ -154,12 +154,43 @@ static bool audio_native_device(const char *device, const char **backend, const 
 }
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused);
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused);
+static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *unused);
+static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user);
 static gboolean audio_native_pcm_tick(gpointer unused);
 static void audio_primary_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
 static void audio_primary_native_playback_stop(void);
 static bool primary_modem_hq_running;
 static unsigned primary_modem_hq_rate_hz;
+/* Native-rate primary mic capture owns one prepared, streaming FIR conversion
+ * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
+G_LOCK_DEFINE_STATIC(primary_mic_src);
+static rr_pcm_resampler_t *primary_mic_src16;
+static unsigned primary_mic_native_rate;
+static bool primary_mic_native_capture;
+static unsigned audio_hq_capture_rate(void);
+static bool audio_mic_src16_prepare(unsigned rate) {
+   rr_pcm_resampler_t *fresh = rr_pcm_resampler_new(rate, 16000);
+   if (!fresh) return false;
+   G_LOCK(primary_mic_src);
+   rr_pcm_resampler_t *old = primary_mic_src16;
+   primary_mic_src16 = fresh;
+   primary_mic_native_rate = rate;
+   primary_mic_native_capture = true;
+   G_UNLOCK(primary_mic_src);
+   rr_pcm_resampler_free(old);
+   return true;
+}
+static void audio_mic_src16_release(void) {
+   G_LOCK(primary_mic_src);
+   rr_pcm_resampler_t *old = primary_mic_src16;
+   primary_mic_src16 = NULL;
+   primary_mic_native_rate = 0;
+   primary_mic_native_capture = false;
+   G_UNLOCK(primary_mic_src);
+   rr_pcm_resampler_free(old);
+}
+
 static bool voice_capture_active;
 static bool roomvoice_capture_active;
 /* The HQ output mixer keeps the same clock while fwdsp hardware changes. */
@@ -2597,9 +2628,39 @@ static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *use
 static void audio_native_extra_hq_feed(const int16_t *pcm, size_t frames, void *user) {
    audio_extra_modem_hq_pcm(NULL, pcm, frames * sizeof(*pcm), user);
 }
+/* One hardware capture feeds native-rate subscriptions and the graph's
+ * prepared 16k conversion. Both are explicit, independently wired consumers. */
+static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user) {
+   (void)name;
+   (void)user;
+   if (!samples || !length || (length & 1)) return;
+   const int16_t *pcm = samples;
+   /* Native consumers see the source clock. No second HQ hardware reader. */
+   audio_primary_modem_hq_pcm("local.src.dsp0.hq", samples, length, NULL);
+   const size_t frames = length / sizeof(int16_t);
+   for (size_t offset = 0; offset < frames; offset += 1024) {
+      const size_t take = MIN(frames - offset, (size_t)1024);
+      int16_t stereo_in[2048], stereo_out[2048], mono[1024];
+      for (size_t i = 0; i < take; i++)
+         stereo_in[2 * i] = stereo_in[2 * i + 1] = pcm[offset + i];
+      size_t produced = 0;
+      G_LOCK(primary_mic_src);
+      const bool ok = primary_mic_src16 &&
+         rr_pcm_resampler_process(primary_mic_src16, stereo_in, take,
+                                  stereo_out, 1024, &produced);
+      G_UNLOCK(primary_mic_src);
+      if (!ok || produced > G_N_ELEMENTS(mono)) {
+         Log(LOG_WARN, "audio.graph.rate", "Microphone native->16k graph conversion failed; dropping PCM");
+         return;
+      }
+      for (size_t i = 0; i < produced; i++) mono[i] = stereo_out[2 * i];
+      if (produced)
+         rrclient_mic_capture("local.src.dsp0", mono, produced * sizeof(int16_t), NULL);
+   }
+}
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
-   rrclient_mic_capture("local.src.dsp0", pcm, frames * sizeof(*pcm), NULL);
+   rrclient_mic_capture_native("local.src.dsp0.hq", pcm, frames * sizeof(*pcm), NULL);
 }
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
