@@ -6890,7 +6890,7 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"psk", "BPSK31|QPSK31|BPSK63|BPSK125|QPSK63|QPSK125", 1500},
                                                                {"olivia", "4|8|16|32|64", 500},
                                                                {"aprs", "1200|300|1200-kiss|300-kiss", 0},
-                                                               {"multimon", "DTMF|AFSK1200|AFSK2400|POCSAG512|POCSAG1200|POCSAG2400", 0},
+                                                               {"multimon", "POCSAG|POCSAG512|POCSAG1200|POCSAG2400|FLEX|FLEX_NEXT|EAS|AFSK1200|AFSK2400|AFSK2400_2|AFSK2400_3|HAPN4800|UFSK1200|CLIPFSK|FMSFSK|GSC|DTMF|TONES|ZVEI1|ZVEI2|ZVEI3|DZVEI|PZVEI|EEA|EIA|CCIR|MORSE_CW", 0},
                                                                {"rtty", "45|50|75|100|45R|50R|75R|100R", 2125},
                                                                {"hell", "auto", 980},
                                                                {"mfsk", "MFSK16|MFSK32|MFSK64|MFSK16R|MFSK32R|MFSK64R", 1500},
