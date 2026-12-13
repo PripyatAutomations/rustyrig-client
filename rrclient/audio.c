@@ -4202,9 +4202,10 @@ static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint s
    /* For live appsrc effects, the PLAYING transition may await preroll.
     * Warm the unpublished candidate with silence; all of its output is
     * discarded until ownership publication, never sent to the mixer. */
-   for (guint i = 0; i < 3; i++) {
-      rr_lv2_pcm_packet_t *warm = g_async_queue_try_pop(worker->available);
-      if (!warm) break;
+   /* One 20ms packet is sufficient to unblock live appsrc preroll,
+    * without filling a small nonblocking Windows child pipe. */
+   rr_lv2_pcm_packet_t *warm = g_async_queue_try_pop(worker->available);
+   if (warm) {
       const guint bytes = MIN((guint)sizeof(warm->pcm),
                              (rate / 50u) * owner->channels * sizeof(int16_t));
       memset(warm->pcm, 0, bytes);
@@ -4231,10 +4232,11 @@ static rr_lv2_shadow_t *audio_lv2_shadow_wait_ready(
       *waiting = TRUE;
       return NULL;
    }
-   if (fwdsp_audio_native_processor_ready(owner->preparing->name))
+   if (!g_atomic_int_get(&owner->preparing->failed) &&
+       fwdsp_audio_native_processor_ready(owner->preparing->name))
       return owner->preparing;
-   if (g_get_monotonic_time() - owner->preparing->staged_us < 5000000 &&
-       !g_atomic_int_get(&owner->preparing->failed)) {
+   if (!g_atomic_int_get(&owner->preparing->failed) &&
+       g_get_monotonic_time() - owner->preparing->staged_us < 5000000) {
       *waiting = TRUE;
       return NULL;
    }
@@ -5604,6 +5606,14 @@ static void audio_lv2_restore(void) {
             lv2_chain_rebuild_blocked = TRUE;
          }
          if ((!fx->source[0][0] || audio_lv2_source_present(fx->source[0])) && !audio_lv2_stage_failed(fx)) {
+            /* Rate reverted before the shadow received READY: retire that
+             * unused candidate, leave the original worker playing. */
+            if (fx->chain_host == slot && fx->preparing &&
+                audio_lv2_source_rate(fx->source[0]) == fx->rate_hz) {
+               rr_lv2_shadow_t *stale = fx->preparing;
+               fx->preparing = NULL;
+               audio_lv2_shadow_destroy(stale);
+            }
             if (fx->chain_host == slot && (fx->channels == 1 || fx->channels == 2) &&
                 audio_lv2_source_rate(fx->source[0]) != fx->rate_hz) {
                const unsigned target_rate = audio_lv2_source_rate(fx->source[0]);
