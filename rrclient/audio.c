@@ -202,7 +202,6 @@ static void audio_mic_tx_target_copy(char out[64]) {
    G_UNLOCK(mic_tx_target);
 }
 
-static guint mixer_source;
 static GSource *rx_maintenance_source;
 static rr_audio_engine_t *rx_engine;  /* 16 kHz legacy radio/AF bus */
 static rr_audio_engine_t *hq_engine;  /* 44.1/48 kHz final playback bus */
@@ -2227,7 +2226,7 @@ static void client_speaker_pcm(const void *samples, size_t len) {
    if (!rx_engine) {
       return;
    }
-   rr_audio_engine_push_pcm(rx_engine, "legacy.speaker", samples, len / (2 * sizeof(int16_t)));
+   (void)audio_local_rx_push_pcm("legacy.speaker", samples, len / (2 * sizeof(int16_t)));
 }
 
 /* fwdsp's encoded TX output is shared by microphone and modem. Forward it on the *negotiated* media channel, not the input source's stream identifier. This
@@ -3532,62 +3531,14 @@ typedef struct rx_route {
    char output;
    uint32_t source_rate_hz;
    bool seen;
-   GMutex pcm_lock;
-   int16_t pending[4000]; /* 250 ms maximum, no added latency yet */
-   size_t pcm_head, pending_count;
 } rx_route_t;
 static rx_route_t *rx_routes;
-static void rx_pcm_clear(rx_route_t *r) {
-   g_mutex_lock(&r->pcm_lock);
-   r->pcm_head = 0;
-   r->pending_count = 0;
-   g_mutex_unlock(&r->pcm_lock);
+/* Drop queued executor PCM when a room is unpatched or changes source.
+ * The old per-room software mixer and duplicate PCM ring are gone. */
+static void rx_pcm_clear(rx_route_t *route) {
+   if (route && rx_engine)
+      rr_audio_engine_reset_stream(rx_engine, route->identity);
 }
-
-static void rx_pcm_push(rx_route_t *r, const int16_t *samples, size_t count) {
-   const size_t capacity = G_N_ELEMENTS(r->pending);
-   g_mutex_lock(&r->pcm_lock);
-
-   if (count >= capacity) {
-      rx_overflow_samples += r->pending_count + count - capacity;
-      samples += count - capacity;
-      count = capacity;
-      r->pcm_head = 0;
-      r->pending_count = 0;
-   } else if (r->pending_count + count > capacity) {
-      size_t drop = r->pending_count + count - capacity;
-      rx_overflow_samples += drop;
-      r->pcm_head = (r->pcm_head + drop) % capacity;
-      r->pending_count -= drop;
-   }
-   size_t tail = (r->pcm_head + r->pending_count) % capacity;
-   size_t first = MIN(count, capacity - tail);
-   memcpy(r->pending + tail, samples, first * sizeof(int16_t));
-
-   if (count > first) {
-      memcpy(r->pending, samples + first, (count - first) * sizeof(int16_t));
-   }
-   r->pending_count += count;
-   g_mutex_unlock(&r->pcm_lock);
-}
-
-static size_t rx_pcm_take(rx_route_t *r, int16_t *samples, size_t limit) {
-   const size_t capacity = G_N_ELEMENTS(r->pending);
-   g_mutex_lock(&r->pcm_lock);
-   size_t count = MIN(r->pending_count, limit);
-   size_t first = MIN(count, capacity - r->pcm_head);
-   memcpy(samples, r->pending + r->pcm_head, first * sizeof(int16_t));
-
-   if (count > first) {
-      memcpy(samples + first, r->pending, (count - first) * sizeof(int16_t));
-   }
-   r->pcm_head = (r->pcm_head + count) % capacity;
-   r->pending_count -= count;
-   g_mutex_unlock(&r->pcm_lock);
-
-   return count;
-}
-
 struct room_route {
    char *server, *room;
    char output;
@@ -5923,67 +5874,26 @@ static void audio_lv2_restore(void) {
    audio_modem_hq_capture_reconcile();
 }
 
+/* Named decoder PCM enters the shared executable graph once. The old
+ * callback separately drove the modem, LV2, VRIG, utility and speaker
+ * consumers; that duplicated routing logic and bypassed the PCM ingress. */
 static void client_channel_pcm(const char *name, const void *samples, size_t len, void *user) {
    (void)name;
    rx_route_t *route = user;
-   if (route && audio_source_graph_muted(route->identity)) return;
-
-   if (len & 1) {
+   if (!route || !samples || !len || (len % sizeof(int16_t)) ||
+       audio_source_graph_muted(route->identity))
       return;
-   }
-   /* AF analysis is independent of speaker muting or ear routing. */
-
-   rr_local_modem_feed(route->identity, samples, len / sizeof(int16_t));
-
-   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-   rr_vrig_rx_feed(route->identity, samples, len / sizeof(int16_t), &format);
-   audio_lv2_feed(route->identity, samples, len);
-   /* A user-created speaker mixer receives only explicitly connected
-    * decoder streams. Its routing is independent of the primary RX bus. */
-   if (len) {
-      rr_audio_utility_feed(route->identity, samples, len / sizeof(int16_t));
-      /* rig.src is the patchbay's active receiver alias, not a decoded
-       * stream ID. Feed it only from the active receiver, so a patch
-       * continues to work when the user changes the selected station. */
-      const char *active = audio_resolve_rig_source("rig.src");
-      if (active && !strcmp(active, route->identity)) {
-         rr_audio_utility_feed("rig.src", samples, len / sizeof(int16_t));
-      }
-      const rr_pcm_stream_format_t pcm16 = {16000, 1, RR_PCM_S16LE};
-      for (unsigned i = 0; i < extra_audio_count; i++) {
-         rr_client_extra_audio_t *ep = &extra_audio[i];
-         if (ep->capture || !ep->mixer || !ep->sources) {
-            continue;
-         }
-         if (!g_hash_table_lookup(ep->sources, route->identity)) {
-            continue;
-         }
-         rr_pcm_stream_format_t registered = {0};
-         if (!rr_audio_engine_stream_format(ep->mixer, route->identity, &registered)) {
-            rr_audio_engine_add_stream_format(ep->mixer, route->identity, &pcm16);
-            rr_audio_engine_route(ep->mixer, route->identity, (char)GPOINTER_TO_INT(g_hash_table_lookup(ep->sources, route->identity)));
-         }
-         rr_audio_engine_push(ep->mixer, route->identity, samples, len / sizeof(int16_t));
-      }
-   }
-   /* The RX route remains independently owned by the operator. Adding
-    * an effect input must not silently disconnect or replace it. */
-   if (route->output == 'M') {
-      if (len && rx_pcm_audible(samples, len / sizeof(int16_t))) {
-         g_atomic_int_inc(&rx_muted_pcm_blocks);
-      }
-
-      return;
-   }
-
-   if (rx_engine) {
-      if (len && rx_pcm_audible(samples, len / sizeof(int16_t))) {
-         g_atomic_int_inc(&rx_legacy_pcm_blocks);
-      }
-      rr_audio_engine_push(rx_engine, route->identity, samples, len / sizeof(int16_t));
-   } else {
-      rx_pcm_push(route, samples, len / sizeof(int16_t));
-   }
+   const size_t frames = len / sizeof(int16_t);
+   if (route->output == 'M' && rx_pcm_audible(samples, frames))
+      g_atomic_int_inc(&rx_muted_pcm_blocks);
+   else if (route->output != 'M' && rx_pcm_audible(samples, frames))
+      g_atomic_int_inc(&rx_legacy_pcm_blocks);
+   (void)audio_local_rx_push_pcm(route->identity, samples, frames);
+   /* rig.src is a selectable alias, not a second source or speaker path.
+    * Keep existing explicitly patched utility consumers of the alias. */
+   const char *active = audio_resolve_rig_source("rig.src");
+   if (active && !strcmp(active, route->identity))
+      rr_audio_utility_feed("rig.src", samples, frames);
 }
 
 struct talkback_check {
@@ -5995,107 +5905,6 @@ static void audio_check_talkback(void *data) {
    struct talkback_check *check = data;
    check->mute = rrclient_media_local_tx(check->uuid);
 }
-
-/* PARITY: rustyrig-www/js/webui.audio.js webui_sync_rx_routes. Mix independent mono receivers into stereo, bounded to 100 ms per stream. Selection and focus
- * never affect routing; muted streams keep decoding. */
-static void audio_mix_block(void) {
-   int32_t mixed[640] = {0};
-   size_t frames = 0;
-
-   for (rx_route_t *r = rx_routes; r; r = r->next) {
-      int16_t pcm[320];
-      size_t take = rx_pcm_take(r, pcm, G_N_ELEMENTS(pcm));
-
-      struct talkback_check check = {.uuid = r->uuid};
-
-      if (cfg_get_bool("audio.mute-talkback", true)) {
-         rrclient_connection_dispatch(r->connection, audio_check_talkback, &check);
-      }
-
-      if (check.mute) {
-         rx_pcm_clear(r);
-         continue;
-      }
-
-      if (r->output != 'M') {
-         if (take < 320) {
-            rx_underrun_blocks++;
-            rx_underrun_samples += 320 - take;
-         }
-         frames = 320; // Fixed cadence; zero-fill underruns instead of shortening the timeline.
-
-         for (size_t i = 0; i < take; i++) {
-            if (r->output != 'R') {
-               mixed[2 * i] += pcm[i];
-            }
-
-            if (r->output != 'L') {
-               mixed[2 * i + 1] += pcm[i];
-            }
-         }
-      }
-   }
-
-   if (frames) {
-      rx_mixed_blocks++;
-      int16_t stereo[640];
-
-      for (size_t i = 0; i < frames * 2; i++) {
-         int64_t scaled = (int64_t)mixed[i] * rx_channel_volume[i & 1] / 100;
-         stereo[i] = scaled > INT16_MAX ? INT16_MAX : scaled < INT16_MIN ? INT16_MIN : (int16_t)scaled;
-      }
-
-      client_speaker_pcm(stereo, frames * 2 * sizeof(int16_t));
-   }
-}
-
-/* Keep an absolute sample clock: a late UI dispatch must not slow playback. Catch up at most the 100 ms retained by each route after a long stall. */
-static gboolean audio_mix_tick(gpointer unused) {
-   (void)unused;
-   uint64_t current = mono_us();
-
-   if (current >= mixer_next_us) {
-      uint64_t lateness = current - mixer_next_us;
-
-      if (lateness >= 5000) {
-         rx_late_ticks++;
-
-         if (lateness > rx_late_max_us) {
-            rx_late_max_us = lateness;
-         }
-      }
-      uint64_t blocks = lateness / 20000 + 1;
-      mixer_next_us += blocks * 20000;
-
-      if (blocks > 5) {
-         rx_skipped_blocks += blocks - 5;
-      }
-
-      if (blocks > 5) {
-         blocks = 5;
-      }
-      while (blocks--) {
-         audio_mix_block();
-      }
-   }
-
-   rx_diag_report(mono_us());
-   GSource *source = g_main_current_source();
-
-   if (source) {
-      g_source_set_ready_time(source, mixer_next_us);
-   }
-
-   return G_SOURCE_CONTINUE;
-}
-
-static gboolean audio_mix_dispatch(GSource *source, GSourceFunc callback, gpointer data) {
-   (void)source;
-
-   return callback(data);
-}
-
-static GSourceFuncs audio_mix_source_funcs = {.dispatch = audio_mix_dispatch};
 
 void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t count) {
    if (!audio_enabled) {
@@ -9081,10 +8890,6 @@ void ws_audio_shutdown(void) {
    rx_sink_set_fd(-1);
    g_mutex_clear(&rx_sink_lock);
 
-   if (mixer_source) {
-      g_source_remove(mixer_source);
-      mixer_source = 0;
-   }
    while (room_routes) {
       struct room_route *next = room_routes->next;
       free(room_routes->server);
