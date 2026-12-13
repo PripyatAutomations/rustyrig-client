@@ -3640,6 +3640,8 @@ typedef struct rr_lv2_effect {
    rr_lv2_shadow_t *shadow; /* Current heap-owned worker after a live promotion. */
    gint active, failed;
    guint chain_host, chain_tail; /* 1-based worker owner / final stage, zero for legacy solo */
+   guint chain_count; /* Root's ordered virtual stages; zero for a solo worker. */
+   guint chain_slots[RR_AUDIO_EFFECT_MAX];
    guint64 dropped;
 } rr_lv2_effect_t;
 /* A prepared subprocess owns its own packet buffers, descriptor and writer.
@@ -4147,7 +4149,8 @@ static void audio_lv2_shadow_destroy(rr_lv2_shadow_t *worker) {
  * preflight, not publication: all callbacks from the candidate are ignored
  * until its generation becomes the slot's current owner. */
 static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint slot,
-                                                 unsigned rate) {
+                                                 unsigned rate,
+                                                 const char *candidate_pipeline) {
    rr_lv2_shadow_t *worker = g_try_new0(rr_lv2_shadow_t, 1);
    if (!worker) return NULL;
    worker->owner = owner;
@@ -4163,7 +4166,8 @@ static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint s
       "appsink name=processor-sink sync=false max-buffers=8 drop=true",
       rate, owner->channels, owner->factory, rate, owner->channels);
    gboolean started = fwdsp_audio_native_processor_start(
-      worker->name, pipeline, audio_lv2_shadow_result, worker);
+      worker->name, candidate_pipeline ? candidate_pipeline : pipeline,
+      audio_lv2_shadow_result, worker);
    g_free(pipeline);
    if (!started) {
       worker->name[0] = 0;
@@ -4291,6 +4295,7 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    fx->channels = 0;
    fx->rate_hz = 0;
    fx->chain_host = fx->chain_tail = 0;
+   fx->chain_count = 0;
    fx->pending_frames[0] = fx->pending_frames[1] = 0;
    g_atomic_int_set(&fx->failed, FALSE);
    g_mutex_unlock(&lv2_effect_lock);
@@ -4327,30 +4332,43 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
  * Stage all their downstream SRCs before moving either stream. A single
  * rr_audio_engine mixer critical section changes both clock domains
  * together, even when the change stays within 44.1/48 kHz HQ playback. */
-static gboolean audio_lv2_migrate_stereo_outputs(rr_lv2_effect_t *fx,
-                                                  unsigned rate) {
-   rr_audio_utility_rate_plan_t *plans[2] = {NULL, NULL};
-   const char *ids[2] = {fx->output_stream[0], fx->output_stream[1]};
-   const rr_pcm_stream_format_t formats[2] = {
-      {rate, 1, RR_PCM_S16LE}, {rate, 1, RR_PCM_S16LE}
-   };
+/* Stage and commit every advertised PCM output of a worker group.
+ * Each output is a mono source, even for a stereo effect. The batch may
+ * cross mixers or change its rate without moving between mixers. */
+static gboolean audio_lv2_migrate_stage_outputs(const guint *slots,
+                                                 guint stages, unsigned rate) {
+   rr_audio_utility_rate_plan_t *plans[RR_AUDIO_EFFECT_MAX * 2] = {0};
+   const char *ids[RR_AUDIO_EFFECT_MAX * 2] = {0};
+   rr_pcm_stream_format_t formats[RR_AUDIO_EFFECT_MAX * 2] = {0};
+   unsigned count = 0;
+   if (!slots || !stages || stages > RR_AUDIO_EFFECT_MAX) return FALSE;
+   for (guint i = 0; i < stages; i++) {
+      if (!slots[i] || slots[i] > RR_AUDIO_EFFECT_MAX) return FALSE;
+      rr_lv2_effect_t *stage = &lv2_effects[slots[i] - 1];
+      if (!stage->channels || stage->channels > 2) return FALSE;
+      for (guint ch = 0; ch < stage->channels; ch++) {
+         if (!stage->output_stream[ch][0]) return FALSE;
+         ids[count] = stage->output_stream[ch];
+         formats[count++] = (rr_pcm_stream_format_t){rate, 1, RR_PCM_S16LE};
+      }
+   }
    gboolean ok = FALSE;
    g_rec_mutex_lock(&rx_source_epoch_lock);
    rr_audio_engine_t *from = audio_stream_engine(ids[0]);
    rr_audio_engine_t *to = rate <= 16000 ? rx_engine : hq_engine;
-   if (!from || !to || audio_stream_engine(ids[1]) != from)
-      goto done;
-   for (unsigned i = 0; i < 2; i++) {
+   if (!from || !to) goto done;
+   for (guint i = 0; i < count; i++) {
+      if (audio_stream_engine(ids[i]) != from) goto done;
       plans[i] = rr_audio_utility_rate_plan_prepare(ids[i], &formats[i]);
       if (!plans[i]) goto done;
    }
-   ok = rr_audio_engine_migrate_streams_formats(from, to, ids, formats, 2);
+   ok = rr_audio_engine_migrate_streams_formats(from, to, ids, formats, count);
    if (ok) {
-      for (unsigned i = 0; i < 2; i++)
+      for (guint i = 0; i < count; i++)
          rr_audio_utility_rate_plan_commit(plans[i]);
    }
 done:
-   for (unsigned i = 0; i < 2; i++)
+   for (guint i = 0; i < count; i++)
       rr_audio_utility_rate_plan_free(plans[i]);
    g_rec_mutex_unlock(&rx_source_epoch_lock);
    return ok;
@@ -4375,7 +4393,7 @@ static gboolean audio_lv2_retune_standalone(rr_lv2_effect_t *fx, guint slot,
        audio_lv2_source_rate(fx->source[1]) != new_rate)
       return FALSE;
 
-   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(fx, slot, new_rate);
+   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(fx, slot, new_rate, NULL);
    if (!candidate) {
       Log(LOG_WARN, "audio.lv2", "Could not prepare replacement for effect %u at %u Hz; old worker retained",
           slot, new_rate);
@@ -4394,7 +4412,7 @@ static gboolean audio_lv2_retune_standalone(rr_lv2_effect_t *fx, guint slot,
    const rr_pcm_stream_format_t format = {new_rate, 1, RR_PCM_S16LE};
    gboolean migrated = fx->channels == 1 ?
       audio_local_rx_start_format(fx->output_stream[0], &format) :
-      audio_lv2_migrate_stereo_outputs(fx, new_rate);
+      audio_lv2_migrate_stage_outputs(&slot, 1, new_rate);
    if (!migrated) {
       g_atomic_int_set(&fx->active, TRUE);
       audio_lv2_shadow_destroy(candidate);
