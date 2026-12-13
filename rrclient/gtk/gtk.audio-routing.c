@@ -5139,6 +5139,7 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
 static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input. */
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
+static gint routing_dcc_capture_target = -1; /* Explicit dcc.capture AUDIO IN */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5189,6 +5190,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    }
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
    routing_chat_capture_target = -1;
+   routing_dcc_capture_target = -1;
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
    /* Typed Boolean PTT input is separate from actual server grant and
@@ -5268,6 +5270,27 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                   !strcmp(other, "local.src.dsp0.hq")))) {
                routing_chat_capture_target = graph_drag_mixer ? peer : origin;
                *source_index = routing_chat_capture_target;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
+   /* 16k microphone -> DCC RTP encoder must be an explicit PCM cable. */
+   if (graph_drag_channel == 0 &&
+       (graph_drag_mixer ? !strcmp(origin_node->id, RR_AUDIO_DCC_CAPTURE) :
+                           !strcmp(origin_node->id, "local.src.dsp0"))) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const char *other = graph_snapshot->nodes[peer].id;
+            if ((!graph_drag_mixer && input && !strcmp(other, RR_AUDIO_DCC_CAPTURE)) ||
+                (graph_drag_mixer && !input && !strcmp(other, "local.src.dsp0"))) {
+               routing_dcc_capture_target = graph_drag_mixer ? peer : origin;
+               *source_index = routing_dcc_capture_target;
                *snap_x = x;
                *snap_y = y;
                return TRUE;
@@ -13336,6 +13359,8 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    if (!strcmp(from, RR_AUDIO_CHAT_PTT_SOURCE) &&
        !strcmp(to, RR_AUDIO_CHAT_CONTROL_SOURCE))
       return TRUE;
+   if (!strcmp(from, "local.src.dsp0") && !strcmp(to, RR_AUDIO_DCC_CAPTURE))
+      return TRUE;
    if ((!strcmp(from, "chat.mix") && !strcmp(to, "hq.mix")) ||
        (g_str_has_prefix(from, "roomvoice.") && !strcmp(to, "chat.mix")))
       return TRUE;
@@ -13508,6 +13533,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (!strcmp(dst, RR_AUDIO_DCC_CAPTURE) &&
+       !strcmp(src, "local.src.dsp0")) {
+      audio_request_dcc_capture_source(NULL);
+      routing_queue();
+      return TRUE;
+   }
    if (!strcmp(src, RR_AUDIO_CHAT_PTT_SOURCE) &&
        !strcmp(dst, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
       audio_request_chat_ptt_binding(false);
@@ -16049,6 +16080,13 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
             routing_queue();
             return TRUE;
          }
+         if (hit_mixer && hit_channel == 0 && hit_source < 0 &&
+             !strcmp(graph_snapshot->nodes[-hit_source - 1].id,
+                     RR_AUDIO_DCC_CAPTURE)) {
+            audio_request_dcc_capture_source(NULL);
+            routing_queue();
+            return TRUE;
+         }
          /* Double-click the Boolean MUTE input to disconnect its control
           * without touching this source's audio cables or mixer route. */
          if (hit_mixer && hit_channel == 0 && hit_source < 0) {
@@ -16475,6 +16513,16 @@ static void routing_graph_commit_connected_target(gint source_index) {
       if (graph_snapshot && selected >= 0 &&
           (guint)selected < graph_snapshot->node_count) {
          audio_request_chat_capture_source(graph_snapshot->nodes[selected].id);
+         routing_queue();
+      }
+      return;
+   }
+   if (routing_dcc_capture_target >= 0) {
+      gint selected = routing_dcc_capture_target;
+      routing_dcc_capture_target = -1;
+      if (graph_snapshot && selected >= 0 &&
+          (guint)selected < graph_snapshot->node_count) {
+         audio_request_dcc_capture_source(graph_snapshot->nodes[selected].id);
          routing_queue();
       }
       return;
