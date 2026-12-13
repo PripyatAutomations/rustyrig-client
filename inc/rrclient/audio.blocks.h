@@ -54,6 +54,14 @@ unsigned rr_audio_utility_port_mask(char kind);
 guint8 rr_audio_utility_native_rate_mask(char kind);
 /* Prepare/retire inline PCM rate boundaries when a producer is registered.
  * No allocations are permitted in the source audio callback. */
+typedef struct rr_audio_utility_rate_plan rr_audio_utility_rate_plan_t;
+/* Stage all inline consumers of a source without changing live effects.
+ * Commit after the mixer source has migrated, while producer dispatch is
+ * quiesced. Destroying an uncommitted plan rolls back preparations. */
+rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
+   const char *source, const rr_pcm_stream_format_t *format);
+void rr_audio_utility_rate_plan_commit(rr_audio_utility_rate_plan_t *plan);
+void rr_audio_utility_rate_plan_free(rr_audio_utility_rate_plan_t *plan);
 void rr_audio_utility_source_format_changed(const char *source,
                                              const rr_pcm_stream_format_t *format);
 
