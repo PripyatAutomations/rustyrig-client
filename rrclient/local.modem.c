@@ -1445,6 +1445,15 @@ static bool start_one(const rr_local_modem_request_t *req) {
       Log(LOG_WARN, "modem", "%s", last_status);
       return false;
    }
+   if ((!strcmp(engine, "mt63") || !strcmp(engine, "pskr") ||
+        !strcmp(engine, "psk8")) &&
+       !rr_local_modem_worker_available(engine)) {
+      g_snprintf(last_status, sizeof(last_status),
+         "%s requires Node.js and its optional upstream GPLv3 runtime",
+         engine);
+      Log(LOG_WARN, "modem", "%s", last_status);
+      return false;
+   }
    char command[512];
 
    if (!strcmp(engine, "mt63") || !strcmp(engine, "pskr") ||
