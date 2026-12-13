@@ -3624,7 +3624,8 @@ typedef struct {
    uint16_t bytes;
    uint8_t pcm[4096];
 } rr_lv2_pcm_packet_t;
-typedef struct {
+typedef struct rr_lv2_shadow rr_lv2_shadow_t;
+typedef struct rr_lv2_effect {
    char name[32], source[2][64], factory[96];
    char output[2]; /* Explicit per-channel mixer routes, M disconnected */
    char output_stream[2][48];
@@ -3636,10 +3637,24 @@ typedef struct {
    rr_lv2_pcm_packet_t packets[8], stop_packet;
    GThread *writer;
    int input_fd;
+   rr_lv2_shadow_t *shadow; /* Current heap-owned worker after a live promotion. */
    gint active, failed;
    guint chain_host, chain_tail; /* 1-based worker owner / final stage, zero for legacy solo */
    guint64 dropped;
 } rr_lv2_effect_t;
+/* A prepared subprocess owns its own packet buffers, descriptor and writer.
+ * Its output callback remains silent until it is atomically published as
+ * the slot's current generation. Never memcpy an embedded live packet
+ * queue, since those queues contain addresses of the owner allocation. */
+struct rr_lv2_shadow {
+   rr_lv2_effect_t *owner;
+   char name[32];
+   int input_fd;
+   GAsyncQueue *queue, *available;
+   rr_lv2_pcm_packet_t packets[8], stop_packet;
+   GThread *writer;
+   gint failed;
+};
 static rr_lv2_effect_t lv2_effects[RR_AUDIO_EFFECT_MAX];
 static GMutex lv2_effect_lock;
 static GMutex lv2_output_lock; /* Retire only after old fwdsp callbacks drain. */
@@ -3913,6 +3928,31 @@ static void audio_lv2_result(const char *name, const void *samples, size_t bytes
    g_mutex_unlock(&lv2_output_lock);
 }
 
+/* Candidate worker callbacks are discarded until publication. During
+ * retirement an old generation can never be mistaken for the new owner. */
+static void audio_lv2_shadow_result(const char *name, const void *samples,
+                                    size_t bytes, void *user) {
+   rr_lv2_shadow_t *worker = user;
+   if (!worker || !worker->owner) return;
+   g_mutex_lock(&lv2_output_lock);
+   if (worker->owner->shadow == worker && !g_atomic_int_get(&worker->failed))
+      audio_lv2_result_active(name, samples, bytes, worker->owner);
+   g_mutex_unlock(&lv2_output_lock);
+}
+static gpointer audio_lv2_shadow_writer(gpointer user) {
+   rr_lv2_shadow_t *worker = user;
+   for (;;) {
+      rr_lv2_pcm_packet_t *packet = g_async_queue_pop(worker->queue);
+      if (packet == &worker->stop_packet) break;
+      if (!packet) continue;
+      if (!fwdsp_pcm_write_fd(worker->input_fd, packet->pcm, packet->bytes))
+         g_atomic_int_set(&worker->failed, TRUE);
+      g_async_queue_push(worker->available, packet);
+      if (g_atomic_int_get(&worker->failed)) break;
+   }
+   return NULL;
+}
+
 static gpointer audio_lv2_writer(gpointer user) {
    rr_lv2_effect_t *fx = user;
 
@@ -3956,8 +3996,12 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
    for (guint i = 0; i < RR_AUDIO_EFFECT_MAX; i++) {
       rr_lv2_effect_t *fx = &lv2_effects[i];
 
+      rr_lv2_shadow_t *shadow = fx->shadow;
+      GAsyncQueue *queue = shadow ? shadow->queue : fx->queue;
+      GAsyncQueue *available = shadow ? shadow->available : fx->available;
       if (!g_atomic_int_get(&fx->active) || g_atomic_int_get(&fx->failed) ||
-          fx->rate_hz != sample_rate || !fx->queue || !fx->available) {
+          (shadow && g_atomic_int_get(&shadow->failed)) ||
+          fx->rate_hz != sample_rate || !queue || !available) {
          continue;
       }
       const gboolean left = !strcmp(fx->source[0], source);
@@ -3988,7 +4032,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          }
          guint ready = MIN(fx->pending_frames[0], fx->pending_frames[1]);
          while (ready) {
-            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(fx->available);
+            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(available);
             if (!packet) {
                fx->dropped += ready;
                break;
@@ -3999,7 +4043,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
                out[j] = (int16_t)(((int)fx->pending[0][j] + (int)fx->pending[1][j]) / 2);
             }
             packet->bytes = (uint16_t)(n * sizeof(int16_t));
-            g_async_queue_push(fx->queue, packet);
+            g_async_queue_push(queue, packet);
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
                memmove(fx->pending[ch], fx->pending[ch] + n, fx->pending_frames[ch] * sizeof(int16_t));
@@ -4007,7 +4051,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
             ready = MIN(fx->pending_frames[0], fx->pending_frames[1]);
          }
       } else if (fx->channels == 1) {
-         rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(fx->available);
+         rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(available);
          if (!packet) {
             fx->dropped++;
             accepted = TRUE;
@@ -4015,7 +4059,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          }
          packet->bytes = (uint16_t)bytes;
          memcpy(packet->pcm, samples, bytes);
-         g_async_queue_push(fx->queue, packet);
+         g_async_queue_push(queue, packet);
       } else {
          guint frames = (guint)(bytes / sizeof(int16_t));
          /* One mono source can feed both explicitly wired stereo sockets.
@@ -4036,7 +4080,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          }
          guint ready = MIN(fx->pending_frames[0], fx->pending_frames[1]);
          while (ready) {
-            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(fx->available);
+            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(available);
 
             if (!packet) {
                fx->dropped += ready;
@@ -4051,7 +4095,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
             }
 
             packet->bytes = (uint16_t)(n * 2 * sizeof(int16_t));
-            g_async_queue_push(fx->queue, packet);
+            g_async_queue_push(queue, packet);
 
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
