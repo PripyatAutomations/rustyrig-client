@@ -88,6 +88,8 @@ static GtkWidget *audio_zoom_slider;
 static gboolean audio_snap_enabled;
 static gboolean server_auto_place_enabled = TRUE;
 static gboolean server_show_inactive_blocks = TRUE;
+static gboolean server_show_implicit_processing = TRUE;
+#define SERVER_SHOW_IMPLICIT_KEY "server.audio.show-implicit-processing"
 #define SERVER_SHOW_INACTIVE_KEY "server.audio.show-inactive-blocks"
 #define SERVER_AUTO_PLACE_KEY "server.audio.auto-placement"
 /* Keep unsaved local graph edits when a new SDR is added/removed remotely. */
@@ -3315,9 +3317,15 @@ static void server_audio_view_build(server_audio_view_t *v) {
    }
    /* Stale graph objects are retained as repairable configuration, but
     * their red faces and dashed wires are optional on this client UI. */
-   for (guint n = 0; n < v->count; n++)
+   for (guint n = 0; n < v->count; n++) {
       if (!rrui_patch_block_visible(server_show_inactive_blocks, v->nodes[n].stale, v->nodes[n].failed))
          v->nodes[n].hidden = TRUE;
+      /* Reserved namespace for executor-owned, non-user-editable processors.
+       * Existing physical/explicit blocks are never hidden by this filter. */
+      if (!server_show_implicit_processing && v->ids[n] &&
+          g_str_has_prefix(v->ids[n], "auto.resample."))
+         v->nodes[n].hidden = TRUE;
+   }
 }
 /* Associations are visual-only and keyed by server and stable node ID.
  * They do not change PCM edges, physical device ownership, or PTT. */
@@ -8411,6 +8419,12 @@ static void audio_wire_sag_changed(GtkSpinButton *spin, gpointer unused) {
 /* Reuse the exact same graph geometry and edge topology that the shared
  * renderer paints. AUTO is a placement action only: never touch PCM cables,
  * PTT privileges, engine settings or modem routing. */
+static void server_show_implicit_changed(GtkToggleButton *button, gpointer unused) {
+   (void)unused;
+   server_show_implicit_processing = gtk_toggle_button_get_active(button);
+   rrclient_database_setting_set(SERVER_SHOW_IMPLICIT_KEY, server_show_implicit_processing ? "true" : "false");
+   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
 static void server_show_inactive_changed(GtkToggleButton *button, gpointer unused) {
    (void)unused;
    server_show_inactive_blocks = gtk_toggle_button_get_active(button);
@@ -9872,6 +9886,9 @@ GtkWidget *gtk_server_routing_page(void) {
    char *inactive_saved = rrclient_database_setting_get(SERVER_SHOW_INACTIVE_KEY);
    server_show_inactive_blocks = !inactive_saved || strcmp(inactive_saved, "false");
    g_free(inactive_saved);
+   char *implicit_saved = rrclient_database_setting_get(SERVER_SHOW_IMPLICIT_KEY);
+   server_show_implicit_processing = !implicit_saved || strcmp(implicit_saved, "false");
+   g_free(implicit_saved);
    char *rack_saved = rrclient_database_setting_get("server.audio.rackbay-view");
    server_rackbay_view = rack_saved && !strcmp(rack_saved, "true");
    g_free(rack_saved);
@@ -9986,6 +10003,13 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(inactive_check, RRUI_PATCH_SHOW_INACTIVE_HELP);
    g_signal_connect(inactive_check, "toggled", G_CALLBACK(server_show_inactive_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), inactive_check, FALSE, FALSE, 0);
+   GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
+   gtk_widget_set_tooltip_text(implicit_check,
+      "Display executor-owned conversion stages when supplied by the server. "
+      "This view option never changes the audio graph or staged edits.");
+   g_signal_connect(implicit_check, "toggled", G_CALLBACK(server_show_implicit_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body), implicit_check, FALSE, FALSE, 0);
    double block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset;
    rr_gtk_routing_shadows_get(&block_shadow_size, &block_shadow_offset,
                                &wire_shadow_size, &wire_shadow_offset);
