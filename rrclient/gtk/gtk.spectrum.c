@@ -2674,14 +2674,16 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       rf_zoom_setting_save(rf);
       g_free(rf->member);
       rf->member = g_strdup(member);
-      if (member && *member) {
-         g_free(rf->zoom_setting_key);
-         rf->zoom_setting_key = rf_zoom_member_key(member);
-         rf_zoom_setting_load(rf);
-      }
+      g_free(rf->zoom_setting_key);
+      rf->zoom_setting_key = member && *member ?
+         rf_zoom_member_key(member) :
+         g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u",
+                         rf_unnamed_ordinal++);
+      rf_zoom_setting_load(rf);
       rf->zoom_initialized = false;
       rf_refresh_selector(rf);
       rf_caps_changed(NULL, NULL, 0, NULL, rf);
+      gtk_widget_queue_draw(rf->drawing);
    }
 }
 void rr_gtk_spectrum_refresh_group(GtkWidget *view) {
