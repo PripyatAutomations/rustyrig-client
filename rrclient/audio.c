@@ -4117,6 +4117,98 @@ static gboolean audio_lv2_feed(const char *source, const void *samples, size_t b
    return audio_lv2_feed_format(source, samples, bytes, 16000);
 }
 
+/* A shadow process is independently owned until its final output callback
+ * has returned and its input writer is joined. No slot/stream cleanup here:
+ * the replacement and retired process refer to the same public graph pin. */
+static void audio_lv2_shadow_destroy(rr_lv2_shadow_t *worker) {
+   if (!worker) return;
+   if (worker->queue && worker->writer)
+      g_async_queue_push(worker->queue, &worker->stop_packet);
+   if (worker->input_fd >= 0 && worker->writer) {
+#ifdef _WIN32
+      shutdown((SOCKET)worker->input_fd, SD_SEND);
+#else
+      shutdown(worker->input_fd, SHUT_WR);
+#endif
+   }
+   if (worker->writer) g_thread_join(worker->writer);
+   if (worker->input_fd >= 0) close(worker->input_fd);
+   if (worker->name[0]) fwdsp_processor_stop(worker->name);
+   if (worker->queue) g_async_queue_unref(worker->queue);
+   if (worker->available) g_async_queue_unref(worker->available);
+   g_free(worker);
+}
+/* Prepare while the current effect continues to run. This is a PCM process
+ * preflight, not publication: all callbacks from the candidate are ignored
+ * until its generation becomes the slot's current owner. */
+static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint slot,
+                                                 unsigned rate) {
+   rr_lv2_shadow_t *worker = g_try_new0(rr_lv2_shadow_t, 1);
+   if (!worker) return NULL;
+   worker->owner = owner;
+   worker->input_fd = -1;
+   g_snprintf(worker->name, sizeof(worker->name), "proc.lv2.%u.g%u",
+              slot, ++lv2_worker_generation);
+   gchar *pipeline = g_strdup_printf(
+      "appsrc name=processor-src is-live=true format=time do-timestamp=true "
+      "caps=audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! "
+      "%s name=effect ! audioconvert ! audioresample ! "
+      "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "appsink name=processor-sink sync=false max-buffers=8 drop=true",
+      rate, owner->factory, rate);
+   gboolean started = fwdsp_audio_native_processor_start(
+      worker->name, pipeline, audio_lv2_shadow_result, worker);
+   g_free(pipeline);
+   if (!started) {
+      worker->name[0] = 0;
+      audio_lv2_shadow_destroy(worker);
+      return NULL;
+   }
+   worker->input_fd = fwdsp_processor_dup_input(worker->name);
+   if (worker->input_fd < 0) {
+      audio_lv2_shadow_destroy(worker);
+      return NULL;
+   }
+#ifdef _WIN32
+   u_long nonblocking = 1;
+   if (ioctlsocket((SOCKET)worker->input_fd, FIONBIO, &nonblocking) != 0) {
+      audio_lv2_shadow_destroy(worker);
+      return NULL;
+   }
+#else
+   int flags = fcntl(worker->input_fd, F_GETFL, 0);
+   if (flags >= 0) fcntl(worker->input_fd, F_SETFL, flags | O_NONBLOCK);
+#endif
+   worker->queue = g_async_queue_new();
+   worker->available = g_async_queue_new();
+   for (guint i = 0; i < G_N_ELEMENTS(worker->packets); i++)
+      g_async_queue_push(worker->available, &worker->packets[i]);
+   worker->writer = g_thread_new("lv2-shadow-input", audio_lv2_shadow_writer, worker);
+   return worker;
+}
+/* Retire the original slot-embedded writer without deleting its graph pins.
+ * New PCM dispatch already targets the prepared shadow's independent queue. */
+static void audio_lv2_retire_embedded_worker(rr_lv2_effect_t *fx,
+                                             const char *old_name) {
+   if (fx->queue && fx->writer) g_async_queue_push(fx->queue, &fx->stop_packet);
+   if (fx->input_fd >= 0 && fx->writer) {
+#ifdef _WIN32
+      shutdown((SOCKET)fx->input_fd, SD_SEND);
+#else
+      shutdown(fx->input_fd, SHUT_WR);
+#endif
+   }
+   if (fx->writer) g_thread_join(fx->writer);
+   if (fx->input_fd >= 0) close(fx->input_fd);
+   if (old_name && *old_name) fwdsp_processor_stop(old_name);
+   if (fx->queue) g_async_queue_unref(fx->queue);
+   if (fx->available) g_async_queue_unref(fx->available);
+   fx->writer = NULL;
+   fx->queue = fx->available = NULL;
+   fx->input_fd = -1;
+}
+
 static void audio_lv2_stop(unsigned slot, gboolean forget) {
    if (!slot || slot > RR_AUDIO_EFFECT_MAX) {
       return;
@@ -4124,6 +4216,8 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    rr_lv2_effect_t *fx = &lv2_effects[slot - 1];
    g_mutex_lock(&lv2_effect_lock);
    g_atomic_int_set(&fx->active, FALSE);
+   rr_lv2_shadow_t *shadow = fx->shadow;
+   fx->shadow = NULL; /* Neither old nor new callback can publish now. */
    GAsyncQueue *queue = fx->queue, *available = fx->available;
    GThread *writer = fx->writer;
    fx->writer = NULL;
@@ -4158,8 +4252,9 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    }
    fx->input_fd = -1;
 
+   if (shadow) audio_lv2_shadow_destroy(shadow);
    if (fx->name[0]) {
-      fwdsp_processor_stop(fx->name);
+      if (!shadow) fwdsp_processor_stop(fx->name);
 
       if (rx_engine) {
          for (guint ch = 0; ch < (fx->channels ? fx->channels : 1); ch++) {
