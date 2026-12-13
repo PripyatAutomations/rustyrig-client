@@ -5970,6 +5970,10 @@ static gboolean routing_schematic_present_idle(gpointer user) {
       routing_schematic_inline=rrui_gtk_schematic_viewer_widget_from_snapshot(
          pending,graph_snap_enabled);
       if (routing_schematic_inline) {
+         rrui_schematic_viewer_grid_bind(pending,
+            routing_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
+            routing_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL),
+            routing_schematic_grid_save);
          gtk_stack_add_named(GTK_STACK(routing_view_stack),routing_schematic_inline,"schematic");
          g_object_add_weak_pointer(G_OBJECT(routing_schematic_inline),
             (gpointer *)&routing_schematic_inline);
@@ -5981,9 +5985,14 @@ static gboolean routing_schematic_present_idle(gpointer user) {
    }
    routing_schematic_window=rrui_gtk_schematic_viewer_window_from_snapshot(
       GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,pending,graph_snap_enabled);
-   if (routing_schematic_window)
+   if (routing_schematic_window) {
+      rrui_schematic_viewer_grid_bind(pending,
+         routing_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
+         routing_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL),
+         routing_schematic_grid_save);
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_window),
          (gpointer *)&routing_schematic_window);
+   }
    else
       rrui_schematic_viewer_free(pending);
    if (routing_inline_selected && routing_view_stack && routing_schematic_inline)
