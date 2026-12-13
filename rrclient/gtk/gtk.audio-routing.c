@@ -7055,10 +7055,6 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"fsq", "FSQ15|FSQ2|FSQ3|FSQ45|FSQ6", 1500},
                                                                {"rsid", "auto", 1500},
                                                                {"pi4", "OZ7IGY", 800},
-                                                               {"mt63", "1000S|1000L|500S|500L|2000S|2000L", 0},
-                                                               {"pskr", "PSK125R|PSK250R|PSK500R|PSK63RC4|PSK63RC5|PSK63RC10|PSK63RC20|PSK63RC32|PSK125RC4|PSK125RC5|PSK125RC10|PSK125RC12|PSK125RC16|PSK250RC2|PSK250RC3|PSK250RC5|PSK250RC6|PSK250RC7|PSK500RC2", 1500},
-                                                               {"psk8", "8PSK125|8PSK125F|8PSK125FL|8PSK250|8PSK250F|8PSK250FL|8PSK500|8PSK500F|8PSK1000|8PSK1000F|8PSK1200F", 1500},
-                                                               {"fmlink", "0|1|2|3", 0},
                                                                 {"acars", "auto", 0},
                                                                 {"modem73", "auto", 0},
                                                                {"mercury", "auto", 0},
@@ -7086,17 +7082,15 @@ static void routing_modem_source_changed(GtkComboBox *source, gpointer engine_pt
    const char *selected = gtk_combo_box_get_active_id(engine);
    const char *id = gtk_combo_box_get_active_id(source);
    const gboolean installed = selected && rr_local_modem_worker_available(selected);
-   const gboolean strict = selected &&
-      (!strcmp(selected,"acars") || !strcmp(selected,"fmlink") ||
-       !strcmp(selected,"mt63") || !strcmp(selected,"pskr") || !strcmp(selected,"psk8"));
+   const gboolean strict = selected && !strcmp(selected, "acars");
    const gboolean compatible = id && strcmp(id,"unconnected") &&
       routing_modem_source_compatible(selected,id);
    if (GTK_IS_DIALOG(dialog))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT,
           installed && (!strict || compatible));
    if (GTK_IS_LABEL(availability)) {
-      const char *message = !installed ? "Decoder worker or optional upstream runtime unavailable"
-         : strict && !compatible ? "Select a compatible real PCM input (48 kHz for ACARS/FMlink; 16/44.1/48 kHz for MT63/PSK)"
+      const char *message = !installed ? "Native decoder worker unavailable"
+         : strict && !compatible ? "Select a real 48 kHz PCM input for ACARS"
          : compatible ? "Ready to create an RX block with this source"
          : "RX block will start disconnected; wire AUDIO IN to a compatible source.";
       gtk_label_set_text(GTK_LABEL(availability), message);
