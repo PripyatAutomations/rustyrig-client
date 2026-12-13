@@ -3527,12 +3527,15 @@ static void audio_rig_groups_draw(cairo_t *cr,const server_audio_view_t *v,gbool
       if (!rrui_gtk_patch_owner_component_bounds(
              v->nodes,components,v->count,components[n],&frame)) continue;
       const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,rig_index);
-      gboolean selected=FALSE;
-      for (guint i=0;i<v->count && i<G_N_ELEMENTS(audio_selected_nodes);i++)
-         if (components[i]==components[n] && audio_selected_nodes[i]) {
-            selected=TRUE;
-            break;
-         }
+      /* Highlight the green frame only for a whole-group selection.
+       * Selecting one child must not make its rig look selected as a unit. */
+      gboolean selected=TRUE, has_visible_member=FALSE;
+      for (guint i=0;i<v->count && i<G_N_ELEMENTS(audio_selected_nodes);i++) {
+         if (components[i]!=components[n] || v->nodes[i].hidden) continue;
+         has_visible_member=TRUE;
+         if (!audio_selected_nodes[i]) selected=FALSE;
+      }
+      selected = selected && has_visible_member;
       const rr_rig_group_info_t *info=rig_group_info(rig);
       rrui_gtk_patch_owner_draw_detail(cr,&frame,rig->id,
           info?info->label:rig->alias,info?info->description:NULL,selected,headers);
