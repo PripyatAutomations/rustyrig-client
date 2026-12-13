@@ -957,6 +957,18 @@ static rr_audio_engine_t *audio_stream_engine(const char *id) {
 /* Saved BOOLEAN controller -> SOURCE/MUTE connections. The source
  * continues running for other consumers; the listening mixer gates just
  * its output, independently from L/R routing and rig PTT. */
+/* The control plane owns the binding registry. PCM callbacks read only the
+ * prepared membership set; never query SQLite or allocate under audio load. */
+static GMutex audio_graph_mute_lock;
+static GHashTable *audio_graph_muted_sources;
+bool audio_source_graph_muted(const char *source) {
+   if (!source || !*source || !rrclient_roomvoice_talking()) return false;
+   g_mutex_lock(&audio_graph_mute_lock);
+   bool muted = audio_graph_muted_sources &&
+                g_hash_table_contains(audio_graph_muted_sources, source);
+   g_mutex_unlock(&audio_graph_mute_lock);
+   return muted;
+}
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static unsigned audio_mute_node_count;
 static bool audio_mute_source_id_valid(const char *id) {
@@ -980,6 +992,18 @@ static bool audio_mute_control_active(const char *source) {
 static void audio_source_mute_apply_one(const char *source) {
    if (!audio_mute_source_id_valid(source)) return;
    bool mute = audio_mute_control_active(source);
+   /* Save source-qualified binding separately from live TALKING level. */
+   char *key = audio_mute_key(source);
+   char *binding = rrclient_database_setting_get(key);
+   bool bound = binding && !strcmp(binding, RR_AUDIO_CHAT_CONTROL_SOURCE);
+   g_mutex_lock(&audio_graph_mute_lock);
+   if (audio_graph_muted_sources) {
+      if (bound) g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
+      else g_hash_table_remove(audio_graph_muted_sources, source);
+   }
+   g_mutex_unlock(&audio_graph_mute_lock);
+   g_free(binding);
+   g_free(key);
    if (rx_engine) rr_audio_engine_stream_mute(rx_engine, source, mute);
    if (hq_engine) rr_audio_engine_stream_mute(hq_engine, source, mute);
    if (tx_engine) rr_audio_engine_stream_mute(tx_engine, source, mute);
@@ -1565,6 +1589,7 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
 
 /* Deliver source-native PCM to all independent speaker mixers. */
 static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleaved, size_t frames) {
+   if (audio_source_graph_muted(id)) return true;
    /* Each producer emits source-native PCM. Utility and secondary
     * speaker mixers share one FIR conversion per source/output clock,
     * while retaining independent queues and trims. Never route HQ input
@@ -2387,6 +2412,7 @@ bool audio_modem_tx_pcm(unsigned slot, const char *target, const int16_t *pcm, s
 static void client_mic_pcm(const char *name, const void *samples, size_t len, void *user_data) {
    (void)name;
    (void)user_data;
+   if (audio_source_graph_muted("local.src.dsp0")) return;
    if (samples && len && !(len & 1)) {
       rr_audio_utility_feed("local.src.dsp0", samples, len / sizeof(int16_t));
    }
@@ -2454,6 +2480,7 @@ static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *u
 }
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
+   if (audio_source_graph_muted("local.src.dsp0.hq")) return;
    if (frames) {
       audio_lv2_feed_format("local.src.dsp0.hq", pcm, frames * sizeof(*pcm),
                             primary_modem_hq_rate_hz);
@@ -2780,6 +2807,7 @@ static bool audio_client_playback_start(void) {
 static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user) {
    (void)name;
    rr_client_extra_audio_t *ep = user;
+   if (ep && audio_source_graph_muted(ep->id)) return;
    if (!ep || !samples || !length || (length & 1)) {
       return;
    }
@@ -3264,6 +3292,7 @@ static void audio_primary_capture_reconcile(void) {
 static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *unused) {
    (void)name;
    (void)unused;
+   if (audio_source_graph_muted("local.src.dsp0.hq")) return;
    if (pcm && bytes && !(bytes & 1)) {
       audio_lv2_feed_format("local.src.dsp0.hq", pcm, bytes, primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), primary_modem_hq_rate_hz);
@@ -5638,6 +5667,9 @@ static gboolean audio_osc_pump(gpointer unused) {
       if (!oscillator_configs[slot - 1].active) {
          continue;
       }
+      char oscillator_id[32];
+      g_snprintf(oscillator_id, sizeof(oscillator_id), "osc.%u", slot);
+      if (audio_source_graph_muted(oscillator_id)) continue;
       gboolean low_needed = FALSE, high_needed = FALSE;
       for (unsigned ch = 0; ch < 2; ch++) {
          unsigned bus = osc_bus[slot - 1][ch];
@@ -5803,6 +5835,7 @@ static void audio_lv2_restore(void) {
 static void client_channel_pcm(const char *name, const void *samples, size_t len, void *user) {
    (void)name;
    rx_route_t *route = user;
+   if (route && audio_source_graph_muted(route->identity)) return;
 
    if (len & 1) {
       return;
@@ -8247,6 +8280,13 @@ void audio_request_room_route(const char *profile, const char *room, char output
 }
 
 bool audio_init(void) {
+   /* Lock exists before any capture callback or graph publication. */
+   static bool mute_registry_initialized;
+   if (!mute_registry_initialized) {
+      g_mutex_init(&audio_graph_mute_lock);
+      audio_graph_muted_sources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      mute_registry_initialized = true;
+   }
    memset(osc_bus, 0, sizeof(osc_bus));
    memset(oscillator_configs, 0, sizeof(oscillator_configs));
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
