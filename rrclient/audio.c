@@ -3624,7 +3624,8 @@ typedef struct {
    uint16_t bytes;
    uint8_t pcm[4096];
 } rr_lv2_pcm_packet_t;
-typedef struct {
+typedef struct rr_lv2_shadow rr_lv2_shadow_t;
+typedef struct rr_lv2_effect {
    char name[32], source[2][64], factory[96];
    char output[2]; /* Explicit per-channel mixer routes, M disconnected */
    char output_stream[2][48];
@@ -3636,10 +3637,24 @@ typedef struct {
    rr_lv2_pcm_packet_t packets[8], stop_packet;
    GThread *writer;
    int input_fd;
+   rr_lv2_shadow_t *shadow; /* Current heap-owned worker after a live promotion. */
    gint active, failed;
    guint chain_host, chain_tail; /* 1-based worker owner / final stage, zero for legacy solo */
    guint64 dropped;
 } rr_lv2_effect_t;
+/* A prepared subprocess owns its own packet buffers, descriptor and writer.
+ * Its output callback remains silent until it is atomically published as
+ * the slot's current generation. Never memcpy an embedded live packet
+ * queue, since those queues contain addresses of the owner allocation. */
+struct rr_lv2_shadow {
+   rr_lv2_effect_t *owner;
+   char name[32];
+   int input_fd;
+   GAsyncQueue *queue, *available;
+   rr_lv2_pcm_packet_t packets[8], stop_packet;
+   GThread *writer;
+   gint failed;
+};
 static rr_lv2_effect_t lv2_effects[RR_AUDIO_EFFECT_MAX];
 static GMutex lv2_effect_lock;
 static GMutex lv2_output_lock; /* Retire only after old fwdsp callbacks drain. */
@@ -3913,6 +3928,36 @@ static void audio_lv2_result(const char *name, const void *samples, size_t bytes
    g_mutex_unlock(&lv2_output_lock);
 }
 
+/* Candidate worker callbacks are discarded until publication. During
+ * retirement an old generation can never be mistaken for the new owner. */
+static void audio_lv2_shadow_result(const char *name, const void *samples,
+                                    size_t bytes, void *user) {
+   rr_lv2_shadow_t *worker = user;
+   if (!worker || !worker->owner) return;
+   g_mutex_lock(&lv2_output_lock);
+   if (worker->owner->shadow == worker && !g_atomic_int_get(&worker->failed))
+      audio_lv2_result_active(name, samples, bytes, worker->owner);
+   g_mutex_unlock(&lv2_output_lock);
+}
+static gpointer audio_lv2_shadow_writer(gpointer user) {
+   rr_lv2_shadow_t *worker = user;
+   for (;;) {
+      rr_lv2_pcm_packet_t *packet = g_async_queue_pop(worker->queue);
+      if (packet == &worker->stop_packet) break;
+      if (!packet) continue;
+      if (!fwdsp_pcm_write_fd(worker->input_fd, packet->pcm, packet->bytes)) {
+         g_atomic_int_set(&worker->failed, TRUE);
+         g_mutex_lock(&lv2_effect_lock);
+         if (worker->owner && worker->owner->shadow == worker)
+            g_atomic_int_set(&worker->owner->failed, TRUE);
+         g_mutex_unlock(&lv2_effect_lock);
+      }
+      g_async_queue_push(worker->available, packet);
+      if (g_atomic_int_get(&worker->failed)) break;
+   }
+   return NULL;
+}
+
 static gpointer audio_lv2_writer(gpointer user) {
    rr_lv2_effect_t *fx = user;
 
@@ -3956,8 +4001,12 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
    for (guint i = 0; i < RR_AUDIO_EFFECT_MAX; i++) {
       rr_lv2_effect_t *fx = &lv2_effects[i];
 
+      rr_lv2_shadow_t *shadow = fx->shadow;
+      GAsyncQueue *queue = shadow ? shadow->queue : fx->queue;
+      GAsyncQueue *available = shadow ? shadow->available : fx->available;
       if (!g_atomic_int_get(&fx->active) || g_atomic_int_get(&fx->failed) ||
-          fx->rate_hz != sample_rate || !fx->queue || !fx->available) {
+          (shadow && g_atomic_int_get(&shadow->failed)) ||
+          fx->rate_hz != sample_rate || !queue || !available) {
          continue;
       }
       const gboolean left = !strcmp(fx->source[0], source);
@@ -3988,7 +4037,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          }
          guint ready = MIN(fx->pending_frames[0], fx->pending_frames[1]);
          while (ready) {
-            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(fx->available);
+            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(available);
             if (!packet) {
                fx->dropped += ready;
                break;
@@ -3999,7 +4048,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
                out[j] = (int16_t)(((int)fx->pending[0][j] + (int)fx->pending[1][j]) / 2);
             }
             packet->bytes = (uint16_t)(n * sizeof(int16_t));
-            g_async_queue_push(fx->queue, packet);
+            g_async_queue_push(queue, packet);
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
                memmove(fx->pending[ch], fx->pending[ch] + n, fx->pending_frames[ch] * sizeof(int16_t));
@@ -4007,7 +4056,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
             ready = MIN(fx->pending_frames[0], fx->pending_frames[1]);
          }
       } else if (fx->channels == 1) {
-         rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(fx->available);
+         rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(available);
          if (!packet) {
             fx->dropped++;
             accepted = TRUE;
@@ -4015,7 +4064,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          }
          packet->bytes = (uint16_t)bytes;
          memcpy(packet->pcm, samples, bytes);
-         g_async_queue_push(fx->queue, packet);
+         g_async_queue_push(queue, packet);
       } else {
          guint frames = (guint)(bytes / sizeof(int16_t));
          /* One mono source can feed both explicitly wired stereo sockets.
@@ -4036,7 +4085,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          }
          guint ready = MIN(fx->pending_frames[0], fx->pending_frames[1]);
          while (ready) {
-            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(fx->available);
+            rr_lv2_pcm_packet_t *packet = g_async_queue_try_pop(available);
 
             if (!packet) {
                fx->dropped += ready;
@@ -4051,7 +4100,7 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
             }
 
             packet->bytes = (uint16_t)(n * 2 * sizeof(int16_t));
-            g_async_queue_push(fx->queue, packet);
+            g_async_queue_push(queue, packet);
 
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
@@ -4073,6 +4122,98 @@ static gboolean audio_lv2_feed(const char *source, const void *samples, size_t b
    return audio_lv2_feed_format(source, samples, bytes, 16000);
 }
 
+/* A shadow process is independently owned until its final output callback
+ * has returned and its input writer is joined. No slot/stream cleanup here:
+ * the replacement and retired process refer to the same public graph pin. */
+static void audio_lv2_shadow_destroy(rr_lv2_shadow_t *worker) {
+   if (!worker) return;
+   if (worker->queue && worker->writer)
+      g_async_queue_push(worker->queue, &worker->stop_packet);
+   if (worker->input_fd >= 0 && worker->writer) {
+#ifdef _WIN32
+      shutdown((SOCKET)worker->input_fd, SD_SEND);
+#else
+      shutdown(worker->input_fd, SHUT_WR);
+#endif
+   }
+   if (worker->writer) g_thread_join(worker->writer);
+   if (worker->input_fd >= 0) close(worker->input_fd);
+   if (worker->name[0]) fwdsp_processor_stop(worker->name);
+   if (worker->queue) g_async_queue_unref(worker->queue);
+   if (worker->available) g_async_queue_unref(worker->available);
+   g_free(worker);
+}
+/* Prepare while the current effect continues to run. This is a PCM process
+ * preflight, not publication: all callbacks from the candidate are ignored
+ * until its generation becomes the slot's current owner. */
+static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint slot,
+                                                 unsigned rate) {
+   rr_lv2_shadow_t *worker = g_try_new0(rr_lv2_shadow_t, 1);
+   if (!worker) return NULL;
+   worker->owner = owner;
+   worker->input_fd = -1;
+   g_snprintf(worker->name, sizeof(worker->name), "proc.lv2.%u.g%u",
+              slot, ++lv2_worker_generation);
+   gchar *pipeline = g_strdup_printf(
+      "appsrc name=processor-src is-live=true format=time do-timestamp=true "
+      "caps=audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! "
+      "%s name=effect ! audioconvert ! audioresample ! "
+      "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "appsink name=processor-sink sync=false max-buffers=8 drop=true",
+      rate, owner->factory, rate);
+   gboolean started = fwdsp_audio_native_processor_start(
+      worker->name, pipeline, audio_lv2_shadow_result, worker);
+   g_free(pipeline);
+   if (!started) {
+      worker->name[0] = 0;
+      audio_lv2_shadow_destroy(worker);
+      return NULL;
+   }
+   worker->input_fd = fwdsp_processor_dup_input(worker->name);
+   if (worker->input_fd < 0) {
+      audio_lv2_shadow_destroy(worker);
+      return NULL;
+   }
+#ifdef _WIN32
+   u_long nonblocking = 1;
+   if (ioctlsocket((SOCKET)worker->input_fd, FIONBIO, &nonblocking) != 0) {
+      audio_lv2_shadow_destroy(worker);
+      return NULL;
+   }
+#else
+   int flags = fcntl(worker->input_fd, F_GETFL, 0);
+   if (flags >= 0) fcntl(worker->input_fd, F_SETFL, flags | O_NONBLOCK);
+#endif
+   worker->queue = g_async_queue_new();
+   worker->available = g_async_queue_new();
+   for (guint i = 0; i < G_N_ELEMENTS(worker->packets); i++)
+      g_async_queue_push(worker->available, &worker->packets[i]);
+   worker->writer = g_thread_new("lv2-shadow-input", audio_lv2_shadow_writer, worker);
+   return worker;
+}
+/* Retire the original slot-embedded writer without deleting its graph pins.
+ * New PCM dispatch already targets the prepared shadow's independent queue. */
+static void audio_lv2_retire_embedded_worker(rr_lv2_effect_t *fx,
+                                             const char *old_name) {
+   if (fx->queue && fx->writer) g_async_queue_push(fx->queue, &fx->stop_packet);
+   if (fx->input_fd >= 0 && fx->writer) {
+#ifdef _WIN32
+      shutdown((SOCKET)fx->input_fd, SD_SEND);
+#else
+      shutdown(fx->input_fd, SHUT_WR);
+#endif
+   }
+   if (fx->writer) g_thread_join(fx->writer);
+   if (fx->input_fd >= 0) close(fx->input_fd);
+   if (old_name && *old_name) fwdsp_processor_stop(old_name);
+   if (fx->queue) g_async_queue_unref(fx->queue);
+   if (fx->available) g_async_queue_unref(fx->available);
+   fx->writer = NULL;
+   fx->queue = fx->available = NULL;
+   fx->input_fd = -1;
+}
+
 static void audio_lv2_stop(unsigned slot, gboolean forget) {
    if (!slot || slot > RR_AUDIO_EFFECT_MAX) {
       return;
@@ -4080,6 +4221,7 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    rr_lv2_effect_t *fx = &lv2_effects[slot - 1];
    g_mutex_lock(&lv2_effect_lock);
    g_atomic_int_set(&fx->active, FALSE);
+   rr_lv2_shadow_t *shadow = fx->shadow;
    GAsyncQueue *queue = fx->queue, *available = fx->available;
    GThread *writer = fx->writer;
    fx->writer = NULL;
@@ -4093,6 +4235,9 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
     * downstream consumer. Drain it before stopping the process, replacing
     * stream aliases or clearing the slot's metadata. */
    g_mutex_lock(&lv2_output_lock);
+   g_mutex_lock(&lv2_effect_lock);
+   fx->shadow = NULL; /* Neither old nor new callback can publish now. */
+   g_mutex_unlock(&lv2_effect_lock);
    g_mutex_unlock(&lv2_output_lock);
 
    /* The input descriptor belongs to this worker thread, not to the fwdsp registry. Shutdown unblocks any in-flight framed write before joining, so a wedged
@@ -4114,8 +4259,9 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    }
    fx->input_fd = -1;
 
+   if (shadow) audio_lv2_shadow_destroy(shadow);
    if (fx->name[0]) {
-      fwdsp_processor_stop(fx->name);
+      if (!shadow) fwdsp_processor_stop(fx->name);
 
       if (rx_engine) {
          for (guint ch = 0; ch < (fx->channels ? fx->channels : 1); ch++) {
@@ -4177,6 +4323,83 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    }
 }
 
+/* For a mono standalone stage, build the replacement process first,
+ * then quiesce its output callback and transfer its public stream clock.
+ * Failure to prepare either side leaves the old worker and FIR state intact.
+ * No PCM producer or GStreamer child is restarted on a failed preflight. */
+static gboolean audio_lv2_retune_mono(rr_lv2_effect_t *fx, guint slot,
+                                      unsigned new_rate) {
+   if (!fx || slot < 1 || slot > RR_AUDIO_EFFECT_MAX || fx->channels != 1 ||
+       fx->chain_host != slot || fx->chain_tail != slot ||
+       !g_atomic_int_get(&fx->active) || !fx->output_stream[0][0] ||
+       (new_rate != 16000 && new_rate != 44100 && new_rate != 48000) ||
+       audio_lv2_tx_route(fx->output[0]))
+      return FALSE;
+   if (fx->rate_hz == new_rate) return TRUE;
+   if (fx->source[1][0] &&
+       audio_lv2_source_present(fx->source[1]) &&
+       audio_lv2_source_rate(fx->source[1]) != new_rate)
+      return FALSE;
+
+   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(fx, slot, new_rate);
+   if (!candidate) {
+      Log(LOG_WARN, "audio.lv2", "Could not prepare replacement for effect %u at %u Hz; old worker retained",
+          slot, new_rate);
+      return FALSE;
+   }
+
+   /* Stop producer enrollment, then wait for any callback already using
+    * the old stream clock. Do not hold source-epoch or effect locks while
+    * draining: the callback needs those locks for downstream fanout. */
+   g_mutex_lock(&lv2_effect_lock);
+   g_atomic_int_set(&fx->active, FALSE);
+   g_mutex_unlock(&lv2_effect_lock);
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_unlock(&lv2_output_lock);
+
+   const rr_pcm_stream_format_t format = {new_rate, 1, RR_PCM_S16LE};
+   if (!audio_local_rx_start_format(fx->output_stream[0], &format)) {
+      g_atomic_int_set(&fx->active, TRUE);
+      audio_lv2_shadow_destroy(candidate);
+      Log(LOG_WARN, "audio.lv2", "Rejected effect %u bus migration to %u Hz; preserving old process",
+          slot, new_rate);
+      return FALSE;
+   }
+
+   /* Publication changes the generation and the input dispatch target
+    * together. The mutex also prevents output callbacks from observing
+    * a generation with the wrong public stream format. */
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_lock(&lv2_effect_lock);
+   rr_lv2_shadow_t *old_shadow = fx->shadow;
+   char old_name[sizeof(fx->name)];
+   g_strlcpy(old_name, fx->name, sizeof(old_name));
+   fx->shadow = candidate;
+   fx->rate_hz = new_rate;
+   g_strlcpy(fx->name, candidate->name, sizeof(fx->name));
+   fx->pending_frames[0] = fx->pending_frames[1] = 0;
+   g_atomic_int_set(&fx->failed, FALSE);
+   g_atomic_int_set(&fx->active, TRUE);
+   g_mutex_unlock(&lv2_effect_lock);
+   g_mutex_unlock(&lv2_output_lock);
+
+   /* The old callback identity is invalid now, even if it delivers
+    * queued frames while its writer and subprocess drain. */
+   if (old_shadow)
+      audio_lv2_shadow_destroy(old_shadow);
+   else
+      audio_lv2_retire_embedded_worker(fx, old_name);
+   /* The retired embedded writer can set fx->failed while it drains.
+    * Only the new worker is authoritative for health after publication. */
+   g_atomic_int_set(&fx->failed, g_atomic_int_get(&candidate->failed));
+   char public_id[32];
+   g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slot);
+   audio_restore_effect_parameters(public_id);
+   Log(LOG_INFO, "audio.lv2", "Live effect %u switched to %u Hz; retired %s",
+       slot, new_rate, old_name);
+   return TRUE;
+}
+
 static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
    if (!req || !audio_enabled || !rx_engine || !audio_lv2_factory_safe(req->factory) || (req->source[0] && !audio_lv2_source_present(req->source))) {
       return FALSE;
@@ -4230,6 +4453,16 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
          }
       }
    }
+   /* A rate-only change is a make-before-break transition. The existing
+    * process is untouched if preparation or mixer migration fails. */
+   rr_lv2_effect_t *existing_fx = &lv2_effects[slot - 1];
+   if (g_atomic_int_get(&existing_fx->active) &&
+       existing_fx->channels == 1 && existing_fx->chain_host == slot &&
+       existing_fx->chain_tail == slot &&
+       !strcmp(existing_fx->factory, req->factory) &&
+       !strcmp(existing_fx->source[0], req->source) &&
+       existing_fx->rate_hz != rate)
+      return audio_lv2_retune_mono(existing_fx, slot, rate);
    /* A source may explicitly fan out to multiple effect inputs. Each
     * consumer has its own bounded async queue; only cycles are prohibited. */
    audio_lv2_stop(slot, FALSE);
@@ -5145,6 +5378,13 @@ static void audio_lv2_restore(void) {
             lv2_chain_rebuild_blocked = TRUE;
          }
          if ((!fx->source[0][0] || audio_lv2_source_present(fx->source[0])) && !audio_lv2_stage_failed(fx)) {
+            if (fx->chain_host == slot && fx->chain_tail == slot &&
+                fx->channels == 1 &&
+                audio_lv2_source_rate(fx->source[0]) != fx->rate_hz) {
+               /* Reconcile native-rate changes without tearing down the
+                * currently running standalone worker on a failed attempt. */
+               audio_lv2_retune_mono(fx, slot, audio_lv2_source_rate(fx->source[0]));
+            }
             continue;
          }
          /* Stream UUIDs can survive a reconnect even when the decoder's temporary client-rx-N identity has changed. */
