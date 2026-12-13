@@ -1989,7 +1989,14 @@ static void request_received(const rr_event_message_t *message, void *unused) {
             } else {
                char failure[sizeof(last_status)];
                g_strlcpy(failure, last_status, sizeof(failure));
-               if (start_one(&previous)) {
+               /* Worker argument validation can fail before start_one()
+                * stops the old decoder. Avoid restarting a worker that was
+                * never stopped, particularly for a rejected mode or rate. */
+               if (d->active && !strcmp(d->engine, previous.engine)) {
+                  g_snprintf(last_status, sizeof(last_status),
+                             "Modem %u change rejected; running decoder unchanged (%s)",
+                             req->slot, failure);
+               } else if (start_one(&previous)) {
                   if (previous.tx_enabled && d->tx_enabled) {
                      g_strlcpy(d->tx_target, old_tx, sizeof(d->tx_target));
                      g_strlcpy(d->ptt_target, old_ptt, sizeof(d->ptt_target));
