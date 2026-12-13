@@ -51,6 +51,19 @@ static rr_event_token_t utility_token;
 static GSource *noise_timer;
 static unsigned recursion_depth;
 static bool utility_restoring;
+guint8 rr_audio_utility_native_rate_mask(char kind) {
+   /* These effects already execute their DSP in the block's configured
+    * clock domain. Beep Buster is currently constrained to 16 kHz. */
+   switch (kind) {
+      case 'F': return RR_AG_RATE_16K;
+      case 'G': case 'S': case 'L': case 'V': case 'C':
+      case 'W': case 'D': case 'M': case 'T': case 'E':
+      case 'P': case 'Y': case 'l': case 'b': case 'h':
+         return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
+      default:
+         return 0; /* No proof of safe native multi-rate processing. */
+   }
+}
 unsigned rr_audio_utility_port_mask(char kind) {
    switch (kind) {
       case RR_UTILITY_AF_VIEW:
