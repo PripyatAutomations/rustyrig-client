@@ -55,8 +55,10 @@ select a real local serial device instead. The unnumbered `ttyCAT`, `ttyGPS`
 and `ttyMODEM` endpoints follow the active rig. Numbered endpoints (including
 `ttyCAT0` and `ttyGPS0`) are created only when explicitly configured or
 attached, and should be bound to a particular rig or service. `none` disables
-a numbered mapping. `cat.pty.path` remains a compatibility path for a
-configured `ttyCAT0` endpoint. GPS endpoints default to 4800 baud.
+a numbered mapping. Override a PTY path with the endpoint-specific
+`[serial:ttyCAT] path=...` or `[serial:ttyCAT0] path=...` setting. The legacy
+`cat.pty.enable` and `cat.pty.path` settings no longer control the serial
+subsystem. GPS endpoints default to 4800 baud.
 
 Inline `@baud,mode` overrides the endpoint section's `baud` and `mode`; either
 part can be omitted (`@38400`, or the older `@8n1`). Mode is data bits, parity,

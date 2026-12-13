@@ -1717,8 +1717,8 @@ static bool serial_attach(const char *name, const char *service, const char *dev
    snprintf(key, sizeof(key), "serial:%s.path", name);
    const char *configured = device ? device : cfg_get(key);
 
-   /* The floating CAT endpoint has a stable identity: ttyCAT. The old cat.pty.path setting belongs to the legacy numbered endpoint and must not silently
-    * redirect the floating symlink to ttyCAT0. Operators may still override the floating path explicitly with serial:ttyCAT.path. */
+   /* Floating ttyCAT has its own identity and path setting. Numbered endpoints
+    * use their own serial:<name>.path and never redirect the floating PTY. */
 
    if (!configured) {
       int written = snprintf(path, sizeof(path), "%s/dev/%s", g_get_home_dir(), name);

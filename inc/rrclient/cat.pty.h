@@ -5,7 +5,7 @@
 //
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// This provides a local PTY (default $HOME/dev/ttyCAT0) that external rig-control
+// This provides a local PTY (default $HOME/dev/ttyCAT) that external rig-control
 // software (hamlib, rigctl, WSJT-X, etc) can open as a serial port.  Bytes
 // written to the PTY slave are fed through the rrclient CAT parsers; replies
 // written with cat_pty_printf() come back out of the slave.
@@ -16,8 +16,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// Initialize the CAT PTY (no-op unless cat.pty.enable is true)
-// Starts all configured serial services, including the default CAT endpoint.
+// Initialize the serial subsystem including the always-present floating CAT endpoint.
 extern bool cat_pty_init(void);
 
 // Write a formatted reply out the PTY slave side
