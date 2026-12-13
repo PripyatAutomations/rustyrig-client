@@ -21,6 +21,8 @@ jobs:
           persist-credentials: false
       - name: Install standalone test prerequisites
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libglib2.0-dev
+      - name: RF waterfall saved zoom and source-capability regression
+        run: bash rrclient/tests/test_rf_zoom_prefs.sh
       - name: Native soundboard PCM regression
         run: bash rrclient/tests/test_soundboard_mix.sh
       - name: Validate modem inventory and RX-only packet candidates

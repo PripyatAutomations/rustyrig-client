@@ -19,6 +19,7 @@
 #include <rrclient/gtk/gtk.decoders.h>
 #include <rrbridge/spectrum.row.h>
 #include <rrclient/remote.spectrum.h>
+#include <rrclient/rf.zoom.prefs.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/config.h>
@@ -1278,9 +1279,10 @@ typedef struct {
    double display_gain_db;
    bool rf_enabled;
    unsigned palette_index, style;
-   unsigned zoom;
+   unsigned zoom;             /* Effective upstream native receiver zoom. */
    bool zoom_initialized;
-   double zoom_fraction; /* five wheel steps per native octave */
+   double zoom_fraction;      /* Local fractional display crop, < 1 octave. */
+   double preferred_zoom;     /* Independent viewer preference, 0..6 octaves. */
    double pan_hz, drag_x, drag_pan_hz;
    bool dragging, drag_moved;
    guint click_timer;
@@ -1302,40 +1304,40 @@ typedef struct {
  * Named panels have stable keys; unnamed standalones use their creation
  * ordinal, preserving independent zoom when more than one is present. */
 static unsigned rf_unnamed_ordinal;
+static char *rf_zoom_member_key(const char *member) {
+   char *id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, member, -1);
+   char *key = g_strdup_printf("ui.waterfall.rf.zoom.%s", id);
+   g_free(id);
+   return key;
+}
+static void rf_zoom_setting_load(rf_strip_t *p) {
+   char *saved = rrclient_database_setting_get(p->zoom_setting_key);
+   p->preferred_zoom = rr_rf_zoom_decode(saved, p->preferred_zoom);
+   g_free(saved);
+   p->zoom = (unsigned)floor(p->preferred_zoom);
+   p->zoom_fraction = p->preferred_zoom - p->zoom;
+}
 static void rf_zoom_setting_init(rf_strip_t *p) {
-   if (p->member && *p->member) {
-      char *id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, p->member, -1);
-      p->zoom_setting_key = g_strdup_printf("ui.waterfall.rf.zoom.%s", id);
-      g_free(id);
-   } else {
+   /* A useful 4x default when no saved preference exists. Never reset to
+    * wide simply because a source/receiver is not connected yet. */
+   p->preferred_zoom = 2.;
+   if (p->member && *p->member)
+      p->zoom_setting_key = rf_zoom_member_key(p->member);
+   else
       p->zoom_setting_key = g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u",
                                             rf_unnamed_ordinal++);
-   }
-   char *saved = rrclient_database_setting_get(p->zoom_setting_key);
-   if (saved) {
-      char *delimiter = strchr(saved, ':');
-      if (delimiter) {
-         char *integer_end = NULL;
-         unsigned long native = strtoul(saved, &integer_end, 10);
-         char *fraction_end = NULL;
-         double fraction = g_ascii_strtod(delimiter + 1, &fraction_end);
-         if (integer_end == delimiter && native <= 64 &&
-             fraction_end != delimiter + 1 && !*fraction_end &&
-             isfinite(fraction) && fraction >= 0. && fraction <= 6.) {
-            p->zoom = (unsigned)native;
-            p->zoom_fraction = fraction;
-         }
-      }
-   }
-   g_free(saved);
+   rf_zoom_setting_load(p);
 }
 static void rf_zoom_setting_save(const rf_strip_t *p) {
    if (!p->zoom_setting_key) return;
-   char fraction[G_ASCII_DTOSTR_BUF_SIZE];
-   g_ascii_dtostr(fraction, sizeof(fraction), p->zoom_fraction);
-   char *value = g_strdup_printf("%u:%s", p->zoom, fraction);
+   char *value = rr_rf_zoom_encode(p->preferred_zoom);
    rrclient_database_setting_set(p->zoom_setting_key, value);
    g_free(value);
+}
+static void rf_zoom_apply_local_bounds(rf_strip_t *p, unsigned min_zoom,
+                                       unsigned max_zoom) {
+   rr_rf_zoom_local_levels(p->preferred_zoom, min_zoom, max_zoom,
+                           &p->zoom, &p->zoom_fraction);
 }
 /* Keep selection separate from the room's tuning focus. Manual selection never changes which VFO is active for CAT or audio. */
 static char rf_selected_vfo(const rf_strip_t *p) {
@@ -1514,16 +1516,14 @@ static void rf_vfo_changed(GtkComboBox *combo, gpointer data) {
    rf_clear_history(p);
 
    if (p->remote_id[0]) {
-      /* Remote subscription uses local-only cropping; do not reset this
-       * widget's zoom when switching sources or reconnecting. */
-      p->zoom_fraction = CLAMP(p->zoom_fraction, 0., 6.);
+      /* Remote RF streams use the full logical display zoom, not only
+       * the local receiver's fractional zoom. */
       p->zoom_initialized = true;
    } else {
       rr_local_bridge_ui_state_t state = {0};
 
       if (rf_selected_state(p, &state)) {
-         p->zoom = CLAMP(p->zoom, state.min_zoom, state.max_zoom);
-         p->zoom_fraction = CLAMP(p->zoom_fraction, 0., .99);
+         rf_zoom_apply_local_bounds(p, state.min_zoom, state.max_zoom);
          p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
       }
    }
@@ -1783,7 +1783,8 @@ static void rf_view_bounds(const rf_strip_t *p, const rr_bridge_spectrum_row *ro
    if (full <= 0) {
       return;
    }
-   double span = full / exp2(p->zoom_fraction);
+   double span = full / exp2(p->remote_id[0] ?
+                                    p->preferred_zoom : p->zoom_fraction);
    rr_local_bridge_ui_state_t bridge_state = {0};
    double center = rf_selected_state(p, &bridge_state) ? (double)bridge_state.frequency_hz : (*low + *high) / 2;
    double start = CLAMP(center - span / 2 + p->pan_hz, *low, *high - span);
@@ -1952,7 +1953,8 @@ static gboolean rf_hover(GtkWidget *widget, GdkEventMotion *event, gpointer data
       int width = gtk_widget_get_allocated_width(widget);
       const rr_bridge_spectrum_row *row = &p->rows[(p->head + G_N_ELEMENTS(p->rows) - 1) % G_N_ELEMENTS(p->rows)];
       double full = (double)row->high_hz - row->low_hz;
-      double span = full / exp2(p->zoom_fraction);
+      double span = full / exp2(p->remote_id[0] ?
+                                       p->preferred_zoom : p->zoom_fraction);
 
       if (width > 1 && full > 0) {
          double wanted = p->drag_pan_hz - (event->x - p->drag_x) * span / (width - 1);
@@ -2073,17 +2075,24 @@ static void rf_caps_changed(const char *event, const void *data, size_t len, rrc
       p->last_confirmed_hz = 0;
    }
 
-   if (available && !p->zoom_initialized) {
-      /* The freshly created widget defaults to zoom zero. Later source
-       * changes and capability updates retain its own last zoom instead of
-       * resetting to wide or adopting the bridge's initial zoom. */
-      p->zoom = CLAMP(p->zoom, min_zoom, max_zoom);
-      p->zoom_fraction = CLAMP(p->zoom_fraction, 0., .99);
-      p->zoom_initialized = rf_request(p, p->rf_enabled, p->zoom, 0);
-   } else if (available && (p->zoom < min_zoom || p->zoom > max_zoom)) {
-      p->zoom = CLAMP(p->zoom, min_zoom, max_zoom);
-      p->zoom_fraction = 0;
-      rf_request(p, p->rf_enabled, p->zoom, 0);
+   if (available) {
+      /* Upstream zoom limits affect only this receiver's effective clock,
+       * never the viewer's saved preference. Reapply a previously clipped
+       * zoom when a more capable SDR reconnects or becomes selected. */
+      unsigned native;
+      double fraction;
+      rr_rf_zoom_local_levels(p->preferred_zoom, min_zoom, max_zoom,
+                              &native, &fraction);
+      if (!p->zoom_initialized || p->zoom != native ||
+          fabs(p->zoom_fraction - fraction) > 0.00001) {
+         if (rf_request(p, p->rf_enabled, native, 0)) {
+            p->zoom = native;
+            p->zoom_fraction = fraction;
+            p->zoom_initialized = true;
+         } else {
+            p->zoom_initialized = false;
+         }
+      }
    }
 
    if (!available) {
@@ -2138,7 +2147,7 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
 
    if (p->remote_id[0]) {
       /* Crop the received RF bins without changing the server's shared acquisition window (other subscribers may be listening). */
-      p->zoom_fraction = CLAMP(p->zoom_fraction + delta * .20, 0., 6.);
+      p->preferred_zoom = CLAMP(p->preferred_zoom + delta * .20, 0., 6.);
       rf_zoom_setting_save(p);
       p->pan_hz = 0;
       gtk_widget_queue_draw(p->drawing);
@@ -2154,7 +2163,11 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
    if (!rf_ui_caps(p, &min_zoom, &max_zoom)) {
       return FALSE;
    }
-   double requested = CLAMP((double)p->zoom + p->zoom_fraction + delta * .20, (double)min_zoom, (double)max_zoom);
+   double current = (double)p->zoom + p->zoom_fraction;
+   double requested = CLAMP(current + delta * .20, (double)min_zoom, (double)max_zoom);
+   /* A temporarily limited receiver must not erase the saved zoom merely
+    * because the user scrolls against an unavailable end stop. */
+   if (fabs(requested - current) < 0.00001) return TRUE;
    unsigned native = (unsigned)floor(requested);
    double fraction = requested - native;
    bool native_changed = native != p->zoom;
@@ -2166,6 +2179,7 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
       p->zoom = native;
    }
    p->zoom_fraction = fraction;
+   p->preferred_zoom = requested;
    rf_zoom_setting_save(p);
 
    if (native_changed || fraction == 0) {
@@ -2261,13 +2275,14 @@ static void rf_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
    unsigned zoom = GPOINTER_TO_UINT(data);
 
    if (p->remote_id[0]) {
-      p->zoom_fraction = CLAMP((double)zoom, 0., 6.);
+      p->preferred_zoom = CLAMP((double)zoom, 0., 6.);
    } else {
       if (!rf_request(p, p->rf_enabled, zoom, 0)) {
          return;
       }
       p->zoom = zoom;
       p->zoom_fraction = 0;
+      p->preferred_zoom = (double)zoom;
    }
    p->pan_hz = 0;
    rf_zoom_setting_save(p);
@@ -2299,7 +2314,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
          GtkWidget *item = gtk_radio_menu_item_new_with_label(group, label);
          group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
          g_object_set_data(G_OBJECT(item), "rf-panel", p);
-         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), p->remote_id[0] ? z == (unsigned)round(p->zoom_fraction) : z == p->zoom);
+         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), p->remote_id[0] ? z == (unsigned)round(p->preferred_zoom) : z == p->zoom);
          g_signal_connect(item, "activate", G_CALLBACK(rf_zoom_activate), GUINT_TO_POINTER(z));
          gtk_menu_shell_append(GTK_MENU_SHELL(zoom_menu), item);
       }
@@ -2361,11 +2376,12 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
       }
       double hz = low + (high - low) * event->x / (width - 1);
       int direction = (event->state & GDK_SHIFT_MASK) ? -1 : 1;
+      const double before = p->zoom + p->zoom_fraction;
       if (p->remote_id[0]) {
-         double next = CLAMP(p->zoom_fraction + direction, 0., 6.);
+         double next = CLAMP(p->preferred_zoom + direction, 0., 6.);
          double span = ((double)row->high_hz - row->low_hz) / exp2(next);
          double center = ((double)row->low_hz + row->high_hz) / 2.;
-         p->zoom_fraction = next;
+         p->preferred_zoom = next;
          p->pan_hz = hz - span * event->x / (width - 1) - (center - span / 2.);
       } else {
          unsigned min_zoom, max_zoom;
@@ -2390,6 +2406,9 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
             }
          }
       }
+      if (!p->remote_id[0] &&
+          fabs(before - (p->zoom + p->zoom_fraction)) > 0.00001)
+         p->preferred_zoom = p->zoom + p->zoom_fraction;
       rf_zoom_setting_save(p);
       gtk_widget_queue_draw(p->drawing);
       if (p->fullscreen_drawing) {
@@ -2528,9 +2547,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    rf_viewers = g_list_append(rf_viewers, p);
    waterfall_script_enable();
    p->rf_enabled = true;
-   /* Widget-local state: the initial value is wide, then controlled only
-    * by this view's zoom actions until it is destroyed. */
-   p->zoom = 0;
+   /* Restore one preferred RF zoom for this waterfall before subscribing
+    * to any receiver; newly constructed viewers begin at 4x, not 1x. */
    rf_zoom_setting_init(p);
    p->palette_index = waterfall_pref("waterfall.rf.palette", 0, G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
@@ -2655,10 +2673,23 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
    spectrum_panel_t *af = g_object_get_data(G_OBJECT(view), "rr-spectrum");
    rf_strip_t *rf = g_object_get_data(G_OBJECT(view), "rr-rf-spectrum");
    if (af) { g_free(af->member); af->member = g_strdup(member); }
-   if (rf) {
+   if (rf && g_strcmp0(rf->member, member)) {
+      /* A floating panel may be created before its permanent member ID is
+       * assigned. Rebind the preference key to the stable member identity
+       * instead of continuing to use the transient standalone ordinal. */
+      rf_zoom_setting_save(rf);
       g_free(rf->member);
       rf->member = g_strdup(member);
+      g_free(rf->zoom_setting_key);
+      rf->zoom_setting_key = member && *member ?
+         rf_zoom_member_key(member) :
+         g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u",
+                         rf_unnamed_ordinal++);
+      rf_zoom_setting_load(rf);
+      rf->zoom_initialized = false;
       rf_refresh_selector(rf);
+      rf_caps_changed(NULL, NULL, 0, NULL, rf);
+      gtk_widget_queue_draw(rf->drawing);
    }
 }
 void rr_gtk_spectrum_refresh_group(GtkWidget *view) {
