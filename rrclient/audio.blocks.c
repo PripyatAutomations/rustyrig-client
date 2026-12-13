@@ -1894,7 +1894,8 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
 }
 unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
                                               const rr_pcm_stream_format_t *format, GPtrArray *destinations) {
-   if (!source || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format)) {
+   if (!source || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
+       audio_source_graph_muted(source)) {
       return 0;
    }
    unsigned count = util_feed_mixer(source, pcm, frames, format, destinations);
