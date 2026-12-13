@@ -7156,7 +7156,7 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
       }
       g_strfreev(options);
       gtk_combo_box_set_active(GTK_COMBO_BOX(mode), 0);
-      gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), 0, 5000);
+      gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), preset->min_value, preset->max_value);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(value), preset->default_value);
       gtk_widget_set_sensitive(value, rr_modem_ui_has_parameter(preset));
       gtk_widget_set_sensitive(mode, rr_modem_ui_has_mode_choice(preset));
@@ -7190,6 +7190,7 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    if (tx) {
       gboolean can_tx = rr_local_modem_engine_cap(selected, RR_MODEM_CAP_TX_AUDIO);
       gtk_widget_set_sensitive(tx, can_tx);
+      gtk_widget_set_visible(tx, can_tx);
       if (!can_tx) {
          gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tx), FALSE);
       }
