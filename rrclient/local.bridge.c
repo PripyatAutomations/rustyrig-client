@@ -87,6 +87,9 @@ typedef struct bridge_instance {
    uint64_t rx_pcm_frames, rx_pcm_delivered, rx_pcm_rejected;
    uint64_t rx_pcm_samples, rx_pcm_lost_samples;
    gint64 rx_pcm_report_at;
+   uint64_t speaker_dropped_previous, speaker_starvation_previous;
+   uint64_t speaker_dropped_recent, speaker_starvation_recent;
+   gint64 speaker_last_loss_at;
    uint64_t pending, serial, frequency_hz, pending_hz;
    uint64_t traffic_rx, traffic_tx;
    uint64_t rf_rows_received, rf_rows_published;
@@ -1439,15 +1442,36 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
          /* PCM ingress and graph taps are independent of the old speaker
           * mixer route. 'M' describes only that legacy destination, never
           * whether the SDR produced or delivered usable PCM. */
-         Log(b->rx_pcm_rejected ? LOG_WARN : LOG_INFO, "local.bridge.audio",
-             "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s primary_speaker=%s input_rate=%u Hz speaker_queue=%zu speaker_dropped_total=%llu speaker_starvation_total=%llu",
+         /* Audio engine totals remain untouched. Recent counters are
+          * cleared after 60s without new drops or starvation events. */
+         uint64_t new_drops=0, new_starvations=0;
+         if (registered) {
+            if (status.dropped_frames >= b->speaker_dropped_previous)
+               new_drops=status.dropped_frames-b->speaker_dropped_previous;
+            if (status.starvation_events >= b->speaker_starvation_previous)
+               new_starvations=status.starvation_events-b->speaker_starvation_previous;
+            b->speaker_dropped_previous=status.dropped_frames;
+            b->speaker_starvation_previous=status.starvation_events;
+            b->speaker_dropped_recent+=new_drops;
+            b->speaker_starvation_recent+=new_starvations;
+            if (new_drops || new_starvations) b->speaker_last_loss_at=now_us;
+            else if (b->speaker_last_loss_at &&
+                     now_us-b->speaker_last_loss_at >= 60 * G_USEC_PER_SEC) {
+               b->speaker_dropped_recent=0;
+               b->speaker_starvation_recent=0;
+               b->speaker_last_loss_at=0;
+            }
+         }
+         Log(b->rx_pcm_rejected || new_drops || new_starvations ? LOG_WARN : LOG_INFO, "local.bridge.audio",
+             "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s primary_speaker=%s input_rate=%u Hz speaker_queue=%zu speaker_dropped_recent=%llu speaker_starvation_recent=%llu",
              b->stream, b->driver, (long long)((now_us - b->rx_pcm_report_at) / 1000),
              (unsigned long long)b->rx_pcm_frames, (unsigned long long)b->rx_pcm_delivered,
              (unsigned long long)b->rx_pcm_rejected, (unsigned long long)b->rx_pcm_samples,
              (unsigned long long)b->rx_pcm_lost_samples, registered ? "registered" : "missing",
              !registered ? "unknown" : status.route == 'M' ? "disconnected" : "connected",
              b->rate, status.queued_frames,
-             (unsigned long long)status.dropped_frames, (unsigned long long)status.starvation_events);
+             (unsigned long long)b->speaker_dropped_recent,
+             (unsigned long long)b->speaker_starvation_recent);
          b->rx_pcm_frames = b->rx_pcm_delivered = b->rx_pcm_rejected = 0;
          b->rx_pcm_samples = b->rx_pcm_lost_samples = 0;
          b->rx_pcm_report_at = now_us;
