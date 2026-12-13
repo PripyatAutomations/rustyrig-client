@@ -5110,6 +5110,7 @@ static double routing_stereo_drop_y(gint channel) {
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer);
 static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input, guint *role);
 static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input. */
+static gint routing_chat_capture_target = -1; /* Explicit chat.capture AUDIO IN */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5159,28 +5160,59 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       return FALSE;
    }
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
+   routing_chat_capture_target = -1;
    routing_mute_target = -1;
    routing_offline_target = -1;
    /* Match the exact TALKING and MUTE sockets in either drag direction.
     * Unlike legacy audio drags, this never connects or changes a PCM route. */
-   if (graph_drag_channel == 0) {
+   if ((graph_drag_channel == 1 && !graph_drag_mixer &&
+        !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) ||
+       (graph_drag_channel == 0 && graph_drag_mixer &&
+        origin_node->type == RR_AG_SOURCE)) {
       gint hit = -1, pin = -1;
       gboolean hit_input = FALSE;
-      if (graph_port_at(x, y, &hit, &pin, &hit_input) && pin == 0) {
+      if (graph_port_at(x, y, &hit, &pin, &hit_input)) {
          guint peer = hit < 0 ? (guint)(-hit - 1) : (guint)hit;
          if (peer < graph_snapshot->node_count && peer != (guint)origin) {
             const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
-            gboolean forward = !graph_drag_mixer && hit_input &&
+            gboolean forward = !graph_drag_mixer && hit_input && pin == 0 &&
                                 !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
                                 other->type == RR_AG_SOURCE &&
                                 strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE);
-            gboolean reverse = graph_drag_mixer && !hit_input &&
+            gboolean reverse = graph_drag_mixer && !hit_input && pin == 1 &&
                                 !strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
                                 origin_node->type == RR_AG_SOURCE &&
                                 strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE);
             if (forward || reverse) {
                routing_mute_target = forward ? (gint)peer : origin;
                *source_index = forward ? origin : (gint)peer;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
+   /* Source PCM -> chat.capture/AUDIO IN is an executable graph input,
+    * not a hidden microphone callback subscription. Allow reverse drags. */
+   if (graph_drag_channel == 0 &&
+       (graph_drag_mixer ?
+          !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) :
+          (!strcmp(origin_node->id, "local.src.dsp0") ||
+           !strcmp(origin_node->id, "local.src.dsp0.hq")))) {
+      gint hit = -1, pin = -1;
+      gboolean hit_input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &hit_input) && pin == 0) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const char *other = graph_snapshot->nodes[peer].id;
+            if ((!graph_drag_mixer && hit_input &&
+                 !strcmp(other, RR_AUDIO_CHAT_CONTROL_SOURCE)) ||
+                (graph_drag_mixer && !hit_input &&
+                 (!strcmp(other, "local.src.dsp0") ||
+                  !strcmp(other, "local.src.dsp0.hq")))) {
+               routing_chat_capture_target = graph_drag_mixer ? peer : origin;
+               *source_index = routing_chat_capture_target;
                *snap_x = x;
                *snap_y = y;
                return TRUE;
@@ -15763,6 +15795,13 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       gboolean hit_mixer = FALSE;
 
       if (graph_port_at(gx, gy, &hit_source, &hit_channel, &hit_mixer)) {
+         if (hit_mixer && hit_channel == 0 && hit_source < 0 &&
+             !strcmp(graph_snapshot->nodes[-hit_source - 1].id,
+                     RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+            audio_request_chat_capture_source(NULL);
+            routing_queue();
+            return TRUE;
+         }
          /* Double-click the Boolean MUTE input to disconnect its control
           * without touching this source's audio cables or mixer route. */
          if (hit_mixer && hit_channel == 0 && hit_source < 0) {
@@ -16173,6 +16212,16 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if (routing_chat_capture_target >= 0) {
+      gint selected = routing_chat_capture_target;
+      routing_chat_capture_target = -1;
+      if (graph_snapshot && selected >= 0 &&
+          (guint)selected < graph_snapshot->node_count) {
+         audio_request_chat_capture_source(graph_snapshot->nodes[selected].id);
+         routing_queue();
+      }
+      return;
+   }
    if (routing_mute_target >= 0) {
       gint target = routing_mute_target;
       routing_mute_target = -1;

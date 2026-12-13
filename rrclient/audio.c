@@ -1027,6 +1027,50 @@ static void audio_source_mute_talking_changed(const char *event, const char *val
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 
+/* The room-voice encoder is a graph sink, never an implicit microphone tap.
+ * This atomic selector is an executable binding for chat.capture/AUDIO IN.
+ * A disconnected input never initiates capture or asserts TALKING. */
+static volatile gint chat_capture_input; /* 0 none, 1 narrow mic, 2 48k mic */
+static int audio_chat_capture_mode(const char *source) {
+   if (!source || !*source) return 0;
+   if (!strcmp(source, "local.src.dsp0")) return 1;
+   if (!strcmp(source, "local.src.dsp0.hq")) return 2;
+   return -1;
+}
+bool audio_chat_capture_source_connected(unsigned rate) {
+   int mode = g_atomic_int_get(&chat_capture_input);
+   return (rate == 16000 && mode == 1) ||
+          (rate == 48000 && mode == 2);
+}
+void audio_request_chat_capture_source(const char *source) {
+   if (audio_chat_capture_mode(source) < 0) return;
+   rr_audio_chat_source_bind_t request = {0};
+   if (source) g_strlcpy(request.source, source, sizeof(request.source));
+   rr_event_message_t event = {.name = RRCLIENT_AUDIO_CHAT_SOURCE_BIND,
+      .payload = &request, .length = sizeof(request)};
+   event_emit_message(&event);
+}
+static void audio_chat_capture_source_bind_core(const rr_event_message_t *event,
+                                                 void *unused) {
+   (void)unused;
+   if (!event || !event->payload || event->length != sizeof(rr_audio_chat_source_bind_t))
+      return;
+   const rr_audio_chat_source_bind_t *request = event->payload;
+   if (!memchr(request->source, 0, sizeof(request->source))) return;
+   int mode = audio_chat_capture_mode(request->source);
+   if (mode < 0) return;
+   /* The saved source ID and executable permission change together on core. */
+   rrclient_database_setting_set("audio.chat.capture.source", request->source);
+   g_atomic_int_set(&chat_capture_input, mode);
+   rrclient_roomvoice_capture_routing_changed();
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+static void audio_chat_capture_restore(void) {
+   char *source = rrclient_database_setting_get("audio.chat.capture.source");
+   int mode = audio_chat_capture_mode(source);
+   g_atomic_int_set(&chat_capture_input, mode > 0 ? mode : 0);
+   g_free(source);
+}
 unsigned audio_hq_rate_hz(void) {
    return hq_engine ? rr_audio_engine_sample_rate(hq_engine) : 0;
 }
@@ -2350,7 +2394,8 @@ static void client_mic_pcm(const char *name, const void *samples, size_t len, vo
       rr_local_modem_feed("local.src.dsp0", samples, len / sizeof(int16_t));
    }
    rrclient_dcc_capture(samples, len);
-   rrclient_roomvoice_capture(samples, len);
+   if (audio_chat_capture_source_connected(16000))
+      rrclient_roomvoice_capture(samples, len);
    /* Capture is already 16 kHz mono S16 here. Feed LV2 before TX gating so
     * monitoring/processing is not conditional on PTT. The normal microphone
     * TX path remains unchanged until a processed-TX output is explicitly wired. */
@@ -2413,7 +2458,7 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
       audio_lv2_feed_format("local.src.dsp0.hq", pcm, frames * sizeof(*pcm),
                             primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, frames, primary_modem_hq_rate_hz);
-      if (primary_modem_hq_rate_hz == 48000)
+      if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
          rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
    }
 }
@@ -3222,7 +3267,7 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    if (pcm && bytes && !(bytes & 1)) {
       audio_lv2_feed_format("local.src.dsp0.hq", pcm, bytes, primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), primary_modem_hq_rate_hz);
-      if (primary_modem_hq_rate_hz == 48000)
+      if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
          rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
    }
 }
@@ -6831,10 +6876,37 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Every PCM-producing SOURCE has an independent Boolean MUTE input.
     * chat.capture is the voice-channel control source and asserts TALKING
     * only while this client's room microphone is active. */
-   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_SOURCE);
+   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_PROCESSOR);
+   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_TRANSPORT, RR_AG_SINK);
    rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_HEALTHY);
+   rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_TRANSPORT, RR_AG_HEALTHY);
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      RR_AUDIO_CHAT_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_SIGNAL_PCM, TRUE, 0, FALSE, "AUDIO OUT");
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_TRANSPORT,
+      RR_AUDIO_CHAT_TRANSPORT_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
+   rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_AUDIO_CHAT_TRANSPORT,
+      RR_AUDIO_CHAT_TRANSPORT_SOCKET, NULL);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_TALKING_SOCKET, RR_SIGNAL_BOOL, TRUE, 0, TRUE, "TALKING");
+   /* Only an operator-selected physical source can feed this processor.
+    * No synthetic PCM edge is created merely by joining a room. */
+   /* A physical capture SOURCE exposes its PCM output regardless of
+    * whether a chat cable is connected, so GTK can create the wire. */
+   rr_audio_graph_port_register_named(graph, "local.src.dsp0",
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
+   rr_audio_graph_port_register_named(graph, "local.src.dsp0.hq",
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
+   const int chat_mode = g_atomic_int_get(&chat_capture_input);
+   const char *chat_input = chat_mode == 1 ? "local.src.dsp0" :
+                            chat_mode == 2 ? "local.src.dsp0.hq" : NULL;
+   if (chat_input) {
+      rr_audio_graph_port_connect(graph, chat_input,
+         RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_CHAT_CONTROL_SOURCE,
+         RR_AUDIO_CHAT_PCM_SOCKET, NULL);
+   }
    rr_audio_graph_snapshot_t *mute_inventory = g_new0(rr_audio_graph_snapshot_t, 1);
    audio_mute_node_count = 0;
    if (mute_inventory && rr_audio_graph_snapshot(graph, mute_inventory)) {
@@ -8252,6 +8324,7 @@ bool audio_init(void) {
    event_on("client.audio.roomvoice.changed", audio_roomvoice_demand, NULL);
    event_on("client.audio.roomvoice.hq.changed", audio_roomvoice_hq_demand, NULL);
    event_on("client.audio.roomvoice.talking", audio_source_mute_talking_changed, NULL);
+   audio_chat_capture_restore();
    rrclient_roomvoice_init();
    event_on_binary(IRC_AUDIO_PCM_EVENT, dcc_pcm, NULL);
    event_on(IRC_AUDIO_CLOSED_EVENT, dcc_closed, NULL);
@@ -8271,6 +8344,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_EFFECT_REQUEST, audio_lv2_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");

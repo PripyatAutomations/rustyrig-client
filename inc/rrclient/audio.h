@@ -24,6 +24,18 @@
  * These IDs are stable independent of source ordering or GTK layout. */
 #define RR_AUDIO_SOURCE_MUTE_SOCKET 0x7001u
 #define RR_AUDIO_CHAT_TALKING_SOCKET 0x7002u
+#define RR_AUDIO_CHAT_PCM_SOCKET 0x7003u
+#define RR_AUDIO_CHAT_TRANSPORT_SOCKET 0x7004u
+#define RR_AUDIO_CHAT_SOURCE_PCM_SOCKET 0x7005u
+#define RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET 0x7006u
+#define RR_AUDIO_CHAT_TRANSPORT "chat.transport"
+#define RRCLIENT_AUDIO_CHAT_SOURCE_BIND "client.audio.chat.source.bind"
+typedef struct {
+   char source[64]; /* empty unbinds; local.src.dsp0 or local.src.dsp0.hq */
+} rr_audio_chat_source_bind_t;
+void audio_request_chat_capture_source(const char *source);
+bool audio_chat_capture_source_connected(unsigned sample_rate);
+
 #define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.capture"
 #define RRCLIENT_AUDIO_SOURCE_MUTE_BIND "client.audio.source-mute.bind"
 typedef struct {
