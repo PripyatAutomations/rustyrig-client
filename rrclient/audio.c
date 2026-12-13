@@ -932,6 +932,10 @@ static void audio_lv2_reconcile_chains(void);
 static void audio_lv2_stop(unsigned slot, gboolean forget);
 static void audio_lv2_restore(void);
 static void audio_lv2_route_source(const char *id, char output);
+/* Serialize registration, producer fanout and release across a PCM source
+ * rate epoch. A recursive gate accommodates the existing audio callback
+ * fanout hierarchy; neither mixer worker takes this gate. */
+static GRecMutex rx_source_epoch_lock;
 static rr_audio_engine_t *audio_stream_engine(const char *id) {
    rr_pcm_stream_format_t format;
 
@@ -1061,7 +1065,7 @@ static char audio_local_sdr_route(const char *id) {
    g_free(saved);
    return route;
 }
-bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format) {
+static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stream_format_t *format) {
    /* 16 kHz and lower sources share one narrowband mixer; wider sources feed the HQ bus directly, retaining their original bandwidth. */
    if (!id || !format || !rr_pcm_stream_format_valid(format)) {
       return false;
@@ -1069,8 +1073,15 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    rr_audio_engine_t *target = format->sample_rate_hz <= 16000 ? rx_engine : hq_engine;
    rr_audio_engine_t *existing = audio_stream_engine(id);
 
-   if (!target || (existing && existing != target))
-      return false; /* Cross-bus migration needs a separately prepared sink. */
+   if (!target) return false;
+   if (existing && existing != target) {
+      /* Source-clock and mixer-bus changes share one publication boundary.
+       * If FIR preparation or validation fails, neither engine changes. */
+      const char *ids[] = {id};
+      if (!rr_audio_engine_migrate_streams_formats(existing, target, ids, format, 1))
+         return false;
+      existing = target;
+   }
    rr_pcm_stream_format_t previous = {0};
    const bool previously_registered = existing &&
       rr_audio_engine_stream_format(existing, id, &previous);
@@ -1103,6 +1114,13 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    rr_audio_utility_source_format_changed(id, format);
 
    return true;
+}
+
+bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format) {
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+   const bool ok = audio_local_rx_start_format_locked(id, format);
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
+   return ok;
 }
 
 /* Board channels are mono streams, L keeps the legacy ID, R has a suffix.
@@ -1415,7 +1433,7 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
 }
 
 /* Deliver source-native PCM to all independent speaker mixers. */
-bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t frames) {
+static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleaved, size_t frames) {
    /* Each producer emits source-native PCM. Utility and secondary
     * speaker mixers share one FIR conversion per source/output clock,
     * while retaining independent queues and trims. Never route HQ input
@@ -1472,6 +1490,12 @@ bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t fra
    return accepted;
 }
 
+bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t frames) {
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+   const bool ok = audio_local_rx_push_pcm_locked(id, interleaved, frames);
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
+   return ok;
+}
 bool audio_local_rx_push(const char *id, const int16_t *pcm, size_t frames) {
    if (!id || !pcm || !frames) {
       return false;
@@ -1489,12 +1513,13 @@ bool audio_local_rx_status(const char *id, rr_audio_stream_status_t *status) {
 }
 
 void audio_local_rx_stop(const char *id) {
+   g_rec_mutex_lock(&rx_source_epoch_lock);
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
-
    if (engine) {
       rr_audio_utility_source_format_changed(id, NULL);
       rr_audio_engine_remove_stream(engine, id);
    }
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
 }
 
 /* Recorded files enter the existing PCM hub as individually routed ear streams. */
