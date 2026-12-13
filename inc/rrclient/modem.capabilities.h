@@ -20,7 +20,8 @@ enum {
    RR_MODEM_CAP_TX_AUDIO = 1u << 1,
    RR_MODEM_CAP_NATIVE_PCM = 1u << 2, /* FD4 accepts 44.1/48k as well as 16k */
    RR_MODEM_CAP_RASTER = 1u << 3,    /* FD1 emits image events, not OCR text */
-   RR_MODEM_CAP_PACKET = 1u << 4    /* FD0/FD1 carry opaque KISS packets */
+   RR_MODEM_CAP_PACKET = 1u << 4,   /* FD0/FD1 carry opaque KISS packets */
+   RR_MODEM_CAP_IQ = 1u << 5        /* IQ-only FD6, NOT PCM FD4 */
 };
 typedef struct {
    const char *engine;
@@ -58,6 +59,9 @@ static const rr_modem_descriptor_t rr_modem_descriptors[] = {{"psk", "rrmodem-ps
                                                               * TX encoding exists offline, no runtime TX permission. */
                                                              {"fmlink", "rrmodem-fmlink", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM | RR_MODEM_CAP_PACKET},
                                                              {"acars", "rrmodem-acars", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             {"mt63", "rrmodem-mt63", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             {"hfdl", "rrmodem-hfdl", RR_MODEM_CAP_RX | RR_MODEM_CAP_IQ},
+                                                             {"vdl2", "rrmodem-vdl2", RR_MODEM_CAP_RX | RR_MODEM_CAP_IQ},
                                                              {"modem73", "rrmodem-modem73", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
                                                              {"mercury", "rrmodem-mercury", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
                                                              {"data2g", "rrmodem-data2g", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET}};
