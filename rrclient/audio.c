@@ -3638,6 +3638,7 @@ typedef struct rr_lv2_effect {
    GThread *writer;
    int input_fd;
    rr_lv2_shadow_t *shadow; /* Current heap-owned worker after a live promotion. */
+   rr_lv2_shadow_t *preparing; /* Staged, unadvertised worker waiting for READY. */
    gint active, failed;
    guint chain_host, chain_tail; /* 1-based worker owner / final stage, zero for legacy solo */
    guint chain_count; /* Root's ordered virtual stages; zero for a solo worker. */
@@ -3655,6 +3656,8 @@ struct rr_lv2_shadow {
    GAsyncQueue *queue, *available;
    rr_lv2_pcm_packet_t packets[8], stop_packet;
    GThread *writer;
+   guint target_rate;
+   gint64 staged_us;
    gint failed;
 };
 static rr_lv2_effect_t lv2_effects[RR_AUDIO_EFFECT_MAX];
@@ -4194,7 +4197,54 @@ static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint s
    for (guint i = 0; i < G_N_ELEMENTS(worker->packets); i++)
       g_async_queue_push(worker->available, &worker->packets[i]);
    worker->writer = g_thread_new("lv2-shadow-input", audio_lv2_shadow_writer, worker);
+   worker->target_rate = rate;
+   worker->staged_us = g_get_monotonic_time();
+   /* For live appsrc effects, the PLAYING transition may await preroll.
+    * Warm the unpublished candidate with silence; all of its output is
+    * discarded until ownership publication, never sent to the mixer. */
+   for (guint i = 0; i < 3; i++) {
+      rr_lv2_pcm_packet_t *warm = g_async_queue_try_pop(worker->available);
+      if (!warm) break;
+      const guint bytes = MIN((guint)sizeof(warm->pcm),
+                             (rate / 50u) * owner->channels * sizeof(int16_t));
+      memset(warm->pcm, 0, bytes);
+      warm->bytes = (uint16_t)bytes;
+      g_async_queue_push(worker->queue, warm);
+   }
    return worker;
+}
+/* Never block the core while a new LV2 pipeline is transitioning to
+ * PLAYING. Poll the explicit child acknowledgment on subsequent core
+ * maintenance passes, leaving the old generation fully operational. */
+static rr_lv2_shadow_t *audio_lv2_shadow_wait_ready(
+      rr_lv2_effect_t *owner, guint slot, unsigned rate,
+      const char *pipeline, gboolean *waiting) {
+   *waiting = FALSE;
+   if (owner->preparing && owner->preparing->target_rate != rate) {
+      rr_lv2_shadow_t *obsolete = owner->preparing;
+      owner->preparing = NULL;
+      audio_lv2_shadow_destroy(obsolete);
+   }
+   if (!owner->preparing) {
+      owner->preparing = audio_lv2_shadow_prepare(owner, slot, rate, pipeline);
+      if (!owner->preparing) return NULL;
+      *waiting = TRUE;
+      return NULL;
+   }
+   if (fwdsp_audio_native_processor_ready(owner->preparing->name))
+      return owner->preparing;
+   if (g_get_monotonic_time() - owner->preparing->staged_us < 5000000 &&
+       !g_atomic_int_get(&owner->preparing->failed)) {
+      *waiting = TRUE;
+      return NULL;
+   }
+   Log(LOG_WARN, "audio.lv2",
+       "Replacement LV2 worker %s did not acknowledge GStreamer PLAYING; active generation unchanged",
+       owner->preparing->name);
+   rr_lv2_shadow_t *bad = owner->preparing;
+   owner->preparing = NULL;
+   audio_lv2_shadow_destroy(bad);
+   return NULL;
 }
 /* Retire the original slot-embedded writer without deleting its graph pins.
  * New PCM dispatch already targets the prepared shadow's independent queue. */
@@ -4226,6 +4276,8 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    g_mutex_lock(&lv2_effect_lock);
    g_atomic_int_set(&fx->active, FALSE);
    rr_lv2_shadow_t *shadow = fx->shadow;
+   rr_lv2_shadow_t *preparing = fx->preparing;
+   fx->preparing = NULL;
    GAsyncQueue *queue = fx->queue, *available = fx->available;
    GThread *writer = fx->writer;
    fx->writer = NULL;
@@ -4263,6 +4315,7 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    }
    fx->input_fd = -1;
 
+   if (preparing) audio_lv2_shadow_destroy(preparing);
    if (shadow) audio_lv2_shadow_destroy(shadow);
    if (fx->name[0]) {
       if (!shadow) fwdsp_processor_stop(fx->name);
@@ -4393,12 +4446,10 @@ static gboolean audio_lv2_retune_standalone(rr_lv2_effect_t *fx, guint slot,
        audio_lv2_source_rate(fx->source[1]) != new_rate)
       return FALSE;
 
-   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(fx, slot, new_rate, NULL);
-   if (!candidate) {
-      Log(LOG_WARN, "audio.lv2", "Could not prepare replacement for effect %u at %u Hz; old worker retained",
-          slot, new_rate);
-      return FALSE;
-   }
+   gboolean waiting = FALSE;
+   rr_lv2_shadow_t *candidate =
+      audio_lv2_shadow_wait_ready(fx, slot, new_rate, NULL, &waiting);
+   if (!candidate) return waiting; /* An in-progress worker never interrupts FX. */
 
    /* Stop producer enrollment, then wait for any callback already using
     * the old stream clock. Do not hold source-epoch or effect locks while
@@ -4415,6 +4466,7 @@ static gboolean audio_lv2_retune_standalone(rr_lv2_effect_t *fx, guint slot,
       audio_lv2_migrate_stage_outputs(&slot, 1, new_rate);
    if (!migrated) {
       g_atomic_int_set(&fx->active, TRUE);
+      fx->preparing = NULL;
       audio_lv2_shadow_destroy(candidate);
       Log(LOG_WARN, "audio.lv2", "Rejected effect %u bus migration to %u Hz; preserving old process",
           slot, new_rate);
@@ -4429,6 +4481,7 @@ static gboolean audio_lv2_retune_standalone(rr_lv2_effect_t *fx, guint slot,
    rr_lv2_shadow_t *old_shadow = fx->shadow;
    char old_name[sizeof(fx->name)];
    g_strlcpy(old_name, fx->name, sizeof(old_name));
+   fx->preparing = NULL;
    fx->shadow = candidate;
    fx->rate_hz = new_rate;
    g_strlcpy(fx->name, candidate->name, sizeof(fx->name));
@@ -4929,14 +4982,11 @@ static gboolean audio_lv2_retune_chain(rr_lv2_effect_t *root,
       "audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
       "appsink name=processor-sink sync=false max-buffers=8 drop=true",
       new_rate, root->channels);
-   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(
-      root, root_slot, new_rate, pipeline->str);
+   gboolean waiting = FALSE;
+   rr_lv2_shadow_t *candidate = audio_lv2_shadow_wait_ready(
+      root, root_slot, new_rate, pipeline->str, &waiting);
    g_string_free(pipeline, TRUE);
-   if (!candidate) {
-      Log(LOG_WARN, "audio.lv2", "Chain %u at %u Hz not ready; retaining active worker",
-          root_slot, new_rate);
-      return FALSE;
-   }
+   if (!candidate) return waiting; /* Wait for explicit child PLAYING ack. */
 
    /* All stage outputs belong to one pipeline generation. Quiesce the
     * public chain first, then drain callbacks without holding the source
@@ -4952,6 +5002,7 @@ static gboolean audio_lv2_retune_chain(rr_lv2_effect_t *root,
       for (guint j = 0; j < count; j++)
          g_atomic_int_set(&lv2_effects[slots[j] - 1].active, TRUE);
       g_mutex_unlock(&lv2_effect_lock);
+      root->preparing = NULL;
       audio_lv2_shadow_destroy(candidate);
       Log(LOG_WARN, "audio.lv2", "Chain %u rate migration rejected; old pipeline retained", root_slot);
       return FALSE;
@@ -4962,6 +5013,7 @@ static gboolean audio_lv2_retune_chain(rr_lv2_effect_t *root,
    rr_lv2_shadow_t *old_shadow = root->shadow;
    char old_name[sizeof(root->name)];
    g_strlcpy(old_name, root->name, sizeof(old_name));
+   root->preparing = NULL;
    root->shadow = candidate;
    g_strlcpy(root->name, candidate->name, sizeof(root->name));
    for (guint j = 0; j < count; j++) {
