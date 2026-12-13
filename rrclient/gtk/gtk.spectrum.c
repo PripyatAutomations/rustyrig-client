@@ -178,9 +178,9 @@ static GtkWidget *waterfall_camera_button(void) {
    gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
    gtk_widget_set_tooltip_text(button, "Save waterfall snapshot as PNG");
    gtk_widget_set_halign(button, GTK_ALIGN_START);
-   gtk_widget_set_valign(button, GTK_ALIGN_END);
+   gtk_widget_set_valign(button, GTK_ALIGN_START);
    gtk_widget_set_margin_start(button, 3);
-   gtk_widget_set_margin_bottom(button, 3);
+   gtk_widget_set_margin_top(button, 3);
    return button;
 }
 
@@ -1200,6 +1200,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    gtk_widget_set_tooltip_text(p->source, "Select final speaker channels or an individual graph stream (before routing)");
    gtk_widget_set_halign(p->source, GTK_ALIGN_START);
    gtk_widget_set_valign(p->source, GTK_ALIGN_START);
+   gtk_widget_set_margin_top(p->source, 30);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), p->source);
 
    /* Keep the two compact controls at the right edge in separate rows.
@@ -1236,7 +1237,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    gtk_widget_set_halign(af_zoom_controls, GTK_ALIGN_END);
    gtk_widget_set_valign(af_zoom_controls, GTK_ALIGN_END);
    gtk_widget_set_margin_end(af_zoom_controls, 4);
-   gtk_widget_set_margin_bottom(af_zoom_controls, 4);
+   /* Lift above the bottom frequency/legend strip. */
+   gtk_widget_set_margin_bottom(af_zoom_controls, 36);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), af_zoom_controls);
    GtkWidget *camera = waterfall_camera_button();
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), camera);
@@ -2571,6 +2573,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    gtk_widget_set_tooltip_text(p->vfo_select, "Follow the active receiver or pin an RF-capable VFO");
    gtk_widget_set_halign(p->vfo_select, GTK_ALIGN_START);
    gtk_widget_set_valign(p->vfo_select, GTK_ALIGN_START);
+   gtk_widget_set_margin_top(p->vfo_select, 30);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), p->vfo_select);
    p->enabled = gtk_check_button_new();
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(p->enabled), TRUE);
@@ -2599,7 +2602,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    gtk_widget_set_halign(rf_zoom_controls, GTK_ALIGN_END);
    gtk_widget_set_valign(rf_zoom_controls, GTK_ALIGN_END);
    gtk_widget_set_margin_end(rf_zoom_controls, 4);
-   gtk_widget_set_margin_bottom(rf_zoom_controls, 4);
+   /* Avoid covering the bottom RF legend and scale labels. */
+   gtk_widget_set_margin_bottom(rf_zoom_controls, 36);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), rf_zoom_controls);
    GtkWidget *camera = waterfall_camera_button();
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), camera);
