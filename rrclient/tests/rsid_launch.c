@@ -22,6 +22,8 @@ int main(void) {
    expect("DOMINOEX_16",1500,"domino","DOMINOEX16",1500);
    expect("THOR_11",1500,"thor","THOR11",1500);
    expect("AMTOR_FEC",1615,"amtor","AMTOR-B",1615);
+   expect("CW",700,"cw","20",700);
+   expect("FELD_HELL",980,"hell","auto",980);
    rr_rsid_launch_t p;
    const char *unsupported[]={"MT63_1000_LG","PACTOR1_FEC","PSK125R",
        "MFSK8","MFSK128","OLIVIA_8_250junk","RTTY_ASCII_7",
