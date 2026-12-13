@@ -64,6 +64,7 @@ extern void rrclient_process_role_add(pid_t, rr_client_process_role_t) __attribu
 extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/time.offset.h>
 #include <rrclient/modem.capabilities.h>
+#include <rrclient/modem.wiring.h>
 #include <librustyrig/modem-link.h>
 #include <librustyrig/kiss.h>
 #include <rrclient/sercom.h>
@@ -374,10 +375,11 @@ bool rr_local_modem_worker_available(const char *engine) {
       return false;
    }
    if (!strcmp(engine, "acars")) {
-      gchar *python = g_find_program_in_path("python3");
+      /* The worker and its external acarsdec decoder are native C now.
+       * Never require Python merely to show/launch an ACARS block. */
       gchar *decoder = g_find_program_in_path("acarsdec");
-      bool ready = python && decoder;
-      g_free(python); g_free(decoder);
+      bool ready = decoder != NULL;
+      g_free(decoder);
       if (!ready) return false;
    }
    if (!strcmp(engine, "fmlink")) {
@@ -2098,7 +2100,12 @@ static void request_received(const rr_event_message_t *message, void *unused) {
          event_emit("client.audio.route.changed", NULL, NULL);
       }
    } else if (req->action == RR_LOCAL_MODEM_ROUTE) {
-      if (req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX && memchr(req->source, 0, sizeof(req->source)) && (!req->source[0] || source_present(req->source))) {
+      if (req->slot > 0 && req->slot <= RR_LOCAL_MODEM_MAX &&
+          memchr(req->source, 0, sizeof(req->source)) &&
+          (!req->source[0] ||
+           (source_present(req->source) &&
+            rr_modem_pcm_rate_compatible(decoders[req->slot-1].engine,
+                                         audio_modem_capture_source_rate(req->source)))) {
          decoder_t *d = &decoders[req->slot - 1];
          unsigned rate = audio_modem_capture_source_rate(req->source);
          if (!rate) {

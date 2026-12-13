@@ -31,6 +31,8 @@ jobs:
         run: python3 rrclient/tests/routing_wire_settings.py
       - name: Logger Normal profile excludes profiling noise
         run: python3 rrclient/tests/logger_normal_profile.py
+      - name: Modem block PCM clock and wire validation
+        run: bash rrclient/tests/test_modem_wiring.sh
       - name: Validate modem inventory and RX-only packet candidates
         run: bash rrclient/tests/test_modem_registry_manifest.sh
       - name: Multimon mode inventory and RX policy

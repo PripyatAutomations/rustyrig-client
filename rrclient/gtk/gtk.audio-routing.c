@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/modem.capabilities.h>
+#include <rrclient/modem.wiring.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sercom.h>
 #include <rrclient/connman.h>
@@ -4917,10 +4918,18 @@ static gboolean routing_same_source(const char *node_id, const char *real_id) {
    return actual && !strcmp(actual, real_id);
 }
 
+/* The same rate contract is used by the block creation chooser and by
+ * dragging cables: a 16 kHz stream must never masquerade as native 48 kHz. */
+static gboolean routing_modem_source_compatible(const char *engine, const char *id);
 static void routing_modem_connect(unsigned slot, const char *source, unsigned pin) {
    const char *actual = routing_real_source(source);
 
-   if (!actual) {
+   if (!actual || slot < 1 || slot > RR_LOCAL_MODEM_MAX ||
+       !routing_modem_source_compatible(routing_modem_engine[slot], actual)) {
+      Log(LOG_WARN, "routing.modem",
+          "Rejected incompatible AUDIO IN: modem=%u engine=%s source=%s",
+          slot, slot >= 1 && slot <= RR_LOCAL_MODEM_MAX ? routing_modem_engine[slot] : "?",
+          source ? source : "(null)");
       return;
    }
    rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_ROUTE, .slot = slot};
@@ -5409,7 +5418,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
       unsigned target_slot = 0;
       gboolean is_modem = routing_modem_slot(n, &target_slot);
-      gboolean modem_connection = from_modem ? routing_modem_source(n) : (!graph_drag_mixer && routing_modem_source(origin_node) && is_modem);
+      gboolean modem_connection =
+         from_modem ? (routing_modem_source(n) &&
+                        routing_modem_source_compatible(routing_modem_engine[modem_slot],n->id))
+                    : (!graph_drag_mixer && routing_modem_source(origin_node) && is_modem &&
+                        routing_modem_source_compatible(routing_modem_engine[target_slot],origin_node->id));
       gboolean to_lv2 = !graph_drag_mixer && (routing_lv2_source(origin_node) || from_lv2) && n->type == RR_AG_PROCESSOR &&
                         g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
       gboolean lv2_reverse_output = graph_drag_mixer && (!strcmp(origin_node->id, "rx.mix") || !strcmp(origin_node->id, "tx.mix")) &&
@@ -6978,6 +6991,37 @@ static const routing_modem_preset_t *routing_modem_preset(const char *engine) {
    }
    return NULL;
 }
+/* Native high-rate decoders must see real 48 kHz PCM; do not offer a
+ * 16 kHz alias and then silently upsample it. All other audio workers can
+ * receive an ordinary mono source through the negotiated capture bridge. */
+static gboolean routing_modem_source_compatible(const char *engine, const char *id) {
+   if (!engine || !id || !*id) return FALSE;
+   const char *actual = routing_real_source(id);
+   return actual && rr_modem_pcm_rate_compatible(engine, audio_modem_capture_source_rate(actual));
+}
+static void routing_modem_source_changed(GtkComboBox *source, gpointer engine_ptr) {
+   GtkComboBox *engine = GTK_COMBO_BOX(engine_ptr);
+   GtkWidget *dialog = g_object_get_data(G_OBJECT(engine), "rr-dialog");
+   GtkWidget *availability = g_object_get_data(G_OBJECT(engine), "rr-availability");
+   const char *selected = gtk_combo_box_get_active_id(engine);
+   const char *id = gtk_combo_box_get_active_id(source);
+   const gboolean installed = selected && rr_local_modem_worker_available(selected);
+   const gboolean strict = selected &&
+      (!strcmp(selected,"acars") || !strcmp(selected,"fmlink") ||
+       !strcmp(selected,"mt63") || !strcmp(selected,"pskr") || !strcmp(selected,"psk8"));
+   const gboolean compatible = id && strcmp(id,"unconnected") &&
+      routing_modem_source_compatible(selected,id);
+   if (GTK_IS_DIALOG(dialog))
+      gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT,
+          installed && (!strict || compatible));
+   if (GTK_IS_LABEL(availability)) {
+      const char *message = !installed ? "Decoder worker or optional upstream runtime unavailable"
+         : strict && !compatible ? "Select a compatible real PCM input (48 kHz for ACARS/FMlink; 16/44.1/48 kHz for MT63/PSK)"
+         : compatible ? "Ready to create an RX block with this source"
+         : "RX block will start disconnected; wire AUDIO IN to a compatible source.";
+      gtk_label_set_text(GTK_LABEL(availability), message);
+   }
+}
 static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    (void)unused;
    GtkWidget *mode = g_object_get_data(G_OBJECT(engine), "rr-mode");
@@ -6990,14 +7034,31 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    GtkWidget *dialog = g_object_get_data(G_OBJECT(engine), "rr-dialog");
    GtkWidget *availability = g_object_get_data(G_OBJECT(engine), "rr-availability");
    gboolean installed = selected && rr_local_modem_worker_available(selected);
-   if (GTK_IS_DIALOG(dialog)) {
-      gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, installed);
-   }
-   if (GTK_IS_LABEL(availability)) {
-      char *message = g_strdup_printf(installed ? "%s: native decoder installed — ready for RX testing" : "%s: worker not installed in this build",
-                                      selected ? selected : "No decoder selected");
-      gtk_label_set_text(GTK_LABEL(availability), message);
-      g_free(message);
+   (void)dialog;
+   (void)availability;
+   (void)installed;
+   GtkWidget *source = g_object_get_data(G_OBJECT(engine), "rr-source");
+   if (GTK_IS_COMBO_BOX_TEXT(source)) {
+      gchar *previous = g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(source)));
+      gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(source));
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(source),
+                                 "unconnected", "Disconnected — wire AUDIO IN later");
+      if (graph_snapshot) {
+         for (guint i=0;i<graph_snapshot->node_count;i++) {
+            const rr_ag_view_node_t *n=&graph_snapshot->nodes[i];
+            if (!routing_modem_source(n) ||
+                !routing_modem_source_compatible(selected,n->id)) continue;
+            unsigned rate = audio_modem_capture_source_rate(routing_real_source(n->id));
+            gchar *label = g_strdup_printf("%s%s%u%s", n->id,
+               rate ? " — " : "", rate, rate ? " Hz PCM" : "");
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(source), n->id,
+                                       rate ? label : n->id);
+            g_free(label);
+         }
+      }
+      if (!previous || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(source),previous))
+         gtk_combo_box_set_active(GTK_COMBO_BOX(source),0);
+      g_free(previous);
    }
    const routing_modem_preset_t *preset = routing_modem_preset(selected);
    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(mode));
@@ -7029,6 +7090,8 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
       }
       gtk_widget_set_tooltip_text(tx, can_tx ? "Off by default; TX requires wired audio, PTT and authorization" : "Receive-only decoder; TX cannot be enabled");
    }
+   if (GTK_IS_COMBO_BOX(source))
+      routing_modem_source_changed(GTK_COMBO_BOX(source),engine);
 }
 
 /* Saved/offline RX or TX faces still own their modem number. Never let
@@ -7090,39 +7153,8 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
       gtk_combo_box_set_active(GTK_COMBO_BOX(engine), 0);
    }
    GtkWidget *source = gtk_combo_box_text_new();
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(source), "unconnected", "Disconnected — connect later");
-
-   if (graph_snapshot) {
-      for (guint i = 0; i < graph_snapshot->node_count; i++) {
-         const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-
-         if (routing_modem_source(n)) {
-            const char *name = n->rig[0] ? n->rig : n->id;
-            char *display = NULL;
-
-            /* Show the stable local SDR/VFO ID and its catalog identity;
-             * the selected value remains the opaque PCM stream ID. */
-            if (g_str_has_prefix(n->id, "local.sdr.") && n->id[10] >= 'A' && n->id[10] <= 'Z' && !n->id[11]) {
-               rr_local_bridge_ui_state_t receiver = {0};
-
-               if (rrclient_local_bridge_ui_state_vfo(n->id[10], &receiver)) {
-                  if (receiver.receiver_name[0] && receiver.receiver_location[0]) {
-                     display = g_strdup_printf("%s — %s (%s)", n->id, receiver.receiver_name, receiver.receiver_location);
-                  } else if (receiver.receiver_name[0] || receiver.receiver_location[0]) {
-                     display = g_strdup_printf("%s — %s", n->id, receiver.receiver_name[0] ? receiver.receiver_name : receiver.receiver_location);
-                  }
-               }
-
-               if (!display) {
-                  display = g_strdup(n->id);
-               }
-            }
-            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(source), n->id, display ? display : name);
-            g_free(display);
-         }
-      }
-   }
-   gtk_combo_box_set_active(GTK_COMBO_BOX(source), 0);
+   g_object_set_data(G_OBJECT(engine), "rr-source", source);
+   g_signal_connect(source, "changed", G_CALLBACK(routing_modem_source_changed), engine);
    GtkWidget *mode = gtk_combo_box_text_new();
    GtkWidget *value = gtk_spin_button_new_with_range(0, 3500, 1);
    g_object_set_data(G_OBJECT(engine), "rr-mode", mode);
@@ -7135,7 +7167,7 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
    gtk_grid_attach(GTK_GRID(grid), availability, 0, 5, 2, 1);
    g_signal_connect(engine, "changed", G_CALLBACK(routing_modem_engine_changed), NULL);
    routing_modem_engine_changed(GTK_COMBO_BOX(engine), NULL);
-   GtkWidget *labels[] = {gtk_label_new("Modem"), gtk_label_new("RX source"), gtk_label_new("Mode / tones"), gtk_label_new("Audio Hz / bandwidth")};
+   GtkWidget *labels[] = {gtk_label_new("Decoder"), gtk_label_new("AUDIO IN (mono)"), gtk_label_new("Mode"), gtk_label_new("Audio center / bandwidth (Hz)"};
    GtkWidget *fields[] = {engine, source, mode, value};
 
    for (unsigned i = 0; i < 4; i++) {
