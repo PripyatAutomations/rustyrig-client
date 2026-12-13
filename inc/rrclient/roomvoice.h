@@ -22,5 +22,7 @@ bool rrclient_roomvoice_local_muted(void);
 /* Asserted only while this client is actively sending microphone audio to
  * a voice channel. Never means hardware rig PTT. */
 bool rrclient_roomvoice_talking(void);
+/* Recalculate voice capture permission after its graph input changes. */
+void rrclient_roomvoice_capture_routing_changed(void);
 void rrclient_roomvoice_set_local_mute(bool muted);
 #endif
