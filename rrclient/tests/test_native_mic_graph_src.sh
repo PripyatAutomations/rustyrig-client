@@ -15,6 +15,11 @@ grep -Fq 'if (!primary_capture_running) audio_mic_src16_release();' "$core"
 grep -Fq 'rr_pcm_resampler_new(rate, 16000)' "$core"
 grep -Fq 'rr_pcm_resampler_process(primary_mic_src16,' "$core"
 grep -Fq 'rrclient_mic_capture_native("local.src.dsp0.hq",' "$core"
+grep -Fq 'rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);' "$core"
+[ "$(grep -Fc 'rrclient_roomvoice_capture_rate(' "$core")" -eq 1 ] || {
+  echo 'FAIL: duplicate native HQ room voice capture tap' >&2
+  exit 1
+}
 grep -Fq 'rrclient_mic_capture("local.src.dsp0", mono,' "$core"
 grep -Fq 'const char *converter = "local.src.dsp0.resample16";' "$core"
 grep -Fq 'rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);' "$core"
