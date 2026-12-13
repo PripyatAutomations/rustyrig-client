@@ -15,6 +15,7 @@ int main(void) {
              ui->default_value <= ui->max_value);
       assert(rr_modem_ui_mode_supported(ui, rr_modem_ui_default_mode(ui)));
       assert(rr_modem_ui_default_value(ui) == ui->default_value);
+      assert(rr_modem_ui_value_allowed(ui, ui->default_value));
    }
    const rr_modem_ui_descriptor_t *olivia = rr_modem_ui_find("olivia");
    assert(olivia && rr_modem_ui_has_parameter(olivia));
@@ -22,6 +23,13 @@ int main(void) {
    assert(!strcmp(rr_modem_ui_default_mode(olivia), "8"));
    assert(!rr_modem_ui_mode_supported(olivia, "bogus"));
    assert(!strcmp(olivia->value_label, "Bandwidth (Hz)"));
+   assert(rr_modem_ui_has_value_choices(olivia));
+   assert(rr_modem_ui_value_allowed(olivia, 125));
+   assert(rr_modem_ui_value_allowed(olivia, 2000));
+   assert(!rr_modem_ui_value_allowed(olivia, 400));
+   const rr_modem_ui_descriptor_t *contestia = rr_modem_ui_find("contestia");
+   assert(contestia && rr_modem_ui_has_value_choices(contestia));
+   assert(!rr_modem_ui_value_allowed(contestia, 1800));
    const rr_modem_ui_descriptor_t *ft8 = rr_modem_ui_find("ft8");
    assert(ft8 && !rr_modem_ui_has_parameter(ft8));
    assert(!rr_modem_ui_has_mode_choice(ft8));
