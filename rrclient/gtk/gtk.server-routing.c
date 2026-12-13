@@ -9965,6 +9965,29 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *settings_popover = gtk_popover_new(settings);
    GtkWidget *settings_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
    gtk_container_set_border_width(GTK_CONTAINER(settings_body), 8);
+   char *place_saved = rrclient_database_setting_get(SERVER_AUTO_PLACE_KEY);
+   server_auto_place_enabled = !place_saved || g_ascii_strcasecmp(place_saved, "false");
+   g_free(place_saved);
+   GtkWidget *autoplace = gtk_check_button_new_with_label("Auto-place new sound devices");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), server_auto_place_enabled);
+   gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
+   g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
+   GtkWidget *live_apply = gtk_check_button_new_with_label("Live Apply changes (Undo/Redo supported)");
+   server_live_apply_toggle = live_apply;
+   gtk_widget_set_tooltip_text(live_apply,
+       "Opt-in: debounce graph edits then automatically apply a version-checked server revision. "
+       "May briefly reopen physical audio devices. Disabled on server rejection.");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(live_apply), audio_live_apply_enabled);
+   g_signal_connect(live_apply, "toggled", G_CALLBACK(server_live_apply_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body), live_apply, FALSE, FALSE, 0);
+   GtkWidget *wire_button = gtk_menu_button_new();
+   gtk_button_set_label(GTK_BUTTON(wire_button), "Wire Settings ▸");
+   gtk_widget_set_tooltip_text(wire_button, "Wire styles, shadows and cable highlighting");
+   GtkWidget *wire_popover = gtk_popover_new(wire_button);
+   GtkWidget *wire_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+   gtk_container_set_border_width(GTK_CONTAINER(wire_box), 7);
+   gtk_box_pack_start(GTK_BOX(settings_body), wire_button, FALSE, FALSE, 0);
    GtkWidget *visual_grid=rrui_gtk_patch_grid_preferences(
       server_grid_visible_read,server_grid_size_read,
       server_grid_visible_write,server_grid_size_write,NULL);
@@ -10011,22 +10034,7 @@ GtkWidget *gtk_server_routing_page(void) {
       g_signal_connect(widgets[i], i ? "value-changed" : "toggled",
                        G_CALLBACK(server_docking_changed), NULL);
    }
-   char *place_saved = rrclient_database_setting_get(SERVER_AUTO_PLACE_KEY);
-   server_auto_place_enabled = !place_saved || g_ascii_strcasecmp(place_saved, "false");
-   g_free(place_saved);
-   GtkWidget *autoplace = gtk_check_button_new_with_label("Auto-place new sound devices");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), server_auto_place_enabled);
-   gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
-   g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
-   GtkWidget *live_apply = gtk_check_button_new_with_label("Live Apply changes (Undo/Redo supported)");
-   server_live_apply_toggle = live_apply;
-   gtk_widget_set_tooltip_text(live_apply,
-       "Opt-in: debounce graph edits then automatically apply a version-checked server revision. "
-       "May briefly reopen physical audio devices. Disabled on server rejection.");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(live_apply), audio_live_apply_enabled);
-   g_signal_connect(live_apply, "toggled", G_CALLBACK(server_live_apply_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), live_apply, FALSE, FALSE, 0);
+
    server_auto_highlight_enabled = rr_gtk_routing_auto_highlight_get();
    GtkWidget *auto_highlight = gtk_check_button_new_with_label("Highlight cables of selected block");
    server_auto_highlight_check = auto_highlight;
@@ -10035,7 +10043,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(auto_highlight, "Uses the global client preference; only a single selection is "
                                                "highlighted automatically. Groups use Wires > Highlight.");
    server_auto_highlight_handler = g_signal_connect(auto_highlight, "toggled", G_CALLBACK(server_auto_highlight_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), auto_highlight, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(wire_box), auto_highlight, FALSE, FALSE, 0);
    /* Restore the slider before connecting its change signal: one subscribe
     * message on tab-open, one unsubscribe on tab-close, no client polling. */
    char *status_saved = rrclient_database_setting_get(SERVER_STATUS_HZ_KEY);
@@ -10079,10 +10087,10 @@ GtkWidget *gtk_server_routing_page(void) {
    rr_gtk_routing_shadows_get(&block_shadow_size, &block_shadow_offset,
                                &wire_shadow_size, &wire_shadow_offset);
    rrui_gtk_patch_wire_settings_t wire_controls = rrui_gtk_patch_wire_settings(
-      settings_body, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
+      wire_box, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
       block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
       rr_gtk_routing_shadows_enabled_get());
-   rr_gtk_routing_wire_style_controls(settings_body);
+   rr_gtk_routing_wire_style_controls(wire_box);
    audio_shadows_enabled = wire_controls.shadows_enabled;
    g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&audio_shadows_enabled);
    g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(audio_shadows_enabled_toggled), NULL);
@@ -10098,6 +10106,9 @@ GtkWidget *gtk_server_routing_page(void) {
       g_object_add_weak_pointer(G_OBJECT(shadow_inputs[i]), (gpointer *)&audio_shadow_spins[i]);
       g_signal_connect(shadow_inputs[i], "value-changed", G_CALLBACK(audio_shadows_changed), NULL);
    }
+   gtk_container_add(GTK_CONTAINER(wire_popover), wire_box);
+   gtk_widget_show_all(wire_box);
+   gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
    gtk_container_add(GTK_CONTAINER(settings_popover), settings_body);
    gtk_widget_show_all(settings_body);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(settings), settings_popover);
