@@ -3,10 +3,10 @@
 from pathlib import Path
 import re
 
-routing = Path("rrclient/gtk/gtk.audio-routing.c").read_text()
+routing = Path("inc/rrclient/modem.ui.h").read_text()
 source = Path("rrclient/local.modem.c").read_text()
 for engine in ("domino", "thor", "throb"):
-    match = re.search(r'\{"' + engine + r'", "([^"]+)", 1500\}', routing)
+    match = re.search(r'\{"' + engine + r'", "[^"]+", "([^"]+)", 1500,', routing)
     assert match, f"{engine}: missing presets"
     presets = set(match.group(1).split("|"))
     start = source.index(f'}} else if (!strcmp(engine, "{engine}"))')
