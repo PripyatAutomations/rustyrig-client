@@ -1978,6 +1978,17 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       }
       rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
       rr_audio_graph_set_route(graph, id, u->info.route);
+      for (unsigned k = 0; k < 2; k++) {
+         if (!u->input_src[k] || !u->input_src_rate[k]) continue;
+         char converter[64];
+         g_snprintf(converter, sizeof(converter), "auto.resample.utility%u.%c",
+                    slot, k ? 'B' : 'A');
+         if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR) &&
+             rr_audio_graph_set_pcm_rates(graph, converter,
+                                          u->input_src_rate[k], u->info.rate_hz)) {
+            rr_audio_graph_set_health(graph, converter, RR_AG_HEALTHY);
+         }
+      }
    }
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       utility_t *u = &utilities[slot - 1];
@@ -2014,11 +2025,25 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          }
          rr_audio_graph_add_port_link(graph, source, id, RR_AG_NORMAL, channel, u->mix_masks[j]);
       }
-      if (u->info.source_a[0]) {
-         rr_audio_graph_add_port_link(graph, u->info.source_a, id, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
-      }
-      if (u->info.source_b[0]) {
-         rr_audio_graph_add_port_link(graph, u->info.source_b, id, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_RIGHT);
+      for (unsigned input = 0; input < 2; input++) {
+         const char *source = input ? u->info.source_b : u->info.source_a;
+         if (!source[0]) continue;
+         const unsigned destination_pin = input ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+         if (!u->input_src[input]) {
+            rr_audio_graph_add_port_link(graph, source, id, RR_AG_NORMAL,
+                                         RR_AG_CHANNEL_LEFT, destination_pin);
+            continue;
+         }
+         /* This converter really exists in the receiving inline FX worker.
+          * It belongs to the input boundary, never to an editable effect
+          * block; hiding it collapses only the visual through-wire. */
+         char converter[64];
+         g_snprintf(converter, sizeof(converter), "auto.resample.utility%u.%c",
+                    slot, input ? 'B' : 'A');
+         if (rr_audio_graph_add_port_link(graph, source, converter, RR_AG_NORMAL,
+                                          RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT))
+            rr_audio_graph_add_port_link(graph, converter, id, RR_AG_NORMAL,
+                                         RR_AG_CHANNEL_LEFT, destination_pin);
       }
       if (rr_audio_utility_filter(u->info.kind)) {
          for (unsigned k = 0; k < 2; k++) {
