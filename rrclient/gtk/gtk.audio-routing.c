@@ -6166,6 +6166,19 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                .runtime_led = graph_missing_since[i] != 0 || n->health == RR_AG_FAILED ? 3
                                             : n->health == RR_AG_STARTING ? 2
                                             : n->health == RR_AG_STOPPED ? 4 : 1,
+                               /* Green only for observed healthy PCM; red for actual
+                                * failure or excessive queue latency. A source
+                                * prematurely reduced to 16k and queued/drop
+                                * stress merit a yellow performance warning. */
+                               .health_icon = graph_missing_since[i] || n->health == RR_AG_STOPPED ? 4
+                                            : n->health == RR_AG_FAILED || n->queued_ms >= 250 ? 3
+                                            : n->health == RR_AG_STARTING ||
+                                              n->dropped_frames || n->starvation_events ||
+                                              n->queued_ms >= 100 ||
+                                              (n->resampling && n->rate_hz > 16000 &&
+                                               n->downstream_rate_hz && n->downstream_rate_hz <= 16000 &&
+                                               !g_str_has_prefix(n->id, "auto.resample.modem")) ? 2
+                                            : n->health == RR_AG_HEALTHY ? 1 : 0,
                                .selected = routing_graph_is_selected(n->id) || !g_strcmp0(graph_focus_id, n->id),
                                .bypass_pins = FALSE,
                                .stereo_pins = n->channels == 2 || (source && !n->read_only && !g_str_has_prefix(n->id, "src.client.")),
