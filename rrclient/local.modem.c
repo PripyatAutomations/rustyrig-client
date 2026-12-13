@@ -1193,6 +1193,7 @@ size_t rr_local_modem_routes(rr_local_modem_route_t *routes, size_t capacity) {
          continue;
       }
       routes[count].slot = i + 1;
+      routes[count].input_rate_hz = d->input_rate_hz;
       routes[count].tx_enabled = d->tx_enabled;
       g_strlcpy(routes[count].source, d->source, sizeof(routes[count].source));
       g_strlcpy(routes[count].engine, d->engine, sizeof(routes[count].engine));
