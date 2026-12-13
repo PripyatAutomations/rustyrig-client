@@ -926,6 +926,22 @@ static void local_packet_rx(void *user,uint8_t port,const uint8_t *bytes,size_t 
    memcpy(packet.bytes,bytes,n);
    event_emit_message(&(rr_event_message_t){.name=RR_LOCAL_MODEM_PACKET_RX,
       .payload=&packet,.length=sizeof(packet)});
+   /* The ttyMODEM application port receives only complete validated KISS
+    * DATA frames, never malformed input or modem-management commands. */
+   uint8_t wire[2*RR_KISS_GENERIC_MAX_FRAME+3];
+   size_t wire_len=rr_kiss_encode((uint8_t)(port<<4),bytes,n,wire,sizeof(wire));
+   for (size_t pos=0;pos<wire_len;) {
+      size_t chunk=MIN(wire_len-pos,256u);
+      rr_local_modem_stream_rx_t rx={.slot=ctx->slot,.length=(unsigned)chunk};
+      memcpy(rx.bytes,wire+pos,chunk);
+      event_emit_message(&(rr_event_message_t){.name=RR_LOCAL_MODEM_STREAM_RX,
+         .payload=&rx,.length=sizeof(rx)});
+      rr_sercom_serial_bytes_t output={.modem=ctx->slot,.length=(unsigned)chunk};
+      memcpy(output.bytes,wire+pos,chunk);
+      event_emit_message(&(rr_event_message_t){.name=RR_SERCOM_SERIAL_MODEM_OUTPUT,
+         .payload=&output,.length=sizeof(output)});
+      pos+=chunk;
+   }
 }
 static guint64 modem_reported_drops[RR_LOCAL_MODEM_MAX];
 static gboolean poll_decoders(gpointer unused) {
@@ -966,7 +982,7 @@ static gboolean poll_decoders(gpointer unused) {
                aprs_kiss_context_t context = {.decoder = d, .slot = i + 1};
                rr_aprs_kiss_feed(&d->kiss, (const uint8_t *)bytes, (size_t)n, local_aprs_kiss_frame, &context);
             }
-            if (!strcmp(d->engine, "psk") || binary_kiss) {
+            if (!strcmp(d->engine, "psk") || (binary_kiss && !packet_mode)) {
                rr_local_modem_stream_rx_t rx = {.slot = i + 1, .length = (unsigned)n};
                memcpy(rx.bytes, bytes, (size_t)n);
                rr_event_message_t msg = {.name = RR_LOCAL_MODEM_STREAM_RX, .payload = &rx, .length = sizeof(rx)};
