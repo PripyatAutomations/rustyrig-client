@@ -54,6 +54,7 @@ static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #define MODEM_SERIAL_WRITE_FD(worker) ((worker).serial_fd)
 #endif
 #include <rrclient/audio.h>
+#include <librustyrig/audio.engine.h>
 #include <rrclient/objects.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sdr.local.h>
@@ -85,6 +86,8 @@ typedef struct {
    char source[64], engine[16], option[24];
    char tx_target[64], ptt_target[64];
    unsigned value, input_rate_hz;
+   rr_pcm_resampler_t *rx_resampler;
+   unsigned rx_resampler_source_rate;
    guint64 drops, received;
    char text[RR_LOCAL_MODEM_TEXT];
    size_t text_len;
@@ -231,6 +234,9 @@ static void stop_one(unsigned index) {
    modem_cancel_waveform(d);
    modem_release_ptt(index);
    g_mutex_lock(&decoder_lock);
+   rr_pcm_resampler_free(d->rx_resampler);
+   d->rx_resampler = NULL;
+   d->rx_resampler_source_rate = 0;
    d->line_len = 0;
 
    if (d->active) {
@@ -1207,20 +1213,55 @@ size_t rr_local_modem_routes(rr_local_modem_route_t *routes, size_t capacity) {
    return count;
 }
 
+/* The modem worker contract is mono S16. Convert at its input boundary
+ * only when its PCM clock differs from the received stream clock. Reuse the
+ * shared bandlimited FIR kernel; per-modem history maintains continuity. */
 void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t frames, unsigned rate_hz) {
    if (!source || !pcm || !frames || frames > 2048 || !g_mutex_trylock(&decoder_lock)) {
       return;
    }
    for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++) {
       decoder_t *d = &decoders[i];
-      if (!d->active || d->worker.rx_pcm_fd < 0 || strcmp(d->source, source) || d->input_rate_hz != rate_hz) {
+      if (!d->active || d->worker.rx_pcm_fd < 0 || strcmp(d->source, source))
+         continue;
+      if (d->input_rate_hz == rate_hz) {
+         const size_t bytes = frames * sizeof(*pcm);
+         if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes) != (ssize_t)bytes)
+            d->drops++;
          continue;
       }
-      const size_t bytes = frames * sizeof(*pcm);
-      ssize_t n = modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes);
-      if (n != (ssize_t)bytes) {
+      /* Avoid accidentally advertising unsupported native-rate conversion.
+       * The initial bridge handles 44.1/48 kHz sources into legacy 16k RX
+       * workers. Other rate-domain connections require graph negotiation. */
+      if (d->input_rate_hz != 16000 || (rate_hz != 44100 && rate_hz != 48000)) {
          d->drops++;
+         continue;
       }
+      if (!d->rx_resampler || d->rx_resampler_source_rate != rate_hz) {
+         rr_pcm_resampler_free(d->rx_resampler);
+         d->rx_resampler = rr_pcm_resampler_new(rate_hz, 16000);
+         d->rx_resampler_source_rate = d->rx_resampler ? rate_hz : 0;
+      }
+      if (!d->rx_resampler) {
+         d->drops++;
+         continue;
+      }
+      /* The shared converter accepts stereo S16; duplicate the mono tap
+       * and take the left converted lane. No channel mixing is introduced. */
+      int16_t input[2048 * 2], output[2048 * 2];
+      for (size_t k = 0; k < frames; k++)
+         input[2 * k] = input[2 * k + 1] = pcm[k];
+      size_t converted = 0;
+      if (!rr_pcm_resampler_process(d->rx_resampler, input, frames, output, 2048, &converted)) {
+         d->drops++;
+         continue;
+      }
+      int16_t mono[2048];
+      for (size_t k = 0; k < converted; k++)
+         mono[k] = output[2 * k];
+      const size_t bytes = converted * sizeof(int16_t);
+      if (bytes && modem_worker_write_nowait(d, d->worker.rx_pcm_fd, mono, bytes) != (ssize_t)bytes)
+         d->drops++;
    }
    g_mutex_unlock(&decoder_lock);
 }
@@ -1983,6 +2024,11 @@ static void request_received(const rr_event_message_t *message, void *unused) {
          } else {
             g_mutex_lock(&decoder_lock);
             if (d->active) {
+               if (strcmp(d->source, req->source)) {
+                  rr_pcm_resampler_free(d->rx_resampler);
+                  d->rx_resampler = NULL;
+                  d->rx_resampler_source_rate = 0;
+               }
                g_strlcpy(d->source, req->source, sizeof(d->source));
                g_snprintf(last_status, sizeof(last_status), "Decoder %u RX routed to %s", req->slot, req->source);
             }
