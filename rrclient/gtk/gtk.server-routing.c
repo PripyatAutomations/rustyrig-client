@@ -752,6 +752,9 @@ static gboolean audio_edge_scroll_enabled = TRUE;
 static rrui_patch_view_t audio_patch_view;
 static rrui_patch_drag_t audio_patch_drag;
 static rrui_patch_group_t *audio_group_controller;
+/* A title click selects the rig as a unit; the next block-body click must
+ * break that implicit group selection without changing explicit multi-select. */
+static gboolean audio_rig_title_selection;
 static void server_audio_motion_clear(void);
 /* GTK adjustments are viewport adapters; RustyUI owns gesture math. */
 static void audio_patch_read_view(void) {
@@ -7128,6 +7131,7 @@ static void audio_end_block_gesture(gboolean deselect) {
    g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
    if (deselect) {
       memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+      audio_rig_title_selection = FALSE;
    }
    if (active) {
       srvgpio_flush_positions();
@@ -7299,13 +7303,39 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          }
          if (!(event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)))
             memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+         guint anchor=v.count;
          for (guint i=0;i<v.count && i<G_N_ELEMENTS(audio_selected_nodes);i++)
-            if (rig_visual_owner(&v,i)==group_part && !v.nodes[i].hidden)
+            if (rig_visual_owner(&v,i)==group_part && !v.nodes[i].hidden) {
                audio_selected_nodes[i]=TRUE;
+               if (anchor==v.count) anchor=i;
+            }
+         audio_rig_title_selection = TRUE;
+         /* The title itself is the group drag handle. The normal motion
+          * controller can now translate every selected node together. */
+         if (audio_editable && !(event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) &&
+             anchor<v.count && audio_scroller) {
+            double width=0., height=0.;
+            for (guint i=0;i<v.count;i++) {
+               width=MAX(width,v.nodes[i].x+RR_GTK_GRAPH_NODE_W);
+               height=MAX(height,v.nodes[i].y+RR_GTK_GRAPH_NODE_H);
+            }
+            GtkAdjustment *h=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            GtkAdjustment *vs=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            audio_drag_limit_x=rrui_patch_drag_max(width,gtk_adjustment_get_page_size(h),audio_zoom,RR_GTK_GRAPH_NODE_W,220.);
+            audio_drag_limit_y=rrui_patch_drag_max(height,gtk_adjustment_get_page_size(vs),audio_zoom,RR_GTK_GRAPH_NODE_H,220.);
+            audio_drag_node=(gint)anchor;
+            audio_drag_offset_x=x-v.nodes[anchor].x;
+            audio_drag_offset_y=y-v.nodes[anchor].y;
+            audio_drag_x=x;
+            audio_drag_y=y;
+            audio_drag_bounded=TRUE;
+            audio_size_canvas();
+         }
          server_audio_view_clear(&v);
          gtk_widget_queue_draw(audio_canvas);
          return TRUE;
       }
+      audio_rig_title_selection = FALSE;
       if (event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS) {
          server_audio_view_clear(&v);
          audio_add_canvas_menu(event);
@@ -7333,6 +7363,14 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          return TRUE;
       }
       return FALSE;
+   }
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS && !hit.on_port) {
+      /* A selected rig's child is movable on its own. Only an explicit
+       * Ctrl/Shift selection keeps other members active for a body drag. */
+      if (audio_rig_title_selection &&
+          !(event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)))
+         memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+      audio_rig_title_selection=FALSE;
    }
    if (audio_document && hit.node >= audio_trunk_base() &&
        hit.node < audio_trunk_base() + audio_document->trunk_count*2u) {
@@ -7699,7 +7737,14 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
          }
          audio_group_controller = rrui_patch_group_begin(initial, count, index,
              old_x + audio_drag_offset_x, old_y + audio_drag_offset_y);
-         if (audio_group_controller && audio_dock_enabled) {
+         guint selected_count=0;
+         for (guint n=0;n<count;n++)
+            if (audio_selected_nodes[n]) selected_count++;
+         /* Magnetic owner coupling must not turn a single rig child into
+          * a whole-rig move. Unowned blocks can still dock on arrival,
+          * and multi-selected/title-selected groups keep docking. */
+         if (audio_group_controller && audio_dock_enabled &&
+             (selected_count>1 || !rig_visual_owner(graph,index))) {
             uint32_t *owners = g_new0(uint32_t, count);
             for (guint n = 0; n < count; n++) {
                owners[n] = rig_visual_owner(graph, n);
