@@ -23,6 +23,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libglib2.0-dev
       - name: Native soundboard PCM regression
         run: bash rrclient/tests/test_soundboard_mix.sh
+      - name: Validate modem inventory and RX-only packet candidates
+        run: bash rrclient/tests/test_modem_registry_manifest.sh
       - name: RustyScript shipped examples and lifecycle
         run: |
           set -euxo pipefail
