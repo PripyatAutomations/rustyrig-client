@@ -24,6 +24,8 @@ grep -Fq 'void rrclient_private_call_capture(const void *pcm, size_t length)' "$
 grep -Fq 'static void rrclient_mic_capture(const char *name,' "$core"
 grep -Fq 'static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {' "$core"
 grep -Fq 'audio_mic_tx_deliver(pcm, frames);' "$core"
+grep -Fq 'rr_audio_engine_stream_status(tx_engine, "local.src.dsp0", &live)' "$core"
+grep -Fq '!mic_route_mask(live.route)' "$core"
 grep -Fq 'if (audio_chat_capture_source_connected(16000))' "$core"
 grep -Fq 'audio_pcm_publish_subscribers("local.src.dsp0", samples, len / sizeof(int16_t), &format);' "$core"
 if grep -Fq 'rrclient_dcc_capture(' "$core"; then
