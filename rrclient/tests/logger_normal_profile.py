@@ -1,36 +1,49 @@
 #!/usr/bin/env python3
-"""Logger Settings: Normal stays useful without routine profiling chatter."""
+"""Logger Settings and startup use the same Normal profile rules."""
 from pathlib import Path
 import re
 
-source = (Path(__file__).resolve().parents[1] / "gtk/gtk.logview.c").read_text()
+root = Path(__file__).resolve().parents[2]
+ui = (root / "rrclient/gtk/gtk.logview.c").read_text()
+core = (root / "rrclient/config.layers.c").read_text()
+main = (root / "rrclient/main.c").read_text()
+defaults = (root / "rrclient/defconfig.c").read_text()
+header = (root / "inc/rrclient/log.presets.h").read_text()
+config = (root / "config/rrclient.cfg").read_text()
 
-def preset(name):
-    match = re.search(r'\{"' + re.escape(name) + r'",\s*"([^"]+)"', source)
-    assert match, f"Missing Logger Settings profile {name}"
-    return dict(rule.split(":", 1) for rule in match.group(1).split(","))
+match = re.search(r'#define RRCLIENT_LOG_NORMAL_RULES "([^"]+)"', header)
+assert match, "Missing single source of truth for Normal"
+normal_expr = match.group(1)
+normal = dict(rule.split(":", 1) for rule in normal_expr.split(","))
+assert normal == {"*": "info", "profiling.*": "warn", "profile.*": "warn"}
 
-normal = preset("Normal")
-assert normal["*"] == "info"
-assert normal["profiling.*"] == "warn"
-assert normal["profile.*"] == "warn"
+# The profiling recipe intentionally opts back in (it spans C string lines).
+assert '"Profiling / performance"' in ui
+assert 'profiling.*:debug,profile.*:debug' in ui
 
-verbose = preset("Profiling / performance")
-assert verbose["profiling.*"] == "debug"
-assert verbose["profile.*"] == "debug"
-
-# Logger pattern matching chooses the longest matching subsystem filter.
 def threshold(rules, subsystem):
     matches = []
     for pattern, level in rules.items():
-        if pattern == "*" or subsystem == pattern.removesuffix(".*") or (
-            pattern.endswith(".*") and subsystem.startswith(pattern[:-1])
-        ) or pattern == subsystem:
+        if (pattern == "*" or subsystem == pattern
+                or (pattern.endswith(".*") and
+                    (subsystem == pattern[:-2] or subsystem.startswith(pattern[:-1])))):
             matches.append((len(pattern), level))
     return max(matches)[1]
 
 for subsystem in ("profiling.audio", "profiling.gtk", "profile.media.rtp", "profile"):
     assert threshold(normal, subsystem) == "warn"
 assert threshold(normal, "audio.engine") == "info"
-assert threshold(verbose, "profiling.audio") == "debug"
-print("PASS: Normal suppresses profiling INFO while profiling profile opts back in")
+
+assert '{"Normal", RRCLIENT_LOG_NORMAL_RULES}' in ui
+assert 'RRCLIENT_LOG_NORMAL_PROFILE_KEY' in ui
+assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in ui
+assert 'const gboolean normal = !g_ascii_strcasecmp(name, "Normal");' in ui
+assert '{"log.level", RRCLIENT_LOG_NORMAL_RULES,' in defaults
+assert re.search(r'^log\.level=' + re.escape(normal_expr) + r'$', config, re.M)
+assert 'rrclient_config_apply_startup_normal_profile();' in main
+assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in core
+assert 'dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);' in core
+assert 'ignore_db_config ? NULL :' in core
+assert 'file_log_level_value' in core
+
+print("PASS: one Normal profile, saved startup override, explicit file/DB recovery")
