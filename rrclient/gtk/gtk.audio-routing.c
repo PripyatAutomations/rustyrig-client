@@ -6170,6 +6170,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       routing_flows_draw(cr,g);
    }
    rr_gtk_graph_node_t nodes[RR_AUDIO_GRAPH_MAX_NODES] = {{0}};
+   char block_user_labels[RR_AUDIO_GRAPH_MAX_NODES][RRS_PATCH_TRUNK_LABEL_MAX] = {{0}};
    rr_gtk_graph_edge_t edges[RR_AUDIO_GRAPH_MAX_LINKS * 2 + RR_AUDIO_GRAPH_MAX_TYPED_WIRES] = {{0}};
    char format_details[RR_AUDIO_GRAPH_MAX_NODES][96] = {{0}};
    char lv2_subtitles[RR_AUDIO_GRAPH_MAX_NODES][52] = {{0}};
@@ -6225,10 +6226,19 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0]) {
          routing_lv2_short_name(n->rig, lv2_subtitles[i], sizeof(lv2_subtitles[i]));
       }
+      /* Label text is a view-only annotation; never replace the stable ID
+       * used by wiring, scripts or graph history. */
+      char *block_label_key = g_strdup_printf("audio.graph.block-label.%s", n->id);
+      char *block_label_saved = rrclient_database_setting_get(block_label_key);
+      g_strlcpy(block_user_labels[i], block_label_saved ? block_label_saved : "",
+                sizeof(block_user_labels[i]));
+      g_free(block_label_saved);
+      g_free(block_label_key);
       nodes[i] =
          (rr_gtk_graph_node_t){.x = routing_node_x(n),
                                .y = routing_node_y(n),
                                /* The stable routing path is the bold headline. Receiver/device description occupies the regular-weight line beneath it. */
+                               .label_tape = block_user_labels[i][0] ? block_user_labels[i] : NULL,
                                .title = local_dsp_titles[i][0] ? local_dsp_titles[i]
                                         : g_str_has_prefix(n->id, "proc.utility.") && n->rig[0] ? n->rig : n->id,
                                .hidden = !routing_pcm_node_visible(n),
@@ -10382,6 +10392,20 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
       gtk_label_set_xalign(GTK_LABEL(status), 0.);
       gtk_grid_attach(GTK_GRID(grid), status, 0, row++, 2, 1);
    }
+   /* Shared label-maker tape is editable for AF Waterfall and all other
+    * local graph blocks, including inactive endpoints. */
+   char *label_key = g_strdup_printf("audio.graph.block-label.%s", id);
+   char *label_saved = rrclient_database_setting_get(label_key);
+   GtkWidget *custom_label_caption = gtk_label_new("Block label");
+   gtk_label_set_xalign(GTK_LABEL(custom_label_caption), 0.);
+   GtkWidget *custom_label = gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(custom_label), RRS_PATCH_TRUNK_LABEL_MAX - 1);
+   gtk_entry_set_text(GTK_ENTRY(custom_label), label_saved ? label_saved : "");
+   gtk_widget_set_tooltip_text(custom_label,
+       "Label-maker tape shown below block sockets; does not rename its pins or script ID.");
+   gtk_grid_attach(GTK_GRID(grid), custom_label_caption, 0, row, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), custom_label, 1, row++, 1, 1);
+   g_free(label_saved);
    if (utility) {
       GtkWidget *section = gtk_label_new(NULL);
       gtk_label_set_markup(GTK_LABEL(section),
@@ -10435,9 +10459,18 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
          gtk_grid_attach(GTK_GRID(grid), hint, 0, row++, 2, 1);
       }
    }
-   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY), utility && count > 0);
+   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY), TRUE);
    gtk_widget_show_all(dialog);
    const gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+   if (response == GTK_RESPONSE_APPLY) {
+      const char *new_label = gtk_entry_get_text(GTK_ENTRY(custom_label));
+      if (new_label && strlen(new_label) < RRS_PATCH_TRUNK_LABEL_MAX &&
+          !strchr(new_label, '\n') && !strchr(new_label, '\r')) {
+         rrclient_database_setting_set(label_key, new_label);
+         graph_canvas_update_size();
+      }
+   }
+   g_free(label_key);
    if (response == GTK_RESPONSE_APPLY && utility) {
       for (size_t i = 0; i < count && i < G_N_ELEMENTS(inputs); i++) {
          const rr_audio_utility_property_t *p = &props[i];
