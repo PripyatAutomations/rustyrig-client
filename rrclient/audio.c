@@ -1553,9 +1553,8 @@ void audio_soundboard_feed(const char *id, const int16_t *pcm, size_t frames) {
       g_snprintf(key, sizeof(key), "%s.hq", id);
       rr_audio_engine_push_pcm(hq_engine, key, pcm, frames);
    }
-   rr_local_modem_feed(id, pcm, frames);
 }
-
+ 
 void audio_soundboard_unregister(const char *id) {
    if (!id) {
       return;
@@ -1646,7 +1645,38 @@ static void audio_secondary_feed(const char *id, const void *interleaved, size_t
    g_ptr_array_free(destinations, TRUE);
 }
 
-/* Deliver source-native PCM to all independent speaker mixers. */
+/* Publish source-native PCM to explicitly subscribed graph consumers.
+ * The producer does not know individual modem/LV2/VRIG/utility destinations.
+ * Every subscriber resolves its own saved input connection; unpatched
+ * destinations receive no PCM. This is the only per-source consumer fanout
+ * for radio, soundcard, soundboard, and HQ capture ingress.
+ *
+ * Physical TX/PTT is deliberately NOT handled here: its authorization and
+ * mixer route are independent control paths. */
+static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
+                                          size_t frames, const rr_pcm_stream_format_t *format) {
+   if (!id || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
+       audio_source_graph_muted(id))
+      return;
+   GPtrArray *destinations = g_ptr_array_new();
+   rr_audio_utility_feed_format_collect(id, pcm, frames, format, destinations);
+   audio_secondary_collect(id, pcm, frames, format, destinations);
+   rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
+                                   destinations->len, id, pcm, frames);
+   g_ptr_array_free(destinations, TRUE);
+   rr_vrig_rx_feed(id, pcm, frames, format);
+   if (format->channels != 1 || format->format != RR_PCM_S16LE)
+      return;
+   const int16_t *samples = pcm;
+   for (size_t offset = 0; offset < frames; offset += 2048u) {
+      size_t count = MIN(frames - offset, (size_t)2048u);
+      rr_local_modem_feed_rate(id, samples + offset, count, format->sample_rate_hz);
+      audio_lv2_feed_format(id, samples + offset, count * sizeof(*samples),
+                            format->sample_rate_hz);
+   }
+}
+
+/* Deliver source-native PCM through the live mixer/consumer subscriptions. */
 static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleaved, size_t frames) {
    if (audio_source_graph_muted(id)) return true;
    /* Each producer emits source-native PCM. Utility and secondary
@@ -1668,49 +1698,13 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
       return true;
    }
    rr_pcm_stream_format_t source_format = {0};
-   if (id && interleaved && frames && source_engine && rr_audio_engine_stream_format(source_engine, id, &source_format)) {
-      /* Collect every downstream utility and secondary speaker mixer
-       * before conversion. This makes one source event one conversion per
-       * destination clock, even across the two consumer families. */
-      GPtrArray *destinations = g_ptr_array_new();
-      rr_audio_utility_feed_format_collect(id, interleaved, frames, &source_format, destinations);
-      audio_secondary_collect(id, interleaved, frames, &source_format, destinations);
-      /* The selected-rig alias is another explicit graph output name,
-       * not a second decode or a callback-owned consumer path. */
-      if (audio_is_active_rig_source(id)) {
-         rr_audio_utility_feed_format_collect("rig.src", interleaved, frames, &source_format, destinations);
-         audio_secondary_collect("rig.src", interleaved, frames, &source_format, destinations);
-      }
-      rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
-                                      destinations->len, id, interleaved, frames);
-      g_ptr_array_free(destinations, TRUE);
-   }
-   rr_pcm_stream_format_t fmt;
-   if (id && interleaved && frames && rr_audio_engine_stream_format(audio_stream_engine(id), id, &fmt)) {
-      rr_vrig_rx_feed(id, interleaved, frames, &fmt);
-   }
-
-   if (id && interleaved && frames && audio_stream_engine(id) && rr_audio_engine_stream_format(audio_stream_engine(id), id, &fmt) &&
-       fmt.channels == 1 && fmt.format == RR_PCM_S16LE &&
-       (fmt.sample_rate_hz == 16000 || fmt.sample_rate_hz == 44100 || fmt.sample_rate_hz == 48000)) {
-      /* The modem path can consume native 44.1/48k PCM or convert it at
-       * the worker boundary; chunk large packets without discarding PCM. */
-      const int16_t *mono = interleaved;
-      for (size_t offset = 0; offset < frames; ) {
-         const size_t chunk = MIN((size_t)2048, frames - offset);
-         rr_local_modem_feed_rate(id, mono + offset, chunk, fmt.sample_rate_hz);
-         offset += chunk;
-      }
-
-      /* An LV2 worker advertises its actual clock. Feed native-rate
-       * samples without slipping a hidden HQ -> 16k -> HQ conversion into
-       * an otherwise entirely high-rate signal path. */
-      const int16_t *source_samples = interleaved;
-      for (size_t offset = 0; offset < frames; offset += 2048) {
-         const size_t chunk = MIN(frames - offset, (size_t)2048);
-         audio_lv2_feed_format(id, source_samples + offset, chunk * sizeof(int16_t),
-                               fmt.sample_rate_hz);
-      }
+   if (id && interleaved && frames && source_engine &&
+       rr_audio_engine_stream_format(source_engine, id, &source_format)) {
+      audio_pcm_publish_subscribers(id, interleaved, frames, &source_format);
+      /* rig.src is an alias of the selected source, not a second speaker
+       * feed. Dispatch with its own subscriber key, never the original ID. */
+      if (audio_is_active_rig_source(id))
+         audio_pcm_publish_subscribers("rig.src", interleaved, frames, &source_format);
    }
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
    if (!engine)
@@ -2495,10 +2489,8 @@ static void client_mic_pcm(const char *name, const void *samples, size_t len, vo
    (void)user_data;
    if (audio_source_graph_muted("local.src.dsp0")) return;
    if (samples && len && !(len & 1)) {
-      rr_audio_utility_feed("local.src.dsp0", samples, len / sizeof(int16_t));
-   }
-   if (samples && len && !(len & 1)) {
-      rr_local_modem_feed("local.src.dsp0", samples, len / sizeof(int16_t));
+      const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
+      audio_pcm_publish_subscribers("local.src.dsp0", samples, len / sizeof(int16_t), &format);
    }
    rrclient_dcc_capture(samples, len);
    if (audio_chat_capture_source_connected(16000))
@@ -2506,10 +2498,6 @@ static void client_mic_pcm(const char *name, const void *samples, size_t len, vo
    /* Capture is already 16 kHz mono S16 here. Feed LV2 before TX gating so
     * monitoring/processing is not conditional on PTT. The normal microphone
     * TX path remains unchanged until a processed-TX output is explicitly wired. */
-   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-   rr_vrig_rx_feed("local.src.dsp0", samples, len / sizeof(int16_t), &format);
-   audio_lv2_feed("local.src.dsp0", samples, len);
-
    /* A modem owns the encoder while its waveform is being transmitted. Do not mix live microphone speech into digital-mode samples. */
    if (rr_local_modem_tx_in_progress()) {
       return;
@@ -2892,11 +2880,8 @@ static void audio_extra_capture_pcm(const char *name, const void *samples, size_
    if (!ep || !samples || !length || (length & 1)) {
       return;
    }
-   rr_audio_utility_feed(ep->id, samples, length / sizeof(int16_t));
-   rr_local_modem_feed(ep->id, samples, length / sizeof(int16_t));
    const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-   rr_vrig_rx_feed(ep->id, samples, length / sizeof(int16_t), &format);
-   audio_lv2_feed(ep->id, samples, length);
+   audio_pcm_publish_subscribers(ep->id, samples, length / sizeof(int16_t), &format);
    if (!g_atomic_int_get(&ep->route_mask) || !tx_engine || rr_local_modem_tx_in_progress()) {
       return;
    }
@@ -3375,8 +3360,8 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    (void)unused;
    if (audio_source_graph_muted("local.src.dsp0.hq")) return;
    if (pcm && bytes && !(bytes & 1)) {
-      audio_lv2_feed_format("local.src.dsp0.hq", pcm, bytes, primary_modem_hq_rate_hz);
-      rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), primary_modem_hq_rate_hz);
+      const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
+      audio_pcm_publish_subscribers("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), &format);
       if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
          rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
    }
@@ -3389,8 +3374,8 @@ static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t b
    }
    char id[64];
    g_snprintf(id, sizeof(id), "%s.hq", ep->id);
-   audio_lv2_feed_format(id, pcm, bytes, ep->modem_hq_rate_hz);
-   rr_local_modem_feed_rate(id, pcm, bytes / sizeof(int16_t), ep->modem_hq_rate_hz);
+   const rr_pcm_stream_format_t format = {ep->modem_hq_rate_hz, 1, RR_PCM_S16LE};
+   audio_pcm_publish_subscribers(id, pcm, bytes / sizeof(int16_t), &format);
 }
 static void audio_modem_hq_capture_reconcile(void) {
    if (!audio_enabled) {
