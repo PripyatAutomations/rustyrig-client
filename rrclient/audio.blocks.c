@@ -855,6 +855,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                g_snprintf(second, sizeof(second), "%s.B", id);
                audio_local_rx_stop(second);
             }
+            g_mutex_clear(&u->input_src_lock);
             memset(u, 0, sizeof(*u));
             return;
          }
