@@ -1455,6 +1455,10 @@ static void script_pcm_port_event(const rr_event_message_t *message, void *user)
       script_pcm_unregister(port->id);
    }
 }
+/* Common source-native PCM publisher: consumer selection comes from saved
+ * graph subscriptions, never from the producer callback. */
+static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
+                                          size_t frames, const rr_pcm_stream_format_t *format);
 static void script_pcm_sample_event(const rr_event_message_t *message, void *user) {
    (void)user;
    if (!message || !message->payload || message->length != sizeof(rrscript_audio_pcm_message_t)) {
@@ -1474,10 +1478,8 @@ static void script_pcm_sample_event(const rr_event_message_t *message, void *use
          rr_audio_engine_push_pcm(engine, packet->id, packet->samples, packet->frames);
       }
    }
-   if (packet->rate == 16000) {
-      rr_local_modem_feed(packet->id, packet->samples, packet->frames);
-      audio_lv2_feed(packet->id, packet->samples, packet->frames * sizeof(int16_t));
-   }
+   const rr_pcm_stream_format_t format = {packet->rate, 1, RR_PCM_S16LE};
+   audio_pcm_publish_subscribers(packet->id, packet->samples, packet->frames, &format);
 }
 typedef struct {
    char id[RR_SCRIPT_AUDIO_PORT_ID];
@@ -5757,11 +5759,7 @@ static gboolean audio_osc_pump(gpointer unused) {
                mono[i] = low[i * 2 + ch];
             }
             const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-            rr_vrig_rx_feed(name, mono, 320, &format);
-            audio_secondary_feed(name, mono, 320, &format);
-            rr_audio_utility_feed_format(name, mono, 320, &format);
-            audio_lv2_feed(name, mono, sizeof(mono));
-            rr_local_modem_feed(name, mono, 320);
+            audio_pcm_publish_subscribers(name, mono, 320, &format);
             if ((bus & 1u) && rx_engine) {
                rr_audio_engine_push(rx_engine, name, mono, 320);
             }
