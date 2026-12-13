@@ -1171,16 +1171,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             rr_audio_engine_remove_stream(u->mixer, dest);
          }
       }
-      if (u->info.kind == RR_UTILITY_AF_VIEW && strcmp(dest, r->source)) {
-         rr_af_spectrum_forget(id);
-      }
-      if (rr_audio_utility_filter(u->info.kind) && strcmp(dest, r->source)) {
-         rr_audio_filter_reset(&u->filter);
-         u->filter_updated_us = 0;
-      }
-      if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
-         util_tone_reset(u, id);
-      }
       if (!u->mixer && strcmp(dest, r->source)) {
          const unsigned new_rate = r->source[0] ?
             audio_modem_capture_source_rate(r->source) : 0;
@@ -1190,6 +1180,18 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                 id, r->action, r->source, new_rate);
             return;
          }
+      }
+      /* Reset DSP history only after staging succeeds. A failed rate
+       * change must preserve the previous effect configuration. */
+      if (u->info.kind == RR_UTILITY_AF_VIEW && strcmp(dest, r->source)) {
+         rr_af_spectrum_forget(id);
+      }
+      if (rr_audio_utility_filter(u->info.kind) && strcmp(dest, r->source)) {
+         rr_audio_filter_reset(&u->filter);
+         u->filter_updated_us = 0;
+      }
+      if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
+         util_tone_reset(u, id);
       }
       g_strlcpy(dest, r->source, 64);
       if (r->action == 'J') {
