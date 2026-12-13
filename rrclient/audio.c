@@ -4289,7 +4289,7 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
    }
 
    audio_restore_effect_parameters(fx->name);
-   Log(LOG_INFO, "audio.lv2", "Started independent effect %u: %s from %s", slot, req->factory, req->source);
+   Log(LOG_INFO, "audio.lv2", "Started independent effect %u: %s from %s (%u Hz)", slot, req->factory, req->source, rate);
 
    return TRUE;
 }
@@ -4359,12 +4359,17 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    if (channels != 1 && channels != 2) {
       return FALSE;
    }
+   unsigned rate = cfg[root_slot - 1].source[0][0] ?
+      audio_modem_capture_source_rate(cfg[root_slot - 1].source[0]) : 16000;
+   if (!rate) rate = 16000;
+   if (rate != 16000 && rate != 44100 && rate != 48000)
+      return FALSE;
    GString *pipeline = g_string_new(NULL);
    g_string_append_printf(pipeline,
                           "appsrc name=processor-src is-live=true format=time do-timestamp=true "
-                          "caps=audio/x-raw,format=S16LE,rate=16000,channels=%u,layout=interleaved ! "
+                          "caps=audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
                           "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! ",
-                          channels);
+                          rate, channels);
    for (guint j = 0; j < count; j++) {
       guint slot = slots[j];
       if (!slot || slot > RR_AUDIO_EFFECT_MAX || !cfg[slot - 1].present || cfg[slot - 1].channels != channels ||
@@ -4375,15 +4380,16 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
       g_string_append_printf(pipeline, "%s name=effect_%u ! audioconvert ! audioresample ! ", cfg[slot - 1].factory, slot);
    }
    g_string_append_printf(pipeline,
-                          "audio/x-raw,format=S16LE,rate=16000,channels=%u,layout=interleaved ! "
+                          "audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
                           "appsink name=processor-sink sync=false max-buffers=8 drop=true",
-                          channels);
+                          rate, channels);
 
    for (guint j = 0; j < count; j++) {
       guint slot = slots[j];
       rr_lv2_effect_t *fx = &lv2_effects[slot - 1];
       fx->input_fd = -1;
       fx->channels = channels;
+      fx->rate_hz = rate;
       fx->chain_host = root_slot;
       fx->chain_tail = last_slot;
       g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u", slot);
@@ -4396,7 +4402,8 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
          }
          g_strlcpy(fx->source[ch], cfg[slot - 1].source[ch], sizeof(fx->source[ch]));
          fx->output[ch] = cfg[slot - 1].output[ch];
-         if (!audio_local_rx_start(fx->output_stream[ch])) {
+         const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
+         if (!audio_local_rx_start_format(fx->output_stream[ch], &format)) {
             goto failed;
          }
          audio_lv2_apply_output(fx->output_stream[ch], fx->output[ch]);
@@ -4433,7 +4440,7 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    }
    root->writer = g_thread_new("lv2-chain-input", audio_lv2_writer, root);
    audio_restore_effect_parameters(root->name);
-   Log(LOG_INFO, "audio.lv2", "Consolidated %u directly connected %u-channel LV2 stages into %s", count, channels, root->name);
+   Log(LOG_INFO, "audio.lv2", "Consolidated %u directly connected %u-channel LV2 stages into %s (%u Hz)", count, channels, root->name, rate);
    g_string_free(pipeline, TRUE);
    return TRUE;
 
