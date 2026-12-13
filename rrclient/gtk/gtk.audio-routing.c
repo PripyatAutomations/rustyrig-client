@@ -7114,6 +7114,7 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    (void)unused;
    GtkWidget *mode = g_object_get_data(G_OBJECT(engine), "rr-mode");
    GtkWidget *value = g_object_get_data(G_OBJECT(engine), "rr-value");
+   GtkWidget *value_choices = g_object_get_data(G_OBJECT(engine), "rr-value-choices");
    GtkWidget *tx = g_object_get_data(G_OBJECT(engine), "rr-tx-enable");
    if (!mode || !value) {
       return;
@@ -7161,6 +7162,19 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
       gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), preset->min_value, preset->max_value);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(value), preset->default_value);
       gtk_widget_set_sensitive(value, rr_modem_ui_has_parameter(preset));
+      if (GTK_IS_COMBO_BOX_TEXT(value_choices)) {
+         gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(value_choices));
+         if (rr_modem_ui_has_value_choices(preset)) {
+            gchar **options = g_strsplit(preset->value_choices, "|", -1);
+            for (guint i = 0; options[i] && *options[i]; ++i)
+               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(value_choices), options[i], options[i]);
+            g_strfreev(options);
+            gchar *initial = g_strdup_printf("%u", preset->default_value);
+            if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(value_choices), initial))
+               gtk_combo_box_set_active(GTK_COMBO_BOX(value_choices), 0);
+            g_free(initial);
+         }
+      }
       gtk_widget_set_sensitive(mode, rr_modem_ui_has_mode_choice(preset));
    } else if (selected) {
       /* Newly installed RX-only workers use a no-argument default. */
@@ -7188,7 +7202,9 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    if (source_label)
       gtk_label_set_text(GTK_LABEL(source_label), preset ? preset->rx_pin_label : "AUDIO IN (mono)");
    gtk_widget_set_visible(mode, has_mode);
-   gtk_widget_set_visible(value, has_value);
+   gtk_widget_set_visible(value, has_value && !rr_modem_ui_has_value_choices(preset));
+   if (value_choices)
+      gtk_widget_set_visible(value_choices, has_value && rr_modem_ui_has_value_choices(preset));
    if (tx) {
       gboolean can_tx = rr_local_modem_engine_cap(selected, RR_MODEM_CAP_TX_AUDIO);
       gtk_widget_set_sensitive(tx, can_tx);
@@ -7266,6 +7282,11 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
    g_signal_connect(source, "changed", G_CALLBACK(routing_modem_source_changed), engine);
    GtkWidget *mode = gtk_combo_box_text_new();
    GtkWidget *value = gtk_spin_button_new_with_range(0, 3500, 1);
+   GtkWidget *value_choices = gtk_combo_box_text_new();
+   GtkWidget *value_field = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_box_pack_start(GTK_BOX(value_field), value, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(value_field), value_choices, FALSE, FALSE, 0);
+   g_object_set_data(G_OBJECT(engine), "rr-value-choices", value_choices);
    g_object_set_data(G_OBJECT(engine), "rr-mode", mode);
    g_object_set_data(G_OBJECT(engine), "rr-value", value);
    g_object_set_data(G_OBJECT(engine), "rr-dialog", dlg);
@@ -7284,7 +7305,7 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
    g_object_set_data(G_OBJECT(engine), "rr-source-label", labels[1]);
    g_object_set_data(G_OBJECT(engine), "rr-mode-label", labels[2]);
    g_object_set_data(G_OBJECT(engine), "rr-value-label", labels[3]);
-   GtkWidget *fields[] = {engine, source, mode, value};
+   GtkWidget *fields[] = {engine, source, mode, value_field};
 
    for (unsigned i = 0; i < 4; i++) {
       gtk_widget_set_halign(labels[i], GTK_ALIGN_END);
@@ -7338,8 +7359,16 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
          const char *worker_mode = descriptor && descriptor->modes &&
             !strcmp(descriptor->modes, "auto") ? rr_modem_ui_default_mode(descriptor) : selected_mode;
          g_strlcpy(req.option, worker_mode, sizeof(req.option));
-         req.value = rr_modem_ui_has_parameter(descriptor) ?
-                     (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value)) : 0u;
+         if (rr_modem_ui_has_parameter(descriptor)) {
+            const char *choice = rr_modem_ui_has_value_choices(descriptor) ?
+               gtk_combo_box_get_active_id(GTK_COMBO_BOX(value_choices)) : NULL;
+            req.value = choice ? (unsigned)g_ascii_strtoull(choice, NULL, 10) :
+                        (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value));
+            if (!rr_modem_ui_value_allowed(descriptor, req.value)) {
+               gtk_widget_destroy(dlg);
+               return;
+            }
+         }
          rr_local_modem_request(&req);
       }
    }
