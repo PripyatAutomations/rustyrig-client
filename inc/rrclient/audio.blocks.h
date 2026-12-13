@@ -48,6 +48,11 @@ enum {
    RR_UTILITY_FILTER_Q = 1u << 12
 };
 unsigned rr_audio_utility_port_mask(char kind);
+/* Supported native PCM operating clocks for a utility kind. These describe
+ * actual DSP variants, not implicit SRC and not permission to retune a live
+ * block in place. The graph planner uses this as an input constraint. */
+guint8 rr_audio_utility_native_rate_mask(char kind);
+
 static inline unsigned rr_audio_tone_port_id(unsigned ordinal) {
    return ordinal < 3 ? RR_UTILITY_TONE_FREQ << ordinal : 0;
 }
