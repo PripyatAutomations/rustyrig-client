@@ -1434,7 +1434,9 @@ bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t fra
          rr_local_modem_feed_rate(id, mono + offset, chunk, fmt.sample_rate_hz);
          offset += chunk;
       }
-      if (fmt.sample_rate_hz == 16000) {
+      if (fmt.sample_rate_hz == 16000 && frames <= 2048) {
+         /* Preserve the existing analysis/effects block-size contract;
+          * only modem capture is split into bounded chunks here. */
          rr_af_spectrum_push(id, interleaved, frames);
          audio_lv2_feed(id, interleaved, frames * sizeof(int16_t));
       }
