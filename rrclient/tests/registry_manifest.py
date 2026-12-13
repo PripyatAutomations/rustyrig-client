@@ -22,10 +22,14 @@ assert re.search(r"if\s*\(\s*!rr_local_modem_registry_at\(i,\s*&item\)\s*\)\s*\{
 assert "[not installed]" in routing
 assert "rr_local_modem_worker_available(selected)" in routing
 assert re.search(r"GTK_RESPONSE_ACCEPT,\s*installed", routing)
-for engine in ("fmlink", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
+for engine in ("acars", "fmlink", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
                "contestia", "domino", "throb", "thor", "olivia", "psk"):
     assert engine in dict(entries), f"Missing decoder registration: {engine}"
     assert re.search(r'\{\s*"' + re.escape(engine) + r'"\s*,', routing), f"Missing Add Modem options: {engine}"
+# ACARS is a separate RX-only text worker, not a packet TNC or TX encoder.
+acars = re.search(r'\{"acars",\s*"rrmodem-acars",\s*([^}]+)\}', descriptors)
+assert acars and "RR_MODEM_CAP_NATIVE_PCM" in acars.group(1)
+assert "RR_MODEM_CAP_TX_AUDIO" not in acars.group(1)
 print(f"PASS: {len(entries)} registered decoder modes visible before install")
 
 # Planned packet modem workers must never auto-advertise TX before PTT and
