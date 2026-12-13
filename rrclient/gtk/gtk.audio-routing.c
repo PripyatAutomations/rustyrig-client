@@ -1,4 +1,5 @@
 #include <rrclient/gtk.status-log.h>
+#include <rrclient/modem.serial.pins.h>
 // RustyRig GTK RX routing window. Licensed under the project's MIT/GPL terms.
 #include <gtk/gtk.h>
 #include <pango/pangocairo.h>
@@ -3399,6 +3400,7 @@ static void routing_serial_refresh(void);
 static rr_event_token_t routing_modem_result_token;
 static gboolean routing_modem_tx_enabled[RR_LOCAL_MODEM_MAX + 1];
 static char routing_modem_engine[RR_LOCAL_MODEM_MAX + 1][16];
+static char routing_modem_mode[RR_LOCAL_MODEM_MAX + 1][24];
 static void routing_modem_snapshot_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -3407,6 +3409,7 @@ static void routing_modem_snapshot_received(const rr_event_message_t *message, v
    }
    const rr_local_modem_snapshot_t *snapshot = message->payload;
    memset(routing_modem_engine, 0, sizeof(routing_modem_engine));
+   memset(routing_modem_mode, 0, sizeof(routing_modem_mode));
    memset(routing_modem_tx_enabled, 0, sizeof(routing_modem_tx_enabled));
 
    for (unsigned i = 0; i < snapshot->count && i < RR_LOCAL_MODEM_MAX; i++) {
@@ -3418,6 +3421,7 @@ static void routing_modem_snapshot_received(const rr_event_message_t *message, v
 
       if (entry->slot >= 1 && entry->slot <= RR_LOCAL_MODEM_MAX) {
          g_strlcpy(routing_modem_engine[entry->slot], entry->running ? entry->engine : "", sizeof(routing_modem_engine[entry->slot]));
+         g_strlcpy(routing_modem_mode[entry->slot], entry->running ? entry->option : "", sizeof(routing_modem_mode[entry->slot]));
       }
    }
    routing_serial_refresh();
@@ -3634,7 +3638,12 @@ static void routing_serial_pin_position(const routing_serial_node_t *n, unsigned
    }
 }
 static gboolean routing_serial_pin_valid(const routing_serial_node_t *n, unsigned k) {
-   return n->virtual ? k < 7 : n->modem ? routing_modems_visible && k >= 2 && k < 4 : k < 2;
+   return n->virtual ? k < 7 :
+          n->modem ? (routing_modems_visible &&
+                      rr_modem_serial_pin_visible(routing_modem_engine[n->modem],
+                                                  routing_modem_mode[n->modem],
+                                                  routing_modem_tx_enabled[n->modem], k))
+                   : k < 2;
 }
 static gboolean routing_serial_pin_hit(double x, double y, gint *index, guint *kind, gboolean *virtual) {
    double radius = routing_pin_radius();
@@ -3987,9 +3996,9 @@ static void routing_serial_draw(cairo_t *cr) {
          cairo_set_source_rgb(cr, .84, .93, .96);
          cairo_set_font_size(cr, 8.);
          cairo_move_to(cr, px + 10., py + 28.);
-         cairo_show_text(cr, "PCM RX");
-         cairo_move_to(cr, px + RR_GTK_GRAPH_NODE_W - 48., py + 28.);
-         cairo_show_text(cr, "PCM TX");
+         cairo_show_text(cr, "AUDIO IN");
+         cairo_move_to(cr, px + RR_GTK_GRAPH_NODE_W - 65., py + 28.);
+         cairo_show_text(cr, routing_modem_tx_enabled[n->modem] ? "TX AUDIO" : "RX ONLY");
          for (unsigned k = 2; k < 4; k++) {
             if (!routing_serial_pin_valid(n, k)) {
                continue;
@@ -4007,7 +4016,8 @@ static void routing_serial_draw(cairo_t *cr) {
             cairo_set_source_rgb(cr, .88, .92, .94);
             cairo_set_font_size(cr, 8.);
             cairo_move_to(cr, px + (k == 2 ? 9. : -50.), py + 3.);
-            cairo_show_text(cr, k == 2 ? "SER RX" : "SER TX");
+            cairo_show_text(cr, rr_modem_serial_pin_label(
+               routing_modem_engine[n->modem], routing_modem_mode[n->modem], k));
          }
          continue;
       }
