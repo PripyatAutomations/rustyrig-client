@@ -79,6 +79,8 @@ typedef struct {
    rr_modem_link_status_t link; /* TNC telemetry, never PTT authority */
    char text[RR_LOCAL_MODEM_TEXT];
 } rr_local_modem_entry_t;
+/* Snapshot one slot under the decoder lock; safe for RustyScript and UIs. */
+bool rr_local_modem_get(unsigned slot, rr_local_modem_entry_t *out);
 typedef struct {
    unsigned count, sources;
    rr_local_modem_entry_t entries[RR_LOCAL_MODEM_MAX];
