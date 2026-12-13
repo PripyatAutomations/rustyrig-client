@@ -1300,6 +1300,7 @@ size_t rr_local_modem_routes(rr_local_modem_route_t *routes, size_t capacity) {
  * only when its PCM clock differs from the received stream clock. Reuse the
  * shared bandlimited FIR kernel; per-modem history maintains continuity. */
 void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t frames, unsigned rate_hz) {
+   if (audio_source_graph_muted(source)) return;
    if (!source || !pcm || !frames || frames > 2048 || !g_mutex_trylock(&decoder_lock)) {
       return;
    }
