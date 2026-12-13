@@ -2533,6 +2533,11 @@ bool audio_modem_tx_pcm(unsigned slot, const char *target, const int16_t *pcm, s
  * PTT and codec checks are additional guards, never alternate connections. */
 static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
    if (!pcm || !frames || !tx_engine || !mic_route_mask(mic_tx_channels)) return;
+   /* The UI's saved route is not enough: a disconnected or failed live
+    * mixer stream must never receive TX PCM via a stale callback. */
+   rr_audio_stream_status_t live = {0};
+   if (!rr_audio_engine_stream_status(tx_engine, "local.src.dsp0", &live) ||
+       !mic_route_mask(live.route)) return;
    /* A modem owns the encoder while its waveform is being transmitted. Do not mix live microphone speech into digital-mode samples. */
    if (rr_local_modem_tx_in_progress()) {
       return;
