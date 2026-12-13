@@ -321,6 +321,11 @@ static bool modem_binary_name(const char *name, char engine[16]) {
    }
    memcpy(engine, suffix, len);
    engine[len] = '\0';
+   /* Deprecated script/JS bridge workers must never enter the dynamic
+    * discovery path, even if left over from an older installation. */
+   if (!strcmp(engine, "fmlink") || !strcmp(engine, "mt63") ||
+       !strcmp(engine, "pskr") || !strcmp(engine, "psk8"))
+      return false;
    return true;
 }
 bool rr_local_modem_engine_cap(const char *engine, unsigned capability) {
