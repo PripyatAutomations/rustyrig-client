@@ -3642,6 +3642,7 @@ typedef struct {
 } rr_lv2_effect_t;
 static rr_lv2_effect_t lv2_effects[RR_AUDIO_EFFECT_MAX];
 static GMutex lv2_effect_lock;
+static GMutex lv2_output_lock; /* Retire only after old fwdsp callbacks drain. */
 static gboolean lv2_effect_ready;
 static gboolean lv2_chain_rebuild_blocked; /* Avoid restarting solo fallbacks on every watchdog tick. */
 static guint32 lv2_worker_generation; /* Core-thread monotonic runtime name. */
@@ -3858,7 +3859,7 @@ static void audio_lv2_push_output(const char *id, char route,
       }
    }
 }
-static void audio_lv2_result(const char *name, const void *samples, size_t bytes, void *user) {
+static void audio_lv2_result_active(const char *name, const void *samples, size_t bytes, void *user) {
    rr_lv2_effect_t *fx = user;
 
    if (!fx || !name || !rx_engine || !samples || !bytes || (bytes & 1) ||
@@ -3900,6 +3901,16 @@ static void audio_lv2_result(const char *name, const void *samples, size_t bytes
          audio_lv2_push_output(last->output_stream[1], last->output[1], right, n);
       }
    }
+}
+
+/* The callback can synchronously fan out into native/hq mixers and utility
+ * effects. Old workers must not have any output callback in flight when
+ * their stream/slot ownership is retired. Keep the lock outside the body
+ * so every early return also releases it. */
+static void audio_lv2_result(const char *name, const void *samples, size_t bytes, void *user) {
+   g_mutex_lock(&lv2_output_lock);
+   audio_lv2_result_active(name, samples, bytes, user);
+   g_mutex_unlock(&lv2_output_lock);
 }
 
 static gpointer audio_lv2_writer(gpointer user) {
@@ -4077,6 +4088,12 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
       g_async_queue_push(queue, &fx->stop_packet);
    }
    g_mutex_unlock(&lv2_effect_lock);
+
+   /* A callback that already passed the active test may still be feeding a
+    * downstream consumer. Drain it before stopping the process, replacing
+    * stream aliases or clearing the slot's metadata. */
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_unlock(&lv2_output_lock);
 
    /* The input descriptor belongs to this worker thread, not to the fwdsp registry. Shutdown unblocks any in-flight framed write before joining, so a wedged
     * LV2 plugin cannot freeze the core on removal. */
