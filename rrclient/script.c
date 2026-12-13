@@ -930,74 +930,168 @@ static bool register_gui_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "control.val", script_gui_value, NULL);
 }
 
-/* Readback is immediate; configure() only queues a core-domain mutation.
- * Scripts can poll modem.get(slot).engine/mode after a restart. */
-static rrs_value_t *native_modem_get(rrs_vm_t *vm, int argc,
-                                      const rrs_value_t *const argv[], void *userdata) {
-   (void)userdata;
-   if (argc != 1 || rrs_value_type(argv[0]) != RRS_INT ||
+/* Scripting and GTK use the same modem descriptor and core restart path.
+ * A successful configure() call queues a change; it does not imply the
+ * decoder process has restarted successfully. */
+static bool modem_script_slot(rrs_vm_t *vm, int argc,
+                              const rrs_value_t *const argv[], unsigned *slot) {
+   if (argc < 1 || rrs_value_type(argv[0]) != RRS_INT ||
        rrs_value_int(argv[0]) < 1 || rrs_value_int(argv[0]) > RR_LOCAL_MODEM_MAX) {
-      rrs_vm_raise(vm, "modem.get(slot): expected a slot from 1..8");
-      return NULL;
+      rrs_vm_raise(vm, "Expected modem slot from 1..8");
+      return false;
    }
+   *slot = (unsigned)rrs_value_int(argv[0]);
+   return true;
+}
+static void modem_script_put(rrs_value_t *dict, const char *key, rrs_value_t *value) {
+   rrs_dict_put(dict, key, value);
+   rrs_value_free(value);
+}
+static const char *modem_script_mode_key(const rr_modem_ui_descriptor_t *d) {
+   return d && (!strcmp(d->engine, "olivia") || !strcmp(d->engine, "contestia")) ? "tones" : "mode";
+}
+static const char *modem_script_value_key(const rr_modem_ui_descriptor_t *d) {
+   return d && (!strcmp(d->engine, "olivia") || !strcmp(d->engine, "contestia")) ? "bandwidth" : "value";
+}
+static rrs_value_t *native_modem_get(rrs_vm_t *vm, int argc,
+                                    const rrs_value_t *const argv[], void *userdata) {
+   (void)userdata;
+   unsigned slot;
+   if (argc != 1 || !modem_script_slot(vm, argc, argv, &slot)) return NULL;
    rr_local_modem_entry_t entry;
-   if (!rr_local_modem_get((unsigned)rrs_value_int(argv[0]), &entry))
-      return rrs_null();
+   if (!rr_local_modem_get(slot, &entry)) return rrs_null();
+   const rr_modem_ui_descriptor_t *d = rr_modem_ui_find(entry.engine);
    rrs_value_t *out = rrs_dictionary();
-   rrs_value_t *val = rrs_integer(entry.slot);
-   rrs_dict_put(out, "slot", val); rrs_value_free(val);
-   val = rrs_boolean(entry.running);
-   rrs_dict_put(out, "running", val); rrs_value_free(val);
-   val = rrs_boolean(entry.tx_enabled);
-   rrs_dict_put(out, "tx_enabled", val); rrs_value_free(val);
-   val = rrs_string(entry.engine);
-   rrs_dict_put(out, "engine", val); rrs_value_free(val);
-   val = rrs_string(entry.option);
-   rrs_dict_put(out, "mode", val); rrs_value_free(val);
-   val = rrs_string(entry.source);
-   rrs_dict_put(out, "source", val); rrs_value_free(val);
-   val = rrs_integer(entry.value);
-   rrs_dict_put(out, "value", val); rrs_value_free(val);
+   modem_script_put(out, "slot", rrs_integer(entry.slot));
+   modem_script_put(out, "running", rrs_boolean(entry.running));
+   modem_script_put(out, "tx_enabled", rrs_boolean(entry.tx_enabled));
+   modem_script_put(out, "type", rrs_string(entry.engine));
+   modem_script_put(out, "engine", rrs_string(entry.engine)); /* compatibility */
+   modem_script_put(out, "mode", rrs_string(entry.option));
+   modem_script_put(out, "value", rrs_integer(entry.value));
+   if (d) {
+      modem_script_put(out, modem_script_mode_key(d), rrs_string(entry.option));
+      modem_script_put(out, modem_script_value_key(d), rrs_integer(entry.value));
+   }
+   modem_script_put(out, "source", rrs_string(entry.source));
    return out;
 }
-
-/* Queue the same validated core restart used by the modem Properties dialog.
- * Successful return means accepted for dispatch, not that worker launch
- * has completed; consumers can observe client.modem.decoder.snapshot. */
-static rrs_value_t *native_modem_configure(rrs_vm_t *vm, int argc,
-                                            const rrs_value_t *const argv[], void *userdata) {
+static rrs_value_t *native_modem_get_config(rrs_vm_t *vm, int argc,
+                                           const rrs_value_t *const argv[], void *userdata) {
+   rrs_value_t *out = native_modem_get(vm, argc, argv, userdata);
+   return out;
+}
+static rrs_value_t *native_modem_get_schema(rrs_vm_t *vm, int argc,
+                                           const rrs_value_t *const argv[], void *userdata) {
    (void)userdata;
-   if (argc < 2 || argc > 4 ||
-       rrs_value_type(argv[0]) != RRS_INT ||
-       rrs_value_type(argv[1]) != RRS_STRING ||
-       (argc >= 3 && rrs_value_type(argv[2]) != RRS_STRING) ||
-       (argc == 4 && rrs_value_type(argv[3]) != RRS_INT)) {
-      rrs_vm_raise(vm, "modem.configure(slot, engine[, mode[, value]])");
+   if (argc != 1 || rrs_value_type(argv[0]) != RRS_STRING) {
+      rrs_vm_raise(vm, "modem.get_schema(type): expected decoder name");
       return NULL;
    }
-   const int64_t slot = rrs_value_int(argv[0]);
-   const char *engine = rrs_value_string(argv[1]);
-   const rr_modem_ui_descriptor_t *schema = rr_modem_ui_find(engine);
-   const char *mode = argc >= 3 ? rrs_value_string(argv[2]) :
-                      rr_modem_ui_default_mode(schema);
-   int64_t value = argc == 4 ? rrs_value_int(argv[3]) :
-                   (int64_t)rr_modem_ui_default_value(schema);
-   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX || !schema ||
-       strlen(engine) >= sizeof(((rr_local_modem_request_t *)0)->engine) ||
-       strlen(mode) >= sizeof(((rr_local_modem_request_t *)0)->option) ||
-       value < 0 || value > UINT32_MAX ||
-       !rr_modem_ui_mode_supported(schema, mode) ||
-       !rr_modem_ui_value_allowed(schema, (unsigned)value)) {
-      rrs_vm_raise(vm, "Invalid modem slot, decoder, mode or value");
+   const rr_modem_ui_descriptor_t *d = rr_modem_ui_find(rrs_value_string(argv[0]));
+   if (!d) {
+      rrs_vm_raise(vm, "Unknown modem decoder type");
       return NULL;
    }
+   rrs_value_t *out = rrs_dictionary();
+   modem_script_put(out, "type", rrs_string(d->engine));
+   modem_script_put(out, "name", rrs_string(d->display_name));
+   modem_script_put(out, "mode_key", rrs_string(modem_script_mode_key(d)));
+   modem_script_put(out, "value_key", rrs_string(modem_script_value_key(d)));
+   modem_script_put(out, "modes", rrs_string(d->modes));
+   modem_script_put(out, "default_mode", rrs_string(rr_modem_ui_default_mode(d)));
+   modem_script_put(out, "default_value", rrs_integer(rr_modem_ui_default_value(d)));
+   modem_script_put(out, "min_value", rrs_integer(d->min_value));
+   modem_script_put(out, "max_value", rrs_integer(d->max_value));
+   modem_script_put(out, "value_choices", rrs_string(d->value_choices));
+   modem_script_put(out, "mode_label", rrs_string(d->mode_label));
+   modem_script_put(out, "value_label", rrs_string(d->value_label));
+   return out;
+}
+static rrs_value_t *native_modem_configure(rrs_vm_t *vm, int argc,
+                                          const rrs_value_t *const argv[], void *userdata) {
+   (void)userdata;
+   unsigned slot;
+   if (argc != 2 || !modem_script_slot(vm, argc, argv, &slot) ||
+       rrs_value_type(argv[1]) != RRS_DICT) {
+      rrs_vm_raise(vm, "modem.configure(slot, {type, mode, value, ...}): expected dictionary");
+      return NULL;
+   }
+   const rrs_value_t *config = argv[1];
+   const rrs_value_t *type = rrs_value_field(config, "type");
+   const rrs_value_t *engine_alias = rrs_value_field(config, "engine");
+   if ((type && rrs_value_type(type) != RRS_STRING) ||
+       (engine_alias && rrs_value_type(engine_alias) != RRS_STRING) ||
+       (type && engine_alias && strcmp(rrs_value_string(type), rrs_value_string(engine_alias)))) {
+      rrs_vm_raise(vm, "modem.configure: type/engine must be matching strings");
+      return NULL;
+   }
+   rr_local_modem_entry_t previous = {0};
+   const bool existing = rr_local_modem_get(slot, &previous);
+   const char *engine = type ? rrs_value_string(type) :
+                        engine_alias ? rrs_value_string(engine_alias) :
+                        existing ? previous.engine : NULL;
+   const rr_modem_ui_descriptor_t *d = rr_modem_ui_find(engine);
+   if (!d) {
+      rrs_vm_raise(vm, "modem.configure: unknown modem type (or no existing modem)");
+      return NULL;
+   }
+   const bool changed_type = !existing || strcmp(previous.engine, engine);
+   const char *mode_key = modem_script_mode_key(d);
+   const char *value_key = modem_script_value_key(d);
+   const rrs_value_t *mode = rrs_value_field(config, "mode");
+   const rrs_value_t *named_mode = strcmp(mode_key, "mode") ? rrs_value_field(config, mode_key) : NULL;
+   const rrs_value_t *value = rrs_value_field(config, "value");
+   const rrs_value_t *named_value = strcmp(value_key, "value") ? rrs_value_field(config, value_key) : NULL;
+   if ((mode && rrs_value_type(mode) != RRS_STRING) ||
+       (named_mode && rrs_value_type(named_mode) != RRS_INT && rrs_value_type(named_mode) != RRS_STRING) ||
+       (value && rrs_value_type(value) != RRS_INT) ||
+       (named_value && rrs_value_type(named_value) != RRS_INT)) {
+      rrs_vm_raise(vm, "modem.configure: invalid modem property type");
+      return NULL;
+   }
+   char mode_buf[32];
+   const char *selected_mode = changed_type ? rr_modem_ui_default_mode(d) : previous.option;
+   if (named_mode) {
+      if (rrs_value_type(named_mode) == RRS_INT) {
+         g_snprintf(mode_buf, sizeof(mode_buf), "%" G_GINT64_FORMAT, (gint64)rrs_value_int(named_mode));
+         selected_mode = mode_buf;
+      } else selected_mode = rrs_value_string(named_mode);
+   }
+   if (mode) {
+      if (named_mode && strcmp(selected_mode, rrs_value_string(mode))) {
+         rrs_vm_raise(vm, "modem.configure: conflicting mode and named mode");
+         return NULL;
+      }
+      selected_mode = rrs_value_string(mode);
+   }
+   int64_t selected_value = changed_type ? (int64_t)rr_modem_ui_default_value(d) : previous.value;
+   if (named_value) selected_value = rrs_value_int(named_value);
+   if (value) {
+      if (named_value && selected_value != rrs_value_int(value)) {
+         rrs_vm_raise(vm, "modem.configure: conflicting value and named value");
+         return NULL;
+      }
+      selected_value = rrs_value_int(value);
+   }
+   if (strlen(engine) >= sizeof(((rr_local_modem_request_t *)0)->engine) ||
+       strlen(selected_mode) >= sizeof(((rr_local_modem_request_t *)0)->option) ||
+       selected_value < 0 || selected_value > UINT32_MAX ||
+       !rr_modem_ui_mode_supported(d, selected_mode) ||
+       !rr_modem_ui_value_allowed(d, (unsigned)selected_value)) {
+      rrs_vm_raise(vm, "modem.configure: unsupported decoder mode or parameter value");
+      return NULL;
+   }
+   if (existing && !changed_type && !strcmp(previous.option, selected_mode) &&
+       previous.value == (unsigned)selected_value)
+      return rrs_boolean(true);
    rr_local_modem_request_t request = {
       .action = RR_LOCAL_MODEM_RECONFIGURE,
-      .slot = (unsigned)slot,
-      .value = (unsigned)value
+      .slot = slot,
+      .value = (unsigned)selected_value
    };
    g_strlcpy(request.engine, engine, sizeof(request.engine));
-   g_strlcpy(request.option, mode, sizeof(request.option));
+   g_strlcpy(request.option, selected_mode, sizeof(request.option));
    rr_local_modem_request(&request);
    return rrs_boolean(true);
 }
@@ -3534,6 +3628,8 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "chat.send", native_script_chat, GINT_TO_POINTER(0)) &&
           rrs_vm_register_native(vm, "chat.cancel", native_script_chat, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "modem.get", native_modem_get, NULL) &&
+          rrs_vm_register_native(vm, "modem.get_config", native_modem_get_config, NULL) &&
+          rrs_vm_register_native(vm, "modem.get_schema", native_modem_get_schema, NULL) &&
           rrs_vm_register_native(vm, "modem.configure", native_modem_configure, NULL) &&
           rrs_vm_register_native(vm, "routing.block.create", native_routing_block, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.block.set", native_routing_block, GINT_TO_POINTER(2)) &&
