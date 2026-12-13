@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Logger Settings and startup use the same Normal profile rules."""
+from pathlib import Path
+import re
+
+root = Path(__file__).resolve().parents[2]
+ui = (root / "rrclient/gtk/gtk.logview.c").read_text()
+core = (root / "rrclient/config.layers.c").read_text()
+main = (root / "rrclient/main.c").read_text()
+defaults = (root / "rrclient/defconfig.c").read_text()
+header = (root / "inc/rrclient/log.presets.h").read_text()
+config = (root / "config/rrclient.cfg").read_text()
+
+match = re.search(r'#define RRCLIENT_LOG_NORMAL_RULES "([^"]+)"', header)
+assert match, "Missing single source of truth for Normal"
+normal_expr = match.group(1)
+normal = dict(rule.split(":", 1) for rule in normal_expr.split(","))
+assert normal == {"*": "info", "profiling.*": "warn", "profile.*": "warn"}
+
+# The profiling recipe intentionally opts back in (it spans C string lines).
+assert '"Profiling / performance"' in ui
+assert 'profiling.*:debug,profile.*:debug' in ui
+
+def threshold(rules, subsystem):
+    matches = []
+    for pattern, level in rules.items():
+        if (pattern == "*" or subsystem == pattern
+                or (pattern.endswith(".*") and
+                    (subsystem == pattern[:-2] or subsystem.startswith(pattern[:-1])))):
+            matches.append((len(pattern), level))
+    return max(matches)[1]
+
+for subsystem in ("profiling.audio", "profiling.gtk", "profile.media.rtp", "profile"):
+    assert threshold(normal, subsystem) == "warn"
+assert threshold(normal, "audio.engine") == "info"
+
+assert '{"Normal", RRCLIENT_LOG_NORMAL_RULES}' in ui
+assert 'RRCLIENT_LOG_NORMAL_PROFILE_KEY' in ui
+assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in ui
+assert 'const gboolean normal = !g_ascii_strcasecmp(name, "Normal");' in ui
+assert '{"log.level", RRCLIENT_LOG_NORMAL_RULES,' in defaults
+assert re.search(r'^log\.level=' + re.escape(normal_expr) + r'$', config, re.M)
+assert 'rrclient_config_apply_startup_normal_profile();' in main
+assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in core
+assert 'dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);' in core
+assert 'ignore_db_config ? NULL :' in core
+assert 'file_log_level_value' in core
+
+print("PASS: one Normal profile, saved startup override, explicit file/DB recovery")

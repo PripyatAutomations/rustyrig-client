@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <rrclient/config.layers.h>
+#include <rrclient/log.presets.h>
 #include <rrclient/database.h>
 #include <librustyaxe/logger.h>
 #include <librustyaxe/util.file.h>
@@ -20,7 +21,7 @@ static bool config_dirty;
 static bool ignore_db_config;
 /* Only an explicitly supplied [general] log.file outranks the historic
  * whole-config SQLite snapshot. Packaged defaults do not count. */
-static char *file_log_value;
+static char *file_log_value, *file_log_level_value;
 bool rrclient_config_file_log_explicit(void) {
    return file_log_value != NULL;
 }
@@ -28,6 +29,9 @@ static void rrclient_config_note_file_log(const dict *loaded) {
    free(file_log_value);
    const char *value = loaded ? dict_get((dict *)loaded, "log.file", NULL) : NULL;
    file_log_value = value ? strdup(value) : NULL;
+   free(file_log_level_value);
+   value = loaded ? dict_get((dict *)loaded, "log.level", NULL) : NULL;
+   file_log_level_value = value ? strdup(value) : NULL;
 }
 /* Config-file log.file is explicit intent; restore it after a general
  * DB snapshot overlays all settings. No-op if only packaged defaults
@@ -43,6 +47,27 @@ void rrclient_config_set_ignore_db(bool ignore) {
 
 bool rrclient_config_ignore_db(void) {
    return ignore_db_config;
+}
+
+/* The last session may have saved a temporary debug filter into the generic
+ * settings snapshot. Start from Logger Settings > Normal instead. A real
+ * hand-edited log.level in rrclient.cfg is still authoritative; the old
+ * shipped *:info and info,event:debug defaults are migrated. The DB escape
+ * hatch (--ignore-db-config) also bypasses the saved Normal recipe. */
+void rrclient_config_apply_startup_normal_profile(void) {
+   if (!cfg) return;
+   if (file_log_level_value &&
+       strcmp(file_log_level_value, "*:info") &&
+       strcmp(file_log_level_value, "info,event:debug") &&
+       strcmp(file_log_level_value, RRCLIENT_LOG_NORMAL_RULES))
+      return;
+   char *saved = ignore_db_config ? NULL :
+      rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY);
+   const bool valid = saved && *saved &&
+      strlen(saved) < sizeof(((rrclient_log_level_request_t *)0)->spec) &&
+      !strchr(saved, '\n') && !strchr(saved, '\r');
+   dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);
+   g_free(saved);
 }
 
 bool rrclient_config_save(void) {

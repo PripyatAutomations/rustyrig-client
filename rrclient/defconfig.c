@@ -18,6 +18,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <fwdsp/default-pipelines.h>
 #include <rrclient/ui.statusbar.h>
+#include <rrclient/log.presets.h>
 
 const char *configs[] = {
 #ifdef _WIN32
@@ -145,7 +146,7 @@ defconfig_t defcfg[] = {
    {"log.file", "rrclient.log", "Where to log"},
    {"log.http", "false", "Extra HTTP logging", DEFCONFIG_BOOL, NULL},
    {"log.http.crazy", "false", "HTTP wire logging", DEFCONFIG_BOOL, NULL},
-   {"log.level", "info,event:debug", "What level of log events to keep"},
+   {"log.level", RRCLIENT_LOG_NORMAL_RULES, "What level of log events to keep"},
    {"log.show-ts", "true", "Show timestamps in log", DEFCONFIG_BOOL, NULL},
    {"net.tls.allowed-ciphers", "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256",
     "Allowed TLS 1.3 cipher suites (colon-separated; TLS 1.3 only)"},

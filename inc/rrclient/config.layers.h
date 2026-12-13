@@ -24,6 +24,8 @@ typedef struct {
 } rrclient_config_reload_request_t;
 void rrclient_config_set_ignore_db(bool ignore);
 bool rrclient_config_ignore_db(void);
+/* Choose the user-saved Logger Settings Normal preset after DB overlays. */
+void rrclient_config_apply_startup_normal_profile(void);
 bool rrclient_config_save(void);
 /* Core-domain handler for local-only log verbosity changes from GTK. */
 void rrclient_log_level_register(void);
