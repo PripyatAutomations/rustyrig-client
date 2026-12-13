@@ -9,7 +9,9 @@ static void equals(double actual, double expected) {
 int main(void) {
    /* New views are not automatically reset to an unusably wide 1x span. */
    equals(rr_rf_zoom_decode(NULL, 2.), 2.);
-   equals(rr_rf_zoom_decode("0:0", 2.), 0.);
+   equals(rr_rf_zoom_decode("0:0", 2.), 2.); /* old unmodified widget */
+   equals(rr_rf_zoom_decode("v2:0", 2.), 0.); /* user deliberately chose wide */
+   equals(rr_rf_zoom_decode("v2:3.4", 2.), 3.4);
    equals(rr_rf_zoom_decode("3:0.4", 2.), 3.4);
    equals(rr_rf_zoom_decode("0:4.5", 2.), 4.5); /* legacy remote */
    equals(rr_rf_zoom_decode("2:5", 2.), 5.);   /* legacy remote */
@@ -18,6 +20,7 @@ int main(void) {
    for (int i = 0; i <= 30; i++) {
       double requested = i / 5.;
       char *encoded = rr_rf_zoom_encode(requested);
+      assert(g_str_has_prefix(encoded, "v2:"));
       equals(rr_rf_zoom_decode(encoded, 2.), requested);
       g_free(encoded);
    }
