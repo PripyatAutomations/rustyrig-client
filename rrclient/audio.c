@@ -3398,6 +3398,10 @@ static bool audio_primary_capture_connected(void) {
     * disabled microphone is still respected. */
    return audio_primary_capture_selected() &&
           (rr_audio_utility_wants("local.src.dsp0") || rr_local_modem_source_wants("local.src.dsp0") ||
+           rr_audio_utility_wants("local.src.dsp0.hq") ||
+           rr_local_modem_source_wants("local.src.dsp0.hq") ||
+           audio_lv2_wants("local.src.dsp0.hq") ||
+           rrclient_roomvoice_hq_capture_needed() ||
            g_atomic_int_get(&mic_call_capture_input) ||
            (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
            (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
@@ -3512,7 +3516,8 @@ static void audio_modem_hq_capture_reconcile(void) {
    }
    unsigned rate = audio_hq_capture_rate();
    bool need_primary = audio_primary_capture_selected() &&
-                       (rr_local_modem_source_wants("local.src.dsp0.hq") ||
+                       (rr_audio_utility_wants("local.src.dsp0.hq") ||
+                        rr_local_modem_source_wants("local.src.dsp0.hq") ||
                         audio_lv2_wants("local.src.dsp0.hq") ||
                         rrclient_roomvoice_hq_capture_needed());
    if (primary_modem_hq_running && (!need_primary || primary_modem_hq_rate_hz != rate)) {
@@ -3523,6 +3528,13 @@ static void audio_modem_hq_capture_reconcile(void) {
          fwdsp_processor_stop("local.src.dsp0.hq");
       }
       primary_modem_hq_running = false;
+   }
+   /* A native-rate primary capture already publishes HQ PCM and resamples
+    * to the 16k graph. Never open the same physical microphone a second time. */
+   if (need_primary && primary_mic_native_capture &&
+       primary_mic_native_rate == rate) {
+      primary_modem_hq_rate_hz = rate;
+      primary_modem_hq_running = true;
    }
    if (need_primary && !primary_modem_hq_running) {
       const char *backend = NULL, *name = NULL;
