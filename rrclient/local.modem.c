@@ -63,6 +63,7 @@ extern void rrclient_process_role_add(pid_t, rr_client_process_role_t) __attribu
 extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/time.offset.h>
 #include <rrclient/modem.capabilities.h>
+#include <librustyrig/modem-link.h>
 #include <librustyrig/kiss.h>
 #include <rrclient/sercom.h>
 #include <rrclient/modem.callsign.h>
@@ -114,6 +115,25 @@ static bool modem_tx_audio_target(const char *target) {
 }
 static bool modem_tx_wired(const decoder_t *d) {
    return modem_tx_audio_target(d->tx_target);
+}
+/* One authorization vocabulary for keyboard/waveform and future packet
+ * modems. Routing enables a request, NEVER hardware permission itself.
+ * Actual rig PTT is granted by rrclient_modem_ptt_send(). */
+static rr_modem_link_authority_t modem_tx_authority(
+   const decoder_t *d,bool ptt_confirmed,bool radio_active) {
+   return (rr_modem_link_authority_t){
+      .engine_tx_reviewed=modem_tx_engine_allowed(d->engine),
+      .operator_enabled=d->active && d->tx_enabled,
+      .audio_tx_wired=modem_tx_wired(d),
+      .ptt_wired=d->ptt_target[0] != 0,
+      .lease_owned=d->ptt_owned,
+      .ptt_confirmed=ptt_confirmed,
+      .radio_tx_active=radio_active
+   };
+}
+static bool modem_tx_can_request_ptt(const decoder_t *d) {
+   rr_modem_link_authority_t a=modem_tx_authority(d,false,false);
+   return rr_modem_link_ptt_request_ok(&a);
 }
 
 static GMutex decoder_lock;
@@ -1046,9 +1066,16 @@ static gboolean poll_decoders(gpointer unused) {
             g_strlcpy(ptt, d->ptt_target, sizeof(ptt));
             g_mutex_unlock(&decoder_lock);
 
-            if (enabled && modem_tx_audio_target(target) && *ptt && n % (ssize_t)sizeof(int16_t) == 0) {
+            /* Samples from an upstream packet/TNC worker must never bypass
+             * the same verified PTT/media gate as PSK and Olivia. Discard
+             * stale FD5 samples while unkeyed, disconnected or disarmed. */
+            bool live=d->ptt_owned && d->tx_running;
+            bool radio_ok=live && enabled && *ptt &&
+                          audio_modem_tx_allowed(ptt);
+            rr_modem_link_authority_t auth=modem_tx_authority(d,radio_ok,radio_ok);
+            if (live && n % (ssize_t)sizeof(int16_t)==0 &&
+                rr_modem_link_pcm_tx_ok(&auth))
                audio_modem_tx_pcm(i + 1, ptt, samples, (size_t)n / sizeof(int16_t));
-            }
          }
       }
       gint64 slot_us = g_get_monotonic_time() - slot_started;
@@ -1749,7 +1776,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
          decoder_t *d = &decoders[req->slot - 1];
 
          /* The PTT socket is a real message output: no wire, no keying. Queue text only after the authoritative radio PTT echo. */
-         if (!d->active || !d->tx_enabled || (strcmp(d->engine, "psk") && strcmp(d->engine, "olivia")) || !modem_tx_wired(d) || !d->ptt_target[0] ||
+         if (!modem_tx_can_request_ptt(d) || (strcmp(d->engine, "psk") && strcmp(d->engine, "olivia")) ||
              d->ptt_owned || d->tx_running || d->pending_text[0]) {
             g_strlcpy(last_status, "Modem TX needs audio patched to tx.mix or rig.sink and PTT to an active rig", sizeof(last_status));
          } else {
@@ -1781,7 +1808,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
          } else if (!d->active || strcmp(d->engine, "psk") || !d->tx_enabled) {
             g_strlcpy(last_status, "Modem does not support enabled keyboard TX", sizeof(last_status));
          } else if (req->action == RR_LOCAL_MODEM_STREAM_BEGIN) {
-            if (d->ptt_owned || d->tx_running || d->pending_text[0] || !modem_tx_wired(d) || !d->ptt_target[0]) {
+            if (d->ptt_owned || d->tx_running || d->pending_text[0] || !modem_tx_can_request_ptt(d)) {
                g_strlcpy(last_status, "Keyboard TX needs both audio and PTT routes", sizeof(last_status));
             } else {
                char pin[64];
