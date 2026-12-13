@@ -3429,6 +3429,7 @@ static bool audio_client_capture_start(void) {
    if (native_backend) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
+         audio_mic_src16_release();
          return false;
       }
       const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = 1};
@@ -3444,15 +3445,23 @@ static bool audio_client_capture_start(void) {
       generated = g_strdup_printf("audiotestsrc is-live=true do-timestamp=true wave=%s %s ! "
                                   "audioconvert ! capsfilter name=processor-device-caps caps=audio/x-raw ! "
                                   "audioresample ! "
-                                  "audio/x-raw,format=S16LE,rate=16000,channels=1,layout=interleaved ! "
+                                  "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
                                   "queue max-size-buffers=8 max-size-time=100000000 leaky=downstream ! "
                                   "appsink name=processor-sink emit-signals=false sync=false max-buffers=5 drop=true",
                                   !strcmp(device, "src.pink") ? "pink-noise" : "sine",
+                                  native_rate,
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
                                                                  : "");
    } else {
       generated = audio_client_pipeline_recipe(true);
+   }
+   /* A failed generated native recipe cannot fall back to an old 16k custom
+    * pipeline: the callback would treat those samples as device-rate PCM. */
+   if (generated_capture && !generated) {
+      Log(LOG_WARN, "audio.capture", "Native capture recipe unavailable; refusing legacy 16k fallback");
+      audio_mic_src16_release();
+      return false;
    }
    const char *pipeline = generated ? generated : cfg_get("pipeline:local.src.dsp0");
    bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(),
@@ -6462,7 +6471,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.src.dsp0.hq", RR_AG_SOURCE)) {
       const unsigned rate = audio_hq_capture_rate();
       rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);
-      rr_audio_graph_set_health(graph, "local.src.dsp0.hq", primary_modem_hq_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_graph_set_health(graph, "local.src.dsp0.hq",
+         (primary_capture_running && primary_mic_native_capture) || primary_modem_hq_running
+            ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
    if (!no_microphone && primary_mic_native_capture && primary_mic_native_rate) {
       /* The same streaming FIR that the runtime uses is represented by a
