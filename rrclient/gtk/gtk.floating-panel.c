@@ -2388,6 +2388,68 @@ static void panel_raise(RRFloatPanel *p) {
    }
 }
 
+/* Ordered overlay stacking, with modal faces above every ordinary panel.
+ * "front/back" move to the extreme in the panel's pin class, while
+ * "raise/lower" move by exactly one eligible sibling. */
+static gboolean panel_stack(RRFloatPanel *p, const char *action) {
+   if (!p || !p->frame || !p->overlay || p->modal || !action) return FALSE;
+   if (p->dock_edge >= 0) panel_dock_detach(p,-1,-1);
+   if (gtk_widget_get_parent(p->frame) != GTK_WIDGET(p->overlay)) return FALSE;
+   /* We only include live panel faces, not GtkOverlay internals/scrims. */
+   GPtrArray *peers=g_ptr_array_new();
+   GList *children=gtk_container_get_children(GTK_CONTAINER(p->overlay));
+   for(GList *it=children;it;it=it->next) {
+      for(GList *q=floating_panels;q;q=q->next) {
+         RRFloatPanel *candidate=q->data;
+         if(candidate && candidate->frame==it->data && !candidate->modal &&
+            candidate->pinned==p->pinned &&
+            gtk_widget_get_visible(candidate->frame)) {
+            g_ptr_array_add(peers,candidate);
+            break;
+         }
+      }
+   }
+   g_list_free(children);
+   guint pos=peers->len;
+   for(guint i=0;i<peers->len;i++) if(g_ptr_array_index(peers,i)==p){pos=i;break;}
+   if(pos==peers->len){g_ptr_array_unref(peers);return FALSE;}
+   gint target=(gint)pos;
+   if(!strcmp(action,"front")) target=(gint)peers->len-1;
+   else if(!strcmp(action,"back")) target=0;
+   else if(!strcmp(action,"raise")) target=MIN((gint)peers->len-1,target+1);
+   else if(!strcmp(action,"lower")) target=MAX(0,target-1);
+   else {g_ptr_array_unref(peers);return FALSE;}
+   if(target!=(gint)pos) {
+      RRFloatPanel *other=g_ptr_array_index(peers,(guint)target);
+      /* Reorder relative to the target sibling, ignoring non-panel overlays. */
+      GList *all=gtk_container_get_children(GTK_CONTAINER(p->overlay));
+      gint index=g_list_index(all,other->frame);
+      g_list_free(all);
+      if(index>=0) gtk_overlay_reorder_overlay(p->overlay,p->frame,
+                                                target>(gint)pos ? index : MAX(0,index));
+   }
+   g_ptr_array_unref(peers);
+   /* Reestablish the modal and pinned layers after any ordinary movement. */
+   for(GList *it=floating_panels;it;it=it->next) {
+      RRFloatPanel *q=it->data;
+      if(q && q->pinned && !q->modal && q->overlay==p->overlay &&
+         gtk_widget_get_parent(q->frame)==GTK_WIDGET(p->overlay) &&
+         gtk_widget_get_visible(q->frame) && !p->pinned)
+         gtk_overlay_reorder_overlay(p->overlay,q->frame,-1);
+   }
+   for(GList *it=floating_panels;it;it=it->next) {
+      RRFloatPanel *q=it->data;
+      if(q && q->modal && q->overlay==p->overlay &&
+         gtk_widget_get_parent(q->frame)==GTK_WIDGET(p->overlay) &&
+         gtk_widget_get_visible(q->frame)) {
+         if(q->scrim && gtk_widget_get_visible(q->scrim))
+            gtk_overlay_reorder_overlay(p->overlay,q->scrim,-1);
+         gtk_overlay_reorder_overlay(p->overlay,q->frame,-1);
+      }
+   }
+   panel_state_save(p);
+   return TRUE;
+}
 /* Presses are observed in capture phase before the target control gets
  * the event. Reordering GtkOverlay children synchronously here can move
  * the event's GdkWindow/gesture target while GTK is still dispatching it.
@@ -2639,6 +2701,24 @@ static void panel_shrinkwrap_changed(GtkToggleButton *button, gpointer data) {
    g_free(key);
 }
 
+static void panel_stack_menu_activate(GtkMenuItem *item,gpointer data) {
+   RRFloatPanel *p=data;
+   const char *action=g_object_get_data(G_OBJECT(item),"rr-stack-action");
+   if(p && action) panel_stack(p,action);
+}
+static GtkWidget *panel_stack_menu(RRFloatPanel *p) {
+   GtkWidget *menu=gtk_menu_new();
+   const char *labels[]={"Send to Back","Bring to Front","Raise","Lower"};
+   const char *actions[]={"back","front","raise","lower"};
+   for(guint i=0;i<G_N_ELEMENTS(labels);i++) {
+      GtkWidget *item=gtk_menu_item_new_with_label(labels[i]);
+      g_object_set_data(G_OBJECT(item),"rr-stack-action",(gpointer)actions[i]);
+      g_signal_connect(item,"activate",G_CALLBACK(panel_stack_menu_activate),p);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+   }
+   gtk_widget_show_all(menu);
+   return menu;
+}
 static void panel_menu_action(GtkButton *button, gpointer data) {
    RRFloatPanel *p = data;
    const char *action = g_object_get_data(G_OBJECT(button), "rr-action");
@@ -3840,6 +3920,11 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       gtk_menu_button_set_popup(GTK_MENU_BUTTON(send), destinations);
       g_signal_connect(destinations, "show", G_CALLBACK(panel_send_menu_show), p);
       gtk_box_pack_start(GTK_BOX(settings), send, FALSE, FALSE, 0);
+      GtkWidget *stack=gtk_menu_button_new();
+      gtk_button_set_label(GTK_BUTTON(stack),"Stacking ▸");
+      gtk_button_set_relief(GTK_BUTTON(stack),GTK_RELIEF_NONE);
+      gtk_menu_button_set_popup(GTK_MENU_BUTTON(stack),panel_stack_menu(p));
+      gtk_box_pack_start(GTK_BOX(settings),stack,FALSE,FALSE,0);
    }
    panel_menu_add_action(p, settings, "Roll up / expand", "roll");
    panel_menu_add_action(p, settings, "Reset panel size", "reset-size");
@@ -4107,6 +4192,15 @@ gboolean rr_floating_panel_find_match(const char *pattern, const char *location,
    }
    return TRUE;
 }
+gboolean rr_floating_panel_stack_named(const char *id,const char *action) {
+   if(!id || !*id) return FALSE;
+   for(GList *it=floating_panels;it;it=it->next) {
+      RRFloatPanel *p=it->data;
+      if(p && !g_strcmp0(p->id,id)) return panel_stack(p,action);
+   }
+   return FALSE;
+}
+
 gboolean rr_floating_panel_move_named(const char *id, const char *location, gint x, gint y) {
    RRFloatPanel *p = script_panel_by_id(id);
    /* T is a top-center floating placement based on the actual overlay.
