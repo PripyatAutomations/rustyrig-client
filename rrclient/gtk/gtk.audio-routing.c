@@ -6891,7 +6891,7 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"olivia", "4|8|16|32|64", 500},
                                                                {"aprs", "1200|300|1200-kiss|300-kiss", 0},
                                                                {"multimon", "POCSAG|POCSAG512|POCSAG1200|POCSAG2400|FLEX|FLEX_NEXT|EAS|AFSK1200|AFSK2400|AFSK2400_2|AFSK2400_3|HAPN4800|UFSK1200|CLIPFSK|FMSFSK|GSC|DTMF|TONES|ZVEI1|ZVEI2|ZVEI3|DZVEI|PZVEI|EEA|EIA|CCIR|MORSE_CW", 0},
-                                                               {"rtty", "45|50|75|100|45R|50R|75R|100R", 2125},
+                                                               {"rtty", "45|45R|45-425|45-425R|45-850|45-850R|50|50R|50-425|50-425R|50-850|50-850R|75|75R|75-425|75-425R|75-850|75-850R|100|100R|100-425|100-425R|100-850|100-850R|110|110R|110-425|110-425R|110-850|110-850R|150|150R|150-425|150-425R|150-850|150-850R", 2125},
                                                                {"hell", "auto", 980},
                                                                {"mfsk", "MFSK16|MFSK32|MFSK64|MFSK16R|MFSK32R|MFSK64R", 1500},
                                                                {"navtex", "SITOR-B|SITOR-BR", 1615},
