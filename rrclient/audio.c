@@ -6479,7 +6479,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0",
       primary_mic_native_capture ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
-   rr_audio_graph_set_health(graph, "local.src.dsp0", no_microphone ? RR_AG_STOPPED : (audio_enabled ? RR_AG_HEALTHY : RR_AG_FAILED));
+   rr_audio_graph_set_health(graph, "local.src.dsp0",
+      no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :
+      audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.src.dsp0.hq", RR_AG_SOURCE)) {
       const unsigned rate = audio_hq_capture_rate();
       rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);
