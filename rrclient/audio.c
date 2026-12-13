@@ -6893,12 +6893,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       RR_AUDIO_CHAT_TALKING_SOCKET, RR_SIGNAL_BOOL, TRUE, 0, TRUE, "TALKING");
    /* Only an operator-selected physical source can feed this processor.
     * No synthetic PCM edge is created merely by joining a room. */
+   /* A physical capture SOURCE exposes its PCM output regardless of
+    * whether a chat cable is connected, so GTK can create the wire. */
+   rr_audio_graph_port_register_named(graph, "local.src.dsp0",
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
+   rr_audio_graph_port_register_named(graph, "local.src.dsp0.hq",
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
    const int chat_mode = g_atomic_int_get(&chat_capture_input);
    const char *chat_input = chat_mode == 1 ? "local.src.dsp0" :
                             chat_mode == 2 ? "local.src.dsp0.hq" : NULL;
    if (chat_input) {
-      rr_audio_graph_port_register_named(graph, chat_input,
-         RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
       rr_audio_graph_port_connect(graph, chat_input,
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_CHAT_CONTROL_SOURCE,
          RR_AUDIO_CHAT_PCM_SOCKET, NULL);
