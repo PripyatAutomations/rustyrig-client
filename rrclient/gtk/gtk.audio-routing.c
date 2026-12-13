@@ -14027,6 +14027,10 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    GtkWidget *rate = gtk_combo_box_text_new();
    if (kind == 'R') {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "auto", "Automatic (HQ sink clock)");
+   } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
+              (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "source",
+                                "Match source clock at creation");
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "16000", "16 kHz");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate), "44100", "44.1 kHz");
@@ -14091,7 +14095,10 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(output_b), "M");
    for (unsigned i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-      if (n->type == RR_AG_SOURCE && !n->read_only && !g_str_has_prefix(n->id, "control.") && !g_str_has_prefix(n->id, "proc.utility.")) {
+      /* Read-only means the SDR's configuration is protected, not that its
+       * PCM output is forbidden from feeding filters or analyzers. */
+      if (n->type == RR_AG_SOURCE && n->pcm_output &&
+          !g_str_has_prefix(n->id, "control.") && !g_str_has_prefix(n->id, "proc.utility.")) {
          gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(source), n->id);
          gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(second), n->id);
       }
@@ -14149,8 +14156,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    gtk_entry_set_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(control))), stored_control);
    unsigned row = 0;
    if (clocked) {
-      if (kind == 'R' && !existing) {
-         gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "auto");
+      if (!existing) {
+         if (kind == 'R') {
+            gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "auto");
+         } else if (!mixer && rr_audio_utility_native_rate_mask(kind) &
+                    (RR_AG_RATE_441K | RR_AG_RATE_48K)) {
+            gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate), "source");
+         }
       }
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : mixer ? "Mixer sample rate:" : "Processor PCM rate:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
@@ -14158,7 +14170,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid),
                       gtk_label_new(kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
                                                 : mixer ? "Connect and remove individual inputs on the canvas."
-                                                        : "Input and output use the selected clock; use an explicit resampler for rate changes."),
+                                                        : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC."),
                       0, row++, 2, 1);
    }
    if (!existing && kind != 'N' && !mixer) {
@@ -14248,11 +14260,19 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       }
       if (slot) {
          if (!existing) {
-            rr_audio_utility_request(
-               &(rr_audio_utility_request_t){.action = 'A',
-                                             .kind = kind,
-                                             .slot = slot,
-                                             .value = clocked ? (float)g_ascii_strtod(gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate)), NULL) : 0.f});
+            const char *rate_choice = clocked ?
+               gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate)) : NULL;
+            rr_audio_utility_request_t add = {
+               .action = 'A', .kind = kind, .slot = slot,
+               .value = rate_choice && strcmp(rate_choice, "source") &&
+                        strcmp(rate_choice, "auto") ?
+                        (float)g_ascii_strtod(rate_choice, NULL) : 0.f
+            };
+            if (rate_choice && !strcmp(rate_choice, "source"))
+               g_strlcpy(add.source,
+                  gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(source)))),
+                  sizeof(add.source));
+            rr_audio_utility_request(&add);
             /* A new processor belongs to the page where Add was used.
              * Never wait for the asynchronous snapshot to guess ownership. */
             char node_id[64];
