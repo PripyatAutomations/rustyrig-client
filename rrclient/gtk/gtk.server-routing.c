@@ -8276,6 +8276,7 @@ static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, g
       }
    }
    if (shortcut == RRUI_GTK_PATCH_KEY_SELECT_ALL) {
+      audio_rig_title_selection = FALSE; /* explicit selection, not a title gesture */
       memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
       if (audio_loaded && audio_rigs) {
          server_audio_view_t view;
@@ -8292,6 +8293,7 @@ static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, g
          }
       }
    } else if (shortcut == RRUI_GTK_PATCH_KEY_CANCEL) {
+      audio_rig_title_selection = FALSE;
       audio_keyboard_move_mode = FALSE;
       g_clear_pointer(&audio_group_controller,rrui_patch_group_free);
       audio_drag_node = -1;
