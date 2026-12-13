@@ -29,6 +29,7 @@ typedef struct {
     * input. Never construct or destroy a converter from PCM dispatch. */
    rr_pcm_resampler_t *input_src[2];
    unsigned input_src_rate[2];
+   GMutex input_src_lock; /* Protect FIR lifetime/history against core edits. */
    gint64 filter_updated_us;
    gint64 tone_updated_us;
    rr_comfort_noise_t noise;
@@ -329,23 +330,30 @@ static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_
  * can be published. Called on the routing/core side, not from util_process. */
 static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_rate) {
    if (!u || input > 1) return false;
-   if (!source_rate || source_rate == u->info.rate_hz) {
-      rr_pcm_resampler_free(u->input_src[input]);
-      u->input_src[input] = NULL;
-      u->input_src_rate[input] = 0;
+   if (source_rate && source_rate != u->info.rate_hz &&
+       ((source_rate != 16000 && source_rate != 44100 && source_rate != 48000) ||
+        (u->info.rate_hz != 16000 && u->info.rate_hz != 44100 &&
+         u->info.rate_hz != 48000)))
+      return false;
+   g_mutex_lock(&u->input_src_lock);
+   if (source_rate && source_rate != u->info.rate_hz &&
+       u->input_src[input] && u->input_src_rate[input] == source_rate) {
+      g_mutex_unlock(&u->input_src_lock);
       return true;
    }
-   if ((source_rate != 16000 && source_rate != 44100 && source_rate != 48000) ||
-       (u->info.rate_hz != 16000 && u->info.rate_hz != 44100 &&
-        u->info.rate_hz != 48000))
-      return false;
-   if (u->input_src[input] && u->input_src_rate[input] == source_rate)
-      return true;
-   rr_pcm_resampler_t *next = rr_pcm_resampler_new(source_rate, u->info.rate_hz);
-   if (!next) return false;
+   g_mutex_unlock(&u->input_src_lock);
+   /* Prepare all heap resources outside the lock. Existing PCM callbacks
+    * continue with the previous clock until a complete replacement exists. */
+   rr_pcm_resampler_t *next = NULL;
+   if (source_rate && source_rate != u->info.rate_hz) {
+      next = rr_pcm_resampler_new(source_rate, u->info.rate_hz);
+      if (!next) return false;
+   }
+   g_mutex_lock(&u->input_src_lock);
    rr_pcm_resampler_t *old = u->input_src[input];
    u->input_src[input] = next;
-   u->input_src_rate[input] = source_rate;
+   u->input_src_rate[input] = next ? source_rate : 0;
+   g_mutex_unlock(&u->input_src_lock);
    rr_pcm_resampler_free(old);
    return true;
 }
@@ -371,6 +379,7 @@ void rr_audio_utility_source_format_changed(const char *source,
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
+   g_mutex_init(&u->input_src_lock);
    u->info.active = true;
    u->info.kind = kind;
    u->info.rate_hz = rate;
@@ -894,10 +903,13 @@ static void util_apply(const rr_audio_utility_request_t *r) {
              ++utility_graph_edit_revision, id, u->info.kind, incoming, u->info.route);
       }
       util_mix_close(u);
+      g_mutex_lock(&u->input_src_lock);
       for (unsigned in = 0; in < 2; in++) {
          rr_pcm_resampler_free(u->input_src[in]);
          u->input_src[in] = NULL;
       }
+      g_mutex_unlock(&u->input_src_lock);
+      g_mutex_clear(&u->input_src_lock);
       rr_logic_signal(id, false, false);
       if (u->info.kind == RR_UTILITY_AF_VIEW) rr_af_spectrum_forget(id);
       if (!rr_audio_utility_radio_view(u->info.kind)) audio_local_rx_stop(id);
@@ -1766,9 +1778,8 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          util_id(slot, id, sizeof(id));
          const unsigned input = primary ? 0 : 1;
          const bool needs_src = u->info.rate_hz != format->sample_rate_hz;
-         if (needs_src && (!u->input_src[input] ||
-                           u->input_src_rate[input] != format->sample_rate_hz))
-            continue; /* No allocation or rate guessing on the PCM thread. */
+         /* Lifetime and FIR history are serialized with connection edits.
+          * Never allocate a new converter while dispatching PCM. */
          for (size_t offset = 0; offset < frames; offset += 320) {
             size_t n = MIN(frames - offset, (size_t)320);
             int16_t mono[320], output_mono[1024];
@@ -1788,11 +1799,17 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                int16_t stereo[640], converted[2048];
                for (size_t i = 0; i < n; i++)
                   stereo[i * 2] = stereo[i * 2 + 1] = mono[i];
+               g_mutex_lock(&u->input_src_lock);
                rr_pcm_resampler_t *src = u->input_src[input];
-               const size_t capacity = rr_pcm_resampler_output_bound(src, n);
-               if (!capacity || capacity > 1024 ||
-                   !rr_pcm_resampler_process(src, stereo, n, converted,
-                                             capacity, &output_frames))
+               const bool staged = src &&
+                  u->input_src_rate[input] == format->sample_rate_hz;
+               const size_t capacity = staged ?
+                  rr_pcm_resampler_output_bound(src, n) : 0;
+               const bool converted_ok = staged && capacity && capacity <= 1024 &&
+                  rr_pcm_resampler_process(src, stereo, n, converted,
+                                           capacity, &output_frames);
+               g_mutex_unlock(&u->input_src_lock);
+               if (!converted_ok)
                   continue;
                for (size_t i = 0; i < output_frames; i++)
                   output_mono[i] = converted[i * 2];
@@ -2253,10 +2270,13 @@ void rr_audio_utility_stop(void) {
          char id[64];
          util_id(slot, id, sizeof(id));
          util_mix_close(&utilities[slot - 1]);
+         g_mutex_lock(&utilities[slot - 1].input_src_lock);
          for (unsigned in = 0; in < 2; in++) {
             rr_pcm_resampler_free(utilities[slot - 1].input_src[in]);
             utilities[slot - 1].input_src[in] = NULL;
          }
+         g_mutex_unlock(&utilities[slot - 1].input_src_lock);
+         g_mutex_clear(&utilities[slot - 1].input_src_lock);
          rr_logic_signal(id, false, false);
          if (utilities[slot - 1].info.kind == RR_UTILITY_AF_VIEW) rr_af_spectrum_forget(id);
          if (!rr_audio_utility_radio_view(utilities[slot - 1].info.kind)) audio_local_rx_stop(id);
