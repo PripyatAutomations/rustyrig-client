@@ -17725,11 +17725,31 @@ void gtk_audio_graph_present(void) {
       GtkWidget *settings = gtk_popover_new(gear);
       GtkWidget *settings_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
       gtk_container_set_border_width(GTK_CONTAINER(settings_box), 6);
+      /* Put automatic behavior before advanced configuration in the
+       * compact Patchbay/Rackbay settings menu. */
+      GtkWidget *autoplace = gtk_check_button_new_with_label("Automatically place newly discovered blocks");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), routing_auto_placement_enabled);
+      gtk_widget_set_tooltip_text(autoplace, "When off, new blocks are not rearranged automatically. AUTO still works on demand.");
+      g_signal_connect(autoplace, "toggled", G_CALLBACK(routing_auto_placement_changed), NULL);
+      gtk_box_pack_start(GTK_BOX(settings_box), autoplace, FALSE, FALSE, 0);
+      GtkWidget *autoplumb = gtk_check_button_new_with_label("Auto-plumb");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplumb), routing_auto_plumb());
+      gtk_widget_set_tooltip_text(autoplumb, "Automatically connect new sources; existing and manual patches are unaffected");
+      g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
+      gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
+      GtkWidget *wire_button = gtk_menu_button_new();
+      gtk_button_set_label(GTK_BUTTON(wire_button), "Wire Settings ▸");
+      gtk_widget_set_tooltip_text(wire_button,
+         "Wire appearance, connection snap tolerance and cable highlighting");
+      GtkWidget *wire_popover = gtk_popover_new(wire_button);
+      GtkWidget *wire_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+      gtk_container_set_border_width(GTK_CONTAINER(wire_box), 7);
+      gtk_box_pack_start(GTK_BOX(settings_box), wire_button, FALSE, FALSE, 0);
       GtkWidget *settings_grid = gtk_grid_new();
       gtk_grid_set_row_spacing(GTK_GRID(settings_grid), 3);
       gtk_grid_set_column_spacing(GTK_GRID(settings_grid), 6);
-      GtkWidget *connection_label = gtk_label_new("Connect");
-      gtk_widget_set_tooltip_text(connection_label, "Connection snap tolerance, 0.5× precise to 3× loose");
+      GtkWidget *connection_label = gtk_label_new("Pin snap tolerance");
+      gtk_widget_set_tooltip_text(connection_label, "How close a dragged wire must come to a compatible pin (0.5× to 3×)");
       gtk_grid_attach(GTK_GRID(settings_grid), connection_label, 0, 0, 1, 1);
       GtkWidget *connection_loose = gtk_spin_button_new_with_range(.5, 3., .25);
       gtk_spin_button_set_digits(GTK_SPIN_BUTTON(connection_loose), 2);
@@ -17742,15 +17762,15 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(connection_loose, "value-changed", G_CALLBACK(routing_connection_looseness_changed), NULL);
       gtk_grid_attach(GTK_GRID(settings_grid), connection_loose, 1, 0, 1, 1);
 
-      gtk_box_pack_start(GTK_BOX(settings_box), settings_grid, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(wire_box), settings_grid, FALSE, FALSE, 0);
       double block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset;
       rr_gtk_routing_shadows_get(&block_shadow_size, &block_shadow_offset,
                                  &wire_shadow_size, &wire_shadow_offset);
       rrui_gtk_patch_wire_settings_t wire_controls = rrui_gtk_patch_wire_settings(
-         settings_box, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
+         wire_box, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
          block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
          rr_gtk_routing_shadows_enabled_get());
-      rr_gtk_routing_wire_style_controls(settings_box);
+      rr_gtk_routing_wire_style_controls(wire_box);
       routing_shadow_enabled = wire_controls.shadows_enabled;
       g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&routing_shadow_enabled);
       g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(routing_shadows_enabled_toggled), NULL);
@@ -17776,7 +17796,10 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(highlight_check, "Temporarily brighten directly connected wires when exactly one "
                                                    "block is selected. Multi-select stays manual via Wires > Highlight.");
       g_signal_connect(highlight_check, "toggled", G_CALLBACK(routing_auto_highlight_changed), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), highlight_check, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(wire_box), highlight_check, FALSE, FALSE, 0);
+      gtk_container_add(GTK_CONTAINER(wire_popover), wire_box);
+      gtk_widget_show_all(wire_box);
+      gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
       GtkWidget *inactive_check = gtk_check_button_new_with_label(RRUI_PATCH_SHOW_INACTIVE_LABEL);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(inactive_check), routing_show_inactive_blocks);
       gtk_widget_set_tooltip_text(inactive_check, RRUI_PATCH_SHOW_INACTIVE_HELP);
@@ -17813,16 +17836,7 @@ void gtk_audio_graph_present(void) {
          g_signal_connect(dock_widgets[i], i ? "value-changed" : "toggled",
                           G_CALLBACK(routing_docking_changed), NULL);
       }
-      GtkWidget *autoplace = gtk_check_button_new_with_label("Automatically place newly discovered blocks");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplace), routing_auto_placement_enabled);
-      gtk_widget_set_tooltip_text(autoplace, "When off, new blocks are not rearranged automatically. AUTO still works on demand.");
-      g_signal_connect(autoplace, "toggled", G_CALLBACK(routing_auto_placement_changed), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), autoplace, FALSE, FALSE, 0);
-      GtkWidget *autoplumb = gtk_check_button_new_with_label("Auto-plumb");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplumb), routing_auto_plumb());
-      gtk_widget_set_tooltip_text(autoplumb, "Automatically connect new sources; existing and manual patches are unaffected");
-      g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
+
       GtkWidget *clear_graph = gtk_button_new_with_label("Clear");
       g_signal_connect(clear_graph, "clicked", G_CALLBACK(routing_clear_graph_clicked), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), clear_graph, FALSE, FALSE, 0);
