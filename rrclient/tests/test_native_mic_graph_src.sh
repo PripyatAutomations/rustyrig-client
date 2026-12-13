@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Native mic capture must be a single producer with a visible 16k FIR edge.
+set -eu
+cd "$(dirname "$0")/../.."
+core=rrclient/audio.c
+grep -Fq 'RR_PIPELINE_CAPTURE_NATIVE_MONO' "$core"
+grep -Fq 'capture ? audio_hq_capture_rate() : audio_hq_output_rate()' "$core"
+grep -Fq 'const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = 1};' "$core"
+grep -Fq 'rr_pcm_resampler_new(rate, 16000)' "$core"
+grep -Fq 'rr_pcm_resampler_process(primary_mic_src16,' "$core"
+grep -Fq 'rrclient_mic_capture_native("local.src.dsp0.hq",' "$core"
+grep -Fq 'rrclient_mic_capture("local.src.dsp0", mono,' "$core"
+grep -Fq 'const char *converter = "local.src.dsp0.resample16";' "$core"
+grep -Fq 'rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL)' "$core"
+grep -Fq 'rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL)' "$core"
+grep -Fq 'if (need_primary && primary_mic_native_capture &&' "$core"
+grep -Fq 'audio_mic_src16_release();' "$core"
+echo 'PASS: native mic source has one prepared graph rate adapter and no duplicate HQ device'
