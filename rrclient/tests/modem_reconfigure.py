@@ -22,6 +22,9 @@ for guard in (
 assert "rr_local_modem_request(&request);" in gtk
 assert ".action = RR_LOCAL_MODEM_RECONFIGURE" in gtk
 assert '"modem.configure", native_modem_configure' in script
+assert '"modem.get", native_modem_get' in script
+assert "rr_local_modem_get(" in script
+assert "g_mutex_lock(&decoder_lock);" in core
 assert ".action = RR_LOCAL_MODEM_RECONFIGURE" in script
 assert "rr_modem_ui_mode_supported(schema, mode)" in script
 assert "rr_modem_ui_value_allowed(schema, (unsigned)value)" in script
