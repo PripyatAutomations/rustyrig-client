@@ -10,7 +10,7 @@ for engine in ("domino", "thor", "throb"):
     assert match, f"{engine}: missing presets"
     presets = set(match.group(1).split("|"))
     start = source.index(f'}} else if (!strcmp(engine, "{engine}"))')
-    block = source[start:start + 1100]
+    block = source[start:source.find('};', start) + 2]
     supported = set(re.findall(r'"((?:DOMINOEX|THOR|THROB|THROBX)[0-9]+R?)"', block))
     assert presets == supported, f"{engine}: UI/worker mismatch {sorted(presets ^ supported)}"
     assert all(name + "R" in presets for name in presets if not name.endswith("R"))
