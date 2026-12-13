@@ -370,6 +370,19 @@ bool rr_local_modem_worker_available(const char *engine) {
    /* IQ routing uses distinct complex-sample FD6. Until the host graph
     * supplies it, never falsely launch IQ workers with mono FD4 PCM. */
    if (rr_modem_has_cap(engine, RR_MODEM_CAP_IQ)) return false;
+   if (!strcmp(engine,"pskr") || !strcmp(engine,"psk8")) {
+      gchar *node=g_find_program_in_path("node");
+      if (!node) return false;
+      g_free(node);
+      const char *root=g_getenv("RR_FLDIGI_WEB_PATH");
+      if (!root || !g_path_is_absolute(root)) return false;
+      gchar *core=g_build_filename(root,"web","fldigi-core.js",NULL);
+      gchar *wasm=g_build_filename(root,"web","fldigi-core.wasm",NULL);
+      gboolean ready=g_file_test(core,G_FILE_TEST_IS_REGULAR) &&
+                     g_file_test(wasm,G_FILE_TEST_IS_REGULAR);
+      g_free(core);g_free(wasm);
+      if (!ready) return false;
+   }
    if (!strcmp(engine,"mt63")) {
       gchar *node=g_find_program_in_path("node");
       if (!node) return false;
@@ -1529,7 +1542,35 @@ static bool start_one(const rr_local_modem_request_t *req) {
          return false;
       }
       g_snprintf(command, sizeof(command), "%s %s %u %u", exe, call, carrier, rate);
-   } else if (!strcmp(engine, "mt63")) {
+   } else if (!strcmp(engine, "pskr") || !strcmp(engine, "psk8")) {
+       const bool pskr=!strcmp(engine,"pskr");
+       static const char *const pskr_modes[]={
+          "PSK125R","PSK250R","PSK500R",
+          "PSK63RC4","PSK63RC5","PSK63RC10","PSK63RC20","PSK63RC32",
+          "PSK125RC4","PSK125RC5","PSK125RC10","PSK125RC12","PSK125RC16",
+          "PSK250RC2","PSK250RC3","PSK250RC5","PSK250RC6","PSK250RC7",
+          "PSK500RC2"
+       };
+       static const char *const psk8_modes[]={
+          "8PSK125","8PSK125F","8PSK125FL","8PSK250","8PSK250F",
+          "8PSK250FL","8PSK500","8PSK500F","8PSK1000","8PSK1000F","8PSK1200F"
+       };
+       const char *mode=req->option[0]?req->option:pskr?"PSK125R":"8PSK125";
+       const char *const *list=pskr?pskr_modes:psk8_modes;
+       size_t count=pskr?G_N_ELEMENTS(pskr_modes):G_N_ELEMENTS(psk8_modes);
+       bool valid=false;
+       for(size_t i=0;i<count;i++) if(!strcmp(mode,list[i])) valid=true;
+       unsigned rate=audio_modem_capture_source_rate(req->source);
+       unsigned center=req->value?req->value:1500;
+       if(!valid || (rate!=16000 && rate!=44100 && rate!=48000) ||
+          center<400 || center>3500) {
+          g_strlcpy(last_status,
+            "PSKR/8PSK requires reviewed exact mode, 16/44.1/48k PCM and 400..3500 Hz carrier",
+            sizeof(last_status));
+          return false;
+       }
+       g_snprintf(command,sizeof(command),"%s %s %u %u",exe,mode,rate,center);
+    } else if (!strcmp(engine, "mt63")) {
        const char *mode=req->option[0]?req->option:"1000S";
        static const char *const modes[]={"500S","500L","1000S","1000L","2000S","2000L"};
        bool valid=false;
