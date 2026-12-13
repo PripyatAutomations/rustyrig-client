@@ -1183,20 +1183,6 @@ static void admin_action(GtkButton *button, gpointer data) {
 
          if (fields) {
             dict_add(fields, "permissions", privileges);
-            const bool enabling_password = dict_get_type(fields, "password_login_enabled") != VAL_END &&
-                                           !strcmp(dict_get(fields, "password_login_enabled", ""), "1") &&
-                                           g_strcmp0(original[10], "1");
-            if (enabling_password) {
-               GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
-                   GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
-                   "Enable password login for %s?", name);
-               gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
-                   "This allows password authentication again. Only enable it temporarily for account recovery.");
-               gboolean consent = gtk_dialog_run(GTK_DIALOG(warning)) == GTK_RESPONSE_OK;
-               gtk_widget_destroy(warning);
-               if (consent) dict_add(fields, "password_login_confirm", "ENABLE PASSWORD LOGIN");
-               else changed = false;
-            }
             char *json = dict2json(fields);
 
             if (json && admin_command(table, "user-edit", json, name)) {
