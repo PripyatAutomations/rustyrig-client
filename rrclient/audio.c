@@ -6461,7 +6461,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_health(graph, "local.src.dsp0", no_microphone ? RR_AG_STOPPED : (audio_enabled ? RR_AG_HEALTHY : RR_AG_FAILED));
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.src.dsp0.hq", RR_AG_SOURCE)) {
       const unsigned rate = audio_hq_capture_rate();
-      rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", rate, rate);
+      rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);
       rr_audio_graph_set_health(graph, "local.src.dsp0.hq", primary_modem_hq_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
    if (!no_microphone && primary_mic_native_capture && primary_mic_native_rate) {
@@ -6494,7 +6494,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
          if (rr_audio_graph_add_node(graph, hq, RR_AG_SOURCE)) {
             unsigned rate = audio_hq_capture_rate();
-            rr_audio_graph_set_pcm_rates(graph, hq, rate, rate);
+            rr_audio_graph_set_pcm_rates(graph, hq, 0, rate);
             rr_audio_graph_set_health(graph, hq, ep->modem_hq_started ? RR_AG_HEALTHY : RR_AG_STOPPED);
          }
       }
