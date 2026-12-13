@@ -14,15 +14,21 @@ transport. These are **canonical target IDs**, not the current runtime's
 `local.src.dsp0`, `tx.mix`, and `tx.transport` identifiers:
 
 ```text
-local.audio.dsp0/output.mic > local.audio.mix.tx16/input.left
+local.audio.dsp0/output.mic > local.audio.resampler0/input.audio
+local.audio.resampler0/output.audio > local.audio.mix.tx16/input.left
 local.audio.mix.tx16/output.mono > local.transport.tx/input.audio
 ```
+
+The 44.1/48 kHz native capture rate must be converted to the TX mixer's
+16 kHz domain using a graph-owned resampler. The graph planner may insert
+that processor automatically, but the compiled/executable wiring export
+must display the conversion; no hidden capture-worker 16 kHz detour.
 
 Monitoring is a separate edge, not a serial detour through the HQ playback
 mixer:
 
 ```text
-local.audio.dsp0/output.mic > local.audio.mix.hq/input.left
+local.audio.dsp0/output.mic > local.audio.mix.hq/input.left  # when sample rates match
 ```
 
 The server-owned rig TX graph has its own site-prefixed blocks, for example
