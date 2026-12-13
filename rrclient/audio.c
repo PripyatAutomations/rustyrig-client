@@ -4204,7 +4204,7 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
       }
    }
 
-   if (!fwdsp_processor_start(fx->name, pipeline, audio_lv2_result, fx)) {
+   if (!fwdsp_audio_native_processor_start(fx->name, pipeline, audio_lv2_result, fx)) {
       for (guint ch = 0; ch < fx->channels; ch++) {
          audio_local_rx_stop(fx->output_stream[ch]);
       }
@@ -4411,7 +4411,7 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    }
 
    rr_lv2_effect_t *root = &lv2_effects[root_slot - 1];
-   if (!fwdsp_processor_start(root->name, pipeline->str, audio_lv2_result, root)) {
+   if (!fwdsp_audio_native_processor_start(root->name, pipeline->str, audio_lv2_result, root)) {
       goto failed;
    }
    root->input_fd = fwdsp_processor_dup_input(root->name);
