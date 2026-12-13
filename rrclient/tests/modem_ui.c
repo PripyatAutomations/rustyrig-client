@@ -13,14 +13,19 @@ int main(void) {
       assert(ui->modes && *ui->modes);
       assert(ui->min_value <= ui->default_value &&
              ui->default_value <= ui->max_value);
+      assert(rr_modem_ui_mode_supported(ui, rr_modem_ui_default_mode(ui)));
+      assert(rr_modem_ui_default_value(ui) == ui->default_value);
    }
    const rr_modem_ui_descriptor_t *olivia = rr_modem_ui_find("olivia");
    assert(olivia && rr_modem_ui_has_parameter(olivia));
    assert(rr_modem_ui_has_mode_choice(olivia));
+   assert(!strcmp(rr_modem_ui_default_mode(olivia), "8"));
+   assert(!rr_modem_ui_mode_supported(olivia, "bogus"));
    assert(!strcmp(olivia->value_label, "Bandwidth (Hz)"));
    const rr_modem_ui_descriptor_t *ft8 = rr_modem_ui_find("ft8");
    assert(ft8 && !rr_modem_ui_has_parameter(ft8));
    assert(!rr_modem_ui_has_mode_choice(ft8));
+   assert(!*rr_modem_ui_default_mode(ft8));
    assert(rr_modem_ui_find("unrecognized-worker") == NULL);
    puts("PASS: shared modem descriptors and dynamic GUI fields");
    return 0;
