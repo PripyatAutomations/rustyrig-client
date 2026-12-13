@@ -129,7 +129,22 @@ static void rr_meter_legend_toggled(GtkToggleButton *button, gpointer user_data)
 static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
    RRResourceMeter *m = &rr_resource_meter;
    GtkWidget *button = gtk_toggle_button_new();
-   GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+   /* A legend is a row of tiny toggles, not a set of equal-width panels.
+    * Make the button content-sized even if GtkFlowBox allocates a wider cell.
+    * Use local CSS so large global GTK button minimums don't enlarge it. */
+   GtkStyleContext *style = gtk_widget_get_style_context(button);
+   gtk_style_context_add_class(style, "rr-meter-legend-button");
+   GtkCssProvider *css = gtk_css_provider_new();
+   gtk_css_provider_load_from_data(css,
+      ".rr-meter-legend-button { min-width: 0; min-height: 0;"
+      " padding: 0px 3px; margin: 0; }", -1, NULL);
+   gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(css),
+                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(css);
+   gtk_widget_set_halign(button, GTK_ALIGN_START);
+   gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+   gtk_widget_set_hexpand(button, FALSE);
+   GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    GtkWidget *swatch = gtk_drawing_area_new();
    gtk_widget_set_size_request(swatch, 12, 14);
    g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch), GUINT_TO_POINTER(type + 1));
@@ -730,7 +745,10 @@ static void rr_resource_meter_show_history(void) {
    GtkWidget *legend = gtk_flow_box_new();
    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
-   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 10);
+   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), RR_METER_TYPES);
+   gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(legend), FALSE);
+   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(legend), 1);
+   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(legend), 3);
    for (unsigned i=0; i<RR_METER_TYPES; ++i)
       gtk_flow_box_insert(GTK_FLOW_BOX(legend), rr_meter_legend_button(i, 1), -1);
    gtk_box_pack_start(GTK_BOX(box), legend, FALSE, FALSE, 0);
@@ -784,8 +802,10 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    guint density = allocation->width < 205 ? 1 : allocation->width < 330 ? 2 : 3;
    if (density == m->legend_density) return;
    m->legend_density = density;
+   /* Let natural button widths determine wrapping. Limiting a row to two
+    * or three columns stretched every toggle across enormous flow cells. */
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
-                                           density == 3 ? 3 : 2);
+                                           RR_METER_TYPES);
    static const char *const compact[RR_METER_TYPES] = {
       "UI", "Audio", "Net", "Script", "Client", "Bridge", "SDR",
       "DSP", "Modems", "Other"
@@ -805,7 +825,8 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    m->legend = legend;
    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
-   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), 2);
+   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), RR_METER_TYPES);
+   gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(legend), FALSE);
    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(legend), 1);
    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(legend), 4);
    for (unsigned i = 0; i < RR_METER_TYPES; ++i)
