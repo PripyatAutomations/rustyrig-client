@@ -19,7 +19,8 @@ enum {
    RR_MODEM_CAP_RX = 1u << 0,
    RR_MODEM_CAP_TX_AUDIO = 1u << 1,
    RR_MODEM_CAP_NATIVE_PCM = 1u << 2, /* FD4 accepts 44.1/48k as well as 16k */
-   RR_MODEM_CAP_RASTER = 1u << 3      /* FD1 emits image events, not OCR text */
+   RR_MODEM_CAP_RASTER = 1u << 3,    /* FD1 emits image events, not OCR text */
+   RR_MODEM_CAP_PACKET = 1u << 4    /* FD0/FD1 carry opaque KISS packets */
 };
 typedef struct {
    const char *engine;

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <librustyaxe/event-bus.h>
+#include <librustyrig/modem-link.h>
 #define RR_LOCAL_MODEM_MAX 8
 #define RR_REMOTE_MODEM_SLOTS 32
 #define RR_LOCAL_MODEM_REMOTE_RESET "client.modem.decoder.remote-reset"
@@ -14,6 +15,19 @@
 #define RR_LOCAL_MODEM_RESULT "client.modem.decoder.snapshot"
 #define RR_LOCAL_MODEM_DECODE "client.modem.decoder.decode"
 #define RR_LOCAL_MODEM_STREAM_RX "client.modem.stream.rx"
+#define RR_LOCAL_MODEM_PACKET_RX "client.modem.packet.rx"
+#define RR_LOCAL_MODEM_LINK_STATUS "client.modem.packet.status"
+typedef struct {
+   unsigned slot;
+   uint8_t port;
+   unsigned length;
+   uint8_t bytes[RR_MODEM_LINK_MAX_PACKET];
+} rr_local_modem_packet_rx_t;
+typedef struct {
+   unsigned slot;
+   char engine[16];
+   rr_modem_link_status_t status;
+} rr_local_modem_link_status_event_t;
 typedef struct {
    unsigned slot;
    unsigned length;
@@ -59,6 +73,7 @@ typedef struct {
    gint64 tx_started_us;    /* Monotonic clock of confirmed key-down; zero in RX */
    gint64 tx_release_at_us; /* Confirmed waveform drain + unkey delay; 0 until scheduled */
    gint64 tx_timeout_at_us; /* Absolute safety timeout for this keyed session */
+   rr_modem_link_status_t link; /* TNC telemetry, never PTT authority */
    char text[RR_LOCAL_MODEM_TEXT];
 } rr_local_modem_entry_t;
 typedef struct {

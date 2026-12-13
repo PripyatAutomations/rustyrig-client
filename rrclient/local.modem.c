@@ -91,6 +91,8 @@ typedef struct {
    char line[RR_LOCAL_MODEM_TEXT];
    size_t line_len;
    rr_aprs_kiss_decoder_t kiss;
+   rr_modem_link_parser_t packet_kiss;
+   rr_modem_link_status_t link;
 } decoder_t;
 static ssize_t modem_worker_write_nowait(decoder_t *d, int fd, const void *bytes, size_t length) {
 #ifdef _WIN32
@@ -914,6 +916,17 @@ static bool modem_stream_flush(decoder_t *d) {
    return true;
 }
 
+/* Opaque packet event: no assumptions about AX.25, APRS or callsigns.
+ * Only a local event subscriber sees the raw bytes; never cluster chat. */
+typedef struct {unsigned slot;} packet_rx_ctx_t;
+static void local_packet_rx(void *user,uint8_t port,const uint8_t *bytes,size_t n) {
+   packet_rx_ctx_t *ctx=user;
+   if (!ctx || !bytes || !n || n>RR_MODEM_LINK_MAX_PACKET) return;
+   rr_local_modem_packet_rx_t packet={.slot=ctx->slot,.port=port,.length=(unsigned)n};
+   memcpy(packet.bytes,bytes,n);
+   event_emit_message(&(rr_event_message_t){.name=RR_LOCAL_MODEM_PACKET_RX,
+      .payload=&packet,.length=sizeof(packet)});
+}
 static guint64 modem_reported_drops[RR_LOCAL_MODEM_MAX];
 static gboolean poll_decoders(gpointer unused) {
    (void)unused;
@@ -934,7 +947,9 @@ static gboolean poll_decoders(gpointer unused) {
          ssize_t n = modem_recv_nowait(d->worker.serial_fd, bytes, sizeof(bytes));
 
          if (n > 0) {
-            const bool binary_kiss = !strcmp(d->engine, "aprs") && g_str_has_suffix(d->option, "-kiss");
+            const bool packet_mode=rr_modem_has_cap(d->engine,RR_MODEM_CAP_PACKET);
+            const bool binary_kiss=packet_mode ||
+               (!strcmp(d->engine,"aprs") && g_str_has_suffix(d->option,"-kiss"));
             g_mutex_lock(&decoder_lock);
             if (!binary_kiss) {
                append_text(d, bytes, (size_t)n);
@@ -943,6 +958,10 @@ static gboolean poll_decoders(gpointer unused) {
             g_mutex_unlock(&decoder_lock);
             if (!binary_kiss) {
                decode_bytes(d, i + 1, bytes, (size_t)n);
+            } else if (packet_mode) {
+               packet_rx_ctx_t ctx={.slot=i+1};
+               rr_modem_link_parser_feed(&d->packet_kiss,(const uint8_t *)bytes,
+                  (size_t)n,local_packet_rx,&ctx);
             } else {
                aprs_kiss_context_t context = {.decoder = d, .slot = i + 1};
                rr_aprs_kiss_feed(&d->kiss, (const uint8_t *)bytes, (size_t)n, local_aprs_kiss_frame, &context);
@@ -985,14 +1004,21 @@ static gboolean poll_decoders(gpointer unused) {
       /* TX completion is a control message on fd3, never decoded text on stdout; no text/data race or accidental fabricated decode record. */
       if (d->worker.control_fd >= 0) {
          for (unsigned k = 0; k < 8; k++) {
-            char status[32];
+            char status[RR_MODEM_LINK_STATUS_MAX+1];
             ssize_t n = modem_recv_nowait(d->worker.control_fd, status, sizeof(status));
 
-            if (n <= 0) {
-               break;
-            }
+            if (n <= 0) break;
 
-            if (n == 7 && !memcmp(status, "TX_DONE", 7) && d->ptt_owned && d->tx_running && (!d->stream_active || d->stream_ending)) {
+            if (n>=5 && !memcmp(status,"LINK ",5) &&
+                rr_modem_link_status_feed(&d->link,status,(size_t)n)) {
+               rr_local_modem_link_status_event_t update={.slot=i+1,.status=d->link};
+               g_strlcpy(update.engine,d->engine,sizeof(update.engine));
+               event_emit_message(&(rr_event_message_t){.name=RR_LOCAL_MODEM_LINK_STATUS,
+                  .payload=&update,.length=sizeof(update)});
+            }
+            if (((n==7 && !memcmp(status,"TX_DONE",7)) ||
+                 (n==12 && !memcmp(status,"LINK TX_DONE",12))) &&
+                d->ptt_owned && d->tx_running && (!d->stream_active || d->stream_ending)) {
                d->release_at_us = g_get_monotonic_time() + 750000;
             }
          }
@@ -1605,7 +1631,13 @@ static bool start_one(const rr_local_modem_request_t *req) {
    decoder_t *d = &decoders[index];
    rr_dsp_worker_init(&d->worker);
 
-   if (!rr_dsp_worker_spawn(&d->worker, command)) {
+   /* A packet modem's app FD0/FD1 is KISS, NOT decoded text. Still use
+    * exactly the same RX/TX PCM and PTT supervision as other workers. */
+   unsigned actual_rate=audio_modem_capture_source_rate(req->source);
+   rr_dsp_worker_ports_t ports=rr_modem_has_cap(engine,RR_MODEM_CAP_PACKET)
+      ?rr_dsp_worker_packet_modem_ports(actual_rate?actual_rate:16000)
+      :rr_dsp_worker_modem_ports();
+   if (!rr_dsp_worker_spawn_ports(&d->worker,command,&ports)) {
       g_snprintf(last_status, sizeof(last_status), "Failed to launch %s", command);
       Log(LOG_WARN, "modem", "%s", last_status);
       return false;
@@ -1651,6 +1683,8 @@ static bool start_one(const rr_local_modem_request_t *req) {
    d->text_len = 0;
    d->text[0] = 0;
    rr_aprs_kiss_reset(&d->kiss);
+   rr_modem_link_parser_init(&d->packet_kiss);
+   rr_modem_link_status_init(&d->link);
    d->tx_target[0] = d->ptt_target[0] = 0;
    d->tx_enabled = req->tx_enabled && modem_tx_engine_allowed(engine);
    d->ptt_owned = d->tx_running = d->tx_was_allowed = false;
@@ -1724,6 +1758,7 @@ static void publish_snapshot(void) {
       entry->value = d->value;
       entry->drops = d->drops;
       entry->received = d->received;
+      entry->link=d->link;
       g_strlcpy(entry->source, d->source, sizeof(entry->source));
       g_strlcpy(entry->engine, d->engine, sizeof(entry->engine));
       g_strlcpy(entry->option, d->option, sizeof(entry->option));
