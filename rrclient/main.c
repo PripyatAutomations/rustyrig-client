@@ -3276,6 +3276,7 @@ int main(int argc, char *argv[]) {
    /* Saved DB snapshots previously masked explicit log.file entries in
     * rrclient.cfg. Reapply only a file-specified path before logger_init. */
    rrclient_config_restore_file_log(cfg);
+   rrclient_config_apply_startup_normal_profile();
    if (profile_gtk_cli) {
       dict_add(cfg, "profiling.gtk.detailed", "true");
    }
