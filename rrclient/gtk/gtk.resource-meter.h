@@ -16,6 +16,7 @@
 #include <rrclient/memory.trend.h>
 #include <rrclient/database.h>
 #include <rrclient/process.roles.h>
+#include <rrclient/resource.meter.layout.h>
 /* Some standalone GUI fixtures do not link the client core. */
 extern rr_client_process_role_t rrclient_process_role_lookup(pid_t, uint64_t)
    __attribute__((weak));
@@ -95,7 +96,7 @@ typedef struct {
    gboolean legend_ready, visibility_initialized;
    unsigned history_zoom; /* 0: both, 1: CPU, 2: RAM */
    GtkWidget *legend_labels[RR_METER_TYPES];
-   guint legend_density;
+   guint legend_density, legend_columns;
    guint timer, used, next;
    RRResourcePoint points[RR_RESOURCE_HISTORY];
    /* Previous per-PID totals, not aggregated class totals. A new helper
@@ -151,11 +152,20 @@ static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
    gtk_widget_set_size_request(swatch, 12, 14);
    g_signal_connect(swatch, "draw", G_CALLBACK(rr_meter_legend_swatch), GUINT_TO_POINTER(type + 1));
    GtkWidget *label = gtk_label_new(rr_meter_names[type]);
-   if (!view) m->legend_labels[type] = label;
+   if (!view) {
+      m->legend_labels[type] = label;
+      /* Compact view starts with swatches only. Large views explicitly
+       * reveal labels after measuring logical (HiDPI-independent) width. */
+      gtk_widget_set_no_show_all(label, TRUE);
+      gtk_widget_hide(label);
+   }
    gtk_box_pack_start(GTK_BOX(row), swatch, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
    gtk_container_add(GTK_CONTAINER(button), row);
-   gtk_widget_set_tooltip_text(button, "Toggle this category in both graphs (totals remain unchanged)");
+   gchar *tip = g_strdup_printf("%s: toggle this category in both graphs (totals remain unchanged)",
+                                  rr_meter_names[type]);
+   gtk_widget_set_tooltip_text(button, tip);
+   g_free(tip);
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), rr_meter_series_enabled(m, type));
    m->legend_buttons[view][type] = button;
    g_signal_connect(button, "toggled", G_CALLBACK(rr_meter_legend_toggled), GUINT_TO_POINTER(type + 1));
@@ -794,28 +804,56 @@ static void rr_resource_meter_long_press(GtkGestureLongPress *gesture, double x,
                                NULL);
    }
 }
-/* Never request a fixed graph width. Narrow panels use shorter legend
- * captions; full names remain accessible through the legend tooltips. */
+/* The floating meter must not be dominated by ten one-per-line controls.
+ * Use an explicit grid for predictable packing even in narrow sidebars,
+ * rather than relying on GtkFlowBox's theme-dependent natural cell width.
+ * GTK allocations and CSS pixel sizes here are logical units: GTK itself
+ * applies the monitor's scale factor (including HiDPI). */
 static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocation,
                                       gpointer unused) {
    (void)widget; (void)unused;
    RRResourceMeter *m = &rr_resource_meter;
-   if (!GTK_IS_FLOW_BOX(m->legend)) return;
-   guint density = allocation->width < 205 ? 1 : allocation->width < 330 ? 2 : 3;
-   if (density == m->legend_density) return;
+   if (!GTK_IS_GRID(m->legend) || allocation->width <= 0) return;
+
+   const rr_meter_legend_plan_t plan =
+      rr_meter_legend_plan((unsigned)allocation->width);
+   const guint density = plan.density, columns = plan.columns;
+   if (density == m->legend_density && columns == m->legend_columns)
+      return;
    m->legend_density = density;
-   /* Let natural button widths determine wrapping. Limiting a row to two
-    * or three columns stretched every toggle across enormous flow cells. */
-   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(m->legend),
-                                           RR_METER_TYPES);
+   m->legend_columns = columns;
+
    static const char *const compact[RR_METER_TYPES] = {
-      "UI", "Audio", "Net", "Script", "Client", "Bridge", "SDR",
-      "DSP", "Modems", "Other"
+      "UI", "Aud", "Net", "Scr", "Cli", "Br", "SDR",
+      "DSP", "Mod", "Oth"
    };
-   for (guint i = 0; i < RR_METER_TYPES; i++)
-      if (GTK_IS_LABEL(m->legend_labels[i]))
-         gtk_label_set_text(GTK_LABEL(m->legend_labels[i]),
-                            density == 1 ? compact[i] : rr_meter_names[i]);
+   for (guint i = 0; i < RR_METER_TYPES; i++) {
+      GtkWidget *label = m->legend_labels[i];
+      if (!GTK_IS_LABEL(label)) continue;
+      if (density == 1) {
+         gtk_widget_hide(label); /* swatch + checkbox; full name in tooltip */
+      } else {
+         gtk_label_set_text(GTK_LABEL(label),
+                            density == 2 ? compact[i] : rr_meter_names[i]);
+         gtk_widget_show(label);
+      }
+   }
+   /* Reflow existing checkbox widgets without rebuilding them: their
+    * signal handlers, state, and enlarged-window synchronization survive. */
+   for (guint i = 0; i < RR_METER_TYPES; i++) {
+      GtkWidget *item = m->legend_buttons[0][i];
+      if (!GTK_IS_WIDGET(item)) continue;
+      g_object_ref(item);
+      gtk_container_remove(GTK_CONTAINER(m->legend), item);
+   }
+   for (guint i = 0; i < RR_METER_TYPES; i++) {
+      GtkWidget *item = m->legend_buttons[0][i];
+      if (!GTK_IS_WIDGET(item)) continue;
+      gtk_grid_attach(GTK_GRID(m->legend), item,
+                      (gint)(i % columns), (gint)(i / columns), 1, 1);
+      gtk_widget_show(item);
+      g_object_unref(item);
+   }
 }
 static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    RRResourceMeter *m = &rr_resource_meter;
@@ -829,16 +867,14 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
       m->visibility_initialized = TRUE;
    }
    GtkWidget *body = rr_floating_panel_body(m->panel);
-   GtkWidget *legend = gtk_flow_box_new();
+   GtkWidget *legend = gtk_grid_new();
    m->legend = legend;
-   gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(legend), GTK_SELECTION_NONE);
-   gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(legend), 1);
-   gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(legend), RR_METER_TYPES);
-   gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(legend), FALSE);
-   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(legend), 1);
-   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(legend), 4);
+   gtk_grid_set_row_spacing(GTK_GRID(legend), 2);
+   gtk_grid_set_column_spacing(GTK_GRID(legend), 3);
+   /* 5x2 swatches by default, then reflow on allocated width. */
    for (unsigned i = 0; i < RR_METER_TYPES; ++i)
-      gtk_flow_box_insert(GTK_FLOW_BOX(legend), rr_meter_legend_button(i, 0), -1);
+      gtk_grid_attach(GTK_GRID(legend), rr_meter_legend_button(i, 0),
+                      (gint)(i % 5), (gint)(i / 5), 1, 1);
    m->legend_ready = TRUE;
    gtk_box_pack_start(GTK_BOX(body), legend, FALSE, FALSE, 0);
    g_signal_connect(body, "size-allocate", G_CALLBACK(rr_resource_meter_layout), NULL);
@@ -930,7 +966,7 @@ static void rr_resource_meter_stop(void) {
    memset(m->legend_labels, 0, sizeof(m->legend_labels));
    memset(m->legend_buttons, 0, sizeof(m->legend_buttons));
    m->legend_ready = FALSE;
-   m->legend_density = 0;
+   m->legend_density = m->legend_columns = 0;
    m->previous_at = 0;
    if (m->previous_processes) g_hash_table_destroy(m->previous_processes);
    m->previous_processes = NULL;
