@@ -786,6 +786,9 @@ static gboolean rx_pcm_audible(const int16_t *pcm, size_t count) {
    return FALSE;
 }
 
+/* Mixer outputs use the same subscriber publisher as ingress sources. */
+static void audio_pcm_publish_bus(const char *id, const int16_t *pcm,
+                                  size_t frames, unsigned rate);
 /* Pre-fader routed stereo: stable for recording and AF measurements regardless of user RX gain/volume. Source-specific modem taps run even on muted routes. */
 static void rx_analysis_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
@@ -795,9 +798,7 @@ static void rx_analysis_output(const int16_t *pcm, size_t frames, void *user) {
    /* Mixer outputs are independent PCM fan-out sources, not exclusive
     * destinations. Passive AF viewers can tap the same bus without
     * stealing the existing resampler, recorder or speaker connection. */
-   const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
-   rr_audio_utility_feed_format("rx.mix", pcm, frames, &format);
-   rr_recordings_push_source("rx.mix", 16000, pcm, frames);
+   audio_pcm_publish_bus("rx.mix", pcm, frames, 16000);
 }
 
 /* The low-rate bus is upsampled once at the boundary of the final HQ bus. In particular, no network codec, modem or narrowband AF analyzer should inherit the
@@ -819,11 +820,9 @@ static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
 static void audio_chat_mix_output(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
    if (!pcm || !frames) return;
-   const rr_pcm_stream_format_t format = {48000, 2, RR_PCM_S16LE};
-   /* AF, recordings and other analyzers receive this named graph output
-    * only through their independently saved AUDIO IN connections. */
-   rr_audio_utility_feed_format("chat.mix", pcm, frames, &format);
-   rr_recordings_push_source("chat.mix", 48000, pcm, frames);
+   /* All subscribers, including recording, are selected by their
+    * graph input ports, not dispatched independently by this callback. */
+   audio_pcm_publish_bus("chat.mix", pcm, frames, 48000);
    /* Never push disconnected chat audio to the HQ playback executor. */
    if (g_atomic_int_get(&chat_mix_output_connected) && hq_engine)
       (void)rr_audio_engine_push_pcm(hq_engine, "chat.mix", pcm, frames);
@@ -832,11 +831,7 @@ static void audio_chat_mix_output(const int16_t *pcm, size_t frames, void *unuse
 static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
    /* HQ mixer taps retain their actual 44.1/48 kHz sample clock. */
-   if (active_hq_output_rate == 44100 || active_hq_output_rate == 48000) {
-      const rr_pcm_stream_format_t format = {active_hq_output_rate, 2, RR_PCM_S16LE};
-      rr_audio_utility_feed_format("hq.mix", pcm, frames, &format);
-   }
-   rr_recordings_push_source("hq.mix", active_hq_output_rate, pcm, frames);
+   audio_pcm_publish_bus("hq.mix", pcm, frames, active_hq_output_rate);
 
    if (frames && rx_pcm_audible(pcm, frames * 2)) {
       g_atomic_int_inc(&rx_hq_pcm_blocks);
@@ -1676,6 +1671,18 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
       audio_lv2_feed_format(id, samples + offset, count * sizeof(*samples),
                             format->sample_rate_hz);
    }
+}
+
+/* Mixer outputs publish one graph source identity, including recorder
+ * subscriptions. The audio callback does not enumerate destinations. */
+static void audio_pcm_publish_bus(const char *id, const int16_t *pcm,
+                                  size_t frames, unsigned rate) {
+   if (!id || !pcm || !frames || (rate != 16000 && rate != 44100 && rate != 48000))
+      return;
+   const rr_pcm_stream_format_t format = {rate, 2, RR_PCM_S16LE};
+   audio_pcm_publish_subscribers(id, pcm, frames, &format);
+   if (!audio_source_graph_muted(id))
+      rr_recordings_push_source(id, rate, pcm, frames);
 }
 
 /* Deliver source-native PCM through the live mixer/consumer subscriptions. */
