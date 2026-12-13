@@ -52,6 +52,11 @@ static const rr_modem_descriptor_t rr_modem_descriptors[] = {{"psk", "rrmodem-ps
                                                              {"fsq", "rrmodem-fsq", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              {"rsid", "rrmodem-rsid", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              {"pi4", "rrmodem-pi4", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             /* Optional GPLv3 subprocesses; upstream Node/WASM
+                                                              * runtimes must be installed separately. RX only. */
+                                                             {"mt63", "rrmodem-mt63", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             {"pskr", "rrmodem-pskr", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             {"psk8", "rrmodem-psk8", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              /* Planned external worker adapters. Not currently installed:
                                                               * packet IO is RX-only until actual PCM/PTT integration. */
                                                              /* Optional MIT FMlink host; native 48 kHz KISS RX.

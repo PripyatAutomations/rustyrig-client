@@ -23,7 +23,7 @@ assert "[not installed]" in routing
 assert "rr_local_modem_worker_available(selected)" in routing
 assert re.search(r"GTK_RESPONSE_ACCEPT,\s*installed", routing)
 for engine in ("acars", "fmlink", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
-               "contestia", "domino", "throb", "thor", "olivia", "psk"):
+               "contestia", "domino", "throb", "thor", "olivia", "psk", "mt63", "pskr", "psk8"):
     assert engine in dict(entries), f"Missing decoder registration: {engine}"
     assert re.search(r'\{\s*"' + re.escape(engine) + r'"\s*,', routing), f"Missing Add Modem options: {engine}"
 # ACARS is a separate RX-only text worker, not a packet TNC or TX encoder.
@@ -39,3 +39,17 @@ for engine in ("fmlink", "modem73", "mercury", "data2g"):
     assert descriptor, f"Missing packet worker {engine}"
     assert "RR_MODEM_CAP_PACKET" in descriptor.group(1)
     assert "RR_MODEM_CAP_TX_AUDIO" not in descriptor.group(1), "Unsafe automatic TX capability"
+
+# Optional standalone GPLv3 Node/WASM adapters require their runtime, not
+# merely an installed executable. They must never gain host TX capability.
+for engine in ("mt63", "pskr", "psk8"):
+    descriptor = re.search(r'\{"' + engine + r'",\s*"rrmodem-[a-z0-9-]+",\s*([^}]+)\}', descriptors)
+    assert descriptor, f"Missing optional GPLv3 worker {engine}"
+    assert "RR_MODEM_CAP_NATIVE_PCM" in descriptor.group(1)
+    assert "RR_MODEM_CAP_TX_AUDIO" not in descriptor.group(1)
+    assert re.search(r'\{"' + engine + r'",\s*"', routing), f"Missing {engine} routing preset"
+modem_core = (root / "rrclient/local.modem.c").read_text()
+assert 'RR_MT63_MODULE_PATH' in modem_core and 'RR_FLDIGI_WEB_PATH' in modem_core
+assert 'const char *const mt63_modes[]' in modem_core
+assert 'const char *const pskr_modes[]' in modem_core
+assert 'const char *const psk8_modes[]' in modem_core
