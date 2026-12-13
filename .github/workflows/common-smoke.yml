@@ -51,6 +51,8 @@ jobs:
         run: |
           cc -std=gnu11 -Wall -Wextra -Werror -Iinc rrclient/tests/modem_ui.c -o /tmp/rr-modem-ui
           /tmp/rr-modem-ui
+      - name: Modem in-place restart and RustyScript API safeguards
+        run: python3 rrclient/tests/modem_reconfigure.py
       - name: Validate modem inventory and RX-only packet candidates
         run: bash rrclient/tests/test_modem_registry_manifest.sh
       - name: Multimon mode inventory and RX policy
