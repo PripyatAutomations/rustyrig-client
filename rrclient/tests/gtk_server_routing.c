@@ -565,23 +565,21 @@ static void drag_block(void) {
 static void drag_rig_title_then_child(void) {
    server_audio_view_t v;
    server_audio_view_build(&v);
-   double min_x=G_MAXDOUBLE, min_y=G_MAXDOUBLE;
-   for (guint i=0;i<v.count;i++) {
-      if (v.nodes[i].hidden || rig_visual_owner(&v,i)!=1) continue;
-      min_x=MIN(min_x,v.nodes[i].x);
-      min_y=MIN(min_y,v.nodes[i].y);
-   }
-   assert(min_x<G_MAXDOUBLE && min_y<G_MAXDOUBLE);
    double title_x=0., title_y=0.;
    gboolean title_found=FALSE;
-   for (double ty=min_y-96.;ty<min_y+12. && !title_found;ty+=4.) {
-      for (double tx=min_x-48.;tx<min_x+RR_GTK_GRAPH_NODE_W+48.;tx+=4.) {
-         rr_gtk_graph_hit_t block;
-         if (audio_rig_group_at(&v,tx,ty,NULL,1)==0 &&
-             !rr_gtk_graph_hit(v.nodes,v.count,tx,ty,13.,&block)) {
-            title_x=tx; title_y=ty;
-            title_found=TRUE;
-            break;
+   /* Each spatial island has its own label; search the neighborhood of
+    * each owned block rather than assuming every island shares a top row. */
+   for (guint i=0;i<v.count && !title_found;i++) {
+      if (v.nodes[i].hidden || rig_visual_owner(&v,i)!=1) continue;
+      for (double ty=v.nodes[i].y-72.;ty<v.nodes[i].y+12. && !title_found;ty+=4.) {
+         for (double tx=v.nodes[i].x-48.;tx<v.nodes[i].x+RR_GTK_GRAPH_NODE_W+48.;tx+=4.) {
+            rr_gtk_graph_hit_t block;
+            if (audio_rig_group_at(&v,tx,ty,NULL,1)==0 &&
+                !rr_gtk_graph_hit(v.nodes,v.count,tx,ty,13.,&block)) {
+               title_x=tx; title_y=ty;
+               title_found=TRUE;
+               break;
+            }
          }
       }
    }
