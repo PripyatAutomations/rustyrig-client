@@ -2836,6 +2836,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                     .fwdsp = !modem->is_sdr && !script_source,
                                     .hidden = !known,
                                     .stale = !modem->online,
+                                    .runtime_led = modem->online ? 1 : 4,
                                     .ports = pins,
                                     .port_count = script_source       ? 1u
                                                   : modem->is_sdr     ? 3u
@@ -2939,6 +2940,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                              .io = j == 2 ? RR_GTK_GRAPH_IO_SINK : RR_GTK_GRAPH_IO_BOTH,
                                              .fwdsp = j >= 1,
                                              .stale = !receiver->online,
+                                             .runtime_led = receiver->online ? 1 : 4,
                                              .ports = pins,
                                              .port_count = j == 2 ? 1u : 2u};
          if (rr_audio_route_document_sdr_edge(audio_document, receiver->name, j)) {
