@@ -27,6 +27,8 @@ G_DECLARE_FINAL_TYPE(GtkFreqEntry, gtk_freq_entry, GTK, FREQ_ENTRY, GtkBox)
 extern GtkWidget *gtk_freq_entry_new(int num_digits);
 extern void gtk_freq_entry_set_unavailable(GtkFreqEntry *fi);
 extern void gtk_freq_entry_set_frequency(GtkFreqEntry *fi, unsigned long freq);
+/* Receiver rejected a tune: mark frequency digits until the next user edit. */
+extern void gtk_freq_entry_set_rejection(GtkFreqEntry *fi, bool rejected, guint64 frequency_hz, guint64 serial);
 extern unsigned long gtk_freq_entry_get_frequency(GtkFreqEntry *fi);
 extern GtkWidget *gtk_freq_entry_last_touched_digit(GtkFreqEntry *fi);
 
