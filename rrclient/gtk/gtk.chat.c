@@ -2648,9 +2648,11 @@ static gboolean room_vfo_title_tick(gpointer unused) {
       GtkFreqEntry *fe = GTK_FREQ_ENTRY(freq_entry);
       if (switched || !online) gtk_freq_entry_set_unavailable(fe);
       gtk_widget_set_sensitive(freq_entry, online);
-      if (online && local.frequency_hz && !gtk_freq_entry_is_editing(fe) &&
+      if (online && !local.tune_rejected && local.frequency_hz && !gtk_freq_entry_is_editing(fe) &&
           gtk_freq_entry_get_frequency(fe) != (unsigned long)local.frequency_hz)
          gtk_freq_entry_set_frequency(fe, (unsigned long)local.frequency_hz);
+      gtk_freq_entry_set_rejection(fe, online && local.tune_rejected,
+                                   local.rejected_frequency_hz, local.tune_rejection_serial);
       modebox_update_state(local.mode, 0);
    } else if (freq_entry) {
       gtk_widget_set_sensitive(freq_entry, TRUE);

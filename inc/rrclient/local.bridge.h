@@ -45,6 +45,10 @@ typedef struct {
    char vfo;
    bool connected, waterfall;
    uint64_t frequency_hz;
+   /* Most recent rejected SET, published with the authoritative VFO state. */
+   uint64_t rejected_frequency_hz;
+   bool tune_rejected;
+   uint64_t tune_rejection_serial;
    char mode[16];
    char receiver_name[96], receiver_location[96], receiver_grid[16];
    unsigned min_zoom, max_zoom;
