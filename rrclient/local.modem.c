@@ -925,7 +925,7 @@ static void local_packet_rx(void *user,uint8_t port,const uint8_t *bytes,size_t 
    rr_local_modem_packet_rx_t packet={.slot=ctx->slot,.port=port,.length=(unsigned)n};
    memcpy(packet.bytes,bytes,n);
    event_emit_message(&(rr_event_message_t){.name=RR_LOCAL_MODEM_PACKET_RX,
-      .payload=&packet,.length=sizeof(packet)});
+      .payload=&packet,.length=offsetof(rr_local_modem_packet_rx_t,bytes)+n});
    /* The ttyMODEM application port receives only complete validated KISS
     * DATA frames, never malformed input or modem-management commands. */
    uint8_t wire[2*RR_KISS_GENERIC_MAX_FRAME+3];

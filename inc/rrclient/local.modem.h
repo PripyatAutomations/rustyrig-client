@@ -23,6 +23,8 @@ typedef struct {
    unsigned length;
    uint8_t bytes[RR_MODEM_LINK_MAX_PACKET];
 } rr_local_modem_packet_rx_t;
+/* Event length is offsetof(rr_local_modem_packet_rx_t,bytes) + length.
+ * The payload is opaque and stays local; recipients must validate length. */
 typedef struct {
    unsigned slot;
    char engine[16];
