@@ -672,7 +672,9 @@ typedef struct {
    const char *name, *rules;
 } LogPreset;
 static const LogPreset log_presets[] = {
-   {"Normal", "*:info"},
+   /* Keep normal operational INFO, but only WARN+ from the two
+    * profiling namespaces. Users can opt into the profiling preset. */
+   {"Normal", "*:info,profiling.*:warn,profile.*:warn"},
    /* A cross-subsystem report with latency, audio quality and stall context.
     * Keep unrelated network, chat and hardware traffic at WARN. */
    {"Profiling / performance", "*:warn,profiling.*:debug,profile.*:debug,core.scheduler:debug,core.thread:debug,core.event:debug,audio.*:info,fwdsp.*:info,gtk."
