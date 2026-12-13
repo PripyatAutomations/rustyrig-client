@@ -1502,6 +1502,9 @@ static void audio_secondary_collect(const char *id, const void *interleaved, siz
             continue;
          }
          rr_audio_engine_route(ep->mixer, id, (char)GPOINTER_TO_INT(g_hash_table_lookup(ep->sources, id)));
+         /* Speaker mixers are created lazily: a new subscriber must
+          * inherit the current TALKING/MUTE gate before receiving PCM. */
+         rr_audio_engine_stream_mute(ep->mixer, id, audio_mute_control_active(id));
       }
       g_ptr_array_add(destinations, ep->mixer);
    }
