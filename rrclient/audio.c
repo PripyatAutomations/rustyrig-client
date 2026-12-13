@@ -3644,6 +3644,7 @@ static rr_lv2_effect_t lv2_effects[RR_AUDIO_EFFECT_MAX];
 static GMutex lv2_effect_lock;
 static gboolean lv2_effect_ready;
 static gboolean lv2_chain_rebuild_blocked; /* Avoid restarting solo fallbacks on every watchdog tick. */
+static guint32 lv2_worker_generation; /* Core-thread monotonic runtime name. */
 /* Preserve public slot/element addresses even when multiple LV2 stages share
  * one fwdsp worker. Controls continue to persist against their original slots. */
 static gboolean audio_lv2_property_target(const char *worker, const char *element, char *host, size_t host_size, char *stage, size_t stage_size) {
@@ -3662,10 +3663,11 @@ static gboolean audio_lv2_property_target(const char *worker, const char *elemen
       return TRUE;
    }
    rr_lv2_effect_t *root = &lv2_effects[fx->chain_host - 1];
-   if (fx->chain_host != slot || root->chain_tail != slot) {
-      g_strlcpy(host, root->name, host_size);
+   /* Public block names stay stable; actual worker IDs are generation-
+    * qualified so a retired process cannot impersonate the new worker. */
+   g_strlcpy(host, root->name, host_size);
+   if (fx->chain_host != slot || root->chain_tail != slot)
       g_snprintf(stage, stage_size, "effect_%u", slot);
-   }
    return TRUE;
 }
 /* A virtual stage shares the health of its actual subprocess owner. */
@@ -3857,10 +3859,17 @@ static void audio_lv2_push_output(const char *id, char route,
    }
 }
 static void audio_lv2_result(const char *name, const void *samples, size_t bytes, void *user) {
-   (void)name;
    rr_lv2_effect_t *fx = user;
 
-   if (!fx || !rx_engine || !samples || !bytes || (bytes & 1) || !g_atomic_int_get(&fx->active) || g_atomic_int_get(&fx->failed)) {
+   if (!fx || !name || !rx_engine || !samples || !bytes || (bytes & 1) ||
+       !g_atomic_int_get(&fx->active) || g_atomic_int_get(&fx->failed)) {
+      return;
+   }
+   /* fwdsp supplies its unqualified processor name to callbacks. An old
+    * generation may still have a queued frame after the new worker starts.
+    * Do not deliver PCM under the replacement worker's slot/configuration. */
+   const char *current = g_str_has_prefix(fx->name, "proc.") ? fx->name + 5 : fx->name;
+   if (strcmp(current, name)) {
       return;
    }
 
@@ -4211,7 +4220,8 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
    fx->input_fd = -1;
    fx->chain_host = fx->chain_tail = slot;
    fx->rate_hz = rate;
-   g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u", slot);
+   g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u.g%u",
+              slot, ++lv2_worker_generation);
    char *channels_key = g_strdup_printf("audio.lv2.%u.channels", slot);
    char *saved_channels = rrclient_database_setting_get(channels_key);
    fx->channels = req->channels == 2 ? 2 : req->channels == 1 ? 1 : saved_channels && !strcmp(saved_channels, "2") ? 2 : 1;
@@ -4356,7 +4366,9 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
       }
    }
 
-   audio_restore_effect_parameters(fx->name);
+   char public_id[32];
+   g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slot);
+   audio_restore_effect_parameters(public_id);
    Log(LOG_INFO, "audio.lv2", "Started independent effect %u: %s from %s (%u Hz)", slot, req->factory, req->source, rate);
 
    return TRUE;
@@ -4467,7 +4479,8 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
       fx->rate_hz = rate;
       fx->chain_host = root_slot;
       fx->chain_tail = last_slot;
-      g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u", slot);
+      g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u.g%u",
+              slot, ++lv2_worker_generation);
       g_strlcpy(fx->factory, cfg[slot - 1].factory, sizeof(fx->factory));
       for (guint ch = 0; ch < channels; ch++) {
          if (channels == 2) {
@@ -4514,7 +4527,9 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
       g_atomic_int_set(&lv2_effects[slots[j] - 1].active, TRUE);
    }
    root->writer = g_thread_new("lv2-chain-input", audio_lv2_writer, root);
-   audio_restore_effect_parameters(root->name);
+   char public_id[32];
+   g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", root_slot);
+   audio_restore_effect_parameters(public_id);
    Log(LOG_INFO, "audio.lv2", "Consolidated %u directly connected %u-channel LV2 stages into %s (%u Hz)", count, channels, root->name, rate);
    g_string_free(pipeline, TRUE);
    return TRUE;
