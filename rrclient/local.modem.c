@@ -1834,6 +1834,23 @@ static bool start_one(const rr_local_modem_request_t *req) {
    return true;
 }
 
+bool rr_local_modem_get(unsigned slot, rr_local_modem_entry_t *out) {
+   if (!out || !initialized || slot < 1 || slot > RR_LOCAL_MODEM_MAX)
+      return false;
+   memset(out, 0, sizeof(*out));
+   g_mutex_lock(&decoder_lock);
+   const decoder_t *d = &decoders[slot - 1];
+   out->slot = slot;
+   out->running = d->active;
+   out->tx_enabled = d->active && d->tx_enabled;
+   out->value = d->value;
+   g_strlcpy(out->engine, d->engine, sizeof(out->engine));
+   g_strlcpy(out->source, d->source, sizeof(out->source));
+   g_strlcpy(out->option, d->option, sizeof(out->option));
+   g_mutex_unlock(&decoder_lock);
+   return true;
+}
+
 static void publish_snapshot(void) {
    rr_local_modem_snapshot_t *snapshot = g_new0(rr_local_modem_snapshot_t, 1);
    struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS] = {0};
