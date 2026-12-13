@@ -1260,7 +1260,7 @@ static bool source_present(const char *source) {
 /* The launcher accepts a command string. Demod names MUST remain an exact
  * allowlist, never arbitrary user or network-supplied arguments. */
 static bool multimon_mode_supported(const char *mode) {
-   static const char *const modes[] = {"DTMF",     "EAS",     "POCSAG", "POCSAG512", "POCSAG1200", "POCSAG2400", "FLEX",       "FLEX_NEXT", "GSC",
+   static const char *const modes[] = {"PAGERS", "PACKET", "DTMF",     "EAS",     "POCSAG", "POCSAG512", "POCSAG1200", "POCSAG2400", "FLEX",       "FLEX_NEXT", "GSC",
                                        "UFSK1200", "CLIPFSK", "FMSFSK", "AFSK1200",  "AFSK2400",   "AFSK2400_2", "AFSK2400_3", "HAPN4800",  "ZVEI1",
                                        "ZVEI2",    "ZVEI3",   "DZVEI",  "PZVEI",     "EEA",        "EIA",        "CCIR",       "MORSE_CW",  "TONES"};
    if (!mode) {
