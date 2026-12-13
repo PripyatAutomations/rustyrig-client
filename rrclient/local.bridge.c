@@ -1874,6 +1874,20 @@ static gboolean poll_local(gpointer unused) {
                g_free(notice);
                continue;
             }
+            if (!strcmp(m.metadata_key, "connection.restriction")) {
+               /* HTTP 403 can depend on the client's IP. Do not mark the
+                * SDR publicly banned or change its upstream ext_api flag. */
+               char *display = receiver_directory_display(b->url);
+               char *notice = g_strdup_printf("%s [%s / %s]: %s",
+                   display ? display : b->stream, b->driver, b->stream,
+                   m.metadata_value);
+               Log(LOG_WARN,"local.bridge.http-policy","%s",notice);
+               ui_print("&local-sdr","%s",notice);
+               event_emit("client.receiver-directory.restriction",NULL,notice);
+               g_free(display);
+               g_free(notice);
+               continue;
+            }
             if (!strcmp(m.metadata_key, "connection.failure")) {
                g_strlcpy(b->connection_error, m.metadata_value, sizeof(b->connection_error));
                char *notice = g_strdup_printf("%s: %s (retrying)", b->stream, b->connection_error);
@@ -1886,7 +1900,7 @@ static gboolean poll_local(gpointer unused) {
             }
             if (!strcmp(m.metadata_key, "connection.terminal")) {
                char *notice = g_strdup_printf("%s: %s%s%s", b->stream, b->connection_error[0] ? b->connection_error : m.metadata_value,
-                                              b->connection_error[0] ? " (stopped after 3 failed attempts)" : "", "");
+                                              b->connection_error[0] ? "" : "", "");
                Log(LOG_WARN, "local.bridge", "%s", notice);
                bridge_terminal_failure(b,notice);
                bridge_stop(b);
