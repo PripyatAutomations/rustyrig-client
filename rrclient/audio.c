@@ -1086,6 +1086,9 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
       rr_audio_engine_route(target, id, 'M');
    }
    audio_input_gain_load(target, id);
+   /* Stage inline FX rate boundaries before this stream publishes its
+    * first PCM. Never allocate FIR history from an audio callback. */
+   rr_audio_utility_source_format_changed(id, format);
 
    return true;
 }
@@ -1477,6 +1480,7 @@ void audio_local_rx_stop(const char *id) {
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
 
    if (engine) {
+      rr_audio_utility_source_format_changed(id, NULL);
       rr_audio_engine_remove_stream(engine, id);
    }
 }
