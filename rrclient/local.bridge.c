@@ -101,6 +101,8 @@ typedef struct bridge_instance {
    char queued_mode[16];
    char mode[16];
    char connection_error[256]; /* Latest upstream rejection for UI feedback. */
+   uint64_t rejected_frequency_hz;
+   bool tune_rejected;
    rrp_bridge_ipc_message_t caps;
 } bridge_instance;
 
@@ -404,6 +406,8 @@ static void bridge_publish_ui(void) {
    if (active && active->online && active->pid > 0) {
       state.connected = true;
       state.frequency_hz = active->frequency_hz;
+      state.rejected_frequency_hz = active->rejected_frequency_hz;
+      state.tune_rejected = active->tune_rejected;
       g_strlcpy(state.mode, active->mode, sizeof(state.mode));
       state.waterfall = (active->caps.flags & RRP_BRIDGE_WATERFALL) != 0;
       state.min_zoom = active->caps.waterfall_zoom_min;
@@ -421,6 +425,8 @@ static void bridge_publish_ui(void) {
       if (b && b->online && b->pid > 0) {
          view->connected = true;
          view->frequency_hz = b->frequency_hz;
+         view->rejected_frequency_hz = b->rejected_frequency_hz;
+         view->tune_rejected = b->tune_rejected;
          g_strlcpy(view->mode, b->mode, sizeof(view->mode));
          /* Core-thread directory lookup; only copied metadata is exposed to GTK, never the directory entry or bridge instance pointers. */
          const receiver_directory_entry_t *receiver = b->url ? receiver_directory_find_url(b->url) : NULL;
@@ -928,10 +934,17 @@ bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode) {
           mode ? mode : "(null)", b ? b->caps.flags : 0u, (unsigned long long)(b ? b->caps.rx_min_hz : 0), (unsigned long long)(b ? b->caps.rx_max_hz : 0),
           b ? b->caps.rx_modes : "");
       ui_print("&local-sdr", "local.sdr.%c: cannot tune: %s", vfo, reason);
-
+      if (b) {
+         b->rejected_frequency_hz = hz;
+         b->tune_rejected = true;
+         bridge_publish_ui();
+         local_bridge_vfo_changed();
+      }
       return false;
    }
 
+   b->tune_rejected = false;
+   bridge_publish_ui();
    if (b->pending) {
       b->queued_tune = true;
       b->queued_hz = hz;
@@ -951,6 +964,10 @@ bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode) {
       Log(LOG_WARN,"local.bridge","%s [%s] tune send failed: request=%" G_GUINT64_FORMAT " target=%" G_GUINT64_FORMAT " Hz mode=%s fd=%d",
           b->stream,b->driver,command.request,hz,mode,b->control);
       ui_print("&local-sdr","%s: unable to send tune command to SDR helper",b->stream);
+      b->tune_rejected = true;
+      b->rejected_frequency_hz = hz;
+      bridge_publish_ui();
+      local_bridge_vfo_changed();
       return false;
    }
    Log(LOG_DEBUG,"profiling.rrbridge","%s [%s] tune sent: request=%" G_GUINT64_FORMAT " target=%" G_GUINT64_FORMAT " Hz mode=%s",
@@ -1808,6 +1825,8 @@ static gboolean poll_local(gpointer unused) {
                    b->stream,b->driver,m.request,b->pending_hz,b->pending_mode);
                ui_print("&local-sdr", "%s: receiver rejected tuning to %" G_GUINT64_FORMAT " Hz %s",
                         b->stream,b->pending_hz,b->pending_mode);
+               b->rejected_frequency_hz = b->pending_hz;
+               b->tune_rejected = true;
                bridge_publish_ui();
                local_bridge_vfo_changed();
             } else {
