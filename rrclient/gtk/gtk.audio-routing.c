@@ -9,6 +9,7 @@
 #include <rrclient/local.modem.h>
 #include <rrclient/roomvoice.h>
 #include <rrclient/modem.capabilities.h>
+#include <rrclient/modem.ui.h>
 #include <rrclient/modem.wiring.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sercom.h>
@@ -7079,47 +7080,7 @@ static gboolean routing_graph_draw(GtkWidget *widget,cairo_t *cr,gpointer unused
    return routing_graph_render(widget,cr,unused,FALSE);
 }
 
-/* Keep dialog presets consistent with the core's validated decoder modes.
- * Worker availability is probed live, so installing a modem package doesn't
- * require rebuilding the GTK client. */
-typedef struct {
-   const char *engine, *modes;
-   unsigned value;
-} routing_modem_preset_t;
-static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0},
-                                                               {"sstv", "auto", 0},
-                                                               {"wefax", "576|288", 120},
-                                                               {"psk", "BPSK31|QPSK31|BPSK63|BPSK125|QPSK63|QPSK125", 1500},
-                                                               {"olivia", "4|8|16|32|64", 500},
-                                                               {"aprs", "1200|300|1200-kiss|300-kiss", 0},
-                                                               {"multimon", "PAGERS|PACKET|POCSAG|POCSAG512|POCSAG1200|POCSAG2400|FLEX|FLEX_NEXT|EAS|AFSK1200|AFSK2400|AFSK2400_2|AFSK2400_3|HAPN4800|UFSK1200|CLIPFSK|FMSFSK|GSC|DTMF|TONES|ZVEI1|ZVEI2|ZVEI3|DZVEI|PZVEI|EEA|EIA|CCIR|MORSE_CW", 0},
-                                                               {"rtty", "45|45R|45-425|45-425R|45-850|45-850R|50|50R|50-425|50-425R|50-850|50-850R|75|75R|75-425|75-425R|75-850|75-850R|100|100R|100-425|100-425R|100-850|100-850R|110|110R|110-425|110-425R|110-850|110-850R|150|150R|150-425|150-425R|150-850|150-850R", 2125},
-                                                               {"hell", "auto", 980},
-                                                               {"mfsk", "MFSK16|MFSK32|MFSK64|MFSK16R|MFSK32R|MFSK64R", 1500},
-                                                               {"navtex", "SITOR-B|SITOR-BR", 1615},
-                                                               {"amtor", "AMTOR-B|AMTOR-BR", 1615},
-                                                               {"contestia", "4|8|16|32|64", 250},
-                                                               {"domino", "DOMINOEX5|DOMINOEX5R|DOMINOEX11|DOMINOEX11R|DOMINOEX16|DOMINOEX16R|DOMINOEX22|DOMINOEX22R", 1500},
-                                                               {"thor", "THOR4|THOR4R|THOR5|THOR5R|THOR8|THOR8R|THOR11|THOR11R|THOR16|THOR16R|THOR22|THOR22R", 1500},
-                                                               {"cw", "20|10|15|25|30|40", 700},
-                                                               {"time", "WWV|WWVH", 0},
-                                                               {"throb", "THROB1|THROB1R|THROB2|THROB2R|THROB4|THROB4R|THROBX1|THROBX1R|THROBX2|THROBX2R|THROBX4|THROBX4R", 1500},
-                                                               {"ifkp", "IFKP05|IFKP1|IFKP2", 1500},
-                                                               {"fsq", "FSQ15|FSQ2|FSQ3|FSQ45|FSQ6", 1500},
-                                                               {"rsid", "auto", 1500},
-                                                               {"pi4", "OZ7IGY", 800},
-                                                                {"acars", "auto", 0},
-                                                                {"modem73", "auto", 0},
-                                                               {"mercury", "auto", 0},
-                                                               {"data2g", "auto", 0}};
-static const routing_modem_preset_t *routing_modem_preset(const char *engine) {
-   for (guint i = 0; i < G_N_ELEMENTS(routing_modem_presets); i++) {
-      if (!g_strcmp0(routing_modem_presets[i].engine, engine)) {
-         return &routing_modem_presets[i];
-      }
-   }
-   return NULL;
-}
+/* Mode/parameter/pin metadata is shared with the client core and TUI. */
 /* Native high-rate decoders must see real 48 kHz PCM; do not offer a
  * 16 kHz alias and then silently upsample it. All other audio workers can
  * receive an ordinary mono source through the negotiated capture bridge. */
@@ -7186,7 +7147,7 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
          gtk_combo_box_set_active(GTK_COMBO_BOX(source),0);
       g_free(previous);
    }
-   const routing_modem_preset_t *preset = routing_modem_preset(selected);
+   const rr_modem_ui_descriptor_t *preset = rr_modem_ui_find(selected);
    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(mode));
    if (preset) {
       gchar **options = g_strsplit(preset->modes, "|", -1);
@@ -7195,10 +7156,10 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
       }
       g_strfreev(options);
       gtk_combo_box_set_active(GTK_COMBO_BOX(mode), 0);
-      gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), 0, 5000);
-      gtk_spin_button_set_value(GTK_SPIN_BUTTON(value), preset->value);
-      gtk_widget_set_sensitive(value, preset->value != 0);
-      gtk_widget_set_sensitive(mode, strchr(preset->modes, '|') != NULL);
+      gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), preset->min_value, preset->max_value);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(value), preset->default_value);
+      gtk_widget_set_sensitive(value, rr_modem_ui_has_parameter(preset));
+      gtk_widget_set_sensitive(mode, rr_modem_ui_has_mode_choice(preset));
    } else if (selected) {
       /* Newly installed RX-only workers use a no-argument default. */
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(mode), "auto", "Auto");
@@ -7208,9 +7169,28 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
       gtk_widget_set_sensitive(value, FALSE);
       gtk_widget_set_sensitive(mode, FALSE);
    }
+   /* Render only the controls present in the worker descriptor. */
+   GtkWidget *mode_label = g_object_get_data(G_OBJECT(engine), "rr-mode-label");
+   GtkWidget *value_label = g_object_get_data(G_OBJECT(engine), "rr-value-label");
+   GtkWidget *source_label = g_object_get_data(G_OBJECT(engine), "rr-source-label");
+   gboolean has_mode = preset && preset->modes && strcmp(preset->modes, "auto");
+   gboolean has_value = rr_modem_ui_has_parameter(preset);
+   if (mode_label) {
+      gtk_label_set_text(GTK_LABEL(mode_label), preset ? preset->mode_label : "Mode");
+      gtk_widget_set_visible(mode_label, has_mode);
+   }
+   if (value_label) {
+      gtk_label_set_text(GTK_LABEL(value_label), preset ? preset->value_label : "Parameter");
+      gtk_widget_set_visible(value_label, has_value);
+   }
+   if (source_label)
+      gtk_label_set_text(GTK_LABEL(source_label), preset ? preset->rx_pin_label : "AUDIO IN (mono)");
+   gtk_widget_set_visible(mode, has_mode);
+   gtk_widget_set_visible(value, has_value);
    if (tx) {
       gboolean can_tx = rr_local_modem_engine_cap(selected, RR_MODEM_CAP_TX_AUDIO);
       gtk_widget_set_sensitive(tx, can_tx);
+      gtk_widget_set_visible(tx, can_tx);
       if (!can_tx) {
          gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tx), FALSE);
       }
@@ -7260,7 +7240,8 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
       /* Keep the stable engine identifier "time" internally, but show
        * the actual station names in the Add Modem UI. CHU requires a
        * different decoder and must not be advertised by this worker. */
-      const char *display = !strcmp(item.engine, "time") ? "WWV / WWVH (Radio time)" : item.engine;
+      const rr_modem_ui_descriptor_t *ui = rr_modem_ui_find(item.engine);
+      const char *display = ui ? ui->display_name : item.engine;
       gchar *label =
          g_strdup_printf("%s — %s%s", display, (item.capabilities & RR_MODEM_CAP_TX_AUDIO) ? "RX/TX" : "RX only", item.available ? "" : " [not installed]");
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(engine), item.engine, label);
@@ -7293,7 +7274,14 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
    gtk_grid_attach(GTK_GRID(grid), availability, 0, 5, 2, 1);
    g_signal_connect(engine, "changed", G_CALLBACK(routing_modem_engine_changed), NULL);
    routing_modem_engine_changed(GTK_COMBO_BOX(engine), NULL);
-   GtkWidget *labels[] = {gtk_label_new("Decoder"), gtk_label_new("AUDIO IN (mono)"), gtk_label_new("Mode"), gtk_label_new("Audio center / bandwidth (Hz)")};
+   /* Static field slots, dynamically populated from modem descriptors. */
+   const char *field_labels[] = {"Decoder", "AUDIO IN", "Mode", "Parameter"};
+   GtkWidget *labels[G_N_ELEMENTS(field_labels)];
+   for (guint i = 0; i < G_N_ELEMENTS(field_labels); ++i)
+      labels[i] = gtk_label_new(field_labels[i]);
+   g_object_set_data(G_OBJECT(engine), "rr-source-label", labels[1]);
+   g_object_set_data(G_OBJECT(engine), "rr-mode-label", labels[2]);
+   g_object_set_data(G_OBJECT(engine), "rr-value-label", labels[3]);
    GtkWidget *fields[] = {engine, source, mode, value};
 
    for (unsigned i = 0; i < 4; i++) {
@@ -7313,6 +7301,8 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dlg), GTK_RESPONSE_ACCEPT, FALSE);
    }
    gtk_widget_show_all(dlg);
+   /* Apply visibility after show_all and on each engine change. */
+   routing_modem_engine_changed(GTK_COMBO_BOX(engine), NULL);
 
    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
       const char *selected_engine = gtk_combo_box_get_active_id(GTK_COMBO_BOX(engine));
