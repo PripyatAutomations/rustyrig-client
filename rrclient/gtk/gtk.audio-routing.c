@@ -6231,10 +6231,37 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    guint edge_count = 0;
 
    for (guint i = 0; i < g->link_count; i++) {
-      const rr_ag_view_link_t *link = &g->links[i];
+      rr_ag_view_link_t projected = g->links[i];
+      const rr_ag_view_link_t *link = &projected;
 
       if (link->src >= g->node_count || link->dst >= g->node_count) {
          continue;
+      }
+      if (!routing_show_implicit_processing) {
+         /* Collapse one genuine executor-owned converter into a visual
+          * through-wire. Preserve the live graph (and its real SRC), never
+          * offer a fake direct PCM connection to the executor. */
+         const char *from = g->nodes[link->src].id;
+         const char *to = g->nodes[link->dst].id;
+         const gboolean source_implicit = !strcmp(from, "rx16.resample") || g_str_has_prefix(from, "auto.resample.");
+         const gboolean target_implicit = !strcmp(to, "rx16.resample") || g_str_has_prefix(to, "auto.resample.");
+         if (source_implicit)
+            continue;
+         if (target_implicit) {
+            gboolean found_output = FALSE;
+            for (guint j = 0; j < g->link_count; j++) {
+               const rr_ag_view_link_t *out = &g->links[j];
+               if (out->src == link->dst && out->dst < g->node_count &&
+                   out->kind == RR_AG_NORMAL) {
+                  projected.dst = out->dst;
+                  projected.dst_channels = out->dst_channels;
+                  found_output = TRUE;
+                  break;
+               }
+            }
+            if (!found_output)
+               continue;
+         }
       }
       rr_gtk_graph_edge_kind_t kind = link->kind == RR_AG_BYPASS    ? RR_GTK_GRAPH_BYPASS
                                       : link->kind == RR_AG_CONTROL ? RR_GTK_GRAPH_CONTROL
