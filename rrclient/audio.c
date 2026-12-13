@@ -7803,6 +7803,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
          audio_primary_native_capture_stop();
          fwdsp_processor_stop("local.src.dsp0");
          primary_capture_running = false;
+         audio_mic_src16_release();
       }
       audio_primary_native_playback_stop();
       rx_sink_set_fd(-1);
@@ -8623,6 +8624,7 @@ bool audio_init(void) {
       audio_primary_native_capture_stop();
       fwdsp_processor_stop("local.src.dsp0");
       primary_capture_running = false;
+      audio_mic_src16_release();
       fwdsp_processor_stop("sink.client.dsp0");
 
       return true;
@@ -9092,6 +9094,7 @@ void ws_audio_shutdown(void) {
    audio_primary_native_capture_stop();
    fwdsp_processor_stop("local.src.dsp0");
    primary_capture_running = false;
+   audio_mic_src16_release();
    fwdsp_processor_stop("sink.client.dsp0");
    audio_enabled = false;
    gst_active = false;
