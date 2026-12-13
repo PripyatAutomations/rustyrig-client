@@ -60,6 +60,8 @@ static const rr_modem_descriptor_t rr_modem_descriptors[] = {{"psk", "rrmodem-ps
                                                              {"fmlink", "rrmodem-fmlink", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM | RR_MODEM_CAP_PACKET},
                                                              {"acars", "rrmodem-acars", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              {"mt63", "rrmodem-mt63", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             {"pskr", "rrmodem-pskr", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
+                                                             {"psk8", "rrmodem-psk8", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              {"hfdl", "rrmodem-hfdl", RR_MODEM_CAP_RX | RR_MODEM_CAP_IQ},
                                                              {"vdl2", "rrmodem-vdl2", RR_MODEM_CAP_RX | RR_MODEM_CAP_IQ},
                                                              {"modem73", "rrmodem-modem73", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
