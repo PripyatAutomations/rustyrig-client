@@ -486,7 +486,10 @@ static void rr_report_save(GtkButton *button, gpointer user) {
 static void rr_report_open_editor(GtkButton *button, gpointer user) {
    (void)button;
    RRReport *report = user;
-   if (report->editor) gtk_window_present(GTK_WINDOW(report->editor));
+   if (report->editor) {
+      gtk_widget_show_all(report->editor);
+      gtk_window_present(GTK_WINDOW(report->editor));
+   }
 }
 void rr_gtk_bug_report_open(GtkWidget *item, gpointer unused) {
    (void)item;
