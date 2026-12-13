@@ -22,10 +22,23 @@ assert re.search(r"if\s*\(\s*!rr_local_modem_registry_at\(i,\s*&item\)\s*\)\s*\{
 assert "[not installed]" in routing
 assert "rr_local_modem_worker_available(selected)" in routing
 assert re.search(r"GTK_RESPONSE_ACCEPT,\s*installed", routing)
-for engine in ("acars", "fmlink", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
+for engine in ("mt63", "pskr", "psk8", "hfdl", "vdl2", "acars", "fmlink", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
                "contestia", "domino", "throb", "thor", "olivia", "psk"):
     assert engine in dict(entries), f"Missing decoder registration: {engine}"
     assert re.search(r'\{\s*"' + re.escape(engine) + r'"\s*,', routing), f"Missing Add Modem options: {engine}"
+# IQ must never be fed mono PCM or unlocked before an FD6-capable
+# graph source and worker-supervisor path exist.
+for engine in ("hfdl", "vdl2"):
+    desc = re.search(r'\\{"' + engine + r'",\\s*"rrmodem-[a-z0-9-]+",\\s*([^}]+)\\}', descriptors)
+    assert desc and "RR_MODEM_CAP_IQ" in desc.group(1)
+    assert "RR_MODEM_CAP_TX_AUDIO" not in desc.group(1)
+core = (root / "rrclient/local.modem.c").read_text()
+assert 'rr_modem_has_cap(engine, RR_MODEM_CAP_IQ)' in core
+assert "IQ graph route not yet wired" in core
+for engine in ("mt63", "pskr", "psk8"):
+    desc = re.search(r'\\{"' + engine + r'",\\s*"rrmodem-[a-z0-9-]+",\\s*([^}]+)\\}', descriptors)
+    assert desc and "RR_MODEM_CAP_RX" in desc.group(1)
+    assert "RR_MODEM_CAP_TX_AUDIO" not in desc.group(1)
 # ACARS is a separate RX-only text worker, not a packet TNC or TX encoder.
 acars = re.search(r'\{"acars",\s*"rrmodem-acars",\s*([^}]+)\}', descriptors)
 assert acars and "RR_MODEM_CAP_NATIVE_PCM" in acars.group(1)
