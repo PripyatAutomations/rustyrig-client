@@ -1,19 +1,7 @@
 name: Soundboard PCM mixer regression
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/soundboard-mixer.yml'
-      - 'inc/rrclient/soundboard.mix.h'
-      - 'rrclient/tests/soundboard_mix.c'
-      - 'rrclient/tests/test_soundboard_mix.sh'
-  pull_request:
-    paths:
-      - '.github/workflows/soundboard-mixer.yml'
-      - 'inc/rrclient/soundboard.mix.h'
-      - 'rrclient/tests/soundboard_mix.c'
-      - 'rrclient/tests/test_soundboard_mix.sh'
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

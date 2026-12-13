@@ -1,16 +1,5 @@
-name: Native client integration build
+name: Debian client integration (PR/manual)
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/native-client-build.yml'
-      - 'rrclient/**'
-      - 'GNUmakefile'
-      - 'CHANGELOG'
-      - 'inc/**'
-      - 'debian/**'
-      - 'scripts/**'
   pull_request:
     paths:
       - '**.c'
