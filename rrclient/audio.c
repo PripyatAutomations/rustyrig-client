@@ -6045,11 +6045,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          continue;
       }
 
-      if (!rr_audio_graph_add_node(graph, fx->name, RR_AG_PROCESSOR)) {
+      char public_id[32];
+      g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slot);
+      if (!rr_audio_graph_add_node(graph, public_id, RR_AG_PROCESSOR)) {
          continue;
       }
-      rr_audio_graph_set_input_policy(graph, fx->name, RR_AG_INPUT_PER_CHANNEL);
-      rr_audio_graph_set_health(graph, fx->name, audio_lv2_stage_failed(fx) ? RR_AG_FAILED : RR_AG_HEALTHY);
+      rr_audio_graph_set_input_policy(graph, public_id, RR_AG_INPUT_PER_CHANNEL);
+      rr_audio_graph_set_health(graph, public_id, audio_lv2_stage_failed(fx) ? RR_AG_FAILED : RR_AG_HEALTHY);
 
       if (g_atomic_int_get(&fx->failed)) {
          continue;
@@ -6064,6 +6066,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          continue;
       }
 
+      char public_id[32];
+      g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slot);
       for (guint ch = 0; ch < 2; ch++) {
          if (fx->source[ch][0]) {
             /* Processor output streams have .L/.R names in PCM, but the
@@ -6089,7 +6093,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                g_snprintf(parent, sizeof(parent), "soundboard.%u", board_slot);
                from = parent;
             }
-            rr_audio_graph_add_port_link(graph, from, fx->name, RR_AG_NORMAL,
+            rr_audio_graph_add_port_link(graph, from, public_id, RR_AG_NORMAL,
                                          board_source ? (1u << board_port)
                                          : osc_slot   ? (osc_port ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)
                                                       : (ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT),
@@ -6104,7 +6108,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                                                             : 0;
 
          if (mask) {
-            rr_audio_graph_add_port_link(graph, fx->name, audio_lv2_tx_route(fx->output[ch]) ? "tx.mix" : "rx.mix", RR_AG_NORMAL,
+            rr_audio_graph_add_port_link(graph, public_id, audio_lv2_tx_route(fx->output[ch]) ? "tx.mix" : fx->rate_hz > 16000 ? "hq.mix" : "rx.mix", RR_AG_NORMAL,
                                          ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT, mask);
          }
       }
