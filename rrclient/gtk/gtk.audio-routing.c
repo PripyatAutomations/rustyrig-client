@@ -4870,7 +4870,11 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
    if (!n->read_only &&
        (g_str_has_prefix(n->id, "osc.") || g_str_has_prefix(n->id, "soundboard.") || !strcmp(n->id, "recording.playback")))
       return TRUE;
-   return !n->read_only && n->downstream_rate_hz <= 16000 && n->channels == 1 && n->sample_format == RR_PCM_S16LE &&
+   /* A remote receiver's read_only flag protects its controls, not its
+    * outbound PCM port. Accept every actual 16 kHz mono decoder stream,
+    * regardless of provider, without requiring a local.sdr.* alias. */
+   return n->channels == 1 && n->sample_format == RR_PCM_S16LE &&
+          (n->downstream_rate_hz == 16000 || (!n->downstream_rate_hz && n->rate_hz == 16000)) &&
           !g_str_has_prefix(n->id, "modem");
 }
 /* Capture PCM is resampled to 16 kHz mono before delivery to audio.c. */
