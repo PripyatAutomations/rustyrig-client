@@ -155,6 +155,7 @@ static bool audio_native_device(const char *device, const char **backend, const 
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused);
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused);
 static gboolean audio_native_pcm_tick(gpointer unused);
+static void audio_primary_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
 static void audio_primary_native_playback_stop(void);
 static bool primary_modem_hq_running;
@@ -1130,6 +1131,7 @@ static void audio_chat_capture_source_bind_core(const rr_event_message_t *event,
    /* The saved source ID and executable permission change together on core. */
    rrclient_database_setting_set("audio.chat.capture.source", request->source);
    g_atomic_int_set(&chat_capture_input, mode);
+   if (audio_enabled) audio_primary_capture_reconcile();
    rrclient_roomvoice_capture_routing_changed();
    event_emit("client.audio.route.changed", NULL, NULL);
 }
@@ -1163,6 +1165,7 @@ static void audio_mic_call_capture_source_bind_core(const rr_event_message_t *ms
        (request->source[0] && strcmp(request->source, "local.src.dsp0"))) return;
    if (!rrclient_database_setting_set("audio.mic.calls.source", request->source)) return;
    g_atomic_int_set(&mic_call_capture_input, request->source[0] != 0);
+   if (audio_enabled) audio_primary_capture_reconcile();
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 static void audio_mic_call_capture_restore(void) {
@@ -3332,7 +3335,8 @@ static bool audio_primary_capture_connected(void) {
     * disabled microphone is still respected. */
    return audio_primary_capture_selected() &&
           (rr_audio_utility_wants("local.src.dsp0") || rr_local_modem_source_wants("local.src.dsp0") ||
-           voice_capture_active || roomvoice_capture_active ||
+           g_atomic_int_get(&mic_call_capture_input) ||
+           (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
            (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
 }
 static bool audio_client_capture_start(void) {
