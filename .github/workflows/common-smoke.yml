@@ -29,6 +29,8 @@ jobs:
         run: python3 rrclient/tests/multimon_modes.py
       - name: RTTY speed and shift picker parity
         run: python3 rrclient/tests/rtty_modes.py
+      - name: Reverse-polarity modem preset parity
+        run: python3 rrclient/tests/decoder_reverse_modes.py
       - name: RSID operator-confirmed modem launch mappings
         run: |
           cc -std=gnu11 -Wall -Wextra -Werror -Iinc rrclient/tests/rsid_launch.c -o /tmp/rr-rsid-launch
