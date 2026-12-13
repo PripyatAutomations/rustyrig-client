@@ -203,7 +203,7 @@ static void audio_mic_tx_target_copy(char out[64]) {
 }
 
 static GSource *rx_maintenance_source;
-static rr_audio_engine_t *rx_engine;  /* 16 kHz legacy radio/AF bus */
+static rr_audio_engine_t *rx_engine;  /* 16 kHz graph-owned radio/AF mixer */
 static rr_audio_engine_t *hq_engine;  /* 44.1/48 kHz final playback bus */
 static rr_audio_engine_t *osc_engine; /* Independent 16 kHz DSP source bank (not started as a mixer) */
 static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
@@ -1980,7 +1980,6 @@ void audio_recording_events_init(void) {
 
 static int rx_channel_volume[2] = {100, 100};
 
-static uint64_t mixer_next_us;
 /* Audio diagnostics: collect ten-second buckets, log at most once/minute.
  * Each tuple is [10s,30s,60s,300s]. Counters are averaged per 10 seconds
  * (normalizing partial startup history); peak fields retain true maxima. */
@@ -2100,6 +2099,9 @@ static void rx_diag_report(uint64_t current) {
 
 static gboolean rx_engine_maintenance(gpointer unused) {
    (void)unused;
+   /* Retain the long-window diagnostics on the actual executor maintenance
+    * cadence rather than the deleted 20 ms software-mixer timer. */
+   rx_diag_report(mono_us());
    gint64 maintenance_started = g_get_monotonic_time();
 
    if (!rx_engine) {
