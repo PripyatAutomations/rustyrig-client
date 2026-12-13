@@ -54,7 +54,8 @@ typedef enum {
    RR_LOCAL_MODEM_STREAM_DATA,
    RR_LOCAL_MODEM_STREAM_END,
    RR_LOCAL_MODEM_STREAM_ABORT,
-   RR_LOCAL_MODEM_SET_TIME_OFFSET
+   RR_LOCAL_MODEM_SET_TIME_OFFSET,
+   RR_LOCAL_MODEM_RECONFIGURE /* Change worker in the same slot; rollback on launch failure. */
 } rr_local_modem_action_t;
 typedef struct {
    rr_local_modem_action_t action;
