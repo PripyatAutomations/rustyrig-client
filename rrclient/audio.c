@@ -4178,6 +4178,32 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
    const unsigned rate = audio_lv2_source_rate(req->source);
    if (rate != 16000 && rate != 44100 && rate != 48000)
       return FALSE;
+   /* Do not tear down a healthy worker if the requested second source has
+    * another clock or a saved TX route cannot consume native-rate PCM. */
+   char *right_key = g_strdup_printf("audio.lv2.%u.source-right", slot);
+   char *right_source = rrclient_database_setting_get(right_key);
+   g_free(right_key);
+   const gboolean incompatible_right =
+      right_source && *right_source && audio_lv2_source_present(right_source) &&
+      audio_lv2_source_rate(right_source) != rate;
+   g_free(right_source);
+   if (incompatible_right) {
+      Log(LOG_WARN, "audio.lv2", "Cannot retune effect %u: its two input sources have different PCM rates", slot);
+      return FALSE;
+   }
+   if (rate != 16000) {
+      for (guint ch = 0; ch < 2; ch++) {
+         char *key = g_strdup_printf(ch ? "audio.lv2.%u.output-right" : "audio.lv2.%u.output", slot);
+         char *value = rrclient_database_setting_get(key);
+         g_free(key);
+         const gboolean tx = value && *value && audio_lv2_tx_route(*value);
+         g_free(value);
+         if (tx && (ch == 0 || req->channels == 2)) {
+            Log(LOG_WARN, "audio.lv2", "Cannot run %u Hz effect %u into 16 kHz TX without an explicit rate boundary", rate, slot);
+            return FALSE;
+         }
+      }
+   }
    /* A source may explicitly fan out to multiple effect inputs. Each
     * consumer has its own bounded async queue; only cycles are prohibited. */
    audio_lv2_stop(slot, FALSE);
@@ -4404,6 +4430,15 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    const unsigned rate = audio_lv2_source_rate(cfg[root_slot - 1].source[0]);
    if (rate != 16000 && rate != 44100 && rate != 48000)
       return FALSE;
+   if (cfg[root_slot - 1].source[1][0] &&
+       audio_lv2_source_present(cfg[root_slot - 1].source[1]) &&
+       audio_lv2_source_rate(cfg[root_slot - 1].source[1]) != rate)
+      return FALSE;
+   for (guint j = 0; j < count && rate != 16000; j++) {
+      for (guint ch = 0; ch < channels; ch++)
+         if (audio_lv2_tx_route(cfg[slots[j] - 1].output[ch]))
+            return FALSE;
+   }
    GString *pipeline = g_string_new(NULL);
    g_string_append_printf(pipeline,
                           "appsrc name=processor-src is-live=true format=time do-timestamp=true "
@@ -5130,6 +5165,7 @@ static void audio_lv2_restore(void) {
       g_free(source);
    }
    audio_lv2_reconcile_chains();
+   audio_modem_hq_capture_reconcile();
 }
 
 static void client_channel_pcm(const char *name, const void *samples, size_t len, void *user) {
