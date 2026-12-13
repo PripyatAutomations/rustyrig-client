@@ -25,6 +25,10 @@ typedef struct {
    rr_speech_detector_t vad;
    rr_audio_tone_detector_t tone;
    rr_audio_filter_t filter;
+   /* One prepared, clock-continuous FIR for each explicitly wired inline
+    * input. Never construct or destroy a converter from PCM dispatch. */
+   rr_pcm_resampler_t *input_src[2];
+   unsigned input_src_rate[2];
    gint64 filter_updated_us;
    gint64 tone_updated_us;
    rr_comfort_noise_t noise;
@@ -320,6 +324,50 @@ static rr_audio_filter_kind_t util_filter_kind(char kind) {
    return kind == 'l' ? RR_AUDIO_FILTER_LOW_PASS : kind == 'b' ? RR_AUDIO_FILTER_BAND_PASS : RR_AUDIO_FILTER_HIGH_PASS;
 }
 static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_q_source"};
+/* Stage a replacement rate boundary before changing a PCM wire. Existing
+ * FIR state stays live if allocation fails, so no half-configured effect
+ * can be published. Called on the routing/core side, not from util_process. */
+static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_rate) {
+   if (!u || input > 1) return false;
+   if (!source_rate || source_rate == u->info.rate_hz) {
+      rr_pcm_resampler_free(u->input_src[input]);
+      u->input_src[input] = NULL;
+      u->input_src_rate[input] = 0;
+      return true;
+   }
+   if ((source_rate != 16000 && source_rate != 44100 && source_rate != 48000) ||
+       (u->info.rate_hz != 16000 && u->info.rate_hz != 44100 &&
+        u->info.rate_hz != 48000))
+      return false;
+   if (u->input_src[input] && u->input_src_rate[input] == source_rate)
+      return true;
+   rr_pcm_resampler_t *next = rr_pcm_resampler_new(source_rate, u->info.rate_hz);
+   if (!next) return false;
+   rr_pcm_resampler_t *old = u->input_src[input];
+   u->input_src[input] = next;
+   u->input_src_rate[input] = source_rate;
+   rr_pcm_resampler_free(old);
+   return true;
+}
+void rr_audio_utility_source_format_changed(const char *source,
+                                             const rr_pcm_stream_format_t *format) {
+   if (!source || !*source) return;
+   for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; i++) {
+      utility_t *u = &utilities[i];
+      if (!u->info.active || u->mixer || u->info.kind == 'N' ||
+          u->info.kind == RR_UTILITY_AF_VIEW) continue;
+      for (unsigned input = 0; input < 2; input++) {
+         const char *wanted = input ? u->info.source_b : u->info.source_a;
+         if (strcmp(wanted, source)) continue;
+         unsigned rate = format && format->format == RR_PCM_S16LE ?
+                         format->sample_rate_hz : 0;
+         if (!util_input_src_stage(u, input, rate))
+            Log(LOG_WARN, "audio.graph.rate",
+                "Cannot prepare native PCM rate boundary for utility %u input %u: %u -> %u Hz; retaining prior state",
+                i + 1, input, rate, u->info.rate_hz);
+      }
+   }
+}
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
@@ -846,6 +894,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
              ++utility_graph_edit_revision, id, u->info.kind, incoming, u->info.route);
       }
       util_mix_close(u);
+      for (unsigned in = 0; in < 2; in++) {
+         rr_pcm_resampler_free(u->input_src[in]);
+         u->input_src[in] = NULL;
+      }
       rr_logic_signal(id, false, false);
       if (u->info.kind == RR_UTILITY_AF_VIEW) rr_af_spectrum_forget(id);
       if (!rr_audio_utility_radio_view(u->info.kind)) audio_local_rx_stop(id);
@@ -1061,6 +1113,16 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       if (u->info.kind == 'Y' && strcmp(dest, r->source)) {
          util_tone_reset(u, id);
+      }
+      if (!u->mixer && strcmp(dest, r->source)) {
+         const unsigned new_rate = r->source[0] ?
+            audio_modem_capture_source_rate(r->source) : 0;
+         if (!util_input_src_stage(u, r->action == 'J', new_rate)) {
+            Log(LOG_WARN, "audio.graph.rate",
+                "Cannot prepare converter for %s input %c from %s (%u Hz)",
+                id, r->action, r->source, new_rate);
+            return;
+         }
       }
       g_strlcpy(dest, r->source, 64);
       if (r->action == 'J') {
@@ -1687,21 +1749,29 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
    if (format->format == RR_PCM_S16LE &&
        (format->sample_rate_hz == 16000 || format->sample_rate_hz == 44100 ||
         format->sample_rate_hz == 48000) &&
-       (format->channels == 2 || format->sample_rate_hz != 16000)) {
+       (format->channels == 1 || format->channels == 2)) {
       const int16_t *samples = pcm;
       for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
          utility_t *u = &utilities[slot - 1];
-         if (!u->info.active || u->mixer || u->info.rate_hz != format->sample_rate_hz ||
+         if (!u->info.active || u->mixer ||
              u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == 'N' ||
-             (u->info.kind == 'F' && format->sample_rate_hz != 16000)) continue;
+             (u->info.kind == 'F' && u->info.rate_hz != 16000)) continue;
+         /* Leave the existing fast path for 16k mono untouched. */
+         if (format->channels == 1 && format->sample_rate_hz == 16000 &&
+             u->info.rate_hz == 16000) continue;
          gboolean primary = !strcmp(u->info.source_a, source);
          gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
          if (!primary && !secondary) continue;
          char id[64];
          util_id(slot, id, sizeof(id));
+         const unsigned input = primary ? 0 : 1;
+         const bool needs_src = u->info.rate_hz != format->sample_rate_hz;
+         if (needs_src && (!u->input_src[input] ||
+                           u->input_src_rate[input] != format->sample_rate_hz))
+            continue; /* No allocation or rate guessing on the PCM thread. */
          for (size_t offset = 0; offset < frames; offset += 320) {
             size_t n = MIN(frames - offset, (size_t)320);
-            int16_t mono[320];
+            int16_t mono[320], output_mono[1024];
             for (size_t i = 0; i < n; i++) {
                size_t index = (offset + i) * format->channels;
                int32_t value = samples[index];
@@ -1709,13 +1779,35 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                   value = (value + samples[index + 1]) / 2;
                mono[i] = (int16_t)value;
             }
-            if (secondary) {
+            const int16_t *processed = mono;
+            size_t output_frames = n;
+            if (needs_src) {
+               /* The shared FIR operates on interleaved stereo; duplicate
+                * mono only within a bounded stack buffer. The stage was
+                * allocated when the source format/wire was registered. */
+               int16_t stereo[640], converted[2048];
                for (size_t i = 0; i < n; i++)
-                  u->other[i] = (float)mono[i] / 32768.f;
-               u->other_valid = true;
-               u->other_updated_us = g_get_monotonic_time();
+                  stereo[i * 2] = stereo[i * 2 + 1] = mono[i];
+               rr_pcm_resampler_t *src = u->input_src[input];
+               const size_t capacity = rr_pcm_resampler_output_bound(src, n);
+               if (!capacity || capacity > 1024 ||
+                   !rr_pcm_resampler_process(src, stereo, n, converted,
+                                             capacity, &output_frames))
+                  continue;
+               for (size_t i = 0; i < output_frames; i++)
+                  output_mono[i] = converted[i * 2];
+               processed = output_mono;
             }
-            if (primary) util_process(u, id, mono, n);
+            for (size_t begin = 0; begin < output_frames; begin += 320) {
+               const size_t part = MIN((size_t)320, output_frames - begin);
+               if (secondary) {
+                  for (size_t i = 0; i < part; i++)
+                     u->other[i] = (float)processed[begin + i] / 32768.f;
+                  u->other_valid = true;
+                  u->other_updated_us = g_get_monotonic_time();
+               }
+               if (primary) util_process(u, id, processed + begin, part);
+            }
          }
          count++;
       }
@@ -2136,6 +2228,10 @@ void rr_audio_utility_stop(void) {
          char id[64];
          util_id(slot, id, sizeof(id));
          util_mix_close(&utilities[slot - 1]);
+         for (unsigned in = 0; in < 2; in++) {
+            rr_pcm_resampler_free(utilities[slot - 1].input_src[in]);
+            utilities[slot - 1].input_src[in] = NULL;
+         }
          rr_logic_signal(id, false, false);
          if (utilities[slot - 1].info.kind == RR_UTILITY_AF_VIEW) rr_af_spectrum_forget(id);
          if (!rr_audio_utility_radio_view(utilities[slot - 1].info.kind)) audio_local_rx_stop(id);
