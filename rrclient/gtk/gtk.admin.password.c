@@ -10,7 +10,7 @@ void gtk_admin_password_dialog(GtkWindow *parent, const char *profile, const cha
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Set Password", parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Cancel", GTK_RESPONSE_CANCEL,
                                                    "Set Password", GTK_RESPONSE_OK, NULL);
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-   char *description = g_strdup_printf("Server: %s\nUser: %s\nPassword: 8–128 bytes, no whitespace", profile, name);
+   char *description = g_strdup_printf("Server: %s\nUser: %s\nPassword: 12–256 bytes, three character classes, no username or whitespace", profile, name);
    gtk_box_pack_start(GTK_BOX(box), gtk_label_new(description), FALSE, FALSE, 6);
    g_free(description);
    GtkWidget *password = gtk_entry_new(), *confirmation = gtk_entry_new();
@@ -37,8 +37,8 @@ void gtk_admin_password_dialog(GtkWindow *parent, const char *profile, const cha
          continue;
       }
 
-      if (strlen(value) < 8 || strlen(value) > 128 || strpbrk(value, " \t\r\n\v\f")) {
-         gtk_label_set_text(GTK_LABEL(error), "Use 8–128 bytes without whitespace");
+      if (strlen(value) < 12 || strlen(value) > 256 || strpbrk(value, " \t\r\n\v\f")) {
+         gtk_label_set_text(GTK_LABEL(error), "Use 12–256 bytes without whitespace; server also requires three character classes");
          continue;
       }
       char *tail = g_strdup_printf("pass %s %s", name, value);
