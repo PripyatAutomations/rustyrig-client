@@ -929,6 +929,7 @@ static void audio_input_gain_load(rr_audio_engine_t *engine, const char *id);
 static gboolean audio_lv2_feed(const char *source, const void *samples, size_t bytes);
 static gboolean audio_lv2_feed_format(const char *source, const void *samples,
                                       size_t bytes, unsigned sample_rate);
+static gboolean audio_lv2_wants(const char *source);
 static gboolean audio_lv2_property_target(const char *worker, const char *element, char *host, size_t host_size, char *stage, size_t stage_size);
 static void audio_lv2_reconcile_chains(void);
 static void audio_lv2_stop(unsigned slot, gboolean forget);
@@ -2331,6 +2332,8 @@ static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *u
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
    if (frames) {
+      audio_lv2_feed_format("local.src.dsp0.hq", pcm, frames * sizeof(*pcm),
+                            primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, frames, primary_modem_hq_rate_hz);
       if (primary_modem_hq_rate_hz == 48000)
          rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
@@ -3139,6 +3142,7 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    (void)name;
    (void)unused;
    if (pcm && bytes && !(bytes & 1)) {
+      audio_lv2_feed_format("local.src.dsp0.hq", pcm, bytes, primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), primary_modem_hq_rate_hz);
       if (primary_modem_hq_rate_hz == 48000)
          rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
@@ -3152,6 +3156,7 @@ static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t b
    }
    char id[64];
    g_snprintf(id, sizeof(id), "%s.hq", ep->id);
+   audio_lv2_feed_format(id, pcm, bytes, ep->modem_hq_rate_hz);
    rr_local_modem_feed_rate(id, pcm, bytes / sizeof(int16_t), ep->modem_hq_rate_hz);
 }
 static void audio_modem_hq_capture_reconcile(void) {
@@ -3161,6 +3166,7 @@ static void audio_modem_hq_capture_reconcile(void) {
    unsigned rate = audio_hq_capture_rate();
    bool need_primary = audio_primary_capture_selected() &&
                        (rr_local_modem_source_wants("local.src.dsp0.hq") ||
+                        audio_lv2_wants("local.src.dsp0.hq") ||
                         rrclient_roomvoice_hq_capture_needed());
    if (primary_modem_hq_running && (!need_primary || primary_modem_hq_rate_hz != rate)) {
       if (primary_native_hq) {
@@ -3200,7 +3206,7 @@ static void audio_modem_hq_capture_reconcile(void) {
       }
       char name[64];
       g_snprintf(name, sizeof(name), "%s.hq", ep->id);
-      bool wanted = rr_local_modem_source_wants(name);
+      bool wanted = rr_local_modem_source_wants(name) || audio_lv2_wants(name);
       if (ep->modem_hq_started && (!wanted || ep->modem_hq_rate_hz != rate)) {
          if (ep->native_hq) {
             rr_audio_host_endpoint_close(ep->native_hq);
@@ -3733,9 +3739,17 @@ static gboolean audio_lv2_source_present(const char *id) {
       rr_soundboard_info_t board;
       return soundboard_port(id, &slot, NULL) && rr_soundboard_get(slot, &board);
    }
-   /* The capture endpoint is local, not an entry in audio_rx_streams(). */
-   if (id && !strcmp(id, "local.src.dsp0")) {
+   /* Capture endpoints do not appear in the network RX stream directory. */
+   if (id && (!strcmp(id, "local.src.dsp0") ||
+              (!strcmp(id, "local.src.dsp0.hq") && audio_primary_capture_selected())))
       return TRUE;
+   for (unsigned i = 0; id && i < extra_audio_count; i++) {
+      const rr_client_extra_audio_t *ep = &extra_audio[i];
+      if (!ep->capture) continue;
+      char hq[64];
+      g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+      if (!strcmp(id, ep->id) || !strcmp(id, hq))
+         return TRUE;
    }
    if (audio_lv2_output_owner(id) >= 0) {
       return TRUE;
@@ -3753,6 +3767,26 @@ static gboolean audio_lv2_source_present(const char *id) {
    return FALSE;
 }
 
+/* The oscillator and soundboard effect taps currently supply legacy 16k
+ * PCM. A separate HQ speaker subscription must not promote the worker's
+ * input caps when its producer actually sends 16k frames. */
+static unsigned audio_lv2_source_rate(const char *source) {
+   if (!source || !*source || audio_oscillator_source_present(source) ||
+       g_str_has_prefix(source, "soundboard."))
+      return 16000;
+   const unsigned rate = audio_modem_capture_source_rate(source);
+   return rate ? rate : 16000;
+}
+static gboolean audio_lv2_wants(const char *source) {
+   if (!source || !*source) return FALSE;
+   for (guint i = 0; i < RR_AUDIO_EFFECT_MAX; i++) {
+      const rr_lv2_effect_t *fx = &lv2_effects[i];
+      if (g_atomic_int_get(&fx->active) &&
+          (!strcmp(fx->source[0], source) || !strcmp(fx->source[1], source)))
+         return TRUE;
+   }
+   return FALSE;
+}
 static gboolean audio_lv2_factory_safe(const char *factory) {
    if (!factory || !*factory || strlen(factory) > 90) {
       return FALSE;
@@ -3777,9 +3811,15 @@ static gboolean audio_lv2_apply_output(const char *id, char route) {
    const gboolean tx = audio_lv2_tx_route(route);
    rr_audio_engine_t *owner = id ? audio_stream_engine(id) : NULL;
    rr_pcm_stream_format_t format = {0};
-   if (!owner || !rr_audio_engine_stream_format(owner, id, &format) ||
-       (tx && (!tx_engine || format.sample_rate_hz != 16000)))
+   if (!owner || !rr_audio_engine_stream_format(owner, id, &format))
       return FALSE;
+   if (tx && (!tx_engine || format.sample_rate_hz != 16000)) {
+      /* A native-rate RX effect cannot feed the 16k encoder without an
+       * explicit converter. Never let an invalid TX route fall through to
+       * the default loudspeaker route. */
+      rr_audio_engine_route(owner, id, 'M');
+      return FALSE;
+   }
    if (tx) {
       if (!rr_audio_engine_add_stream(tx_engine, id))
          return FALSE;
@@ -3796,7 +3836,10 @@ static void audio_lv2_push_output(const char *id, char route,
     * clock, utility taps and mixer registration as other processed sources.
     * It also fans out to other explicitly connected LV2 stages once. */
    audio_local_rx_push_pcm(id, pcm, frames);
-   if (audio_lv2_tx_route(route)) {
+   rr_audio_stream_status_t output_status = {0};
+   if (audio_lv2_tx_route(route) &&
+       audio_local_rx_status(id, &output_status) &&
+       output_status.source.sample_rate_hz == 16000) {
       /* TX effects are explicitly restricted to 16 kHz encoder PCM, and
        * never authorize PTT or transmit on their own. */
       if (!rr_local_modem_tx_in_progress() && tx_engine && tx_codec[0]) {
@@ -4132,8 +4175,7 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
       return FALSE;
    }
    /* Source-native clock, negotiated before changing the live worker. */
-   unsigned rate = req->source[0] ? audio_modem_capture_source_rate(req->source) : 16000;
-   if (!rate) rate = 16000; /* Unconnected/offline sources retain legacy rate. */
+   const unsigned rate = audio_lv2_source_rate(req->source);
    if (rate != 16000 && rate != 44100 && rate != 48000)
       return FALSE;
    /* A source may explicitly fan out to multiple effect inputs. Each
@@ -4359,9 +4401,7 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    if (channels != 1 && channels != 2) {
       return FALSE;
    }
-   unsigned rate = cfg[root_slot - 1].source[0][0] ?
-      audio_modem_capture_source_rate(cfg[root_slot - 1].source[0]) : 16000;
-   if (!rate) rate = 16000;
+   const unsigned rate = audio_lv2_source_rate(cfg[root_slot - 1].source[0]);
    if (rate != 16000 && rate != 44100 && rate != 48000)
       return FALSE;
    GString *pipeline = g_string_new(NULL);
@@ -4717,6 +4757,9 @@ static void audio_lv2_request(const rr_event_message_t *msg, void *unused) {
    }
    lv2_chain_rebuild_blocked = FALSE;
    audio_lv2_reconcile_chains();
+   /* An effect connected to a native capture pin is also a demand for its
+    * HQ source worker; don't require a modem connection to start it. */
+   audio_modem_hq_capture_reconcile();
    event_emit(RRCLIENT_AUDIO_EFFECT_CHANGED, NULL, NULL);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
