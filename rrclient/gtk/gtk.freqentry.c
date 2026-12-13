@@ -49,6 +49,8 @@ struct _GtkFreqEntry {
    unsigned long prev_freq;
    gboolean editing;
    gboolean updating_digits;
+   guint64 rejection_serial, dismissed_rejection_serial;
+   gboolean rejection_visible;
    guint digit_hold_source;
    int digit_hold_index;
    gboolean digit_hold_fired;
@@ -67,6 +69,29 @@ void gtk_freq_entry_set_tune_callback(GtkFreqEntry *fe, GtkFreqTuneFunc fn, void
    fe->tune_user = user;
 }
 
+static unsigned long freqentry_read_value(GtkFreqEntry *fe);
+static GtkCssProvider *freq_rejection_css;
+static void freqentry_rejection_style(GtkFreqEntry *fe, gboolean visible) {
+   if (!fe || fe->rejection_visible == visible) return;
+   fe->rejection_visible = visible;
+   for (int i = 0; i < fe->num_digits; ++i) {
+      GtkStyleContext *style = gtk_widget_get_style_context(fe->digits[i]);
+      if (visible) gtk_style_context_add_class(style, "rr-tune-rejected");
+      else gtk_style_context_remove_class(style, "rr-tune-rejected");
+   }
+}
+static void freqentry_rejection_clear_on_edit(GtkFreqEntry *fe) {
+   if (!fe) return;
+   fe->dismissed_rejection_serial = fe->rejection_serial;
+   freqentry_rejection_style(fe, FALSE);
+}
+void gtk_freq_entry_set_rejection(GtkFreqEntry *fe, bool rejected, guint64 frequency_hz, guint64 serial) {
+   if (!fe) return;
+   if (serial > fe->rejection_serial) fe->rejection_serial = serial;
+   gboolean show = rejected && serial > fe->dismissed_rejection_serial &&
+                   frequency_hz == freqentry_read_value(fe);
+   freqentry_rejection_style(fe, show);
+}
 G_DEFINE_TYPE(GtkFreqEntry, gtk_freq_entry, GTK_TYPE_BOX)
 enum { PROP_0, PROP_NUM_DIGITS, N_PROPERTIES };
 
@@ -235,6 +260,7 @@ static void freqentry_bump_digit(GtkFreqEntry *fe, int idx, int delta) {
       }
       value -= place;
    }
+   freqentry_rejection_clear_on_edit(fe);
    /* Updating individual GtkEntries can invoke focus/changed handlers. Never allow any such nested callback to finalize a partial carry. */
    fe->updating_digits = true;
    gtk_freq_entry_set_value(fe, value);
@@ -332,6 +358,7 @@ static gboolean on_digit_key_press(GtkWidget *widget, GdkEventKey *event, gpoint
    }
 
    if (event->keyval == GDK_KEY_Delete || event->keyval == GDK_KEY_KP_Delete) {
+      freqentry_rejection_clear_on_edit(fe);
       freqentry_clear_from(fe, idx);
 
       return TRUE;
@@ -378,6 +405,7 @@ static gboolean on_digit_key_press(GtkWidget *widget, GdkEventKey *event, gpoint
 
       return TRUE;
    } else if (digit >= 0) {
+      freqentry_rejection_clear_on_edit(fe);
       char c = (char)('0' + digit);
       char buf[2] = {c, 0};
 
@@ -742,6 +770,11 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
    fe->scroll_divider = (global_scroll_divider ? global_scroll_divider : 1.0);
    fe->editing = false;
    fe->digit_hold_index = -1;
+   if (!freq_rejection_css) {
+      freq_rejection_css = gtk_css_provider_new();
+      gtk_css_provider_load_from_data(freq_rejection_css,
+         ".rr-tune-rejected { border: 2px solid #e02b35; box-shadow: inset 0 0 0 1px #e02b35; }", -1, NULL);
+   }
    g_signal_connect(fe, "destroy", G_CALLBACK(freqentry_destroy), NULL);
 
    // Allocate arrays
@@ -765,6 +798,8 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
       g_object_set_data(G_OBJECT(up_button), "digit-delta", GINT_TO_POINTER(1));
 
       GtkWidget *entry = gtk_entry_new();
+      gtk_style_context_add_provider(gtk_widget_get_style_context(entry),
+         GTK_STYLE_PROVIDER(freq_rejection_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
       gtk_entry_set_max_length(GTK_ENTRY(entry), 1);
       gtk_entry_set_width_chars(GTK_ENTRY(entry), 1);
       gtk_entry_set_alignment(GTK_ENTRY(entry), 0.5);
