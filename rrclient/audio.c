@@ -5914,8 +5914,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       g_snprintf(tx_id, sizeof(tx_id), "modem%u.tx", modems[i].slot);
 
       if (rr_audio_graph_add_node(graph, rx_id, RR_AG_SINK)) {
-         unsigned rate = !strcmp(modems[i].engine, "multimon") ? audio_modem_capture_source_rate(modems[i].source) : 0;
-         rr_audio_graph_set_pcm_rates(graph, rx_id, rate ? rate : 16000, 0);
+         /* A worker may consume native 44.1/48 kHz PCM; publish its real
+          * input clock rather than incorrectly labeling every RX pin 16 kHz. */
+         rr_audio_graph_set_pcm_rates(graph, rx_id, modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000, 0);
          rr_audio_graph_set_health(graph, rx_id, RR_AG_HEALTHY);
 
          if (modems[i].source[0]) {
@@ -6229,8 +6230,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   }
                   gboolean tx = !strcmp(direction, "tx");
                   g_snprintf(node->rig, sizeof(node->rig), "%s-%u %s", modems[m].engine, slot, tx ? "TX / PTT" : "RX");
-                  unsigned rate = !strcmp(modems[m].engine, "multimon") ? audio_modem_capture_source_rate(modems[m].source) : 0;
-                  node->rate_hz = rate ? rate : 16000;
+                  node->rate_hz = modems[m].input_rate_hz ? modems[m].input_rate_hz : 16000;
                   node->channels = 1;
                   node->sample_format = RR_PCM_S16LE;
                   node->read_only = TRUE;
