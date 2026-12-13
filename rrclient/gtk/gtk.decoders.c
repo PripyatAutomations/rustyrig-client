@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <rrclient/local.modem.h>
+#include <rrclient/modem.capabilities.h>
 #include <rrclient/time.radio.h>
 #include <rrclient/audio.graph.h>
 #include <rrclient/modem.callsign.h>
@@ -39,7 +40,7 @@ typedef struct {
    rr_ag_origin_status_t origin_status;
 } decode_image_origin_t;
 typedef struct {
-   GtkWidget *page, *list, *scroll, *compose, *send, *tx_status, *tx_box, *sstv_status;
+   GtkWidget *page, *list, *scroll, *compose, *send, *tx_status, *tx_box, *sstv_status, *packet_status;
    GtkWidget *sstv_level, *sstv_level_text, *sstv_progress;
    gboolean sstv_failed;
    unsigned rows;
@@ -87,7 +88,7 @@ static gchar *decode_field(const char *json, const char *key);
 #include "gtk.decoder-archive.inc"
 #define RR_DECODER_TABS (RR_LOCAL_MODEM_MAX + RR_REMOTE_MODEM_SLOTS)
 static decode_tab_t decode_tabs[RR_DECODER_TABS];
-static rr_event_token_t decode_token, decode_snapshot_token, decode_reset_token;
+static rr_event_token_t decode_token, decode_snapshot_token, decode_reset_token, packet_status_token;
 static rr_event_token_t decoder_graph_token;
 static char decode_highlight_call[32];
 
@@ -326,6 +327,12 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
       gtk_label_set_ellipsize(GTK_LABEL(tab->tx_status), PANGO_ELLIPSIZE_END);
       gtk_box_pack_start(GTK_BOX(tab->page), tab->tx_status, FALSE, FALSE, 2);
    }
+   tab->packet_status=gtk_label_new("TNC — waiting for link status");
+   gtk_label_set_xalign(GTK_LABEL(tab->packet_status),0.);
+   gtk_label_set_ellipsize(GTK_LABEL(tab->packet_status),PANGO_ELLIPSIZE_END);
+   gtk_widget_set_tooltip_text(tab->packet_status,
+      "Status only; link state does not grant rig PTT or packet transmission");
+   gtk_box_pack_start(GTK_BOX(tab->page),tab->packet_status,FALSE,FALSE,2);
    GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(tab->scroll));
    g_signal_connect(adj, "value-changed", G_CALLBACK(decode_scroll_changed), tab);
    GtkWidget *title = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
@@ -344,6 +351,7 @@ static decode_tab_t *decode_tab_for(const rr_local_modem_decode_t *d) {
       gtk_widget_hide(tab->tx_box);
       gtk_widget_hide(tab->tx_status);
    }
+   gtk_widget_hide(tab->packet_status);
 
    return tab;
 }
