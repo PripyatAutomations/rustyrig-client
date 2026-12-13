@@ -438,8 +438,12 @@ static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
     * In particular the 112px fallback allowed a tall top dock to push
     * Send/Listen/PTT below the clipped page. Reserve a genuine chat
     * viewport before allocating the discretionary dock space. */
+   /* The visible center is inset on BOTH edges by divider grab areas.
+    * Reserve those 18 px before distributing discretionary height to
+    * top/bottom docks; otherwise a large dock clips the chat composer. */
+   const gint center_inset = 9;
    min_center = workspace_center_min_height(d, min_center, h);
-   gint vertical = MAX(2, h - min_center);
+   gint vertical = MAX(0, h - min_center - 2 * center_inset);
    if (l + r > horizontal) {
       l = MAX(1, l * horizontal / (l + r));
       r = MAX(1, horizontal - l);
@@ -455,7 +459,6 @@ static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
     * Inset the main content past their grab area so the notebook/chat never
     * renders beneath the movement bars. This is only a visual allocation
     * margin; saved dock extents and splitter hit targets stay unchanged. */
-   const gint center_inset = 9;
    const gint inset_x = MIN(center_inset, MAX(0, (cw - 1) / 2));
    const gint inset_y = MIN(center_inset, MAX(0, (ch - 1) / 2));
    /* Allocate the main content using the exact remaining viewport. Reflow
