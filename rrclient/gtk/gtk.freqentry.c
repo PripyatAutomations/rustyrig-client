@@ -87,7 +87,14 @@ static void freqentry_rejection_clear_on_edit(GtkFreqEntry *fe) {
 }
 void gtk_freq_entry_set_rejection(GtkFreqEntry *fe, bool rejected, guint64 frequency_hz, guint64 serial) {
    if (!fe) return;
-   if (serial > fe->rejection_serial) fe->rejection_serial = serial;
+   if (serial > fe->rejection_serial) {
+      fe->rejection_serial = serial;
+      /* The pending tune was optimistically displayed before the bridge
+       * replied. Show the rejected target, not the old accepted frequency. */
+      if (rejected && frequency_hz && frequency_hz <= G_MAXULONG &&
+          !gtk_freq_entry_is_editing(fe))
+         gtk_freq_entry_set_frequency(fe, (unsigned long)frequency_hz);
+   }
    gboolean show = rejected && serial > fe->dismissed_rejection_serial &&
                    frequency_hz == freqentry_read_value(fe);
    freqentry_rejection_style(fe, show);
@@ -199,6 +206,7 @@ static void freqentry_clear_from(GtkFreqEntry *fe, int idx) {
       return;
    }
    unsigned long divisor = 1;
+   freqentry_rejection_clear_on_edit(fe);
    for (int i = idx; i < fe->num_digits; i++) {
       divisor *= 10;
    }
