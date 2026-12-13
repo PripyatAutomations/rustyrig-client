@@ -4316,6 +4316,80 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    }
 }
 
+/* For a mono standalone stage, build the replacement process first,
+ * then quiesce its output callback and transfer its public stream clock.
+ * Failure to prepare either side leaves the old worker and FIR state intact.
+ * No PCM producer or GStreamer child is restarted on a failed preflight. */
+static gboolean audio_lv2_retune_mono(rr_lv2_effect_t *fx, guint slot,
+                                      unsigned new_rate) {
+   if (!fx || slot < 1 || slot > RR_AUDIO_EFFECT_MAX || fx->channels != 1 ||
+       fx->chain_host != slot || fx->chain_tail != slot ||
+       !g_atomic_int_get(&fx->active) || !fx->output_stream[0][0] ||
+       (new_rate != 16000 && new_rate != 44100 && new_rate != 48000) ||
+       audio_lv2_tx_route(fx->output[0]))
+      return FALSE;
+   if (fx->rate_hz == new_rate) return TRUE;
+   if (fx->source[1][0] &&
+       audio_lv2_source_present(fx->source[1]) &&
+       audio_lv2_source_rate(fx->source[1]) != new_rate)
+      return FALSE;
+
+   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(fx, slot, new_rate);
+   if (!candidate) {
+      Log(LOG_WARN, "audio.lv2", "Could not prepare replacement for effect %u at %u Hz; old worker retained",
+          slot, new_rate);
+      return FALSE;
+   }
+
+   /* Stop producer enrollment, then wait for any callback already using
+    * the old stream clock. Do not hold source-epoch or effect locks while
+    * draining: the callback needs those locks for downstream fanout. */
+   g_mutex_lock(&lv2_effect_lock);
+   g_atomic_int_set(&fx->active, FALSE);
+   g_mutex_unlock(&lv2_effect_lock);
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_unlock(&lv2_output_lock);
+
+   const rr_pcm_stream_format_t format = {new_rate, 1, RR_PCM_S16LE};
+   if (!audio_local_rx_start_format(fx->output_stream[0], &format)) {
+      g_atomic_int_set(&fx->active, TRUE);
+      audio_lv2_shadow_destroy(candidate);
+      Log(LOG_WARN, "audio.lv2", "Rejected effect %u bus migration to %u Hz; preserving old process",
+          slot, new_rate);
+      return FALSE;
+   }
+
+   /* Publication changes the generation and the input dispatch target
+    * together. The mutex also prevents output callbacks from observing
+    * a generation with the wrong public stream format. */
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_lock(&lv2_effect_lock);
+   rr_lv2_shadow_t *old_shadow = fx->shadow;
+   char old_name[sizeof(fx->name)];
+   g_strlcpy(old_name, fx->name, sizeof(old_name));
+   fx->shadow = candidate;
+   fx->rate_hz = new_rate;
+   g_strlcpy(fx->name, candidate->name, sizeof(fx->name));
+   fx->pending_frames[0] = fx->pending_frames[1] = 0;
+   g_atomic_int_set(&fx->failed, FALSE);
+   g_atomic_int_set(&fx->active, TRUE);
+   g_mutex_unlock(&lv2_effect_lock);
+   g_mutex_unlock(&lv2_output_lock);
+
+   /* The old callback identity is invalid now, even if it delivers
+    * queued frames while its writer and subprocess drain. */
+   if (old_shadow)
+      audio_lv2_shadow_destroy(old_shadow);
+   else
+      audio_lv2_retire_embedded_worker(fx, old_name);
+   char public_id[32];
+   g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slot);
+   audio_restore_effect_parameters(public_id);
+   Log(LOG_INFO, "audio.lv2", "Live effect %u switched to %u Hz; retired %s",
+       slot, new_rate, old_name);
+   return TRUE;
+}
+
 static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
    if (!req || !audio_enabled || !rx_engine || !audio_lv2_factory_safe(req->factory) || (req->source[0] && !audio_lv2_source_present(req->source))) {
       return FALSE;
@@ -4369,6 +4443,16 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
          }
       }
    }
+   /* A rate-only change is a make-before-break transition. The existing
+    * process is untouched if preparation or mixer migration fails. */
+   rr_lv2_effect_t *existing_fx = &lv2_effects[slot - 1];
+   if (g_atomic_int_get(&existing_fx->active) &&
+       existing_fx->channels == 1 && existing_fx->chain_host == slot &&
+       existing_fx->chain_tail == slot &&
+       !strcmp(existing_fx->factory, req->factory) &&
+       !strcmp(existing_fx->source[0], req->source) &&
+       existing_fx->rate_hz != rate)
+      return audio_lv2_retune_mono(existing_fx, slot, rate);
    /* A source may explicitly fan out to multiple effect inputs. Each
     * consumer has its own bounded async queue; only cycles are prohibited. */
    audio_lv2_stop(slot, FALSE);
@@ -5284,6 +5368,13 @@ static void audio_lv2_restore(void) {
             lv2_chain_rebuild_blocked = TRUE;
          }
          if ((!fx->source[0][0] || audio_lv2_source_present(fx->source[0])) && !audio_lv2_stage_failed(fx)) {
+            if (fx->chain_host == slot && fx->chain_tail == slot &&
+                fx->channels == 1 &&
+                audio_lv2_source_rate(fx->source[0]) != fx->rate_hz) {
+               /* Reconcile native-rate changes without tearing down the
+                * currently running standalone worker on a failed attempt. */
+               audio_lv2_retune_mono(fx, slot, audio_lv2_source_rate(fx->source[0]));
+            }
             continue;
          }
          /* Stream UUIDs can survive a reconnect even when the decoder's temporary client-rx-N identity has changed. */
