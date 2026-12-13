@@ -7293,7 +7293,7 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
    gtk_grid_attach(GTK_GRID(grid), availability, 0, 5, 2, 1);
    g_signal_connect(engine, "changed", G_CALLBACK(routing_modem_engine_changed), NULL);
    routing_modem_engine_changed(GTK_COMBO_BOX(engine), NULL);
-   GtkWidget *labels[] = {gtk_label_new("Decoder"), gtk_label_new("AUDIO IN (mono)"), gtk_label_new("Mode"), gtk_label_new("Audio center / bandwidth (Hz)"};
+   GtkWidget *labels[] = {gtk_label_new("Decoder"), gtk_label_new("AUDIO IN (mono)"), gtk_label_new("Mode"), gtk_label_new("Audio center / bandwidth (Hz)")};
    GtkWidget *fields[] = {engine, source, mode, value};
 
    for (unsigned i = 0; i < 4; i++) {
