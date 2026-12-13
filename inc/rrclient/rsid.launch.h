@@ -27,6 +27,16 @@ static inline bool rr_rsid_launch_plan(const char *mode,unsigned center,
          *out=p;return true;
       }
    }
+   /* RSID does not announce CW speed, so 20 WPM is an editable
+    * receive-only starting estimate, never an inferred TX speed. */
+   if (!strcmp(mode,"CW")) {
+      strcpy(p.engine,"cw");strcpy(p.option,"20");
+      p.value=center;*out=p;return true;
+   }
+   if (!strcmp(mode,"FELD_HELL")) {
+      strcpy(p.engine,"hell");strcpy(p.option,"auto");
+      p.value=center;*out=p;return true;
+   }
    unsigned tones=0,bw=0;
    char canonical[48];
    if (sscanf(mode,"OLIVIA_%u_%u",&tones,&bw)==2) {

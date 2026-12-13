@@ -178,3 +178,33 @@ Every RSID-assisted decoder starts with `tx_enabled=false`. The existing
 experimental PSK/Olivia TX paths must still be enabled *separately*, patched
 to both TX audio and PTT, and approved by the rig/server's PTT confirmation
 and lease checks. RSID itself never keys or transmits.
+
+## Broad receive-mode selection
+
+The Routing Add Modem dialogue exposes the **full currently supported**
+multimon-ng demodulator allowlist rather than only a few examples. This
+includes POCSAG 512/1200/2400 (or combined POCSAG), FLEX/FLEX_NEXT,
+EAS, GSC, UFSK1200, CLIPFSK, FMSFSK, AFSK1200/2400 variants,
+HAPN4800, DTMF, selective calling ZVEI/EEA/EIA/CCIR tone systems,
+and multimon MORSE_CW. These are **real multimon-ng receive decoders**,
+not distinct new waveforms implemented by RustyRig; the external
+`multimon-ng` program must be installed and the input must be real PCM
+at its declared capture rate.
+
+RSID suggestions now also accept exact `CW` (initial 20 WPM estimate)
+and `FELD_HELL` announcements, using the existing CW and Hell workers.
+Each is operator-confirmed, RX-only and source-preserving.
+
+There are still important gaps: MT63, advanced PSKR/8PSK, HFDL, ACARS,
+ARDOP, FreeDATA, and various high-speed packet modes **do not**
+automatically become decodable merely because RSID recognizes their
+identifier. They need reviewed workers and test vectors. Future
+encoders can reuse the FD5 TX PCM and host PTT gate but must gain an
+explicit, per-mode TX capability only after testing. No decoder
+announcement may turn on a transmitter.
+
+For unidentified signals, `PAGERS` runs POCSAG512/1200/2400 and
+FLEX/FLEX_NEXT concurrently; `PACKET` runs AFSK1200/2400 variants,
+HAPN4800, and UFSK1200 concurrently. Both are bounded, RX-only
+multimon-ng group presets in a *single* worker process, not distinct
+transmitter protocols. Neither accepts outbound KISS packets or requests PTT.
