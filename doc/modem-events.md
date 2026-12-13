@@ -208,3 +208,30 @@ FLEX/FLEX_NEXT concurrently; `PACKET` runs AFSK1200/2400 variants,
 HAPN4800, and UFSK1200 concurrently. Both are bounded, RX-only
 multimon-ng group presets in a *single* worker process, not distinct
 transmitter protocols. Neither accepts outbound KISS packets or requests PTT.
+
+## FMlink optional AX.25 KISS receiver
+
+The `fmlink` modem block is an **optional** 48 kHz native S16LE RX worker.
+Its FD4 input must be a *real* 48 kHz PCM capture source (not a fake 16 kHz
+upsample). FMlink decodes BPSK/QPSK modes 0–3 at 600–2400 sym/s, with the
+upstream FMlink FEC and matched-filter receiver; FD1 emits binary KISS frames
+for successfully decoded AX.25 payloads. The receiver never keys a radio,
+opens network connections or launches FMlink's separate radio-control CLI.
+
+The worker is packaged only when selected through `rrpk menuconfig` and
+requires the separately installed MIT FMlink Python source modules and
+`python3-numpy` / `python3-scipy`:
+
+```sh
+# Obtain and review upstream FMlink separately before installation.
+sudo install -d /usr/share/rustyrig/fmlink
+# Copy the upstream Python module tree into that directory, or point
+# RR_FMLINK_PATH at an existing local checkout.
+```
+
+Only register the worker as available if Python and the configured upstream
+source exist. TX waveform synthesis is implemented in the worker as an
+**offline, non-radio encoder** for test vectors. It is not connected to FD5,
+is not granted RR_MODEM_CAP_TX_AUDIO and cannot request PTT. Future TX must
+reuse the common server-authorized route/PTT lease and confirmation gate;
+the worker must never reach a physical radio backend directly.

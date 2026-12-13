@@ -6906,7 +6906,8 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"fsq", "FSQ15|FSQ2|FSQ3|FSQ45|FSQ6", 1500},
                                                                {"rsid", "auto", 1500},
                                                                {"pi4", "OZ7IGY", 800},
-                                                               {"modem73", "auto", 0},
+                                                               {"fmlink", "0|1|2|3", 0},
+                                                                {"modem73", "auto", 0},
                                                                {"mercury", "auto", 0},
                                                                {"data2g", "auto", 0}};
 static const routing_modem_preset_t *routing_modem_preset(const char *engine) {

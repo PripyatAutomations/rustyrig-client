@@ -54,6 +54,9 @@ static const rr_modem_descriptor_t rr_modem_descriptors[] = {{"psk", "rrmodem-ps
                                                              {"pi4", "rrmodem-pi4", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              /* Planned external worker adapters. Not currently installed:
                                                               * packet IO is RX-only until actual PCM/PTT integration. */
+                                                             /* Optional MIT FMlink host; native 48 kHz KISS RX.
+                                                              * TX encoding exists offline, no runtime TX permission. */
+                                                             {"fmlink", "rrmodem-fmlink", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM | RR_MODEM_CAP_PACKET},
                                                              {"modem73", "rrmodem-modem73", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
                                                              {"mercury", "rrmodem-mercury", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
                                                              {"data2g", "rrmodem-data2g", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET}};
