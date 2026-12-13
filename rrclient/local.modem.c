@@ -65,6 +65,7 @@ extern void rrclient_process_role_add(pid_t, rr_client_process_role_t) __attribu
 extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <rrclient/time.offset.h>
 #include <rrclient/modem.capabilities.h>
+#include <rrclient/modem.ui.h>
 #include <rrclient/modem.wiring.h>
 #include <librustyrig/modem-link.h>
 #include <librustyrig/kiss.h>
@@ -2260,65 +2261,13 @@ bool cmd_local_modem(int argc, char **argv) {
       req.slot = argc >= 7 ? (unsigned)atoi(argv[6]) : 0;
       g_strlcpy(req.engine, argv[2], sizeof(req.engine));
       g_strlcpy(req.source, argv[3], sizeof(req.source));
-      const bool psk = !strcmp(req.engine, "psk");
-      const bool ft8 = !strcmp(req.engine, "ft8");
-      const bool sstv = !strcmp(req.engine, "sstv");
-      const bool wefax = !strcmp(req.engine, "wefax");
-      const bool hell = !strcmp(req.engine, "hell");
-      const bool mfsk = !strcmp(req.engine, "mfsk");
-      const bool navtex = !strcmp(req.engine, "navtex");
-      const bool amtor = !strcmp(req.engine, "amtor");
-      const bool domino = !strcmp(req.engine, "domino");
-      const bool thor = !strcmp(req.engine, "thor");
-      const bool cw = !strcmp(req.engine, "cw");
-      const bool radio_time = !strcmp(req.engine, "time");
-      const bool throb = !strcmp(req.engine, "throb");
-      const bool ifkp = !strcmp(req.engine, "ifkp");
-      const bool fsq = !strcmp(req.engine, "fsq");
-      const bool rsid = !strcmp(req.engine, "rsid");
-      const bool pi4 = !strcmp(req.engine, "pi4");
-      const bool contestia = !strcmp(req.engine, "contestia");
-      const bool aprs = !strcmp(req.engine, "aprs");
-      const bool rtty = !strcmp(req.engine, "rtty");
-      g_strlcpy(req.option,
-                argc >= 5 ? argv[4]
-                          : (psk             ? "BPSK31"
-                             : (ft8 || sstv) ? ""
-                             : wefax         ? "576"
-                             : aprs          ? "1200"
-                             : rtty          ? "45"
-                             : hell          ? ""
-                             : mfsk          ? "MFSK16"
-                             : navtex        ? "SITOR-B"
-                             : amtor         ? "AMTOR-B"
-                             : domino        ? "DOMINOEX16"
-                             : thor          ? "THOR16"
-                             : cw            ? "20"
-                             : radio_time    ? "WWV"
-                             : throb         ? "THROB2"
-                             : ifkp          ? "IFKP1"
-                             : fsq           ? "FSQ3"
-                             : rsid          ? ""
-                             : pi4           ? "OZ7IGY"
-                                             : "8"),
-                sizeof(req.option));
-      req.value = argc >= 6 ? (unsigned)atoi(argv[5])
-                            : (psk                                   ? 1500u
-                               : (ft8 || sstv || aprs || radio_time) ? 0u
-                               : wefax                               ? 120u
-                               : rtty                                ? 2125u
-                               : hell                                ? 980u
-                               : mfsk                                ? 1500u
-                               : navtex                              ? 1615u
-                               : amtor                               ? 1615u
-                               : domino                              ? 1500u
-                               : thor                                ? 1500u
-                               : cw                                  ? 700u
-                               : throb                               ? 1500u
-                               : ifkp || fsq || rsid                 ? 1500u
-                               : pi4                                 ? 800u
-                               : contestia                           ? 250u
-                                                                     : 500u);
+      /* CLI and GTK share worker-validated defaults. The request ABI stays
+       * unchanged: one mode string and one numeric worker parameter. */
+      const rr_modem_ui_descriptor_t *descriptor = rr_modem_ui_find(req.engine);
+      g_strlcpy(req.option, argc >= 5 ? argv[4] :
+                rr_modem_ui_default_mode(descriptor), sizeof(req.option));
+      req.value = argc >= 6 ? (unsigned)atoi(argv[5]) :
+                  rr_modem_ui_default_value(descriptor);
 
       return !start_one(&req);
    }
