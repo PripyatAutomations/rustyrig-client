@@ -2039,7 +2039,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
           (!req->source[0] ||
            (source_present(req->source) &&
             rr_modem_pcm_rate_compatible(decoders[req->slot-1].engine,
-                                         audio_modem_capture_source_rate(req->source)))) {
+                                         audio_modem_capture_source_rate(req->source))))) {
          decoder_t *d = &decoders[req->slot - 1];
          unsigned rate = audio_modem_capture_source_rate(req->source);
          if (!rate) {
