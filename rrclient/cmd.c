@@ -419,10 +419,18 @@ static gboolean chat_flush(gpointer unused) {
          }
       }
       if (next->connection && next->profile && rrclient_connection_find(next->profile) == next->connection && next->connection->authenticated) {
-         if (next->irc) {
-            irc_send_dict(next->connection, next->message);
-         } else {
+         bool sent = next->irc ?
+            irc_send_dict(next->connection, next->message) :
             ws_send_dict(NULL, next->connection, next->message, WEBSOCKET_OP_TEXT);
+         if (!sent) {
+            const char *target = dict_get(next->message, "talk.target", "");
+            Log(LOG_WARN, "chat.send",
+                "Outgoing %s message to %s on %s failed (tag=%s, bytes=%zu)",
+                next->irc ? "IRC" : "WS", target, next->profile,
+                next->script_tag ? next->script_tag : "manual",
+                strlen(dict_get(next->message, "talk.data", "")));
+            ui_print(next->window, "Outgoing message to %s on %s failed; check connection and line limit.",
+                     target, next->profile);
          }
       } else {
          ui_print(next->window, "Queued chat discarded: server disconnected.");
@@ -491,6 +499,8 @@ static void script_room_check(void *data) {
 bool rrclient_script_chat_send(const char *profile, const char *target, const char *text, const char *tag, unsigned interval_ms) {
    if (!profile || !*profile || !target || !*target || !text || !*text || strlen(text) > 400 || strpbrk(target, "\r\n ,") || strchr(text, '\r') ||
        strchr(text, '\n')) {
+      Log(LOG_WARN, "chat.send", "Script chat rejected invalid destination or line (target=%s, bytes=%zu)",
+          target ? target : "", text ? strlen(text) : 0u);
       return false;
    }
    rrconn_t *connection = rrclient_connection_find(profile);
