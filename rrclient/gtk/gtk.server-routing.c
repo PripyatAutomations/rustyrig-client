@@ -3318,8 +3318,21 @@ static void server_audio_view_build(server_audio_view_t *v) {
    /* Stale graph objects are retained as repairable configuration, but
     * their red faces and dashed wires are optional on this client UI. */
    for (guint n = 0; n < v->count; n++) {
-      if (!rrui_patch_block_visible(server_show_inactive_blocks, v->nodes[n].stale, v->nodes[n].failed))
-         v->nodes[n].hidden = TRUE;
+      /* Use actual server-side health observations; unobserved inventory
+       * must not be presented as healthy simply because it exists. */
+      rr_gtk_graph_node_t *node = &v->nodes[n];
+      if (node->failed || node->runtime_led == 3)
+         node->health_icon = 3;
+      else if (node->stale || node->runtime_led == 4)
+         node->health_icon = 4;
+      else if (node->runtime_led == 2)
+         node->health_icon = 2;
+      else if (node->runtime_led == 1)
+         node->health_icon = 1;
+      else if (v->ids[n] && g_str_has_prefix(v->ids[n], "auto.resample."))
+         node->health_icon = 2; /* Runtime converter not yet observed. */
+      if (!rrui_patch_block_visible(server_show_inactive_blocks, node->stale, node->failed))
+         node->hidden = TRUE;
       /* Reserved namespace for executor-owned, non-user-editable processors.
        * Existing physical/explicit blocks are never hidden by this filter. */
       if (!server_show_implicit_processing && v->ids[n] &&
