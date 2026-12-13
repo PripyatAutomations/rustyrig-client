@@ -211,6 +211,7 @@ static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
 static rr_audio_engine_t *chat_engine; /* Independent native 48k chat speaker mixer */
 static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owned */
 static char chat_mix_route = 'M';
+static volatile gint chat_mix_output_connected; /* Published graph edge, audio-thread safe */
 
 static rr_audio_osc_config_t oscillator_configs[RR_AUDIO_OSC_MAX];
 /* Independent destination bitmask per I/Q output: RX=1, HQ=2, TX=4. */
@@ -829,7 +830,14 @@ static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
  * published under one graph-owned output port. No implicit speaker route. */
 static void audio_chat_mix_output(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
-   if (hq_engine && frames)
+   if (!pcm || !frames) return;
+   const rr_pcm_stream_format_t format = {48000, 2, RR_PCM_S16LE};
+   /* AF, recordings and other analyzers receive this named graph output
+    * only through their independently saved AUDIO IN connections. */
+   rr_audio_utility_feed_format("chat.mix", pcm, frames, &format);
+   rr_recordings_push_source("chat.mix", 48000, pcm, frames);
+   /* Never push disconnected chat audio to the HQ playback executor. */
+   if (g_atomic_int_get(&chat_mix_output_connected) && hq_engine)
       (void)rr_audio_engine_push_pcm(hq_engine, "chat.mix", pcm, frames);
 }
 /* Post-fader HQ PCM goes exclusively to the speaker's fwdsp sink. */
@@ -3687,6 +3695,7 @@ bool audio_set_rx_stream_route(const char *id, char output) {
          return false;
       chat_mix_route = output;
       if (hq_engine) rr_audio_engine_route(hq_engine, "chat.mix", output);
+      g_atomic_int_set(&chat_mix_output_connected, output != 'M');
       event_emit("client.audio.route.changed", NULL, NULL);
       return true;
    }
@@ -8662,6 +8671,7 @@ bool audio_init(void) {
                        saved_chat_route[0] : 'M';
       g_free(saved_chat_route);
       rr_audio_engine_route(hq_engine, "chat.mix", chat_mix_route);
+      g_atomic_int_set(&chat_mix_output_connected, chat_mix_route != 'M');
       chat_engine = rr_audio_engine_new_rate(48000, audio_chat_mix_output, NULL);
       if (chat_engine && !rr_audio_engine_start(chat_engine)) {
          rr_audio_engine_free(chat_engine);
@@ -9066,6 +9076,7 @@ void ws_audio_shutdown(void) {
    }
 
    /* Stop the producer bus before the HQ consumer to prevent a callback attempting to enqueue into an already freed output engine. */
+   g_atomic_int_set(&chat_mix_output_connected, 0);
    if (chat_engine) {
       rr_audio_engine_free(chat_engine);
       chat_engine = NULL;
