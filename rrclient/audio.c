@@ -4834,6 +4834,8 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
       g_atomic_int_set(&lv2_effects[slots[j] - 1].active, TRUE);
    }
    root->writer = g_thread_new("lv2-chain-input", audio_lv2_writer, root);
+   root->chain_count = count;
+   memcpy(root->chain_slots, slots, count * sizeof(slots[0]));
    char public_id[32];
    g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", root_slot);
    audio_restore_effect_parameters(public_id);
@@ -4865,11 +4867,126 @@ failed:
       memset(fx->output_stream, 0, sizeof(fx->output_stream));
       fx->name[0] = fx->factory[0] = 0;
       fx->chain_host = fx->chain_tail = fx->channels = 0;
+      fx->chain_count = 0;
       fx->rate_hz = 0;
       fx->input_fd = -1;
    }
    g_string_free(pipeline, TRUE);
    return FALSE;
+}
+
+/* Rate-only promotion for a consolidated pipeline. Keep the same ordered
+ * LV2 factories and their public pins; swap the one real process owner after
+ * every exposed output stream has migrated as a single atomic group. */
+static gboolean audio_lv2_retune_chain(rr_lv2_effect_t *root,
+                                        guint root_slot, unsigned new_rate) {
+   if (!root || root_slot < 1 || root_slot > RR_AUDIO_EFFECT_MAX ||
+       root->chain_host != root_slot || root->chain_count < 2 ||
+       root->chain_count > RR_AUDIO_EFFECT_MAX ||
+       (root->channels != 1 && root->channels != 2) ||
+       !g_atomic_int_get(&root->active) ||
+       (new_rate != 16000 && new_rate != 44100 && new_rate != 48000))
+      return FALSE;
+   if (new_rate == root->rate_hz) return TRUE;
+   if (root->source[1][0] &&
+       audio_lv2_source_present(root->source[1]) &&
+       audio_lv2_source_rate(root->source[1]) != new_rate)
+      return FALSE;
+
+   const guint count = root->chain_count;
+   guint slots[RR_AUDIO_EFFECT_MAX] = {0};
+   memcpy(slots, root->chain_slots, count * sizeof(slots[0]));
+   if (slots[0] != root_slot) return FALSE;
+   GString *pipeline = g_string_new(NULL);
+   g_string_append_printf(pipeline,
+      "appsrc name=processor-src is-live=true format=time do-timestamp=true "
+      "caps=audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
+      "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! ",
+      new_rate, root->channels);
+   gboolean valid = TRUE;
+   for (guint j = 0; j < count; j++) {
+      if (!slots[j] || slots[j] > RR_AUDIO_EFFECT_MAX) {valid = FALSE; break;}
+      rr_lv2_effect_t *fx = &lv2_effects[slots[j] - 1];
+      if (!g_atomic_int_get(&fx->active) || fx->chain_host != root_slot ||
+          fx->channels != root->channels ||
+          !audio_lv2_factory_safe(fx->factory)) {
+         valid = FALSE;
+         break;
+      }
+      for (guint ch = 0; ch < fx->channels; ch++) {
+         if (audio_lv2_tx_route(fx->output[ch])) valid = FALSE;
+      }
+      if (!valid) break;
+      g_string_append_printf(pipeline,
+         "%s name=effect_%u ! audioconvert ! audioresample ! ",
+         fx->factory, slots[j]);
+   }
+   if (!valid) {
+      g_string_free(pipeline, TRUE);
+      return FALSE;
+   }
+   g_string_append_printf(pipeline,
+      "audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
+      "appsink name=processor-sink sync=false max-buffers=8 drop=true",
+      new_rate, root->channels);
+   rr_lv2_shadow_t *candidate = audio_lv2_shadow_prepare(
+      root, root_slot, new_rate, pipeline->str);
+   g_string_free(pipeline, TRUE);
+   if (!candidate) {
+      Log(LOG_WARN, "audio.lv2", "Chain %u at %u Hz not ready; retaining active worker",
+          root_slot, new_rate);
+      return FALSE;
+   }
+
+   /* All stage outputs belong to one pipeline generation. Quiesce the
+    * public chain first, then drain callbacks without holding the source
+    * or utility locks that they may take while feeding downstream. */
+   g_mutex_lock(&lv2_effect_lock);
+   for (guint j = 0; j < count; j++)
+      g_atomic_int_set(&lv2_effects[slots[j] - 1].active, FALSE);
+   g_mutex_unlock(&lv2_effect_lock);
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_unlock(&lv2_output_lock);
+   if (!audio_lv2_migrate_stage_outputs(slots, count, new_rate)) {
+      g_mutex_lock(&lv2_effect_lock);
+      for (guint j = 0; j < count; j++)
+         g_atomic_int_set(&lv2_effects[slots[j] - 1].active, TRUE);
+      g_mutex_unlock(&lv2_effect_lock);
+      audio_lv2_shadow_destroy(candidate);
+      Log(LOG_WARN, "audio.lv2", "Chain %u rate migration rejected; old pipeline retained", root_slot);
+      return FALSE;
+   }
+
+   g_mutex_lock(&lv2_output_lock);
+   g_mutex_lock(&lv2_effect_lock);
+   rr_lv2_shadow_t *old_shadow = root->shadow;
+   char old_name[sizeof(root->name)];
+   g_strlcpy(old_name, root->name, sizeof(old_name));
+   root->shadow = candidate;
+   g_strlcpy(root->name, candidate->name, sizeof(root->name));
+   for (guint j = 0; j < count; j++) {
+      rr_lv2_effect_t *fx = &lv2_effects[slots[j] - 1];
+      fx->rate_hz = new_rate;
+      fx->pending_frames[0] = fx->pending_frames[1] = 0;
+      g_atomic_int_set(&fx->failed, FALSE);
+      g_atomic_int_set(&fx->active, TRUE);
+   }
+   g_mutex_unlock(&lv2_effect_lock);
+   g_mutex_unlock(&lv2_output_lock);
+   if (old_shadow)
+      audio_lv2_shadow_destroy(old_shadow);
+   else
+      audio_lv2_retire_embedded_worker(root, old_name);
+   g_atomic_int_set(&root->failed, g_atomic_int_get(&candidate->failed));
+   for (guint j = 0; j < count; j++) {
+      char public_id[32];
+      g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slots[j]);
+      audio_restore_effect_parameters(public_id);
+   }
+   Log(LOG_INFO, "audio.lv2",
+       "Consolidated chain %u (%u stages) live-promoted to %u Hz; retired %s",
+       root_slot, count, new_rate, old_name);
+   return TRUE;
 }
 
 /* Rebuild only when the set of worker owners changes. Slot IDs, saved control
@@ -5435,12 +5552,13 @@ static void audio_lv2_restore(void) {
             lv2_chain_rebuild_blocked = TRUE;
          }
          if ((!fx->source[0][0] || audio_lv2_source_present(fx->source[0])) && !audio_lv2_stage_failed(fx)) {
-            if (fx->chain_host == slot && fx->chain_tail == slot &&
-                (fx->channels == 1 || fx->channels == 2) &&
+            if (fx->chain_host == slot && (fx->channels == 1 || fx->channels == 2) &&
                 audio_lv2_source_rate(fx->source[0]) != fx->rate_hz) {
-               /* Reconcile native-rate changes without tearing down the
-                * currently running standalone worker on a failed attempt. */
-               audio_lv2_retune_standalone(fx, slot, audio_lv2_source_rate(fx->source[0]));
+               const unsigned target_rate = audio_lv2_source_rate(fx->source[0]);
+               if (fx->chain_tail == slot)
+                  audio_lv2_retune_standalone(fx, slot, target_rate);
+               else
+                  audio_lv2_retune_chain(fx, slot, target_rate);
             }
             continue;
          }
