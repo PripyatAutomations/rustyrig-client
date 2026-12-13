@@ -6909,6 +6909,8 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"fmlink", "0|1|2|3", 0},
                                                                 {"acars", "auto", 0},
                                                                 {"mt63", "500S|500L|1000S|1000L|2000S|2000L", 0},
+                                                                {"pskr", "PSK125R|PSK250R|PSK500R|PSK63RC4|PSK63RC5|PSK63RC10|PSK63RC20|PSK63RC32|PSK125RC4|PSK125RC5|PSK125RC10|PSK125RC12|PSK125RC16|PSK250RC2|PSK250RC3|PSK250RC5|PSK250RC6|PSK250RC7|PSK500RC2", 1500},
+                                                                {"psk8", "8PSK125|8PSK125F|8PSK125FL|8PSK250|8PSK250F|8PSK250FL|8PSK500|8PSK500F|8PSK1000|8PSK1000F|8PSK1200F", 1500},
                                                                 {"hfdl", "auto", 0},
                                                                 {"vdl2", "auto", 0},
                                                                 {"modem73", "auto", 0},
