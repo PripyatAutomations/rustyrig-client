@@ -7155,7 +7155,9 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
          gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(mode), options[i], options[i]);
       }
       g_strfreev(options);
-      gtk_combo_box_set_active(GTK_COMBO_BOX(mode), 0);
+      const char *initial = rr_modem_ui_default_mode(preset);
+      if (!*initial || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(mode), initial))
+         gtk_combo_box_set_active(GTK_COMBO_BOX(mode), 0);
       gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), preset->min_value, preset->max_value);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(value), preset->default_value);
       gtk_widget_set_sensitive(value, rr_modem_ui_has_parameter(preset));
@@ -7331,16 +7333,13 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
                g_strlcpy(req.source, actual, sizeof(req.source));
             }
          }
-         g_strlcpy(req.option, selected_mode, sizeof(req.option));
-         req.value = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value));
-
-         if (!strcmp(selected_engine, "olivia") && req.value != 125 && req.value != 250 && req.value != 500 && req.value != 1000 && req.value != 2000) {
-            req.value = 500;
-         }
-         /* Special image/FT8 workers do not use a center-frequency preset. */
-         if (!strcmp(selected_engine, "ft8") || !strcmp(selected_engine, "sstv")) {
-            req.value = 0;
-         }
+         const rr_modem_ui_descriptor_t *descriptor = rr_modem_ui_find(selected_engine);
+         /* The UI's "auto" choice is not a worker command-line argument. */
+         const char *worker_mode = descriptor && descriptor->modes &&
+            !strcmp(descriptor->modes, "auto") ? rr_modem_ui_default_mode(descriptor) : selected_mode;
+         g_strlcpy(req.option, worker_mode, sizeof(req.option));
+         req.value = rr_modem_ui_has_parameter(descriptor) ?
+                     (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value)) : 0u;
          rr_local_modem_request(&req);
       }
    }
