@@ -367,6 +367,19 @@ bool rr_local_modem_worker_available(const char *engine) {
    if (!rr_local_modem_engine_cap(engine, RR_MODEM_CAP_RX)) {
       return false;
    }
+   if (!strcmp(engine, "fmlink")) {
+      /* No runtime downloads; upstream must be preinstalled at a known
+       * path or selected explicitly in RR_FMLINK_PATH. */
+      gchar *python = g_find_program_in_path("python3");
+      if (!python) return false;
+      g_free(python);
+      const char *root = g_getenv("RR_FMLINK_PATH");
+      if (!root || !*root) root = "/usr/share/rustyrig/fmlink";
+      gchar *module = g_build_filename(root, "fmlink_radio.py", NULL);
+      bool ready = g_file_test(module, G_FILE_TEST_IS_REGULAR);
+      g_free(module);
+      if (!ready) return false;
+   }
    if (!strcmp(engine, "multimon")) {
       gchar *upstream = g_find_program_in_path("multimon-ng");
       if (!upstream) {
@@ -1492,7 +1505,20 @@ static bool start_one(const rr_local_modem_request_t *req) {
          return false;
       }
       g_snprintf(command, sizeof(command), "%s %s %u %u", exe, call, carrier, rate);
-   } else if (!strcmp(engine, "rsid")) {
+   } else if (!strcmp(engine, "fmlink")) {
+       static const char *const modes[] = {"0", "1", "2", "3"};
+       const char *mode = req->option[0] ? req->option : "0";
+       unsigned rate = audio_modem_capture_source_rate(req->source);
+       bool supported = false;
+       for (unsigned i = 0; i < G_N_ELEMENTS(modes); i++)
+          if (!strcmp(mode, modes[i])) supported = true;
+       if (!supported || rate != 48000) {
+          g_strlcpy(last_status,
+             "FMlink requires genuine 48 kHz PCM and mode 0..3", sizeof(last_status));
+          return false;
+       }
+       g_snprintf(command,sizeof(command),"%s %s 48000",exe,mode);
+    } else if (!strcmp(engine, "rsid")) {
       unsigned center = req->value ? req->value : 1500;
       unsigned rate = audio_modem_capture_source_rate(req->source);
       if (!rate) {
