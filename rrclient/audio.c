@@ -6123,6 +6123,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          if (g_str_has_prefix(node->id, "osc.")) {
             node->pcm_output = TRUE;
          }
+         if (g_str_has_prefix(node->id, "auto.resample.utility")) {
+            node->read_only = TRUE;
+            node->resampling = TRUE;
+            node->channels = 1;
+            node->sample_format = RR_PCM_S16LE;
+            g_snprintf(node->rig, sizeof(node->rig),
+                       "Runtime inline FX resampler: %u -> %u Hz",
+                       node->rate_hz, node->downstream_rate_hz);
+            continue;
+         }
          if (g_str_has_prefix(node->id, "auto.resample.modem")) {
             unsigned slot = 0;
             if (sscanf(node->id, "auto.resample.modem%u.rx", &slot) == 1) {
