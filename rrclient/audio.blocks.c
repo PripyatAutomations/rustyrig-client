@@ -397,7 +397,6 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
       return true;
    }
    g_mutex_unlock(&u->input_src_lock);
-   rr_ag_rate_transition_t *next = NULL;
    rr_ag_rate_transition_t *next = util_input_src_prepare(u, source_rate);
    if (source_rate && source_rate != u->info.rate_hz && !next) return false;
    util_rate_publish_t ctx = {.block = u, .input = input};
