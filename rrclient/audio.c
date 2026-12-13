@@ -927,6 +927,9 @@ static void audio_primary_native_playback_stop(void) {
 /* Used by local SDR setup before its definition below. */
 static void audio_input_gain_load(rr_audio_engine_t *engine, const char *id);
 static gboolean audio_lv2_feed(const char *source, const void *samples, size_t bytes);
+static gboolean audio_lv2_feed_format(const char *source, const void *samples,
+                                      size_t bytes, unsigned sample_rate);
+static gboolean audio_lv2_wants(const char *source);
 static gboolean audio_lv2_property_target(const char *worker, const char *element, char *host, size_t host_size, char *stage, size_t stage_size);
 static void audio_lv2_reconcile_chains(void);
 static void audio_lv2_stop(unsigned slot, gboolean forget);
@@ -1474,10 +1477,17 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
          offset += chunk;
       }
       if (fmt.sample_rate_hz == 16000 && frames <= 2048) {
-         /* Preserve the existing analysis/effects block-size contract;
-          * only modem capture is split into bounded chunks here. */
+         /* Preserve the legacy AF analyzer's narrowband contract. */
          rr_af_spectrum_push(id, interleaved, frames);
-         audio_lv2_feed(id, interleaved, frames * sizeof(int16_t));
+      }
+      /* An LV2 worker advertises its actual clock. Feed native-rate
+       * samples without slipping a hidden HQ -> 16k -> HQ conversion into
+       * an otherwise entirely high-rate signal path. */
+      const int16_t *source_samples = interleaved;
+      for (size_t offset = 0; offset < frames; offset += 2048) {
+         const size_t chunk = MIN(frames - offset, (size_t)2048);
+         audio_lv2_feed_format(id, source_samples + offset, chunk * sizeof(int16_t),
+                               fmt.sample_rate_hz);
       }
    }
    rr_audio_engine_t *engine = id ? audio_stream_engine(id) : NULL;
@@ -2322,6 +2332,8 @@ static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *u
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
    if (frames) {
+      audio_lv2_feed_format("local.src.dsp0.hq", pcm, frames * sizeof(*pcm),
+                            primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, frames, primary_modem_hq_rate_hz);
       if (primary_modem_hq_rate_hz == 48000)
          rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
@@ -3130,6 +3142,7 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    (void)name;
    (void)unused;
    if (pcm && bytes && !(bytes & 1)) {
+      audio_lv2_feed_format("local.src.dsp0.hq", pcm, bytes, primary_modem_hq_rate_hz);
       rr_local_modem_feed_rate("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), primary_modem_hq_rate_hz);
       if (primary_modem_hq_rate_hz == 48000)
          rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
@@ -3143,6 +3156,7 @@ static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t b
    }
    char id[64];
    g_snprintf(id, sizeof(id), "%s.hq", ep->id);
+   audio_lv2_feed_format(id, pcm, bytes, ep->modem_hq_rate_hz);
    rr_local_modem_feed_rate(id, pcm, bytes / sizeof(int16_t), ep->modem_hq_rate_hz);
 }
 static void audio_modem_hq_capture_reconcile(void) {
@@ -3152,6 +3166,7 @@ static void audio_modem_hq_capture_reconcile(void) {
    unsigned rate = audio_hq_capture_rate();
    bool need_primary = audio_primary_capture_selected() &&
                        (rr_local_modem_source_wants("local.src.dsp0.hq") ||
+                        audio_lv2_wants("local.src.dsp0.hq") ||
                         rrclient_roomvoice_hq_capture_needed());
    if (primary_modem_hq_running && (!need_primary || primary_modem_hq_rate_hz != rate)) {
       if (primary_native_hq) {
@@ -3191,7 +3206,7 @@ static void audio_modem_hq_capture_reconcile(void) {
       }
       char name[64];
       g_snprintf(name, sizeof(name), "%s.hq", ep->id);
-      bool wanted = rr_local_modem_source_wants(name);
+      bool wanted = rr_local_modem_source_wants(name) || audio_lv2_wants(name);
       if (ep->modem_hq_started && (!wanted || ep->modem_hq_rate_hz != rate)) {
          if (ep->native_hq) {
             rr_audio_host_endpoint_close(ep->native_hq);
@@ -3614,6 +3629,7 @@ typedef struct {
    char output[2]; /* Explicit per-channel mixer routes, M disconnected */
    char output_stream[2][48];
    guint channels;
+   unsigned rate_hz; /* Immutable per worker; never interpret HQ PCM as 16k. */
    int16_t pending[2][2048];
    guint pending_frames[2];
    GAsyncQueue *queue, *available;
@@ -3723,9 +3739,17 @@ static gboolean audio_lv2_source_present(const char *id) {
       rr_soundboard_info_t board;
       return soundboard_port(id, &slot, NULL) && rr_soundboard_get(slot, &board);
    }
-   /* The capture endpoint is local, not an entry in audio_rx_streams(). */
-   if (id && !strcmp(id, "local.src.dsp0")) {
+   /* Capture endpoints do not appear in the network RX stream directory. */
+   if (id && (!strcmp(id, "local.src.dsp0") ||
+              (!strcmp(id, "local.src.dsp0.hq") && audio_primary_capture_selected())))
       return TRUE;
+   for (unsigned i = 0; id && i < extra_audio_count; i++) {
+      const rr_client_extra_audio_t *ep = &extra_audio[i];
+      if (!ep->capture) continue;
+      char hq[64];
+      g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+      if (!strcmp(id, ep->id) || !strcmp(id, hq))
+         return TRUE;
    }
    if (audio_lv2_output_owner(id) >= 0) {
       return TRUE;
@@ -3743,6 +3767,26 @@ static gboolean audio_lv2_source_present(const char *id) {
    return FALSE;
 }
 
+/* The oscillator and soundboard effect taps currently supply legacy 16k
+ * PCM. A separate HQ speaker subscription must not promote the worker's
+ * input caps when its producer actually sends 16k frames. */
+static unsigned audio_lv2_source_rate(const char *source) {
+   if (!source || !*source || audio_oscillator_source_present(source) ||
+       g_str_has_prefix(source, "soundboard."))
+      return 16000;
+   const unsigned rate = audio_modem_capture_source_rate(source);
+   return rate ? rate : 16000;
+}
+static gboolean audio_lv2_wants(const char *source) {
+   if (!source || !*source) return FALSE;
+   for (guint i = 0; i < RR_AUDIO_EFFECT_MAX; i++) {
+      const rr_lv2_effect_t *fx = &lv2_effects[i];
+      if (g_atomic_int_get(&fx->active) &&
+          (!strcmp(fx->source[0], source) || !strcmp(fx->source[1], source)))
+         return TRUE;
+   }
+   return FALSE;
+}
 static gboolean audio_lv2_factory_safe(const char *factory) {
    if (!factory || !*factory || strlen(factory) > 90) {
       return FALSE;
@@ -3764,43 +3808,52 @@ static gboolean audio_lv2_tx_route(char route) {
    return route == 'X' || route == 'Y' || route == 'Z';
 }
 static gboolean audio_lv2_apply_output(const char *id, char route) {
-   gboolean tx = audio_lv2_tx_route(route);
-   if (!rx_engine || (tx && !tx_engine)) {
+   const gboolean tx = audio_lv2_tx_route(route);
+   rr_audio_engine_t *owner = id ? audio_stream_engine(id) : NULL;
+   rr_pcm_stream_format_t format = {0};
+   if (!owner || !rr_audio_engine_stream_format(owner, id, &format))
+      return FALSE;
+   if (tx && (!tx_engine || format.sample_rate_hz != 16000)) {
+      /* A native-rate RX effect cannot feed the 16k encoder without an
+       * explicit converter. Never let an invalid TX route fall through to
+       * the default loudspeaker route. */
+      rr_audio_engine_route(owner, id, 'M');
       return FALSE;
    }
    if (tx) {
-      if (!rr_audio_engine_add_stream(tx_engine, id)) {
+      if (!rr_audio_engine_add_stream(tx_engine, id))
          return FALSE;
-      }
-      if (!rr_audio_engine_route(tx_engine, id, route == 'X' ? 'L' : route == 'Y' ? 'R' : 'S')) {
+      if (!rr_audio_engine_route(tx_engine, id, route == 'X' ? 'L' : route == 'Y' ? 'R' : 'S'))
          return FALSE;
-      }
    } else if (tx_engine) {
       rr_audio_engine_remove_stream(tx_engine, id);
    }
-   return rr_audio_engine_route(rx_engine, id, tx ? 'M' : route);
+   return rr_audio_engine_route(owner, id, tx ? 'M' : route);
 }
-static void audio_lv2_push_output(const char *id, char route, const int16_t *pcm, size_t frames) {
-   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-   rr_vrig_rx_feed(id, pcm, frames, &format);
-   audio_secondary_feed(id, pcm, frames, &format);
-   rr_audio_utility_feed(id, pcm, frames);
-   rr_local_modem_feed(id, pcm, frames);
-   if (audio_lv2_tx_route(route)) {
-      /* TX audio is never a PTT request. Wait for the selected encoder and
-       * actual transmit state; do not mix processed speech into modem TX. */
+static void audio_lv2_push_output(const char *id, char route,
+                                  const int16_t *pcm, size_t frames) {
+   /* The common source entrypoint guarantees the same epoch gate, native
+    * clock, utility taps and mixer registration as other processed sources.
+    * It also fans out to other explicitly connected LV2 stages once. */
+   audio_local_rx_push_pcm(id, pcm, frames);
+   rr_audio_stream_status_t output_status = {0};
+   if (audio_lv2_tx_route(route) &&
+       audio_local_rx_status(id, &output_status) &&
+       output_status.source.sample_rate_hz == 16000) {
+      /* TX effects are explicitly restricted to 16 kHz encoder PCM, and
+       * never authorize PTT or transmit on their own. */
       if (!rr_local_modem_tx_in_progress() && tx_engine && tx_codec[0]) {
          char vfo[2] = {vfo_state_get_active(), 0};
          const char *selected = rrclient_media_current_codec(true);
          char target[64];
          audio_mic_tx_target_copy(target);
-         if (selected && !strncmp(selected, tx_codec, 4) && vfo_state_get_bool(vfo, "cat.state.ptt", false) && strcmp(target, "none") &&
+         if (selected && !strncmp(selected, tx_codec, 4) &&
+             vfo_state_get_bool(vfo, "cat.state.ptt", false) &&
+             strcmp(target, "none") &&
              (!strcmp(target, "auto") || rrclient_media_rx_is_active_tx(target))) {
             rr_audio_engine_push(tx_engine, id, pcm, frames);
          }
       }
-   } else if (route != 'M') {
-      rr_audio_engine_push(rx_engine, id, pcm, frames);
    }
 }
 static void audio_lv2_result(const char *name, const void *samples, size_t bytes, void *user) {
@@ -3817,7 +3870,6 @@ static void audio_lv2_result(const char *name, const void *samples, size_t bytes
       return;
    }
    if (fx->channels == 1) {
-      audio_lv2_feed(last->output_stream[0], samples, bytes);
       audio_lv2_push_output(last->output_stream[0], last->output[0], samples, bytes / sizeof(int16_t));
    } else {
       if (!last->output_stream[1][0] || (bytes % (2 * sizeof(int16_t)))) {
@@ -3835,9 +3887,7 @@ static void audio_lv2_result(const char *name, const void *samples, size_t bytes
             right[i] = pcm[2 * (offset + i) + 1];
          }
 
-         audio_lv2_feed(last->output_stream[0], left, n * sizeof(int16_t));
          audio_lv2_push_output(last->output_stream[0], last->output[0], left, n);
-         audio_lv2_feed(last->output_stream[1], right, n * sizeof(int16_t));
          audio_lv2_push_output(last->output_stream[1], last->output[1], right, n);
       }
    }
@@ -3870,7 +3920,10 @@ static gpointer audio_lv2_writer(gpointer user) {
    return NULL;
 }
 
-static gboolean audio_lv2_feed(const char *source, const void *samples, size_t bytes) {
+static gboolean audio_lv2_feed_format(const char *source, const void *samples,
+                                      size_t bytes, unsigned sample_rate) {
+   if (sample_rate != 16000 && sample_rate != 44100 && sample_rate != 48000)
+      return FALSE;
    if (!lv2_effect_ready || !source || !*source || !samples || !bytes || bytes > sizeof(((rr_lv2_pcm_packet_t *)0)->pcm) || (bytes & 1)) {
       return FALSE;
    }
@@ -3883,7 +3936,8 @@ static gboolean audio_lv2_feed(const char *source, const void *samples, size_t b
    for (guint i = 0; i < RR_AUDIO_EFFECT_MAX; i++) {
       rr_lv2_effect_t *fx = &lv2_effects[i];
 
-      if (!g_atomic_int_get(&fx->active) || g_atomic_int_get(&fx->failed) || !fx->queue || !fx->available) {
+      if (!g_atomic_int_get(&fx->active) || g_atomic_int_get(&fx->failed) ||
+          fx->rate_hz != sample_rate || !fx->queue || !fx->available) {
          continue;
       }
       const gboolean left = !strcmp(fx->source[0], source);
@@ -3995,6 +4049,10 @@ static gboolean audio_lv2_feed(const char *source, const void *samples, size_t b
    return accepted;
 }
 
+static gboolean audio_lv2_feed(const char *source, const void *samples, size_t bytes) {
+   return audio_lv2_feed_format(source, samples, bytes, 16000);
+}
+
 static void audio_lv2_stop(unsigned slot, gboolean forget) {
    if (!slot || slot > RR_AUDIO_EFFECT_MAX) {
       return;
@@ -4036,7 +4094,7 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
       if (rx_engine) {
          for (guint ch = 0; ch < (fx->channels ? fx->channels : 1); ch++) {
             if (fx->output_stream[ch][0]) {
-               rr_audio_engine_remove_stream(rx_engine, fx->output_stream[ch]);
+               audio_local_rx_stop(fx->output_stream[ch]);
                if (tx_engine) {
                   rr_audio_engine_remove_stream(tx_engine, fx->output_stream[ch]);
                }
@@ -4059,6 +4117,7 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    fx->factory[0] = fx->name[0] = 0;
    fx->output[0] = fx->output[1] = 'M';
    fx->channels = 0;
+   fx->rate_hz = 0;
    fx->chain_host = fx->chain_tail = 0;
    fx->pending_frames[0] = fx->pending_frames[1] = 0;
    g_atomic_int_set(&fx->failed, FALSE);
@@ -4115,12 +4174,43 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
       Log(LOG_WARN, "audio.lv2", "Rejected cyclic LV2 input on slot %u", slot);
       return FALSE;
    }
+   /* Source-native clock, negotiated before changing the live worker. */
+   const unsigned rate = audio_lv2_source_rate(req->source);
+   if (rate != 16000 && rate != 44100 && rate != 48000)
+      return FALSE;
+   /* Do not tear down a healthy worker if the requested second source has
+    * another clock or a saved TX route cannot consume native-rate PCM. */
+   char *right_key = g_strdup_printf("audio.lv2.%u.source-right", slot);
+   char *right_source = rrclient_database_setting_get(right_key);
+   g_free(right_key);
+   const gboolean incompatible_right =
+      right_source && *right_source && audio_lv2_source_present(right_source) &&
+      audio_lv2_source_rate(right_source) != rate;
+   g_free(right_source);
+   if (incompatible_right) {
+      Log(LOG_WARN, "audio.lv2", "Cannot retune effect %u: its two input sources have different PCM rates", slot);
+      return FALSE;
+   }
+   if (rate != 16000) {
+      for (guint ch = 0; ch < 2; ch++) {
+         char *key = g_strdup_printf(ch ? "audio.lv2.%u.output-right" : "audio.lv2.%u.output", slot);
+         char *value = rrclient_database_setting_get(key);
+         g_free(key);
+         const gboolean tx = value && *value && audio_lv2_tx_route(*value);
+         g_free(value);
+         if (tx && (ch == 0 || req->channels == 2)) {
+            Log(LOG_WARN, "audio.lv2", "Cannot run %u Hz effect %u into 16 kHz TX without an explicit rate boundary", rate, slot);
+            return FALSE;
+         }
+      }
+   }
    /* A source may explicitly fan out to multiple effect inputs. Each
     * consumer has its own bounded async queue; only cycles are prohibited. */
    audio_lv2_stop(slot, FALSE);
    rr_lv2_effect_t *fx = &lv2_effects[slot - 1];
    fx->input_fd = -1;
    fx->chain_host = fx->chain_tail = slot;
+   fx->rate_hz = rate;
    g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u", slot);
    char *channels_key = g_strdup_printf("audio.lv2.%u.channels", slot);
    char *saved_channels = rrclient_database_setting_get(channels_key);
@@ -4158,17 +4248,19 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
       }
    }
 
-   /* Actual process IPC uses mono or interleaved stereo S16 frames. */
+   /* One native-rate worker clock; the GStreamer effect may internally
+    * negotiate another rate, but the process boundary is always explicit. */
    char *pipeline = g_strdup_printf("appsrc name=processor-src is-live=true format=time do-timestamp=true "
-                                    "caps=audio/x-raw,format=S16LE,rate=16000,channels=%u,layout=interleaved ! "
+                                    "caps=audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
                                     "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! "
                                     "%s name=effect ! audioconvert ! audioresample ! "
-                                    "audio/x-raw,format=S16LE,rate=16000,channels=%u,layout=interleaved ! "
+                                    "audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
                                     "appsink name=processor-sink sync=false max-buffers=8 drop=true",
-                                    fx->channels, req->factory, fx->channels);
+                                    rate, fx->channels, req->factory, rate, fx->channels);
 
    for (guint ch = 0; ch < fx->channels; ch++) {
-      if (!audio_local_rx_start(fx->output_stream[ch])) {
+      const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
+      if (!audio_local_rx_start_format(fx->output_stream[ch], &format)) {
          for (guint j = 0; j < ch; j++) {
             audio_local_rx_stop(fx->output_stream[j]);
          }
@@ -4180,7 +4272,7 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
       }
    }
 
-   if (!fwdsp_processor_start(fx->name, pipeline, audio_lv2_result, fx)) {
+   if (!fwdsp_audio_native_processor_start(fx->name, pipeline, audio_lv2_result, fx)) {
       for (guint ch = 0; ch < fx->channels; ch++) {
          audio_local_rx_stop(fx->output_stream[ch]);
       }
@@ -4265,7 +4357,7 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
    }
 
    audio_restore_effect_parameters(fx->name);
-   Log(LOG_INFO, "audio.lv2", "Started independent effect %u: %s from %s", slot, req->factory, req->source);
+   Log(LOG_INFO, "audio.lv2", "Started independent effect %u: %s from %s (%u Hz)", slot, req->factory, req->source, rate);
 
    return TRUE;
 }
@@ -4335,12 +4427,24 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    if (channels != 1 && channels != 2) {
       return FALSE;
    }
+   const unsigned rate = audio_lv2_source_rate(cfg[root_slot - 1].source[0]);
+   if (rate != 16000 && rate != 44100 && rate != 48000)
+      return FALSE;
+   if (cfg[root_slot - 1].source[1][0] &&
+       audio_lv2_source_present(cfg[root_slot - 1].source[1]) &&
+       audio_lv2_source_rate(cfg[root_slot - 1].source[1]) != rate)
+      return FALSE;
+   for (guint j = 0; j < count && rate != 16000; j++) {
+      for (guint ch = 0; ch < channels; ch++)
+         if (audio_lv2_tx_route(cfg[slots[j] - 1].output[ch]))
+            return FALSE;
+   }
    GString *pipeline = g_string_new(NULL);
    g_string_append_printf(pipeline,
                           "appsrc name=processor-src is-live=true format=time do-timestamp=true "
-                          "caps=audio/x-raw,format=S16LE,rate=16000,channels=%u,layout=interleaved ! "
+                          "caps=audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
                           "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! ",
-                          channels);
+                          rate, channels);
    for (guint j = 0; j < count; j++) {
       guint slot = slots[j];
       if (!slot || slot > RR_AUDIO_EFFECT_MAX || !cfg[slot - 1].present || cfg[slot - 1].channels != channels ||
@@ -4351,15 +4455,16 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
       g_string_append_printf(pipeline, "%s name=effect_%u ! audioconvert ! audioresample ! ", cfg[slot - 1].factory, slot);
    }
    g_string_append_printf(pipeline,
-                          "audio/x-raw,format=S16LE,rate=16000,channels=%u,layout=interleaved ! "
+                          "audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
                           "appsink name=processor-sink sync=false max-buffers=8 drop=true",
-                          channels);
+                          rate, channels);
 
    for (guint j = 0; j < count; j++) {
       guint slot = slots[j];
       rr_lv2_effect_t *fx = &lv2_effects[slot - 1];
       fx->input_fd = -1;
       fx->channels = channels;
+      fx->rate_hz = rate;
       fx->chain_host = root_slot;
       fx->chain_tail = last_slot;
       g_snprintf(fx->name, sizeof(fx->name), "proc.lv2.%u", slot);
@@ -4372,7 +4477,8 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
          }
          g_strlcpy(fx->source[ch], cfg[slot - 1].source[ch], sizeof(fx->source[ch]));
          fx->output[ch] = cfg[slot - 1].output[ch];
-         if (!audio_local_rx_start(fx->output_stream[ch])) {
+         const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
+         if (!audio_local_rx_start_format(fx->output_stream[ch], &format)) {
             goto failed;
          }
          audio_lv2_apply_output(fx->output_stream[ch], fx->output[ch]);
@@ -4380,7 +4486,7 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    }
 
    rr_lv2_effect_t *root = &lv2_effects[root_slot - 1];
-   if (!fwdsp_processor_start(root->name, pipeline->str, audio_lv2_result, root)) {
+   if (!fwdsp_audio_native_processor_start(root->name, pipeline->str, audio_lv2_result, root)) {
       goto failed;
    }
    root->input_fd = fwdsp_processor_dup_input(root->name);
@@ -4409,7 +4515,7 @@ static gboolean audio_lv2_launch_chain(const rr_lv2_chain_config_t *cfg, const g
    }
    root->writer = g_thread_new("lv2-chain-input", audio_lv2_writer, root);
    audio_restore_effect_parameters(root->name);
-   Log(LOG_INFO, "audio.lv2", "Consolidated %u directly connected %u-channel LV2 stages into %s", count, channels, root->name);
+   Log(LOG_INFO, "audio.lv2", "Consolidated %u directly connected %u-channel LV2 stages into %s (%u Hz)", count, channels, root->name, rate);
    g_string_free(pipeline, TRUE);
    return TRUE;
 
@@ -4437,6 +4543,7 @@ failed:
       memset(fx->output_stream, 0, sizeof(fx->output_stream));
       fx->name[0] = fx->factory[0] = 0;
       fx->chain_host = fx->chain_tail = fx->channels = 0;
+      fx->rate_hz = 0;
       fx->input_fd = -1;
    }
    g_string_free(pipeline, TRUE);
@@ -4685,6 +4792,9 @@ static void audio_lv2_request(const rr_event_message_t *msg, void *unused) {
    }
    lv2_chain_rebuild_blocked = FALSE;
    audio_lv2_reconcile_chains();
+   /* An effect connected to a native capture pin is also a demand for its
+    * HQ source worker; don't require a modem connection to start it. */
+   audio_modem_hq_capture_reconcile();
    event_emit(RRCLIENT_AUDIO_EFFECT_CHANGED, NULL, NULL);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
@@ -5055,6 +5165,7 @@ static void audio_lv2_restore(void) {
       g_free(source);
    }
    audio_lv2_reconcile_chains();
+   audio_modem_hq_capture_reconcile();
 }
 
 static void client_channel_pcm(const char *name, const void *samples, size_t len, void *user) {
