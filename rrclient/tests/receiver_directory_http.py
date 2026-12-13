@@ -12,7 +12,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append(dict(self.headers))
         assert self.path == '/receivers.json'
-        assert self.headers['User-Agent'].startswith('RustyRig/')
+        assert self.headers['User-Agent'].startswith('Rustyrig Remote ')
+        assert ' on ' in self.headers['User-Agent']
+        assert self.headers['User-Agent'].endswith('https://github.com/PripyatAutomations/rustyrig-fw')
         step = len(requests)
         if step == 1:
             self.send_response(200)
