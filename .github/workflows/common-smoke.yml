@@ -25,6 +25,10 @@ jobs:
         run: bash rrclient/tests/test_soundboard_mix.sh
       - name: Validate modem inventory and RX-only packet candidates
         run: bash rrclient/tests/test_modem_registry_manifest.sh
+      - name: RSID operator-confirmed modem launch mappings
+        run: |
+          cc -std=gnu11 -Wall -Wextra -Werror -Iinc rrclient/tests/rsid_launch.c -o /tmp/rr-rsid-launch
+          /tmp/rr-rsid-launch
       - name: RustyScript shipped examples and lifecycle
         run: |
           set -euxo pipefail

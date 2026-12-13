@@ -17,6 +17,7 @@
 #include <string.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/modem.capabilities.h>
+#include <rrclient/rsid.launch.h>
 #include <rrclient/time.radio.h>
 #include <rrclient/audio.graph.h>
 #include <rrclient/modem.callsign.h>
@@ -82,6 +83,8 @@ typedef struct {
    unsigned long hell_id;
    unsigned hell_width, hell_height, hell_columns;
    decode_image_origin_t hell_origin;
+   char rsid_last_mode[48];
+   gint64 rsid_last_suggestion_us;
 } decode_tab_t;
 static rr_audio_graph_snapshot_t *decoder_graph_snapshot;
 static gchar *decode_field(const char *json, const char *key);
@@ -1113,6 +1116,82 @@ static gboolean decode_time_event(decode_tab_t *tab, const rr_local_modem_decode
    return TRUE;
 }
 
+typedef struct {
+   rr_rsid_launch_t plan;
+   char source[64], detected_mode[48];
+} rsid_suggestion_t;
+
+/* A suggestion is not an automatic tune, mode change or TX grant.
+ * Only the operator's click may request a new local decoder slot. */
+static void decode_rsid_start_clicked(GtkButton *button, gpointer user) {
+   (void)button;
+   const rsid_suggestion_t *choice=user;
+   if (!choice || !choice->source[0] ||
+       !rr_local_modem_worker_available(choice->plan.engine)) return;
+   GtkWidget *confirm=gtk_message_dialog_new(NULL,GTK_DIALOG_MODAL,
+       GTK_MESSAGE_QUESTION,GTK_BUTTONS_NONE,
+       "Start %s decoder for detected %s?",
+       choice->plan.engine,choice->detected_mode);
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+       "Source: %s. The new decoder will be RX only and will not tune "
+       "the receiver, key PTT, or replace this RSID monitor.",
+       choice->source);
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm),"_Cancel",GTK_RESPONSE_CANCEL,
+                          "_Start RX decoder",GTK_RESPONSE_ACCEPT,NULL);
+   gint answer=gtk_dialog_run(GTK_DIALOG(confirm));
+   gtk_widget_destroy(confirm);
+   if(answer!=GTK_RESPONSE_ACCEPT) return;
+   rr_local_modem_request_t request={.action=RR_LOCAL_MODEM_START,
+                                    .slot=0,.tx_enabled=false,
+                                    .value=choice->plan.value};
+   g_strlcpy(request.engine,choice->plan.engine,sizeof(request.engine));
+   g_strlcpy(request.option,choice->plan.option,sizeof(request.option));
+   g_strlcpy(request.source,choice->source,sizeof(request.source));
+   rr_local_modem_request(&request);
+}
+
+static void decode_rsid_offer(decode_tab_t *tab,GtkWidget *row,
+                              const rr_local_modem_decode_t *d) {
+   if (!tab || !row || !d || d->slot>RR_LOCAL_MODEM_MAX ||
+       g_ascii_strcasecmp(d->engine,"rsid") || !d->source[0]) return;
+   gchar *type=decode_field(d->line,"type");
+   if (!type || strcmp(type,"rsid.detect")) {g_free(type);return;}
+   g_free(type);
+   gchar *mode=decode_field(d->line,"mode");
+   gchar *center=decode_field(d->line,"center_hz");
+   if (!mode || strlen(mode)>=48 || !center ||
+       strspn(center,"0123456789")!=strlen(center)) goto done;
+   guint64 hz=g_ascii_strtoull(center,NULL,10);
+   if(hz>3700) goto done;
+   rr_rsid_launch_t plan;
+   if(!rr_rsid_launch_plan(mode,(unsigned)hz,&plan)) goto done;
+   gint64 now=g_get_monotonic_time();
+   /* Bursty repeated RSID messages must not flood the decoder tab. */
+   if (!strcmp(tab->rsid_last_mode,mode) &&
+       now-tab->rsid_last_suggestion_us<30*G_USEC_PER_SEC) goto done;
+   g_strlcpy(tab->rsid_last_mode,mode,sizeof(tab->rsid_last_mode));
+   tab->rsid_last_suggestion_us=now;
+   GtkWidget *button=gtk_button_new_with_label("Start matching decoder (RX)");
+   gtk_widget_set_halign(button,GTK_ALIGN_START);
+   gtk_widget_set_margin_start(button,8);
+   gtk_widget_set_margin_bottom(button,3);
+   if(!rr_local_modem_worker_available(plan.engine)) {
+      gtk_widget_set_sensitive(button,FALSE);
+      gtk_widget_set_tooltip_text(button,"Matching decoder worker is not installed");
+   } else {
+      rsid_suggestion_t *choice=g_new0(rsid_suggestion_t,1);
+      choice->plan=plan;
+      g_strlcpy(choice->source,d->source,sizeof(choice->source));
+      g_strlcpy(choice->detected_mode,mode,sizeof(choice->detected_mode));
+      g_object_set_data_full(G_OBJECT(button),"rr-rsid-suggestion",choice,g_free);
+      g_signal_connect(button,"clicked",G_CALLBACK(decode_rsid_start_clicked),choice);
+   }
+   /* Each RSID detection retains its own independent prompt. */
+   gtk_box_pack_start(GTK_BOX(row),button,FALSE,FALSE,0);
+done:
+   g_free(mode);g_free(center);
+}
+
 static void decode_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -1304,7 +1383,11 @@ static void decode_received(const rr_event_message_t *message, void *unused) {
    gtk_widget_set_margin_bottom(label, 2);
    gtk_style_context_add_class(gtk_widget_get_style_context(label), "rr-modem-decode-label");
    gtk_widget_set_tooltip_text(label, body);
-   gtk_container_add(GTK_CONTAINER(row), label);
+   /* A row can contain text and an optional operator-controlled RSID action. */
+   GtkWidget *row_body=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+   gtk_container_add(GTK_CONTAINER(row),row_body);
+   gtk_box_pack_start(GTK_BOX(row_body),label,FALSE,FALSE,0);
+   decode_rsid_offer(tab,row_body,d);
    gtk_list_box_insert(GTK_LIST_BOX(tab->list), row, -1);
    gtk_widget_show_all(row);
 
