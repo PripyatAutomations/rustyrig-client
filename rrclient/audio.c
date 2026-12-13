@@ -161,6 +161,7 @@ static void audio_primary_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
 static void audio_primary_native_playback_stop(void);
 static bool primary_modem_hq_running;
+static bool primary_modem_hq_shared; /* HQ samples come from the primary mic capture */
 static unsigned primary_modem_hq_rate_hz;
 /* Native-rate primary mic capture owns one prepared, streaming FIR conversion
  * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
@@ -188,6 +189,10 @@ static void audio_mic_src16_release(void) {
    primary_mic_src16 = NULL;
    primary_mic_native_rate = 0;
    primary_mic_native_capture = false;
+   if (primary_modem_hq_shared) {
+      primary_modem_hq_shared = false;
+      primary_modem_hq_running = false;
+   }
    G_UNLOCK(primary_mic_src);
    rr_pcm_resampler_free(old);
 }
@@ -3529,20 +3534,27 @@ static void audio_modem_hq_capture_reconcile(void) {
                         rr_local_modem_source_wants("local.src.dsp0.hq") ||
                         audio_lv2_wants("local.src.dsp0.hq") ||
                         rrclient_roomvoice_hq_capture_needed());
-   if (primary_modem_hq_running && (!need_primary || primary_modem_hq_rate_hz != rate)) {
-      if (primary_native_hq) {
-         rr_audio_host_endpoint_close(primary_native_hq);
-         primary_native_hq = NULL;
-      } else {
-         fwdsp_processor_stop("local.src.dsp0.hq");
+   if (primary_modem_hq_running &&
+       (!need_primary || primary_modem_hq_rate_hz != rate ||
+        (primary_mic_native_capture && !primary_modem_hq_shared))) {
+      /* Retire any old independent HQ device when the native primary takes
+       * ownership. A shared HQ endpoint has no second worker to stop. */
+      if (!primary_modem_hq_shared) {
+         if (primary_native_hq) {
+            rr_audio_host_endpoint_close(primary_native_hq);
+            primary_native_hq = NULL;
+         } else {
+            fwdsp_processor_stop("local.src.dsp0.hq");
+         }
       }
+      primary_modem_hq_shared = false;
       primary_modem_hq_running = false;
    }
-   /* A native-rate primary capture already publishes HQ PCM and resamples
-    * to the 16k graph. Never open the same physical microphone a second time. */
+   /* One physical microphone clock feeds both native and 16k subscribers. */
    if (need_primary && primary_mic_native_capture &&
        primary_mic_native_rate == rate) {
       primary_modem_hq_rate_hz = rate;
+      primary_modem_hq_shared = true;
       primary_modem_hq_running = true;
    }
    if (need_primary && !primary_modem_hq_running) {
