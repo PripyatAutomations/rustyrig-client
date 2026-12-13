@@ -25,6 +25,8 @@ jobs:
         run: bash rrclient/tests/test_soundboard_mix.sh
       - name: Validate modem inventory and RX-only packet candidates
         run: bash rrclient/tests/test_modem_registry_manifest.sh
+      - name: Multimon mode inventory and RX policy
+        run: python3 rrclient/tests/multimon_modes.py
       - name: RSID operator-confirmed modem launch mappings
         run: |
           cc -std=gnu11 -Wall -Wextra -Werror -Iinc rrclient/tests/rsid_launch.c -o /tmp/rr-rsid-launch
