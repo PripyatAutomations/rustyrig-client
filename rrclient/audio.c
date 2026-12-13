@@ -1069,9 +1069,20 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    rr_audio_engine_t *target = format->sample_rate_hz <= 16000 ? rx_engine : hq_engine;
    rr_audio_engine_t *existing = audio_stream_engine(id);
 
-   if (!target || (existing && existing != target) || !rr_audio_engine_add_stream_format(target, id, format)) {
+   if (!target || (existing && existing != target))
+      return false; /* Cross-bus migration needs a separately prepared sink. */
+   rr_pcm_stream_format_t previous = {0};
+   const bool previously_registered = existing &&
+      rr_audio_engine_stream_format(existing, id, &previous);
+   const bool same_format = previously_registered &&
+      previous.sample_rate_hz == format->sample_rate_hz &&
+      previous.channels == format->channels &&
+      previous.format == format->format;
+   if (!same_format &&
+       !(previously_registered ?
+         rr_audio_engine_replace_stream_format(target, id, format) :
+         rr_audio_engine_add_stream_format(target, id, format)))
       return false;
-   }
    if (!existing && g_str_has_prefix(id, "roomvoice.")) {
       /* A separate room speaker should be audible by default even when
        * the operator disables automatic radio/SDR graph patching. */
@@ -1085,7 +1096,8 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    } else if (!existing && !audio_graph_auto_plumb()) {
       rr_audio_engine_route(target, id, 'M');
    }
-   audio_input_gain_load(target, id);
+   if (!previously_registered)
+      audio_input_gain_load(target, id);
    /* Stage inline FX rate boundaries before this stream publishes its
     * first PCM. Never allocate FIR history from an audio callback. */
    rr_audio_utility_source_format_changed(id, format);
