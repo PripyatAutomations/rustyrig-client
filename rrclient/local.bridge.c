@@ -103,6 +103,7 @@ typedef struct bridge_instance {
    char connection_error[256]; /* Latest upstream rejection for UI feedback. */
    uint64_t rejected_frequency_hz;
    bool tune_rejected;
+   uint64_t tune_rejection_serial;
    rrp_bridge_ipc_message_t caps;
 } bridge_instance;
 
@@ -408,6 +409,7 @@ static void bridge_publish_ui(void) {
       state.frequency_hz = active->frequency_hz;
       state.rejected_frequency_hz = active->rejected_frequency_hz;
       state.tune_rejected = active->tune_rejected;
+      state.tune_rejection_serial = active->tune_rejection_serial;
       g_strlcpy(state.mode, active->mode, sizeof(state.mode));
       state.waterfall = (active->caps.flags & RRP_BRIDGE_WATERFALL) != 0;
       state.min_zoom = active->caps.waterfall_zoom_min;
@@ -427,6 +429,7 @@ static void bridge_publish_ui(void) {
          view->frequency_hz = b->frequency_hz;
          view->rejected_frequency_hz = b->rejected_frequency_hz;
          view->tune_rejected = b->tune_rejected;
+         view->tune_rejection_serial = b->tune_rejection_serial;
          g_strlcpy(view->mode, b->mode, sizeof(view->mode));
          /* Core-thread directory lookup; only copied metadata is exposed to GTK, never the directory entry or bridge instance pointers. */
          const receiver_directory_entry_t *receiver = b->url ? receiver_directory_find_url(b->url) : NULL;
@@ -937,6 +940,7 @@ bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode) {
       if (b) {
          b->rejected_frequency_hz = hz;
          b->tune_rejected = true;
+         b->tune_rejection_serial++;
          bridge_publish_ui();
          local_bridge_vfo_changed();
       }
@@ -965,6 +969,7 @@ bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode) {
           b->stream,b->driver,command.request,hz,mode,b->control);
       ui_print("&local-sdr","%s: unable to send tune command to SDR helper",b->stream);
       b->tune_rejected = true;
+      b->tune_rejection_serial++;
       b->rejected_frequency_hz = hz;
       bridge_publish_ui();
       local_bridge_vfo_changed();
@@ -1827,6 +1832,7 @@ static gboolean poll_local(gpointer unused) {
                         b->stream,b->pending_hz,b->pending_mode);
                b->rejected_frequency_hz = b->pending_hz;
                b->tune_rejected = true;
+               b->tune_rejection_serial++;
                bridge_publish_ui();
                local_bridge_vfo_changed();
             } else {
