@@ -7,4 +7,6 @@
 bool cmd_dcc(int argc, char **args);
 void rrclient_dcc_register_events(void);
 void rrclient_dcc_poll(void);
+/* PCM input for graph-routed DCC/rrprotocol private voice transport. */
+void rrclient_private_call_capture(const void *pcm, size_t length);
 #endif
