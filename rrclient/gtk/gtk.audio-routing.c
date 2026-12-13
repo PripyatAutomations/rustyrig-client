@@ -14097,8 +14097,14 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
       /* Read-only means the SDR's configuration is protected, not that its
        * PCM output is forbidden from feeding filters or analyzers. */
-      if (n->type == RR_AG_SOURCE && n->pcm_output &&
-          !g_str_has_prefix(n->id, "control.") && !g_str_has_prefix(n->id, "proc.utility.")) {
+      if (n->type == RR_AG_SOURCE &&
+          (n->pcm_output || (n->channels >= 1 && n->channels <= 2 &&
+            (n->rate_hz == 16000 || n->rate_hz == 44100 || n->rate_hz == 48000 ||
+             n->downstream_rate_hz == 16000 || n->downstream_rate_hz == 44100 ||
+             n->downstream_rate_hz == 48000)) ||
+           g_str_has_prefix(n->id, "local.sdr.")) &&
+          !g_str_has_prefix(n->id, "control.") &&
+          !g_str_has_prefix(n->id, "proc.utility.")) {
          gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(source), n->id);
          gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(second), n->id);
       }
