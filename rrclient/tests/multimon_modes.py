@@ -3,10 +3,10 @@
 from pathlib import Path
 import re
 
-routing = Path("rrclient/gtk/gtk.audio-routing.c").read_text()
+routing = Path("inc/rrclient/modem.ui.h").read_text()
 core = Path("rrclient/local.modem.c").read_text()
 registry = Path("inc/rrclient/modem.capabilities.h").read_text()
-m = re.search(r'\{"multimon", "([^"]+)", 0\}', routing)
+m = re.search(r'\{"multimon", "[^"]+", "([^"]+)", 0,', routing)
 assert m, "Routing multimon presets missing"
 ui = set(m.group(1).split("|"))
 a = core.index("static bool multimon_mode_supported(")
