@@ -5928,7 +5928,6 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          changed = true;
          static unsigned next_identity;
          snprintf(route->identity, sizeof(route->identity), "client-rx-%u", ++next_identity);
-         g_mutex_init(&route->pcm_lock);
          route->connection = rrclient_connection_context();
          snprintf(route->uuid, sizeof(route->uuid), "%s", channel->uuid);
          route->next = rx_routes;
@@ -5994,7 +5993,6 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          if (rx_engine) {
             rr_audio_engine_remove_stream(rx_engine, route->identity);
          }
-         g_mutex_clear(&route->pcm_lock);
          free(route);
          changed = true;
       } else {
@@ -8895,7 +8893,6 @@ void ws_audio_shutdown(void) {
       rx_route_t *route = rx_routes;
       rx_routes = route->next;
       fwdsp_codec_stop_channel_immediate(route->codec, false, route->identity);
-      g_mutex_clear(&route->pcm_lock);
       free(route);
    }
    audio_stop_codec(false);
