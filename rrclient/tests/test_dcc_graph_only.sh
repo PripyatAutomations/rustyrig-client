@@ -22,10 +22,14 @@ grep -Fq 'audio_request_mic_call_capture_source(graph_snapshot->nodes[selected].
 grep -Fq 'rrclient_private_call_capture(pcm, frames * sizeof(int16_t))' "$core"
 grep -Fq 'void rrclient_private_call_capture(const void *pcm, size_t length)' "$voice"
 grep -Fq 'static void rrclient_mic_capture(const char *name,' "$core"
+grep -Fq 'static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {' "$core"
+grep -Fq 'audio_mic_tx_deliver(pcm, frames);' "$core"
+grep -Fq 'if (audio_chat_capture_source_connected(16000))' "$core"
+grep -Fq 'audio_pcm_publish_subscribers("local.src.dsp0", samples, len / sizeof(int16_t), &format);' "$core"
 if grep -Fq 'rrclient_dcc_capture(' "$core"; then
     echo 'FAIL: legacy direct DCC PCM callback' >&2; exit 1
 fi
 [ "$(grep -Fc 'rrclient_private_call_capture(' "$core")" -eq 1 ] || {
     echo 'FAIL: unexpected private-call ingress' >&2; exit 1
 }
-echo 'PASS: private-call PCM is gated by explicit saved routing'
+echo 'PASS: mic captures once; graph consumers dispatch TX/chat/private-call PCM'
