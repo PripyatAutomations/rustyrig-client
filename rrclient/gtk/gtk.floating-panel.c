@@ -4440,7 +4440,7 @@ void rr_floating_panel_show(RRFloatPanel *p) {
       return;
    }
 
-   if (!p->floating_only && p->dock_edge >= 0 && active_chat_docks && panel_room_matches(p)) {
+   if (!p->pinned && !p->floating_only && p->dock_edge >= 0 && active_chat_docks && panel_room_matches(p)) {
       panel_dock_attach(p, active_chat_docks, p->dock_edge);
    }
    /* Explicit reopening wins over close, but not over active temporary suppression; panel_temporary_visibility() reapplies it below. */
@@ -4626,6 +4626,10 @@ void rr_floating_panel_set_pinned(RRFloatPanel *p, gboolean pinned) {
       return;
    }
    p->pinned = !!pinned;
+   /* An in-dock panel cannot be stacked above overlay windows. Detach
+    * explicitly pinned panels into the floating overlay before raising. */
+   if (p->pinned && p->dock_edge >= 0 && !p->modal)
+      panel_dock_detach(p,-1,-1);
 
    if (p->menu_on_top && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(p->menu_on_top)) != p->pinned) {
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(p->menu_on_top), p->pinned);
