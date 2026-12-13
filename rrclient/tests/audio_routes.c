@@ -28,6 +28,9 @@ void rr_local_modem_feed(const char *source, const int16_t *pcm, size_t frames) 
    (void)pcm;
    (void)frames;
 }
+void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t frames, unsigned rate) {
+   (void)source; (void)pcm; (void)frames; (void)rate;
+}
 
 /* The routing fixture intentionally has no physical rig, virtual rig,
  * utility viewers, soundboard or modem TX. The client core now calls
@@ -38,6 +41,12 @@ unsigned rr_audio_utility_feed(const char *source, const int16_t *pcm, size_t fr
    (void)source;
    (void)pcm;
    (void)frames;
+   return 0;
+}
+unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm,
+                                               size_t frames, const rr_pcm_stream_format_t *format,
+                                               GPtrArray *destinations) {
+   (void)source; (void)pcm; (void)frames; (void)format; (void)destinations;
    return 0;
 }
 void rr_vrig_rx_feed(const char *source, const void *pcm, size_t frames,
