@@ -3622,23 +3622,82 @@ static void rig_visual_menu(GtkWidget *menu,const char *node) {
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu),choice);
    }
 }
-static gboolean server_grid_loaded, server_grid_visible;
-static bool server_grid_read(void *user) {
-   (void)user;
-   if (!server_grid_loaded) {
-      char *saved=rrclient_database_setting_get("server.audio.show-grid");
-      server_grid_visible=saved && (!strcmp(saved,"true") || !strcmp(saved,"1"));
+static gboolean server_grid_loaded, server_grid_visible[RRUI_VIEW_COUNT];
+static double server_grid_size[RRUI_VIEW_COUNT];
+static void server_grid_load(void) {
+   if (server_grid_loaded) return;
+   const char *names[]={"patchbay","rackbay","schematic"};
+   for (unsigned i=0;i<RRUI_VIEW_COUNT;i++) {
+      char key[96];
+      g_snprintf(key,sizeof(key),"server.audio.%s.show-grid",names[i]);
+      char *saved=rrclient_database_setting_get(key);
+      if (!saved && i==RRUI_VIEW_PATCHBAY)
+         saved=rrclient_database_setting_get("server.audio.show-grid");
+      server_grid_visible[i]=!saved || (!g_ascii_strcasecmp(saved,"true") || !strcmp(saved,"1"));
       g_free(saved);
-      server_grid_loaded=TRUE;
+      g_snprintf(key,sizeof(key),"server.audio.%s.grid-size",names[i]);
+      saved=rrclient_database_setting_get(key);
+      server_grid_size[i]=saved?CLAMP(g_ascii_strtod(saved,NULL),8.,128.):20.;
+      g_free(saved);
    }
-   return server_grid_visible;
-}
-static void server_grid_write(bool visible,void *user) {
-   (void)user;
    server_grid_loaded=TRUE;
-   server_grid_visible=visible;
-   rrclient_database_setting_set("server.audio.show-grid",visible?"true":"false");
+}
+static bool server_grid_visible_read(unsigned view,void *user) {
+   (void)user;
+   server_grid_load();
+   return view<RRUI_VIEW_COUNT?server_grid_visible[view]:true;
+}
+static double server_grid_size_read(unsigned view,void *user) {
+   (void)user;
+   server_grid_load();
+   return view<RRUI_VIEW_COUNT?server_grid_size[view]:20.;
+}
+static void server_grid_sync_schematic(void) {
+   rrui_schematic_viewer_t *viewers[]={server_schematic_inline?
+      g_object_get_data(G_OBJECT(server_schematic_inline),"rrui-schematic-viewer"):NULL,
+      server_schematic_window?
+      g_object_get_data(G_OBJECT(server_schematic_window),"rrui-schematic-viewer"):NULL};
+   for (unsigned i=0;i<G_N_ELEMENTS(viewers);i++) {
+      if (viewers[i]) rrui_schematic_viewer_grid_configure(viewers[i],
+         server_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
+         server_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL));
+   }
+}
+static void server_grid_visible_write(unsigned view,bool visible,void *user) {
+   (void)user;
+   if (view>=RRUI_VIEW_COUNT) return;
+   server_grid_load();
+   if (server_grid_visible[view]==visible) return;
+   server_grid_visible[view]=visible;
+   const char *names[]={"patchbay","rackbay","schematic"};
+   char key[96];
+   g_snprintf(key,sizeof(key),"server.audio.%s.show-grid",names[view]);
+   rrclient_database_setting_set(key,visible?"true":"false");
+   if (view==RRUI_VIEW_SCHEMATIC) server_grid_sync_schematic();
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
+static void server_grid_size_write(unsigned view,double size,void *user) {
+   (void)user;
+   if (view>=RRUI_VIEW_COUNT) return;
+   server_grid_load();
+   size=CLAMP(size,8.,128.);
+   if (server_grid_size[view]==size) return;
+   server_grid_size[view]=size;
+   const char *names[]={"patchbay","rackbay","schematic"};
+   char key[96],value[24];
+   g_snprintf(key,sizeof(key),"server.audio.%s.grid-size",names[view]);
+   g_snprintf(value,sizeof(value),"%g",size);
+   rrclient_database_setting_set(key,value);
+   if (view==RRUI_VIEW_SCHEMATIC) server_grid_sync_schematic();
+   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+}
+static void server_schematic_grid_save(bool visible,double size,void *user) {
+   (void)user;
+   server_grid_visible_write(RRUI_VIEW_SCHEMATIC,visible,NULL);
+   server_grid_size_write(RRUI_VIEW_SCHEMATIC,size,NULL);
+}
+static bool server_grid_read(void *user) {
+   return server_grid_visible_read(server_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,user);
 }
 static char *server_schematic_db_get(const char *key,void *user) {
    (void)user;
@@ -3799,12 +3858,13 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    audio_page_background_draw(widget, cr);
    cairo_save(cr);
    cairo_scale(cr, audio_zoom, audio_zoom);
+   if (server_grid_read(NULL))
+      rrui_gtk_patch_grid_draw(cr,server_grid_size_read(
+         server_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL),audio_zoom,false);
    if (server_rackbay_view) {
       const double width = gtk_widget_get_allocated_width(audio_canvas) / MAX(.01, audio_zoom);
       const double height = gtk_widget_get_allocated_height(audio_canvas) / MAX(.01, audio_zoom);
       rr_gtk_graph_rack_rails(cr, width, height, 0.);
-    } else if (server_grid_read(NULL)) {
-      rrui_gtk_patch_grid_draw(cr,20.,audio_zoom,false);
    }
    /* Rig ownership is a background grouping, never a signal cable.
     * The independently routed physical cards live outside this frame. */
@@ -7616,7 +7676,7 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
       }
       if (audio_group_controller) {
          const rrui_patch_group_policy_t policy = {
-            .grid=20., .snap_origin=0.,
+            .grid=server_grid_size_read(server_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL), .snap_origin=0.,
              .grid_y=server_rackbay_view ? RRUI_GTK_RACK_UNIT_H : 0.,
              .snap_origin_y=0.,
              .snap=server_rackbay_view || audio_snap_enabled, .zoom=audio_zoom,
@@ -9810,7 +9870,9 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *settings_popover = gtk_popover_new(settings);
    GtkWidget *settings_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
    gtk_container_set_border_width(GTK_CONTAINER(settings_body), 8);
-   GtkWidget *visual_grid=rrui_gtk_patch_grid_control(server_grid_read,server_grid_write,NULL);
+   GtkWidget *visual_grid=rrui_gtk_patch_grid_preferences(
+      server_grid_visible_read,server_grid_size_read,
+      server_grid_visible_write,server_grid_size_write,NULL);
    gtk_box_pack_start(GTK_BOX(settings_body),visual_grid,FALSE,FALSE,0);
    audio_obstacle_settings_load();
    char *edge_setting = rrclient_database_setting_get("ui.patchbay.panning.enabled");
