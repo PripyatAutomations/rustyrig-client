@@ -1712,6 +1712,7 @@ static void routing_visibility_checkbox_toggled(GtkToggleButton *toggle, gpointe
 /* Reusable annotation layer: viewport transformations stay with the host. */
 static RRMarks *routing_marks;
 static GtkWidget *routing_history_undo_button, *routing_history_redo_button;
+static rrui_schematic_viewer_t *routing_active_schematic(void);
 static gboolean routing_annotation_tools_visible = TRUE;
 /* The tools can be hidden without hiding the ordinary Routing toolbar. */
 static void routing_annotation_tools_set_visible(gboolean visible) {
@@ -1841,12 +1842,28 @@ static gboolean routing_logic_history_step(gboolean redo) {
 }
 static void routing_history_show(GtkButton *button, gpointer unused) {
    (void)unused;
+   rrui_schematic_viewer_t *schematic=routing_active_schematic();
+   if (schematic) {
+      rrui_schematic_viewer_history_show(button,schematic);
+      return;
+   }
    routing_logic_history_capture();
    rrui_gtk_history_show(GTK_WIDGET(button), &routing_history_window, &routing_logic_history,
       "Routing — Undo History", "Local logic graph snapshots. Annotation history is separate; live PCM and device changes are not included yet.",
       routing_logic_history_restore, NULL, routing_logic_history_ready);
 }
 static void routing_history_refresh(void) {
+   rrui_schematic_viewer_t *schematic=routing_active_schematic();
+   if (schematic) {
+      const gboolean active=schematic->history && !schematic->gesture_active;
+      if (GTK_IS_WIDGET(routing_history_undo_button))
+         gtk_widget_set_sensitive(routing_history_undo_button,
+             active && schematic->history_index>0);
+      if (GTK_IS_WIDGET(routing_history_redo_button))
+         gtk_widget_set_sensitive(routing_history_redo_button,
+             active && schematic->history_index+1<schematic->history->len);
+      return;
+   }
    rrui_gtk_history_refresh(routing_history_window, routing_logic_history_ready);
    gboolean undo = routing_logic_history_ready &&
       rrui_patch_history_can_step(&routing_logic_history, FALSE);
@@ -1860,6 +1877,8 @@ static void routing_history_refresh(void) {
          redo || (routing_marks && routing_marks->redo->len > 0));
 }
 static gboolean routing_history_step(gboolean redo) {
+   rrui_schematic_viewer_t *schematic=routing_active_schematic();
+   if (schematic) return rrui_schematic_viewer_history_step(schematic,!redo);
    if (routing_logic_history_step(redo)) return TRUE;
    if (routing_marks && rr_marks_history(routing_marks, redo)) {
       routing_marks_save();
@@ -5771,6 +5790,12 @@ static GtkWidget *routing_schematic_window;
 static GtkWidget *routing_schematic_inline;
 static GtkWidget *routing_view_stack;
 static gboolean routing_inline_selected;
+static rrui_schematic_viewer_t *routing_active_schematic(void) {
+   if (!routing_view_stack || !routing_schematic_inline ||
+       gtk_stack_get_visible_child(GTK_STACK(routing_view_stack))!=routing_schematic_inline)
+      return NULL;
+   return g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer");
+}
 static gboolean routing_schematic_floating_requested;
 static gboolean routing_schematic_pending_inline;
 static guint routing_schematic_refresh_source;
@@ -5846,6 +5871,7 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
          gtk_stack_set_visible_child(GTK_STACK(routing_view_stack),routing_schematic_inline);
       else
          routing_schematic_page_invalidated();
+      routing_history_refresh();
       g_free(scope);
       return;
    }
@@ -5853,6 +5879,7 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
    routing_rackbay_apply(choice==1,TRUE);
    if (routing_view_stack)
       gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
+   routing_history_refresh();
 }
 static void routing_schematic_open(GtkButton *button,gpointer user) {
    (void)button;(void)user;

@@ -65,6 +65,12 @@ static GtkWidget *audio_canvas, *audio_status, *audio_revision_label, *audio_sav
 static GtkWidget *server_schematic_window;
 static GtkWidget *server_schematic_inline;
 static GtkWidget *server_view_stack;
+static rrui_schematic_viewer_t *server_active_schematic(void) {
+   if (!server_view_stack || !server_schematic_inline ||
+       gtk_stack_get_visible_child(GTK_STACK(server_view_stack))!=server_schematic_inline)
+      return NULL;
+   return g_object_get_data(G_OBJECT(server_schematic_inline),"rrui-schematic-viewer");
+}
 static guint server_schematic_refresh_source;
 static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_button;
 static void audio_add_controls_update(void);
@@ -1489,6 +1495,17 @@ static gboolean audio_live_apply_dispatch;
 static gint64 audio_live_last_edit_us;
 static void audio_save(GtkButton *button, gpointer unused);
 static void audio_history_refresh(void) {
+   rrui_schematic_viewer_t *schematic=server_active_schematic();
+   if (schematic) {
+      gboolean active=schematic->history && !schematic->gesture_active;
+      if (GTK_IS_WIDGET(audio_history_undo_button))
+         gtk_widget_set_sensitive(audio_history_undo_button,
+            active && schematic->history_index>0);
+      if (GTK_IS_WIDGET(audio_history_redo_button))
+         gtk_widget_set_sensitive(audio_history_redo_button,
+            active && schematic->history_index+1<schematic->history->len);
+      return;
+   }
    gboolean editable = audio_loaded && audio_editable && audio_history_ready && !*audio_pending_kind && audio_drag_node < 0;
    rrui_gtk_history_refresh(audio_history_window, editable);
    gboolean graph_undo = editable &&
@@ -1577,6 +1594,11 @@ static gboolean audio_history_step(gboolean redo) {
 }
 static void audio_history_show(GtkButton *button, gpointer user) {
    (void)user;
+   rrui_schematic_viewer_t *schematic=server_active_schematic();
+   if (schematic) {
+      rrui_schematic_viewer_history_show(button,schematic);
+      return;
+   }
    audio_history_capture();
    rrui_gtk_history_show(GTK_WIDGET(button), &audio_history_window, &audio_history,
       "SrvRouting — Undo History", "Selected server's staged graph snapshots. Restore stages a change; APPLY saves through server revision checks. Annotation history is separate.",
@@ -1586,6 +1608,12 @@ static void audio_history_show(GtkButton *button, gpointer user) {
 static void audio_history_clicked(GtkButton *button, gpointer user) {
    (void)user;
    const gboolean redo = GTK_WIDGET(button) == audio_history_redo_button;
+   rrui_schematic_viewer_t *schematic=server_active_schematic();
+   if (schematic) {
+      rrui_schematic_viewer_history_step(schematic,!redo);
+      audio_history_refresh();
+      return;
+   }
    if (!(audio_editable && audio_loaded && audio_history_step(redo)) &&
        server_annotations_visible && server_marks &&
        rr_marks_history(server_marks, redo))
