@@ -1726,6 +1726,13 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                    destinations->len, id, pcm, frames);
    g_ptr_array_free(destinations, TRUE);
    rr_vrig_rx_feed(id, pcm, frames, format);
+   /* Graph-selected HQ room capture is a subscriber, not a second tap
+    * buried in native/fwdsp hardware callbacks. */
+   if (format->sample_rate_hz == 48000 && format->channels == 1 &&
+       format->format == RR_PCM_S16LE &&
+       !strcmp(id, "local.src.dsp0.hq") &&
+       audio_chat_capture_source_connected(48000))
+      rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0")) {
       /* Explicit graph edges govern all microphone consumers; the TX
@@ -2675,8 +2682,6 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
    if (frames) {
       const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
       audio_pcm_publish_subscribers("local.src.dsp0.hq", pcm, frames, &format);
-      if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
-         rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
    }
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
@@ -3509,8 +3514,6 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    if (pcm && bytes && !(bytes & 1)) {
       const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
       audio_pcm_publish_subscribers("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), &format);
-      if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
-         rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
    }
 }
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
