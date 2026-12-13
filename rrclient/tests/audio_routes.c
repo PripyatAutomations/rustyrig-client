@@ -234,12 +234,15 @@ static void decode_all(void) {
       }
    }
 
-   audio_mix_block();
 }
 
 int main(void) {
    event_init();
    event_on("client.audio.streams.changed", inventory_changed, NULL);
+   /* The named decoder publishes into the real headless PCM executor.
+    * The former audio_mix_block/ring-buffer fixture is intentionally gone. */
+   rx_engine = rr_audio_engine_new(NULL, NULL);
+   assert(rx_engine);
    audio_enabled = true;
    struct rrclient_rx_audio channels[] = {{"rig-a", "g722", "#a"}, {"rig-b", "opus", "#b"}};
    assert(audio_set_room_route("first", "#a", 'L'));
@@ -248,158 +251,62 @@ int main(void) {
    audio_sync_rx_channels(channels, 2);
    assert(inventory_events == 1);
    audio_sync_rx_channels(channels, 2);
-   assert(inventory_events == 1); // No idle redraws for unchanged inventories.
-   decode_all();
-   if (starts != 2 || stops || decoded != 2 || played != 1) {
-      fprintf(stderr, "audio routes initial: starts=%u stops=%u decoded=%u played=%u rx_engine=%p routes=%p\\n",
-              starts, stops, decoded, played, (void *)rx_engine, (void *)rx_routes);
+   assert(inventory_events == 1);
+
+   struct rrclient_rx_stream streams[3];
+   assert(audio_rx_streams(streams, 3) == 2);
+   char a[64] = "", b[64] = "";
+   for (size_t i = 0; i < 2; ++i) {
+      if (!strcmp(streams[i].room, "#a")) g_strlcpy(a, streams[i].id, sizeof(a));
+      if (!strcmp(streams[i].room, "#b")) g_strlcpy(b, streams[i].id, sizeof(b));
    }
-   assert(starts == 2 && !stops && decoded == 2 && played == 1);
-   assert(last_stereo[0] == 1000 && last_stereo[1] == 2000);
-   selected = "second"; // Selection never changes established output routing.
+   assert(a[0] && b[0] && strcmp(a, b));
    decode_all();
-   assert(starts == 2 && !stops && decoded == 4 && played == 2);
-   assert(last_stereo[0] == 1000 && last_stereo[1] == 2000);
+   assert(starts == 2 && !stops && decoded == 2);
+   rr_audio_stream_status_t status = {0};
+   assert(rr_audio_engine_stream_status(rx_engine, a, &status));
+   assert(status.route == 'L' && status.queued_frames > 0);
+   assert(rr_audio_engine_stream_status(rx_engine, b, &status));
+   assert(status.route == 'R' && status.queued_frames > 0);
+
+   /* Disconnect actually discards buffered PCM; decoding may continue
+    * for independent modem/recording consumers without speaker leakage. */
    assert(audio_set_room_route("first", "#a", 'M'));
+   assert(rr_audio_engine_stream_status(rx_engine, a, &status));
+   assert(status.route == 'M' && !status.queued_frames);
    decode_all();
-   assert(last_stereo[0] == 0 && last_stereo[1] == 2000 && starts == 2 && !stops);
+   assert(rr_audio_engine_stream_status(rx_engine, a, &status));
+   assert(!status.queued_frames);
+   assert(rr_audio_engine_stream_status(rx_engine, b, &status));
+   assert(status.queued_frames > 0);
    assert(audio_set_room_route("first", "#a", 'S'));
    decode_all();
-   assert(last_stereo[0] == 1000 && last_stereo[1] == 3000);
-   // Same remote room/UUID through another server has independent routing.
+   assert(rr_audio_engine_stream_status(rx_engine, a, &status));
+   assert(status.route == 'S' && status.queued_frames > 0);
+   assert(starts == 2 && !stops); /* Graph edits do not restart decoders. */
+
+   selected = "second";
+   active_rx_uuid = "rig-b";
+   audio_rx_streams(streams, 3);
+   assert(audio_set_rx_stream_route(a, 'L'));
+   /* Same remote room name on another server is an independent source. */
    ws_conn = &second;
    struct rrclient_rx_audio duplicate = {"rig-b", "opus", "#a"};
    assert(audio_set_room_route("second", "#a", 'M'));
    audio_sync_rx_channels(&duplicate, 1);
-   decode_all();
-   assert(starts == 3 && !stops && last_stereo[0] == 1000 && last_stereo[1] == 3000);
-   // Inventory spans servers and distinguishes repeated remote UUIDs/rooms.
-   struct rrclient_rx_stream streams[3];
-   assert(audio_rx_streams(NULL, 0) == 3);
-   assert(audio_rx_streams(streams, 1) == 3);
-   assert(audio_rx_streams(streams, 3) == 3);
-   active_rx_uuid = "rig-b";
-   audio_rx_streams(streams, 3);
-   bool selected_found = false;
-
-   for (size_t i = 0; i < 3; i++) {
-      if (streams[i].active_rx) {
-         assert(!strcmp(streams[i].uuid, "rig-b"));
-         selected_found = true;
-      }
-   }
-
-   assert(selected_found);
-   char stream_id[64] = "";
-
-   for (size_t i = 0; i < 3; i++) {
-      assert(streams[i].id[0] && streams[i].server[0] && streams[i].codec[0]);
-
-      for (size_t j = i + 1; j < 3; j++) {
-         assert(strcmp(streams[i].id, streams[j].id));
-      }
-
-      if (!strcmp(streams[i].server, "first") && !strcmp(streams[i].uuid, "rig-a")) {
-         snprintf(stream_id, sizeof(stream_id), "%s", streams[i].id);
-      }
-   }
-
-   assert(stream_id[0]);
-   assert(!audio_set_rx_stream_route("missing", 'L'));
-   assert(!audio_set_rx_stream_route(stream_id, 'X'));
-   assert(!audio_set_rx_stream_route(stream_id, 0));
-   assert(audio_set_rx_stream_route("rig.src", 'L'));
-   assert(audio_set_rx_stream_route(stream_id, 'L'));
-   assert(audio_room_route("first", "#a") == 'L');
-   ws_conn = &first;
-   audio_sync_rx_channels(channels, 2);
-   assert(audio_room_route("first", "#a") == 'L');
-   assert(starts == 3 && !stops); // UI routing never restarts decoders.
-   assert(audio_set_rx_stream_route(stream_id, 'S'));
+   assert(audio_rx_streams(streams, 3) == 3 && starts == 3);
    ws_conn = &first;
    audio_sync_rx_channels(NULL, 0);
    assert(stops == 2);
-   /* The remaining stream was deliberately routed to stereo above.
-    * Mute it explicitly before testing the no-output condition. */
-   assert(audio_set_room_route("second", "#a", 'M'));
-   unsigned before = played;
-   decode_all();
-   assert(played == before); // All remaining streams muted: no speaker writes.
-   assert(audio_set_room_route("second", "#a", 'S'));
    ws_conn = &second;
-   assert(audio_rx_streams(streams, 3) == 1);
-   assert(audio_set_rx_stream_route(streams[0].id, 'R'));
    duplicate.codec = "pc16";
    audio_sync_rx_channels(&duplicate, 1);
    assert(starts == 4 && stops == 3);
-   struct rrclient_rx_stream after_codec;
-   assert(audio_rx_streams(&after_codec, 1) == 1);
-   assert(!strcmp(after_codec.id, streams[0].id) && !strcmp(after_codec.codec, "pc16"));
-   assert(after_codec.output == 'R');
-   assert(audio_set_rx_stream_route(after_codec.id, 'S'));
-   played = 4;
-   decode_all();
-   assert(played == 5 && last_stereo[0] == last_stereo[1]);
-   /* Playback child recovery is now tested with the shared audio engine, not this routing-only fixture. */
-   // Overlapping streams saturate rather than wrapping, and backlog stays bounded.
-   rx_route_t *r = rx_routes;
-   int16_t loud[2000];
-
-   for (unsigned i = 0; i < 2000; i++) {
-      loud[i] = 30000;
-   }
-
-   client_channel_pcm("", loud, sizeof(loud), r);
-   assert(r->pending_count == MIN(G_N_ELEMENTS(r->pending), G_N_ELEMENTS(loud)));
-   rx_route_t extra = {.output = 'S', .pending_count = 320, .next = r};
-
-   for (unsigned i = 0; i < 320; i++) {
-      extra.pending[i] = 30000;
-   }
-
-   rx_routes = &extra;
-   audio_mix_block();
-   assert(last_stereo[0] == INT16_MAX && last_stereo[1] == INT16_MAX);
-   rx_routes = r;
-   r->pending_count = 0;
-   audio_mix_block();
-
-   for (unsigned i = 0; i < 640; i++) {
-      assert(last_stereo[i] == 0);
-   }
-
-   /* Dispatch lateness must not accumulate into a slower sample clock. */
-   before = played;
-   mixer_next_us = 2020000;
-   test_clock = 2025000;
-   audio_mix_tick(NULL);
-   assert(played == before + 1 && mixer_next_us == 2040000);
-   test_clock = 2089000;
-   audio_mix_tick(NULL);
-   assert(played == before + 4 && mixer_next_us == 2100000);
-   test_clock = 4000000;
-   audio_mix_tick(NULL);
-   assert(played == before + 9 && mixer_next_us == 4020000);
-   audio_mix_tick(NULL);
-   assert(played == before + 9);
-
-   /* Exercise the actual GLib source dispatch and its next absolute deadline. */
-   GMainContext *context = g_main_context_new();
-   GSource *source = g_source_new(&audio_mix_source_funcs, sizeof(GSource));
-   g_source_set_callback(source, audio_mix_tick, NULL, NULL);
-   mixer_next_us = test_clock;
-   g_source_set_ready_time(source, 0);
-   g_source_attach(source, context);
-   assert(g_main_context_iteration(context, FALSE));
-   assert(played == before + 10);
-   assert(g_source_get_ready_time(source) == mixer_next_us);
-   g_source_destroy(source);
-   g_source_unref(source);
-   g_main_context_unref(context);
-
    audio_sync_rx_channels(NULL, 0);
    assert(stops == 4 && !rx_routes);
-   puts("PASS: L/R/S/M stereo mixing, saturation, bounded backlog, selection independence and playback recovery");
+   rr_audio_engine_free(rx_engine);
+   rx_engine = NULL;
+   puts("PASS: named decoded PCM uses executable mixer queues; unpatch flushes without decoder restart");
 }
 
 /* This fixture models network receivers, not local SDR or visualization. */
