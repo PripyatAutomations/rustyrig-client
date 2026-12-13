@@ -66,7 +66,7 @@ static inline bool rr_rsid_launch_plan(const char *mode,unsigned center,
          p.value=center;*out=p;return true;
       }
    }
-   if (!strcmp(mode,"AMTOR_FEC")) {
+   if (!strcmp(mode,"AMTOR_FEC") && center<=3500) {
       strcpy(p.engine,"amtor");strcpy(p.option,"AMTOR-B");
       p.value=center;*out=p;return true;
    }
@@ -87,7 +87,7 @@ static inline bool rr_rsid_launch_plan(const char *mode,unsigned center,
    static const unsigned domino_speeds[]={5,11,16,22};
    for(unsigned i=0;i<sizeof(domino_speeds)/sizeof(domino_speeds[0]);i++) {
       snprintf(canonical,sizeof(canonical),"DOMINOEX_%u",domino_speeds[i]);
-      if (!strcmp(mode,canonical)) {
+      if (!strcmp(mode,canonical) && center>=700) {
          strcpy(p.engine,"domino");
          snprintf(p.option,sizeof(p.option),"DOMINOEX%u",domino_speeds[i]);
          p.value=center;*out=p;return true;
