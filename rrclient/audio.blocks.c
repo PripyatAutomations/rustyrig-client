@@ -351,20 +351,9 @@ static bool util_input_rate_publish(const rr_audio_graph_snapshot_t *graph,
    ctx->block->input_src[ctx->input] = (rr_ag_rate_transition_t *)transition;
    return true;
 }
-static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_rate) {
-   if (!u || input > 1) return false;
-   if (source_rate && source_rate != u->info.rate_hz &&
-       ((source_rate != 16000 && source_rate != 44100 && source_rate != 48000) ||
-        (u->info.rate_hz != 16000 && u->info.rate_hz != 44100 &&
-         u->info.rate_hz != 48000)))
-      return false;
-   g_mutex_lock(&u->input_src_lock);
-   if (source_rate && source_rate != u->info.rate_hz &&
-       u->input_src[input] && u->input_src_rate[input] == source_rate) {
-      g_mutex_unlock(&u->input_src_lock);
-      return true;
-   }
-   g_mutex_unlock(&u->input_src_lock);
+
+/* Build a converter without touching the executing input or its FIR history. */
+static rr_ag_rate_transition_t *util_input_src_prepare(utility_t *u, unsigned source_rate) {
    rr_ag_rate_transition_t *next = NULL;
    if (source_rate && source_rate != u->info.rate_hz) {
       /* The single physical edge is intentionally fixed-rate. The shared
@@ -389,8 +378,28 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
       next = rr_audio_graph_rate_transition_prepare(topology, capabilities,
                                                       NULL, NULL, NULL);
       g_free(topology);
-      if (!next) return false;
+      if (!next) return NULL;
    }
+   return next;
+}
+
+static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_rate) {
+   if (!u || input > 1) return false;
+   if (source_rate && source_rate != u->info.rate_hz &&
+       ((source_rate != 16000 && source_rate != 44100 && source_rate != 48000) ||
+        (u->info.rate_hz != 16000 && u->info.rate_hz != 44100 &&
+         u->info.rate_hz != 48000)))
+      return false;
+   g_mutex_lock(&u->input_src_lock);
+   if (source_rate && source_rate != u->info.rate_hz &&
+       u->input_src[input] && u->input_src_rate[input] == source_rate) {
+      g_mutex_unlock(&u->input_src_lock);
+      return true;
+   }
+   g_mutex_unlock(&u->input_src_lock);
+   rr_ag_rate_transition_t *next = NULL;
+   rr_ag_rate_transition_t *next = util_input_src_prepare(u, source_rate);
+   if (source_rate && source_rate != u->info.rate_hz && !next) return false;
    util_rate_publish_t ctx = {.block = u, .input = input};
    g_mutex_lock(&u->input_src_lock);
    bool committed = true;
@@ -411,6 +420,88 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
    rr_audio_graph_rate_transition_free(ctx.old);
    return true;
 }
+
+/* A source epoch must stage ALL dependent inline converters before the
+ * corresponding mixer stream changes clock. The producer gate in audio.c
+ * prevents this source's PCM dispatch during commit. */
+typedef struct {
+   utility_t *block;
+   unsigned input;
+   unsigned rate;
+   rr_ag_rate_transition_t *prepared;
+} util_rate_entry_t;
+struct rr_audio_utility_rate_plan {
+   unsigned count;
+   util_rate_entry_t entries[RR_AUDIO_UTILITY_MAX * 2];
+};
+void rr_audio_utility_rate_plan_free(rr_audio_utility_rate_plan_t *plan) {
+   if (!plan) return;
+   for (unsigned i = 0; i < plan->count; i++)
+      rr_audio_graph_rate_transition_free(plan->entries[i].prepared);
+   g_free(plan);
+}
+rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
+   const char *source, const rr_pcm_stream_format_t *format) {
+   if (!source || !*source || (format && !rr_pcm_stream_format_valid(format)))
+      return NULL;
+   rr_audio_utility_rate_plan_t *plan = g_new0(rr_audio_utility_rate_plan_t, 1);
+   const unsigned source_rate = format && format->format == RR_PCM_S16LE ?
+                                format->sample_rate_hz : 0;
+   for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; i++) {
+      utility_t *u = &utilities[i];
+      if (!u->info.active || u->mixer || u->info.kind == 'N' ||
+          u->info.kind == RR_UTILITY_AF_VIEW) continue;
+      for (unsigned input = 0; input < 2; input++) {
+         const char *wanted = input ? u->info.source_b : u->info.source_a;
+         if (strcmp(source, wanted)) continue;
+         if (source_rate && source_rate != u->info.rate_hz &&
+             ((source_rate != 16000 && source_rate != 44100 && source_rate != 48000) ||
+              (u->info.rate_hz != 16000 && u->info.rate_hz != 44100 &&
+               u->info.rate_hz != 48000))) goto failed;
+         g_mutex_lock(&u->input_src_lock);
+         const bool unchanged =
+            u->input_src_rate[input] == source_rate &&
+            (!!u->input_src[input] == !!(source_rate && source_rate != u->info.rate_hz));
+         g_mutex_unlock(&u->input_src_lock);
+         if (unchanged) continue;
+         util_rate_entry_t *entry = &plan->entries[plan->count++];
+         entry->block = u;
+         entry->input = input;
+         entry->rate = source_rate;
+         entry->prepared = util_input_src_prepare(u, source_rate);
+         if (source_rate && source_rate != u->info.rate_hz && !entry->prepared)
+            goto failed;
+         if (entry->prepared) {
+            const rr_audio_graph_snapshot_t *graph =
+               rr_audio_graph_rate_transition_graph(entry->prepared);
+            if (!graph || graph->node_count != 3 || graph->link_count != 2 ||
+                !rr_audio_graph_rate_transition_converter(entry->prepared, 2))
+               goto failed;
+         }
+      }
+   }
+   return plan;
+failed:
+   rr_audio_utility_rate_plan_free(plan);
+   return NULL;
+}
+/* No fallible allocation after mixer migration. Each input lock drains any
+ * in-flight converter callback before retiring its prior execution state. */
+void rr_audio_utility_rate_plan_commit(rr_audio_utility_rate_plan_t *plan) {
+   if (!plan) return;
+   for (unsigned i = 0; i < plan->count; i++) {
+      util_rate_entry_t *entry = &plan->entries[i];
+      utility_t *u = entry->block;
+      g_mutex_lock(&u->input_src_lock);
+      rr_ag_rate_transition_t *old = u->input_src[entry->input];
+      u->input_src[entry->input] = entry->prepared;
+      u->input_src_rate[entry->input] = entry->prepared ? entry->rate : 0;
+      entry->prepared = NULL; /* ownership transferred to the live input */
+      g_mutex_unlock(&u->input_src_lock);
+      rr_audio_graph_rate_transition_free(old);
+   }
+}
+
 void rr_audio_utility_source_format_changed(const char *source,
                                              const rr_pcm_stream_format_t *format) {
    if (!source || !*source) return;
