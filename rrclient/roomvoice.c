@@ -47,6 +47,7 @@ static rr_client_roomvoice voice;
 static volatile gint roomvoice_capture_armed, roomvoice_pending;
 static volatile gint roomvoice_hq_capture_armed;
 static volatile gint roomvoice_local_muted;
+static volatile gint roomvoice_talking;
 
 static bool roomvoice_load_opus(void) {
 #ifdef __linux__
@@ -125,6 +126,9 @@ static void roomvoice_microphone(bool active) {
    bool hq = capturing && rate == 48000;
    g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
    g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
+   bool changed = (g_atomic_int_get(&roomvoice_talking) != (capturing ? 1 : 0));
+   g_atomic_int_set(&roomvoice_talking, capturing ? 1 : 0);
+   if (changed) event_emit("client.audio.roomvoice.talking", NULL, capturing ? "on" : "off");
    /* Keep HQ and narrow capture requests distinct from all rig TX/PTT. */
    event_emit("client.audio.roomvoice.changed", NULL,
               capturing && !hq ? "on" : "off");
@@ -132,6 +136,9 @@ static void roomvoice_microphone(bool active) {
 }
 bool rrclient_roomvoice_hq_capture_needed(void) {
    return g_atomic_int_get(&roomvoice_hq_capture_armed) != 0;
+}
+bool rrclient_roomvoice_talking(void) {
+   return g_atomic_int_get(&roomvoice_talking) != 0;
 }
 bool rrclient_roomvoice_local_muted(void) {
    return g_atomic_int_get(&roomvoice_local_muted) != 0;
