@@ -43,6 +43,7 @@
 #include <rrclient/dcc.h>
 #include <rrclient/audio.h>
 #include <rrclient/roomvoice.h>
+#include <rrclient/voice.h>
 #include <librustyscript/signal.gate.h>
 #include <rrscript/audio.h>
 #include <rrclient/soundboard.h>
@@ -1138,33 +1139,41 @@ static void audio_chat_capture_restore(void) {
    g_atomic_int_set(&chat_capture_input, mode > 0 ? mode : 0);
    g_free(source);
 }
-/* DCC/legacy voice ingress is an explicit mono PCM graph connection.
+/* Private call audio ingress is an explicit mono PCM graph connection.
  * The only currently supported capture producer is the 16 kHz local mic.
  * New profiles start disconnected; never reinstate the old implicit tap. */
-static volatile gint dcc_capture_input;
-void audio_request_dcc_capture_source(const char *source) {
+/* A graph-routed capture is a generic microphone service, not a DCC
+ * callback. DCC AUDIO and private voice share this authorized input. */
+static void rrclient_mic_capture(const void *pcm, size_t length) {
+   if (!cfg_get_bool("dcc.audio.mute", false))
+      irc_audio_send_pcm(NULL, pcm, length);
+   if (!cfg_get_bool("voice.audio.mute", false))
+      rrclient_voice_capture(pcm, length);
+}
+static volatile gint mic_call_capture_input;
+void audio_request_mic_call_capture_source(const char *source) {
    if (source && strcmp(source, "local.src.dsp0")) return;
    rr_audio_chat_source_bind_t request = {0};
    if (source) g_strlcpy(request.source, source, sizeof(request.source));
    rr_event_message_t msg = {
-      .name = RRCLIENT_AUDIO_DCC_SOURCE_BIND,
+      .name = RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND,
       .payload = &request, .length = sizeof(request)
    };
    event_emit_message(&msg);
 }
-static void audio_dcc_capture_source_bind_core(const rr_event_message_t *msg, void *user) {
+static void audio_mic_call_capture_source_bind_core(const rr_event_message_t *msg, void *user) {
    (void)user;
    if (!msg || !msg->payload || msg->length != sizeof(rr_audio_chat_source_bind_t)) return;
    const rr_audio_chat_source_bind_t *request = msg->payload;
    if (!memchr(request->source, 0, sizeof(request->source)) ||
        (request->source[0] && strcmp(request->source, "local.src.dsp0"))) return;
-   if (!rrclient_database_setting_set("audio.dcc.capture.source", request->source)) return;
-   g_atomic_int_set(&dcc_capture_input, request->source[0] != 0);
+   if (!rrclient_database_setting_set("audio.mic.calls.source", request->source)) return;
+   g_atomic_int_set(&mic_call_capture_input, request->source[0] != 0);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
-static void audio_dcc_capture_restore(void) {
-   char *source = rrclient_database_setting_get("audio.dcc.capture.source");
-   g_atomic_int_set(&dcc_capture_input, source && !strcmp(source, "local.src.dsp0"));
+static void audio_mic_call_capture_restore(void) {
+   char *source = rrclient_database_setting_get("audio.mic.calls.source");
+   g_atomic_int_set(&mic_call_capture_input, source && !strcmp(source, "local.src.dsp0"));
    g_free(source);
 }
 unsigned audio_hq_rate_hz(void) {
@@ -1684,8 +1693,8 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    rr_vrig_rx_feed(id, pcm, frames, format);
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0") &&
-       g_atomic_int_get(&dcc_capture_input)) {
-      rrclient_dcc_capture(pcm, frames * sizeof(int16_t));
+       g_atomic_int_get(&mic_call_capture_input)) {
+      rrclient_mic_capture(pcm, frames * sizeof(int16_t));
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
@@ -6873,29 +6882,29 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
       g_free(mix_id);
    }
-   /* DCC and legacy voice RTP can receive PCM only through this visible
+   /* Private call audio (IRC DCC and rrprotocol voice) can receive PCM only through this visible
     * graph edge. No microphone callback may feed them directly. */
-   rr_audio_graph_add_node(graph, RR_AUDIO_DCC_CAPTURE, RR_AG_PROCESSOR);
-   rr_audio_graph_add_node(graph, RR_AUDIO_DCC_TRANSPORT, RR_AG_SINK);
-   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_DCC_CAPTURE, 16000, 16000);
-   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_DCC_TRANSPORT, 16000, 0);
-   rr_audio_graph_set_health(graph, RR_AUDIO_DCC_CAPTURE, RR_AG_HEALTHY);
-   rr_audio_graph_set_health(graph, RR_AUDIO_DCC_TRANSPORT, RR_AG_HEALTHY);
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_DCC_CAPTURE,
-      RR_AUDIO_DCC_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_DCC_CAPTURE,
-      RR_AUDIO_DCC_PCM_OUTPUT_SOCKET, RR_SIGNAL_PCM, TRUE, 0, FALSE, "AUDIO OUT");
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_DCC_TRANSPORT,
-      RR_AUDIO_DCC_TRANSPORT_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   rr_audio_graph_port_connect(graph, RR_AUDIO_DCC_CAPTURE,
-      RR_AUDIO_DCC_PCM_OUTPUT_SOCKET, RR_AUDIO_DCC_TRANSPORT,
-      RR_AUDIO_DCC_TRANSPORT_SOCKET, NULL);
-   if (g_atomic_int_get(&dcc_capture_input)) {
+   rr_audio_graph_add_node(graph, RR_AUDIO_MIC_CALL_CAPTURE, RR_AG_PROCESSOR);
+   rr_audio_graph_add_node(graph, RR_AUDIO_MIC_CALL_TRANSPORT, RR_AG_SINK);
+   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_MIC_CALL_CAPTURE, 16000, 16000);
+   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_MIC_CALL_TRANSPORT, 16000, 0);
+   rr_audio_graph_set_health(graph, RR_AUDIO_MIC_CALL_CAPTURE, RR_AG_HEALTHY);
+   rr_audio_graph_set_health(graph, RR_AUDIO_MIC_CALL_TRANSPORT, RR_AG_HEALTHY);
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_CAPTURE,
+      RR_AUDIO_MIC_CALL_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_CAPTURE,
+      RR_AUDIO_MIC_CALL_PCM_OUTPUT_SOCKET, RR_SIGNAL_PCM, TRUE, 0, FALSE, "AUDIO OUT");
+   rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_TRANSPORT,
+      RR_AUDIO_MIC_CALL_TRANSPORT_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
+   rr_audio_graph_port_connect(graph, RR_AUDIO_MIC_CALL_CAPTURE,
+      RR_AUDIO_MIC_CALL_PCM_OUTPUT_SOCKET, RR_AUDIO_MIC_CALL_TRANSPORT,
+      RR_AUDIO_MIC_CALL_TRANSPORT_SOCKET, NULL);
+   if (g_atomic_int_get(&mic_call_capture_input)) {
       rr_audio_graph_port_register_named(graph, "local.src.dsp0",
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
       rr_audio_graph_port_connect(graph, "local.src.dsp0",
-         RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_DCC_CAPTURE,
-         RR_AUDIO_DCC_PCM_SOCKET, NULL);
+         RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_MIC_CALL_CAPTURE,
+         RR_AUDIO_MIC_CALL_PCM_SOCKET, NULL);
    }
    /* Every PCM-producing SOURCE has an independent Boolean MUTE input.
     * chat.capture is the voice-channel control source and asserts TALKING
@@ -8390,8 +8399,8 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
-   event_on_message_domain_token(RRCLIENT_AUDIO_DCC_SOURCE_BIND, audio_dcc_capture_source_bind_core, NULL, "core");
-   audio_dcc_capture_restore();
+   event_on_message_domain_token(RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND, audio_mic_call_capture_source_bind_core, NULL, "core");
+   audio_mic_call_capture_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_PTT_BIND, audio_chat_ptt_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
