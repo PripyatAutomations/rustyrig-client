@@ -560,6 +560,82 @@ static void drag_block(void) {
    assert(rig->x[SB_GAIN_CODEC] == x + 38.);
    assert(rig->y[SB_GAIN_CODEC] == y + 33.);
 }
+/* A click on the rig title is a group gesture; a subsequent plain
+ * child-body click detaches that child from the implicit selection. */
+static void drag_rig_title_then_child(void) {
+   server_audio_view_t v;
+   server_audio_view_build(&v);
+   double title_x=0., title_y=0.;
+   gboolean title_found=FALSE;
+   /* Each spatial island has its own label; search the neighborhood of
+    * each owned block rather than assuming every island shares a top row. */
+   for (guint i=0;i<v.count && !title_found;i++) {
+      if (v.nodes[i].hidden || rig_visual_owner(&v,i)!=1) continue;
+      for (double ty=v.nodes[i].y-72.;ty<v.nodes[i].y+12. && !title_found;ty+=4.) {
+         for (double tx=v.nodes[i].x-48.;tx<v.nodes[i].x+RR_GTK_GRAPH_NODE_W+48.;tx+=4.) {
+            rr_gtk_graph_hit_t block;
+            if (audio_rig_group_at(&v,tx,ty,NULL,1)==0 &&
+                !rr_gtk_graph_hit(v.nodes,v.count,tx,ty,13.,&block)) {
+               title_x=tx; title_y=ty;
+               title_found=TRUE;
+               break;
+            }
+         }
+      }
+   }
+   server_audio_view_clear(&v);
+   assert(title_found);
+   GdkEventButton title={0};
+   title.type=GDK_BUTTON_PRESS;
+   title.button=GDK_BUTTON_PRIMARY;
+   title.x=title_x*audio_zoom;
+   title.y=title_y*audio_zoom;
+   assert(audio_canvas_press(audio_canvas,&title,NULL));
+   assert(audio_rig_title_selection);
+   assert(audio_selected_nodes[SB_RIG] && audio_selected_nodes[SB_GAIN_CODEC]);
+   assert(audio_drag_node>=0);
+   double rig_x=0., rig_y=0., gain_x=0., gain_y=0.;
+   audio_block_position(0,SB_RIG,&rig_x,&rig_y);
+   audio_block_position(0,SB_GAIN_CODEC,&gain_x,&gain_y);
+   GdkEventMotion title_move={0};
+   title_move.state=GDK_BUTTON1_MASK;
+   title_move.x=title.x+40.*audio_zoom;
+   title_move.y=title.y+24.*audio_zoom;
+   assert(audio_canvas_motion(audio_canvas,&title_move,NULL));
+   GdkEventButton title_up={0};
+   title_up.button=GDK_BUTTON_PRIMARY;
+   title_up.x=title_move.x; title_up.y=title_move.y;
+   assert(audio_canvas_release(audio_canvas,&title_up,NULL));
+   double new_rig_x=0.,new_rig_y=0.,new_gain_x=0.,new_gain_y=0.;
+   audio_block_position(0,SB_RIG,&new_rig_x,&new_rig_y);
+   audio_block_position(0,SB_GAIN_CODEC,&new_gain_x,&new_gain_y);
+   assert(new_rig_x>rig_x && new_gain_x>gain_x);
+   assert(new_rig_x-rig_x==new_gain_x-gain_x);
+   assert(new_rig_y-rig_y==new_gain_y-gain_y);
+
+   GdkEventButton child={0};
+   child.type=GDK_BUTTON_PRESS;
+   child.button=GDK_BUTTON_PRIMARY;
+   child.x=(new_gain_x+60.)*audio_zoom;
+   child.y=(new_gain_y+70.)*audio_zoom;
+   assert(audio_canvas_press(audio_canvas,&child,NULL));
+   assert(audio_selected_nodes[SB_GAIN_CODEC] && !audio_selected_nodes[SB_RIG]);
+   assert(!audio_rig_title_selection && audio_drag_node==SB_GAIN_CODEC);
+   GdkEventMotion child_move={0};
+   child_move.state=GDK_BUTTON1_MASK;
+   child_move.x=child.x+24.*audio_zoom;
+   child_move.y=child.y+16.*audio_zoom;
+   assert(audio_canvas_motion(audio_canvas,&child_move,NULL));
+   GdkEventButton child_up={0};
+   child_up.button=GDK_BUTTON_PRIMARY;
+   child_up.x=child_move.x; child_up.y=child_move.y;
+   assert(audio_canvas_release(audio_canvas,&child_up,NULL));
+   double alone_x=0.,alone_y=0.,rig_still_x=0.,rig_still_y=0.;
+   audio_block_position(0,SB_GAIN_CODEC,&alone_x,&alone_y);
+   audio_block_position(0,SB_RIG,&rig_still_x,&rig_still_y);
+   assert(alone_x!=new_gain_x || alone_y!=new_gain_y);
+   assert(rig_still_x==new_rig_x && rig_still_y==new_rig_y);
+}
 /* Backend and authorization widgets must use stable rig layout slots 0/14.
  * Exercise real drag events, not just model serialization. */
 static void drag_control_block(guint slot) {
@@ -906,6 +982,7 @@ int main(void) {
    server_audio_view_build(&marquee_view);
    assert(marquee_view.count >= 2);
    server_annotations_set_visible(FALSE);
+   drag_rig_title_then_child();
    memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
    double x0 = marquee_view.nodes[0].x, y0 = marquee_view.nodes[0].y;
    GdkEventButton marquee_down = {0};
