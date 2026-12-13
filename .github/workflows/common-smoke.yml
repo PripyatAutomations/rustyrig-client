@@ -25,6 +25,8 @@ jobs:
         run: bash rrclient/tests/test_source_mute_fanout.sh
       - name: Voice PCM requires explicit graph AUDIO IN wire
         run: bash rrclient/tests/test_chat_explicit_pcm.sh
+      - name: Inactive HQ hardware source remains plumbable
+        run: bash rrclient/tests/test_offline_hq_pcm_pins.sh
       - name: AF Waterfall requires explicit graph AUDIO IN wire
         run: bash rrclient/tests/test_af_explicit_routing.sh
       - name: RF waterfall saved zoom and source-capability regression
