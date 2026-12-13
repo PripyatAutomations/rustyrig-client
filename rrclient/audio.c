@@ -177,6 +177,7 @@ static bool audio_mic_src16_prepare(unsigned rate) {
    primary_mic_src16 = fresh;
    primary_mic_native_rate = rate;
    primary_mic_native_capture = true;
+   primary_modem_hq_rate_hz = rate;
    G_UNLOCK(primary_mic_src);
    rr_pcm_resampler_free(old);
    return true;
@@ -2633,7 +2634,8 @@ static void audio_native_extra_hq_feed(const int16_t *pcm, size_t frames, void *
 static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user) {
    (void)name;
    (void)user;
-   if (!samples || !length || (length & 1)) return;
+   if (!samples || !length || (length & 1) ||
+       audio_source_graph_muted("local.src.dsp0.hq")) return;
    const int16_t *pcm = samples;
    /* Native consumers see the source clock. No second HQ hardware reader. */
    audio_primary_modem_hq_pcm("local.src.dsp0.hq", samples, length, NULL);
@@ -3410,7 +3412,9 @@ static bool audio_client_capture_start(void) {
    if (primary_capture_running) {
       return true;
    }
-   const bool generated_capture = generated_mode || audio_native_device(device, &(const char *){0}, &(const char *){0});
+   const char *backend = NULL, *name = NULL;
+   const bool native_backend = audio_native_device(device, &backend, &name);
+   const bool generated_capture = generated_mode || native_backend;
    const unsigned native_rate = audio_hq_capture_rate();
    /* Custom legacy pipelines remain 16k until imported as native graph
     * resources. The generated/native device path must prepare SRC first. */
@@ -3418,8 +3422,7 @@ static bool audio_client_capture_start(void) {
       Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
       return false;
    }
-   const char *backend = NULL, *name = NULL;
-   if (audio_native_device(device, &backend, &name)) {
+   if (native_backend) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
          return false;
