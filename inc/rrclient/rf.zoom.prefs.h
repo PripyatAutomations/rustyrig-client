@@ -11,6 +11,15 @@
  * Newly written settings always have a true fraction below 1. */
 static inline double rr_rf_zoom_decode(const char *saved, double fallback) {
    if (!saved || !*saved) return fallback;
+   /* v2 distinguishes an intentional 1x preference from legacy 0:0,
+    * which older clients wrote merely by closing an untouched widget. */
+   if (g_str_has_prefix(saved, "v2:")) {
+      char *end = NULL;
+      double zoom = g_ascii_strtod(saved + 3, &end);
+      return end != saved + 3 && !*end && isfinite(zoom) &&
+             zoom >= 0. && zoom <= 6. ? zoom : fallback;
+   }
+   if (!strcmp(saved, "0:0")) return fallback;
    char *native_end = NULL;
    unsigned long native = strtoul(saved, &native_end, 10);
    if (native_end == saved || *native_end != ':' || native > 6) return fallback;
@@ -22,11 +31,10 @@ static inline double rr_rf_zoom_decode(const char *saved, double fallback) {
    return value <= 6. ? value : fallback;
 }
 static inline char *rr_rf_zoom_encode(double zoom) {
-   double clamped = CLAMP(zoom, 0., 6.);
-   unsigned native = (unsigned)floor(clamped);
-   char fractional[G_ASCII_DTOSTR_BUF_SIZE];
-   g_ascii_dtostr(fractional, sizeof(fractional), clamped - native);
-   return g_strdup_printf("%u:%s", native, fractional);
+   double clamped = isfinite(zoom) ? CLAMP(zoom, 0., 6.) : 2.;
+   char value[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(value, sizeof(value), clamped);
+   return g_strdup_printf("v2:%s", value);
 }
 static inline void rr_rf_zoom_local_levels(double preferred, unsigned low,
                                             unsigned high, unsigned *native,
