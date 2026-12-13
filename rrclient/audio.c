@@ -1618,6 +1618,19 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
     * while retaining independent queues and trims. Never route HQ input
     * through the legacy 16 kHz bus just to feed an HQ consumer. */
    rr_audio_engine_t *source_engine = id ? audio_stream_engine(id) : NULL;
+   /* Voice speakers are graph-owned inputs to the ordinary chat.mix
+    * executor. They must NOT enter RX mixer, RF/AF taps, utility/modem
+    * dispatchers, VRIG, or secondary playback via legacy callbacks. */
+   if (id && g_str_has_prefix(id, "roomvoice.")) {
+      if (!chat_engine || source_engine != chat_engine) return false;
+      const bool accepted = rr_audio_engine_push_pcm(chat_engine, id, interleaved, frames);
+      if (!accepted) {
+         rr_audio_stream_status_t status = {0};
+         return rr_audio_engine_stream_status(chat_engine, id, &status) &&
+                status.route == 'M';
+      }
+      return true;
+   }
    rr_pcm_stream_format_t source_format = {0};
    if (id && interleaved && frames && source_engine && rr_audio_engine_stream_format(source_engine, id, &source_format)) {
       /* Collect every downstream utility and secondary speaker mixer
