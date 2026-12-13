@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/modem.capabilities.h>
+#include <rrclient/modem.wiring.h>
 #include <rrclient/local.bridge.h>
 #include <rrclient/sercom.h>
 #include <rrclient/connman.h>
@@ -6996,13 +6997,7 @@ static const routing_modem_preset_t *routing_modem_preset(const char *engine) {
 static gboolean routing_modem_source_compatible(const char *engine, const char *id) {
    if (!engine || !id || !*id) return FALSE;
    const char *actual = routing_real_source(id);
-   if (!actual) return FALSE;
-   unsigned rate = audio_modem_capture_source_rate(actual);
-   if (!strcmp(engine, "acars") || !strcmp(engine, "fmlink"))
-      return rate == 48000;
-   return rate == 16000 || rate == 44100 || rate == 48000 ||
-          (!rate && strcmp(engine,"mt63") && strcmp(engine,"pskr") &&
-                    strcmp(engine,"psk8"));
+   return actual && rr_modem_pcm_rate_compatible(engine, audio_modem_capture_source_rate(actual));
 }
 static void routing_modem_source_changed(GtkComboBox *source, gpointer engine_ptr) {
    GtkComboBox *engine = GTK_COMBO_BOX(engine_ptr);
