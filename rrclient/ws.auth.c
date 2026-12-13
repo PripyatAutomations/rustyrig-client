@@ -268,7 +268,7 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
    /* Password changes are acknowledged explicitly by the server. Never store the new password until the success reply is received. */
    if (cmd && !strcasecmp(cmd, "password-changed")) {
       event_emit_dict("client.password-change.accepted", cptr, d);
-      if (cptr->authenticated && cptr->chatname[0])
+      if (cfg_get_bool("security.prefer-cert-auth", false) && cptr->authenticated && cptr->chatname[0])
          ws_enroll_native_identity(cptr, cptr->chatname);
       goto cleanup;
    }
@@ -336,7 +336,7 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
       if (dict_get_bool(d, "auth.password-change-required", false)) {
          event_emit_dict("client.password-change.required", cptr, d);
       } else {
-         ws_enroll_native_identity(cptr, user);
+         if (cfg_get_bool("security.prefer-cert-auth", false)) ws_enroll_native_identity(cptr, user);
       }
    }
 
@@ -358,7 +358,7 @@ bool ws_send_login(rrconn_t *cptr, const char *login_user) {
       return false;
    }
    dict_add(auth_msg, "msg.type", "auth");
-   dict_add(auth_msg, "auth.cmd", ws_identity_enrolled(login_user) ? "key-login" : "login");
+   dict_add(auth_msg, "auth.cmd", (cfg_get_bool("security.prefer-cert-auth", false) && ws_identity_enrolled(login_user)) ? "key-login" : "login");
    dict_add(auth_msg, "auth.user", login_user);
    bool sent = ws_send_dict(NULL, cptr, auth_msg, WEBSOCKET_OP_TEXT);
    dict_free(auth_msg);
