@@ -1486,6 +1486,7 @@ static void script_pcm_port_event(const rr_event_message_t *message, void *user)
  * graph subscriptions, never from the producer callback. */
 static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                           size_t frames, const rr_pcm_stream_format_t *format);
+static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames);
 static void script_pcm_sample_event(const rr_event_message_t *message, void *user) {
    (void)user;
    if (!message || !message->payload || message->length != sizeof(rrscript_audio_pcm_message_t)) {
@@ -1686,9 +1687,14 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    g_ptr_array_free(destinations, TRUE);
    rr_vrig_rx_feed(id, pcm, frames, format);
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
-       format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0") &&
-       g_atomic_int_get(&mic_call_capture_input)) {
-      rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
+       format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0")) {
+      /* Explicit graph edges govern all microphone consumers; the TX
+       * transport's PTT checks remain downstream of graph connectivity. */
+      if (g_atomic_int_get(&mic_call_capture_input))
+         rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
+      if (audio_chat_capture_source_connected(16000))
+         rrclient_roomvoice_capture(pcm, frames * sizeof(int16_t));
+      audio_mic_tx_deliver(pcm, frames);
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
@@ -2523,19 +2529,10 @@ bool audio_modem_tx_pcm(unsigned slot, const char *target, const int16_t *pcm, s
    return tx_engine && rr_audio_engine_push(tx_engine, id, pcm, frames);
 }
 
-static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
-   (void)name;
-   (void)user_data;
-   if (audio_source_graph_muted("local.src.dsp0")) return;
-   if (samples && len && !(len & 1)) {
-      const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-      audio_pcm_publish_subscribers("local.src.dsp0", samples, len / sizeof(int16_t), &format);
-   }
-   if (audio_chat_capture_source_connected(16000))
-      rrclient_roomvoice_capture(samples, len);
-   /* Capture is already 16 kHz mono S16 here. Feed LV2 before TX gating so
-    * monitoring/processing is not conditional on PTT. The normal microphone
-    * TX path remains unchanged until a processed-TX output is explicitly wired. */
+/* TX is a graph-connected PCM consumer; only the publisher may dispatch it.
+ * PTT and codec checks are additional guards, never alternate connections. */
+static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
+   if (!pcm || !frames || !tx_engine || !mic_route_mask(mic_tx_channels)) return;
    /* A modem owns the encoder while its waveform is being transmitted. Do not mix live microphone speech into digital-mode samples. */
    if (rr_local_modem_tx_in_progress()) {
       return;
@@ -2558,17 +2555,27 @@ static void rrclient_mic_capture(const char *name, const void *samples, size_t l
          last_gate_log = now;
          Log(LOG_WARN, "audio.tx", "Mic PCM blocked during PTT: active_vfo=%s ptt_local=%s ptt_state=%s encoder=%s selected=%s bytes=%zu", vfo,
              ptt_active ? "yes" : "no", vfo_state_get_bool(vfo, "cat.state.ptt", false) ? "yes" : "no", tx_codec[0] ? tx_codec : "(none)",
-             selected ? selected : "(none)", len);
+             selected ? selected : "(none)", frames * sizeof(int16_t));
       }
 
       return;
    }
 
-   if ((!tx_engine || !rr_audio_engine_push(tx_engine, "local.src.dsp0", samples, len / sizeof(int16_t))) &&
+   if ((!tx_engine || !rr_audio_engine_push(tx_engine, "local.src.dsp0", pcm, frames)) &&
        (tx_pcm_warned == 0 || now < tx_pcm_warned || now - tx_pcm_warned >= 5)) {
       tx_pcm_warned = now;
       Log(LOG_WARN, "audio", "Unable to feed microphone PCM to tx.mix");
    }
+}
+
+static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
+   (void)name;
+   (void)user_data;
+   if (!samples || !len || (len & 1) || audio_source_graph_muted("local.src.dsp0")) return;
+   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
+   /* All microphone consumers (including TX and private voice) are routed
+    * from one source publisher; this device callback cannot bypass wires. */
+   audio_pcm_publish_subscribers("local.src.dsp0", samples, len / sizeof(int16_t), &format);
 }
 
 /* Native device workers own only PCM. Capture is drained on core, where
