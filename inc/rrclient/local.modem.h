@@ -87,6 +87,7 @@ typedef struct {
 /* One immutable inventory used by the core routing graph. RX is currently connected to a decoded PCM source; TX/PTT ports are reserved, not armed. */
 typedef struct {
    unsigned slot;
+   unsigned input_rate_hz; /* Actual worker PCM clock, not the speaker mix rate. */
    bool tx_enabled;
    char source[64], engine[16];
    char tx_target[64], ptt_target[64]; /* Planned rig routes, not TX grants. */
