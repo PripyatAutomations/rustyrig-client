@@ -7059,8 +7059,7 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
             if (!routing_modem_source(n) ||
                 !routing_modem_source_compatible(selected,n->id)) continue;
             unsigned rate = audio_modem_capture_source_rate(routing_real_source(n->id));
-            gchar *label = g_strdup_printf("%s%s%u%s", n->id,
-               rate ? " — " : "", rate, rate ? " Hz PCM" : "");
+            gchar *label = rate ? g_strdup_printf("%s — %u Hz PCM", n->id, rate) : g_strdup(n->id);
             gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(source), n->id,
                                        rate ? label : n->id);
             g_free(label);
