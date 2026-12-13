@@ -6165,7 +6165,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       routing_rate_label(n->rate_hz, input, sizeof(input));
       routing_rate_label(n->downstream_rate_hz, output, sizeof(output));
 
-      if (g_str_has_prefix(n->id, "meter.voltage.")) {
+      if (!strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+         g_strlcpy(format_details[i], "Voice-channel BOOL control", sizeof(format_details[i]));
+      } else if (g_str_has_prefix(n->id, "meter.voltage.")) {
          g_strlcpy(format_details[i], "0-10 V numeric input", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "control.")) {
          g_strlcpy(format_details[i], "Numeric signal", sizeof(format_details[i]));
@@ -6205,6 +6207,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : g_str_has_prefix(n->id, "modem")          ? ""
                                            : g_str_has_prefix(n->id, "rig.")           ? "Rig TX audio / PTT"
                                            : g_str_has_prefix(n->id, "meter.voltage.") ? "Scriptable voltmeter probe"
+                                           : !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ? "Room voice capture state"
                                            : g_str_has_prefix(n->id, "control.")       ? "Numeric control"
                                            : n->type == RR_AG_PROCESSOR                ? "Audio processor"
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
