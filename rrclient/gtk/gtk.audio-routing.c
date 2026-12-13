@@ -4975,6 +4975,12 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (!source || !mix) {
       return FALSE;
    }
+   /* Voice speakers feed their dedicated chat mixer, whose sole
+    * listening destination is the explicit hq.mix graph output. */
+   if (g_str_has_prefix(source->id, "roomvoice."))
+      return !strcmp(mix, "chat.mix");
+   if (!strcmp(source->id, "chat.mix"))
+      return !strcmp(mix, "hq.mix");
    /* Independent mixers accept native PCM from any registered output.
     * Utility processors publish the same PCM streams as local receivers. */
    if (g_str_has_prefix(mix, "mix.sink.client.")) {
@@ -12996,7 +13002,8 @@ static void routing_board_patch(const char *id, const char *bus, unsigned port, 
 }
 static void graph_set_channel(guint source, gint channel, gboolean connect) {
    if (!graph_snapshot || source >= graph_snapshot->node_count ||
-       graph_snapshot->nodes[source].type != RR_AG_SOURCE) {
+       (graph_snapshot->nodes[source].type != RR_AG_SOURCE &&
+        strcmp(graph_snapshot->nodes[source].id, "chat.mix"))) {
       return;
    }
    rr_ag_view_node_t *node = &graph_snapshot->nodes[source];
@@ -13094,6 +13101,10 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    }
    const char *from = graph_snapshot->nodes[link->src].id;
    const char *to = graph_snapshot->nodes[link->dst].id;
+
+   if ((!strcmp(from, "chat.mix") && !strcmp(to, "hq.mix")) ||
+       (g_str_has_prefix(from, "roomvoice.") && !strcmp(to, "chat.mix")))
+      return TRUE;
 
    if (link->kind == RR_AG_NUMBER) {
       return TRUE;
@@ -13426,6 +13437,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       }
       rr_audio_effect_request_t req = {.action = 'O', .slot = fx, .channel = (unsigned)channel, .output = 'M'};
       audio_request_effect_block(&req);
+   } else if (!strcmp(src, "chat.mix") && !strcmp(dst, "hq.mix")) {
+      graph_set_channel(link->src, channel, FALSE);
    } else if (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE) {
       graph_set_channel(link->src, channel, FALSE);
    } else {
