@@ -4156,12 +4156,12 @@ static rr_lv2_shadow_t *audio_lv2_shadow_prepare(rr_lv2_effect_t *owner, guint s
               slot, ++lv2_worker_generation);
    gchar *pipeline = g_strdup_printf(
       "appsrc name=processor-src is-live=true format=time do-timestamp=true "
-      "caps=audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "caps=audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
       "queue max-size-buffers=8 leaky=downstream ! audioconvert ! audioresample ! "
       "%s name=effect ! audioconvert ! audioresample ! "
-      "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
+      "audio/x-raw,format=S16LE,rate=%u,channels=%u,layout=interleaved ! "
       "appsink name=processor-sink sync=false max-buffers=8 drop=true",
-      rate, owner->factory, rate);
+      rate, owner->channels, owner->factory, rate, owner->channels);
    gboolean started = fwdsp_audio_native_processor_start(
       worker->name, pipeline, audio_lv2_shadow_result, worker);
    g_free(pipeline);
@@ -4323,17 +4323,51 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    }
 }
 
-/* For a mono standalone stage, build the replacement process first,
- * then quiesce its output callback and transfer its public stream clock.
- * Failure to prepare either side leaves the old worker and FIR state intact.
- * No PCM producer or GStreamer child is restarted on a failed preflight. */
-static gboolean audio_lv2_retune_mono(rr_lv2_effect_t *fx, guint slot,
-                                      unsigned new_rate) {
-   if (!fx || slot < 1 || slot > RR_AUDIO_EFFECT_MAX || fx->channels != 1 ||
+/* A stereo effect has two independently routed mono output identities.
+ * Stage all their downstream SRCs before moving either stream. A single
+ * rr_audio_engine mixer critical section changes both clock domains
+ * together, even when the change stays within 44.1/48 kHz HQ playback. */
+static gboolean audio_lv2_migrate_stereo_outputs(rr_lv2_effect_t *fx,
+                                                  unsigned rate) {
+   rr_audio_utility_rate_plan_t *plans[2] = {NULL, NULL};
+   const char *ids[2] = {fx->output_stream[0], fx->output_stream[1]};
+   const rr_pcm_stream_format_t formats[2] = {
+      {rate, 1, RR_PCM_S16LE}, {rate, 1, RR_PCM_S16LE}
+   };
+   gboolean ok = FALSE;
+   g_rec_mutex_lock(&rx_source_epoch_lock);
+   rr_audio_engine_t *from = audio_stream_engine(ids[0]);
+   rr_audio_engine_t *to = rate <= 16000 ? rx_engine : hq_engine;
+   if (!from || !to || audio_stream_engine(ids[1]) != from)
+      goto done;
+   for (unsigned i = 0; i < 2; i++) {
+      plans[i] = rr_audio_utility_rate_plan_prepare(ids[i], &formats[i]);
+      if (!plans[i]) goto done;
+   }
+   ok = rr_audio_engine_migrate_streams_formats(from, to, ids, formats, 2);
+   if (ok) {
+      for (unsigned i = 0; i < 2; i++)
+         rr_audio_utility_rate_plan_commit(plans[i]);
+   }
+done:
+   for (unsigned i = 0; i < 2; i++)
+      rr_audio_utility_rate_plan_free(plans[i]);
+   g_rec_mutex_unlock(&rx_source_epoch_lock);
+   return ok;
+}
+/* A standalone mono/stereo stage prepares its replacement before
+ * quiescing any output callback. Publication replaces the worker owner
+ * only after every public output has accepted the new PCM clock. */
+static gboolean audio_lv2_retune_standalone(rr_lv2_effect_t *fx, guint slot,
+                                            unsigned new_rate) {
+   if (!fx || slot < 1 || slot > RR_AUDIO_EFFECT_MAX ||
+       (fx->channels != 1 && fx->channels != 2) ||
        fx->chain_host != slot || fx->chain_tail != slot ||
        !g_atomic_int_get(&fx->active) || !fx->output_stream[0][0] ||
+       (fx->channels == 2 && !fx->output_stream[1][0]) ||
        (new_rate != 16000 && new_rate != 44100 && new_rate != 48000) ||
-       audio_lv2_tx_route(fx->output[0]))
+       audio_lv2_tx_route(fx->output[0]) ||
+       (fx->channels == 2 && audio_lv2_tx_route(fx->output[1])))
       return FALSE;
    if (fx->rate_hz == new_rate) return TRUE;
    if (fx->source[1][0] &&
@@ -4358,7 +4392,10 @@ static gboolean audio_lv2_retune_mono(rr_lv2_effect_t *fx, guint slot,
    g_mutex_unlock(&lv2_output_lock);
 
    const rr_pcm_stream_format_t format = {new_rate, 1, RR_PCM_S16LE};
-   if (!audio_local_rx_start_format(fx->output_stream[0], &format)) {
+   gboolean migrated = fx->channels == 1 ?
+      audio_local_rx_start_format(fx->output_stream[0], &format) :
+      audio_lv2_migrate_stereo_outputs(fx, new_rate);
+   if (!migrated) {
       g_atomic_int_set(&fx->active, TRUE);
       audio_lv2_shadow_destroy(candidate);
       Log(LOG_WARN, "audio.lv2", "Rejected effect %u bus migration to %u Hz; preserving old process",
@@ -4457,12 +4494,14 @@ static gboolean audio_lv2_start(const rr_audio_effect_request_t *req) {
     * process is untouched if preparation or mixer migration fails. */
    rr_lv2_effect_t *existing_fx = &lv2_effects[slot - 1];
    if (g_atomic_int_get(&existing_fx->active) &&
-       existing_fx->channels == 1 && existing_fx->chain_host == slot &&
+       (existing_fx->channels == 1 || existing_fx->channels == 2) &&
+       (!req->channels || req->channels == existing_fx->channels) &&
+       existing_fx->chain_host == slot &&
        existing_fx->chain_tail == slot &&
        !strcmp(existing_fx->factory, req->factory) &&
        !strcmp(existing_fx->source[0], req->source) &&
        existing_fx->rate_hz != rate)
-      return audio_lv2_retune_mono(existing_fx, slot, rate);
+      return audio_lv2_retune_standalone(existing_fx, slot, rate);
    /* A source may explicitly fan out to multiple effect inputs. Each
     * consumer has its own bounded async queue; only cycles are prohibited. */
    audio_lv2_stop(slot, FALSE);
@@ -5379,11 +5418,11 @@ static void audio_lv2_restore(void) {
          }
          if ((!fx->source[0][0] || audio_lv2_source_present(fx->source[0])) && !audio_lv2_stage_failed(fx)) {
             if (fx->chain_host == slot && fx->chain_tail == slot &&
-                fx->channels == 1 &&
+                (fx->channels == 1 || fx->channels == 2) &&
                 audio_lv2_source_rate(fx->source[0]) != fx->rate_hz) {
                /* Reconcile native-rate changes without tearing down the
                 * currently running standalone worker on a failed attempt. */
-               audio_lv2_retune_mono(fx, slot, audio_lv2_source_rate(fx->source[0]));
+               audio_lv2_retune_standalone(fx, slot, audio_lv2_source_rate(fx->source[0]));
             }
             continue;
          }
