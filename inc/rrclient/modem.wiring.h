@@ -12,6 +12,6 @@ static inline bool rr_modem_pcm_rate_compatible(const char *engine, unsigned rat
    if (!strcmp(engine,"mt63") || !strcmp(engine,"pskr") ||
        !strcmp(engine,"psk8")) return rate==16000 || rate==44100 || rate==48000;
    /* Some legacy workers accept a disconnected source at creation. */
-   return rate==0 || rate==16000 || rate==44100 || rate==48000;
+   return rate==16000 || rate==44100 || rate==48000;
 }
 #endif
