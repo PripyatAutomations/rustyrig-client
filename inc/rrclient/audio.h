@@ -42,7 +42,7 @@ bool audio_chat_capture_source_connected(unsigned sample_rate);
 #define RR_AUDIO_MIC_CALL_PCM_SOCKET 0x7010u
 #define RR_AUDIO_MIC_CALL_PCM_OUTPUT_SOCKET 0x7011u
 #define RR_AUDIO_MIC_CALL_TRANSPORT_SOCKET 0x7012u
-#define RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND "client.audio.dcc.source.bind"
+#define RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND "client.audio.mic.calls.source.bind"
 void audio_request_mic_call_capture_source(const char *source);
 
 #define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
