@@ -4856,11 +4856,17 @@ static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
 }
 
 static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
-   if (n && n->type == RR_AG_SOURCE && !n->read_only &&
-       (g_str_has_prefix(n->id, "osc.") || g_str_has_prefix(n->id, "soundboard.") || !strcmp(n->id, "recording.playback"))) {
+   if (!n || n->type != RR_AG_SOURCE)
+      return FALSE;
+   /* An SDR's receive stream is read-only to the patchbay and may arrive at
+    * its native clock/format. The modem capture path does its own conversion;
+    * read_only and the speaker-mixer's 16 kHz constraints do not apply. */
+   if (g_str_has_prefix(n->id, "local.sdr."))
       return TRUE;
-   }
-   return n->type == RR_AG_SOURCE && !n->read_only && n->downstream_rate_hz <= 16000 && n->channels == 1 && n->sample_format == RR_PCM_S16LE &&
+   if (!n->read_only &&
+       (g_str_has_prefix(n->id, "osc.") || g_str_has_prefix(n->id, "soundboard.") || !strcmp(n->id, "recording.playback")))
+      return TRUE;
+   return !n->read_only && n->downstream_rate_hz <= 16000 && n->channels == 1 && n->sample_format == RR_PCM_S16LE &&
           !g_str_has_prefix(n->id, "modem");
 }
 /* Capture PCM is resampled to 16 kHz mono before delivery to audio.c. */
@@ -6972,6 +6978,23 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    }
 }
 
+/* Saved/offline RX or TX faces still own their modem number. Never let
+ * creation silently reactivate or overwrite that numbered slot. */
+static unsigned routing_next_modem_slot(void) {
+   gboolean occupied[RR_LOCAL_MODEM_MAX + 1] = {0};
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->node_count; i++) {
+         unsigned slot = routing_modem_slot_id(graph_snapshot->nodes[i].id);
+         if (slot)
+            occupied[slot] = TRUE;
+      }
+   }
+   for (unsigned slot = 1; slot <= RR_LOCAL_MODEM_MAX; slot++)
+      if (!occupied[slot])
+         return slot;
+   return 0;
+}
+
 static void routing_new_modem(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -7086,7 +7109,17 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
       const char *selected_mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
 
       if (selected_engine && selected_source && selected_mode) {
-         rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_START};
+         const unsigned new_slot = routing_next_modem_slot();
+         if (!new_slot) {
+            GtkWidget *warning = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+               GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE,
+               "All modem slots are reserved, including inactive blocks. Delete a saved modem block to reuse its number.");
+            gtk_dialog_run(GTK_DIALOG(warning));
+            gtk_widget_destroy(warning);
+            gtk_widget_destroy(dlg);
+            return;
+         }
+         rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_START, .slot = new_slot};
          req.tx_enabled = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tx_enable));
          g_strlcpy(req.engine, selected_engine, sizeof(req.engine));
 
