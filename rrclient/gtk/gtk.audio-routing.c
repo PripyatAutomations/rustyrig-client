@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <rrclient/local.modem.h>
+#include <rrclient/roomvoice.h>
 #include <rrclient/modem.capabilities.h>
 #include <rrclient/modem.wiring.h>
 #include <rrclient/local.bridge.h>
