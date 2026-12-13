@@ -6908,6 +6908,9 @@ static const routing_modem_preset_t routing_modem_presets[] = {{"ft8", "auto", 0
                                                                {"pi4", "OZ7IGY", 800},
                                                                {"fmlink", "0|1|2|3", 0},
                                                                 {"acars", "auto", 0},
+                                                                {"mt63", "500S|500L|1000S|1000L|2000S|2000L", 0},
+                                                                {"hfdl", "auto", 0},
+                                                                {"vdl2", "auto", 0},
                                                                 {"modem73", "auto", 0},
                                                                {"mercury", "auto", 0},
                                                                {"data2g", "auto", 0}};
@@ -6931,11 +6934,12 @@ static void routing_modem_engine_changed(GtkComboBox *engine, gpointer unused) {
    GtkWidget *dialog = g_object_get_data(G_OBJECT(engine), "rr-dialog");
    GtkWidget *availability = g_object_get_data(G_OBJECT(engine), "rr-availability");
    gboolean installed = selected && rr_local_modem_worker_available(selected);
+    gboolean iq_only = selected && rr_modem_has_cap(selected, RR_MODEM_CAP_IQ);
    if (GTK_IS_DIALOG(dialog)) {
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, installed);
    }
    if (GTK_IS_LABEL(availability)) {
-      char *message = g_strdup_printf(installed ? "%s: native decoder installed — ready for RX testing" : "%s: worker not installed in this build",
+      char *message = g_strdup_printf(iq_only ? "%s: IQ-only; FD6 routing not yet connected" : installed ? "%s: native decoder installed — ready for RX testing" : "%s: worker or optional runtime unavailable",
                                       selected ? selected : "No decoder selected");
       gtk_label_set_text(GTK_LABEL(availability), message);
       g_free(message);
