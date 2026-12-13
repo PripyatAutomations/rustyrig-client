@@ -3737,9 +3737,16 @@ static void server_schematic_open(GtkButton *button,gpointer user) {
          rrui_schematic_storage_load,rrui_schematic_storage_save,
          rrui_schematic_storage_rotation_load,rrui_schematic_storage_rotation_save,
          (void *)&server_schematic_store);
-      if (server_schematic_window)
+      if (server_schematic_window) {
+         rrui_schematic_viewer_t *v=g_object_get_data(
+            G_OBJECT(server_schematic_window),"rrui-schematic-viewer");
+         rrui_schematic_viewer_grid_bind(v,
+            server_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
+            server_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL),
+            server_schematic_grid_save);
          g_object_add_weak_pointer(G_OBJECT(server_schematic_window),
             (gpointer *)&server_schematic_window);
+      }
    }
    g_free(scope);
    server_audio_view_clear(&graph);
@@ -3767,6 +3774,12 @@ static void server_schematic_inline_show(void) {
          (void *)&server_schematic_store);
       server_audio_view_clear(&graph);
       if (server_schematic_inline) {
+         rrui_schematic_viewer_t *v=g_object_get_data(
+            G_OBJECT(server_schematic_inline),"rrui-schematic-viewer");
+         rrui_schematic_viewer_grid_bind(v,
+            server_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
+            server_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL),
+            server_schematic_grid_save);
          gtk_stack_add_named(GTK_STACK(server_view_stack),server_schematic_inline,"schematic");
          g_object_add_weak_pointer(G_OBJECT(server_schematic_inline),
             (gpointer *)&server_schematic_inline);
