@@ -3158,6 +3158,7 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
     * vertically packed controls could vanish below a compressed notebook
     * when the top dock occupies most of the window. */
    GtkWidget *composer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   g_object_set_data(G_OBJECT(chat_box), "rr-chat-composer", composer);
    gtk_widget_set_hexpand(composer, TRUE);
    gtk_widget_set_vexpand(composer, FALSE);
    gtk_widget_set_valign(composer, GTK_ALIGN_END);
@@ -4327,6 +4328,7 @@ bool chat_init(void) {
    GtkWidget *status_box = create_chat_box_for_room(false, NULL, false);
 
    if (status_box) {
+      g_object_set_data(G_OBJECT(status_tab), "rr-chat-box", status_box);
       gtk_box_pack_start(GTK_BOX(status_tab), status_box, TRUE, TRUE, 0);
       status_room_tab->view = chat_textview;
       status_room_tab->entry = chat_entry;

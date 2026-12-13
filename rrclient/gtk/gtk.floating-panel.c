@@ -368,8 +368,35 @@ static void workspace_child(GtkWidget *child, const GtkAllocation *outer, gint x
 
 /* Reserve the chat composer and tab strip even when GtkNotebook reports a
  * minimal scrolled-page height. The requested dock extents remain intact. */
-static gint workspace_center_min_height(gint preferred, gint viewport_height) {
-   return MIN(viewport_height, MAX(200, preferred + 18));
+static gint workspace_center_min_height(RRChatDocks *d, gint preferred,
+                                         gint viewport_height) {
+   gint reserved = MAX(200, preferred + 18);
+   /* GtkNotebook's reported minimum deliberately ignores oversized pages.
+    * The active chat composer and wrapped tab strip must instead remain
+    * usable even when an upper or lower dock requests almost all space. */
+   GtkWidget *notebook = d && d->root ?
+      g_object_get_data(G_OBJECT(d->root), "rr-workspace-notebook") : NULL;
+   if (GTK_IS_NOTEBOOK(notebook)) {
+      GtkWidget *page = gtk_notebook_get_nth_page(GTK_NOTEBOOK(notebook),
+                       gtk_notebook_get_current_page(GTK_NOTEBOOK(notebook)));
+      GtkWidget *chat = page ?
+         g_object_get_data(G_OBJECT(page), "rr-chat-box") : NULL;
+      GtkWidget *composer = chat ?
+         g_object_get_data(G_OBJECT(chat), "rr-chat-composer") : NULL;
+      if (GTK_IS_WIDGET(composer)) {
+         gint composer_min = 0, tab_height = 0;
+         gtk_widget_get_preferred_height(composer, &composer_min, NULL);
+         GtkWidget *strip = g_object_get_data(G_OBJECT(notebook),
+                                             "rr-tab-strip-widget");
+         if (GTK_IS_WIDGET(strip) && gtk_widget_get_visible(strip)) {
+            tab_height = gtk_widget_get_allocated_height(strip);
+            tab_height = MAX(32, tab_height);
+            tab_height = MIN(tab_height, viewport_height / 3);
+         }
+         reserved = MAX(reserved, composer_min + tab_height + 96);
+      }
+   }
+   return MIN(viewport_height, reserved);
 }
 
 static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
@@ -411,7 +438,7 @@ static void workspace_allocate(GtkWidget *widget, GtkAllocation *allocation) {
     * In particular the 112px fallback allowed a tall top dock to push
     * Send/Listen/PTT below the clipped page. Reserve a genuine chat
     * viewport before allocating the discretionary dock space. */
-   min_center = workspace_center_min_height(min_center, h);
+   min_center = workspace_center_min_height(d, min_center, h);
    gint vertical = MAX(2, h - min_center);
    if (l + r > horizontal) {
       l = MAX(1, l * horizontal / (l + r));
@@ -1035,6 +1062,7 @@ GtkWidget *rr_floating_panel_chat_workspace(GtkWidget *chat, GtkWidget *page) {
 
 GtkWidget *rr_floating_panel_main_workspace(GtkWidget *content, GtkWidget *notebook) {
    GtkWidget *root = rr_floating_panel_chat_workspace(content, notebook);
+   g_object_set_data(G_OBJECT(root), "rr-workspace-notebook", notebook);
    shared_chat_docks = g_object_get_data(G_OBJECT(notebook), "rr-chat-docks");
    active_chat_docks = shared_chat_docks;
    return root;

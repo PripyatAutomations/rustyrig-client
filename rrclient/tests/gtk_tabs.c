@@ -74,8 +74,32 @@ static void test_colors(GtkNotebook *notebook) {
    }
 }
 
+static void test_chat_composer_autoscroll(void) {
+   GtkWidget *book = gtk_notebook_new();
+   GtkWidget *chat_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *chat_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   g_object_set_data(G_OBJECT(chat_page), "rr-chat-box", chat_box);
+   gtk_notebook_append_page(GTK_NOTEBOOK(book), chat_page, gtk_label_new("Chat"));
+   GtkAdjustment *adjustment = gtk_adjustment_new(0, 0, 500, 1, 100, 100);
+   /* Expanding a top dock can leave only the bottom of a tall chat page
+    * inside the notebook's vertical viewport. The composer must win. */
+   tabs_keep_chat_composer_visible(adjustment, book);
+   assert(fabs(gtk_adjustment_get_value(adjustment) - 400.) < 0.1);
+   GtkWidget *tool_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   gtk_notebook_append_page(GTK_NOTEBOOK(book), tool_page, gtk_label_new("Routing"));
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(book), 1);
+   gtk_adjustment_set_value(adjustment, 0);
+   tabs_keep_chat_composer_visible(adjustment, book);
+   assert(gtk_adjustment_get_value(adjustment) == 0.);
+   g_object_ref_sink(book);
+   gtk_widget_destroy(book);
+   g_object_unref(book);
+   g_object_unref(adjustment);
+}
+
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
+   test_chat_composer_autoscroll();
 
    for (int top = 0; top < 2; top++) {
       GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -85,6 +109,17 @@ int main(int argc, char **argv) {
       GList *children = gtk_container_get_children(GTK_CONTAINER(box));
       GtkWidget *flow = g_object_get_data(G_OBJECT(notebook), "rr-tab-flow");
       assert(GTK_IS_FLOW_BOX(flow));
+      /* The page viewport must never clip a chat composer below the dock;
+       * horizontal policy remains independently constrained. */
+      GtkWidget *tab_strip = g_object_get_data(G_OBJECT(notebook), "rr-tab-strip-widget");
+      GtkWidget *page_viewport = NULL;
+      for (GList *it = children; it; it = it->next)
+         if (GTK_IS_SCROLLED_WINDOW(it->data) && it->data != tab_strip)
+            page_viewport = it->data;
+      assert(GTK_IS_SCROLLED_WINDOW(page_viewport));
+      GtkPolicyType horizontal, vertical;
+      gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(page_viewport), &horizontal, &vertical);
+      assert(horizontal == GTK_POLICY_AUTOMATIC && vertical == GTK_POLICY_AUTOMATIC);
       g_list_free(children);
       /* Match the real window's zoom viewport, including auto scrollbars. */
       GtkWidget *viewport = gtk_scrolled_window_new(NULL, NULL);
