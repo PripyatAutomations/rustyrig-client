@@ -29,7 +29,7 @@ typedef enum {
    RR_METER_FWDSP, RR_METER_MODEM, RR_METER_OTHER, RR_METER_TYPES
 } RRResourceType;
 static const char *const rr_meter_names[RR_METER_TYPES] = {
-   "UI thr", "Audio thr", "Network thr", "Script thr",
+   "UI", "Audio", "Network", "Script",
    "Client / RSS", "rrbridge", "rrsdr", "fwdsp/LV2", "Modems", "Other"
 };
 /* Process identity never changes between themes. On a light background
