@@ -57,6 +57,7 @@ static const rr_modem_descriptor_t rr_modem_descriptors[] = {{"psk", "rrmodem-ps
                                                              /* Optional MIT FMlink host; native 48 kHz KISS RX.
                                                               * TX encoding exists offline, no runtime TX permission. */
                                                              {"fmlink", "rrmodem-fmlink", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM | RR_MODEM_CAP_PACKET},
+                                                             {"acars", "rrmodem-acars", RR_MODEM_CAP_RX | RR_MODEM_CAP_NATIVE_PCM},
                                                              {"modem73", "rrmodem-modem73", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
                                                              {"mercury", "rrmodem-mercury", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET},
                                                              {"data2g", "rrmodem-data2g", RR_MODEM_CAP_RX | RR_MODEM_CAP_PACKET}};
