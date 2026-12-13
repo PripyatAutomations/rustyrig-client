@@ -255,13 +255,13 @@ static bool run_local_lookup(const char *program, const char *config, const char
    gchar *argv[8];
    unsigned argc = 0;
    argv[argc++] = (gchar *)program;
-   argv[argc++] = "-q";
-   argv[argc++] = "-f";
+   argv[argc++] = (gchar *)"-q";
+   argv[argc++] = (gchar *)"-f";
    argv[argc++] = (gchar *)config;
    if (grid) {
-      argv[argc++] = "-g";
+      argv[argc++] = (gchar *)"-g";
    } else if (no_cache) {
-      argv[argc++] = "-n";
+      argv[argc++] = (gchar *)"-n";
    }
    argv[argc++] = (gchar *)query;
    argv[argc] = NULL;
