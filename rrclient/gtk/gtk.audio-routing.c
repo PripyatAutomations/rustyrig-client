@@ -17797,7 +17797,16 @@ static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
    if (!graph_snapshot) return;
-   GString *wires = g_string_new("# RustyRig Routing snapshot (read-only)\n");
+   GString *wires = g_string_new("# RustyRig Routing snapshot (read-only, not live executor verification)\n");
+   /* Show the real conversion nodes so 16k/HQ rate boundaries are visible
+    * even when their UI labels would otherwise both just read AUDIO. */
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (node->resampling)
+         g_string_append_printf(wires, "# SRC %s: %u -> %u Hz%s\n",
+            node->id, node->rate_hz, node->downstream_rate_hz,
+            node->health == RR_AG_HEALTHY ? "" : " (not healthy)");
+   }
    for (guint i = 0; i < graph_snapshot->link_count; i++) {
       const rr_ag_view_link_t *link = &graph_snapshot->links[i];
       if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count)
