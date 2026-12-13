@@ -3945,8 +3945,13 @@ static gpointer audio_lv2_shadow_writer(gpointer user) {
       rr_lv2_pcm_packet_t *packet = g_async_queue_pop(worker->queue);
       if (packet == &worker->stop_packet) break;
       if (!packet) continue;
-      if (!fwdsp_pcm_write_fd(worker->input_fd, packet->pcm, packet->bytes))
+      if (!fwdsp_pcm_write_fd(worker->input_fd, packet->pcm, packet->bytes)) {
          g_atomic_int_set(&worker->failed, TRUE);
+         g_mutex_lock(&lv2_effect_lock);
+         if (worker->owner && worker->owner->shadow == worker)
+            g_atomic_int_set(&worker->owner->failed, TRUE);
+         g_mutex_unlock(&lv2_effect_lock);
+      }
       g_async_queue_push(worker->available, packet);
       if (g_atomic_int_get(&worker->failed)) break;
    }
@@ -4217,7 +4222,6 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
    g_mutex_lock(&lv2_effect_lock);
    g_atomic_int_set(&fx->active, FALSE);
    rr_lv2_shadow_t *shadow = fx->shadow;
-   fx->shadow = NULL; /* Neither old nor new callback can publish now. */
    GAsyncQueue *queue = fx->queue, *available = fx->available;
    GThread *writer = fx->writer;
    fx->writer = NULL;
@@ -4231,6 +4235,9 @@ static void audio_lv2_stop(unsigned slot, gboolean forget) {
     * downstream consumer. Drain it before stopping the process, replacing
     * stream aliases or clearing the slot's metadata. */
    g_mutex_lock(&lv2_output_lock);
+   g_mutex_lock(&lv2_effect_lock);
+   fx->shadow = NULL; /* Neither old nor new callback can publish now. */
+   g_mutex_unlock(&lv2_effect_lock);
    g_mutex_unlock(&lv2_output_lock);
 
    /* The input descriptor belongs to this worker thread, not to the fwdsp registry. Shutdown unblocks any in-flight framed write before joining, so a wedged
@@ -4382,6 +4389,9 @@ static gboolean audio_lv2_retune_mono(rr_lv2_effect_t *fx, guint slot,
       audio_lv2_shadow_destroy(old_shadow);
    else
       audio_lv2_retire_embedded_worker(fx, old_name);
+   /* The retired embedded writer can set fx->failed while it drains.
+    * Only the new worker is authoritative for health after publication. */
+   g_atomic_int_set(&fx->failed, g_atomic_int_get(&candidate->failed));
    char public_id[32];
    g_snprintf(public_id, sizeof(public_id), "proc.lv2.%u", slot);
    audio_restore_effect_parameters(public_id);
