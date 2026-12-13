@@ -22,7 +22,7 @@ assert re.search(r"if\s*\(\s*!rr_local_modem_registry_at\(i,\s*&item\)\s*\)\s*\{
 assert "[not installed]" in routing
 assert "rr_local_modem_worker_available(selected)" in routing
 assert re.search(r"GTK_RESPONSE_ACCEPT,\s*installed", routing)
-for engine in ("modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
+for engine in ("fmlink", "modem73", "mercury", "data2g", "wefax", "sstv", "ft8", "time", "pi4", "rsid", "ifkp", "fsq",
                "contestia", "domino", "throb", "thor", "olivia", "psk"):
     assert engine in dict(entries), f"Missing decoder registration: {engine}"
     assert re.search(r'\{\s*"' + re.escape(engine) + r'"\s*,', routing), f"Missing Add Modem options: {engine}"
@@ -30,7 +30,7 @@ print(f"PASS: {len(entries)} registered decoder modes visible before install")
 
 # Planned packet modem workers must never auto-advertise TX before PTT and
 # receive/transmit PCM are implemented and hardware/regression tested.
-for engine in ("modem73", "mercury", "data2g"):
+for engine in ("fmlink", "modem73", "mercury", "data2g"):
     descriptor = re.search(r'\{"' + engine + r'",\s*"rrmodem-[a-z0-9-]+",\s*([^}]+)\}', descriptors)
     assert descriptor, f"Missing packet worker {engine}"
     assert "RR_MODEM_CAP_PACKET" in descriptor.group(1)
