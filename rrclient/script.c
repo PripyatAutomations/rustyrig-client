@@ -930,6 +930,37 @@ static bool register_gui_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "control.val", script_gui_value, NULL);
 }
 
+/* Readback is immediate; configure() only queues a core-domain mutation.
+ * Scripts can poll modem.get(slot).engine/mode after a restart. */
+static rrs_value_t *native_modem_get(rrs_vm_t *vm, int argc,
+                                      const rrs_value_t *const argv[], void *userdata) {
+   (void)userdata;
+   if (argc != 1 || rrs_value_type(argv[0]) != RRS_INT ||
+       rrs_value_int(argv[0]) < 1 || rrs_value_int(argv[0]) > RR_LOCAL_MODEM_MAX) {
+      rrs_vm_raise(vm, "modem.get(slot): expected a slot from 1..8");
+      return NULL;
+   }
+   rr_local_modem_entry_t entry;
+   if (!rr_local_modem_get((unsigned)rrs_value_int(argv[0]), &entry))
+      return rrs_null();
+   rrs_value_t *out = rrs_dictionary();
+   rrs_value_t *val = rrs_integer(entry.slot);
+   rrs_dict_put(out, "slot", val); rrs_value_free(val);
+   val = rrs_boolean(entry.running);
+   rrs_dict_put(out, "running", val); rrs_value_free(val);
+   val = rrs_boolean(entry.tx_enabled);
+   rrs_dict_put(out, "tx_enabled", val); rrs_value_free(val);
+   val = rrs_string(entry.engine);
+   rrs_dict_put(out, "engine", val); rrs_value_free(val);
+   val = rrs_string(entry.option);
+   rrs_dict_put(out, "mode", val); rrs_value_free(val);
+   val = rrs_string(entry.source);
+   rrs_dict_put(out, "source", val); rrs_value_free(val);
+   val = rrs_integer(entry.value);
+   rrs_dict_put(out, "value", val); rrs_value_free(val);
+   return out;
+}
+
 /* Queue the same validated core restart used by the modem Properties dialog.
  * Successful return means accepted for dispatch, not that worker launch
  * has completed; consumers can observe client.modem.decoder.snapshot. */
@@ -3502,6 +3533,7 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "setting.set", native_script_settings, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "chat.send", native_script_chat, GINT_TO_POINTER(0)) &&
           rrs_vm_register_native(vm, "chat.cancel", native_script_chat, GINT_TO_POINTER(1)) &&
+          rrs_vm_register_native(vm, "modem.get", native_modem_get, NULL) &&
           rrs_vm_register_native(vm, "modem.configure", native_modem_configure, NULL) &&
           rrs_vm_register_native(vm, "routing.block.create", native_routing_block, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.block.set", native_routing_block, GINT_TO_POINTER(2)) &&
