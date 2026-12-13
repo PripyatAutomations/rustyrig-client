@@ -2163,7 +2163,11 @@ static gboolean rf_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
    if (!rf_ui_caps(p, &min_zoom, &max_zoom)) {
       return FALSE;
    }
-   double requested = CLAMP((double)p->zoom + p->zoom_fraction + delta * .20, (double)min_zoom, (double)max_zoom);
+   double current = (double)p->zoom + p->zoom_fraction;
+   double requested = CLAMP(current + delta * .20, (double)min_zoom, (double)max_zoom);
+   /* A temporarily limited receiver must not erase the saved zoom merely
+    * because the user scrolls against an unavailable end stop. */
+   if (fabs(requested - current) < 0.00001) return TRUE;
    unsigned native = (unsigned)floor(requested);
    double fraction = requested - native;
    bool native_changed = native != p->zoom;
@@ -2380,6 +2384,7 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
          p->pan_hz = hz - span * event->x / (width - 1) - (center - span / 2.);
       } else {
          unsigned min_zoom, max_zoom;
+         const double before = p->zoom + p->zoom_fraction;
          if (rf_ui_caps(p, &min_zoom, &max_zoom)) {
             int target = CLAMP((int)p->zoom + direction, (int)min_zoom, (int)max_zoom);
             if (direction < 0 && p->zoom_fraction > 0.) {
@@ -2401,7 +2406,8 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
             }
          }
       }
-      if (!p->remote_id[0])
+      if (!p->remote_id[0] &&
+          fabs(before - (p->zoom + p->zoom_fraction)) > 0.00001)
          p->preferred_zoom = p->zoom + p->zoom_fraction;
       rf_zoom_setting_save(p);
       gtk_widget_queue_draw(p->drawing);
