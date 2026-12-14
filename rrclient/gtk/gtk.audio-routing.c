@@ -13484,6 +13484,20 @@ static unsigned graph_route_mask(char route) {
    return route == 'S' ? 3u : route == 'L' ? 1u : route == 'R' ? 2u : 0u;
 }
 
+/* A source may have different independent RX and TX destinations. */
+static unsigned routing_source_bus_mask(const char *source,const char *bus) {
+   unsigned mask=0;
+   if (!graph_snapshot || !source || !bus) return 0;
+   for (guint i=0;i<graph_snapshot->link_count;i++) {
+      const rr_ag_view_link_t *wire=&graph_snapshot->links[i];
+      if (wire->kind!=RR_AG_NORMAL || wire->src>=graph_snapshot->node_count ||
+          wire->dst>=graph_snapshot->node_count) continue;
+      if (!strcmp(graph_snapshot->nodes[wire->src].id,source) &&
+          !strcmp(graph_snapshot->nodes[wire->dst].id,bus))
+         mask|=wire->dst_channels;
+   }
+   return mask & RR_AG_CHANNEL_STEREO;
+}
 static void routing_board_patch(const char *id, const char *bus, unsigned port, unsigned destination, gboolean connect) {
    unsigned slot = 0;
    char tail = 0;
@@ -13958,6 +13972,13 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       rr_local_modem_request(&modem);
    } else if (g_str_has_prefix(src, "soundboard.") && (!strcmp(dst, "tx.mix") || !strcmp(dst, "rx.mix") || !strcmp(dst, "hq.mix"))) {
       routing_board_patch(src, dst, !!(link->src_channels & RR_AG_CHANNEL_RIGHT), (unsigned)channel, FALSE);
+   } else if (!strcmp(src,"ui.sounds") && !strcmp(dst,"tx.mix")) {
+      unsigned mask=routing_source_bus_mask("ui.sounds","tx.mix");
+      mask&=~(channel==2 ? RR_AG_CHANNEL_STEREO :
+               channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT);
+      audio_request_rx_stream_route("ui.sounds.tx",
+         mask==RR_AG_CHANNEL_STEREO ? 'S' : mask==RR_AG_CHANNEL_LEFT ? 'L' :
+         mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'M');
    } else if (!strcmp(src, "src.client.dsp0") && !strcmp(dst, "tx.mix")) {
       audio_request_mic_tx_channel((unsigned)channel, false);
    } else if (g_str_has_prefix(dst, "proc.lv2.")) {
@@ -16922,6 +16943,12 @@ static void routing_graph_commit_connected_target(gint source_index) {
          audio_request_script_route(src->id, 2, mask);
       } else if (g_str_has_prefix(src->id, "soundboard.")) {
          routing_board_patch(src->id, "tx.mix", graph_drag_board_port, (unsigned)graph_drag_tx_mix_channel, TRUE);
+      } else if (!strcmp(src->id,"ui.sounds")) {
+         unsigned mask=routing_source_bus_mask("ui.sounds","tx.mix");
+         mask|=graph_drag_tx_mix_channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+         audio_request_rx_stream_route("ui.sounds.tx",
+            mask==RR_AG_CHANNEL_STEREO ? 'S' : mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'L');
+         routing_queue();
       } else if (!strcmp(src->id, "src.client.dsp0")) {
          audio_request_mic_tx_channel((unsigned)graph_drag_tx_mix_channel, true);
       } else if (g_str_has_prefix(src->id, "src.client.")) {
