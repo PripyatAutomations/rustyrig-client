@@ -18490,8 +18490,6 @@ void gtk_audio_graph_present(void) {
       gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), gtk_server_routing_page(), gtk_label_new("Srv Routing"));
       gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), pipeline_page_new(), gtk_label_new("Pipelines"));
       gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), gtk_server_pipelines_page(), gtk_label_new("Srv Pipelines"));
-      g_signal_connect_after(audio_tabs, "switch-page",
-                             G_CALLBACK(patchbay_subpage_changed), NULL);
       patchbay_server_tabs_update();
       GtkWidget *profiles = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
       graph_profiles = gtk_combo_box_text_new_with_entry();
@@ -18852,6 +18850,9 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(graph_canvas, "destroy", G_CALLBACK(routing_autopan_canvas_destroy), NULL);
       g_signal_connect(graph_canvas, "button-release-event", G_CALLBACK(routing_graph_released), NULL);
       g_signal_connect(graph_canvas, "draw", G_CALLBACK(routing_graph_draw), NULL);
+      /* First tab switch is dispatched only after all UI state exists. */
+      g_signal_connect_after(audio_tabs, "switch-page",
+                             G_CALLBACK(patchbay_subpage_changed), NULL);
    }
    gtk_widget_show_all(graph_page);
    gtk_notebook_set_current_page(book, gtk_notebook_page_num(book, graph_page));
