@@ -10,6 +10,7 @@
 #include <math.h>
 #include <librustyaxe/json.h>
 #include <rrclient/sercom.h>
+#include <rrclient/ui.h>
 #include <rrclient/serial.h>
 #include "gtk.serial.h"
 #include "gtk.decoders.h"
@@ -158,7 +159,7 @@ static void terminal_commit(VteTerminal *terminal, gchar *text, guint size, gpoi
    }
 
    if (size && !rr_sercom_console_send(session->name, text, size)) {
-      gdk_display_beep(gdk_display_get_default());
+      ui_message_bell();
    }
 }
 
