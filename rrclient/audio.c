@@ -853,6 +853,8 @@ static gboolean tx_mix_drain(gpointer unused) {
 
 #define HQ_BUS_LEGACY_ID "bus.rx16"
 static char recording_playback_route = 'M';
+/* Decoded PCM is a graph source; disconnected until explicitly wired. */
+static char legacy_speaker_route = 'M';
 static char recording_playback_hq_route = 'S';
 #define RECORDING_PLAYBACK_ID "recording.playback"
 #define RECORDING_PLAYBACK_HQ "recording.playback.hq"
@@ -3887,6 +3889,17 @@ bool audio_set_rx_stream_route(const char *id, char output) {
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
    }
+   if (!strcmp(id, "legacy.speaker")) {
+      if (!rx_engine) return false;
+      const char value[2]={output,0};
+      if (!rrclient_database_setting_set("audio.graph.legacy.speaker.route",value))
+         return false;
+      if (!rr_audio_engine_route(rx_engine,id,output))
+         return false;
+      legacy_speaker_route=output;
+      event_emit("client.audio.route.changed",NULL,NULL);
+      return true;
+   }
    if (g_str_has_prefix(id, "roomvoice.")) {
       if (!chat_engine || !chat_pcm_streams ||
           !g_hash_table_contains(chat_pcm_streams, id) ||
@@ -6755,8 +6768,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_pcm_rates(graph, RECORDING_PLAYBACK_ID, 0, 16000);
    rr_audio_graph_set_pcm_rates(graph, "legacy.speaker", 0, 16000);
    rr_audio_graph_set_health(graph, "legacy.speaker", rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   rr_audio_graph_set_route(graph, "legacy.speaker", 'S');
-   rr_audio_graph_add_link(graph, "legacy.speaker", "rx.mix", RR_AG_NORMAL);
+   rr_audio_graph_set_route(graph, "legacy.speaker", legacy_speaker_route);
+   if (legacy_speaker_route != 'M')
+      rr_audio_graph_add_channel_link(graph, "legacy.speaker", "rx.mix",
+         RR_AG_NORMAL, legacy_speaker_route == 'L' ? RR_AG_CHANNEL_LEFT :
+         legacy_speaker_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
    rr_audio_graph_set_health(graph, RECORDING_PLAYBACK_ID, rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_route(graph, RECORDING_PLAYBACK_ID, recording_playback_route);
    unsigned play_channels = recording_playback_route == 'L'   ? RR_AG_CHANNEL_LEFT
@@ -8859,6 +8875,11 @@ bool audio_init(void) {
    /* Older decoder and PCM-hub paths still supply 16 kHz stereo frames. Keep their speaker feed registered with the low-rate bus. */
    const rr_pcm_stream_format_t legacy_speaker = {16000, 2, RR_PCM_S16LE};
    rr_audio_engine_add_stream_format(rx_engine, "legacy.speaker", &legacy_speaker);
+   char *saved_legacy_route=rrclient_database_setting_get("audio.graph.legacy.speaker.route");
+   legacy_speaker_route=saved_legacy_route && strlen(saved_legacy_route)==1 &&
+      strchr("LRSM",saved_legacy_route[0]) ? saved_legacy_route[0] : 'M';
+   g_free(saved_legacy_route);
+   rr_audio_engine_route(rx_engine,"legacy.speaker",legacy_speaker_route);
    audio_input_gain_load(rx_engine, "legacy.speaker");
    /* Create the permanent recording playback source before the graph's first snapshot; preserve user L/R routing across repeated Play actions. */
    rr_audio_engine_add_stream(rx_engine, RECORDING_PLAYBACK_L);
