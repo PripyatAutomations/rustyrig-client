@@ -853,6 +853,10 @@ static gboolean tx_mix_drain(gpointer unused) {
 
 #define HQ_BUS_LEGACY_ID "bus.rx16"
 static char recording_playback_route = 'M';
+static struct {
+   char attachment[64];
+   char id[32];
+} dcc_sinks[IRC_AUDIO_MAX_SESSIONS];
 /* Independent PCM sources; neither is connected by default. */
 #define DECODER_RX_ID "decoder.rx"
 #define UI_SOUNDS_ID "ui.sounds"
@@ -4124,6 +4128,18 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       rr_soundboard_request(&(rr_soundboard_request_t){.action = 'R', .board = (uint8_t)slot, .route = output});
       return true;
    }
+   if (g_str_has_prefix(id, "dcc.voice.")) {
+      for (unsigned i=0; i<IRC_AUDIO_MAX_SESSIONS; ++i) {
+         if (dcc_sinks[i].attachment[0] && !strcmp(dcc_sinks[i].id,id)) {
+            if (!rx_engine || !rr_audio_engine_route(rx_engine,id,output))
+               return false;
+            if (output=='M')rr_audio_engine_reset_stream(rx_engine,id);
+            event_emit("client.audio.route.changed",NULL,NULL);
+            return true;
+         }
+      }
+      return false;
+   }
    id = audio_resolve_rig_source(id);
 
    if (!id) {
@@ -6524,66 +6540,51 @@ static void audio_feedback(const char *event, const char *data, rrconn_t *cptr, 
    dict_free(message);
 }
 
-static struct {
-   char attachment[64], name[32];
-} dcc_sinks[IRC_AUDIO_MAX_SESSIONS];
+/* DCC voice is a set of ordinary disconnected-by-default graph sources.
+ * Never start a separate playback pipeline for a private-call peer. */
 static void dcc_pcm(const char *event, const void *data, size_t len, rrconn_t *client, void *user) {
-   (void)event;
-   (void)client;
-   (void)user;
-
-   /* A disabled speaker selection must also suppress the legacy
-    * per-peer DCC sink instead of opening a hidden secondary device. */
-   if (!g_strcmp0(cfg_get("audio.playback-device"), "none")) {
-      return;
-   }
-   if (!audio_enabled || len != sizeof(irc_audio_pcm_t)) {
-      return;
-   }
+   (void)event; (void)client; (void)user;
+   if (!audio_enabled || len != sizeof(irc_audio_pcm_t)) return;
    const irc_audio_pcm_t *pcm = data;
-   unsigned empty = IRC_AUDIO_MAX_SESSIONS;
-
-   for (unsigned i = 0; i < IRC_AUDIO_MAX_SESSIONS; i++) {
+   if (!pcm->attachment || !*pcm->attachment || strlen(pcm->attachment) >= 64 ||
+       !pcm->samples || !pcm->length || (pcm->length & 1u)) return;
+   unsigned slot = IRC_AUDIO_MAX_SESSIONS;
+   for (unsigned i=0; i<IRC_AUDIO_MAX_SESSIONS; ++i) {
       if (!strcmp(dcc_sinks[i].attachment, pcm->attachment)) {
-         fwdsp_processor_write(dcc_sinks[i].name, pcm->samples, pcm->length);
-
-         return;
-      }
-
-      if (!dcc_sinks[i].attachment[0] && empty == IRC_AUDIO_MAX_SESSIONS) {
-         empty = i;
+         slot=i;
+         break;
       }
    }
-
-   /* Reuse the configured speaker pipeline with a distinct process per peer. */
-   const char *pipeline = cfg_get("pipeline:sink.client.dsp0");
-
-   if (empty == IRC_AUDIO_MAX_SESSIONS || !pipeline) {
-      return;
+   if (slot == IRC_AUDIO_MAX_SESSIONS) {
+      for (unsigned i=0; i<IRC_AUDIO_MAX_SESSIONS; ++i) {
+         if (!dcc_sinks[i].attachment[0]) {slot=i;break;}
+      }
+      if (slot == IRC_AUDIO_MAX_SESSIONS) return;
+      char id[32];
+      g_snprintf(id, sizeof(id), "dcc.voice.%u",slot);
+      if (!audio_local_rx_start(id)) return;
+      /* Do not let Auto-plumb route an incoming private call to a speaker.
+       * A deliberate wire is required after every source registration. */
+      rr_audio_engine_route(rx_engine, id, 'M');
+      g_strlcpy(dcc_sinks[slot].attachment, pcm->attachment,
+                sizeof(dcc_sinks[slot].attachment));
+      g_strlcpy(dcc_sinks[slot].id,id,sizeof(dcc_sinks[slot].id));
+      event_emit("client.audio.route.changed",NULL,NULL);
    }
-   char name[32];
-   snprintf(name, sizeof(name), "sink.client.dcc.%u", empty);
-
-   if (!fwdsp_audio_playback_start(name, pipeline)) {
-      return;
-   }
-   snprintf(dcc_sinks[empty].attachment, sizeof(dcc_sinks[empty].attachment), "%s", pcm->attachment);
-   snprintf(dcc_sinks[empty].name, sizeof(dcc_sinks[empty].name), "%s", name);
-   fwdsp_processor_setvol(name, cfg_get_int("audio.volume.rx", 30));
-   fwdsp_processor_write(name, pcm->samples, pcm->length);
+   if (pcm->length <= 640u)
+      (void)audio_local_rx_push_pcm(dcc_sinks[slot].id,pcm->samples,pcm->length/sizeof(int16_t));
 }
-
 static void dcc_closed(const char *event, const char *data, rrconn_t *client, void *user) {
-   (void)event;
-   (void)client;
-   (void)user;
-
-   for (unsigned i = 0; i < IRC_AUDIO_MAX_SESSIONS; i++) {
-      if (dcc_sinks[i].attachment[0] && (!data || !strcmp(dcc_sinks[i].attachment, data))) {
-         fwdsp_processor_stop(dcc_sinks[i].name);
-         memset(&dcc_sinks[i], 0, sizeof(dcc_sinks[i]));
+   (void)event; (void)client; (void)user;
+   bool changed=false;
+   for (unsigned i=0; i<IRC_AUDIO_MAX_SESSIONS; ++i) {
+      if (dcc_sinks[i].attachment[0] && (!data || !strcmp(dcc_sinks[i].attachment,data))) {
+         audio_local_rx_stop(dcc_sinks[i].id);
+         memset(&dcc_sinks[i],0,sizeof(dcc_sinks[i]));
+         changed=true;
       }
    }
+   if(changed)event_emit("client.audio.route.changed",NULL,NULL);
 }
 
 /* Render a rig room (#site-rigN) as site.rigN. The stream's opaque ID remains the authoritative routing identity; this is display-only. */
@@ -6857,6 +6858,20 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                rr_audio_graph_add_channel_link(graph,"hq.mix",id,RR_AG_NORMAL,RR_AG_CHANNEL_STEREO);
          }
          g_free(id);
+      }
+   }
+   /* Private calls have named, patchable sources, never hidden speakers. */
+   for (unsigned i=0; i<IRC_AUDIO_MAX_SESSIONS; ++i) {
+      if (!dcc_sinks[i].attachment[0]) continue;
+      const char *id=dcc_sinks[i].id;
+      if (!rr_audio_graph_add_node(graph,id,RR_AG_SOURCE)) continue;
+      rr_audio_graph_set_pcm_rates(graph,id,0,16000);
+      rr_audio_graph_set_health(graph,id,rx_engine ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_stream_status_t status={0};
+      if (rx_engine && rr_audio_engine_stream_status(rx_engine,id,&status)) {
+         rr_audio_graph_set_route(graph,id,status.route);
+         if (status.route!='M')
+            rr_audio_graph_add_link(graph,id,"rx.mix",RR_AG_NORMAL);
       }
    }
    /* The native I/Q oscillator has two phase-locked audio outputs.
