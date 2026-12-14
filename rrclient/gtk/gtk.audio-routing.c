@@ -8582,7 +8582,9 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
    const rr_audio_graph_snapshot_t *incoming = message->payload;
 
-   if (incoming->node_count > RR_AUDIO_GRAPH_MAX_NODES || incoming->link_count > RR_AUDIO_GRAPH_MAX_LINKS) {
+   if (incoming->node_count > RR_AUDIO_GRAPH_MAX_NODES || incoming->link_count > RR_AUDIO_GRAPH_MAX_LINKS ||
+       incoming->typed_port_count > RR_AUDIO_GRAPH_MAX_TYPED_PORTS ||
+       incoming->typed_wire_count > RR_AUDIO_GRAPH_MAX_TYPED_WIRES) {
       return;
    }
 
@@ -8704,6 +8706,70 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       }
       if (!exists)
          merged->links[merged->link_count++] = link;
+   }
+
+   /* Retain the authoritative typed socket inventory through the GTK view
+    * reorder. Previously this merge copied only generic nodes/LR links,
+    * silently replacing BOOL/serial/PCM ports with fabricated stereo AUDIO
+    * connectors (notably chat.ptt, chat.room, and mic.calls). */
+   for (guint i = 0; i < incoming->typed_port_count; i++) {
+      rr_ag_view_port_t port = incoming->typed_ports[i];
+      if (port.node >= incoming->node_count ||
+          merged->typed_port_count >= RR_AUDIO_GRAPH_MAX_TYPED_PORTS)
+         continue;
+      port.node = incoming_to_display[port.node];
+      merged->typed_ports[merged->typed_port_count++] = port;
+   }
+   /* Persist sockets for intentionally retained offline views. They are
+    * visibly inactive, never interpreted as live executable wiring. */
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->typed_port_count &&
+                        i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
+         rr_ag_view_port_t port = graph_snapshot->typed_ports[i];
+         if (port.node >= graph_snapshot->node_count ||
+             old_to_display[port.node] == G_MAXUINT ||
+             !missing[old_to_display[port.node]] ||
+             merged->typed_port_count >= RR_AUDIO_GRAPH_MAX_TYPED_PORTS)
+            continue;
+         port.node = old_to_display[port.node];
+         merged->typed_ports[merged->typed_port_count++] = port;
+      }
+   }
+   for (guint i = 0; i < incoming->typed_wire_count; i++) {
+      rr_ag_view_typed_wire_t wire = incoming->typed_wires[i];
+      if (wire.src >= incoming->node_count || wire.dst >= incoming->node_count ||
+          merged->typed_wire_count >= RR_AUDIO_GRAPH_MAX_TYPED_WIRES)
+         continue;
+      wire.src = incoming_to_display[wire.src];
+      wire.dst = incoming_to_display[wire.dst];
+      merged->typed_wires[merged->typed_wire_count++] = wire;
+   }
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->typed_wire_count &&
+                        i < RR_AUDIO_GRAPH_MAX_TYPED_WIRES; i++) {
+         rr_ag_view_typed_wire_t wire = graph_snapshot->typed_wires[i];
+         if (wire.src >= graph_snapshot->node_count ||
+             wire.dst >= graph_snapshot->node_count ||
+             old_to_display[wire.src] == G_MAXUINT ||
+             old_to_display[wire.dst] == G_MAXUINT ||
+             merged->typed_wire_count >= RR_AUDIO_GRAPH_MAX_TYPED_WIRES)
+            continue;
+         wire.src = old_to_display[wire.src];
+         wire.dst = old_to_display[wire.dst];
+         if (!missing[wire.src] && !missing[wire.dst]) continue;
+         gboolean exists = FALSE;
+         for (guint j = 0; j < merged->typed_wire_count; j++) {
+            const rr_ag_view_typed_wire_t *present = &merged->typed_wires[j];
+            if (present->src == wire.src && present->dst == wire.dst &&
+                present->source_socket == wire.source_socket &&
+                present->destination_socket == wire.destination_socket &&
+                present->signal_type == wire.signal_type) {
+               exists = TRUE;
+               break;
+            }
+         }
+         if (!exists) merged->typed_wires[merged->typed_wire_count++] = wire;
+      }
    }
 
    /* Explicit graph edits survive reconnection independently of worker state. */
