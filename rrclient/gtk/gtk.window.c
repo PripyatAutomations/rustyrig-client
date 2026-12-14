@@ -64,10 +64,24 @@ typedef struct {
 } rr_focus_state_t;
 static rr_focus_state_t rr_focus;
 static gboolean rr_focus_wm_transition;
+/* The zoom bar and right-click menu operate the same per-page focus mode. */
+static void rr_focus_zoom_icon(GtkWidget *page, gboolean focused) {
+   if (!GTK_IS_WIDGET(page)) return;
+   GtkWidget *button = g_object_get_data(G_OBJECT(page), "rr-focus-zoom-button");
+   if (!GTK_IS_BUTTON(button)) return;
+   GtkWidget *icon = gtk_image_new_from_icon_name(
+      focused ? "view-restore-symbolic" : "view-fullscreen-symbolic",
+      GTK_ICON_SIZE_BUTTON);
+   gtk_button_set_image(GTK_BUTTON(button), icon);
+   gtk_widget_set_tooltip_text(button,
+      focused ? "Exit fullscreen focus mode (Esc)" : "Fullscreen focus mode");
+}
+
 static void rr_focus_leave(void) {
    if (!rr_focus.page) return;
    rr_focus_state_t old=rr_focus;
    memset(&rr_focus,0,sizeof(rr_focus));
+   rr_focus_zoom_icon(old.page, FALSE);
    if (GTK_IS_WIDGET(old.toolbar)) {
       gtk_widget_set_no_show_all(old.toolbar,old.toolbar_no_show);
       gtk_widget_show(old.toolbar);
@@ -116,6 +130,7 @@ static void rr_focus_enter(GtkWidget *page) {
       rr_focus_wm_transition=TRUE;
       gtk_window_fullscreen(GTK_WINDOW(main_window));
    }
+   rr_focus_zoom_icon(page, TRUE);
    gtk_widget_grab_focus(canvas);
 }
 static void rr_focus_menu_toggled(GtkCheckMenuItem *item,gpointer page) {
@@ -128,6 +143,21 @@ void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page) {
    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),rr_focus.page==page);
    g_signal_connect(item,"toggled",G_CALLBACK(rr_focus_menu_toggled),page);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+}
+static void rr_focus_zoom_clicked(GtkButton *button, gpointer page) {
+   (void)button;
+   if (rr_focus.page == page) rr_focus_leave();
+   else rr_focus_enter(GTK_WIDGET(page));
+}
+GtkWidget *rr_gtk_routing_focus_zoom_button(GtkWidget *page) {
+   if (!GTK_IS_WIDGET(page)) return NULL;
+   GtkWidget *button = gtk_button_new();
+   gtk_button_set_relief(GTK_BUTTON(button), GTK_RELIEF_NONE);
+   gtk_widget_set_tooltip_text(button, "Fullscreen focus mode");
+   g_object_set_data(G_OBJECT(page), "rr-focus-zoom-button", button);
+   g_signal_connect(button, "clicked", G_CALLBACK(rr_focus_zoom_clicked), page);
+   rr_focus_zoom_icon(page, rr_focus.page == page);
+   return button;
 }
 static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer page) {
    if (rr_focus.page!=page || rr_focus.canvas!=widget) return FALSE;
