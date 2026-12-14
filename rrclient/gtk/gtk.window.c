@@ -212,6 +212,93 @@ static GtkWidget *toolbar_action_labels[RR_TOOLBAR_ACTIONS];
 static unsigned toolbar_action_count;
 static bool toolbar_titles_visible;
 static GtkWidget *toolbar_action_viewport;
+/* Keep the main toolbar above the canvas without reserving vertical space.
+ * The bottom tab/alert strip always remains in the workspace layout. */
+static GtkWidget *auto_toolbar_shell, *auto_toolbar_host, *auto_toolbar_overlay;
+static GtkWidget *auto_toolbar_edge;
+static guint auto_toolbar_hide_id;
+static gboolean auto_toolbar_enabled;
+static void auto_toolbar_show(void) {
+   if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell)) return;
+   if (auto_toolbar_hide_id) {
+      g_source_remove(auto_toolbar_hide_id);
+      auto_toolbar_hide_id = 0;
+   }
+   gtk_widget_show(auto_toolbar_shell);
+}
+static gboolean auto_toolbar_hide_timeout(gpointer unused) {
+   (void)unused;
+   auto_toolbar_hide_id = 0;
+   if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell))
+      return G_SOURCE_REMOVE;
+   /* Menus and popovers may hold a GTK grab while the cursor is below the
+    * toolbar. Never collapse controls in the middle of an interaction. */
+   if (gtk_grab_get_current()) return G_SOURCE_REMOVE;
+   GdkWindow *window = gtk_widget_get_window(auto_toolbar_shell);
+   GdkDisplay *display = window ? gdk_window_get_display(window) : NULL;
+   GdkSeat *seat = display ? gdk_display_get_default_seat(display) : NULL;
+   GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+   gint x = -1, y = -1;
+   if (window && pointer)
+      gdk_window_get_device_position(window, pointer, &x, &y, NULL);
+   if (x >= 0 && y >= 0 && x < gtk_widget_get_allocated_width(auto_toolbar_shell) &&
+       y < gtk_widget_get_allocated_height(auto_toolbar_shell))
+      return G_SOURCE_REMOVE;
+   gtk_widget_hide(auto_toolbar_shell);
+   return G_SOURCE_REMOVE;
+}
+static void auto_toolbar_schedule_hide(void) {
+   if (!auto_toolbar_enabled || auto_toolbar_hide_id) return;
+   auto_toolbar_hide_id = g_timeout_add(900, auto_toolbar_hide_timeout, NULL);
+}
+static gboolean auto_toolbar_edge_enter(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
+   (void)widget; (void)event; (void)unused;
+   auto_toolbar_show();
+   return FALSE;
+}
+static gboolean auto_toolbar_shell_enter(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
+   (void)widget; (void)event; (void)unused;
+   if (auto_toolbar_hide_id) {
+      g_source_remove(auto_toolbar_hide_id);
+      auto_toolbar_hide_id = 0;
+   }
+   return FALSE;
+}
+static gboolean auto_toolbar_shell_leave(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
+   (void)widget; (void)unused;
+   if (event->detail != GDK_NOTIFY_INFERIOR) auto_toolbar_schedule_hide();
+   return FALSE;
+}
+static void auto_toolbar_apply(gboolean enabled) {
+   if (!GTK_IS_WIDGET(auto_toolbar_shell) || !GTK_IS_WIDGET(auto_toolbar_host) ||
+       !GTK_IS_OVERLAY(auto_toolbar_overlay)) return;
+   if (auto_toolbar_hide_id) {
+      g_source_remove(auto_toolbar_hide_id);
+      auto_toolbar_hide_id = 0;
+   }
+   GtkWidget *parent = gtk_widget_get_parent(auto_toolbar_shell);
+   GtkWidget *destination = enabled ? auto_toolbar_overlay : auto_toolbar_host;
+   if (parent != destination) {
+      g_object_ref(auto_toolbar_shell);
+      if (GTK_IS_CONTAINER(parent)) gtk_container_remove(GTK_CONTAINER(parent), auto_toolbar_shell);
+      if (enabled) {
+         gtk_overlay_add_overlay(GTK_OVERLAY(auto_toolbar_overlay), auto_toolbar_shell);
+         gtk_widget_set_halign(auto_toolbar_shell, GTK_ALIGN_FILL);
+         gtk_widget_set_valign(auto_toolbar_shell, GTK_ALIGN_START);
+      } else {
+         gtk_box_pack_start(GTK_BOX(auto_toolbar_host), auto_toolbar_shell, FALSE, FALSE, 0);
+      }
+      g_object_unref(auto_toolbar_shell);
+   }
+   auto_toolbar_enabled = enabled;
+   if (GTK_IS_WIDGET(auto_toolbar_edge)) {
+      gtk_widget_set_no_show_all(auto_toolbar_edge, enabled ? FALSE : TRUE);
+      gtk_widget_set_visible(auto_toolbar_edge, enabled && !rr_focus.page);
+   }
+   gtk_widget_set_no_show_all(auto_toolbar_shell, enabled);
+   if (enabled) gtk_widget_hide(auto_toolbar_shell);
+   else gtk_widget_show_all(auto_toolbar_shell);
+}
 static GtkWidget *panels_button;
 static GtkWidget *rooms_toolbar_button, *admin_toolbar_button;
 extern void gtk_webcam_show(bool show);
@@ -280,6 +367,8 @@ extern bool cfg_fullscreen;
 void frontend_gtk_config_refresh(const char *key) {
    (void)key;
    cfg_fullscreen = cfg_get_bool("ui.full-screen", false);
+   if (GTK_IS_WIDGET(auto_toolbar_shell))
+      auto_toolbar_apply(cfg_get_bool("ui.auto-hide-toolbar", true));
 
    if (toolbar_action_viewport) {
       toolbar_titles_update(gtk_widget_get_allocated_width(toolbar_action_viewport));
@@ -1867,6 +1956,11 @@ static void frontend_gtk_main_window_destroy(GtkWidget *widget, gpointer unused)
 #endif
 
    gtk_notes_stop();
+   if (auto_toolbar_hide_id) {
+      g_source_remove(auto_toolbar_hide_id);
+      auto_toolbar_hide_id = 0;
+   }
+   auto_toolbar_shell = auto_toolbar_host = auto_toolbar_overlay = auto_toolbar_edge = NULL;
    if (main_window == widget) {
       main_window = NULL;
    }
@@ -1887,6 +1981,9 @@ bool gui_init(void) {
    memset(toolbar_action_labels, 0, sizeof(toolbar_action_labels));
    toolbar_titles_visible = false;
    toolbar_action_viewport = NULL;
+   auto_toolbar_shell = auto_toolbar_host = auto_toolbar_overlay = auto_toolbar_edge = NULL;
+   auto_toolbar_hide_id = 0;
+   auto_toolbar_enabled = FALSE;
    panels_button = NULL;
    fullscreen_startup_settled = FALSE;
    fullscreen_request_pending = FALSE;
@@ -2009,7 +2106,30 @@ bool gui_init(void) {
    /* The entire toolbar must be outside the app-wide scroll viewport. Otherwise the content can exceed the viewport and shift even the fixed right cluster off
     * screen when a rig room is opened. */
    g_object_set_data(G_OBJECT(main_window),"rr-main-toolbar-shell",toolbar_shell);
-   gtk_box_pack_start(GTK_BOX(viewport_host), toolbar_shell, FALSE, FALSE, 0);
+   auto_toolbar_shell = toolbar_shell;
+   auto_toolbar_host = viewport_host;
+   auto_toolbar_overlay = rr_client_overlay;
+   gtk_widget_add_events(toolbar_shell, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+   g_signal_connect(toolbar_shell, "enter-notify-event", G_CALLBACK(auto_toolbar_shell_enter), NULL);
+   g_signal_connect(toolbar_shell, "leave-notify-event", G_CALLBACK(auto_toolbar_shell_leave), NULL);
+   /* An invisible-at-rest top-edge handle reveals the overlay. Its allocation
+    * never changes the viewport or the bottom tab/alert strip geometry. */
+   auto_toolbar_edge = gtk_event_box_new();
+   gtk_widget_set_size_request(auto_toolbar_edge, -1, 7);
+   gtk_widget_set_halign(auto_toolbar_edge, GTK_ALIGN_FILL);
+   gtk_widget_set_valign(auto_toolbar_edge, GTK_ALIGN_START);
+   gtk_widget_add_events(auto_toolbar_edge, GDK_ENTER_NOTIFY_MASK);
+   g_signal_connect(auto_toolbar_edge, "enter-notify-event",
+                    G_CALLBACK(auto_toolbar_edge_enter), NULL);
+   gtk_overlay_add_overlay(GTK_OVERLAY(rr_client_overlay), auto_toolbar_edge);
+   /* With auto-hide off, retain the traditional toolbar's allocated row. */
+   if (cfg_get_bool("ui.auto-hide-toolbar", true)) {
+      gtk_overlay_add_overlay(GTK_OVERLAY(rr_client_overlay), toolbar_shell);
+      gtk_widget_set_halign(toolbar_shell, GTK_ALIGN_FILL);
+      gtk_widget_set_valign(toolbar_shell, GTK_ALIGN_START);
+   } else {
+      gtk_box_pack_start(GTK_BOX(viewport_host), toolbar_shell, FALSE, FALSE, 0);
+   }
    gtk_box_pack_start(GTK_BOX(viewport_host), viewport, TRUE, TRUE, 0);
    GtkWidget *tab_strip = g_object_get_data(G_OBJECT(main_notebook), "rr-tab-strip-widget");
    GtkWidget *upper_extra = cfg_ui_gtk_main_tabstrip == GTK_POS_TOP ? tab_strip : NULL;
@@ -2117,6 +2237,7 @@ bool gui_init(void) {
 
    // Make the main window on screen
    gtk_widget_show_all(main_window);
+   auto_toolbar_apply(cfg_get_bool("ui.auto-hide-toolbar", true));
 #if defined(__linux__) && !defined(RR_DISABLE_RESOURCE_METER)
    /* Keep the meter initially hidden, then restore ordinary show_all()
     * semantics for the standard Panels menu and dock management. */
