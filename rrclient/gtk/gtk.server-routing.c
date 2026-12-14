@@ -3815,7 +3815,7 @@ static void server_schematic_inline_show(void) {
    if (!viewer) {
       server_audio_view_t graph={0};
       server_audio_view_build(&graph);
-      server_schematic_inline=rrui_gtk_schematic_viewer_widget_new(scope,
+      server_schematic_inline=rrui_gtk_schematic_viewer_widget_new_embedded(scope,
          graph.nodes,(const char *const *)graph.ids,graph.count,
          graph.edges,graph.edge_count,audio_snap_enabled,
          rrui_schematic_storage_load,rrui_schematic_storage_save,
@@ -3823,7 +3823,6 @@ static void server_schematic_inline_show(void) {
          (void *)&server_schematic_store);
       server_audio_view_clear(&graph);
       if (server_schematic_inline) {
-         rrui_schematic_viewer_embed_existing(server_schematic_inline);
          rrui_schematic_viewer_t *v=g_object_get_data(
             G_OBJECT(server_schematic_inline),"rrui-schematic-viewer");
          rrui_schematic_viewer_grid_bind(v,
