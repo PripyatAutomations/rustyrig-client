@@ -105,6 +105,7 @@ static guint audio_trunk_base(void);
 static guint audio_tone_base(void);
 static void audio_page_fill(unsigned wanted);
 static GtkWidget *audio_zoom_slider;
+static void audio_zoom_changed(GtkRange *range,gpointer user);
 static gboolean audio_snap_enabled;
 static gboolean server_auto_place_enabled = TRUE;
 static gboolean server_show_inactive_blocks = TRUE;
@@ -3802,6 +3803,18 @@ static void server_schematic_open(GtkButton *button,gpointer user) {
 }
 /* The inline view shares the documentation viewer's rendering and geometry.
  * Its widget owns the copied snapshot; the stack owns the widget. */
+static gboolean server_schematic_zoom_sync(GtkWidget *canvas,cairo_t *cr,gpointer unused) {
+   (void)cr;(void)unused;
+   rrui_schematic_viewer_t *v=server_active_schematic();
+   if (!v || v->canvas!=canvas || !GTK_IS_RANGE(audio_zoom_slider)) return FALSE;
+   rrui_gtk_patch_editor_t *e=rrui_gtk_patch_editor_get(canvas);
+   if (e && fabs(gtk_range_get_value(GTK_RANGE(audio_zoom_slider))-e->view.zoom)>.005) {
+      g_signal_handlers_block_by_func(audio_zoom_slider,G_CALLBACK(audio_zoom_changed),NULL);
+      gtk_range_set_value(GTK_RANGE(audio_zoom_slider),e->view.zoom);
+      g_signal_handlers_unblock_by_func(audio_zoom_slider,G_CALLBACK(audio_zoom_changed),NULL);
+   }
+   return FALSE;
+}
 static void server_schematic_inline_show(void) {
    if (!server_view_stack || !audio_loaded || !audio_canvas) return;
    char *scope=g_strdup_printf("server/%s/%u",audio_view_identity(),audio_active_page);
@@ -3825,6 +3838,8 @@ static void server_schematic_inline_show(void) {
       if (server_schematic_inline) {
          rrui_schematic_viewer_t *v=g_object_get_data(
             G_OBJECT(server_schematic_inline),"rrui-schematic-viewer");
+         g_signal_connect_after(v->canvas,"draw",
+            G_CALLBACK(server_schematic_zoom_sync),NULL);
          rrui_schematic_viewer_grid_bind(v,
             server_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
             server_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL),
@@ -8365,18 +8380,30 @@ static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer u
 
 static void audio_zoom_changed(GtkRange *range, gpointer user) {
    (void)user;
+   rrui_schematic_viewer_t *schematic=server_active_schematic();
+   if (schematic) {
+      rrui_schematic_viewer_zoom_set(schematic,gtk_range_get_value(range));
+      return;
+   }
    audio_zoom = gtk_range_get_value(range);
    audio_size_canvas();
 }
 static void audio_zoom_step(GtkButton *button, gpointer direction) {
    (void)button;
+   double current=audio_zoom;
+   rrui_schematic_viewer_t *schematic=server_active_schematic();
+   if (schematic) {
+      rrui_gtk_patch_editor_t *e=rrui_gtk_patch_editor_get(schematic->canvas);
+      if (e) current=e->view.zoom;
+   }
    gtk_range_set_value(GTK_RANGE(audio_zoom_slider),
-                       rrui_gtk_patch_zoom_step(audio_zoom,GPOINTER_TO_INT(direction)));
+                       rrui_gtk_patch_zoom_step(current,GPOINTER_TO_INT(direction)));
 }
 static void audio_zoom_reset(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
    gtk_range_set_value(GTK_RANGE(audio_zoom_slider), 1.);
+   if (server_active_schematic()) return;
    if (audio_scroller) {
       GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(
          GTK_SCROLLED_WINDOW(audio_scroller));
