@@ -10319,6 +10319,8 @@ GtkWidget *gtk_server_routing_page(void) {
       G_CALLBACK(audio_zoom_changed),NULL);
    audio_zoom_slider = zoom.slider;
    gtk_box_pack_start(GTK_BOX(footer),zoom.bar,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(footer),
+                      rr_gtk_routing_focus_zoom_button(page),FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(page), footer, FALSE, FALSE, 0);
 
    server_changed_handler = g_signal_connect(server_entry, "changed", G_CALLBACK(server_changed), NULL);
