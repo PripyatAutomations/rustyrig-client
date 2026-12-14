@@ -106,6 +106,16 @@ static gint routing_plugin_socket_position(guint node, guint32 socket) {
    }
    return -1;
 }
+/* Non-PCM control and transport nodes must not fall back to the generic
+ * stereo AUDIO strips if the authoritative socket inventory is absent. */
+static const rr_gtk_graph_port_t routing_no_ports_sentinel[1] = {{0}};
+static gboolean routing_requires_typed_ports(const char *id) {
+   return id && (!strcmp(id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
+                 !strcmp(id, RR_AUDIO_CHAT_PTT_SOURCE) ||
+                 !strcmp(id, RR_AUDIO_MIC_CALL_CAPTURE) ||
+                 !strcmp(id, RR_AUDIO_MIC_CALL_TRANSPORT) ||
+                 !strcmp(id, RR_AUDIO_CHAT_TRANSPORT));
+}
 static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_node_t *node, guint *count) {
    if (count) *count = 0;
    if (!graph_snapshot || !node || !count) return NULL;
@@ -5407,10 +5417,16 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * Inline DSP remains 16 kHz mono until its executor supports other
        * formats; an AF viewer has a dedicated rate-aware tap in core. */
       gboolean af_view = info.kind == RR_UTILITY_AF_VIEW;
+      /* Passive viewers may branch off an actual mixer output, including
+       * rx.mix BEFORE its immutable rx16.resample -> hq.mix boundary.
+       * Tapping does not detach or replace the compulsory SRC feed. */
+      gboolean af_bus_tap = af_view && (!strcmp(other->id, "rx.mix") ||
+                                       !strcmp(other->id, "hq.mix") ||
+                                       !strcmp(other->id, "chat.mix"));
       gboolean flexible = mixer || af_view;
       gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
                             (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
-      gboolean pcm = !utility_boolean && rr_audio_graph_pcm_output(other) &&
+      gboolean pcm = !utility_boolean && (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
                      (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000)
                                : (inline_pcm && other->rate_hz == info.rate_hz) ||
                                  (!inline_pcm && other->rate_hz == 16000)) &&
@@ -6307,8 +6323,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       routing_rate_label(n->rate_hz, input, sizeof(input));
       routing_rate_label(n->downstream_rate_hz, output, sizeof(output));
 
-      if (!strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
-         g_strlcpy(format_details[i], "Voice-channel BOOL control", sizeof(format_details[i]));
+      if (!strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE)) {
+         g_strlcpy(format_details[i], "Boolean room PTT", sizeof(format_details[i]));
+      } else if (!strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+         g_strlcpy(format_details[i], "Voice room PCM + Boolean control", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "meter.voltage.")) {
          g_strlcpy(format_details[i], "0-10 V numeric input", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "control.")) {
@@ -6446,9 +6464,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       if (!nodes[i].ports) {
          nodes[i].ports = routing_plugin_descriptors(n, &nodes[i].port_count);
+         if (routing_requires_typed_ports(n->id) && !nodes[i].ports) {
+            /* An empty explicit inventory must mean NO pins, never the
+             * generic PCM IO inferred from SOURCE/PROCESSOR type. */
+            nodes[i].ports = routing_no_ports_sentinel;
+            nodes[i].port_count = 0;
+         }
          if (nodes[i].ports && (n->type != RR_AG_SOURCE ||
-                                 !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
-                                 !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE))) {
+                                 routing_requires_typed_ports(n->id))) {
             nodes[i].stereo_pins = FALSE;
             nodes[i].gain_pins = FALSE;
          }
@@ -8582,7 +8605,9 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
    const rr_audio_graph_snapshot_t *incoming = message->payload;
 
-   if (incoming->node_count > RR_AUDIO_GRAPH_MAX_NODES || incoming->link_count > RR_AUDIO_GRAPH_MAX_LINKS) {
+   if (incoming->node_count > RR_AUDIO_GRAPH_MAX_NODES || incoming->link_count > RR_AUDIO_GRAPH_MAX_LINKS ||
+       incoming->typed_port_count > RR_AUDIO_GRAPH_MAX_TYPED_PORTS ||
+       incoming->typed_wire_count > RR_AUDIO_GRAPH_MAX_TYPED_WIRES) {
       return;
    }
 
@@ -8704,6 +8729,70 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       }
       if (!exists)
          merged->links[merged->link_count++] = link;
+   }
+
+   /* Retain the authoritative typed socket inventory through the GTK view
+    * reorder. Previously this merge copied only generic nodes/LR links,
+    * silently replacing BOOL/serial/PCM ports with fabricated stereo AUDIO
+    * connectors (notably chat.ptt, chat.room, and mic.calls). */
+   for (guint i = 0; i < incoming->typed_port_count; i++) {
+      rr_ag_view_port_t port = incoming->typed_ports[i];
+      if (port.node >= incoming->node_count ||
+          merged->typed_port_count >= RR_AUDIO_GRAPH_MAX_TYPED_PORTS)
+         continue;
+      port.node = incoming_to_display[port.node];
+      merged->typed_ports[merged->typed_port_count++] = port;
+   }
+   /* Persist sockets for intentionally retained offline views. They are
+    * visibly inactive, never interpreted as live executable wiring. */
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->typed_port_count &&
+                        i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
+         rr_ag_view_port_t port = graph_snapshot->typed_ports[i];
+         if (port.node >= graph_snapshot->node_count ||
+             old_to_display[port.node] == G_MAXUINT ||
+             !missing[old_to_display[port.node]] ||
+             merged->typed_port_count >= RR_AUDIO_GRAPH_MAX_TYPED_PORTS)
+            continue;
+         port.node = old_to_display[port.node];
+         merged->typed_ports[merged->typed_port_count++] = port;
+      }
+   }
+   for (guint i = 0; i < incoming->typed_wire_count; i++) {
+      rr_ag_view_typed_wire_t wire = incoming->typed_wires[i];
+      if (wire.src >= incoming->node_count || wire.dst >= incoming->node_count ||
+          merged->typed_wire_count >= RR_AUDIO_GRAPH_MAX_TYPED_WIRES)
+         continue;
+      wire.src = incoming_to_display[wire.src];
+      wire.dst = incoming_to_display[wire.dst];
+      merged->typed_wires[merged->typed_wire_count++] = wire;
+   }
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->typed_wire_count &&
+                        i < RR_AUDIO_GRAPH_MAX_TYPED_WIRES; i++) {
+         rr_ag_view_typed_wire_t wire = graph_snapshot->typed_wires[i];
+         if (wire.src >= graph_snapshot->node_count ||
+             wire.dst >= graph_snapshot->node_count ||
+             old_to_display[wire.src] == G_MAXUINT ||
+             old_to_display[wire.dst] == G_MAXUINT ||
+             merged->typed_wire_count >= RR_AUDIO_GRAPH_MAX_TYPED_WIRES)
+            continue;
+         wire.src = old_to_display[wire.src];
+         wire.dst = old_to_display[wire.dst];
+         if (!missing[wire.src] && !missing[wire.dst]) continue;
+         gboolean exists = FALSE;
+         for (guint j = 0; j < merged->typed_wire_count; j++) {
+            const rr_ag_view_typed_wire_t *present = &merged->typed_wires[j];
+            if (present->src == wire.src && present->dst == wire.dst &&
+                present->source_socket == wire.source_socket &&
+                present->destination_socket == wire.destination_socket &&
+                present->signal_type == wire.signal_type) {
+               exists = TRUE;
+               break;
+            }
+         }
+         if (!exists) merged->typed_wires[merged->typed_wire_count++] = wire;
+      }
    }
 
    /* Explicit graph edits survive reconnection independently of worker state. */
