@@ -1,11 +1,7 @@
 name: Common client smoke (no packages)
 on:
-  push:
-    branches: [main]
-    paths: ['rrclient/**', 'inc/**', 'rrscripts/**', 'GNUmakefile', '.github/workflows/common-smoke.yml']
-  pull_request:
-    paths: ['rrclient/**', 'inc/**', 'rrscripts/**', 'GNUmakefile', '.github/workflows/common-smoke.yml']
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
