@@ -781,6 +781,9 @@ static void routing_compact_draw(cairo_t *cr);
 static gboolean routing_compact_hit(double x, double y, gboolean double_click);
 static gboolean routing_delete_selected(void);
 static gboolean routing_auto_plumb(void);
+extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
+extern void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *canvas);
+static GtkWidget *routing_focus_page;
 static void routing_context_append_actions(GtkWidget *menu, const char *target);
 static gboolean routing_disconnect_link(guint index, gint channel);
 static void routing_refresh_menu(GtkMenuItem *item, gpointer unused);
@@ -11028,6 +11031,7 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    }
    routing_context_add_view_actions(menu);
+   rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
    GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
    g_signal_connect(refresh, "activate", G_CALLBACK(routing_refresh_menu), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), refresh);
@@ -14346,7 +14350,7 @@ static void routing_touch_long_pressed(GtkGestureLongPress *gesture, gdouble x, 
    (void)unused;
    double gx, gy;
 
-   if (!graph_snapshot || !graph_pointer(x, y, &gx, &gy)) {
+   if (!graph_pointer(x, y, &gx, &gy)) {
       return;
    }
    GdkEvent *event = gtk_get_current_event();
@@ -18466,6 +18470,7 @@ void gtk_audio_graph_present(void) {
        * the first appended page; script panels can otherwise be reparented
        * into this half-built overlay during the Routing button callback. */
       GtkWidget *routing_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+      routing_focus_page=routing_page;
       gtk_style_context_add_class(gtk_widget_get_style_context(routing_page), "rr-routing-page");
       static gboolean routing_css_installed = FALSE;
 
@@ -18783,8 +18788,11 @@ void gtk_audio_graph_present(void) {
        * Annotation buttons follow with icon AND caption; hiding drawing
        * tools never hides Add/Refresh/Settings/Auto. */
       /* Drawing tools now live under Add > Annotations, preserving canvas height. */
-      gtk_box_pack_start(GTK_BOX(routing_page), profiles, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(routing_page), tools, FALSE, FALSE, 0);
+      /* Keep the preset row and graph actions in one edge-revealed unit. */
+      GtkWidget *focus_toolbar=gtk_box_new(GTK_ORIENTATION_VERTICAL,1);
+      gtk_box_pack_start(GTK_BOX(focus_toolbar),profiles,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(focus_toolbar),tools,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(routing_page),focus_toolbar,FALSE,FALSE,0);
 
       graph_profile_refresh(NULL);
       /* Routing gesture help is available on the toolbar tooltip, without consuming another full-height line above the canvas. */
@@ -18855,6 +18863,14 @@ void gtk_audio_graph_present(void) {
                              G_CALLBACK(patchbay_subpage_changed), NULL);
    }
    gtk_widget_show_all(graph_page);
+   rr_gtk_routing_focus_attach(routing_focus_page,focus_toolbar,graph_canvas);
+   GtkWidget *server_focus_page=gtk_notebook_get_nth_page(GTK_NOTEBOOK(audio_tabs),1);
+   if (GTK_IS_WIDGET(server_focus_page)) {
+      GtkWidget *server_toolbar=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-toolbar");
+      GtkWidget *server_canvas=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-canvas");
+      if (server_toolbar && server_canvas)
+         rr_gtk_routing_focus_attach(server_focus_page,server_toolbar,server_canvas);
+   }
    gtk_notebook_set_current_page(book, gtk_notebook_page_num(book, graph_page));
    gtk_script_gui_patchbay_update();
 
@@ -19274,6 +19290,7 @@ void gtk_audio_routing_shutdown(void) {
          }
       }
       graph_page = NULL;
+      routing_focus_page = NULL;
       graph_canvas = NULL;
       audio_tabs = pipeline_editor_widget = NULL;
       g_clear_pointer(&graph_focus_id, g_free);
