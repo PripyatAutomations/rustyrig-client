@@ -2464,6 +2464,12 @@ static void routing_hotkeys_register(void) {
 static gboolean routing_marks_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
    if (routing_keyboard_navigation(event)) return TRUE;
+   if ((event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) ==
+           (GDK_CONTROL_MASK | GDK_SHIFT_MASK) &&
+       (event->keyval == GDK_KEY_a || event->keyval == GDK_KEY_A)) {
+      routing_select_all_blocks();
+      return TRUE;
+   }
    return gtk_hotkey_dispatch_canvas(widget,event);
 }
 
@@ -3705,6 +3711,14 @@ static gboolean routing_serial_pin_hit(double x, double y, gint *index, guint *k
    gint best = -1;
    guint selected_kind = 0;
 
+   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
+      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
+      rrui_trunk_block_t shape;
+      if (n && n->page_id == rr_logic_canvas_get_page() &&
+          routing_graph_is_selected(n->id) &&
+          rrui_trunk_block(routing_trunk_graph, n->id, &shape))
+         cairo_rectangle(cr, shape.x - 3., shape.y - 3., shape.width + 6., shape.height + 6.);
+   }
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
       if (!routing_block_on_page(n->id)) {
@@ -4776,6 +4790,16 @@ static void routing_graph_bounds(double *width, double *height) {
          max_x = MAX(max_x, block.x + block.width + GRAPH_LAYOUT_MARGIN);
          max_y = MAX(max_y, block.y + block.height + GRAPH_LAYOUT_MARGIN);
       }
+   }
+   routing_trunks_ensure();
+   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
+      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
+      rrui_trunk_block_t shape;
+      if (n && n->page_id == rr_logic_canvas_get_page() &&
+          rrs_patch_trunk_peer(routing_trunk_graph, n->id) &&
+          rrui_trunk_block(routing_trunk_graph, n->id, &shape) &&
+          routing_marquee_contains(shape.x, shape.y, shape.width, shape.height))
+         routing_graph_select(n->id, TRUE);
    }
    if (routing_logic_visible) {
       rr_logic_canvas_bounds(&max_x, &max_y);
@@ -15366,7 +15390,7 @@ static void routing_toolbar_add_clicked(GtkButton *button, gpointer unused) {
    gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(button), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
 }
 /* One stable-ID drag transaction for every visible block family. */
-typedef enum { GROUP_PCM, GROUP_SERIAL, GROUP_EFFECT, GROUP_CONTROL, GROUP_LOGIC, GROUP_ONAIR, GROUP_PTT } group_kind_t;
+typedef enum { GROUP_PCM, GROUP_SERIAL, GROUP_EFFECT, GROUP_CONTROL, GROUP_LOGIC, GROUP_ONAIR, GROUP_PTT, GROUP_TRUNK } group_kind_t;
 typedef struct {
    char *id;
    group_kind_t kind;
@@ -15485,6 +15509,15 @@ static GPtrArray *group_collect(void) {
    }
    if (ptt_visible && routing_block_on_page("ui.ptt")) {
       group_add(list, "ui.ptt", GROUP_PTT, ptt_x, ptt_y, 150., 70.);
+   }
+   routing_trunks_ensure();
+   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
+      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
+      rrui_trunk_block_t shape;
+      if (n && n->page_id == rr_logic_canvas_get_page() &&
+          rrs_patch_trunk_peer(routing_trunk_graph, n->id) &&
+          rrui_trunk_block(routing_trunk_graph, n->id, &shape))
+         group_add(list, n->id, GROUP_TRUNK, shape.x, shape.y, shape.width, shape.height);
    }
    return list;
 }
@@ -15772,6 +15805,13 @@ static void group_move_block(const group_block_t *b, double x, double y, gboolea
          ptt_y = y;
          if (save) {
             onair_save();
+         }
+         break;
+      }
+      case GROUP_TRUNK: {
+         if (routing_trunk_graph) {
+            (void)rrs_patch_node_move(routing_trunk_graph, b->id, MAX(0., x), MAX(0., y));
+            if (save) routing_trunks_save();
          }
          break;
       }
@@ -16145,18 +16185,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       }
       char trunk_id[64];
       if (routing_trunk_hit(gx, gy, trunk_id)) {
-         const rrs_patch_node_t *node = rrs_patch_node_find(routing_trunk_graph, trunk_id);
-         if (node) {
-            routing_shared_selection_click(trunk_id, event->state);
-            g_strlcpy(routing_trunk_selected, trunk_id, sizeof(routing_trunk_selected));
-            g_strlcpy(routing_trunk_drag, trunk_id, sizeof(routing_trunk_drag));
-            routing_trunk_drag_dx = gx - node->x;
-            routing_trunk_drag_dy = gy - node->y;
-            if (graph_canvas) {
-               gtk_widget_queue_draw(graph_canvas);
-            }
-            return TRUE;
-         }
+         if (group_begin(gx, gy, event->state)) return TRUE;
       }
    }
    if (event->type == GDK_2BUTTON_PRESS && graph_snapshot) {
