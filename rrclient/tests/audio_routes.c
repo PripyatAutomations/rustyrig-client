@@ -32,6 +32,34 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
    (void)source; (void)pcm; (void)frames; (void)rate;
 }
 
+/* This fixture has no actual RustyScript/LV2 rate planner or voice
+ * transport. Keep the core graph's source-epoch transaction boundary
+ * present while its downstream no-op fixtures model absent consumers. */
+static unsigned char rate_plan_fixture;
+rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
+   const char *source, const rr_pcm_stream_format_t *format) {
+   (void)source; (void)format;
+   return (rr_audio_utility_rate_plan_t *)&rate_plan_fixture;
+}
+void rr_audio_utility_rate_plan_commit(rr_audio_utility_rate_plan_t *plan) { (void)plan; }
+void rr_audio_utility_rate_plan_free(rr_audio_utility_rate_plan_t *plan) { (void)plan; }
+void rr_audio_utility_source_format_changed(const char *source,
+                                             const rr_pcm_stream_format_t *format) {
+   (void)source; (void)format;
+}
+bool rr_audio_utility_wants(const char *source) { (void)source; return false; }
+bool rrclient_roomvoice_talking(void) { return false; }
+bool rrclient_roomvoice_hq_capture_needed(void) { return false; }
+void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
+   (void)pcm; (void)bytes;
+}
+void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes, unsigned rate) {
+   (void)pcm; (void)bytes; (void)rate;
+}
+void rrclient_private_call_capture(const void *pcm, size_t bytes) {
+   (void)pcm; (void)bytes;
+}
+
 /* The routing fixture intentionally has no physical rig, virtual rig,
  * utility viewers, soundboard or modem TX. The client core now calls
  * these interfaces from the shared PCM fanout; model their *absent*
