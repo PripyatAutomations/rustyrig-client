@@ -1211,17 +1211,30 @@ static void audio_chat_ptt_bind_core(const rr_event_message_t *msg, void *unused
 /* The room-voice encoder is a graph sink, never an implicit microphone tap.
  * This atomic selector is an executable binding for chat.capture/AUDIO IN.
  * A disconnected input never initiates capture or asserts TALKING. */
-static volatile gint chat_capture_input; /* 0 none, 1 narrow mic, 2 48k mic */
+static volatile gint chat_capture_input; /* 0 none, 1 = 16k mono, 2 = 48k mono */
+static gpointer chat_capture_source; /* Atomically published interned ID. */
 static int audio_chat_capture_mode(const char *source) {
    if (!source || !*source) return 0;
+   /* The two local microphone endpoints may exist before initialization. */
    if (!strcmp(source, "local.src.dsp0")) return 1;
    if (!strcmp(source, "local.src.dsp0.hq")) return 2;
-   return -1;
+   /* Additional graph producers are accepted only when their *real*
+    * registered stream format can be consumed by the voice encoder. */
+   rr_audio_engine_t *owner = audio_stream_engine(source);
+   rr_pcm_stream_format_t format = {0};
+   if (!owner || !rr_audio_engine_stream_format(owner, source, &format) ||
+       format.channels != 1 || format.format != RR_PCM_S16LE)
+      return -1;
+   return format.sample_rate_hz == 16000 ? 1 :
+          format.sample_rate_hz == 48000 ? 2 : -1;
 }
 bool audio_chat_capture_source_connected(unsigned rate) {
-   int mode = g_atomic_int_get(&chat_capture_input);
-   return (rate == 16000 && mode == 1) ||
-          (rate == 48000 && mode == 2);
+   /* This helper controls the *primary microphone* capture clock, not
+    * all possible graph sources. Other producers publish independently. */
+   const char *id = g_atomic_pointer_get(&chat_capture_source);
+   const int mode = g_atomic_int_get(&chat_capture_input);
+   return (rate == 16000 && mode == 1 && id && !strcmp(id, "local.src.dsp0")) ||
+          (rate == 48000 && mode == 2 && id && !strcmp(id, "local.src.dsp0.hq"));
 }
 void audio_request_chat_capture_source(const char *source) {
    if (audio_chat_capture_mode(source) < 0) return;
@@ -1241,7 +1254,10 @@ static void audio_chat_capture_source_bind_core(const rr_event_message_t *event,
    int mode = audio_chat_capture_mode(request->source);
    if (mode < 0) return;
    /* The saved source ID and executable permission change together on core. */
-   rrclient_database_setting_set("audio.chat.capture.source", request->source);
+   if (!rrclient_database_setting_set("audio.chat.capture.source", request->source))
+      return;
+   g_atomic_pointer_set(&chat_capture_source,
+                        request->source[0] ? (gpointer)g_intern_string(request->source) : NULL);
    g_atomic_int_set(&chat_capture_input, mode);
    if (audio_enabled) audio_primary_capture_reconcile();
    rrclient_roomvoice_capture_routing_changed();
@@ -1250,6 +1266,8 @@ static void audio_chat_capture_source_bind_core(const rr_event_message_t *event,
 static void audio_chat_capture_restore(void) {
    char *source = rrclient_database_setting_get("audio.chat.capture.source");
    int mode = audio_chat_capture_mode(source);
+   g_atomic_pointer_set(&chat_capture_source,
+                        mode > 0 && source ? (gpointer)g_intern_string(source) : NULL);
    g_atomic_int_set(&chat_capture_input, mode > 0 ? mode : 0);
    g_free(source);
 }
@@ -1813,11 +1831,17 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    rr_vrig_rx_feed(id, pcm, frames, format);
    /* Graph-selected HQ room capture is a subscriber, not a second tap
     * buried in native/fwdsp hardware callbacks. */
-   if (format->sample_rate_hz == 48000 && format->channels == 1 &&
-       format->format == RR_PCM_S16LE &&
-       !strcmp(id, "local.src.dsp0.hq") &&
-       audio_chat_capture_source_connected(48000))
-      rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
+   /* The selected graph edge, not a particular microphone ID, governs
+    * the encoder. Format checks prevent stereo or 44.1k misdelivery. */
+   const char *room_source = g_atomic_pointer_get(&chat_capture_source);
+   const int room_mode = g_atomic_int_get(&chat_capture_input);
+   if (room_source && !strcmp(room_source, id) && format->channels == 1 &&
+       format->format == RR_PCM_S16LE) {
+      if (room_mode == 2 && format->sample_rate_hz == 48000)
+         rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
+      else if (room_mode == 1 && format->sample_rate_hz == 16000)
+         rrclient_roomvoice_capture(pcm, frames * sizeof(int16_t));
+   }
    /* A private call can consume any explicitly wired 16k/mono producer,
     * not just the primary microphone. Stereo/HQ paths require a visible
     * converter before this sink. */
@@ -1828,8 +1852,6 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
       rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0")) {
-      if (audio_chat_capture_source_connected(16000))
-         rrclient_roomvoice_capture(pcm, frames * sizeof(int16_t));
       audio_mic_tx_deliver(pcm, frames);
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
@@ -7478,10 +7500,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
    rr_audio_graph_port_register_named(graph, "local.src.dsp0.hq",
       RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
-   const int chat_mode = g_atomic_int_get(&chat_capture_input);
-   const char *chat_input = chat_mode == 1 ? "local.src.dsp0" :
-                            chat_mode == 2 ? "local.src.dsp0.hq" : NULL;
+   const char *chat_input = g_atomic_pointer_get(&chat_capture_source);
    if (chat_input) {
+      /* A typed PCM output must exist even if it isn't a primary mic. */
+      rr_audio_graph_port_register_named(graph, chat_input,
+         RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
       rr_audio_graph_port_connect(graph, chat_input,
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_CHAT_CONTROL_SOURCE,
          RR_AUDIO_CHAT_PCM_SOCKET, NULL);
