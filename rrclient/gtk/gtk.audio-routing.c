@@ -125,6 +125,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    if (index == graph_snapshot->node_count) return NULL;
    guint inputs = 0, outputs = 0;
    gboolean has_pcm_output = FALSE;
+   gboolean has_source_mute = FALSE;
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
@@ -135,6 +136,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       guint row = port->output ? outputs++ : inputs++;
       if (port->output && port->signal_type == RR_SIGNAL_PCM)
          has_pcm_output = TRUE;
+      if (!port->output && port->signal_type == RR_SIGNAL_BOOL &&
+          !g_ascii_strcasecmp(port->label, "MUTE"))
+         has_source_mute = TRUE;
       g_snprintf(routing_plugin_labels[index][slot],
                  sizeof(routing_plugin_labels[index][slot]), "P%u", port->socket_id);
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
@@ -165,7 +169,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
     * PCM outputs in that same typed catalog, with shared paint/hit-test
     * geometry. No invented channels: mono stays mono, stereo is L/R. */
    if (*count && node->type == RR_AG_SOURCE &&
-       rr_audio_graph_pcm_output(node) && !has_pcm_output) {
+       !routing_requires_typed_ports(node->id) &&
+       (rr_audio_graph_pcm_output(node) || has_source_mute) &&
+       !has_pcm_output) {
       const guint channels = node->channels == 2 ? 2u : 1u;
       for (guint ch = 0; ch < channels && *count < ROUTING_PLUGIN_PORTS_PER_NODE; ch++) {
          const guint slot = (*count)++;
