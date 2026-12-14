@@ -56,6 +56,126 @@ extern bool cfg_fullscreen;
 #include "gtk.bug-report.h"
 
 /* Labels are separate widgets so the icon and hit target remain intact when the toolbar is compacted. The scroll viewport provides the usable width. */
+/* Shared focus mode for the two routing editors. Keep presentation state
+ * separate from audio graph state; this can be reused by other tabs later. */
+typedef struct {
+   GtkWidget *page, *toolbar, *canvas, *subtabs, *strip, *shell;
+   gboolean tabs_visible, strip_no_show, shell_no_show, toolbar_no_show, was_fullscreen;
+} rr_focus_state_t;
+static rr_focus_state_t rr_focus;
+static gboolean rr_focus_wm_transition;
+static void rr_focus_leave(void) {
+   if (!rr_focus.page) return;
+   rr_focus_state_t old=rr_focus;
+   memset(&rr_focus,0,sizeof(rr_focus));
+   if (GTK_IS_WIDGET(old.toolbar)) {
+      gtk_widget_set_no_show_all(old.toolbar,old.toolbar_no_show);
+      gtk_widget_show(old.toolbar);
+   }
+   if (GTK_IS_NOTEBOOK(old.subtabs))
+      gtk_notebook_set_show_tabs(GTK_NOTEBOOK(old.subtabs),old.tabs_visible);
+   if (GTK_IS_WIDGET(old.strip)) {
+      gtk_widget_set_no_show_all(old.strip,old.strip_no_show);
+      gtk_widget_show(old.strip);
+   }
+   if (GTK_IS_WIDGET(old.shell)) {
+      gtk_widget_set_no_show_all(old.shell,old.shell_no_show);
+      gtk_widget_show(old.shell);
+   }
+   if (!old.was_fullscreen && GTK_IS_WINDOW(main_window)) {
+      rr_focus_wm_transition=TRUE;
+      gtk_window_unfullscreen(GTK_WINDOW(main_window));
+   }
+}
+static void rr_focus_enter(GtkWidget *page) {
+   if (!GTK_IS_WIDGET(page) || !GTK_IS_WINDOW(main_window)) return;
+   GtkWidget *toolbar=g_object_get_data(G_OBJECT(page),"rr-focus-toolbar");
+   GtkWidget *canvas=g_object_get_data(G_OBJECT(page),"rr-focus-canvas");
+   if (!GTK_IS_WIDGET(toolbar) || !GTK_IS_WIDGET(canvas)) return;
+   rr_focus_leave();
+   GtkWidget *owner=gtk_widget_get_parent(page);
+   GtkWidget *strip=GTK_IS_NOTEBOOK(main_notebook) ?
+      g_object_get_data(G_OBJECT(main_notebook),"rr-tab-strip-widget"):NULL;
+   GtkWidget *shell=g_object_get_data(G_OBJECT(main_window),"rr-main-toolbar-shell");
+   GdkWindow *window=gtk_widget_get_window(main_window);
+   rr_focus=(rr_focus_state_t){
+      .page=page,.toolbar=toolbar,.canvas=canvas,
+      .subtabs=GTK_IS_NOTEBOOK(owner)?owner:NULL,.strip=strip,.shell=shell,
+      .tabs_visible=GTK_IS_NOTEBOOK(owner)?gtk_notebook_get_show_tabs(GTK_NOTEBOOK(owner)):FALSE,
+      .strip_no_show=GTK_IS_WIDGET(strip)?gtk_widget_get_no_show_all(strip):FALSE,
+      .shell_no_show=GTK_IS_WIDGET(shell)?gtk_widget_get_no_show_all(shell):FALSE,
+      .toolbar_no_show=gtk_widget_get_no_show_all(toolbar),
+      .was_fullscreen=window && (gdk_window_get_state(window)&GDK_WINDOW_STATE_FULLSCREEN)
+   };
+   if (GTK_IS_WIDGET(shell)) { gtk_widget_set_no_show_all(shell,TRUE); gtk_widget_hide(shell); }
+   if (GTK_IS_WIDGET(strip)) { gtk_widget_set_no_show_all(strip,TRUE); gtk_widget_hide(strip); }
+   if (GTK_IS_NOTEBOOK(owner)) gtk_notebook_set_show_tabs(GTK_NOTEBOOK(owner),FALSE);
+   gtk_widget_set_no_show_all(toolbar,TRUE);
+   gtk_widget_show(toolbar);
+   if (!rr_focus.was_fullscreen) {
+      rr_focus_wm_transition=TRUE;
+      gtk_window_fullscreen(GTK_WINDOW(main_window));
+   }
+   gtk_widget_grab_focus(canvas);
+}
+static void rr_focus_menu_toggled(GtkCheckMenuItem *item,gpointer page) {
+   if (gtk_check_menu_item_get_active(item)) rr_focus_enter(GTK_WIDGET(page));
+   else if (rr_focus.page==page) rr_focus_leave();
+}
+void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page) {
+   if (!GTK_IS_MENU_SHELL(menu) || !GTK_IS_WIDGET(page)) return;
+   GtkWidget *item=gtk_check_menu_item_new_with_label("Fullscreen focus mode");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item),rr_focus.page==page);
+   g_signal_connect(item,"toggled",G_CALLBACK(rr_focus_menu_toggled),page);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
+}
+static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer page) {
+   if (rr_focus.page!=page || rr_focus.canvas!=widget) return FALSE;
+   if (event->y<=24.) gtk_widget_show(rr_focus.toolbar);
+   else if (event->y>=72.) gtk_widget_hide(rr_focus.toolbar);
+   return FALSE; /* Preserve the graph's pan/drag/zoom event handlers. */
+}
+static gboolean rr_focus_key(GtkWidget *widget,GdkEventKey *event,gpointer page) {
+   (void)widget;
+   if (rr_focus.page==page && event->keyval==GDK_KEY_Escape) {
+      rr_focus_leave(); return TRUE;
+   }
+   return FALSE;
+}
+static void rr_focus_destroy(GtkWidget *page,gpointer unused) {
+   (void)unused;
+   if (rr_focus.page==page) rr_focus_leave();
+}
+static void rr_focus_page_changed(GtkNotebook *book,GtkWidget *page,guint index,gpointer unused) {
+   (void)index; (void)unused;
+   if (!rr_focus.page) return;
+   if (GTK_WIDGET(book)==gtk_widget_get_parent(rr_focus.page) && page!=rr_focus.page)
+      rr_focus_leave();
+   else if (GTK_WIDGET(book)==main_notebook && page!=rr_focus.page &&
+            !gtk_widget_is_ancestor(rr_focus.page,page))
+      rr_focus_leave();
+}
+void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *canvas) {
+   if (!GTK_IS_WIDGET(page)||!GTK_IS_WIDGET(toolbar)||!GTK_IS_WIDGET(canvas)) return;
+   if (g_object_get_data(G_OBJECT(page),"rr-focus-attached")) return;
+   g_object_set_data(G_OBJECT(page),"rr-focus-attached",GINT_TO_POINTER(1));
+   g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
+   g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
+   g_signal_connect_after(canvas,"motion-notify-event",G_CALLBACK(rr_focus_motion),page);
+   g_signal_connect(canvas,"key-press-event",G_CALLBACK(rr_focus_key),page);
+   g_signal_connect(page,"destroy",G_CALLBACK(rr_focus_destroy),NULL);
+   GtkWidget *owner=gtk_widget_get_parent(page);
+   if (GTK_IS_NOTEBOOK(owner) &&
+       !g_object_get_data(G_OBJECT(owner),"rr-focus-switch-hook")) {
+      g_signal_connect_after(owner,"switch-page",G_CALLBACK(rr_focus_page_changed),NULL);
+      g_object_set_data(G_OBJECT(owner),"rr-focus-switch-hook",GINT_TO_POINTER(1));
+   }
+   if (GTK_IS_NOTEBOOK(main_notebook) &&
+       !g_object_get_data(G_OBJECT(main_notebook),"rr-focus-switch-hook")) {
+      g_signal_connect_after(main_notebook,"switch-page",G_CALLBACK(rr_focus_page_changed),NULL);
+      g_object_set_data(G_OBJECT(main_notebook),"rr-focus-switch-hook",GINT_TO_POINTER(1));
+   }
+}
 #define RR_TOOLBAR_ACTIONS 16
 static GtkWidget *toolbar_action_labels[RR_TOOLBAR_ACTIONS];
 static unsigned toolbar_action_count;
@@ -1857,6 +1977,7 @@ bool gui_init(void) {
    main_window_resize_handles_add(GTK_OVERLAY(rr_client_overlay));
    /* The entire toolbar must be outside the app-wide scroll viewport. Otherwise the content can exceed the viewport and shift even the fixed right cluster off
     * screen when a rig room is opened. */
+   g_object_set_data(G_OBJECT(main_window),"rr-main-toolbar-shell",toolbar_shell);
    gtk_box_pack_start(GTK_BOX(viewport_host), toolbar_shell, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(viewport_host), viewport, TRUE, TRUE, 0);
    GtkWidget *tab_strip = g_object_get_data(G_OBJECT(main_notebook), "rr-tab-strip-widget");
@@ -2050,6 +2171,10 @@ static gboolean fullscreen_window_state(GtkWidget *widget, GdkEventWindowState *
       return FALSE;
    }
    gboolean actual = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
+   if (rr_focus_wm_transition) {
+      rr_focus_wm_transition=FALSE;
+      return FALSE; /* Do not persist focus-mode fullscreen as a user setting. */
+   }
    if (fullscreen_request_pending) {
       if (actual == cfg_fullscreen) {
          fullscreen_request_pending = FALSE;
