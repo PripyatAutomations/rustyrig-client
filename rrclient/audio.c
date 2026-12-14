@@ -851,7 +851,10 @@ static gboolean tx_mix_drain(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 
+/* The named converter's input is a real, graph-controlled PCM edge. */
 #define HQ_BUS_LEGACY_ID "bus.rx16"
+#define RX16_HQ_EDGE_KEY "audio.graph.rx16.resample.connected"
+static volatile gint rx16_hq_edge_connected;
 static char recording_playback_route = 'M';
 static struct {
    char attachment[64];
@@ -916,13 +919,14 @@ static void rx_analysis_output(const int16_t *pcm, size_t frames, void *user) {
 static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
 
-   if (frames && rx_pcm_audible(pcm, frames * 2)) {
+   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) &&
+       rx_pcm_audible(pcm, frames * 2))
       g_atomic_int_inc(&rx_bridge_pcm_blocks);
-   }
 
-   if (hq_engine && frames) {
-      rr_audio_engine_push_pcm(hq_engine, HQ_BUS_LEGACY_ID, pcm, frames);
-   }
+   /* The prepared graph connection is authoritative. This callback only
+    * delivers samples across a connected boundary; it cannot create one. */
+   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) && hq_engine)
+      (void)rr_audio_engine_push_pcm(hq_engine, HQ_BUS_LEGACY_ID, pcm, frames);
 }
 
 /* Voice speaker PCM is mixed independently from every radio bus and is
@@ -4049,6 +4053,27 @@ static bool audio_is_active_rig_source(const char *id) {
 }
 
 bool audio_set_rx_stream_route(const char *id, char output) {
+   if (id && !strcmp(id, "rx16.resample")) {
+      /* A converter edge either carries stereo PCM or carries nothing.
+       * Rewire/persist before publishing its state to the audio callback. */
+      if (output != 'S' && output != 'M') return false;
+      if (!hq_engine ||
+          !rr_audio_engine_route(hq_engine, HQ_BUS_LEGACY_ID, output))
+         return false;
+      const bool connected = output == 'S';
+      if (!rrclient_database_setting_set(RX16_HQ_EDGE_KEY,
+                                         connected ? "true" : "false")) {
+         /* Persistence failure must not change the executable graph. */
+         (void)rr_audio_engine_route(hq_engine, HQ_BUS_LEGACY_ID,
+                                    g_atomic_int_get(&rx16_hq_edge_connected) ? 'S' : 'M');
+         return false;
+      }
+      g_atomic_int_set(&rx16_hq_edge_connected, connected);
+      if (!connected) rr_audio_engine_reset_stream(hq_engine, HQ_BUS_LEGACY_ID);
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return true;
+   }
+
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
    }
@@ -6761,8 +6786,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_health(graph, "hq.mix", hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    bool no_speaker = !g_strcmp0(cfg_get("audio.playback-device"), "none");
    rr_audio_graph_set_health(graph, "sink.client.dsp0", no_speaker ? RR_AG_STOPPED : (audio_enabled ? RR_AG_HEALTHY : RR_AG_FAILED));
-   rr_audio_graph_add_link(graph, "rx.mix", "rx16.resample", RR_AG_NORMAL);
-   rr_audio_graph_add_link(graph, "rx16.resample", "hq.mix", RR_AG_NORMAL);
+   /* One executable SRC connection is represented by both visible edges.
+    * Never display a converter-to-HQ link when its PCM input is disabled. */
+   if (g_atomic_int_get(&rx16_hq_edge_connected)) {
+      rr_audio_graph_add_link(graph, "rx.mix", "rx16.resample", RR_AG_NORMAL);
+      rr_audio_graph_add_link(graph, "rx16.resample", "hq.mix", RR_AG_NORMAL);
+   }
    if (!no_speaker && hq_output_extra < 0) {
       rr_audio_graph_add_link(graph, "hq.mix", "sink.client.dsp0", RR_AG_NORMAL);
    }
@@ -8989,7 +9018,17 @@ bool audio_init(void) {
    active_hq_output_rate = audio_hq_output_rate();
    hq_engine = rr_audio_engine_new_rate(active_hq_output_rate, rx_sink_output, NULL);
    const rr_pcm_stream_format_t low_bus_format = {16000, 2, RR_PCM_S16LE};
-   bool hq_ok = hq_engine && rr_audio_engine_add_stream_format(hq_engine, HQ_BUS_LEGACY_ID, &low_bus_format) && rr_audio_engine_start(hq_engine);
+   /* New graphs auto-wire the one 16k/HQ boundary. The saved edge is
+    * authoritative after that, including an intentional disconnection. */
+   char *saved_bridge = rrclient_database_setting_get(RX16_HQ_EDGE_KEY);
+   const bool bridge_connected = !saved_bridge ||
+      (!g_ascii_strcasecmp(saved_bridge, "true") || !strcmp(saved_bridge, "1"));
+   g_free(saved_bridge);
+   g_atomic_int_set(&rx16_hq_edge_connected, bridge_connected);
+   bool hq_ok = hq_engine &&
+      rr_audio_engine_add_stream_format(hq_engine, HQ_BUS_LEGACY_ID, &low_bus_format) &&
+      rr_audio_engine_route(hq_engine, HQ_BUS_LEGACY_ID, bridge_connected ? 'S' : 'M') &&
+      rr_audio_engine_start(hq_engine);
 
    if (hq_ok) {
       rx_engine = rr_audio_engine_new(rx_low_bus_output, NULL);
