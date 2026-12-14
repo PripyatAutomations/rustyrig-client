@@ -7780,9 +7780,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->read_only = false;
             node->channels = !strcmp(node->id,UI_SOUNDS_ID) ? 1 : 2;
             node->sample_format = RR_PCM_S16LE;
-            g_strlcpy(node->rig,!strcmp(node->id,DECODER_RX_ID) ?
-               "Active RX decoder PCM" : hq ?
-               "UI sounds 16k -> HQ SRC" : "UI sounds (16 kHz)",sizeof(node->rig));
+            if (!strcmp(node->id,DECODER_RX_ID))
+               g_snprintf(node->rig,sizeof(node->rig),"RX decoder %s (16 kHz)",
+                          rx_codec[0] ? rx_codec : "idle");
+            else
+               g_strlcpy(node->rig,hq ? "UI sounds 16k -> HQ SRC" :
+                          "UI sounds (16 kHz)",sizeof(node->rig));
             if (owner && rr_audio_engine_stream_status(owner,node->id,&status)) {
                /* The HQ stream is already native-rate because the named
                 * upstream SRC did the conversion. Report its real input
@@ -8987,7 +8990,7 @@ bool audio_init(void) {
    audio_input_gain_load(hq_engine, HQ_BUS_LEGACY_ID);
    rr_audio_engine_set_pre_gain_tap(rx_engine, rx_analysis_output, NULL);
    /* Every PCM producer is named; beta builds do not restore the
-    * retired legacy.speaker compatibility route. */
+    * retired pooled decoder route. */
    const rr_pcm_stream_format_t decoder_format={16000,2,RR_PCM_S16LE};
    const rr_pcm_stream_format_t ui_format={16000,1,RR_PCM_S16LE};
    rr_audio_engine_add_stream_format(rx_engine,DECODER_RX_ID,&decoder_format);
