@@ -7064,21 +7064,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    /* Private call audio (IRC DCC and rrprotocol voice) can receive PCM only through this visible
     * graph edge. No microphone callback may feed them directly. */
-   rr_audio_graph_add_node(graph, RR_AUDIO_MIC_CALL_CAPTURE, RR_AG_PROCESSOR);
-   rr_audio_graph_add_node(graph, RR_AUDIO_MIC_CALL_TRANSPORT, RR_AG_SINK);
-   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_MIC_CALL_CAPTURE, 16000, 16000);
-   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_MIC_CALL_TRANSPORT, 16000, 0);
+   /* Private-call encoder is itself the terminal PCM consumer. An
+    * intermediate AUDIO OUT -> transport sink claimed a second executable
+    * stage where there is none. Preserve the externally saved input socket. */
+   rr_audio_graph_add_node(graph, RR_AUDIO_MIC_CALL_CAPTURE, RR_AG_SINK);
+   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_MIC_CALL_CAPTURE, 16000, 0);
    rr_audio_graph_set_health(graph, RR_AUDIO_MIC_CALL_CAPTURE, RR_AG_HEALTHY);
-   rr_audio_graph_set_health(graph, RR_AUDIO_MIC_CALL_TRANSPORT, RR_AG_HEALTHY);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_CAPTURE,
       RR_AUDIO_MIC_CALL_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_CAPTURE,
-      RR_AUDIO_MIC_CALL_PCM_OUTPUT_SOCKET, RR_SIGNAL_PCM, TRUE, 0, FALSE, "AUDIO OUT");
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_TRANSPORT,
-      RR_AUDIO_MIC_CALL_TRANSPORT_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   rr_audio_graph_port_connect(graph, RR_AUDIO_MIC_CALL_CAPTURE,
-      RR_AUDIO_MIC_CALL_PCM_OUTPUT_SOCKET, RR_AUDIO_MIC_CALL_TRANSPORT,
-      RR_AUDIO_MIC_CALL_TRANSPORT_SOCKET, NULL);
    if (g_atomic_int_get(&mic_call_capture_input)) {
       rr_audio_graph_port_register_named(graph, "local.src.dsp0",
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
@@ -7091,19 +7084,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * only while this client's room microphone is active. */
    rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_PTT_SOURCE, RR_AG_SOURCE);
    rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_PTT_SOURCE, RR_AG_HEALTHY);
-   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_PROCESSOR);
-   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_TRANSPORT, RR_AG_SINK);
+   /* The room voice encoder is a terminal PCM input with independent
+    * Boolean PTT and TALKING pins. No pretend PCM-through stage. */
+   rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_SINK);
+   const int room_capture_mode = g_atomic_int_get(&chat_capture_input);
+   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      room_capture_mode == 2 ? 48000 : room_capture_mode == 1 ? 16000 : 0, 0);
    rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_HEALTHY);
-   rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_TRANSPORT, RR_AG_HEALTHY);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
-      RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_SIGNAL_PCM, TRUE, 0, FALSE, "AUDIO OUT");
-   rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_TRANSPORT,
-      RR_AUDIO_CHAT_TRANSPORT_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
-      RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_AUDIO_CHAT_TRANSPORT,
-      RR_AUDIO_CHAT_TRANSPORT_SOCKET, NULL);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_PTT_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "PTT");
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_PTT_SOURCE,
