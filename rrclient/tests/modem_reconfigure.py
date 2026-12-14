@@ -23,6 +23,10 @@ assert "rr_local_modem_request(&request);" in gtk
 assert ".action = RR_LOCAL_MODEM_RECONFIGURE" in gtk
 assert '"modem.configure", native_modem_configure' in script
 assert '"modem.get", native_modem_get' in script
+assert '"modem.get_config", native_modem_get_config' in script
+assert '"modem.get_schema", native_modem_get_schema' in script
+for guard in ("rrs_value_type(argv[1]) != RRS_DICT", 'rrs_value_field(config, "type")', 'rrs_value_field(config, mode_key)', 'rrs_value_field(config, value_key)', "rr_modem_ui_mode_supported", "rr_modem_ui_value_allowed", "!changed_type"):
+    assert guard in script, f"missing named modem configuration guard: {guard}"
 assert "rr_local_modem_get(" in script
 assert "g_mutex_lock(&decoder_lock);" in core
 assert ".action = RR_LOCAL_MODEM_RECONFIGURE" in script
