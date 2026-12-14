@@ -22,6 +22,14 @@ grep -Fq 'rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
 }
 grep -Fq 'rrclient_mic_capture("local.src.dsp0", mono,' "$core"
 grep -Fq 'const char *converter = "local.src.dsp0.resample16";' "$core"
+grep -Fq 'audio_request_mic_rate_binding(bool connected)' "$core"
+grep -Fq 'audio.graph.mic.rate16.connected' "$core"
+grep -Fq 'g_atomic_int_get(&primary_mic_rate_connected)' "$core"
+grep -Fq 'if (!g_atomic_int_get(&primary_mic_rate_connected)) return;' "$core"
+grep -Fq 'if (!no_microphone && native_mic_configured)' "$core"
+grep -Fq 'primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED' "$core"
+grep -Fq 'event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND' "$core"
+
 grep -Fq 'rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);' "$core"
 grep -Fq 'no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :' "$core"
 grep -Fq 'rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate, 16000);' "$core"
