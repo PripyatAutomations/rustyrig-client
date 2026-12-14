@@ -126,6 +126,18 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    guint inputs = 0, outputs = 0;
    gboolean has_pcm_output = FALSE;
    gboolean has_source_mute = FALSE;
+   /* Reserve a dedicated control row before laying out any source inputs.
+    * MUTE used to start at y=55, directly across the subtitle. */
+   for (guint i = 0; i < graph_snapshot->typed_port_count &&
+                     i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
+      const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
+      if (port->node == index && !port->output &&
+          port->signal_type == RR_SIGNAL_BOOL &&
+          !g_ascii_strcasecmp(port->label, "MUTE")) {
+         has_source_mute = TRUE;
+         break;
+      }
+   }
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
@@ -136,9 +148,6 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       guint row = port->output ? outputs++ : inputs++;
       if (port->output && port->signal_type == RR_SIGNAL_PCM)
          has_pcm_output = TRUE;
-      if (!port->output && port->signal_type == RR_SIGNAL_BOOL &&
-          !g_ascii_strcasecmp(port->label, "MUTE"))
-         has_source_mute = TRUE;
       g_snprintf(routing_plugin_labels[index][slot],
                  sizeof(routing_plugin_labels[index][slot]), "P%u", port->socket_id);
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
@@ -149,7 +158,10 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          /* The hit target must be at the same outer edge as the socket.
           * In particular MUTE must not float 9% inside the face. */
          .x = port->output ? RR_GTK_GRAPH_NODE_W : 0.,
-         .y = 55. + row * 26.,
+         /* MUTE-bearing sources reserve the header/subtitle lane.
+          * Spread every input on that side so controls never overlap. */
+         .y = !port->output && has_source_mute ? 84. + row * 38. :
+              55. + row * 26.,
          .show_boolean_state =
             (!strcmp(node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
              (port->socket_id == RR_AUDIO_CHAT_TALKING_SOCKET ||
