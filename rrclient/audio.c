@@ -859,6 +859,7 @@ static char recording_playback_route = 'M';
 #define UI_SOUNDS_HQ_ID "ui.sounds.hq"
 static char decoder_rx_route = 'M';
 static char ui_sounds_route = 'M', ui_sounds_hq_route = 'M';
+static char ui_sounds_tx_route = 'M';
 /* One reusable prepared FIR generates native-clock UI sound PCM once,
  * then fans that converted buffer out to every attached HQ consumer. */
 G_LOCK_DEFINE_STATIC(ui_sounds_hq_src);
@@ -2405,7 +2406,10 @@ bool audio_ui_sounds_push(const int16_t *samples, size_t frames) {
       }
    }
    G_UNLOCK(ui_sounds_hq_src);
-   return low && high;
+   bool tx=true;
+   if (tx_engine && ui_sounds_tx_route!='M')
+      tx=rr_audio_engine_push_pcm(tx_engine,UI_SOUNDS_ID,samples,frames);
+   return low && high && tx;
 }
 
 /* UI-originated bell requests are delivered on the client core context,
@@ -3933,6 +3937,16 @@ static bool audio_is_active_rig_source(const char *id) {
 bool audio_set_rx_stream_route(const char *id, char output) {
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
+   }
+   if (!strcmp(id, "ui.sounds.tx")) {
+      if (!tx_engine) return false;
+      const char value[2]={output,0};
+      if (!rrclient_database_setting_set("audio.graph.ui.sounds.tx.route",value) ||
+          !rr_audio_engine_route(tx_engine,UI_SOUNDS_ID,output))
+         return false;
+      ui_sounds_tx_route=output;
+      event_emit("client.audio.route.changed",NULL,NULL);
+      return true;
    }
    if (!strcmp(id, DECODER_RX_ID) || !strcmp(id, UI_SOUNDS_ID) ||
        !strcmp(id, UI_SOUNDS_HQ_ID)) {
@@ -6834,6 +6848,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_add_channel_link(graph, UI_SOUNDS_ID, "rx.mix", RR_AG_NORMAL,
             ui_sounds_route == 'L' ? RR_AG_CHANNEL_LEFT :
             ui_sounds_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
+      if (ui_sounds_tx_route != 'M')
+         rr_audio_graph_add_channel_link(graph, UI_SOUNDS_ID, "tx.mix", RR_AG_NORMAL,
+            ui_sounds_tx_route == 'L' ? RR_AG_CHANNEL_LEFT :
+            ui_sounds_tx_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
    }
    if (rr_audio_graph_add_node(graph, UI_SOUNDS_HQ_ID, RR_AG_PROCESSOR)) {
       rr_audio_graph_set_pcm_rates(graph, UI_SOUNDS_HQ_ID, 16000, hq_clock);
@@ -8953,6 +8971,17 @@ bool audio_init(void) {
       if (tx_pcm_queue) {
          g_async_queue_unref(tx_pcm_queue);
          tx_pcm_queue = NULL;
+      }
+   }
+   /* UI sounds may be deliberately patched into TX AUDIO, never PTT. */
+   if (tx_engine) {
+      const rr_pcm_stream_format_t ui_tx_format={16000,1,RR_PCM_S16LE};
+      if (rr_audio_engine_add_stream_format(tx_engine,UI_SOUNDS_ID,&ui_tx_format)) {
+         char *saved=rrclient_database_setting_get("audio.graph.ui.sounds.tx.route");
+         ui_sounds_tx_route=saved && strlen(saved)==1 && strchr("LRSM",saved[0]) ?
+            saved[0] : 'M';
+         g_free(saved);
+         rr_audio_engine_route(tx_engine,UI_SOUNDS_ID,ui_sounds_tx_route);
       }
    }
    audio_input_gain_load(hq_engine, HQ_BUS_LEGACY_ID);
