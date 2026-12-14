@@ -5774,6 +5774,8 @@ static void audio_canvas_menu_page(GtkMenuItem *item, gpointer unused) {
    audio_page_edit(NULL, NULL);
 }
 extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
+/* Declared here because the canvas menu precedes the page constructor. */
+static GtkWidget *routing_page_widget;
 static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
@@ -9221,7 +9223,6 @@ typedef struct {
 } routing_mesh_node_t;
 static GPtrArray *routing_mesh_nodes;
 static GHashTable *routing_mesh_request_times;
-static GtkWidget *routing_page_widget;
 static const routing_mesh_node_t *routing_mesh_selected(void) {
    if (!server_entry) {
       return NULL;
