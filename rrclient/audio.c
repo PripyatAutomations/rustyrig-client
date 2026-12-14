@@ -7087,6 +7087,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* The room voice encoder is a terminal PCM input with independent
     * Boolean PTT and TALKING pins. No pretend PCM-through stage. */
    rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_SINK);
+   const int room_capture_mode = g_atomic_int_get(&chat_capture_input);
+   rr_audio_graph_set_pcm_rates(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+      room_capture_mode == 2 ? 48000 : room_capture_mode == 1 ? 16000 : 0, 0);
    rr_audio_graph_set_health(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_HEALTHY);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
       RR_AUDIO_CHAT_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
