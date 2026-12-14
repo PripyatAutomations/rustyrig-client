@@ -41,6 +41,8 @@ jobs:
         run: bash rrclient/tests/test_af_graph_only.sh
       - name: AF Waterfall requires explicit graph AUDIO IN wire
         run: bash rrclient/tests/test_af_explicit_routing.sh
+      - name: Typed patchbay sockets and pre-resampler AF fanout
+        run: bash rrclient/tests/test_typed_graph_and_af_taps.sh
       - name: RF waterfall saved zoom and source-capability regression
         run: bash rrclient/tests/test_rf_zoom_prefs.sh
       - name: Native soundboard PCM regression
