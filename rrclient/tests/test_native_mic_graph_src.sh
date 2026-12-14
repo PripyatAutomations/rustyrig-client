@@ -32,7 +32,7 @@ grep -Fq 'event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND' "$core"
 
 grep -Fq 'rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);' "$core"
 grep -Fq 'no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :' "$core"
-grep -Fq 'rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate, 16000);' "$core"
+grep -Fq 'primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);' "$core"
 grep -Fq 'rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL)' "$core"
 grep -Fq 'rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL)' "$core"
 grep -Fq 'if (need_primary && primary_capture_running && primary_mic_native_capture &&' "$core"
