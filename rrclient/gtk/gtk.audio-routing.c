@@ -1846,6 +1846,7 @@ static void routing_marks_sync_anchors(void) {
       }
    }
 }
+static double routing_pcm_height(const rr_ag_view_node_t *node);
 static void routing_marks_attach(RRMark *mark) {
    if (!graph_snapshot || !mark || mark->kind != RR_MARK_LABEL) {
       return;
@@ -1857,7 +1858,7 @@ static void routing_marks_attach(RRMark *mark) {
          continue;
       }
       double left = routing_node_x(node), top = routing_node_y(node);
-      if (xy[0] < left || xy[0] >= left + RR_GTK_GRAPH_NODE_W || xy[1] < top || xy[1] >= top + RR_GTK_GRAPH_NODE_H) {
+      if (xy[0] < left || xy[0] >= left + RR_GTK_GRAPH_NODE_W || xy[1] < top || xy[1] >= top + routing_pcm_height(node)) {
          continue;
       }
       g_free(mark->anchor_node);
@@ -12788,7 +12789,7 @@ static gboolean routing_compact_place_by_target(routing_compact_control_t *contr
          for (guint j = 0; j < graph_snapshot->node_count; j++) {
             const rr_ag_view_node_t *other = &graph_snapshot->nodes[j];
             if (routing_rect_overlap(x, cy, ROUTING_CONTROL_WIDTH, ROUTING_CONTROL_HEIGHT, routing_node_x(other), routing_node_y(other), RR_GTK_GRAPH_NODE_W,
-                                     RR_GTK_GRAPH_NODE_H)) {
+                                     routing_pcm_height(other))) {
                clear = FALSE;
                break;
             }
@@ -16456,7 +16457,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          }
          const double nx = routing_node_x(node), ny = routing_node_y(node);
 
-         if (gx < nx || gx > nx + RR_GTK_GRAPH_NODE_W || gy < ny || gy > ny + RR_GTK_GRAPH_NODE_H) {
+         if (gx < nx || gx > nx + RR_GTK_GRAPH_NODE_W || gy < ny || gy > ny + routing_pcm_height(node)) {
             continue;
          }
          routing_shared_selection_click(node->id, event->state);
@@ -16887,8 +16888,8 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
                if (routing_position(graph_snapshot->nodes[i].id) == routing_position(other->id)) {
                   continue;
                }
-               if (routing_rect_overlap(graph_group_origin_x[i] + dx, graph_group_origin_y[i] + dy, RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H,
-                                        routing_node_x(other), routing_node_y(other), RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H)) {
+               if (routing_rect_overlap(graph_group_origin_x[i] + dx, graph_group_origin_y[i] + dy, RR_GTK_GRAPH_NODE_W, routing_pcm_height(&graph_snapshot->nodes[i]),
+                                        routing_node_x(other), routing_node_y(other), RR_GTK_GRAPH_NODE_W, routing_pcm_height(other))) {
                   return TRUE;
                }
             }
@@ -17637,7 +17638,7 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
                         continue;
                      }
 
-                     if (hypot(gx - routing_node_x(n) - RR_GTK_GRAPH_NODE_W, gy - routing_node_y(n) - RR_GTK_GRAPH_NODE_H + 16.) <= routing_pin_radius() * 2.) {
+                     if (hypot(gx - routing_node_x(n) - RR_GTK_GRAPH_NODE_W, gy - routing_node_y(n) - routing_pcm_height(n) + 16.) <= routing_pin_radius() * 2.) {
                         g_snprintf(onair_drag_source, sizeof(onair_drag_source), "modem%u.ptt", slot);
                         candidate = onair_drag_source;
                         break;
