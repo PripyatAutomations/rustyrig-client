@@ -2356,7 +2356,7 @@ static void audio_size_canvas(void) {
    }
    for (unsigned i = 0; audio_document && i < audio_document->tone_count; i++) {
       width = MAX(width, audio_document->tones[i].x + RR_GTK_GRAPH_NODE_W + 40.);
-      height = MAX(height, audio_document->tones[i].y + RR_GTK_GRAPH_NODE_H + 40.);
+      height = MAX(height, audio_document->tones[i].y + RR_GTK_GRAPH_COMPACT_H + 40.);
    }
    if (audio_drag_bounded) {
       width = MAX(width, audio_drag_limit_x + RR_GTK_GRAPH_NODE_W + 48.);
@@ -7324,7 +7324,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       double occupied_w = 0., occupied_h = 0.;
       for (guint i = 0; i < v.count; i++) {
          occupied_w = MAX(occupied_w, v.nodes[i].x + RR_GTK_GRAPH_NODE_W);
-         occupied_h = MAX(occupied_h, v.nodes[i].y + RR_GTK_GRAPH_NODE_H);
+         occupied_h = MAX(occupied_h, v.nodes[i].y + rr_gtk_graph_node_height(&v.nodes[i]));
       }
       GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       GtkAdjustment *vscroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
@@ -7791,7 +7791,7 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
          for (guint n = 0; n < count; n++) {
             initial[n] = (rrui_patch_box_t){
                .x=graph->nodes[n].x, .y=graph->nodes[n].y,
-               .w=RR_GTK_GRAPH_NODE_W, .h=RR_GTK_GRAPH_NODE_H,
+               .w=RR_GTK_GRAPH_NODE_W, .h=rr_gtk_graph_node_height(&graph->nodes[n]),
                .selected=audio_selected_nodes[n], .hidden=graph->nodes[n].hidden
             };
          }
@@ -7846,7 +7846,7 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
          for (guint n = 0; n < count; n++) {
             boxes[n] = (rr_gtk_graph_shove_box_t){.x=graph->nodes[n].x,
               .y=graph->nodes[n].y,.w=RR_GTK_GRAPH_NODE_W,
-              .h=RR_GTK_GRAPH_NODE_H,.selected=audio_selected_nodes[n],
+              .h=rr_gtk_graph_node_height(&graph->nodes[n]),.selected=audio_selected_nodes[n],
               .hidden=graph->nodes[n].hidden};
             (void)rrui_patch_group_position(audio_group_controller,n,
                   &boxes[n].x,&boxes[n].y,NULL);
@@ -9624,7 +9624,7 @@ static gboolean control_preview_draw(GtkWidget *widget, cairo_t *cr, gpointer us
                                        .ports = visible,
                                        .port_count = pins};
       max_x = MAX(max_x, x + RR_GTK_GRAPH_NODE_W + 32);
-      max_y = MAX(max_y, y + RR_GTK_GRAPH_NODE_H + 32);
+      max_y = MAX(max_y, y + rr_gtk_graph_node_height(&nodes[i]) + 32);
    }
    guint links = 0;
    for (guint w = 0; w < wire_count; w++) {
