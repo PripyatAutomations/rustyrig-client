@@ -5384,24 +5384,31 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* Source PCM -> chat.capture/AUDIO IN is an executable graph input,
-    * not a hidden microphone callback subscription. Allow reverse drags. */
+   /* Voice-room AUDIO IN is a genuine mono PCM destination. Choose by
+    * the actual source clock/width, not a pair of hard-coded mic IDs.
+    * Both drag directions map to the same stable producer ID. */
    if (graph_drag_channel == 0 &&
-       (graph_drag_mixer ?
-          !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) :
-          (!strcmp(origin_node->id, "local.src.dsp0") ||
-           !strcmp(origin_node->id, "local.src.dsp0.hq")))) {
+       (graph_drag_mixer ? !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) :
+                           rr_audio_graph_pcm_output(origin_node))) {
       gint hit = -1, pin = -1;
       gboolean hit_input = FALSE;
       if (graph_port_at(x, y, &hit, &pin, &hit_input) && pin == 0) {
-         gint peer = hit < 0 ? -hit - 1 : hit;
+         const gint peer = hit < 0 ? -hit - 1 : hit;
          if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
-            const char *other = graph_snapshot->nodes[peer].id;
-            if ((!graph_drag_mixer && hit_input &&
-                 !strcmp(other, RR_AUDIO_CHAT_CONTROL_SOURCE)) ||
-                (graph_drag_mixer && !hit_input &&
-                 (!strcmp(other, "local.src.dsp0") ||
-                  !strcmp(other, "local.src.dsp0.hq")))) {
+            const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
+            const rr_ag_view_node_t *producer = graph_drag_mixer ? other : origin_node;
+            const guint32 rate = producer->downstream_rate_hz ?
+                                  producer->downstream_rate_hz : producer->rate_hz;
+            const gboolean compatible = rr_audio_graph_pcm_output(producer) &&
+                                        producer->channels == 1 &&
+                                        (rate == 16000 || rate == 48000) &&
+                                        !g_str_has_prefix(producer->id, "roomvoice.") &&
+                                        strcmp(producer->id, "chat.mix") &&
+                                        strcmp(producer->id, "hq.mix");
+            if (compatible &&
+                ((!graph_drag_mixer && hit_input &&
+                  !strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) ||
+                 (graph_drag_mixer && !hit_input))) {
                routing_chat_capture_target = graph_drag_mixer ? peer : origin;
                *source_index = routing_chat_capture_target;
                *snap_x = x;
