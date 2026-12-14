@@ -885,9 +885,48 @@ static rrs_value_t *script_gui_value(rrs_vm_t *vm, int argc, const rrs_value_t *
    g_free(key);
    return value ? value : rrs_null();
 }
+/* Scripts request sound by name; core owns decoding and graph publication.
+ * This never plays via GTK, libcanberra, ALSA or a terminal bell. */
+static rrs_value_t *native_ui_sound(rrs_vm_t *vm, int argc,
+                                    const rrs_value_t *const argv[], void *unused) {
+   (void)unused;
+   if (argc != 1 || rrs_value_type(argv[0]) != RRS_STRING) {
+      rrs_vm_raise(vm, "ui.sound(name): expected a sound name");
+      return NULL;
+   }
+   const char *name = rrs_value_string(argv[0]);
+   const size_t len = strlen(name);
+   if (!len || len > 80) {
+      rrs_vm_raise(vm, "ui.sound(name): name must contain 1..80 characters");
+      return NULL;
+   }
+   for (const char *p = name; *p; p++) {
+      if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_' && *p != '.') {
+         rrs_vm_raise(vm, "ui.sound(name): expected a sound identifier, not a path");
+         return NULL;
+      }
+   }
+   if (strchr(name, '.') &&
+       (!g_str_has_prefix(name, "rustyrig-") || !g_str_has_suffix(name, ".wav"))) {
+      rrs_vm_raise(vm, "ui.sound(name): only rustyrig-*.wav filenames are allowed");
+      return NULL;
+   }
+   if (!strcmp(name, "bell")) {
+      event_emit_message(&(rr_event_message_t){
+         .name="client.audio.ui.bell", .sender="script", .payload=NULL, .length=0
+      });
+   } else {
+      event_emit_message(&(rr_event_message_t){
+         .name="client.audio.ui.sound", .sender="script",
+         .payload=name, .length=len+1
+      });
+   }
+   return rrs_boolean(true); /* accepted, not a claim of audible playback */
+}
 static bool register_gui_api(rrs_vm_t *vm) {
    /* ui.* is toolkit-neutral; gui.* is retained as a descriptive alias. */
-   return rrs_vm_register_native(vm, "ui.edit", script_gui_native, GINT_TO_POINTER(RR_GUI_EDIT)) &&
+   return rrs_vm_register_native(vm, "ui.sound", native_ui_sound, NULL) &&
+          rrs_vm_register_native(vm, "ui.edit", script_gui_native, GINT_TO_POINTER(RR_GUI_EDIT)) &&
           rrs_vm_register_native(vm, "ui.panel", script_gui_native, GINT_TO_POINTER(RR_GUI_PANEL)) &&
           rrs_vm_register_native(vm, "ui.utility", script_gui_native, GINT_TO_POINTER(RR_GUI_UTILITY)) &&
           rrs_vm_register_native(vm, "ui.dialog", script_gui_native, GINT_TO_POINTER(RR_GUI_DIALOG)) &&

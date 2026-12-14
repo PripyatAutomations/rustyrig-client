@@ -2416,6 +2416,112 @@ bool audio_ui_sounds_push(const int16_t *samples, size_t frames) {
    return low && high && tx;
 }
 
+/* Sound assets are decoded into the graph's 16 kHz UI source. Nothing
+ * opens a sound card or invokes a desktop notification sound player here. */
+static guint16 ui_wav_u16(const guint8 *p) {
+   return (guint16)p[0] | ((guint16)p[1] << 8);
+}
+static guint32 ui_wav_u32(const guint8 *p) {
+   return (guint32)ui_wav_u16(p) | ((guint32)ui_wav_u16(p + 2) << 16);
+}
+static bool audio_ui_wav_bytes(const guint8 *data, gsize length) {
+   if (length < 44 || memcmp(data, "RIFF", 4) || memcmp(data + 8, "WAVE", 4))
+      return false;
+   unsigned channels = 0, rate = 0, bits = 0;
+   const guint8 *pcm = NULL;
+   gsize pcm_length = 0;
+   for (gsize pos = 12; pos + 8 <= length;) {
+      guint32 size = ui_wav_u32(data + pos + 4);
+      pos += 8;
+      if (size > length - pos) return false;
+      if (!memcmp(data + pos - 8, "fmt ", 4) && size >= 16) {
+         if (ui_wav_u16(data + pos) != 1) return false; /* integer PCM */
+         channels = ui_wav_u16(data + pos + 2);
+         rate = ui_wav_u32(data + pos + 4);
+         bits = ui_wav_u16(data + pos + 14);
+      } else if (!memcmp(data + pos - 8, "data", 4) && !pcm) {
+         pcm = data + pos;
+         pcm_length = size;
+      }
+      pos += size + (size & 1u);
+   }
+   if (!pcm || (channels != 1 && channels != 2) || bits != 16 ||
+       (rate != 16000 && rate != 44100 && rate != 48000) ||
+       !pcm_length || pcm_length > (gsize)rate * channels * 2 * 15)
+      return false;
+   const size_t count = pcm_length / (channels * 2);
+   rr_pcm_resampler_t *src = rate == 16000 ? NULL : rr_pcm_resampler_new(rate, 16000);
+   if (rate != 16000 && !src) return false;
+   bool ok = true;
+   for (size_t base = 0; base < count && ok; base += 320) {
+      const size_t n = MIN((size_t)320, count - base);
+      int16_t stereo[640], converted[2048], mono[1024];
+      for (size_t i = 0; i < n; i++) {
+         const guint8 *p = pcm + (base + i) * channels * 2;
+         stereo[2*i] = (int16_t)ui_wav_u16(p);
+         stereo[2*i+1] = channels == 2 ? (int16_t)ui_wav_u16(p+2) : stereo[2*i];
+      }
+      size_t produced = n;
+      const int16_t *out = stereo;
+      if (src) {
+         if (!rr_pcm_resampler_process(src, stereo, n, converted, 1024, &produced)) {
+            ok = false;
+            break;
+         }
+         out = converted;
+      }
+      for (size_t i = 0; i < produced; i++)
+         mono[i] = (int16_t)(((int32_t)out[2*i] + out[2*i+1]) / 2);
+      if (produced) ok = audio_ui_sounds_push(mono, produced);
+   }
+   rr_pcm_resampler_free(src);
+   return ok;
+}
+static bool audio_ui_named_sound(const char *name) {
+   if (!name || !*name || strlen(name) > 80) return false;
+   /* Names, never paths: prevent scripts from using ui.sound as an arbitrary
+    * local-file decoder. rustyrig-* assets may explicitly include .wav. */
+   for (const char *p = name; *p; p++)
+      if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_' && *p != '.')
+         return false;
+   const bool suffix = g_str_has_suffix(name, ".wav");
+   if (strchr(name, '.') && !suffix) return false;
+   if (suffix && !g_str_has_prefix(name, "rustyrig-")) return false;
+   char *filename = suffix ? g_strdup(name) : g_strconcat(name, ".wav", NULL);
+   const char *user = g_get_user_data_dir();
+   const char *const *system = g_get_system_data_dirs();
+   bool ok = false;
+   for (unsigned i = 0; !ok; i++) {
+      const char *root = i == 0 ? user : system[i-1];
+      if (!root) break;
+      const char *layouts[][3] = {
+         {"sounds", "rustyrig", NULL},
+         {"sounds", "freedesktop", "stereo"},
+         {"sounds", "default", "stereo"}
+      };
+      for (unsigned j = 0; j < G_N_ELEMENTS(layouts) && !ok; j++) {
+         char *path = layouts[j][2] ?
+            g_build_filename(root, layouts[j][0], layouts[j][1], layouts[j][2], filename, NULL) :
+            g_build_filename(root, layouts[j][0], layouts[j][1], filename, NULL);
+         gchar *bytes = NULL;
+         gsize length = 0;
+         if (g_file_get_contents(path, &bytes, &length, NULL) && length <= 2 * 1024 * 1024)
+            ok = audio_ui_wav_bytes((const guint8 *)bytes, length);
+         g_free(bytes);
+         g_free(path);
+      }
+   }
+   g_free(filename);
+   return ok;
+}
+static void audio_ui_named_event(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length < 2 || message->length > 81 ||
+       !memchr(message->payload, 0, message->length)) return;
+   const char *name = message->payload;
+   if (!audio_ui_named_sound(name))
+      Log(LOG_DEBUG, "audio.ui", "UI sound unavailable or disconnected: %s", name);
+}
 /* UI-originated bell requests are delivered on the client core context,
  * never straight from GTK and never via the terminal/desktop beep API. */
 static void audio_ui_bell_event(const rr_event_message_t *message, void *unused) {
@@ -8794,6 +8900,7 @@ bool audio_init(void) {
    audio_mic_call_capture_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_PTT_BIND, audio_chat_ptt_bind_core, NULL, "core");
    event_on_message_domain_token("client.audio.ui.bell", audio_ui_bell_event, NULL, "core");
+   event_on_message_domain_token("client.audio.ui.sound", audio_ui_named_event, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");
