@@ -105,6 +105,8 @@ static gboolean connection_button_refresh(gpointer unused) {
 
 GtkWidget *rr_connect_button_new(void) {
    GtkWidget *button = gtk_button_new_with_label("Offline");
+   /* Compact toolbar height without removing the connection count or picker. */
+   gtk_style_context_add_class(gtk_widget_get_style_context(button), "rr-connection-button");
    gtk_widget_set_tooltip_text(button, "Open Server Picker to manage connections");
    GtkWidget *label = gtk_bin_get_child(GTK_BIN(button));
 
