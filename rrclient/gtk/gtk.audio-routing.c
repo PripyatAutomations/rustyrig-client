@@ -6262,6 +6262,12 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
    routing_rackbay_apply(choice==1,TRUE);
    if (routing_view_stack)
       gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
+   /* Restore the patchbay zoom indication when leaving Schematic. */
+   if (GTK_IS_RANGE(routing_zoom_slider)) {
+      routing_zoom_sync=TRUE;
+      gtk_range_set_value(GTK_RANGE(routing_zoom_slider),graph_wheel_zoom);
+      routing_zoom_sync=FALSE;
+   }
    routing_history_refresh();
 }
 static void routing_schematic_open(GtkButton *button,gpointer user) {
