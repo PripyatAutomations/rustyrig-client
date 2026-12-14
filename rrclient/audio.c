@@ -7702,24 +7702,28 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             continue;
          }
 
-         if (!strcmp(node->id, "legacy.speaker")) {
-            node->read_only = true;
-            g_strlcpy(node->rig, "Legacy decoded PCM", sizeof(node->rig));
-            rr_audio_stream_status_t legacy = {0};
-
-            if (rr_audio_engine_stream_status(rx_engine, node->id, &legacy)) {
-               node->rate_hz = legacy.source.sample_rate_hz;
-               node->channels = legacy.source.channels;
-               node->sample_format = legacy.source.format;
-               node->queued_ms = legacy.mixer_rate_hz ? (guint32)(legacy.queued_frames * 1000u / legacy.mixer_rate_hz) : 0;
-               node->dropped_frames = legacy.dropped_frames;
-               node->starvation_events = legacy.starvation_events;
+         if (!strcmp(node->id, DECODER_RX_ID) || !strcmp(node->id, UI_SOUNDS_ID) ||
+             !strcmp(node->id, UI_SOUNDS_HQ_ID)) {
+            const bool hq=!strcmp(node->id,UI_SOUNDS_HQ_ID);
+            rr_audio_engine_t *owner=hq ? hq_engine : rx_engine;
+            rr_audio_stream_status_t status={0};
+            node->pcm_output = !hq;
+            node->read_only = false;
+            node->channels = !strcmp(node->id,UI_SOUNDS_ID) ? 1 : 2;
+            node->sample_format = RR_PCM_S16LE;
+            g_strlcpy(node->rig,!strcmp(node->id,DECODER_RX_ID) ?
+               "Active RX decoder PCM" : hq ?
+               "UI sounds 16k -> HQ SRC" : "UI sounds (16 kHz)",sizeof(node->rig));
+            if (owner && rr_audio_engine_stream_status(owner,node->id,&status)) {
+               node->rate_hz=status.source.sample_rate_hz;
+               node->downstream_rate_hz=status.mixer_rate_hz;
+               node->channels=status.source.channels;
+               node->resampling=status.resampling;
+               node->queued_ms=status.mixer_rate_hz ?
+                  (guint32)(status.queued_frames*1000u/status.mixer_rate_hz) : 0;
+               node->dropped_frames=status.dropped_frames;
+               node->starvation_events=status.starvation_events;
             }
-
-            for (unsigned ch = 0; ch < 2; ch++) {
-               node->input_gain_db[ch] = rr_audio_engine_input_gain_get(rx_engine, node->id, ch);
-            }
-
             continue;
          }
 
@@ -8898,15 +8902,24 @@ bool audio_init(void) {
    }
    audio_input_gain_load(hq_engine, HQ_BUS_LEGACY_ID);
    rr_audio_engine_set_pre_gain_tap(rx_engine, rx_analysis_output, NULL);
-   /* Older decoder and PCM-hub paths still supply 16 kHz stereo frames. Keep their speaker feed registered with the low-rate bus. */
-   const rr_pcm_stream_format_t legacy_speaker = {16000, 2, RR_PCM_S16LE};
-   rr_audio_engine_add_stream_format(rx_engine, "legacy.speaker", &legacy_speaker);
-   char *saved_legacy_route=rrclient_database_setting_get("audio.graph.legacy.speaker.route");
-   legacy_speaker_route=saved_legacy_route && strlen(saved_legacy_route)==1 &&
-      strchr("LRSM",saved_legacy_route[0]) ? saved_legacy_route[0] : 'M';
-   g_free(saved_legacy_route);
-   rr_audio_engine_route(rx_engine,"legacy.speaker",legacy_speaker_route);
-   audio_input_gain_load(rx_engine, "legacy.speaker");
+   /* Every PCM producer is named; beta builds do not restore the
+    * retired legacy.speaker compatibility route. */
+   const rr_pcm_stream_format_t decoder_format={16000,2,RR_PCM_S16LE};
+   const rr_pcm_stream_format_t ui_format={16000,1,RR_PCM_S16LE};
+   rr_audio_engine_add_stream_format(rx_engine,DECODER_RX_ID,&decoder_format);
+   rr_audio_engine_add_stream_format(rx_engine,UI_SOUNDS_ID,&ui_format);
+   rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&ui_format);
+   const char *sources[]={DECODER_RX_ID,UI_SOUNDS_ID,UI_SOUNDS_HQ_ID};
+   char *routes[]={&decoder_rx_route,&ui_sounds_route,&ui_sounds_hq_route};
+   for (unsigned i=0;i<G_N_ELEMENTS(sources);i++) {
+      char *key=g_strdup_printf("audio.graph.%s.route",sources[i]);
+      char *value=rrclient_database_setting_get(key);
+      *routes[i]=value && strlen(value)==1 && strchr("LRSM",value[0]) ?
+         value[0] : 'M';
+      rr_audio_engine_route(i==2 ? hq_engine : rx_engine,sources[i],*routes[i]);
+      g_free(value);
+      g_free(key);
+   }
    /* Create the permanent recording playback source before the graph's first snapshot; preserve user L/R routing across repeated Play actions. */
    rr_audio_engine_add_stream(rx_engine, RECORDING_PLAYBACK_L);
    rr_audio_engine_add_stream(rx_engine, RECORDING_PLAYBACK_R);
