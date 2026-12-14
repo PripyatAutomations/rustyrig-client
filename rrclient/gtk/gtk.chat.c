@@ -4380,6 +4380,7 @@ bool chat_init(void) {
 
       if (status_clock) {
          gtk_widget_set_valign(status_clock, GTK_ALIGN_CENTER);
+         gtk_widget_set_margin_top(status_clock, 0);
          gtk_box_pack_start(GTK_BOX(toolbar_right), status_clock, FALSE, FALSE, 0);
       }
 
