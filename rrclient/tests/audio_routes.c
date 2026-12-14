@@ -364,6 +364,27 @@ int main(void) {
    assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
    assert(!status.queued_frames);
 
+   /* TX is an optional separate 16k cable, not the RX source's route
+    * and never a request for rig PTT authority. */
+   tx_engine=rr_audio_engine_new(NULL,NULL);
+   assert(tx_engine);
+   assert(rr_audio_engine_add_stream_format(tx_engine,UI_SOUNDS_ID,&ui_fmt));
+   assert(rr_audio_engine_route(tx_engine,UI_SOUNDS_ID,'M'));
+   assert(audio_ui_sounds_push(notification,320));
+   assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
+   assert(status.route=='M' && !status.queued_frames);
+   assert(audio_set_rx_stream_route("ui.sounds.tx",'L'));
+   assert(audio_ui_sounds_push(notification,320));
+   assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
+   assert(status.route=='L' && status.queued_frames>0);
+   assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
+   assert(status.route=='M' && !status.queued_frames);
+   assert(audio_set_rx_stream_route("ui.sounds.tx",'M'));
+   assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
+   assert(!status.queued_frames);
+   rr_audio_engine_free(tx_engine);
+   tx_engine=NULL;
+
    assert(audio_set_rx_stream_route(DECODER_RX_ID,'S'));
    client_rx_pcm(NULL,notification,sizeof(notification),NULL);
    assert(rr_audio_engine_stream_status(rx_engine,DECODER_RX_ID,&status));
