@@ -5101,6 +5101,11 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
     * listening destination is the explicit hq.mix graph output. */
    if (g_str_has_prefix(source->id, "roomvoice."))
       return !strcmp(mix, "chat.mix");
+   /* The legacy radio decoder publishes 16k stereo even while its
+    * codec is idle. Keep its saved connection editable at rx.mix.
+    * Voice-room chat remains a separate 48k receive bus. */
+   if (!strcmp(source->id, "decoder.rx"))
+      return !strcmp(mix, "rx.mix");
    if (!strcmp(source->id, "chat.mix"))
       return !strcmp(mix, "hq.mix");
    /* UI sounds are a mono 16k source. The separate visible SRC output,
