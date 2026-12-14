@@ -784,6 +784,7 @@ static gboolean routing_auto_plumb(void);
 extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
 extern void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *canvas);
 static GtkWidget *routing_focus_page;
+static GtkWidget *routing_focus_toolbar;
 static void routing_context_append_actions(GtkWidget *menu, const char *target);
 static gboolean routing_disconnect_link(guint index, gint channel);
 static void routing_refresh_menu(GtkMenuItem *item, gpointer unused);
@@ -18790,6 +18791,7 @@ void gtk_audio_graph_present(void) {
       /* Drawing tools now live under Add > Annotations, preserving canvas height. */
       /* Keep the preset row and graph actions in one edge-revealed unit. */
       GtkWidget *focus_toolbar=gtk_box_new(GTK_ORIENTATION_VERTICAL,1);
+      routing_focus_toolbar=focus_toolbar;
       gtk_box_pack_start(GTK_BOX(focus_toolbar),profiles,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(focus_toolbar),tools,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(routing_page),focus_toolbar,FALSE,FALSE,0);
@@ -18863,7 +18865,7 @@ void gtk_audio_graph_present(void) {
                              G_CALLBACK(patchbay_subpage_changed), NULL);
    }
    gtk_widget_show_all(graph_page);
-   rr_gtk_routing_focus_attach(routing_focus_page,focus_toolbar,graph_canvas);
+   rr_gtk_routing_focus_attach(routing_focus_page,routing_focus_toolbar,graph_canvas);
    GtkWidget *server_focus_page=gtk_notebook_get_nth_page(GTK_NOTEBOOK(audio_tabs),1);
    if (GTK_IS_WIDGET(server_focus_page)) {
       GtkWidget *server_toolbar=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-toolbar");
@@ -19291,6 +19293,7 @@ void gtk_audio_routing_shutdown(void) {
       }
       graph_page = NULL;
       routing_focus_page = NULL;
+      routing_focus_toolbar = NULL;
       graph_canvas = NULL;
       audio_tabs = pipeline_editor_widget = NULL;
       g_clear_pointer(&graph_focus_id, g_free);
