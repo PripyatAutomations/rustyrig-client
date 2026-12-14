@@ -5031,6 +5031,12 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
       return !strcmp(mix, "chat.mix");
    if (!strcmp(source->id, "chat.mix"))
       return !strcmp(mix, "hq.mix");
+   /* UI sounds are a mono 16k source. The separate visible SRC output,
+    * never the raw port, may feed the native-rate listening bus. */
+   if (!strcmp(source->id, "ui.sounds"))
+      return !strcmp(mix, "rx.mix");
+   if (!strcmp(source->id, "ui.sounds.hq"))
+      return !strcmp(mix, "hq.mix");
    /* Independent mixers accept native PCM from any registered output.
     * Utility processors publish the same PCM streams as local receivers. */
    if (g_str_has_prefix(mix, "mix.sink.client.")) {
