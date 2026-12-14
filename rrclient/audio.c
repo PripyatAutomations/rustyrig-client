@@ -919,9 +919,9 @@ static void rx_analysis_output(const int16_t *pcm, size_t frames, void *user) {
 static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
    (void)user;
 
-   if (frames && rx_pcm_audible(pcm, frames * 2)) {
+   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) &&
+       rx_pcm_audible(pcm, frames * 2))
       g_atomic_int_inc(&rx_bridge_pcm_blocks);
-   }
 
    /* The prepared graph connection is authoritative. This callback only
     * delivers samples across a connected boundary; it cannot create one. */
@@ -4062,8 +4062,12 @@ bool audio_set_rx_stream_route(const char *id, char output) {
          return false;
       const bool connected = output == 'S';
       if (!rrclient_database_setting_set(RX16_HQ_EDGE_KEY,
-                                         connected ? "true" : "false"))
+                                         connected ? "true" : "false")) {
+         /* Persistence failure must not change the executable graph. */
+         (void)rr_audio_engine_route(hq_engine, HQ_BUS_LEGACY_ID,
+                                    g_atomic_int_get(&rx16_hq_edge_connected) ? 'S' : 'M');
          return false;
+      }
       g_atomic_int_set(&rx16_hq_edge_connected, connected);
       if (!connected) rr_audio_engine_reset_stream(hq_engine, HQ_BUS_LEGACY_ID);
       event_emit("client.audio.route.changed", NULL, NULL);
