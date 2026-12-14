@@ -5775,6 +5775,7 @@ static void audio_canvas_menu_page(GtkMenuItem *item, gpointer unused) {
    audio_page_edit(NULL, NULL);
 }
 extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
+extern GtkWidget *rr_gtk_routing_focus_zoom_button(GtkWidget *page);
 /* Declared here because the canvas menu precedes the page constructor. */
 static GtkWidget *routing_page_widget;
 static void audio_canvas_view_menu(GtkWidget *menu) {
