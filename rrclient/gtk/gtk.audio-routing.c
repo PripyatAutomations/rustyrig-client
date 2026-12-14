@@ -124,6 +124,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       if (&graph_snapshot->nodes[i] == node) { index = i; break; }
    if (index == graph_snapshot->node_count) return NULL;
    guint inputs = 0, outputs = 0;
+   gboolean has_pcm_output = FALSE;
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
@@ -132,6 +133,8 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       if (*count >= ROUTING_PLUGIN_PORTS_PER_NODE) break;
       guint slot = (*count)++;
       guint row = port->output ? outputs++ : inputs++;
+      if (port->output && port->signal_type == RR_SIGNAL_PCM)
+         has_pcm_output = TRUE;
       g_snprintf(routing_plugin_labels[index][slot],
                  sizeof(routing_plugin_labels[index][slot]), "P%u", port->socket_id);
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
@@ -139,7 +142,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
          .socket_id = port->socket_id,
-         .x = RR_GTK_GRAPH_NODE_W * (port->output ? .91 : .09),
+         /* The hit target must be at the same outer edge as the socket.
+          * In particular MUTE must not float 9% inside the face. */
+         .x = port->output ? RR_GTK_GRAPH_NODE_W : 0.,
          .y = 55. + row * 26.,
          .show_boolean_state =
             (!strcmp(node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
@@ -153,6 +158,26 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
             rrclient_roomvoice_ptt_requested() &&
             audio_chat_room_ptt_connected()
       };
+   }
+   /* SOURCE blocks often declare only their Boolean MUTE input. The
+    * typed renderer then suppresses the default PCM jack, leaving an
+    * apparently pinless source with gain controls. Reintroduce the real
+    * PCM outputs in that same typed catalog, with shared paint/hit-test
+    * geometry. No invented channels: mono stays mono, stereo is L/R. */
+   if (*count && node->type == RR_AG_SOURCE &&
+       rr_audio_graph_pcm_output(node) && !has_pcm_output) {
+      const guint channels = node->channels == 2 ? 2u : 1u;
+      for (guint ch = 0; ch < channels && *count < ROUTING_PLUGIN_PORTS_PER_NODE; ch++) {
+         const guint slot = (*count)++;
+         routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
+            .name = channels == 1 ? "AUDIO OUT" : ch ? "R OUT" : "L OUT",
+            .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+            .output = TRUE,
+            .x = RR_GTK_GRAPH_NODE_W,
+            .y = channels == 1 ? RR_GTK_GRAPH_PIN_MONO_Y :
+                 ch ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y
+         };
+      }
    }
    return *count ? routing_plugin_ports[index] : NULL;
 }
@@ -6550,7 +6575,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
-                               .detail = graph_missing_since[i] ? "Offline — saved routing retained"
+                               .detail = graph_missing_since[i] ? "Deleted — saved routing retained"
                                          : n->health == RR_AG_STOPPED ? "Inactive — saved routing retained"
                                          : n->health == RR_AG_STARTING ? "Opening audio device"
                                          : n->health == RR_AG_FAILED ? "Audio device failed"
@@ -6560,6 +6585,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                 * both missing and stopped sources; keep the
                                 * runtime LED to distinguish stopped from absent. */
                                .stale = graph_missing_since[i] != 0 || n->health == RR_AG_STOPPED,
+                               .deleted = graph_missing_since[i] != 0,
                                .runtime_led = graph_missing_since[i] != 0 || n->health == RR_AG_FAILED ? 3
                                             : n->health == RR_AG_STARTING ? 2
                                             : n->health == RR_AG_STOPPED ? 4 : 1,
