@@ -859,6 +859,10 @@ static char recording_playback_route = 'M';
 #define UI_SOUNDS_HQ_ID "ui.sounds.hq"
 static char decoder_rx_route = 'M';
 static char ui_sounds_route = 'M', ui_sounds_hq_route = 'M';
+/* One reusable prepared FIR generates native-clock UI sound PCM once,
+ * then fans that converted buffer out to every attached HQ consumer. */
+G_LOCK_DEFINE_STATIC(ui_sounds_hq_src);
+static rr_pcm_resampler_t *ui_sounds_hq_src;
 static char recording_playback_hq_route = 'S';
 #define RECORDING_PLAYBACK_ID "recording.playback"
 #define RECORDING_PLAYBACK_HQ "recording.playback.hq"
@@ -2369,14 +2373,38 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 
-/* UI sound PCM is 16 kHz mono; the HQ stream converts at its mixer input.
- * Neither receiver starts with an implicit connection. */
+/* UI PCM has one 16 kHz source. Its visible HQ resampler produces
+ * one native-clock mono stream for the mixer AND any other graph subscribers;
+ * no second FIR is hidden inside the HQ mixing engine. */
 bool audio_ui_sounds_push(const int16_t *samples, size_t frames) {
    if (!samples || !frames || !rx_engine) return false;
    bool low=audio_local_rx_push_pcm(UI_SOUNDS_ID,samples,frames);
    bool high=true;
-   if (hq_engine && ui_sounds_hq_route!='M')
-      high=rr_audio_engine_push_pcm(hq_engine,UI_SOUNDS_HQ_ID,samples,frames);
+   G_LOCK(ui_sounds_hq_src);
+   if (ui_sounds_hq_src && hq_engine) {
+      const rr_pcm_stream_format_t fmt={audio_hq_rate_hz(),1,RR_PCM_S16LE};
+      for (size_t offset=0;offset<frames;offset+=320) {
+         const size_t n=MIN(frames-offset,(size_t)320);
+         int16_t input[640],converted[2048],mono[1024];
+         for (size_t i=0;i<n;i++)
+            input[i*2]=input[i*2+1]=samples[offset+i];
+         size_t output=0;
+         if (!rr_pcm_resampler_process(ui_sounds_hq_src,input,n,
+                                       converted,1024,&output)) {
+            high=false;
+            break;
+         }
+         for (size_t i=0;i<output;i++)
+            mono[i]=converted[i*2];
+         if (output) {
+            audio_pcm_publish_subscribers(UI_SOUNDS_HQ_ID,mono,output,&fmt);
+            if (ui_sounds_hq_route!='M' &&
+                !rr_audio_engine_push_pcm(hq_engine,UI_SOUNDS_HQ_ID,mono,output))
+               high=false;
+         }
+      }
+   }
+   G_UNLOCK(ui_sounds_hq_src);
    return low && high;
 }
 
@@ -7707,7 +7735,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             const bool hq=!strcmp(node->id,UI_SOUNDS_HQ_ID);
             rr_audio_engine_t *owner=hq ? hq_engine : rx_engine;
             rr_audio_stream_status_t status={0};
-            node->pcm_output = !hq;
+            node->pcm_output = true;
             node->read_only = false;
             node->channels = !strcmp(node->id,UI_SOUNDS_ID) ? 1 : 2;
             node->sample_format = RR_PCM_S16LE;
@@ -8908,7 +8936,12 @@ bool audio_init(void) {
    const rr_pcm_stream_format_t ui_format={16000,1,RR_PCM_S16LE};
    rr_audio_engine_add_stream_format(rx_engine,DECODER_RX_ID,&decoder_format);
    rr_audio_engine_add_stream_format(rx_engine,UI_SOUNDS_ID,&ui_format);
-   rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&ui_format);
+   G_LOCK(ui_sounds_hq_src);
+   rr_pcm_resampler_free(ui_sounds_hq_src);
+   ui_sounds_hq_src=rr_pcm_resampler_new(16000,active_hq_output_rate);
+   G_UNLOCK(ui_sounds_hq_src);
+   const rr_pcm_stream_format_t ui_hq_format={active_hq_output_rate,1,RR_PCM_S16LE};
+   rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&ui_hq_format);
    const char *sources[]={DECODER_RX_ID,UI_SOUNDS_ID,UI_SOUNDS_HQ_ID};
    char *routes[]={&decoder_rx_route,&ui_sounds_route,&ui_sounds_hq_route};
    for (unsigned i=0;i<G_N_ELEMENTS(sources);i++) {
@@ -9265,6 +9298,10 @@ void ws_audio_shutdown(void) {
       rx_engine = NULL;
    }
 
+   G_LOCK(ui_sounds_hq_src);
+   rr_pcm_resampler_free(ui_sounds_hq_src);
+   ui_sounds_hq_src=NULL;
+   G_UNLOCK(ui_sounds_hq_src);
    if (hq_engine) {
       rr_audio_engine_free(hq_engine);
       hq_engine = NULL;
