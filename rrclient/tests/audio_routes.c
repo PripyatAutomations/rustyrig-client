@@ -371,27 +371,33 @@ int main(void) {
    assert(audio_set_rx_stream_route(DECODER_RX_ID,'M'));
    assert(!rr_audio_engine_stream_status(rx_engine,"legacy.speaker",&status));
 
-   hq_engine=rr_audio_engine_new_rate(48000,NULL,NULL);
-   assert(hq_engine);
-   const rr_pcm_stream_format_t hq_fmt={48000,1,RR_PCM_S16LE};
-   assert(rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&hq_fmt));
-   G_LOCK(ui_sounds_hq_src);
-   ui_sounds_hq_src=rr_pcm_resampler_new(16000,48000);
-   G_UNLOCK(ui_sounds_hq_src);
-   assert(ui_sounds_hq_src);
-   assert(rr_audio_engine_route(hq_engine,UI_SOUNDS_HQ_ID,'M'));
-   assert(audio_set_rx_stream_route(UI_SOUNDS_HQ_ID,'S'));
-   assert(audio_ui_sounds_push(notification,320));
-   assert(rr_audio_engine_stream_status(hq_engine,UI_SOUNDS_HQ_ID,&status));
-   assert(status.source.sample_rate_hz==48000 && status.queued_frames>0);
-   assert(!status.resampling); /* exactly one explicit FIR, not two */
-   assert(audio_set_rx_stream_route(UI_SOUNDS_HQ_ID,'M'));
-   G_LOCK(ui_sounds_hq_src);
-   rr_pcm_resampler_free(ui_sounds_hq_src);
-   ui_sounds_hq_src=NULL;
-   G_UNLOCK(ui_sounds_hq_src);
-   rr_audio_engine_free(hq_engine);
-   hq_engine=NULL;
+   /* The explicit UI SRC can target either supported HQ clock. Its
+    * native-rate output must never pay a second mixer FIR conversion. */
+   const unsigned hq_rates[]={44100,48000};
+   for (unsigned i=0;i<G_N_ELEMENTS(hq_rates);i++) {
+      const unsigned rate=hq_rates[i];
+      hq_engine=rr_audio_engine_new_rate(rate,NULL,NULL);
+      assert(hq_engine);
+      const rr_pcm_stream_format_t hq_fmt={rate,1,RR_PCM_S16LE};
+      assert(rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&hq_fmt));
+      G_LOCK(ui_sounds_hq_src);
+      ui_sounds_hq_src=rr_pcm_resampler_new(16000,rate);
+      G_UNLOCK(ui_sounds_hq_src);
+      assert(ui_sounds_hq_src);
+      assert(rr_audio_engine_route(hq_engine,UI_SOUNDS_HQ_ID,'M'));
+      assert(audio_set_rx_stream_route(UI_SOUNDS_HQ_ID,'S'));
+      assert(audio_ui_sounds_push(notification,320));
+      assert(rr_audio_engine_stream_status(hq_engine,UI_SOUNDS_HQ_ID,&status));
+      assert(status.source.sample_rate_hz==rate && status.queued_frames>0);
+      assert(!status.resampling);
+      assert(audio_set_rx_stream_route(UI_SOUNDS_HQ_ID,'M'));
+      G_LOCK(ui_sounds_hq_src);
+      rr_pcm_resampler_free(ui_sounds_hq_src);
+      ui_sounds_hq_src=NULL;
+      G_UNLOCK(ui_sounds_hq_src);
+      rr_audio_engine_free(hq_engine);
+      hq_engine=NULL;
+   }
    rr_audio_engine_free(rx_engine);
    rx_engine = NULL;
    puts("PASS: named decoded PCM uses executable mixer queues; unpatch flushes without decoder restart");
