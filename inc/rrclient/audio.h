@@ -163,6 +163,8 @@ bool audio_graph_auto_plumb(void);
 /* Current physical HQ playback clock; 0 if the HQ mixer is unavailable. */
 unsigned audio_hq_rate_hz(void);
 bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *format);
+/* UI notification PCM: mono S16LE at 16 kHz. Sends only to wired graph consumers. */
+bool audio_ui_sounds_push(const int16_t *samples, size_t frames);
 bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t frames);
 bool audio_local_rx_push(const char *id, const int16_t *pcm, size_t frames);
 bool audio_local_rx_status(const char *id, rr_audio_stream_status_t *status);
