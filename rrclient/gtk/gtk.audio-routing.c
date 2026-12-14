@@ -13293,28 +13293,22 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
          }
          continue;
       }
-      if (graph_snapshot->nodes[i].type != RR_AG_SOURCE &&
-          strcmp(graph_snapshot->nodes[i].id,"hq.mix")) {
-         continue;
-      }
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-
+      /* All real PCM emitters support output-first drags; read_only is
+       * a control permission, not an indication of a missing jack. */
+      if (n->type != RR_AG_SOURCE &&
+          !(n->type == RR_AG_MIXER && rr_audio_graph_pcm_output(n)) &&
+          !(n->type == RR_AG_PROCESSOR && rr_audio_graph_pcm_output(n)))
+         continue;
       double px = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
       double py = routing_node_y(n);
-
-      if (graph_snapshot->nodes[i].read_only && strcmp(n->id, "src.client.dsp0") &&
-           !graph_missing_since[i]) {
-         continue;
-      }
-
       gint closest = -1;
       double best = radius;
-
-      gboolean hardware_mono = (g_str_has_prefix(n->id, "src.client.") || g_str_has_prefix(n->id, "soundboard.")) && n->channels == 1;
-      for (gint ch = 0; ch < (hardware_mono ? 1 : 2); ch++) {
-         double port_y = hardware_mono ? RR_GTK_GRAPH_PIN_MONO_Y : (ch ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y);
+      const gboolean mono = n->channels == 1;
+      for (gint ch = 0; ch < (mono ? 1 : 2); ch++) {
+         double port_y = mono ? RR_GTK_GRAPH_PIN_MONO_Y :
+                           (ch ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y);
          double distance = hypot(x - px, y - py - port_y);
-
          if (distance <= best) {
             best = distance;
             closest = ch;
@@ -17258,6 +17252,8 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
    if (input && n->type == RR_AG_SOURCE) {
       return 0;
    }
+   if (n->channels == 1 && ordinal != 0)
+      return 0;
    return RR_SIGNAL_PCM;
 }
 static gboolean routing_trunk_resolve_channel(const char *trunk, const char *pin) {
