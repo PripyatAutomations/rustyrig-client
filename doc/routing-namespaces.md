@@ -28,10 +28,14 @@ character set per component: `[a-z][a-z0-9_-]*`. No special characters,
 whitespace, raw URLs, device labels, or UUIDs embedded in routable block names.
 User-visible labels and descriptions may contain arbitrary text.
 
-Allocate stable, non-recycled instance numbers per owner and family. IDs must
-not change due to device reorder, runtime reconnection, backend reload, page
-moves, or changes to labels. Persist a separate immutable UUID/object key where
-necessary to resolve renames, but do not show UUID/hash gibberish as the name.
+Allocate stable instance numbers per owner and resource family. Audio device
+instances use sequential `dsp0`, `dsp1`, etc.: choose the lowest currently
+unreserved index when adding a device, and reuse a freed index only after
+that device **and every saved graph/preset reference** have been explicitly
+removed. Never renumber another live device on removal, reconnect, backend
+reload, page move, or UI reorder. Persist a separate immutable object key and
+backend device binding; an old `dsp1` cable must never attach to newly added
+hardware just because index 1 became available.
 
 ## Candidate block families
 
@@ -42,7 +46,9 @@ performing bulk runtime renames.
 | --- | --- |
 | Client primary mixer (HQ) | `local.audio.mix.hq` |
 | Client voice mixer (16 kHz) | `local.audio.mix.rx16` |
-| Client logical device | `local.audio.dsp1` |
+| Client TX mixer (16 kHz) | `local.audio.mix.tx16` |
+| Client encoded TX transport | `local.transport.tx` |
+| Client logical device | `local.audio.dsp0`, `local.audio.dsp1` |
 | Client DSP1 mixer | `local.audio.dsp1.mix` |
 | Client oscillator | `local.audio.osc0` |
 | Client gate | `local.audio.gate0` |
@@ -69,6 +75,15 @@ performing bulk runtime renames.
 capture/playback typed pins where supported. Its Pulse/PipeWire or ALSA
 selector is a property, not part of its graph name. A DSP1 mixer is its own
 block only when the mixer is separately routable.
+
+The device's microphone capture PCM pin is `output.mic` (produces graph
+samples), although the physical microphone is an input. Its speaker PCM pin
+is `input.speaker` (consumes graph samples), although the physical output
+is a speaker. ALSA, Pulse, WASAPI and CoreAudio use the same graph pin schema;
+only the device backend selector/property differs. For example,
+`local.audio.dsp0/output.mic` connects to
+`local.audio.mix.tx16/input.left`. These are *canonical targets*; changing
+runtime IDs requires coordinated graph, script, persistence and editor updates.
 
 The host-exported virtual card names `rrclient-dspN` and `rrserver-dspN`
 are **OS/audio-backend names**, not graph object IDs. They can coexist with
