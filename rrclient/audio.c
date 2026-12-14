@@ -6818,7 +6818,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    if (rr_audio_graph_add_node(graph, UI_SOUNDS_HQ_ID, RR_AG_PROCESSOR)) {
       rr_audio_graph_set_pcm_rates(graph, UI_SOUNDS_HQ_ID, 16000, hq_clock);
-      rr_audio_graph_set_health(graph, UI_SOUNDS_HQ_ID, hq_engine ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      G_LOCK(ui_sounds_hq_src);
+      bool ui_hq_ready=ui_sounds_hq_src!=NULL;
+      G_UNLOCK(ui_sounds_hq_src);
+      rr_audio_graph_set_health(graph, UI_SOUNDS_HQ_ID,
+                                hq_engine && ui_hq_ready ? RR_AG_HEALTHY : RR_AG_STOPPED);
       rr_audio_graph_set_route(graph, UI_SOUNDS_HQ_ID, ui_sounds_hq_route);
       if (ui_sounds_hq_route != 'M') {
          rr_audio_graph_add_link(graph, UI_SOUNDS_ID, UI_SOUNDS_HQ_ID, RR_AG_NORMAL);
@@ -7743,10 +7747,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                "Active RX decoder PCM" : hq ?
                "UI sounds 16k -> HQ SRC" : "UI sounds (16 kHz)",sizeof(node->rig));
             if (owner && rr_audio_engine_stream_status(owner,node->id,&status)) {
-               node->rate_hz=status.source.sample_rate_hz;
+               /* The HQ stream is already native-rate because the named
+                * upstream SRC did the conversion. Report its real input
+                * and output clocks, not the mixer stream's native clock. */
+               node->rate_hz=hq ? 16000 : status.source.sample_rate_hz;
                node->downstream_rate_hz=status.mixer_rate_hz;
                node->channels=status.source.channels;
-               node->resampling=status.resampling;
+               node->resampling=hq ? (status.mixer_rate_hz!=16000) : status.resampling;
                node->queued_ms=status.mixer_rate_hz ?
                   (guint32)(status.queued_frames*1000u/status.mixer_rate_hz) : 0;
                node->dropped_frames=status.dropped_frames;
