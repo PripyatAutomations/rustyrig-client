@@ -49,6 +49,7 @@ typedef struct {
    gint64 other_updated_us;
    gint64 speech_updated_us;
    gint64 notch_updated_us;
+   gint64 notch_pcm_status_us;
    /* AF monitor SRC state: source-native 16/44.1/48 kHz PCM -> 16 kHz FFT. */
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
@@ -1790,8 +1791,33 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
       for (size_t i = 0; i < n; i++) {
          pcm[i] = (int16_t)lrintf(constrain(out[i], -1.f, 32767.f / 32768.f) * 32768.f);
       }
+      /* An auto-notch cannot legally disconnect the stream feeding it.
+       * Report the actual downstream output route and signal continuity:
+       * a direct source route of M does not describe this processed cable. */
+      if (u->info.kind == 'F') {
+         const gint64 now = g_get_monotonic_time();
+         if (!u->notch_pcm_status_us || now - u->notch_pcm_status_us >= 10 * G_USEC_PER_SEC) {
+            double input_power = 0., output_power = 0.;
+            for (size_t i = 0; i < n; ++i) {
+               input_power += (double)in[offset+i] * in[offset+i];
+               output_power += (double)pcm[i] * pcm[i];
+            }
+            rr_audio_stream_status_t status = {0};
+            const bool live = audio_local_rx_status(id, &status);
+            Log(u->info.muted_pcm || !live || status.route == 'M' ||
+                (input_power > 100000. && output_power < 1.) ? LOG_WARN : LOG_INFO,
+                "audio.autonotch",
+                "%s PCM input_rms=%.0f output_rms=%.0f rx_mix_route=%c output_muted=%s registered=%s notches=%u",
+                id, sqrt(input_power / (double)n), sqrt(output_power / (double)n),
+                live && strchr("LRSM", status.route) ? status.route : '?',
+                u->info.muted_pcm ? "yes" : "no",
+                live ? "yes" : "no", u->notch.active_count);
+            u->notch_pcm_status_us = now;
+         }
+      }
       if (!u->info.muted_pcm) {
-         audio_local_rx_push_pcm(id, pcm, n);
+         if (!audio_local_rx_push_pcm(id, pcm, n) && u->info.kind == 'F')
+            Log(LOG_WARN, "audio.autonotch", "%s PCM output rejected by graph engine", id);
       }
    }
 }
