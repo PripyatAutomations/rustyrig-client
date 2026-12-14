@@ -5795,6 +5795,16 @@ static void audio_add_canvas_menu(GdkEventButton *event) {
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
 }
 
+/* Long-press opens the same canvas commands as right-click, including
+ * fullscreen focus mode. Keep mouse drag gestures unchanged. */
+static void audio_canvas_long_press(GtkGestureLongPress *gesture,
+                                    gdouble x,gdouble y,gpointer unused) {
+   (void)x; (void)y; (void)unused;
+   GdkEvent *event=gtk_get_current_event();
+   audio_add_canvas_menu((GdkEventButton *)event);
+   if (event) gdk_event_free(event);
+   gtk_gesture_set_state(GTK_GESTURE(gesture),GTK_EVENT_SEQUENCE_CLAIMED);
+}
 static void audio_menu_talkback(GtkMenuItem *item, gpointer user) {
    (void)user;
    guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rig")) - 1;
@@ -10272,7 +10282,11 @@ GtkWidget *gtk_server_routing_page(void) {
       srvgpio_status_timer=g_timeout_add_seconds(2,srvgpio_status_tick,NULL);
    gtk_widget_set_can_focus(audio_canvas, TRUE);
    gtk_widget_set_has_tooltip(audio_canvas, TRUE);
-   gtk_widget_add_events(audio_canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+   gtk_widget_add_events(audio_canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_TOUCH_MASK);
+   GtkGesture *long_press=gtk_gesture_long_press_new(audio_canvas);
+   gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(long_press),TRUE);
+   g_signal_connect(long_press,"pressed",G_CALLBACK(audio_canvas_long_press),NULL);
+   g_object_set_data_full(G_OBJECT(audio_canvas),"rr-long-press",long_press,g_object_unref);
    gtk_container_add(GTK_CONTAINER(scroll), audio_canvas);
    server_view_stack=gtk_stack_new();
    g_object_add_weak_pointer(G_OBJECT(server_view_stack),
