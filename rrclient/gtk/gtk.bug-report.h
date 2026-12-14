@@ -440,11 +440,16 @@ static void rr_report_save(GtkButton *button, gpointer user) {
       ok = screenshot && rr_report_copy(screenshot, image);
    }
    if (ok) {
-      gchar *argv[] = {"tar", "-czf", archive, "-C", staging,
-                       "report.txt", "reviewed-log.csv", NULL, NULL, NULL};
+      /* g_spawn_sync takes gchar **: keep literal arguments in mutable
+       * local arrays rather than discarding string-literal constness. */
+      gchar command[] = "tar", flags[] = "-czf", directory[] = "-C";
+      gchar report_name[] = "report.txt", log_name[] = "reviewed-log.csv";
+      gchar image_name[] = "screenshot.png", trace_name[] = "gdb-diagnostics.txt";
+      gchar *argv[] = {command, flags, archive, directory, staging,
+                       report_name, log_name, NULL, NULL, NULL};
       guint arg = 7;
-      if (include_image) argv[arg++] = "screenshot.png";
-      if (include_trace) argv[arg++] = "gdb-diagnostics.txt";
+      if (include_image) argv[arg++] = image_name;
+      if (include_trace) argv[arg++] = trace_name;
       gint status = -1;
       GError *error = NULL;
       ok = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
