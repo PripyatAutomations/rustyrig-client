@@ -248,7 +248,7 @@ typedef struct {
    GMutex sink_lock;
    bool sink_lock_ready;
    char *pipeline;
-   rr_audio_host_endpoint_t *native_endpoint, *native_hq;
+   rr_audio_host_endpoint_t *native_endpoint;
    gint64 retry_at;
 } rr_client_extra_audio_t;
 /* Allocate a new stable array on each device reconciliation. fwdsp callback
@@ -2699,9 +2699,6 @@ static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *use
    else
       audio_extra_capture_pcm(NULL, pcm, frames * sizeof(*pcm), user);
 }
-static void audio_native_extra_hq_feed(const int16_t *pcm, size_t frames, void *user) {
-   audio_extra_modem_hq_pcm(NULL, pcm, frames * sizeof(*pcm), user);
-}
 /* One hardware capture feeds native-rate subscriptions and the graph's
  * prepared 16k conversion. Both are explicit, independently wired consumers. */
 static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user) {
@@ -2759,9 +2756,6 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
       rr_client_extra_audio_t *ep = &extra_audio[i];
       if (ep->capture && ep->native_endpoint) {
          rr_audio_host_endpoint_drain(ep->native_endpoint, audio_native_extra_feed, ep, 8);
-      }
-      if (ep->native_hq) {
-         rr_audio_host_endpoint_drain(ep->native_hq, audio_native_extra_hq_feed, ep, 8);
       }
    }
    return G_SOURCE_CONTINUE;
@@ -3520,17 +3514,6 @@ static void audio_extra_stop(void) {
       if (ep->sources) {
          g_hash_table_unref(ep->sources);
          ep->sources = NULL;
-      }
-      if (ep->modem_hq_started && !ep->modem_hq_shared) {
-         if (ep->native_hq) {
-            rr_audio_host_endpoint_close(ep->native_hq);
-            ep->native_hq = NULL;
-         } else {
-            char name[64];
-            g_snprintf(name, sizeof(name), "%s.hq", ep->id);
-            fwdsp_processor_stop(name);
-         }
-         ep->modem_hq_started = false;
       }
       audio_extra_deactivate(ep);
       fwdsp_processor_stop(ep->id);
