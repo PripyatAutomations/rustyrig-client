@@ -4927,7 +4927,9 @@ static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
 }
 
 static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
-   if (!n || n->type != RR_AG_SOURCE)
+   /* The explicit UI 16k->HQ converter is also a real mono PCM output,
+    * not a second implicit capture or merely a decorative processor. */
+   if (!n || (n->type != RR_AG_SOURCE && strcmp(n->id,"ui.sounds.hq")))
       return FALSE;
    /* An SDR's receive stream is read-only to the patchbay and may arrive at
     * its native clock/format. The modem capture path does its own conversion;
