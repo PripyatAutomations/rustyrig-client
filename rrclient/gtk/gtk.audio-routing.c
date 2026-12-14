@@ -3101,6 +3101,18 @@ static double routing_node_y(const rr_ag_view_node_t *node) {
    return pos ? pos->y : GRAPH_LAYOUT_MARGIN;
 }
 
+/* The live typed socket inventory determines block height. Use the same
+ * renderer geometry for placement, selection, dragging and hit testing. */
+static double routing_pcm_height(const rr_ag_view_node_t *node) {
+   if (!node) return RR_GTK_GRAPH_COMPACT_H;
+   guint count = 0;
+   const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(node, &count);
+   const rr_gtk_graph_node_t face = {
+      .title = node->id, .ports = ports, .port_count = count
+   };
+   return rr_gtk_graph_node_height(&face);
+}
+
 #include "gtk.patchbay-flows.inc"
 static double graph_drag_limit_x, graph_drag_limit_y;
 static void routing_graph_bounds(double *width, double *height);
@@ -3387,8 +3399,8 @@ static void routing_layout_auto(gboolean reset) {
                if (!q || (!q->pinned && (pass == 0 || j > i)) || (pass == 0 && j > i)) {
                   continue;
                }
-               if (routing_rect_overlap(p->x, p->y, RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H, q->x, q->y, RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H)) {
-                  p->y = q->y + RR_GTK_GRAPH_NODE_H + 12.;
+               if (routing_rect_overlap(p->x, p->y, RR_GTK_GRAPH_NODE_W, routing_pcm_height(&graph_snapshot->nodes[i]), q->x, q->y, RR_GTK_GRAPH_NODE_W, routing_pcm_height(&graph_snapshot->nodes[j]))) {
+                  p->y = q->y + routing_pcm_height(&graph_snapshot->nodes[j]) + 12.;
                   collision = TRUE;
                }
             }
@@ -3431,7 +3443,7 @@ static void routing_layout_auto(gboolean reset) {
                if (!other || other == pos) {
                   continue;
                }
-               if (routing_rect_overlap(cx, cy, RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H, other->x, other->y, RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H)) {
+               if (routing_rect_overlap(cx, cy, RR_GTK_GRAPH_NODE_W, routing_pcm_height(&graph_snapshot->nodes[i]), other->x, other->y, RR_GTK_GRAPH_NODE_W, routing_pcm_height(&graph_snapshot->nodes[j]))) {
                   clear = FALSE;
                   break;
                }
@@ -3596,7 +3608,7 @@ static double routing_serial_base_y(void) {
 
    if (graph_snapshot) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
-         bottom = MAX(bottom, routing_node_y(&graph_snapshot->nodes[i]) + RR_GTK_GRAPH_NODE_H + 60.);
+         bottom = MAX(bottom, routing_node_y(&graph_snapshot->nodes[i]) + routing_pcm_height(&graph_snapshot->nodes[i]) + 60.);
       }
    }
 
@@ -4521,7 +4533,7 @@ static gboolean onair_source_position(const char *source, double *x, double *y) 
          continue;
       }
       *x = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
-      *y = routing_node_y(n) + RR_GTK_GRAPH_NODE_H - 16.;
+      *y = routing_node_y(n) + routing_pcm_height(n) - 16.;
 
       return TRUE;
    }
@@ -4756,7 +4768,7 @@ static void routing_rackbay_extent(double *width, double *height, guint *rail_ro
             continue;
          }
          right = MAX(right, routing_node_x(node) + RR_GTK_GRAPH_NODE_W);
-         bottom = MAX(bottom, routing_node_y(node) + RR_GTK_GRAPH_NODE_H);
+         bottom = MAX(bottom, routing_node_y(node) + routing_pcm_height(node));
       }
    }
    /* Three spare full-width module pitches at right, one complete
@@ -4784,7 +4796,7 @@ static void routing_graph_bounds(double *width, double *height) {
             continue;
          }
          max_x = MAX(max_x, routing_node_x(n) + RR_GTK_GRAPH_NODE_W + GRAPH_LAYOUT_MARGIN);
-         max_y = MAX(max_y, routing_node_y(n) + RR_GTK_GRAPH_NODE_H + GRAPH_LAYOUT_MARGIN);
+         max_y = MAX(max_y, routing_node_y(n) + routing_pcm_height(n) + GRAPH_LAYOUT_MARGIN);
       }
    }
 
@@ -8485,7 +8497,7 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
       }
       double nx = routing_node_x(n), ny = routing_node_y(n);
 
-      if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + RR_GTK_GRAPH_NODE_H) {
+      if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
       }
       GtkWidget *menu = gtk_menu_new();
@@ -8758,7 +8770,7 @@ static gboolean routing_modem_context_menu(GdkEventButton *event, double x, doub
       }
       double nx = routing_node_x(n), ny = routing_node_y(n);
 
-      if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + RR_GTK_GRAPH_NODE_H) {
+      if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
       }
       unsigned slot = 0;
@@ -9220,7 +9232,7 @@ static gboolean routing_lv2_context_menu(GdkEventButton *event, double gx, doubl
       }
       double x = routing_node_x(node), y = routing_node_y(node);
 
-      if (gx < x || gx > x + RR_GTK_GRAPH_NODE_W || gy < y || gy > y + RR_GTK_GRAPH_NODE_H) {
+      if (gx < x || gx > x + RR_GTK_GRAPH_NODE_W || gy < y || gy > y + routing_pcm_height(n)) {
          continue;
       }
       unsigned slot = 0;
@@ -13077,7 +13089,7 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       const double nx = routing_node_x(n);
       const double ny = routing_node_y(n);
 
-      if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + RR_GTK_GRAPH_NODE_H) {
+      if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
       }
       /* Socket inspection precedes block inspection, so hovering a pin
@@ -14267,7 +14279,7 @@ static void routing_marquee_update(void) {
             continue;
          }
 
-         if (routing_marquee_contains(routing_node_x(n), routing_node_y(n), RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H)) {
+         if (routing_marquee_contains(routing_node_x(n), routing_node_y(n), RR_GTK_GRAPH_NODE_W, routing_pcm_height(n))) {
             routing_graph_select(n->id, TRUE);
          }
       }
@@ -15558,7 +15570,7 @@ static GPtrArray *group_collect(void) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
          if ((!graph_missing_since[i] || routing_show_inactive_blocks) && routing_pcm_node_visible(n) && !(routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"))) {
-            group_add(list, n->id, GROUP_PCM, routing_node_x(n), routing_node_y(n), RR_GTK_GRAPH_NODE_W, RR_GTK_GRAPH_NODE_H);
+            group_add(list, n->id, GROUP_PCM, routing_node_x(n), routing_node_y(n), RR_GTK_GRAPH_NODE_W, routing_pcm_height(n));
          }
       }
    }
@@ -16287,7 +16299,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          }
          if (g_str_has_prefix(node->id, "proc.utility.")) {
             double x = routing_node_x(node), y = routing_node_y(node);
-            if (gx >= x + 14 && gx < x + RR_GTK_GRAPH_NODE_W - 14 && gy >= y + 14 && gy < y + RR_GTK_GRAPH_NODE_H - 14) {
+            if (gx >= x + 14 && gx < x + RR_GTK_GRAPH_NODE_W - 14 && gy >= y + 14 && gy < y + routing_pcm_height(n) - 14) {
                unsigned slot = 0;
                char tail = 0;
                rr_audio_utility_info_t info;
@@ -16307,7 +16319,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
             continue;
          }
          double x = routing_node_x(node), y = routing_node_y(node);
-         if (gx >= x + 14 && gx < x + RR_GTK_GRAPH_NODE_W - 14 && gy >= y + 14 && gy < y + RR_GTK_GRAPH_NODE_H - 14) {
+         if (gx >= x + 14 && gx < x + RR_GTK_GRAPH_NODE_W - 14 && gy >= y + 14 && gy < y + routing_pcm_height(n) - 14) {
             unsigned slot = (unsigned)g_ascii_strtoull(node->id + 11, NULL, 10);
             routing_soundboard_panel(slot, FALSE);
             return TRUE;
@@ -16572,7 +16584,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          }
          double x = routing_node_x(n), y = routing_node_y(n);
 
-         if (gx >= x && gx <= x + RR_GTK_GRAPH_NODE_W && gy >= y && gy <= y + RR_GTK_GRAPH_NODE_H) {
+         if (gx >= x && gx <= x + RR_GTK_GRAPH_NODE_W && gy >= y && gy <= y + routing_pcm_height(n)) {
             /* Reuse right-click Properties for double-click on the face. */
             GtkWidget *item = gtk_menu_item_new();
             g_object_set_data_full(G_OBJECT(item), "routing-property-id", g_strdup(n->id), g_free);
@@ -16586,7 +16598,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
          if (graph_missing_since[i] || !routing_pcm_node_visible(n)) continue;
          double x = routing_node_x(n), y = routing_node_y(n);
-         if (gx < x || gx > x + RR_GTK_GRAPH_NODE_W || gy < y || gy > y + RR_GTK_GRAPH_NODE_H) continue;
+         if (gx < x || gx > x + RR_GTK_GRAPH_NODE_W || gy < y || gy > y + routing_pcm_height(n)) continue;
          GtkWidget *item = gtk_menu_item_new();
          g_object_set_data_full(G_OBJECT(item), "routing-property-id", g_strdup(n->id), g_free);
          routing_context_properties(GTK_MENU_ITEM(item), NULL);
@@ -16613,7 +16625,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
       double nx = routing_node_x(n), ny = routing_node_y(n);
 
-      if (gx >= nx && gx <= nx + RR_GTK_GRAPH_NODE_W && gy >= ny && gy <= ny + RR_GTK_GRAPH_NODE_H) {
+      if (gx >= nx && gx <= nx + RR_GTK_GRAPH_NODE_W && gy >= ny && gy <= ny + routing_pcm_height(n)) {
          if (event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {
             routing_shared_selection_click(n->id, event->state);
             graph_canvas_update_size();
