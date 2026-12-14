@@ -7929,7 +7929,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->downstream_rate_hz = node->rate_hz;
             node->channels = 1;
             node->sample_format = RR_PCM_S16LE;
-            g_snprintf(node->rig, sizeof(node->rig), "Native-rate RX capture (%.60s)", cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "");
+            g_snprintf(node->rig, sizeof(node->rig), "Primary microphone HQ capture (%.48s, %u Hz)",
+                       cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "", node->rate_hz);
             continue;
          }
          if (g_str_has_prefix(node->id, "local.src.") && strcmp(node->id, "local.src.dsp0")) {
@@ -7946,7 +7947,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->sample_format = RR_PCM_S16LE;
             const char *rate = cfg_get("audio.capture-rate");
             const char *primary = cfg_get("audio.capture-device");
-            g_snprintf(node->rig, sizeof(node->rig), "Primary microphone: %.58s (%s requested)", primary && *primary ? primary : "none",
+            g_snprintf(node->rig, sizeof(node->rig), "Microphone 16 kHz output: %.48s (%s capture)", primary && *primary ? primary : "none",
                        !rate || !strcmp(rate, "auto") ? "48 kHz"
                        : !strcmp(rate, "44100")       ? "44.1 kHz"
                        : !strcmp(rate, "48000")       ? "48 kHz"
