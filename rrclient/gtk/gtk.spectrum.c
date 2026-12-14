@@ -2508,7 +2508,7 @@ static gboolean rf_snapshot_save(rf_strip_t *p) {
    gboolean has_local = rf_selected_state(p, &local);
    char remote_name[160] = "";
    if (!has_local && p->remote_id[0]) {
-      rr_remote_rf_source_t sources[RR_REMOTE_RF_SOURCES_MAX] = {{0}};
+      rr_remote_rf_source_t sources[RR_REMOTE_RF_SOURCES_MAX] = {0};
       size_t count = rrclient_media_remote_rf_snapshot(sources, G_N_ELEMENTS(sources));
       for (size_t i = 0; i < count; i++) {
          if (!strcmp(sources[i].id, p->remote_id)) {
