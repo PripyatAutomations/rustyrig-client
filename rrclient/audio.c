@@ -7273,8 +7273,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                char hq_id[128];
                g_snprintf(hq_id, sizeof(hq_id), "%s.hq", ep->id);
                if (strcmp(node->id, ep->id) && strcmp(node->id, hq_id)) continue;
-               const rr_audio_host_endpoint_t *device =
-                  !strcmp(node->id, hq_id) && ep->native_hq ? ep->native_hq : ep->native_endpoint;
+               /* One endpoint owns both the native HQ and converted 16k pins. */
+               const rr_audio_host_endpoint_t *device = ep->native_endpoint;
                node->health = device ? (rr_audio_host_endpoint_ready(device) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(device) ? RR_AG_FAILED : RR_AG_STARTING)
                                      : ep->started ? RR_AG_HEALTHY : RR_AG_STOPPED;
                break;
