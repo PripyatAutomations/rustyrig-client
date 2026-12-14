@@ -5083,14 +5083,21 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (g_str_has_prefix(mix, "mix.sink.client.")) {
       return rr_audio_graph_pcm_output(source);
    }
-   if ((source->type != RR_AG_SOURCE && strcmp(source->id,"ui.sounds.hq")) || (source->read_only &&
-        !g_str_has_prefix(source->id, "saved.rx.") && !g_str_has_prefix(source->id, "client-rx-"))) {
+   const gboolean named_source = !strcmp(source->id, "decoder.rx") ||
+       !strcmp(source->id, "ui.sounds") ||
+       !strcmp(source->id, "ui.sounds.hq");
+   if ((source->type != RR_AG_SOURCE && !named_source) ||
+       (source->read_only && !named_source &&
+        !rr_audio_graph_pcm_output(source) &&
+        !audio_local_sdr_source_id(source->id) &&
+        !g_str_has_prefix(source->id, "saved.rx.") &&
+        !g_str_has_prefix(source->id, "client-rx-"))) {
       return FALSE;
    }
    if (g_str_has_prefix(source->id, "osc.") || g_str_has_prefix(source->id, "soundboard.")) {
       return !strcmp(mix, "rx.mix") || !strcmp(mix, "hq.mix");
    }
-   return rr_audio_graph_listen_bus(source->downstream_rate_hz, mix) != NULL;
+   return rr_audio_graph_listen_bus(source->downstream_rate_hz ? source->downstream_rate_hz : source->rate_hz, mix) != NULL;
 }
 
 /* Audio sources can be dragged to modem RX inputs, and modem inputs can be dragged back to a source. The modem path ignores speaker L/R routing. */
@@ -6571,7 +6578,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                             : n->health == RR_AG_HEALTHY ? 1 : 0,
                                .selected = routing_graph_is_selected(n->id) || !g_strcmp0(graph_focus_id, n->id),
                                .bypass_pins = FALSE,
-                               .stereo_pins = n->channels == 2 || (source && !n->read_only && !g_str_has_prefix(n->id, "src.client.")),
+                               .stereo_pins = n->channels == 2,
                                .io = n->type == RR_AG_SOURCE ? RR_GTK_GRAPH_IO_SOURCE
                                      : n->type == RR_AG_SINK ? RR_GTK_GRAPH_IO_SINK
                                                              : RR_GTK_GRAPH_IO_BOTH,
@@ -13552,7 +13559,12 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
    }
    rr_ag_view_node_t *node = &graph_snapshot->nodes[source];
 
-   if (node->read_only && !graph_missing_since[source]) {
+   if (node->read_only && !graph_missing_since[source] &&
+       strcmp(node->id, "chat.mix") &&
+       strcmp(node->id, "ui.sounds.hq") &&
+       strcmp(node->id, "ui.sounds") &&
+       strcmp(node->id, "decoder.rx") &&
+       !audio_local_sdr_source_id(node->id)) {
       return;
    }
    if (routing_offline_source(source)) {
@@ -13588,6 +13600,24 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       node->route = mask == 3 ? 'S' : mask == 1 ? 'L' : mask == 2 ? 'R' : 'M';
       routing_blueprint_save(graph_snapshot);
       graph_canvas_update_size();
+      return;
+   }
+   /* Core-owned buses and UI sources have real runtime stream routes.
+    * Update those rather than trying the generic receiver-only handler. */
+   if (!strcmp(node->id, "chat.mix") ||
+       !strcmp(node->id, "ui.sounds.hq") ||
+       !strcmp(node->id, "ui.sounds") ||
+       !strcmp(node->id, "decoder.rx")) {
+      const unsigned bit = channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+      unsigned mask = graph_route_mask(node->route);
+      mask = connect ? mask | bit : mask & ~bit;
+      const char route = mask == RR_AG_CHANNEL_STEREO ? 'S' :
+                         mask == RR_AG_CHANNEL_LEFT ? 'L' :
+                         mask == RR_AG_CHANNEL_RIGHT ? 'R' : 'M';
+      if (route != node->route) {
+         audio_request_rx_stream_route(node->id, route);
+         routing_queue();
+      }
       return;
    }
    if (g_str_has_prefix(node->id, "rrs.")) {
