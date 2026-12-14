@@ -35,6 +35,7 @@ static const char *const script_api_capabilities[]={
    "rackbay.control",
    "rackbay.modules",
    "rackbay.get",
+   "ui.sound",
    "ui.add",
    "ui.set",
    "ui.val",
