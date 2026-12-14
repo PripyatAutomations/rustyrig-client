@@ -18713,21 +18713,47 @@ void gtk_audio_graph_present(void) {
       double block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset;
       rr_gtk_routing_shadows_get(&block_shadow_size, &block_shadow_offset,
                                  &wire_shadow_size, &wire_shadow_offset);
-      rrui_gtk_patch_wire_settings_t wire_controls = rrui_gtk_patch_wire_settings(
-         wire_box, rr_gtk_routing_wire_sag_get(), gtk_patchbay_wire_knob_visible(),
-         block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
-         rr_gtk_routing_shadows_enabled_get());
+      /* Keep wire and block appearance separate; no nested Wire Settings. */
+      GtkWidget *shadows_enabled = gtk_check_button_new_with_label("Enable shadows");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(shadows_enabled),
+                                   rr_gtk_routing_shadows_enabled_get());
+      routing_shadow_enabled = shadows_enabled;
+      g_object_add_weak_pointer(G_OBJECT(shadows_enabled), (gpointer *)&routing_shadow_enabled);
+      g_signal_connect(shadows_enabled, "toggled",
+                       G_CALLBACK(routing_shadows_enabled_toggled), NULL);
+      gtk_box_pack_start(GTK_BOX(wire_box), shadows_enabled, FALSE, FALSE, 0);
+
+      GtkWidget *wire_sag = gtk_spin_button_new_with_range(0., 240., 5.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(wire_sag), rr_gtk_routing_wire_sag_get());
+      GtkWidget *wire_knob = gtk_check_button_new_with_label("Show wire junction knobs");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wire_knob), gtk_patchbay_wire_knob_visible());
+      GtkWidget *wire_shadow_size = gtk_spin_button_new_with_range(0., 40., 1.);
+      GtkWidget *wire_shadow_offset = gtk_spin_button_new_with_range(-40., 40., 1.);
+      GtkWidget *block_shadow_size = gtk_spin_button_new_with_range(0., 40., 1.);
+      GtkWidget *block_shadow_offset = gtk_spin_button_new_with_range(-40., 40., 1.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(wire_shadow_size), wire_shadow_size);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(wire_shadow_offset), wire_shadow_offset);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(block_shadow_size), block_shadow_size);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(block_shadow_offset), block_shadow_offset);
+      GtkWidget *wire_appearance = gtk_grid_new();
+      gtk_grid_set_column_spacing(GTK_GRID(wire_appearance), 6);
+      gtk_grid_set_row_spacing(GTK_GRID(wire_appearance), 3);
+      gtk_grid_attach(GTK_GRID(wire_appearance), gtk_label_new("Cable sag"), 0, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(wire_appearance), wire_sag, 1, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(wire_appearance), gtk_label_new("Wire shadow size"), 0, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(wire_appearance), wire_shadow_size, 1, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(wire_appearance), gtk_label_new("Wire shadow offset"), 0, 2, 1, 1);
+      gtk_grid_attach(GTK_GRID(wire_appearance), wire_shadow_offset, 1, 2, 1, 1);
+      gtk_box_pack_start(GTK_BOX(wire_box), wire_appearance, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(wire_box), wire_knob, FALSE, FALSE, 0);
       rr_gtk_routing_wire_style_controls(wire_box);
-      routing_shadow_enabled = wire_controls.shadows_enabled;
-      g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&routing_shadow_enabled);
-      g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(routing_shadows_enabled_toggled), NULL);
-      routing_wire_sag_spin = wire_controls.sag;
-      g_object_add_weak_pointer(G_OBJECT(wire_controls.sag), (gpointer *)&routing_wire_sag_spin);
-      routing_wire_sag_handler = g_signal_connect(wire_controls.sag, "value-changed", G_CALLBACK(routing_wire_sag_changed), NULL);
-      g_signal_connect(wire_controls.knob, "toggled", G_CALLBACK(routing_wire_knob_toggled), NULL);
+      routing_wire_sag_spin = wire_sag;
+      g_object_add_weak_pointer(G_OBJECT(wire_sag), (gpointer *)&routing_wire_sag_spin);
+      routing_wire_sag_handler = g_signal_connect(wire_sag, "value-changed",
+                                                   G_CALLBACK(routing_wire_sag_changed), NULL);
+      g_signal_connect(wire_knob, "toggled", G_CALLBACK(routing_wire_knob_toggled), NULL);
       GtkWidget *shadow_inputs[4] = {
-         wire_controls.block_size, wire_controls.block_offset,
-         wire_controls.wire_size, wire_controls.wire_offset
+         block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset
       };
       for (guint i = 0; i < G_N_ELEMENTS(shadow_inputs); i++) {
          routing_shadow_spins[i] = shadow_inputs[i];
@@ -18770,10 +18796,68 @@ void gtk_audio_graph_present(void) {
    gtk_box_pack_start(GTK_BOX(settings_box),visual_grid,FALSE,FALSE,0);
       routing_autopan_settings_ui(settings_box);
       routing_movement_load();
-      rrui_gtk_patch_docking_controls_t docking = rrui_gtk_patch_docking_settings(
-         settings_box, routing_dock_enabled, routing_dock_capture,
-         routing_dock_release, routing_dock_speed, NULL, NULL);
-      GtkWidget *dock_widgets[] = {docking.enabled, docking.capture, docking.release, docking.speed};
+      /* Reuse the existing movement submenu and rename it Blocks. */
+      GtkWidget *blocks_box = NULL;
+      GList *settings_children = gtk_container_get_children(GTK_CONTAINER(settings_box));
+      for (GList *iter = settings_children; iter; iter = iter->next) {
+         GtkWidget *child = GTK_WIDGET(iter->data);
+         if (!GTK_IS_MENU_BUTTON(child)) continue;
+         const char *label = gtk_button_get_label(GTK_BUTTON(child));
+         if (!label || !g_str_has_prefix(label, "Block Movement")) continue;
+         gtk_button_set_label(GTK_BUTTON(child), "Blocks ▸");
+         GtkWidget *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(child));
+         if (GTK_IS_BIN(popover)) {
+            GtkWidget *content = gtk_bin_get_child(GTK_BIN(popover));
+            if (GTK_IS_BOX(content)) blocks_box = content;
+         }
+         break;
+      }
+      g_list_free(settings_children);
+      if (!blocks_box) {
+         GtkWidget *blocks_button = gtk_menu_button_new();
+         gtk_button_set_label(GTK_BUTTON(blocks_button), "Blocks ▸");
+         GtkWidget *blocks_popover = gtk_popover_new(blocks_button);
+         blocks_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+         gtk_container_set_border_width(GTK_CONTAINER(blocks_box), 7);
+         gtk_container_add(GTK_CONTAINER(blocks_popover), blocks_box);
+         gtk_menu_button_set_popover(GTK_MENU_BUTTON(blocks_button), blocks_popover);
+         gtk_box_pack_start(GTK_BOX(settings_box), blocks_button, FALSE, FALSE, 0);
+      }
+      GtkWidget *block_appearance = gtk_grid_new();
+      gtk_grid_set_column_spacing(GTK_GRID(block_appearance), 6);
+      gtk_grid_set_row_spacing(GTK_GRID(block_appearance), 3);
+      gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow size"), 0, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(block_appearance), block_shadow_size, 1, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow offset"), 0, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(block_appearance), block_shadow_offset, 1, 1, 1, 1);
+      gtk_box_pack_start(GTK_BOX(blocks_box), block_appearance, FALSE, FALSE, 0);
+      gtk_widget_show_all(blocks_box);
+
+      /* Construct a real populated submenu rather than an empty wrapper. */
+      GtkWidget *docking_button = gtk_menu_button_new();
+      gtk_button_set_label(GTK_BUTTON(docking_button), "Magnetic Docking ▸");
+      GtkWidget *docking_popover = gtk_popover_new(docking_button);
+      GtkWidget *docking_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+      gtk_container_set_border_width(GTK_CONTAINER(docking_box), 7);
+      GtkWidget *docking_enabled = gtk_check_button_new_with_label("Enable magnetic docking");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(docking_enabled), routing_dock_enabled);
+      gtk_box_pack_start(GTK_BOX(docking_box), docking_enabled, FALSE, FALSE, 0);
+      GtkWidget *docking_grid = gtk_grid_new();
+      gtk_grid_set_row_spacing(GTK_GRID(docking_grid), 4);
+      gtk_grid_set_column_spacing(GTK_GRID(docking_grid), 6);
+      const char *dock_labels[] = {"Capture distance (px)", "Release distance (px)",
+                                   "Release speed (px/s)"};
+      const double dock_defaults[] = {routing_dock_capture, routing_dock_release, routing_dock_speed};
+      const double dock_min[] = {4., 32., 200.};
+      const double dock_max[] = {64., 256., 2000.};
+      GtkWidget *dock_widgets[4] = {docking_enabled, NULL, NULL, NULL};
+      for (guint i = 0; i < 3; i++) {
+         gtk_grid_attach(GTK_GRID(docking_grid), gtk_label_new(dock_labels[i]), 0, i, 1, 1);
+         dock_widgets[i + 1] = gtk_spin_button_new_with_range(dock_min[i], dock_max[i], 1.);
+         gtk_spin_button_set_value(GTK_SPIN_BUTTON(dock_widgets[i + 1]), dock_defaults[i]);
+         gtk_grid_attach(GTK_GRID(docking_grid), dock_widgets[i + 1], 1, i, 1, 1);
+      }
+      gtk_box_pack_start(GTK_BOX(docking_box), docking_grid, FALSE, FALSE, 0);
       static const char *const dock_keys[] = {
          "ui.patchbay.docking.enabled", "ui.patchbay.docking.capture-px",
          "ui.patchbay.docking.release-px", "ui.patchbay.docking.release-speed"
@@ -18783,6 +18867,10 @@ void gtk_audio_graph_present(void) {
          g_signal_connect(dock_widgets[i], i ? "value-changed" : "toggled",
                           G_CALLBACK(routing_docking_changed), NULL);
       }
+      gtk_container_add(GTK_CONTAINER(docking_popover), docking_box);
+      gtk_widget_show_all(docking_box);
+      gtk_menu_button_set_popover(GTK_MENU_BUTTON(docking_button), docking_popover);
+      gtk_box_pack_start(GTK_BOX(settings_box), docking_button, FALSE, FALSE, 0);
 
       GtkWidget *clear_graph = gtk_button_new_with_label("Clear");
       g_signal_connect(clear_graph, "clicked", G_CALLBACK(routing_clear_graph_clicked), NULL);
