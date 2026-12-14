@@ -342,7 +342,8 @@ static void received(const char *event, const char *data, rrconn_t *connection, 
          job->generation = transfer.generation;
          job->fetched = transfer.fetched;
          snprintf(job->digest, sizeof(job->digest), "%s", transfer.digest);
-         job->context = g_main_context_ref(g_main_context_default());
+         /* Directory records and SQLite are owned by the client core context. */
+         job->context = g_main_context_ref(rrclient_core_context());
          reset();
          GThread *worker = g_thread_try_new("sdr-catalog-verify", catalog_verify_worker, job, NULL);
 
