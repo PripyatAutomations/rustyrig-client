@@ -3742,14 +3742,6 @@ static gboolean routing_serial_pin_hit(double x, double y, gint *index, guint *k
    gint best = -1;
    guint selected_kind = 0;
 
-   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
-      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
-      rrui_trunk_block_t shape;
-      if (n && n->page_id == rr_logic_canvas_get_page() &&
-          routing_graph_is_selected(n->id) &&
-          rrui_trunk_block(routing_trunk_graph, n->id, &shape))
-         cairo_rectangle(cr, shape.x - 3., shape.y - 3., shape.width + 6., shape.height + 6.);
-   }
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
       if (!routing_block_on_page(n->id)) {
@@ -4821,16 +4813,6 @@ static void routing_graph_bounds(double *width, double *height) {
          max_x = MAX(max_x, block.x + block.width + GRAPH_LAYOUT_MARGIN);
          max_y = MAX(max_y, block.y + block.height + GRAPH_LAYOUT_MARGIN);
       }
-   }
-   routing_trunks_ensure();
-   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
-      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
-      rrui_trunk_block_t shape;
-      if (n && n->page_id == rr_logic_canvas_get_page() &&
-          rrs_patch_trunk_peer(routing_trunk_graph, n->id) &&
-          rrui_trunk_block(routing_trunk_graph, n->id, &shape) &&
-          routing_marquee_contains(shape.x, shape.y, shape.width, shape.height))
-         routing_graph_select(n->id, TRUE);
    }
    if (routing_logic_visible) {
       rr_logic_canvas_bounds(&max_x, &max_y);
@@ -14279,6 +14261,16 @@ static void routing_marquee_update(void) {
       }
    }
 
+   routing_trunks_ensure();
+   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
+      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
+      rrui_trunk_block_t shape;
+      if (n && n->page_id == rr_logic_canvas_get_page() &&
+          rrs_patch_trunk_peer(routing_trunk_graph, n->id) &&
+          rrui_trunk_block(routing_trunk_graph, n->id, &shape) &&
+          routing_marquee_contains(shape.x, shape.y, shape.width, shape.height))
+         routing_graph_select(n->id, TRUE);
+   }
    if (routing_logic_visible) {
       rr_logic_canvas_foreach_block(routing_select_logic_marquee, NULL);
    }
@@ -14393,6 +14385,15 @@ static void routing_marquee_draw(cairo_t *cr) {
    cairo_set_source_rgba(cr, .29, .80, 1., .95);
    cairo_set_line_width(cr, 2. / MAX(.01, graph_scale));
 
+   routing_trunks_ensure();
+   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
+      const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
+      rrui_trunk_block_t shape;
+      if (n && n->page_id == rr_logic_canvas_get_page() &&
+          routing_graph_is_selected(n->id) &&
+          rrui_trunk_block(routing_trunk_graph, n->id, &shape))
+         cairo_rectangle(cr, shape.x - 3., shape.y - 3., shape.width + 6., shape.height + 6.);
+   }
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
 
