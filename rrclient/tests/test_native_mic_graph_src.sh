@@ -37,7 +37,7 @@ grep -Fq 'rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_N
 grep -Fq 'rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL)' "$core"
 grep -Fq 'if (need_primary && primary_capture_running && primary_mic_native_capture &&' "$core"
 grep -Fq 'primary_modem_hq_shared = true;' "$core"
-grep -Fq '(primary_mic_native_capture && !primary_modem_hq_shared)' "$core"
+grep -Fq '(primary_native_graph && !primary_modem_hq_shared)' "$core"
 grep -Fq 'if (!primary_modem_hq_shared) {' "$core"
 
 grep -Fq 'audio_mic_src16_release();' "$core"
