@@ -6861,8 +6861,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_set_health(graph, UI_SOUNDS_HQ_ID,
                                 hq_engine && ui_hq_ready ? RR_AG_HEALTHY : RR_AG_STOPPED);
       rr_audio_graph_set_route(graph, UI_SOUNDS_HQ_ID, ui_sounds_hq_route);
+      /* This is a real named processor input, not a hidden HQ dispatch.
+       * Its output may feed modem/utility/device sinks even if hq.mix is
+       * disconnected. Only sink-facing wires determine audible routing. */
+      rr_audio_graph_add_link(graph, UI_SOUNDS_ID, UI_SOUNDS_HQ_ID, RR_AG_NORMAL);
       if (ui_sounds_hq_route != 'M') {
-         rr_audio_graph_add_link(graph, UI_SOUNDS_ID, UI_SOUNDS_HQ_ID, RR_AG_NORMAL);
          rr_audio_graph_add_channel_link(graph, UI_SOUNDS_HQ_ID, "hq.mix", RR_AG_NORMAL,
             ui_sounds_hq_route == 'L' ? RR_AG_CHANNEL_LEFT :
             ui_sounds_hq_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
