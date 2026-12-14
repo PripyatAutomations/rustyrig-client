@@ -16144,6 +16144,10 @@ static void routing_end_block_gesture(gboolean deselect) {
 
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
+   /* Route keyboard shortcuts to the actual canvas after an ordinary
+    * click, not only after engaging the annotation/mark tools. */
+   if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
+      gtk_widget_grab_focus(widget);
    if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
       routing_end_block_gesture(TRUE);
    }
