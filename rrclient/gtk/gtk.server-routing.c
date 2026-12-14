@@ -3880,6 +3880,9 @@ static void server_view_changed(GtkComboBox *combo,gpointer user) {
       server_rackbay_view?"true":"false");
    if (server_view_stack)
       gtk_stack_set_visible_child_name(GTK_STACK(server_view_stack),"graph");
+   /* Schematic and patchbay maintain independent zoom factors. */
+   if (GTK_IS_RANGE(audio_zoom_slider))
+      gtk_range_set_value(GTK_RANGE(audio_zoom_slider),audio_zoom);
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
 }
 /* Coalesce live server graph updates outside GTK draw callbacks.
