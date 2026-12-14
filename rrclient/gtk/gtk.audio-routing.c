@@ -4806,6 +4806,17 @@ static gboolean routing_graph_scroll(GtkWidget *widget, GdkEventScroll *event, g
 
 /* Wheel, touch, and popup share one zoom multiplier. */
 static void routing_zoom_set(double factor) {
+   rrui_schematic_viewer_t *schematic=routing_active_schematic();
+   if (schematic) {
+      rrui_schematic_viewer_zoom_set(schematic,factor);
+      if (routing_zoom_slider && !routing_zoom_sync) {
+         routing_zoom_sync=TRUE;
+         rrui_gtk_patch_editor_t *editor=rrui_gtk_patch_editor_get(schematic->canvas);
+         if (editor) gtk_range_set_value(GTK_RANGE(routing_zoom_slider),editor->view.zoom);
+         routing_zoom_sync=FALSE;
+      }
+      return;
+   }
    graph_wheel_zoom = rrui_gtk_patch_zoom_clamp(factor);
 
    if (routing_zoom_slider && !routing_zoom_sync) {
@@ -4818,8 +4829,13 @@ static void routing_zoom_set(double factor) {
 
 static void routing_zoom_step(GtkButton *button, gpointer direction) {
    (void)button;
-   routing_zoom_set(rrui_gtk_patch_zoom_step(graph_wheel_zoom,
-                                             GPOINTER_TO_INT(direction)));
+   double current=graph_wheel_zoom;
+   rrui_schematic_viewer_t *schematic=routing_active_schematic();
+   if (schematic) {
+      rrui_gtk_patch_editor_t *e=rrui_gtk_patch_editor_get(schematic->canvas);
+      if (e) current=e->view.zoom;
+   }
+   routing_zoom_set(rrui_gtk_patch_zoom_step(current,GPOINTER_TO_INT(direction)));
 }
 
 static void routing_zoom_slider_changed(GtkRange *range, gpointer unused) {
@@ -4834,7 +4850,7 @@ static void routing_zoom_reset_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
    routing_zoom_set(1.);
-   graph_pan_x = graph_pan_y = 0.;
+   if (!routing_active_schematic()) graph_pan_x = graph_pan_y = 0.;
 }
 
 /* Pin-color legend and zoom popovers are shared RustyUI widgets. */
@@ -6071,6 +6087,19 @@ static rrui_schematic_viewer_t *routing_active_schematic(void) {
 }
 /* The Routing tab owns the visible toolbar. Schematic copy/export are
  * forwarded to the active inline viewer, never to a stale snapshot. */
+/* Keep the host zoom strip synchronized with schematic Ctrl+wheel. */
+static gboolean routing_schematic_zoom_sync(GtkWidget *canvas,cairo_t *cr,gpointer unused) {
+   (void)cr;(void)unused;
+   rrui_schematic_viewer_t *v=routing_active_schematic();
+   if (!v || v->canvas!=canvas || !GTK_IS_RANGE(routing_zoom_slider)) return FALSE;
+   rrui_gtk_patch_editor_t *e=rrui_gtk_patch_editor_get(canvas);
+   if (e && fabs(gtk_range_get_value(GTK_RANGE(routing_zoom_slider))-e->view.zoom)>.005) {
+      routing_zoom_sync=TRUE;
+      gtk_range_set_value(GTK_RANGE(routing_zoom_slider),e->view.zoom);
+      routing_zoom_sync=FALSE;
+   }
+   return FALSE;
+}
 static void routing_schematic_copy_inline(GtkButton *button,gpointer unused) {
    (void)unused;
    rrui_schematic_viewer_t *v=routing_active_schematic();
@@ -6264,6 +6293,8 @@ static gboolean routing_schematic_present_idle(gpointer user) {
       routing_schematic_inline=rrui_gtk_schematic_viewer_embedded_from_snapshot(
          pending,graph_snap_enabled);
       if (routing_schematic_inline) {
+         g_signal_connect_after(pending->canvas,"draw",
+            G_CALLBACK(routing_schematic_zoom_sync),NULL);
          rrui_schematic_viewer_grid_bind(pending,
             routing_grid_visible_read(RRUI_VIEW_SCHEMATIC,NULL),
             routing_grid_size_read(RRUI_VIEW_SCHEMATIC,NULL),
