@@ -6604,14 +6604,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       const rr_client_extra_audio_t *ep = &extra_audio[i];
+      /* An idle capture is still a routable processor output; health
+       * describes execution, never whether its ports/cables exist. */
       if (!rr_audio_graph_add_node(graph, ep->id,
-            ep->capture && ep->native_capture ? RR_AG_PROCESSOR :
-            ep->capture ? RR_AG_SOURCE : RR_AG_SINK)) {
+            ep->capture ? RR_AG_PROCESSOR : RR_AG_SINK)) {
          continue;
       }
       if (ep->capture)
-         rr_audio_graph_set_pcm_rates(graph, ep->id,
-            ep->native_capture ? 16000 : 0, 16000);
+         rr_audio_graph_set_pcm_rates(graph, ep->id, 16000, 16000);
       rr_audio_graph_set_health(graph, ep->id, ep->started ? RR_AG_HEALTHY : ep->pipeline ? RR_AG_STOPPED : RR_AG_FAILED);
       if (ep->capture) {
          char hq[64], converter[64];
