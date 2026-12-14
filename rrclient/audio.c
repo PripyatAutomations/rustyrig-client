@@ -1215,6 +1215,11 @@ static volatile gint chat_capture_input; /* 0 none, 1 = 16k mono, 2 = 48k mono *
 static gpointer chat_capture_source; /* Atomically published interned ID. */
 static int audio_chat_capture_mode(const char *source) {
    if (!source || !*source) return 0;
+   /* Never loop received room speech or the aggregate playback bus back
+    * into the same room encoder. */
+   if (g_str_has_prefix(source, "roomvoice.") ||
+       !strcmp(source, "chat.mix") || !strcmp(source, "hq.mix"))
+      return -1;
    /* The two local microphone endpoints may exist before initialization. */
    if (!strcmp(source, "local.src.dsp0")) return 1;
    if (!strcmp(source, "local.src.dsp0.hq")) return 2;
@@ -1498,6 +1503,17 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    const bool existed = chat && chat_pcm_streams && g_hash_table_contains(chat_pcm_streams, id);
    const bool ok = audio_local_rx_start_format_locked(id, format);
    g_rec_mutex_unlock(&rx_source_epoch_lock);
+   if (ok && id && !chat) {
+      /* A saved source may come online after initial settings restore.
+       * Rebind only that exact stream, once its format is registered. */
+      char *saved = rrclient_database_setting_get("audio.chat.capture.source");
+      if (saved && !strcmp(saved, id) &&
+          g_atomic_pointer_get(&chat_capture_source) != g_intern_string(id)) {
+         audio_chat_capture_restore();
+         event_emit("client.audio.route.changed", NULL, NULL);
+      }
+      g_free(saved);
+   }
    if (ok && chat && !existed)
       event_emit("client.audio.route.changed", NULL, NULL);
    return ok;
@@ -9206,6 +9222,9 @@ bool audio_init(void) {
    G_UNLOCK(ui_sounds_hq_src);
    const rr_pcm_stream_format_t ui_hq_format={active_hq_output_rate,1,RR_PCM_S16LE};
    rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&ui_hq_format);
+   /* The first restore ran before runtime stream registration. Revalidate
+    * saved UI-sound and other built-in chat sources now that they exist. */
+   audio_chat_capture_restore();
    const char *sources[]={DECODER_RX_ID,UI_SOUNDS_ID,UI_SOUNDS_HQ_ID};
    char *routes[]={&decoder_rx_route,&ui_sounds_route,&ui_sounds_hq_route};
    for (unsigned i=0;i<G_N_ELEMENTS(sources);i++) {
