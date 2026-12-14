@@ -9409,11 +9409,8 @@ bool audio_set_rx_volume(int percent) {
    dict_add_int(cfg, "audio.volume.rx", percent);
    g_atomic_int_set(&native_speaker_volume, percent);
 
-   for (unsigned i = 0; i < IRC_AUDIO_MAX_SESSIONS; i++) {
-      if (dcc_sinks[i].attachment[0]) {
-         fwdsp_processor_setvol(dcc_sinks[i].name, percent);
-      }
-   }
+   /* DCC voice is a graph mixer source, not a private fwdsp sink.
+    * The HQ speaker gain below controls its playback with other sources. */
 
    return primary_native_playback ? false : fwdsp_processor_setvol("sink.client.dsp0", percent);
 }
