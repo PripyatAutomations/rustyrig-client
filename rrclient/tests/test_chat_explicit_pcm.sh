@@ -6,7 +6,9 @@ grep -Fq 'audio_chat_capture_source_connected(16000)' rrclient/audio.c
 grep -Fq 'audio_chat_capture_source_connected(48000)' rrclient/audio.c
 grep -Fq 'rr_audio_graph_port_connect(graph, chat_input,' rrclient/audio.c
 grep -Fq 'RR_AUDIO_CHAT_PCM_SOCKET, RR_SIGNAL_PCM, FALSE' rrclient/audio.c
-grep -Fq 'RR_AUDIO_CHAT_TRANSPORT_SOCKET, RR_SIGNAL_PCM, FALSE' rrclient/audio.c
+grep -Fq 'rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_SINK)' rrclient/audio.c
+! grep -Fq 'RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET, RR_SIGNAL_PCM, TRUE' rrclient/audio.c
+! grep -Fq 'rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_TRANSPORT' rrclient/audio.c
 grep -Fq 'audio_request_chat_capture_source(graph_snapshot->nodes[selected].id)' rrclient/gtk/gtk.audio-routing.c
 grep -Fq 'audio_chat_capture_source_connected(rate);' rrclient/roomvoice.c
 grep -Fq 'audio_chat_room_ptt_connected()' rrclient/roomvoice.c
