@@ -1253,14 +1253,21 @@ static void audio_chat_capture_restore(void) {
    g_atomic_int_set(&chat_capture_input, mode > 0 ? mode : 0);
    g_free(source);
 }
-/* Private call audio ingress is an explicit mono PCM graph connection.
- * The only currently supported capture producer is the 16 kHz local mic.
- * New profiles start disconnected; never reinstate the old implicit tap. */
-/* A graph-routed PCM source may feed private-call transports only through
- * their explicit input. The microphone callback itself remains generic. */
-static volatile gint mic_call_capture_input;
+/* The private-call transport is a 16 kHz mono PCM sink. Its source is
+ * selected by a visible graph cable, never an implicit microphone tap.
+ * Interned IDs remain valid across real-time callbacks; no audio-thread lock
+ * or per-buffer allocation is needed to read the selected source. */
+static gpointer mic_call_capture_source;
+static volatile gint mic_call_capture_input; /* Require local mic only if selected. */
+static void audio_mic_call_select_source(const char *source) {
+   const char *selected = source && *source ? g_intern_string(source) : NULL;
+   g_atomic_pointer_set(&mic_call_capture_source, (gpointer)selected);
+   g_atomic_int_set(&mic_call_capture_input,
+                    selected && !strcmp(selected, "local.src.dsp0"));
+}
 void audio_request_mic_call_capture_source(const char *source) {
-   if (source && strcmp(source, "local.src.dsp0")) return;
+   if (source && strlen(source) >= sizeof(((rr_audio_chat_source_bind_t *)0)->source))
+      return;
    rr_audio_chat_source_bind_t request = {0};
    if (source) g_strlcpy(request.source, source, sizeof(request.source));
    rr_event_message_t msg = {
@@ -1273,16 +1280,15 @@ static void audio_mic_call_capture_source_bind_core(const rr_event_message_t *ms
    (void)user;
    if (!msg || !msg->payload || msg->length != sizeof(rr_audio_chat_source_bind_t)) return;
    const rr_audio_chat_source_bind_t *request = msg->payload;
-   if (!memchr(request->source, 0, sizeof(request->source)) ||
-       (request->source[0] && strcmp(request->source, "local.src.dsp0"))) return;
+   if (!memchr(request->source, 0, sizeof(request->source))) return;
    if (!rrclient_database_setting_set("audio.mic.calls.source", request->source)) return;
-   g_atomic_int_set(&mic_call_capture_input, request->source[0] != 0);
+   audio_mic_call_select_source(request->source);
    if (audio_enabled) audio_primary_capture_reconcile();
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 static void audio_mic_call_capture_restore(void) {
    char *source = rrclient_database_setting_get("audio.mic.calls.source");
-   g_atomic_int_set(&mic_call_capture_input, source && !strcmp(source, "local.src.dsp0"));
+   audio_mic_call_select_source(source);
    g_free(source);
 }
 unsigned audio_hq_rate_hz(void) {
@@ -1812,12 +1818,16 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
        !strcmp(id, "local.src.dsp0.hq") &&
        audio_chat_capture_source_connected(48000))
       rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
+   /* A private call can consume any explicitly wired 16k/mono producer,
+    * not just the primary microphone. Stereo/HQ paths require a visible
+    * converter before this sink. */
+   const char *call_source = g_atomic_pointer_get(&mic_call_capture_source);
+   if (call_source && !strcmp(call_source, id) &&
+       format->sample_rate_hz == 16000 && format->channels == 1 &&
+       format->format == RR_PCM_S16LE)
+      rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0")) {
-      /* Explicit graph edges govern all microphone consumers; the TX
-       * transport's PTT checks remain downstream of graph connectivity. */
-      if (g_atomic_int_get(&mic_call_capture_input))
-         rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
       if (audio_chat_capture_source_connected(16000))
          rrclient_roomvoice_capture(pcm, frames * sizeof(int16_t));
       audio_mic_tx_deliver(pcm, frames);
@@ -7428,10 +7438,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_health(graph, RR_AUDIO_MIC_CALL_CAPTURE, RR_AG_HEALTHY);
    rr_audio_graph_port_register_named(graph, RR_AUDIO_MIC_CALL_CAPTURE,
       RR_AUDIO_MIC_CALL_PCM_SOCKET, RR_SIGNAL_PCM, FALSE, 0, FALSE, "AUDIO IN");
-   if (g_atomic_int_get(&mic_call_capture_input)) {
-      rr_audio_graph_port_register_named(graph, "local.src.dsp0",
+   const char *call_source = g_atomic_pointer_get(&mic_call_capture_source);
+   if (call_source && *call_source) {
+      rr_audio_graph_port_register_named(graph, call_source,
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
-      rr_audio_graph_port_connect(graph, "local.src.dsp0",
+      rr_audio_graph_port_connect(graph, call_source,
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_MIC_CALL_CAPTURE,
          RR_AUDIO_MIC_CALL_PCM_SOCKET, NULL);
    }
