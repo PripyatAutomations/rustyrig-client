@@ -5141,6 +5141,7 @@ static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Native mic -> graph SRC -> 16k domain */
+static char routing_device_rate_target[64]; /* Secondary device SRC pairing */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5180,6 +5181,22 @@ static gboolean routing_offline_pin_target(double x, double y, gint origin,
    *snap_y = y;
    return TRUE;
 }
+/* One qualified secondary microphone SRC pair; no generic wire may silently
+ * attach a second hardware reader or bypass the explicit converter. */
+static gboolean routing_secondary_rate_edge(const char *src, const char *dst, char root[64]) {
+   if (!src || !dst || !root || !g_str_has_prefix(src, "src.client.")) return FALSE;
+   const char *suffix = g_str_has_suffix(src, ".hq") ? ".hq" :
+                        g_str_has_suffix(src, ".resample16") ? ".resample16" : NULL;
+   if (!suffix) return FALSE;
+   const size_t len = strlen(src) - strlen(suffix);
+   if (len <= strlen("src.client.") || len >= 64) return FALSE;
+   memcpy(root, src, len);
+   root[len] = '\0';
+   if (!strcmp(suffix, ".resample16")) return !strcmp(dst, root);
+   char converter[64];
+   if (g_snprintf(converter, sizeof(converter), "%s.resample16", root) >= (int)sizeof(converter)) return FALSE;
+   return !strcmp(dst, converter);
+}
 static gboolean routing_drag_target(double x, double y, gint *source_index, double *snap_x, double *snap_y) {
    if (!graph_snapshot || graph_drag_channel < 0) {
       return FALSE;
@@ -5193,6 +5210,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_chat_capture_target = -1;
    routing_mic_call_capture_target = -1;
    routing_mic_rate_target = -1;
+   routing_device_rate_target[0] = '\0';
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
    /* Typed Boolean PTT input is separate from actual server grant and
@@ -5300,6 +5318,28 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                  (!strcmp(source, "local.src.dsp0.resample16") &&
                   !strcmp(dest, "local.src.dsp0")))) {
                routing_mic_rate_target = origin;
+               *source_index = graph_drag_mixer ? peer : origin;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
+   /* The same editable SRC semantics apply to *every* selected mic. */
+   if (graph_drag_channel == 0) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
+             input == !graph_drag_mixer) {
+            const char *other = graph_snapshot->nodes[peer].id;
+            const char *source = graph_drag_mixer ? other : origin_node->id;
+            const char *dest = graph_drag_mixer ? origin_node->id : other;
+            char root[64];
+            if (routing_secondary_rate_edge(source, dest, root)) {
+               g_strlcpy(routing_device_rate_target, root, sizeof(routing_device_rate_target));
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
                *snap_y = y;
@@ -13577,6 +13617,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       routing_queue();
       return TRUE;
    }
+   char secondary_root[64];
+   if (routing_secondary_rate_edge(src, dst, secondary_root)) {
+      audio_request_device_rate_binding(secondary_root, false);
+      routing_queue();
+      return TRUE;
+   }
    if (!strcmp(dst, RR_AUDIO_MIC_CALL_CAPTURE) &&
        !strcmp(src, "local.src.dsp0")) {
       audio_request_mic_call_capture_source(NULL);
@@ -16564,6 +16610,12 @@ static void routing_graph_commit_connected_target(gint source_index) {
    if (routing_mic_rate_target >= 0) {
       routing_mic_rate_target = -1;
       audio_request_mic_rate_binding(true);
+      routing_queue();
+      return;
+   }
+   if (routing_device_rate_target[0]) {
+      audio_request_device_rate_binding(routing_device_rate_target, true);
+      routing_device_rate_target[0] = '\0';
       routing_queue();
       return;
    }
