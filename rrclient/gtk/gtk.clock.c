@@ -84,6 +84,8 @@ GtkWidget *gtk_clock_status_new(void) {
    rr_gtk_status_watch(status_clock,"gtk.clock",LOG_BLITZKREIG);
    gtk_label_set_single_line_mode(GTK_LABEL(status_clock), FALSE);
    gtk_label_set_xalign(GTK_LABEL(status_clock), 0.5);
+   gtk_widget_set_margin_top(status_clock, 0);
+   gtk_widget_set_margin_bottom(status_clock, 0);
    gtk_widget_set_has_tooltip(status_clock, TRUE);
    g_signal_connect(status_clock, "query-tooltip", G_CALLBACK(clock_date_tooltip), NULL);
    GtkStyleContext *style = gtk_widget_get_style_context(status_clock);
@@ -91,7 +93,7 @@ GtkWidget *gtk_clock_status_new(void) {
    gtk_css_provider_load_from_data(css,
                                    "label.rr-status-clock { font-family: monospace; font-size: 0.85em; "
                                    "background-color: #20180f; border: 1px solid #50371a; "
-                                   "border-radius: 3px; padding: 0.15em 0.4em; }",
+                                   "border-radius: 3px; padding: 0 0.3em; margin-top: 0; }",
                                    -1, NULL);
    gtk_style_context_add_class(style, "rr-status-clock");
    gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
