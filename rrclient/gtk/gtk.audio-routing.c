@@ -826,6 +826,7 @@ static gboolean routing_delete_selected(void);
 static gboolean routing_auto_plumb(void);
 extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
 extern void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *canvas);
+extern GtkWidget *rr_gtk_routing_focus_zoom_button(GtkWidget *page);
 static GtkWidget *routing_focus_page;
 static GtkWidget *routing_focus_toolbar;
 static void routing_context_append_actions(GtkWidget *menu, const char *target);
@@ -19068,7 +19069,12 @@ void gtk_audio_graph_present(void) {
           G_CALLBACK(routing_zoom_reset_clicked),
           G_CALLBACK(routing_zoom_slider_changed), NULL);
        routing_zoom_slider = zoom.slider;
-       gtk_box_pack_start(GTK_BOX(routing_page),zoom.bar,FALSE,FALSE,0);
+       GtkWidget *zoom_footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+       gtk_box_pack_end(GTK_BOX(zoom_footer),
+                        rr_gtk_routing_focus_zoom_button(routing_page),
+                        FALSE, FALSE, 0);
+       gtk_box_pack_end(GTK_BOX(zoom_footer), zoom.bar, FALSE, FALSE, 0);
+       gtk_box_pack_start(GTK_BOX(routing_page),zoom_footer,FALSE,FALSE,0);
 
       gtk_widget_add_events(graph_canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK |
                                              GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_TOUCH_MASK);
