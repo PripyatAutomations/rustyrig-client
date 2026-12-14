@@ -19,7 +19,7 @@ grep -Fq 'graph_set_channel(link->src, channel, FALSE)' "$routing"
 # RX injection. Voice PTT is a real typed control input, separately from
 # server-authorized TALKING; old mute connections remain readable.
 grep -Fq 'rr_audio_graph_add_node(graph, "chat.mix", RR_AG_MIXER)' "$core"
-grep -Fq 'rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_PROCESSOR)' "$core"
+grep -Fq 'rr_audio_graph_add_node(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AG_SINK)' "$core"
 grep -Fq 'RR_AUDIO_CHAT_PTT_SOCKET, RR_SIGNAL_BOOL, FALSE' "$core"
 grep -Fq 'RR_AUDIO_CHAT_TALKING_SOCKET, RR_SIGNAL_BOOL, TRUE' "$core"
 grep -Fq 'rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_PTT_SOURCE,' "$core"
