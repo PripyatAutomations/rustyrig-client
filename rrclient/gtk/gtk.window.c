@@ -73,6 +73,7 @@ static void rr_focus_zoom_icon(GtkWidget *page, gboolean focused) {
       focused ? "view-restore-symbolic" : "view-fullscreen-symbolic",
       GTK_ICON_SIZE_BUTTON);
    gtk_button_set_image(GTK_BUTTON(button), icon);
+   gtk_widget_show(icon);
    gtk_widget_set_tooltip_text(button,
       focused ? "Exit fullscreen focus mode (Esc)" : "Fullscreen focus mode");
 }
