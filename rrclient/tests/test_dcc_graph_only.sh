@@ -36,4 +36,13 @@ fi
 [ "$(grep -Fc 'rrclient_private_call_capture(' "$core")" -eq 1 ] || {
     echo 'FAIL: unexpected private-call ingress' >&2; exit 1
 }
+# Every DCC receive source must be graph-visible and disconnected initially.
+grep -Fq 'g_snprintf(id, sizeof(id), "dcc.voice.%u",slot)' "$core"
+grep -Fq "rr_audio_engine_route(rx_engine, id, 'M')" "$core"
+grep -Fq 'audio_local_rx_push_pcm(dcc_sinks[slot].id,pcm->samples' "$core"
+grep -Fq 'rr_audio_graph_add_node(graph,id,RR_AG_SOURCE)' "$core"
+if grep -Eq 'sink[.]client[.]dcc|fwdsp_audio_playback_start\\(name, pipeline\\)' "$core"; then
+    echo 'FAIL: DCC direct hardware playback remains' >&2
+    exit 1
+fi
 echo 'PASS: mic captures once; graph consumers dispatch TX/chat/private-call PCM'
