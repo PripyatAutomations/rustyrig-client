@@ -1107,7 +1107,10 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
       return FALSE;
    char route = wire->dst_channels == 3 ? 'S' :
                 wire->dst_channels == 2 ? 'R' : 'L';
-   if (g_str_has_prefix(from, "client-rx-") && !strcmp(to, "rx.mix")) {
+   if ((g_str_has_prefix(from, "client-rx-") ||
+        !strcmp(from, "decoder.rx") || !strcmp(from, "ui.sounds") ||
+        !strcmp(from, "ui.sounds.hq")) &&
+       (!strcmp(to, "rx.mix") || !strcmp(to, "hq.mix"))) {
       /* Multiple persisted channel cords are one core route mask.
        * Issuing L then R separately would overwrite the first wire. */
       unsigned mask = 0;
@@ -5033,7 +5036,7 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (g_str_has_prefix(mix, "mix.sink.client.")) {
       return rr_audio_graph_pcm_output(source);
    }
-   if (source->type != RR_AG_SOURCE || (source->read_only &&
+   if ((source->type != RR_AG_SOURCE && strcmp(source->id,"ui.sounds.hq")) || (source->read_only &&
         !g_str_has_prefix(source->id, "saved.rx.") && !g_str_has_prefix(source->id, "client-rx-"))) {
       return FALSE;
    }
@@ -5887,7 +5890,7 @@ static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
    }
 
    if (n->type == RR_AG_SOURCE) {
-      return !n->read_only || !strcmp(n->id, "legacy.speaker");
+      return !n->read_only;
    }
 
    if (n->type == RR_AG_MIXER || n->type == RR_AG_SINK) {
@@ -13479,7 +13482,8 @@ static void routing_board_patch(const char *id, const char *bus, unsigned port, 
 static void graph_set_channel(guint source, gint channel, gboolean connect) {
    if (!graph_snapshot || source >= graph_snapshot->node_count ||
        (graph_snapshot->nodes[source].type != RR_AG_SOURCE &&
-        strcmp(graph_snapshot->nodes[source].id, "chat.mix"))) {
+        strcmp(graph_snapshot->nodes[source].id, "chat.mix") &&
+        strcmp(graph_snapshot->nodes[source].id, "ui.sounds.hq"))) {
       return;
    }
    rr_ag_view_node_t *node = &graph_snapshot->nodes[source];
@@ -13620,7 +13624,8 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
       return TRUE;
    }
 
-   return graph_snapshot->nodes[link->src].type == RR_AG_SOURCE &&
+   return (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE ||
+           !strcmp(from, "ui.sounds.hq")) &&
            (!graph_snapshot->nodes[link->src].read_only || routing_offline_source(link->src)) &&
           (!strcmp(to, "rx.mix") || !strcmp(to, "hq.mix"));
 }
@@ -13951,7 +13956,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       audio_request_effect_block(&req);
    } else if (!strcmp(src, "chat.mix") && !strcmp(dst, "hq.mix")) {
       graph_set_channel(link->src, channel, FALSE);
-   } else if (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE) {
+   } else if (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE ||
+              !strcmp(src, "ui.sounds.hq")) {
       graph_set_channel(link->src, channel, FALSE);
    } else {
       return FALSE;
