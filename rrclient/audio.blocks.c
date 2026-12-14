@@ -50,12 +50,16 @@ typedef struct {
    gint64 speech_updated_us;
    gint64 notch_updated_us;
    gint64 notch_pcm_status_us;
+   gint64 notch_input_us;
+   bool notch_input_stalled;
    /* AF monitor SRC state: source-native 16/44.1/48 kHz PCM -> 16 kHz FFT. */
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
 static rr_event_token_t utility_token;
 static GSource *noise_timer;
-static unsigned recursion_depth;
+/* Recursive graph dispatch must be counted per producer thread, not
+ * globally across independent SDR, audio and DSP ingress threads. */
+static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
 guint8 rr_audio_utility_native_rate_mask(char kind) {
    /* These effects already execute their DSP in the block's configured
@@ -1715,6 +1719,17 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             break;
          case 'F': {
             const float db = u->info.control[0] ? control : u->info.reduction_db;
+            /* Zero suppression is a true PCM bypass. Keep this processor's
+             * graph input/output and stream clock alive, but do not run any
+             * notch detector or IIR history at all. */
+            if (db <= 0.f) {
+               memcpy(out, samples, n * sizeof(*out));
+               u->info.notch_count = 0;
+               u->info.notch_active = false;
+               u->info.notch_hz = u->info.notch_width_hz = 0.f;
+               rr_logic_signal(id, true, false);
+               break;
+            }
             rr_audio_autonotch_process(&u->notch, samples, out, n, db);
             u->info.notch_count = db > 0.f ? u->notch.active_count : 0;
             for (unsigned i = 0; i < RR_AUDIO_AUTONOTCH_TRACKS; i++) {
@@ -1796,6 +1811,12 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
        * a direct source route of M does not describe this processed cable. */
       if (u->info.kind == 'F') {
          const gint64 now = g_get_monotonic_time();
+         u->notch_input_us = now;
+         if (u->notch_input_stalled) {
+            Log(LOG_WARN, "audio.autonotch", "%s input PCM resumed from %s",
+                id, u->info.source_a);
+            u->notch_input_stalled = false;
+         }
          if (!u->notch_pcm_status_us || now - u->notch_pcm_status_us >= 10 * G_USEC_PER_SEC) {
             double input_power = 0., output_power = 0.;
             for (size_t i = 0; i < n; ++i) {
@@ -1920,12 +1941,14 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
 unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
                                               const rr_pcm_stream_format_t *format, GPtrArray *destinations) {
    if (!source || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
-       audio_source_graph_muted(source) || recursion_depth >= RR_AUDIO_UTILITY_MAX) {
+       audio_source_graph_muted(source)) {
       return 0;
    }
-   /* One executor for 16k and native-rate utility PCM. Protect against
-    * recursive producer feedback regardless of the input sample rate. */
-   recursion_depth++;
+   /* Count recursion on this producer thread only: unrelated receivers
+    * must not make each other hit the graph loop guard. */
+   const unsigned depth = GPOINTER_TO_UINT(g_private_get(&utility_recursion_depth));
+   if (depth >= RR_AUDIO_UTILITY_MAX) return 0;
+   g_private_set(&utility_recursion_depth, GUINT_TO_POINTER(depth + 1));
    unsigned count = util_feed_mixer(source, pcm, frames, format, destinations);
    count += util_feed_af(source, pcm, frames, format);
    /* Inline processors run at their chosen clock (16/HQ).
@@ -1999,7 +2022,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          count++;
       }
    }
-   recursion_depth--;
+   g_private_set(&utility_recursion_depth, GUINT_TO_POINTER(depth));
    return count;
 }
 unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_t frames,
@@ -2028,6 +2051,22 @@ static gboolean noise_tick(gpointer unused) {
       utility_t *u = &utilities[s - 1];
       if (!u->info.active) {
          continue;
+      }
+      /* The PCM-driven diagnostics cannot log if PCM stops arriving.
+       * Watch for a stall in the core timer instead, including at 0 dB. */
+      if (u->info.kind == 'F' && u->info.source_a[0] &&
+          u->notch_input_us && !u->notch_input_stalled &&
+          g_get_monotonic_time() - u->notch_input_us > G_USEC_PER_SEC) {
+         char id[64];
+         util_id(s, id, sizeof(id));
+         rr_audio_stream_status_t status = {0};
+         const bool registered = audio_local_rx_status(id, &status);
+         Log(LOG_WARN, "audio.autonotch",
+             "%s input PCM stalled source=%s output_route=%c output_registered=%s output_muted=%s",
+             id, u->info.source_a,
+             registered && strchr("LRSM", status.route) ? status.route : '?',
+             registered ? "yes" : "no", u->info.muted_pcm ? "yes" : "no");
+         u->notch_input_stalled = true;
       }
       if (u->info.kind == 'F' && u->info.notch_active &&
           (!u->notch_updated_us || g_get_monotonic_time() - u->notch_updated_us > 200000)) {
