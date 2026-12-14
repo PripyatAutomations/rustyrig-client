@@ -5771,10 +5771,12 @@ static void audio_canvas_menu_page(GtkMenuItem *item, gpointer unused) {
    (void)item; (void)unused;
    audio_page_edit(NULL, NULL);
 }
+extern void rr_gtk_routing_focus_append_menu(GtkWidget *menu,GtkWidget *page);
 static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
                             G_CALLBACK(audio_canvas_menu_page), NULL);
+   rr_gtk_routing_focus_append_menu(menu,routing_page_widget);
 }
 static void audio_add_canvas_menu(GdkEventButton *event) {
    audio_add_at_cursor = TRUE;
@@ -10316,6 +10318,10 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(audio_canvas, "button-press-event", G_CALLBACK(audio_canvas_press), NULL);
    g_signal_connect(audio_canvas, "motion-notify-event", G_CALLBACK(audio_canvas_motion), NULL);
    g_signal_connect(audio_canvas, "button-release-event", G_CALLBACK(audio_canvas_release), NULL);
+   /* The parent notebook attaches the shared focus behavior after this
+    * page is inserted; its own toolbar remains the only editor toolbar. */
+   g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
+   g_object_set_data(G_OBJECT(page),"rr-focus-canvas",audio_canvas);
    return page;
 }
 
