@@ -3179,9 +3179,10 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
    }
    char hq_source[64];
    g_snprintf(hq_source, sizeof(hq_source), "%s.hq", ep->id);
-   bool connected = ep->capture ? (g_atomic_int_get(&ep->route_mask) != 0 ||
-                                   rr_local_modem_source_wants(ep->id) ||
-                                   rr_audio_utility_wants(ep->id) ||
+   bool connected = ep->capture ? ((g_atomic_int_get(&ep->rate16_connected) &&
+                                    (g_atomic_int_get(&ep->route_mask) != 0 ||
+                                     rr_local_modem_source_wants(ep->id) ||
+                                     rr_audio_utility_wants(ep->id))) ||
                                    rr_local_modem_source_wants(hq_source) ||
                                    rr_audio_utility_wants(hq_source) ||
                                    audio_lv2_wants(hq_source))
@@ -3753,9 +3754,10 @@ static void audio_modem_capture_changed(const rr_event_message_t *message, void 
       }
       char hq[64];
       g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
-      bool wanted = g_atomic_int_get(&ep->route_mask) != 0 ||
-                    rr_local_modem_source_wants(ep->id) ||
-                    rr_audio_utility_wants(ep->id) ||
+      bool wanted = (g_atomic_int_get(&ep->rate16_connected) &&
+                    (g_atomic_int_get(&ep->route_mask) != 0 ||
+                     rr_local_modem_source_wants(ep->id) ||
+                     rr_audio_utility_wants(ep->id))) ||
                     rr_local_modem_source_wants(hq) ||
                     rr_audio_utility_wants(hq) || audio_lv2_wants(hq);
       if (wanted) audio_extra_activate(ep);
@@ -6660,8 +6662,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                rr_audio_graph_set_pcm_rates(graph, converter, rate, 16000);
                rr_audio_graph_set_health(graph, converter,
                   ep->started && ep->src16 ? RR_AG_HEALTHY : RR_AG_STOPPED);
-               rr_audio_graph_add_link(graph, hq, converter, RR_AG_NORMAL);
-               rr_audio_graph_add_link(graph, converter, ep->id, RR_AG_NORMAL);
+               if (g_atomic_int_get(&ep->rate16_connected)) {
+                  rr_audio_graph_add_link(graph, hq, converter, RR_AG_NORMAL);
+                  rr_audio_graph_add_link(graph, converter, ep->id, RR_AG_NORMAL);
+               }
             }
          }
       }
