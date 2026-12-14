@@ -35,7 +35,7 @@ grep -Fq 'no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTH
 grep -Fq 'rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate, 16000);' "$core"
 grep -Fq 'rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL)' "$core"
 grep -Fq 'rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL)' "$core"
-grep -Fq 'if (need_primary && primary_mic_native_capture &&' "$core"
+grep -Fq 'if (need_primary && primary_capture_running && primary_mic_native_capture &&' "$core"
 grep -Fq 'primary_modem_hq_shared = true;' "$core"
 grep -Fq '(primary_mic_native_capture && !primary_modem_hq_shared)' "$core"
 grep -Fq 'if (!primary_modem_hq_shared) {' "$core"
