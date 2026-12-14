@@ -29,6 +29,8 @@ jobs:
         run: bash rrclient/tests/test_native_mic_graph_src.sh
       - name: Editable mic SRC cables govern execution
         run: bash rrclient/tests/test_mic_rate_editable_wires.sh
+      - name: Secondary single-owner native capture and SRC
+        run: bash rrclient/tests/test_secondary_native_capture.sh
       - name: Copy Wiring reflects graph cables and SRC stages
         run: bash rrclient/tests/test_copy_wiring_snapshot.sh
       - name: Inactive HQ hardware source remains plumbable

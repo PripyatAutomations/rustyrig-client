@@ -49,6 +49,10 @@ void audio_request_mic_call_capture_source(const char *source);
  * connection. Both stage edges are committed/released together. */
 #define RRCLIENT_AUDIO_MIC_RATE_BIND "client.audio.mic.rate.bind"
 void audio_request_mic_rate_binding(bool connected);
+/* One native-rate capture and one operator-controlled visible SRC per extra
+ * microphone. IDs are the existing stable src.client.<device-hash> keys. */
+#define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
+void audio_request_device_rate_binding(const char *source, bool connected);
 
 #define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
 #define RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE "chat.capture"
