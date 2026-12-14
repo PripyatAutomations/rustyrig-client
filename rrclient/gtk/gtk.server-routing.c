@@ -2727,13 +2727,16 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   (rr_gtk_graph_port_t){.name = "PCM OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
             }
          }
-         /* Read-only monitor sockets on real PCM buses; they are not
-          * alternative codec/modem outputs or extra playback lanes. */
+         /* Monitor taps are distinct read-only branches, never extra L/R
+          * speaker channels. Give TX HQ's tap its own row below R OUT:
+          * 16px separation made the two socket tabs overlap. Stable port
+          * indices remain unchanged for tone-detector links. */
          if (slot == SB_NET_RX || slot == SB_SERIAL || slot == SB_TX_HQ) {
             pins[node->port_count++] = (rr_gtk_graph_port_t){
                .name = slot == SB_TX_HQ ? "MONO TAP" : "MONITOR",
                .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
-               .x = RR_GTK_GRAPH_NODE_W, .y = slot == SB_NET_RX ? 98. : 132.};
+               .x = RR_GTK_GRAPH_NODE_W,
+               .y = slot == SB_NET_RX ? 98. : slot == SB_TX_HQ ? 164. : 144.};
          }
       }
       for (guint link = 0; link < G_N_ELEMENTS(topology); link++) {
