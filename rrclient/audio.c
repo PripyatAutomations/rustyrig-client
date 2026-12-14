@@ -167,6 +167,33 @@ static unsigned primary_modem_hq_rate_hz;
  * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
 G_LOCK_DEFINE_STATIC(primary_mic_src);
 static rr_pcm_resampler_t *primary_mic_src16;
+/* Core-owned connection state. The UI may request changes, but PCM execution
+ * and graph publication both read this one atomic binding. */
+static volatile gint primary_mic_rate_connected = 1;
+void audio_request_mic_rate_binding(bool connected) {
+   const bool selected = connected;
+   rr_event_message_t event = {
+      .name = RRCLIENT_AUDIO_MIC_RATE_BIND, .payload = &selected, .length = sizeof(selected)
+   };
+   event_emit_message(&event);
+}
+static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool)) return;
+   const bool enabled = *(const bool *)event->payload;
+   if (!rrclient_database_setting_set("audio.graph.mic.rate16.connected",
+                                      enabled ? "true" : "false")) return;
+   g_atomic_int_set(&primary_mic_rate_connected, enabled);
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+static void audio_mic_rate_binding_restore(void) {
+   char *saved = rrclient_database_setting_get("audio.graph.mic.rate16.connected");
+   /* Existing graph presets used the mic's built-in 16k route: preserve it
+    * until an operator explicitly disconnects the visible SRC edge. */
+   g_atomic_int_set(&primary_mic_rate_connected,
+                    !saved || (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
+   g_free(saved);
+}
 static unsigned primary_mic_native_rate;
 static bool primary_mic_native_capture;
 static unsigned audio_hq_capture_rate(void);
@@ -2651,6 +2678,8 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
    const int16_t *pcm = samples;
    /* Native consumers see the source clock. No second HQ hardware reader. */
    audio_primary_modem_hq_pcm("local.src.dsp0.hq", samples, length, NULL);
+   /* No executable graph edge means no PCM enters the 16k domain. */
+   if (!g_atomic_int_get(&primary_mic_rate_connected)) return;
    const size_t frames = length / sizeof(int16_t);
    for (size_t offset = 0; offset < frames; offset += 1024) {
       const size_t take = MIN(frames - offset, (size_t)1024);
@@ -6493,15 +6522,18 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
    if (!no_microphone && primary_mic_native_capture && primary_mic_native_rate) {
-      /* The same streaming FIR that the runtime uses is represented by a
-       * real processor and two explicit native->16k graph edges. */
+      /* The same prepared streaming FIR executes only when the graph edge
+       * is connected. Keep the converter node visible when disconnected so
+       * an operator can restore the cable from Routing. */
       const char *converter = "local.src.dsp0.resample16";
       if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
          rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate, 16000);
          rr_audio_graph_set_health(graph, converter,
             primary_mic_src16 ? RR_AG_HEALTHY : RR_AG_FAILED);
-         rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL);
-         rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL);
+         if (g_atomic_int_get(&primary_mic_rate_connected)) {
+            rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL);
+            rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL);
+         }
       }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
@@ -8448,6 +8480,9 @@ bool audio_init(void) {
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
+   audio_mic_rate_binding_restore();
+   event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
+                                  audio_mic_rate_bind_core, NULL, "core");
    /* An independent source bank must not depend on speaker playback,
     * audio devices or an active TX pipeline. 16k is the initial modem rate. */
    if (!osc_engine) {
