@@ -3320,10 +3320,11 @@ static void audio_extra_start(void) {
                                   "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
                                   "queue max-size-buffers=8 leaky=downstream ! "
                                   "appsink name=processor-sink emit-signals=false sync=false max-buffers=5 drop=true",
-                                  !strcmp(device, "src.pink") ? "pink-noise" : "sine", native_rate,
+                                  !strcmp(device, "src.pink") ? "pink-noise" : "sine",
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
-                                                                 : "");
+                                                                 : "",
+                                  16000u);
       } else {
          rr_pipeline_recipe_t spec = {.endpoint = ep->capture ? RR_PIPELINE_CAPTURE_MONO : RR_PIPELINE_PLAYBACK_STEREO,
                                       .device_rate_hz = ep->capture ? audio_hq_capture_rate() : audio_hq_device_rate(),
@@ -3488,10 +3489,10 @@ static bool audio_client_capture_start(void) {
                                   "queue max-size-buffers=8 max-size-time=100000000 leaky=downstream ! "
                                   "appsink name=processor-sink emit-signals=false sync=false max-buffers=5 drop=true",
                                   !strcmp(device, "src.pink") ? "pink-noise" : "sine",
-                                  native_rate,
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
-                                                                 : "");
+                                                                 : "",
+                                  native_rate);
    } else {
       generated = audio_client_pipeline_recipe(true);
    }
