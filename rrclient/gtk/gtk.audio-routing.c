@@ -6022,11 +6022,33 @@ static GtkWidget *routing_schematic_window;
 static GtkWidget *routing_schematic_inline;
 static GtkWidget *routing_view_stack;
 static gboolean routing_inline_selected;
+static GtkWidget *routing_schematic_copy_button,*routing_schematic_export_button;
 static rrui_schematic_viewer_t *routing_active_schematic(void) {
    if (!routing_view_stack || !routing_schematic_inline ||
        gtk_stack_get_visible_child(GTK_STACK(routing_view_stack))!=routing_schematic_inline)
       return NULL;
    return g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer");
+}
+/* The Routing tab owns the visible toolbar. Schematic copy/export are
+ * forwarded to the active inline viewer, never to a stale snapshot. */
+static void routing_schematic_copy_inline(GtkButton *button,gpointer unused) {
+   (void)unused;
+   rrui_schematic_viewer_t *v=routing_active_schematic();
+   if (v) rrui_schematic_viewer_copy(button,v);
+}
+static void routing_schematic_export_inline(GtkButton *button,gpointer unused) {
+   (void)unused;
+   rrui_schematic_viewer_t *v=routing_active_schematic();
+   if (v) rrui_schematic_viewer_export(button,v);
+}
+static void routing_schematic_toolbar_visible(gboolean visible) {
+   GtkWidget *buttons[]={routing_schematic_copy_button,routing_schematic_export_button};
+   for (unsigned i=0;i<G_N_ELEMENTS(buttons);i++) {
+      if (!buttons[i]) continue;
+      GtkWidget *item=gtk_widget_get_parent(buttons[i]);
+      if (item) gtk_widget_set_visible(item,visible);
+      gtk_widget_set_visible(buttons[i],visible);
+   }
 }
 static gboolean routing_schematic_floating_requested;
 static gboolean routing_schematic_pending_inline;
@@ -6154,6 +6176,7 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
    }
    if (choice==2) {
       routing_inline_selected=TRUE;
+      routing_schematic_toolbar_visible(TRUE);
       char *scope=g_strdup_printf("client/%u",(unsigned)rr_logic_canvas_get_page());
       rrui_schematic_viewer_t *viewer=routing_schematic_inline?
          g_object_get_data(G_OBJECT(routing_schematic_inline),"rrui-schematic-viewer"):NULL;
@@ -6166,6 +6189,7 @@ static void routing_view_changed(GtkComboBox *combo,gpointer user) {
       return;
    }
    routing_inline_selected=FALSE;
+   routing_schematic_toolbar_visible(FALSE);
    routing_rackbay_apply(choice==1,TRUE);
    if (routing_view_stack)
       gtk_stack_set_visible_child_name(GTK_STACK(routing_view_stack),"graph");
@@ -6197,7 +6221,7 @@ static gboolean routing_schematic_present_idle(gpointer user) {
          return G_SOURCE_REMOVE;
       }
       if (routing_schematic_inline) gtk_widget_destroy(routing_schematic_inline);
-      routing_schematic_inline=rrui_gtk_schematic_viewer_widget_from_snapshot(
+      routing_schematic_inline=rrui_gtk_schematic_viewer_embedded_from_snapshot(
          pending,graph_snap_enabled);
       if (routing_schematic_inline) {
          rrui_schematic_viewer_grid_bind(pending,
@@ -18575,6 +18599,36 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),view_selector,-1);
+      routing_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
+      routing_schematic_export_button=gtk_button_new_with_label("Export SVG");
+      g_signal_connect(routing_schematic_copy_button,"clicked",
+         G_CALLBACK(routing_schematic_copy_inline),NULL);
+      g_signal_connect(routing_schematic_export_button,"clicked",
+         G_CALLBACK(routing_schematic_export_inline),NULL);
+      gtk_widget_set_tooltip_text(routing_schematic_copy_button,
+         "Copy the current schematic as SVG");
+      gtk_widget_set_tooltip_text(routing_schematic_export_button,
+         "Export the current schematic as SVG");
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_copy_button,-1);
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_export_button,-1);
+      gtk_widget_set_no_show_all(routing_schematic_copy_button,TRUE);
+   GtkWidget *routing_schematic_copy_item=gtk_widget_get_parent(routing_schematic_copy_button);
+   GtkWidget *routing_schematic_export_item=gtk_widget_get_parent(routing_schematic_export_button);
+   if (routing_schematic_copy_item) {
+      gtk_widget_set_no_show_all(routing_schematic_copy_item,TRUE);
+      gtk_widget_hide(routing_schematic_copy_item);
+   }
+   if (routing_schematic_export_item) {
+      gtk_widget_set_no_show_all(routing_schematic_export_item,TRUE);
+      gtk_widget_hide(routing_schematic_export_item);
+   }
+      gtk_widget_set_no_show_all(routing_schematic_export_button,TRUE);
+      gtk_widget_hide(routing_schematic_copy_button);
+      gtk_widget_hide(routing_schematic_export_button);
+      g_object_add_weak_pointer(G_OBJECT(routing_schematic_copy_button),
+         (gpointer *)&routing_schematic_copy_button);
+      g_object_add_weak_pointer(G_OBJECT(routing_schematic_export_button),
+         (gpointer *)&routing_schematic_export_button);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools), routing_logic_pages_combo, -1);
       GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
          G_CALLBACK(routing_logic_page_edit), G_CALLBACK(routing_logic_pages_manage), NULL);
