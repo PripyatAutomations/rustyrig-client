@@ -64,6 +64,7 @@ typedef struct {
 } rr_focus_state_t;
 static rr_focus_state_t rr_focus;
 static gboolean rr_focus_wm_transition;
+static void auto_toolbar_apply(gboolean enabled);
 /* The zoom bar and right-click menu operate the same per-page focus mode. */
 static void rr_focus_zoom_icon(GtkWidget *page, gboolean focused) {
    if (!GTK_IS_WIDGET(page)) return;
@@ -101,6 +102,9 @@ static void rr_focus_leave(void) {
       rr_focus_wm_transition=TRUE;
       gtk_window_unfullscreen(GTK_WINDOW(main_window));
    }
+   /* Focus-mode exit must restore the normal auto-hide preference, not
+    * resurrect the main toolbar over the newly revealed tab strip. */
+   auto_toolbar_apply(cfg_get_bool("ui.auto-hide-toolbar", true));
 }
 static void rr_focus_enter(GtkWidget *page) {
    if (!GTK_IS_WIDGET(page) || !GTK_IS_WINDOW(main_window)) return;
@@ -367,7 +371,8 @@ extern bool cfg_fullscreen;
 void frontend_gtk_config_refresh(const char *key) {
    (void)key;
    cfg_fullscreen = cfg_get_bool("ui.full-screen", false);
-   if (GTK_IS_WIDGET(auto_toolbar_shell))
+   if (GTK_IS_WIDGET(auto_toolbar_shell) &&
+       auto_toolbar_enabled != cfg_get_bool("ui.auto-hide-toolbar", true))
       auto_toolbar_apply(cfg_get_bool("ui.auto-hide-toolbar", true));
 
    if (toolbar_action_viewport) {
