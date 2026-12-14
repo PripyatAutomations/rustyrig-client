@@ -140,3 +140,25 @@ This section records code-inspected paths, rather than claiming runtime certific
 4. Exercise graph deletion during active PCM, disconnected/default UI sounds, DCC connect/disconnect, server host-reconfiguration rollback, 16/HQ SRC fan-out and TX/PTT authorization in runtime tests.
 
 Audit scope: inspected the core client audio engine and DCC, voice, soundboard and media files; server media, routing, direct-media and relay executors; and shared graph routing state. This is a source audit, not a completed headless compile or on-hardware audio validation.
+
+
+### 2026-12-13 RX16/HQ bridge follow-up
+
+The `rx.mix → rx16.resample → hq.mix` conversion is a real required
+16k/HQ rate boundary. Its executable converter stream and the two visible
+graph links now share the persisted `audio.graph.rx16.resample.connected`
+state. The output callback checks the published connection before sending
+samples to `bus.rx16`. Removing the connection flushes its prepared FIR
+and queued PCM, and bridge traffic counters stop incrementing for an
+unconnected path.
+
+New graphs start with this initial connection auto-wired. Disconnecting
+it is a deliberate graph operation exposed as a route change on
+`rx16.resample` (`M` disconnect, `S` connect); normal device playback
+selection is not permission to recreate it. Its input/output clocks
+remain explicit, and no additional sample-rate conversion is hidden.
+
+The HQ mixer-to-device/transport sink boundary remains a clocked sink
+stage rather than a raw callback to an arbitrary device. This is
+intentional, provided its sink membership is represented faithfully in
+the graph.
