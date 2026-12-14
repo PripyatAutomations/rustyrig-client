@@ -2408,6 +2408,25 @@ bool audio_ui_sounds_push(const int16_t *samples, size_t frames) {
    return low && high;
 }
 
+/* UI-originated bell requests are delivered on the client core context,
+ * never straight from GTK and never via the terminal/desktop beep API. */
+static void audio_ui_bell_event(const rr_event_message_t *message, void *unused) {
+   (void)message;(void)unused;
+   enum { RATE=16000, FRAMES=1600 };
+   int16_t pcm[FRAMES];
+   for (int i=0;i<FRAMES;i++) {
+      const int phase=(i*800)%RATE;
+      const int triangle=phase<8000 ? phase-4000 : 12000-phase;
+      int sample=triangle*3000/4000;
+      const int attack=i<80 ? i : 80;
+      const int release=FRAMES-i<240 ? FRAMES-i : 240;
+      sample=sample*attack/80;
+      sample=sample*release/240;
+      pcm[i]=(int16_t)sample;
+   }
+   (void)audio_ui_sounds_push(pcm,FRAMES);
+}
+
 /* fwdsp's encoded TX output is shared by microphone and modem. Forward it on the *negotiated* media channel, not the input source's stream identifier. This
  * sends the identical wire frames for both. */
 /* Core-owned independent TX encoders. Each slot is bound to an exact
@@ -8746,6 +8765,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND, audio_mic_call_capture_source_bind_core, NULL, "core");
    audio_mic_call_capture_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_PTT_BIND, audio_chat_ptt_bind_core, NULL, "core");
+   event_on_message_domain_token("client.audio.ui.bell", audio_ui_bell_event, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SNAPSHOT_REQUEST, audio_snapshot_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_APPLY, audio_devices_apply_core, NULL, "core");
    event_on_message_domain_token("client.audio.route.changed", audio_modem_capture_changed, NULL, "core");
