@@ -5140,6 +5140,7 @@ static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input.
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
+static gint routing_mic_rate_target = -1; /* Native mic -> graph SRC -> 16k domain */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5191,6 +5192,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
    routing_chat_capture_target = -1;
    routing_mic_call_capture_target = -1;
+   routing_mic_rate_target = -1;
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
    /* Typed Boolean PTT input is separate from actual server grant and
@@ -5270,6 +5272,35 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                   !strcmp(other, "local.src.dsp0.hq")))) {
                routing_chat_capture_target = graph_drag_mixer ? peer : origin;
                *source_index = routing_chat_capture_target;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
+   /* The microphone's native-to-16k conversion is one executable
+    * connection group. Either stage cable reconnects the whole converter
+    * pair, so there cannot be an orphan processor that silently runs. */
+   if (graph_drag_channel == 0 &&
+       (!strcmp(origin_node->id, "local.src.dsp0.hq") ||
+        !strcmp(origin_node->id, "local.src.dsp0.resample16") ||
+        !strcmp(origin_node->id, "local.src.dsp0"))) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const char *other = graph_snapshot->nodes[peer].id;
+            const char *source = graph_drag_mixer ? other : origin_node->id;
+            const char *dest = graph_drag_mixer ? origin_node->id : other;
+            if (input == !graph_drag_mixer &&
+                ((!strcmp(source, "local.src.dsp0.hq") &&
+                  !strcmp(dest, "local.src.dsp0.resample16")) ||
+                 (!strcmp(source, "local.src.dsp0.resample16") &&
+                  !strcmp(dest, "local.src.dsp0")))) {
+               routing_mic_rate_target = origin;
+               *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
                *snap_y = y;
                return TRUE;
@@ -13361,6 +13392,11 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
       return TRUE;
    if (!strcmp(from, "local.src.dsp0") && !strcmp(to, RR_AUDIO_MIC_CALL_CAPTURE))
       return TRUE;
+   if ((!strcmp(from, "local.src.dsp0.hq") &&
+        !strcmp(to, "local.src.dsp0.resample16")) ||
+       (!strcmp(from, "local.src.dsp0.resample16") &&
+        !strcmp(to, "local.src.dsp0")))
+      return TRUE;
    if ((!strcmp(from, "chat.mix") && !strcmp(to, "hq.mix")) ||
        (g_str_has_prefix(from, "roomvoice.") && !strcmp(to, "chat.mix")))
       return TRUE;
@@ -13533,6 +13569,14 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if ((!strcmp(src, "local.src.dsp0.hq") &&
+        !strcmp(dst, "local.src.dsp0.resample16")) ||
+       (!strcmp(src, "local.src.dsp0.resample16") &&
+        !strcmp(dst, "local.src.dsp0"))) {
+      audio_request_mic_rate_binding(false);
+      routing_queue();
+      return TRUE;
+   }
    if (!strcmp(dst, RR_AUDIO_MIC_CALL_CAPTURE) &&
        !strcmp(src, "local.src.dsp0")) {
       audio_request_mic_call_capture_source(NULL);
@@ -16515,6 +16559,12 @@ static void routing_graph_commit_connected_target(gint source_index) {
          audio_request_chat_capture_source(graph_snapshot->nodes[selected].id);
          routing_queue();
       }
+      return;
+   }
+   if (routing_mic_rate_target >= 0) {
+      routing_mic_rate_target = -1;
+      audio_request_mic_rate_binding(true);
+      routing_queue();
       return;
    }
    if (routing_mic_call_capture_target >= 0) {
