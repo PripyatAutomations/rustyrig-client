@@ -373,11 +373,8 @@ static void frontend_gtk_edit_config_owner(const char *path) {
 }
 
 static void frontend_gtk_bell_owner(void) {
-   GdkDisplay *display = gtk_widget_get_display(main_window ? main_window : chat_textview);
-
-   if (display) {
-      gdk_display_beep(display);
-   }
+   /* Use the same disconnected-by-default UI audio graph as TUI. */
+   ui_message_bell();
 }
 
 static void frontend_gtk_notify_owner(const char *title, const char *message) {
