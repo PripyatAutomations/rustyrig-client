@@ -5417,10 +5417,16 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * Inline DSP remains 16 kHz mono until its executor supports other
        * formats; an AF viewer has a dedicated rate-aware tap in core. */
       gboolean af_view = info.kind == RR_UTILITY_AF_VIEW;
+      /* Passive viewers may branch off an actual mixer output, including
+       * rx.mix BEFORE its immutable rx16.resample -> hq.mix boundary.
+       * Tapping does not detach or replace the compulsory SRC feed. */
+      gboolean af_bus_tap = af_view && (!strcmp(other->id, "rx.mix") ||
+                                       !strcmp(other->id, "hq.mix") ||
+                                       !strcmp(other->id, "chat.mix"));
       gboolean flexible = mixer || af_view;
       gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
                             (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
-      gboolean pcm = !utility_boolean && rr_audio_graph_pcm_output(other) &&
+      gboolean pcm = !utility_boolean && (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
                      (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000)
                                : (inline_pcm && other->rate_hz == info.rate_hz) ||
                                  (!inline_pcm && other->rate_hz == 16000)) &&
