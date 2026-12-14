@@ -6042,10 +6042,13 @@ static void routing_schematic_export_inline(GtkButton *button,gpointer unused) {
    if (v) rrui_schematic_viewer_export(button,v);
 }
 static void routing_schematic_toolbar_visible(gboolean visible) {
-   if (routing_schematic_copy_button)
-      gtk_widget_set_visible(routing_schematic_copy_button,visible);
-   if (routing_schematic_export_button)
-      gtk_widget_set_visible(routing_schematic_export_button,visible);
+   GtkWidget *buttons[]={routing_schematic_copy_button,routing_schematic_export_button};
+   for (unsigned i=0;i<G_N_ELEMENTS(buttons);i++) {
+      if (!buttons[i]) continue;
+      GtkWidget *item=gtk_widget_get_parent(buttons[i]);
+      if (item) gtk_widget_set_visible(item,visible);
+      gtk_widget_set_visible(buttons[i],visible);
+   }
 }
 static gboolean routing_schematic_floating_requested;
 static gboolean routing_schematic_pending_inline;
@@ -18608,6 +18611,16 @@ void gtk_audio_graph_present(void) {
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_copy_button,-1);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_export_button,-1);
       gtk_widget_set_no_show_all(routing_schematic_copy_button,TRUE);
+   GtkWidget *routing_schematic_copy_item=gtk_widget_get_parent(routing_schematic_copy_button);
+   GtkWidget *routing_schematic_export_item=gtk_widget_get_parent(routing_schematic_export_button);
+   if (routing_schematic_copy_item) {
+      gtk_widget_set_no_show_all(routing_schematic_copy_item,TRUE);
+      gtk_widget_hide(routing_schematic_copy_item);
+   }
+   if (routing_schematic_export_item) {
+      gtk_widget_set_no_show_all(routing_schematic_export_item,TRUE);
+      gtk_widget_hide(routing_schematic_export_item);
+   }
       gtk_widget_set_no_show_all(routing_schematic_export_button,TRUE);
       gtk_widget_hide(routing_schematic_copy_button);
       gtk_widget_hide(routing_schematic_export_button);
