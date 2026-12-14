@@ -1288,7 +1288,7 @@ bool audio_graph_auto_plumb(void) {
 }
 /* Standalone USB SDR slices have independent persisted listening routes,
  * just like streamed receiver sources. Never affect the hardware RF center. */
-static char local_rx_routes[26]; /* zero means default Stereo */
+static char local_rx_routes[26]; /* zero means use saved route or disconnected */
 #define LOCAL_SDR_ROUTE_PREFIX "audio.graph.local-sdr."
 bool audio_local_sdr_source_id(const char *id) {
    if (!id || !g_str_has_prefix(id, "local.sdr.")) {
@@ -1383,7 +1383,9 @@ static char audio_local_sdr_route(const char *id) {
    char *key = g_strdup_printf("audio.graph.local-sdr.%s.route", id);
    char *saved = rrclient_database_setting_get(key);
    g_free(key);
-   char route = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]) ? saved[0] : (audio_graph_auto_plumb() ? 'S' : 'M');
+   /* A new SDR source is silent until a real graph cable is committed.
+    * No global auto-plumb switch may create an implicit speaker route. */
+   char route = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]) ? saved[0] : 'M';
    /* The Kiwi bridge's A-Z routes are also used by the graph snapshot.
     * Never report a default 'S' when the operator has explicitly muted
     * that source, including after its decoder re-registers. */
