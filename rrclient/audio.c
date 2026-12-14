@@ -3887,14 +3887,18 @@ bool audio_set_rx_stream_route(const char *id, char output) {
    if (!id || !output || !strchr("LRSM", output)) {
       return false;
    }
-   if (!strcmp(id, "legacy.speaker")) {
-      if (!rx_engine) return false;
+   if (!strcmp(id, DECODER_RX_ID) || !strcmp(id, UI_SOUNDS_ID) ||
+       !strcmp(id, UI_SOUNDS_HQ_ID)) {
+      rr_audio_engine_t *target=!strcmp(id,UI_SOUNDS_HQ_ID) ? hq_engine : rx_engine;
+      if (!target) return false;
       const char value[2]={output,0};
-      if (!rrclient_database_setting_set("audio.graph.legacy.speaker.route",value))
-         return false;
-      if (!rr_audio_engine_route(rx_engine,id,output))
-         return false;
-      legacy_speaker_route=output;
+      char *key=g_strdup_printf("audio.graph.%s.route",id);
+      bool persisted=rrclient_database_setting_set(key,value);
+      g_free(key);
+      if (!persisted || !rr_audio_engine_route(target,id,output)) return false;
+      if (!strcmp(id,DECODER_RX_ID)) decoder_rx_route=output;
+      else if (!strcmp(id,UI_SOUNDS_ID)) ui_sounds_route=output;
+      else ui_sounds_hq_route=output;
       event_emit("client.audio.route.changed",NULL,NULL);
       return true;
    }
@@ -6765,15 +6769,36 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    /* The playback source is always present, including while stopped. */
    rr_audio_graph_add_node(graph, RECORDING_PLAYBACK_ID, RR_AG_SOURCE);
-   rr_audio_graph_add_node(graph, "legacy.speaker", RR_AG_SOURCE);
    rr_audio_graph_set_pcm_rates(graph, RECORDING_PLAYBACK_ID, 0, 16000);
-   rr_audio_graph_set_pcm_rates(graph, "legacy.speaker", 0, 16000);
-   rr_audio_graph_set_health(graph, "legacy.speaker", rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   rr_audio_graph_set_route(graph, "legacy.speaker", legacy_speaker_route);
-   if (legacy_speaker_route != 'M')
-      rr_audio_graph_add_channel_link(graph, "legacy.speaker", "rx.mix",
-         RR_AG_NORMAL, legacy_speaker_route == 'L' ? RR_AG_CHANNEL_LEFT :
-         legacy_speaker_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
+   if (rr_audio_graph_add_node(graph, DECODER_RX_ID, RR_AG_SOURCE)) {
+      rr_audio_graph_set_pcm_rates(graph, DECODER_RX_ID, 0, 16000);
+      rr_audio_graph_set_health(graph, DECODER_RX_ID, rx_codec[0] ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_graph_set_route(graph, DECODER_RX_ID, decoder_rx_route);
+      if (decoder_rx_route != 'M')
+         rr_audio_graph_add_channel_link(graph, DECODER_RX_ID, "rx.mix", RR_AG_NORMAL,
+            decoder_rx_route == 'L' ? RR_AG_CHANNEL_LEFT :
+            decoder_rx_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
+   }
+   if (rr_audio_graph_add_node(graph, UI_SOUNDS_ID, RR_AG_SOURCE)) {
+      rr_audio_graph_set_pcm_rates(graph, UI_SOUNDS_ID, 0, 16000);
+      rr_audio_graph_set_health(graph, UI_SOUNDS_ID, rx_engine ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_graph_set_route(graph, UI_SOUNDS_ID, ui_sounds_route);
+      if (ui_sounds_route != 'M')
+         rr_audio_graph_add_channel_link(graph, UI_SOUNDS_ID, "rx.mix", RR_AG_NORMAL,
+            ui_sounds_route == 'L' ? RR_AG_CHANNEL_LEFT :
+            ui_sounds_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
+   }
+   if (rr_audio_graph_add_node(graph, UI_SOUNDS_HQ_ID, RR_AG_PROCESSOR)) {
+      rr_audio_graph_set_pcm_rates(graph, UI_SOUNDS_HQ_ID, 16000, hq_clock);
+      rr_audio_graph_set_health(graph, UI_SOUNDS_HQ_ID, hq_engine ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_graph_set_route(graph, UI_SOUNDS_HQ_ID, ui_sounds_hq_route);
+      if (ui_sounds_hq_route != 'M') {
+         rr_audio_graph_add_link(graph, UI_SOUNDS_ID, UI_SOUNDS_HQ_ID, RR_AG_NORMAL);
+         rr_audio_graph_add_channel_link(graph, UI_SOUNDS_HQ_ID, "hq.mix", RR_AG_NORMAL,
+            ui_sounds_hq_route == 'L' ? RR_AG_CHANNEL_LEFT :
+            ui_sounds_hq_route == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_STEREO);
+      }
+   }
    rr_audio_graph_set_health(graph, RECORDING_PLAYBACK_ID, rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_route(graph, RECORDING_PLAYBACK_ID, recording_playback_route);
    unsigned play_channels = recording_playback_route == 'L'   ? RR_AG_CHANNEL_LEFT
@@ -7258,7 +7283,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                             (node->type == RR_AG_PROCESSOR && g_str_has_prefix(node->id, "proc.utility.") &&
                              audio_stream_engine(node->id) != NULL) ||
                             (node->type == RR_AG_SOURCE && !g_str_has_prefix(node->id, "osc.") && !g_str_has_prefix(node->id, "control.") &&
-                             strcmp(node->id, "legacy.speaker") &&
+                             strcmp(node->id, UI_SOUNDS_ID) &&
                              (audio_stream_engine(node->id) != NULL || g_str_has_prefix(node->id, "rig.") ||
                               g_str_has_prefix(node->id, "local.src.")));
 
