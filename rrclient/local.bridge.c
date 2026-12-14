@@ -1485,12 +1485,12 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
             }
          }
          Log(b->rx_pcm_rejected || new_drops || new_starvations ? LOG_WARN : LOG_INFO, "local.bridge.audio",
-             "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s primary_speaker=%s input_rate=%u Hz speaker_queue=%zu speaker_dropped_recent=%llu speaker_starvation_recent=%llu",
+             "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s rx_mix_route=%c input_rate=%u Hz mixer_queue=%zu speaker_dropped_recent=%llu speaker_starvation_recent=%llu",
              b->stream, b->driver, (long long)((now_us - b->rx_pcm_report_at) / 1000),
              (unsigned long long)b->rx_pcm_frames, (unsigned long long)b->rx_pcm_delivered,
              (unsigned long long)b->rx_pcm_rejected, (unsigned long long)b->rx_pcm_samples,
              (unsigned long long)b->rx_pcm_lost_samples, registered ? "registered" : "missing",
-             !registered ? "unknown" : status.route == 'M' ? "disconnected" : "connected",
+             registered && strchr("LRSM", status.route) ? status.route : '?',
              b->rate, status.queued_frames,
              (unsigned long long)b->speaker_dropped_recent,
              (unsigned long long)b->speaker_starvation_recent);
