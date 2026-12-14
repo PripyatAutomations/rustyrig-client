@@ -2048,9 +2048,11 @@ bool gui_init(void) {
    /* A compact app-owned row: icons remain usable, without 42px button minimums or theme padding doubling the available vertical space. */
    GtkCssProvider *toolbar_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(toolbar_css,
-                                   ".rr-main-toolbar button { min-height: 26px; min-width: 26px;"
-                                   " padding: 0 3px; margin: 0; border-width: 0; }"
-                                   ".rr-main-toolbar entry { min-height: 24px; padding: 0 3px; }",
+                                   ".rr-main-toolbar button { min-height: 23px; min-width: 24px;"
+                                   " padding: 0 2px; margin: 0; border-width: 0; }"
+                                   ".rr-main-toolbar entry { min-height: 22px; padding: 0 2px; }"
+                                   ".rr-main-toolbar .rr-connection-button { min-height: 23px;"
+                                   " padding: 0 5px; margin: 0; }",
                                    -1, NULL);
    gtk_style_context_add_class(gtk_widget_get_style_context(toolbar_shell), "rr-main-toolbar");
    /* A provider on only the shell's style context does not cascade all selector rules to its descendants. Register at screen scope. */
@@ -2064,7 +2066,7 @@ bool gui_init(void) {
    GtkWidget *move_handle = gtk_event_box_new();
    GtkWidget *move_label = gtk_label_new("⠿");
    gtk_container_add(GTK_CONTAINER(move_handle), move_label);
-   gtk_widget_set_size_request(move_handle, 28, 28);
+   gtk_widget_set_size_request(move_handle, 26, 24);
    gtk_widget_set_tooltip_text(move_handle, "Drag to move or tile with XFCE; double-click to maximize/restore");
    gtk_widget_add_events(move_handle, GDK_BUTTON_PRESS_MASK);
    g_signal_connect(move_handle, "button-press-event", G_CALLBACK(main_toolbar_drag_press), NULL);
