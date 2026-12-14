@@ -6604,17 +6604,31 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       const rr_client_extra_audio_t *ep = &extra_audio[i];
-      if (!rr_audio_graph_add_node(graph, ep->id, ep->capture ? RR_AG_SOURCE : RR_AG_SINK)) {
+      if (!rr_audio_graph_add_node(graph, ep->id,
+            ep->capture && ep->native_capture ? RR_AG_PROCESSOR :
+            ep->capture ? RR_AG_SOURCE : RR_AG_SINK)) {
          continue;
       }
+      if (ep->capture)
+         rr_audio_graph_set_pcm_rates(graph, ep->id,
+            ep->native_capture ? 16000 : 0, 16000);
       rr_audio_graph_set_health(graph, ep->id, ep->started ? RR_AG_HEALTHY : ep->pipeline ? RR_AG_STOPPED : RR_AG_FAILED);
       if (ep->capture) {
-         char hq[64];
+         char hq[64], converter[64];
          g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+         g_snprintf(converter, sizeof(converter), "%s.resample16", ep->id);
          if (rr_audio_graph_add_node(graph, hq, RR_AG_SOURCE)) {
             unsigned rate = audio_hq_capture_rate();
             rr_audio_graph_set_pcm_rates(graph, hq, 0, rate);
-            rr_audio_graph_set_health(graph, hq, ep->modem_hq_started ? RR_AG_HEALTHY : RR_AG_STOPPED);
+            rr_audio_graph_set_health(graph, hq,
+               ep->started && ep->native_capture ? RR_AG_HEALTHY : RR_AG_STOPPED);
+            if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
+               rr_audio_graph_set_pcm_rates(graph, converter, rate, 16000);
+               rr_audio_graph_set_health(graph, converter,
+                  ep->started && ep->src16 ? RR_AG_HEALTHY : RR_AG_STOPPED);
+               rr_audio_graph_add_link(graph, hq, converter, RR_AG_NORMAL);
+               rr_audio_graph_add_link(graph, converter, ep->id, RR_AG_NORMAL);
+            }
          }
       }
       if (ep->capture) {
