@@ -105,6 +105,7 @@ static guint audio_trunk_base(void);
 static guint audio_tone_base(void);
 static void audio_page_fill(unsigned wanted);
 static GtkWidget *audio_zoom_slider;
+static gboolean audio_zoom_syncing;
 static void audio_zoom_changed(GtkRange *range,gpointer user);
 static gboolean audio_snap_enabled;
 static gboolean server_auto_place_enabled = TRUE;
@@ -3811,9 +3812,9 @@ static gboolean server_schematic_zoom_sync(GtkWidget *canvas,cairo_t *cr,gpointe
    if (!v || v->canvas!=canvas || !GTK_IS_RANGE(audio_zoom_slider)) return FALSE;
    rrui_gtk_patch_editor_t *e=rrui_gtk_patch_editor_get(canvas);
    if (e && fabs(gtk_range_get_value(GTK_RANGE(audio_zoom_slider))-e->view.zoom)>.005) {
-      g_signal_handlers_block_by_func(audio_zoom_slider,G_CALLBACK(audio_zoom_changed),NULL);
+      audio_zoom_syncing = TRUE;
       gtk_range_set_value(GTK_RANGE(audio_zoom_slider),e->view.zoom);
-      g_signal_handlers_unblock_by_func(audio_zoom_slider,G_CALLBACK(audio_zoom_changed),NULL);
+      audio_zoom_syncing = FALSE;
    }
    return FALSE;
 }
@@ -8080,6 +8081,7 @@ static const char *audio_wire_kind_name(const rr_gtk_graph_edge_t *edge,
       switch (port->signal) {
       case RR_GTK_GRAPH_SIGNAL_AUDIO: return "AUDIO";
       case RR_GTK_GRAPH_SIGNAL_NUMBER: return "NUMBER";
+      case RR_GTK_GRAPH_SIGNAL_REAL: return "REAL";
       case RR_GTK_GRAPH_SIGNAL_BOOLEAN: return "BOOL";
       case RR_GTK_GRAPH_SIGNAL_SERIAL: return "SERIAL";
       case RR_GTK_GRAPH_SIGNAL_SPECTRUM: return "SPECTRUM";
@@ -8399,6 +8401,7 @@ static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer u
 
 static void audio_zoom_changed(GtkRange *range, gpointer user) {
    (void)user;
+   if (audio_zoom_syncing) return;
    rrui_schematic_viewer_t *schematic=server_active_schematic();
    if (schematic) {
       rrui_schematic_viewer_zoom_set(schematic,gtk_range_get_value(range));
