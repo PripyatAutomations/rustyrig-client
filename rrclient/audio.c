@@ -1383,13 +1383,15 @@ static char audio_local_sdr_route(const char *id) {
    char *key = g_strdup_printf("audio.graph.local-sdr.%s.route", id);
    char *saved = rrclient_database_setting_get(key);
    g_free(key);
-   /* A new SDR source is silent until a real graph cable is committed.
-    * No global auto-plumb switch may create an implicit speaker route. */
-   char route = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]) ? saved[0] : 'M';
-   /* The Kiwi bridge's A-Z routes are also used by the graph snapshot.
-    * Never report a default 'S' when the operator has explicitly muted
-    * that source, including after its decoder re-registers. */
-   if (id[10] >= 'A' && id[10] <= 'Z' && !id[11] && local_rx_routes[id[10] - 'A'])
+   /* Auto-plumb creates the INITIAL source -> listening-mixer cable.
+    * Once a route is saved (including M), it is explicit and the setting
+    * must never reconnect or replace the operator's graph edit. */
+   const bool has_saved = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]);
+   char route = has_saved ? saved[0] : (audio_graph_auto_plumb() ? 'S' : 'M');
+   /* A live Kiwi A-Z route can precede registration/persistence. Never let
+    * a stale in-memory default override a saved explicit cable or mute. */
+   if (!has_saved && id[10] >= 'A' && id[10] <= 'Z' && !id[11] &&
+       local_rx_routes[id[10] - 'A'])
       route = local_rx_routes[id[10] - 'A'];
    g_free(saved);
    return route;
