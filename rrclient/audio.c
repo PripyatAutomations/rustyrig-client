@@ -3149,7 +3149,14 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
    if (!ep) {
       return false;
    }
-   bool connected = ep->capture ? (g_atomic_int_get(&ep->route_mask) != 0 || rr_local_modem_source_wants(ep->id))
+   char hq_source[64];
+   g_snprintf(hq_source, sizeof(hq_source), "%s.hq", ep->id);
+   bool connected = ep->capture ? (g_atomic_int_get(&ep->route_mask) != 0 ||
+                                   rr_local_modem_source_wants(ep->id) ||
+                                   rr_audio_utility_wants(ep->id) ||
+                                   rr_local_modem_source_wants(hq_source) ||
+                                   rr_audio_utility_wants(hq_source) ||
+                                   audio_lv2_wants(hq_source))
                                 : (ep->mixer && ep->sources && g_hash_table_size(ep->sources) > 0);
    if (!connected) {
       return false;
@@ -3158,22 +3165,39 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
       return true;
    }
    const char *backend = NULL, *name = NULL;
+   if (ep->capture) {
+      ep->src16 = rr_pcm_resampler_new(audio_hq_capture_rate(), 16000);
+      if (!ep->src16) return false;
+      ep->modem_hq_rate_hz = audio_hq_capture_rate();
+      ep->native_capture = true;
+   }
    if (audio_native_device(ep->device, &backend, &name)) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.device", "Missing %s device backend for %s", backend, ep->device);
+         rr_pcm_resampler_free(ep->src16);
+         ep->src16 = NULL;
+         ep->native_capture = false;
          return false;
       }
-      const rr_audio_host_pcm_format_t fmt = {.sample_rate = ep->capture ? 16000 : audio_device_mixer_rate(ep), .channels = ep->capture ? 1 : 2};
+      const rr_audio_host_pcm_format_t fmt = {.sample_rate = ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep), .channels = ep->capture ? 1 : 2};
       char dsp_name[32];
       g_snprintf(dsp_name, sizeof(dsp_name), "rrclient-dsp%u", (unsigned)(ep - extra_audio) + 1u);
       ep->native_endpoint = rr_audio_host_endpoint_new_named(backend, name, ep->capture ? RR_AUDIO_HOST_CAPTURE : RR_AUDIO_HOST_PLAYBACK, &fmt, dsp_name);
       ep->started = ep->native_endpoint != NULL;
+      if (!ep->started) {
+         rr_pcm_resampler_free(ep->src16);
+         ep->src16 = NULL;
+         ep->native_capture = false;
+      }
       return ep->started;
    }
    if (!ep->pipeline || !*ep->pipeline) {
+      rr_pcm_resampler_free(ep->src16);
+      ep->src16 = NULL;
+      ep->native_capture = false;
       return false;
    }
-   ep->started = ep->capture ? fwdsp_audio_capture_start_rate(ep->id, ep->pipeline, audio_hq_capture_rate(), audio_extra_capture_pcm, ep)
+   ep->started = ep->capture ? fwdsp_audio_capture_start_rate(ep->id, ep->pipeline, audio_hq_capture_rate(), audio_extra_capture_native_pcm, ep)
                              : fwdsp_audio_playback_start_rate(ep->id, ep->pipeline, audio_device_mixer_rate(ep));
    if (ep->started && !ep->capture && ep->sink_lock_ready) {
       int fd = fwdsp_processor_dup_input(ep->id);
@@ -3184,6 +3208,11 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
          close(fd);
       }
       g_mutex_unlock(&ep->sink_lock);
+   }
+   if (!ep->started && ep->capture) {
+      rr_pcm_resampler_free(ep->src16);
+      ep->src16 = NULL;
+      ep->native_capture = false;
    }
    return ep->started;
 }
@@ -3202,6 +3231,11 @@ static void audio_extra_deactivate(rr_client_extra_audio_t *ep) {
       }
       rr_audio_host_endpoint_close(endpoint);
       ep->started = false;
+      rr_pcm_resampler_free(ep->src16);
+      ep->src16 = NULL;
+      ep->native_capture = false;
+      ep->modem_hq_shared = false;
+      ep->modem_hq_started = false;
       return;
    }
    if (ep->sink_lock_ready) {
@@ -3214,6 +3248,11 @@ static void audio_extra_deactivate(rr_client_extra_audio_t *ep) {
    }
    fwdsp_processor_stop(ep->id);
    ep->started = false;
+   rr_pcm_resampler_free(ep->src16);
+   ep->src16 = NULL;
+   ep->native_capture = false;
+   ep->modem_hq_shared = false;
+   ep->modem_hq_started = false;
 }
 static bool audio_extra_mixer_enable(rr_client_extra_audio_t *ep) {
    if (!ep || ep->capture) {
