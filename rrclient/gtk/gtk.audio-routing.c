@@ -5424,18 +5424,25 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* 16k microphone -> private-call encoder must be an explicit PCM cable. */
+   /* Private-call AUDIO IN accepts any actual 16k mono PCM output, in
+    * either gesture direction. Require a graph SRC/mono conversion first
+    * for 44.1/48k or stereo outputs; never silently re-label PCM. */
    if (graph_drag_channel == 0 &&
        (graph_drag_mixer ? !strcmp(origin_node->id, RR_AUDIO_MIC_CALL_CAPTURE) :
-                           !strcmp(origin_node->id, "local.src.dsp0"))) {
+                           rr_audio_graph_pcm_output(origin_node))) {
       gint hit = -1, pin = -1;
       gboolean input = FALSE;
       if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
          gint peer = hit < 0 ? -hit - 1 : hit;
          if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
-            const char *other = graph_snapshot->nodes[peer].id;
-            if ((!graph_drag_mixer && input && !strcmp(other, RR_AUDIO_MIC_CALL_CAPTURE)) ||
-                (graph_drag_mixer && !input && !strcmp(other, "local.src.dsp0"))) {
+            const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
+            const rr_ag_view_node_t *producer = graph_drag_mixer ? other : origin_node;
+            const guint32 rate = producer->downstream_rate_hz ?
+                                  producer->downstream_rate_hz : producer->rate_hz;
+            if (rr_audio_graph_pcm_output(producer) && producer->channels == 1 &&
+                rate == 16000 &&
+                ((!graph_drag_mixer && input && !strcmp(other->id, RR_AUDIO_MIC_CALL_CAPTURE)) ||
+                 (graph_drag_mixer && !input))) {
                routing_mic_call_capture_target = graph_drag_mixer ? peer : origin;
                *source_index = routing_mic_call_capture_target;
                *snap_x = x;
@@ -13642,7 +13649,7 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    if (!strcmp(from, RR_AUDIO_CHAT_PTT_SOURCE) &&
        !strcmp(to, RR_AUDIO_CHAT_CONTROL_SOURCE))
       return TRUE;
-   if (!strcmp(from, "local.src.dsp0") && !strcmp(to, RR_AUDIO_MIC_CALL_CAPTURE))
+   if (!strcmp(to, RR_AUDIO_MIC_CALL_CAPTURE))
       return TRUE;
    if ((!strcmp(from, "local.src.dsp0.hq") &&
         !strcmp(to, "local.src.dsp0.resample16")) ||
@@ -13837,8 +13844,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       routing_queue();
       return TRUE;
    }
-   if (!strcmp(dst, RR_AUDIO_MIC_CALL_CAPTURE) &&
-       !strcmp(src, "local.src.dsp0")) {
+   if (!strcmp(dst, RR_AUDIO_MIC_CALL_CAPTURE)) {
       audio_request_mic_call_capture_source(NULL);
       routing_queue();
       return TRUE;
