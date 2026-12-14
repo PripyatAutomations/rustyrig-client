@@ -109,3 +109,22 @@ graph transaction; it is not a parallel routing database.
 - [ ] Persisted positions/cables, reload reconciliation, no implicit PTT
 - [ ] Tests: parser errors, queue bounds, fan-out, PCM mixing, rates,
       recordings, server headless, reload, TX authorization
+
+
+### UI sounds (graph-only)
+
+`ui.sound("bell")` requests the synthesized UI bell. `ui.sound("message-new")`
+looks for a freedesktop theme WAV; `ui.sound("rustyrig-connected.wav")`
+looks for a bundled/custom RustyRig WAV. Sound lookup searches the XDG user and
+system data roots under `sounds/rustyrig/`, `sounds/freedesktop/stereo/`,
+and `sounds/default/stereo/`. Custom assets should be installed in
+`$XDG_DATA_HOME/sounds/rustyrig/` or the corresponding shared data directory.
+
+The initial loader accepts RIFF/WAVE **16-bit integer PCM**, mono or stereo,
+at 16, 44.1, or 48 kHz, capped at 15 seconds and 2 MiB. It is not an Ogg
+or compressed-audio decoder. Invalid/missing assets are silent (debug log).
+This is intentional: **only connected graph paths can produce audible sound**.
+The UI source is disconnected by default. Its visible 16 kHz and HQ outputs
+must be connected to a sink/mixer to be heard; no desktop bell is used as a
+fallback. `ui.sound()` returning true means a valid request was queued,
+not that any speaker was reached.
