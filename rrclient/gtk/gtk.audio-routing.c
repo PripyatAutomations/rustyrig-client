@@ -18461,7 +18461,10 @@ void gtk_audio_graph_present(void) {
       gtk_widget_add_events(audio_tabs, GDK_BUTTON_PRESS_MASK);
       g_signal_connect(audio_tabs, "button-press-event", G_CALLBACK(patchbay_disabled_tab_press), NULL);
       gtk_box_pack_start(GTK_BOX(graph_content), audio_tabs, TRUE, TRUE, 0);
-      g_signal_connect_after(audio_tabs, "switch-page", G_CALLBACK(patchbay_subpage_changed), NULL);
+      /* Do not install switch-page until all tabs and their page-local
+       * controls have been constructed. GtkNotebook emits switch-page for
+       * the first appended page; script panels can otherwise be reparented
+       * into this half-built overlay during the Routing button callback. */
       GtkWidget *routing_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
       gtk_style_context_add_class(gtk_widget_get_style_context(routing_page), "rr-routing-page");
       static gboolean routing_css_installed = FALSE;
@@ -18847,6 +18850,9 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(graph_canvas, "destroy", G_CALLBACK(routing_autopan_canvas_destroy), NULL);
       g_signal_connect(graph_canvas, "button-release-event", G_CALLBACK(routing_graph_released), NULL);
       g_signal_connect(graph_canvas, "draw", G_CALLBACK(routing_graph_draw), NULL);
+      /* First tab switch is dispatched only after all UI state exists. */
+      g_signal_connect_after(audio_tabs, "switch-page",
+                             G_CALLBACK(patchbay_subpage_changed), NULL);
    }
    gtk_widget_show_all(graph_page);
    gtk_notebook_set_current_page(book, gtk_notebook_page_num(book, graph_page));
