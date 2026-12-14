@@ -65,11 +65,28 @@ static GtkWidget *audio_canvas, *audio_status, *audio_revision_label, *audio_sav
 static GtkWidget *server_schematic_window;
 static GtkWidget *server_schematic_inline;
 static GtkWidget *server_view_stack;
+static GtkWidget *server_schematic_copy_button,*server_schematic_export_button;
 static rrui_schematic_viewer_t *server_active_schematic(void) {
    if (!server_view_stack || !server_schematic_inline ||
        gtk_stack_get_visible_child(GTK_STACK(server_view_stack))!=server_schematic_inline)
       return NULL;
    return g_object_get_data(G_OBJECT(server_schematic_inline),"rrui-schematic-viewer");
+}
+static void server_schematic_copy_inline(GtkButton *button,gpointer unused) {
+   (void)unused;
+   rrui_schematic_viewer_t *v=server_active_schematic();
+   if (v) rrui_schematic_viewer_copy(button,v);
+}
+static void server_schematic_export_inline(GtkButton *button,gpointer unused) {
+   (void)unused;
+   rrui_schematic_viewer_t *v=server_active_schematic();
+   if (v) rrui_schematic_viewer_export(button,v);
+}
+static void server_schematic_toolbar_visible(gboolean visible) {
+   if (server_schematic_copy_button)
+      gtk_widget_set_visible(server_schematic_copy_button,visible);
+   if (server_schematic_export_button)
+      gtk_widget_set_visible(server_schematic_export_button,visible);
 }
 static guint server_schematic_refresh_source;
 static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_button;
@@ -3803,6 +3820,7 @@ static void server_schematic_inline_show(void) {
          (void *)&server_schematic_store);
       server_audio_view_clear(&graph);
       if (server_schematic_inline) {
+         rrui_schematic_viewer_embed_existing(server_schematic_inline);
          rrui_schematic_viewer_t *v=g_object_get_data(
             G_OBJECT(server_schematic_inline),"rrui-schematic-viewer");
          rrui_schematic_viewer_grid_bind(v,
@@ -3836,8 +3854,10 @@ static void server_view_changed(GtkComboBox *combo,gpointer user) {
          return;
       }
       server_schematic_inline_show();
+      server_schematic_toolbar_visible(TRUE);
       return;
    }
+   server_schematic_toolbar_visible(FALSE);
    server_rackbay_view=(choice==1);
    rrclient_database_setting_set("server.audio.rackbay-view",
       server_rackbay_view?"true":"false");
@@ -10166,6 +10186,22 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),view_selector,-1);
+   server_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
+   server_schematic_export_button=gtk_button_new_with_label("Export SVG");
+   g_signal_connect(server_schematic_copy_button,"clicked",
+      G_CALLBACK(server_schematic_copy_inline),NULL);
+   g_signal_connect(server_schematic_export_button,"clicked",
+      G_CALLBACK(server_schematic_export_inline),NULL);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),server_schematic_copy_button,-1);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),server_schematic_export_button,-1);
+   gtk_widget_set_no_show_all(server_schematic_copy_button,TRUE);
+   gtk_widget_set_no_show_all(server_schematic_export_button,TRUE);
+   gtk_widget_hide(server_schematic_copy_button);
+   gtk_widget_hide(server_schematic_export_button);
+   g_object_add_weak_pointer(G_OBJECT(server_schematic_copy_button),
+      (gpointer *)&server_schematic_copy_button);
+   g_object_add_weak_pointer(G_OBJECT(server_schematic_export_button),
+      (gpointer *)&server_schematic_export_button);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), audio_pages_combo, -1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), pages_button, -1);
    server_annotation_tools = toolbar;
