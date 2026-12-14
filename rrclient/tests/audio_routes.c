@@ -341,6 +341,57 @@ int main(void) {
    assert(starts == 4 && stops == 3);
    audio_sync_rx_channels(NULL, 0);
    assert(stops == 4 && !rx_routes);
+
+   /* The old pooled legacy.speaker stream is gone. The selected decoder
+    * and UI notification producer are separate, disconnected graph sources. */
+   const rr_pcm_stream_format_t decoder_fmt={16000,2,RR_PCM_S16LE};
+   const rr_pcm_stream_format_t ui_fmt={16000,1,RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(rx_engine,DECODER_RX_ID,&decoder_fmt));
+   assert(rr_audio_engine_add_stream_format(rx_engine,UI_SOUNDS_ID,&ui_fmt));
+   assert(rr_audio_engine_route(rx_engine,DECODER_RX_ID,'M'));
+   assert(rr_audio_engine_route(rx_engine,UI_SOUNDS_ID,'M'));
+   assert(!rr_audio_engine_stream_status(rx_engine,"legacy.speaker",&status));
+   int16_t notification[320]={0};
+   for (size_t i=0;i<G_N_ELEMENTS(notification);i++) notification[i]=(int16_t)(i%32*100);
+   assert(audio_ui_sounds_push(notification,320));
+   assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
+   assert(status.route=='M' && !status.queued_frames);
+   assert(audio_set_rx_stream_route(UI_SOUNDS_ID,'S'));
+   assert(audio_ui_sounds_push(notification,320));
+   assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
+   assert(status.queued_frames>0);
+   assert(audio_set_rx_stream_route(UI_SOUNDS_ID,'M'));
+   assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
+   assert(!status.queued_frames);
+
+   assert(audio_set_rx_stream_route(DECODER_RX_ID,'S'));
+   client_rx_pcm(NULL,notification,sizeof(notification),NULL);
+   assert(rr_audio_engine_stream_status(rx_engine,DECODER_RX_ID,&status));
+   assert(status.queued_frames>0);
+   assert(audio_set_rx_stream_route(DECODER_RX_ID,'M'));
+   assert(!rr_audio_engine_stream_status(rx_engine,"legacy.speaker",&status));
+
+   hq_engine=rr_audio_engine_new_rate(48000,NULL,NULL);
+   assert(hq_engine);
+   const rr_pcm_stream_format_t hq_fmt={48000,1,RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(hq_engine,UI_SOUNDS_HQ_ID,&hq_fmt));
+   G_LOCK(ui_sounds_hq_src);
+   ui_sounds_hq_src=rr_pcm_resampler_new(16000,48000);
+   G_UNLOCK(ui_sounds_hq_src);
+   assert(ui_sounds_hq_src);
+   assert(rr_audio_engine_route(hq_engine,UI_SOUNDS_HQ_ID,'M'));
+   assert(audio_set_rx_stream_route(UI_SOUNDS_HQ_ID,'S'));
+   assert(audio_ui_sounds_push(notification,320));
+   assert(rr_audio_engine_stream_status(hq_engine,UI_SOUNDS_HQ_ID,&status));
+   assert(status.source.sample_rate_hz==48000 && status.queued_frames>0);
+   assert(!status.resampling); /* exactly one explicit FIR, not two */
+   assert(audio_set_rx_stream_route(UI_SOUNDS_HQ_ID,'M'));
+   G_LOCK(ui_sounds_hq_src);
+   rr_pcm_resampler_free(ui_sounds_hq_src);
+   ui_sounds_hq_src=NULL;
+   G_UNLOCK(ui_sounds_hq_src);
+   rr_audio_engine_free(hq_engine);
+   hq_engine=NULL;
    rr_audio_engine_free(rx_engine);
    rx_engine = NULL;
    puts("PASS: named decoded PCM uses executable mixer queues; unpatch flushes without decoder restart");
