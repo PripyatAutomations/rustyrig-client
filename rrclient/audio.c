@@ -235,7 +235,9 @@ static uint32_t active_hq_output_rate;
 typedef struct {
    char id[64];
    char device[256];
-   bool capture, started, modem_hq_started;
+   bool capture, started, modem_hq_started, modem_hq_shared;
+   bool native_capture;
+   rr_pcm_resampler_t *src16;
    unsigned modem_hq_rate_hz;
    gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
    rr_audio_engine_t *mixer; /* created ONLY by an explicit operator patch */
@@ -2662,8 +2664,13 @@ static void rrclient_mic_capture(const char *name, const void *samples, size_t l
  * mixer routes, modem policy and PTT state are already serialized. */
 static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user);
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata);
+static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user);
 static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *user) {
-   audio_extra_capture_pcm(NULL, pcm, frames * sizeof(*pcm), user);
+   rr_client_extra_audio_t *ep = user;
+   if (ep && ep->native_capture)
+      audio_extra_capture_native_pcm(NULL, pcm, frames * sizeof(*pcm), user);
+   else
+      audio_extra_capture_pcm(NULL, pcm, frames * sizeof(*pcm), user);
 }
 static void audio_native_extra_hq_feed(const int16_t *pcm, size_t frames, void *user) {
    audio_extra_modem_hq_pcm(NULL, pcm, frames * sizeof(*pcm), user);
@@ -3051,6 +3058,35 @@ static void audio_extra_capture_pcm(const char *name, const void *samples, size_
       return;
    }
    rr_audio_engine_push(tx_engine, ep->id, samples, length / sizeof(int16_t));
+}
+/* One native clock feeds an HQ branch and one explicit 16k SRC.
+ * Execution is serialized on the core PCM/reactor context. */
+static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user) {
+   (void)name;
+   rr_client_extra_audio_t *ep = user;
+   if (!ep || !ep->native_capture || !pcm || !bytes || (bytes & 1)) return;
+   char hq[64];
+   g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+   if (!audio_source_graph_muted(hq))
+      audio_extra_modem_hq_pcm(hq, pcm, bytes, ep);
+   if (audio_source_graph_muted(ep->id) || !ep->src16) return;
+   const int16_t *samples = pcm;
+   const size_t frames = bytes / sizeof(int16_t);
+   for (size_t offset = 0; offset < frames; offset += 1024) {
+      const size_t take = MIN(frames - offset, (size_t)1024);
+      int16_t input[2048], output[2048], mono[1024];
+      for (size_t i = 0; i < take; i++)
+         input[2 * i] = input[2 * i + 1] = samples[offset + i];
+      size_t produced = 0;
+      if (!rr_pcm_resampler_process(ep->src16, input, take, output,
+                                    1024, &produced) || produced > G_N_ELEMENTS(mono)) {
+         Log(LOG_WARN, "audio.graph.rate", "Secondary microphone conversion failed for %s", ep->id);
+         return;
+      }
+      for (size_t i = 0; i < produced; i++) mono[i] = output[2 * i];
+      if (produced)
+         audio_extra_capture_pcm(ep->id, mono, produced * sizeof(int16_t), ep);
+   }
 }
 static char *audio_device_mixer_id(const rr_client_extra_audio_t *ep) {
    return g_strdup_printf("mix.%s", ep->id);
