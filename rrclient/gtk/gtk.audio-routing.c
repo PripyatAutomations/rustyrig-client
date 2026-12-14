@@ -106,6 +106,16 @@ static gint routing_plugin_socket_position(guint node, guint32 socket) {
    }
    return -1;
 }
+/* Non-PCM control and transport nodes must not fall back to the generic
+ * stereo AUDIO strips if the authoritative socket inventory is absent. */
+static const rr_gtk_graph_port_t routing_no_ports_sentinel[1] = {{0}};
+static gboolean routing_requires_typed_ports(const char *id) {
+   return id && (!strcmp(id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
+                 !strcmp(id, RR_AUDIO_CHAT_PTT_SOURCE) ||
+                 !strcmp(id, RR_AUDIO_MIC_CALL_CAPTURE) ||
+                 !strcmp(id, RR_AUDIO_MIC_CALL_TRANSPORT) ||
+                 !strcmp(id, RR_AUDIO_CHAT_TRANSPORT));
+}
 static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_node_t *node, guint *count) {
    if (count) *count = 0;
    if (!graph_snapshot || !node || !count) return NULL;
@@ -6307,8 +6317,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       routing_rate_label(n->rate_hz, input, sizeof(input));
       routing_rate_label(n->downstream_rate_hz, output, sizeof(output));
 
-      if (!strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
-         g_strlcpy(format_details[i], "Voice-channel BOOL control", sizeof(format_details[i]));
+      if (!strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE)) {
+         g_strlcpy(format_details[i], "Boolean room PTT", sizeof(format_details[i]));
+      } else if (!strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+         g_strlcpy(format_details[i], "Voice room PCM + Boolean control", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "meter.voltage.")) {
          g_strlcpy(format_details[i], "0-10 V numeric input", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "control.")) {
@@ -6446,9 +6458,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       if (!nodes[i].ports) {
          nodes[i].ports = routing_plugin_descriptors(n, &nodes[i].port_count);
+         if (routing_requires_typed_ports(n->id) && !nodes[i].ports) {
+            /* An empty explicit inventory must mean NO pins, never the
+             * generic PCM IO inferred from SOURCE/PROCESSOR type. */
+            nodes[i].ports = routing_no_ports_sentinel;
+            nodes[i].port_count = 0;
+         }
          if (nodes[i].ports && (n->type != RR_AG_SOURCE ||
-                                 !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
-                                 !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE))) {
+                                 routing_requires_typed_ports(n->id))) {
             nodes[i].stereo_pins = FALSE;
             nodes[i].gain_pins = FALSE;
          }
