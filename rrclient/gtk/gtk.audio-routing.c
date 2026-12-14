@@ -1102,6 +1102,17 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !wire->dst_channels || !src || !dst)
       return FALSE;
    const char *from = src->id, *to = dst->id;
+   if (!strcmp(from,"ui.sounds") && !strcmp(to,"tx.mix")) {
+      unsigned mask=0;
+      for (guint i=0;routing_wire_intents && i<routing_wire_intents->len;i++) {
+         const routing_wire_intent_t *peer=g_ptr_array_index(routing_wire_intents,i);
+         if (peer->kind==RR_AG_NORMAL && !strcmp(peer->from,from) &&
+             !strcmp(peer->to,to)) mask|=peer->dst_channels;
+      }
+      if (!mask || (mask & ~RR_AG_CHANNEL_STEREO)) return FALSE;
+      audio_request_rx_stream_route("ui.sounds.tx",mask==3 ? 'S' : mask==2 ? 'R' : 'L');
+      return TRUE;
+   }
    if (!strcmp(to, "tx.mix") || g_str_has_prefix(to, "rig.") ||
        g_str_has_suffix(to, ".tx") || g_str_has_suffix(from, ".tx"))
       return FALSE;
@@ -5036,7 +5047,7 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    /* UI sounds are a mono 16k source. The separate visible SRC output,
     * never the raw port, may feed the native-rate listening bus. */
    if (!strcmp(source->id, "ui.sounds"))
-      return !strcmp(mix, "rx.mix");
+      return !strcmp(mix, "rx.mix") || !strcmp(mix, "tx.mix");
    if (!strcmp(source->id, "ui.sounds.hq"))
       return !strcmp(mix, "hq.mix");
    /* Independent mixers accept native PCM from any registered output.
@@ -5418,6 +5429,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    gboolean from_osc = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "osc.");
    gboolean from_lv2_input = graph_drag_mixer && g_str_has_prefix(origin_node->id, "proc.lv2.");
    gboolean from_mic = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "src.client.");
+   gboolean from_ui_sounds = !graph_drag_mixer && !strcmp(origin_node->id, "ui.sounds");
    gboolean from_soundboard = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "soundboard.");
    gboolean from_modem_tx = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "modem") && g_str_has_suffix(origin_node->id, ".tx");
    gboolean from_tx_mix = graph_drag_mixer && !strcmp(origin_node->id, "tx.mix");
@@ -5699,8 +5711,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean reverse_from_effect = n->type == RR_AG_PROCESSOR && g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
       gboolean lv2_reverse_input = from_lv2_input && (routing_lv2_source(n) || reverse_from_effect);
       gboolean lv2_connection = to_lv2 || lv2_output || lv2_reverse_input;
-      gboolean tx_input = ((from_mic || from_soundboard || from_osc || (from_modem_tx && !graph_drag_channel)) && !strcmp(n->id, "tx.mix")) ||
-                          (from_tx_mix && (g_str_has_prefix(n->id, "src.client.") || g_str_has_prefix(n->id, "soundboard.") ||
+      gboolean tx_input = ((from_mic || from_ui_sounds || from_soundboard || from_osc || (from_modem_tx && !graph_drag_channel)) && !strcmp(n->id, "tx.mix")) ||
+                          (from_tx_mix && (g_str_has_prefix(n->id, "src.client.") || !strcmp(n->id,"ui.sounds") || g_str_has_prefix(n->id, "soundboard.") ||
                                            (g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx"))));
       /* Audio and PTT are separate modem pins. Direct audio targets only
        * the active rig sink; PTT may target any real TX rig resource. */
@@ -13610,7 +13622,8 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    if (g_str_has_prefix(to, "proc.utility.") || g_str_has_prefix(from, "proc.utility.")) {
       return TRUE;
    }
-   if (g_str_has_prefix(from, "src.client.") && !strcmp(to, "tx.mix")) {
+   if ((g_str_has_prefix(from, "src.client.") || !strcmp(from,"ui.sounds")) &&
+       !strcmp(to, "tx.mix")) {
       return TRUE;
    }
    if (g_str_has_prefix(to, "mix.sink.client.") && rr_audio_graph_pcm_output(&graph_snapshot->nodes[link->src])) {
