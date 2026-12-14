@@ -853,8 +853,12 @@ static gboolean tx_mix_drain(gpointer unused) {
 
 #define HQ_BUS_LEGACY_ID "bus.rx16"
 static char recording_playback_route = 'M';
-/* Decoded PCM is a graph source; disconnected until explicitly wired. */
-static char legacy_speaker_route = 'M';
+/* Independent PCM sources; neither is connected by default. */
+#define DECODER_RX_ID "decoder.rx"
+#define UI_SOUNDS_ID "ui.sounds"
+#define UI_SOUNDS_HQ_ID "ui.sounds.hq"
+static char decoder_rx_route = 'M';
+static char ui_sounds_route = 'M', ui_sounds_hq_route = 'M';
 static char recording_playback_hq_route = 'S';
 #define RECORDING_PLAYBACK_ID "recording.playback"
 #define RECORDING_PLAYBACK_HQ "recording.playback.hq"
@@ -2365,21 +2369,15 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 
-/* Legacy decoder/DCC playback remains 16 kHz stereo. It must enter the narrowband bus instead of writing directly into the HQ fwdsp appsrc:
- * otherwise the 16 kHz frames would be timestamped as 44.1/48 kHz PCM. */
-static void client_speaker_pcm(const void *samples, size_t len) {
-   if (!samples || !len || (len % (2 * sizeof(int16_t)))) {
-      return;
-   }
-#ifdef RR_AUDIO_ROUTES_TEST
-   /* Test only: inspect the legacy stereo mix before it enters the
-    * shared 16 kHz audio engine. Never bypass the engine in production. */
-   rr_audio_routes_test_sink(samples, len);
-#endif
-   if (!rx_engine) {
-      return;
-   }
-   (void)audio_local_rx_push_pcm("legacy.speaker", samples, len / (2 * sizeof(int16_t)));
+/* UI sound PCM is 16 kHz mono; the HQ stream converts at its mixer input.
+ * Neither receiver starts with an implicit connection. */
+bool audio_ui_sounds_push(const int16_t *samples, size_t frames) {
+   if (!samples || !frames || !rx_engine) return false;
+   bool low=audio_local_rx_push_pcm(UI_SOUNDS_ID,samples,frames);
+   bool high=true;
+   if (hq_engine && ui_sounds_hq_route!='M')
+      high=rr_audio_engine_push_pcm(hq_engine,UI_SOUNDS_HQ_ID,samples,frames);
+   return low && high;
 }
 
 /* fwdsp's encoded TX output is shared by microphone and modem. Forward it on the *negotiated* media channel, not the input source's stream identifier. This
@@ -6303,7 +6301,10 @@ static void client_rx_pcm(const char *name, const void *samples, size_t len, voi
          stereo[2 * i] = stereo[2 * i + 1] = mono[i];
       }
 
-      client_speaker_pcm(stereo, count * 2 * sizeof(int16_t));
+#ifdef RR_AUDIO_ROUTES_TEST
+      rr_audio_routes_test_sink(stereo,count*2*sizeof(int16_t));
+#endif
+      (void)audio_local_rx_push_pcm(DECODER_RX_ID,stereo,count);
       mono += count;
       len -= count * sizeof(int16_t);
    }
