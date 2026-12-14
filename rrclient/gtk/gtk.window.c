@@ -157,6 +157,8 @@ static void rr_focus_page_changed(GtkNotebook *book,GtkWidget *page,guint index,
 }
 void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *canvas) {
    if (!GTK_IS_WIDGET(page)||!GTK_IS_WIDGET(toolbar)||!GTK_IS_WIDGET(canvas)) return;
+   if (g_object_get_data(G_OBJECT(page),"rr-focus-attached")) return;
+   g_object_set_data(G_OBJECT(page),"rr-focus-attached",GINT_TO_POINTER(1));
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
    g_signal_connect_after(canvas,"motion-notify-event",G_CALLBACK(rr_focus_motion),page);
