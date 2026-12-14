@@ -3569,7 +3569,8 @@ static void audio_modem_hq_capture_reconcile(void) {
                         rrclient_roomvoice_hq_capture_needed());
    if (primary_modem_hq_running &&
        (!need_primary || primary_modem_hq_rate_hz != rate ||
-        (primary_mic_native_capture && !primary_modem_hq_shared))) {
+        (primary_mic_native_capture && !primary_modem_hq_shared) ||
+        (primary_modem_hq_shared && !primary_capture_running))) {
       /* Retire any old independent HQ device when the native primary takes
        * ownership. A shared HQ endpoint has no second worker to stop. */
       if (!primary_modem_hq_shared) {
@@ -3590,7 +3591,15 @@ static void audio_modem_hq_capture_reconcile(void) {
       primary_modem_hq_shared = true;
       primary_modem_hq_running = true;
    }
-   if (need_primary && !primary_modem_hq_running) {
+   /* Generated/native capture is exclusively owned by the primary endpoint.
+    * If it has not started, HQ consumers stay stopped instead of opening
+    * a second reader. Legacy custom 16k pipelines retain their HQ worker
+    * until their capture topology is migrated. */
+   const char *mic_backend = NULL, *mic_name = NULL;
+   const bool primary_native_graph =
+      !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
+      audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_name);
+   if (need_primary && !primary_modem_hq_running && !primary_native_graph) {
       const char *backend = NULL, *name = NULL;
       if (audio_native_device(cfg_get("audio.capture-device"), &backend, &name)) {
          const rr_audio_host_pcm_format_t fmt = {.sample_rate = rate, .channels = 1};
@@ -3698,7 +3707,10 @@ static void audio_roomvoice_hq_demand(const char *event, const char *value,
    (void)event; (void)value; (void)conn; (void)user;
    /* Reuse the single native-rate capture endpoint shared with modem HQ.
     * It runs only while explicitly needed and never touches radio PTT. */
-   if (audio_enabled) audio_modem_hq_capture_reconcile();
+   if (audio_enabled) {
+      audio_primary_capture_reconcile();
+      audio_modem_hq_capture_reconcile();
+   }
 }
 static void audio_roomvoice_demand(const char *event, const char *value,
                                    rrconn_t *conn, void *user) {
