@@ -3399,11 +3399,11 @@ static void audio_extra_start(void) {
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
                                                                  : "",
-                                  16000u);
+                                  audio_hq_capture_rate());
       } else {
-         rr_pipeline_recipe_t spec = {.endpoint = ep->capture ? RR_PIPELINE_CAPTURE_MONO : RR_PIPELINE_PLAYBACK_STEREO,
+         rr_pipeline_recipe_t spec = {.endpoint = ep->capture ? RR_PIPELINE_CAPTURE_NATIVE_MONO : RR_PIPELINE_PLAYBACK_STEREO,
                                       .device_rate_hz = ep->capture ? audio_hq_capture_rate() : audio_hq_device_rate(),
-                                      .pcm_rate_hz = ep->capture ? 16000 : audio_hq_output_rate(),
+                                      .pcm_rate_hz = ep->capture ? audio_hq_capture_rate() : audio_hq_output_rate(),
                                       .backend = audio_fwdsp_backend(device),
                                       .device = audio_fwdsp_device(device)};
          recipe = rr_pipeline_recipe_compile(&spec);
@@ -3486,7 +3486,7 @@ static void audio_extra_stop(void) {
          g_hash_table_unref(ep->sources);
          ep->sources = NULL;
       }
-      if (ep->modem_hq_started) {
+      if (ep->modem_hq_started && !ep->modem_hq_shared) {
          if (ep->native_hq) {
             rr_audio_host_endpoint_close(ep->native_hq);
             ep->native_hq = NULL;
@@ -3692,40 +3692,15 @@ static void audio_modem_hq_capture_reconcile(void) {
       }
       char name[64];
       g_snprintf(name, sizeof(name), "%s.hq", ep->id);
-      bool wanted = rr_local_modem_source_wants(name) || audio_lv2_wants(name);
-      if (ep->modem_hq_started && (!wanted || ep->modem_hq_rate_hz != rate)) {
-         if (ep->native_hq) {
-            rr_audio_host_endpoint_close(ep->native_hq);
-            ep->native_hq = NULL;
-         } else {
-            fwdsp_processor_stop(name);
-         }
-         ep->modem_hq_started = false;
-      }
-      if (wanted && !ep->modem_hq_started) {
-         const char *backend = NULL, *device = NULL;
-         if (audio_native_device(ep->device, &backend, &device)) {
-            const rr_audio_host_pcm_format_t fmt = {.sample_rate = rate, .channels = 1};
-            char dsp_name[32];
-            g_snprintf(dsp_name, sizeof(dsp_name), "rrclient-dsp%u", (unsigned)(ep - extra_audio) + 1u);
-            ep->native_hq = rr_audio_host_endpoint_new_named(backend, device, RR_AUDIO_HOST_CAPTURE, &fmt, dsp_name);
-            ep->modem_hq_rate_hz = rate;
-            ep->modem_hq_started = ep->native_hq != NULL;
-            if (!ep->modem_hq_started) {
-               Log(LOG_WARN, "audio.modem", "Native HQ capture unavailable for %s", ep->device);
-            }
-            continue;
-         }
-         char *recipe = audio_modem_hq_capture_recipe(ep->device);
-         if (recipe) {
-            ep->modem_hq_rate_hz = rate;
-            ep->modem_hq_started = fwdsp_audio_capture_start_rate(name, recipe, rate, audio_extra_modem_hq_pcm, ep);
-            if (!ep->modem_hq_started) {
-               Log(LOG_WARN, "audio.modem", "Cannot open native-rate RX capture for %.64s", ep->device);
-            }
-         }
-         g_free(recipe);
-      }
+      bool wanted = rr_local_modem_source_wants(name) ||
+                    rr_audio_utility_wants(name) || audio_lv2_wants(name);
+      /* Primary and secondary physical sources must have identical owner
+       * semantics: a single native-rate capture feeds all HQ subscribers. */
+      if (wanted && !ep->started)
+         audio_extra_activate(ep);
+      ep->modem_hq_shared = ep->started && ep->native_capture && wanted;
+      ep->modem_hq_started = ep->modem_hq_shared;
+      ep->modem_hq_rate_hz = rate;
    }
 }
 /* Reconcile capture demand after every explicit modem RX patch change.
@@ -3742,12 +3717,15 @@ static void audio_modem_capture_changed(const rr_event_message_t *message, void 
       if (!ep->capture) {
          continue;
       }
-      bool wanted = g_atomic_int_get(&ep->route_mask) != 0 || rr_local_modem_source_wants(ep->id);
-      if (wanted) {
-         audio_extra_activate(ep);
-      } else {
-         audio_extra_deactivate(ep);
-      }
+      char hq[64];
+      g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+      bool wanted = g_atomic_int_get(&ep->route_mask) != 0 ||
+                    rr_local_modem_source_wants(ep->id) ||
+                    rr_audio_utility_wants(ep->id) ||
+                    rr_local_modem_source_wants(hq) ||
+                    rr_audio_utility_wants(hq) || audio_lv2_wants(hq);
+      if (wanted) audio_extra_activate(ep);
+      else audio_extra_deactivate(ep);
    }
    audio_modem_hq_capture_reconcile();
 }
