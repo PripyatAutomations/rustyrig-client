@@ -5356,7 +5356,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_offline_target = -1;
    /* Match the exact TALKING and MUTE sockets in either drag direction.
     * Unlike legacy audio drags, this never connects or changes a PCM route. */
-   if ((graph_drag_channel == 1 && !graph_drag_mixer &&
+   if ((graph_drag_channel == 0 && !graph_drag_mixer &&
         !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) ||
        (graph_drag_channel == 0 && graph_drag_mixer &&
         origin_node->type == RR_AG_SOURCE)) {
@@ -5370,7 +5370,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                                 !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
                                 other->type == RR_AG_SOURCE &&
                                 strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE);
-            gboolean reverse = graph_drag_mixer && !hit_input && pin == 1 &&
+            gboolean reverse = graph_drag_mixer && !hit_input && pin == 0 &&
                                 !strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
                                 origin_node->type == RR_AG_SOURCE &&
                                 strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE);
