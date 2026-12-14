@@ -2450,8 +2450,9 @@ static gboolean audio_card_endpoint_in_inventory(const char *configured, gboolea
    }
    return FALSE;
 }
-/* The actual mixer tap is described by its stable bus ID. UI slots and
- * socket indices are only the adapter to the existing patchbay geometry. */
+/* Tone detectors subscribe to the selected PCM bus. A normal output
+ * socket can fan out to detectors without a special detector-only jack.
+ * The executor still receives the authoritative bus ID. */
 static const struct {
    guint slot, pin;
    rr_audio_tone_bus_t bus;
@@ -2460,7 +2461,7 @@ static const struct {
    {SB_RX_HQ, 1, RR_AUDIO_TONE_RX_HQ},
    {SB_NET_RX, 1, RR_AUDIO_TONE_NETWORK_16},
    {SB_SERIAL, 2, RR_AUDIO_TONE_AUX_16},
-   {SB_TX_HQ, 3, RR_AUDIO_TONE_TX_HQ}
+   {SB_TX_HQ, 1, RR_AUDIO_TONE_TX_HQ}
 };
 static guint audio_tone_base(void) {
    return audio_trunk_base() + (audio_document ? audio_document->trunk_count * 2u : 0u) +
@@ -2727,16 +2728,14 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   (rr_gtk_graph_port_t){.name = "PCM OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
             }
          }
-         /* Monitor taps are distinct read-only branches, never extra L/R
-          * speaker channels. Give TX HQ's tap its own row below R OUT:
-          * 16px separation made the two socket tabs overlap. Stable port
-          * indices remain unchanged for tone-detector links. */
-         if (slot == SB_NET_RX || slot == SB_SERIAL || slot == SB_TX_HQ) {
+         /* These monitoring buses still have independent monitor exports.
+          * TX HQ is different: its existing L/R outputs can be fanned out
+          * to an external detector, without adding a detector-specific pin. */
+         if (slot == SB_NET_RX || slot == SB_SERIAL) {
             pins[node->port_count++] = (rr_gtk_graph_port_t){
-               .name = slot == SB_TX_HQ ? "MONO TAP" : "MONITOR",
+               .name = "MONITOR",
                .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
-               .x = RR_GTK_GRAPH_NODE_W,
-               .y = slot == SB_NET_RX ? 98. : slot == SB_TX_HQ ? 164. : 144.};
+               .x = RR_GTK_GRAPH_NODE_W, .y = slot == SB_NET_RX ? 98. : 144.};
          }
       }
       for (guint link = 0; link < G_N_ELEMENTS(topology); link++) {
@@ -6838,11 +6837,11 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
       }
       return audio_key_link(from, source_pin, to, target_pin, enable);
    }
-   /* Monitor sockets may only feed explicitly supported tap consumers. */
+   /* Standalone monitor-only outputs cannot feed arbitrary consumers.
+    * TX HQ has normal fan-out ports and needs no special-case exclusion. */
    if (from < audio_rigs->len * SB_COUNT &&
        ((from % SB_COUNT == SB_NET_RX && source_pin == 1) ||
-        (from % SB_COUNT == SB_SERIAL && source_pin == 2) ||
-        (from % SB_COUNT == SB_TX_HQ && source_pin == 3))) {
+        (from % SB_COUNT == SB_SERIAL && source_pin == 2))) {
       return FALSE;
    }
    if (from>=gpio_base || to>=gpio_base)
