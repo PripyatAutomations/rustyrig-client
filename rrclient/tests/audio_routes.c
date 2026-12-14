@@ -363,6 +363,15 @@ int main(void) {
    assert(audio_set_rx_stream_route(UI_SOUNDS_ID,'M'));
    assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
    assert(!status.queued_frames);
+   /* The actual UI bell event also respects the disconnected source. */
+   audio_ui_bell_event(NULL,NULL);
+   assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
+   assert(!status.queued_frames);
+   assert(audio_set_rx_stream_route(UI_SOUNDS_ID,'S'));
+   audio_ui_bell_event(NULL,NULL);
+   assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
+   assert(status.queued_frames>0);
+   assert(audio_set_rx_stream_route(UI_SOUNDS_ID,'M'));
 
    /* TX is an optional separate 16k cable, not the RX source's route
     * and never a request for rig PTT authority. */
