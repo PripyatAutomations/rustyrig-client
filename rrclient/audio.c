@@ -3583,7 +3583,7 @@ static void audio_modem_hq_capture_reconcile(void) {
       primary_modem_hq_running = false;
    }
    /* One physical microphone clock feeds both native and 16k subscribers. */
-   if (need_primary && primary_mic_native_capture &&
+   if (need_primary && primary_capture_running && primary_mic_native_capture &&
        primary_mic_native_rate == rate) {
       primary_modem_hq_rate_hz = rate;
       primary_modem_hq_shared = true;
@@ -6506,10 +6506,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * connections; its TX path is unaffected until a processed TX route exists. */
    /* Native capture is the true source; 16 kHz microphone PCM is a
     * processor output, not a second independent physical microphone. */
+   const char *mic_backend = NULL, *mic_device = NULL;
+   const bool native_mic_configured =
+      !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
+      audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_device);
    rr_audio_graph_add_node(graph, "local.src.dsp0",
-      primary_mic_native_capture ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+      native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
    rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0",
-      primary_mic_native_capture ? 16000 : 0, 16000);
+      native_mic_configured ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
    rr_audio_graph_set_health(graph, "local.src.dsp0",
       no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :
@@ -6521,15 +6525,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          (primary_capture_running && primary_mic_native_capture) || primary_modem_hq_running
             ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
-   if (!no_microphone && primary_mic_native_capture && primary_mic_native_rate) {
-      /* The same prepared streaming FIR executes only when the graph edge
-       * is connected. Keep the converter node visible when disconnected so
-       * an operator can restore the cable from Routing. */
+   if (!no_microphone && native_mic_configured) {
+      /* The converter is in the device's declared topology even while the
+       * capture worker is idle: operators must be able to restore wires. */
       const char *converter = "local.src.dsp0.resample16";
       if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
-         rr_audio_graph_set_pcm_rates(graph, converter, primary_mic_native_rate, 16000);
+         rr_audio_graph_set_pcm_rates(graph, converter,
+            primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
-            primary_mic_src16 ? RR_AG_HEALTHY : RR_AG_FAILED);
+            primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
          if (g_atomic_int_get(&primary_mic_rate_connected)) {
             rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL);
             rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL);
