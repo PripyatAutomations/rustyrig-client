@@ -154,12 +154,76 @@ static bool audio_native_device(const char *device, const char **backend, const 
 }
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused);
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused);
+static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *unused);
+static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user);
 static gboolean audio_native_pcm_tick(gpointer unused);
 static void audio_primary_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
 static void audio_primary_native_playback_stop(void);
 static bool primary_modem_hq_running;
+static bool primary_modem_hq_shared; /* HQ samples come from the primary mic capture */
 static unsigned primary_modem_hq_rate_hz;
+/* Native-rate primary mic capture owns one prepared, streaming FIR conversion
+ * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
+G_LOCK_DEFINE_STATIC(primary_mic_src);
+static rr_pcm_resampler_t *primary_mic_src16;
+/* Core-owned connection state. The UI may request changes, but PCM execution
+ * and graph publication both read this one atomic binding. */
+static volatile gint primary_mic_rate_connected = 1;
+void audio_request_mic_rate_binding(bool connected) {
+   const bool selected = connected;
+   rr_event_message_t event = {
+      .name = RRCLIENT_AUDIO_MIC_RATE_BIND, .payload = &selected, .length = sizeof(selected)
+   };
+   event_emit_message(&event);
+}
+static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool)) return;
+   const bool enabled = *(const bool *)event->payload;
+   if (!rrclient_database_setting_set("audio.graph.mic.rate16.connected",
+                                      enabled ? "true" : "false")) return;
+   g_atomic_int_set(&primary_mic_rate_connected, enabled);
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+static void audio_mic_rate_binding_restore(void) {
+   char *saved = rrclient_database_setting_get("audio.graph.mic.rate16.connected");
+   /* Existing graph presets used the mic's built-in 16k route: preserve it
+    * until an operator explicitly disconnects the visible SRC edge. */
+   g_atomic_int_set(&primary_mic_rate_connected,
+                    !saved || (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
+   g_free(saved);
+}
+static unsigned primary_mic_native_rate;
+static bool primary_mic_native_capture;
+static unsigned audio_hq_capture_rate(void);
+static bool audio_mic_src16_prepare(unsigned rate) {
+   rr_pcm_resampler_t *fresh = rr_pcm_resampler_new(rate, 16000);
+   if (!fresh) return false;
+   G_LOCK(primary_mic_src);
+   rr_pcm_resampler_t *old = primary_mic_src16;
+   primary_mic_src16 = fresh;
+   primary_mic_native_rate = rate;
+   primary_mic_native_capture = true;
+   primary_modem_hq_rate_hz = rate;
+   G_UNLOCK(primary_mic_src);
+   rr_pcm_resampler_free(old);
+   return true;
+}
+static void audio_mic_src16_release(void) {
+   G_LOCK(primary_mic_src);
+   rr_pcm_resampler_t *old = primary_mic_src16;
+   primary_mic_src16 = NULL;
+   primary_mic_native_rate = 0;
+   primary_mic_native_capture = false;
+   if (primary_modem_hq_shared) {
+      primary_modem_hq_shared = false;
+      primary_modem_hq_running = false;
+   }
+   G_UNLOCK(primary_mic_src);
+   rr_pcm_resampler_free(old);
+}
+
 static bool voice_capture_active;
 static bool roomvoice_capture_active;
 /* The HQ output mixer keeps the same clock while fwdsp hardware changes. */
@@ -1689,6 +1753,13 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                    destinations->len, id, pcm, frames);
    g_ptr_array_free(destinations, TRUE);
    rr_vrig_rx_feed(id, pcm, frames, format);
+   /* Graph-selected HQ room capture is a subscriber, not a second tap
+    * buried in native/fwdsp hardware callbacks. */
+   if (format->sample_rate_hz == 48000 && format->channels == 1 &&
+       format->format == RR_PCM_S16LE &&
+       !strcmp(id, "local.src.dsp0.hq") &&
+       audio_chat_capture_source_connected(48000))
+      rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
    if (format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE && !strcmp(id, "local.src.dsp0")) {
       /* Explicit graph edges govern all microphone consumers; the TX
@@ -2597,9 +2668,42 @@ static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *use
 static void audio_native_extra_hq_feed(const int16_t *pcm, size_t frames, void *user) {
    audio_extra_modem_hq_pcm(NULL, pcm, frames * sizeof(*pcm), user);
 }
+/* One hardware capture feeds native-rate subscriptions and the graph's
+ * prepared 16k conversion. Both are explicit, independently wired consumers. */
+static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user) {
+   (void)name;
+   (void)user;
+   if (!samples || !length || (length & 1) ||
+       audio_source_graph_muted("local.src.dsp0.hq")) return;
+   const int16_t *pcm = samples;
+   /* Native consumers see the source clock. No second HQ hardware reader. */
+   audio_primary_modem_hq_pcm("local.src.dsp0.hq", samples, length, NULL);
+   /* No executable graph edge means no PCM enters the 16k domain. */
+   if (!g_atomic_int_get(&primary_mic_rate_connected)) return;
+   const size_t frames = length / sizeof(int16_t);
+   for (size_t offset = 0; offset < frames; offset += 1024) {
+      const size_t take = MIN(frames - offset, (size_t)1024);
+      int16_t stereo_in[2048], stereo_out[2048], mono[1024];
+      for (size_t i = 0; i < take; i++)
+         stereo_in[2 * i] = stereo_in[2 * i + 1] = pcm[offset + i];
+      size_t produced = 0;
+      G_LOCK(primary_mic_src);
+      const bool ok = primary_mic_src16 &&
+         rr_pcm_resampler_process(primary_mic_src16, stereo_in, take,
+                                  stereo_out, 1024, &produced);
+      G_UNLOCK(primary_mic_src);
+      if (!ok || produced > G_N_ELEMENTS(mono)) {
+         Log(LOG_WARN, "audio.graph.rate", "Microphone native->16k graph conversion failed; dropping PCM");
+         return;
+      }
+      for (size_t i = 0; i < produced; i++) mono[i] = stereo_out[2 * i];
+      if (produced)
+         rrclient_mic_capture("local.src.dsp0", mono, produced * sizeof(int16_t), NULL);
+   }
+}
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
-   rrclient_mic_capture("local.src.dsp0", pcm, frames * sizeof(*pcm), NULL);
+   rrclient_mic_capture_native("local.src.dsp0.hq", pcm, frames * sizeof(*pcm), NULL);
 }
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
@@ -2607,8 +2711,6 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
    if (frames) {
       const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
       audio_pcm_publish_subscribers("local.src.dsp0.hq", pcm, frames, &format);
-      if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
-         rrclient_roomvoice_capture_rate(pcm, frames * sizeof(*pcm), 48000);
    }
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
@@ -2703,10 +2805,10 @@ static char *audio_client_pipeline_recipe(bool capture) {
    const char *configured_device = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
    const char *host_device = audio_fwdsp_device(configured_device);
    rr_pipeline_recipe_t recipe = {.backend = audio_fwdsp_backend(configured_device),
-                                  .endpoint = capture         ? RR_PIPELINE_CAPTURE_MONO
+                                  .endpoint = capture         ? RR_PIPELINE_CAPTURE_NATIVE_MONO
                                               : channels == 2 ? RR_PIPELINE_PLAYBACK_STEREO
                                                               : RR_PIPELINE_PLAYBACK_MULTICHANNEL,
-                                  .pcm_rate_hz = capture ? 16000u : audio_hq_output_rate(),
+                                  .pcm_rate_hz = capture ? audio_hq_capture_rate() : audio_hq_output_rate(),
                                   .device_rate_hz = capture ? audio_hq_capture_rate() : audio_hq_device_rate(),
                                   .channels = channels,
                                   .device = host_device};
@@ -3215,10 +3317,10 @@ static void audio_extra_start(void) {
       if (ep->capture && audio_synthetic_source(device)) {
          recipe = g_strdup_printf("audiotestsrc is-live=true do-timestamp=true wave=%s %s ! "
                                   "audioconvert ! audioresample ! "
-                                  "audio/x-raw,format=S16LE,rate=16000,channels=1,layout=interleaved ! "
+                                  "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
                                   "queue max-size-buffers=8 leaky=downstream ! "
                                   "appsink name=processor-sink emit-signals=false sync=false max-buffers=5 drop=true",
-                                  !strcmp(device, "src.pink") ? "pink-noise" : "sine",
+                                  !strcmp(device, "src.pink") ? "pink-noise" : "sine", native_rate,
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
                                                                  : "");
@@ -3335,6 +3437,10 @@ static bool audio_primary_capture_connected(void) {
     * disabled microphone is still respected. */
    return audio_primary_capture_selected() &&
           (rr_audio_utility_wants("local.src.dsp0") || rr_local_modem_source_wants("local.src.dsp0") ||
+           rr_audio_utility_wants("local.src.dsp0.hq") ||
+           rr_local_modem_source_wants("local.src.dsp0.hq") ||
+           audio_lv2_wants("local.src.dsp0.hq") ||
+           rrclient_roomvoice_hq_capture_needed() ||
            g_atomic_int_get(&mic_call_capture_input) ||
            (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
            (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
@@ -3350,16 +3456,27 @@ static bool audio_client_capture_start(void) {
       return true;
    }
    const char *backend = NULL, *name = NULL;
-   if (audio_native_device(device, &backend, &name)) {
+   const bool native_backend = audio_native_device(device, &backend, &name);
+   const bool generated_capture = generated_mode || native_backend;
+   const unsigned native_rate = audio_hq_capture_rate();
+   /* Custom legacy pipelines remain 16k until imported as native graph
+    * resources. The generated/native device path must prepare SRC first. */
+   if (generated_capture && !audio_mic_src16_prepare(native_rate)) {
+      Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
+      return false;
+   }
+   if (native_backend) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
+         audio_mic_src16_release();
          return false;
       }
-      const rr_audio_host_pcm_format_t format = {.sample_rate = 16000, .channels = 1};
+      const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = 1};
       primary_native_capture = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_CAPTURE, &format, "rrclient-dsp0");
       primary_capture_running = primary_native_capture != NULL;
       Log(primary_capture_running ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
           primary_capture_running ? "worker started" : "unavailable");
+      if (!primary_capture_running) audio_mic_src16_release();
       return primary_capture_running;
    }
    char *generated = NULL;
@@ -3367,18 +3484,27 @@ static bool audio_client_capture_start(void) {
       generated = g_strdup_printf("audiotestsrc is-live=true do-timestamp=true wave=%s %s ! "
                                   "audioconvert ! capsfilter name=processor-device-caps caps=audio/x-raw ! "
                                   "audioresample ! "
-                                  "audio/x-raw,format=S16LE,rate=16000,channels=1,layout=interleaved ! "
+                                  "audio/x-raw,format=S16LE,rate=%u,channels=1,layout=interleaved ! "
                                   "queue max-size-buffers=8 max-size-time=100000000 leaky=downstream ! "
                                   "appsink name=processor-sink emit-signals=false sync=false max-buffers=5 drop=true",
                                   !strcmp(device, "src.pink") ? "pink-noise" : "sine",
+                                  native_rate,
                                   !strcmp(device, "src.tone660") ? "freq=660"
                                   : !strcmp(device, "src.tone")  ? "freq=600"
                                                                  : "");
    } else {
       generated = audio_client_pipeline_recipe(true);
    }
+   /* A failed generated native recipe cannot fall back to an old 16k custom
+    * pipeline: the callback would treat those samples as device-rate PCM. */
+   if (generated_capture && !generated) {
+      Log(LOG_WARN, "audio.capture", "Native capture recipe unavailable; refusing legacy 16k fallback");
+      audio_mic_src16_release();
+      return false;
+   }
    const char *pipeline = generated ? generated : cfg_get("pipeline:local.src.dsp0");
-   bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(), rrclient_mic_capture, NULL);
+   bool ok = fwdsp_audio_capture_start_rate("local.src.dsp0", pipeline, audio_hq_capture_rate(),
+                                            generated_capture ? rrclient_mic_capture_native : rrclient_mic_capture, NULL);
    if (!ok) {
       Log(LOG_WARN, "audio.capture",
           "Microphone worker failed to start: device=%.96s mode=%s rate=%u pipeline=%s; "
@@ -3391,7 +3517,7 @@ static bool audio_client_capture_start(void) {
       audio_restore_effect_parameters("local.src.dsp0");
    }
    g_free(generated);
-
+   if (!ok) audio_mic_src16_release();
    return ok;
 }
 static void audio_primary_capture_reconcile(void) {
@@ -3400,6 +3526,7 @@ static void audio_primary_capture_reconcile(void) {
          audio_primary_native_capture_stop();
          fwdsp_processor_stop("local.src.dsp0");
          primary_capture_running = false;
+         audio_mic_src16_release();
       }
    } else if (!primary_capture_running) {
       if (!audio_client_capture_start()) {
@@ -3416,8 +3543,6 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    if (pcm && bytes && !(bytes & 1)) {
       const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
       audio_pcm_publish_subscribers("local.src.dsp0.hq", pcm, bytes / sizeof(int16_t), &format);
-      if (primary_modem_hq_rate_hz == 48000 && audio_chat_capture_source_connected(48000))
-         rrclient_roomvoice_capture_rate(pcm, bytes, 48000);
    }
 }
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
@@ -3437,17 +3562,32 @@ static void audio_modem_hq_capture_reconcile(void) {
    }
    unsigned rate = audio_hq_capture_rate();
    bool need_primary = audio_primary_capture_selected() &&
-                       (rr_local_modem_source_wants("local.src.dsp0.hq") ||
+                       (rr_audio_utility_wants("local.src.dsp0.hq") ||
+                        rr_local_modem_source_wants("local.src.dsp0.hq") ||
                         audio_lv2_wants("local.src.dsp0.hq") ||
                         rrclient_roomvoice_hq_capture_needed());
-   if (primary_modem_hq_running && (!need_primary || primary_modem_hq_rate_hz != rate)) {
-      if (primary_native_hq) {
-         rr_audio_host_endpoint_close(primary_native_hq);
-         primary_native_hq = NULL;
-      } else {
-         fwdsp_processor_stop("local.src.dsp0.hq");
+   if (primary_modem_hq_running &&
+       (!need_primary || primary_modem_hq_rate_hz != rate ||
+        (primary_mic_native_capture && !primary_modem_hq_shared))) {
+      /* Retire any old independent HQ device when the native primary takes
+       * ownership. A shared HQ endpoint has no second worker to stop. */
+      if (!primary_modem_hq_shared) {
+         if (primary_native_hq) {
+            rr_audio_host_endpoint_close(primary_native_hq);
+            primary_native_hq = NULL;
+         } else {
+            fwdsp_processor_stop("local.src.dsp0.hq");
+         }
       }
+      primary_modem_hq_shared = false;
       primary_modem_hq_running = false;
+   }
+   /* One physical microphone clock feeds both native and 16k subscribers. */
+   if (need_primary && primary_capture_running && primary_mic_native_capture &&
+       primary_mic_native_rate == rate) {
+      primary_modem_hq_rate_hz = rate;
+      primary_modem_hq_shared = true;
+      primary_modem_hq_running = true;
    }
    if (need_primary && !primary_modem_hq_running) {
       const char *backend = NULL, *name = NULL;
@@ -6364,14 +6504,41 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    /* The capture endpoint is a local TX source. LV2 taps are explicit
     * connections; its TX path is unaffected until a processed TX route exists. */
-   rr_audio_graph_add_node(graph, "local.src.dsp0", RR_AG_SOURCE);
-   rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0", 0, 16000);
+   /* Native capture is the true source; 16 kHz microphone PCM is a
+    * processor output, not a second independent physical microphone. */
+   const char *mic_backend = NULL, *mic_device = NULL;
+   const bool native_mic_configured =
+      !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
+      audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_device);
+   rr_audio_graph_add_node(graph, "local.src.dsp0",
+      native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+   rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0",
+      native_mic_configured ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
-   rr_audio_graph_set_health(graph, "local.src.dsp0", no_microphone ? RR_AG_STOPPED : (audio_enabled ? RR_AG_HEALTHY : RR_AG_FAILED));
+   rr_audio_graph_set_health(graph, "local.src.dsp0",
+      no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :
+      audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.src.dsp0.hq", RR_AG_SOURCE)) {
       const unsigned rate = audio_hq_capture_rate();
-      rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", rate, rate);
-      rr_audio_graph_set_health(graph, "local.src.dsp0.hq", primary_modem_hq_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);
+      rr_audio_graph_set_health(graph, "local.src.dsp0.hq",
+         (primary_capture_running && primary_mic_native_capture) || primary_modem_hq_running
+            ? RR_AG_HEALTHY : RR_AG_STOPPED);
+   }
+   if (!no_microphone && native_mic_configured) {
+      /* The converter is in the device's declared topology even while the
+       * capture worker is idle: operators must be able to restore wires. */
+      const char *converter = "local.src.dsp0.resample16";
+      if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
+         rr_audio_graph_set_pcm_rates(graph, converter,
+            primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);
+         rr_audio_graph_set_health(graph, converter,
+            primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
+         if (g_atomic_int_get(&primary_mic_rate_connected)) {
+            rr_audio_graph_add_link(graph, "local.src.dsp0.hq", converter, RR_AG_NORMAL);
+            rr_audio_graph_add_link(graph, converter, "local.src.dsp0", RR_AG_NORMAL);
+         }
+      }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
    rr_audio_graph_set_route(graph, "local.src.dsp0", mic_route_from_mask(mic_channels));
@@ -6391,7 +6558,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
          if (rr_audio_graph_add_node(graph, hq, RR_AG_SOURCE)) {
             unsigned rate = audio_hq_capture_rate();
-            rr_audio_graph_set_pcm_rates(graph, hq, rate, rate);
+            rr_audio_graph_set_pcm_rates(graph, hq, 0, rate);
             rr_audio_graph_set_health(graph, hq, ep->modem_hq_started ? RR_AG_HEALTHY : RR_AG_STOPPED);
          }
       }
@@ -7700,6 +7867,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
          audio_primary_native_capture_stop();
          fwdsp_processor_stop("local.src.dsp0");
          primary_capture_running = false;
+         audio_mic_src16_release();
       }
       audio_primary_native_playback_stop();
       rx_sink_set_fd(-1);
@@ -8316,6 +8484,9 @@ bool audio_init(void) {
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
+   audio_mic_rate_binding_restore();
+   event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
+                                  audio_mic_rate_bind_core, NULL, "core");
    /* An independent source bank must not depend on speaker playback,
     * audio devices or an active TX pipeline. 16k is the initial modem rate. */
    if (!osc_engine) {
@@ -8520,6 +8691,7 @@ bool audio_init(void) {
       audio_primary_native_capture_stop();
       fwdsp_processor_stop("local.src.dsp0");
       primary_capture_running = false;
+      audio_mic_src16_release();
       fwdsp_processor_stop("sink.client.dsp0");
 
       return true;
@@ -8989,6 +9161,7 @@ void ws_audio_shutdown(void) {
    audio_primary_native_capture_stop();
    fwdsp_processor_stop("local.src.dsp0");
    primary_capture_running = false;
+   audio_mic_src16_release();
    fwdsp_processor_stop("sink.client.dsp0");
    audio_enabled = false;
    gst_active = false;

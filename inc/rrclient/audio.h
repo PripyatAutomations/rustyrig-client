@@ -45,6 +45,11 @@ bool audio_chat_capture_source_connected(unsigned sample_rate);
 #define RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND "client.audio.mic.calls.source.bind"
 void audio_request_mic_call_capture_source(const char *source);
 
+/* The microphone's native->16k SRC is a real, operator-editable graph
+ * connection. Both stage edges are committed/released together. */
+#define RRCLIENT_AUDIO_MIC_RATE_BIND "client.audio.mic.rate.bind"
+void audio_request_mic_rate_binding(bool connected);
+
 #define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
 #define RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE "chat.capture"
 #define RR_AUDIO_CHAT_PTT_SOURCE "chat.ptt"

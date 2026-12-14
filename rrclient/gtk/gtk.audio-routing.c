@@ -5140,6 +5140,7 @@ static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input.
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
+static gint routing_mic_rate_target = -1; /* Native mic -> graph SRC -> 16k domain */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5191,6 +5192,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
    routing_chat_capture_target = -1;
    routing_mic_call_capture_target = -1;
+   routing_mic_rate_target = -1;
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
    /* Typed Boolean PTT input is separate from actual server grant and
@@ -5270,6 +5272,35 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                   !strcmp(other, "local.src.dsp0.hq")))) {
                routing_chat_capture_target = graph_drag_mixer ? peer : origin;
                *source_index = routing_chat_capture_target;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
+   /* The microphone's native-to-16k conversion is one executable
+    * connection group. Either stage cable reconnects the whole converter
+    * pair, so there cannot be an orphan processor that silently runs. */
+   if (graph_drag_channel == 0 &&
+       (!strcmp(origin_node->id, "local.src.dsp0.hq") ||
+        !strcmp(origin_node->id, "local.src.dsp0.resample16") ||
+        !strcmp(origin_node->id, "local.src.dsp0"))) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const char *other = graph_snapshot->nodes[peer].id;
+            const char *source = graph_drag_mixer ? other : origin_node->id;
+            const char *dest = graph_drag_mixer ? origin_node->id : other;
+            if (input == !graph_drag_mixer &&
+                ((!strcmp(source, "local.src.dsp0.hq") &&
+                  !strcmp(dest, "local.src.dsp0.resample16")) ||
+                 (!strcmp(source, "local.src.dsp0.resample16") &&
+                  !strcmp(dest, "local.src.dsp0")))) {
+               routing_mic_rate_target = origin;
+               *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
                *snap_y = y;
                return TRUE;
@@ -13361,6 +13392,11 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
       return TRUE;
    if (!strcmp(from, "local.src.dsp0") && !strcmp(to, RR_AUDIO_MIC_CALL_CAPTURE))
       return TRUE;
+   if ((!strcmp(from, "local.src.dsp0.hq") &&
+        !strcmp(to, "local.src.dsp0.resample16")) ||
+       (!strcmp(from, "local.src.dsp0.resample16") &&
+        !strcmp(to, "local.src.dsp0")))
+      return TRUE;
    if ((!strcmp(from, "chat.mix") && !strcmp(to, "hq.mix")) ||
        (g_str_has_prefix(from, "roomvoice.") && !strcmp(to, "chat.mix")))
       return TRUE;
@@ -13533,6 +13569,14 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if ((!strcmp(src, "local.src.dsp0.hq") &&
+        !strcmp(dst, "local.src.dsp0.resample16")) ||
+       (!strcmp(src, "local.src.dsp0.resample16") &&
+        !strcmp(dst, "local.src.dsp0"))) {
+      audio_request_mic_rate_binding(false);
+      routing_queue();
+      return TRUE;
+   }
    if (!strcmp(dst, RR_AUDIO_MIC_CALL_CAPTURE) &&
        !strcmp(src, "local.src.dsp0")) {
       audio_request_mic_call_capture_source(NULL);
@@ -16517,6 +16561,12 @@ static void routing_graph_commit_connected_target(gint source_index) {
       }
       return;
    }
+   if (routing_mic_rate_target >= 0) {
+      routing_mic_rate_target = -1;
+      audio_request_mic_rate_binding(true);
+      routing_queue();
+      return;
+   }
    if (routing_mic_call_capture_target >= 0) {
       gint selected = routing_mic_call_capture_target;
       routing_mic_call_capture_target = -1;
@@ -17790,6 +17840,61 @@ static gboolean routing_layout_import(const gchar *snapshot, guint *applied) {
    g_ptr_array_unref(pending);
    return valid;
 }
+/* Copy the *rendered graph snapshot*, including explicitly declared SRC
+ * blocks. This is a diagnostic/export view, not executable import syntax:
+ * mutations still go through the core graph transaction API. */
+static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   if (!graph_snapshot) return;
+   GString *wires = g_string_new("# RustyRig Routing snapshot (read-only, not live executor verification)\n");
+   /* Show the real conversion nodes so 16k/HQ rate boundaries are visible
+    * even when their UI labels would otherwise both just read AUDIO. */
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (node->resampling)
+         g_string_append_printf(wires, "# SRC %s: %u -> %u Hz%s\n",
+            node->id, node->rate_hz, node->downstream_rate_hz,
+            node->health == RR_AG_HEALTHY ? "" : " (not healthy)");
+   }
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *link = &graph_snapshot->links[i];
+      if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count)
+         continue;
+      const char *from = graph_snapshot->nodes[link->src].id;
+      const char *to = graph_snapshot->nodes[link->dst].id;
+      if (link->kind == RR_AG_NORMAL) {
+         for (unsigned channel = 0; channel < 2; channel++) {
+            const unsigned dst_bit = 1u << channel;
+            if (!(link->dst_channels & dst_bit)) continue;
+            const unsigned src_bit = (link->src_channels & dst_bit) ? dst_bit :
+                                      (link->src_channels & RR_AG_CHANNEL_LEFT) ?
+                                       RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_RIGHT;
+            g_string_append_printf(wires, "%s/output.%s > %s/input.%s\n",
+               from, src_bit == RR_AG_CHANNEL_RIGHT ? "right" : "left",
+               to, channel ? "right" : "left");
+         }
+      } else if (link->kind == RR_AG_CONTROL) {
+         g_string_append_printf(wires, "%s/output.bool > %s/input.bool\n", from, to);
+      } else if (link->kind == RR_AG_NUMBER) {
+         g_string_append_printf(wires, "%s/output.number > %s/input.control%u\n",
+                                from, to, link->control_pin);
+      }
+   }
+   /* Typed cables have stable numeric socket IDs, not guessed labels. */
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
+      if (wire->src >= graph_snapshot->node_count ||
+          wire->dst >= graph_snapshot->node_count) continue;
+      g_string_append_printf(wires, "%s/output.socket%u > %s/input.socket%u  # type=%u wire=%" G_GUINT64_FORMAT "\n",
+         graph_snapshot->nodes[wire->src].id, wire->source_socket,
+         graph_snapshot->nodes[wire->dst].id, wire->destination_socket,
+         wire->signal_type, wire->wire_id);
+   }
+   GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+   if (clipboard) gtk_clipboard_set_text(clipboard, wires->str, -1);
+   g_string_free(wires, TRUE);
+}
 static void routing_layout_export_file(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -18140,6 +18245,10 @@ void gtk_audio_graph_present(void) {
       GtkWidget *remove = gtk_button_new_with_label("Remove");
       GtkWidget *layout_export = gtk_button_new_with_label("Export Layout");
       GtkWidget *layout_import = gtk_button_new_with_label("Import Layout");
+      GtkWidget *copy_wiring = gtk_button_new_with_label("Copy Wiring");
+      gtk_widget_set_tooltip_text(copy_wiring,
+         "Copy visible graph snapshot cable endpoints and typed socket IDs; not a live executor verification");
+      g_signal_connect(copy_wiring, "clicked", G_CALLBACK(routing_copy_wiring_clicked), NULL);
       g_signal_connect(layout_export, "clicked", G_CALLBACK(routing_layout_export_file), NULL);
       g_signal_connect(layout_import, "clicked", G_CALLBACK(routing_layout_import_file), NULL);
       graph_profile_load_button = load;
@@ -18156,6 +18265,7 @@ void gtk_audio_graph_present(void) {
       gtk_box_pack_start(GTK_BOX(profiles), remove, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(profiles), layout_export, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(profiles), layout_import, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(profiles), copy_wiring, FALSE, FALSE, 0);
 
       routing_marks_ensure();
       /* A separate wrapping row keeps the preset selector usable and prevents a growing toolbar from setting the window's minimum width. */
