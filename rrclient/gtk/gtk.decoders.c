@@ -27,6 +27,7 @@
 #include "gtk.audio-routing.h"
 #include "gtk.modem-terminal.h"
 #include "gtk.map.h"
+#include "gtk.decoder-archive.h"
 
 static GtkWidget *decode_notebook;
 static void decoder_time_sync_clicked(GtkButton *button, gpointer data);
@@ -83,7 +84,6 @@ typedef struct {
 } decode_tab_t;
 static rr_audio_graph_snapshot_t *decoder_graph_snapshot;
 
-#include "gtk.decoder-archive.h"
 const rr_audio_graph_snapshot_t *decoder_archive_current_graph(void) {
    return decoder_graph_snapshot;
 }
