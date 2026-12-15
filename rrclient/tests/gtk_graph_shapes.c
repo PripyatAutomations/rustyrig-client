@@ -119,9 +119,9 @@ static void check_rig_group_islands(void) {
 int main(void) {
    assert(!strcmp(rrui_gtk_wire_type(3),"AUDIO"));
    GString *wire_lines=g_string_new(NULL);
-   rrui_gtk_wire_line(wire_lines,10,"AUDIO","rx.mix","rx16.resample");
+   rrui_gtk_wire_line(wire_lines,10,"AUDIO","local.mix.rx.16","local.resample.rx.hq");
    assert(strstr(wire_lines->str,"10  AUDIO")!=NULL);
-   assert(strstr(wire_lines->str,"rx.mix  /  rx16.resample")!=NULL);
+   assert(strstr(wire_lines->str,"local.mix.rx.16  /  local.resample.rx.hq")!=NULL);
    g_string_free(wire_lines,TRUE);
    check_rig_group_islands();
    /* Rackbay dimensions and vertical mounting follow the same shared
