@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Optional GTK responsiveness diagnostics. No GTK calls from watchdog thread.
- * profiling.gtk.* options control ~/rustyrig-gtk-profile-PID.log.
+ * profiling.gtk.* options control the opt-in diagnostics in the state log directory.
  * GTK progress is measured by its own main-context timeout; a worker samples
  * independently, even when the UI thread is blocked in a signal handler. */
 #include "gtk.profile.h"
@@ -248,7 +248,7 @@ void rr_gtk_profile_start(void) {
    /* Snapshot all settings on the GTK owner thread; the watchdog only
     * reads these immutable values and never touches configuration/GTK. */
    detailed = cfg_get_bool("profiling.gtk.detailed", false);
-   if (!cfg_get_bool("profiling.gtk.watchdog", true) && !detailed) {
+   if (!cfg_get_bool("profiling.gtk.watchdog", false) && !detailed) {
       return;
    }
    metric_records = detailed && cfg_get_bool("profiling.gtk.metrics", true);
@@ -256,23 +256,32 @@ void rr_gtk_profile_start(void) {
    event_records = cfg_get_bool("profiling.gtk.events", true);
    thread_records = detailed && cfg_get_bool("profiling.gtk.threads", true);
    heartbeat_records = detailed && cfg_get_bool("profiling.gtk.heartbeat", true);
-   write_stdout = cfg_get_bool("profiling.gtk.stdout", true);
+   write_stdout = cfg_get_bool("profiling.gtk.stdout", false);
    write_file = cfg_get_bool("profiling.gtk.file", true);
    write_logger = cfg_get_bool("profiling.gtk.log", true);
    stall_threshold_us = (gint64)CLAMP(cfg_get_int("profiling.gtk.stall-ms", 500), 100, 60000) * 1000;
    slow_threshold_us = (gint64)CLAMP(cfg_get_int("profiling.gtk.slow-ms", 250), 10, 60000) * 1000;
-   char *path = g_strdup_printf("%s/rustyrig-gtk-profile-%ld.log", g_get_home_dir(), (long)getpid());
+   char *dir = NULL, *path = NULL;
    if (write_file) {
-      report = g_fopen(path, "a");
+      dir = g_build_filename(g_get_user_state_dir(), "rustyrig", "logs", NULL);
+      if (g_mkdir_with_parents(dir, 0700) == 0) {
+         char *name = g_strdup_printf("rustyrig-gtk-profile-%ld.log", (long)getpid());
+         path = g_build_filename(dir, name, NULL);
+         report = g_fopen(path, "a");
+         g_free(name);
+      } else {
+         g_warning("Cannot create GTK profiling log directory %s: %s", dir, g_strerror(errno));
+      }
    }
    if (report) {
       setvbuf(report, NULL, _IOLBF, 0);
    }
    enabled = TRUE;
    if (detailed) {
-      profile_emit("PROFILE START pid=%ld file=%s", (long)getpid(), path);
+      profile_emit("PROFILE START pid=%ld file=%s", (long)getpid(), path ? path : "(disabled)");
    }
    g_free(path);
+   g_free(dir);
    g_atomic_int_set(&running, 1);
    heartbeat_timer = g_timeout_add(50, profile_heartbeat, NULL);
    watchdog = g_thread_new("rr-gtk-watchdog", profile_watch, NULL);
