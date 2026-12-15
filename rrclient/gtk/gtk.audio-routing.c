@@ -4982,8 +4982,11 @@ static double graph_gain_x(const rr_ag_view_node_t *n) {
    gboolean input = n->type == RR_AG_SINK || (n->type == RR_AG_PROCESSOR && !g_strcmp0(n->id, "rx16.resample"));
    return input ? x + 26. : x + RR_GTK_GRAPH_NODE_W - GRAPH_GAIN_W - 26.;
 }
-static double graph_gain_y(double node_y, unsigned channel) {
-   return node_y + (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) - 8.;
+static double graph_gain_y(const rr_ag_view_node_t *node, unsigned channel) {
+   /* A mono source owns one gain control. Keep it BELOW the centered
+    * MONO OUT tab, never across the connector caption or chevrons. */
+   return routing_node_y(node) + (node->channels == 1 ? 119. :
+          (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) - 8.);
 }
 #define GRAPH_GAIN_MIN (-60.0)
 #define GRAPH_GAIN_MAX 12.0
@@ -7228,7 +7231,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          }
 
          for (unsigned channel = 0; channel < routing_gain_channels(node); channel++) {
-            double y = graph_gain_y(y0, channel);
+            double y = graph_gain_y(node, channel);
             double db = CLAMP(node->input_gain_db[channel], GRAPH_GAIN_MIN, GRAPH_GAIN_MAX);
             double ratio = (db - GRAPH_GAIN_MIN) / (GRAPH_GAIN_MAX - GRAPH_GAIN_MIN);
             cairo_set_line_width(cr, 1.8);
@@ -7280,7 +7283,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          }
 
          for (unsigned channel = 0; channel < routing_gain_channels(node); channel++) {
-            double y = graph_gain_y(routing_node_y(node), channel);
+            double y = graph_gain_y(node, channel);
             double db = CLAMP(node->port_gain_db[channel], GRAPH_GAIN_MIN, GRAPH_GAIN_MAX);
             double ratio = (db - GRAPH_GAIN_MIN) / (GRAPH_GAIN_MAX - GRAPH_GAIN_MIN);
             cairo_set_line_width(cr, 1.8);
@@ -11776,7 +11779,7 @@ static gboolean routing_compact_target(const routing_compact_control_t *item, do
       }
       /* The target socket is painted over the L/R trim's actual slider. Keep that control pin visually separate from the PCM connector. */
       *x = graph_gain_x(node);
-      *y = graph_gain_y(routing_node_y(node), item->channel);
+      *y = graph_gain_y(node, item->channel);
 
       return TRUE;
    }
@@ -13549,7 +13552,7 @@ static gboolean graph_gain_at(double x, double y, gint *source, gint *channel, g
       }
 
       for (gint ch = 0; ch < (gint)routing_gain_channels(n); ch++) {
-         if (fabs(y - graph_gain_y(y0, ch)) <= 8) {
+         if (fabs(y - graph_gain_y(n, ch)) <= 8) {
             *source = (gint)i;
             *channel = ch;
             *port = !routing_gain_input(n);
