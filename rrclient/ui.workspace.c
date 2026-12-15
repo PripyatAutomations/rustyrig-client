@@ -334,7 +334,7 @@ static bool patch_pin_valid(const rr_ag_view_node_t *n, int pin) {
    }
    /* The main graph may retain a stopped placeholder for a disabled
     * primary device, but None cannot expose a patchable hardware socket. */
-   if (!strcmp(n->id, "local.dsp0.mic.16") &&
+   if (!strcmp(n->id, "local.dsp0.mic.lq") &&
        (!g_strcmp0(cfg_get("audio.capture-device"), "none") ||
         (!g_strcmp0(cfg_get("audio.capture-device"), "default") && (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices"))))) {
       return false;
@@ -1595,7 +1595,7 @@ static bool patch_connect(const char *source, const char *target, int out, int i
    unsigned source_utility = patch_slot(source, "proc.utility.%u%n", RR_AUDIO_UTILITY_MAX);
    if (source_utility) {
       rr_audio_utility_info_t info;
-      if (!rr_audio_utility_get(source_utility, &info) || strcmp(target, info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.16") ||
+      if (!rr_audio_utility_get(source_utility, &info) || strcmp(target, info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq") ||
           (out != PIN_OUT_L && out != PIN_OUT_R) || in > PIN_IN_R || (out == PIN_OUT_R && info.kind != 'D' && info.kind != 'T')) {
          patch_notice("Select a valid RX bus output for this utility.");
          return false;
@@ -1618,8 +1618,8 @@ static bool patch_connect(const char *source, const char *target, int out, int i
    unsigned dstfx = patch_slot(target, "proc.lv2.%u%n", RR_AUDIO_EFFECT_MAX);
    unsigned rxmod = patch_slot(target, "modem%u.rx%n", RR_LOCAL_MODEM_MAX);
    unsigned txmod = patch_slot(source, "modem%u.tx%n", RR_LOCAL_MODEM_MAX);
-   bool listen = !strcmp(target, "local.mix.rx.16") || !strcmp(target, "local.mix.rx.hq");
-   bool tx = !strcmp(target, "local.mix.tx.16");
+   bool listen = !strcmp(target, "local.mix.rx.lq") || !strcmp(target, "local.mix.rx.hq");
+   bool tx = !strcmp(target, "local.mix.tx.lq");
    if (osc && (listen || tx)) {
       rr_audio_osc_request_t req = {.action = 'C', .slot = osc, .port = (unsigned)out};
       g_strlcpy(req.target, target, sizeof(req.target));
@@ -1658,13 +1658,13 @@ static bool patch_connect(const char *source, const char *target, int out, int i
          g_strlcpy(req.source, actual, sizeof(req.source));
       }
       rr_local_modem_request(&req);
-   } else if (tx && !strcmp(source, "local.dsp0.mic.16")) {
+   } else if (tx && !strcmp(source, "local.dsp0.mic.lq")) {
       audio_request_mic_tx_channel((unsigned)in, true);
    } else if (tx && txmod) {
       rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_TX_ROUTE, .slot = txmod};
-      g_strlcpy(req.source, "local.mix.tx.16", sizeof(req.source));
+      g_strlcpy(req.source, "local.mix.tx.lq", sizeof(req.source));
       rr_local_modem_request(&req);
-   } else if (srcfx && (!strcmp(target, "local.mix.rx.16") || tx)) {
+   } else if (srcfx && (!strcmp(target, "local.mix.rx.lq") || tx)) {
       rr_audio_effect_request_t req = {.action = 'O', .slot = srcfx, .channel = (unsigned)out, .output = tx ? (in ? 'Y' : 'X') : (in ? 'R' : 'L')};
       audio_request_effect_block(&req);
    } else if (listen && a->type == RR_AG_SOURCE && !a->read_only && rr_audio_graph_listen_bus(a->downstream_rate_hz, target)) {
@@ -1711,7 +1711,7 @@ static bool patch_disconnect(const char *source, const char *target, unsigned ou
       rr_audio_utility_request(&req);
       return true;
    }
-   if (srcutility && kind == RR_AG_NORMAL && (!strcmp(target, "local.mix.rx.16") || !strcmp(target, "local.mix.rx.hq"))) {
+   if (srcutility && kind == RR_AG_NORMAL && (!strcmp(target, "local.mix.rx.lq") || !strcmp(target, "local.mix.rx.hq"))) {
       rr_audio_utility_info_t info;
       if (!rr_audio_utility_get(srcutility, &info)) {
          return false;
@@ -1737,7 +1737,7 @@ static bool patch_disconnect(const char *source, const char *target, unsigned ou
    unsigned dstfx = patch_slot(target, "proc.lv2.%u%n", RR_AUDIO_EFFECT_MAX);
    unsigned rxmod = patch_slot(target, "modem%u.rx%n", RR_LOCAL_MODEM_MAX);
    unsigned txmod = patch_slot(source, "modem%u.tx%n", RR_LOCAL_MODEM_MAX);
-   bool listen = !strcmp(target, "local.mix.rx.16") || !strcmp(target, "local.mix.rx.hq");
+   bool listen = !strcmp(target, "local.mix.rx.lq") || !strcmp(target, "local.mix.rx.hq");
    if (kind == RR_AG_NUMBER && dstosc && property < 3) {
       rr_audio_osc_control_request_t req = {.action = 'U', .slot = dstosc};
       g_strlcpy(req.source, source, sizeof(req.source));
@@ -1752,7 +1752,7 @@ static bool patch_disconnect(const char *source, const char *target, unsigned ou
       rr_audio_osc_request_t req = {.action = 'U', .slot = osc, .port = out};
       if (dstfx) {
          g_snprintf(req.target, sizeof(req.target), "proc.lv2.%u.in.%c", dstfx, in ? 'R' : 'L');
-      } else if (listen || rxmod || !strcmp(target, "local.mix.tx.16")) {
+      } else if (listen || rxmod || !strcmp(target, "local.mix.tx.lq")) {
          g_strlcpy(req.target, target, sizeof(req.target));
       } else {
          return false;
@@ -1761,15 +1761,15 @@ static bool patch_disconnect(const char *source, const char *target, unsigned ou
    } else if (rxmod) {
       rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_ROUTE, .slot = rxmod};
       rr_local_modem_request(&req);
-   } else if (txmod && (!strcmp(target, "local.mix.tx.16") || !strcmp(target, "rig.sink"))) {
+   } else if (txmod && (!strcmp(target, "local.mix.tx.lq") || !strcmp(target, "rig.sink"))) {
       rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_TX_ROUTE, .slot = txmod};
       rr_local_modem_request(&req);
-   } else if (!strcmp(source, "local.dsp0.mic.16") && !strcmp(target, "local.mix.tx.16")) {
+   } else if (!strcmp(source, "local.dsp0.mic.lq") && !strcmp(target, "local.mix.tx.lq")) {
       audio_request_mic_tx_channel(in, false);
    } else if (dstfx) {
       rr_audio_effect_request_t req = {.action = 'R', .slot = dstfx, .channel = in};
       audio_request_effect_block(&req);
-   } else if (srcfx && (!strcmp(target, "local.mix.rx.16") || !strcmp(target, "local.mix.tx.16"))) {
+   } else if (srcfx && (!strcmp(target, "local.mix.rx.lq") || !strcmp(target, "local.mix.tx.lq"))) {
       rr_audio_effect_request_t req = {.action = 'O', .slot = srcfx, .channel = out, .output = 'M'};
       audio_request_effect_block(&req);
    } else if (listen && a->type == RR_AG_SOURCE && !a->read_only) {
