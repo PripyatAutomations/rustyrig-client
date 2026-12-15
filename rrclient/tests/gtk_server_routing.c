@@ -1539,7 +1539,7 @@ int main(void) {
    assert(!strcmp(view.nodes[source].subtitle, "Remote RTL-SDR RX"));
    assert(view.nodes[source].port_count == 3 && view.nodes[source].ports[0].output && !view.nodes[source].ports[1].output &&
           !view.nodes[source].ports[2].output);
-   assert(!strcmp(view.nodes[mix].title, "sdr0.slice0.rx.mix"));
+   assert(!strcmp(view.nodes[mix].title, "sdr0.slice0.local.mix.rx.16"));
    assert(!strcmp(view.nodes[codec].title, "sdr0.slice0.rx.codec"));
    assert(!strcmp(view.nodes[transport].title, "sdr0.slice0.transport.rx"));
    unsigned chain_edges = 0;
@@ -1578,10 +1578,10 @@ int main(void) {
    server_audio_view_build(&view);
    assert(view.count == SB_COUNT + 9);
    assert(!strcmp(view.nodes[SB_COUNT + 2].title, "sdr0.slice1"));
-   assert(!strcmp(view.nodes[SB_COUNT + 3].title, "sdr0.slice0.rx.mix"));
+   assert(!strcmp(view.nodes[SB_COUNT + 3].title, "sdr0.slice0.local.mix.rx.16"));
    assert(!strcmp(view.nodes[SB_COUNT + 4].title, "sdr0.slice0.rx.codec"));
    assert(!strcmp(view.nodes[SB_COUNT + 5].title, "sdr0.slice0.transport.rx"));
-   assert(!strcmp(view.nodes[SB_COUNT + 6].title, "sdr0.slice1.rx.mix"));
+   assert(!strcmp(view.nodes[SB_COUNT + 6].title, "sdr0.slice1.local.mix.rx.16"));
    assert(!strcmp(view.nodes[SB_COUNT + 7].title, "sdr0.slice1.rx.codec"));
    assert(!strcmp(view.nodes[SB_COUNT + 8].title, "sdr0.slice1.transport.rx"));
    unsigned slice0_edges = 0, slice1_edges = 0;
