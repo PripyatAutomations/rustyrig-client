@@ -115,7 +115,7 @@ bool fwdsp_write_samples(const char *codec, bool tx, const void *data, size_t le
 
 int main(void) {
    cfg = dict_new();
-   dict_add(cfg, "pipeline:sink.client.dsp0", "configured speaker");
+   dict_add(cfg, "pipeline:local.dsp0.speaker.hq", "configured speaker");
    audio_enabled = true;
    uint8_t samples[640] = {0};
    irc_audio_pcm_t pcm = {.attachment = "peer-one", .samples = samples, .length = sizeof(samples)};
