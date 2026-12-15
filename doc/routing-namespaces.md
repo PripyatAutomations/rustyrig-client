@@ -135,8 +135,8 @@ Routing and SrvRouting.
 
 These are **old/development IDs**, not accepted aliases after the break:
 
-- `mix.sink.client.<hash>`, `sink.client.<hash>`, `src.client.dsp0`
-- `hq.mix`, `rx.mix`, `rig.sink`
+- `mix.sink.client.<hash>`, `sink.client.<hash>`, `local.dsp0.mic.16`
+- `local.mix.rx.hq`, `local.mix.rx.16`, `rig.sink`
 - `rig0.backend`, `rigN.control.ptt`
 - `virtual:rrserver-dspN`, `osc.N`, `meter.voltage.N`, `trunk.N`
 - `soundboard.N`, `proc.utility.N`, `control.*`
