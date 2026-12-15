@@ -59,6 +59,7 @@
 #include "gtk.server-routing.h"
 #include "gtk.help.h"
 #include "gtk.pipeline-editor.h"
+#include "gtk.editable-combo.h"
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
 #endif
@@ -18055,7 +18056,7 @@ static gboolean graph_profile_is_placeholder(const char *name) {
 }
 
 static GtkWidget *graph_profile_entry(void) {
-   return graph_profiles ? gtk_bin_get_child(GTK_BIN(graph_profiles)) : NULL;
+   return rr_gtk_editable_combo_entry(graph_profiles);
 }
 
 static char *graph_profile_selected(void) {
@@ -18134,24 +18135,25 @@ static void graph_profile_name(const char *name, void *user) {
 }
 
 static void graph_profile_refresh(const char *selected) {
-   if (!graph_profiles) {
+   GtkWidget *entry = graph_profile_entry();
+   if (!entry)
       return;
-   }
    graph_profile_updating = TRUE;
    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(graph_profiles));
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(graph_profiles), GRAPH_PROFILE_AUTO);
    rrclient_database_audio_profile_list(graph_profile_name, graph_profiles);
-   gtk_entry_set_text(GTK_ENTRY(graph_profile_entry()), selected && *selected ? selected : GRAPH_PROFILE_AUTO);
+   gtk_entry_set_text(GTK_ENTRY(entry), selected && *selected ? selected : GRAPH_PROFILE_AUTO);
    graph_profile_updating = FALSE;
    graph_profile_update_buttons();
 }
 
 static void graph_profile_modified(void) {
    char *name = graph_profile_selected();
+   GtkWidget *entry = graph_profile_entry();
 
-   if (graph_profile_is_auto(name)) {
+   if (entry && graph_profile_is_auto(name)) {
       graph_profile_updating = TRUE;
-      gtk_entry_set_text(GTK_ENTRY(graph_profile_entry()), GRAPH_PROFILE_NEW);
+      gtk_entry_set_text(GTK_ENTRY(entry), GRAPH_PROFILE_NEW);
       graph_profile_updating = FALSE;
       graph_profile_update_buttons();
    }
@@ -18733,7 +18735,9 @@ void gtk_audio_graph_present(void) {
       patchbay_server_tabs_update();
       GtkWidget *profiles = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
       graph_profiles = gtk_combo_box_text_new_with_entry();
-      g_signal_connect(graph_profile_entry(), "changed", G_CALLBACK(graph_profile_entry_changed), NULL);
+      GtkWidget *profile_entry = graph_profile_entry();
+      if (profile_entry)
+         g_signal_connect(profile_entry, "changed", G_CALLBACK(graph_profile_entry_changed), NULL);
       /* A profile selector is a compact control, not a text field that
        * should consume the entire routing width. */
       gtk_widget_set_hexpand(graph_profiles, FALSE);
