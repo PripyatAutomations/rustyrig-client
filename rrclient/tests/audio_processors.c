@@ -577,14 +577,20 @@ static void autonotch_test(void) {
          in[i] = hiss + (keyed ? .025f * sinf((float)(6.283185307179586 * 1000. * t)) : 0.f);
       }
       rr_audio_autonotch_process(&notch, in, out, 320, 35.f);
-      if (frame == 10) assert(notch.hold_frames == 0);
+      /* A clearly isolated 120ms beep must be acquired on the FIRST
+       * burst; the old two-burst rule leaked most nuisance beeps. */
+      if (frame == 10) {
+         assert(notch.hold_frames > 0);
+         assert(notch.blend > .5f);
+      }
       if (frame == 23) {
          assert(notch.cadence_bursts >= 2);
          assert(notch.hold_frames > 0 && notch.blend > .5f);
          assert(fabsf(notch.frequency_hz - 1000.f) < 25.f);
       }
    }
-   /* Different-pitch short bursts are not a recurring CW cadence. */
+   /* Different-pitch short isolated beeps are independently acquired:
+    * they must not be mistaken for the same recurring CW cadence. */
    rr_audio_autonotch_init(&notch);
    for (unsigned frame = 0; frame < 27; frame++) {
       const float pitch = frame >= 16 && frame < 22 ? 1200.f : 1000.f;
@@ -595,7 +601,27 @@ static void autonotch_test(void) {
       }
       rr_audio_autonotch_process(&notch, in, out, 320, 35.f);
    }
-   assert(notch.hold_frames == 0);
+   unsigned distinct_held = 0;
+   for (unsigned j = 0; j < RR_AUDIO_AUTONOTCH_TRACKS; j++)
+      if (notch.tracks[j].hold_frames && notch.tracks[j].mode == 1)
+         distinct_held++;
+   assert(distinct_held == 2);
+   /* A short first beep must have measurable attenuation at 30 dB
+    * without demanding a second burst or 400ms of carrier history. */
+   rr_audio_autonotch_init(&notch);
+   before = after = 0.;
+   for (unsigned frame = 0; frame < 9; frame++) {
+      for (unsigned i = 0; i < 320; i++) {
+         const double t = (double)(frame * 320 + i) / 16000.;
+         in[i] = .10f * sinf((float)(6.283185307179586 * 1000. * t));
+      }
+      rr_audio_autonotch_process(&notch, in, out, 320, 30.f);
+      if (frame >= 5) for (unsigned i = 0; i < 320; i++) {
+         before += in[i] * in[i];
+         after += out[i] * out[i];
+      }
+   }
+   assert(notch.hold_frames > 0 && after < before * .1);
    /* Starting without a sustained carrier must not damage useful audio. */
    rr_audio_autonotch_init(&notch);
    for (unsigned frame = 0; frame < 15; frame++) {
