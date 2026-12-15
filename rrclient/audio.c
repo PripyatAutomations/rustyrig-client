@@ -3260,7 +3260,7 @@ static bool audio_client_playback_start(void) {
       return false;
    }
    char *generated = audio_client_pipeline_recipe(false);
-   const char *pipeline = generated ? generated : cfg_get("pipeline:local.dsp0.speaker.hq");
+   const char *pipeline = generated ? generated : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
    const char *backend = NULL, *name = NULL;
    if (audio_native_device(cfg_get("audio.playback-device"), &backend, &name)) {
       g_free(generated);
