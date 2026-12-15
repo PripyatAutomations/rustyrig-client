@@ -120,7 +120,7 @@ static bool modem_tx_engine_allowed(const char *engine) {
    return rr_modem_has_cap(engine, RR_MODEM_CAP_TX_AUDIO);
 }
 static bool modem_tx_audio_target(const char *target) {
-   return target && (!strcmp(target, "local.mix.tx.16") || !strcmp(target, "rig.sink"));
+   return target && (!strcmp(target, "local.mix.tx.lq") || !strcmp(target, "rig.sink"));
 }
 static bool modem_tx_wired(const decoder_t *d) {
    return modem_tx_audio_target(d->tx_target);
@@ -2026,7 +2026,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
          /* The PTT socket is a real message output: no wire, no keying. Queue text only after the authoritative radio PTT echo. */
          if (!modem_tx_can_request_ptt(d) || (strcmp(d->engine, "psk") && strcmp(d->engine, "olivia")) ||
              d->ptt_owned || d->tx_running || d->pending_text[0]) {
-            g_strlcpy(last_status, "Modem TX needs audio patched to local.mix.tx.16 or rig.sink and PTT to an active rig", sizeof(last_status));
+            g_strlcpy(last_status, "Modem TX needs audio patched to local.mix.tx.lq or rig.sink and PTT to an active rig", sizeof(last_status));
          } else {
             char pin[64];
             modem_ptt_source(req->slot - 1, pin);
