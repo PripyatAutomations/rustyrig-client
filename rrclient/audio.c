@@ -4115,8 +4115,10 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       rr_pcm_stream_format_t current = {0};
       if (rr_audio_engine_stream_format(hq_engine, id, &current) &&
           (current.sample_rate_hz != fmt.sample_rate_hz ||
-           current.channels != fmt.channels || current.format != fmt.format))
+           current.channels != fmt.channels || current.format != fmt.format)) {
          rr_audio_engine_remove_stream(hq_engine, id);
+         memset(&current, 0, sizeof(current));
+      }
       if ((!current.sample_rate_hz &&
            !rr_audio_engine_add_stream_format(hq_engine, id, &fmt)) ||
           !rr_audio_engine_route(hq_engine, id, output))
