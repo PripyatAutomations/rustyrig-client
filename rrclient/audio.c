@@ -7904,7 +7904,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             for (unsigned i = 0; i < extra_audio_count; i++) {
                rr_client_extra_audio_t *ep = &extra_audio[i];
                char *mixer = audio_device_mixer_id(ep);
-               bool matched = !strcmp(node->id, mixer);
+               bool matched = mixer && !strcmp(node->id, mixer);
                g_free(mixer);
                if (matched) {
                   g_snprintf(node->rig, sizeof(node->rig), "Independent speaker mixer: %.70s", ep->device);
@@ -7924,7 +7924,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                for (unsigned j = 0; j < extra_audio_count; j++) {
                   rr_client_extra_audio_t *ep = &extra_audio[j];
                   char *id = audio_device_mixer_id(ep);
-                  bool matched = !strcmp(id, node->id);
+                  bool matched = id && !strcmp(id, node->id);
                   g_free(id);
                   if (matched && ep->mixer) {
                      owner = ep->mixer;
@@ -8514,7 +8514,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             for (unsigned i = 0; i < extra_audio_count; i++) {
                rr_client_extra_audio_t *ep = &extra_audio[i];
                char *id = audio_device_mixer_id(ep);
-               bool match = !strcmp(id, req->stream);
+               bool match = id && !strcmp(id, req->stream);
                g_free(id);
                if (match) {
                   custom = ep->mixer;
