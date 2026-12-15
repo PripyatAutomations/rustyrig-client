@@ -2301,8 +2301,8 @@ static void audio_size_canvas(void) {
          }
       }
    }
-   if (srvgpio_blocks) for (guint i=0;i<srvgpio_blocks->len;i++) {
-      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,i);
+   if (srvgpio_model.blocks) for (guint i=0;i<srvgpio_model.blocks->len;i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
       width=MAX(width,b->x+RR_GTK_GRAPH_NODE_W+50.);
       height=MAX(height,b->y+RR_GTK_GRAPH_NODE_H+100.);
    }
@@ -2468,7 +2468,7 @@ static const struct {
 };
 static guint audio_tone_base(void) {
    return audio_trunk_base() + (audio_document ? audio_document->trunk_count * 2u : 0u) +
-          (srvgpio_blocks ? srvgpio_blocks->len : 0u);
+          (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u);
 }
 static gboolean audio_tone_index(guint node, guint *index) {
    guint base = audio_tone_base();
@@ -2547,7 +2547,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    }
    const guint existing = rigs * SB_COUNT + modems + sdrs * 3u + captures;
    const guint trunks = audio_document ? audio_document->trunk_count : 0;
-   v->count = existing + trunks * 2u + (srvgpio_blocks ? srvgpio_blocks->len : 0) +
+   v->count = existing + trunks * 2u + (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0) +
       (audio_document ? audio_document->tone_count : 0u);
    v->nodes = g_new0(rr_gtk_graph_node_t, MAX(v->count, 1u));
    v->ports = g_new0(rr_gtk_graph_port_t, MAX(v->count, 1u) * 32u);
@@ -2557,7 +2557,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    v->titles = g_new0(gchar *, MAX(v->count, 1u));
    v->edges = g_new0(rr_gtk_graph_edge_t, MAX(rigs * 20u + modems * 5u + sdrs * 3u + (audio_document ? audio_document->sink_edge_count : 0) +
                                                  (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 1u) +
-                                                 (srvgpio_links ? srvgpio_links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES + rigs,
+                                                 (srvgpio_model.links ? srvgpio_model.links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES + rigs,
                                               1u));
    static const guint topology[][2] = {{SB_CAPTURE, SB_RX_HQ},      {SB_RX_HQ, SB_RX_SRC},       {SB_RX_SRC, SB_RX_16},      {SB_RX_16, SB_GAIN_CODEC},
                                        {SB_SERIAL, SB_GAIN_CODEC},  {SB_SERIAL, SB_TX_16},       {SB_GAIN_CODEC, SB_NET_RX}, {SB_RX_16, SB_GAIN_SERIAL},
@@ -3226,8 +3226,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
    }
    /* Physical GPIO blocks are appended after trunk pairs so the fixed
     * rig/SDR/audio indices never change when hardware is added or removed. */
-   for (guint i=0; srvgpio_blocks && i<srvgpio_blocks->len; i++) {
-      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,i);
+   for (guint i=0; srvgpio_model.blocks && i<srvgpio_model.blocks->len; i++) {
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
       guint n=existing+trunks*2u+i;
       rr_gtk_graph_port_t *pins=&v->ports[n*32u];
       v->ids[n]=g_strdup_printf("gpio.%s",b->id);
@@ -3266,11 +3266,11 @@ static void server_audio_view_build(server_audio_view_t *v) {
    }
    /* Persisted logical GPIO wiring is not PCM and does not touch TX.
     * Render only server-confirmed connections; a queued request is not ACK. */
-   for (guint k=0;srvgpio_links && k<srvgpio_links->len;k++) {
-      const srvgpio_link_t *l=g_ptr_array_index(srvgpio_links,k);
+   for (guint k=0;srvgpio_model.links && k<srvgpio_model.links->len;k++) {
+      const srvgpio_link_t *l=g_ptr_array_index(srvgpio_model.links,k);
       guint from=v->count,to=v->count;
-      for (guint i=0;srvgpio_blocks && i<srvgpio_blocks->len;i++) {
-         const srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,i);
+      for (guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+         const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
          if (!strcmp(b->id,l->source)) from=existing+trunks*2u+i;
          if (!strcmp(b->id,l->target)) to=existing+trunks*2u+i;
       }
@@ -6473,9 +6473,9 @@ static void audio_arrange_set_position(guint n, double x, double y) {
          if (!existed) modem->inherit_routing=true;
          modem->x=x; modem->y=y; modem->placed=true;
       }
-   } else if (srvgpio_blocks && n>=audio_trunk_base()+audio_document->trunk_count*2u &&
-              n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_blocks->len) {
-      srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,
+   } else if (srvgpio_model.blocks && n>=audio_trunk_base()+audio_document->trunk_count*2u &&
+              n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_model.blocks->len) {
+      srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,
                      n-(audio_trunk_base()+audio_document->trunk_count*2u));
       b->x=x;b->y=y;b->moved=TRUE;
       return;
@@ -7550,14 +7550,14 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       gtk_widget_queue_draw(audio_canvas);
       return TRUE;
    }
-   if (hit.node >= gpio_base && srvgpio_blocks &&
-       hit.node < gpio_base+srvgpio_blocks->len) {
+   if (hit.node >= gpio_base && srvgpio_model.blocks &&
+       hit.node < gpio_base+srvgpio_model.blocks->len) {
       const guint gpio_index=hit.node-gpio_base;
       if ((event->button==GDK_BUTTON_SECONDARY && !hit.on_port) ||
           (event->button==GDK_BUTTON_PRIMARY && event->type==GDK_2BUTTON_PRESS && !hit.on_port)) {
          server_audio_view_clear(&v);
          if (event->button==GDK_BUTTON_PRIMARY && event->type==GDK_2BUTTON_PRESS)
-            srvgpio_dialog(NULL,g_ptr_array_index(srvgpio_blocks,gpio_index));
+            srvgpio_dialog(NULL,g_ptr_array_index(srvgpio_model.blocks,gpio_index));
          else srvgpio_block_menu(event,gpio_index);
          return TRUE;
       }
@@ -7917,9 +7917,9 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
                   modem->placed = true;
                   audio_dirty = TRUE;
                }
-            } else if (srvgpio_blocks && n>=audio_trunk_base()+audio_document->trunk_count*2u &&
-                       n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_blocks->len) {
-               srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,
+            } else if (srvgpio_model.blocks && n>=audio_trunk_base()+audio_document->trunk_count*2u &&
+                       n<audio_trunk_base()+audio_document->trunk_count*2u+srvgpio_model.blocks->len) {
+               srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,
                                  n-(audio_trunk_base()+audio_document->trunk_count*2u));
                b->x=CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x);
                b->y=CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y);

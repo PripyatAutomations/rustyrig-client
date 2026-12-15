@@ -1,28 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Server-owned GPIO device inventory/Properties editor.
  * No local libgpiod access: all operations use the selected profile. */
-typedef struct {
-   char path[256], label[128];
-   unsigned lines;
-} srvgpio_chip_t;
-typedef struct {
-   char chip[256], name[128], consumer[128];
-   unsigned offset;
-   gboolean used;
-} srvgpio_line_t;
-typedef struct {
-   char id[72], chip[256], klass[24], source[24], owner[64];
-   unsigned offset;
-   double x,y;
-   gboolean moved;
-   gboolean output, active_low, safe, online, observed, fault;
-   int value;
-} srvgpio_block_t;
-typedef struct {
-   char source[72], target[72];
-   unsigned pin;
-} srvgpio_link_t;
-static GPtrArray *srvgpio_chips, *srvgpio_lines, *srvgpio_blocks, *srvgpio_links;
+#include "gtk.server-gpio.model.h"
 static char srvgpio_profile[128];
 static gboolean srvgpio_refreshing;
 static gboolean srvgpio_send(const char *action,const char *text);
@@ -31,17 +10,11 @@ static gboolean srvgpio_status_tick(gpointer unused) {
    (void)unused;
    if (audio_canvas && gtk_widget_get_mapped(audio_canvas) &&
        *audio_profile && !g_strcmp0(audio_profile,selected()) &&
-       !srvgpio_refreshing && srvgpio_blocks && srvgpio_blocks->len)
+       !srvgpio_refreshing && srvgpio_model.blocks && srvgpio_model.blocks->len)
       (void)srvgpio_send("gpio-status","");
    return G_SOURCE_CONTINUE;
 }
 
-static void srvgpio_ensure(void) {
-   if (!srvgpio_chips) srvgpio_chips=g_ptr_array_new_with_free_func(g_free);
-   if (!srvgpio_lines) srvgpio_lines=g_ptr_array_new_with_free_func(g_free);
-   if (!srvgpio_blocks) srvgpio_blocks=g_ptr_array_new_with_free_func(g_free);
-   if (!srvgpio_links) srvgpio_links=g_ptr_array_new_with_free_func(g_free);
-}
 static gboolean srvgpio_send(const char *action,const char *text) {
    if (!*audio_profile || g_strcmp0(audio_profile,selected())) return FALSE;
    return routing_admin_command_event(audio_status,audio_profile,action,text?text:"",NULL,NULL);
@@ -52,65 +25,11 @@ static void srvgpio_refresh(void) {
 }
 static gboolean srvgpio_result(const char *action,dict *row,const char *profile) {
    if (g_strcmp0(profile,audio_profile) || g_strcmp0(selected(),audio_profile)) return TRUE;
-   srvgpio_ensure();
    if (!g_strcmp0(action,"begin")) {
-      g_ptr_array_set_size(srvgpio_chips,0);
-      g_ptr_array_set_size(srvgpio_lines,0);
-      g_ptr_array_set_size(srvgpio_blocks,0);
-      g_ptr_array_set_size(srvgpio_links,0);
       g_strlcpy(srvgpio_profile,profile,sizeof(srvgpio_profile));
-   } else if (!g_strcmp0(action,"chip") && row) {
-      srvgpio_chip_t *item=g_new0(srvgpio_chip_t,1);
-      g_strlcpy(item->path,dict_get(row,"path",""),sizeof(item->path));
-      g_strlcpy(item->label,dict_get(row,"label",""),sizeof(item->label));
-      item->lines=(unsigned)g_ascii_strtoull(dict_get(row,"lines","0"),NULL,10);
-      g_ptr_array_add(srvgpio_chips,item);
-   } else if (!g_strcmp0(action,"line") && row) {
-      srvgpio_line_t *item=g_new0(srvgpio_line_t,1);
-      g_strlcpy(item->chip,dict_get(row,"chip",""),sizeof(item->chip));
-      g_strlcpy(item->name,dict_get(row,"name",""),sizeof(item->name));
-      g_strlcpy(item->consumer,dict_get(row,"consumer",""),sizeof(item->consumer));
-      item->offset=(unsigned)g_ascii_strtoull(dict_get(row,"offset","0"),NULL,10);
-      item->used=dict_get_bool(row,"used",FALSE);
-      g_ptr_array_add(srvgpio_lines,item);
-   } else if (!g_strcmp0(action,"block") && row) {
-      srvgpio_block_t *item=g_new0(srvgpio_block_t,1);
-      g_strlcpy(item->id,dict_get(row,"id",""),sizeof(item->id));
-      g_strlcpy(item->chip,dict_get(row,"chip",""),sizeof(item->chip));
-      g_strlcpy(item->klass,dict_get(row,"device_class","gpio"),sizeof(item->klass));
-      g_strlcpy(item->source,dict_get(row,"source",""),sizeof(item->source));
-      g_strlcpy(item->owner,dict_get(row,"owner",""),sizeof(item->owner));
-      item->offset=(unsigned)g_ascii_strtoull(dict_get(row,"offset","0"),NULL,10);
-      item->x=g_ascii_strtod(dict_get(row,"x","120"),NULL);
-      item->y=g_ascii_strtod(dict_get(row,"y","200"),NULL);
-      if (!isfinite(item->x) || !isfinite(item->y)) {item->x=120.;item->y=200.;}
-      item->output=dict_get_bool(row,"output",FALSE);
-      item->active_low=dict_get_bool(row,"active_low",FALSE);
-      item->safe=dict_get_bool(row,"safe",FALSE);
-      item->online=dict_get_bool(row,"online",FALSE);
-      item->observed=dict_get_bool(row,"observed",FALSE);
-      item->fault=dict_get_bool(row,"fault",FALSE);
-      item->value=atoi(dict_get(row,"value","-1"));
-      g_ptr_array_add(srvgpio_blocks,item);
-   } else if (!g_strcmp0(action,"state") && row) {
-      const char *id=dict_get(row,"id","");
-      for (guint i=0; i<srvgpio_blocks->len; i++) {
-         srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,i);
-         if (strcmp(id,b->id)) continue;
-         b->online=dict_get_bool(row,"online",FALSE);
-         b->observed=dict_get_bool(row,"observed",FALSE);
-         b->fault=dict_get_bool(row,"fault",FALSE);
-         b->value=atoi(dict_get(row,"value","-1"));
-         break;
-      }
+      srvgpio_model_apply(action,row);
    } else if (!g_strcmp0(action,"status-end")) {
       if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
-   } else if (!g_strcmp0(action,"link") && row) {
-      srvgpio_link_t *l=g_new0(srvgpio_link_t,1);
-      g_strlcpy(l->source,dict_get(row,"source",""),sizeof(l->source));
-      g_strlcpy(l->target,dict_get(row,"target",""),sizeof(l->target));
-      l->pin=(unsigned)g_ascii_strtoull(dict_get(row,"source_pin","1"),NULL,10);
-      g_ptr_array_add(srvgpio_links,l);
    } else if (!g_strcmp0(action,"end")) {
       srvgpio_refreshing=FALSE;
       if (audio_status && !dict_get_bool(row,"available",FALSE))
@@ -118,6 +37,8 @@ static gboolean srvgpio_result(const char *action,dict *row,const char *profile)
       audio_size_canvas();
    } else if (!g_strcmp0(action,"changed") || !g_strcmp0(action,"queued")) {
       srvgpio_refresh();
+   } else {
+      srvgpio_model_apply(action,row);
    }
    return TRUE;
 }
@@ -126,8 +47,8 @@ static void srvgpio_fill_lines(GtkComboBox *box,gpointer lines_combo) {
    gtk_combo_box_text_remove_all(lines);
    const gchar *chip=gtk_combo_box_get_active_id(box);
    if (!chip) return;
-   for (guint i=0;srvgpio_lines && i<srvgpio_lines->len;i++) {
-      const srvgpio_line_t *item=g_ptr_array_index(srvgpio_lines,i);
+   for (guint i=0;srvgpio_model.lines && i<srvgpio_model.lines->len;i++) {
+      const srvgpio_line_t *item=g_ptr_array_index(srvgpio_model.lines,i);
       if (strcmp(chip,item->chip)) continue;
       gchar *id=g_strdup_printf("%u",item->offset);
       gchar *label=g_strdup_printf("%u  %s%s%s",item->offset,item->name,
@@ -139,7 +60,7 @@ static void srvgpio_fill_lines(GtkComboBox *box,gpointer lines_combo) {
 }
 static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
    if (!*audio_profile || g_strcmp0(audio_profile,selected())) return;
-   if (!srvgpio_chips || !srvgpio_chips->len) {
+   if (!srvgpio_model.chips || !srvgpio_model.chips->len) {
       srvgpio_refresh();
       audio_status_set("Requesting server GPIO inventory. Reopen Add > External when refreshed.");
       return;
@@ -164,8 +85,8 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
       gtk_grid_attach(GTK_GRID(grid),label,0,i,1,1);
       gtk_grid_attach(GTK_GRID(grid),fields[i],1,i,1,1);
    }
-   for (guint i=0;i<srvgpio_chips->len;i++) {
-      const srvgpio_chip_t *c=g_ptr_array_index(srvgpio_chips,i);
+   for (guint i=0;i<srvgpio_model.chips->len;i++) {
+      const srvgpio_chip_t *c=g_ptr_array_index(srvgpio_model.chips,i);
       gchar *label=g_strdup_printf("%s — %s (%u lines)",c->path,c->label,c->lines);
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(chip),c->path,label);
       g_free(label);
@@ -258,8 +179,8 @@ static void srvgpio_toggle_menu(GtkMenuItem *item,gpointer data) {
    free(json);dict_free(arg);
 }
 static void srvgpio_flush_positions(void) {
-   for (guint i=0;srvgpio_blocks && i<srvgpio_blocks->len;i++) {
-      srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,i);
+   for (guint i=0;srvgpio_model.blocks && i<srvgpio_model.blocks->len;i++) {
+      srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
       if (!b->moved || strcmp(b->source,"routing")) continue;
       dict *data=dict_new();
       dict_add(data,"name",b->id);
@@ -275,12 +196,12 @@ static gboolean srvgpio_link_edit(guint from,unsigned from_pin,guint to,unsigned
                                     gboolean enable) {
    const guint base=audio_trunk_base()+
          (audio_document ? audio_document->trunk_count*2u : 0u);
-   if (!srvgpio_blocks || from<base || to<base ||
-       from>=base+srvgpio_blocks->len || to>=base+srvgpio_blocks->len ||
+   if (!srvgpio_model.blocks || from<base || to<base ||
+       from>=base+srvgpio_model.blocks->len || to>=base+srvgpio_model.blocks->len ||
        to_pin!=0 || (from_pin!=1 && from_pin!=3 && from_pin!=4))
       return FALSE;
-   const srvgpio_block_t *a=g_ptr_array_index(srvgpio_blocks,from-base);
-   const srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,to-base);
+   const srvgpio_block_t *a=g_ptr_array_index(srvgpio_model.blocks,from-base);
+   const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,to-base);
    if (!b->output || !strcmp(a->id,b->id) ||
        (from_pin>=3 && strcmp(a->klass,"relay"))) return FALSE;
    dict *data=dict_new();
@@ -294,8 +215,8 @@ static gboolean srvgpio_link_edit(guint from,unsigned from_pin,guint to,unsigned
    return queued;
 }
 static void srvgpio_block_menu(GdkEventButton *event,guint index) {
-   if (!srvgpio_blocks || index>=srvgpio_blocks->len) return;
-   srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,index);
+   if (!srvgpio_model.blocks || index>=srvgpio_model.blocks->len) return;
+   srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,index);
    GtkWidget *menu=gtk_menu_new();
    GtkWidget *properties=gtk_menu_item_new_with_label("Properties…");
    g_signal_connect(properties,"activate",G_CALLBACK(srvgpio_properties_menu),b);
@@ -334,11 +255,11 @@ static void srvgpio_led(cairo_t *cr,double x,double y,gboolean active,gboolean k
    cairo_restore(cr);
 }
 static void srvgpio_symbols_draw(cairo_t *cr,const server_audio_view_t *graph) {
-   guint count=srvgpio_blocks?srvgpio_blocks->len:0;
+   guint count=srvgpio_model.blocks?srvgpio_model.blocks->len:0;
    if (!graph || !count) return;
    guint base=audio_trunk_base()+(audio_document?audio_document->trunk_count*2u:0);
    for (guint i=0;i<count && base+i<graph->count;i++) {
-      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_blocks,i);
+      const srvgpio_block_t *b=g_ptr_array_index(srvgpio_model.blocks,i);
       const rr_gtk_graph_node_t *node=&graph->nodes[base+i];
       if (node->hidden) continue;
       const double x=node->x+100.,y=node->y+110.;
