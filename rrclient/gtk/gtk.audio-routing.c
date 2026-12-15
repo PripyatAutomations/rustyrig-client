@@ -18498,7 +18498,7 @@ static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
  * execute RustyScript: it validates exact node calls and applies positions
  * only to existing graph nodes. Audio cables are exported for inspection,
  * never silently replayed when loading an arrangement. */
-static gchar *routing_layout_readable_export(void) {
+static gchar *routing_layout_readable_export(GHashTable *selected_pages) {
    if (!graph_snapshot) return NULL;
    GString *out = g_string_new("// RustyRig client patchbay layout v2\n"
        "// Stable IDs are authoritative; labels are display-only.\n"
@@ -18506,7 +18506,8 @@ static gchar *routing_layout_readable_export(void) {
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
       routing_position_t *pos = n->id[0] ? routing_position(n->id) : NULL;
-      if (!pos || !isfinite(pos->x) || !isfinite(pos->y)) continue;
+      if (!pos || !isfinite(pos->x) || !isfinite(pos->y) ||
+          (selected_pages && !g_hash_table_contains(selected_pages, GUINT_TO_POINTER(routing_block_page(n->id))))) continue;
       /* IDs are internal, but validate them before embedding in syntax. */
       gboolean safe = TRUE;
       for (const char *q=n->id; *q; q++)
@@ -18515,12 +18516,16 @@ static gchar *routing_layout_readable_export(void) {
       gchar x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
       g_ascii_dtostr(x, sizeof(x), pos->x);
       g_ascii_dtostr(y, sizeof(y), pos->y);
-      g_string_append_printf(out, "patchbay.node(\"%s\", %s, %s);\n", n->id, x, y);
+      g_string_append_printf(out, "patchbay.node(\"%s\", %s, %s, %u);\n",
+          n->id, x, y, routing_block_page(n->id));
    }
    g_string_append(out, "\n// Current observed connections (reference only; not replayed by layout import):\n");
    for (guint i = 0; i < graph_snapshot->link_count; i++) {
       const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
       if (wire->src >= graph_snapshot->node_count || wire->dst >= graph_snapshot->node_count) continue;
+      if (selected_pages &&
+          !g_hash_table_contains(selected_pages, GUINT_TO_POINTER(routing_block_page(graph_snapshot->nodes[wire->src].id))) &&
+          !g_hash_table_contains(selected_pages, GUINT_TO_POINTER(routing_block_page(graph_snapshot->nodes[wire->dst].id)))) continue;
       g_string_append_printf(out, "// %s -> %s ; kind=%u src_channels=%u dst_channels=%u\n",
           graph_snapshot->nodes[wire->src].id, graph_snapshot->nodes[wire->dst].id,
           (unsigned)wire->kind, wire->src_channels, wire->dst_channels);
@@ -18528,6 +18533,9 @@ static gchar *routing_layout_readable_export(void) {
    for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
       const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
       if (wire->src >= graph_snapshot->node_count || wire->dst >= graph_snapshot->node_count) continue;
+      if (selected_pages &&
+          !g_hash_table_contains(selected_pages, GUINT_TO_POINTER(routing_block_page(graph_snapshot->nodes[wire->src].id))) &&
+          !g_hash_table_contains(selected_pages, GUINT_TO_POINTER(routing_block_page(graph_snapshot->nodes[wire->dst].id)))) continue;
       g_string_append_printf(out, "// %s/socket%u -> %s/socket%u ; signal=%u\n",
           graph_snapshot->nodes[wire->src].id, wire->source_socket,
           graph_snapshot->nodes[wire->dst].id, wire->destination_socket, wire->signal_type);
@@ -18562,6 +18570,18 @@ static gchar *routing_layout_readable_parse(const char *source) {
       while (g_ascii_isspace(*after)) after++;
       gchar *end_y=NULL;
       double y=g_ascii_strtod(after,&end_y);
+      guint page = 0;
+      if (end_y && *end_y == ',') {
+         const char *page_text = end_y + 1;
+         while (g_ascii_isspace(*page_text)) page_text++;
+         gchar *after_page = NULL;
+         guint64 parsed_page = g_ascii_strtoull(page_text, &after_page, 10);
+         if (after_page != page_text && after_page && !strcmp(after_page, ");") &&
+             parsed_page > 0 && parsed_page <= G_MAXINT) {
+            page = (guint)parsed_page;
+            end_y = after_page;
+         }
+      }
       if (end_y == after || strcmp(end_y, ");") ||
           !isfinite(x) || !isfinite(y) || x<0 || y<0 || x>100000 || y>100000 ||
           count >= RR_AUDIO_GRAPH_MAX_NODES) { g_free(id); valid=FALSE; break; }
@@ -18569,6 +18589,7 @@ static gchar *routing_layout_readable_parse(const char *source) {
       g_key_file_set_string(file,group,"id",id);
       g_key_file_set_double(file,group,"x",x);
       g_key_file_set_double(file,group,"y",y);
+      if (page) g_key_file_set_integer(file,group,"page",(gint)page);
       g_free(group);
       g_free(id);
    }
