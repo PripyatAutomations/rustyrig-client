@@ -314,9 +314,9 @@ pin to the **same transmit-capable active rig** before sending text.
 `Send Modem Text…` requests PTT via the owning radio's core connection,
 then waits for `cat.state.ptt` confirmation before instructing the
 PSK or Olivia subprocess to generate 16 kHz mono PCM on fd 5. That
-PCM enters the dedicated `tx.mix` engine only when `modemN.tx` is
-patched to its input. A microphone (`src.client.dsp0`) and any future
-registered TX sources can also feed `tx.mix`. The stereo mixing engine
+PCM enters the dedicated `local.mix.tx.16` engine only when `modemN.tx` is
+patched to its input. A microphone (`local.dsp0.mic.16`) and any future
+registered TX sources can also feed `local.mix.tx.16`. The stereo mixing engine
 outputs a 16 kHz mono TX signal on a bounded queue; the core context
 sends it to the normal network codec. The modem's PTT session temporarily
 suppresses microphone PCM, without bypassing the mixer. The shared `libfwdspmgr` reader forwards completed encoded
@@ -329,7 +329,7 @@ after channel changes. The remote `rrserver` receives them through its
 ordinary authenticated `media.frame.tx.channel` handler and decoder.
 Thus there is no second modem-specific network codec or TX socket.
 
-**Microphone TX is preserved.** Its input is patched into `tx.mix`
+**Microphone TX is preserved.** Its input is patched into `local.mix.tx.16`
 by default (unless disconnected with a wire/port action). Manual PTT
 allows its PCM through the common TX encoder/transport. A modem-owned PTT
 session temporarily suppresses the microphone source; when that modem
