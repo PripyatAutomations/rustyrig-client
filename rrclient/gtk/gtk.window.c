@@ -174,12 +174,29 @@ static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer
  * them. The routing canvas is not guaranteed to hold keyboard focus after
  * interacting with a toolbar, popup, or embedded editor. */
 bool gui_fullscreen_toggle(void);
+static void fullscreen_save_preference(gboolean fullscreen);
+static gboolean fullscreen_request_pending;
 static gboolean main_window_fullscreen_keys(GtkWidget *widget, GdkEventKey *event, gpointer unused) {
    (void)widget;
    (void)unused;
-   if (event->keyval == GDK_KEY_Escape && rr_focus.page) {
-      rr_focus_leave();
-      return TRUE;
+   if (event->keyval == GDK_KEY_Escape) {
+      if (rr_focus.page) {
+         rr_focus_leave();
+         return TRUE;
+      }
+      /* Recovery path for the ordinary main window, on ANY tab.
+       * Do not depend on the hotkey registry, a visible toolbar or the
+       * focused child accepting F11. Leave windowed-state Escape alone. */
+      GdkWindow *gdk = gtk_widget_get_window(main_window);
+      if (GTK_IS_WINDOW(main_window) &&
+          (cfg_fullscreen || (gdk && (gdk_window_get_state(gdk) & GDK_WINDOW_STATE_FULLSCREEN)))) {
+         fullscreen_request_pending = TRUE;
+         gtk_window_unfullscreen(GTK_WINDOW(main_window));
+         gtk_window_set_resizable(GTK_WINDOW(main_window), TRUE);
+         fullscreen_save_preference(FALSE);
+         gtk_ui_zoom_recheck();
+         return TRUE;
+      }
    }
    if (event->keyval == GDK_KEY_F11) {
       if (rr_focus.page)
