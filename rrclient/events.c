@@ -726,6 +726,23 @@ static void rrclient_handle_connection(const char *event, const char *data, rrco
             dict_free(d);
          }
       }
+      /* A remote graph request may be refused by the destination site's
+       * remote-admin grants. Route the failure to SrvRouting too: otherwise
+       * its pending request reports a misleading 15-second timeout. */
+      if (cptr && err && (strstr(err, "Remote operation denied") ||
+                          strstr(err, "Remote administration") ||
+                          strstr(err, "remote-admin") ||
+                          strstr(err, "Unable to forward remote administration") ||
+                          strstr(err, "Remote talk.admin"))) {
+         dict *notice = dict_new();
+         if (notice) {
+            const char *profile = rrclient_connection_name(cptr);
+            dict_add(notice, "profile", profile ? profile : "");
+            dict_add(notice, "reason", err);
+            event_emit_dict("client.ui.srvrouting.error", NULL, notice);
+            dict_free(notice);
+         }
+      }
       ui_print(output, "%s\00304*** ERROR%s%s:\017 %s", get_chat_ts(now), (from ? " from " : ""), (from ? from : ""), (err ? err : "unknown error"));
       free((void *)err);
       free((void *)from);
