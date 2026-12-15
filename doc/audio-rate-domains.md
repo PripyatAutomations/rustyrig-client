@@ -22,21 +22,21 @@ bandwidth; it does **not** change the network codec list.
 16 kHz radio / Kiwi / modem / legacy recording playback
                   |                                 local 44.1/48k sources
                   v                                         |
-         [rx.mix — 16 kHz stereo]                           |
+         [local.mix.rx.16 — 16 kHz stereo]                           |
                   |                                         |
-        [rx16.resample — 16 to HQ]                          |
+        [local.resample.rx.hq — 16 to HQ]                          |
                   |                                         |
                   +--------------------+--------------------+
                                        |
-                          [hq.mix — 44.1/48 kHz stereo]
+                          [local.mix.rx.hq — 44.1/48 kHz stereo]
                                        |
-                          [sink.client.dsp0 fwdsp]
+                          [local.dsp0.speaker.hq fwdsp]
                                        |
                          [sound card — 44.1/48 kHz]
 
 [sound card microphone — 44.1/48 kHz]
                  |
-      [src.client.dsp0 fwdsp]
+      [local.dsp0.mic.16 fwdsp]
        audioresample + downmix
                  |
       [16 kHz mono — TX/DCC/codec]
@@ -57,7 +57,7 @@ playback sink can explicitly opt into silent 20 ms output frames.
 ### Modem TX: direct rig sink or TX mixer
 
 Local modem workers produce 16 kHz mono S16LE PCM. In Audio Routing, the
-modem's **audio** output can be wired either to `tx.mix` or directly to
+modem's **audio** output can be wired either to `local.mix.tx.16` or directly to
 the active `rig.sink` audio input; its **PTT** output remains a separate
 red control wire that must be connected to a valid TX rig.
 
@@ -99,10 +99,10 @@ codec, resampler or general process workers.
 ### Audio Routing and diagnostics
 
 The graph shows legacy decoded `legacy.speaker` PCM routed through
-`rx.mix`, `rx16.resample`, `hq.mix`, the final
-`sink.client.dsp0`, independent `src.client.dsp0` microphone capture,
+`local.mix.rx.16`, `local.resample.rx.hq`, `local.mix.rx.hq`, the final
+`local.dsp0.speaker.hq`, independent `local.dsp0.mic.16` microphone capture,
 and the actual active playback sources. HQ sources link directly into
-`hq.mix`. The rate-converter and HQ mixer are read-only topology
+`local.mix.rx.hq`. The rate-converter and HQ mixer are read-only topology
 nodes for now; existing source gains, L/R routes and stereo speaker
 trims remain editable on their owning mixer. The shared graph validator
 now accepts explicit input/output sample rates on nodes, checks adjacent
@@ -124,7 +124,7 @@ the actual negotiated rate and clock domain.
 ### Recording and AF bandwidth
 
 The existing recorder and AF output spectrum taps continue to sample
-`rx.mix` at 16 kHz, preserving the legacy recording format and modem
+`local.mix.rx.16` at 16 kHz, preserving the legacy recording format and modem
 behavior. **Direct-to-HQ sources are not yet included in that legacy
 pre-gain tap.** A separate rate-aware capture/recording tap is needed
 before those sources can be recorded along with the entire audible HQ
