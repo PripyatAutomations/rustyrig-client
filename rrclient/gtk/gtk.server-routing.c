@@ -1,4 +1,6 @@
 #include <rrclient/gtk.status-log.h>
+#include <rrclient/gtk/gtk.block-menu.h>
+#include <librustyrig/block.registry.h>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <librustyui/patchbay.h>
 #include <librustyui/patchbay.history.h>
@@ -5814,19 +5816,20 @@ static void audio_tone_menu(GdkEventButton *event, guint index) {
 }
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
-   GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Devices");
+   GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
    rr_gtk_graph_menu_item(devices, "Rig", G_CALLBACK(audio_add_rig_menu), NULL);
    rr_gtk_graph_menu_item(devices, "Remote RTL-SDR", G_CALLBACK(audio_add_sdr_menu), NULL);
-   GtkWidget *audio = rr_gtk_graph_menu_category(menu, "Audio");
+   GtkWidget *audio = rr_gtk_graph_menu_category(menu, "Audio Devices");
+   GtkWidget *dsp = rr_gtk_graph_menu_category(menu, "DSP");
    rr_gtk_graph_menu_item(audio, rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_PHYSICAL), G_CALLBACK(audio_add_soundcard_menu), NULL);
    rr_gtk_graph_menu_item(audio, rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_VIRTUAL), G_CALLBACK(audio_add_virtual_sound_menu), NULL);
    rr_gtk_graph_menu_item(audio, "Manage Sound Devices", G_CALLBACK(audio_add_devices_menu), NULL);
-   rr_gtk_graph_menu_item(audio, "Tone Detector", G_CALLBACK(audio_add_tone), NULL);
+   rr_gtk_graph_menu_item(dsp, "Tone Detector", G_CALLBACK(audio_add_tone), NULL);
    GtkWidget *external = rr_gtk_graph_menu_category(menu, "External");
    GtkWidget *placeholder = gtk_menu_item_new_with_label("Placeholders");
    gtk_widget_set_sensitive(placeholder, FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(external), placeholder);
-   gtk_menu_shell_append(GTK_MENU_SHELL(external), gtk_separator_menu_item_new());
+   
    rr_gtk_graph_menu_item(external, "GPIO Line", G_CALLBACK(srvgpio_add_menu), (gpointer) "gpio");
    rr_gtk_graph_menu_item(external, "Relay", G_CALLBACK(srvgpio_add_menu), (gpointer) "relay");
    rr_gtk_graph_menu_item(external, "LED", G_CALLBACK(srvgpio_add_menu), (gpointer) "led");
@@ -5836,6 +5839,7 @@ static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
+   rr_gtk_block_menu_sort(menu);
    return menu;
 }
 static void audio_add_menu_done(GtkWidget *menu, gpointer user) {
