@@ -9636,7 +9636,7 @@ typedef struct routing_compact_control {
    gboolean updating, knob_dragging;
    double knob_y, knob_initial;
    RRFloatPanel *panel;
-   GtkWidget *value, *knob, *selector, *label_widget, *move_handle;
+   GtkWidget *value, *knob, *selector, *toggle, *label_widget, *move_handle;
 } routing_compact_control_t;
 typedef struct {
    char worker[64], element[96], property[96];
@@ -9652,6 +9652,15 @@ static gboolean routing_control_drag_wire;
 static void routing_compact_sync(void);
 static double routing_compact_current(const routing_compact_control_t *control);
 static void routing_compact_apply_hints(routing_compact_control_t *control) {
+   if (!strcmp(control->kind, "toggle")) {
+      control->minimum = 0.;
+      control->maximum = 1.;
+      control->step = 1.;
+      g_strlcpy(control->unit, "", sizeof(control->unit));
+      if (!control->has_label)
+         g_strlcpy(control->label, "A/B", sizeof(control->label));
+      return;
+   }
    /* Explicit overrides are retained; absent values use metadata supplied by the active binding. Mixer gain ports currently publish dB/-60/+12/1. Future LV2
     * bindings can replace this hint provider without changing UI. */
    if (!control->has_minimum) {
@@ -9826,6 +9835,21 @@ static void routing_compact_selector_changed(GtkComboBox *combo, gpointer data) 
    gtk_range_set_value(GTK_RANGE(control->value), value);
 }
 
+static void routing_compact_toggle_changed(GtkToggleButton *button, gpointer user) {
+   routing_compact_control_t *control = user;
+   if (control->updating || !control->value) return;
+   gtk_range_set_value(GTK_RANGE(control->value),
+                       gtk_toggle_button_get_active(button) ? 1. : 0.);
+}
+static void routing_compact_toggle_sync(routing_compact_control_t *control) {
+   if (!control->toggle || !control->value) return;
+   const gboolean previous = control->updating;
+   control->updating = TRUE;
+   gboolean active = gtk_range_get_value(GTK_RANGE(control->value)) >= .5;
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(control->toggle), active);
+   gtk_button_set_label(GTK_BUTTON(control->toggle), active ? "B" : "A");
+   control->updating = previous;
+}
 static void routing_compact_apply_widget(routing_compact_control_t *control) {
    if (!control->value) {
       return;
@@ -9839,6 +9863,7 @@ static void routing_compact_apply_widget(routing_compact_control_t *control) {
    if (control->selector) {
       routing_compact_selector_sync(control);
    }
+   routing_compact_toggle_sync(control);
 
    if (control->panel) {
       rr_floating_panel_set_title(control->panel, control->label);
@@ -9917,6 +9942,8 @@ static void routing_compact_sync(void) {
       }
       gboolean enabled = found || (!control->id[0] && !control->effect_worker[0]);
       gtk_widget_set_sensitive(control->value, enabled);
+      if (control->toggle)
+         gtk_widget_set_sensitive(control->toggle, enabled);
       if (control->selector) {
          gtk_widget_set_sensitive(control->selector, enabled);
       }
@@ -9928,6 +9955,7 @@ static void routing_compact_sync(void) {
          if (control->selector) {
             routing_compact_selector_sync(control);
          }
+         routing_compact_toggle_sync(control);
          control->updating = FALSE;
 
          if (control->knob) {
@@ -9970,6 +9998,7 @@ static void routing_compact_changed(GtkRange *range, gpointer user) {
    if (control->selector) {
       routing_compact_selector_sync(control);
    }
+   routing_compact_toggle_sync(control);
    if (!control->id[0] && !control->effect_worker[0]) {
       /* An unbound selector still owns a stable numeric state. The future
        * SWITCH/control input can consume the same stored value by UUID. */
@@ -11444,6 +11473,20 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    g_signal_connect(scale, "button-press-event", G_CALLBACK(routing_compact_reset), NULL);
    g_signal_connect(scale, "button-press-event", G_CALLBACK(routing_compact_context), control);
    gtk_box_pack_start(GTK_BOX(body), scale, FALSE, FALSE, 0);
+   if (!g_strcmp0(kind, "toggle")) {
+      gtk_widget_set_no_show_all(scale, TRUE);
+      gtk_widget_hide(scale);
+      control->toggle = gtk_toggle_button_new_with_label("A");
+      gtk_widget_set_size_request(control->toggle, 78, 32);
+      gtk_widget_set_tooltip_text(control->toggle,
+          "Latch A (0) or B (1); drag the control's green output to an A/B switch CONTROL input");
+      gtk_box_pack_start(GTK_BOX(body), control->toggle, FALSE, FALSE, 0);
+      g_signal_connect(control->toggle, "toggled",
+                       G_CALLBACK(routing_compact_toggle_changed), control);
+      g_signal_connect(control->toggle, "button-press-event",
+                       G_CALLBACK(routing_compact_context), control);
+      routing_compact_toggle_sync(control);
+   }
    if (selector) {
       gtk_widget_set_no_show_all(scale, TRUE);
       gtk_widget_hide(scale);
@@ -11484,6 +11527,8 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    gtk_widget_show_all(body);
    gboolean bound = !!control->id[0] || !!control->effect_worker[0];
    gtk_widget_set_sensitive(control->value, bound || strcmp(control->kind, "enum") || selector);
+   if (control->toggle)
+      gtk_widget_set_sensitive(control->toggle, TRUE);
    if (control->selector) {
       gtk_widget_set_sensitive(control->selector, bound || selector);
    }
@@ -11633,7 +11678,7 @@ static void routing_compact_restore(void) {
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
-         (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") || !strcmp(kind, "knob") || !strcmp(kind, "selector") || !strcmp(kind, "enum")) && port &&
+         (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") || !strcmp(kind, "knob") || !strcmp(kind, "selector") || !strcmp(kind, "enum") || !strcmp(kind, "toggle")) && port &&
          (!strcmp(port, "0") || !strcmp(port, "1")) && channel && (!strcmp(channel, "0") || !strcmp(channel, "1")) && routing_compact_parse_number(x, &px) &&
          routing_compact_parse_number(y, &py) && px >= 0 && py >= 0 && px <= 100000 && py <= 100000;
 
@@ -12852,6 +12897,7 @@ static const struct {
    const char *id, *label;
 } routing_control_kinds[] = {{"horizontal", "Horizontal slider"}, {"vertical", "Vertical slider"},         {"knob", "Rotary knob"},
                              {"selector", "Numeric dropdown"},    {"speech", "Speech threshold dropdown"}, {"enum", "Enum string dropdown"},
+                             {"toggle", "Boolean toggle (A/B)"},
                              {"onair", "ON AIR indicator"},       {"gate", "Boolean logic gate"},          {"true", "Constant TRUE"},
                              {"false", "Constant FALSE"},         {"ptt", "Local PTT boolean output"}};
 /* Numeric controls are already wired to their target when created. Keep
