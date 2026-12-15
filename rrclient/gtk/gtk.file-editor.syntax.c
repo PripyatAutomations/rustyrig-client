@@ -1,3 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#define __RRCLI 1
+#include "gtk.file-editor.internal.h"
+#include <rrclient/database.h>
+#include <librustyaxe/core.h>
+#include <librustyaxe/config.h>
+#include <librustyaxe/event-bus.h>
+#include <glib.h>
+#include <gio/gio.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+
 /* Lightweight syntax highlighting for the file editor; GTK3 only.
  * Error shading is lexical/delimiter-level, not a RustyScript parse result. */
 static void editor_syntax_range(EditorContext *ctx,const char *tag,const char *s,
@@ -15,12 +28,12 @@ static void editor_syntax_error(EditorContext *ctx,const char *s,gsize a,gsize b
 #ifdef RR_HAVE_RUSTYSCRIPT
 /* Registration-only parse. Deliberately never invokes a handler or native.
  * Body expressions are validated by the runtime when actually executed. */
-static int editor_syntax_registration(const rrscript_binding_t *binding,void *user) {
+int editor_syntax_registration(const rrscript_binding_t *binding,void *user) {
    (void)binding;(void)user;
    return 0;
 }
 #endif
-static gboolean editor_syntax_refresh(gpointer data) {
+gboolean editor_syntax_refresh(gpointer data) {
    EditorContext *ctx=data;
    ctx->syntax_timeout=0;
    if(ctx->destroying || !ctx->buffer)return G_SOURCE_REMOVE;
@@ -133,11 +146,11 @@ static gboolean editor_syntax_refresh(gpointer data) {
    g_free(opens);g_free(brackets);g_free(s);
    return G_SOURCE_REMOVE;
 }
-static void editor_syntax_schedule(EditorContext *ctx) {
+void editor_syntax_schedule(EditorContext *ctx) {
    if(!(ctx->syntax_rrs || ctx->syntax_cfg) || ctx->syntax_timeout)return;
    ctx->syntax_timeout=g_timeout_add(180,editor_syntax_refresh,ctx);
 }
-static void editor_syntax_init(EditorContext *ctx) {
+void editor_syntax_init(EditorContext *ctx) {
    ctx->syntax_rrs=g_str_has_suffix(ctx->filepath,".rrs");
    ctx->syntax_cfg=g_str_has_suffix(ctx->filepath,".cfg");
    if(!(ctx->syntax_rrs || ctx->syntax_cfg))return;

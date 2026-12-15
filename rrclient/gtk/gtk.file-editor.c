@@ -473,33 +473,10 @@ static GtkWidget *cfg_editor_panel(GtkWidget **list_out) {
    return container;
 }
 
-typedef struct {
-   GtkWidget *window;
-   RRFloatPanel *panel, *confirmation;
-   GtkTextBuffer *buffer;
-   GtkWidget *textview;
-   gchar *filepath;
-   gboolean modified;
-   gboolean config_edit;
-   gboolean syntax_rrs, syntax_cfg;
-   guint syntax_timeout;
-   unsigned diagnostic_line;
-   GtkWidget *completion_popover, *completion_list;
-   GtkWidget *syntax_status, *signature_status, *action_status;
-   bool (*remote_save)(const char *, void *);
-   void *remote_data;
-   GDestroyNotify remote_destroy;
-   GDestroyNotify close_notify;
-   gpointer close_data;
-   GtkWidget *save_as, *save_button;
-   bool remote_pending, destroying;
-   rr_event_token_t remote_token;
-} EditorContext;
+
 static EditorContext *active_editor;
 
-#include "gtk.file-editor.syntax.inc"
-#include "gtk.file-editor.completion.inc"
-#include "gtk.file-editor.actions.inc"
+#include "gtk.file-editor.internal.h"
 
 /* Copy full, unellipsized diagnostics rather than the rendered status line.
  * Include the source path so pasted reports identify the script being edited. */

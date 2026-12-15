@@ -1,3 +1,18 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#define __RRCLI 1
+#include "gtk.file-editor.internal.h"
+#include <rrclient/database.h>
+#include <librustyaxe/core.h>
+#include <librustyaxe/config.h>
+#include <librustyaxe/event-bus.h>
+#include <glib.h>
+#include <gio/gio.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+
+extern defconfig_t defcfg[];
+
 /* GTK3 editor completion. Uses registered config definitions and a curated
  * RustyScript API list; never evaluates code or modifies files until selected. */
 static const char *const rrs_completions[] = {
@@ -189,7 +204,7 @@ static void editor_completion_add(EditorContext *ctx,const char *candidate,
    gtk_container_add(GTK_CONTAINER(ctx->completion_list),row);
    (*count)++;
 }
-static void editor_completion_show(EditorContext *ctx,gboolean explicit) {
+void editor_completion_show(EditorContext *ctx,gboolean explicit) {
    if(!ctx->syntax_rrs && !ctx->syntax_cfg)return;
    GtkTextIter start,at;
    gchar *prefix=editor_completion_prefix(ctx,&start);
@@ -319,7 +334,7 @@ static void editor_completion_signature(EditorContext *ctx) {
    g_free(signature);g_free(name);g_free(masked);g_free(source);
 }
 /* After typing a member separator, offer names without an extra shortcut. */
-static gboolean editor_completion_key_released(GtkWidget *view,
+gboolean editor_completion_key_released(GtkWidget *view,
       GdkEventKey *event,gpointer data) {
    (void)view;
    EditorContext *ctx=data;
@@ -331,7 +346,7 @@ static gboolean editor_completion_key_released(GtkWidget *view,
       editor_completion_signature(ctx);
    return FALSE;
 }
-static gboolean editor_completion_key(GtkWidget *view,GdkEventKey *event,
+gboolean editor_completion_key(GtkWidget *view,GdkEventKey *event,
       gpointer data) {
    (void)view;
    EditorContext *ctx=data;

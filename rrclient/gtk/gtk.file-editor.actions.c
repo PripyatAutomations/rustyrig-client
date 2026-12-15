@@ -1,3 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#define __RRCLI 1
+#include "gtk.file-editor.internal.h"
+#include <rrclient/database.h>
+#include <librustyaxe/core.h>
+#include <librustyaxe/config.h>
+#include <librustyaxe/event-bus.h>
+#include <glib.h>
+#include <gio/gio.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+
 /* Editor actions for RRS / CFG. Validation never executes a script.
  * Formatting changes only leading whitespace and is one GTK undo action. */
 static gchar *editor_action_text(EditorContext *ctx) {
@@ -104,7 +117,7 @@ static gboolean editor_validate_cfg(const char *source,unsigned *line,
    }
    g_strfreev(lines);return TRUE;
 }
-static void editor_action_validate(GtkButton *button,gpointer userdata) {
+void editor_action_validate(GtkButton *button,gpointer userdata) {
    (void)button;
    EditorContext *ctx=userdata;
    if(!ctx || ctx->destroying)return;
@@ -193,7 +206,7 @@ static gchar *editor_indent_rrs(const gchar *source) {
    g_strfreev(lines);
    return formatted;
 }
-static void editor_action_indent(GtkButton *button,gpointer userdata) {
+void editor_action_indent(GtkButton *button,gpointer userdata) {
    (void)button;
    EditorContext *ctx=userdata;
    if(!ctx || !ctx->syntax_rrs || ctx->destroying)return;
@@ -223,7 +236,7 @@ static void editor_action_indent(GtkButton *button,gpointer userdata) {
 /* Indent/unindent selected logical lines. Edits run bottom-up so all
  * original line indices stay valid and the whole operation is grouped.
  * Leave completion's key handler first so Tab still accepts a candidate. */
-static gboolean editor_action_indent_selection(GtkWidget *view,
+gboolean editor_action_indent_selection(GtkWidget *view,
                                                GdkEventKey *event,gpointer data) {
    (void)view;
    EditorContext *ctx=data;
