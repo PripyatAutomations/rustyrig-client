@@ -260,7 +260,7 @@ static void audio_extra_maintenance(void);
 /* Core-owned graph edge binding; the device never reopens for a second rate. */
 typedef struct { char source[64]; bool connected; } rr_audio_device_rate_request_t;
 void audio_request_device_rate_binding(const char *source, bool connected) {
-   if (!source || !g_str_has_prefix(source, "src.client.") || strlen(source) >= 64) return;
+   if (!source || !g_str_has_prefix(source, "local.dsp") || strlen(source) >= 64) return;
    rr_audio_device_rate_request_t request = {.connected = connected};
    g_strlcpy(request.source, source, sizeof(request.source));
    event_emit_message(&(rr_event_message_t){.name = RRCLIENT_AUDIO_DEVICE_RATE_BIND,
@@ -3183,7 +3183,7 @@ unsigned audio_modem_capture_source_rate(const char *source) {
          return 16000;
       }
       char hq[64];
-      g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+      audio_extra_hq_name(ep->id, hq, sizeof(hq));
       if (!strcmp(source, hq)) {
          return audio_hq_capture_rate();
       }
@@ -3219,7 +3219,7 @@ size_t audio_modem_capture_sources(char out[][64], size_t capacity) {
          g_strlcpy(out[n++], ep->id, 64);
       }
       if (n < capacity) {
-         g_snprintf(out[n++], 64, "%s.hq", ep->id);
+         audio_extra_hq_name(ep->id, out[n++], 64);
       }
    }
    return n;
@@ -3312,7 +3312,7 @@ static void audio_extra_capture_native_pcm(const char *name, const void *pcm, si
    rr_client_extra_audio_t *ep = user;
    if (!ep || !ep->native_capture || !pcm || !bytes || (bytes & 1)) return;
    char hq[64];
-   g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+   audio_extra_hq_name(ep->id, hq, sizeof(hq));
    if (!audio_source_graph_muted(hq))
       audio_extra_modem_hq_pcm(hq, pcm, bytes, ep);
    if (audio_source_graph_muted(ep->id) || !ep->src16 ||
@@ -3397,7 +3397,7 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
       return false;
    }
    char hq_source[64];
-   g_snprintf(hq_source, sizeof(hq_source), "%s.hq", ep->id);
+   audio_extra_hq_name(ep->id, hq_source, sizeof(hq_source));
    bool connected = ep->capture ? ((g_atomic_int_get(&ep->rate16_connected) &&
                                     (g_atomic_int_get(&ep->route_mask) != 0 ||
                                      rr_local_modem_source_wants(ep->id) ||
@@ -3582,6 +3582,24 @@ static void audio_extra_mixer_disable(rr_client_extra_audio_t *ep) {
       g_mutex_unlock(&ep->sink_lock);
    }
 }
+/* Canonical IDs for each secondary device: the 16k capture endpoint and
+ * native-rate input have sibling IDs, never a .16.hq suffix. */
+static void audio_extra_hq_name(const char *id, char *out, size_t size) {
+   g_strlcpy(out, id, size);
+   char *suffix = g_strrstr(out, ".16");
+   if (suffix && !strcmp(suffix, ".16"))
+      g_strlcpy(suffix, ".hq", size - (size_t)(suffix - out));
+   else
+      g_strlcat(out, ".hq", size);
+}
+static void audio_extra_resampler_name(const char *id, char *out, size_t size) {
+   g_strlcpy(out, id, size);
+   char *suffix = g_strrstr(out, ".16");
+   if (suffix && !strcmp(suffix, ".16"))
+      g_strlcpy(suffix, ".resample.16", size - (size_t)(suffix - out));
+   else
+      g_strlcat(out, ".resample.16", size);
+}
 static void audio_extra_start(void) {
    /* Shared with rrserver: exactly the same parsing, deduplication,
     * stable device ordering and primary/secondary rules. Only the runtime
@@ -3603,13 +3621,9 @@ static void audio_extra_start(void) {
       if (strlen(device) >= sizeof(extra_audio[0].device)) {
          continue;
       }
-      gchar *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, device, -1);
-      if (!hash) {
-         continue;
-      }
       char id[64];
-      g_snprintf(id, sizeof(id), "%s.client.%.16s", capture ? "src" : "sink", hash);
-      g_free(hash);
+      g_snprintf(id, sizeof(id), "local.dsp%u.%s.%s",
+                 i + 1u, capture ? "mic" : "speaker", capture ? "16" : "hq");
       bool duplicate = false;
       for (unsigned j = 0; j < extra_audio_count; j++) {
          if (!strcmp(extra_audio[j].id, id)) {
@@ -3872,7 +3886,7 @@ static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t b
       return;
    }
    char id[64];
-   g_snprintf(id, sizeof(id), "%s.hq", ep->id);
+   audio_extra_hq_name(ep->id, id, sizeof(id));
    const rr_pcm_stream_format_t format = {ep->modem_hq_rate_hz, 1, RR_PCM_S16LE};
    audio_pcm_publish_subscribers(id, pcm, bytes / sizeof(int16_t), &format);
 }
@@ -3936,7 +3950,7 @@ static void audio_modem_hq_capture_reconcile(void) {
          continue;
       }
       char name[64];
-      g_snprintf(name, sizeof(name), "%s.hq", ep->id);
+      audio_extra_hq_name(ep->id, name, sizeof(name));
       bool wanted = rr_local_modem_source_wants(name) ||
                     rr_audio_utility_wants(name) || audio_lv2_wants(name);
       /* Primary and secondary physical sources must have identical owner
@@ -3963,7 +3977,7 @@ static void audio_modem_capture_changed(const rr_event_message_t *message, void 
          continue;
       }
       char hq[64];
-      g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+      audio_extra_hq_name(ep->id, hq, sizeof(hq));
       bool wanted = (g_atomic_int_get(&ep->rate16_connected) &&
                     (g_atomic_int_get(&ep->route_mask) != 0 ||
                      rr_local_modem_source_wants(ep->id) ||
@@ -4557,7 +4571,7 @@ static gboolean audio_lv2_source_present(const char *id) {
       const rr_client_extra_audio_t *ep = &extra_audio[i];
       if (!ep->capture) continue;
       char hq[64];
-      g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+      audio_extra_hq_name(ep->id, hq, sizeof(hq));
       if (!strcmp(id, ep->id) || !strcmp(id, hq))
          return TRUE;
    }
@@ -6953,8 +6967,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_set_health(graph, ep->id, ep->started ? RR_AG_HEALTHY : ep->pipeline ? RR_AG_STOPPED : RR_AG_FAILED);
       if (ep->capture) {
          char hq[64], converter[64];
-         g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
-         g_snprintf(converter, sizeof(converter), "%s.resample16", ep->id);
+         audio_extra_hq_name(ep->id, hq, sizeof(hq));
+         audio_extra_resampler_name(ep->id, converter, sizeof(converter));
          if (rr_audio_graph_add_node(graph, hq, RR_AG_SOURCE)) {
             unsigned rate = audio_hq_capture_rate();
             rr_audio_graph_set_pcm_rates(graph, hq, 0, rate);
@@ -7633,7 +7647,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             for (unsigned e = 0; e < extra_audio_count; ++e) {
                rr_client_extra_audio_t *ep = &extra_audio[e];
                char hq_id[128];
-               g_snprintf(hq_id, sizeof(hq_id), "%s.hq", ep->id);
+               audio_extra_hq_name(ep->id, hq_id, sizeof(hq_id));
                if (strcmp(node->id, ep->id) && strcmp(node->id, hq_id)) continue;
                /* One endpoint owns both the native HQ and converted 16k pins. */
                const rr_audio_host_endpoint_t *device = ep->native_endpoint;
@@ -7883,7 +7897,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->sample_format = RR_PCM_S16LE;
          }
 
-         if (g_str_has_prefix(node->id, "mix.sink.client.")) {
+         if (g_str_has_prefix(node->id, "mix.local.dsp")) {
             for (unsigned i = 0; i < extra_audio_count; i++) {
                rr_client_extra_audio_t *ep = &extra_audio[i];
                char *mixer = audio_device_mixer_id(ep);
@@ -7903,7 +7917,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             rr_audio_engine_t *owner = !strcmp(node->id, "local.mix.tx.16")                                ? tx_engine
                                        : node->type == RR_AG_MIXER && !strcmp(node->id, "local.mix.rx.16") ? rx_engine
                                                                                                   : hq_engine;
-            if (g_str_has_prefix(node->id, "mix.sink.client.")) {
+            if (g_str_has_prefix(node->id, "mix.local.dsp")) {
                for (unsigned j = 0; j < extra_audio_count; j++) {
                   rr_client_extra_audio_t *ep = &extra_audio[j];
                   char *id = audio_device_mixer_id(ep);
@@ -7954,7 +7968,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             const rr_client_extra_audio_t *ep = &extra_audio[device_slot];
             if (ep->capture) {
                char hq[64];
-               g_snprintf(hq, sizeof(hq), "%s.hq", ep->id);
+               audio_extra_hq_name(ep->id, hq, sizeof(hq));
                if (!strcmp(node->id, hq)) {
                   node->read_only = TRUE;
                   node->rate_hz = audio_hq_capture_rate();
@@ -8493,7 +8507,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          bool tx_mix = !strcmp(req->stream, "local.mix.tx.16");
 
          rr_audio_engine_t *custom = NULL;
-         if (g_str_has_prefix(req->stream, "mix.sink.client.")) {
+         if (g_str_has_prefix(req->stream, "mix.local.dsp")) {
             for (unsigned i = 0; i < extra_audio_count; i++) {
                rr_client_extra_audio_t *ep = &extra_audio[i];
                char *id = audio_device_mixer_id(ep);
