@@ -4,6 +4,8 @@
 #include "script.sdr.h"
 #include "script.settings.h"
 #include "script.graph.h"
+#include "script.internal.h"
+#include "script.rackbay.h"
 #include <librustyrig/script.gui.h>
 #include <rrclient/database.h>
 #include <rrclient/hotkeys.h>
@@ -279,7 +281,7 @@ static rr_event_token_t script_gui_command_token;
 typedef struct {
    char kind[24], text[256];
 } script_gui_cached_t;
-static bool script_gui_owner(char owner[32], rrs_vm_t *vm) {
+bool script_gui_owner(char owner[32], rrs_vm_t *vm) {
    return rrscript_host_vm_owner(vm, owner);
 }
 static char *script_gui_key(const char *owner, const char *id) {
@@ -993,7 +995,7 @@ static bool native_routing_slot(const char *id, unsigned *slot) {
    *slot = value;
    return true;
 }
-static bool native_routing_number(const rrs_value_t *value, double *out) {
+bool native_routing_number(const rrs_value_t *value, double *out) {
    if (rrs_value_type(value) == RRS_INT) {
       *out = (double)rrs_value_int(value);
    } else if (rrs_value_type(value) == RRS_FLOAT) {
@@ -3252,7 +3254,6 @@ static rrs_value_t *native_routing_page(rrs_vm_t *vm, int argc, const rrs_value_
    rrs_vm_raise(vm, "routing.page.list(), add(name,description), update(id,name,description), move(node,id), remove(id), of(node)");
    return NULL;
 }
-#include "script.rackbay.inc"
 #include "script.api.h"
 
 /* Hotkeys are core records, never GTK objects. Script actions are

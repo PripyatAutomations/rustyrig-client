@@ -1,3 +1,14 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Client-owned Rackbay RustyScript metadata and local MIDI event bindings. */
+#include "script.rackbay.h"
+#include "script.internal.h"
+#include <rrclient/database.h>
+#include <librustyaxe/core.h>
+#include <librustyaxe/event-bus.h>
+#include <glib.h>
+#include <math.h>
+#include <string.h>
+
 /* Rackbay appearance definitions are client-owned, deliberately inert
  * metadata. Only the typed property adapter can eventually make a
  * visual control interactive; this never edits the live PCM/PTT graph. */
@@ -27,7 +38,7 @@ static gboolean rackbay_registry_save(GKeyFile *key) {
 static void rackbay_put(rrs_value_t *object,const char *key,rrs_value_t *value) {
    if(value) {rrs_dict_put(object,key,value);rrs_value_free(value);}
 }
-static rrs_value_t *native_rackbay(rrs_vm_t *vm,int argc,
+rrs_value_t *native_rackbay(rrs_vm_t *vm,int argc,
    const rrs_value_t *const argv[],void *userdata) {
    unsigned op=GPOINTER_TO_UINT(userdata);
    if(op==1) {
@@ -177,7 +188,7 @@ static rrs_value_t *native_rackbay(rrs_vm_t *vm,int argc,
  * Emits only the local virtual MIDI event; it never opens an external
  * MIDI device, sends CAT commands or manipulates PTT. A dedicated RackBay
  * MIDI routing endpoint will subscribe to this same event contract. */
-static rrs_value_t *native_rackbay_midi(rrs_vm_t *vm,int argc,
+rrs_value_t *native_rackbay_midi(rrs_vm_t *vm,int argc,
       const rrs_value_t *const argv[],void *unused) {
    (void)unused;
    if(argc!=4 ||

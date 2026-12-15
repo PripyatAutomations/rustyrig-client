@@ -301,7 +301,7 @@ else
 RRCLIENT_SCRIPT_SDK_READY := $(shell pkg-config --exists librustyscript && echo yes)
 endif
 ifeq ($(RRCLIENT_SCRIPT_SDK_READY),yes)
-rrclient_objs += script.o script.api.o script.sdr.o script.settings.o script.graph.o
+rrclient_objs += script.o script.api.o script.sdr.o script.settings.o script.graph.o script.rackbay.o
 # RustyScript host and common bindings are supplied by librustyrig.
 CFLAGS_RRCLI += -DRR_HAVE_RUSTYSCRIPT $(shell pkg-config --cflags librustyscript 2>/dev/null)
 RRCLIENT_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
