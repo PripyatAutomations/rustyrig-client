@@ -598,7 +598,10 @@ static void tabs_viewport_allocate(GtkWidget *container, GdkRectangle *allocatio
 
    gint minimum = 0, natural = 0;
    /* Leave room for scrollbar chrome and GTK rounding at the last tab. */
-   gint wrap_width = MAX(1, allocation->width - gtk_widget_get_margin_end(viewport) - gtk_widget_get_margin_end(flow) - 12);
+   gint reserved = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(viewport), "rr-tab-reserved-width"));
+   gint wrap_width = MAX(1, allocation->width - reserved -
+                         gtk_widget_get_margin_end(viewport) -
+                         gtk_widget_get_margin_end(flow) - 12);
    gtk_widget_get_preferred_height_for_width(flow, wrap_width, &minimum, &natural);
    /* Leave room for the notebook contents, even with many open tabs. Additional rows remain accessible via the viewport's scrollbar. */
    gint ceiling = MAX(32, allocation->height - 160);
@@ -774,9 +777,11 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_widget_set_size_request(flow, 1, -1);
    g_object_set_data(G_OBJECT(tab_scroll), "rr-tab-flow", flow);
    g_object_set_data(G_OBJECT(notebook), "rr-tab-flow", flow);
-   /* Measure wrapping against the actual tab viewport allocation rather
-    * than the enclosing full-width workspace (which also contains the clock). */
-   g_signal_connect(tab_scroll, "size-allocate", G_CALLBACK(tabs_viewport_allocate), tab_scroll);
+   /* The vertical workspace supplies the available height; subtract the
+    * fixed clock column when measuring horizontal tab wrapping. */
+   g_object_set_data(G_OBJECT(tab_scroll), "rr-tab-reserved-width",
+                     GINT_TO_POINTER(position == GTK_POS_BOTTOM ? 140 : 0));
+   g_signal_connect(box, "size-allocate", G_CALLBACK(tabs_viewport_allocate), tab_scroll);
    gtk_flow_box_set_sort_func(GTK_FLOW_BOX(flow), tabs_compare, notebook, NULL);
    gtk_drag_dest_set(flow, GTK_DEST_DEFAULT_ALL, &tab_target, 1, GDK_ACTION_MOVE);
    g_signal_connect_object(flow, "drag-data-received", G_CALLBACK(tab_drag_received), notebook, 0);
