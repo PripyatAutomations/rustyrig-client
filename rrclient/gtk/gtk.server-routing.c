@@ -1000,14 +1000,14 @@ G_STATIC_ASSERT(SB_COUNT == RR_AUDIO_ROUTE_RIG_BLOCKS);
 static const server_block_spec_t server_specs[SB_COUNT] = {{"rig", "Rig controls", 40., 300., RR_GTK_GRAPH_IO_BOTH},
                                                            {"mic.rx.hq", "Sound card capture (RX)", 40., 40., RR_GTK_GRAPH_IO_SOURCE},
                                                            {"mix.rx.hq", "RX HQ mixer", 390., 40., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"resample.rx.16", "RX HQ → 16k SRC", 740., 40., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"mix.rx.16", "RX 16k mixer", 1090., 40., RR_GTK_GRAPH_IO_BOTH},
+                                                           {"resample.rx.lq", "RX HQ → 16k SRC", 740., 40., RR_GTK_GRAPH_IO_BOTH},
+                                                           {"mix.rx.lq", "RX 16k mixer", 1090., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"gain.codec", "Network RX gain", 1440., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"transport.rx", "Network RX", 1790., 40., RR_GTK_GRAPH_IO_SINK},
                                                            {"gain.modem", "Modem gain", 1440., 290., RR_GTK_GRAPH_IO_BOTH},
                                                            {"modem.audio", "Modem audio", 1790., 290., RR_GTK_GRAPH_IO_BOTH},
                                                            {"transport.tx", "Network TX", 40., 560., RR_GTK_GRAPH_IO_SOURCE},
-                                                           {"mix.tx.16", "TX 16k mixer", 390., 560., RR_GTK_GRAPH_IO_BOTH},
+                                                           {"mix.tx.lq", "TX 16k mixer", 390., 560., RR_GTK_GRAPH_IO_BOTH},
                                                            {"resample.tx.hq", "TX 16k → HQ SRC", 740., 560., RR_GTK_GRAPH_IO_BOTH},
                                                            {"mix.tx.hq", "TX HQ mixer", 1090., 560., RR_GTK_GRAPH_IO_BOTH},
                                                            {"speaker.tx.hq", "Sound card playback (TX)", 1440., 560., RR_GTK_GRAPH_IO_SINK}};
@@ -2982,7 +2982,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       }
       const guint from = rigs * SB_COUNT + i;
       const guint first = base + sdr_row * 3u;
-      static const char *const suffixes[] = {"mix.rx.16", "codec.rx.16", "transport.rx"};
+      static const char *const suffixes[] = {"mix.rx.lq", "codec.rx.lq", "transport.rx"};
       static const char *const labels[] = {"16 kHz RX mixer", "fwdsp RX encoder", "Subscriber RX transport"};
       for (guint j = 0; j < 3; j++) {
          const guint n = first + j;
