@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 #include "gtk.tree-style.h"
+#include "gtk.profile.h"
 /* Reusable, bounded, structured GTK3 log view. TUI keeps its own tabs. */
 #include <gtk/gtk.h>
 #include <glib/gstdio.h>
@@ -964,6 +965,24 @@ static void composer_add_rule(GtkButton *button, gpointer data) {
    g_free(level);
 }
 
+/* Persist opt-in diagnostics immediately, not only via Save Config.
+ * GTK profiling can be restarted from its owner thread; core watchdog
+ * starts before the GTK settings dialog exists, so it applies next launch. */
+static void logview_diagnostic_toggle(GtkToggleButton *button, gpointer unused) {
+   (void)unused;
+   const char *key = g_object_get_data(G_OBJECT(button), "profiling-config-key");
+   if (!key)
+      return;
+   gboolean on = gtk_toggle_button_get_active(button);
+   if (cfg)
+      dict_add_bool(cfg, key, on);
+   if (!rrclient_database_setting_set(key, on ? "true" : "false"))
+      Log(LOG_WARN, "gtk.log", "Cannot persist Debug setting %s", key);
+   if (g_str_has_prefix(key, "profiling.gtk.")) {
+      rr_gtk_profile_stop();
+      rr_gtk_profile_start();
+   }
+}
 void gtk_logview_settings_open(GtkLogView *view) {
    if (!view || !GTK_IS_WINDOW(gtk_widget_get_toplevel(view->page))) {
       return;
@@ -1069,8 +1088,8 @@ void gtk_logview_settings_open(GtkLogView *view) {
    GtkWidget *runtime_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    c.runtime_file = gtk_entry_new();
    gtk_widget_set_hexpand(c.runtime_file, TRUE);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(c.runtime_file), "~/rrclient.log or /absolute/path/rrclient.log");
-   gtk_entry_set_text(GTK_ENTRY(c.runtime_file), cfg_get("log.file") ? cfg_get("log.file") : "~/rrclient.log");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(c.runtime_file), "Blank: user state/rustyrig/logs/rrclient.log");
+   gtk_entry_set_text(GTK_ENTRY(c.runtime_file), cfg_get("log.file") ? cfg_get("log.file") : "");
    GtkWidget *reopen = gtk_button_new_with_label("Apply / Reopen");
    gtk_box_pack_start(GTK_BOX(runtime_row), c.runtime_file, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(runtime_row), reopen, FALSE, FALSE, 0);
@@ -1085,6 +1104,23 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_label_set_line_wrap(GTK_LABEL(runtime_hint), TRUE);
    gtk_label_set_xalign(GTK_LABEL(runtime_hint), 0.);
    gtk_grid_attach(GTK_GRID(layout), runtime_hint, 0, 9, 3, 1);
+
+   GtkWidget *diagnostics = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+   const struct { const char *key, *label, *tooltip; } toggles[] = {
+      {"profiling.core.watchdog", "Core stalls (restart)", "Capture core-loop stalls on the next client startup."},
+      {"profiling.gtk.watchdog", "GTK stalls", "Start/stop GTK responsiveness watchdog now."},
+      {"profiling.gtk.detailed", "GTK profiling", "Enable detailed GTK profiling now."}
+   };
+   for (unsigned i = 0; i < G_N_ELEMENTS(toggles); i++) {
+      GtkWidget *toggle = gtk_check_button_new_with_label(toggles[i].label);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), cfg_get_bool(toggles[i].key, false));
+      gtk_widget_set_tooltip_text(toggle, toggles[i].tooltip);
+      g_object_set_data(G_OBJECT(toggle), "profiling-config-key", (gpointer)toggles[i].key);
+      g_signal_connect(toggle, "toggled", G_CALLBACK(logview_diagnostic_toggle), NULL);
+      gtk_box_pack_start(GTK_BOX(diagnostics), toggle, FALSE, FALSE, 0);
+   }
+   gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Debug diagnostics"), 0, 10, 1, 1);
+   gtk_grid_attach(GTK_GRID(layout), diagnostics, 1, 10, 2, 1);
 
    c.client_draft = g_strdup(cfg_get("log.level") ? cfg_get("log.level") : RRCLIENT_LOG_NORMAL_RULES);
    c.server_draft = g_strdup("*:info");
