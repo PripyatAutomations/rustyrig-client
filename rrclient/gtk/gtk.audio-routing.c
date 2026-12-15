@@ -15622,8 +15622,13 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
                 RR_GTK_GRAPH_NODE_W, routing_pcm_height(found),
                 q->x, q->y, RR_GTK_GRAPH_NODE_W, routing_pcm_height(other))) overlaps++;
          }
-         if (overlaps)
-            Log(LOG_WARN, "gtk.routing", "Find Block %s: overlaps %u other blocks; layout unchanged", id, overlaps);
+         if (overlaps) {
+            char status[192];
+            g_snprintf(status, sizeof(status), "Found %s overlapping %u blocks; no positions changed", id, overlaps);
+            Log(LOG_WARN, "gtk.routing", "%s", status);
+            if (GTK_IS_LABEL(routing_connection_status))
+               gtk_label_set_text(GTK_LABEL(routing_connection_status), status);
+         }
          graph_canvas_update_size();
          if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
       } else {
