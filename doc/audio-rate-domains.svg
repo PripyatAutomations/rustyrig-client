@@ -13,15 +13,15 @@ text{font-family:DejaVu Sans,Arial,sans-serif;fill:#183047}.h{font-size:25px;fon
 <text x="123" y="177" text-anchor="middle" class="main">Ham RX / KiwiSDR</text>
 <text x="123" y="199" text-anchor="middle" class="small">16 kHz and lower</text>
 <rect class="bus" x="252" y="145" width="185" height="80" rx="9"/>
-<text x="344" y="175" text-anchor="middle" class="main">rx.mix</text>
+<text x="344" y="175" text-anchor="middle" class="main">local.mix.rx.16</text>
 <text x="344" y="195" text-anchor="middle" class="small">16 kHz · stereo S16LE</text>
 <text x="344" y="213" text-anchor="middle" class="small">Legacy recording / AF tap</text>
 <rect class="converter" x="477" y="145" width="182" height="80" rx="9"/>
-<text x="568" y="176" text-anchor="middle" class="main">rx16.resample</text>
+<text x="568" y="176" text-anchor="middle" class="main">local.resample.rx.hq</text>
 <text x="568" y="196" text-anchor="middle" class="small">16 → 44.1 / 48 kHz</text>
 <text x="568" y="213" text-anchor="middle" class="small">One band-limited SRC</text>
 <rect class="bus" x="698" y="145" width="175" height="80" rx="9"/>
-<text x="785" y="176" text-anchor="middle" class="main">hq.mix</text>
+<text x="785" y="176" text-anchor="middle" class="main">local.mix.rx.hq</text>
 <text x="785" y="196" text-anchor="middle" class="small">44.1 / 48 kHz · stereo</text>
 <text x="785" y="213" text-anchor="middle" class="small">Final speaker mixer</text>
 <rect class="box" x="908" y="145" width="162" height="80" rx="9"/>
