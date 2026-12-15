@@ -25,6 +25,7 @@
 #include <librustyui/patchbay.blocks.h>
 #include <librustyui/gtk.patchbay.page.h>
 #include <librustyui/gtk.patchbay.controls.h>
+#include <librustyui/gtk.patchbay.editor.h>
 #include <librustyui/gtk.patchbay.render.h>
 #include <librustyui/gtk.schematic.viewer.h>
 #include <librustyui/gtk.schematic.storage.h>
@@ -4894,34 +4895,40 @@ static void routing_graph_bounds(double *width, double *height) {
    *height = max_y;
 }
 
-/* Mouse wheel retains zoom, smooth touchpad scroll pans. Shift+wheel pans horizontally and Ctrl+wheel explicitly zooms on either device. */
-static gboolean routing_graph_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer unused) {
-   (void)unused;
-   const rrui_gtk_patch_scroll_t scroll = rrui_gtk_patch_scroll_parse(event);
-   if (scroll.mode == RRUI_GTK_PATCH_SCROLL_IGNORE) return FALSE;
-   if (scroll.mode == RRUI_GTK_PATCH_SCROLL_PAN) {
-      graph_pan_x -= scroll.dx * 48.;
-      graph_pan_y -= scroll.dy * 48.;
-      routing_pan_clamp_left();
-      graph_canvas_update_size();
-      return TRUE;
-   }
-   /* Preserve the graph point under the pointer while changing zoom. */
-   double before_x = (event->x - graph_offset_x) / MAX(.01, graph_scale);
-   double before_y = (event->y - graph_offset_y) / MAX(.01, graph_scale);
-   graph_wheel_zoom = rrui_gtk_patch_zoom_clamp(graph_wheel_zoom * scroll.factor);
-   double w, h;
-   routing_graph_bounds(&w, &h);
-   double aw = MAX(1, gtk_widget_get_allocated_width(widget));
-   double ah = MAX(1, gtk_widget_get_allocated_height(widget));
-   double fit = MIN(aw / w, ah / h);
-   double next_scale = MAX(.01, MAX(.80 * gtk_ui_geometry_scale(), fit) *
-                                 graph_zoom * graph_wheel_zoom);
-   graph_pan_x = event->x - before_x * next_scale;
-   graph_pan_y = event->y - before_y * next_scale;
+/* Both graph backends dispatch wheel input through the same RustyUI
+ * controller. Local Routing alone supplies its viewport transform. */
+static void routing_viewport_pan(double dx, double dy, void *user) {
+   (void)user;
+   graph_pan_x -= dx * 48.;
+   graph_pan_y -= dy * 48.;
    routing_pan_clamp_left();
    graph_canvas_update_size();
-   return TRUE;
+}
+static void routing_viewport_zoom(double factor, double x, double y, void *user) {
+   (void)user;
+   /* Keep the exact graph point under the pointer across a zoom. */
+   const double old_scale = MAX(.01, graph_scale);
+   const double old_x = graph_offset_x, old_y = graph_offset_y;
+   graph_wheel_zoom = rrui_gtk_patch_zoom_clamp(graph_wheel_zoom * factor);
+   double w, h;
+   routing_graph_bounds(&w, &h);
+   const double aw = MAX(1, gtk_widget_get_allocated_width(graph_canvas));
+   const double ah = MAX(1, gtk_widget_get_allocated_height(graph_canvas));
+   const double fit = MIN(aw / w, ah / h);
+   const double new_scale = MAX(.01, MAX(.80 * gtk_ui_geometry_scale(), fit) *
+                                       graph_zoom * graph_wheel_zoom);
+   graph_pan_x = rrui_gtk_patch_zoom_anchor(x, old_x, old_scale, new_scale);
+   graph_pan_y = rrui_gtk_patch_zoom_anchor(y, old_y, old_scale, new_scale);
+   routing_pan_clamp_left();
+   graph_canvas_update_size();
+}
+static gboolean routing_graph_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer unused) {
+   (void)widget;
+   (void)unused;
+   const rrui_gtk_patch_viewport_backend_t backend = {
+      .pan = routing_viewport_pan, .zoom = routing_viewport_zoom
+   };
+   return rrui_gtk_patch_viewport_scroll(event, &backend);
 }
 
 /* Wheel, touch, and popup share one zoom multiplier. */
