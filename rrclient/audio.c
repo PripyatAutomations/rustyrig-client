@@ -8511,6 +8511,20 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             break;
          }
          bool sink_input = !strcmp(req->stream, "local.dsp0.speaker.hq");
+         if (sink_input) {
+            g_mutex_lock(&rx_sink_lock);
+            hq_primary_gain_db[req->channel] = req->gain_db;
+            hq_primary_gain_linear[req->channel] =
+               pow(10., req->gain_db / 20.);
+            g_mutex_unlock(&rx_sink_lock);
+            char *key = g_strdup_printf("audio.graph.port.sink.%c",
+                                       req->channel ? 'R' : 'L');
+            char val[G_ASCII_DTOSTR_BUF_SIZE];
+            g_ascii_formatd(val, sizeof(val), "%.2f", req->gain_db);
+            audio_gain_defer(key, val);
+            g_free(key);
+            break;
+         }
          bool hq_mix = !strcmp(req->stream, "local.mix.rx.hq");
          bool tx_mix = !strcmp(req->stream, "local.mix.tx.lq");
 
@@ -8527,12 +8541,22 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                }
             }
          }
-         if (!custom && !sink_input && !hq_mix && !tx_mix && strcmp(req->stream, "local.mix.rx.lq")) {
+         bool extra_sink = false;
+         if (!custom)
+            for (unsigned j = 0; j < extra_audio_count; j++)
+               if (!extra_audio[j].capture &&
+                   !strcmp(extra_audio[j].id, req->stream) &&
+                   extra_audio[j].mixer) {
+                  custom = extra_audio[j].mixer;
+                  extra_sink = true;
+                  break;
+               }
+         if (!custom && !hq_mix && !tx_mix && strcmp(req->stream, "local.mix.rx.lq")) {
             break;
          }
-         rr_audio_engine_t *owner = custom ? custom : tx_mix ? tx_engine : sink_input || hq_mix ? hq_engine : rx_engine;
+         rr_audio_engine_t *owner = custom ? custom : tx_mix ? tx_engine : hq_mix ? hq_engine : rx_engine;
 
-         if (rr_audio_engine_port_gain(owner, sink_input, req->channel, req->gain_db)) {
+         if (rr_audio_engine_port_gain(owner, extra_sink, req->channel, req->gain_db)) {
             char *key = custom ? g_strdup_printf("audio.graph.port.%s.%c", req->stream, req->channel ? 'R' : 'L')
                                : g_strdup_printf("audio.graph.port.%s.%c",
                                                  sink_input ? "sink"
@@ -8680,50 +8704,47 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             }
          }
          if (req->output == 'H') {
-            /* local.mix.rx.hq -> one output device, chosen without changing the
-             * engine's sample clock or touching TX. Default is dsp0. */
             if (!strcmp(sink,"local.dsp0.speaker.hq")) {
-               g_mutex_lock(&rx_sink_lock);
-               hq_output_extra=-1;
-               g_mutex_unlock(&rx_sink_lock);
-               rrclient_database_setting_set(HQ_OUTPUT_KEY,"local.dsp0.speaker.hq");
-               Log(LOG_INFO,"audio.routing","HQ mixer output switched to primary dsp0");
+               g_atomic_int_set(&hq_primary_connected, TRUE);
+               rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"1");
                event_emit("client.audio.route.changed",NULL,NULL);
                break;
             }
             if (!ep || ep->capture || !audio_extra_mixer_enable(ep)) {
-               Log(LOG_WARN,"audio.routing","Cannot select %s for HQ playback: sound device or mixer unavailable",sink);
+               Log(LOG_WARN, "audio.routing", "Cannot connect HQ bus to %s", sink);
                break;
             }
-            const rr_pcm_stream_format_t fmt={audio_hq_output_rate(),2,RR_PCM_S16LE};
-            rr_pcm_stream_format_t current={0};
-            bool already=rr_audio_engine_stream_format(ep->mixer,"local.mix.rx.hq",&current);
-            if (already && (current.sample_rate_hz!=fmt.sample_rate_hz ||
-                            current.channels!=2 || current.format!=RR_PCM_S16LE)) {
+            const rr_pcm_stream_format_t fmt =
+               {audio_hq_output_rate(),2,RR_PCM_S16LE};
+            rr_pcm_stream_format_t current = {0};
+            if (rr_audio_engine_stream_format(ep->mixer,"local.mix.rx.hq",&current) &&
+                (current.sample_rate_hz != fmt.sample_rate_hz ||
+                 current.channels != 2 || current.format != RR_PCM_S16LE))
                rr_audio_engine_remove_stream(ep->mixer,"local.mix.rx.hq");
-               already=false;
-            }
-            if ((!already && !rr_audio_engine_add_stream_format(ep->mixer,"local.mix.rx.hq",&fmt)) ||
+            if (!rr_audio_engine_add_stream_format(ep->mixer,
+                     "local.mix.rx.hq",&fmt) ||
                 !rr_audio_engine_route(ep->mixer,"local.mix.rx.hq",'S')) {
                Log(LOG_WARN,"audio.routing","Cannot connect HQ stereo bus to %s",ep->device);
                break;
             }
-            if (!ep->sources) ep->sources=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
-            g_hash_table_replace(ep->sources,g_strdup("local.mix.rx.hq"),GINT_TO_POINTER((gint)'S'));
-            if (!audio_extra_activate(ep)) {
-               Log(LOG_WARN,"audio.routing","HQ destination %s failed to open; keeping previous speaker",ep->device);
-               break;
-            }
+            if (!ep->sources)
+               ep->sources=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+            g_hash_table_replace(ep->sources,g_strdup("local.mix.rx.hq"),
+                                 GINT_TO_POINTER((gint)'S'));
             char *enabled_key=audio_device_mixer_key(ep);
             char *route_key=audio_device_route_key(ep,"local.mix.rx.hq");
             rrclient_database_setting_set(enabled_key,"true");
             rrclient_database_setting_set(route_key,"S:local.mix.rx.hq");
-            rrclient_database_setting_set(HQ_OUTPUT_KEY,ep->id);
             g_free(route_key);g_free(enabled_key);
-            g_mutex_lock(&rx_sink_lock);
-            hq_output_extra=(gint)(ep-extra_audio);
-            g_mutex_unlock(&rx_sink_lock);
-            Log(LOG_INFO,"audio.routing","HQ mixer output switched to %s (%s); primary dsp0 silenced",ep->id,ep->device);
+            audio_extra_activate(ep);
+            event_emit("client.audio.route.changed",NULL,NULL);
+            break;
+         }
+         if (req->output == 'M' &&
+             !strcmp(sink,"local.dsp0.speaker.hq") &&
+             !strcmp(req->element,"local.mix.rx.hq")) {
+            g_atomic_int_set(&hq_primary_connected,FALSE);
+            rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"0");
             event_emit("client.audio.route.changed",NULL,NULL);
             break;
          }
@@ -8918,7 +8939,14 @@ void audio_request_rx_input_gain(const char *id, unsigned channel, double gain_d
 }
 
 void audio_request_port_gain(const char *id, unsigned channel, double db) {
-   if (!id || channel > 1 || !isfinite(db) || (strcmp(id, "local.mix.rx.lq") && strcmp(id, "local.mix.tx.lq") && strcmp(id, "local.dsp0.speaker.hq"))) {
+   if (!id || channel > 1 || !isfinite(db) ||
+       (strcmp(id, "local.mix.rx.lq") &&
+        strcmp(id, "local.mix.tx.lq") &&
+        strcmp(id, "local.mix.rx.hq") &&
+        strcmp(id, "local.dsp0.speaker.hq") &&
+        !rr_client_is_speaker_mixer(id) &&
+        !(g_str_has_prefix(id, "local.dsp") &&
+          g_str_has_suffix(id, ".speaker.hq")))) {
       return;
    }
    rr_audio_control_request_t req = {.kind = RR_AUDIO_CONTROL_PORT_GAIN, .channel = channel, .gain_db = db};
@@ -9127,19 +9155,12 @@ bool audio_init(void) {
    bool mic_ok = audio_client_capture_start();
    bool speaker_ok = audio_client_playback_start();
    audio_extra_start();
-   /* Restore the selected physical HQ sink. The secondary's graph and
-    * stereo 48/44.1-kHz input must already exist before the mixer starts. */
-   char *hq_saved=rrclient_database_setting_get(HQ_OUTPUT_KEY);
-   if (hq_saved && strcmp(hq_saved,"local.dsp0.speaker.hq")) {
-      for (unsigned i=0;i<extra_audio_count;i++)
-         if (!extra_audio[i].capture && !strcmp(hq_saved,extra_audio[i].id) &&
-             extra_audio[i].mixer && extra_audio[i].sources &&
-             g_hash_table_contains(extra_audio[i].sources,"local.mix.rx.hq")) {
-            hq_output_extra=(gint)i;
-            break;
-         }
-   }
-   g_free(hq_saved);
+   /* Restore independent primary speaker wire. Secondary speaker sources
+    * are restored per-device by audio_extra_start(). */
+   char *primary_route = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
+   g_atomic_int_set(&hq_primary_connected,
+                    !primary_route || strcmp(primary_route, "0"));
+   g_free(primary_route);
 
    /* TX capture and RX playback are independent. Failure to open a microphone must never disable received audio or its sound card. A failed speaker endpoint
     * starts with fd=-1 and is retried by the core maintenance timer while the mixing engines keep running. */
@@ -9387,7 +9408,15 @@ bool audio_init(void) {
             double db = g_ascii_strtod(saved, &end);
 
             if (end != saved && !*end) {
-               rr_audio_engine_port_gain(stage == 3 ? tx_engine : stage ? hq_engine : rx_engine, stage == 2, ch, db);
+               if (stage == 2) {
+                  g_mutex_lock(&rx_sink_lock);
+                  hq_primary_gain_db[ch] = db;
+                  hq_primary_gain_linear[ch] = pow(10., db / 20.);
+                  g_mutex_unlock(&rx_sink_lock);
+               } else
+                  rr_audio_engine_port_gain(stage == 3 ? tx_engine :
+                                           stage == 1 ? hq_engine : rx_engine,
+                                           false, ch, db);
             }
          }
          g_free(saved);
