@@ -1556,7 +1556,7 @@ static bool patch_connect(const char *source, const char *target, int out, int i
       routing_request();
       return true;
    }
-   if (g_str_has_prefix(target, "mix.sink.client.") && out >= PIN_OUT_L && out <= PIN_OUT_R) {
+   if (g_str_has_prefix(target, "mix.local.dsp") && out >= PIN_OUT_L && out <= PIN_OUT_R) {
       return patch_device_wire(patch_node(source), target, (unsigned)(out - PIN_OUT_L), (unsigned)in, true);
    }
    unsigned target_utility = patch_slot(target, "proc.utility.%u%n", RR_AUDIO_UTILITY_MAX);
@@ -1684,7 +1684,7 @@ static bool patch_disconnect(const char *source, const char *target, unsigned ou
    if (meter && kind == RR_AG_NUMBER && property == 0 && audio_voltage_meter_bind(meter, "")) {
       return true;
    }
-   if (kind == RR_AG_NORMAL && g_str_has_prefix(target, "mix.sink.client.")) {
+   if (kind == RR_AG_NORMAL && g_str_has_prefix(target, "mix.local.dsp")) {
       return patch_device_wire(patch_node(source), target, out, in, false);
    }
    unsigned dstutility = patch_slot(target, "proc.utility.%u%n", RR_AUDIO_UTILITY_MAX);
@@ -1918,7 +1918,7 @@ static void patch_editor_action(rrui_form_t *f, const char *id, const char *acti
             view_notice(f, "Meter removal failed.");
             return;
          }
-      } else if (g_str_has_prefix(n, "mix.sink.client.")) {
+      } else if (g_str_has_prefix(n, "mix.local.dsp")) {
          audio_request_device_mixer(n, NULL, 'D');
       } else if (rr_logic_find(n)) {
          if (!rr_logic_remove(n)) {
@@ -2068,12 +2068,12 @@ static void patch_editor_action(rrui_form_t *f, const char *id, const char *acti
          }
       } else if (!g_ascii_strcasecmp(kind, "mixer")) {
          const char *sink = name;
-         if (sink && g_str_has_prefix(sink, "mix.sink.client.")) {
+         if (sink && g_str_has_prefix(sink, "mix.local.dsp")) {
             sink += 4;
          }
          const rr_ag_view_node_t *device = sink ? patch_node(sink) : NULL;
-         if (!device || device->type != RR_AG_SINK || !g_str_has_prefix(sink, "sink.client.") || !strcmp(sink, "local.dsp0.speaker.hq")) {
-            view_notice(f, "Mixer name must be a selected secondary speaker sink.client.ID.");
+         if (!device || device->type != RR_AG_SINK || !g_str_has_prefix(sink, "local.dsp") || !strcmp(sink, "local.dsp0.speaker.hq")) {
+            view_notice(f, "Mixer name must be a selected secondary speaker local.dspN.speaker.hq.");
             return;
          }
          audio_request_device_mixer(sink, NULL, 'A');
@@ -2725,7 +2725,7 @@ static void patch_editor_open(bool add) {
          }
          rrui_form_set_value(patch_editor, "wave", state.comfort ? "1" : "0");
       }
-   } else if (g_str_has_prefix(patch_edit_id, "mix.sink.client.")) {
+   } else if (g_str_has_prefix(patch_edit_id, "mix.local.dsp")) {
       rrui_form_set_value(patch_editor, "kind", "mixer");
       rrui_form_set_value(patch_editor, "name", patch_edit_id + 4);
    } else if (g_str_has_prefix(patch_edit_id, "control.")) {
