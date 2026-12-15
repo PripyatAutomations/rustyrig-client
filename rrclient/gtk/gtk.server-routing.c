@@ -8041,23 +8041,46 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
             guint trunk_pin = trunk == (guint)from ? source_pin : target_pin;
             guint terminal_pin = trunk == (guint)from ? target_pin : source_pin;
             gboolean accepted = !(event->state & GDK_CONTROL_MASK) && audio_trunk_attach(&v, trunk, trunk_pin, endpoint, terminal_pin);
-            if (!accepted && audio_status) {
-               audio_status_set( "Invalid trunk pin, direction, type or server route.");
+            if (!accepted) {
+               char detail[320];
+               g_snprintf(detail, sizeof(detail),
+                          "Connection refused: %.65s/%s -> %.65s/%s: invalid trunk pin, direction, type or live server route",
+                          v.nodes[from].title ? v.nodes[from].title : "(source)",
+                          source_pin < v.nodes[from].port_count && v.nodes[from].ports[source_pin].name ?
+                             v.nodes[from].ports[source_pin].name : "?",
+                          v.nodes[to].title ? v.nodes[to].title : "(destination)",
+                          target_pin < v.nodes[to].port_count && v.nodes[to].ports[target_pin].name ?
+                             v.nodes[to].ports[target_pin].name : "?");
+               audio_status_set(detail);
             }
          } else if (from >= 0 && to >= 0 && compatible_direction) {
             gboolean accepted = audio_server_link_edit(&v, (guint)from, source_pin, (guint)to, target_pin, !(event->state & GDK_CONTROL_MASK));
-            if (audio_status) {
+            if (accepted) {
                const gboolean gpio_live=(guint)from>=trunk_end && (guint)to>=trunk_end;
-               audio_status_set(
-                  accepted ? (gpio_live ? "GPIO cable requested; server will apply after authorization." :
-                                           "Cable staged. Click APPLY to update the live server.")
-                           : "Unsupported or unsafe cable; no routing changes staged.");
+               audio_status_set(gpio_live ? "GPIO cable requested; server will apply after authorization." :
+                                            "Cable staged. Click APPLY to update the live server.");
+            } else {
+               char detail[320];
+               g_snprintf(detail, sizeof(detail),
+                          "Connection refused: %.65s/%s -> %.65s/%s: unsupported or unsafe route",
+                          v.nodes[from].title ? v.nodes[from].title : "(source)",
+                          v.nodes[from].ports[source_pin].name ? v.nodes[from].ports[source_pin].name : "?",
+                          v.nodes[to].title ? v.nodes[to].title : "(destination)",
+                          v.nodes[to].ports[target_pin].name ? v.nodes[to].ports[target_pin].name : "?");
+               audio_status_set(detail);
             }
-         } else if (audio_status) {
-            audio_status_set( "Sockets must have matching signal types and opposite IN/OUT directions.");
+         } else {
+            char detail[320];
+            g_snprintf(detail, sizeof(detail),
+                       "Connection refused: %.65s -> %.65s: socket types or IN/OUT directions do not match",
+                       from >= 0 && (guint)from < v.count && v.nodes[from].title ?
+                          v.nodes[from].title : "(source)",
+                       to >= 0 && (guint)to < v.count && v.nodes[to].title ?
+                          v.nodes[to].title : "(destination)");
+            audio_status_set(detail);
          }
-      } else if (audio_status) {
-         audio_status_set( "Cable not staged: release on a compatible socket, or click the first socket and then the second.");
+      } else {
+         audio_status_set("Connection refused: no compatible socket within snap tolerance");
       }
       server_audio_view_clear(&v);
    }
