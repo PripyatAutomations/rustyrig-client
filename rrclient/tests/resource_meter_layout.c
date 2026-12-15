@@ -10,14 +10,14 @@ static void check(unsigned logical_width, unsigned density, unsigned columns) {
    assert((10u+plan.columns-1u)/plan.columns<=10u);
 }
 int main(void) {
-   check(120,1,2);
-   check(180,1,4);
-   check(200,1,5);
-   check(208,1,5); /* narrow sidebar, 2 legend rows */
-   check(320,2,3);
-   check(480,2,5);
+   check(120,2,1);
+   check(180,2,2);
+   check(200,2,3);
+   check(208,2,3); /* narrow sidebar still has visible category names */
+   check(320,2,4);
+   check(480,2,7);
    check(800,3,6);
-   check(0,1,1);
-   puts("PASS: compact legend columns follow logical GTK width");
+   check(0,2,1);
+   puts("PASS: named legend toggles fit logical GTK width");
    return 0;
 }
