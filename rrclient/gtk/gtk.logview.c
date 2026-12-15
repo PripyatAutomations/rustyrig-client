@@ -489,7 +489,9 @@ static void logview_export_bundle(GtkLogView *v) {
       const char *filename, *entry;
    } optional[] = {{"rustyrig-core-stalls", "core-stalls.log"}, {"rustyrig-gtk-profile", "gtk-profile.log"}};
    for (unsigned i = 0; ok && i < G_N_ELEMENTS(optional); i++) {
-      gchar *source = g_strdup_printf("%s/%s-%ld.log", g_get_home_dir(), optional[i].filename, (long)getpid());
+      gchar *name = g_strdup_printf("%s-%ld.log", optional[i].filename, (long)getpid());
+      gchar *source = g_build_filename(g_get_user_state_dir(), "rustyrig", "logs", name, NULL);
+      g_free(name);
       gchar *contents = NULL;
       gsize len = 0;
       GStatBuf statbuf;
