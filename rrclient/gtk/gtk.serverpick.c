@@ -1197,11 +1197,10 @@ void gtk_show_server_chooser(void) {
       return;
    }
    rr_floating_panel_set_floating_only(picker_panel);
-   /* The picker has seven columns plus its action row; a fixed small body
-    * forced clipping, and the panel previously had no resize grip. Keep
-    * persisted user geometry while giving first-open a useful size. */
-   rr_floating_panel_set_resizable(picker_panel, TRUE);
-   rr_floating_panel_set_default_dimensions(picker_panel, 1050, 550);
+   /* Fit the actual tree and action row, rather than restoring a fixed
+    * viewport which can appear tiny or clip the picker on HiDPI screens.
+    * Auto-fit retains the manual resize grip; overflowing lists scroll. */
+   rr_floating_panel_set_auto_fit(picker_panel);
    rr_floating_panel_cap_restored_size(picker_panel, 90);
    rr_floating_panel_set_initial_centered(picker_panel, TRUE);
    rr_floating_panel_center_on_next_show(picker_panel);
@@ -1350,6 +1349,14 @@ void gtk_show_server_chooser(void) {
    gtk_widget_set_tooltip_text(tree, "Click Online to connect, disconnect, or cancel a pending connection and its retries.");
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   /* GtkScrolledWindow otherwise reports a tiny natural size and defeats
+    * floating-panel shrinkwrap. Bound the tree height to keep large server
+    * lists usable without consuming the entire desktop. */
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 760);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 250);
+   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 440);
+   gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
    gtk_widget_set_hexpand(scroll, TRUE);
    gtk_widget_set_vexpand(scroll, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), tree);
