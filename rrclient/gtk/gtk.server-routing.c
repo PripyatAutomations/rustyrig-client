@@ -10434,7 +10434,19 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_hexpand(server_view_stack,TRUE);
    gtk_widget_set_vexpand(server_view_stack,TRUE);
    gtk_stack_add_named(GTK_STACK(server_view_stack),scroll,"graph");
-   gtk_box_pack_start(GTK_BOX(page),server_view_stack,TRUE,TRUE,0);
+   /* Fixed GTK overlay lives outside the zoomed and scrolled graph canvas. */
+   GtkWidget *server_clock_overlay = gtk_overlay_new();
+   gtk_widget_set_hexpand(server_clock_overlay, TRUE);
+   gtk_widget_set_vexpand(server_clock_overlay, TRUE);
+   gtk_container_add(GTK_CONTAINER(server_clock_overlay), server_view_stack);
+   GtkWidget *server_clock_host = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_halign(server_clock_host, GTK_ALIGN_END);
+   gtk_widget_set_valign(server_clock_host, GTK_ALIGN_END);
+   gtk_widget_set_margin_end(server_clock_host, 8);
+   gtk_widget_set_margin_bottom(server_clock_host, 6);
+   gtk_overlay_add_overlay(GTK_OVERLAY(server_clock_overlay), server_clock_host);
+   g_object_set_data(G_OBJECT(page), "rr-routing-clock-host", server_clock_host);
+   gtk_box_pack_start(GTK_BOX(page),server_clock_overlay,TRUE,TRUE,0);
    audio_size_canvas();
 
    /* Identical bottom-right zoom controls; server revision and status share
