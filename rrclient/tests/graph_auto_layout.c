@@ -26,7 +26,7 @@ static void separated(const rr_gtk_graph_node_t *n, unsigned count) {
 int main(void) {
    /* Ordinary PCM faceplates remain compact; LV2 and the stereo
     * A/B selector reserve room for extra bottom/side controls. */
-   rr_gtk_graph_node_t compact = {.title = "rx.mix"};
+   rr_gtk_graph_node_t compact = {.title = "local.mix.rx.16"};
    rr_gtk_graph_node_t lv2 = {.title = "proc.lv2.2"};
    rr_gtk_graph_node_t selector = {.title = "A/B Switch"};
    assert(rr_gtk_graph_node_height(&compact) == RR_GTK_GRAPH_COMPACT_H);
