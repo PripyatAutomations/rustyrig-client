@@ -1,4 +1,6 @@
 #include <rrclient/gtk.status-log.h>
+#include <rrclient/gtk/gtk.block-menu.h>
+#include <librustyrig/block.registry.h>
 #include <rrclient/modem.serial.pins.h>
 // RustyRig GTK RX routing window. Licensed under the project's MIT/GPL terms.
 #include <gtk/gtk.h>
@@ -15445,13 +15447,17 @@ static GtkWidget *routing_add_menu_items(void) {
    /* Frequently used routing choices should not require navigating
     * three nested menus to distinguish multi-input selection from A/B. */
 
-   GtkWidget *audio = routing_add_category(menu, "Audio");
-   routing_add_subitem(audio, "LV2 Effect…", "effect");
-   GtkWidget *sources = routing_add_category(audio, "Sources");
+   GtkWidget *devices = routing_add_category(menu, "Audio Devices");
+   GtkWidget *sources = devices;
+   GtkWidget *effects = routing_add_category(menu, "Audio Effects");
+   routing_add_subitem(effects, "LV2 Effect…", "effect");
+   GtkWidget *dsp = routing_add_category(menu, "DSP");
+   GtkWidget *generators = routing_add_category(menu, "Signal Generators");
    routing_add_subitem(sources, "Sound Device (Pulse / ALSA / WASAPI)…", "pulse-device");
-   routing_add_subitem(sources, "Oscillator (I/Q)…", "oscillator");
-   routing_add_subitem(sources, "CNG…", "utility:N");
-   routing_add_subitem(sources, "Soundboard…", "soundboard");
+   routing_add_subitem(generators, "Oscillator (I/Q)…", "oscillator");
+   routing_add_subitem(generators, "CNG…", "utility:N");
+   GtkWidget *storage = routing_add_category(menu, "Storage");
+   routing_add_subitem(storage, "Soundboard…", "soundboard");
    GtkWidget *boards = NULL;
    for (unsigned slot = 1; slot <= RR_SOUNDBOARD_MAX; slot++) {
       char key[96];
@@ -15459,7 +15465,7 @@ static GtkWidget *routing_add_menu_items(void) {
       char *enabled = rrclient_database_setting_get(key);
       if (enabled && !g_ascii_strcasecmp(enabled, "true")) {
          if (!boards) {
-            boards = routing_add_category(sources, "Existing Soundboards");
+            boards = routing_add_category(storage, "Existing Soundboards");
          }
          char *label = g_strdup_printf("Soundboard %u", slot);
          char *action = g_strdup_printf("soundboard:%u", slot);
@@ -15469,29 +15475,33 @@ static GtkWidget *routing_add_menu_items(void) {
       }
       g_free(enabled);
    }
-   GtkWidget *processors = routing_add_category(audio, "Processors");
+   GtkWidget *processors = effects;
    routing_add_subitem(processors, "Noise Gate…", "utility:G");
    routing_add_subitem(processors, "Squelch + CNG…", "utility:S");
-   routing_add_subitem(processors, "Speech Detector…", "utility:V");
-   routing_add_subitem(processors, "Tone Detector…", "utility:Y");
-   routing_add_subitem(processors, "Low-pass Filter…", "utility:l");
-   routing_add_subitem(processors, "Band-pass Filter…", "utility:b");
-   routing_add_subitem(processors, "High-pass Filter…", "utility:h");
+   routing_add_subitem(dsp, "Speech Detector…", "utility:V");
+   routing_add_subitem(dsp, "Tone Detector…", "utility:Y");
+   routing_add_subitem(dsp, "Low-pass Filter…", "utility:l");
+   routing_add_subitem(dsp, "Band-pass Filter…", "utility:b");
+   routing_add_subitem(dsp, "High-pass Filter…", "utility:h");
    routing_add_subitem(processors, "Limiter / Clipper…", "utility:L");
    routing_add_subitem(processors, "Beep Buster (mono)…", "utility:F");
    GtkWidget *audio_routing = routing_add_category(menu, "Routing");
+   GtkWidget *mixers = routing_add_category(menu, "Mixers");
+   GtkWidget *resamplers = routing_add_category(menu, "Resamplers");
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
-   routing_add_subitem(audio_routing, "Mono Mixer…", "utility:M");
-   routing_add_subitem(audio_routing, "Stereo Mixer…", "utility:T");
+   routing_add_subitem(mixers, "Mono Mixer…", "utility:M");
+   routing_add_subitem(mixers, "Stereo Mixer…", "utility:T");
    routing_add_subitem(audio_routing, "Stereo Listener (L/R)…", "utility:E");
    routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)…", "utility:P");
-   routing_add_subitem(audio_routing, "Resampler…", "utility:R");
+   routing_add_subitem(resamplers, "Resampler…", "utility:R");
    routing_add_subitem(audio_routing, "Input Switch (A/B)…", "utility:W");
    routing_add_subitem(audio_routing, "Output Switch (A/B)…", "utility:D");
-   routing_add_subitem(audio_routing, "Mixer…", "mixer");
-   routing_add_subitem(audio_routing, "Virtual Rig…", "vrig");
+   routing_add_subitem(mixers, "Mixer…", "mixer");
+   GtkWidget *radio = routing_add_category(menu, "Radio");
+   routing_add_subitem(radio, "Virtual Rig…", "vrig");
 
-   routing_add_subitem(menu, "Modem…", "modem");
+   GtkWidget *modems = routing_add_category(menu, "Modems");
+   routing_add_subitem(modems, "Modem…", "modem");
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
       char *action = g_strconcat("widget:", routing_control_kinds[i].id, NULL);
@@ -15516,7 +15526,7 @@ static GtkWidget *routing_add_menu_items(void) {
       GtkWidget *item = routing_add_subitem(target, spec->label, spec->id);
       gtk_widget_set_tooltip_text(item, spec->description);
    }
-   GtkWidget *views = routing_add_category(menu, "Radio widgets");
+   GtkWidget *views = routing_add_category(menu, "Instruments");
    routing_add_subitem(views, "VFO", "new-vfo");
    routing_add_subitem(views, "RF Waterfall", "new-rf");
    routing_add_subitem(views, "AF Waterfall (PCM input)", "new-af");
@@ -15524,9 +15534,10 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(indicator, "ON AIR", "onair");
    routing_add_subitem(indicator, "Text Indicator…", "text-indicator");
    routing_add_subitem(indicator, "PTT", "ptt");
-   GtkWidget *misc = routing_add_category(menu, "Misc");
+   GtkWidget *misc = routing_add_category(menu, "Utilities");
    routing_add_subitem(misc, "Note", "note");
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(routing_annotation_menu_action), NULL);
+   rr_gtk_block_menu_sort(menu);
    return menu;
 }
 static void routing_select_all_blocks(void);
