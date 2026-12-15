@@ -3,6 +3,7 @@
 #include <rrscript/host.h>
 #include "script.sdr.h"
 #include "script.settings.h"
+#include "script.graph.h"
 #include <librustyrig/script.gui.h>
 #include <rrclient/database.h>
 #include <rrclient/hotkeys.h>
@@ -3251,9 +3252,6 @@ static rrs_value_t *native_routing_page(rrs_vm_t *vm, int argc, const rrs_value_
    rrs_vm_raise(vm, "routing.page.list(), add(name,description), update(id,name,description), move(node,id), remove(id), of(node)");
    return NULL;
 }
-#include "script.graph.inc"
-#include "script.graph.select.inc"
-#include "script.trace.inc"
 #include "script.rackbay.inc"
 #include "script.api.h"
 
@@ -3534,7 +3532,7 @@ bool rrclient_soundboard_script_enabled(void) {
 }
 
 void rrclient_script_init(void) {
-   script_pcm_graph_token = event_on_message_domain_token(RRCLIENT_AUDIO_GRAPH_RESULT, script_pcm_graph_received, NULL, "core");
+   rrclient_script_graph_init();
    const char *path = cfg_get("security.scripting.path");
    char *default_path = NULL;
    if (!path || !*path) {
@@ -3548,13 +3546,7 @@ void rrclient_script_init(void) {
 }
 void rrclient_script_shutdown(void) {
    rrscript_host_close(rrclient_script_host);
-   if (script_pcm_graph_token) {
-      event_off_token(script_pcm_graph_token);
-      script_pcm_graph_token = 0;
-   }
-   g_mutex_lock(&script_pcm_graph_lock);
-   script_pcm_graph_ready = FALSE;
-   g_mutex_unlock(&script_pcm_graph_lock);
+   rrclient_script_graph_shutdown();
    rrclient_script_host = NULL;
    if (script_gui_value_token) {
       event_off_token(script_gui_value_token);
