@@ -8407,8 +8407,10 @@ static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
 /* Read-only navigation across the staged server graph. */
 static void server_find_block_clicked(GtkButton *button, gpointer unused) {
    (void)button; (void)unused;
+   GtkWidget *toplevel = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
+   GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Find Block — SrvRouting",
-      GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+      parent,
       GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel", GTK_RESPONSE_CANCEL, "_Find", GTK_RESPONSE_ACCEPT, NULL);
    GtkWidget *entry = gtk_search_entry_new();
@@ -8483,7 +8485,7 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
          }
          server_audio_view_clear(&view);
       } else {
-         GtkWidget *notice = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+         GtkWidget *notice = gtk_message_dialog_new(parent,
             GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
             "No matching SrvRouting block found.");
          gtk_dialog_run(GTK_DIALOG(notice));
