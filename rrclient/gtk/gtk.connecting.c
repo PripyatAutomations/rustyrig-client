@@ -599,6 +599,11 @@ static void on_progress(const rr_event_message_t *m, void *unused) {
    }
 }
 
+/* True until the last progress panel has actually been destroyed. */
+gboolean gtk_connecting_active(void) {
+   return dialogs && g_hash_table_size(dialogs) > 0;
+}
+
 void gtk_connecting_init(void) {
    if (dialogs) {
       return;
