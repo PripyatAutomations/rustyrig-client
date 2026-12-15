@@ -1312,6 +1312,22 @@ static char *rf_zoom_member_key(const char *member) {
    g_free(id);
    return key;
 }
+/* Reuse a free standalone slot on both creation and member rebinding. */
+static char *rf_zoom_standalone_key(const rf_strip_t *self) {
+   for (unsigned slot = 0; ; slot++) {
+      char *key = g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u", slot);
+      gboolean used = FALSE;
+      for (GList *it = rf_viewers; it; it = it->next) {
+         const rf_strip_t *other = it->data;
+         if (other != self && !g_strcmp0(other->zoom_setting_key, key)) {
+            used = TRUE;
+            break;
+         }
+      }
+      if (!used) return key;
+      g_free(key);
+   }
+}
 static void rf_zoom_setting_load(rf_strip_t *p) {
    char *saved = rrclient_database_setting_get(p->zoom_setting_key);
    p->preferred_zoom = rr_rf_zoom_decode(saved, p->preferred_zoom);
@@ -1325,27 +1341,8 @@ static void rf_zoom_setting_init(rf_strip_t *p) {
    p->preferred_zoom = 2.;
    if (p->member && *p->member)
       p->zoom_setting_key = rf_zoom_member_key(p->member);
-   else {
-      /* Reuse the lowest free standalone slot, rather than a process-lifetime
-       * counter. Closing/reopening a waterfall must restore its old zoom. */
-      unsigned slot = 0;
-      for (;; slot++) {
-         gboolean used = FALSE;
-         char *candidate = g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u", slot);
-         for (GList *it = rf_viewers; it; it = it->next) {
-            const rf_strip_t *other = it->data;
-            if (other != p && !g_strcmp0(other->zoom_setting_key, candidate)) {
-               used = TRUE;
-               break;
-            }
-         }
-         if (!used) {
-            p->zoom_setting_key = candidate;
-            break;
-         }
-         g_free(candidate);
-      }
-   }
+   else
+      p->zoom_setting_key = rf_zoom_standalone_key(p);
    rf_zoom_setting_load(p);
 }
 static void rf_zoom_setting_save(const rf_strip_t *p) {
@@ -2711,9 +2708,7 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       rf->member = g_strdup(member);
       g_free(rf->zoom_setting_key);
       rf->zoom_setting_key = member && *member ?
-         rf_zoom_member_key(member) :
-         g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u",
-                         rf_unnamed_ordinal++);
+         rf_zoom_member_key(member) : rf_zoom_standalone_key(rf);
       rf_zoom_setting_load(rf);
       rf->zoom_initialized = false;
       rf_refresh_selector(rf);
