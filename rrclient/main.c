@@ -405,8 +405,10 @@ static bool rrclient_config_refresh(const char *key) {
    cfg_ui_bell_chat = cfg_get_bool("ui.bell.chat", false);
    cfg_tick_interval = cfg_get_int("core.tick-interval", 100);
 
-   /* This setting is shared by the GTK and TUI input implementations. */
-   tui_set_shared_input_history(cfg_get_bool("ui.shared-input-history", true));
+   /* Do not touch TUI input state before a TUI frontend is selected.
+    * GTK uses the shared configuration directly. */
+   if (ui_mode == UI_MODE_TUI)
+      tui_set_shared_input_history(cfg_get_bool("ui.shared-input-history", true));
 
    Log(LOG_DEBUG, "main", "Refreshed cached client configuration");
 
@@ -3087,9 +3089,10 @@ int main(int argc, char *argv[]) {
    now = time(NULL);
    update_timestamp();
 
-   // The [modules] config section (after cfg_load) decides which frontend
-   // modules to load; until then assume TUI.
-   ui_mode = UI_MODE_TUI;
+   /* No frontend has been selected yet. Treating the bootstrap as TUI
+    * causes innocent UI/connection lookups to create a default status
+    * window, even when the actual frontend will be GTK. */
+   ui_mode = UI_MODE_NONE;
    /* Until the frontend is resolved, never mirror bootstrap log records
     * into a terminal which may become the curses interface. */
    logger_set_tui_mode(true);
@@ -3412,9 +3415,8 @@ int main(int argc, char *argv[]) {
    mg_mgr_init(&mgr);
 #endif
 
-   // Setup the tab complete and hotkeys
-   /* Shared completion provider is used by both GTK and TUI. Keep its registration, but defer all TUI-only callbacks until TUI is selected. */
-   tui_register_completion_provider(client_cmd_completions);
+   /* Completion provider registration is TUI-specific; defer it until
+    * GTK module initialization has either succeeded or failed. */
 
    // Reap exited children and expire warm encoders after fwdsp.hangtime.
    // This is independent of the UI and Mongoose polling mechanisms.
@@ -3527,10 +3529,13 @@ int main(int argc, char *argv[]) {
    }
 #endif
 
-   if (ui_mode == UI_MODE_TUI) {
-      /* A requested graphical frontend may have failed during startup.
-       * The curses terminal must not receive mirrored logger stdout. */
+   if (ui_mode != UI_MODE_GTK) {
+      /* TUI fallback starts here, after the GTK module has been tried.
+       * Earlier core/config/audio startup must never touch curses state. */
+      ui_mode = UI_MODE_TUI;
       logger_set_tui_mode(true);
+      tui_set_shared_input_history(cfg_get_bool("ui.shared-input-history", true));
+      tui_register_completion_provider(client_cmd_completions);
       tui_set_completion_handler(rrclient_tui_chat_completion);
       tui_set_completion_describer(client_cmd_completion_describe);
       rrclient_tui_hotkeys_init();
