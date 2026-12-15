@@ -16,6 +16,7 @@
 #include <librustyui/gtk.schematic.storage.h>
 #include <librustyaxe/config.h>
 #include <librustyaxe/logger.h>
+#include <librustyaxe/event-bus.h>
 #include <librustyscript/signal.gate.h>
 #include "gtk.toolbar-icons.h"
 #include "gtk.editable-combo.h"
