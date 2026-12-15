@@ -255,7 +255,7 @@ PPM correction and tuner gain. No PCM destination rig is selected.
 One physical `rrsdr` process captures I/Q from the USB stick; each named
 slice has its own Unix socket connection, 16 kHz mixer, fwdsp encoder
 instance, media UUID and subscriber transport. The displayed chain is
-`sdr0.slice0 → sdr0.slice0.local.mix.rx.16 → sdr0.slice0.rx.codec →
+`sdr0.slice0 → sdr0.slice0.local.mix.rx.lq → sdr0.slice0.rx.codec →
 sdr0.slice0.transport.rx`. There is no hidden edge to a rig's RX mixer,
 transport, TX, or PTT. The client can independently subscribe to each
 slice, or intentionally mix multiple subscribed streams locally.
