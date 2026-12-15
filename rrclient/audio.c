@@ -886,10 +886,12 @@ static char recording_playback_hq_route = 'S';
 static GMutex rx_sink_lock;
 static int rx_sink_fd = -1;
 static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_channel = 1;
-/* -1 = primary dsp0, otherwise one configured secondary speaker mixer.
- * Protected by rx_sink_lock because HQ PCM runs on a mixer worker. */
-static gint hq_output_extra = -1;
-#define HQ_OUTPUT_KEY "audio.graph.hq.output"
+/* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
+ * have separate connection and gain state. */
+#define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
+static gint hq_primary_connected = TRUE;
+static double hq_primary_gain_db[2] = {0., 0.};
+static double hq_primary_gain_linear[2] = {1., 1.};
 /* Counters incremented on audio threads, inspected/reset on the core timer. No logging or formatting is allowed in a real-time PCM callback. */
 static volatile gint rx_legacy_pcm_blocks, rx_muted_pcm_blocks;
 static volatile gint rx_bridge_pcm_blocks, rx_hq_pcm_blocks;
@@ -959,29 +961,12 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    }
    int16_t interleaved[960u * RR_AUDIO_MAX_DEVICE_CHANNELS];
    const int16_t *device_pcm = pcm;
+   /* The publish step already distributes HQ PCM to every separately
+    * wired secondary speaker mixer; no exclusive or duplicate feed. */
    g_mutex_lock(&rx_sink_lock);
-   if (hq_output_extra >= 0 && (unsigned)hq_output_extra < extra_audio_count) {
-      rr_client_extra_audio_t *ep=&extra_audio[hq_output_extra];
-      if (ep->mixer && ep->started) {
-         /* The host HQ callback may supply more than one codec frame.
-          * Chunk without allocations or truncating samples. */
-         const int master=CLAMP(g_atomic_int_get(&native_speaker_volume),0,100);
-         size_t offset=0;
-         while (offset<frames) {
-            size_t chunk=MIN(frames-offset,(size_t)960);
-            int16_t scaled[960u*2u];
-            const int16_t *source=pcm+offset*2u;
-            if (master!=100) {
-               for (size_t i=0;i<chunk*2u;i++)
-                  scaled[i]=(int16_t)((int32_t)source[i]*master/100);
-               source=scaled;
-            }
-            (void)rr_audio_engine_push_pcm(ep->mixer,"local.mix.rx.hq",source,chunk);
-            offset+=chunk;
-         }
-      }
+   if (!g_atomic_int_get(&hq_primary_connected)) {
       g_mutex_unlock(&rx_sink_lock);
-      return; /* Exclusive destination: do not also play on dsp0. */
+      return;
    }
    const unsigned channels = rx_sink_channels;
    if (channels != 2 || rx_sink_left_channel != 0 || rx_sink_right_channel != 1) {
@@ -994,20 +979,26 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
       }
       device_pcm = interleaved;
    }
+   /* Apply only dsp0's hardware trim, not the HQ bus master fader.
+    * Factors are prepared on control changes, never in the audio callback. */
+   const double master = primary_native_playback ?
+      CLAMP(g_atomic_int_get(&native_speaker_volume), 0, 100) / 100. : 1.;
+   const double gain_l = hq_primary_gain_linear[0] * master;
+   const double gain_r = hq_primary_gain_linear[1] * master;
+   if ((gain_l != 1. || gain_r != 1.) &&
+       frames <= 960 && channels <= RR_AUDIO_MAX_DEVICE_CHANNELS) {
+      if (device_pcm != interleaved)
+         memcpy(interleaved, device_pcm, frames * channels * sizeof(int16_t));
+      for (size_t i = 0; i < frames; i++)
+         for (unsigned ch = 0; ch < channels; ch++) {
+            double value = interleaved[i * channels + ch] *
+                           (ch == 0 ? gain_l : gain_r);
+            interleaved[i * channels + ch] =
+               (int16_t)lrint(fmax(-32768., fmin(32767., value)));
+         }
+      device_pcm = interleaved;
+   }
    if (primary_native_playback) {
-      /* The old fwdsp speaker stage applied audio.volume.rx after HQ
-       * per-channel gains. Preserve that same master fader for native PCM.
-       * This buffer is private to the mixer callback, never the source. */
-      const gint master = CLAMP(g_atomic_int_get(&native_speaker_volume), 0, 100);
-      if (master != 100) {
-         if (device_pcm != interleaved) {
-            memcpy(interleaved, device_pcm, frames * channels * sizeof(int16_t));
-         }
-         for (size_t i = 0; i < frames * channels; i++) {
-            interleaved[i] = (int16_t)((int32_t)interleaved[i] * master / 100);
-         }
-         device_pcm = interleaved;
-      }
       if (rr_audio_host_endpoint_submit(primary_native_playback, device_pcm, frames)) {
          g_atomic_int_inc(&rx_sink_written_blocks);
       } else {
@@ -3571,8 +3562,6 @@ static void audio_extra_mixer_disable(rr_client_extra_audio_t *ep) {
    }
    audio_extra_deactivate(ep);
    g_mutex_lock(&rx_sink_lock);
-   if (hq_output_extra >= 0 && extra_audio &&
-       &extra_audio[hq_output_extra] == ep) hq_output_extra=-1;
    rr_audio_engine_free(ep->mixer);
    ep->mixer = NULL;
    g_mutex_unlock(&rx_sink_lock);
@@ -6906,9 +6895,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_add_link(graph, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL);
       rr_audio_graph_add_link(graph, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL);
    }
-   if (!no_speaker && hq_output_extra < 0) {
-      rr_audio_graph_add_link(graph, "local.mix.rx.hq", "local.dsp0.speaker.hq", RR_AG_NORMAL);
-   }
+   if (!no_speaker && g_atomic_int_get(&hq_primary_connected))
+      rr_audio_graph_add_channel_link(graph, "local.mix.rx.hq",
+         "local.dsp0.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO);
    /* The capture endpoint is a local TX source. LV2 taps are explicit
     * connections; its TX path is unaffected until a processed TX route exists. */
    /* Native capture is the true source; 16 kHz microphone PCM is a
@@ -6999,9 +6988,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          if (rr_audio_graph_add_node(graph, id, RR_AG_MIXER)) {
             rr_audio_graph_set_health(graph, id, ep->started ? RR_AG_HEALTHY : RR_AG_STOPPED);
             rr_audio_graph_add_link(graph, id, ep->id, RR_AG_NORMAL);
-            if (hq_output_extra == (gint)i && ep->sources &&
-                g_hash_table_contains(ep->sources,"local.mix.rx.hq"))
-               rr_audio_graph_add_channel_link(graph,"local.mix.rx.hq",id,RR_AG_NORMAL,RR_AG_CHANNEL_STEREO);
+            /* Actual saved speaker subscriptions publish their own
+             * independent input links below. */
          }
          g_free(id);
       }
@@ -7932,8 +7920,25 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   }
                }
             }
+            if (node->type == RR_AG_SINK &&
+                strcmp(node->id, "local.dsp0.speaker.hq")) {
+               for (unsigned j = 0; j < extra_audio_count; j++)
+                  if (!extra_audio[j].capture &&
+                      !strcmp(extra_audio[j].id, node->id) &&
+                      extra_audio[j].mixer) {
+                     owner = extra_audio[j].mixer;
+                     break;
+                  }
+            }
             for (unsigned ch = 0; ch < 2; ch++) {
-               node->port_gain_db[ch] = rr_audio_engine_port_gain_get(owner, node->type == RR_AG_SINK, ch);
+               if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
+                  g_mutex_lock(&rx_sink_lock);
+                  node->port_gain_db[ch] = hq_primary_gain_db[ch];
+                  g_mutex_unlock(&rx_sink_lock);
+               } else
+                  node->port_gain_db[ch] =
+                     rr_audio_engine_port_gain_get(owner,
+                           node->type == RR_AG_SINK, ch);
             }
 
             continue;
