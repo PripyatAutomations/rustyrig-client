@@ -3,9 +3,7 @@
 #define RR_GTK_SERVER_ROUTING_H
 #include <gtk/gtk.h>
 #include <librustyaxe/core.h>
-/* Shared safe patchbay snapshot file transport for GTK client/server editors. */
-gchar *rr_gtk_patchbay_script_export(const char *kind, const char *snapshot);
-gchar *rr_gtk_patchbay_script_import(const char *kind, const char *source);
+/* Shared text-only file chooser for patchbay layouts and graph documents. */
 gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **contents);
 void gtk_server_routing_auto_highlight_sync(gboolean enabled);
 GtkWidget *gtk_server_routing_page(void);
