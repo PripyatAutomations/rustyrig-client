@@ -34,11 +34,48 @@ For another application, compile exactly one translation unit including
 `librustyui-gtk` library, then call `rr_gtk_graph_draw(...)` on your
 view objects. The implementation retains its GPL-2.0-only licensing.
 
-**Still to migrate:** the large, host-specific canvas controllers
-`gtk.audio-routing.c` and `gtk.server-routing.c` contain separate
-interaction, persistence and page-handling implementations. Their shared
-zoom, menu and page-color utilities have started moving to RustyUI,
-but they are **not yet** instances of one reusable patch editor controller.
+## One editor, backend adapters
+
+The target is **one RustyUI editor controller** (`gtk.patchbay.editor.h`,
+`gtk/patchbay.editor.c`) backed by two graph authorities. There must not be
+separate implementations of the same pointer gestures, hit testing, node/pin
+presentation, menus, canvas layout or schematic rendering.
+
+The existing `rrui_gtk_patch_backend_t` is the shared editor contract:
+`nodes`, `draw`, `hit`, `move_group`, `command`, layout history and
+view callbacks. A backend may **reject** a mutation, but must not redefine
+its gesture. In particular, the GTK editor never calls PCM, CAT/PTT, mesh
+authorization or an audio scheduler; those remain backend operations.
+
+| Concern | Editor owner | Routing backend | SrvRouting backend |
+| --- | --- | --- | --- |
+| Canvas renderer, pin/wire geometry | RustyUI | Graph snapshot adapter | Server graph snapshot adapter |
+| Wheel semantics, pointer anchor, shortcut vocabulary | RustyUI | Local viewport storage | Server scroll adjustments |
+| Selection, marquee, drag, menus, pages, history UI | RustyUI (migration target) | Persist local presentation | Persist server presentation |
+| Connect/disconnect and validation | Backend interface | Client graph transaction | Admin graph transaction |
+| Live state, permissions, retries | Backend interface | Client PCM executor | Owner-scoped server revisions |
+| Auto-plumb, signal/rate conversion | Graph authority | Client planner | Server planner |
+
+**Migration progress (December 2026):** both current canvases now call
+`rrui_gtk_patch_viewport_scroll` and `rrui_gtk_patch_zoom_anchor` from
+the common RustyUI editor header, with their backend-specific pan/zoom
+application; the duplicate five-key shortcut tables now come from one
+RustyUI definition. Schematic views already instantiate the shared editor.
+
+**Still to migrate:** the non-schematic Routing and SrvRouting canvases
+are still large, separate event handlers. Next move shared pointer
+press/motion/release, hit-target handling, marquee selection, block
+movement, wire actions and page switching to `rrui_gtk_patch_editor_t`.
+Use per-authority `rrui_gtk_patch_backend_t` adapters; remove old handlers
+when each feature is live, not before. Preserve graph transaction and
+permission boundaries. Do not silently change the user's existing cables
+or serialized layouts while converting either adapter.
+
+A useful parity test constructs the same *view snapshot* for both
+authorities and feeds it identical pointer/key events, checking that
+hit targets, selection, viewport transforms, menus and visual output agree.
+Graph mutation acceptance may differ only because the two backends have
+different permissions and graph state.
 
 Portability compilation is checked by
 `librustyaxe/.github/workflows/gtk-patchbay-renderer.yml`.
