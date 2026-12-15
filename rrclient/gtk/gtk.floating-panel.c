@@ -2029,22 +2029,25 @@ static void panel_enforce_viewport(RRFloatPanel *p) {
        * contribute size to viewport enforcement or saved geometry. */
       gint header_min = 0, header_nat = 0;
       gtk_widget_get_preferred_height(p->header_scale_wrapper, &header_min, &header_nat);
-      height = MAX(1, header_nat + 8);
+      height = MAX(1, (int)ceil((header_nat + 8) * MAX(.10, 1.0 + p->zoom / 100.0)));
    } else if (p->content_sized && p->content_scroller) {
       /* Measure real child requisition rather than an old saved rectangle.
        * Keep natural sizing until the controls exceed the viewport. */
       gint child_min_w = 0, child_nat_w = 0, child_min_h = 0, child_nat_h = 0;
       gtk_widget_get_preferred_width(p->scale_wrapper, &child_min_w, &child_nat_w);
       /* Wrapped content needs measuring at its actual available width. */
-      gint fit_w = MAX(1, MIN(child_nat_w, max_w - 24));
+      const double panel_zoom = MAX(.10, 1.0 + p->zoom / 100.0);
+      gint fit_w = MAX(1, MIN(child_nat_w, (gint)((max_w - 24) / panel_zoom)));
       gtk_widget_get_preferred_height_for_width(p->scale_wrapper, fit_w, &child_min_h, &child_nat_h);
       gint header_min = 0, header_nat = 0, header_min_w = 0, header_nat_w = 0;
       gtk_widget_get_preferred_height(p->header_scale_wrapper, &header_min, &header_nat);
       gtk_widget_get_preferred_width(p->header_scale_wrapper, &header_min_w, &header_nat_w);
       /* Use child/header natural requisitions, not current allocation:
        * the current allocation may already be a viewport cap. */
-      int needed_w = MAX(160, MAX(child_nat_w, header_nat_w) + 24);
-      int needed_h = MAX(100, child_nat_h + header_nat + 24);
+      /* Internal requisitions are in unzoomed coordinates; the frame
+       * and viewport operate in scaled screen coordinates. */
+      int needed_w = MAX(32, (int)ceil((MAX(child_nat_w, header_nat_w) + 24) * panel_zoom));
+      int needed_h = MAX(20, (int)ceil((child_nat_h + header_nat + 24) * panel_zoom));
       gboolean overflow_w = needed_w > max_w;
       gboolean overflow_h = needed_h > max_h;
       GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(p->content_scroller);
