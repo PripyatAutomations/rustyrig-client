@@ -113,8 +113,8 @@ Expected UX: Add → Modem → multimon-ng → choose one or several demods → 
 
 ### Native soundcard modem input implementation
 
-The client now offers primary `local.dsp0.mic.16` (existing 16 kHz
-voice/compatibility capture) and `local.dsp0.mic.16.hq` (native-rate RX tap),
+The client now offers primary `local.dsp0.mic.lq` (existing 16 kHz
+voice/compatibility capture) and `local.dsp0.mic.lq.hq` (native-rate RX tap),
 plus `src.client.<stable-device-id>.hq` for selected secondary capture
 devices. A high-rate tap is an on-demand, dedicated fwdsp capture endpoint
 started only while a modem is wired to it. Each source publishes the
