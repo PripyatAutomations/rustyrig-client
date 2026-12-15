@@ -50,7 +50,7 @@ void audio_request_mic_call_capture_source(const char *source);
 #define RRCLIENT_AUDIO_MIC_RATE_BIND "client.audio.mic.rate.bind"
 void audio_request_mic_rate_binding(bool connected);
 /* One native-rate capture and one operator-controlled visible SRC per extra
- * microphone. IDs are the existing stable src.client.<device-hash> keys. */
+ * microphone. IDs use local.dspN.mic.16 and local.dspN.mic.hq. */
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
 void audio_request_device_rate_binding(const char *source, bool connected);
 
