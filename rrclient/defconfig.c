@@ -154,7 +154,7 @@ defconfig_t defcfg[] = {
    {"path.help-dir", "/var/lib/rustyrig/help", "Path to find help-files"},
    {"fwdsp:subproc.max", "24", "Maximum client fwdsp processes", DEFCONFIG_UINT, NULL},
    {"fwdsp:hangtime", "5", "Seconds to keep unused client fwdsp alive", DEFCONFIG_UINT, NULL},
-   {"fwdsp:pcm-hub", "true", "Route decoded client RX PCM to sink.client.dsp0", DEFCONFIG_BOOL, NULL},
+   {"fwdsp:pcm-hub", "true", "Route decoded client RX PCM to local.dsp0.speaker.hq", DEFCONFIG_BOOL, NULL},
    {"site:coordinates", NULL, "Station coordinates as latitude,longitude (optional)"},
    {"site:gridsquare", NULL, "Station Maidenhead grid square (optional)"},
    {"path.modules", "/usr/lib/rustyrig/modules/rrclient", "Where to find loadable modules"},
