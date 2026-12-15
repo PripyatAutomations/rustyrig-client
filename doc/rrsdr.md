@@ -277,7 +277,7 @@ Hardware hotplug does not automatically change saved routing or PTT.
    opens a separate Unix seqpacket connection for each slice.
 5. Saving a slice provisions an **independent** 16 kHz audio mixer, unique
    RX media UUID, subscriber-aware fwdsp codec instance and network transport:
-   `sdr0.slice0 → sdr0.slice0.local.mix.rx.16 → sdr0.slice0.rx.codec → sdr0.slice0.transport.rx`.
+   `sdr0.slice0 → sdr0.slice0.local.mix.rx.lq → sdr0.slice0.rx.codec → sdr0.slice0.transport.rx`.
    No existing rig is required. Unlike the earlier implementation, the
    RTL-SDR's audio never enters a rig's `transport_mix` or another SDR
    slice's mixer. Srv Routing shows the per-slice chain; the current SDR
