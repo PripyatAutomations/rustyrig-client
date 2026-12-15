@@ -18413,86 +18413,92 @@ static gboolean routing_layout_import(const gchar *snapshot, GHashTable *selecte
    g_ptr_array_unref(pending);
    return valid;
 }
-/* Copy the *rendered graph snapshot*, including explicitly declared SRC
- * blocks. This is a diagnostic/export view, not executable import syntax:
- * mutations still go through the core graph transaction API. */
-static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
-   (void)button;
+/* Splices is an editable text scratchpad, never a graph mutation.
+ * The exported page always inventories blocks, including disconnected ones. */
+static const char *routing_splice_node_type(const rr_ag_view_node_t *n) {
+   if (n->resampling) return "resampler";
+   switch (n->type) {
+      case RR_AG_SOURCE: return "audio.source";
+      case RR_AG_SINK: return "audio.sink";
+      case RR_AG_MIXER: return "mixer";
+      case RR_AG_PROCESSOR: return "processor";
+      default: return "unknown";
+   }
+}
+static void routing_splices_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    if (!graph_snapshot) return;
-   GString *wires = g_string_new("# RustyRig Routing snapshot (read-only, not live executor verification)\n");
-   const guint current_page = rr_logic_canvas_get_page();
-   gboolean *connected = g_new0(gboolean, graph_snapshot->node_count);
-   for (guint i = 0; i < graph_snapshot->link_count; i++) {
-      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
-      if (wire->src < graph_snapshot->node_count && wire->dst < graph_snapshot->node_count)
-         connected[wire->src] = connected[wire->dst] = TRUE;
+   const guint page = rr_logic_canvas_get_page();
+   GString *out = g_string_new("# Blocks\n");
+   for (guint i = 0; i < graph_snapshot->node_count; ++i) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (n->id[0] && routing_block_page(n->id) == page)
+         g_string_append_printf(out, "block %s type=%s\n", n->id, routing_splice_node_type(n));
    }
-   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
-      const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
-      if (wire->src < graph_snapshot->node_count && wire->dst < graph_snapshot->node_count)
-         connected[wire->src] = connected[wire->dst] = TRUE;
-   }
-   /* Show the real conversion nodes so 16k/HQ rate boundaries are visible
-    * even when their UI labels would otherwise both just read AUDIO. */
-   for (guint i = 0; i < graph_snapshot->node_count; i++) {
-      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (node->resampling && routing_block_page(node->id) == current_page)
-         g_string_append_printf(wires, "# SRC %s: %u -> %u Hz%s\n",
-            node->id, node->rate_hz, node->downstream_rate_hz,
-            node->health == RR_AG_HEALTHY ? "" : " (not healthy)");
-   }
-   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+   g_string_append(out, "\n# Connections\n");
+   for (guint i = 0; i < graph_snapshot->link_count; ++i) {
       const rr_ag_view_link_t *link = &graph_snapshot->links[i];
-      if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count)
-         continue;
+      if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count) continue;
       const char *from = graph_snapshot->nodes[link->src].id;
       const char *to = graph_snapshot->nodes[link->dst].id;
-      if (routing_block_page(from) != current_page && routing_block_page(to) != current_page) continue;
+      if (routing_block_page(from) != page && routing_block_page(to) != page) continue;
       if (link->kind == RR_AG_NORMAL) {
-         for (unsigned channel = 0; channel < 2; channel++) {
-            const unsigned dst_bit = 1u << channel;
-            if (!(link->dst_channels & dst_bit)) continue;
-            const unsigned src_bit = (link->src_channels & dst_bit) ? dst_bit :
-                                      (link->src_channels & RR_AG_CHANNEL_LEFT) ?
-                                       RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_RIGHT;
-            g_string_append_printf(wires, "%s/output.%s > %s/input.%s\n",
-               from, src_bit == RR_AG_CHANNEL_RIGHT ? "right" : "left",
-               to, channel ? "right" : "left");
+         for (unsigned ch = 0; ch < 2; ++ch) {
+            unsigned bit = 1u << ch;
+            if (!(link->dst_channels & bit)) continue;
+            unsigned src = (link->src_channels & bit) ? bit :
+                           (link->src_channels & RR_AG_CHANNEL_LEFT) ?
+                           RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_RIGHT;
+            g_string_append_printf(out, "wire audio %s/output.%s > %s/input.%s\n",
+               from, src == RR_AG_CHANNEL_RIGHT ? "right" : "left",
+               to, ch ? "right" : "left");
          }
       } else if (link->kind == RR_AG_CONTROL) {
-         g_string_append_printf(wires, "%s/output.bool > %s/input.bool\n", from, to);
+         g_string_append_printf(out, "wire control %s/output.bool > %s/input.bool\n", from, to);
       } else if (link->kind == RR_AG_NUMBER) {
-         g_string_append_printf(wires, "%s/output.number > %s/input.control%u\n",
+         g_string_append_printf(out, "wire number %s/output.number > %s/input.control%u\n",
                                 from, to, link->control_pin);
       }
    }
-   /* Typed cables have stable numeric socket IDs, not guessed labels. */
-   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
-      const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
-      if (wire->src >= graph_snapshot->node_count ||
-          wire->dst >= graph_snapshot->node_count) continue;
-      if (routing_block_page(graph_snapshot->nodes[wire->src].id) != current_page &&
-          routing_block_page(graph_snapshot->nodes[wire->dst].id) != current_page) continue;
-      g_string_append_printf(wires, "%s/output.socket%u > %s/input.socket%u  # type=%u wire=%" G_GUINT64_FORMAT "\n",
-         graph_snapshot->nodes[wire->src].id, wire->source_socket,
-         graph_snapshot->nodes[wire->dst].id, wire->destination_socket,
-         wire->signal_type, wire->wire_id);
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; ++i) {
+      const rr_ag_view_typed_wire_t *w = &graph_snapshot->typed_wires[i];
+      if (w->src >= graph_snapshot->node_count || w->dst >= graph_snapshot->node_count) continue;
+      const char *from = graph_snapshot->nodes[w->src].id;
+      const char *to = graph_snapshot->nodes[w->dst].id;
+      if (routing_block_page(from) != page && routing_block_page(to) != page) continue;
+      g_string_append_printf(out,
+         "wire type%u %s/output.socket%u > %s/input.socket%u  # wire=%" G_GUINT64_FORMAT "\n",
+         w->signal_type, from, w->source_socket, to, w->destination_socket, w->wire_id);
    }
-   g_string_append_printf(wires, "\n# Unconnected blocks on page %u\n", current_page);
-   guint count = 0;
-   for (guint i = 0; i < graph_snapshot->node_count; i++) {
-      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (node->id[0] && routing_block_page(node->id) == current_page && !connected[i]) {
-         g_string_append_printf(wires, "# %s\n", node->id);
-         count++;
-      }
+   GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(button));
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Splices", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, "_Copy", GTK_RESPONSE_ACCEPT, NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog), 760, 520);
+   GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *hint = gtk_label_new("Edit the text before copying. Changes here never modify the routing graph.");
+   gtk_widget_set_halign(hint, GTK_ALIGN_START);
+   gtk_box_pack_start(GTK_BOX(area), hint, FALSE, FALSE, 6);
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_widget_set_hexpand(scroll, TRUE);
+   gtk_widget_set_vexpand(scroll, TRUE);
+   gtk_box_pack_start(GTK_BOX(area), scroll, TRUE, TRUE, 0);
+   GtkWidget *view = gtk_text_view_new();
+   gtk_text_view_set_monospace(GTK_TEXT_VIEW(view), TRUE);
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_NONE);
+   gtk_container_add(GTK_CONTAINER(scroll), view);
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+   gtk_text_buffer_set_text(buffer, out->str, -1);
+   g_string_free(out, TRUE);
+   gtk_widget_show_all(dialog);
+   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+      GtkTextIter begin, finish;
+      gtk_text_buffer_get_bounds(buffer, &begin, &finish);
+      gchar *text = gtk_text_buffer_get_text(buffer, &begin, &finish, FALSE);
+      GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+      if (clipboard) gtk_clipboard_set_text(clipboard, text, -1);
+      g_free(text);
    }
-   if (!count) g_string_append(wires, "# (none)\n");
-   g_free(connected);
-   GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
-   if (clipboard) gtk_clipboard_set_text(clipboard, wires->str, -1);
-   g_string_free(wires, TRUE);
+   gtk_widget_destroy(dialog);
 }
 /* Human-readable declarative layout. This importer deliberately does not
  * execute RustyScript: it validates exact node calls and applies positions
@@ -19014,10 +19020,10 @@ void gtk_audio_graph_present(void) {
       GtkWidget *save = gtk_button_new_with_label("Save");
       GtkWidget *remove = gtk_button_new_with_label("Remove");
       GtkWidget *layout_transfer = gtk_button_new_with_label("Export / Import");
-      GtkWidget *copy_wiring = gtk_button_new_with_label("Copy Wiring");
+      GtkWidget *copy_wiring = gtk_button_new_with_label("Splices");
       gtk_widget_set_tooltip_text(copy_wiring,
-         "Copy visible graph snapshot cable endpoints and typed socket IDs; not a live executor verification");
-      g_signal_connect(copy_wiring, "clicked", G_CALLBACK(routing_copy_wiring_clicked), NULL);
+         "Review and copy block IDs, types and explicit connections; does not modify the graph");
+      g_signal_connect(copy_wiring, "clicked", G_CALLBACK(routing_splices_clicked), NULL);
       g_signal_connect(layout_transfer, "clicked", G_CALLBACK(routing_layout_transfer_clicked), NULL);
       graph_profile_load_button = load;
       graph_profile_save_button = save;
