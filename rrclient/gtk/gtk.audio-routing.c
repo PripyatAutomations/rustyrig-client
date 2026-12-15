@@ -18598,33 +18598,92 @@ static gchar *routing_layout_readable_parse(const char *source) {
    g_key_file_unref(file);
    return snapshot;
 }
-static void routing_layout_export_file(GtkButton *button, gpointer unused) {
-   (void)button;
-   (void)unused;
-   gchar *source = routing_layout_readable_export();
-   if (source) {
-      (void)rr_gtk_patchbay_file_dialog(TRUE, "client-audio-layout", &source);
+/* Page selection belongs to Export/Import, not the live routing engine.
+ * The dialog only chooses which existing page IDs are transferred. */
+static GHashTable *routing_layout_choose_pages(const char *verb) {
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(verb, NULL, GTK_DIALOG_MODAL,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Continue", GTK_RESPONSE_ACCEPT, NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog), 390, 310);
+   GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *hint = gtk_label_new("Select the pages to include:");
+   gtk_widget_set_halign(hint, GTK_ALIGN_START);
+   gtk_box_pack_start(GTK_BOX(content), hint, FALSE, FALSE, 8);
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_vexpand(scroll, TRUE);
+   gtk_box_pack_start(GTK_BOX(content), scroll, TRUE, TRUE, 0);
+   GtkWidget *pages_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+   gtk_container_add(GTK_CONTAINER(scroll), pages_box);
+   GPtrArray *checks = g_ptr_array_new();
+   for (size_t i = 0; i < rr_logic_page_count(); i++) {
+      rr_page_info_t page;
+      if (!rr_logic_page_at(i, &page)) continue;
+      char label[160];
+      g_snprintf(label, sizeof(label), "%s (page %u)", page.name, page.id);
+      GtkWidget *check = gtk_check_button_new_with_label(label);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), TRUE);
+      g_object_set_data(G_OBJECT(check), "rr-page-id", GUINT_TO_POINTER(page.id));
+      gtk_box_pack_start(GTK_BOX(pages_box), check, FALSE, FALSE, 0);
+      g_ptr_array_add(checks, check);
    }
-   g_free(source);
+   gtk_widget_show_all(dialog);
+   GHashTable *selected = NULL;
+   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+      selected = g_hash_table_new(g_direct_hash, g_direct_equal);
+      for (guint i=0;i<checks->len;i++) {
+         GtkWidget *check = g_ptr_array_index(checks,i);
+         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(check)))
+            g_hash_table_add(selected, g_object_get_data(G_OBJECT(check),"rr-page-id"));
+      }
+      if (!g_hash_table_size(selected)) {
+         g_hash_table_unref(selected);
+         selected = NULL;
+      }
+   }
+   g_ptr_array_unref(checks);
+   gtk_widget_destroy(dialog);
+   return selected;
 }
-static void routing_layout_import_file(GtkButton *button, gpointer unused) {
+static void routing_layout_transfer_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
-   gchar *source = NULL;
-   if (!rr_gtk_patchbay_file_dialog(FALSE, "client-audio-layout", &source)) {
-      return;
+   GtkWidget *choice = gtk_dialog_new_with_buttons("Patchbay Export / Import", NULL, GTK_DIALOG_MODAL,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Export…", 1, "_Import…", 2, NULL);
+   GtkWidget *label = gtk_label_new("Export the selected pages, or choose a file to import.");
+   gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(choice))), label);
+   gtk_widget_show_all(choice);
+   gint action = gtk_dialog_run(GTK_DIALOG(choice));
+   gtk_widget_destroy(choice);
+   if (action == 1) {
+      GHashTable *pages = routing_layout_choose_pages("Export patchbay pages");
+      if (!pages) return;
+      gchar *source = routing_layout_readable_export(pages);
+      if (source) (void)rr_gtk_patchbay_file_dialog(TRUE, "client-audio-layout", &source);
+      g_free(source);
+      g_hash_table_unref(pages);
+   } else if (action == 2) {
+      gchar *source = NULL;
+      if (!rr_gtk_patchbay_file_dialog(FALSE, "client-audio-layout", &source))
+         return;
+      gchar *snapshot = routing_layout_readable_parse(source);
+      if (!snapshot)
+         snapshot = rr_gtk_patchbay_script_import("client-audio-layout", source);
+      g_free(source);
+      if (!snapshot) {
+         g_warning("Invalid patchbay layout file; existing layout retained");
+         return;
+      }
+      GHashTable *pages = routing_layout_choose_pages("Import patchbay pages");
+      if (pages) {
+         guint placed = 0;
+         if (routing_layout_import(snapshot, pages, &placed))
+            g_message("Client patchbay imported layout for %u matching blocks", placed);
+         else
+            g_warning("Client patchbay layout import rejected; previous layout retained");
+         g_hash_table_unref(pages);
+      }
+      g_free(snapshot);
    }
-   gchar *snapshot = routing_layout_readable_parse(source);
-   if (!snapshot) /* Existing base64 layout files remain importable. */
-      snapshot = rr_gtk_patchbay_script_import("client-audio-layout", source);
-   g_free(source);
-   guint placed = 0;
-   if (snapshot && routing_layout_import(snapshot, &placed)) {
-      g_message("Client patchbay imported layout for %u matching blocks", placed);
-   } else {
-      g_warning("Client patchbay layout import rejected; previous layout retained");
-   }
-   g_free(snapshot);
 }
 
 static void graph_profile_load(GtkButton *button, gpointer unused) {
@@ -18956,14 +19015,12 @@ void gtk_audio_graph_present(void) {
       GtkWidget *load = gtk_button_new_with_label("Load");
       GtkWidget *save = gtk_button_new_with_label("Save");
       GtkWidget *remove = gtk_button_new_with_label("Remove");
-      GtkWidget *layout_export = gtk_button_new_with_label("Export Layout");
-      GtkWidget *layout_import = gtk_button_new_with_label("Import Layout");
+      GtkWidget *layout_transfer = gtk_button_new_with_label("Export / Import");
       GtkWidget *copy_wiring = gtk_button_new_with_label("Copy Wiring");
       gtk_widget_set_tooltip_text(copy_wiring,
          "Copy visible graph snapshot cable endpoints and typed socket IDs; not a live executor verification");
       g_signal_connect(copy_wiring, "clicked", G_CALLBACK(routing_copy_wiring_clicked), NULL);
-      g_signal_connect(layout_export, "clicked", G_CALLBACK(routing_layout_export_file), NULL);
-      g_signal_connect(layout_import, "clicked", G_CALLBACK(routing_layout_import_file), NULL);
+      g_signal_connect(layout_transfer, "clicked", G_CALLBACK(routing_layout_transfer_clicked), NULL);
       graph_profile_load_button = load;
       graph_profile_save_button = save;
       graph_profile_remove_button = remove;
@@ -18976,8 +19033,7 @@ void gtk_audio_graph_present(void) {
       gtk_box_pack_start(GTK_BOX(profiles), load, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(profiles), save, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(profiles), remove, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(profiles), layout_export, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(profiles), layout_import, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(profiles), layout_transfer, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(profiles), copy_wiring, FALSE, FALSE, 0);
 
       routing_marks_ensure();
