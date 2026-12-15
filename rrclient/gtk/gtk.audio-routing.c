@@ -5095,10 +5095,12 @@ static void routing_modem_connect(unsigned slot, const char *source, unsigned pi
 
    if (!actual || slot < 1 || slot > RR_LOCAL_MODEM_MAX ||
        !routing_modem_source_compatible(routing_modem_engine[slot], actual)) {
-      Log(LOG_WARN, "routing.modem",
-          "Rejected incompatible AUDIO IN: modem=%u engine=%s source=%s",
-          slot, slot >= 1 && slot <= RR_LOCAL_MODEM_MAX ? routing_modem_engine[slot] : "?",
-          source ? source : "(null)");
+      char reason[180];
+      g_snprintf(reason, sizeof(reason),
+                 "modem %u (%s) cannot accept this PCM clock, width or stream",
+                 slot, slot >= 1 && slot <= RR_LOCAL_MODEM_MAX ?
+                       routing_modem_engine[slot] : "?");
+      routing_connection_refused(source, "modem AUDIO IN", reason);
       return;
    }
    rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_ROUTE, .slot = slot};
