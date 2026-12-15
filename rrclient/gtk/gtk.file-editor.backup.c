@@ -3,6 +3,7 @@
 #define __RRCLI 1
 #include "gtk.file-editor.backup.h"
 #include <rrclient/backup.h>
+#include <rrclient/receiver.directory.h>
 #include <rrclient/config.layers.h>
 #include <rrclient/database.h>
 #include <librustyaxe/core.h>
