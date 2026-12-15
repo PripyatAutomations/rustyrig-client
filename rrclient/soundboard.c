@@ -860,7 +860,7 @@ static void board_apply(const rr_soundboard_request_t *req) {
          board_play(board, pad);
       }
    } else if ((req->action == 'C' || req->action == 'W') && req->port < 2 && req->destination < 2 && memchr(req->source, 0, sizeof(req->source))) {
-      unsigned bus = !strcmp(req->source, "local.mix.rx.16") ? 0 : !strcmp(req->source, "local.mix.rx.hq") ? 1 : !strcmp(req->source, "local.mix.tx.16") ? 2 : 3;
+      unsigned bus = !strcmp(req->source, "local.mix.rx.lq") ? 0 : !strcmp(req->source, "local.mix.rx.hq") ? 1 : !strcmp(req->source, "local.mix.tx.lq") ? 2 : 3;
       if (bus < 3) {
          unsigned bit = 1u << req->destination;
          unsigned mask = board->info.mixer_mask[req->port][bus];
