@@ -9,8 +9,8 @@ int main(void) {
    g->node_count = 4;
    strcpy(g->nodes[0].id, "modem1.tx");
    strcpy(g->nodes[1].id, "rig.sink");
-   strcpy(g->nodes[2].id, "local.src.dsp0");
-   strcpy(g->nodes[3].id, "tx.mix");
+   strcpy(g->nodes[2].id, "local.dsp0.mic.16");
+   strcpy(g->nodes[3].id, "local.mix.tx.16");
    rr_ag_view_link_t audio = {.src = 0, .dst = 1, .kind = RR_AG_NORMAL, .channels = RR_AG_CHANNEL_LEFT};
    rr_ag_view_link_t ptt = {.src = 0, .dst = 1, .kind = RR_AG_CONTROL, .channels = RR_AG_CHANNEL_LEFT};
    rr_ag_view_link_t mic = {.src = 2, .dst = 3, .kind = RR_AG_NORMAL, .channels = RR_AG_CHANNEL_STEREO};
