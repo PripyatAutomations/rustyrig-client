@@ -2150,6 +2150,8 @@ void gtk_frontend_stop(void) {
    gtk_file_editor_shutdown();
    gtk_receiver_directory_shutdown();
    gtk_connecting_shutdown();
+   extern void rr_gtk_spectrum_events_shutdown(void);
+   rr_gtk_spectrum_events_shutdown();
    gtk_clock_shutdown();
    gtk_audio_routing_shutdown();
    gtk_vfo_instances_shutdown();
