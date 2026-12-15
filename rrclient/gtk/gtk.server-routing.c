@@ -2614,10 +2614,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                                                     : rig->playback_device);
             }
          } else if (slot == SB_RIG) {
-            v->details[n] = g_strdup_printf("CAT: %s. Backend %s · rig %s · %s. Physical microphone ",
-                                            rig->backend_connection,
+            v->details[n] = g_strdup_printf("CAT: %s. Backend %s · rig %s · %s. Physical microphone "
                                             "and speaker PCM are owned by independent sound-card blocks.",
-                                            rig->backend_type, rig->alias,
+                                            rig->backend_connection, rig->backend_type, rig->alias,
                                             rig->backend_enabled ? "control only" : "DISABLED (enabled=false)");
          } else if (slot == SB_NET_RX) {
             v->details[n] = g_strdup("Outbound RX PCM: fwdsp encodes server RX audio for subscribed "
