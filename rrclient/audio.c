@@ -8444,7 +8444,10 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
       }
       case RR_AUDIO_CONTROL_STREAM: {
          if (memchr(req->stream, 0, sizeof(req->stream))) {
-            audio_set_rx_stream_route(req->stream, req->output);
+            if (!audio_set_rx_stream_route(req->stream, req->output))
+               Log(LOG_WARN, "audio.routing",
+                   "Connection refused in PCM executor: source=%.64s requested_route=%c (missing stream, unsupported clock or no executable mixer)",
+                   req->stream, req->output ? req->output : '?');
          }
          break;
       }
