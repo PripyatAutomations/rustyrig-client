@@ -3968,6 +3968,15 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
+   /* Shared CAT health badge on every rig backend (not just flrig).
+    * Part of the graph face, not the wiring or stored layout. */
+   if (audio_rigs) for (guint i = 0; i < audio_rigs->len; i++) {
+      const guint n = i * SB_COUNT + SB_RIG;
+      if (n >= graph->count || graph->nodes[n].hidden) continue;
+      const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
+      rrclient_gtk_graph_backend_state(cr, graph->nodes[n].x, graph->nodes[n].y,
+              rig->backend_enabled ? rig->backend_connection : "disconnected");
+   }
    srvgpio_symbols_draw(cr,graph);
    GHashTable *roots = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    if (server_wire_highlights) {
