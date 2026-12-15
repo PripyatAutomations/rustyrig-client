@@ -3164,7 +3164,8 @@ int main(int argc, char *argv[]) {
 #else
             printf("Setting ssh mode!\n");
             tui_over_ssh = true;
-            ui_mode = UI_MODE_TUI;
+            /* --ssh selects terminal UI, never initialize GTK afterwards. */
+            force_tui = true;
             break;
 #endif
          }
