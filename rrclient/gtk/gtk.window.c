@@ -170,6 +170,26 @@ static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer
    else if (event->y>=72.) gtk_widget_hide(rr_focus.toolbar);
    return FALSE; /* Preserve the graph's pan/drag/zoom event handlers. */
 }
+/* Capture the escape keys at the toplevel, before child controls consume
+ * them. The routing canvas is not guaranteed to hold keyboard focus after
+ * interacting with a toolbar, popup, or embedded editor. */
+bool gui_fullscreen_toggle(void);
+static gboolean main_window_fullscreen_keys(GtkWidget *widget, GdkEventKey *event, gpointer unused) {
+   (void)widget;
+   (void)unused;
+   if (event->keyval == GDK_KEY_Escape && rr_focus.page) {
+      rr_focus_leave();
+      return TRUE;
+   }
+   if (event->keyval == GDK_KEY_F11) {
+      if (rr_focus.page)
+         rr_focus_leave();
+      else
+         gui_fullscreen_toggle();
+      return TRUE;
+   }
+   return FALSE;
+}
 static gboolean rr_focus_key(GtkWidget *widget,GdkEventKey *event,gpointer page) {
    (void)widget;
    if (rr_focus.page==page && event->keyval==GDK_KEY_Escape) {
@@ -2159,6 +2179,8 @@ bool gui_init(void) {
    rr_resource_meter_init(GTK_OVERLAY(rr_client_overlay), GTK_NOTEBOOK(main_notebook));
 #endif
    g_object_unref(viewport);
+   /* Ensure F11/Esc work even when the routing canvas or toolbar has focus. */
+   g_signal_connect(main_window, "key-press-event", G_CALLBACK(main_window_fullscreen_keys), NULL);
    g_signal_connect(main_window, "key-press-event", G_CALLBACK(gtk_screensaver_key_press), NULL);
    g_signal_connect(main_window, "event", G_CALLBACK(gtk_screensaver_activity_event), NULL);
    gtk_screensaver_activity();
