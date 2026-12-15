@@ -969,6 +969,9 @@ static void main_panels_page_switched(GtkNotebook *book, GtkWidget *page, guint 
    rr_floating_panels_set_hidden(RR_FLOATING_HIDE_TAB, zoom);
    rr_floating_panel_chat_activate(page);
    rr_floating_panels_view_changed(page);
+   /* Routing borrows the global clock into its fixed canvas overlay. */
+   extern void gtk_routing_clock_sync(GtkNotebook *main);
+   gtk_routing_clock_sync(GTK_NOTEBOOK(main_notebook));
 }
 
 /* Standalone client USB SDRs use rrsdr directly, not rrbridge or a server.
