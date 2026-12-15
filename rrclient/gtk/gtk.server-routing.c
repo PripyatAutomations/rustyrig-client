@@ -5232,7 +5232,6 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gtk_widget_set_sensitive(f->model, hardware && !flrig);
    gtk_widget_set_sensitive(f->baud, hardware);
    gtk_widget_set_sensitive(f->tx, hamlib || flrig);
-   gtk_widget_set_visible(gtk_widget_get_parent(f->flrig_timeout), TRUE);
    gtk_widget_set_sensitive(f->flrig_timeout, flrig);
    GtkWidget *flrig_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_timeout)), 0, 11);
    if (GTK_IS_LABEL(flrig_label)) gtk_widget_set_visible(flrig_label, flrig);
@@ -5418,8 +5417,11 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_widget_set_tooltip_text(form.audio_backend, "This selects the server rig's physical audio provider; it does not create a client vRig.");
    gtk_widget_set_tooltip_text(form.audio_mode, "Sound cards are connected separately as SrvRouting blocks; configured mode uses legacy custom pipelines.");
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
-   backend_form_type_changed(GTK_COMBO_BOX(form.type), &form);
+   /* Preserve an existing flrig rig's explicit TX-off setting on opening.
+    * Newly switching to flrig still enables the testing path by default. */
+   g_object_set_data_full(G_OBJECT(form.type), "rr-previous-backend", g_strdup(current), g_free);
    gtk_widget_show_all(dialog);
+   backend_form_type_changed(GTK_COMBO_BOX(form.type), &form);
    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
       const char *kind = gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.type));
       const char *rig_alias = gtk_entry_get_text(GTK_ENTRY(alias));
