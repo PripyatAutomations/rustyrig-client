@@ -11,6 +11,7 @@
 #include <librustyui/gtk.patchbay.owner.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
 #include <librustyui/gtk.patchbay.controls.h>
+#include <librustyui/gtk.patchbay.editor.h>
 #include <librustyui/gtk.schematic.viewer.h>
 #include <librustyui/gtk.schematic.storage.h>
 #include <librustyaxe/config.h>
@@ -8462,39 +8463,56 @@ static void audio_zoom_reset(GtkButton *button, gpointer unused) {
       gtk_adjustment_set_value(v,gtk_adjustment_get_lower(v));
    }
 }
-/* Use Routing's wheel semantics and preserve the graph point under the
- * mouse when the server canvas is resized by zoom. */
+/* SrvRouting plugs its scroll-backed graph into the same viewport
+ * controller as local Routing. Backend-specific adjustments stay here. */
+static void server_viewport_pan(double dx, double dy, void *user) {
+   (void)user;
+   if (!GTK_IS_SCROLLED_WINDOW(audio_scroller))
+      return;
+   GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   audio_patch_read_view();
+   rrui_patch_scroll(&audio_patch_view,
+       dx * gtk_adjustment_get_step_increment(h) * 3.,
+       dy * gtk_adjustment_get_step_increment(v) * 3.);
+   audio_patch_apply_view();
+}
+static void server_viewport_zoom(double factor, double x, double y, void *user) {
+   (void)user;
+   if (!GTK_IS_SCROLLED_WINDOW(audio_scroller) ||
+       !GTK_IS_RANGE(audio_zoom_slider))
+      return;
+   GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   const double old_h = gtk_adjustment_get_value(h);
+   const double old_v = gtk_adjustment_get_value(v);
+   const double old_zoom = MAX(.10, audio_zoom);
+   gtk_range_set_value(GTK_RANGE(audio_zoom_slider),
+       rrui_gtk_patch_zoom_clamp(audio_zoom * factor));
+   /* The scroll event's x/y are content-local, while adjustments use
+    * viewport coordinates. Both editors now use identical anchor math. */
+   const double new_h = -rrui_gtk_patch_zoom_anchor(
+       x - old_h, -old_h, old_zoom, audio_zoom);
+   const double new_v = -rrui_gtk_patch_zoom_anchor(
+       y - old_v, -old_v, old_zoom, audio_zoom);
+   gtk_adjustment_set_value(h, CLAMP(new_h,
+       gtk_adjustment_get_lower(h),
+       MAX(gtk_adjustment_get_lower(h),
+           gtk_adjustment_get_upper(h) - gtk_adjustment_get_page_size(h))));
+   gtk_adjustment_set_value(v, CLAMP(new_v,
+       gtk_adjustment_get_lower(v),
+       MAX(gtk_adjustment_get_lower(v),
+           gtk_adjustment_get_upper(v) - gtk_adjustment_get_page_size(v))));
+}
 static gboolean audio_canvas_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer unused) {
    (void)widget;
    (void)unused;
-   if (!audio_scroller) return FALSE;
-   const rrui_gtk_patch_scroll_t scroll = rrui_gtk_patch_scroll_parse(event);
-   if (scroll.mode == RRUI_GTK_PATCH_SCROLL_IGNORE) return FALSE;
-   GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
-   GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
-   if (scroll.mode == RRUI_GTK_PATCH_SCROLL_PAN) {
-      audio_patch_read_view();
-      rrui_patch_scroll(&audio_patch_view,
-          scroll.dx * gtk_adjustment_get_step_increment(h) * 3.,
-          scroll.dy * gtk_adjustment_get_step_increment(v) * 3.);
-      audio_patch_apply_view();
-      return TRUE;
-   }
-   const double px = event->x - gtk_adjustment_get_value(h);
-   const double py = event->y - gtk_adjustment_get_value(v);
-   const double gx = event->x / MAX(.10,audio_zoom);
-   const double gy = event->y / MAX(.10,audio_zoom);
-   gtk_range_set_value(GTK_RANGE(audio_zoom_slider),
-      rrui_gtk_patch_zoom_clamp(audio_zoom * scroll.factor));
-   gtk_adjustment_set_value(h,CLAMP(gx * audio_zoom - px,
-      gtk_adjustment_get_lower(h),
-      MAX(gtk_adjustment_get_lower(h),
-          gtk_adjustment_get_upper(h)-gtk_adjustment_get_page_size(h))));
-   gtk_adjustment_set_value(v,CLAMP(gy * audio_zoom - py,
-      gtk_adjustment_get_lower(v),
-      MAX(gtk_adjustment_get_lower(v),
-          gtk_adjustment_get_upper(v)-gtk_adjustment_get_page_size(v))));
-   return TRUE;
+   if (!GTK_IS_SCROLLED_WINDOW(audio_scroller))
+      return FALSE;
+   const rrui_gtk_patch_viewport_backend_t backend = {
+      .pan = server_viewport_pan, .zoom = server_viewport_zoom
+   };
+   return rrui_gtk_patch_viewport_scroll(event, &backend);
 }
 static void server_obstacle_mode_changed(GtkComboBox *combo, gpointer unused) {
    (void)unused;
