@@ -2293,9 +2293,8 @@ bool gui_init(void) {
     * clipped/scrollable toolbar so the X stays reachable. */
    gtk_box_pack_start(GTK_BOX(toolbar_right), minimize, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), panels_button, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
-   /* Keep fullscreen access fixed at the far right when toolbar actions
-    * overflow. Unlike the scrolling tools, this control must stay visible. */
+   /* Keep fullscreen and Quit outside the scrolling toolbar viewport.
+    * Fullscreen sits immediately left of Quit, which anchors the right edge. */
    fullscreen_toolbar_button = rr_icon_button("fullscreen");
    g_object_add_weak_pointer(G_OBJECT(fullscreen_toolbar_button),
                              (gpointer *)&fullscreen_toolbar_button);
@@ -2303,8 +2302,9 @@ bool gui_init(void) {
    main_toolbar_fullscreen_refresh(cfg_fullscreen);
    g_signal_connect(fullscreen_toolbar_button, "clicked",
                     G_CALLBACK(main_toolbar_fullscreen_clicked), NULL);
-   gtk_box_pack_end(GTK_BOX(toolbar_right), fullscreen_toolbar_button,
-                    FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(toolbar_right), fullscreen_toolbar_button,
+                      FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
    extern GtkWidget *gtk_debug_menu_button_new(void);
