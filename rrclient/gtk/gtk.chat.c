@@ -4050,11 +4050,11 @@ static gboolean vfo_locator_tick(gpointer unused) {
 }
 
 /* Compact per-selected-server transport rates. Counts wire RX/TX for both IRC and WebSocket; the selection is not tied to the current chat tab. */
-static GtkWidget *status_network_label, *status_server_label;
+static GtkWidget *status_network_label;
 static gboolean status_network_tick(gpointer unused) {
    (void)unused;
 
-   if (!status_network_label || !status_server_label) {
+   if (!status_network_label) {
       return G_SOURCE_REMOVE;
    }
    static uint64_t previous_rx, previous_tx, previous_rtp_rx, previous_rtp_tx;
@@ -4069,8 +4069,6 @@ static gboolean status_network_tick(gpointer unused) {
    gboolean known = server && rrclient_connection_traffic(server, &rx, &tx);
    rrconn_t *connection = server ? rrclient_connection_find(server) : NULL;
    gboolean rtp_active = connection && rrclient_direct_traffic(connection, &rtp_rx, &rtp_tx);
-   gtk_label_set_text(GTK_LABEL(status_server_label), server && *server ? server : "No server");
-   gtk_widget_set_tooltip_text(status_server_label, server && *server ? server : "No server selected");
    gint64 now_us = g_get_monotonic_time();
 
    /* The selected server and locally spawned Kiwi bridges are distinct transports. Report both; never add RTP into the WebSocket total. */
@@ -4336,14 +4334,8 @@ bool chat_init(void) {
       status_room_tab->entry = chat_entry;
    }
    GtkWidget *network_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-   status_server_label = gtk_label_new("No server");
-   rr_gtk_status_watch(status_server_label,"gtk.status.server",LOG_CRAZY);
-   gtk_label_set_ellipsize(GTK_LABEL(status_server_label), PANGO_ELLIPSIZE_MIDDLE);
-   gtk_label_set_max_width_chars(GTK_LABEL(status_server_label), 12);
-   gtk_label_set_width_chars(GTK_LABEL(status_server_label), 0);
-   /* Server identity belongs to the normal toolbar; keep the overlay's right-hand edge exclusively for RX/TX so the TX value cannot be pushed out of the
-    * visible window by the server name. */
-   gtk_box_pack_start(GTK_BOX(rr_main_toolbar), status_server_label, FALSE, FALSE, 2);
+   /* The selected server is already shown by connection controls and tabs.
+    * Keep the top toolbar clear for actions and compact RX/TX rates. */
    status_network_label = gtk_label_new("RX —  TX —");
    rr_gtk_status_watch(status_network_label,"gtk.status.network",LOG_BLITZKREIG);
    gtk_widget_set_tooltip_text(
@@ -4352,7 +4344,7 @@ bool chat_init(void) {
    gtk_widget_set_halign(status_network_label, GTK_ALIGN_START);
    gtk_box_pack_start(GTK_BOX(network_row), status_network_label, FALSE, FALSE, 0);
    gtk_widget_set_halign(status_network_label, GTK_ALIGN_END);
-   /* Keep the counters visible: shorten the server name and the optional room title first, never chop off the TX rate at the right edge. */
+   /* Keep the counters visible even when network rate text grows. */
    /* This label lives on an overlay; its natural width must not enlarge the overlay beyond the visible window. Keep the rightmost TX figures readable when RTP
     * adds parenthesized rate figures. */
    gtk_label_set_ellipsize(GTK_LABEL(status_network_label), PANGO_ELLIPSIZE_START);
