@@ -879,10 +879,10 @@ static char ui_sounds_tx_route = 'M';
 G_LOCK_DEFINE_STATIC(ui_sounds_hq_src);
 static rr_pcm_resampler_t *ui_sounds_hq_src;
 static char recording_playback_hq_route = 'S';
-#define RECORDING_PLAYBACK_ID "recording.playback"
-#define RECORDING_PLAYBACK_HQ "recording.playback.hq"
-#define RECORDING_PLAYBACK_L "recording.playback.L"
-#define RECORDING_PLAYBACK_R "recording.playback.R"
+#define RECORDING_PLAYBACK_ID "local.playback"
+#define RECORDING_PLAYBACK_HQ "local.playback.hq"
+#define RECORDING_PLAYBACK_L "local.playback.L"
+#define RECORDING_PLAYBACK_R "local.playback.R"
 static GMutex rx_sink_lock;
 static int rx_sink_fd = -1;
 static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_channel = 1;
@@ -2042,7 +2042,7 @@ static void recording_playback_pcm(const int16_t *pcm, size_t frames) {
       mono[i] = (int16_t)(((int32_t)left[i] + (int32_t)right[i]) / 2);
    }
 
-   /* The graph exposes one recording.playback source with two output
+   /* The graph exposes one local.playback source with two output
     * channels. Feed both explicit ear taps and its canonical mono modem
     * source; no decoded sample is gated by output mute or gain. */
    /* The historic mono fold-down remains an explicit modem input until

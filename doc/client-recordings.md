@@ -95,7 +95,7 @@ source/VFO selector makes it fully opaque. While idle, these drop to
 ## Audio Graph — permanent recording playback source
 
 The client Audio Graph always contains a **Recording Playback** stereo
-source (`recording.playback`), even while no file is playing. Its two
+source (`local.playback`), even while no file is playing. Its two
 underlying PCM hub streams are retained and routed independently to the left
 and right speakers. Drag/click its L/R wires to select the playback
 destinations; those routes are remembered in the client settings database.
@@ -121,13 +121,13 @@ The client decoder converts playback to 16 kHz stereo. The **Recording
 Playback** source feeds local modems from its original decoded PCM, not its
 speaker mixer, listening gain or selected output route:
 
-- `recording.playback`: half-sum of left and right channels (mono decoder input)
-- `recording.playback.L`: original decoded left channel
-- `recording.playback.R`: original decoded right channel
+- `local.playback`: half-sum of left and right channels (mono decoder input)
+- `local.playback.L`: original decoded left channel
+- `local.playback.R`: original decoded right channel
 
 The selectable modem sources exist even when the player is stopped, so
 first add an SSTV or WEFAX modem in Routing and select the source above,
-then start the recording. Set the source to `recording.playback.L` or `.R`
+then start the recording. Set the source to `local.playback.L` or `.R`
 if the two recording channels are out of phase or one is silent. **Muting
 the playback speakers must not mute the decoder.**
 
@@ -144,7 +144,7 @@ recordings under `/usr/share/rustyrig/testdata/recordings/`:
   (16 kHz mono); select the `multimon / DTMF` decoder block.
 - `rtty-45-baudot-cq.wav`: RTTY 45.45 baud / 170 Hz ITA2 CQ and test
   exchange with FIGS/LTRS shifts (16 kHz mono). Select `RTTY / 45`
-  with 2125 Hz mark and route `recording.playback` to `modemN.rx`.
+  with 2125 Hz mark and route `local.playback` to `modemN.rx`.
 - `rtty-45-baudot-cq-detuned+55hz.wav`: the same synthetic RTTY
   message with its AFSK tones 55 Hz above nominal. Select **RTTY / 45A**
   (acquire), leave the configured mark at 2125 Hz, and compare decoding
@@ -153,13 +153,13 @@ recordings under `/usr/share/rustyrig/testdata/recordings/`:
 
 - `feldhell-cq-test.wav`: FeldHell 122.5-baud OOK at 980 Hz, containing
   an original bitmap-font CQ TEST facsimile message. Select **hell**
-  with 980 Hz center and route `recording.playback` to `modemN.rx`;
+  with 980 Hz center and route `local.playback` to `modemN.rx`;
   the text appears as raster columns in the GTK decoder tab, **not OCR**.
 
 - `mfsk16-cq-test-599.wav`: interoperable MFSK16 CQ TEST 599 text
   encoded with Gray-mapped 16 tones, NASA K7 FEC, depth-10 interleaving,
   and standard MFSK Varicode. Select **MFSK16 / Normal RX**,
-  1500 Hz center, and route `recording.playback` to the modem input.
+  1500 Hz center, and route `local.playback` to the modem input.
   The initial receiver expects symbol alignment and accurate tuning.
 
 - `mfsk32-cq-test-599.wav`: 31.25-baud 16-tone MFSK32 using the
@@ -183,7 +183,7 @@ recordings under `/usr/share/rustyrig/testdata/recordings/`:
   170 Hz shift with a complete independent CCIR 476
   `ZCZC AB01 … NNNN` bulletin and repeated FEC characters.
   Select **NAVTEX / SITOR-B RX**, 1615 Hz mark, and route
-  `recording.playback` to the modem RX input.
+  `local.playback` to the modem RX input.
 
 - `cw20-cq-test.wav`: original Morse 20 WPM CQ TEST text using a
   700 Hz audio tone. Select **CW / 20 WPM RX**.
@@ -235,7 +235,7 @@ work normally.
 
 Route Recording Playback AUDIO OUT to the desired modem AUDIO IN, start the
 modem first, then play the corresponding fixture. The codec input is
-`recording.playback` (mono) or its individual `.L` and `.R` taps.
+`local.playback` (mono) or its individual `.L` and `.R` taps.
 WEFAX's line decoder uses configured IOC/LPM and does not require the
 broadcast synchronization preamble for this synthetic fixture. SSTV includes
 a full VIS leader and is intended to exercise automatic mode detection.

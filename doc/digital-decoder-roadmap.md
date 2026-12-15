@@ -12,7 +12,7 @@ See also [modem workers](../modems/README.md), [DSP worker contract](dsp-workers
 
 ## Policy and goals
 
-- Make remote public SDRs, cluster slices, local SDRs, physical rigs and recording.playback equally useful for **receive** exploration; neither a local rrserver nor a physical radio is required.
+- Make remote public SDRs, cluster slices, local SDRs, physical rigs and local.playback equally useful for **receive** exploration; neither a local rrserver nor a physical radio is required.
 - **Never support TX for proprietary modes**, including VARA or any other proprietary waveform/transport. Proprietary RX compatibility can only be evaluated later for legal, technical, and licensing feasibility. Do not add TX controls/PTT connections for such decoders.
 - **Enforced in client core:** modem TX selection is default-deny; currently only `psk` and `olivia` are approved engine names. Every new open TX implementation needs explicit code review and an allowlist change.
 - For open modes, TX remains an independently gated capability requiring genuine compatible hardware, explicit permissions, authorized rig/VFO/PTT connections, and RF testing. Never equate “upstream has an encoder” with “RustyRig TX ready”.
@@ -133,7 +133,7 @@ future shared tee after native capture would improve hardware efficiency.
 ### Acceptance tests
 
 1. A deterministic signed 16-bit audio fixture for each enabled demod, plus negative/noise-only fixture; validate decoded payload and rate of false positives.
-2. End-to-end recording.playback → patchbay → multimon → events → terminal/script. Store freely redistributable **generated** fixtures in `rustyrig-testdata`, reachable via recording window Home and browser.
+2. End-to-end local.playback → patchbay → multimon → events → terminal/script. Store freely redistributable **generated** fixtures in `rustyrig-testdata`, reachable via recording window Home and browser.
 3. 16 kHz → native supported rate conversion with calibrated tone/frequency tests and bounded latency; record drift/discontinuity behavior.
 4. Parallel demods on one tap; dynamically add/remove a demod while keeping the source and other demods running or restarting deterministically.
 5. Simultaneous standalone client and rrserver routing; no duplicated hardware ownership; server can publish permission-controlled metadata.

@@ -1332,7 +1332,7 @@ static bool source_present(const char *source) {
    /* The recorder's playback inputs exist even when no file is playing.
     * Modems can be armed before playback begins, or while the RX speaker
     * output is muted, and will receive pre-fader 16 kHz PCM. */
-   if (!strcmp(source, "recording.playback") || !strcmp(source, "recording.playback.L") || !strcmp(source, "recording.playback.R")) {
+   if (!strcmp(source, "local.playback") || !strcmp(source, "local.playback.L") || !strcmp(source, "local.playback.R")) {
       return true;
    }
    if (audio_modem_capture_source_rate(source)) {
@@ -1858,7 +1858,7 @@ static void publish_snapshot(void) {
    /* Stable file playback sources must not be pushed out of a full
     * network receiver inventory: they exist even before Play is pressed. */
    snapshot->sources = 0;
-   const char *playback_sources[] = {"recording.playback", "recording.playback.L", "recording.playback.R"};
+   const char *playback_sources[] = {"local.playback", "local.playback.L", "local.playback.R"};
    for (size_t i = 0; i < G_N_ELEMENTS(playback_sources); i++) {
       g_strlcpy(snapshot->source_id[snapshot->sources++], playback_sources[i], sizeof(snapshot->source_id[0]));
    }

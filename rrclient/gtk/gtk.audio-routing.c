@@ -5059,7 +5059,7 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
    if (g_str_has_prefix(n->id, "local.sdr."))
       return TRUE;
    if (!n->read_only &&
-       (g_str_has_prefix(n->id, "osc.") || g_str_has_prefix(n->id, "soundboard.") || !strcmp(n->id, "recording.playback")))
+       (g_str_has_prefix(n->id, "osc.") || g_str_has_prefix(n->id, "soundboard.") || !strcmp(n->id, "local.playback")))
       return TRUE;
    /* A remote receiver's read_only flag protects its controls, not its
     * outbound PCM port. Accept every actual 16 kHz mono decoder stream,
@@ -5071,7 +5071,7 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
 }
 /* Capture PCM is resampled to 16 kHz mono before delivery to audio.c. */
 static gboolean routing_lv2_source(const rr_ag_view_node_t *n) {
-   return (strcmp(n->id, "recording.playback") && routing_modem_source(n)) ||
+   return (strcmp(n->id, "local.playback") && routing_modem_source(n)) ||
           (n->type == RR_AG_SOURCE && !strcmp(n->id, "local.dsp0.mic.lq"));
 }
 
@@ -5124,7 +5124,7 @@ static void routing_modem_connect(unsigned slot, const char *source, unsigned pi
       return;
    }
    rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_ROUTE, .slot = slot};
-   if (!strcmp(actual, "recording.playback")) {
+   if (!strcmp(actual, "local.playback")) {
       g_snprintf(req.source, sizeof(req.source), "%s.%c", actual, pin ? 'R' : 'L');
    } else if (g_str_has_prefix(actual, "osc.")) {
       g_snprintf(req.source, sizeof(req.source), "%s.%c", actual, pin ? 'Q' : 'I');
@@ -9557,7 +9557,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
 
-         if (node->type != RR_AG_SOURCE || node->read_only || (node->rate_hz && node->rate_hz != 16000) || !strcmp(node->id, "recording.playback")) {
+         if (node->type != RR_AG_SOURCE || node->read_only || (node->rate_hz && node->rate_hz != 16000) || !strcmp(node->id, "local.playback")) {
             continue;
          }
          gchar *label = node->rig[0] ? g_strdup_printf("%.58s (%s)", node->rig, node->id) : g_strdup(node->id);
