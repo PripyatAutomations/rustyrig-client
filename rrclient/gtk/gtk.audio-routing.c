@@ -151,7 +151,15 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       g_snprintf(routing_plugin_labels[index][slot],
                  sizeof(routing_plugin_labels[index][slot]), "P%u", port->socket_id);
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
-         .name = port->label[0] ? port->label : routing_plugin_labels[index][slot],
+         .name = port->signal_type == RR_SIGNAL_PCM &&
+                 (!port->label[0] || !g_ascii_strcasecmp(port->label, "AUDIO") ||
+                  !g_ascii_strcasecmp(port->label, "AUDIO OUT") ||
+                  !g_ascii_strcasecmp(port->label, "AUDIO IN")) ?
+                    (node->channels == 2 ?
+                        (port->output ? (row ? "R OUT" : "L OUT") :
+                                        (row ? "R IN" : "L IN")) :
+                        (port->output ? "MONO OUT" : "MONO IN")) :
+                 (port->label[0] ? port->label : routing_plugin_labels[index][slot]),
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
          .socket_id = port->socket_id,
@@ -188,7 +196,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
       for (guint ch = 0; ch < channels && *count < ROUTING_PLUGIN_PORTS_PER_NODE; ch++) {
          const guint slot = (*count)++;
          routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
-            .name = channels == 1 ? "AUDIO OUT" : ch ? "R OUT" : "L OUT",
+            .name = channels == 1 ? "MONO OUT" : ch ? "R OUT" : "L OUT",
             .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
             .output = TRUE,
             .x = RR_GTK_GRAPH_NODE_W,
@@ -1533,8 +1541,24 @@ static gboolean group_dragging;
 static double graph_pan_x, graph_pan_y;
 static gboolean routing_keyboard_move_mode;
 
-static GtkWidget *routing_zoom_slider;
+static GtkWidget *routing_zoom_slider, *routing_connection_status;
 static gboolean routing_zoom_sync;
+/* Connection diagnostics belong in both the log and the routing footer.
+ * Include the actual endpoint and constraint rather than silently dropping. */
+static void routing_connection_refused(const char *source, const char *target,
+                                       const char *reason) {
+   char message[384];
+   g_snprintf(message, sizeof(message),
+              "Connection refused: %.85s -> %.85s: %.175s",
+              source ? source : "(unknown)", target ? target : "(no pin)",
+              reason ? reason : "no compatible executable route");
+   Log(LOG_WARN, "gtk.routing", "%s", message);
+   if (GTK_IS_LABEL(routing_connection_status)) {
+      gtk_label_set_text(GTK_LABEL(routing_connection_status), message);
+      gtk_widget_set_tooltip_text(routing_connection_status, message);
+   }
+}
+
 /* Each page is its own visual workspace. Persist viewport independently
  * of the shared DSP/logic graph and never inherit another page's pan. */
 static void routing_page_view_save(uint32_t page) {
@@ -17920,6 +17944,33 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
 
    if (graph_drag_moved && hit && source_index >= 0) {
       routing_graph_commit_connected_target(source_index);
+      if (GTK_IS_LABEL(routing_connection_status))
+         gtk_label_set_text(GTK_LABEL(routing_connection_status),
+                            "Connection request sent; awaiting graph confirmation");
+   } else if (graph_drag_moved && graph_snapshot) {
+      const gint origin = graph_drag_mixer ? -graph_drag_source - 1 : graph_drag_source;
+      const rr_ag_view_node_t *src = origin >= 0 && (guint)origin < graph_snapshot->node_count
+                                    ? &graph_snapshot->nodes[origin] : NULL;
+      gint target_index = -1, pin = -1;
+      gboolean target_is_input = FALSE;
+      const rr_ag_view_node_t *target = NULL;
+      if (graph_pointer(event->x, event->y, &gx, &gy) &&
+          graph_port_at(gx, gy, &target_index, &pin, &target_is_input)) {
+         gint peer = target_index < 0 ? -target_index - 1 : target_index;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count)
+            target = &graph_snapshot->nodes[peer];
+      }
+      const char *reason = !target ? "No socket within pin snap tolerance" :
+          target == src ? "Cannot connect a block to itself" :
+          target_is_input == graph_drag_mixer ? "Connection requires one OUT and one IN" :
+          src && !strcmp(src->id, "local.src.dsp0.hq") &&
+          target->rate_hz == 16000 ?
+             "HQ microphone runs at 44.1/48 kHz; insert a visible rate converter before a 16 kHz destination" :
+          src && src->read_only && !rr_audio_graph_pcm_output(src) ?
+             "Source has no registered, executable PCM output" :
+          "Unsupported endpoint pair, signal type, sample rate, or missing graph routing handler";
+      routing_connection_refused(src ? src->id : NULL,
+                                 target ? target->id : NULL, reason);
    }
    /* Plain taps do not connect/disconnect. Double-click is reserved for removal. */
    graph_drag_source = graph_drag_channel = -1;
@@ -19070,6 +19121,12 @@ void gtk_audio_graph_present(void) {
           G_CALLBACK(routing_zoom_slider_changed), NULL);
        routing_zoom_slider = zoom.slider;
        GtkWidget *zoom_footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+       routing_connection_status = gtk_label_new("Routing ready");
+       gtk_label_set_xalign(GTK_LABEL(routing_connection_status), 0.);
+       gtk_label_set_ellipsize(GTK_LABEL(routing_connection_status), PANGO_ELLIPSIZE_END);
+       gtk_widget_set_hexpand(routing_connection_status, TRUE);
+       gtk_box_pack_start(GTK_BOX(zoom_footer), routing_connection_status,
+                          TRUE, TRUE, 4);
        gtk_box_pack_end(GTK_BOX(zoom_footer),
                         rr_gtk_routing_focus_zoom_button(routing_page),
                         FALSE, FALSE, 0);
@@ -19548,6 +19605,7 @@ void gtk_audio_routing_shutdown(void) {
    onair_active = FALSE;
    routing_page_view_save(rr_logic_canvas_get_page());
    routing_zoom_slider = NULL;
+   routing_connection_status = NULL;
 
    if (routing_modem_result_token) {
       event_off_token(routing_modem_result_token);
