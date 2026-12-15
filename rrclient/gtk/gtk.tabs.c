@@ -606,7 +606,7 @@ static void tabs_viewport_allocate(GtkWidget *container, GdkRectangle *allocatio
    /* The bottom strip must never consume the workspace because a
     * FlowBox reports an enormous natural height during reflow. Show up to
     * three tab rows; further rows remain scrollable in the strip. */
-   gint ceiling = MIN(96, MAX(32, allocation->height - 160));
+   gint ceiling = 96;
    gint wanted = CLAMP(natural, 32, ceiling);
 
    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(viewport), "rr-tab-viewport-height")) != wanted) {
@@ -779,11 +779,12 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_widget_set_size_request(flow, 1, -1);
    g_object_set_data(G_OBJECT(tab_scroll), "rr-tab-flow", flow);
    g_object_set_data(G_OBJECT(notebook), "rr-tab-flow", flow);
-   /* The vertical workspace supplies the available height; subtract the
-    * fixed clock column when measuring horizontal tab wrapping. */
-   g_object_set_data(G_OBJECT(tab_scroll), "rr-tab-reserved-width",
-                     GINT_TO_POINTER(position == GTK_POS_BOTTOM ? 140 : 0));
-   g_signal_connect(box, "size-allocate", G_CALLBACK(tabs_viewport_allocate), tab_scroll);
+   /* The final parent of each strip supplies its *own* width for wrapping,
+    * never the notebook page or workspace height. */
+   g_object_set_data(G_OBJECT(tab_scroll), "rr-tab-reserved-width", GINT_TO_POINTER(0));
+   if (position == GTK_POS_TOP)
+      g_signal_connect(tab_scroll, "size-allocate",
+                       G_CALLBACK(tabs_viewport_allocate), tab_scroll);
    gtk_flow_box_set_sort_func(GTK_FLOW_BOX(flow), tabs_compare, notebook, NULL);
    gtk_drag_dest_set(flow, GTK_DEST_DEFAULT_ALL, &tab_target, 1, GDK_ACTION_MOVE);
    g_signal_connect_object(flow, "drag-data-received", G_CALLBACK(tab_drag_received), notebook, 0);
@@ -857,13 +858,14 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    }
    if (position == GTK_POS_BOTTOM) {
       gtk_box_pack_start(GTK_BOX(bottom_bar), tab_scroll, TRUE, TRUE, 0);
-      gtk_box_pack_end(GTK_BOX(bottom_bar), clock_cell, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(box), bottom_bar, FALSE, FALSE, 0);
-   } else {
-      /* The clock stays in the bottom status area even if a user elects
-       * to show navigation tabs at the top. */
-      gtk_box_pack_end(GTK_BOX(box), clock_cell, FALSE, FALSE, 0);
+      g_signal_connect(bottom_bar, "size-allocate",
+                       G_CALLBACK(tabs_viewport_allocate), tab_scroll);
    }
+   gtk_box_pack_end(GTK_BOX(bottom_bar), clock_cell, FALSE, FALSE, 0);
+   /* The bottom status bar is a sibling of the dock workspace, not part of
+    * the dockable notebook. The main window packs it below the workspace. */
+   gtk_widget_set_vexpand(bottom_bar, FALSE);
+   g_object_set_data(G_OBJECT(notebook), "rr-bottom-tab-bar", bottom_bar);
    g_signal_connect_object(notebook, "page-added", G_CALLBACK(tabs_rebuild), flow, 0);
    g_signal_connect_object(notebook, "page-removed", G_CALLBACK(tabs_rebuild), flow, 0);
    g_signal_connect_object(notebook, "page-reordered", G_CALLBACK(tabs_reordered), flow, 0);
