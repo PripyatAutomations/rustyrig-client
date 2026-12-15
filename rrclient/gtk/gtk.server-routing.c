@@ -998,9 +998,9 @@ typedef struct {
 } server_block_spec_t;
 G_STATIC_ASSERT(SB_COUNT == RR_AUDIO_ROUTE_RIG_BLOCKS);
 static const server_block_spec_t server_specs[SB_COUNT] = {{"rig", "Rig controls", 40., 300., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"device.rx.hq", "Sound card capture (RX)", 40., 40., RR_GTK_GRAPH_IO_SOURCE},
+                                                           {"mic.rx.hq", "Sound card capture (RX)", 40., 40., RR_GTK_GRAPH_IO_SOURCE},
                                                            {"mix.rx.hq", "RX HQ mixer", 390., 40., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"src.rx", "RX HQ → 16k SRC", 740., 40., RR_GTK_GRAPH_IO_BOTH},
+                                                           {"resample.rx.16", "RX HQ → 16k SRC", 740., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"mix.rx.16", "RX 16k mixer", 1090., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"gain.codec", "Network RX gain", 1440., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"transport.rx", "Network RX", 1790., 40., RR_GTK_GRAPH_IO_SINK},
@@ -1008,9 +1008,9 @@ static const server_block_spec_t server_specs[SB_COUNT] = {{"rig", "Rig controls
                                                            {"modem.audio", "Modem audio", 1790., 290., RR_GTK_GRAPH_IO_BOTH},
                                                            {"transport.tx", "Network TX", 40., 560., RR_GTK_GRAPH_IO_SOURCE},
                                                            {"mix.tx.16", "TX 16k mixer", 390., 560., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"src.tx", "TX 16k → HQ SRC", 740., 560., RR_GTK_GRAPH_IO_BOTH},
+                                                           {"resample.tx.hq", "TX 16k → HQ SRC", 740., 560., RR_GTK_GRAPH_IO_BOTH},
                                                            {"mix.tx.hq", "TX HQ mixer", 1090., 560., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"device.tx.hq", "Sound card playback (TX)", 1440., 560., RR_GTK_GRAPH_IO_SINK}};
+                                                           {"speaker.tx.hq", "Sound card playback (TX)", 1440., 560., RR_GTK_GRAPH_IO_SINK}};
 typedef struct {
    rr_gtk_graph_node_t *nodes;
    rr_gtk_graph_port_t *ports;
