@@ -258,7 +258,10 @@ static void dock_edge_refresh(RRChatDocks *d, guint edge) {
    if (!d || edge >= RR_DOCK_COUNT) {
       return;
    }
-   gboolean occupied = d->sections[edge]->len > 1;
+   /* A split dock may contain multiple empty sections restored from
+    * disk. Section count is not occupancy: only an actually visible
+    * docked panel may reserve workspace height/width. */
+   gboolean occupied = FALSE;
    for (guint i = 0; !occupied && i < d->sections[edge]->len; i++) {
       GtkWidget *slot = g_ptr_array_index(d->sections[edge], i);
       GList *children = gtk_container_get_children(GTK_CONTAINER(slot));
