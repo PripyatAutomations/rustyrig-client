@@ -2519,21 +2519,13 @@ static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer 
    return handled;
 }
 
-typedef struct {
-   const char *id,*label,*keys;
-   guint keyval,modifiers;
-} routing_hotkey_t;
-static routing_hotkey_t routing_hotkeys[]={
-   {"routing.select_all","Routing: Select all","_^A",GDK_KEY_a,GDK_CONTROL_MASK|GDK_SHIFT_MASK},
-   {"routing.cancel","Routing: Cancel selection","Escape",GDK_KEY_Escape,0},
-   {"routing.undo","Routing: Undo","^Z",GDK_KEY_z,GDK_CONTROL_MASK},
-   {"routing.redo","Routing: Redo","_^Z;^Y;_^Y",GDK_KEY_z,GDK_CONTROL_MASK|GDK_SHIFT_MASK},
-   {"routing.delete","Routing: Delete selection","Delete;BackSpace",GDK_KEY_Delete,0}
+static rrui_gtk_patch_hotkey_t routing_hotkeys[] = {
+   RRUI_GTK_PATCH_DEFAULT_HOTKEYS("routing", "Routing")
 };
 static bool routing_hotkey_handler(const char *id,void *input,void *data) {
    (void)id; (void)input;
    if (!graph_canvas || !gtk_widget_has_focus(graph_canvas)) return false;
-   const routing_hotkey_t *binding=data;
+   const rrui_gtk_patch_hotkey_t *binding=data;
    GdkEventKey action={.type=GDK_KEY_PRESS,.keyval=binding->keyval,.state=binding->modifiers};
    return routing_marks_key_action(graph_canvas,&action,NULL);
 }
