@@ -18313,6 +18313,7 @@ static void graph_profile_apply(const char *id, char route, void *unused) {
 typedef struct {
    gchar *id;
    double x, y;
+   guint page;
 } rr_local_layout_entry_t;
 static void routing_layout_entry_free(gpointer entry) {
    rr_local_layout_entry_t *p = entry;
@@ -18321,7 +18322,7 @@ static void routing_layout_entry_free(gpointer entry) {
       g_free(p);
    }
 }
-static gboolean routing_layout_import(const gchar *snapshot, guint *applied) {
+static gboolean routing_layout_import(const gchar *snapshot, GHashTable *selected_pages, guint *applied) {
    if (applied) {
       *applied = 0;
    }
@@ -18366,7 +18367,12 @@ static gboolean routing_layout_import(const gchar *snapshot, guint *applied) {
       if (!error) {
          entry->y = g_key_file_get_double(file, groups[i], "y", &error);
       }
-      if (error || !entry->id || !*entry->id || !isfinite(entry->x) || !isfinite(entry->y) || entry->x < 0. || entry->y < 0. || entry->x > 100000. ||
+      if (!error && g_key_file_has_key(file, groups[i], "page", NULL)) {
+         gint page = g_key_file_get_integer(file, groups[i], "page", &error);
+         if (!error && page > 0) entry->page = (guint)page;
+         else valid = FALSE;
+      }
+      if (!valid || error || !entry->id || !*entry->id || !isfinite(entry->x) || !isfinite(entry->y) || entry->x < 0. || entry->y < 0. || entry->x > 100000. ||
           entry->y > 100000.) {
          valid = FALSE;
          routing_layout_entry_free(entry);
@@ -18380,6 +18386,9 @@ static gboolean routing_layout_import(const gchar *snapshot, guint *applied) {
    if (valid) {
       for (guint i = 0; i < pending->len; i++) {
          rr_local_layout_entry_t *entry = g_ptr_array_index(pending, i);
+         guint page = entry->page ? entry->page : routing_block_page(entry->id);
+         if (selected_pages && !g_hash_table_contains(selected_pages, GUINT_TO_POINTER(page)))
+            continue;
          for (guint j = 0; j < graph_snapshot->node_count; j++) {
             const rr_ag_view_node_t *node = &graph_snapshot->nodes[j];
             if (strcmp(node->id, entry->id)) {
@@ -18391,6 +18400,7 @@ static gboolean routing_layout_import(const gchar *snapshot, guint *applied) {
                pos->y = entry->y;
                pos->pinned = TRUE;
                routing_position_save(node->id, pos);
+               if (entry->page) routing_block_assign_page(node->id, page);
                if (applied) {
                   ++*applied;
                }
@@ -18411,11 +18421,23 @@ static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    if (!graph_snapshot) return;
    GString *wires = g_string_new("# RustyRig Routing snapshot (read-only, not live executor verification)\n");
+   const guint current_page = rr_logic_canvas_get_page();
+   gboolean *connected = g_new0(gboolean, graph_snapshot->node_count);
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->src < graph_snapshot->node_count && wire->dst < graph_snapshot->node_count)
+         connected[wire->src] = connected[wire->dst] = TRUE;
+   }
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
+      if (wire->src < graph_snapshot->node_count && wire->dst < graph_snapshot->node_count)
+         connected[wire->src] = connected[wire->dst] = TRUE;
+   }
    /* Show the real conversion nodes so 16k/HQ rate boundaries are visible
     * even when their UI labels would otherwise both just read AUDIO. */
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (node->resampling)
+      if (node->resampling && routing_block_page(node->id) == current_page)
          g_string_append_printf(wires, "# SRC %s: %u -> %u Hz%s\n",
             node->id, node->rate_hz, node->downstream_rate_hz,
             node->health == RR_AG_HEALTHY ? "" : " (not healthy)");
@@ -18426,6 +18448,7 @@ static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
          continue;
       const char *from = graph_snapshot->nodes[link->src].id;
       const char *to = graph_snapshot->nodes[link->dst].id;
+      if (routing_block_page(from) != current_page && routing_block_page(to) != current_page) continue;
       if (link->kind == RR_AG_NORMAL) {
          for (unsigned channel = 0; channel < 2; channel++) {
             const unsigned dst_bit = 1u << channel;
@@ -18449,11 +18472,24 @@ static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
       const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
       if (wire->src >= graph_snapshot->node_count ||
           wire->dst >= graph_snapshot->node_count) continue;
+      if (routing_block_page(graph_snapshot->nodes[wire->src].id) != current_page &&
+          routing_block_page(graph_snapshot->nodes[wire->dst].id) != current_page) continue;
       g_string_append_printf(wires, "%s/output.socket%u > %s/input.socket%u  # type=%u wire=%" G_GUINT64_FORMAT "\n",
          graph_snapshot->nodes[wire->src].id, wire->source_socket,
          graph_snapshot->nodes[wire->dst].id, wire->destination_socket,
          wire->signal_type, wire->wire_id);
    }
+   g_string_append_printf(wires, "\n# Unconnected blocks on page %u\n", current_page);
+   guint count = 0;
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (node->id[0] && routing_block_page(node->id) == current_page && !connected[i]) {
+         g_string_append_printf(wires, "# %s\n", node->id);
+         count++;
+      }
+   }
+   if (!count) g_string_append(wires, "# (none)\n");
+   g_free(connected);
    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
    if (clipboard) gtk_clipboard_set_text(clipboard, wires->str, -1);
    g_string_free(wires, TRUE);
