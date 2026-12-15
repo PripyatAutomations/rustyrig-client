@@ -5305,8 +5305,11 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       }
       return;
    }
-   GtkWidget *dialog = gtk_dialog_new_with_buttons(existing ? "Configure rig backend" : "Add server rig backend", NULL, GTK_DIALOG_MODAL, "_Cancel",
-                                                   GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(existing ? "Rig Backend Properties" : "Add server rig backend", NULL, GTK_DIALOG_MODAL, "_Cancel",
+                                                   GTK_RESPONSE_CANCEL, "_Test Connection", GTK_RESPONSE_APPLY, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+   gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY, existing != NULL);
+   gtk_widget_set_tooltip_text(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY),
+      "Probe the currently saved backend endpoint without changing PTT or unsaved properties.");
    GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *notice = gtk_label_new(existing ? "This server reloads only the selected rig's backend worker, type, and VFOs. "
                                           "Existing audio connections and other rigs keep running; TX stays disabled until the replacement is ready."
@@ -5432,7 +5435,18 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    g_object_set_data_full(G_OBJECT(form.type), "rr-previous-backend", g_strdup(current), g_free);
    gtk_widget_show_all(dialog);
    backend_form_type_changed(GTK_COMBO_BOX(form.type), &form);
-   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   for (;;) {
+      gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+      if (response == GTK_RESPONSE_APPLY) {
+         if (existing && routing_admin_command_event(audio_status, audio_profile,
+                       "rig-backend-probe", existing->alias, NULL, NULL))
+            gtk_label_set_text(GTK_LABEL(notice),
+                 "CAT probe queued on server worker; saved endpoint only. Watch the rig's connection label.");
+         else
+            gtk_label_set_text(GTK_LABEL(notice), "CAT test could not be requested.");
+         continue;
+      }
+      if (response != GTK_RESPONSE_ACCEPT) break;
       const char *kind = gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.type));
       const char *rig_alias = gtk_entry_get_text(GTK_ENTRY(alias));
       const char *device = gtk_entry_get_text(GTK_ENTRY(form.device));
@@ -10617,6 +10631,14 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       }
       if (!g_strcmp0(action, "status-rig") || !g_strcmp0(action, "status-tone"))
          return audio_status_runtime_result(action, row, profile);
+      if (!g_strcmp0(action, "backend-probe") && row && !g_strcmp0(profile, audio_profile)) {
+         gchar *msg = g_strdup_printf("CAT probe %s for %s; current state: %s. Watch live connection status.",
+            dict_get_bool(row, "queued", FALSE) ? "queued" : "rejected",
+            dict_get(row, "alias", "rig"), dict_get(row, "state", "unknown"));
+         audio_status_set(msg);
+         g_free(msg);
+         return TRUE;
+      }
       if (!g_strcmp0(action, "snapshot")) {
          return audio_result(row, profile);
       }
