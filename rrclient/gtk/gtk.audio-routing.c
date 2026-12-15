@@ -18480,16 +18480,97 @@ static void routing_copy_wiring_clicked(GtkButton *button, gpointer unused) {
    if (clipboard) gtk_clipboard_set_text(clipboard, wires->str, -1);
    g_string_free(wires, TRUE);
 }
+/* Human-readable declarative layout. This importer deliberately does not
+ * execute RustyScript: it validates exact node calls and applies positions
+ * only to existing graph nodes. Audio cables are exported for inspection,
+ * never silently replayed when loading an arrangement. */
+static gchar *routing_layout_readable_export(void) {
+   if (!graph_snapshot) return NULL;
+   GString *out = g_string_new("// RustyRig client patchbay layout v2\n"
+       "// Stable IDs are authoritative; labels are display-only.\n"
+       "// Positions only: importing this file does not change live wiring.\n");
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      routing_position_t *pos = n->id[0] ? routing_position(n->id) : NULL;
+      if (!pos || !isfinite(pos->x) || !isfinite(pos->y)) continue;
+      /* IDs are internal, but validate them before embedding in syntax. */
+      gboolean safe = TRUE;
+      for (const char *q=n->id; *q; q++)
+         if (!g_ascii_isalnum(*q) && !strchr("._:-", *q)) { safe=FALSE; break; }
+      if (!safe) continue;
+      gchar x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
+      g_ascii_dtostr(x, sizeof(x), pos->x);
+      g_ascii_dtostr(y, sizeof(y), pos->y);
+      g_string_append_printf(out, "patchbay.node(\"%s\", %s, %s);\n", n->id, x, y);
+   }
+   g_string_append(out, "\n// Current observed connections (reference only; not replayed by layout import):\n");
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->src >= graph_snapshot->node_count || wire->dst >= graph_snapshot->node_count) continue;
+      g_string_append_printf(out, "// %s -> %s ; kind=%u src_channels=%u dst_channels=%u\n",
+          graph_snapshot->nodes[wire->src].id, graph_snapshot->nodes[wire->dst].id,
+          (unsigned)wire->kind, wire->src_channels, wire->dst_channels);
+   }
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
+      if (wire->src >= graph_snapshot->node_count || wire->dst >= graph_snapshot->node_count) continue;
+      g_string_append_printf(out, "// %s/socket%u -> %s/socket%u ; signal=%u\n",
+          graph_snapshot->nodes[wire->src].id, wire->source_socket,
+          graph_snapshot->nodes[wire->dst].id, wire->destination_socket, wire->signal_type);
+   }
+   return g_string_free(out, FALSE);
+}
+static gchar *routing_layout_readable_parse(const char *source) {
+   const char *header = "// RustyRig client patchbay layout v2\n";
+   if (!source || !g_str_has_prefix(source, header) || strlen(source) > 131072)
+      return NULL;
+   GKeyFile *file = g_key_file_new();
+   g_key_file_set_integer(file, "patchbay", "version", 1);
+   guint count = 0;
+   gchar **lines = g_strsplit(source, "\n", -1);
+   gboolean valid = TRUE;
+   for (guint i=0; lines[i] && valid; i++) {
+      char *line = g_strstrip(lines[i]);
+      if (!*line || g_str_has_prefix(line, "//")) continue;
+      if (!g_str_has_prefix(line, "patchbay.node(\"")) { valid=FALSE; break; }
+      const char *start = line + strlen("patchbay.node(\"");
+      const char *end = strchr(start, '"');
+      if (!end || end == start || end-start >= 128) { valid=FALSE; break; }
+      gchar *id = g_strndup(start, end-start);
+      for (const char *q=id; *q; q++)
+         if (!g_ascii_isalnum(*q) && !strchr("._:-", *q)) { valid=FALSE; break; }
+      const char *p = end+1;
+      if (!valid || *p++ != ',') { g_free(id); valid=FALSE; break; }
+      while (g_ascii_isspace(*p)) p++;
+      gchar *after=NULL;
+      double x=g_ascii_strtod(p,&after);
+      if (after == p || *after++ != ',') { g_free(id); valid=FALSE; break; }
+      while (g_ascii_isspace(*after)) after++;
+      gchar *end_y=NULL;
+      double y=g_ascii_strtod(after,&end_y);
+      if (end_y == after || strcmp(end_y, ");") ||
+          !isfinite(x) || !isfinite(y) || x<0 || y<0 || x>100000 || y>100000 ||
+          count >= RR_AUDIO_GRAPH_MAX_NODES) { g_free(id); valid=FALSE; break; }
+      gchar *group=g_strdup_printf("node.%u",count++);
+      g_key_file_set_string(file,group,"id",id);
+      g_key_file_set_double(file,group,"x",x);
+      g_key_file_set_double(file,group,"y",y);
+      g_free(group);
+      g_free(id);
+   }
+   g_strfreev(lines);
+   gchar *snapshot = valid ? g_key_file_to_data(file, NULL, NULL) : NULL;
+   g_key_file_unref(file);
+   return snapshot;
+}
 static void routing_layout_export_file(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
-   gchar *snapshot = routing_layout_snapshot();
-   gchar *source = rr_gtk_patchbay_script_export("client-audio-layout", snapshot);
+   gchar *source = routing_layout_readable_export();
    if (source) {
       (void)rr_gtk_patchbay_file_dialog(TRUE, "client-audio-layout", &source);
    }
    g_free(source);
-   g_free(snapshot);
 }
 static void routing_layout_import_file(GtkButton *button, gpointer unused) {
    (void)button;
@@ -18498,7 +18579,9 @@ static void routing_layout_import_file(GtkButton *button, gpointer unused) {
    if (!rr_gtk_patchbay_file_dialog(FALSE, "client-audio-layout", &source)) {
       return;
    }
-   gchar *snapshot = rr_gtk_patchbay_script_import("client-audio-layout", source);
+   gchar *snapshot = routing_layout_readable_parse(source);
+   if (!snapshot) /* Existing base64 layout files remain importable. */
+      snapshot = rr_gtk_patchbay_script_import("client-audio-layout", source);
    g_free(source);
    guint placed = 0;
    if (snapshot && routing_layout_import(snapshot, &placed)) {
