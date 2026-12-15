@@ -1948,8 +1948,8 @@ static gboolean poll_local(gpointer unused) {
                continue;
             }
             if (!strcmp(m.metadata_key, "connection.terminal")) {
-               char *notice = g_strdup_printf("%s: %s%s%s", b->stream, b->connection_error[0] ? b->connection_error : m.metadata_value,
-                                              b->connection_error[0] ? "" : "", "");
+               char *notice = g_strdup_printf("%s: %s", b->stream,
+                                              b->connection_error[0] ? b->connection_error : m.metadata_value);
                Log(LOG_WARN, "local.bridge", "%s", notice);
                bridge_terminal_failure(b,notice);
                bridge_stop(b);
