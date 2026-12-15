@@ -603,8 +603,10 @@ static void tabs_viewport_allocate(GtkWidget *container, GdkRectangle *allocatio
                          gtk_widget_get_margin_end(viewport) -
                          gtk_widget_get_margin_end(flow) - 12);
    gtk_widget_get_preferred_height_for_width(flow, wrap_width, &minimum, &natural);
-   /* Leave room for the notebook contents, even with many open tabs. Additional rows remain accessible via the viewport's scrollbar. */
-   gint ceiling = MAX(32, allocation->height - 160);
+   /* The bottom strip must never consume the workspace because a
+    * FlowBox reports an enormous natural height during reflow. Show up to
+    * three tab rows; further rows remain scrollable in the strip. */
+   gint ceiling = MIN(96, MAX(32, allocation->height - 160));
    gint wanted = CLAMP(natural, 32, ceiling);
 
    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(viewport), "rr-tab-viewport-height")) != wanted) {
