@@ -307,6 +307,8 @@ static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owne
 static char chat_mix_route = 'M';
 /* Explicit native microphone -> HQ mixer edge; M means disconnected.
  * The audio engine owns the actual route, so the graph never fakes PCM. */
+static void audio_extra_hq_name(const char *id, char *out, size_t size);
+static void audio_extra_resampler_name(const char *id, char *out, size_t size);
 static volatile gint primary_mic_hq_route = 'M';
 #define PRIMARY_MIC_HQ_ROUTE_KEY "audio.graph.local.dsp0.mic.hq.route"
 static volatile gint chat_mix_output_connected; /* Published graph edge, audio-thread safe */
@@ -3584,8 +3586,6 @@ static void audio_extra_mixer_disable(rr_client_extra_audio_t *ep) {
 }
 /* Canonical IDs for each secondary device: the 16k capture endpoint and
  * native-rate input have sibling IDs, never a .16.hq suffix. */
-static void audio_extra_hq_name(const char *id, char *out, size_t size);
-static void audio_extra_resampler_name(const char *id, char *out, size_t size);
 static void audio_extra_hq_name(const char *id, char *out, size_t size) {
    g_strlcpy(out, id, size);
    char *suffix = g_strrstr(out, ".16");
