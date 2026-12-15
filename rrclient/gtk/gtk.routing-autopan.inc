@@ -1,64 +1,7 @@
 /* Smooth patchbay edge navigation. One GTK main-loop timer owns all
  * movement; never spin on raw motion events or move an audio graph worker.
  * Values are local UI preferences and can be changed without reconnecting. */
-#define RR_PAN_PREFIX "ui.patchbay.panning."
-typedef struct {
-   gboolean enabled,hover,marquee;
-   guint edge_px,hover_delay_ms;
-   double speed_px_s,resistance;
-   double pointer_x,pointer_y,velocity_x,velocity_y;
-   guint modifiers;
-   gint64 entered_us,last_frame_us;
-   guint source;
-   gboolean inside;
-} routing_autopan_t;
-static routing_autopan_t routing_autopan={
-   .enabled=TRUE,.hover=FALSE,.marquee=TRUE,
-   .edge_px=64,.hover_delay_ms=500,
-   .speed_px_s=480.,.resistance=2.2
-};
-static void routing_autopan_save(const char *name,double value) {
-   char key[96],text[40];
-   g_snprintf(key,sizeof(key),RR_PAN_PREFIX "%s",name);
-   g_ascii_dtostr(text,sizeof(text),value);
-   rrclient_database_setting_set(key,text);
-}
-static void routing_autopan_load(void) {
-   static const char *const keys[]={
-      "enabled","hover","marquee","edge","speed","resistance","hover-delay"
-   };
-   double vals[]={1.,0.,1.,64.,480.,2.2,500.};
-   for(guint i=0;i<G_N_ELEMENTS(keys);i++) {
-      char key[96];g_snprintf(key,sizeof(key),RR_PAN_PREFIX "%s",keys[i]);
-      gchar *stored=rrclient_database_setting_get(key);
-      if(stored) {
-         char *end=NULL;
-         double v=g_ascii_strtod(stored,&end);
-         if(end!=stored && !*end && isfinite(v))vals[i]=v;
-      }
-      g_free(stored);
-   }
-   routing_autopan.enabled=vals[0]!=0.;
-   routing_autopan.hover=vals[1]!=0.;
-   routing_autopan.marquee=vals[2]!=0.;
-   routing_autopan.edge_px=(guint)CLAMP(vals[3],24.,180.);
-   routing_autopan.speed_px_s=CLAMP(vals[4],80.,1200.);
-   routing_autopan.resistance=CLAMP(vals[5],1.,5.);
-   routing_autopan.hover_delay_ms=(guint)CLAMP(vals[6],0.,2000.);
-   gchar *obstacle=rrclient_database_setting_get("ui.patchbay.panning.obstacle-mode");
-   group_obstacle_mode=!obstacle || !strcmp(obstacle,"hybrid")?2:
-      !strcmp(obstacle,"glide")?0:1;
-   g_free(obstacle);
-   char *pressure=rrclient_database_setting_get(
-      "ui.patchbay.panning.push-threshold");
-   if(pressure) {
-      char *end=NULL;
-      double amount=g_ascii_strtod(pressure,&end);
-      if(end!=pressure && !*end && isfinite(amount))
-         group_push_threshold=CLAMP(amount,8.,96.);
-   }
-   g_free(pressure);
-}
+#include "gtk.routing-autopan.prefs.h"
 static gboolean routing_autopan_dragging(void) {
    return group_dragging || graph_node_drag>=0 ||
       (graph_marquee_active && routing_autopan.marquee);
@@ -283,7 +226,7 @@ static void routing_block_movement_settings_ui(GtkWidget *parent) {
       G_CALLBACK(routing_push_threshold_changed),NULL);
 }
 static void routing_autopan_settings_ui(GtkWidget *parent) {
-   routing_autopan_load();
+   routing_autopan_load(&group_obstacle_mode, &group_push_threshold);
    routing_view_navigation_settings_ui(parent);
    routing_block_movement_settings_ui(parent);
 }
