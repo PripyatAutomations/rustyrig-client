@@ -299,7 +299,7 @@ static gpointer recorder_worker(gpointer unused) {
 }
 
 gboolean rr_recordings_start(rr_recording_format format, const rr_recording_tags *tags) {
-   return rr_recordings_start_source(format, tags, "rx.mix", 16000, 'S');
+   return rr_recordings_start_source(format, tags, "local.mix.rx.16", 16000, 'S');
 }
 gboolean rr_recordings_start_source(rr_recording_format format, const rr_recording_tags *tags, const char *source, unsigned rate, char channel) {
    ensure_init();
@@ -376,7 +376,7 @@ gboolean rr_recordings_start_source(rr_recording_format format, const rr_recordi
 }
 
 void rr_recordings_push(const int16_t *pcm, size_t frames) {
-   rr_recordings_push_source("rx.mix", 16000, pcm, frames);
+   rr_recordings_push_source("local.mix.rx.16", 16000, pcm, frames);
 }
 void rr_recordings_push_source(const char *source, unsigned rate, const int16_t *pcm, size_t frames) {
    if (!initialized || !source || !pcm || !frames || frames > QUEUE_FRAMES) {
@@ -387,7 +387,7 @@ void rr_recordings_push_source(const char *source, unsigned rate, const int16_t 
       return;
    }
 
-   if (rec.recording && !rec.stopping && (!strcmp(rec.source, source) || (!strcmp(rec.source, "auto") && !strcmp(source, "hq.mix")))) {
+   if (rec.recording && !rec.stopping && (!strcmp(rec.source, source) || (!strcmp(rec.source, "auto") && !strcmp(source, "local.mix.rx.hq")))) {
       if (rate != rec.rate) {
          rec.stopped_us = g_get_monotonic_time();
          rec.stopping = TRUE;
