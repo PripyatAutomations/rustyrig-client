@@ -6015,6 +6015,10 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
 
 /* Some topology-locked nodes nevertheless have genuine mixer gain stages. */
 static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
+   /* Chat control and capture blocks have no independent audio gain stage. */
+   if (!strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE) ||
+       !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE))
+      return FALSE;
    /* Modem RX/TX and rig TX ports do not have controllable mixer faders. In particular, showing +/- dB on a modem sink implies a working gain stage that does
     * not exist. */
    if (g_str_has_prefix(n->id, "osc.") || g_str_has_prefix(n->id, "control.") || g_str_has_prefix(n->id, "meter.voltage.") ||
@@ -6034,6 +6038,12 @@ static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
    }
 
    return n->type == RR_AG_PROCESSOR && !strcmp(n->id, "rx16.resample");
+}
+
+/* The graph stores L/R gain slots even for a single PCM channel.  Do not
+ * invent a second fader on a mono source or mono sink. */
+static unsigned routing_gain_channels(const rr_ag_view_node_t *n) {
+   return n->channels == 1 ? 1u : 2u;
 }
 
 static gboolean routing_gain_input(const rr_ag_view_node_t *n) {
@@ -7217,7 +7227,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             continue;
          }
 
-         for (unsigned channel = 0; channel < 2; channel++) {
+         for (unsigned channel = 0; channel < routing_gain_channels(node); channel++) {
             double y = graph_gain_y(y0, channel);
             double db = CLAMP(node->input_gain_db[channel], GRAPH_GAIN_MIN, GRAPH_GAIN_MAX);
             double ratio = (db - GRAPH_GAIN_MIN) / (GRAPH_GAIN_MAX - GRAPH_GAIN_MIN);
@@ -7269,7 +7279,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             continue;
          }
 
-         for (unsigned channel = 0; channel < 2; channel++) {
+         for (unsigned channel = 0; channel < routing_gain_channels(node); channel++) {
             double y = graph_gain_y(routing_node_y(node), channel);
             double db = CLAMP(node->port_gain_db[channel], GRAPH_GAIN_MIN, GRAPH_GAIN_MAX);
             double ratio = (db - GRAPH_GAIN_MIN) / (GRAPH_GAIN_MAX - GRAPH_GAIN_MIN);
@@ -13538,7 +13548,7 @@ static gboolean graph_gain_at(double x, double y, gint *source, gint *channel, g
          continue;
       }
 
-      for (gint ch = 0; ch < 2; ch++) {
+      for (gint ch = 0; ch < (gint)routing_gain_channels(n); ch++) {
          if (fabs(y - graph_gain_y(y0, ch)) <= 8) {
             *source = (gint)i;
             *channel = ch;
@@ -13569,8 +13579,16 @@ static void graph_gain_drag(double x) {
 
    if (gain_drag_port) {
       audio_request_port_gain(node->id, gain_drag_channel, db);
+      if (node->channels == 1) {
+         node->port_gain_db[1] = db;
+         audio_request_port_gain(node->id, 1, db);
+      }
    } else {
       audio_request_rx_input_gain(node->id, gain_drag_channel, db);
+      if (node->channels == 1) {
+         node->input_gain_db[1] = db;
+         audio_request_rx_input_gain(node->id, 1, db);
+      }
    }
    graph_canvas_update_size();
 }
@@ -13586,8 +13604,16 @@ static void graph_gain_reset(gint index, gint channel, gboolean port) {
 
    if (port) {
       audio_request_port_gain(node->id, channel, 0.);
+      if (node->channels == 1) {
+         node->port_gain_db[1] = 0.f;
+         audio_request_port_gain(node->id, 1, 0.);
+      }
    } else {
       audio_request_rx_input_gain(node->id, channel, 0.);
+      if (node->channels == 1) {
+         node->input_gain_db[1] = 0.f;
+         audio_request_rx_input_gain(node->id, 1, 0.);
+      }
    }
    graph_canvas_update_size();
 }
