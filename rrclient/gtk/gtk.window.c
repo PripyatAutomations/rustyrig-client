@@ -408,7 +408,7 @@ static int cfg_ui_gtk_main_tabstrip = GTK_POS_BOTTOM; // module-local
 /* Ignore transient WM state notifications while the initial fullscreen
  * request and window placement are being negotiated. */
 static gboolean fullscreen_startup_settled;
-static gboolean fullscreen_request_pending;
+/* fullscreen_request_pending is declared above for the global escape handler. */
 static gboolean fullscreen_window_state(GtkWidget *widget, GdkEventWindowState *event, gpointer unused);
 extern bool cfg_ui_gtk_vfo_on_top; // Defined by the rrclient host.
 extern bool cfg_fullscreen;
