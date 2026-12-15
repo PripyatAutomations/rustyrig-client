@@ -170,12 +170,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
           * Spread every input on that side so controls never overlap. */
          .y = !port->output && has_source_mute ? 84. + row * 38. :
               55. + row * 26.,
-         .show_boolean_state =
-            (!strcmp(node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
-             (port->socket_id == RR_AUDIO_CHAT_TALKING_SOCKET ||
-              port->socket_id == RR_AUDIO_CHAT_PTT_SOCKET)) ||
-            (!strcmp(node->id, RR_AUDIO_CHAT_PTT_SOURCE) &&
-             port->socket_id == RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET),
+         /* Chat PTT/TALKING are socket names, not inline state readouts.
+          * The Boolean value still drives the live control state. */
+         .show_boolean_state = FALSE,
          .boolean_valid = TRUE,
          .boolean_high = port->socket_id == RR_AUDIO_CHAT_TALKING_SOCKET ?
             rrclient_roomvoice_talking() :
@@ -11837,7 +11834,7 @@ static void routing_compact_draw(cairo_t *cr) {
          }
          cairo_stroke(cr);
          cairo_set_dash(cr, NULL, 0, 0);
-         rr_gtk_graph_wire_az(cr, start_x, start_y, tx, ty, FALSE);
+         /* Knob-to-control CV wires need no A/Z endpoint badges. */
          cairo_arc(cr, tx, ty, 5.5, 0, 2 * G_PI);
          cairo_set_line_width(cr, 2.);
          cairo_stroke(cr);
