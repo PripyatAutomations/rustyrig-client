@@ -5226,13 +5226,30 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    const char *type = gtk_combo_box_get_active_id(combo);
    gboolean hardware = type && strcmp(type, "internal");
    gboolean hamlib = type && (!strcmp(type, "hamlib") || !strcmp(type, "hamlib-legacy"));
+   gboolean flrig = type && !strcmp(type, "flrig");
    gtk_widget_set_sensitive(f->device, hardware);
-   gtk_widget_set_sensitive(f->model, hardware);
+   gtk_widget_set_sensitive(f->model, hardware && !flrig);
    gtk_widget_set_sensitive(f->baud, hardware);
-   gtk_widget_set_sensitive(f->tx, hamlib);
+   gtk_widget_set_sensitive(f->tx, hamlib || flrig);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(f->device), flrig ? "127.0.0.1 (flrig host)" : "/dev/ttyUSB0");
    gtk_entry_set_placeholder_text(GTK_ENTRY(f->model), hamlib                           ? "Hamlib model number (FT-891: 1036)"
                                                        : type && !strcmp(type, "yaesu") ? "FT-891 or FT-991A"
-                                                                                        : "No model needed");
+                                                                                        : "Not required for flrig");
+   GtkWidget *baud_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->baud)), 0, 4);
+   if (GTK_IS_LABEL(baud_label))
+      gtk_label_set_text(GTK_LABEL(baud_label), flrig ? "XML-RPC port" : "Baud");
+   GtkWidget *endpoint_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->device)), 0, 2);
+   if (GTK_IS_LABEL(endpoint_label))
+      gtk_label_set_text(GTK_LABEL(endpoint_label), flrig ? "flrig hostname / IP" : "CAT device / endpoint");
+   if (flrig) {
+      GtkWidget *port = gtk_bin_get_child(GTK_BIN(f->baud));
+      const char *current_port = GTK_IS_ENTRY(port) ? gtk_entry_get_text(GTK_ENTRY(port)) : "";
+      if (!strcmp(current_port, "38400") && GTK_IS_ENTRY(port))
+         gtk_entry_set_text(GTK_ENTRY(port), "12345");
+      const char *endpoint = gtk_entry_get_text(GTK_ENTRY(f->device));
+      if (!strcmp(endpoint, "/dev/ttyUSB0"))
+         gtk_entry_set_text(GTK_ENTRY(f->device), "127.0.0.1");
+   }
 }
 static GtkWidget *backend_form_row(GtkWidget *grid, int n, const char *label, GtkWidget *widget) {
    GtkWidget *caption = gtk_label_new(label);
@@ -5322,7 +5339,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_widget_set_sensitive(alias, !existing);
    server_backend_form_t form = {0};
    form.type = backend_form_row(grid, 1, "Backend", gtk_combo_box_text_new());
-   const char *types[] = {"internal", "hamlib", "hamlib-legacy", "yaesu"};
+   const char *types[] = {"internal", "hamlib", "hamlib-legacy", "yaesu", "flrig"};
    for (guint i = 0; i < G_N_ELEMENTS(types); i++) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.type), types[i], types[i]);
    }
@@ -5343,7 +5360,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_entry_set_text(GTK_ENTRY(baud_entry), existing ? existing->backend_baud : "38400");
    form.vfos = backend_form_row(grid, 5, "VFOs", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.vfos), existing ? existing->backend_vfos : "A B");
-   form.tx = backend_form_row(grid, 6, "Enable Hamlib TX", gtk_check_button_new());
+   form.tx = backend_form_row(grid, 6, "Enable CAT TX (opt-in)", gtk_check_button_new());
+   gtk_widget_set_tooltip_text(form.tx, "Hamlib and flrig only. Requires server TX authorization and confirmed PTT release; default OFF.");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tx), existing && existing->backend_tx_enabled);
    /* Use the exact [rig] keys on the server, not a separate SrvRouting
     * configuration vocabulary. Settings not shown here remain untouched. */
