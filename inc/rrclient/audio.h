@@ -31,7 +31,7 @@
 #define RR_AUDIO_CHAT_TRANSPORT "chat.transport"
 #define RRCLIENT_AUDIO_CHAT_SOURCE_BIND "client.audio.chat.source.bind"
 typedef struct {
-   char source[64]; /* empty unbinds; local.src.dsp0 or local.src.dsp0.hq */
+   char source[64]; /* empty unbinds; local.dsp0.mic.16 or local.dsp0.mic.hq */
 } rr_audio_chat_source_bind_t;
 void audio_request_chat_capture_source(const char *source);
 bool audio_chat_capture_source_connected(unsigned sample_rate);
@@ -91,7 +91,7 @@ typedef struct {
    double number;     /* P numeric parameter */
    char value[24];    /* P string enum value */
    unsigned port;     /* C/U source pin: 0 = I, 1 = Q */
-   char target[64];   /* C/U sink: rx.mix, hq.mix, tx.mix, proc.lv2.N.in.L/R, modemN.rx */
+   char target[64];   /* C/U sink: local.mix.rx.16, local.mix.rx.hq, local.mix.tx.16, proc.lv2.N.in.L/R, modemN.rx */
 } rr_audio_osc_request_t;
 void audio_request_oscillator(const rr_audio_osc_request_t *request);
 /* Numeric control sources are core-owned and may override an oscillator
@@ -175,7 +175,7 @@ bool audio_modem_tx_allowed(const char *target);
 /* Core-only slot mixer handoff; NULL PCM performs readiness/teardown checks. */
 void audio_vrig_tx_tick(unsigned slot, const int16_t *mono, size_t frames);
 void audio_vrig_tx_reset(unsigned slot);
-/* Internal source patch interface. Producers register their PCM format, route into tx.mix, then push samples; no source touches the encoder. */
+/* Internal source patch interface. Producers register their PCM format, route into local.mix.tx.16, then push samples; no source touches the encoder. */
 bool audio_tx_source_register(const char *id, const rr_pcm_stream_format_t *format);
 bool audio_tx_source_route(const char *id, bool connected);
 bool audio_tx_source_push(const char *id, const void *pcm, size_t frames);
