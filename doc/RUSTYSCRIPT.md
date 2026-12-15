@@ -278,10 +278,10 @@ future additions.
 routing.block.create("oscillator", 1, 136.5, -18, "sine")
 routing.control.set("control.ctcss", 123.0)
 routing.connect("control.ctcss", "osc.1.frequency")
-routing.connect("osc.1.I", "local.mix.tx.16")
+routing.connect("osc.1.I", "local.mix.tx.lq")
 routing.connect("osc.1.Q", "proc.lv2.1.in.R")
 routing.block.set("osc.1", "frequency", 123)
-routing.disconnect("osc.1.I", "local.mix.tx.16")
+routing.disconnect("osc.1.I", "local.mix.tx.lq")
 routing.block.remove("osc.1")
 ```
 
@@ -293,7 +293,7 @@ the fallback without restarting oscillator phase. Use
 updates; Routing → Add → Numeric Control creates a reusable saved source.
 An oscillator is **not connected to a speaker, microphone, TX mixer or radio**
 just because it was created. Its `I` and `Q` output pins are connectable
-to `local.mix.rx.16`, `local.mix.tx.16`, `local.mix.rx.hq`, `proc.lv2.N.in.L`/`.R`, or
+to `local.mix.rx.lq`, `local.mix.tx.lq`, `local.mix.rx.hq`, `proc.lv2.N.in.L`/`.R`, or
 `modemN.rx`. Both the GTK Routing view and RustyScript send the same
 core-domain connection requests. The named mixer must already be available;
 LV2 processors and modems must exist before being connected. TX mixer
