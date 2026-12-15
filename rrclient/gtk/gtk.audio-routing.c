@@ -1177,7 +1177,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !wire->dst_channels || !src || !dst)
       return FALSE;
    const char *from = src->id, *to = dst->id;
-   if (!strcmp(from,"ui.sounds") && !strcmp(to,"local.mix.tx.16")) {
+   if (!strcmp(from,"ui.sounds") && !strcmp(to,"local.mix.tx.lq")) {
       unsigned mask=0;
       for (guint i=0;routing_wire_intents && i<routing_wire_intents->len;i++) {
          const routing_wire_intent_t *peer=g_ptr_array_index(routing_wire_intents,i);
@@ -1188,7 +1188,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
       audio_request_rx_stream_route("ui.sounds.tx",mask==3 ? 'S' : mask==2 ? 'R' : 'L');
       return TRUE;
    }
-   if (!strcmp(to, "local.mix.tx.16") || g_str_has_prefix(to, "rig.") ||
+   if (!strcmp(to, "local.mix.tx.lq") || g_str_has_prefix(to, "rig.") ||
        g_str_has_suffix(to, ".tx") || g_str_has_suffix(from, ".tx"))
       return FALSE;
    char route = wire->dst_channels == 3 ? 'S' :
@@ -1196,7 +1196,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
    if ((g_str_has_prefix(from, "client-rx-") ||
         !strcmp(from, "decoder.rx") || !strcmp(from, "ui.sounds") ||
         !strcmp(from, "ui.sounds.hq")) &&
-       (!strcmp(to, "local.mix.rx.16") || !strcmp(to, "local.mix.rx.hq"))) {
+       (!strcmp(to, "local.mix.rx.lq") || !strcmp(to, "local.mix.rx.hq"))) {
       /* Multiple persisted channel cords are one core route mask.
        * Issuing L then R separately would overwrite the first wire. */
       unsigned mask = 0;
@@ -1234,7 +1234,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
    }
    fx = 0;
    if (sscanf(from, "proc.lv2.%u%c", &fx, &tail) == 1 &&
-       fx && fx <= RR_AUDIO_EFFECT_MAX && !strcmp(to, "local.mix.rx.16") &&
+       fx && fx <= RR_AUDIO_EFFECT_MAX && !strcmp(to, "local.mix.rx.lq") &&
        wire->src_channels != RR_AG_CHANNEL_STEREO) {
       rr_audio_effect_request_t req = {
          .action = 'O', .slot = fx,
@@ -1501,7 +1501,7 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    if (!node || !routing_block_on_page(node->id))
       return FALSE;
    /* Explicitly disabled implicit legacy devices aren't physical blocks. */
-   if (!strcmp(node->id, "local.dsp0.mic.16") &&
+   if (!strcmp(node->id, "local.dsp0.mic.lq") &&
        (!g_strcmp0(cfg_get("audio.capture-device"), "none") ||
         (!g_strcmp0(cfg_get("audio.capture-device"), "default") && (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices"))))) {
       return FALSE;
@@ -4131,7 +4131,7 @@ static void routing_serial_draw(cairo_t *cr) {
                      cairo_set_source_rgb(cr, .30, .77, .92);
                      cairo_set_line_width(cr, 2.);
                      double x = routing_node_x(node) + RR_GTK_GRAPH_NODE_W,
-                            y = routing_node_y(node) + (!strcmp(node->id, "local.dsp0.mic.16") ? RR_GTK_GRAPH_PIN_MONO_Y : RR_GTK_GRAPH_PIN_L_Y);
+                            y = routing_node_y(node) + (!strcmp(node->id, "local.dsp0.mic.lq") ? RR_GTK_GRAPH_PIN_MONO_Y : RR_GTK_GRAPH_PIN_L_Y);
                      cairo_move_to(cr, x, y);
                      cairo_curve_to(cr, (x + px) / 2, y, (x + px) / 2, py, px, py);
                      cairo_stroke(cr);
@@ -4680,7 +4680,7 @@ static void onair_draw(cairo_t *cr) {
       cairo_save(cr);
       cairo_translate(cr, onair_x, onair_y);
       cairo_scale(cr, onair_scale, onair_scale);
-      cairo_set_source_rgb(cr, .16, .19, .24);
+      cairo_set_source_rgb(cr, .lq, .19, .24);
       cairo_rectangle(cr, 0, 0, 175, 76);
       cairo_fill(cr);
       cairo_set_source_rgb(cr, .52, .58, .64);
@@ -5072,7 +5072,7 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
 /* Capture PCM is resampled to 16 kHz mono before delivery to audio.c. */
 static gboolean routing_lv2_source(const rr_ag_view_node_t *n) {
    return (strcmp(n->id, "recording.playback") && routing_modem_source(n)) ||
-          (n->type == RR_AG_SOURCE && !strcmp(n->id, "local.dsp0.mic.16"));
+          (n->type == RR_AG_SOURCE && !strcmp(n->id, "local.dsp0.mic.lq"));
 }
 
 /* Convert the active rig graph alias back into a real PCM stream before passing it to the core modem route API. */
@@ -5138,8 +5138,8 @@ static void routing_modem_connect(unsigned slot, const char *source, unsigned pi
 }
 
 /* A narrowband source is already bridged into the HQ output through
- * local.mix.rx.16 -> local.resample.rx.hq -> local.mix.rx.hq. Dropping it on local.mix.rx.hq is therefore a
- * valid *listening* route, but the core patch remains on local.mix.rx.16. Never
+ * local.mix.rx.lq -> local.resample.rx.hq -> local.mix.rx.hq. Dropping it on local.mix.rx.hq is therefore a
+ * valid *listening* route, but the core patch remains on local.mix.rx.lq. Never
  * pretend that this changes the source's sample rate or creates an
  * independent direct HQ feed. The inverse direction has no such bridge. */
 /* Offline state belongs to the graph node, not to an RX naming scheme. */
@@ -5156,16 +5156,16 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
    if (g_str_has_prefix(source->id, "roomvoice."))
       return !strcmp(mix, "chat.mix");
    /* The legacy radio decoder publishes 16k stereo even while its
-    * codec is idle. Keep its saved connection editable at local.mix.rx.16.
+    * codec is idle. Keep its saved connection editable at local.mix.rx.lq.
     * Voice-room chat remains a separate 48k receive bus. */
    if (!strcmp(source->id, "decoder.rx"))
-      return !strcmp(mix, "local.mix.rx.16");
+      return !strcmp(mix, "local.mix.rx.lq");
    if (!strcmp(source->id, "chat.mix"))
       return !strcmp(mix, "local.mix.rx.hq");
    /* UI sounds are a mono 16k source. The separate visible SRC output,
     * never the raw port, may feed the native-rate listening bus. */
    if (!strcmp(source->id, "ui.sounds"))
-      return !strcmp(mix, "local.mix.rx.16") || !strcmp(mix, "local.mix.tx.16");
+      return !strcmp(mix, "local.mix.rx.lq") || !strcmp(mix, "local.mix.tx.lq");
    if (!strcmp(source->id, "ui.sounds.hq"))
       return !strcmp(mix, "local.mix.rx.hq");
    /* Independent mixers accept native PCM from any registered output.
@@ -5185,7 +5185,7 @@ static gboolean routing_source_can_feed_mix(const rr_ag_view_node_t *source, con
       return FALSE;
    }
    if (g_str_has_prefix(source->id, "osc.") || g_str_has_prefix(source->id, "soundboard.")) {
-      return !strcmp(mix, "local.mix.rx.16") || !strcmp(mix, "local.mix.rx.hq");
+      return !strcmp(mix, "local.mix.rx.lq") || !strcmp(mix, "local.mix.rx.hq");
    }
    return rr_audio_graph_listen_bus(source->downstream_rate_hz ? source->downstream_rate_hz : source->rate_hz, mix) != NULL;
 }
@@ -5360,16 +5360,16 @@ static gboolean routing_secondary_rate_edge(const char *src, const char *dst, ch
    if (!src || !dst || !root || !g_str_has_prefix(src, "local.dsp") ||
        !strstr(src, ".mic.")) return FALSE;
    const char *suffix = g_str_has_suffix(src, ".hq") ? ".hq" :
-                        g_str_has_suffix(src, ".resample.16") ? ".resample.16" : NULL;
+                        g_str_has_suffix(src, ".resample.lq") ? ".resample.lq" : NULL;
    if (!suffix) return FALSE;
    const size_t len = strlen(src) - strlen(suffix);
-   if (len + sizeof(".16") >= 64) return FALSE;
+   if (len + sizeof(".lq") >= 64) return FALSE;
    memcpy(root, src, len);
    root[len] = '\0';
-   g_strlcat(root, ".16", 64);
-   if (!strcmp(suffix, ".resample.16")) return !strcmp(dst, root);
+   g_strlcat(root, ".lq", 64);
+   if (!strcmp(suffix, ".resample.lq")) return !strcmp(dst, root);
    char converter[64];
-   if (g_snprintf(converter, sizeof(converter), "%.*s.resample.16", (int)len, src) >= (int)sizeof(converter))
+   if (g_snprintf(converter, sizeof(converter), "%.*s.resample.lq", (int)len, src) >= (int)sizeof(converter))
       return FALSE;
    return !strcmp(dst, converter);
 }
@@ -5485,8 +5485,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
     * pair, so there cannot be an orphan processor that silently runs. */
    if (graph_drag_channel == 0 &&
        (!strcmp(origin_node->id, "local.dsp0.mic.hq") ||
-        !strcmp(origin_node->id, "local.dsp0.mic.resample.16") ||
-        !strcmp(origin_node->id, "local.dsp0.mic.16"))) {
+        !strcmp(origin_node->id, "local.dsp0.mic.resample.lq") ||
+        !strcmp(origin_node->id, "local.dsp0.mic.lq"))) {
       gint hit = -1, pin = -1;
       gboolean input = FALSE;
       if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
@@ -5497,9 +5497,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const char *dest = graph_drag_mixer ? origin_node->id : other;
             if (input == !graph_drag_mixer &&
                 ((!strcmp(source, "local.dsp0.mic.hq") &&
-                  !strcmp(dest, "local.dsp0.mic.resample.16")) ||
-                 (!strcmp(source, "local.dsp0.mic.resample.16") &&
-                  !strcmp(dest, "local.dsp0.mic.16")))) {
+                  !strcmp(dest, "local.dsp0.mic.resample.lq")) ||
+                 (!strcmp(source, "local.dsp0.mic.resample.lq") &&
+                  !strcmp(dest, "local.dsp0.mic.lq")))) {
                routing_mic_rate_target = origin;
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
@@ -5574,9 +5574,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    gboolean from_ui_sounds = !graph_drag_mixer && !strcmp(origin_node->id, "ui.sounds");
    gboolean from_soundboard = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "soundboard.");
    gboolean from_modem_tx = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "modem") && g_str_has_suffix(origin_node->id, ".tx");
-   gboolean from_tx_mix = graph_drag_mixer && !strcmp(origin_node->id, "local.mix.tx.16");
+   gboolean from_tx_mix = graph_drag_mixer && !strcmp(origin_node->id, "local.mix.tx.lq");
    gboolean from_rig_sink = graph_drag_mixer && !strcmp(origin_node->id, "rig.sink");
-   const char *required_bus = graph_drag_mixer ? origin_node->id : (origin_node->downstream_rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.16");
+   const char *required_bus = graph_drag_mixer ? origin_node->id : (origin_node->downstream_rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq");
    const double limit =
       (graph_touch_pointer ? CLAMP(30. / MAX(.01, graph_scale), 24., 48.) : CLAMP(18. / MAX(.01, graph_scale), 14., 34.)) * graph_connection_looseness;
    double best = limit;
@@ -5639,9 +5639,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * formats; an AF viewer has a dedicated rate-aware tap in core. */
       gboolean af_view = info.kind == RR_UTILITY_AF_VIEW;
       /* Passive viewers may branch off an actual mixer output, including
-       * local.mix.rx.16 BEFORE its immutable local.resample.rx.hq -> local.mix.rx.hq boundary.
+       * local.mix.rx.lq BEFORE its immutable local.resample.rx.hq -> local.mix.rx.hq boundary.
        * Tapping does not detach or replace the compulsory SRC feed. */
-      gboolean af_bus_tap = af_view && (!strcmp(other->id, "local.mix.rx.16") ||
+      gboolean af_bus_tap = af_view && (!strcmp(other->id, "local.mix.rx.lq") ||
                                        !strcmp(other->id, "local.mix.rx.hq") ||
                                        !strcmp(other->id, "chat.mix"));
       gboolean flexible = mixer || af_view;
@@ -5752,7 +5752,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          if (sscanf(origin_node->id, "proc.utility.%u", &slot) != 1 || !rr_audio_utility_get(slot, &info)) {
             continue;
          }
-         const char *bus = info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.16";
+         const char *bus = info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq";
          if (strcmp(target->id, bus)) {
             continue;
          }
@@ -5847,13 +5847,13 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                         routing_modem_source_compatible(routing_modem_engine[target_slot],origin_node->id));
       gboolean to_lv2 = !graph_drag_mixer && (routing_lv2_source(origin_node) || from_lv2) && n->type == RR_AG_PROCESSOR &&
                         g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
-      gboolean lv2_reverse_output = graph_drag_mixer && (!strcmp(origin_node->id, "local.mix.rx.16") || !strcmp(origin_node->id, "local.mix.tx.16")) &&
+      gboolean lv2_reverse_output = graph_drag_mixer && (!strcmp(origin_node->id, "local.mix.rx.lq") || !strcmp(origin_node->id, "local.mix.tx.lq")) &&
                                     n->type == RR_AG_PROCESSOR && g_str_has_prefix(n->id, "proc.lv2.");
-      gboolean lv2_output = (from_lv2 && n->type == RR_AG_MIXER && (!strcmp(n->id, "local.mix.rx.16") || !strcmp(n->id, "local.mix.tx.16"))) || lv2_reverse_output;
+      gboolean lv2_output = (from_lv2 && n->type == RR_AG_MIXER && (!strcmp(n->id, "local.mix.rx.lq") || !strcmp(n->id, "local.mix.tx.lq"))) || lv2_reverse_output;
       gboolean reverse_from_effect = n->type == RR_AG_PROCESSOR && g_str_has_prefix(n->id, "proc.lv2.") && n != origin_node;
       gboolean lv2_reverse_input = from_lv2_input && (routing_lv2_source(n) || reverse_from_effect);
       gboolean lv2_connection = to_lv2 || lv2_output || lv2_reverse_input;
-      gboolean tx_input = ((from_mic || from_ui_sounds || from_soundboard || from_osc || (from_modem_tx && !graph_drag_channel)) && !strcmp(n->id, "local.mix.tx.16")) ||
+      gboolean tx_input = ((from_mic || from_ui_sounds || from_soundboard || from_osc || (from_modem_tx && !graph_drag_channel)) && !strcmp(n->id, "local.mix.tx.lq")) ||
                           (from_tx_mix && (g_str_has_prefix(n->id, "local.dsp") || !strcmp(n->id,"ui.sounds") || g_str_has_prefix(n->id, "soundboard.") ||
                                            (g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx"))));
       /* Audio and PTT are separate modem pins. Direct audio targets only
@@ -6000,7 +6000,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       graph_drag_board_bus[0] = 0;
       if ((from_soundboard || reverse_board) && !lv2_connection) {
          const char *bus = reverse_board ? origin_node->id : n->id;
-         if (!strcmp(bus, "local.mix.rx.16") || !strcmp(bus, "local.mix.rx.hq") || !strcmp(bus, "local.mix.tx.16")) {
+         if (!strcmp(bus, "local.mix.rx.lq") || !strcmp(bus, "local.mix.rx.hq") || !strcmp(bus, "local.mix.tx.lq")) {
             g_strlcpy(graph_drag_board_bus, bus, sizeof(graph_drag_board_bus));
          }
       }
@@ -6024,7 +6024,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       if (lv2_connection) {
          const rr_ag_view_node_t *effect = (to_lv2 || lv2_reverse_output) ? n : origin_node;
          graph_drag_lv2_output = lv2_output;
-         graph_drag_lv2_tx = lv2_output && !strcmp(lv2_reverse_output ? origin_node->id : n->id, "local.mix.tx.16");
+         graph_drag_lv2_tx = lv2_output && !strcmp(lv2_reverse_output ? origin_node->id : n->id, "local.mix.tx.lq");
          graph_drag_lv2_dest_channel = dest_channel;
          graph_drag_lv2_source_channel = (lv2_reverse_input || lv2_reverse_output) ? source_channel : graph_drag_channel;
          unsigned slot = 0;
@@ -8148,7 +8148,7 @@ static void routing_script_toggle(GtkCheckMenuItem *item, gpointer unused) {
    const char *id = g_object_get_data(G_OBJECT(item), "rr-script-output");
    unsigned bus = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rr-script-bus"));
    unsigned bit = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rr-script-bit"));
-   const char *target = bus == 0 ? "local.mix.rx.16" : bus == 1 ? "local.mix.rx.hq" : "local.mix.tx.16";
+   const char *target = bus == 0 ? "local.mix.rx.lq" : bus == 1 ? "local.mix.rx.hq" : "local.mix.tx.lq";
    unsigned mask = routing_script_mask(id, target);
    if (gtk_check_menu_item_get_active(item)) {
       mask |= bit;
@@ -8161,7 +8161,7 @@ static void routing_script_toggle(GtkCheckMenuItem *item, gpointer unused) {
 static void routing_script_destinations(GtkWidget *menu, const char *id) {
    GtkWidget *entry = gtk_menu_item_new_with_label("Route output to");
    GtkWidget *sub = gtk_menu_new();
-   const char *targets[] = {"local.mix.rx.16", "local.mix.rx.hq", "local.mix.tx.16"};
+   const char *targets[] = {"local.mix.rx.lq", "local.mix.rx.hq", "local.mix.tx.lq"};
    const char *descriptions[] = {"RX mixer", "Local speakers (HQ)", "TX mixer"};
    for (unsigned bus = 0; bus < 3; bus++) {
       unsigned mask = routing_script_mask(id, targets[bus]);
@@ -9131,8 +9131,8 @@ static const char *pipeline_for_node(const char *id) {
       return "local.dsp0.speaker.hq";
    }
 
-   if (!g_strcmp0(id, "local.dsp0.mic.16")) {
-      return "local.dsp0.mic.16";
+   if (!g_strcmp0(id, "local.dsp0.mic.lq")) {
+      return "local.dsp0.mic.lq";
    }
 
    return NULL;
@@ -9143,8 +9143,8 @@ static const char *node_for_pipeline(const char *id) {
       return "local.dsp0.speaker.hq";
    }
 
-   if (!g_strcmp0(id, "local.dsp0.mic.16")) {
-      return "local.dsp0.mic.16";
+   if (!g_strcmp0(id, "local.dsp0.mic.lq")) {
+      return "local.dsp0.mic.lq";
    }
 
    return NULL;
@@ -12295,7 +12295,7 @@ static void routing_lv2_properties(GtkComboBoxText *choice, GHashTable *ports, G
 static void routing_effect_choices(GtkComboBoxText *choice, GHashTable *ports) {
    const struct {
       const char *config, *worker;
-   } sources[] = {{"pipeline:local.dsp0.speaker.hq", "local.dsp0.speaker.hq"}, {"pipeline:local.dsp0.mic.16", "local.dsp0.mic.16"}};
+   } sources[] = {{"pipeline:local.dsp0.speaker.hq", "local.dsp0.speaker.hq"}, {"pipeline:local.dsp0.mic.lq", "local.dsp0.mic.lq"}};
 
    if (!gst_is_initialized()) {
       gst_init(NULL, NULL);
@@ -12734,7 +12734,7 @@ static gboolean routing_effect_press(double x, double y, gboolean dbl) {
 #ifdef RR_HAVE_GSTREAMER
 
          if (pipeline_editor_widget) {
-            rr_pipeline_editor_select(pipeline_editor_widget, !strcmp(b->worker, "local.dsp0.speaker.hq") ? "local.dsp0.speaker.hq" : "local.dsp0.mic.16");
+            rr_pipeline_editor_select(pipeline_editor_widget, !strcmp(b->worker, "local.dsp0.speaker.hq") ? "local.dsp0.speaker.hq" : "local.dsp0.mic.lq");
          }
 #endif
 
@@ -13701,7 +13701,7 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       mask = connect ? mask | bit : mask & ~bit;
       guint destination = graph_snapshot->node_count;
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
-         if (!strcmp(graph_snapshot->nodes[i].id, "local.mix.rx.16")) {
+         if (!strcmp(graph_snapshot->nodes[i].id, "local.mix.rx.lq")) {
             destination = i;
             break;
          }
@@ -13761,7 +13761,7 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
       char tail = 0;
       if (sscanf(node->id, "osc.%u%c", &slot, &tail) == 1 && slot >= 1 && slot <= RR_AUDIO_OSC_MAX) {
          rr_audio_osc_request_t req = {.action = connect ? 'C' : 'U', .slot = slot, .port = (unsigned)!!channel};
-         g_strlcpy(req.target, connect ? "local.mix.rx.16" : "all", sizeof(req.target));
+         g_strlcpy(req.target, connect ? "local.mix.rx.lq" : "all", sizeof(req.target));
          audio_request_oscillator(&req);
          routing_queue();
       }
@@ -13769,10 +13769,10 @@ static void graph_set_channel(guint source, gint channel, gboolean connect) {
    }
    if (g_str_has_prefix(node->id, "soundboard.")) {
       if (connect) {
-         routing_board_patch(node->id, "local.mix.rx.16", (unsigned)channel, (unsigned)channel, TRUE);
+         routing_board_patch(node->id, "local.mix.rx.lq", (unsigned)channel, (unsigned)channel, TRUE);
       } else {
          for (unsigned bus = 0; bus < 3; bus++) {
-            routing_board_patch(node->id, bus == 0 ? "local.mix.rx.16" : bus == 1 ? "local.mix.rx.hq" : "local.mix.tx.16", (unsigned)channel, 2, FALSE);
+            routing_board_patch(node->id, bus == 0 ? "local.mix.rx.lq" : bus == 1 ? "local.mix.rx.hq" : "local.mix.tx.lq", (unsigned)channel, 2, FALSE);
          }
       }
       routing_queue();
@@ -13810,9 +13810,9 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    if (!strcmp(to, RR_AUDIO_MIC_CALL_CAPTURE))
       return TRUE;
    if ((!strcmp(from, "local.dsp0.mic.hq") &&
-        !strcmp(to, "local.dsp0.mic.resample.16")) ||
-       (!strcmp(from, "local.dsp0.mic.resample.16") &&
-        !strcmp(to, "local.dsp0.mic.16")))
+        !strcmp(to, "local.dsp0.mic.resample.lq")) ||
+       (!strcmp(from, "local.dsp0.mic.resample.lq") &&
+        !strcmp(to, "local.dsp0.mic.lq")))
       return TRUE;
    if ((!strcmp(from, "chat.mix") && !strcmp(to, "local.mix.rx.hq")) ||
        (g_str_has_prefix(from, "roomvoice.") && !strcmp(to, "chat.mix")))
@@ -13825,7 +13825,7 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
       return TRUE;
    }
    if ((g_str_has_prefix(from, "local.dsp") || !strcmp(from,"ui.sounds")) &&
-       !strcmp(to, "local.mix.tx.16")) {
+       !strcmp(to, "local.mix.tx.lq")) {
       return TRUE;
    }
    if (rr_client_is_speaker_mixer(to) && rr_audio_graph_pcm_output(&graph_snapshot->nodes[link->src])) {
@@ -13843,14 +13843,14 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
       return TRUE;
    }
 
-   if (!strcmp(from, "local.dsp0.mic.16") && g_str_has_prefix(to, "rig.")) {
+   if (!strcmp(from, "local.dsp0.mic.lq") && g_str_has_prefix(to, "rig.")) {
       return TRUE;
    }
 
    return (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE ||
            !strcmp(from, "ui.sounds.hq")) &&
            (!graph_snapshot->nodes[link->src].read_only || routing_offline_source(link->src)) &&
-          (!strcmp(to, "local.mix.rx.16") || !strcmp(to, "local.mix.rx.hq"));
+          (!strcmp(to, "local.mix.rx.lq") || !strcmp(to, "local.mix.rx.hq"));
 }
 
 static const rr_gtk_graph_port_t *routing_typed_ports(const rr_ag_view_node_t *n, guint *count) {
@@ -13902,7 +13902,7 @@ static gboolean graph_link_at_ex(double x, double y, guint *link_index, gint *ch
             continue;
          }
          const gboolean mono_src = src->channels == 1 && (g_str_has_prefix(src->id, "modem") || g_str_has_prefix(src->id, "proc.lv2.") ||
-                                                          g_str_has_prefix(src->id, "soundboard.") || !strcmp(src->id, "local.dsp0.mic.16"));
+                                                          g_str_has_prefix(src->id, "soundboard.") || !strcmp(src->id, "local.dsp0.mic.lq"));
          const gboolean mono_dst =
             dst->channels == 1 && (g_str_has_prefix(dst->id, "modem") || g_str_has_prefix(dst->id, "proc.lv2.") || g_str_has_prefix(dst->id, "rig."));
          double x0 = routing_node_x(src) + RR_GTK_GRAPH_NODE_W;
@@ -13989,9 +13989,9 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
    if ((!strcmp(src, "local.dsp0.mic.hq") &&
-        !strcmp(dst, "local.dsp0.mic.resample.16")) ||
-       (!strcmp(src, "local.dsp0.mic.resample.16") &&
-        !strcmp(dst, "local.dsp0.mic.16"))) {
+        !strcmp(dst, "local.dsp0.mic.resample.lq")) ||
+       (!strcmp(src, "local.dsp0.mic.resample.lq") &&
+        !strcmp(dst, "local.dsp0.mic.lq"))) {
       audio_request_mic_rate_binding(false);
       routing_queue();
       return TRUE;
@@ -14068,7 +14068,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          g_snprintf(req.source, sizeof(req.source), "%s%s", src, suffix);
       }
       rr_audio_utility_request(&req);
-   } else if (g_str_has_prefix(src, "proc.utility.") && (!strcmp(dst, "local.mix.rx.16") || !strcmp(dst, "local.mix.rx.hq")) && sscanf(src, "proc.utility.%u", &slot) == 1) {
+   } else if (g_str_has_prefix(src, "proc.utility.") && (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq")) && sscanf(src, "proc.utility.%u", &slot) == 1) {
       rr_audio_utility_info_t info;
       if (!rr_audio_utility_get(slot, &info)) {
          return FALSE;
@@ -14124,8 +14124,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          src = board_source;
       }
       audio_request_device_mixer(dst, src, mask == 3 ? 'S' : mask == 1 ? 'L' : mask == 2 ? 'R' : 'M');
-   } else if (g_str_has_prefix(src, "rrs.") && (!strcmp(dst, "local.mix.rx.16") || !strcmp(dst, "local.mix.rx.hq") || !strcmp(dst, "local.mix.tx.16"))) {
-      unsigned bus = !strcmp(dst, "local.mix.rx.16") ? 0 : !strcmp(dst, "local.mix.rx.hq") ? 1 : 2;
+   } else if (g_str_has_prefix(src, "rrs.") && (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq") || !strcmp(dst, "local.mix.tx.lq"))) {
+      unsigned bus = !strcmp(dst, "local.mix.rx.lq") ? 0 : !strcmp(dst, "local.mix.rx.hq") ? 1 : 2;
       unsigned mask = routing_script_mask(src, dst) & ~(1u << (unsigned)channel);
       audio_request_script_route(src, bus, mask);
    } else if (g_str_has_prefix(src, "osc.")) {
@@ -14135,7 +14135,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          return FALSE;
       }
       rr_audio_osc_request_t request = {.action = 'U', .slot = oscillator, .port = (unsigned)channel};
-      if (!strcmp(dst, "local.mix.tx.16") || !strcmp(dst, "local.mix.rx.16") || !strcmp(dst, "local.mix.rx.hq")) {
+      if (!strcmp(dst, "local.mix.tx.lq") || !strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq")) {
          g_strlcpy(request.target, dst, sizeof(request.target));
       } else if (g_str_has_prefix(dst, "proc.lv2.")) {
          unsigned effect = 0;
@@ -14157,16 +14157,16 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       modem.slot = slot;
       modem.action = link->kind == RR_AG_CONTROL ? RR_LOCAL_MODEM_PTT_ROUTE : RR_LOCAL_MODEM_TX_ROUTE;
       rr_local_modem_request(&modem);
-   } else if (g_str_has_prefix(src, "soundboard.") && (!strcmp(dst, "local.mix.tx.16") || !strcmp(dst, "local.mix.rx.16") || !strcmp(dst, "local.mix.rx.hq"))) {
+   } else if (g_str_has_prefix(src, "soundboard.") && (!strcmp(dst, "local.mix.tx.lq") || !strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq"))) {
       routing_board_patch(src, dst, !!(link->src_channels & RR_AG_CHANNEL_RIGHT), (unsigned)channel, FALSE);
-   } else if (!strcmp(src,"ui.sounds") && !strcmp(dst,"local.mix.tx.16")) {
-      unsigned mask=routing_source_bus_mask("ui.sounds","local.mix.tx.16");
+   } else if (!strcmp(src,"ui.sounds") && !strcmp(dst,"local.mix.tx.lq")) {
+      unsigned mask=routing_source_bus_mask("ui.sounds","local.mix.tx.lq");
       mask&=~(channel==2 ? RR_AG_CHANNEL_STEREO :
                channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT);
       audio_request_rx_stream_route("ui.sounds.tx",
          mask==RR_AG_CHANNEL_STEREO ? 'S' : mask==RR_AG_CHANNEL_LEFT ? 'L' :
          mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'M');
-   } else if (!strcmp(src, "local.dsp0.mic.16") && !strcmp(dst, "local.mix.tx.16")) {
+   } else if (!strcmp(src, "local.dsp0.mic.lq") && !strcmp(dst, "local.mix.tx.lq")) {
       audio_request_mic_tx_channel((unsigned)channel, false);
    } else if (g_str_has_prefix(dst, "proc.lv2.")) {
       unsigned fx = 0;
@@ -16712,14 +16712,14 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
           * a live edge through routing_audio_pin_disconnect() above. */
          if (hit_source < 0) {
             const rr_ag_view_node_t *n = &graph_snapshot->nodes[-hit_source - 1];
-            if (!strcmp(n->id, "local.mix.tx.16")) {
+            if (!strcmp(n->id, "local.mix.tx.lq")) {
                return TRUE;
             }
          }
 
          if (hit_source >= 0) {
             const rr_ag_view_node_t *n = &graph_snapshot->nodes[hit_source];
-            if (!strcmp(n->id, "local.dsp0.mic.16")) {
+            if (!strcmp(n->id, "local.dsp0.mic.lq")) {
                return TRUE;
             }
 
@@ -17246,22 +17246,22 @@ static void routing_graph_commit_connected_target(gint source_index) {
          unsigned slot = 0;
          if (sscanf(src->id, "osc.%u", &slot) == 1 && slot > 0 && slot <= RR_AUDIO_OSC_MAX) {
             rr_audio_osc_request_t req = {.action = 'C', .slot = slot, .port = (unsigned)graph_drag_channel};
-            g_strlcpy(req.target, "local.mix.tx.16", sizeof(req.target));
+            g_strlcpy(req.target, "local.mix.tx.lq", sizeof(req.target));
             audio_request_oscillator(&req);
          }
       } else if (g_str_has_prefix(src->id, "rrs.")) {
-         unsigned mask = routing_script_mask(src->id, "local.mix.tx.16");
+         unsigned mask = routing_script_mask(src->id, "local.mix.tx.lq");
          mask |= graph_drag_tx_mix_channel ? 2u : 1u;
          audio_request_script_route(src->id, 2, mask);
       } else if (g_str_has_prefix(src->id, "soundboard.")) {
-         routing_board_patch(src->id, "local.mix.tx.16", graph_drag_board_port, (unsigned)graph_drag_tx_mix_channel, TRUE);
+         routing_board_patch(src->id, "local.mix.tx.lq", graph_drag_board_port, (unsigned)graph_drag_tx_mix_channel, TRUE);
       } else if (!strcmp(src->id,"ui.sounds")) {
-         unsigned mask=routing_source_bus_mask("ui.sounds","local.mix.tx.16");
+         unsigned mask=routing_source_bus_mask("ui.sounds","local.mix.tx.lq");
          mask|=graph_drag_tx_mix_channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
          audio_request_rx_stream_route("ui.sounds.tx",
             mask==RR_AG_CHANNEL_STEREO ? 'S' : mask==RR_AG_CHANNEL_RIGHT ? 'R' : 'L');
          routing_queue();
-      } else if (!strcmp(src->id, "local.dsp0.mic.16")) {
+      } else if (!strcmp(src->id, "local.dsp0.mic.lq")) {
          audio_request_mic_tx_channel((unsigned)graph_drag_tx_mix_channel, true);
       } else if (g_str_has_prefix(src->id, "local.dsp")) {
          unsigned mask = graph_route_mask(src->route);
@@ -17274,7 +17274,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
 
          if (sscanf(src->id, "modem%u.tx%c", &slot, &tail) == 1 && slot && slot <= RR_LOCAL_MODEM_MAX) {
             rr_local_modem_request_t req = {.action = RR_LOCAL_MODEM_TX_ROUTE, .slot = slot};
-            g_strlcpy(req.source, "local.mix.tx.16", sizeof(req.source));
+            g_strlcpy(req.source, "local.mix.tx.lq", sizeof(req.source));
             rr_local_modem_request(&req);
          }
       }
@@ -17318,7 +17318,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
       const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
       const rr_ag_view_node_t *dst = &graph_snapshot->nodes[graph_drag_rig_target];
 
-      if (!strcmp(src->id, "local.dsp0.mic.16") && routing_rx_snapshot) {
+      if (!strcmp(src->id, "local.dsp0.mic.lq") && routing_rx_snapshot) {
          /* Resolve the drawn rig sink back to the stable RX media UUID. The core validates actual TX capability before accepting it. */
          for (guint j = 0; j < routing_rx_snapshot->count; j++) {
             const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[j];
