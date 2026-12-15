@@ -335,6 +335,24 @@ time_t poll_block_delay = 0; // CAT polling suppression delay in seconds
 /* Last successfully opened logger destination, expanded to an absolute
  * path. Updated only on a successful reopen. */
 static char *active_logfile;
+/* Keep generated client logs together. Explicit log.file still wins. */
+static char *rrclient_logs_directory(void) {
+   char *dir = g_build_filename(g_get_user_state_dir(), "rustyrig", "logs", NULL);
+   if (g_mkdir_with_parents(dir, 0700) != 0) {
+      fprintf(stderr, "Cannot create client log directory %s: %s\n", dir, g_strerror(errno));
+      g_free(dir);
+      return NULL;
+   }
+   return dir;
+}
+static char *rrclient_default_logfile(void) {
+   char *dir = rrclient_logs_directory();
+   if (!dir)
+      return NULL;
+   char *path = g_build_filename(dir, "rrclient.log", NULL);
+   g_free(dir);
+   return path;
+}
 /* Keep all long-lived client configuration mirrors in one place.  This is called once after startup config has loaded and again after every complete config
  * reload. */
 static bool rrclient_config_refresh(const char *key) {
@@ -346,7 +364,7 @@ static bool rrclient_config_refresh(const char *key) {
       char *requested = cfg_get_path("log.file");
       if (!requested || !*requested || !strcmp(requested, "-")) {
          free(requested);
-         requested = g_build_filename(g_get_home_dir(), "rrclient.log", NULL);
+         requested = rrclient_default_logfile();
       }
       if (requested && (strcmp(requested, active_logfile) || !logfp || logfp == stdout)) {
          if (logger_reopen(requested)) {
@@ -506,16 +524,25 @@ static void core_observer_prepare(void) {
    g_mutex_init(&core_observer.lock);
 }
 static void core_observer_start(void) {
-   /* Never corrupt a curses terminal with unsolicited watchdog output. */
-   core_observer_stdout = ui_mode != UI_MODE_TUI && cfg_get_bool("profiling.core.stdout", true);
-   char *path = g_strdup_printf("%s/rustyrig-core-stalls-%ld.log", g_get_home_dir(), (long)getpid());
-   core_observer.file = fopen(path, "a");
-   Log(LOG_INFO, "core.scheduler", "Core watchdog started; independent stall log: %s", path);
-   if (core_observer_stdout) {
-      fprintf(stdout, "CORE WATCHDOG started pid=%ld file=%s%s\n", (long)getpid(), path, core_observer.file ? "" : " (file unavailable)");
-      fflush(stdout);
+   /* Disabled by default: opt in from Debug settings or config. */
+   if (!cfg_get_bool("profiling.core.watchdog", false))
+      return;
+   core_observer_stdout = ui_mode != UI_MODE_TUI && cfg_get_bool("profiling.core.stdout", false);
+   if (cfg_get_bool("profiling.core.file", true)) {
+      char *dir = rrclient_logs_directory();
+      if (dir) {
+         char *name = g_strdup_printf("rustyrig-core-stalls-%ld.log", (long)getpid());
+         char *path = g_build_filename(dir, name, NULL);
+         core_observer.file = fopen(path, "a");
+         if (!core_observer.file)
+            Log(LOG_WARN, "core.scheduler", "Cannot open stall log %s: %s", path, g_strerror(errno));
+         else
+            Log(LOG_INFO, "core.scheduler", "Core watchdog log: %s", path);
+         g_free(path);
+         g_free(name);
+         g_free(dir);
+      }
    }
-   g_free(path);
    core_observer.timer = g_timeout_source_new(50);
    g_source_set_priority(core_observer.timer, G_PRIORITY_HIGH);
    g_source_set_callback(core_observer.timer, core_observer_heartbeat, NULL, NULL);
@@ -3326,7 +3353,7 @@ int main(int argc, char *argv[]) {
    if (!logfile && configured_logfile && *configured_logfile) {
       fprintf(stderr,
               "Cannot resolve log.file='%s' (HOME or path expansion invalid); "
-              "falling back to ~/rrclient.log\n",
+              "falling back to the client state log directory\n",
               configured_logfile);
    }
    /* Keep trace traffic on disk rather than stdout/the GTK console. An explicitly configured file path continues to take precedence. */
@@ -3334,12 +3361,12 @@ int main(int argc, char *argv[]) {
    const char *log_target = logfile;
 
    if (!log_target || !*log_target || !strcmp(log_target, "-")) {
-      default_logfile = g_build_filename(g_get_home_dir(), "rrclient.log", NULL);
+      default_logfile = rrclient_default_logfile();
       log_target = default_logfile;
    }
    /* ui_mode is still TUI during bootstrap even for a selected GTK
     * frontend: use the resolved topology so GUI stdout mirrors work. */
-   logger_init(log_target, !threaded_gtk);
+   logger_init(log_target ? log_target : "-", !threaded_gtk);
    rrclient_database_vacuum_startup();
    active_logfile = g_strdup(log_target);
    if (logfp && logfp != stdout) {
