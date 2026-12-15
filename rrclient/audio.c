@@ -3584,6 +3584,8 @@ static void audio_extra_mixer_disable(rr_client_extra_audio_t *ep) {
 }
 /* Canonical IDs for each secondary device: the 16k capture endpoint and
  * native-rate input have sibling IDs, never a .16.hq suffix. */
+static void audio_extra_hq_name(const char *id, char *out, size_t size);
+static void audio_extra_resampler_name(const char *id, char *out, size_t size);
 static void audio_extra_hq_name(const char *id, char *out, size_t size) {
    g_strlcpy(out, id, size);
    char *suffix = g_strrstr(out, ".16");
