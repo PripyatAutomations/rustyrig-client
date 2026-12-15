@@ -5681,6 +5681,16 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
          px = routing_node_x(other) + RR_GTK_GRAPH_NODE_W;
          py = routing_node_y(other) + RR_GTK_GRAPH_PIN_MONO_Y;
+         /* Reverse drag: the HQ mixer has distinct L/R output sockets.
+          * Choose the socket actually under the pointer, rather than
+          * defaulting every mono A/B switch to left/center. */
+         if (info.kind == 'D' && !strcmp(other->id, "local.mix.rx.hq")) {
+            unsigned side = fabs(y - routing_node_y(other) - RR_GTK_GRAPH_PIN_R_Y) <
+                            fabs(y - routing_node_y(other) - RR_GTK_GRAPH_PIN_L_Y) ? 1u : 0u;
+            py = routing_node_y(other) +
+                 (side ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y);
+            graph_drag_board_port = side;
+         }
          unsigned upstream = 0;
          rr_audio_utility_info_t upstream_info;
          if (sscanf(other->id, "proc.utility.%u", &upstream) == 1 && rr_audio_utility_get(upstream, &upstream_info)) {
@@ -5732,6 +5742,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       graph_drag_utility_slot = slot;
       graph_drag_utility_action = action;
       graph_drag_utility_port = tone_port;
+      /* Forward drag preserves its origin channel; reverse drags set
+       * graph_drag_board_port from the selected HQ output socket above. */
+      if (!graph_drag_mixer && info.kind == 'D' &&
+          !strcmp(other->id, "local.mix.rx.hq"))
+         graph_drag_board_port = (guint)graph_drag_channel;
       *source_index = graph_drag_mixer ? (gint)i : origin;
       *snap_x = px;
       *snap_y = py;
@@ -17208,6 +17223,15 @@ static void routing_graph_commit_connected_target(gint source_index) {
       if (req.action != 'O' && req.action != 'Q') {
          const char *id = graph_snapshot->nodes[source_index].id;
          g_strlcpy(req.source, id, sizeof(req.source));
+         /* An A/B Out is mono; the two switches of a stereo pair must
+          * subscribe to separate physical channels, not L+R averaged. */
+         rr_audio_utility_info_t selected = {0};
+         if (req.action == 'I' && rr_audio_utility_get(req.slot, &selected) &&
+             selected.kind == 'D' &&
+             !strcmp(id, "local.mix.rx.hq")) {
+            g_snprintf(req.source, sizeof(req.source), "%s.%c", id,
+                       graph_drag_board_port ? 'R' : 'L');
+         }
          if (req.action == 'I' || req.action == 'J') {
             if (!graph_drag_mixer && graph_drag_channel == 1 && g_str_has_prefix(id, "proc.utility.")) {
                g_snprintf(req.source, sizeof(req.source), "%s.B", id);

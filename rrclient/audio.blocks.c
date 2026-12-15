@@ -1968,6 +1968,17 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
              (u->info.kind == 'F' && u->info.rate_hz != 16000)) continue;
          gboolean primary = !strcmp(u->info.source_a, source);
          gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
+         /* Stereo HQ bus -> two independent mono A/B Out switches.
+          * Channel-qualified connections are persisted as source IDs,
+          * but dispatch on the actual stereo bus, with no L+R fold-down.
+          * This is an explicit channel tap, not an implicit converter. */
+         const bool hq_switch = u->info.kind == 'D' &&
+            !strcmp(source, "local.mix.rx.hq") && format->channels == 2;
+         const bool hq_left = hq_switch &&
+            !strcmp(u->info.source_a, "local.mix.rx.hq.L");
+         const bool hq_right = hq_switch &&
+            !strcmp(u->info.source_a, "local.mix.rx.hq.R");
+         primary |= hq_left || hq_right;
          if (!primary && !secondary) continue;
          char id[64];
          util_id(slot, id, sizeof(id));
@@ -2006,8 +2017,12 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
             for (size_t i = 0; i < n; i++) {
                size_t index = (offset + i) * format->channels;
                int32_t value = samples[index];
-               if (format->channels == 2)
-                  value = (value + samples[index + 1]) / 2;
+               if (format->channels == 2) {
+                  if (hq_right)
+                     value = samples[index + 1];
+                  else if (!hq_left)
+                     value = (value + samples[index + 1]) / 2;
+               }
                mono[i] = (int16_t)value;
             }
             const int16_t *processed = mono;
@@ -2238,10 +2253,20 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       for (unsigned input = 0; input < 2; input++) {
          const char *source = input ? u->info.source_b : u->info.source_a;
          if (!source[0]) continue;
+         unsigned source_pin = RR_AG_CHANNEL_LEFT;
+         /* Preserve the selected output socket of the HQ stereo mixer.
+          * The PCM subscription still uses local.mix.rx.hq itself. */
+         if (u->info.kind == 'D' && !strcmp(source, "local.mix.rx.hq.L"))
+            source = "local.mix.rx.hq";
+         else if (u->info.kind == 'D' &&
+                  !strcmp(source, "local.mix.rx.hq.R")) {
+            source = "local.mix.rx.hq";
+            source_pin = RR_AG_CHANNEL_RIGHT;
+         }
          const unsigned destination_pin = input ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
          if (!u->input_src[input]) {
             rr_audio_graph_add_port_link(graph, source, id, RR_AG_NORMAL,
-                                         RR_AG_CHANNEL_LEFT, destination_pin);
+                                         source_pin, destination_pin);
             continue;
          }
          /* This converter really exists in the receiving inline FX worker.
@@ -2251,7 +2276,7 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          g_snprintf(converter, sizeof(converter), "auto.resample.utility%u.%c",
                     slot, input ? 'B' : 'A');
          if (rr_audio_graph_add_port_link(graph, source, converter, RR_AG_NORMAL,
-                                          RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT))
+                                          source_pin, RR_AG_CHANNEL_LEFT))
             rr_audio_graph_add_port_link(graph, converter, id, RR_AG_NORMAL,
                                          RR_AG_CHANNEL_LEFT, destination_pin);
       }

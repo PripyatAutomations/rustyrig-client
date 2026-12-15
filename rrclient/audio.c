@@ -3160,6 +3160,11 @@ unsigned audio_modem_capture_source_rate(const char *source) {
    if (!source || !*source) {
       return 0;
    }
+   /* Two mono A/B switches can tap the separate channels of the HQ
+    * stereo mixer without resampling or collapsing L/R together. */
+   if (!strcmp(source, "local.mix.rx.hq.L") ||
+       !strcmp(source, "local.mix.rx.hq.R"))
+      return audio_hq_output_rate();
    if (audio_primary_capture_selected()) {
       if (!strcmp(source, "local.dsp0.mic.lq")) {
          return 16000;
