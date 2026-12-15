@@ -2982,7 +2982,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
       }
       const guint from = rigs * SB_COUNT + i;
       const guint first = base + sdr_row * 3u;
-      static const char *const suffixes[] = {"rx.mix", "rx.codec", "transport.rx"};
+      static const char *const suffixes[] = {"mix.rx.16", "codec.rx.16", "transport.rx"};
       static const char *const labels[] = {"16 kHz RX mixer", "fwdsp RX encoder", "Subscriber RX transport"};
       for (guint j = 0; j < 3; j++) {
          const guint n = first + j;
