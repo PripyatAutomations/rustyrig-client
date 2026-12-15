@@ -176,22 +176,22 @@ static void global_rig_graph_tests(void) {
 static void clock_domain_tests(void) {
    rr_audio_graph_t *g = rr_audio_graph_new();
    assert(g);
-   assert(rr_audio_graph_add_node(g, "capture.16", RR_AG_SOURCE));
-   assert(rr_audio_graph_add_node(g, "mix.16", RR_AG_MIXER));
+   assert(rr_audio_graph_add_node(g, "capture.lq", RR_AG_SOURCE));
+   assert(rr_audio_graph_add_node(g, "mix.lq", RR_AG_MIXER));
    assert(rr_audio_graph_add_node(g, "up.16to48", RR_AG_PROCESSOR));
    assert(rr_audio_graph_add_node(g, "mix.48", RR_AG_MIXER));
    assert(rr_audio_graph_add_node(g, "down.48to16", RR_AG_PROCESSOR));
    assert(rr_audio_graph_add_node(g, "playback.48", RR_AG_SINK));
-   assert(rr_audio_graph_set_pcm_rates(g, "capture.16", 0, 16000));
-   assert(rr_audio_graph_set_pcm_rates(g, "mix.16", 16000, 16000));
+   assert(rr_audio_graph_set_pcm_rates(g, "capture.lq", 0, 16000));
+   assert(rr_audio_graph_set_pcm_rates(g, "mix.lq", 16000, 16000));
    assert(rr_audio_graph_set_pcm_rates(g, "up.16to48", 16000, 48000));
    assert(rr_audio_graph_set_pcm_rates(g, "mix.48", 48000, 48000));
    assert(rr_audio_graph_set_pcm_rates(g, "down.48to16", 48000, 16000));
    assert(rr_audio_graph_set_pcm_rates(g, "playback.48", 48000, 0));
    assert(!rr_audio_graph_set_pcm_rates(g, "mix.48", 16000, 48000));
-   assert(!rr_audio_graph_add_link(g, "capture.16", "mix.48", RR_AG_NORMAL));
-   assert(rr_audio_graph_add_link(g, "capture.16", "mix.16", RR_AG_NORMAL));
-   assert(rr_audio_graph_add_link(g, "mix.16", "up.16to48", RR_AG_NORMAL));
+   assert(!rr_audio_graph_add_link(g, "capture.lq", "mix.48", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_link(g, "capture.lq", "mix.lq", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_link(g, "mix.lq", "up.16to48", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "up.16to48", "mix.48", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "mix.48", "playback.48", RR_AG_NORMAL));
    /* A genuinely fixed 16k downstream consumer may require a second
@@ -299,12 +299,12 @@ int main(void) {
    assert(board_graph);
    assert(rr_audio_graph_add_node(board_graph, "soundboard.1", RR_AG_SOURCE));
    assert(rr_audio_graph_add_node(board_graph, "control.pad", RR_AG_SOURCE));
-   assert(rr_audio_graph_add_node(board_graph, "local.mix.rx.16", RR_AG_MIXER));
-   assert(rr_audio_graph_add_node(board_graph, "local.mix.tx.16", RR_AG_MIXER));
+   assert(rr_audio_graph_add_node(board_graph, "local.mix.rx.lq", RR_AG_MIXER));
+   assert(rr_audio_graph_add_node(board_graph, "local.mix.tx.lq", RR_AG_MIXER));
    assert(rr_audio_graph_add_numeric_link(board_graph, "control.pad", "soundboard.1", 0));
    assert(!rr_audio_graph_add_numeric_link(board_graph, "control.pad", "soundboard.1", 0));
    assert(!rr_audio_graph_add_numeric_link(board_graph, "control.pad", "soundboard.1", 1));
-   assert(rr_audio_graph_add_channel_link(board_graph, "soundboard.1", "local.mix.rx.16", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
+   assert(rr_audio_graph_add_channel_link(board_graph, "soundboard.1", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
    rr_audio_graph_snapshot_t *board_view = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(board_graph, board_view));
    assert(board_view->node_count == 4 && board_view->link_count == 2);
@@ -388,10 +388,10 @@ int main(void) {
     * adding the second channel coalesces the same logical source edge. */
    g = rr_audio_graph_new();
    assert(g);
-   assert(rr_audio_graph_add_node(g, "local.dsp0.mic.16", RR_AG_SOURCE));
-   assert(rr_audio_graph_add_node(g, "local.mix.tx.16", RR_AG_MIXER));
-   assert(rr_audio_graph_add_channel_link(g, "local.dsp0.mic.16", "local.mix.tx.16", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
-   assert(rr_audio_graph_add_channel_link(g, "local.dsp0.mic.16", "local.mix.tx.16", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT));
+   assert(rr_audio_graph_add_node(g, "local.dsp0.mic.lq", RR_AG_SOURCE));
+   assert(rr_audio_graph_add_node(g, "local.mix.tx.lq", RR_AG_MIXER));
+   assert(rr_audio_graph_add_channel_link(g, "local.dsp0.mic.lq", "local.mix.tx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
+   assert(rr_audio_graph_add_channel_link(g, "local.dsp0.mic.lq", "local.mix.tx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT));
    assert(rr_audio_graph_link_count(g) == 1);
    rr_audio_graph_snapshot_t *fanout = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, fanout));
@@ -406,22 +406,22 @@ int main(void) {
    assert(rr_audio_graph_add_node(g, "proc.lv2.1", RR_AG_PROCESSOR));
    assert(rr_audio_graph_set_input_policy(g, "proc.lv2.1", RR_AG_INPUT_PER_CHANNEL));
    assert(rr_audio_graph_add_node(g, "proc.lv2.4", RR_AG_PROCESSOR));
-   assert(rr_audio_graph_add_node(g, "local.mix.rx.16", RR_AG_MIXER));
+   assert(rr_audio_graph_add_node(g, "local.mix.rx.lq", RR_AG_MIXER));
    assert(rr_audio_graph_add_channel_link(g, "proc.lv2.4", "proc.lv2.1", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
-   assert(rr_audio_graph_add_channel_link(g, "proc.lv2.1", "local.mix.rx.16", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
+   assert(rr_audio_graph_add_channel_link(g, "proc.lv2.1", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    assert(!rr_audio_graph_add_channel_link(g, "proc.lv2.1", "proc.lv2.4", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    assert(rr_audio_graph_link_count(g) == 2);
    rr_audio_graph_free(g);
    /* Rate-bridged listening routes: RX16 already feeds HQ playback
-    * through local.mix.rx.16 -> local.resample.rx.hq -> local.mix.rx.hq. HQ-to-RX16 is unsupported
+    * through local.mix.rx.lq -> local.resample.rx.hq -> local.mix.rx.hq. HQ-to-RX16 is unsupported
     * without an explicit downsampler and must not silently misclock PCM. */
-   assert(!strcmp(rr_audio_graph_listen_bus(16000, "local.mix.rx.16"), "local.mix.rx.16"));
-   assert(!strcmp(rr_audio_graph_listen_bus(16000, "local.mix.rx.hq"), "local.mix.rx.16"));
-   assert(!strcmp(rr_audio_graph_listen_bus(8000, "local.mix.rx.hq"), "local.mix.rx.16"));
+   assert(!strcmp(rr_audio_graph_listen_bus(16000, "local.mix.rx.lq"), "local.mix.rx.lq"));
+   assert(!strcmp(rr_audio_graph_listen_bus(16000, "local.mix.rx.hq"), "local.mix.rx.lq"));
+   assert(!strcmp(rr_audio_graph_listen_bus(8000, "local.mix.rx.hq"), "local.mix.rx.lq"));
    assert(!strcmp(rr_audio_graph_listen_bus(44100, "local.mix.rx.hq"), "local.mix.rx.hq"));
    assert(!strcmp(rr_audio_graph_listen_bus(48000, "local.mix.rx.hq"), "local.mix.rx.hq"));
-   assert(rr_audio_graph_listen_bus(44100, "local.mix.rx.16") == NULL);
-   assert(rr_audio_graph_listen_bus(48000, "local.mix.tx.16") == NULL);
+   assert(rr_audio_graph_listen_bus(44100, "local.mix.rx.lq") == NULL);
+   assert(rr_audio_graph_listen_bus(48000, "local.mix.tx.lq") == NULL);
    assert(rr_audio_graph_listen_bus(16000, "tx.transport") == NULL);
    assert(rr_audio_graph_listen_bus(16000, NULL) == NULL);
    assert(rr_audio_graph_listen_bus(32000, "local.mix.rx.hq") == NULL);
@@ -429,11 +429,11 @@ int main(void) {
    g = rr_audio_graph_new();
    assert(g);
    assert(rr_audio_graph_add_node(g, "test.rx16", RR_AG_SOURCE));
-   assert(rr_audio_graph_add_node(g, "local.mix.rx.16", RR_AG_MIXER));
+   assert(rr_audio_graph_add_node(g, "local.mix.rx.lq", RR_AG_MIXER));
    assert(rr_audio_graph_add_node(g, "local.resample.rx.hq", RR_AG_PROCESSOR));
    assert(rr_audio_graph_add_node(g, "local.mix.rx.hq", RR_AG_MIXER));
-   assert(rr_audio_graph_add_channel_link(g, "test.rx16", "local.mix.rx.16", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
-   assert(rr_audio_graph_add_link(g, "local.mix.rx.16", "local.resample.rx.hq", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_channel_link(g, "test.rx16", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
+   assert(rr_audio_graph_add_link(g, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL));
    assert(rr_audio_graph_link_count(g) == 3);
    rr_audio_graph_free(g);
@@ -515,12 +515,12 @@ int main(void) {
    assert(rr_audio_graph_add_node(g, "control.speech.1", RR_AG_SOURCE));
    assert(rr_audio_graph_add_node(g, "proc.utility.1", RR_AG_PROCESSOR));
    assert(rr_audio_graph_set_input_policy(g, "proc.utility.1", RR_AG_INPUT_PER_CHANNEL));
-   assert(rr_audio_graph_add_node(g, "local.mix.rx.16", RR_AG_MIXER));
+   assert(rr_audio_graph_add_node(g, "local.mix.rx.lq", RR_AG_MIXER));
    assert(rr_audio_graph_add_port_link(g, "decoder.a", "proc.utility.1", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT));
    assert(rr_audio_graph_add_port_link(g, "decoder.b", "proc.utility.1", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_RIGHT));
    assert(rr_audio_graph_add_numeric_link(g, "control.speech.1", "proc.utility.1", 0));
    assert(!rr_audio_graph_add_numeric_link(g, "control.speech.1", "proc.utility.1", 0));
-   assert(rr_audio_graph_add_channel_link(g, "proc.utility.1", "local.mix.rx.16", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
+   assert(rr_audio_graph_add_channel_link(g, "proc.utility.1", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
    assert(!rr_audio_graph_add_channel_link(g, "proc.utility.1", "decoder.a", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    rr_audio_graph_snapshot_t *utility_view = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, utility_view));
@@ -532,23 +532,23 @@ int main(void) {
    /* Shared receiver provenance traversal must exclude numeric/PTT
     * control edges when following PCM upstream. */
    rr_ag_trace_visit_t hops[RR_AUDIO_GRAPH_MAX_NODES];
-   size_t count = rr_audio_graph_snapshot_walk(utility_view, "local.mix.rx.16", true, 32, (1u << RR_AG_NORMAL) | (1u << RR_AG_BYPASS), hops, G_N_ELEMENTS(hops));
+   size_t count = rr_audio_graph_snapshot_walk(utility_view, "local.mix.rx.lq", true, 32, (1u << RR_AG_NORMAL) | (1u << RR_AG_BYPASS), hops, G_N_ELEMENTS(hops));
    assert(count == 4);
-   assert(!strcmp(utility_view->nodes[hops[0].node].id, "local.mix.rx.16"));
+   assert(!strcmp(utility_view->nodes[hops[0].node].id, "local.mix.rx.lq"));
    assert(!strcmp(utility_view->nodes[hops[1].node].id, "proc.utility.1"));
    for (size_t i = 0; i < count; i++) {
       assert(strcmp(utility_view->nodes[hops[i].node].id, "control.speech.1"));
    }
    count = rr_audio_graph_snapshot_walk(utility_view, "decoder.a", false, 32, (1u << RR_AG_NORMAL) | (1u << RR_AG_BYPASS), hops, G_N_ELEMENTS(hops));
    assert(count == 3);
-   assert(!strcmp(utility_view->nodes[hops[2].node].id, "local.mix.rx.16"));
+   assert(!strcmp(utility_view->nodes[hops[2].node].id, "local.mix.rx.lq"));
    count = rr_audio_graph_snapshot_walk(utility_view, "missing", true, 32, (1u << RR_AG_NORMAL), hops, G_N_ELEMENTS(hops));
    assert(count == 0);
 
    /* One canonical origin collector feeds scripts and decoder image
     * metadata; it must preserve typed channel masks and report mixes. */
    rr_ag_origins_t origins = {0};
-   assert(rr_audio_graph_snapshot_origins(utility_view, "local.mix.rx.16", RR_AG_CHANNEL_STEREO, &origins));
+   assert(rr_audio_graph_snapshot_origins(utility_view, "local.mix.rx.lq", RR_AG_CHANNEL_STEREO, &origins));
    assert(origins.status == RR_AG_ORIGIN_AMBIGUOUS);
    assert(origins.candidate_count == 2);
    assert(origins.visited_nodes == 4); /* Numeric control is not PCM. */
@@ -562,7 +562,7 @@ int main(void) {
    assert(origins.candidate_count == 1);
    assert(!strcmp(utility_view->nodes[origins.nodes[0]].id, "decoder.b"));
    assert(!rr_audio_graph_snapshot_origins(utility_view, "missing", RR_AG_CHANNEL_STEREO, &origins));
-   assert(!rr_audio_graph_snapshot_origins(utility_view, "local.mix.rx.16", 0, &origins));
+   assert(!rr_audio_graph_snapshot_origins(utility_view, "local.mix.rx.lq", 0, &origins));
    assert(rr_audio_graph_snapshot_origins(utility_view, "control.speech.1", RR_AG_CHANNEL_STEREO, &origins));
    assert(origins.status == RR_AG_ORIGIN_UNKNOWN);
    assert(origins.candidate_count == 0);
