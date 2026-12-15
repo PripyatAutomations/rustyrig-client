@@ -407,7 +407,7 @@ typedef struct {
    bool has_rx, has_tx;
    unsigned hq_rate;
    bool pulse;
-   char backend_type[64];
+   char backend_type[64], backend_connection[24];
    char capture_device[256], playback_device[256], audio_source[256], audio_sink[256];
    char capture_runtime[16], playback_runtime[16];
    char backend_device[256], backend_model[64], backend_baud[24];
@@ -856,6 +856,7 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->id, id, sizeof(view->id));
    g_strlcpy(view->alias, alias, sizeof(view->alias));
    g_strlcpy(view->backend_type, dict_get(row, "backend_type", "unknown"), sizeof(view->backend_type));
+   g_strlcpy(view->backend_connection, dict_get(row, "backend_connection", "connecting"), sizeof(view->backend_connection));
    g_strlcpy(view->backend_device, dict_get(row, "backend_device", ""), sizeof(view->backend_device));
    g_strlcpy(view->backend_model, dict_get(row, "backend_model", ""), sizeof(view->backend_model));
    g_strlcpy(view->backend_baud, dict_get(row, "backend_baud", "38400"), sizeof(view->backend_baud));
@@ -2613,7 +2614,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                                                     : rig->playback_device);
             }
          } else if (slot == SB_RIG) {
-            v->details[n] = g_strdup_printf("Backend %s · rig %s · %s. Physical microphone "
+            v->details[n] = g_strdup_printf("CAT: %s. Backend %s · rig %s · %s. Physical microphone ",
+                                            rig->backend_connection,
                                             "and speaker PCM are owned by independent sound-card blocks.",
                                             rig->backend_type, rig->alias,
                                             rig->backend_enabled ? "control only" : "DISABLED (enabled=false)");
@@ -2637,7 +2639,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                        /* UUID stays in v->ids/details for tooltips, not as pin text. */
                                        .subtitle = pink_generator ? (!strcmp(rig_capture,"src.pink") ? "Signal Generator · Pink Noise" : "Configured Signal Source")
                                                     : named_sink ? "Configured Signal Sink"
-                                                    : slot == SB_RIG      ? (rig->backend_enabled ? rig->backend_type : "DISABLED")
+                                                    : slot == SB_RIG      ? (rig->backend_enabled ? rig->backend_connection : "DISABLED")
                                                    : slot == SB_NET_RX ? "server → listeners"
                                                    : slot == SB_NET_TX ? "authorized talker → rig"
                                                                        : spec->name,
@@ -8928,6 +8930,10 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
    const char *id = dict_get(row, "id", "");
    const char *rx = dict_get(row, "capture_runtime", "");
    const char *tx = dict_get(row, "playback_runtime", "");
+   const char *cat = dict_get(row, "backend_connection", "connecting");
+   if (strcmp(cat, "connected") && strcmp(cat, "connecting") &&
+       strcmp(cat, "reconnecting") && strcmp(cat, "disconnected") &&
+       strcmp(cat, "tx-inhibited")) return TRUE;
    if (g_strcmp0(action, "status-rig") || !*id || strlen(id) >= 64 ||
        (strcmp(rx, "ready") && strcmp(rx, "opening") && strcmp(rx, "failed") && strcmp(rx, "unwired")) ||
        (strcmp(tx, "ready") && strcmp(tx, "opening") && strcmp(tx, "failed") && strcmp(tx, "unwired")))
@@ -8935,12 +8941,14 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
    for (guint i = 0; i < audio_rigs->len; i++) {
       rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
       if (strcmp(rig->id, id)) continue;
-      if (strcmp(rig->capture_runtime, rx) || strcmp(rig->playback_runtime, tx)) {
+      if (strcmp(rig->capture_runtime, rx) || strcmp(rig->playback_runtime, tx) ||
+          strcmp(rig->backend_connection, cat)) {
          Log(LOG_INFO, "gtk.server-routing",
              "SrvRouting [%s] rig %s live state changed: capture=%s playback=%s",
              audio_profile, rig->alias, rx, tx);
          g_strlcpy(rig->capture_runtime, rx, sizeof(rig->capture_runtime));
          g_strlcpy(rig->playback_runtime, tx, sizeof(rig->playback_runtime));
+         g_strlcpy(rig->backend_connection, cat, sizeof(rig->backend_connection));
          gtk_widget_queue_draw(audio_canvas);
       }
       break;
