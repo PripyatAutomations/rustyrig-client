@@ -967,20 +967,60 @@ void rrclient_database_vacuum_stop(void) {
    g_mutex_unlock(&client_vacuum_lock);
 }
 void rrclient_database_shutdown(void) {
+   /* All frontend/script/transport DB consumers must have stopped before
+    * this final flush and close.  Never silently discard a failed close. */
    rrclient_database_vacuum_stop();
    if (window_save_timer) {
       g_source_remove(window_save_timer);
+      window_save_timer = 0;
    }
    database_window_flush(NULL);
    if (window_pending) {
+      g_warning("Client database shutdown: %u window states could not be saved",
+                g_hash_table_size(window_pending));
       g_hash_table_destroy(window_pending);
       window_pending = NULL;
    }
-   if (client_db) {
-      sqlite3_close(client_db);
+   if (!client_db) {
+      backup_imported = false;
+      return;
+   }
+
+   /* Do not commit unfinished transactions during shutdown. All normal
+    * writes should have completed before this point. */
+   if (!sqlite3_get_autocommit(client_db)) {
+      g_warning("Client database shutdown: rolling back an unfinished transaction");
+      int rc = sqlite3_exec(client_db, "ROLLBACK", NULL, NULL, NULL);
+      if (rc != SQLITE_OK)
+         g_warning("Client database rollback failed: %s", sqlite3_errmsg(client_db));
+   }
+
+   /* A forgotten prepared statement makes sqlite3_close() return BUSY.
+    * Report the leak and release it while its owning modules are stopped. */
+   sqlite3_stmt *stmt = NULL;
+   unsigned leaked = 0;
+   while ((stmt = sqlite3_next_stmt(client_db, NULL)) != NULL) {
+      const char *sql = sqlite3_sql(stmt);
+      g_warning("Client database shutdown: finalizing leaked statement (%s)",
+                sql && sqlite3_stmt_readonly(stmt) ? "read-only" : "write");
+      sqlite3_finalize(stmt);
+      leaked++;
+   }
+   if (leaked)
+      g_warning("Client database shutdown: finalized %u leaked statements", leaked);
+
+   sqlite3_trace_v2(client_db, 0, NULL, NULL);
+   int rc = sqlite3_close(client_db);
+   if (rc != SQLITE_OK) {
+      /* SQLITE_BUSY means the handle remains live. Keep it available for
+       * diagnostics rather than claiming it was closed successfully. */
+      g_critical("Client database close failed: %s (%d)",
+                 sqlite3_errmsg(client_db), rc);
+      return;
    }
    client_db = NULL;
    backup_imported = false;
+   Log(LOG_INFO, "db", "Client SQLite database closed cleanly");
 }
 
 static bool db_exec3(const char *sql, const char *a, const char *b, const char *c) {
