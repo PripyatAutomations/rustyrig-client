@@ -4482,7 +4482,7 @@ static gboolean directory_finish_show(gpointer unused) {
    /* Finish the first-page construction before selecting it: notebook
     * allocation and hidden-tab strip rebuilds must not steal the selection. */
    gint directory_index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page);
-   if (directory_index >= 0 && directory_initializing)
+   if (directory_index >= 0)
       gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), directory_index);
    /* First open uses the cached snapshot immediately; one TTL-governed
     * refresh is deferred. Avoid duplicate snapshot/rebuild requests. */
