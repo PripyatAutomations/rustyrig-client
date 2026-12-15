@@ -408,6 +408,7 @@ typedef struct {
    unsigned hq_rate;
    bool pulse;
    char backend_type[64], backend_connection[24];
+   char backend_version[80], backend_last_error[192], backend_last_reply[32];
    char capture_device[256], playback_device[256], audio_source[256], audio_sink[256];
    char capture_runtime[16], playback_runtime[16];
    char backend_device[256], backend_model[64], backend_baud[24];
@@ -857,6 +858,9 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->alias, alias, sizeof(view->alias));
    g_strlcpy(view->backend_type, dict_get(row, "backend_type", "unknown"), sizeof(view->backend_type));
    g_strlcpy(view->backend_connection, dict_get(row, "backend_connection", "connecting"), sizeof(view->backend_connection));
+   g_strlcpy(view->backend_version, dict_get(row, "backend_version", ""), sizeof(view->backend_version));
+   g_strlcpy(view->backend_last_error, dict_get(row, "backend_last_error", ""), sizeof(view->backend_last_error));
+   g_strlcpy(view->backend_last_reply, dict_get(row, "backend_last_reply", "0"), sizeof(view->backend_last_reply));
    g_strlcpy(view->backend_device, dict_get(row, "backend_device", ""), sizeof(view->backend_device));
    g_strlcpy(view->backend_model, dict_get(row, "backend_model", ""), sizeof(view->backend_model));
    g_strlcpy(view->backend_baud, dict_get(row, "backend_baud", "38400"), sizeof(view->backend_baud));
@@ -5330,6 +5334,20 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
           "Opening means the worker exists but the ALSA/Pulse device is not ready yet.",
           existing->capture_runtime, existing->playback_runtime);
       GtkWidget *health = gtk_label_new(live);
+      if (!strcmp(existing->backend_type, "flrig")) {
+         gchar *cat = g_strdup_printf(
+            "flrig CAT: %s | Version: %s | Last XML-RPC response (Unix): %s%s%s",
+            existing->backend_connection,
+            *existing->backend_version ? existing->backend_version : "not yet reported",
+            *existing->backend_last_reply ? existing->backend_last_reply : "0",
+            *existing->backend_last_error ? " | Error: " : "",
+            existing->backend_last_error);
+         GtkWidget *cat_label = gtk_label_new(cat);
+         gtk_label_set_line_wrap(GTK_LABEL(cat_label), TRUE);
+         gtk_label_set_xalign(GTK_LABEL(cat_label), 0);
+         gtk_box_pack_start(GTK_BOX(area), cat_label, FALSE, FALSE, 6);
+         g_free(cat);
+      }
       gtk_label_set_line_wrap(GTK_LABEL(health), TRUE);
       gtk_label_set_xalign(GTK_LABEL(health), 0);
       gtk_box_pack_start(GTK_BOX(area), health, FALSE, FALSE, 6);
@@ -10642,9 +10660,12 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       if (!g_strcmp0(action, "status-rig") || !g_strcmp0(action, "status-tone"))
          return audio_status_runtime_result(action, row, profile);
       if (!g_strcmp0(action, "backend-probe") && row && !g_strcmp0(profile, audio_profile)) {
-         gchar *msg = g_strdup_printf("CAT probe %s for %s; current state: %s. Watch live connection status.",
+         gchar *msg = g_strdup_printf("CAT probe %s for %s; state: %s; flrig: %s%s%s. Watch the live connection badge.",
             dict_get_bool(row, "queued", FALSE) ? "queued" : "rejected",
-            dict_get(row, "alias", "rig"), dict_get(row, "state", "unknown"));
+            dict_get(row, "alias", "rig"), dict_get(row, "state", "unknown"),
+            dict_get(row, "version", "unknown"),
+            *dict_get(row, "last_error", "") ? "; last error: " : "",
+            dict_get(row, "last_error", ""));
          audio_status_set(msg);
          g_free(msg);
          return TRUE;
