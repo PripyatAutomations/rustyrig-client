@@ -2648,12 +2648,34 @@ static void directory_append_children_actions(GtkWidget *menu, GtkTreePath *path
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), action);
    }
 }
+/* A directory right-click must not leak button events into the enclosing
+ * hidden-page notebook. Keep the press/release pair local to the tree. */
+static gboolean directory_context_press_active;
+static void directory_context_finished(GtkMenuShell *menu, gpointer unused) {
+   (void)menu;
+   (void)unused;
+   directory_context_press_active = FALSE;
+}
+static gboolean directory_context_release(GtkWidget *widget, GdkEventButton *event, gpointer user) {
+   (void)widget;
+   (void)user;
+   if (event->button != GDK_BUTTON_SECONDARY || !directory_context_press_active)
+      return FALSE;
+   directory_context_press_active = FALSE;
+   return TRUE;
+}
 static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
 
-   if (event->type != GDK_BUTTON_PRESS || event->button != 3) {
+   if (event->button != GDK_BUTTON_SECONDARY ||
+       (event->type != GDK_BUTTON_PRESS && event->type != GDK_2BUTTON_PRESS &&
+        event->type != GDK_3BUTTON_PRESS))
       return FALSE;
-   }
+   /* The first press owns the menu; do not dispatch another menu on
+    * a repeated secondary-button click event. */
+   if (event->type != GDK_BUTTON_PRESS)
+      return TRUE;
+   directory_context_press_active = TRUE;
    GtkTreePath *path = NULL;
 
    if (!gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(widget), (gint)event->x, (gint)event->y, &path, NULL, NULL, NULL)) {
@@ -2703,7 +2725,8 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), action);
       gtk_tree_path_free(path);
       gtk_widget_show_all(menu);
-      g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+      g_signal_connect(menu, "selection-done", G_CALLBACK(directory_context_finished), NULL);
+       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
       gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
       return TRUE;
    }
@@ -2745,7 +2768,8 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
          /* A physical SDR or an existing server room isn't a public URL
           * candidate; there is no meaningful random/sequential fallback. */
          gtk_widget_show_all(menu);
-         g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+         g_signal_connect(menu, "selection-done", G_CALLBACK(directory_context_finished), NULL);
+       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
          gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
          return TRUE;
       }
@@ -2757,7 +2781,8 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
          gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
       }
       gtk_widget_show_all(menu);
-      g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+      g_signal_connect(menu, "selection-done", G_CALLBACK(directory_context_finished), NULL);
+       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
       gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
       return TRUE;
    }
@@ -2885,7 +2910,8 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), kiwi_compat);
    }
    gtk_widget_show_all(menu);
-   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   g_signal_connect(menu, "selection-done", G_CALLBACK(directory_context_finished), NULL);
+       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
 
    return TRUE;
@@ -4446,7 +4472,14 @@ static gboolean directory_finish_show(gpointer unused) {
    g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(directory_tree)), "changed", G_CALLBACK(selection_changed), NULL);
    /* Drag a receiver to Favorites or Connected SDRs. Neither operation
     * mutates hierarchy or alters sorting; both act on the source URL. */
-   g_signal_connect(directory_tree, "button-press-event", G_CALLBACK(directory_drag_press), NULL);
+   /* Consume secondary-button events before drag tracking or the
+    * GtkTreeView default selection/drag handlers process the gesture. */
+   g_signal_connect(directory_tree, "button-press-event",
+                    G_CALLBACK(directory_context_menu), NULL);
+   g_signal_connect(directory_tree, "button-release-event",
+                    G_CALLBACK(directory_context_release), NULL);
+   g_signal_connect(directory_tree, "button-press-event",
+                    G_CALLBACK(directory_drag_press), NULL);
    gtk_drag_source_set(directory_tree, GDK_BUTTON1_MASK, directory_drag_targets, G_N_ELEMENTS(directory_drag_targets), GDK_ACTION_COPY);
    gtk_drag_dest_set(directory_tree, 0, directory_drag_targets, G_N_ELEMENTS(directory_drag_targets), GDK_ACTION_COPY);
    g_signal_connect(directory_tree, "drag-begin", G_CALLBACK(directory_drag_begin), NULL);
@@ -4454,7 +4487,6 @@ static gboolean directory_finish_show(gpointer unused) {
    g_signal_connect(directory_tree, "drag-motion", G_CALLBACK(directory_drag_motion), NULL);
    g_signal_connect(directory_tree, "drag-drop", G_CALLBACK(directory_drag_drop), NULL);
    g_signal_connect(directory_tree, "drag-data-received", G_CALLBACK(directory_drag_received), NULL);
-   g_signal_connect(directory_tree, "button-press-event", G_CALLBACK(directory_context_menu), NULL);
    g_signal_connect(directory_tree, "key-press-event", G_CALLBACK(directory_tree_key_press), NULL);
    g_signal_connect(directory_tree, "row-expanded", G_CALLBACK(directory_accordion), NULL);
    g_signal_connect(directory_tree, "row-expanded", G_CALLBACK(directory_connected_expansion), GINT_TO_POINTER(1));
