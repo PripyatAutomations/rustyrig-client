@@ -18666,8 +18666,6 @@ static void routing_layout_transfer_clicked(GtkButton *button, gpointer unused) 
       if (!rr_gtk_patchbay_file_dialog(FALSE, "client-audio-layout", &source))
          return;
       gchar *snapshot = routing_layout_readable_parse(source);
-      if (!snapshot)
-         snapshot = rr_gtk_patchbay_script_import("client-audio-layout", source);
       g_free(source);
       if (!snapshot) {
          g_warning("Invalid patchbay layout file; existing layout retained");
