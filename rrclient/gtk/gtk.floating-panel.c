@@ -14,7 +14,7 @@
 #include <librustyaxe/config.h>
 
 struct rr_floating_panel {
-   GtkWidget *frame, *scrim, *body, *header, *compact_drag_handle, *scale_wrapper, *content_scroller, *header_scale_wrapper, *panel_layout_box, *title,
+   GtkWidget *frame, *scrim, *body, *header, *compact_drag_handle, *scale_wrapper, *panel_scale_wrapper, *content_scroller, *header_scale_wrapper, *panel_layout_box, *title,
       *title_hit, *roll, *minimize, *restore_tab, *menu, *close_button, *menu_close, *menu_on_top, *menu_minimize, *menu_button, *menu_shrinkwrap, *resize_grip;
    GtkWidget *resize_targets[8];
    GtkCssProvider *scale_css;
@@ -2643,17 +2643,10 @@ static gint panel_minimum_width(RRFloatPanel *p) {
 static void panel_zoom_apply(RRFloatPanel *p, gint old_zoom, gint old_width, gint old_height) {
    double old_scale = MAX(.10, 1.0 + old_zoom / 100.0);
    double scale = MAX(.10, 1.0 + p->zoom / 100.0);
-   if (p->scale_wrapper) {
-      rr_scale_container_set_zoom(p->scale_wrapper, scale);
-   }
-   /* Content-sized panels must zoom their chrome along with their controls. */
-   if (p->content_sized && p->header_scale_wrapper) {
-      rr_scale_container_set_zoom(p->header_scale_wrapper, scale);
-      gtk_box_set_spacing(GTK_BOX(p->panel_layout_box), MAX(0, (gint)round(3.0 * scale)));
-      char css[128];
-      g_snprintf(css, sizeof(css), ".rr-floating-panel.rr-panel-local-zoom { padding: %.2fpx; }", 3.0 * scale);
-      gtk_css_provider_load_from_data(p->scale_css, css, -1, NULL);
-   }
+   /* Single Cairo scaling pass over the complete panel, not individual
+    * CSS/font/size adjustments to its header and contents. */
+   if (p->panel_scale_wrapper)
+      rr_scale_container_set_zoom(p->panel_scale_wrapper, scale);
    if (p->zoom_callback) {
       p->zoom_callback(scale, p->zoom_data);
    }
@@ -3850,7 +3843,10 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_container_add(GTK_CONTAINER(p->frame), panel_overlay);
    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
    p->panel_layout_box = panel;
-   gtk_container_add(GTK_CONTAINER(panel_overlay), panel);
+   p->panel_scale_wrapper = rr_scale_container_new(panel);
+   gtk_widget_set_hexpand(p->panel_scale_wrapper, TRUE);
+   gtk_widget_set_vexpand(p->panel_scale_wrapper, TRUE);
+   gtk_container_add(GTK_CONTAINER(panel_overlay), p->panel_scale_wrapper);
    GtkWidget *handle = gtk_event_box_new();
    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
    p->header = handle;
@@ -4602,17 +4598,8 @@ void rr_floating_panel_show(RRFloatPanel *p) {
 
    /* The saved slider value was set before its change handler existed, and most panels build their widgets after rr_floating_panel_new(). Reapply the saved
     * zoom to the now-complete widget hierarchy. */
-   if (p->scale_wrapper) {
-      rr_scale_container_set_zoom(p->scale_wrapper, MAX(.10, 1.0 + p->zoom / 100.0));
-   }
-   if (p->content_sized && p->header_scale_wrapper) {
-      double scale = MAX(.10, 1.0 + p->zoom / 100.0);
-      rr_scale_container_set_zoom(p->header_scale_wrapper, scale);
-      gtk_box_set_spacing(GTK_BOX(p->panel_layout_box), MAX(0, (gint)round(3.0 * scale)));
-      char css[128];
-      g_snprintf(css, sizeof(css), ".rr-floating-panel.rr-panel-local-zoom { padding: %.2fpx; }", 3.0 * scale);
-      gtk_css_provider_load_from_data(p->scale_css, css, -1, NULL);
-   }
+   if (p->panel_scale_wrapper)
+      rr_scale_container_set_zoom(p->panel_scale_wrapper, MAX(.10, 1.0 + p->zoom / 100.0));
 
    if (!p->initial_positioned) {
       p->initial_positioned = p->dock_edge >= 0 ? TRUE : panel_place_initial(p);
