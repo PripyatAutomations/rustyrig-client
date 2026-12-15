@@ -3411,7 +3411,7 @@ static rrs_value_t *native_routing_page(rrs_vm_t *vm, int argc, const rrs_value_
 #include "script.graph.select.inc"
 #include "script.trace.inc"
 #include "script.rackbay.inc"
-#include "script.api.inc"
+#include "script.api.h"
 
 /* Hotkeys are core records, never GTK objects. Script actions are
  * delivered to the originating VM through its owner-scoped event. */
