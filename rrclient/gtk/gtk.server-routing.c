@@ -9447,9 +9447,17 @@ static gboolean audio_result(dict *row, const char *profile) {
    if (saved && (!applied || *warning) && audio_live_apply_enabled &&
        GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
+   /* An empty graph is a successful revisioned load, including over a
+    * mesh relay. Legacy servers omit the flag; inspect their parsed model. */
+   const gboolean graph_empty = !audio_document->rig_count && !audio_document->sdr_count &&
+      !audio_document->capture_count && !audio_document->sink_count &&
+      !audio_document->tone_count && !audio_document->trunk_count &&
+      !audio_document->modem_count && !audio_document->page_block_count;
    audio_status_set(
                       saved && (!applied || *warning) ? (*warning ? warning : "Routing persisted but not active; see rrserver logs.")
                     : saved ? (audio_persistent ? "Server PCM graph applied and saved (SQLite)." : "Temporary server PCM graph applied.")
+                    : graph_empty ? (!audio_editable ? "Empty server graph loaded (read-only)."
+                                       : "Empty server graph loaded. Use Add to create blocks; APPLY saves changes.")
                     : !audio_editable ? "Server PCM routing read-only; owner/superadmin required"
                     : audio_persistent ? "Live server routing loaded. Drag pins; APPLY persists to SQLite."
                                        : "File-managed server: live routing edits are temporary and will reset at restart.");
