@@ -1,4 +1,15 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Decoded receiver raster and CSV archive. No GTK window ownership. */
+#include "gtk.decoder-archive.h"
 #include <rrclient/secure-file.h>
+#include <rrclient/database.h>
+#include <glib/gstdio.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <string.h>
+
 /* Receiver-side archive for reconstructed modem rasters.
  * Never accept an image filename from a worker or remote decoder. Only
  * locally reconstructed, completed GdkPixbufs may be written here. */
@@ -12,7 +23,7 @@ static void decoder_archive_token(const char *raw,char *out,size_t cap) {
    }
    out[j]=0;
 }
-static void decoder_image_origin_capture(decode_image_origin_t *origin,
+void decoder_image_origin_capture(decode_image_origin_t *origin,
                                          const rr_local_modem_decode_t *d,
                                          const char *submode) {
    memset(origin,0,sizeof(*origin));
@@ -26,14 +37,14 @@ static void decoder_image_origin_capture(decode_image_origin_t *origin,
     * from that receiver's directory declaration, not geolocation or the
     * client's station setting. A physical rrprotocol site is still unknown. */
    rr_ag_origins_t candidates={0};
-   if(decoder_graph_snapshot &&
-      rr_audio_graph_snapshot_origins(decoder_graph_snapshot,origin->source,
+   if(decoder_archive_current_graph() &&
+      rr_audio_graph_snapshot_origins(decoder_archive_current_graph(),origin->source,
          RR_AG_CHANNEL_STEREO,&candidates)) {
       origin->origin_status=candidates.status;
       origin->origin_candidates=candidates.candidate_count;
       if(candidates.status==RR_AG_ORIGIN_SINGLE_CANDIDATE) {
          const rr_ag_view_node_t *node=
-            &decoder_graph_snapshot->nodes[candidates.nodes[0]];
+            &decoder_archive_current_graph()->nodes[candidates.nodes[0]];
          if(node->receiver_room_confirmed && node->receiver_url[0]) {
             g_strlcpy(origin->receiver_url,node->receiver_url,
                       sizeof(origin->receiver_url));
@@ -76,14 +87,14 @@ static void decoder_archive_sidecar(const char *image,
     * Mixed PCM buses can yield multiple possible origins; do not choose
     * one or invent site/grid identifiers from the client station. */
    rr_ag_trace_visit_t visited[RR_AUDIO_GRAPH_MAX_NODES];
-   size_t count=decoder_graph_snapshot?
-      rr_audio_graph_snapshot_walk(decoder_graph_snapshot,origin->source,
+   size_t count=decoder_archive_current_graph()?
+      rr_audio_graph_snapshot_walk(decoder_archive_current_graph(),origin->source,
          TRUE,RR_AUDIO_GRAPH_MAX_NODES,
          (1u<<RR_AG_NORMAL)|(1u<<RR_AG_BYPASS),
          visited,G_N_ELEMENTS(visited)):0;
    GString *upstream_nodes=g_string_new("");
    for(size_t i=0;i<count;i++) {
-      const char *id=decoder_graph_snapshot->nodes[visited[i].node].id;
+      const char *id=decoder_archive_current_graph()->nodes[visited[i].node].id;
       g_string_append_printf(upstream_nodes,"%s%s",upstream_nodes->len?", ":"",id);
    }
    gchar *saved=rrclient_database_setting_get("audio.graph.flows.v1");
@@ -101,7 +112,7 @@ static void decoder_archive_sidecar(const char *image,
                if(!g_strcmp0(members[j],origin->source))exact=TRUE;
                for(size_t k=1;k<count;k++)
                   if(!g_strcmp0(members[j],
-                     decoder_graph_snapshot->nodes[visited[k].node].id))
+                     decoder_archive_current_graph()->nodes[visited[k].node].id))
                      via_upstream=TRUE;
             }
             if(exact || via_upstream) {
@@ -165,7 +176,7 @@ static void decoder_archive_sidecar(const char *image,
    g_string_free(upstream_nodes,TRUE);
    g_free(saved);g_free(txt);
 }
-static void decoder_archive_image(const char *mode,const GdkPixbuf *pix,
+void decoder_archive_image(const char *mode,const GdkPixbuf *pix,
                                   const decode_image_origin_t *origin) {
    if(!pix || !mode || !*mode || !origin)return;
    const char *home=g_get_home_dir();
@@ -233,7 +244,7 @@ static void decoder_csv_cell(GString *row,const char *value) {
    }
    g_string_append_c(row,'"');
 }
-static void decoder_archive_text_event(const rr_local_modem_decode_t *d,
+void decoder_archive_text_event(const rr_local_modem_decode_t *d,
                                        const char *decoded_text) {
    if(!d || !decoded_text || !*decoded_text)return;
    char folder[32];

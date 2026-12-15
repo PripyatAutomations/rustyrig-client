@@ -34,12 +34,7 @@ static void decoder_system_sync_clicked(GtkButton *button, gpointer data);
 static void decoder_system_relinquish_clicked(GtkButton *button, gpointer data);
 static void decoder_system_sync_response(GObject *source, GAsyncResult *result, gpointer data);
 /* Decoded messages are not serial bytes. Keep this event-driven view separate from VTE so a noisy worker cannot overwrite or reflow an interactive PTY. */
-typedef struct {
-   char source[64], mode[32], grid[16], site[64], receiver_url[512];
-   guint64 frequency_hz;
-   guint32 origin_candidates;
-   rr_ag_origin_status_t origin_status;
-} decode_image_origin_t;
+
 typedef struct {
    GtkWidget *page, *list, *scroll, *compose, *send, *tx_status, *tx_box, *sstv_status, *packet_status;
    GtkWidget *sstv_level, *sstv_level_text, *sstv_progress;
@@ -87,8 +82,11 @@ typedef struct {
    gint64 rsid_last_suggestion_us;
 } decode_tab_t;
 static rr_audio_graph_snapshot_t *decoder_graph_snapshot;
-static gchar *decode_field(const char *json, const char *key);
-#include "gtk.decoder-archive.inc"
+
+#include "gtk.decoder-archive.h"
+const rr_audio_graph_snapshot_t *decoder_archive_current_graph(void) {
+   return decoder_graph_snapshot;
+}
 #define RR_DECODER_TABS (RR_LOCAL_MODEM_MAX + RR_REMOTE_MODEM_SLOTS)
 static decode_tab_t decode_tabs[RR_DECODER_TABS];
 static rr_event_token_t decode_token, decode_snapshot_token, decode_reset_token, packet_status_token;
@@ -433,7 +431,7 @@ static gboolean decode_watch_matches(const rr_local_modem_decode_t *d, const cha
 
 /* Format data using the actual decoder JSON schema; sync_score is not SNR. Other decoder families keep their own rendering path as they gain metadata. */
 /* The FT8 worker emits a fixed flat JSON record. Read it directly instead of relying on generic dict flattening, which may rename dotted event fields. */
-static gchar *decode_field(const char *json, const char *key) {
+gchar *decode_field(const char *json, const char *key) {
    if (!json || !key) {
       return NULL;
    }
