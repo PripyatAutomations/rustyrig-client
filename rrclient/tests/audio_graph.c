@@ -482,13 +482,13 @@ int main(void) {
    assert(rr_audio_graph_add_node(g, "decoder.beta", RR_AG_SOURCE));
    assert(rr_audio_graph_add_node(g, "local.dsp0.speaker.hq", RR_AG_SINK));
    assert(rr_audio_graph_add_node(g, "local.dsp1.speaker.hq", RR_AG_SINK));
-   assert(rr_audio_graph_add_node(g, "mix.local.dsp1.speaker.hq", RR_AG_MIXER));
-   assert(rr_audio_graph_add_link(g, "mix.local.dsp1.speaker.hq", "local.dsp1.speaker.hq", RR_AG_NORMAL));
-   assert(rr_audio_graph_add_channel_link(g, "decoder.alpha", "mix.local.dsp1.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
-   assert(rr_audio_graph_add_channel_link(g, "decoder.beta", "mix.local.dsp1.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT));
+   assert(rr_audio_graph_add_node(g, "local.dsp1.mix.speaker.hq", RR_AG_MIXER));
+   assert(rr_audio_graph_add_link(g, "local.dsp1.mix.speaker.hq", "local.dsp1.speaker.hq", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_channel_link(g, "decoder.alpha", "local.dsp1.mix.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
+   assert(rr_audio_graph_add_channel_link(g, "decoder.beta", "local.dsp1.mix.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT));
    assert(rr_audio_graph_link_count(g) == 3);
    assert(rr_audio_graph_input(g, "local.dsp0.speaker.hq") == NULL);
-   assert(!strcmp(rr_audio_graph_input(g, "local.dsp1.speaker.hq"), "mix.local.dsp1.speaker.hq"));
+   assert(!strcmp(rr_audio_graph_input(g, "local.dsp1.speaker.hq"), "local.dsp1.mix.speaker.hq"));
    rr_audio_graph_snapshot_t *devices = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, devices));
    assert(devices->link_count == 3);
