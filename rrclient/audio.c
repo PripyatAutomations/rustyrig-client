@@ -305,6 +305,10 @@ static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
 static rr_audio_engine_t *chat_engine; /* Independent native 48k chat speaker mixer */
 static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owned */
 static char chat_mix_route = 'M';
+/* Explicit native microphone -> HQ mixer edge; M means disconnected.
+ * The audio engine owns the actual route, so the graph never fakes PCM. */
+static char primary_mic_hq_route = 'M';
+#define PRIMARY_MIC_HQ_ROUTE_KEY "audio.graph.local.src.dsp0.hq.route"
 static volatile gint chat_mix_output_connected; /* Published graph edge, audio-thread safe */
 
 static rr_audio_osc_config_t oscillator_configs[RR_AUDIO_OSC_MAX];
@@ -1841,6 +1845,10 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    GPtrArray *destinations = g_ptr_array_new();
    rr_audio_utility_feed_format_collect(id, pcm, frames, format, destinations);
    audio_secondary_collect(id, pcm, frames, format, destinations);
+   if (!strcmp(id, "local.src.dsp0.hq") && hq_engine &&
+       primary_mic_hq_route != 'M' &&
+       format->channels == 1 && format->format == RR_PCM_S16LE)
+      g_ptr_array_add(destinations, hq_engine);
    rr_audio_engine_push_pcm_fanout((rr_audio_engine_t *const *)destinations->pdata,
                                    destinations->len, id, pcm, frames);
    g_ptr_array_free(destinations, TRUE);
@@ -4101,6 +4109,27 @@ static bool audio_is_active_rig_source(const char *id) {
 }
 
 bool audio_set_rx_stream_route(const char *id, char output) {
+   if (id && !strcmp(id, "local.src.dsp0.hq")) {
+      if (!strchr("LRSM", output) || !hq_engine) return false;
+      const rr_pcm_stream_format_t fmt = {audio_hq_capture_rate(), 1, RR_PCM_S16LE};
+      rr_pcm_stream_format_t current = {0};
+      if (rr_audio_engine_stream_format(hq_engine, id, &current) &&
+          (current.sample_rate_hz != fmt.sample_rate_hz ||
+           current.channels != fmt.channels || current.format != fmt.format))
+         rr_audio_engine_remove_stream(hq_engine, id);
+      if (!rr_audio_engine_add_stream_format(hq_engine, id, &fmt) ||
+          !rr_audio_engine_route(hq_engine, id, output))
+         return false;
+      const char value[] = {output, 0};
+      if (!rrclient_database_setting_set(PRIMARY_MIC_HQ_ROUTE_KEY, value)) {
+         (void)rr_audio_engine_route(hq_engine, id, primary_mic_hq_route);
+         return false;
+      }
+      primary_mic_hq_route = output;
+      event_emit("client.audio.route.changed", NULL, NULL);
+      Log(LOG_INFO, "audio.routing", "HQ microphone MONO OUT -> hq.mix: %c", output);
+      return true;
+   }
    if (id && !strcmp(id, "rx16.resample")) {
       /* A converter edge either carries stereo PCM or carries nothing.
        * Rewire/persist before publishing its state to the audio callback. */
@@ -6860,6 +6889,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :
       audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.src.dsp0.hq", RR_AG_SOURCE)) {
+      rr_audio_graph_set_route(graph, "local.src.dsp0.hq", primary_mic_hq_route);
+      if (primary_mic_hq_route != 'M')
+         rr_audio_graph_add_link(graph, "local.src.dsp0.hq", "hq.mix", RR_AG_NORMAL);
       const unsigned rate = audio_hq_capture_rate();
       rr_audio_graph_set_pcm_rates(graph, "local.src.dsp0.hq", 0, rate);
       rr_audio_graph_set_health(graph, "local.src.dsp0.hq",
@@ -7515,7 +7547,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_port_register_named(graph, "local.src.dsp0",
       RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
    rr_audio_graph_port_register_named(graph, "local.src.dsp0.hq",
-      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "MONO OUT");
    const char *chat_input = g_atomic_pointer_get(&chat_capture_source);
    if (chat_input) {
       /* A typed PCM output must exist even if it isn't a primary mic. */
@@ -7924,7 +7956,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             }
          }
          if (!strcmp(node->id, "local.src.dsp0.hq")) {
-            node->read_only = TRUE;
+            /* Capture controls stay hardware-owned; the PCM output route
+             * is writable and still requires a real native-clock sink. */
+            node->read_only = FALSE;
+            node->pcm_output = TRUE;
             node->rate_hz = audio_hq_capture_rate();
             node->downstream_rate_hz = node->rate_hz;
             node->channels = 1;
@@ -9079,9 +9114,17 @@ bool audio_init(void) {
       (!g_ascii_strcasecmp(saved_bridge, "true") || !strcmp(saved_bridge, "1"));
    g_free(saved_bridge);
    g_atomic_int_set(&rx16_hq_edge_connected, bridge_connected);
+   char *mic_route_saved = rrclient_database_setting_get(PRIMARY_MIC_HQ_ROUTE_KEY);
+   primary_mic_hq_route = mic_route_saved && strlen(mic_route_saved) == 1 &&
+                          strchr("LRSM", mic_route_saved[0]) ?
+                          mic_route_saved[0] : 'M';
+   g_free(mic_route_saved);
+   const rr_pcm_stream_format_t mic_hq_format = {audio_hq_capture_rate(), 1, RR_PCM_S16LE};
    bool hq_ok = hq_engine &&
       rr_audio_engine_add_stream_format(hq_engine, HQ_BUS_LEGACY_ID, &low_bus_format) &&
       rr_audio_engine_route(hq_engine, HQ_BUS_LEGACY_ID, bridge_connected ? 'S' : 'M') &&
+      rr_audio_engine_add_stream_format(hq_engine, "local.src.dsp0.hq", &mic_hq_format) &&
+      rr_audio_engine_route(hq_engine, "local.src.dsp0.hq", primary_mic_hq_route) &&
       rr_audio_engine_start(hq_engine);
 
    if (hq_ok) {
