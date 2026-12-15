@@ -118,29 +118,36 @@ static void rr_meter_legend_toggled(GtkToggleButton *button, gpointer user_data)
    if (type >= RR_METER_TYPES) return;
    gboolean active = gtk_toggle_button_get_active(button);
    m->series_visible[type] = active;
+   /* The swatch and name are the toggle; dim disabled series instead of
+    * drawing a redundant checkbox indicator. */
    for (unsigned view = 0; view < 2; view++) {
       GtkWidget *other = m->legend_buttons[view][type];
       if (other && other != GTK_WIDGET(button) &&
           gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(other)) != active)
          gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(other), active);
    }
+   for (unsigned view = 0; view < 2; view++) {
+      GtkWidget *item = m->legend_buttons[view][type];
+      if (GTK_IS_WIDGET(item))
+         gtk_widget_set_opacity(item, active ? 1. : .45);
+   }
    if (m->canvas) gtk_widget_queue_draw(m->canvas);
    if (m->history_canvas) gtk_widget_queue_draw(m->history_canvas);
 }
 static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
    RRResourceMeter *m = &rr_resource_meter;
-   GtkWidget *button = gtk_check_button_new();
-   /* Keep the check indicator small and the button surface transparent.
-    * The separate swatch, not the clickable background, represents color. */
+   GtkWidget *button = gtk_toggle_button_new();
+   /* Entire swatch + name is clickable. GtkToggleButton has no checkbox;
+    * its pressed state is conveyed by the series opacity and chart. */
    GtkStyleContext *style = gtk_widget_get_style_context(button);
-   gtk_style_context_add_class(style, "rr-meter-legend-check");
+   gtk_style_context_add_class(style, "rr-meter-legend-toggle");
    GtkCssProvider *css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(css,
-      ".rr-meter-legend-check { min-width: 0; min-height: 0;"
-      " padding: 0; margin: 0; border: 0; box-shadow: none;"
+      ".rr-meter-legend-toggle { min-width: 0; min-height: 0;"
+      " padding: 1px 2px; margin: 0; border: 0; box-shadow: none;"
       " background: transparent; background-image: none; }"
-      ".rr-meter-legend-check check { min-width: 12px; min-height: 12px;"
-      " margin-right: 2px; }", -1, NULL);
+      ".rr-meter-legend-toggle:checked { background: transparent;"
+      " background-image: none; box-shadow: none; }", -1, NULL);
    gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(css),
                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
    g_object_unref(css);
@@ -154,10 +161,7 @@ static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
    GtkWidget *label = gtk_label_new(rr_meter_names[type]);
    if (!view) {
       m->legend_labels[type] = label;
-      /* Compact view starts with swatches only. Large views explicitly
-       * reveal labels after measuring logical (HiDPI-independent) width. */
-      gtk_widget_set_no_show_all(label, TRUE);
-      gtk_widget_hide(label);
+      /* Compact view always retains a name beside its color swatch. */
    }
    gtk_box_pack_start(GTK_BOX(row), swatch, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
@@ -166,7 +170,9 @@ static GtkWidget *rr_meter_legend_button(unsigned type, unsigned view) {
                                   rr_meter_names[type]);
    gtk_widget_set_tooltip_text(button, tip);
    g_free(tip);
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), rr_meter_series_enabled(m, type));
+   const gboolean enabled = rr_meter_series_enabled(m, type);
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), enabled);
+   gtk_widget_set_opacity(button, enabled ? 1. : .45);
    m->legend_buttons[view][type] = button;
    g_signal_connect(button, "toggled", G_CALLBACK(rr_meter_legend_toggled), GUINT_TO_POINTER(type + 1));
    return button;
@@ -830,15 +836,11 @@ static void rr_resource_meter_layout(GtkWidget *widget, GtkAllocation *allocatio
    for (guint i = 0; i < RR_METER_TYPES; i++) {
       GtkWidget *label = m->legend_labels[i];
       if (!GTK_IS_LABEL(label)) continue;
-      if (density == 1) {
-         gtk_widget_hide(label); /* swatch + checkbox; full name in tooltip */
-      } else {
-         gtk_label_set_text(GTK_LABEL(label),
-                            density == 2 ? compact[i] : rr_meter_names[i]);
-         gtk_widget_show(label);
-      }
+      gtk_label_set_text(GTK_LABEL(label),
+                         density == 3 ? rr_meter_names[i] : compact[i]);
+      gtk_widget_show(label);
    }
-   /* Reflow existing checkbox widgets without rebuilding them: their
+   /* Reflow existing named toggles without rebuilding them: their
     * signal handlers, state, and enlarged-window synchronization survive. */
    for (guint i = 0; i < RR_METER_TYPES; i++) {
       GtkWidget *item = m->legend_buttons[0][i];
@@ -860,7 +862,7 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    if (m->panel) return;
    m->panel = rr_floating_panel_new(overlay, tabs, "process-meter", "CPU/RAM");
    if (!m->panel) return;
-   /* Begin with all categories checked. Preserve visibility when the
+   /* Begin with all categories visible. Preserve visibility when the
     * floating panel is recreated within the same client session. */
    if (!m->visibility_initialized) {
       for (unsigned i=0;i<RR_METER_TYPES;i++) m->series_visible[i] = TRUE;
