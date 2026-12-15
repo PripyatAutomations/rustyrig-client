@@ -8409,7 +8409,7 @@ static void srvrouting_hotkeys_register(void) {
    if (registered) return;
    registered=TRUE;
    for(unsigned i=0;i<G_N_ELEMENTS(srvrouting_hotkeys);i++) {
-      srvrouting_hotkey_t *b=&srvrouting_hotkeys[i];
+      rrui_gtk_patch_hotkey_t *b=&srvrouting_hotkeys[i];
       rr_hotkey_register(b->id,b->label,b->keys,"^main/SrvRouting$",NULL,srvrouting_hotkey_handler,b);
    }
 }
