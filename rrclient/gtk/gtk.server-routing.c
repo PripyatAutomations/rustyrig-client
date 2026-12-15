@@ -17,6 +17,7 @@
 #include <librustyaxe/logger.h>
 #include <librustyscript/signal.gate.h>
 #include "gtk.toolbar-icons.h"
+#include "gtk.editable-combo.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
  * graph snapshot as the client and the existing admin request transport.
  * Deliberately does not expose a GTK-thread path to physical PTT. */
@@ -9253,13 +9254,9 @@ typedef struct {
 static GPtrArray *routing_mesh_nodes;
 static GHashTable *routing_mesh_request_times;
 static const routing_mesh_node_t *routing_mesh_selected(void) {
-   /* Snapshot/event callbacks can arrive before the routing page has
-    * constructed its selector, or after the page was destroyed. */
-   if (!GTK_IS_COMBO_BOX(server_entry)) {
-      return NULL;
-   }
-   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(server_entry));
-   if (!GTK_IS_ENTRY(entry) || !routing_mesh_nodes) {
+   /* Network events may precede construction of this tab. */
+   GtkWidget *entry = rr_gtk_editable_combo_entry(server_entry);
+   if (!entry || !routing_mesh_nodes) {
       return NULL;
    }
    const char *text = gtk_entry_get_text(GTK_ENTRY(entry));
@@ -9368,9 +9365,11 @@ static gboolean routing_mesh_nodes_result(const char *action, dict *row, const c
    return TRUE;
 }
 static void server_selector_refresh(GtkComboBoxText *combo) {
-   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(combo));
-   gchar *old = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
-   gchar *old_id = g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(combo)));
+   GtkWidget *entry = rr_gtk_editable_combo_entry(GTK_WIDGET(combo));
+   if (!entry)
+      return;
+   gchar *old = g_strdup(rr_gtk_editable_combo_text(GTK_WIDGET(combo)));
+   gchar *old_id = g_strdup(rr_gtk_editable_combo_id(GTK_WIDGET(combo)));
    const char *selected_server = rrclient_selected_server();
    const char *admin_server = gtk_admin_selected_profile();
    const char *preferred = server_selector_online(selected_server) ? selected_server :
@@ -9541,8 +9540,9 @@ static void server_selector_popup_notify(GObject *object, GParamSpec *param, gpo
 }
 GtkWidget *gtk_server_routing_server_selector(void) {
    GtkWidget *combo = gtk_combo_box_text_new_with_entry();
-   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(combo));
-   gtk_entry_set_max_length(GTK_ENTRY(entry), 127);
+   GtkWidget *entry = rr_gtk_editable_combo_entry(combo);
+   if (entry)
+      gtk_entry_set_max_length(GTK_ENTRY(entry), 127);
    gtk_widget_set_tooltip_text(combo, "Live RustyRig servers; open the list to refresh available connections");
    g_signal_connect(combo, "map", G_CALLBACK(server_selector_mapped), NULL);
    g_signal_connect(combo, "notify::popup-shown", G_CALLBACK(server_selector_popup_notify), NULL);
@@ -9712,19 +9712,17 @@ static void set_status(const char *value) {
        requested_profile[0] ? requested_profile : "no server", message);
 }
 static const char *selected(void) {
-   /* Server inventory/routing events can be delivered before this page is
-    * built. Never cast an absent selector to GtkBin, GtkComboBox or GtkEntry:
-    * doing so emitted three GTK-CRITICALs per snapshot row. */
-   if (!GTK_IS_COMBO_BOX(server_entry))
+   /* Both graph views share validated selector access; only the selected
+    * backend target differs (local preset versus authenticated server). */
+   if (!rr_gtk_editable_combo_entry(server_entry))
       return "";
    const routing_mesh_node_t *node = routing_mesh_selected();
    if (node)
       return node->profile;
-   const char *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry));
+   const char *id = rr_gtk_editable_combo_id(server_entry);
    if (id && server_selector_online(id))
       return id;
-   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(server_entry));
-   return GTK_IS_ENTRY(entry) ? gtk_entry_get_text(GTK_ENTRY(entry)) : "";
+   return rr_gtk_editable_combo_text(server_entry);
 }
 static void server_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
@@ -10043,11 +10041,11 @@ GtkWidget *gtk_server_routing_page(void) {
     * chooser. Do not steal another row from the canvas. */
    GtkWidget *toolbar = rr_gtk_graph_toolbar_new();
    server_entry = gtk_server_routing_server_selector();
-   /* Keep the global selector pointer NULL once the owning page is gone.
-    * Outstanding asynchronous replies must not dereference freed widgets. */
+   /* Asynchronous replies must not retain a selector after teardown. */
    g_object_add_weak_pointer(G_OBJECT(server_entry), (gpointer *)&server_entry);
-   GtkWidget *server_text = gtk_bin_get_child(GTK_BIN(server_entry));
-   gtk_entry_set_placeholder_text(GTK_ENTRY(server_text), "Server");
+   GtkWidget *server_text = rr_gtk_editable_combo_entry(server_entry);
+   if (server_text)
+      gtk_entry_set_placeholder_text(GTK_ENTRY(server_text), "Server");
    gtk_widget_set_size_request(server_entry, 170, -1);
    gtk_widget_set_hexpand(server_entry, FALSE);
    gtk_widget_set_tooltip_text(server_entry, "Choose a cluster server by its signed node identity; a connection profile is just the transport.");
