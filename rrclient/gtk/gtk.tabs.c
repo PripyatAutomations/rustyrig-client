@@ -4,6 +4,7 @@
 /* GTK-only tab presentation; the notebook remains the page/shortcut owner. */
 #include <rrclient/gtk/gtk.tabs.h>
 #include "gtk.toolbar-icons.h"
+#include "gtk.clock.h"
 /* GtkNotebook takes the maximum minimum-width of every page, including Explorer/Admin/etc when the user is looking at a narrow chat. That requisition can
  * prevent the XFCE window manager from half-screen tiling. Constrain the notebook's own minimum only; keep natural sizing and allow each page's scrollable
  * contents to negotiate their allocation. */
@@ -755,8 +756,9 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    g_object_set_data(G_OBJECT(notebook), "rr-floating-tab-strip", flow);
    gtk_widget_set_hexpand(flow, TRUE);
    gtk_widget_set_halign(flow, GTK_ALIGN_FILL);
-   /* Reserve actual allocation space, not merely a narrower height estimate. Otherwise the final tab may be laid out beyond the viewport edge. */
-   gtk_widget_set_margin_end(flow, 32);
+   /* A dedicated clock cell reserves real width at the right of the strip.
+    * The flow viewport itself owns its full remaining allocation. */
+   gtk_widget_set_margin_end(flow, 0);
    /* GtkFlowBox's minimum width grows with its children when it is packed directly in a vbox. Give it a viewport of the allocated width so it wraps rows
     * instead of widening the notebook and pushing chat controls off the right edge. */
    GtkWidget *tab_scroll = gtk_scrolled_window_new(NULL, NULL);
@@ -772,7 +774,9 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_widget_set_size_request(flow, 1, -1);
    g_object_set_data(G_OBJECT(tab_scroll), "rr-tab-flow", flow);
    g_object_set_data(G_OBJECT(notebook), "rr-tab-flow", flow);
-   g_signal_connect(box, "size-allocate", G_CALLBACK(tabs_viewport_allocate), tab_scroll);
+   /* Measure wrapping against the actual tab viewport allocation rather
+    * than the enclosing full-width workspace (which also contains the clock). */
+   g_signal_connect(tab_scroll, "size-allocate", G_CALLBACK(tabs_viewport_allocate), tab_scroll);
    gtk_flow_box_set_sort_func(GTK_FLOW_BOX(flow), tabs_compare, notebook, NULL);
    gtk_drag_dest_set(flow, GTK_DEST_DEFAULT_ALL, &tab_target, 1, GDK_ACTION_MOVE);
    g_signal_connect_object(flow, "drag-data-received", G_CALLBACK(tab_drag_received), notebook, 0);
@@ -820,8 +824,38 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_container_add(GTK_CONTAINER(page_viewport), GTK_WIDGET(notebook));
    gtk_box_pack_start(GTK_BOX(box), page_viewport, TRUE, TRUE, 0);
 
+   /* Keep clock outside the scrollable/wrapping flow. Its own fixed column
+    * is unaffected by tab count or page width, and its vertical center tracks
+    * the growing height of the bottom strip. */
+   GtkWidget *bottom_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_widget_set_hexpand(bottom_bar, TRUE);
+   GtkWidget *clock_cell = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   gtk_widget_set_size_request(clock_cell, 140, -1);
+   gtk_widget_set_valign(clock_cell, GTK_ALIGN_FILL);
+   GtkWidget *clock = gtk_clock_status_new();
+   if (clock) {
+      /* Accommodate older toolbar construction that may have already
+       * packed the clock: reparent it rather than duplicating timers. */
+      GtkWidget *old_parent = gtk_widget_get_parent(clock);
+      if (old_parent) {
+         g_object_ref(clock);
+         gtk_container_remove(GTK_CONTAINER(old_parent), clock);
+      }
+      gtk_widget_set_halign(clock, GTK_ALIGN_CENTER);
+      gtk_widget_set_valign(clock, GTK_ALIGN_CENTER);
+      gtk_widget_set_vexpand(clock, TRUE);
+      gtk_box_pack_start(GTK_BOX(clock_cell), clock, TRUE, TRUE, 0);
+      if (old_parent)
+         g_object_unref(clock);
+   }
    if (position == GTK_POS_BOTTOM) {
-      gtk_box_pack_start(GTK_BOX(box), tab_scroll, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(bottom_bar), tab_scroll, TRUE, TRUE, 0);
+      gtk_box_pack_end(GTK_BOX(bottom_bar), clock_cell, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(box), bottom_bar, FALSE, FALSE, 0);
+   } else {
+      /* The clock stays in the bottom status area even if a user elects
+       * to show navigation tabs at the top. */
+      gtk_box_pack_end(GTK_BOX(box), clock_cell, FALSE, FALSE, 0);
    }
    g_signal_connect_object(notebook, "page-added", G_CALLBACK(tabs_rebuild), flow, 0);
    g_signal_connect_object(notebook, "page-removed", G_CALLBACK(tabs_rebuild), flow, 0);
