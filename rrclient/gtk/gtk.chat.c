@@ -4372,26 +4372,15 @@ bool chat_init(void) {
    gtk_box_pack_end(GTK_BOX(rr_main_toolbar), network_row, FALSE, FALSE, 0);
 
    GtkWidget *toolbar_right = g_object_get_data(G_OBJECT(main_window), "rr-main-toolbar-right");
-   GtkWidget *status_clock = gtk_clock_status_new();
 
+   /* The clock belongs exclusively to the bottom tab/status strip.
+    * Never pack it again here: a GTK widget cannot have two parents. */
    if (GTK_IS_BOX(toolbar_right)) {
-      /* Compact right status cluster remains visible regardless of the clipped, variable-width room toolbar. */
       gtk_box_pack_start(GTK_BOX(toolbar_right), volume_button, FALSE, FALSE, 0);
-
-      if (status_clock) {
-         gtk_widget_set_valign(status_clock, GTK_ALIGN_CENTER);
-         gtk_widget_set_margin_top(status_clock, 0);
-         gtk_box_pack_start(GTK_BOX(toolbar_right), status_clock, FALSE, FALSE, 0);
-      }
-
       gtk_widget_show_all(toolbar_right);
    } else {
-      /* Fallback for alternative frontends without the split toolbar. */
+      /* Alternative layouts retain the volume control in the toolbar. */
       gtk_box_pack_end(GTK_BOX(rr_main_toolbar), volume_button, FALSE, FALSE, 0);
-
-      if (status_clock) {
-         gtk_box_pack_end(GTK_BOX(rr_main_toolbar), status_clock, FALSE, FALSE, 0);
-      }
    }
    g_object_add_weak_pointer(G_OBJECT(status_network_label), (gpointer *)&status_network_label);
    g_timeout_add_seconds(1, status_network_tick, NULL);
