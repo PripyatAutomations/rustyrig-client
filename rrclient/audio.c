@@ -42,6 +42,7 @@
 #include <librrprotocol/connman.h>
 #include <rrclient/dcc.h>
 #include <rrclient/audio.h>
+#include <rrclient/audio.ids.h>
 #include <rrclient/roomvoice.h>
 #include <rrclient/voice.h>
 #include <librustyscript/signal.gate.h>
@@ -3338,7 +3339,7 @@ static void audio_extra_capture_native_pcm(const char *name, const void *pcm, si
    }
 }
 static char *audio_device_mixer_id(const rr_client_extra_audio_t *ep) {
-   return g_strdup_printf("mix.%s", ep->id);
+   return rr_client_speaker_mixer_id(ep->id);
 }
 static char *audio_device_mixer_key(const rr_client_extra_audio_t *ep) {
    return g_strdup_printf("audio.graph.device.%s.mixer", ep->id);
@@ -7899,7 +7900,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->sample_format = RR_PCM_S16LE;
          }
 
-         if (g_str_has_prefix(node->id, "mix.local.dsp")) {
+         if (rr_client_is_speaker_mixer(node->id)) {
             for (unsigned i = 0; i < extra_audio_count; i++) {
                rr_client_extra_audio_t *ep = &extra_audio[i];
                char *mixer = audio_device_mixer_id(ep);
@@ -7919,7 +7920,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             rr_audio_engine_t *owner = !strcmp(node->id, "local.mix.tx.16")                                ? tx_engine
                                        : node->type == RR_AG_MIXER && !strcmp(node->id, "local.mix.rx.16") ? rx_engine
                                                                                                   : hq_engine;
-            if (g_str_has_prefix(node->id, "mix.local.dsp")) {
+            if (rr_client_is_speaker_mixer(node->id)) {
                for (unsigned j = 0; j < extra_audio_count; j++) {
                   rr_client_extra_audio_t *ep = &extra_audio[j];
                   char *id = audio_device_mixer_id(ep);
@@ -8509,7 +8510,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          bool tx_mix = !strcmp(req->stream, "local.mix.tx.16");
 
          rr_audio_engine_t *custom = NULL;
-         if (g_str_has_prefix(req->stream, "mix.local.dsp")) {
+         if (rr_client_is_speaker_mixer(req->stream)) {
             for (unsigned i = 0; i < extra_audio_count; i++) {
                rr_client_extra_audio_t *ep = &extra_audio[i];
                char *id = audio_device_mixer_id(ep);
@@ -8658,9 +8659,13 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          if (!memchr(req->stream, 0, sizeof(req->stream))) {
             break;
          }
+         char sink_buf[64];
          const char *sink = req->stream;
-         if (g_str_has_prefix(sink, "mix.local.dsp")) {
-            sink += 4;
+         gchar *speaker = rr_client_speaker_from_mixer(sink);
+         if (speaker) {
+            g_strlcpy(sink_buf, speaker, sizeof(sink_buf));
+            sink = sink_buf;
+            g_free(speaker);
          }
          rr_client_extra_audio_t *ep = NULL;
          for (unsigned i = 0; i < extra_audio_count; i++) {
