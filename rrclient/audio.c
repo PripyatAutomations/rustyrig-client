@@ -3544,6 +3544,19 @@ static bool audio_extra_mixer_enable(rr_client_extra_audio_t *ep) {
       }
       g_free(saved);
       g_free(key);
+      /* Speaker sink faders are separate from the per-mixer port trims. */
+      key = g_strdup_printf("audio.graph.port.%s.%c", ep->id,
+                            ch ? 'R' : 'L');
+      saved = rrclient_database_setting_get(key);
+      if (saved) {
+         char *end = NULL;
+         double gain = g_ascii_strtod(saved, &end);
+         if (end != saved && !*end && isfinite(gain) &&
+             gain >= -60. && gain <= 12.)
+            rr_audio_engine_port_gain(engine, true, ch, gain);
+      }
+      g_free(saved);
+      g_free(key);
    }
    g_free(mix_id);
    if (!rr_audio_engine_start(engine)) {
@@ -8721,8 +8734,10 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                 (current.sample_rate_hz != fmt.sample_rate_hz ||
                  current.channels != 2 || current.format != RR_PCM_S16LE))
                rr_audio_engine_remove_stream(ep->mixer,"local.mix.rx.hq");
-            if (!rr_audio_engine_add_stream_format(ep->mixer,
-                     "local.mix.rx.hq",&fmt) ||
+            bool existing = rr_audio_engine_stream_format(
+               ep->mixer,"local.mix.rx.hq",&current);
+            if ((!existing && !rr_audio_engine_add_stream_format(
+                     ep->mixer,"local.mix.rx.hq",&fmt)) ||
                 !rr_audio_engine_route(ep->mixer,"local.mix.rx.hq",'S')) {
                Log(LOG_WARN,"audio.routing","Cannot connect HQ stereo bus to %s",ep->device);
                break;
@@ -8811,6 +8826,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
                }
             }
             if (!valid && (audio_stream_engine(source) || audio_local_sdr_source_id(source) ||
+                           !strcmp(source, "local.mix.rx.hq") ||
                            !strcmp(source, RECORDING_PLAYBACK_ID))) {
                valid = true;
             }
@@ -8830,16 +8846,13 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             }
             char *key = audio_device_route_key(ep, source);
             if (req->output == 'M') {
-               if (rrclient_database_setting_delete(key)) {
-                  if (ep->sources) {
-                     g_hash_table_remove(ep->sources, source);
-                  }
-                  rr_audio_engine_route(ep->mixer, source, 'M');
-                  if (!ep->sources || !g_hash_table_size(ep->sources)) {
-                     audio_extra_deactivate(ep);
-                  }
-                  event_emit("client.audio.route.changed", NULL, NULL);
-               }
+               /* A missing saved key must never make a live wire stick. */
+               rrclient_database_setting_delete(key);
+               if (ep->sources) g_hash_table_remove(ep->sources, source);
+               rr_audio_engine_route(ep->mixer, source, 'M');
+               if (!ep->sources || !g_hash_table_size(ep->sources))
+                  audio_extra_deactivate(ep);
+               event_emit("client.audio.route.changed", NULL, NULL);
             } else {
                char *saved = g_strdup_printf("%c:%s", req->output, source);
                if (rrclient_database_setting_set(key, saved)) {
