@@ -16,6 +16,8 @@
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/gtk/gtk.core.h>
+#include "gtk.connecting.h"
+#include <glib.h>
 
 extern dict *cfg;
 extern time_t now;
@@ -40,8 +42,50 @@ void alert_dialogs_init(void) {
    alert_dialog_register(MSG_QUESTION, GTK_MESSAGE_QUESTION, "Question");
 }
 
+/* Delay the missing-server-configuration alert until the transient
+ * Connecting panel has closed. No fixed time delay or nested modal loop. */
+typedef struct {
+   GWeakRef parent;
+   AlertType kind;
+   char *message;
+} DeferredServerAlert;
+
+static gboolean deferred_server_alert(gpointer data) {
+   DeferredServerAlert *pending = data;
+   if (gtk_connecting_active())
+      return G_SOURCE_CONTINUE;
+   GtkWindow *parent = g_weak_ref_get(&pending->parent);
+   /* The main window may have been destroyed during application exit. */
+   if (parent) {
+      alert_dialog(parent, pending->kind, pending->message);
+      g_object_unref(parent);
+   }
+   return G_SOURCE_REMOVE;
+}
+static void deferred_server_alert_free(gpointer data) {
+   DeferredServerAlert *pending = data;
+   g_weak_ref_clear(&pending->parent);
+   g_free(pending->message);
+   g_free(pending);
+}
+
 /* ---- Dialog helper ---- */
 void alert_dialog(GtkWindow *parent, AlertType kind, const char *msg) {
+   if (parent && msg && gtk_connecting_active()) {
+      char *lower = g_ascii_strdown(msg, -1);
+      gboolean missing_server_config = strstr(lower, "no server configuration") != NULL ||
+                                        strstr(lower, "server configuration missing") != NULL;
+      g_free(lower);
+      if (missing_server_config) {
+         DeferredServerAlert *pending = g_new0(DeferredServerAlert, 1);
+         g_weak_ref_init(&pending->parent, G_OBJECT(parent));
+         pending->kind = kind;
+         pending->message = g_strdup(msg);
+         g_timeout_add_full(G_PRIORITY_DEFAULT, 100, deferred_server_alert,
+                            pending, deferred_server_alert_free);
+         return;
+      }
+   }
    if (kind < 0 || kind >= MSG_LAST) {
       kind = MSG_INFO;
    }
