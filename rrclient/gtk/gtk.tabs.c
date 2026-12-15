@@ -742,6 +742,44 @@ static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
          book);
 }
 
+/* The status clock has one GTK owner/timer. Routing temporarily borrows
+ * the existing widget into a fixed overlay above its zoom footer. The
+ * bottom strip returns unchanged when leaving Routing/SrvRouting. */
+void gtk_routing_clock_sync(GtkNotebook *main) {
+   if (!GTK_IS_NOTEBOOK(main)) return;
+   GtkWidget *bar = g_object_get_data(G_OBJECT(main), "rr-bottom-tab-bar");
+   GtkWidget *home = g_object_get_data(G_OBJECT(main), "rr-bottom-clock-cell");
+   if (!GTK_IS_WIDGET(bar) || !GTK_IS_BOX(home)) return;
+   GtkWidget *page = gtk_notebook_get_nth_page(main, gtk_notebook_get_current_page(main));
+   GtkWidget *subtabs = page ? g_object_get_data(G_OBJECT(page), "rr-routing-clock-notebook") : NULL;
+   GtkWidget *host = NULL;
+   if (GTK_IS_NOTEBOOK(subtabs)) {
+      GtkWidget *subpage = gtk_notebook_get_nth_page(GTK_NOTEBOOK(subtabs),
+                                      gtk_notebook_get_current_page(GTK_NOTEBOOK(subtabs)));
+      host = subpage ? g_object_get_data(G_OBJECT(subpage), "rr-routing-clock-host") : NULL;
+   }
+   GtkWidget *clock = gtk_clock_status_new();
+   GtkWidget *destination = GTK_IS_BOX(host) ? host : home;
+   if (gtk_widget_get_parent(clock) != destination) {
+      g_object_ref(clock);
+      GtkWidget *old = gtk_widget_get_parent(clock);
+      if (GTK_IS_CONTAINER(old)) gtk_container_remove(GTK_CONTAINER(old), clock);
+      gtk_box_pack_start(GTK_BOX(destination), clock, FALSE, FALSE, 0);
+      g_object_unref(clock);
+   }
+   gtk_widget_set_halign(clock, GTK_ALIGN_CENTER);
+   gtk_widget_set_valign(clock, GTK_ALIGN_CENTER);
+   gtk_widget_set_vexpand(clock, destination == home);
+   gtk_widget_show(clock);
+   if (destination == home) {
+      gtk_widget_set_no_show_all(bar, FALSE);
+      gtk_widget_show(bar);
+   } else {
+      gtk_widget_set_no_show_all(bar, TRUE);
+      gtk_widget_hide(bar);
+   }
+}
+
 GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position) {
    g_signal_connect(notebook, "switch-page", G_CALLBACK(tab_activity_read), NULL);
    gtk_notebook_set_tab_pos(notebook, position);
@@ -862,6 +900,7 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
                        G_CALLBACK(tabs_viewport_allocate), tab_scroll);
    }
    gtk_box_pack_end(GTK_BOX(bottom_bar), clock_cell, FALSE, FALSE, 0);
+   g_object_set_data(G_OBJECT(notebook), "rr-bottom-clock-cell", clock_cell);
    /* The bottom status bar is a sibling of the dock workspace, not part of
     * the dockable notebook. The main window packs it below the workspace. */
    gtk_widget_set_vexpand(bottom_bar, FALSE);
