@@ -1305,7 +1305,6 @@ typedef struct {
  * or replacing a receiver must never overwrite the viewer's preference.
  * Named panels have stable keys; unnamed standalones use their creation
  * ordinal, preserving independent zoom when more than one is present. */
-static unsigned rf_unnamed_ordinal;
 static char *rf_zoom_member_key(const char *member) {
    char *id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, member, -1);
    char *key = g_strdup_printf("ui.waterfall.rf.zoom.%s", id);
@@ -1325,9 +1324,27 @@ static void rf_zoom_setting_init(rf_strip_t *p) {
    p->preferred_zoom = 2.;
    if (p->member && *p->member)
       p->zoom_setting_key = rf_zoom_member_key(p->member);
-   else
-      p->zoom_setting_key = g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u",
-                                            rf_unnamed_ordinal++);
+   else {
+      /* Reuse the lowest free standalone slot, rather than a process-lifetime
+       * counter. Closing/reopening a waterfall must restore its old zoom. */
+      unsigned slot = 0;
+      for (;; slot++) {
+         gboolean used = FALSE;
+         char *candidate = g_strdup_printf("ui.waterfall.rf.zoom.standalone.%u", slot);
+         for (GList *it = rf_viewers; it; it = it->next) {
+            const rf_strip_t *other = it->data;
+            if (other != p && !g_strcmp0(other->zoom_setting_key, candidate)) {
+               used = TRUE;
+               break;
+            }
+         }
+         if (!used) {
+            p->zoom_setting_key = candidate;
+            break;
+         }
+         g_free(candidate);
+      }
+   }
    rf_zoom_setting_load(p);
 }
 static void rf_zoom_setting_save(const rf_strip_t *p) {
