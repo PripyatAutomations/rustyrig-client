@@ -1305,6 +1305,7 @@ typedef struct {
  * or replacing a receiver must never overwrite the viewer's preference.
  * Named panels have stable keys; unnamed standalones use their creation
  * ordinal, preserving independent zoom when more than one is present. */
+static GList *rf_viewers;
 static char *rf_zoom_member_key(const char *member) {
    char *id = g_compute_checksum_for_string(G_CHECKSUM_SHA256, member, -1);
    char *key = g_strdup_printf("ui.waterfall.rf.zoom.%s", id);
@@ -1380,7 +1381,6 @@ static gboolean rf_selected_state(const rf_strip_t *p, rr_local_bridge_ui_state_
    return vfo >= 'A' && vfo <= 'Z' && rrclient_local_bridge_ui_state_vfo(vfo, state) && state->waterfall;
 }
 
-static GList *rf_viewers;
 static void rf_update_rtl_interest(void) {
    bool wanted = false;
    for (GList *it = rf_viewers; it; it = it->next) {
