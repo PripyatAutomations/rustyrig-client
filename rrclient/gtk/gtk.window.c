@@ -222,38 +222,48 @@ static GtkWidget *auto_toolbar_shell, *auto_toolbar_host, *auto_toolbar_overlay;
 static GtkWidget *auto_toolbar_edge;
 static guint auto_toolbar_hide_id;
 static gboolean auto_toolbar_enabled;
-static void auto_toolbar_show(void) {
-   if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell)) return;
-   if (auto_toolbar_hide_id) {
-      g_source_remove(auto_toolbar_hide_id);
-      auto_toolbar_hide_id = 0;
-   }
-   gtk_widget_show(auto_toolbar_shell);
-}
-static gboolean auto_toolbar_hide_timeout(gpointer unused) {
-   (void)unused;
-   auto_toolbar_hide_id = 0;
-   if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell))
-      return G_SOURCE_REMOVE;
-   /* Menus and popovers may hold a GTK grab while the cursor is below the
-    * toolbar. Never collapse controls in the middle of an interaction. */
-   if (gtk_grab_get_current()) return G_SOURCE_REMOVE;
-   GdkWindow *window = gtk_widget_get_window(auto_toolbar_shell);
-   GdkDisplay *display = window ? gdk_window_get_display(window) : NULL;
+static gint64 auto_toolbar_last_hover_us;
+/* Poll while revealed: GTK crossing events can be lost when moving from a
+ * toolbar child to its overlay, and modal popovers can temporarily grab the
+ * pointer. A one-shot leave timer otherwise leaves the toolbar up forever. */
+static gboolean auto_toolbar_pointer_inside(void) {
+   if (!GTK_IS_WIDGET(auto_toolbar_shell) || !GTK_IS_WINDOW(main_window)) return FALSE;
+   GdkWindow *window = gtk_widget_get_window(main_window);
+   if (!window) return FALSE;
+   GdkDisplay *display = gdk_window_get_display(window);
    GdkSeat *seat = display ? gdk_display_get_default_seat(display) : NULL;
    GdkDevice *pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
-   gint x = -1, y = -1;
-   if (window && pointer)
-      gdk_window_get_device_position(window, pointer, &x, &y, NULL);
-   if (x >= 0 && y >= 0 && x < gtk_widget_get_allocated_width(auto_toolbar_shell) &&
-       y < gtk_widget_get_allocated_height(auto_toolbar_shell))
-      return G_SOURCE_REMOVE;
-   gtk_widget_hide(auto_toolbar_shell);
-   return G_SOURCE_REMOVE;
+   gint x = -1, y = -1, left = 0, top = 0;
+   if (!pointer || !gtk_widget_translate_coordinates(auto_toolbar_shell,
+           main_window, 0, 0, &left, &top))
+      return FALSE;
+   gdk_window_get_device_position(window, pointer, &x, &y, NULL);
+   return x >= left && x < left + gtk_widget_get_allocated_width(auto_toolbar_shell) &&
+          y >= top && y < top + gtk_widget_get_allocated_height(auto_toolbar_shell);
 }
-static void auto_toolbar_schedule_hide(void) {
-   if (!auto_toolbar_enabled || auto_toolbar_hide_id) return;
-   auto_toolbar_hide_id = g_timeout_add(900, auto_toolbar_hide_timeout, NULL);
+static gboolean auto_toolbar_hide_poll(gpointer unused) {
+   (void)unused;
+   if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell) ||
+       !gtk_widget_get_visible(auto_toolbar_shell)) {
+      auto_toolbar_hide_id = 0;
+      return G_SOURCE_REMOVE;
+   }
+   if (auto_toolbar_pointer_inside()) {
+      auto_toolbar_last_hover_us = g_get_monotonic_time();
+   } else if (!gtk_grab_get_current() &&
+              g_get_monotonic_time() - auto_toolbar_last_hover_us >= 750 * G_TIME_SPAN_MILLISECOND) {
+      gtk_widget_hide(auto_toolbar_shell);
+      auto_toolbar_hide_id = 0;
+      return G_SOURCE_REMOVE;
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void auto_toolbar_show(void) {
+   if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell)) return;
+   auto_toolbar_last_hover_us = g_get_monotonic_time();
+   gtk_widget_show(auto_toolbar_shell);
+   if (!auto_toolbar_hide_id)
+      auto_toolbar_hide_id = g_timeout_add(160, auto_toolbar_hide_poll, NULL);
 }
 static gboolean auto_toolbar_edge_enter(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
    (void)widget; (void)event; (void)unused;
@@ -262,15 +272,13 @@ static gboolean auto_toolbar_edge_enter(GtkWidget *widget, GdkEventCrossing *eve
 }
 static gboolean auto_toolbar_shell_enter(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
    (void)widget; (void)event; (void)unused;
-   if (auto_toolbar_hide_id) {
-      g_source_remove(auto_toolbar_hide_id);
-      auto_toolbar_hide_id = 0;
-   }
+   auto_toolbar_last_hover_us = g_get_monotonic_time();
    return FALSE;
 }
 static gboolean auto_toolbar_shell_leave(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
    (void)widget; (void)unused;
-   if (event->detail != GDK_NOTIFY_INFERIOR) auto_toolbar_schedule_hide();
+   if (event->detail != GDK_NOTIFY_INFERIOR)
+      auto_toolbar_last_hover_us = g_get_monotonic_time();
    return FALSE;
 }
 static void auto_toolbar_apply(gboolean enabled) {
@@ -2052,9 +2060,14 @@ bool gui_init(void) {
                                    " padding: 0 2px; margin: 0; border-width: 0; }"
                                    ".rr-main-toolbar entry { min-height: 22px; padding: 0 2px; }"
                                    ".rr-main-toolbar .rr-connection-button { min-height: 23px;"
-                                   " padding: 0 5px; margin: 0; }",
+                                   " padding: 0 5px; margin: 0; }"
+                                   ".rr-main-toolbar.rr-auto-toolbar-popup {"
+                                   " background-image: none; background-color: rgba(23,33,45,.98);"
+                                   " border-bottom: 1px solid #566b7b;"
+                                   " box-shadow: 0 3px 9px rgba(0,0,0,.50); }",
                                    -1, NULL);
    gtk_style_context_add_class(gtk_widget_get_style_context(toolbar_shell), "rr-main-toolbar");
+   gtk_style_context_add_class(gtk_widget_get_style_context(toolbar_shell), "rr-auto-toolbar-popup");
    /* A provider on only the shell's style context does not cascade all selector rules to its descendants. Register at screen scope. */
    GdkScreen *toolbar_screen = gtk_widget_get_screen(main_window);
 
