@@ -115,14 +115,14 @@ int main(int argc, char **argv) {
    yv->nodes[0].rate_hz=16000;
    yv->nodes[0].downstream_rate_hz=16000;
    yv->nodes[0].pcm_output=TRUE;
-   g_strlcpy(yv->nodes[1].id,"rx.mix",sizeof(yv->nodes[1].id));
+   g_strlcpy(yv->nodes[1].id,"local.mix.rx.16",sizeof(yv->nodes[1].id));
    yv->nodes[1].type=RR_AG_MIXER;
    yv->nodes[1].health=RR_AG_HEALTHY;
    yv->nodes[1].channels=2;
    graph_snapshot=yv;
    graph_missing_since[0]=graph_missing_since[1]=0;
    routing_position_t *mono_pos=routing_position("test.mono");
-   routing_position_t *mixer_pos=routing_position("rx.mix");
+   routing_position_t *mixer_pos=routing_position("local.mix.rx.16");
    mono_pos->x=20;mono_pos->y=25;
    mixer_pos->x=360;mixer_pos->y=25;
    const double middle=mixer_pos->y+routing_stereo_drop_y(2);
@@ -221,7 +221,7 @@ int main(int argc, char **argv) {
    g_strlcpy(intent_graph->nodes[0].id, "client-rx-12", sizeof(intent_graph->nodes[0].id));
    g_strlcpy(intent_graph->nodes[0].stream_profile, "rplywv00", sizeof(intent_graph->nodes[0].stream_profile));
    g_strlcpy(intent_graph->nodes[0].stream_room, "#rig0", sizeof(intent_graph->nodes[0].stream_room));
-   g_strlcpy(intent_graph->nodes[1].id, "rx.mix", sizeof(intent_graph->nodes[1].id));
+   g_strlcpy(intent_graph->nodes[1].id, "local.mix.rx.16", sizeof(intent_graph->nodes[1].id));
    intent_graph->links[0] = (rr_ag_view_link_t){.src = 0, .dst = 1,
       .kind = RR_AG_NORMAL, .src_channels = 1, .dst_channels = 1, .channels = 1};
    intent_graph->link_count = 1;
