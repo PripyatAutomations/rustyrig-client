@@ -4,6 +4,7 @@
 #include "gtk.file-editor.theme.h"
 #include "gtk.map.h"
 #include "gtk.window.h"
+#include "gtk.audio-routing.h"
 #include <rrclient/database.h>
 #include <rrclient/config.layers.h>
 #include <rrclient/gtk/gtk.core.h>

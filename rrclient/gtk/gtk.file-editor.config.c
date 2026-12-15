@@ -2,6 +2,7 @@
  * Configuration setting validation, editing, sorting and filtering. */
 #define __RRCLI 1
 #include "gtk.file-editor.config.h"
+#include "gtk.profile.h"
 #include <rrclient/config.layers.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/config.h>
@@ -437,3 +438,16 @@ GtkWidget *rrclient_cfg_editor_panel(GtkWidget **list_out) {
 }
 
 
+
+/* Keep configuration row state private to this compilation unit. */
+GtkWidget *rrclient_cfg_editor_widget(const defconfig_t *definition, const char *value) {
+   return cfg_editor_widget(definition, value, NULL);
+}
+
+void rrclient_cfg_editor_bind_search(GtkWidget *panel, GtkWidget *search) {
+   g_return_if_fail(GTK_IS_WIDGET(panel));
+   g_return_if_fail(GTK_IS_EDITABLE(search));
+   cfg_list_state_t *state = g_object_get_data(G_OBJECT(panel), "cfg-list-state");
+   g_return_if_fail(state != NULL);
+   g_signal_connect(search, "changed", G_CALLBACK(cfg_editor_filter_changed), state);
+}

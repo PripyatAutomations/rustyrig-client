@@ -3,5 +3,8 @@
 #ifndef RRCLIENT_GTK_FILE_EDITOR_CONFIG_H
 #define RRCLIENT_GTK_FILE_EDITOR_CONFIG_H
 #include <gtk/gtk.h>
+#include <librustyaxe/config.h>
 GtkWidget *rrclient_cfg_editor_panel(GtkWidget **list_out);
+GtkWidget *rrclient_cfg_editor_widget(const defconfig_t *definition, const char *value);
+void rrclient_cfg_editor_bind_search(GtkWidget *panel, GtkWidget *search);
 #endif

@@ -2,6 +2,7 @@
 #include <rrclient/config.layers.h>
 #include "gtk.toolbar-icons.h"
 #include "gtk.file-editor.config.h"
+#include "gtk.file-editor.internal.h"
 #include "gtk.file-editor.theme.h"
 #include "gtk.file-editor.backup.h"
 #include "gtk.file-editor.watched.h"
@@ -59,8 +60,6 @@ GtkWidget *config_tab = NULL;
 extern defconfig_t defcfg[];
 
 static EditorContext *active_editor;
-
-#include "gtk.file-editor.internal.h"
 
 /* Copy full, unellipsized diagnostics rather than the rendered status line.
  * Include the source path so pasted reports identify the script being edited. */
@@ -1642,7 +1641,7 @@ static void debug_window_open(GtkButton *button, gpointer unused) {
    for (const defconfig_t *def = defcfg; def->key; ++def) {
       if (!cfg_debug_key(def->key)) continue;
       const char *value = cfg_get(def->key);
-      GtkWidget *editor = cfg_editor_widget(def, value ? value : def->val, NULL);
+      GtkWidget *editor = rrclient_cfg_editor_widget(def, value ? value : def->val);
       if (!editor) continue;
       GtkWidget *name = gtk_label_new(def->key);
       GtkWidget *initial = gtk_label_new(def->type == DEFCONFIG_PASSWORD ? "********" : def->val ? def->val : "");
@@ -1718,8 +1717,7 @@ GtkWidget *init_config_tab(void) {
 
    GtkWidget *cfg_list;
    GtkWidget *cfg_panel = rrclient_cfg_editor_panel(&cfg_list);
-   cfg_list_state_t *filter_state = g_object_get_data(G_OBJECT(cfg_panel), "cfg-list-state");
-   g_signal_connect(search, "changed", G_CALLBACK(cfg_editor_filter_changed), filter_state);
+   rrclient_cfg_editor_bind_search(cfg_panel, search);
    gtk_widget_set_vexpand(cfg_panel, TRUE);
    gtk_box_pack_start(GTK_BOX(settings), cfg_panel, TRUE, TRUE, 0);
    GtkWidget *sections = gtk_notebook_new();
