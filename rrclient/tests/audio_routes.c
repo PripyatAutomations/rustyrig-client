@@ -147,7 +147,7 @@ int cfg_get_int(const char *name, int fallback) {
 }
 
 bool fwdsp_audio_playback_start(const char *name, const char *pipeline) {
-   assert(!strcmp(name, "sink.client.dsp0"));
+   assert(!strcmp(name, "local.dsp0.speaker.hq"));
    speaker_starts++;
 
    if (restart_fails) {
@@ -159,14 +159,14 @@ bool fwdsp_audio_playback_start(const char *name, const char *pipeline) {
 }
 
 bool fwdsp_processor_stop(const char *name) {
-   assert(!strcmp(name, "sink.client.dsp0"));
+   assert(!strcmp(name, "local.dsp0.speaker.hq"));
    speaker_stops++;
 
    return false;
 }
 
 bool fwdsp_processor_setvol(const char *name, int volume) {
-   assert(!strcmp(name, "sink.client.dsp0") && volume == 42);
+   assert(!strcmp(name, "local.dsp0.speaker.hq") && volume == 42);
    volume_restores++;
 
    return false;
@@ -242,10 +242,10 @@ bool fwdsp_cmd_start_record_named(const char *codec, bool tx, const char *identi
 /* Inspect the legacy mixer output before the real shared engine boundary.
  * This fixture has no active audio engine or physical playback process. */
 static void rr_audio_routes_test_sink(const void *pcm, size_t bytes) {
-   (void)fwdsp_processor_write("sink.client.dsp0", pcm, bytes);
+   (void)fwdsp_processor_write("local.dsp0.speaker.hq", pcm, bytes);
 }
 bool fwdsp_processor_write(const char *name, const void *data, size_t length) {
-   assert(!strcmp(name, "sink.client.dsp0"));
+   assert(!strcmp(name, "local.dsp0.speaker.hq"));
 
    if (speaker_broken) {
       return false;
