@@ -24,13 +24,12 @@ static void routing_autopan_save(const char *name,double value) {
    rrclient_database_setting_set(key,text);
 }
 static void routing_autopan_load(void) {
-   const struct {const char *key;double *unused;} keys[]={
-      {"enabled",NULL},{"hover",NULL},{"marquee",NULL},
-      {"edge",NULL},{"speed",NULL},{"resistance",NULL},{"hover-delay",NULL}
+   static const char *const keys[]={
+      "enabled","hover","marquee","edge","speed","resistance","hover-delay"
    };
    double vals[]={1.,0.,1.,64.,480.,2.2,500.};
    for(guint i=0;i<G_N_ELEMENTS(keys);i++) {
-      char key[96];g_snprintf(key,sizeof(key),RR_PAN_PREFIX "%s",keys[i].key);
+      char key[96];g_snprintf(key,sizeof(key),RR_PAN_PREFIX "%s",keys[i]);
       gchar *stored=rrclient_database_setting_get(key);
       if(stored) {
          char *end=NULL;
@@ -220,7 +219,6 @@ static void routing_autopan_center(GtkButton *button,gpointer unused) {
    graph_canvas_update_size();
 }
 static void routing_view_navigation_settings_ui(GtkWidget *parent) {
-   routing_autopan_load();
    GtkWidget *button=gtk_menu_button_new();
    gtk_button_set_label(GTK_BUTTON(button),"View Navigation ▸");
    gtk_widget_set_tooltip_text(button,

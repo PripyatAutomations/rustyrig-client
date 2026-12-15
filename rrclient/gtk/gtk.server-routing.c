@@ -36,7 +36,7 @@
 #include <rrclient/connman.h>
 #include <rrclient/rooms.h>
 #include <rrclient/control.graph.h>
-#include <rrclient/audio.route.model.h>
+#include <librustyrig/audio.route.model.h>
 #include <rustyrig/audio-device-uri.h>
 #include <glib.h>
 #include <string.h>

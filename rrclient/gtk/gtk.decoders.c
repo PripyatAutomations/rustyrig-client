@@ -19,7 +19,7 @@
 #include <rrclient/modem.capabilities.h>
 #include <rrclient/rsid.launch.h>
 #include <rrclient/time.radio.h>
-#include <rrclient/audio.graph.h>
+#include <librustyrig/audio.graph.h>
 #include <rrclient/modem.callsign.h>
 #include <rrclient/database.h>
 #include <librustyaxe/json.h>

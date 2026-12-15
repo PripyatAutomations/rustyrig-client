@@ -35,7 +35,7 @@
 #include <rrclient/audio.h>
 #include <rrclient/logic.model.h>
 #include <rrclient/audio.logic.h>
-#include <rrclient/audio.graph.h>
+#include <librustyrig/audio.graph.h>
 #include <rrclient/gtk/gtk.graph.h>
 #include <rrclient/gtk/gtk.core.h>
 #include <rrclient/database.h>

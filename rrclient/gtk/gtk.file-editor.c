@@ -12,7 +12,7 @@
 #include <rrclient/database.h>
 #include <rrclient/receiver.directory.h>
 #include <rrclient/audio.h>
-#include <rrclient/audio.route.model.h>
+#include <librustyrig/audio.route.model.h>
 #include <libfwdspmgr/pipeline.recipe.h>
 #include <rrclient/backup.h>
 #include <stddef.h>
