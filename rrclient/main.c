@@ -623,9 +623,14 @@ static gboolean rrclient_core_deliver_event(gpointer opaque) {
    guint pending = core_observer.pending;
    g_mutex_unlock(&core_observer.lock);
    if (elapsed > 20000 || waited > 100000) {
-      Log(LOG_WARN, "core.scheduler",
-          "Core event callback_id=%08x duration_us=%" G_GINT64_FORMAT " queue_wait_us=%" G_GINT64_FORMAT " pending=%u event=%s subscriber_id=%08x",
-          event_callback_id(delivery->fn), elapsed, waited, pending, delivery->event_name[0] ? delivery->event_name : "unattributed", delivery->subscriber_id);
+      /* A slow callback is profiling telemetry, not necessarily a scheduler
+       * failure. Keep it out of the Normal log profile. */
+      const char *event_name = delivery->event_name[0] ?
+                               delivery->event_name : "unattributed";
+      Log(LOG_DEBUG, "profiling.scheduler",
+          "Event callback %s took longer than expected: duration_ms=%.1f queue_wait_ms=%.1f pending=%u callback_id=%08x subscriber_id=%08x",
+          event_name, elapsed / 1000., waited / 1000., pending,
+          event_callback_id(delivery->fn), delivery->subscriber_id);
    }
    return G_SOURCE_REMOVE;
 }
