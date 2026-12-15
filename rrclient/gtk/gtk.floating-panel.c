@@ -2646,14 +2646,14 @@ static void panel_zoom_apply(RRFloatPanel *p, gint old_zoom, gint old_width, gin
    if (p->scale_wrapper) {
       rr_scale_container_set_zoom(p->scale_wrapper, scale);
    }
-   /* Content-sized panels must zoom their chrome along with their controls. */
-   if (p->content_sized && p->header_scale_wrapper) {
+   /* The header is part of the panel at every size, not just when
+    * shrinkwrapping. Apply the very same transform to chrome and body. */
+   if (p->header_scale_wrapper)
       rr_scale_container_set_zoom(p->header_scale_wrapper, scale);
-      gtk_box_set_spacing(GTK_BOX(p->panel_layout_box), MAX(0, (gint)round(3.0 * scale)));
-      char css[128];
-      g_snprintf(css, sizeof(css), ".rr-floating-panel.rr-panel-local-zoom { padding: %.2fpx; }", 3.0 * scale);
-      gtk_css_provider_load_from_data(p->scale_css, css, -1, NULL);
-   }
+   gtk_box_set_spacing(GTK_BOX(p->panel_layout_box), MAX(0, (gint)round(3.0 * scale)));
+   char css[128];
+   g_snprintf(css, sizeof(css), ".rr-floating-panel.rr-panel-local-zoom { padding: %.2fpx; }", 3.0 * scale);
+   gtk_css_provider_load_from_data(p->scale_css, css, -1, NULL);
    if (p->zoom_callback) {
       p->zoom_callback(scale, p->zoom_data);
    }
