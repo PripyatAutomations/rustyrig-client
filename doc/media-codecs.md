@@ -156,9 +156,9 @@ not key it.
 
 The native client mixes mono 16 kHz decoders into one stereo speaker stream,
 with a 100 ms bound per decoder, fixed 20 ms output blocks, silence on underrun
-and saturating integer sums. Configure `[pipelines] sink.client.mix` for custom
+and saturating integer sums. Configure `[pipelines] local.dsp0.speaker.hq` for custom
 speaker hardware; it accepts 16 kHz interleaved stereo S16LE. The existing
-`sink.client.dsp0` pipeline remains mono for DCC peers. DCC peer output does not
+`local.dsp0.speaker.hq` pipeline remains mono for DCC peers. DCC peer output does not
 use the room selector. The browser uses per-channel gain and stereo panning.
 
 NONE, PART, channel removal and disconnect release affected decoders; changing
