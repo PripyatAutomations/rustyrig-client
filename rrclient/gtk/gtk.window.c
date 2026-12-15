@@ -2142,6 +2142,12 @@ bool gui_init(void) {
    gtk_widget_set_size_request(tabs_wrapper, 1, -1);
    GtkWidget *workspace = rr_floating_panel_main_workspace(tabs_wrapper, main_notebook);
    gtk_box_pack_start(GTK_BOX(main_content), workspace, TRUE, TRUE, 0);
+   /* Tab navigation and the clock are global chrome, not dock contents.
+    * Pack them after the workspace so dock layout and saved dock sizes
+    * cannot push the status strip upward or leave space below it. */
+   GtkWidget *bottom_status = g_object_get_data(G_OBJECT(main_notebook), "rr-bottom-tab-bar");
+   if (GTK_IS_WIDGET(bottom_status))
+      gtk_box_pack_end(GTK_BOX(main_content), bottom_status, FALSE, FALSE, 0);
 
    gtk_ui_zoom_attach(main_window, main_content);
    /* gtk_ui_zoom_attach installs the viewport as the window child. Reparent it into an overlay so the screensaver covers the whole content area. */
