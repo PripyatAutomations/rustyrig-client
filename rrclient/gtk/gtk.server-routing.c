@@ -143,7 +143,9 @@ static void audio_status_set(const char *message) {
          g_strrstr(value,"rejected") || g_strrstr(value,"Rejected") ||
          g_strrstr(value,"Unable") || g_strrstr(value,"Cannot") ||
          g_strrstr(value,"Could not") || g_strrstr(value,"not active") ||
-         g_strrstr(value,"error") || g_strrstr(value,"Error");
+         g_strrstr(value,"error") || g_strrstr(value,"Error") ||
+         g_strrstr(value,"refused") || g_strrstr(value,"Unsupported") ||
+         g_strrstr(value,"not staged") || g_strrstr(value,"matching signal");
       Log(problem?LOG_WARN:LOG_INFO,"gtk.server-routing",
           "SrvRouting [%s]: %s",audio_profile[0]?audio_profile:"no server",value);
       g_free(audio_last_status);
