@@ -3,6 +3,7 @@
 #define __RRCLI 1
 #include "gtk.file-editor.theme.h"
 #include "gtk.map.h"
+#include "gtk.window.h"
 #include <rrclient/database.h>
 #include <rrclient/config.layers.h>
 #include <rrclient/gtk/gtk.core.h>
