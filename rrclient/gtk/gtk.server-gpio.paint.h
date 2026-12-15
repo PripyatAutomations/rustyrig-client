@@ -3,6 +3,6 @@
 #ifndef RRCLIENT_GTK_SERVER_GPIO_PAINT_H
 #define RRCLIENT_GTK_SERVER_GPIO_PAINT_H
 #include <cairo.h>
-#include <librustyui/patchbay.h>
+#include <librustyui/gtk.patchbay.render.h>
 void srvgpio_model_paint(cairo_t *cr, const rr_gtk_graph_node_t *nodes, guint graph_count, guint base);
 #endif
