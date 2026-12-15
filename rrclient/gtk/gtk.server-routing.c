@@ -8394,21 +8394,13 @@ static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, g
    return TRUE;
 }
 
-typedef struct {
-   const char *id,*label,*keys;
-   guint keyval,modifiers;
-} srvrouting_hotkey_t;
-static srvrouting_hotkey_t srvrouting_hotkeys[]={
-   {"srvrouting.select_all","SrvRouting: Select all","_^A",GDK_KEY_a,GDK_CONTROL_MASK|GDK_SHIFT_MASK},
-   {"srvrouting.cancel","SrvRouting: Cancel selection","Escape",GDK_KEY_Escape,0},
-   {"srvrouting.undo","SrvRouting: Undo","^Z",GDK_KEY_z,GDK_CONTROL_MASK},
-   {"srvrouting.redo","SrvRouting: Redo","_^Z;^Y;_^Y",GDK_KEY_z,GDK_CONTROL_MASK|GDK_SHIFT_MASK},
-   {"srvrouting.delete","SrvRouting: Delete selection","Delete;BackSpace",GDK_KEY_Delete,0}
+static rrui_gtk_patch_hotkey_t srvrouting_hotkeys[] = {
+   RRUI_GTK_PATCH_DEFAULT_HOTKEYS("srvrouting", "SrvRouting")
 };
 static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
    (void)id; (void)input;
    if (!audio_canvas || !gtk_widget_has_focus(audio_canvas)) return false;
-   const srvrouting_hotkey_t *binding=data;
+   const rrui_gtk_patch_hotkey_t *binding=data;
    GdkEventKey action={.type=GDK_KEY_PRESS,.keyval=binding->keyval,.state=binding->modifiers};
    return audio_canvas_key_action(audio_canvas,&action,NULL);
 }
