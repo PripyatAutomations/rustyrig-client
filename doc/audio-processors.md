@@ -119,10 +119,10 @@ the `src.rig0` host/radio input. With `audio.test-mode=true`, the server also
 advertises RX-only tone (`*T`) and pink-noise (`*P`) codec variants, whose
 fwdsp pipelines generate their own source. Set it to `false` to hide those
 test variants. A radio TX channel always uses a negotiated network codec, but its PCM
-comes from the client's independent `tx.mix` bus. The microphone and
+comes from the client's independent `local.mix.tx.16` bus. The microphone and
 local modem TX outputs are independently patchable sources; no source
 writes directly to a network encoder. The permanent
-`tx.mix → tx.transport` graph link mixes 16 kHz PCM, hands 20 ms mono
+`local.mix.tx.16 → tx.transport` graph link mixes 16 kHz PCM, hands 20 ms mono
 blocks across a bounded queue to the core-context fwdsp encoder, and
 sends its encoded frames using the selected radio TX media channel.
 PTT is an independent red control route to the radio; audio arriving
@@ -249,7 +249,7 @@ configured launch strings with the currently executing DSP pipeline.
 
 ## Opt-in generated client sound-device pipelines
 
-Existing `pipeline:src.client.dsp0` and `pipeline:sink.client.mix` configuration
+Existing `pipeline:local.dsp0.mic.16` and `pipeline:local.dsp0.speaker.hq` configuration
 values remain the **default** and continue to be supported. To test the
 shared recipe compiler instead, set `audio.pipeline-mode=generated` in
 rrclient's configuration. Set `audio.capture-device` and
@@ -311,7 +311,7 @@ at 48 kHz, while generated fwdsp sink recipes resample to the requested
 rate also takes effect on Apply without restarting or rebuilding the
 radio/SDR/effect mix graph. The default
 **Configured pipelines** mode continues using the existing
-`pipeline:src.client.dsp0` and `pipeline:sink.client.mix` launch strings
+`pipeline:local.dsp0.mic.16` and `pipeline:local.dsp0.speaker.hq` launch strings
 unless the Audio Devices editor explicitly chooses Generated mode.
 
 
@@ -406,7 +406,7 @@ not yet part of this host. The generated output can be resampled further
 by an independently clocked speaker mixer. The original, unprocessed
 source does **not** get disconnected automatically: to hear only processed
 audio, route/mute the dry input accordingly and route `proc.utility.N`
-to `rx.mix`. No utility can implicitly transmit or key PTT.
+to `local.mix.rx.16`. No utility can implicitly transmit or key PTT.
 
 ```text
 [decoded receiver] --AUDIO--> [Speech Gate] --score control.speech.N---+
@@ -415,7 +415,7 @@ to `rx.mix`. No utility can implicitly transmit or key PTT.
                              |
                         processed PCM
                              |
-                           rx.mix
+                           local.mix.rx.16
 ```
 
 Squelch and noise gate share the **same** gain envelope, 10ms detector
@@ -446,8 +446,8 @@ Choose **Routing → Add → Audio → Soundboard…** to create a persistent
 `soundboard.N` source. Each board is a **16 kHz, mono S16LE audio source**,
 initially unconnected, with three distinct typed pins:
 
-- **MONO OUT** (cyan): drag to `rx.mix` for the local speakers,
-  `tx.mix` for an explicitly authorized TX path, a compatible LV2
+- **MONO OUT** (cyan): drag to `local.mix.rx.16` for the local speakers,
+  `local.mix.tx.16` for an explicitly authorized TX path, a compatible LV2
   processor, or a secondary speaker mixer. Dragging to the HQ listening
   bus uses the existing 16 kHz-to-HQ resampling bridge. Playing a pad
   never keys PTT; the TX path still enforces its usual key-down interlocks.
@@ -650,9 +650,9 @@ per-source buffered milliseconds (`Q`), overflow-dropped frames (`D`),
 and starvation/rebuffer events (`U`). Hover a node for these details.
 Device capture/playback rates are configuration *requests*, not actual
 negotiated hardware caps; they are labeled as such. The live Routing graph
-now includes the 16 kHz `rx.mix` bus, its real producer-side
-`rx16.resample` converter, and the independent 44.1/48 kHz `hq.mix`
-output bus. HQ-local sources enter `hq.mix` directly. Both mixer workers
+now includes the 16 kHz `local.mix.rx.16` bus, its real producer-side
+`local.resample.rx.hq` converter, and the independent 44.1/48 kHz `local.mix.rx.hq`
+output bus. HQ-local sources enter `local.mix.rx.hq` directly. Both mixer workers
 report independent scheduling and buffering diagnostics. Legacy recording
 and AF analysis remain tapped from the 16 kHz bus; full-HQ recording is a
 separate follow-up.
@@ -674,16 +674,16 @@ from RustyScript:
 
 ```c
 routing.block.create("oscillator", 1, 136.5, -18, "sine")
-routing.connect("osc.1.I", "tx.mix")           // CTCSS-style TX injection, never keys PTT
+routing.connect("osc.1.I", "local.mix.tx.16")           // CTCSS-style TX injection, never keys PTT
 routing.connect("osc.1.Q", "proc.lv2.1.in.L")  // Feed an existing LV2 effect
 routing.connect("osc.1.I", "modem1.rx")        // Feed an existing decoder
 routing.block.set("osc.1", "frequency", 123.0)
-routing.disconnect("osc.1.I", "tx.mix")
+routing.disconnect("osc.1.I", "local.mix.tx.16")
 routing.block.remove("osc.1")
 ```
 
-**Destination types:** `rx.mix` (16 kHz playback), `tx.mix` (16 kHz
-TX bus, still subject to TX interlocks/PTT), `hq.mix` (configured 44.1 or
+**Destination types:** `local.mix.rx.16` (16 kHz playback), `local.mix.tx.16` (16 kHz
+TX bus, still subject to TX interlocks/PTT), `local.mix.rx.hq` (configured 44.1 or
 48 kHz playback), `proc.lv2.N.in.L`/`.R` (16 kHz DSP processor), and
 `modemN.rx` (16 kHz local modem RX). A single pin can attach to **one
 mixer bus at a time**, plus any explicitly configured LV2/modem inputs.
@@ -772,14 +772,14 @@ device catalog has no fixed device-count limit; actual processes are started
 only when their routes need PCM. A fresh installation (or an older
 configuration with no explicit microphone selection) starts with **no microphone**
 and the **PulseAudio default speaker**. The first explicitly selected microphone
-and speaker retain the compatibility `src.client.dsp0` and `sink.client.dsp0`
+and speaker retain the compatibility `local.dsp0.mic.16` and `local.dsp0.speaker.hq`
 endpoints and their default TX/RX paths. Choose **None** to open no device in
 that direction;
 the microphone list also offers **src.pink** and **src.tone** (600 Hz). No
 physical microphone is opened for either synthetic source.
 
 The first selected device in each direction is displayed as the primary
-`src.client.dsp0` or `sink.client.dsp0` block **with its selected device
+`local.dsp0.mic.16` or `local.dsp0.speaker.hq` block **with its selected device
 name**. These are two of the checked devices, not additional hidden devices.
 Each *additional* selected device receives an independent fwdsp endpoint
 with a stable `src.client.<hash>` or `sink.client.<hash>` routing ID, derived
