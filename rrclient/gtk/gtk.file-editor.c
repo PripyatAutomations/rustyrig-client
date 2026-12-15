@@ -1767,7 +1767,18 @@ GtkWidget *init_config_tab(void) {
    g_signal_connect(btn_reloadcfg, "clicked", G_CALLBACK(on_reload_config_button), (gpointer)config_file);
    gtk_box_pack_start(GTK_BOX(buttons), btn_reloadcfg, FALSE, FALSE, 0);
 
-   event_on_message_domain_token(RRCLIENT_BACKUP_RESULT, gtk_backup_feedback, NULL, "gtk");
+   /* Config pages may be recreated. Track this GTK-domain listener so
+    * frontend module shutdown can unregister it before dlclose. */
+   static bool backup_feedback_registered;
+   if (!backup_feedback_registered) {
+      rr_event_token_t token = event_on_message_domain_token(
+         RRCLIENT_BACKUP_RESULT, gtk_backup_feedback, NULL, "gtk");
+      if (token) {
+         extern bool rr_module_token_add(rr_event_token_t token);
+         rr_module_token_add(token);
+         backup_feedback_registered = true;
+      }
+   }
    GtkWidget *btn_compact =
       config_action_button("Compact DB", "document-properties-symbolic", "VACUUM client.db to reclaim free pages; saved device routes remain intact");
    g_signal_connect(btn_compact, "clicked", G_CALLBACK(on_compact_db_button), NULL);
