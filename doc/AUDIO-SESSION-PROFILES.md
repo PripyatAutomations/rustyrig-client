@@ -24,7 +24,7 @@ Microphone (44.1/48 kHz)
  [resample / channel-map / dither to negotiated codec PCM]
      |
      v
-  local.mix.tx.16 / tx.transport -> current TX media codec
+  local.mix.tx.lq / tx.transport -> current TX media codec
      |
    existing PTT / TX authorization (never controlled by the LV2 route)
 ```
@@ -42,11 +42,11 @@ An ordinary RX effect chain should remain independent from the microphone/TX cha
 - [ ] Make every route change transactional: topology validation, worker preparation, swap, cleanup and rollback on failed relaunch; no lossy partial reconnections.
 - [ ] Apply gain and effect parameter changes atomically at the appropriate worker; avoid holding core audio locks across GTK or fwdsp subprocess waits.
 - [ ] Preserve `proc.lv2.N` stage identity and persist per-stage controls when stages merge/split.
-- [ ] Support microphone as an **HQ PCM source** into LV2, not a 16 kHz tap. Current `client_mic_pcm()` receives mono 16 kHz frames and is fed directly to `local.mix.tx.16`; `audio_client_pipeline_recipe(true)` currently requests capture device 44.1/48 kHz but converts **pipeline output** to 16 kHz. Capture device frequency alone does not make the LV2 path high resolution.
+- [ ] Support microphone as an **HQ PCM source** into LV2, not a 16 kHz tap. Current `client_mic_pcm()` receives mono 16 kHz frames and is fed directly to `local.mix.tx.lq`; `audio_client_pipeline_recipe(true)` currently requests capture device 44.1/48 kHz but converts **pipeline output** to 16 kHz. Capture device frequency alone does not make the LV2 path high resolution.
 - [ ] Extend the fwdsp capture/proc IPC contract to carry format metadata (sample rate, channels, sample format) per stream, or define a versioned worker format on start. Do not reinterpret legacy 16k S16LE packets.
 - [ ] Route mic HQ PCM through an HQ-capable client processing bus and LV2 subprocess before codec-specific downsampling.
 - [ ] Keep 44.1/48 kHz inside the effect chain, adding conversion only for incompatible plugin requirements and a single downmix at the TX codec boundary; support mono/stereo explicitly.
-- [ ] Make `local.mix.tx.16` accept/convert the processed HQ output without bypassing the normal TX gate, active codec selection or PTT interlock. Mute dry mic when the processed path owns TX input; preserve dry bypass on failed effect where safe.
+- [ ] Make `local.mix.tx.lq` accept/convert the processed HQ output without bypassing the normal TX gate, active codec selection or PTT interlock. Mute dry mic when the processed path owns TX input; preserve dry bypass on failed effect where safe.
 - [ ] Bound all asynchronous PCM queues and define failure/recovery: plugin crash must never latch PTT or hang audio.
 - [ ] Expose actual process sample rate and topology in Routing diagnostics (not just configured pipeline strings).
 
@@ -83,8 +83,8 @@ script("/profile-load-workbench", "Load audio session workbench profile", {
     ui.panel.set("radio.spectrum.main", "zoom", 125)
     ui.panel.set("radio.spectrum.main", "opacity", 85)
     audio.effect.ensure("mic.eq", "some-lv2-factory")
-    audio.route.ensure("local.dsp0.mic.16", "mic.eq")
-    audio.route.ensure("mic.eq", "local.mix.tx.16")
+    audio.route.ensure("local.dsp0.mic.lq", "mic.eq")
+    audio.route.ensure("mic.eq", "local.mix.tx.lq")
     profile.commit()
 });
 ```
@@ -472,7 +472,7 @@ PTT/control graph. Current audio nodes remain unchanged by default.
 ## TX mixer fanout and physical TX routing (2026-11-22)
 
 The microphone is a mono PCM source, but its output may feed either or both
-`local.mix.tx.16` legs independently. Each leg is a **mixer destination**; there
+`local.mix.tx.lq` legs independently. Each leg is a **mixer destination**; there
 is no need to duplicate the microphone into two physical capture streams.
 The core now persists `audio.tx.mic.channels` (`L`, `R`, `S`/both, `M`),
 and GTK accepts patch cords on both the L and R TX mixer sockets. The
@@ -481,8 +481,8 @@ TX-media selection semantics. Double-clicking a mixer input removes only
 that ear's microphone patch, not every modem patch connected to the mixer.
 
 ```text
-local.dsp0.mic.16 MONO -----> local.mix.tx.16 L
-                     `----> local.mix.tx.16 R
+local.dsp0.mic.lq MONO -----> local.mix.tx.lq L
+                     `----> local.mix.tx.lq R
                                |
                       stereo mix / mono downmix
                                |
@@ -493,7 +493,7 @@ local.dsp0.mic.16 MONO -----> local.mix.tx.16 L
                   active rig.sink (16k codec)
 ```
 
-The TX encoder currently takes 16 kHz mono PCM. `local.mix.tx.16` is therefore
+The TX encoder currently takes 16 kHz mono PCM. `local.mix.tx.lq` is therefore
 16 kHz and `tx.transport`/`rig.sink` honestly display **16 kHz codec
 PCM**. This is **not** a claim that the microphone sound card, eventual
 44.1/48 kHz effects chain, or rig hardware must be 16 kHz. High-quality
@@ -511,7 +511,7 @@ The graph publishes a transport link only for the selected TX-capable rig.
 An inactive `rig.*.tx` block cannot be made active simply by drawing a
 wire, and an RX-only resource never advertises TX. Similarly, the
 `modemN.tx -> rig.sink` edge is an alias of the same **gated**
-`local.mix.tx.16 -> tx.transport` path, not independent hardware PCM. The graph
+`local.mix.tx.lq -> tx.transport` path, not independent hardware PCM. The graph
 now explicitly permits multiple modem ingress metadata links beside the
 transport link when that active sink is selected.
 
@@ -542,8 +542,8 @@ transport link when that active sink is selected.
 A 16 kHz RX source can now be **dropped onto `local.mix.rx.hq`** in the Routing
 canvas (including reverse drag from the HQ mixer to a narrowband source).
 This is an executable connection through the **existing**
-`local.mix.rx.16 → local.resample.rx.hq → local.mix.rx.hq` bridge. The source's individual L/R
-route continues to belong to `local.mix.rx.16`; the graph should continue to show
+`local.mix.rx.lq → local.resample.rx.hq → local.mix.rx.hq` bridge. The source's individual L/R
+route continues to belong to `local.mix.rx.lq`; the graph should continue to show
 the real bridge rather than invent a misleading direct HQ-to-source edge.
 The converter's output uses the **selected playback rate**
 (`audio.playback-rate`: 44.1 or 48 kHz), not an unconditional 48 kHz
@@ -552,9 +552,9 @@ override.
 The GTK drag-target logic now delegates compatibility decisions to the
 GTK-independent `rr_audio_graph_listen_bus()` helper. It accepts a
 16 kHz-or-lower source dropped onto either mixer, resolving `local.mix.rx.hq`
-to the real `local.mix.rx.16` ingress. A source already running on the HQ mixer
+to the real `local.mix.rx.lq` ingress. A source already running on the HQ mixer
 is accepted onto `local.mix.rx.hq` without conversion. Unsupported reverse routes
-(`HQ → local.mix.rx.16`) are rejected until an explicit HQ-to-narrowband
+(`HQ → local.mix.rx.lq`) are rejected until an explicit HQ-to-narrowband
 adapter exists. The TX network transport is **not** a PCM listener source
 and is deliberately outside this API.
 
