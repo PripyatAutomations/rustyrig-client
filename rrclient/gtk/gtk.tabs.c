@@ -732,6 +732,29 @@ static void tabs_keep_chat_composer_visible(GtkAdjustment *adjustment, gpointer 
    if (gtk_adjustment_get_value(adjustment) + 0.5 < bottom)
       gtk_adjustment_set_value(adjustment, bottom);
 }
+/* Recheck after GTK finishes allocating resized top/bottom docks: the
+ * adjustment range may change before the final notebook allocation. */
+static gboolean tabs_chat_layout_idle(gpointer user_data) {
+   GtkNotebook *book = GTK_NOTEBOOK(user_data);
+   g_object_set_data(G_OBJECT(book), "rr-chat-scroll-pending", NULL);
+   GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
+   if (GTK_IS_SCROLLED_WINDOW(viewport))
+      tabs_keep_chat_composer_visible(
+         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)), book);
+   return G_SOURCE_REMOVE;
+}
+static void tabs_chat_viewport_allocate(GtkWidget *widget, GtkAllocation *allocation,
+                                        gpointer user_data) {
+   (void)widget; (void)allocation;
+   GtkNotebook *book = GTK_NOTEBOOK(user_data);
+   GtkWidget *page = gtk_notebook_get_nth_page(book,
+                               gtk_notebook_get_current_page(book));
+   if (!page || !g_object_get_data(G_OBJECT(page), "rr-chat-box") ||
+       g_object_get_data(G_OBJECT(book), "rr-chat-scroll-pending")) return;
+   g_object_set_data(G_OBJECT(book), "rr-chat-scroll-pending", GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_HIGH_IDLE, tabs_chat_layout_idle,
+                   g_object_ref(book), g_object_unref);
+}
 static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
                                     guint index, gpointer user_data) {
    (void)page; (void)index;
@@ -748,6 +771,7 @@ static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
 void gtk_routing_clock_sync(GtkNotebook *main) {
    if (!GTK_IS_NOTEBOOK(main)) return;
    GtkWidget *bar = g_object_get_data(G_OBJECT(main), "rr-bottom-tab-bar");
+   GtkWidget *strip = g_object_get_data(G_OBJECT(main), "rr-tab-strip-widget");
    GtkWidget *home = g_object_get_data(G_OBJECT(main), "rr-bottom-clock-cell");
    if (!GTK_IS_WIDGET(bar) || !GTK_IS_BOX(home)) return;
    GtkWidget *page = gtk_notebook_get_nth_page(main, gtk_notebook_get_current_page(main));
@@ -773,7 +797,9 @@ void gtk_routing_clock_sync(GtkNotebook *main) {
    gtk_widget_show(clock);
    if (destination == home) {
       gtk_widget_set_no_show_all(bar, FALSE);
-      gtk_widget_show(bar);
+      if (GTK_IS_WIDGET(strip) && !gtk_widget_get_no_show_all(strip))
+         gtk_widget_show_all(strip);
+      gtk_widget_show_all(bar);
    } else {
       gtk_widget_set_no_show_all(bar, TRUE);
       gtk_widget_hide(bar);
@@ -855,6 +881,9 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_widget_set_hexpand(page_viewport, TRUE);
    gtk_widget_set_halign(page_viewport, GTK_ALIGN_FILL);
    gtk_widget_set_vexpand(page_viewport, TRUE);
+   g_object_set_data(G_OBJECT(notebook), "rr-chat-page-viewport", page_viewport);
+   g_signal_connect(page_viewport, "size-allocate",
+                    G_CALLBACK(tabs_chat_viewport_allocate), notebook);
    /* Never offer horizontal panning of the entire notebook. Oversized leaf pages must manage their own width and scrolling. */
    g_signal_connect(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(page_viewport)), "value-changed", G_CALLBACK(tabs_keep_page_left), NULL);
    g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(page_viewport)),
