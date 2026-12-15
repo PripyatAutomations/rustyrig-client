@@ -210,6 +210,9 @@ static gboolean cluster_session_joined(const char *profile, const char *serial) 
 extern void gtk_local_sdr_dialog_show(void);
 static GtkWidget *connect_button, *favorite_button, *cluster_tune_button;
 static GtkWidget *download_status, *download_spinner;
+static GtkWidget *directory_initial_loading, *directory_content;
+static gboolean directory_initial_snapshot_ready;
+static gboolean directory_initializing;
 static GtkTreeStore *directory_store;
 static GtkTreeModelFilter *directory_filter;
 static rr_event_token_t directory_token, show_token, connection_token, failure_token, restriction_token, local_vfo_token;
@@ -557,6 +560,20 @@ static void snapshot_request(void) {
    event_emit_message(&request);
 }
 
+static void directory_first_snapshot_ready(void) {
+   /* Never expose an interactive half-populated tree. A failed refresh
+    * still supplies a completed snapshot with cached entries or an error. */
+   if (!directory_initializing || !directory_initial_snapshot_ready ||
+       !directory_content || !directory_page || snapshot_busy)
+      return;
+   directory_initializing = FALSE;
+   gtk_widget_set_sensitive(directory_content, TRUE);
+   if (directory_initial_loading) {
+      gtk_widget_destroy(directory_initial_loading);
+      directory_initial_loading = NULL;
+   }
+}
+
 static void snapshot_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
 
@@ -679,6 +696,8 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
       }
    }
 
+   directory_initial_snapshot_ready = TRUE;
+   directory_first_snapshot_ready();
    if (snapshot_busy) {
       directory_download_wait();
    } else {
@@ -4280,14 +4299,11 @@ static gboolean directory_finish_show(gpointer unused) {
    if (!directory_page || !main_notebook) {
       return G_SOURCE_REMOVE;
    }
-   GtkWidget *loading = g_object_get_data(G_OBJECT(directory_page), "initial-loading");
-
-   if (loading) {
-      gtk_widget_destroy(loading);
-   }
    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+   directory_content = box;
    gtk_container_set_border_width(GTK_CONTAINER(box), 10);
    gtk_box_pack_start(GTK_BOX(directory_page), box, TRUE, TRUE, 0);
+   gtk_widget_set_sensitive(box, FALSE);
    download_status = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
    download_spinner = gtk_spinner_new();
    GtkWidget *download_label = gtk_label_new("");
@@ -4462,7 +4478,12 @@ static gboolean directory_finish_show(gpointer unused) {
    g_signal_connect(directory_tree, "row-collapsed", G_CALLBACK(directory_bulk_parent_closed), NULL);
    /* Don't block the first paint on cached directory population. */
    gtk_widget_show_all(directory_page);
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
+   directory_first_snapshot_ready();
+   /* Finish the first-page construction before selecting it: notebook
+    * allocation and hidden-tab strip rebuilds must not steal the selection. */
+   gint directory_index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page);
+   if (directory_index >= 0 && directory_initializing)
+      gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), directory_index);
    /* First open uses the cached snapshot immediately; one TTL-governed
     * refresh is deferred. Avoid duplicate snapshot/rebuild requests. */
    snapshot_request();
@@ -4505,12 +4526,17 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
    gtk_widget_set_no_show_all(directory_label, TRUE);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, directory_label);
    gtk_widget_hide(directory_label);
+   directory_initializing = TRUE;
+   directory_initial_snapshot_ready = FALSE;
+   directory_content = NULL;
+   directory_initial_loading = gtk_label_new("Importing directories…");
+   gtk_widget_set_halign(directory_initial_loading, GTK_ALIGN_CENTER);
+   gtk_widget_set_valign(directory_initial_loading, GTK_ALIGN_CENTER);
+   gtk_widget_set_vexpand(directory_initial_loading, TRUE);
+   gtk_box_pack_start(GTK_BOX(directory_page), directory_initial_loading, TRUE, TRUE, 12);
    gtk_widget_show_all(directory_page);
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
-   GtkWidget *loading = gtk_label_new("Loading SDR Directory…");
-   gtk_box_pack_start(GTK_BOX(directory_page), loading, FALSE, FALSE, 12);
-   gtk_widget_show(loading);
-   g_object_set_data(G_OBJECT(directory_page), "initial-loading", loading);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook),
+                                 gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
    gtk_resources_ensure_sdr_inventory();
    g_idle_add(directory_finish_show, NULL);
 }
@@ -4704,6 +4730,10 @@ void gtk_receiver_directory_shutdown(void) {
       gtk_widget_destroy(directory_page);
    }
    directory_page = NULL;
+   directory_content = NULL;
+   directory_initial_loading = NULL;
+   directory_initializing = FALSE;
+   directory_initial_snapshot_ready = FALSE;
    g_clear_object(&directory_filter);
    g_clear_object(&directory_store);
 }
