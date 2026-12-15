@@ -8446,10 +8446,17 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
       }
       case RR_AUDIO_CONTROL_STREAM: {
          if (memchr(req->stream, 0, sizeof(req->stream))) {
-            if (!audio_set_rx_stream_route(req->stream, req->output))
-               Log(LOG_WARN, "audio.routing",
-                   "Connection refused in PCM executor: source=%.64s requested_route=%c (missing stream, unsupported clock or no executable mixer)",
-                   req->stream, req->output ? req->output : '?');
+            if (!audio_set_rx_stream_route(req->stream, req->output)) {
+               char detail[256];
+               g_snprintf(detail, sizeof(detail),
+                  "Connection refused in PCM executor: %.64s -> route %c (source unavailable, clock unsupported or mixer rejected stream)",
+                  req->stream, req->output ? req->output : '?');
+               Log(LOG_WARN, "audio.routing", "%s", detail);
+               event_emit_message(&(rr_event_message_t){
+                  .name = "client.audio.route.refused",
+                  .payload = detail, .length = strlen(detail) + 1
+               });
+            }
          }
          break;
       }
