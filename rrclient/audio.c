@@ -4113,6 +4113,15 @@ static bool audio_is_active_rig_source(const char *id) {
 bool audio_set_rx_stream_route(const char *id, char output) {
    if (id && !strcmp(id, "local.src.dsp0.hq")) {
       if (!strchr("LRSM", output) || !hq_engine) return false;
+      /* Do not introduce an invisible sample-rate conversion. A 44.1k mic
+       * feeding a 48k mixer requires an explicit resampler block. */
+      if (output != 'M' &&
+          audio_hq_capture_rate() != rr_audio_engine_sample_rate(hq_engine)) {
+         Log(LOG_WARN, "audio.routing",
+             "HQ mic connection refused: capture=%u Hz mixer=%u Hz; insert a visible resampler",
+             audio_hq_capture_rate(), rr_audio_engine_sample_rate(hq_engine));
+         return false;
+      }
       const rr_pcm_stream_format_t fmt = {audio_hq_capture_rate(), 1, RR_PCM_S16LE};
       rr_pcm_stream_format_t current = {0};
       if (rr_audio_engine_stream_format(hq_engine, id, &current) &&
@@ -9140,6 +9149,14 @@ bool audio_init(void) {
       mic_route_saved && strlen(mic_route_saved) == 1 &&
       strchr("LRSM", mic_route_saved[0]) ? mic_route_saved[0] : 'M');
    g_free(mic_route_saved);
+   if (primary_mic_hq_route != 'M' &&
+       audio_hq_capture_rate() != active_hq_output_rate) {
+      Log(LOG_WARN, "audio.routing",
+          "Saved microphone-to-HQ cable disabled: native capture=%u Hz, HQ mixer=%u Hz; explicit resampler required",
+          audio_hq_capture_rate(), active_hq_output_rate);
+      g_atomic_int_set(&primary_mic_hq_route, 'M');
+      (void)rrclient_database_setting_set(PRIMARY_MIC_HQ_ROUTE_KEY, "M");
+   }
    const rr_pcm_stream_format_t mic_hq_format = {audio_hq_capture_rate(), 1, RR_PCM_S16LE};
    bool hq_ok = hq_engine &&
       rr_audio_engine_add_stream_format(hq_engine, HQ_BUS_LEGACY_ID, &low_bus_format) &&
