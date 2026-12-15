@@ -13,7 +13,7 @@ text{font-family:DejaVu Sans,Arial,sans-serif;fill:#183047}.h{font-size:25px;fon
 <text x="123" y="177" text-anchor="middle" class="main">Ham RX / KiwiSDR</text>
 <text x="123" y="199" text-anchor="middle" class="small">16 kHz and lower</text>
 <rect class="bus" x="252" y="145" width="185" height="80" rx="9"/>
-<text x="344" y="175" text-anchor="middle" class="main">local.mix.rx.16</text>
+<text x="344" y="175" text-anchor="middle" class="main">local.mix.rx.lq</text>
 <text x="344" y="195" text-anchor="middle" class="small">16 kHz · stereo S16LE</text>
 <text x="344" y="213" text-anchor="middle" class="small">Legacy recording / AF tap</text>
 <rect class="converter" x="477" y="145" width="182" height="80" rx="9"/>
