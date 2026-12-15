@@ -350,6 +350,26 @@ static void auto_toolbar_apply(gboolean enabled) {
 }
 static GtkWidget *panels_button;
 static GtkWidget *rooms_toolbar_button, *admin_toolbar_button;
+static GtkWidget *fullscreen_toolbar_button;
+static void main_toolbar_fullscreen_refresh(gboolean fullscreen) {
+   if (!GTK_IS_BUTTON(fullscreen_toolbar_button)) return;
+   GtkWidget *icon = fullscreen ?
+      gtk_image_new_from_icon_name("view-restore-symbolic", GTK_ICON_SIZE_BUTTON) :
+      rr_icon_new("fullscreen");
+   gtk_button_set_image(GTK_BUTTON(fullscreen_toolbar_button), icon);
+   gtk_widget_show(icon);
+   gtk_widget_set_tooltip_text(fullscreen_toolbar_button,
+      fullscreen ? "Exit fullscreen (F11 or Esc)" : "Enter fullscreen (F11)");
+}
+static void main_toolbar_fullscreen_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   if (rr_focus.page)
+      rr_focus_leave();
+   else
+      gui_fullscreen_toggle();
+}
+
 extern void gtk_webcam_show(bool show);
 
 static void toolbar_titles_update(int available) {
@@ -416,6 +436,7 @@ extern bool cfg_fullscreen;
 void frontend_gtk_config_refresh(const char *key) {
    (void)key;
    cfg_fullscreen = cfg_get_bool("ui.full-screen", false);
+   main_toolbar_fullscreen_refresh(cfg_fullscreen);
    if (GTK_IS_WIDGET(auto_toolbar_shell) &&
        auto_toolbar_enabled != cfg_get_bool("ui.auto-hide-toolbar", true))
       auto_toolbar_apply(cfg_get_bool("ui.auto-hide-toolbar", true));
@@ -2098,6 +2119,13 @@ bool gui_init(void) {
                                    ".rr-main-toolbar entry { min-height: 22px; padding: 0 2px; }"
                                    ".rr-main-toolbar .rr-connection-button { min-height: 23px;"
                                    " padding: 0 5px; margin: 0; }"
+                                   /* Keep GTK's horizontal scroll functionality without
+                                    * end-cap undershoot/overshoot decorations. */
+                                   ".rr-main-toolbar-scroll undershoot.left,"
+                                   ".rr-main-toolbar-scroll undershoot.right,"
+                                   ".rr-main-toolbar-scroll overshoot.left,"
+                                   ".rr-main-toolbar-scroll overshoot.right {"
+                                   " background: none; background-image: none; box-shadow: none; }"
                                    ".rr-main-toolbar.rr-auto-toolbar-popup {"
                                    " background-image: none; background-color: rgba(23,33,45,.98);"
                                    " border-bottom: 1px solid #566b7b;"
@@ -2122,6 +2150,8 @@ bool gui_init(void) {
    g_signal_connect(move_handle, "button-press-event", G_CALLBACK(main_toolbar_drag_press), NULL);
    gtk_box_pack_start(GTK_BOX(toolbar_shell), move_handle, FALSE, FALSE, 0);
    GtkWidget *toolbar_viewport = gtk_scrolled_window_new(NULL, NULL);
+   gtk_style_context_add_class(gtk_widget_get_style_context(toolbar_viewport),
+                               "rr-main-toolbar-scroll");
    /* With NEVER, the toolbar's full child requisition can set the WM's minimum window width despite min-content-width=1. */
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(toolbar_viewport), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(toolbar_viewport), TRUE);
@@ -2264,6 +2294,17 @@ bool gui_init(void) {
    gtk_box_pack_start(GTK_BOX(toolbar_right), minimize, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), panels_button, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar_right), quit_button, FALSE, FALSE, 0);
+   /* Keep fullscreen access fixed at the far right when toolbar actions
+    * overflow. Unlike the scrolling tools, this control must stay visible. */
+   fullscreen_toolbar_button = rr_icon_button("fullscreen");
+   g_object_add_weak_pointer(G_OBJECT(fullscreen_toolbar_button),
+                             (gpointer *)&fullscreen_toolbar_button);
+   gtk_button_set_relief(GTK_BUTTON(fullscreen_toolbar_button), GTK_RELIEF_NONE);
+   main_toolbar_fullscreen_refresh(cfg_fullscreen);
+   g_signal_connect(fullscreen_toolbar_button, "clicked",
+                    G_CALLBACK(main_toolbar_fullscreen_clicked), NULL);
+   gtk_box_pack_end(GTK_BOX(toolbar_right), fullscreen_toolbar_button,
+                    FALSE, FALSE, 0);
    main_toolbar_tool(rr_main_toolbar, "Admin", "admin", "admin", "Admin: Administer the server/cluster");
    main_toolbar_tool(rr_main_toolbar, "Config", "settings", "config", "Config: Edit client configuration");
    extern GtkWidget *gtk_debug_menu_button_new(void);
@@ -2376,6 +2417,7 @@ gboolean is_widget_or_descendant_focused(GtkWidget *ancestor) {
 
 static void fullscreen_save_preference(gboolean fullscreen) {
    cfg_fullscreen = fullscreen != FALSE;
+   main_toolbar_fullscreen_refresh(cfg_fullscreen);
    dict_add_bool(cfg, "ui.full-screen", cfg_fullscreen);
    if (!rrclient_database_config_override_set("ui.full-screen", cfg_fullscreen ? "true" : "false")) {
       g_warning("Could not persist ui.full-screen in client.db");
@@ -2388,6 +2430,7 @@ static gboolean fullscreen_window_state(GtkWidget *widget, GdkEventWindowState *
       return FALSE;
    }
    gboolean actual = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
+   main_toolbar_fullscreen_refresh(actual);
    if (rr_focus_wm_transition) {
       rr_focus_wm_transition=FALSE;
       return FALSE; /* Do not persist focus-mode fullscreen as a user setting. */
