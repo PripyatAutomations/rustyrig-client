@@ -4961,7 +4961,7 @@ static void routing_zoom_reset_clicked(GtkButton *button, gpointer unused) {
 /* Pin-color legend and zoom popovers are shared RustyUI widgets. */
 static guint routing_watchdog_source;
 static gint64 snapshot_sent_at;
-static rr_event_token_t show_token, snapshot_token, graph_token, routes_token;
+static rr_event_token_t show_token, snapshot_token, graph_token, routes_token, route_refused_token;
 static rr_event_token_t listener_open_token;
 static bool snapshot_waiting;
 
@@ -19316,6 +19316,17 @@ static void routing_changed(GtkWidget *widget, gpointer unused) {
    }
 }
 
+static void routing_route_refused_event(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload || !message->length ||
+       message->length > 256 || !memchr(message->payload, 0, message->length))
+      return;
+   const char *reason = message->payload;
+   if (GTK_IS_LABEL(routing_connection_status)) {
+      gtk_label_set_text(GTK_LABEL(routing_connection_status), reason);
+      gtk_widget_set_tooltip_text(routing_connection_status, reason);
+   }
+}
 static void routing_live_changed(const char *event, const char *data, rrconn_t *connection, void *unused) {
    (void)event;
    (void)data;
@@ -19486,6 +19497,8 @@ void gtk_audio_routing_init(void) {
    graph_token = event_on_message_domain_token(RRCLIENT_AUDIO_GRAPH_RESULT, routing_graph_snapshot_event, NULL, "gtk");
    routing_rackbay_token = event_on_domain_token("client.rackbay.updated", routing_rackbay_updated, NULL, "gtk");
    routes_token = event_on_domain_token("client.audio.route.changed", routing_live_changed, NULL, "gtk");
+   route_refused_token = event_on_message_domain_token("client.audio.route.refused",
+                                                       routing_route_refused_event, NULL, "gtk");
    listener_open_token = event_on_message_domain_token("client.audio.utility.open", routing_listener_open_event, NULL, "gtk");
    routing_watchdog_source = g_timeout_add(250, routing_watchdog, NULL);
    routing_queue();
@@ -19521,6 +19534,10 @@ void gtk_audio_routing_shutdown(void) {
    if (routes_token) {
       event_off_token(routes_token);
       routes_token = 0;
+   }
+   if (route_refused_token) {
+      event_off_token(route_refused_token);
+      route_refused_token = 0;
    }
    if (listener_open_token) {
       event_off_token(listener_open_token);
