@@ -192,7 +192,7 @@ gtk_module_objs += gtk/gtk.note.o
 gtk_module_objs += gtk/gtk.soundboard.o # Colored soundboard pad panels
 gtk_module_objs += gtk/gtk.control-graph.o # Boolean gate block view and wiring
 gtk_module_objs += gtk/gtk.confirm.o # Reusable privileged-action GTK presentation
-gtk_module_objs += gtk/gtk.server-routing.o gtk/gtk.server-gpio.model.o # Remote graph editor and GPIO inventory model
+gtk_module_objs += gtk/gtk.server-routing.o gtk/gtk.server-gpio.model.o gtk/gtk.server-gpio.paint.o # Server graph, GPIO inventory and painting
 gtk_module_objs += gtk/gtk.modem-terminal.o # Keyboard-mode terminal, streaming TX and key-down timer
 ifeq (${USE_GSTREAMER},true)
 gtk_module_objs += gtk/gtk.pipeline-editor.o # Embedded GStreamer pipeline editor
