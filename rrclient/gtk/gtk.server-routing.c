@@ -8404,6 +8404,94 @@ static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
    GdkEventKey action={.type=GDK_KEY_PRESS,.keyval=binding->keyval,.state=binding->modifiers};
    return audio_canvas_key_action(audio_canvas,&action,NULL);
 }
+/* Read-only navigation across the staged server graph. */
+static void server_find_block_clicked(GtkButton *button, gpointer unused) {
+   (void)button; (void)unused;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Find Block — SrvRouting",
+      GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Find", GTK_RESPONSE_ACCEPT, NULL);
+   GtkWidget *entry = gtk_search_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Block ID or name");
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), entry, FALSE, FALSE, 8);
+   gtk_widget_show_all(dialog);
+   gtk_widget_grab_focus(entry);
+   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT && audio_document) {
+      const char *query = gtk_entry_get_text(GTK_ENTRY(entry));
+      guint target_page = 0, target_index = G_MAXUINT;
+      if (*query) {
+         gchar *needle = g_utf8_casefold(query, -1);
+         guint saved_page = audio_active_page;
+         for (size_t p = 0; p < audio_document->page_count && target_index == G_MAXUINT; p++) {
+            audio_active_page = audio_document->pages[p].id;
+            server_audio_view_t view = {0};
+            server_audio_view_build(&view);
+            for (guint i = 0; i < view.count; i++) {
+               if (view.nodes[i].hidden || !view.ids[i]) continue;
+               gchar *id = g_utf8_casefold(view.ids[i], -1);
+               gchar *title = g_utf8_casefold(view.nodes[i].title ? view.nodes[i].title : "", -1);
+               gboolean match = strstr(id, needle) || strstr(title, needle);
+               g_free(id); g_free(title);
+               if (match) {
+                  target_page = audio_active_page;
+                  target_index = i;
+                  break;
+               }
+            }
+            server_audio_view_clear(&view);
+         }
+         audio_active_page = saved_page;
+         g_free(needle);
+      }
+      if (target_index != G_MAXUINT) {
+         if (target_page != audio_active_page) {
+            char page[24];
+            g_snprintf(page, sizeof(page), "%u", target_page);
+            gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo), page);
+         }
+         server_audio_view_t view = {0};
+         server_audio_view_build(&view);
+         if (target_index < view.count && !view.nodes[target_index].hidden) {
+            memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+            if (target_index < G_N_ELEMENTS(audio_selected_nodes))
+               audio_selected_nodes[target_index] = true;
+            audio_size_canvas();
+            if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+               GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+               GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+               const rr_gtk_graph_node_t *node = &view.nodes[target_index];
+               gtk_adjustment_set_value(h, (node->x + RR_GTK_GRAPH_NODE_W * .5) * audio_zoom -
+                                            gtk_adjustment_get_page_size(h) * .5);
+               gtk_adjustment_set_value(v, (node->y + rr_gtk_graph_node_height(node) * .5) * audio_zoom -
+                                            gtk_adjustment_get_page_size(v) * .5);
+            }
+            guint overlaps = 0;
+            const rr_gtk_graph_node_t *a = &view.nodes[target_index];
+            for (guint i = 0; i < view.count; i++) {
+               if (i == target_index || view.nodes[i].hidden) continue;
+               const rr_gtk_graph_node_t *b = &view.nodes[i];
+               if (a->x < b->x + RR_GTK_GRAPH_NODE_W && a->x + RR_GTK_GRAPH_NODE_W > b->x &&
+                   a->y < b->y + rr_gtk_graph_node_height(b) &&
+                   a->y + rr_gtk_graph_node_height(a) > b->y) overlaps++;
+            }
+            if (overlaps) {
+               char status[160];
+               g_snprintf(status, sizeof(status), "Find Block: overlaps %u blocks; positions unchanged", overlaps);
+               audio_status_set(status);
+            }
+            gtk_widget_queue_draw(audio_canvas);
+         }
+         server_audio_view_clear(&view);
+      } else {
+         GtkWidget *notice = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
+            "No matching SrvRouting block found.");
+         gtk_dialog_run(GTK_DIALOG(notice));
+         gtk_widget_destroy(notice);
+      }
+   }
+   gtk_widget_destroy(dialog);
+}
 static void srvrouting_hotkeys_register(void) {
    static gboolean registered;
    if (registered) return;
@@ -10309,7 +10397,10 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *setup = gtk_button_new_with_label("Setup Wizard");
    gtk_widget_set_tooltip_text(setup, "Open the RustyScript configuration wizard for the selected server");
    g_signal_connect(setup, "clicked", G_CALLBACK(audio_setup_wizard), NULL);
-   GtkWidget *graph_actions[] = {auto_button, settings,     add_button,        setup, refresh, scan_sdr,
+   GtkWidget *find_button = gtk_button_new_with_label("Find Block");
+   gtk_widget_set_tooltip_text(find_button, "Find and center any block on any server graph page; no layout changes");
+   g_signal_connect(find_button, "clicked", G_CALLBACK(server_find_block_clicked), NULL);
+   GtkWidget *graph_actions[] = {auto_button, settings, add_button, find_button, setup, refresh, scan_sdr,
                                  status_sdr,  export_graph, import_graph, audio_save_button, advanced};
    for (guint i = 0; i < G_N_ELEMENTS(graph_actions); i++) {
       gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), graph_actions[i], -1);
