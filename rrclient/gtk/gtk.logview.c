@@ -865,12 +865,20 @@ static void composer_runtime_reopen(GtkButton *button, gpointer data) {
    (void)button;
    LogComposer *c = data;
    const char *path = gtk_entry_get_text(GTK_ENTRY(c->runtime_file));
-   if (!path || !*path || !strcmp(path, "-") || strlen(path) >= sizeof(((rrclient_log_file_request_t *)0)->path)) {
-      logview_io_error(c->view, "Invalid log.file", "Specify a nonempty writable path (up to 1023 bytes).");
+   /* Blank selects the same centralized default as client bootstrap. */
+   gchar *default_path = NULL;
+   if (!path || !*path) {
+      default_path = g_build_filename(g_get_user_state_dir(), "rustyrig", "logs", "rrclient.log", NULL);
+      path = default_path;
+   }
+   if (!strcmp(path, "-") || strlen(path) >= sizeof(((rrclient_log_file_request_t *)0)->path)) {
+      logview_io_error(c->view, "Invalid log.file", "Specify a writable path (up to 1023 bytes).");
+      g_free(default_path);
       return;
    }
    rrclient_log_file_request_t request = {0};
    g_strlcpy(request.path, path, sizeof(request.path));
+   g_free(default_path);
    rr_event_message_t msg = {.name = RRCLIENT_LOG_FILE_REQUEST, .payload = &request, .length = sizeof(request)};
    event_emit_message(&msg);
 }
