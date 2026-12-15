@@ -9112,67 +9112,8 @@ static void audio_sdr_refresh_graph(void) {
    }
 }
 
-/* A deliberately inert RustyScript-style patchbay snapshot. Do not execute
- * imported code: only this exact declarative call and a strict base64
- * payload are accepted, then the existing graph parser validates content.
- * This keeps exported snapshots readable/editable in script tooling without
- * granting file imports the privileges of arbitrary scripts. */
-gchar *rr_gtk_patchbay_script_export(const char *kind, const char *snapshot) {
-   if (!kind || !snapshot) {
-      return NULL;
-   }
-   gchar *encoded = g_base64_encode((const guchar *)snapshot, strlen(snapshot));
-   gchar *source = g_strdup_printf("// RustyRig patchbay snapshot v1; data is base64, never evaluated.\n"
-                                   "patchbay.snapshot(\"%s\", \"%s\");\n",
-                                   kind, encoded);
-   g_free(encoded);
-   return source;
-}
-gchar *rr_gtk_patchbay_script_import(const char *kind, const char *source) {
-   if (!kind || !source || strlen(source) > 262144) {
-      return NULL;
-   }
-   const gchar *prefix = "// RustyRig patchbay snapshot v1; data is base64, never evaluated.\n";
-   if (!g_str_has_prefix(source, prefix)) {
-      return NULL;
-   }
-   const char *call = source + strlen(prefix);
-   const char *head = "patchbay.snapshot(\"";
-   if (!g_str_has_prefix(call, head)) {
-      return NULL;
-   }
-   const char *start = call + strlen(head);
-   const char *between = "\", \"";
-   if (strncmp(start, kind, strlen(kind)) || strncmp(start + strlen(kind), between, strlen(between))) {
-      return NULL;
-   }
-   const char *encoded = start + strlen(kind) + strlen(between);
-   const char *tail = "\");\n";
-   const char *end = strstr(encoded, tail);
-   if (!end || end[strlen(tail)] != 0 || end == encoded) {
-      return NULL;
-   }
-   for (const char *p = encoded; p < end; p++) {
-      if (!g_ascii_isalnum(*p) && *p != '+' && *p != '/' && *p != '=') {
-         return NULL;
-      }
-   }
-   gsize len = (gsize)(end - encoded);
-   if (len % 4 || len > 180000) {
-      return NULL;
-   }
-   gchar *base64 = g_strndup(encoded, len);
-   gsize size = 0;
-   guchar *bytes = g_base64_decode(base64, &size);
-   g_free(base64);
-   if (!bytes || !size || size > 131072 || memchr(bytes, 0, size)) {
-      g_free(bytes);
-      return NULL;
-   }
-   gchar *decoded = g_strndup((const char *)bytes, size);
-   g_free(bytes);
-   return decoded;
-}
+/* File export/import uses the existing text graph document formats.
+ * No script evaluation, payload encoding, or legacy wrapper handling. */
 gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **contents) {
    if (!contents) {
       return FALSE;
@@ -9182,15 +9123,17 @@ gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **co
                                   "_Cancel", GTK_RESPONSE_CANCEL, save ? "_Export" : "_Import", GTK_RESPONSE_ACCEPT, NULL);
    /* Keep the shared client/server chooser compact on large desktops. */
    gtk_window_set_default_size(GTK_WINDOW(dialog), 720, 480);
+   gboolean layout = !strcmp(kind, "client-audio-layout");
+   const char *suffix = layout ? "rrs" : "rrgraph";
    if (save) {
       gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog), TRUE);
-      gchar *filename = g_strdup_printf("%s.rrs", kind);
+      gchar *filename = g_strdup_printf("%s.%s", kind, suffix);
       gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), filename);
       g_free(filename);
    }
    GtkFileFilter *filter = gtk_file_filter_new();
-   gtk_file_filter_set_name(filter, "RustyScript patchbay snapshot (*.rrs)");
-   gtk_file_filter_add_pattern(filter, "*.rrs");
+   gtk_file_filter_set_name(filter, layout ? "Patchbay layout (*.rrs)" : "RustyRig graph document (*.rrgraph)");
+   gtk_file_filter_add_pattern(filter, layout ? "*.rrs" : "*.rrgraph");
    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
    gboolean ok = FALSE;
    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
@@ -9220,15 +9163,13 @@ static void audio_export_graph(GtkButton *button, gpointer unused) {
    if (!audio_loaded || !audio_document) {
       return;
    }
-   gchar *snapshot = rr_audio_route_document_format(audio_document);
-   gchar *source = rr_gtk_patchbay_script_export("server-audio", snapshot);
+   gchar *source = rr_audio_route_document_format(audio_document);
    if (source && rr_gtk_patchbay_file_dialog(TRUE, "server-audio", &source)) {
       audio_status_set( "Server PCM graph exported with block positions.");
    } else if (!source) {
       audio_status_set( "Cannot serialize server PCM graph.");
    }
    g_free(source);
-   g_free(snapshot);
 }
 static void audio_import_graph(GtkButton *button, gpointer unused) {
    (void)button;
@@ -9240,16 +9181,11 @@ static void audio_import_graph(GtkButton *button, gpointer unused) {
    if (!rr_gtk_patchbay_file_dialog(FALSE, "server-audio", &source)) {
       return;
    }
-   gchar *snapshot = rr_gtk_patchbay_script_import("server-audio", source);
-   g_free(source);
-   if (!snapshot) {
-      audio_status_set( "Invalid RustyScript PCM snapshot.");
-      return;
-   }
+   /* Parse the raw document; no executable script or encoded wrapper. */
    rr_audio_route_document_t *staged = g_new0(rr_audio_route_document_t, 1);
    char error[256] = {0};
-   gboolean valid = rr_audio_route_document_parse(snapshot, staged, error, sizeof(error));
-   g_free(snapshot);
+   gboolean valid = rr_audio_route_document_parse(source, staged, error, sizeof(error));
+   g_free(source);
    if (!valid) {
       audio_status_set( error[0] ? error : "Invalid imported PCM graph. Previous graph retained.");
       g_free(staged);
@@ -9265,13 +9201,11 @@ static void audio_import_graph(GtkButton *button, gpointer unused) {
 static void local_export_graph(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
-   gchar *snapshot = rr_logic_canvas_export();
-   gchar *source = rr_gtk_patchbay_script_export("client-control", snapshot);
+   gchar *source = rr_logic_canvas_export();
    if (source && rr_gtk_patchbay_file_dialog(TRUE, "client-control", &source)) {
       set_status("Local control graph exported.");
    }
    g_free(source);
-   g_free(snapshot);
 }
 static void local_import_graph(GtkButton *button, gpointer unused) {
    (void)button;
@@ -9280,16 +9214,14 @@ static void local_import_graph(GtkButton *button, gpointer unused) {
    if (!rr_gtk_patchbay_file_dialog(FALSE, "client-control", &source)) {
       return;
    }
-   gchar *snapshot = rr_gtk_patchbay_script_import("client-control", source);
-   g_free(source);
-   if (!snapshot || !rr_control_graph_text_validate(snapshot, NULL)) {
+   if (!source || !rr_control_graph_text_validate(source, NULL)) {
       set_status("Invalid local control graph; existing graph retained.");
-   } else if (rr_logic_canvas_import(snapshot)) {
+   } else if (rr_logic_canvas_import(source)) {
       set_status("Local control graph imported.");
    } else {
       set_status("Local control graph import failed; existing graph retained.");
    }
-   g_free(snapshot);
+   g_free(source);
 }
 
 static void audio_save(GtkButton *button, gpointer unused) {
