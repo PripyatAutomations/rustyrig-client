@@ -3354,8 +3354,12 @@ int main(int argc, char *argv[]) {
 
    // apply some global configuration
    const char *configured_logfile = cfg_get("log.file");
-   char *logfile = cfg_get_path("log.file");
-   if (!logfile && configured_logfile && *configured_logfile) {
+   /* '-' is the historical stdout sentinel, not a file named '-' in HOME.
+    * Treat it as an unset path so the GUI uses its central log directory. */
+   const bool default_log_target = !configured_logfile || !*configured_logfile ||
+                                   !strcmp(configured_logfile, "-");
+   char *logfile = default_log_target ? NULL : cfg_get_path("log.file");
+   if (!default_log_target && !logfile) {
       fprintf(stderr,
               "Cannot resolve log.file='%s' (HOME or path expansion invalid); "
               "falling back to the client state log directory\n",
