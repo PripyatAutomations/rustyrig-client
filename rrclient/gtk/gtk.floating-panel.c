@@ -598,6 +598,22 @@ static gboolean workspace_handle_release(GtkWidget *widget, GdkEventButton *even
    return TRUE;
 }
 
+/* The workspace divider is an input-only resize affordance: advertise
+ * the drag axis before the user clicks, including when the dock is folded. */
+static gboolean dock_resize_cursor(GtkWidget *widget, GdkEventCrossing *event, gpointer unused) {
+   (void)unused;
+   GdkWindow *window = gtk_widget_get_window(widget);
+   if (!window) return FALSE;
+   const gboolean corner = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "rr-junction"));
+   guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(widget), "rr-handle-index"));
+   const char *name = corner ? "move" : index < 2 ? "ew-resize" : "ns-resize";
+   GdkCursor *cursor = event->type == GDK_ENTER_NOTIFY
+      ? gdk_cursor_new_from_name(gdk_window_get_display(window), name) : NULL;
+   gdk_window_set_cursor(window, cursor);
+   if (cursor) g_object_unref(cursor);
+   return FALSE;
+}
+
 static GtkWidget *workspace_handle(RRChatDocks *d, guint index, gboolean corner) {
    GtkWidget *handle = gtk_event_box_new();
    gtk_style_context_add_class(gtk_widget_get_style_context(handle), corner ? "rr-dock-junction" : "rr-chat-dock-line");
@@ -605,7 +621,10 @@ static GtkWidget *workspace_handle(RRChatDocks *d, guint index, gboolean corner)
                                               : "Drag to resize; double-click to collapse or restore.");
    g_object_set_data(G_OBJECT(handle), "rr-junction", GINT_TO_POINTER(corner));
    g_object_set_data(G_OBJECT(handle), "rr-handle-index", GUINT_TO_POINTER(index));
-   gtk_widget_add_events(handle, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+   gtk_widget_add_events(handle, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
+                                 GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+   g_signal_connect(handle, "enter-notify-event", G_CALLBACK(dock_resize_cursor), NULL);
+   g_signal_connect(handle, "leave-notify-event", G_CALLBACK(dock_resize_cursor), NULL);
    g_signal_connect(handle, "button-press-event", G_CALLBACK(workspace_handle_press), d);
    g_signal_connect(handle, "motion-notify-event", G_CALLBACK(workspace_handle_motion), d);
    g_signal_connect(handle, "button-release-event", G_CALLBACK(workspace_handle_release), d);
@@ -932,7 +951,11 @@ static void dock_edge_create(RRChatDocks *d, guint edge) {
    GtkWidget *line = gtk_event_box_new();
    gtk_widget_set_size_request(line, edge < 2 ? 5 : -1, edge < 2 ? -1 : 5);
    gtk_widget_set_tooltip_text(line, "Drop a panel here to dock. Double-click to collapse/restore; drag the divider to resize.");
-   gtk_widget_add_events(line, GDK_BUTTON_PRESS_MASK);
+   gtk_widget_add_events(line, GDK_BUTTON_PRESS_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+   g_object_set_data(G_OBJECT(line), "rr-junction", GINT_TO_POINTER(FALSE));
+   g_object_set_data(G_OBJECT(line), "rr-handle-index", GUINT_TO_POINTER(edge));
+   g_signal_connect(line, "enter-notify-event", G_CALLBACK(dock_resize_cursor), NULL);
+   g_signal_connect(line, "leave-notify-event", G_CALLBACK(dock_resize_cursor), NULL);
    g_object_set_data(G_OBJECT(line), "rr-docks", d);
    g_object_set_data(G_OBJECT(line), "rr-dock-edge", GUINT_TO_POINTER(edge + 1));
    g_signal_connect(line, "button-press-event", G_CALLBACK(dock_edge_line_press), NULL);
