@@ -138,6 +138,17 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          break;
       }
    }
+   /* Count ports first so opposite faces share the same audio/control
+    * lanes. Socket IDs and persisted links remain unchanged. */
+   guint input_total = 0, output_total = 0;
+   for (guint i = 0; i < graph_snapshot->typed_port_count &&
+                     i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
+      const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
+      if (port->node == index && routing_plugin_signal(port->signal_type)) {
+         if (port->output) output_total++;
+         else input_total++;
+      }
+   }
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
@@ -166,10 +177,16 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          /* The hit target must be at the same outer edge as the socket.
           * In particular MUTE must not float 9% inside the face. */
          .x = port->output ? RR_GTK_GRAPH_NODE_W : 0.,
-         /* MUTE-bearing sources reserve the header/subtitle lane.
-          * Spread every input on that side so controls never overlap. */
-         .y = !port->output && has_source_mute ? 84. + row * 38. :
-              55. + row * 26.,
+         /* Center single pins (including chat PTT/TALKING). Two pins
+          * use the same L/R rows on both sides; stereo source MUTE
+          * aligns with L rather than floating above its output. */
+         .y = (!port->output && input_total == 1 && has_source_mute &&
+               node->channels == 2) ? RR_GTK_GRAPH_PIN_L_Y :
+              ((port->output ? output_total : input_total) == 1) ?
+               RR_GTK_GRAPH_PIN_MONO_Y :
+              ((port->output ? output_total : input_total) == 2) ?
+               (row ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) :
+               80. + row * 36.,
          /* Chat PTT/TALKING are socket names, not inline state readouts.
           * The Boolean value still drives the live control state. */
          .show_boolean_state = FALSE,
@@ -4985,7 +5002,7 @@ static double graph_gain_x(const rr_ag_view_node_t *n) {
 static double graph_gain_y(const rr_ag_view_node_t *node, unsigned channel) {
    /* A mono source owns one gain control. Keep it BELOW the centered
     * MONO OUT tab, never across the connector caption or chevrons. */
-   return routing_node_y(node) + (node->channels == 1 ? 119. :
+   return routing_node_y(node) + (node->channels == 1 ? 124. :
           (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) - 8.);
 }
 #define GRAPH_GAIN_MIN (-60.0)
@@ -7253,7 +7270,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             g_snprintf(value, sizeof(value), "%+.0fdB", db);
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
-            cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width, y + 17.);
+            cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
+                          y + (node->channels == 1 ? 11. : 17.));
             cairo_show_text(cr, value);
          }
 
@@ -7301,7 +7319,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             g_snprintf(value, sizeof(value), "%+.0fdB", db);
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
-            cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width, y + 17.);
+            cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width,
+                          y + (node->channels == 1 ? 11. : 17.));
             cairo_show_text(cr, value);
          }
       }
