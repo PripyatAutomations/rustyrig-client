@@ -5647,9 +5647,16 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean flexible = mixer || af_view;
       gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
                             (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
+      /* An HQ channel feeding mono A/B Out can stage a visible converter
+       * when the switch was originally created at 16k. Operators should
+       * prefer matching HQ rates to avoid needless round trips. */
+      gboolean hq_switch_input = info.kind == 'D' &&
+                                !strcmp(other->id, "local.mix.rx.hq") &&
+                                (other->rate_hz == 44100 || other->rate_hz == 48000);
       gboolean pcm = !utility_boolean && (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
                      (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000)
-                               : (inline_pcm && other->rate_hz == info.rate_hz) ||
+                               : hq_switch_input ||
+                                 (inline_pcm && other->rate_hz == info.rate_hz) ||
                                  (!inline_pcm && other->rate_hz == 16000)) &&
                      (other->channels == 1 || ((flexible || inline_pcm) && other->channels == 2) ||
                       g_str_has_prefix(other->id, "soundboard."));
