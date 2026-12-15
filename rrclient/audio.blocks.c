@@ -2256,13 +2256,13 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          rr_audio_graph_add_numeric_link(graph, source, id, 0);
       }
       if (u->info.route != 'M') {
-         rr_audio_graph_add_port_link(graph, id, u->info.rate_hz > 16000 ? "hq.mix" : "rx.mix", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT,
+         rr_audio_graph_add_port_link(graph, id, u->info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.16", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT,
                                       u->info.route == 'L'   ? RR_AG_CHANNEL_LEFT
                                       : u->info.route == 'R' ? RR_AG_CHANNEL_RIGHT
                                                              : RR_AG_CHANNEL_STEREO);
       }
       if ((u->info.kind == 'D' || u->info.kind == 'T' || u->info.kind == 'E') && u->info.route_b != 'M') {
-         rr_audio_graph_add_port_link(graph, id, u->info.rate_hz > 16000 ? "hq.mix" : "rx.mix", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT,
+         rr_audio_graph_add_port_link(graph, id, u->info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.16", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT,
                                       u->info.route_b == 'L'   ? RR_AG_CHANNEL_LEFT
                                       : u->info.route_b == 'R' ? RR_AG_CHANNEL_RIGHT
                                                                : RR_AG_CHANNEL_STEREO);
