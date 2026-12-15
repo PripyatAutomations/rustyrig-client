@@ -4680,7 +4680,7 @@ static void onair_draw(cairo_t *cr) {
       cairo_save(cr);
       cairo_translate(cr, onair_x, onair_y);
       cairo_scale(cr, onair_scale, onair_scale);
-      cairo_set_source_rgb(cr, .lq, .19, .24);
+      cairo_set_source_rgb(cr, .16, .19, .24);
       cairo_rectangle(cr, 0, 0, 175, 76);
       cairo_fill(cr);
       cairo_set_source_rgb(cr, .52, .58, .64);
