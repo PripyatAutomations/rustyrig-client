@@ -18755,6 +18755,9 @@ static void patchbay_subpage_changed(GtkNotebook *book, GtkWidget *page, guint i
    (void)user;
    gtk_script_gui_patchbay_update();
    gtk_help_context_refresh();
+   extern void gtk_routing_clock_sync(GtkNotebook *main);
+   if (GTK_IS_NOTEBOOK(main_notebook))
+      gtk_routing_clock_sync(GTK_NOTEBOOK(main_notebook));
 }
 void gtk_audio_graph_present_patchbay(void) {
    gtk_audio_graph_present();
@@ -18786,6 +18789,7 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_no_show_all(label, TRUE);
       gtk_widget_hide(label);
       audio_tabs = gtk_notebook_new();
+      g_object_set_data(G_OBJECT(graph_page), "rr-routing-clock-notebook", audio_tabs);
       gtk_widget_add_events(audio_tabs, GDK_BUTTON_PRESS_MASK);
       g_signal_connect(audio_tabs, "button-press-event", G_CALLBACK(patchbay_disabled_tab_press), NULL);
       gtk_box_pack_start(GTK_BOX(graph_content), audio_tabs, TRUE, TRUE, 0);
@@ -19255,7 +19259,20 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_hexpand(routing_view_stack,TRUE);
       gtk_widget_set_vexpand(routing_view_stack,TRUE);
       gtk_stack_add_named(GTK_STACK(routing_view_stack),scroller,"graph");
-      gtk_box_pack_start(GTK_BOX(routing_page),routing_view_stack,TRUE,TRUE,0);
+      /* Screen-space clock overlay: graph pan and zoom affect only the stack.
+       * The clock remains immediately above the bottom-right zoom controls. */
+      GtkWidget *routing_clock_overlay = gtk_overlay_new();
+      gtk_widget_set_hexpand(routing_clock_overlay, TRUE);
+      gtk_widget_set_vexpand(routing_clock_overlay, TRUE);
+      gtk_container_add(GTK_CONTAINER(routing_clock_overlay), routing_view_stack);
+      GtkWidget *routing_clock_host = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+      gtk_widget_set_halign(routing_clock_host, GTK_ALIGN_END);
+      gtk_widget_set_valign(routing_clock_host, GTK_ALIGN_END);
+      gtk_widget_set_margin_end(routing_clock_host, 8);
+      gtk_widget_set_margin_bottom(routing_clock_host, 6);
+      gtk_overlay_add_overlay(GTK_OVERLAY(routing_clock_overlay), routing_clock_host);
+      g_object_set_data(G_OBJECT(routing_page), "rr-routing-clock-host", routing_clock_host);
+      gtk_box_pack_start(GTK_BOX(routing_page),routing_clock_overlay,TRUE,TRUE,0);
       /* Bottom-right, immediately above the tab strip; finger-sized targets. */
       rrui_gtk_patch_zoom_bar_t zoom = rrui_gtk_patch_zoom_bar_new(
           graph_wheel_zoom, G_CALLBACK(routing_zoom_step),
