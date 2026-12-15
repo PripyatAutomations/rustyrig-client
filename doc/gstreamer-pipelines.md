@@ -59,7 +59,7 @@ that configured pipeline. Double-click a GStreamer element in a mapped
 pipeline to return to the owning Routing block. Not every element has
 a corresponding logical RX block; unrelated elements are left in the
 Pipelines view. The focus mapping currently covers client microphone
-`local.dsp0.mic.16` and stereo speaker `local.dsp0.speaker.hq`.
+`local.dsp0.mic.lq` and stereo speaker `local.dsp0.speaker.hq`.
 
 The editor is *in the GTK process*, but the DSP execution and audio
 streaming remain in external fwdsp workers. Editing a configured launch
