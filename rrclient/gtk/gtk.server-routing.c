@@ -9157,6 +9157,70 @@ gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **co
    gtk_widget_destroy(dialog);
    return ok;
 }
+/* A read-only graph export with an editable text scratchpad.
+ * Copying splices never mutates the server document or live executor. */
+static void audio_splices_clicked(GtkButton *button, gpointer unused) {
+   (void)unused;
+   if (!audio_loaded || !audio_document) return;
+   server_audio_view_t view;
+   server_audio_view_build(&view);
+   GString *out = g_string_new("# Blocks\n");
+   for (guint i = 0; i < view.count; ++i) {
+      if (!view.ids[i] || !*view.ids[i]) continue;
+      const char *kind = "graph.block";
+      if (audio_rigs && i < audio_rigs->len * SB_COUNT) {
+         switch (i % SB_COUNT) {
+            case SB_RX_SRC: case SB_TX_SRC: kind = "resampler"; break;
+            case SB_RX_16: case SB_TX_16: case SB_RX_HQ: case SB_TX_HQ:
+            case SB_GAIN_CODEC: case SB_GAIN_SERIAL: kind = "mixer"; break;
+            case SB_CAPTURE: kind = "audio.source"; break;
+            case SB_PLAYBACK: kind = "audio.sink"; break;
+            case SB_RIG: kind = "rig.backend"; break;
+            default: kind = "graph.block"; break;
+         }
+      }
+      g_string_append_printf(out, "block %s type=%s\n", view.ids[i], kind);
+   }
+   g_string_append(out, "\n# Connections\n");
+   for (guint i = 0; i < view.edge_count; ++i) {
+      const rr_gtk_graph_edge_t *e = &view.edges[i];
+      if (e->from >= view.count || e->to >= view.count ||
+          !view.ids[e->from] || !view.ids[e->to]) continue;
+      g_string_append_printf(out, "wire audio %s/output > %s/input\n",
+                             view.ids[e->from], view.ids[e->to]);
+   }
+   server_audio_view_clear(&view);
+   GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(button));
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Splices",
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close", GTK_RESPONSE_CLOSE, "_Copy", GTK_RESPONSE_ACCEPT, NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog), 760, 520);
+   GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *hint = gtk_label_new("Edit before copying. This text does not modify the server graph.");
+   gtk_widget_set_halign(hint, GTK_ALIGN_START);
+   gtk_box_pack_start(GTK_BOX(area), hint, FALSE, FALSE, 6);
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_widget_set_hexpand(scroll, TRUE);
+   gtk_widget_set_vexpand(scroll, TRUE);
+   gtk_box_pack_start(GTK_BOX(area), scroll, TRUE, TRUE, 0);
+   GtkWidget *edit = gtk_text_view_new();
+   gtk_text_view_set_monospace(GTK_TEXT_VIEW(edit), TRUE);
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(edit), GTK_WRAP_NONE);
+   gtk_container_add(GTK_CONTAINER(scroll), edit);
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(edit));
+   gtk_text_buffer_set_text(buffer, out->str, -1);
+   g_string_free(out, TRUE);
+   gtk_widget_show_all(dialog);
+   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+      GtkTextIter a, b;
+      gtk_text_buffer_get_bounds(buffer, &a, &b);
+      gchar *text = gtk_text_buffer_get_text(buffer, &a, &b, FALSE);
+      GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+      if (clipboard) gtk_clipboard_set_text(clipboard, text, -1);
+      g_free(text);
+   }
+   gtk_widget_destroy(dialog);
+}
 static void audio_export_graph(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
@@ -10386,6 +10450,9 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(add_button, "clicked", G_CALLBACK(audio_add_button_clicked), NULL);
    GtkWidget *export_graph = gtk_button_new_with_label("Export");
    GtkWidget *import_graph = gtk_button_new_with_label("Import");
+   GtkWidget *splices = gtk_button_new_with_label("Splices");
+   gtk_widget_set_tooltip_text(splices, "Review and copy the server graph as editable text without applying changes");
+   g_signal_connect(splices, "clicked", G_CALLBACK(audio_splices_clicked), NULL);
    g_signal_connect(export_graph, "clicked", G_CALLBACK(audio_export_graph), NULL);
    g_signal_connect(import_graph, "clicked", G_CALLBACK(audio_import_graph), NULL);
    audio_save_button = gtk_button_new_with_label("APPLY");
@@ -10461,7 +10528,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(find_button, "Find and center any block on any server graph page; no layout changes");
    g_signal_connect(find_button, "clicked", G_CALLBACK(server_find_block_clicked), NULL);
    GtkWidget *graph_actions[] = {auto_button, settings, add_button, find_button, setup, refresh, scan_sdr,
-                                 status_sdr,  export_graph, import_graph, audio_save_button, advanced};
+                                 status_sdr,  export_graph, import_graph, splices, audio_save_button, advanced};
    for (guint i = 0; i < G_N_ELEMENTS(graph_actions); i++) {
       gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), graph_actions[i], -1);
    }
