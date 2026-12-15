@@ -2653,7 +2653,9 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
    GtkTreePath *path = NULL;
 
    if (!gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(widget), (gint)event->x, (gint)event->y, &path, NULL, NULL, NULL)) {
-      return FALSE;
+      /* Right-clicking whitespace belongs to the directory, not the
+       * parent notebook/window's click handlers. Never navigate away. */
+      return TRUE;
    }
    GtkTreeSelection *selection = gtk_tree_view_get_selection(GTK_TREE_VIEW(widget));
    if (!gtk_tree_selection_path_is_selected(selection, path)) {
@@ -3864,18 +3866,6 @@ finished:
    }
    gtk_drag_finish(context, success, FALSE, time);
 }
-static gboolean directory_populate_idle(gpointer unused) {
-   (void)unused;
-
-   if (directory_page && directory_store) {
-      /* Opening the directory never invokes rrsdr. */
-      directory_connection_layout_count = 0;
-      snapshot_request();
-   }
-
-   return G_SOURCE_REMOVE;
-}
-
 /* Keep manual endpoint choices tied to the actual native rrbridge drivers.
  * No browser-only or metadata-only "SDR type" can be accidentally saved
  * as a demodulating backend. */
@@ -4469,12 +4459,10 @@ static gboolean directory_finish_show(gpointer unused) {
    /* Don't block the first paint on cached directory population. */
    gtk_widget_show_all(directory_page);
    gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
-   /* Paint cached rows immediately, then request a non-forced refresh.
-    * The core enforces each provider's TTL and backs off failed feeds. This
-    * also populates uncached providers in standalone/offline-from-rrserver mode. */
+   /* First open uses the cached snapshot immediately; one TTL-governed
+    * refresh is deferred. Avoid duplicate snapshot/rebuild requests. */
    snapshot_request();
    directory_refresh_with_wait(FALSE);
-   g_timeout_add(60, directory_populate_idle, NULL);
    if (!unreachable_expiry_source)
       unreachable_expiry_source=g_timeout_add_seconds(15,directory_unreachable_tick,NULL);
 
@@ -4499,12 +4487,9 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
          gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), index);
       }
 
-      gtk_resources_ensure_sdr_inventory();
-      /* Local USB discovery does not open the device or access the network. */
-      g_idle_add(directory_populate_idle, NULL);
-      if (directory_store && !snapshot_busy && !refresh_request_pending) {
-         directory_refresh_with_wait(FALSE);
-      }
+      /* The cached tree is already populated. Reopening must not invalidate
+       * its topology, schedule a second snapshot, or trigger HTTP work.
+       * Core change events and the explicit Update button handle refreshes. */
       return;
    }
    directory_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
