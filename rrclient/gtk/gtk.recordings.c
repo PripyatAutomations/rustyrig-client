@@ -518,7 +518,7 @@ static void recording_graph_received(const rr_event_message_t *event, void *unus
    char *selected = g_strdup(gtk_combo_box_get_active_id(combo));
    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(combo));
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "auto", "AUTO (primary ears)");
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "local.mix.rx.16", "RX Mix (16 kHz)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "local.mix.rx.lq", "RX Mix (16 kHz)");
    for (guint i = 0; i < g->link_count; i++) {
       const rr_ag_view_link_t *edge = &g->links[i];
       if (edge->src >= g->node_count || edge->dst >= g->node_count) {
@@ -610,7 +610,7 @@ static void locator_record_start(const char *event, const void *data, size_t siz
                              .location_source = location_source,
                              .sources = snap ? snap->recording_sources : ""};
 
-   if (strcmp(ui.requested_source, "local.mix.rx.16")) {
+   if (strcmp(ui.requested_source, "local.mix.rx.lq")) {
       /* The selected rig is not necessarily the source of an output mix. */
       tags.site = "local";
       tags.rig = "receiver";
@@ -678,7 +678,7 @@ static void record_clicked(GtkButton *button, gpointer data) {
    }
    g_strlcpy(ui.requested_source, source, sizeof(ui.requested_source));
    ui.requested_rate = 0;
-   if (!strcmp(source, "local.mix.rx.16")) {
+   if (!strcmp(source, "local.mix.rx.lq")) {
       ui.requested_rate = 16000;
    } else if (ui.graph) {
       for (guint i = 0; i < ui.graph->node_count; i++) {
@@ -995,7 +995,7 @@ static void open_browser(const char *event, const char *payload, rrconn_t *conne
    gtk_box_pack_start(GTK_BOX(source_row), gtk_label_new("Source:"), FALSE, FALSE, 0);
    ui.source = gtk_combo_box_text_new();
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.source), "auto", "AUTO (primary ears)");
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.source), "local.mix.rx.16", "RX Mix (16 kHz)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.source), "local.mix.rx.lq", "RX Mix (16 kHz)");
    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.source), 0);
    gtk_box_pack_start(GTK_BOX(source_row), ui.source, TRUE, TRUE, 0);
    ui.channels = gtk_combo_box_text_new();
