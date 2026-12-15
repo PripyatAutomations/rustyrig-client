@@ -20,8 +20,8 @@
 #include <rrclient/frontend.h>
 #include <rrclient/connman.h>
 
-// Default to TUI mode, it will be set to UI_MODE_GTK if $DISPLAY is set
-enum GuiMode ui_mode = UI_MODE_TUI;
+/* No frontend is active until configuration chooses GTK or TUI. */
+enum GuiMode ui_mode = UI_MODE_NONE;
 
 static struct input_context {
    rrconn_t *connection;
