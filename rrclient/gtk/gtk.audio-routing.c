@@ -2534,7 +2534,7 @@ static void routing_hotkeys_register(void) {
    if (registered) return;
    registered=TRUE;
    for(unsigned i=0;i<G_N_ELEMENTS(routing_hotkeys);i++) {
-      routing_hotkey_t *b=&routing_hotkeys[i];
+      rrui_gtk_patch_hotkey_t *b=&routing_hotkeys[i];
       rr_hotkey_register(b->id,b->label,b->keys,"^main/Routing$",NULL,routing_hotkey_handler,b);
    }
 }
