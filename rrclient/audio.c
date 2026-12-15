@@ -3758,6 +3758,7 @@ static bool audio_primary_capture_connected(void) {
           (rr_audio_utility_wants("local.src.dsp0") || rr_local_modem_source_wants("local.src.dsp0") ||
            rr_audio_utility_wants("local.src.dsp0.hq") ||
            rr_local_modem_source_wants("local.src.dsp0.hq") ||
+           g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
            audio_lv2_wants("local.src.dsp0.hq") ||
            rrclient_roomvoice_hq_capture_needed() ||
            g_atomic_int_get(&mic_call_capture_input) ||
@@ -3883,6 +3884,7 @@ static void audio_modem_hq_capture_reconcile(void) {
    bool need_primary = audio_primary_capture_selected() &&
                        (rr_audio_utility_wants("local.src.dsp0.hq") ||
                         rr_local_modem_source_wants("local.src.dsp0.hq") ||
+                        g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
                         audio_lv2_wants("local.src.dsp0.hq") ||
                         rrclient_roomvoice_hq_capture_needed());
    const char *mic_backend = NULL, *mic_name = NULL;
@@ -4129,6 +4131,12 @@ bool audio_set_rx_stream_route(const char *id, char output) {
          return false;
       }
       g_atomic_int_set(&primary_mic_hq_route, output);
+      /* A wired HQ capture is a real consumer: start/reconcile the one
+       * physical microphone reader, then retire it when fully unwired. */
+      if (audio_enabled) {
+         audio_primary_capture_reconcile();
+         audio_modem_hq_capture_reconcile();
+      }
       event_emit("client.audio.route.changed", NULL, NULL);
       Log(LOG_INFO, "audio.routing", "HQ microphone MONO OUT -> hq.mix: %c", output);
       return true;
