@@ -2672,6 +2672,14 @@ static void waterfall_script_enable(void) {
          RR_WATERFALL_SNAPSHOT_REQUEST, waterfall_script_snapshot, NULL, "gtk");
 }
 
+/* The script snapshot bridge is global rather than attached to a single
+ * viewer widget. Release its GTK event subscription before module unload. */
+void rr_gtk_spectrum_events_shutdown(void) {
+   if (waterfall_script_token) {
+      event_off_token(waterfall_script_token);
+      waterfall_script_token = NULL;
+   }
+}
 void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
    if (!view) return;
    spectrum_panel_t *af = g_object_get_data(G_OBJECT(view), "rr-spectrum");
