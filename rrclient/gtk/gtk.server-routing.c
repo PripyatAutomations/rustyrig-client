@@ -9253,7 +9253,9 @@ typedef struct {
 static GPtrArray *routing_mesh_nodes;
 static GHashTable *routing_mesh_request_times;
 static const routing_mesh_node_t *routing_mesh_selected(void) {
-   if (!server_entry) {
+   /* Snapshot/event callbacks can arrive before the routing page has
+    * constructed its selector, or after the page was destroyed. */
+   if (!GTK_IS_COMBO_BOX(server_entry)) {
       return NULL;
    }
    GtkWidget *entry = gtk_bin_get_child(GTK_BIN(server_entry));
@@ -9710,17 +9712,19 @@ static void set_status(const char *value) {
        requested_profile[0] ? requested_profile : "no server", message);
 }
 static const char *selected(void) {
+   /* Server inventory/routing events can be delivered before this page is
+    * built. Never cast an absent selector to GtkBin, GtkComboBox or GtkEntry:
+    * doing so emitted three GTK-CRITICALs per snapshot row. */
+   if (!GTK_IS_COMBO_BOX(server_entry))
+      return "";
    const routing_mesh_node_t *node = routing_mesh_selected();
-   if (node) {
+   if (node)
       return node->profile;
-   }
-   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(server_entry));
    const char *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry));
-   if (id && server_selector_online(id)) {
+   if (id && server_selector_online(id))
       return id;
-   }
-   const char *value = gtk_entry_get_text(GTK_ENTRY(entry));
-   return value ? value : "";
+   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(server_entry));
+   return GTK_IS_ENTRY(entry) ? gtk_entry_get_text(GTK_ENTRY(entry)) : "";
 }
 static void server_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
@@ -10039,6 +10043,9 @@ GtkWidget *gtk_server_routing_page(void) {
     * chooser. Do not steal another row from the canvas. */
    GtkWidget *toolbar = rr_gtk_graph_toolbar_new();
    server_entry = gtk_server_routing_server_selector();
+   /* Keep the global selector pointer NULL once the owning page is gone.
+    * Outstanding asynchronous replies must not dereference freed widgets. */
+   g_object_add_weak_pointer(G_OBJECT(server_entry), (gpointer *)&server_entry);
    GtkWidget *server_text = gtk_bin_get_child(GTK_BIN(server_entry));
    gtk_entry_set_placeholder_text(GTK_ENTRY(server_text), "Server");
    gtk_widget_set_size_request(server_entry, 170, -1);
