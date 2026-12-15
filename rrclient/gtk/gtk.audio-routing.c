@@ -8495,50 +8495,55 @@ static void routing_utility_menu(GtkMenuItem *item, gpointer data) {
       routing_queue();
    }
 }
-/* The HQ bus is a live stereo source, not a terminal sound-card sink.
- * Select one output to avoid playing every receiver twice. */
+/* HQ is a fan-out source. Every speaker's check state is an independent
+ * graph edge; changing one must never reroute or unpatch another. */
+static gboolean routing_hq_sink_connected(const char *sink) {
+   if (!graph_snapshot || !sink) return FALSE;
+   for (guint i=0; i<graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *link=&graph_snapshot->links[i];
+      if (link->src>=graph_snapshot->node_count ||
+          link->dst>=graph_snapshot->node_count ||
+          strcmp(graph_snapshot->nodes[link->src].id,"local.mix.rx.hq"))
+         continue;
+      const char *destination=graph_snapshot->nodes[link->dst].id;
+      if (!strcmp(destination,sink))
+         return TRUE;
+      if (rr_client_is_speaker_mixer(destination)) {
+         gchar *speaker=rr_client_speaker_from_mixer(destination);
+         const gboolean match=speaker && !strcmp(speaker,sink);
+         g_free(speaker);
+         if (match) return TRUE;
+      }
+   }
+   return FALSE;
+}
 static void routing_hq_output_choice(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *sink=g_object_get_data(G_OBJECT(item),"hq-output-sink");
    if (!sink || !*sink) return;
-   audio_request_device_mixer(sink,"local.mix.rx.hq",'H');
-   Log(LOG_INFO,"gtk.routing","Requested HQ mixer playback destination %s",sink);
+   const gboolean enable=gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item));
+   audio_request_device_mixer(sink,"local.mix.rx.hq",enable ? 'H' : 'M');
    routing_queue();
 }
 static void routing_hq_output_menu(GtkWidget *menu) {
-   GtkWidget *heading=gtk_menu_item_new_with_label("Route HQ output to");
+   GtkWidget *heading=gtk_menu_item_new_with_label("HQ speaker connections");
    GtkWidget *choices=gtk_menu_new();
-   char current_buf[64] = "local.dsp0.speaker.hq";
-   const char *current = current_buf;
-   if (graph_snapshot)
-      for (guint i=0;i<graph_snapshot->link_count;i++) {
-         const rr_ag_view_link_t *link=&graph_snapshot->links[i];
-         if (link->src>=graph_snapshot->node_count || link->dst>=graph_snapshot->node_count ||
-             strcmp(graph_snapshot->nodes[link->src].id,"local.mix.rx.hq")) continue;
-         const char *destination=graph_snapshot->nodes[link->dst].id;
-         if (!strcmp(destination,"local.dsp0.speaker.hq")) current=destination;
-         else if (rr_client_is_speaker_mixer(destination)) {
-            gchar *speaker = rr_client_speaker_from_mixer(destination);
-            if (speaker) {
-               g_strlcpy(current_buf, speaker, sizeof(current_buf));
-               current = current_buf;
-               g_free(speaker);
-            }
-         }
-      }
-   GtkWidget *primary=gtk_radio_menu_item_new_with_label(NULL,"Primary speaker (dsp0)");
-   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(primary),!strcmp(current,"local.dsp0.speaker.hq"));
-   g_object_set_data_full(G_OBJECT(primary),"hq-output-sink",g_strdup("local.dsp0.speaker.hq"),g_free);
+   GtkWidget *primary=gtk_check_menu_item_new_with_label("Primary speaker (dsp0)");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(primary),
+       routing_hq_sink_connected("local.dsp0.speaker.hq"));
+   g_object_set_data_full(G_OBJECT(primary),"hq-output-sink",
+                          g_strdup("local.dsp0.speaker.hq"),g_free);
    g_signal_connect(primary,"activate",G_CALLBACK(routing_hq_output_choice),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(choices),primary);
-   GSList *group=gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(primary));
    for (guint i=0;graph_snapshot && i<graph_snapshot->node_count;i++) {
       const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
       if (node->type!=RR_AG_SINK || !g_str_has_prefix(node->id,"local.dsp") ||
-          !strcmp(node->id,"local.dsp0.speaker.hq") || graph_missing_since[i]) continue;
-      GtkWidget *option=gtk_radio_menu_item_new_with_label(group,node->id);
-      group=gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(option));
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(option),!strcmp(current,node->id));
+          !g_str_has_suffix(node->id,".speaker.hq") ||
+          !strcmp(node->id,"local.dsp0.speaker.hq") ||
+          graph_missing_since[i]) continue;
+      GtkWidget *option=gtk_check_menu_item_new_with_label(node->id);
+      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(option),
+                                    routing_hq_sink_connected(node->id));
       g_object_set_data_full(G_OBJECT(option),"hq-output-sink",g_strdup(node->id),g_free);
       g_signal_connect(option,"activate",G_CALLBACK(routing_hq_output_choice),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(choices),option);
@@ -13831,6 +13836,11 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    if (rr_client_is_speaker_mixer(to) && rr_audio_graph_pcm_output(&graph_snapshot->nodes[link->src])) {
       return TRUE;
    }
+   /* Primary HQ hardware is a normal detachable output too, just like
+    * each independent secondary speaker's mixer input. */
+   if (!strcmp(from, "local.mix.rx.hq") &&
+       !strcmp(to, "local.dsp0.speaker.hq"))
+      return TRUE;
 
    if (g_str_has_prefix(from, "osc.") || g_str_has_prefix(from, "soundboard.") || g_str_has_prefix(from, "rrs.")) {
       return TRUE;
@@ -14104,9 +14114,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       g_strlcpy(req.source, src, sizeof(req.source));
       g_strlcpy(req.property, link->control_pin == 0 ? "frequency" : link->control_pin == 1 ? "level" : "waveform", sizeof(req.property));
       audio_request_oscillator_control(&req);
-   } else if (!strcmp(src,"local.mix.rx.hq") && rr_client_is_speaker_mixer(dst)) {
-      /* An exclusive hardware destination has no half-connected state. */
-      audio_request_device_mixer("local.dsp0.speaker.hq","local.mix.rx.hq",'H');
+   } else if (!strcmp(src,"local.mix.rx.hq") &&
+              (!strcmp(dst,"local.dsp0.speaker.hq") ||
+               rr_client_is_speaker_mixer(dst))) {
+      /* Disconnect the actual target; never reroute to dsp0 as a side
+       * effect. HQ stereo is a single independently detachable feed. */
+      audio_request_device_mixer(dst,src,'M');
    } else if (rr_client_is_speaker_mixer(dst)) {
       unsigned mask = (link->dst_channels & ~(channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT));
       char board_source[64];
