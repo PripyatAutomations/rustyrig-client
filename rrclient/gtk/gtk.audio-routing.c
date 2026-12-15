@@ -6579,14 +6579,18 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       const rr_ag_view_node_t *n = &g->nodes[i];
       gboolean source = n->type == RR_AG_SOURCE;
       if (!strcmp(n->id, "local.src.dsp0") && g_strcmp0(cfg_get("audio.capture-device"), "none")) {
-         g_strlcpy(local_dsp_titles[i], "local.dsp0.capture", sizeof(local_dsp_titles[i]));
+         g_strlcpy(local_dsp_titles[i], "local.dsp0.mic.16", sizeof(local_dsp_titles[i]));
+      } else if (!strcmp(n->id, "local.src.dsp0.hq")) {
+         g_strlcpy(local_dsp_titles[i], "local.dsp0.mic.hq", sizeof(local_dsp_titles[i]));
+      } else if (!strcmp(n->id, "local.src.dsp0.resample16")) {
+         g_strlcpy(local_dsp_titles[i], "local.dsp0.mic.resample16", sizeof(local_dsp_titles[i]));
       } else if (!strcmp(n->id, "sink.client.dsp0") && g_strcmp0(cfg_get("audio.playback-device"), "none")) {
-         g_strlcpy(local_dsp_titles[i], "local.dsp0.playback", sizeof(local_dsp_titles[i]));
+         g_strlcpy(local_dsp_titles[i], "local.dsp0.speaker", sizeof(local_dsp_titles[i]));
       } else if ((g_str_has_prefix(n->id, "src.client.") || g_str_has_prefix(n->id, "sink.client.")) &&
                  strcmp(n->id, "sink.client.dsp0")) {
          /* Number secondary devices in their saved selection order. */
          g_snprintf(local_dsp_titles[i], sizeof(local_dsp_titles[i]), "local.dsp%u.%s",
-                    ++secondary_dsp, source ? "capture" : "playback");
+                    ++secondary_dsp, source ? "mic" : "speaker");
       }
       const char *route = n->route == 'L' ? "L" : n->route == 'R' ? "R" : n->route == 'M' ? "Muted" : "Stereo";
       char input[20], output[20];
@@ -18306,32 +18310,6 @@ static void graph_profile_apply(const char *id, char route, void *unused) {
 
 /* Export/import local patchbay positions by stable node ID. The live DSP graph
  * remains authoritative; importing a layout must never silently add cables. */
-static gchar *routing_layout_snapshot(void) {
-   if (!graph_snapshot) {
-      return NULL;
-   }
-   GKeyFile *file = g_key_file_new();
-   g_key_file_set_integer(file, "patchbay", "version", 1);
-   guint count = 0;
-   for (guint i = 0; i < graph_snapshot->node_count; i++) {
-      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (!node->id[0]) {
-         continue;
-      }
-      routing_position_t *position = routing_position(node->id);
-      if (!position || !isfinite(position->x) || !isfinite(position->y)) {
-         continue;
-      }
-      gchar *group = g_strdup_printf("node.%u", count++);
-      g_key_file_set_string(file, group, "id", node->id);
-      g_key_file_set_double(file, group, "x", position->x);
-      g_key_file_set_double(file, group, "y", position->y);
-      g_free(group);
-   }
-   gchar *snapshot = g_key_file_to_data(file, NULL, NULL);
-   g_key_file_unref(file);
-   return snapshot;
-}
 typedef struct {
    gchar *id;
    double x, y;
