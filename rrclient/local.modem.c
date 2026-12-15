@@ -120,7 +120,7 @@ static bool modem_tx_engine_allowed(const char *engine) {
    return rr_modem_has_cap(engine, RR_MODEM_CAP_TX_AUDIO);
 }
 static bool modem_tx_audio_target(const char *target) {
-   return target && (!strcmp(target, "tx.mix") || !strcmp(target, "rig.sink"));
+   return target && (!strcmp(target, "local.mix.tx.16") || !strcmp(target, "rig.sink"));
 }
 static bool modem_tx_wired(const decoder_t *d) {
    return modem_tx_audio_target(d->tx_target);
@@ -1927,17 +1927,7 @@ static void request_received(const rr_event_message_t *message, void *unused) {
    if (!message || !message->payload || message->length != sizeof(rr_local_modem_request_t)) {
       return;
    }
-   rr_local_modem_request_t translated;
-   memcpy(&translated, message->payload, sizeof(translated));
-   /* Old client.db modem RX routes: preserve user wiring on rename. */
-   if (memchr(translated.source, 0, sizeof(translated.source))) {
-      if (!strcmp(translated.source, "src.client.dsp0")) {
-         g_strlcpy(translated.source, "local.src.dsp0", sizeof(translated.source));
-      } else if (!strcmp(translated.source, "src.client.dsp0.hq")) {
-         g_strlcpy(translated.source, "local.src.dsp0.hq", sizeof(translated.source));
-      }
-   }
-   const rr_local_modem_request_t *req = &translated;
+   const rr_local_modem_request_t *req = message->payload;
 
    if (req->action == RR_LOCAL_MODEM_SET_TIME_OFFSET) {
       if (req->time_offset_ms < -30000 || req->time_offset_ms > 30000) {
