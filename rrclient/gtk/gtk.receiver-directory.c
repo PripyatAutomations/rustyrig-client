@@ -2212,7 +2212,11 @@ static gboolean directory_start_refresh(gpointer force_request) {
    char force = GPOINTER_TO_INT(force_request) != 0;
    rr_event_message_t request = {.name = "client.receiver.refresh.request", .payload = &force, .length = 1};
    event_emit_message(&request);
-   snapshot_request();
+   /* First-open already requested the cached snapshot. A second request
+    * while it is in flight sets snapshot_dirty and forces a redundant full
+    * tree rebuild as soon as the first result arrives. */
+   if (!snapshot_pending)
+      snapshot_request();
 
    return G_SOURCE_REMOVE;
 }
