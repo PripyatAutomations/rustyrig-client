@@ -1972,6 +1972,31 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          char id[64];
          util_id(slot, id, sizeof(id));
          const unsigned input = primary ? 0 : 1;
+         /* At zero reduction the auto-notch must be a transparent graph
+          * wire, not a 320-frame DSP/republication loop. The source keeps
+          * its exact PCM samples and native clock. In particular, avoid
+          * multiplying downstream graph dispatches on SDR ingress threads
+          * when the operator has disabled suppression. */
+         if (primary && u->info.kind == 'F' &&
+             format->sample_rate_hz == 16000 && format->channels == 1 &&
+             u->info.rate_hz == 16000 &&
+             (u->info.control[0] ? util_control(u) : u->info.reduction_db) <= 0.f) {
+            u->info.notch_count = 0;
+            u->info.notch_active = false;
+            u->info.notch_hz = u->info.notch_width_hz = 0.f;
+            u->notch_input_us = g_get_monotonic_time();
+            u->notch_updated_us = u->notch_input_us;
+            if (u->notch_input_stalled) {
+               Log(LOG_INFO, "audio.autonotch", "%s input PCM resumed from %s",
+                   id, u->info.source_a);
+               u->notch_input_stalled = false;
+            }
+            rr_logic_signal(id, true, false);
+            if (!u->info.muted_pcm && !audio_local_rx_push_pcm(id, samples, frames))
+               Log(LOG_WARN, "audio.autonotch", "%s bypass output rejected by graph engine", id);
+            count++;
+            continue;
+         }
          const bool needs_src = u->info.rate_hz != format->sample_rate_hz;
          /* Lifetime and FIR history are serialized with connection edits.
           * Never allocate a new converter while dispatching PCM. */
