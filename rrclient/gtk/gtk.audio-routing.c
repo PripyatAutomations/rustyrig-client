@@ -14104,7 +14104,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       g_strlcpy(req.source, src, sizeof(req.source));
       g_strlcpy(req.property, link->control_pin == 0 ? "frequency" : link->control_pin == 1 ? "level" : "waveform", sizeof(req.property));
       audio_request_oscillator_control(&req);
-   } else if (!strcmp(src,"local.mix.rx.hq") && g_str_has_prefix(dst,"mix.local.dsp")) {
+   } else if (!strcmp(src,"local.mix.rx.hq") && rr_client_is_speaker_mixer(dst)) {
       /* An exclusive hardware destination has no half-connected state. */
       audio_request_device_mixer("local.dsp0.speaker.hq","local.mix.rx.hq",'H');
    } else if (rr_client_is_speaker_mixer(dst)) {
