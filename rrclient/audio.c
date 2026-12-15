@@ -3257,7 +3257,7 @@ static bool audio_client_playback_start(void) {
       return false;
    }
    char *generated = audio_client_pipeline_recipe(false);
-   const char *pipeline = generated ? generated : cfg_get("pipeline:sink.client.mix");
+   const char *pipeline = generated ? generated : cfg_get("pipeline:local.dsp0.speaker.hq");
    const char *backend = NULL, *name = NULL;
    if (audio_native_device(cfg_get("audio.playback-device"), &backend, &name)) {
       g_free(generated);
@@ -6782,7 +6782,7 @@ static guint32 audio_device_rate_request(bool capture) {
 
    if (!mode || g_ascii_strcasecmp(mode, "generated")) {
       /* Configured pipelines are arbitrary and may not have a device-rate capsfilter. Never claim an inferred rate for custom pipelines. */
-      const char *pipeline = cfg_get(capture ? "pipeline:local.dsp0.mic.16" : "pipeline:sink.client.mix");
+      const char *pipeline = cfg_get(capture ? "pipeline:local.dsp0.mic.16" : "pipeline:local.dsp0.speaker.hq");
 
       if (!pipeline || !strstr(pipeline, capture ? "pulsesrc " : "pulsesink ") || !strstr(pipeline, "processor-device-caps")) {
          return 0;
@@ -8659,7 +8659,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             break;
          }
          const char *sink = req->stream;
-         if (g_str_has_prefix(sink, "mix.sink.client.")) {
+         if (g_str_has_prefix(sink, "mix.local.dsp")) {
             sink += 4;
          }
          rr_client_extra_audio_t *ep = NULL;
