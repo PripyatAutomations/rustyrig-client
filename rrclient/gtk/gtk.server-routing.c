@@ -179,6 +179,30 @@ static gboolean audio_fetch_timed_out(gpointer user) {
       audio_status_set("Server PCM graph request timed out. Check selected mesh node and server logs; click Refresh to retry.");
    return G_SOURCE_REMOVE;
 }
+/* Display a verified relay rejection at the graph which requested it.
+ * Error events are delivered on the GTK domain, not the core worker. */
+static void audio_remote_error(const char *event, const char *payload,
+                               rrconn_t *connection, void *unused) {
+   (void)event;
+   (void)connection;
+   (void)unused;
+   if (!audio_fetch_timer || audio_loaded || !*audio_owner || !*audio_profile)
+      return;
+   dict *notice = payload ? json2dict(payload) : NULL;
+   if (!notice) return;
+   const char *profile = dict_get(notice, "profile", "");
+   const char *reason = dict_get(notice, "reason", "");
+   if (!g_strcmp0(profile, audio_fetch_profile) &&
+       !g_strcmp0(profile, audio_profile) &&
+       !g_strcmp0(audio_owner, audio_fetch_owner) &&
+       !g_strcmp0(selected(), audio_profile) && *reason) {
+      audio_fetch_stop();
+      gchar *message = g_strdup_printf("Linked server routing rejected: %s", reason);
+      audio_status_set(message);
+      g_free(message);
+   }
+   dict_free(notice);
+}
 /* The second dialog belongs to one acknowledged Add Rig, never to the
  * first rig in the catalog or a subsequently selected server. */
 static char audio_add_card_alias[64], audio_add_card_profile[128];
@@ -10562,6 +10586,11 @@ GtkWidget *gtk_server_routing_page(void) {
                       rr_gtk_routing_focus_zoom_button(page),FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(page), footer, FALSE, FALSE, 0);
 
+   /* A remote-admin denial is a completed request failure, not a timeout. */
+   extern bool rr_module_token_add(rr_event_token_t token);
+   rr_event_token_t remote_error_token =
+       event_on_domain_token("client.ui.srvrouting.error", audio_remote_error, NULL, "gtk");
+   if (remote_error_token) rr_module_token_add(remote_error_token);
    server_changed_handler = g_signal_connect(server_entry, "changed", G_CALLBACK(server_changed), NULL);
    g_signal_connect(server_text, "activate", G_CALLBACK(audio_entry_activate), NULL);
    g_signal_connect(page, "map", G_CALLBACK(audio_page_mapped), NULL);
