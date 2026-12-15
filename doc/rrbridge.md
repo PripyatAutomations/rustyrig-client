@@ -464,7 +464,7 @@ frequency and one of `AM`, `NFM`, `USB`, `LSB` or `CW`.
 
 In local mode the decoded 16 kHz audio source is `local.sdr.A`
 (or `.B` for the next receiver). With auto-plumb enabled, that stream
-enters the ordinary `rx.mix` -> HQ mixer -> selected speaker path. If
+enters the ordinary `local.mix.rx.16` -> HQ mixer -> selected speaker path. If
 you previously muted its input in the patchbay, unmute/route it: a
 receiver connection must not override your intentional graph edits.
 On rrserver, the same decoded PCM enters that rig's own RX mixer and
