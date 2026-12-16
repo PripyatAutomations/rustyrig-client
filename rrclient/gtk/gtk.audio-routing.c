@@ -9728,6 +9728,8 @@ typedef struct routing_compact_control {
    char id[64], uuid[40];
    char label[32], kind[16], unit[16];
    char switch_style[16];
+   gboolean momentary;
+   GdkRGBA on_color, off_color;
    char choices[1024];   /* Numeric display labels or enum string options. */
    char enum_value[256]; /* Literal backend value for string enum controls. */
    char effect_worker[64], effect_element[96], effect_property[96];
@@ -9969,7 +9971,8 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
    cairo_save(cr);
    cairo_scale(cr,gtk_widget_get_allocated_width(widget)/100.,gtk_widget_get_allocated_height(widget)/62.);
    cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);
-   cairo_set_source_rgb(cr,on?.20:.27,on?.55:.30,on?.34:.33);
+   const GdkRGBA *color = on ? &c->on_color : &c->off_color;
+   gdk_cairo_set_source_rgba(cr,color);
    if (!strcmp(style,"rocker") || !strcmp(style,"button")) {
       switch_round_rect(cr,18,8,64,32,4);
       cairo_fill_preserve(cr); cairo_set_source_rgb(cr,.60,.64,.67); cairo_stroke(cr);
@@ -9991,7 +9994,7 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
    } else if (!strcmp(style,"led")) {
       cairo_arc(cr,50,24,18,0,2*G_PI); cairo_fill_preserve(cr);
       cairo_set_source_rgb(cr,.60,.64,.67); cairo_stroke(cr);
-      cairo_set_source_rgb(cr,on?.23:.24,on?.78:.30,on?.42:.27); cairo_arc(cr,50,24,13,0,2*G_PI); cairo_fill(cr);
+      gdk_cairo_set_source_rgba(cr,color); cairo_arc(cr,50,24,13,0,2*G_PI); cairo_fill(cr);
       cairo_set_source_rgba(cr,1,1,1,on?.30:.06); cairo_arc(cr,46,20,5,0,2*G_PI); cairo_fill(cr);
    } else {
       switch_round_rect(cr,18,10,64,28,14); cairo_fill(cr);
@@ -10000,6 +10003,45 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
    switch_text(cr,on?"ON · 1":"OFF · 0",50,55,10);
    cairo_restore(cr);
    return TRUE;
+}
+static gboolean routing_switch_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
+   routing_compact_control_t *c=user;
+   if (!c->momentary || event->button != GDK_BUTTON_PRIMARY) return FALSE;
+   if (event->type == GDK_BUTTON_PRESS) {
+      gtk_grab_add(widget);
+      gtk_range_set_value(GTK_RANGE(c->value),1.);
+   }
+   return TRUE;
+}
+static void routing_switch_release_state(GtkWidget *widget, routing_compact_control_t *c) {
+   if (!c->momentary || !c->value) return;
+   gtk_range_set_value(GTK_RANGE(c->value),0.);
+   if (gtk_widget_has_grab(widget)) gtk_grab_remove(widget);
+}
+static gboolean routing_switch_release(GtkWidget *widget, GdkEventButton *event, gpointer user) {
+   routing_compact_control_t *c=user;
+   if (!c->momentary || event->button != GDK_BUTTON_PRIMARY) return FALSE;
+   routing_switch_release_state(widget,c);
+   return TRUE;
+}
+static gboolean routing_switch_grab_broken(GtkWidget *widget, GdkEventGrabBroken *event, gpointer user) {
+   (void)event;
+   routing_switch_release_state(widget,user);
+   return FALSE;
+}
+static void routing_switch_unmap(GtkWidget *widget, gpointer user) {
+   routing_switch_release_state(widget,user);
+}
+static gboolean routing_switch_key(GtkWidget *widget, GdkEventKey *event, gpointer user) {
+   routing_compact_control_t *c=user;
+   if (!c->momentary || (event->keyval != GDK_KEY_space && event->keyval != GDK_KEY_Return && event->keyval != GDK_KEY_KP_Enter)) return FALSE;
+   gtk_range_set_value(GTK_RANGE(c->value),event->type == GDK_KEY_PRESS ? 1. : 0.);
+   return TRUE;
+}
+static gboolean routing_switch_focus_out(GtkWidget *widget, GdkEventFocus *event, gpointer user) {
+   (void)event;
+   routing_switch_release_state(widget,user);
+   return FALSE;
 }
 static void routing_compact_toggle_changed(GtkToggleButton *button, gpointer user) {
    routing_compact_control_t *control = user;
@@ -11648,6 +11690,15 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
       gtk_widget_hide(scale);
       control->toggle = gtk_toggle_button_new();
       g_strlcpy(control->switch_style, "toggle", sizeof(control->switch_style));
+      gdk_rgba_parse(&control->on_color,"#338c57");
+      gdk_rgba_parse(&control->off_color,"#454d54");
+      g_signal_connect(control->toggle,"button-press-event",G_CALLBACK(routing_switch_press),control);
+      g_signal_connect(control->toggle,"button-release-event",G_CALLBACK(routing_switch_release),control);
+      g_signal_connect(control->toggle,"grab-broken-event",G_CALLBACK(routing_switch_grab_broken),control);
+      g_signal_connect(control->toggle,"unmap",G_CALLBACK(routing_switch_unmap),control);
+      g_signal_connect(control->toggle,"key-press-event",G_CALLBACK(routing_switch_key),control);
+      g_signal_connect(control->toggle,"key-release-event",G_CALLBACK(routing_switch_key),control);
+      g_signal_connect(control->toggle,"focus-out-event",G_CALLBACK(routing_switch_focus_out),control);
       g_signal_connect(control->toggle, "draw", G_CALLBACK(routing_switch_draw), control);
       gtk_widget_set_size_request(control->toggle, 100, 62);
       gtk_widget_set_tooltip_text(control->toggle,
@@ -11733,7 +11784,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
    g_string_free(ids, TRUE);
    const char *fields[] = {"target",  "label",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
                            "unit",    "worker",          "element", "property", "hint-min", "hint-max", "hint-step", "value", "default", "hidden",
-                           "choices", "selected-string", "page", "switch-style"};
+                           "choices", "selected-string", "page", "switch-style", "momentary", "on_color", "off_color"};
    char port[4], channel[4], x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
    char min[G_ASCII_DTOSTR_BUF_SIZE], max[G_ASCII_DTOSTR_BUF_SIZE], step[G_ASCII_DTOSTR_BUF_SIZE];
    g_snprintf(port, sizeof(port), "%d", control->port ? 1 : 0);
@@ -11753,6 +11804,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
    char page[24];
    g_snprintf(page, sizeof(page), "%u", control->page);
    const char *hidden = control->hidden ? "true" : "false";
+   char *on_color=gdk_rgba_to_string(&control->on_color), *off_color=gdk_rgba_to_string(&control->off_color);
    const char *values[] = {control->id,
                            control->has_label ? control->label : "",
                            control->kind,
@@ -11775,13 +11827,14 @@ static void routing_compact_save(const routing_compact_control_t *control) {
                            hidden,
                            control->choices,
                            control->enum_value,
-                           page, control->switch_style};
+                           page, control->switch_style, control->momentary ? "true" : "false", on_color, off_color};
 
    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
       char *key = g_strdup_printf("audio.control.%s.%s", control->uuid, fields[i]);
       rrclient_database_setting_set(key, values[i]);
       g_free(key);
    }
+   g_free(on_color); g_free(off_color);
 }
 
 static char *routing_compact_field(const char *uuid, const char *field) {
@@ -11848,6 +11901,9 @@ static void routing_compact_restore(void) {
       char *choices = routing_compact_field(parts[i], "choices");
       char *enum_value = routing_compact_field(parts[i], "selected-string");
       char *switch_style = routing_compact_field(parts[i], "switch-style");
+      char *momentary = routing_compact_field(parts[i], "momentary");
+      char *on_color = routing_compact_field(parts[i], "on_color");
+      char *off_color = routing_compact_field(parts[i], "off_color");
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
@@ -11915,6 +11971,10 @@ static void routing_compact_restore(void) {
                g_strlcpy(item->enum_value, enum_value, sizeof(item->enum_value));
             }
             if (switch_style) g_strlcpy(item->switch_style, switch_style, sizeof(item->switch_style));
+             item->momentary = !g_strcmp0(momentary,"true");
+             if (on_color) gdk_rgba_parse(&item->on_color,on_color);
+             if (off_color) gdk_rgba_parse(&item->off_color,off_color);
+             if (item->momentary) item->effect_value=0.;
             routing_compact_apply_hints(item);
             routing_compact_apply_widget(item);
             item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));
@@ -11949,7 +12009,7 @@ static void routing_compact_restore(void) {
       g_free(page);
       g_free(choices);
       g_free(enum_value);
-      g_free(switch_style);
+      g_free(switch_style); g_free(momentary); g_free(on_color); g_free(off_color);
    }
 
    g_strfreev(parts);
@@ -12171,12 +12231,25 @@ static void routing_compact_properties(routing_compact_control_t *item) {
       gtk_combo_box_set_active(GTK_COMBO_BOX(style),0);
       if (item->switch_style[0]) gtk_combo_box_set_active_id(GTK_COMBO_BOX(style),item->switch_style);
       gtk_box_pack_start(GTK_BOX(box),style,FALSE,FALSE,4);
+      GtkWidget *momentary=gtk_check_button_new_with_label("Momentary");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(momentary),item->momentary);
+      gtk_box_pack_start(GTK_BOX(box),momentary,FALSE,FALSE,4);
+      GtkWidget *on=gtk_color_button_new_with_rgba(&item->on_color);
+      GtkWidget *off=gtk_color_button_new_with_rgba(&item->off_color);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("ON color"),FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),on,FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("OFF color"),FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),off,FALSE,FALSE,4);
       gtk_widget_show_all(dialog);
       if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
          const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(style));
          g_strlcpy(item->switch_style,id?id:"toggle",sizeof(item->switch_style));
          g_strlcpy(item->label,gtk_entry_get_text(GTK_ENTRY(label)),sizeof(item->label));
          item->has_label=item->label[0]!=0;
+         item->momentary=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(momentary));
+         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(on),&item->on_color);
+         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(off),&item->off_color);
+         if (item->momentary) gtk_range_set_value(GTK_RANGE(item->value),0.);
          routing_compact_apply_hints(item);
          routing_compact_apply_widget(item);
          routing_compact_save(item);
