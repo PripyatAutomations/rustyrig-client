@@ -2346,8 +2346,8 @@ static rrs_value_t *native_routing_utility(rrs_vm_t *vm, int argc, const rrs_val
          rrs_vm_raise(vm, "routing.utility.properties(id)");
          return NULL;
       }
-      rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX];
-      size_t count = rr_audio_utility_properties(slot, props, G_N_ELEMENTS(props));
+      size_t count=0;
+      g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(slot,&count);
       rrs_value_t *list = rrs_array();
       if (!list) {
          return NULL;
@@ -2520,8 +2520,8 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    unsigned slot=0;
    if(native_utility_slot(id,&slot)) {
       if(!op) return native_routing_utility(vm,argc,argv,GINT_TO_POINTER(12));
-      rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX];
-      size_t count=rr_audio_utility_properties(slot,props,G_N_ELEMENTS(props));
+      size_t count=0;
+      g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(slot,&count);
       for(size_t i=0;i<count;i++) {
          const rr_audio_utility_property_t *p=&props[i];
          if(strcmp(p->name,property)) continue;
