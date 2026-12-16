@@ -5805,11 +5805,29 @@ static gboolean audio_tone_properties(rr_audio_route_tone_t *tone) {
       next.tolerance_hz = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[1]));
       next.threshold_dbfs = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[2]));
       next.purity = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[3]));
-      if (rr_audio_route_tone_valid(&next)) {
-         *tone = next;
-         accepted = TRUE;
-         break;
+      /* Use the exact same typed descriptor and cross-field validation
+       * as rrserver. This operates on a private staged document only. */
+      rr_audio_route_document_t *staged=g_new0(rr_audio_route_document_t,1);
+      if(!staged) break;
+      staged->tone_count=1;
+      staged->tones[0]=*tone;
+      char id[80];
+      g_snprintf(id,sizeof(id),"tone.%s",tone->id);
+      dict *changes=dict_new();
+      if(!changes) {g_free(staged);break;}
+      dict_add_double(changes,"frequency_hz",next.frequency_hz);
+      dict_add_double(changes,"tolerance_hz",next.tolerance_hz);
+      dict_add_double(changes,"threshold_dbfs",next.threshold_dbfs);
+      dict_add_double(changes,"purity",next.purity);
+      rr_control_result_t result=rr_block_properties_configure(
+         &rr_audio_route_document_property_provider,staged,id,changes,NULL,NULL);
+      if(result==RR_CONTROL_OK) {
+         *tone=staged->tones[0];
+         accepted=TRUE;
       }
+      dict_free(changes);
+      g_free(staged);
+      if(accepted) break;
       GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
          GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE, "Frequency and tolerance exceed the detector's supported range.");
       gtk_dialog_run(GTK_DIALOG(warning));
