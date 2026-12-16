@@ -49,6 +49,7 @@ typedef struct {
    admin_table_t *table;
    GWeakRef status;
    char profile[128];
+   char command[64];
 } admin_pending_request_t;
 typedef struct {
    GtkWidget *status;
@@ -166,6 +167,7 @@ static bool admin_command_queue(admin_table_t *table, GtkWidget *status, const c
    pending->table = table;
    g_weak_ref_init(&pending->status, status ? G_OBJECT(status) : NULL);
    g_strlcpy(pending->profile, profile, sizeof(pending->profile));
+   g_strlcpy(pending->command, command, sizeof(pending->command));
    g_hash_table_replace(admin_pending_requests, g_strdup(request_id), pending);
    event_emit_dict("client.admin.command-request", NULL, request);
    dict_free(request);
@@ -310,6 +312,10 @@ static void admin_command_result(const char *event, const char *data, rrconn_t *
       GObject *status_object = rejected && current ? g_weak_ref_get(&pending->status) : NULL;
       GtkWidget *status = status_object ? GTK_WIDGET(status_object) : NULL;
 
+      if (rejected && current) {
+         gtk_server_routing_admin_send_failed(pending->profile, pending->command,
+            dict_get(reply, "message", "Administration transport rejected request"));
+      }
       if (status) {
          admin_command_rejection_t *result = g_new0(admin_command_rejection_t, 1);
          result->status = status;
