@@ -1928,9 +1928,13 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             }
             rr_audio_stream_status_t status = {0};
             const bool live = audio_local_rx_status(id, &status);
-            Log(u->info.muted_pcm || !live || status.route == 'M' ||
-                (input_power > 100000. && output_power < 1.) ? LOG_WARN : LOG_INFO,
-                "audio.autonotch",
+            const bool pcm_fault = u->info.muted_pcm || !live || status.route == 'M' ||
+                (input_power > 100000. && output_power < 1.);
+            /* Diagnostic power/attenuation summaries belong to the
+             * opt-in profiling recipe, not the normal operational log.
+             * Keep broken graph routes and missing output as warnings. */
+            Log(pcm_fault ? LOG_WARN : LOG_DEBUG,
+                pcm_fault ? "audio.autonotch" : "profile.autonotch",
                 "%s PCM db=%.1f input_rms=%.0f output_rms=%.0f attenuation=%.1f dB rx_mix_route=%c output_muted=%s registered=%s notches=%u",
                 id, db, sqrt(input_power / (double)n), sqrt(output_power / (double)n),
                 10. * log10((input_power + 1.) / (output_power + 1.)),
