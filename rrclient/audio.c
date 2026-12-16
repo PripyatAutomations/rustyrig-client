@@ -681,6 +681,83 @@ bool audio_oscillator_source_present(const char *name) {
    return audio_osc_source_port(name, &slot, NULL) && oscillator_configs[slot - 1].active;
 }
 
+/* The saved oscillator settings are the property state. Live wired control
+ * inputs may override these settings without changing their persisted values. */
+static const char *const osc_property_waveforms[]={"sine","square","triangle","saw"};
+static unsigned osc_property_slot(const char *id) {
+   unsigned slot=0;char tail=0;
+   return id && sscanf(id,"osc.%u%c",&slot,&tail)==1 && slot && slot<=RR_AUDIO_OSC_MAX &&
+      oscillator_configs[slot-1].active?slot:0;
+}
+static const rr_property_descriptor_t osc_properties[]={
+   {.name="frequency",.label="Frequency",.type=VAL_DOUBLE,.unit="Hz",.readable=true,.writable=true,
+      .has_min=true,.minimum={.d=0},.has_max=true,.maximum={.d=21000},.has_step=true,.step={.d=1},
+      .has_default=true,.default_value={.d=1200}},
+   {.name="level",.label="Level",.type=VAL_DOUBLE,.unit="dBFS",.readable=true,.writable=true,
+      .has_min=true,.minimum={.d=-90},.has_max=true,.maximum={.d=0},.has_step=true,.step={.d=.5},
+      .has_default=true,.default_value={.d=-18}},
+   {.name="waveform",.label="Waveform",.type=VAL_STR,.readable=true,.writable=true,
+      .enum_values="sine square triangle saw",.has_default=true,.default_value={.s="sine"}}
+};
+static bool osc_property_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
+   (void)owner;
+   if(!osc_property_slot(id)||!visit) return false;
+   for(unsigned i=0;i<G_N_ELEMENTS(osc_properties);i++) {
+      rr_property_descriptor_t d=osc_properties[i];
+      if(i==0 && audio_osc_has_low_consumer(osc_property_slot(id))) d.maximum.d=7199.999;
+      if(!visit(&d,user)) return false;
+   }
+   return true;
+}
+static bool osc_property_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
+   (void)owner;
+   unsigned slot=osc_property_slot(id);
+   if(!slot||!name||!out) return false;
+   for(unsigned i=0;i<G_N_ELEMENTS(osc_properties);i++) if(!strcmp(name,osc_properties[i].name)) {
+      *out=osc_properties[i];
+      if(i==0 && audio_osc_has_low_consumer(slot)) out->maximum.d=7199.999;
+      return true;
+   }
+   return false;
+}
+static bool osc_property_read(void *owner,const char *id,const char *name,rr_property_snapshot_t *out) {
+   (void)owner;
+   unsigned slot=osc_property_slot(id);rr_property_descriptor_t d;
+   if(!slot||!out||!osc_property_describe(NULL,id,name,&d)) return false;
+   const rr_audio_osc_config_t *cfg=&oscillator_configs[slot-1];
+   *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
+   if(!strcmp(name,"frequency")) out->value.d=cfg->frequency_hz;
+   else if(!strcmp(name,"level")) out->value.d=cfg->level_db;
+   else {
+      if(cfg->waveform>=G_N_ELEMENTS(osc_property_waveforms)) return false;
+      out->value.s=osc_property_waveforms[cfg->waveform];
+   }
+   return true;
+}
+static rr_control_result_t osc_property_write(void *owner,const char *id,const char *name,val_type_t type,
+   const dict_value_t *v,rr_block_property_complete_fn complete,void *user) {
+   (void)owner;(void)user;
+   if(complete) return RR_CONTROL_UNSUPPORTED;
+   unsigned slot=osc_property_slot(id);rr_property_descriptor_t d;
+   if(!slot||!osc_property_describe(NULL,id,name,&d)) return RR_CONTROL_NOT_FOUND;
+   rr_control_result_t result=rr_block_property_validate(&d,type,v);
+   if(result!=RR_CONTROL_OK) return result;
+   rr_audio_osc_request_t req={.action='P',.slot=slot};
+   g_strlcpy(req.property,name,sizeof(req.property));
+   if(type==VAL_STR) {
+      unsigned i=0;
+      for(;i<G_N_ELEMENTS(osc_property_waveforms);i++) if(!strcmp(v->s,osc_property_waveforms[i])) break;
+      if(i==G_N_ELEMENTS(osc_property_waveforms)) return RR_CONTROL_INVALID;
+      req.number=i;
+   } else req.number=v->d;
+   audio_request_oscillator(&req);
+   return RR_CONTROL_PENDING;
+}
+const rr_block_property_provider_t rr_audio_oscillator_property_provider={
+   .foreach=osc_property_foreach,.describe=osc_property_describe,
+   .read=osc_property_read,.write=osc_property_write
+};
+
 /* Core-domain control of a disconnected, pull-driven native DSP source. */
 static void audio_osc_request(const rr_event_message_t *message, void *unused) {
    (void)unused;
