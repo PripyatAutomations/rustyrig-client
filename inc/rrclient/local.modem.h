@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyrig/modem-link.h>
+#include <librustyrig/block.registry.h>
 #define RR_LOCAL_MODEM_MAX 8
 #define RR_REMOTE_MODEM_SLOTS 32
 #define RR_LOCAL_MODEM_REMOTE_RESET "client.modem.decoder.remote-reset"
@@ -81,6 +82,9 @@ typedef struct {
 } rr_local_modem_entry_t;
 /* Snapshot one slot under the decoder lock; safe for RustyScript and UIs. */
 bool rr_local_modem_get(unsigned slot, rr_local_modem_entry_t *out);
+extern const rr_block_property_provider_t rr_local_modem_property_provider;
+bool rr_local_modem_property_slot(const char *id, unsigned *slot);
+rr_control_result_t rr_local_modem_configure(unsigned slot,const char *engine,const char *mode,unsigned value);
 typedef struct {
    unsigned count, sources;
    rr_local_modem_entry_t entries[RR_LOCAL_MODEM_MAX];
