@@ -1335,6 +1335,15 @@ static rrs_value_t *native_utility_export(void) {
  * These operations return QUEUED, not proof of remote application. */
 static rrs_value_t *native_server_audio(rrs_vm_t *vm, int argc, const rrs_value_t *const args[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
+   if(op==4) {
+      if(argc) {
+         rrs_vm_raise(vm,"routing.server.audio.apply() takes no arguments");
+         return NULL;
+      }
+      if(!script_frontend_context(vm)) return NULL;
+      const rr_frontend_ops_t *ops=frontend_ops();
+      return rrs_boolean(ops && ops->server_audio_apply && ops->server_audio_apply());
+   }
    if (op == 3) {
       if (argc != 0) {
          rrs_vm_raise(vm, "routing.server.audio.default()");
@@ -3625,6 +3634,7 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "routing.server.audio.refresh", native_server_audio, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.server.audio.save", native_server_audio, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "routing.server.audio.default", native_server_audio, GINT_TO_POINTER(3)) &&
+          rrs_vm_register_native(vm, "routing.server.audio.apply", native_server_audio, GINT_TO_POINTER(4)) &&
           rrs_vm_register_native(vm, "routing.server.rig_group.list", native_server_rig_group, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.server.rig_group.get", native_server_rig_group, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "callsign.lookup", native_callsign_lookup, NULL) &&

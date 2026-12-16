@@ -2093,6 +2093,7 @@ const rr_frontend_ops_t gtk_frontend_ops = {
    .block_property_owner = gtk_script_block_owner,
    .block_property_can_write = gtk_script_block_can_write,
    .block_property_changed = gtk_script_block_changed,
+   .server_audio_apply = gtk_server_routing_apply_staged,
    .annotation_list = gtk_audio_routing_annotation_list,
    .annotation_get = gtk_script_annotation_get,
    .annotation_create = gtk_audio_routing_annotation_create,

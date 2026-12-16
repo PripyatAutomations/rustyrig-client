@@ -18,6 +18,7 @@ static const char *const script_api_capabilities[]={
    "routing.block.get",
    "routing.block.set",
    "routing.block.configure",
+   "routing.server.audio.apply",
    "routing.annotation.list",
    "routing.annotation.get",
    "routing.annotation.create",

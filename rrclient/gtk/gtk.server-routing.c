@@ -11334,3 +11334,11 @@ static void audio_graph_properties_append(GtkWidget *menu,const char *id) {
    g_signal_connect(item,"activate",G_CALLBACK(audio_graph_properties_menu),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
 }
+
+gboolean gtk_server_routing_apply_staged(void) {
+   if(!audio_loaded||!audio_document||!audio_editable||!audio_dirty ||
+      !*audio_profile||g_strcmp0(selected(),audio_profile)||*audio_pending_kind)
+      return FALSE;
+   audio_save(NULL,NULL);
+   return !strcmp(audio_pending_kind,"routing");
+}

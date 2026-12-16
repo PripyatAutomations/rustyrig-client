@@ -140,6 +140,8 @@ typedef struct rr_frontend_ops {
    void *(*block_property_owner)(const char *id);
    bool (*block_property_can_write)(const char *id);
    void (*block_property_changed)(const char *id);
+   /* Explicit versioned APPLY; scripts cannot bypass GTK/server authority. */
+   bool (*server_audio_apply)(void);
    char *(*annotation_list)(void); /* newline-separated UUIDs */
    bool (*annotation_get)(const char *uuid, char **text, char **font, double *x, double *y, double *wrap, bool *underline);
    char *(*annotation_create)(const char *text, double x, double y);
