@@ -842,9 +842,14 @@ void gtk_routing_clock_sync(GtkNotebook *main) {
    gtk_widget_set_vexpand(clock, destination == home);
    gtk_widget_show(clock);
    if (destination == home) {
+      /* Focus mode may have set no-show-all on the tab strip after the
+       * previous switch-page callback. Only Routing owns that hidden state;
+       * restore normal global chrome unconditionally outside Routing. */
       gtk_widget_set_no_show_all(bar, FALSE);
-      if (GTK_IS_WIDGET(strip) && !gtk_widget_get_no_show_all(strip))
+      if (GTK_IS_WIDGET(strip)) {
+         gtk_widget_set_no_show_all(strip, FALSE);
          gtk_widget_show_all(strip);
+      }
       gtk_widget_show_all(bar);
    } else {
       gtk_widget_set_no_show_all(bar, TRUE);
