@@ -2346,7 +2346,7 @@ static rrs_value_t *native_routing_utility(rrs_vm_t *vm, int argc, const rrs_val
          rrs_vm_raise(vm, "routing.utility.properties(id)");
          return NULL;
       }
-      rr_audio_utility_property_t props[64];
+      rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX];
       size_t count = rr_audio_utility_properties(slot, props, G_N_ELEMENTS(props));
       rrs_value_t *list = rrs_array();
       if (!list) {
@@ -2520,7 +2520,7 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    unsigned slot=0;
    if(native_utility_slot(id,&slot)) {
       if(!op) return native_routing_utility(vm,argc,argv,GINT_TO_POINTER(12));
-      rr_audio_utility_property_t props[64];
+      rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX];
       size_t count=rr_audio_utility_properties(slot,props,G_N_ELEMENTS(props));
       for(size_t i=0;i<count;i++) {
          const rr_audio_utility_property_t *p=&props[i];
@@ -2529,11 +2529,7 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
          double value=0.;
          if(!p->writable || (p->boolean ? rrs_value_type(argv[2])!=RRS_BOOL : !native_routing_number(argv[2],&value))) return rrs_boolean(false);
          if(p->boolean) value=rrs_value_bool(argv[2])?1.:0.;
-         if(!isfinite(value)||value<p->minimum||value>p->maximum) return rrs_boolean(false);
-         rr_audio_utility_request_t req={.slot=slot,.action=!strcmp(property,"muted_pcm")?'U':'P',.value=(float)value};
-         g_strlcpy(req.property,property,sizeof(req.property));
-         rr_audio_utility_request(&req);
-         return rrs_boolean(true); /* Submitted to the core event domain. */
+         return rrs_boolean(rr_audio_utility_property_set(slot,property,value));
       }
       return op==2?rrs_boolean(false):rrs_null();
    }
