@@ -47,6 +47,8 @@
 #include <glib.h>
 #include <string.h>
 #include <math.h>
+#include <errno.h>
+#include <float.h>
 #include <limits.h>
 
 static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
@@ -11104,14 +11106,16 @@ void gtk_server_routing_property_changed(const char *id) {
 
 /* One descriptor-driven GTK editor for every document-owned block. Widgets
  * are allocated dynamically; there is no fixed field-count or type catalog. */
+
+/* One editor for every supported scalar property type. Integers are rendered
+ * as text to preserve their entire native width (GtkSpinButton is double). */
 typedef struct {
    char *name;
    char *original_string;
    val_type_t type;
+   dict_value_t original;
    GtkWidget *widget;
    gboolean writable;
-   double original_number;
-   gboolean original_bool;
 } graph_property_editor_row_t;
 typedef struct {
    const rr_block_property_provider_t *provider;
@@ -11127,23 +11131,99 @@ static void graph_property_editor_row_free(gpointer ptr) {
    g_free(row->original_string);
    g_free(row);
 }
+static bool graph_property_integer_type(val_type_t type) {
+   switch(type) {
+      case VAL_CHAR: case VAL_INT: case VAL_UINT: case VAL_LONG: case VAL_ULONG:
+      case VAL_LLONG: case VAL_ULLONG:return true;
+      default:return false;
+   }
+}
+static char *graph_property_integer_text(val_type_t type,const dict_value_t *value) {
+   switch(type) {
+      case VAL_CHAR:return g_strdup_printf("%d",(int)value->c);
+      case VAL_INT:return g_strdup_printf("%d",value->i);
+      case VAL_UINT:return g_strdup_printf("%u",value->ui);
+      case VAL_LONG:return g_strdup_printf("%" G_GINT64_FORMAT,(gint64)value->l);
+      case VAL_ULONG:return g_strdup_printf("%" G_GUINT64_FORMAT,(guint64)value->ul);
+      case VAL_LLONG:return g_strdup_printf("%" G_GINT64_FORMAT,(gint64)value->ll);
+      case VAL_ULLONG:return g_strdup_printf("%" G_GUINT64_FORMAT,(guint64)value->ull);
+      default:return NULL;
+   }
+}
+static bool graph_property_parse_integer(const char *text,val_type_t type,dict_value_t *out) {
+   if(!text || !*text || !out) return false;
+   errno=0;
+   char *end=NULL;
+   if(type==VAL_UINT || type==VAL_ULONG || type==VAL_ULLONG) {
+      if(*text=='-') return false;
+      guint64 value=g_ascii_strtoull(text,&end,10);
+      if(errno==ERANGE || end==text || *end) return false;
+      switch(type) {
+         case VAL_UINT:if(value>UINT_MAX) return false;out->ui=(unsigned)value;break;
+         case VAL_ULONG:if(value>ULONG_MAX) return false;out->ul=(unsigned long)value;break;
+         case VAL_ULLONG:out->ull=(unsigned long long)value;break;
+         default:return false;
+      }
+   } else {
+      gint64 value=g_ascii_strtoll(text,&end,10);
+      if(errno==ERANGE || end==text || *end) return false;
+      switch(type) {
+         case VAL_CHAR:if(value<CHAR_MIN||value>CHAR_MAX) return false;out->c=(char)value;break;
+         case VAL_INT:if(value<INT_MIN||value>INT_MAX) return false;out->i=(int)value;break;
+         case VAL_LONG:if(value<LONG_MIN||value>LONG_MAX) return false;out->l=(long)value;break;
+         case VAL_LLONG:out->ll=(long long)value;break;
+         default:return false;
+      }
+   }
+   return true;
+}
+static int graph_property_store(dict *values,const char *key,val_type_t type,const dict_value_t *v) {
+   switch(type) {
+      case VAL_STR:return dict_add(values,key,v->s);
+      case VAL_BOOL:return dict_add_bool(values,key,v->i!=0);
+      case VAL_CHAR:return dict_add_char(values,key,v->c);
+      case VAL_INT:return dict_add_int(values,key,v->i);
+      case VAL_UINT:return dict_add_uint(values,key,v->ui);
+      case VAL_LONG:return dict_add_long(values,key,v->l);
+      case VAL_ULONG:return dict_add_ulong(values,key,v->ul);
+      case VAL_LLONG:return dict_add_llong(values,key,v->ll);
+      case VAL_ULLONG:return dict_add_ullong(values,key,v->ull);
+      case VAL_FLOAT:return dict_add_float(values,key,v->f);
+      case VAL_DOUBLE:return dict_add_double(values,key,v->d);
+      default:return -1;
+   }
+}
+static bool graph_property_equal(val_type_t type,const dict_value_t *a,const dict_value_t *b) {
+   switch(type) {
+      case VAL_STR:return !g_strcmp0(a->s,b->s);
+      case VAL_BOOL:case VAL_INT:return a->i==b->i;
+      case VAL_CHAR:return a->c==b->c;
+      case VAL_UINT:return a->ui==b->ui;
+      case VAL_LONG:return a->l==b->l;
+      case VAL_ULONG:return a->ul==b->ul;
+      case VAL_LLONG:return a->ll==b->ll;
+      case VAL_ULLONG:return a->ull==b->ull;
+      case VAL_FLOAT:return a->f==b->f;
+      case VAL_DOUBLE:return a->d==b->d;
+      default:return false;
+   }
+}
 static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *user) {
    graph_property_editor_t *ctx=user;
-   if(!p->readable) return true;
+   if(!p || !p->name || !p->readable) return true;
    rr_property_snapshot_t state={0};
    if(!ctx->provider->read(ctx->document,ctx->id,p->name,&state)) return false;
-   if(!state.known || !state.available) return true;
+   if(!state.known || !state.available || state.value_type!=p->type) return true;
    graph_property_editor_row_t *row=g_new0(graph_property_editor_row_t,1);
    if(!row) return false;
    row->name=g_strdup(p->name);
    row->type=p->type;
    row->writable=p->writable;
-   if(p->type==VAL_STR) row->original_string=g_strdup(state.value.s?state.value.s:"");
-   else if(p->type==VAL_BOOL) row->original_bool=state.value.i!=0;
-   else if(p->type==VAL_UINT) row->original_number=state.value.ui;
-   else if(p->type==VAL_INT) row->original_number=state.value.i;
-   else if(p->type==VAL_DOUBLE) row->original_number=state.value.d;
-   else if(p->type==VAL_FLOAT) row->original_number=state.value.f;
+   row->original=state.value;
+   if(p->type==VAL_STR) {
+      row->original_string=g_strdup(state.value.s?state.value.s:"");
+      row->original.s=row->original_string;
+   }
    const char *label_text=p->label?p->label:p->name;
    gchar *label=p->unit?g_strdup_printf("%s (%s)",label_text,p->unit):g_strdup(label_text);
    GtkWidget *title=gtk_label_new(label);
@@ -11154,48 +11234,54 @@ static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *
    if(p->type==VAL_BOOL) {
       widget=gtk_check_button_new();
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),state.value.i!=0);
-   } else if(p->type==VAL_STR) {
-      if(p->enum_values) {
-         widget=gtk_combo_box_text_new();
-         gchar **options=g_strsplit(p->enum_values," ",-1);
-         for(guint i=0;options[i];i++) if(*options[i])
-            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),options[i],options[i]);
+   } else if(p->type==VAL_STR && !g_strcmp0(p->editor,"color")) {
+      widget=gtk_color_button_new();
+      GdkRGBA color;
+      if(state.value.s && gdk_rgba_parse(&color,state.value.s))
+         gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(widget),&color);
+      gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(widget),TRUE);
+   } else if(p->type==VAL_STR && p->enum_values) {
+      widget=gtk_combo_box_text_new();
+      gchar **options=g_strsplit(p->enum_values," ",-1);
+      for(guint i=0;options[i];i++) if(*options[i])
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),options[i],options[i]);
+      if(state.value.s && !gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),state.value.s)) {
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),state.value.s,state.value.s);
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),state.value.s);
-         g_strfreev(options);
+      }
+      g_strfreev(options);
+   } else if(p->type==VAL_STR || graph_property_integer_type(p->type)) {
+      widget=gtk_entry_new();
+      gchar *value=p->type==VAL_STR?g_strdup(state.value.s?state.value.s:""):
+         graph_property_integer_text(p->type,&state.value);
+      gtk_entry_set_text(GTK_ENTRY(widget),value?value:"");
+      g_free(value);
+   } else if(p->type==VAL_DOUBLE || p->type==VAL_FLOAT) {
+      double low=-1000000.,high=1000000.,step=1.;
+      double current=p->type==VAL_DOUBLE?state.value.d:state.value.f;
+      if(p->type==VAL_DOUBLE) {
+         if(p->has_min) low=p->minimum.d;
+         if(p->has_max) high=p->maximum.d;
+         if(p->has_step) step=p->step.d;
       } else {
+         if(p->has_min) low=p->minimum.f;
+         if(p->has_max) high=p->maximum.f;
+         if(p->has_step) step=p->step.f;
+      }
+      if(!isfinite(low)||!isfinite(high)||low>=high) {
          widget=gtk_entry_new();
-         gtk_entry_set_text(GTK_ENTRY(widget),state.value.s?state.value.s:"");
-      }
-   } else if(p->type==VAL_UINT || p->type==VAL_INT || p->type==VAL_DOUBLE || p->type==VAL_FLOAT) {
-      double min=-1000000.,max=1000000.,step=1.,value=0.;
-      if(p->type==VAL_UINT) {
-         min=p->has_min?p->minimum.ui:0.;
-         max=p->has_max?p->maximum.ui:UINT_MAX;
-         step=p->has_step?p->step.ui:1.;
-         value=state.value.ui;
-      } else if(p->type==VAL_INT) {
-         min=p->has_min?p->minimum.i:INT_MIN;
-         max=p->has_max?p->maximum.i:INT_MAX;
-         step=p->has_step?p->step.i:1.;
-         value=state.value.i;
-      } else if(p->type==VAL_DOUBLE) {
-         min=p->has_min?p->minimum.d:min;
-         max=p->has_max?p->maximum.d:max;
-         step=p->has_step?p->step.d:1.;
-         value=state.value.d;
+         gchar value[G_ASCII_DTOSTR_BUF_SIZE];
+         g_ascii_dtostr(value,sizeof(value),current);
+         gtk_entry_set_text(GTK_ENTRY(widget),value);
       } else {
-         min=p->has_min?p->minimum.f:min;
-         max=p->has_max?p->maximum.f:max;
-         step=p->has_step?p->step.f:1.;
-         value=state.value.f;
+         widget=gtk_spin_button_new_with_range(low,high,step>0.?step:1.);
+         guint digits=step>0. && step<1.?MIN(15,(guint)ceil(-log10(step))+1):0;
+         gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),digits);
+         gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),current);
       }
-      widget=gtk_spin_button_new_with_range(min,max,step>0.?step:1.);
-      gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),
-         p->type==VAL_DOUBLE||p->type==VAL_FLOAT?3:0);
-      gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),value);
    }
    if(!widget) {
-      g_free(row->name);g_free(row);
+      g_free(row->name);g_free(row->original_string);g_free(row);
       return false;
    }
    row->widget=widget;
@@ -11209,45 +11295,58 @@ static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx
    for(guint i=0;i<ctx->rows->len;i++) {
       const graph_property_editor_row_t *row=g_ptr_array_index(ctx->rows,i);
       if(!row->writable) continue;
-      int status=-1;
+      dict_value_t value={0};
+      gchar *temporary=NULL;
+      gboolean valid=TRUE;
       switch(row->type) {
-         case VAL_BOOL: {
-            gboolean value=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(row->widget));
-            if(value!=row->original_bool) status=dict_add_bool(changes,row->name,value);
-            else status=0;
+         case VAL_BOOL:
+            value.i=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(row->widget))!=FALSE;break;
+         case VAL_STR:
+            if(GTK_IS_COLOR_CHOOSER(row->widget)) {
+               GdkRGBA color;
+               gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(row->widget),&color);
+               temporary=gdk_rgba_to_string(&color);
+               value.s=temporary;
+            } else if(GTK_IS_COMBO_BOX(row->widget))
+               value.s=gtk_combo_box_get_active_id(GTK_COMBO_BOX(row->widget));
+            else value.s=gtk_entry_get_text(GTK_ENTRY(row->widget));
+            valid=value.s!=NULL;
+            break;
+         case VAL_DOUBLE:case VAL_FLOAT: {
+            double number=0.;
+            if(GTK_IS_SPIN_BUTTON(row->widget)) {
+               gtk_spin_button_update(GTK_SPIN_BUTTON(row->widget));
+               number=gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget));
+            } else {
+               const char *source=gtk_entry_get_text(GTK_ENTRY(row->widget));
+               char *end=NULL;errno=0;
+               number=g_ascii_strtod(source,&end);
+               valid=end!=source && !*end && errno!=ERANGE;
+            }
+            valid=valid && isfinite(number);
+            if(row->type==VAL_DOUBLE) value.d=number;
+            else {
+               valid=valid && fabs(number)<=FLT_MAX;
+               value.f=(float)number;
+            }
             break;
          }
-         case VAL_STR: {
-            const char *value=GTK_IS_COMBO_BOX_TEXT(row->widget)?
-               gtk_combo_box_get_active_id(GTK_COMBO_BOX(row->widget)):
-               gtk_entry_get_text(GTK_ENTRY(row->widget));
-            if(value) status=g_strcmp0(value,row->original_string)?
-               dict_add(changes,row->name,value):0;
+         default:
+            valid=graph_property_integer_type(row->type) &&
+               graph_property_parse_integer(gtk_entry_get_text(GTK_ENTRY(row->widget)),row->type,&value);
             break;
-         }
-         case VAL_UINT: {
-            unsigned v=(unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget));
-            status=v!=row->original_number?dict_add_uint(changes,row->name,v):0;
-            break;
-         }
-         case VAL_INT: {
-            int v=gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget));
-            status=v!=row->original_number?dict_add_int(changes,row->name,v):0;
-            break;
-         }
-         case VAL_DOUBLE: {
-            double v=gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget));
-            status=v!=row->original_number?dict_add_double(changes,row->name,v):0;
-            break;
-         }
-         case VAL_FLOAT: {
-            float v=(float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget));
-            status=v!=(float)row->original_number?dict_add_float(changes,row->name,v):0;
-            break;
-         }
-         default: return FALSE;
       }
-      if(status) return FALSE;
+      if(valid && !graph_property_equal(row->type,&value,&row->original)) {
+         rr_property_descriptor_t d={0};
+         valid=ctx->provider->describe(ctx->document,ctx->id,row->name,&d) &&
+            rr_block_property_validate(&d,row->type,&value)==RR_CONTROL_OK &&
+            graph_property_store(changes,row->name,row->type,&value)==0;
+      }
+      g_free(temporary);
+      if(!valid) {
+         gtk_widget_grab_focus(row->widget);
+         return FALSE;
+      }
    }
    return TRUE;
 }
