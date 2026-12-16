@@ -12284,13 +12284,17 @@ static void routing_compact_properties(routing_compact_control_t *item) {
       gtk_widget_show_all(dialog);
       if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
          const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(style));
-         g_strlcpy(item->switch_style,id?id:"toggle",sizeof(item->switch_style));
          g_strlcpy(item->label,gtk_entry_get_text(GTK_ENTRY(label)),sizeof(item->label));
          item->has_label=item->label[0]!=0;
-         item->momentary=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(momentary));
-         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(on),&item->on_color);
-         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(off),&item->off_color);
-         if (item->momentary) gtk_range_set_value(GTK_RANGE(item->value),0.);
+         GdkRGBA on_rgba,off_rgba;
+         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(on),&on_rgba);
+         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(off),&off_rgba);
+         char *on_string=gdk_rgba_to_string(&on_rgba), *off_string=gdk_rgba_to_string(&off_rgba);
+         gtk_audio_routing_switch_property(item->uuid,"momentary",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(momentary))?"true":"false",NULL);
+         gtk_audio_routing_switch_property(item->uuid,"on_color",on_string,NULL);
+         gtk_audio_routing_switch_property(item->uuid,"off_color",off_string,NULL);
+         gtk_audio_routing_switch_property(item->uuid,"style",id?id:"toggle",NULL);
+         g_free(on_string);g_free(off_string);
          routing_compact_apply_hints(item);
          routing_compact_apply_widget(item);
          routing_compact_save(item);
