@@ -5313,6 +5313,17 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       if (count) *count = kind == RR_UTILITY_AF_VIEW ? 1 : 0;
       return &input;
    }
+   if (kind == 'F' && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
+      static rr_gtk_graph_port_t live[RR_AUDIO_UTILITY_MAX][8];
+      guint n=0;
+      const rr_gtk_graph_port_t *base=rr_gtk_graph_utility_ports(kind,&n);
+      if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
+      memcpy(live[slot-1],base,n*sizeof(*base));
+      live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+         .output=FALSE,.x=0,.y=110.};
+      if (count) *count=n;
+      return live[slot-1];
+   }
    if (kind == 'Y' && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
       static rr_gtk_graph_port_t live[RR_AUDIO_UTILITY_MAX][6];
       guint n = 0;
@@ -12407,13 +12418,16 @@ static gboolean routing_compact_drag_release(double x, double y) {
                   ports[k].signal == RR_GTK_GRAPH_SIGNAL_NUMBER ||
                   (ports[k].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
                    ports[k].name && (!strcmp(ports[k].name, "CONTROL") ||
-                                      !strcmp(ports[k].name, "ENABLE")));
+                                      !strcmp(ports[k].name, "ENABLE") ||
+                                      (!strcmp(ports[k].name, "BYPASS") && !strcmp(item->kind,"toggle"))));
                if (ports[k].output || !compatible ||
                    hypot(x - routing_node_x(node) - ports[k].x,
                          y - routing_node_y(node) - ports[k].y) > routing_pin_radius() + 4.)
                   continue;
                rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
-               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
+               if (info.kind == 'F' && ports[k].name && !strcmp(ports[k].name,"BYPASS")) {
+                  req.action='W'; req.port_id=RR_UTILITY_BYPASS; req.value=1.f;
+               } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
                   req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
                   if (!req.port_id) {
                      continue;
@@ -14321,7 +14335,10 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          return FALSE;
       }
       rr_audio_utility_request_t req = {.slot = slot, .action = link->kind == RR_AG_NUMBER ? 'C' : channel ? 'J' : 'I'};
-      if ((info.kind == 'Y' || rr_audio_utility_filter(info.kind)) && link->kind == RR_AG_NUMBER) {
+      if (info.kind == 'F' && link->kind == RR_AG_NUMBER && link->control_pin == 1) {
+         req.action='W'; req.port_id=RR_UTILITY_BYPASS;
+         g_strlcpy(req.source,src,sizeof(req.source));
+      } else if ((info.kind == 'Y' || rr_audio_utility_filter(info.kind)) && link->kind == RR_AG_NUMBER) {
          req.action = 'W';
          req.port_id = rr_audio_utility_numeric_port(info.kind, link->control_pin);
          g_strlcpy(req.source, src, sizeof(req.source));
