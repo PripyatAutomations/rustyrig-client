@@ -134,6 +134,7 @@ typedef struct rr_frontend_ops {
    /* Saved GTK canvas labels/sections, addressed by stable UUID.
     * Returned strings belong to the caller; unavailable frontends expose
     * NULL operations. These never return GTK-owned mutable pointers. */
+   bool (*switch_property)(const char *id,const char *property,const char *value,char **out);
    char *(*annotation_list)(void); /* newline-separated UUIDs */
    bool (*annotation_get)(const char *uuid, char **text, char **font, double *x, double *y, double *wrap, bool *underline);
    char *(*annotation_create)(const char *text, double x, double y);
