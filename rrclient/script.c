@@ -2507,6 +2507,29 @@ static rrs_value_t *native_vrig_audio(rrs_vm_t *vm, int argc, const rrs_value_t 
 }
 /* Saved canvas marks belong to the frontend and share GTK's native
  * annotation persistence, UUIDs, undo stack, and hit targets. */
+static rrs_value_t *native_routing_switch_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
+   bool write=GPOINTER_TO_INT(userdata)!=0;
+   if(argc!=(write?3:2) || rrs_value_type(argv[0])!=RRS_STRING || rrs_value_type(argv[1])!=RRS_STRING) {
+      rrs_vm_raise(vm,"routing.control.get(id,property) / routing.control.set(id,property,value)");
+      return NULL;
+   }
+   if(!script_frontend_context(vm)) return NULL;
+   const rr_frontend_ops_t *ops=frontend_ops();
+   if(!ops || !ops->switch_property) {rrs_vm_raise(vm,"Live control properties require GTK");return NULL;}
+   const char *id=rrs_value_string(argv[0]),*property=rrs_value_string(argv[1]),*value=NULL;
+   bool momentary=!strcmp(property,"momentary");
+   if(write) {
+      if(momentary && rrs_value_type(argv[2])==RRS_BOOL) value=rrs_value_bool(argv[2])?"true":"false";
+      else if(!momentary && rrs_value_type(argv[2])==RRS_STRING) value=rrs_value_string(argv[2]);
+      else {rrs_vm_raise(vm,"Invalid control property value type");return NULL;}
+   }
+   char *out=NULL;
+   bool ok=ops->switch_property(id,property,value,write?NULL:&out);
+   if(write) return rrs_boolean(ok);
+   rrs_value_t *result=!ok || !out?rrs_null():momentary?rrs_boolean(!strcmp(out,"true")):rrs_string(out);
+   g_free(out);
+   return result;
+}
 static rrs_value_t *native_routing_annotation(rrs_vm_t *vm, int argc, const rrs_value_t *const argv[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
    if (op == 7) {
