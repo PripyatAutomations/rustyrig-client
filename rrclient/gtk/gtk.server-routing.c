@@ -5785,40 +5785,43 @@ static gboolean audio_tone_properties(rr_audio_route_tone_t *tone) {
    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid, TRUE, TRUE, 0);
-   const char *labels[] = {"Frequency (Hz)", "Tolerance (± Hz)", "Threshold (dBFS)", "Minimum purity"};
-   const double low[] = {100., 5., -100., 0.}, high[] = {7000., 500., 0., 1.};
-   const double values[] = {tone->frequency_hz, tone->tolerance_hz, tone->threshold_dbfs, tone->purity};
-   GtkWidget *spins[4];
-   for (unsigned i = 0; i < G_N_ELEMENTS(spins); i++) {
-      GtkWidget *label = gtk_label_new(labels[i]);
-      gtk_label_set_xalign(GTK_LABEL(label), 0.);
-      gtk_grid_attach(GTK_GRID(grid), label, 0, i, 1, 1);
-      spins[i] = gtk_spin_button_new_with_range(low[i], high[i], i == 3 ? .05 : 1.);
-      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spins[i]), values[i]);
-      gtk_grid_attach(GTK_GRID(grid), spins[i], 1, i, 1, 1);
+   const char *names[]={"frequency_hz","tolerance_hz","threshold_dbfs","purity"};
+   rr_audio_route_document_t *staged=g_new0(rr_audio_route_document_t,1);
+   if(!staged) {gtk_widget_destroy(dialog);return FALSE;}
+   staged->tone_count=1;
+   staged->tones[0]=*tone;
+   char id[80];
+   g_snprintf(id,sizeof(id),"tone.%s",tone->id);
+   GtkWidget *spins[G_N_ELEMENTS(names)];
+   for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
+      rr_property_descriptor_t descriptor={0};
+      rr_property_snapshot_t snapshot={0};
+      const rr_block_property_provider_t *provider=&rr_audio_route_document_property_provider;
+      if(!provider->describe(staged,id,names[i],&descriptor) ||
+         !provider->read(staged,id,names[i],&snapshot)) {
+         g_free(staged);gtk_widget_destroy(dialog);return FALSE;
+      }
+      gchar *caption=descriptor.unit ?
+         g_strdup_printf("%s (%s)",descriptor.label?descriptor.label:descriptor.name,descriptor.unit) :
+         g_strdup(descriptor.label?descriptor.label:descriptor.name);
+      GtkWidget *label=gtk_label_new(caption);
+      g_free(caption);
+      gtk_label_set_xalign(GTK_LABEL(label),0.);
+      gtk_grid_attach(GTK_GRID(grid),label,0,i,1,1);
+      spins[i]=gtk_spin_button_new_with_range(
+         descriptor.minimum.d,descriptor.maximum.d,
+         descriptor.has_step?descriptor.step.d:1.);
+      gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spins[i]),i==3?2:1);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spins[i]),snapshot.value.d);
+      gtk_grid_attach(GTK_GRID(grid),spins[i],1,i,1,1);
    }
    gtk_widget_show_all(dialog);
    gboolean accepted = FALSE;
    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
-      rr_audio_route_tone_t next = *tone;
-      next.frequency_hz = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[0]));
-      next.tolerance_hz = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[1]));
-      next.threshold_dbfs = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[2]));
-      next.purity = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[3]));
-      /* Use the exact same typed descriptor and cross-field validation
-       * as rrserver. This operates on a private staged document only. */
-      rr_audio_route_document_t *staged=g_new0(rr_audio_route_document_t,1);
-      if(!staged) break;
-      staged->tone_count=1;
-      staged->tones[0]=*tone;
-      char id[80];
-      g_snprintf(id,sizeof(id),"tone.%s",tone->id);
       dict *changes=dict_new();
-      if(!changes) {g_free(staged);break;}
-      dict_add_double(changes,"frequency_hz",next.frequency_hz);
-      dict_add_double(changes,"tolerance_hz",next.tolerance_hz);
-      dict_add_double(changes,"threshold_dbfs",next.threshold_dbfs);
-      dict_add_double(changes,"purity",next.purity);
+      if(!changes) break;
+      for(unsigned i=0;i<G_N_ELEMENTS(names);i++)
+         dict_add_double(changes,names[i],gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[i])));
       rr_control_result_t result=rr_block_properties_configure(
          &rr_audio_route_document_property_provider,staged,id,changes,NULL,NULL);
       if(result==RR_CONTROL_OK) {
@@ -5826,13 +5829,13 @@ static gboolean audio_tone_properties(rr_audio_route_tone_t *tone) {
          accepted=TRUE;
       }
       dict_free(changes);
-      g_free(staged);
       if(accepted) break;
       GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
          GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE, "Frequency and tolerance exceed the detector's supported range.");
       gtk_dialog_run(GTK_DIALOG(warning));
       gtk_widget_destroy(warning);
    }
+   g_free(staged);
    gtk_widget_destroy(dialog);
    return accepted;
 }
