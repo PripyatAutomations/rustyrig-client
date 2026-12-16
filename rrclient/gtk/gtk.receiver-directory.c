@@ -4492,9 +4492,10 @@ static gboolean directory_finish_show(gpointer unused) {
    g_signal_connect(directory_tree, "row-expanded", G_CALLBACK(directory_connected_expansion), GINT_TO_POINTER(1));
    g_signal_connect(directory_tree, "row-collapsed", G_CALLBACK(directory_connected_expansion), GINT_TO_POINTER(0));
    g_signal_connect(directory_tree, "row-collapsed", G_CALLBACK(directory_bulk_parent_closed), NULL);
-   /* Don't block the first paint on cached directory population. */
+   /* The page must be fully constructed before it becomes the active
+    * notebook child. Do not change pages in this initialization callback:
+    * the initial open is completed by show_directory() below. */
    gtk_widget_show_all(directory_page);
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
    /* First open uses the cached snapshot immediately; one TTL-governed
     * refresh is deferred. Avoid duplicate snapshot/rebuild requests. */
    snapshot_request();
@@ -4537,14 +4538,15 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
    gtk_widget_set_no_show_all(directory_label, TRUE);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, directory_label);
    gtk_widget_hide(directory_label);
-   gtk_widget_show_all(directory_page);
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
-   GtkWidget *loading = gtk_label_new("Loading SDR Directory…");
-   gtk_box_pack_start(GTK_BOX(directory_page), loading, FALSE, FALSE, 12);
-   gtk_widget_show(loading);
-   g_object_set_data(G_OBJECT(directory_page), "initial-loading", loading);
+   /* Historically the first open selected an empty notebook page and
+    * populated its tree in an idle callback. User interaction during that
+    * partially initialized page could cause a return to the old Chat tab
+    * instead of opening the SDR context menu. Construct the controls and
+    * install event handlers BEFORE selecting the page, with no idle gap. */
+   directory_finish_show(NULL);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook),
+                                  gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page));
    gtk_resources_ensure_sdr_inventory();
-   g_idle_add(directory_finish_show, NULL);
 }
 
 static void local_vfo_changed(const char *event, const char *data, rrconn_t *connection, void *unused) {
