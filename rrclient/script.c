@@ -2507,26 +2507,69 @@ static rrs_value_t *native_vrig_audio(rrs_vm_t *vm, int argc, const rrs_value_t 
 }
 /* Saved canvas marks belong to the frontend and share GTK's native
  * annotation persistence, UUIDs, undo stack, and hit targets. */
-static rrs_value_t *native_routing_switch_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
-   bool write=GPOINTER_TO_INT(userdata)!=0;
-   if(argc!=(write?3:2) || rrs_value_type(argv[0])!=RRS_STRING || rrs_value_type(argv[1])!=RRS_STRING) {
-      rrs_vm_raise(vm,"routing.control.get(id,property) / routing.control.set(id,property,value)");
+/* Generic block property dispatch. Utility schema remains authoritative for
+ * both inspector and scripts; frontend-owned controls use frontend adapter. */
+static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
+   unsigned op=GPOINTER_TO_UINT(userdata);
+   if(argc!=(op==2?3:op==1?2:1) || rrs_value_type(argv[0])!=RRS_STRING ||
+      (op && rrs_value_type(argv[1])!=RRS_STRING)) {
+      rrs_vm_raise(vm,"routing.block.properties(id), routing.block.get(id,property), routing.block.set(id,property,value)");
       return NULL;
    }
+   const char *id=rrs_value_string(argv[0]),*property=op?rrs_value_string(argv[1]):NULL;
+   unsigned slot=0;
+   if(native_utility_slot(id,&slot)) {
+      if(!op) return native_routing_utility(vm,argc,argv,GINT_TO_POINTER(12));
+      rr_audio_utility_property_t props[64];
+      size_t count=rr_audio_utility_properties(slot,props,G_N_ELEMENTS(props));
+      for(size_t i=0;i<count;i++) {
+         const rr_audio_utility_property_t *p=&props[i];
+         if(strcmp(p->name,property)) continue;
+         if(op==1) return p->boolean?rrs_boolean(p->value!=0.):rrs_floating(p->value);
+         double value=0.;
+         if(!p->writable || (p->boolean ? rrs_value_type(argv[2])!=RRS_BOOL : !native_routing_number(argv[2],&value))) return rrs_boolean(false);
+         if(p->boolean) value=rrs_value_bool(argv[2])?1.:0.;
+         if(!isfinite(value)||value<p->minimum||value>p->maximum) return rrs_boolean(false);
+         rr_audio_utility_request_t req={.slot=slot,.action=!strcmp(property,"muted_pcm")?'U':'P',.value=(float)value};
+         g_strlcpy(req.property,property,sizeof(req.property));
+         rr_audio_utility_request(&req);
+         return rrs_boolean(true); /* Submitted to the core event domain. */
+      }
+      return op==2?rrs_boolean(false):rrs_null();
+   }
+   if(op==2 && native_routing_slot(id,&slot))
+      return native_routing_block(vm,argc,argv,GINT_TO_POINTER(2));
    if(!script_frontend_context(vm)) return NULL;
    const rr_frontend_ops_t *ops=frontend_ops();
-   if(!ops || !ops->switch_property) {rrs_vm_raise(vm,"Live control properties require GTK");return NULL;}
-   const char *id=rrs_value_string(argv[0]),*property=rrs_value_string(argv[1]),*value=NULL;
+   if(!ops || !ops->switch_property) return op==2?rrs_boolean(false):rrs_null();
+   if(!op) {
+      const char *names[]={"momentary","style","on_color","off_color"};
+      const char *labels[]={"Momentary","Style","ON color","OFF color"};
+      rrs_value_t *list=rrs_array();
+      for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
+         char *value=NULL;
+         if(!ops->switch_property(id,names[i],NULL,&value)||!value) {g_free(value);continue;}
+         rrs_value_t *item=rrs_dictionary();
+         native_utility_dict_put(item,"id",rrs_string(names[i]));
+         native_utility_dict_put(item,"label",rrs_string(labels[i]));
+         native_utility_dict_put(item,"type",rrs_string(i?"string":"boolean"));
+         native_utility_dict_put(item,"value",i?rrs_string(value):rrs_boolean(!strcmp(value,"true")));
+         native_utility_dict_put(item,"writable",rrs_boolean(true));
+         rrs_array_append(list,item);rrs_value_free(item);g_free(value);
+      }
+      return list;
+   }
+   const char *value=NULL;
    bool momentary=!strcmp(property,"momentary");
-   if(write) {
+   if(op==2) {
       if(momentary && rrs_value_type(argv[2])==RRS_BOOL) value=rrs_value_bool(argv[2])?"true":"false";
       else if(!momentary && rrs_value_type(argv[2])==RRS_STRING) value=rrs_value_string(argv[2]);
-      else {rrs_vm_raise(vm,"Invalid control property value type");return NULL;}
+      else return rrs_boolean(false);
    }
    char *out=NULL;
-   bool ok=ops->switch_property(id,property,value,write?NULL:&out);
-   if(write) return rrs_boolean(ok);
-   rrs_value_t *result=!ok || !out?rrs_null():momentary?rrs_boolean(!strcmp(out,"true")):rrs_string(out);
+   bool ok=ops->switch_property(id,property,value,op==2?NULL:&out);
+   if(op==2) return rrs_boolean(ok);
+   rrs_value_t *result=!ok||!out?rrs_null():momentary?rrs_boolean(!strcmp(out,"true")):rrs_string(out);
    g_free(out);
    return result;
 }
@@ -3537,7 +3580,9 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "modem.get_schema", native_modem_get_schema, NULL) &&
           rrs_vm_register_native(vm, "modem.configure", native_modem_configure, NULL) &&
           rrs_vm_register_native(vm, "routing.block.create", native_routing_block, GINT_TO_POINTER(1)) &&
-          rrs_vm_register_native(vm, "routing.block.set", native_routing_block, GINT_TO_POINTER(2)) &&
+          rrs_vm_register_native(vm, "routing.block.set", native_routing_block_property, GINT_TO_POINTER(2)) &&
+           rrs_vm_register_native(vm, "routing.block.get", native_routing_block_property, GINT_TO_POINTER(1)) &&
+           rrs_vm_register_native(vm, "routing.block.properties", native_routing_block_property, NULL) &&
           rrs_vm_register_native(vm, "routing.block.remove", native_routing_block, GINT_TO_POINTER(3)) &&
           rrs_vm_register_native(vm, "routing.connect", native_routing_block, GINT_TO_POINTER(4)) &&
           rrs_vm_register_native(vm, "routing.disconnect", native_routing_block, GINT_TO_POINTER(5)) &&
