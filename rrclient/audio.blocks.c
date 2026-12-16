@@ -323,21 +323,77 @@ rr_audio_utility_property_t *rr_audio_utility_properties_alloc(unsigned slot,siz
    *count=rr_audio_utility_properties(slot,props,*count);
    return props;
 }
-bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) {
-   if (!name || !isfinite(value)) return false;
+static unsigned utility_property_slot(const char *id) {
+   unsigned slot=0; char tail=0;
+   return id && sscanf(id,"proc.utility.%u%c",&slot,&tail)==1 &&
+      slot>0 && slot<=RR_AUDIO_UTILITY_MAX ? slot : 0;
+}
+static rr_property_descriptor_t utility_descriptor(const rr_audio_utility_property_t *p) {
+   rr_property_descriptor_t d={.name=p->name,.label=p->label,.unit=p->unit,
+      .type=p->boolean?VAL_BOOL:VAL_DOUBLE,.readable=true,.writable=p->writable,
+      .has_min=!p->boolean,.has_max=!p->boolean,.has_step=!p->boolean,
+      .minimum={.d=p->minimum},.maximum={.d=p->maximum},.step={.d=p->step}};
+   return d;
+}
+static bool utility_property_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
+   (void)owner;
    size_t count=0;
-   g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(slot,&count);
+   g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(utility_property_slot(id),&count);
+   if(!props || !visit) return false;
    for(size_t i=0;i<count;i++) {
-      const rr_audio_utility_property_t *p=&props[i];
-      if(strcmp(name,p->name)) continue;
-      if(!p->writable || value<p->minimum || value>p->maximum ||
-         (p->boolean && value!=0. && value!=1.)) return false;
-      rr_audio_utility_request_t req={.slot=slot,.action=!strcmp(name,"muted_pcm")?'U':'P',.value=(float)value};
-      g_strlcpy(req.property,name,sizeof(req.property));
-      rr_audio_utility_request(&req);
-      return true;
+      rr_property_descriptor_t d=utility_descriptor(&props[i]);
+      if(!visit(&d,user)) return false;
    }
+   return true;
+}
+static bool utility_property_lookup(const char *id,const char *name,rr_audio_utility_property_t *out) {
+   size_t count=0;
+   g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(utility_property_slot(id),&count);
+   for(size_t i=0;name && i<count;i++) if(!strcmp(name,props[i].name)) {*out=props[i];return true;}
    return false;
+}
+static bool utility_property_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
+   (void)owner;
+   rr_audio_utility_property_t p;
+   if(!out || !utility_property_lookup(id,name,&p)) return false;
+   *out=utility_descriptor(&p);return true;
+}
+static bool utility_property_read(void *owner,const char *id,const char *name,rr_property_snapshot_t *out) {
+   (void)owner;
+   rr_audio_utility_property_t p;
+   if(!out || !utility_property_lookup(id,name,&p)) return false;
+   *out=(rr_property_snapshot_t){.value_type=p.boolean?VAL_BOOL:VAL_DOUBLE,.known=true,.available=true,.observed=true};
+   if(p.boolean) out->value.i=p.value!=0.; else out->value.d=p.value;
+   return true;
+}
+static rr_control_result_t utility_property_write(void *owner,const char *id,const char *name,val_type_t type,
+   const dict_value_t *value,rr_block_property_complete_fn complete,void *user) {
+   (void)owner;(void)user;
+   /* Existing event API has no per-request completion. Do not promise one. */
+   if(complete) return RR_CONTROL_UNSUPPORTED;
+   rr_property_descriptor_t d;
+   if(!utility_property_describe(NULL,id,name,&d)) return RR_CONTROL_NOT_FOUND;
+   rr_control_result_t result=rr_block_property_validate(&d,type,value);
+   if(result!=RR_CONTROL_OK) return result;
+   rr_audio_utility_request_t req={.slot=utility_property_slot(id),.action=!strcmp(name,"muted_pcm")?'U':'P',
+      .value=(float)(type==VAL_BOOL?value->i:value->d)};
+   g_strlcpy(req.property,name,sizeof(req.property));
+   rr_audio_utility_request(&req);
+   return RR_CONTROL_PENDING;
+}
+const rr_block_property_provider_t rr_audio_utility_property_provider={
+   .foreach=utility_property_foreach,.describe=utility_property_describe,
+   .read=utility_property_read,.write=utility_property_write
+};
+bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) {
+   char id[64];g_snprintf(id,sizeof(id),"proc.utility.%u",slot);
+   rr_property_descriptor_t d;
+   if(!utility_property_describe(NULL,id,name,&d) || !isfinite(value)) return false;
+   dict_value_t v={0};
+   if(d.type==VAL_BOOL) {if(value!=0. && value!=1.) return false;v.i=value!=0.;}
+   else v.d=value;
+   rr_control_result_t result=rr_block_property_set(&rr_audio_utility_property_provider,NULL,id,name,d.type,&v,NULL,NULL);
+   return result==RR_CONTROL_OK || result==RR_CONTROL_PENDING;
 }
 static gboolean valid_kind(char kind) {
    return kind != 0 && strchr("GSLVNWCDMTREPFHUXYlbh", kind) != NULL;
