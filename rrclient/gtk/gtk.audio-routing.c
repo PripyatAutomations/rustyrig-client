@@ -12316,8 +12316,47 @@ static rr_control_result_t switch_write(void *owner,const char *id,const char *n
    graph_canvas_update_size();routing_queue();
    return RR_CONTROL_OK;
 }
+/* Transactional multi-field update. Validate all fields and parse
+ * presentation values before any switch state or GTK widget is changed. */
+static rr_control_result_t switch_configure(void *owner,const char *id,
+   const dict *changes,rr_block_property_complete_fn complete,void *user) {
+   (void)owner;(void)user;
+   if(complete) return RR_CONTROL_UNSUPPORTED;
+   routing_compact_control_t *control=switch_find(id);
+   if(!control || !changes) return RR_CONTROL_NOT_FOUND;
+   int index=0;
+   const char *key=NULL;
+   dict_value_t value={0};
+   val_type_t type=VAL_END;
+   while((index=dict_enumerate_typed((dict *)changes,index,&key,&value,&type))>=0) {
+      rr_property_descriptor_t descriptor={0};
+      if(!switch_describe(NULL,id,key,&descriptor)) return RR_CONTROL_NOT_FOUND;
+      rr_control_result_t status=rr_block_property_validate(&descriptor,type,&value);
+      if(status!=RR_CONTROL_OK) return status;
+      if(type==VAL_STR) {
+         if(!strcmp(key,"label") &&
+            (strlen(value.s)>=sizeof(control->label)||strpbrk(value.s,"\r\n")))
+            return RR_CONTROL_INVALID;
+         if(!strcmp(key,"style") && strlen(value.s)>=sizeof(control->switch_style))
+            return RR_CONTROL_INVALID;
+         if(!strcmp(key,"on_color") || !strcmp(key,"off_color")) {
+            GdkRGBA color;
+            if(!gdk_rgba_parse(&color,value.s)) return RR_CONTROL_INVALID;
+         }
+      }
+   }
+   /* No mutation occurs above. All setter failures have been eliminated by
+    * the typed, range, enum, size and GTK-color preflight. */
+   index=0;
+   while((index=dict_enumerate_typed((dict *)changes,index,&key,&value,&type))>=0) {
+      rr_control_result_t status=switch_write(NULL,id,key,type,&value,NULL,NULL);
+      if(status!=RR_CONTROL_OK) return status;
+   }
+   return RR_CONTROL_OK;
+}
 static const rr_block_property_provider_t switch_provider={
-   .foreach=switch_foreach,.describe=switch_describe,.read=switch_read,.write=switch_write
+   .foreach=switch_foreach,.describe=switch_describe,.read=switch_read,
+   .write=switch_write,.configure=switch_configure
 };
 const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id) {
    return switch_find(id)?&switch_provider:NULL;
