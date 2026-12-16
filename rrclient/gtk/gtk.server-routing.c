@@ -540,6 +540,7 @@ static void audio_sdr_setup_dialog(void) {
                                               : "No RTL-SDR hardware is in this server's catalog. Plug in a receiver "
                                                 "or use Scan RTL-SDRs to refresh the physical USB inventory.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(intro), 56);
    gtk_label_set_xalign(GTK_LABEL(intro), 0.);
    gtk_box_pack_start(GTK_BOX(box), intro, FALSE, FALSE, 8);
    GtkWidget *grid = gtk_grid_new();
@@ -574,6 +575,7 @@ static void audio_sdr_setup_dialog(void) {
                                      "Each slice owns an independent 16 kHz RX mixer, codec and network "
                                      "transport. No physical rig or PTT connection is required.");
    gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(notice), 56);
    rr_gtk_status_watch(notice,"gtk.srvrouting.slice",LOG_INFO);
    gtk_box_pack_start(GTK_BOX(box), notice, FALSE, FALSE, 8);
    /* The server still validates every field and USB identity. An empty
@@ -4495,6 +4497,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
       : "Choose a server device below, or enter an address manually. Click APPLY in SrvRouting to activate the changes.");
    gtk_label_set_xalign(GTK_LABEL(note), 0.);
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(note), 60);
    gtk_box_pack_start(GTK_BOX(body), note, FALSE, FALSE, 2);
    /* Creation-only wiring: no auto-connect from a global preference, and
     * an existing card's cables can only be changed on the patchbay. */
@@ -5407,6 +5410,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
                                         : "A new rig is created on the selected server immediately, including its backend, VFOs, "
                                           "room, and an editable RX/TX/PTT chain on the existing routing page. Optionally add and wire a physical sound device next. Existing rigs keep running.");
    gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(notice), 56);
    rr_gtk_status_watch(notice,"gtk.srvrouting.backend",LOG_INFO);
    gtk_box_pack_start(GTK_BOX(area), notice, FALSE, FALSE, 6);
    if (existing) {
@@ -5426,11 +5430,14 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
             existing->backend_last_error);
          GtkWidget *cat_label = gtk_label_new(cat);
          gtk_label_set_line_wrap(GTK_LABEL(cat_label), TRUE);
+         gtk_label_set_line_wrap_mode(GTK_LABEL(cat_label), PANGO_WRAP_WORD_CHAR);
+         gtk_label_set_max_width_chars(GTK_LABEL(cat_label), 56);
          gtk_label_set_xalign(GTK_LABEL(cat_label), 0);
          gtk_box_pack_start(GTK_BOX(area), cat_label, FALSE, FALSE, 6);
          g_free(cat);
       }
       gtk_label_set_line_wrap(GTK_LABEL(health), TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(health), 56);
       gtk_label_set_xalign(GTK_LABEL(health), 0);
       gtk_box_pack_start(GTK_BOX(area), health, FALSE, FALSE, 6);
    }
@@ -10303,6 +10310,7 @@ static void advanced_graph_open(GtkButton *button, gpointer user) {
    GtkWidget *notice = gtk_label_new("This is a stored control-graph snapshot, NOT a live PTT or hardware "
                                      "output patch. The main Srv Routing canvas owns live PCM connections.");
    gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(notice), 56);
    gtk_label_set_xalign(GTK_LABEL(notice), 0.);
    gtk_box_pack_start(GTK_BOX(area), notice, FALSE, FALSE, 3);
    GtkWidget *preview_scroll = gtk_scrolled_window_new(NULL, NULL);
