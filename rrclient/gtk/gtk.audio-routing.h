@@ -5,7 +5,8 @@
 #ifndef RRCLIENT_GTK_AUDIO_ROUTING_H
 #define RRCLIENT_GTK_AUDIO_ROUTING_H
 #include <gtk/gtk.h>
-gboolean gtk_audio_routing_switch_property(const char *id,const char *property,const char *value,char **out);
+#include <librustyrig/block.registry.h>
+const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id);
 void gtk_audio_routing_init(void);
 void gtk_audio_routing_shutdown(void);
 void gtk_audio_graph_present(void);
