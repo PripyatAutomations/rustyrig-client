@@ -101,6 +101,7 @@ static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_but
 static void audio_add_controls_update(void);
 static GtkWidget *audio_pages_combo;
 static unsigned audio_active_page = 1;
+static char audio_place_rig_uuid[64];
 static gboolean audio_add_at_cursor;
 static double audio_add_x, audio_add_y;
 static gboolean audio_page_refilling;
@@ -860,6 +861,7 @@ static void audio_rigs_clear(void) {
       gtk_widget_queue_draw(audio_canvas);
    }
 }
+static void audio_place_new_rig_if_ready(guint index, const char *uuid);
 static void audio_rig_update(dict *row) {
    const char *id = dict_get(row, "id", "");
    const char *alias = dict_get(row, "alias", "");
@@ -922,6 +924,7 @@ static void audio_rig_update(dict *row) {
    view->pulse = !strcmp(dict_get(row, "device_backend", ""), "pulse");
    g_ptr_array_add(audio_rigs, view);
    audio_size_canvas();
+   audio_place_new_rig_if_ready(audio_rigs->len - 1u, view->id);
 }
 static void audio_modem_update(dict *row) {
    if (!row) {
@@ -1549,6 +1552,23 @@ static void audio_place_begin(guint node, const rr_audio_route_document_t *befor
    gtk_widget_grab_focus(audio_canvas);
    audio_status_set("Move the new block, click to place, or press Escape to cancel.");
 }
+static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
+   if (!uuid || !*audio_place_rig_uuid || strcmp(uuid, audio_place_rig_uuid) ||
+       !audio_document || !audio_loaded || audio_dirty) return;
+   audio_place_rig_uuid[0] = 0;
+   guint node = index * SB_COUNT + SB_RIG;
+   audio_place_begin(node, audio_document, audio_dirty);
+   if (!audio_place_active) return;
+   /* Select the complete default RX/TX/PTT chain; movement retains the
+    * relative positions of all blocks in the rig group. */
+   for (guint slot = 0; slot < SB_COUNT; slot++) {
+      guint member = index * SB_COUNT + slot;
+      if (member < AUDIO_SELECTION_CAPACITY)
+         audio_selected_nodes[member] = TRUE;
+   }
+   audio_status_set("Move the new rig chain together; click to place, Esc keeps server layout.");
+}
+
 /* Frozen during a block drag: occupied graph bounds + small working margin. */
 static gboolean audio_drag_bounded;
 static double audio_drag_limit_x = 100000., audio_drag_limit_y = 100000.;
@@ -10852,6 +10872,8 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
                strlen(uuid) < sizeof(audio_add_card_uuid) &&
                audio_add_card_alias[0] && !strcmp(profile, audio_add_card_profile) &&
                !strcmp(dict_get(row, "alias", ""), audio_add_card_alias);
+            if (new_rig && graph_ready && *uuid && !choose_card)
+               g_strlcpy(audio_place_rig_uuid, uuid, sizeof(audio_place_rig_uuid));
             if (choose_card) {
                g_strlcpy(audio_add_card_uuid, uuid, sizeof(audio_add_card_uuid));
                audio_add_card_page = page;
