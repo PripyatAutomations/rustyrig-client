@@ -135,11 +135,6 @@ typedef struct rr_frontend_ops {
    /* Saved GTK canvas labels/sections, addressed by stable UUID.
     * Returned strings belong to the caller; unavailable frontends expose
     * NULL operations. These never return GTK-owned mutable pointers. */
-   const rr_block_property_provider_t *(*block_property_provider)(const char *id);
-   /* Optional owning staged document for graph block properties. */
-   void *(*block_property_owner)(const char *id);
-   bool (*block_property_can_write)(const char *id);
-   void (*block_property_changed)(const char *id);
    /* Explicit versioned APPLY; scripts cannot bypass GTK/server authority. */
    bool (*server_audio_apply)(void);
    char *(*annotation_list)(void); /* newline-separated UUIDs */

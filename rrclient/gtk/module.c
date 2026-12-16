@@ -34,11 +34,55 @@
 #include <librustyaxe/core.h>
 #include <rrclient/frontend.h>
 #include "gtk.core.h"
+#include "gtk.audio-routing.h"
+#include "gtk.server-routing.h"
 
 static rr_event_token_t *module_tokens = NULL; // owned event registrations
 static size_t module_token_count = 0;
 static size_t module_token_capacity = 0;
 static bool module_running = false;
+static rr_block_property_registration_t *server_properties_registration;
+static rr_block_property_registration_t *local_properties_registration;
+static bool module_server_properties(const char *id,void *unused,
+   rr_block_property_binding_t *out) {
+   (void)unused;
+   const rr_block_property_provider_t *provider=gtk_server_routing_property_provider(id);
+   if(!provider) return false;
+   *out=(rr_block_property_binding_t){
+      .provider=provider,.owner=gtk_server_routing_property_owner(id)
+   };
+   return true;
+}
+static bool module_server_properties_writable(const char *id,void *unused) {
+   (void)unused;
+   return gtk_server_routing_property_can_write(id);
+}
+static void module_server_properties_changed(const char *id,void *unused) {
+   (void)unused;
+   gtk_server_routing_property_changed(id);
+}
+static bool module_local_properties(const char *id,void *unused,
+   rr_block_property_binding_t *out) {
+   (void)unused;
+   const rr_block_property_provider_t *provider=gtk_audio_routing_property_provider(id);
+   if(!provider) return false;
+   *out=(rr_block_property_binding_t){.provider=provider};
+   return true;
+}
+static bool module_server_properties_bound(const char *id,void *unused,
+   rr_block_property_binding_t *out) {
+   if(!module_server_properties(id,unused,out)) return false;
+   out->can_write=module_server_properties_writable;
+   out->changed=module_server_properties_changed;
+   return true;
+}
+static void module_property_providers_unregister(void) {
+   rr_block_property_unregister(server_properties_registration);
+   rr_block_property_unregister(local_properties_registration);
+   server_properties_registration=NULL;
+   local_properties_registration=NULL;
+}
+
 
 /* Defined in gtk.core.c: builds the UI and runs gtk_main() from run(). */
 extern const rr_frontend_ops_t gtk_frontend_ops;
@@ -87,6 +131,13 @@ bool rr_module_init(void) {
    if (!frontend_ops_register(&gtk_frontend_ops)) {
       return false;
    }
+   server_properties_registration=rr_block_property_register(module_server_properties_bound,NULL);
+   local_properties_registration=rr_block_property_register(module_local_properties,NULL);
+   if(!server_properties_registration || !local_properties_registration) {
+      module_property_providers_unregister();
+      frontend_ops_unregister();
+      return false;
+   }
    // gtk_init must see the real argc/argv: the host calls ops->init() right
    // after loading, so registration alone is safe here even if GTK is not
    // initialized yet.
@@ -100,6 +151,7 @@ void rr_module_frontend_stop(void) {
    if (!module_running) {
       return;
    }
+   module_property_providers_unregister();
    gtk_frontend_stop();
    rr_module_tokens_release();
    extern bool gtk_frontend_events_shutdown(void);
@@ -120,5 +172,6 @@ bool rr_module_can_unload(void) {
 
 void rr_module_shutdown(void) {
    rr_module_frontend_stop();
+   module_property_providers_unregister();
    frontend_ops_unregister();
 }
