@@ -3241,6 +3241,7 @@ static double routing_node_y(const rr_ag_view_node_t *node) {
 
 /* The live typed socket inventory determines block height. Use the same
  * renderer geometry for placement, selection, dragging and hit testing. */
+static const rr_gtk_graph_port_t *routing_utility_ports(char kind,unsigned slot,guint *count);
 static double routing_pcm_height(const rr_ag_view_node_t *node) {
    if (!node) return RR_GTK_GRAPH_COMPACT_H;
    guint count = 0;
@@ -3248,15 +3249,23 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
    rr_gtk_graph_node_t face = {
       .title = node->id, .ports = ports, .port_count = count
    };
-   /* Geometry must account for the utility's supplementary status area,
-    * rather than using a generic compact face for drag/hit testing. */
+   /* A block's bounds, sockets and painting must share the same live
+    * descriptor inventory. Otherwise extra control sockets spill outside
+    * the measured block or collide with status rows. */
    unsigned slot=0;
    char extra=0;
    rr_audio_utility_info_t info={0};
    if(sscanf(node->id,"proc.utility.%u%c",&slot,&extra)==1 &&
-      rr_audio_utility_get(slot,&info) && info.kind=='F') {
-      face.shape=RR_GTK_GRAPH_SHAPE_RECT;
-      face.notch_status=TRUE;
+      (rr_audio_utility_get(slot,&info) ||
+       (routing_saved_utility_kind(node->id) &&
+        (info.kind=routing_saved_utility_kind(node->id),TRUE)))) {
+      face.ports=routing_utility_ports(info.kind,slot,&count);
+      face.port_count=count;
+      face.shape=RR_GTK_GRAPH_SHAPE_UTILITY;
+      if(info.kind=='F') {
+         face.shape=RR_GTK_GRAPH_SHAPE_RECT;
+         face.notch_status=TRUE;
+      }
    }
    return rr_gtk_graph_node_height(&face);
 }
