@@ -1818,6 +1818,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             u->notch_input_stalled = false;
          }
          if (!u->notch_pcm_status_us || now - u->notch_pcm_status_us >= 10 * G_USEC_PER_SEC) {
+            const float db = u->info.control[0] ? control : u->info.reduction_db;
             double input_power = 0., output_power = 0.;
             for (size_t i = 0; i < n; ++i) {
                input_power += (double)in[offset+i] * in[offset+i];
