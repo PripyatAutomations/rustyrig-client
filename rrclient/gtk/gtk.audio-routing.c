@@ -8819,6 +8819,9 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    GtkWidget *desc=gtk_label_new(info);
    g_free(info);
    gtk_label_set_xalign(GTK_LABEL(desc),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(desc),TRUE);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(desc),PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_max_width_chars(GTK_LABEL(desc),54);
    gtk_box_pack_start(GTK_BOX(area),desc,FALSE,FALSE,0);
    GtkWidget *enabled=gtk_check_button_new_with_label("Export virtual sound device");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(enabled),rr_vrig_audio_enabled(slot));
@@ -8835,6 +8838,7 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    GtkWidget *tip=gtk_label_new("Changes rebuild only this virtual device. "
        "Existing CAT, GPS, PCM connections and PTT permissions are retained.");
    gtk_label_set_line_wrap(GTK_LABEL(tip),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(tip),54);
    gtk_label_set_xalign(GTK_LABEL(tip),0.);
    gtk_box_pack_start(GTK_BOX(area),tip,FALSE,FALSE,0);
    gtk_widget_show_all(dialog);
@@ -11142,11 +11146,15 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    g_free(markup);
    g_free(escaped);
    gtk_label_set_xalign(GTK_LABEL(heading), 0.);
+   gtk_label_set_line_wrap(GTK_LABEL(heading), TRUE);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(heading), PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_max_width_chars(GTK_LABEL(heading), 56);
    gtk_grid_attach(GTK_GRID(grid), heading, 0, row++, 2, 1);
    GtkWidget *identity = gtk_label_new(utility ? "Local DSP processor — typed properties and saved audio routing" :
                                        node ? "Graph node — properties without an editor are read-only" :
                                               "Block identity — use its specialized configuration dialog");
    gtk_label_set_line_wrap(GTK_LABEL(identity), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(identity), 56);
    gtk_label_set_xalign(GTK_LABEL(identity), 0.);
    gtk_grid_attach(GTK_GRID(grid), identity, 0, row++, 2, 1);
    if (node) {
@@ -12107,6 +12115,7 @@ static void routing_compact_properties(routing_compact_control_t *item) {
    GtkWidget *hint = gtk_label_new("Leave a property blank to inherit from the bound parameter. "
                                    "Gain pins currently support -60…+12 dB; LV2 port metadata will supply its own ranges.");
    gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(hint), 54);
    gtk_grid_attach(GTK_GRID(grid), hint, 0, 6, 2, 1);
    gtk_widget_show_all(dialog);
    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
@@ -15241,11 +15250,14 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'R' ? "Output sample rate:" : mixer ? "Mixer sample rate:" : "Processor PCM rate:"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), rate, 1, row++, 1, 1);
       gtk_widget_set_sensitive(rate, !existing);
-      gtk_grid_attach(GTK_GRID(grid),
-                      gtk_label_new(kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
-                                                : mixer ? "Connect and remove individual inputs on the canvas."
-                                                        : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC."),
-                      0, row++, 2, 1);
+      GtkWidget *rate_note = gtk_label_new(
+         kind == 'R' ? "One input, one conversion, output clock matches the downstream bus."
+         : mixer ? "Connect and remove individual inputs on the canvas."
+                 : "Native FX use their selected clock; incompatible inputs receive a prepared automatic SRC.");
+      gtk_label_set_line_wrap(GTK_LABEL(rate_note), TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(rate_note), 54);
+      gtk_label_set_xalign(GTK_LABEL(rate_note), 0.);
+      gtk_grid_attach(GTK_GRID(grid), rate_note, 0, row++, 2, 1);
    }
    if (!existing && kind != 'N' && !mixer) {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new(kind == 'W' ? "Audio A:" : "Audio source:"), 0, row, 1, 1);
