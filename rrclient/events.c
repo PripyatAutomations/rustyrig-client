@@ -1397,28 +1397,14 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
          } else {
             dict_add(message, "msg.type", "talk");
 
-            bool access_action = !strncmp(command, "access-request-", 15);
-
-            if (!strncmp(command, "group-", 6) || !strncmp(command, "privset-", 8) || !strncmp(command, "resource-", 9) || !strcmp(command, "rig-access") ||
-                !strcmp(command, "room-access") || !strcmp(command, "user-edit") || !strcmp(command, "room-remove") || !strcmp(command, "room-purge-one") || !strcmp(command, "room-purge-deleted") ||
-                !strcmp(command, "identity-list") || !strcmp(command, "peer-remove") ||
-                !strcmp(command, "peer-disconnect") || !strcmp(command, "peer-restore") ||
-                !strcmp(command, "identity-revoke-local") || !strcmp(command, "identity-user-revoke") ||
-                !strcmp(command, "room-browser-ban") || !strcmp(command, "room-browser-purge") || !strcmp(command, "room-browser-list") ||
-                !strcmp(command, "session-kick") || !strcmp(command, "session-kick-all") || !strcmp(command, "routing-get") ||
-                !strcmp(command, "routing-put") || !strcmp(command, "audio-routing-get") || !strcmp(command, "audio-routing-put") ||
-                !strcmp(command, "audio-routing-subscribe") || !strcmp(command, "audio-routing-unsubscribe") ||
-                !strcmp(command, "audio-routing-status") || !strcmp(command, "mesh-nodes-list") ||
-                !strcmp(command, "audio-devices-list") || !strcmp(command, "audio-devices-rescan") || !strcmp(command, "audio-card-configure") ||
-                 !strcmp(command, "gpio-list") || !strcmp(command, "gpio-status") || !strcmp(command, "gpio-configure") || !strcmp(command, "gpio-remove") || !strcmp(command, "gpio-set") || !strcmp(command, "gpio-connect") || !strcmp(command, "gpio-disconnect") || !strcmp(command, "gpio-move") ||
-                !strcmp(command, "server-manage") || !strcmp(command, "server-config-catalog-get") ||
-                !strcmp(command, "server-config-setting-put") || !strcmp(command, "server-config-user-put") ||
-                !strcmp(command, "server-config-user-add") ||
-                !strcmp(command, "rig-backend-stage") || !strcmp(command, "rig-backend-probe") || !strcmp(command, "rig-enabled-set") || !strcmp(command, "rig-delete") || !strcmp(command, "pipeline-inventory") || access_action) {
+            const bool access_action = !strncmp(command, "access-request-", 15);
+            /* This event is exclusively the GTK administration request API.
+             * Do not maintain a second list of admin action names here: newly
+             * added server actions otherwise become invalid talk.cmd values
+             * and the strict wire codec rejects them before transmission. */
+            dict_add(message, "talk.cmd", "admin");
+            if (*command && strcmp(command, "admin")) {
                dict_add(message, "talk.action", command);
-               dict_add(message, "talk.cmd", "admin");
-            } else {
-               dict_add(message, "talk.cmd", command);
             }
             dict_add(message, "talk.data", dict_get(request, "tail", ""));
             /* The connected profile identifies the transport, while a signed
