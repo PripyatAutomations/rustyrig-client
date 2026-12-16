@@ -1,6 +1,7 @@
 #include <rrclient/gtk.status-log.h>
 #include <rrclient/audio.ids.h>
 #include <rrclient/gtk/gtk.block-menu.h>
+#include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
 #include <rrclient/modem.serial.pins.h>
 // RustyRig GTK RX routing window. Licensed under the project's MIT/GPL terms.
@@ -2546,10 +2547,8 @@ static gboolean routing_place_finish_pending(void);
 static void routing_place_finish(gboolean cancel);
 static gboolean routing_marks_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
-   if (event->keyval == GDK_KEY_Escape && routing_place_finish_pending()) {
-      routing_place_finish(TRUE);
-      return TRUE;
-   }
+   if (routing_place_finish_pending() &&
+       rr_gtk_block_placement_key(&routing_place, event)) return TRUE;
    if (routing_keyboard_navigation(event)) return TRUE;
    if ((event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) ==
            (GDK_CONTROL_MASK | GDK_SHIFT_MASK) &&
@@ -2885,8 +2884,32 @@ static gboolean routing_auto_restore(gboolean redo) {
 static GHashTable *graph_pending_connected;
 static void routing_delete_id(const char *id);
 static char *routing_placing_id;
+static rr_gtk_block_placement_t routing_place;
+static void routing_place_preview(gpointer ignored, double x, double y) {
+   (void)ignored;
+   if (!routing_placing_id) return;
+   routing_position_t *pos = routing_position(routing_placing_id);
+   if (pos) {
+      pos->x = MAX(0., x - RR_GTK_GRAPH_NODE_W * .5);
+      pos->y = MAX(0., y - RR_GTK_GRAPH_NODE_H * .5);
+      pos->pinned = TRUE;
+   }
+}
+static void routing_place_complete(gpointer ignored, gboolean cancel) {
+   (void)ignored;
+   routing_place_finish(cancel);
+}
+static void routing_place_arm(const char *id) {
+   if (!id || !*id || !GTK_IS_WIDGET(graph_canvas)) return;
+   rr_gtk_block_placement_end(&routing_place, TRUE);
+   g_free(routing_placing_id);
+   routing_placing_id = g_strdup(id);
+   routing_graph_select(id, TRUE);
+   rr_gtk_block_placement_begin(&routing_place, graph_canvas, NULL,
+                                 routing_place_preview, routing_place_complete);
+}
 static gboolean routing_place_finish_pending(void) {
-   return routing_placing_id != NULL;
+   return rr_gtk_block_placement_active(&routing_place);
 }
 static void routing_place_finish(gboolean cancel) {
    if (!routing_placing_id) return;
@@ -12649,11 +12672,8 @@ static void routing_effect_refresh(void) {
          pos->y = MAX(0., routing_effect_place_y - 56.);
          pos->pinned = TRUE;
          routing_position_save(block->id, pos);
-         routing_graph_select(block->id, TRUE);
-         g_free(routing_placing_id);
-         routing_placing_id = g_strdup(block->id);
+         routing_place_arm(block->id);
          routing_effect_place_pending = FALSE;
-         gtk_widget_grab_focus(graph_canvas);
       }
 
       if (!block->standalone && !pos->pinned && !pos->x && !pos->y) {
@@ -14823,10 +14843,9 @@ static void routing_add_oscillator(GtkButton *button, gpointer unused) {
       }
       audio_request_oscillator(&req);
       if (req.action == 'A' && selected == 0) {
-         g_free(routing_placing_id);
-         routing_placing_id = g_strdup_printf("osc.%u", req.slot);
-         routing_graph_select(routing_placing_id, TRUE);
-         gtk_widget_grab_focus(graph_canvas);
+         char *id = g_strdup_printf("osc.%u", req.slot);
+         routing_place_arm(id);
+         g_free(id);
       }
       if (req.action == 'A') {
          const char *names[] = {"frequency", "level", "waveform"};
@@ -14909,10 +14928,7 @@ static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
          g_strlcpy(req.source, id, sizeof(req.source));
          audio_request_oscillator_control(&req);
          if (!old_id && req.action == 'S') {
-            g_free(routing_placing_id);
-            routing_placing_id = g_strdup(id);
-            routing_graph_select(id, TRUE);
-            gtk_widget_grab_focus(graph_canvas);
+            routing_place_arm(id);
          }
       }
    }
@@ -16551,13 +16567,7 @@ static void routing_end_block_gesture(gboolean deselect) {
 
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
-   if (routing_placing_id) {
-      if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
-         routing_place_finish(FALSE);
-      else if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_SECONDARY)
-         routing_place_finish(TRUE);
-      return TRUE;
-   }
+   if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
    /* Route keyboard shortcuts to the actual canvas after an ordinary
     * click, not only after engaging the annotation/mark tools. */
    if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
@@ -17017,17 +17027,10 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)widget;
    (void)unused;
-   if (routing_placing_id) {
+   if (rr_gtk_block_placement_active(&routing_place)) {
       double gx, gy;
-      if (graph_pointer(event->x, event->y, &gx, &gy)) {
-         routing_position_t *pos = routing_position(routing_placing_id);
-         if (pos) {
-            pos->x = MAX(0., gx - RR_GTK_GRAPH_NODE_W * .5);
-            pos->y = MAX(0., gy - RR_GTK_GRAPH_NODE_H * .5);
-            pos->pinned = TRUE;
-            graph_canvas_update_size();
-         }
-      }
+      if (graph_pointer(event->x, event->y, &gx, &gy))
+         rr_gtk_block_placement_motion(&routing_place, gx, gy);
       return TRUE;
    }
    /* A missed button release (e.g. during a modal GTK grab) must never
