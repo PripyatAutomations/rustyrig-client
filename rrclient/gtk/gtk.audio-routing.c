@@ -2010,11 +2010,12 @@ static void routing_history_refresh(void) {
          undo || (routing_marks && routing_marks->undo->len > 0));
    if (GTK_IS_WIDGET(routing_history_redo_button))
       gtk_widget_set_sensitive(routing_history_redo_button,
-         redo || (routing_marks && routing_marks->redo->len > 0));
+         redo || (routing_auto_after && !routing_auto_redone) || (routing_marks && routing_marks->redo->len > 0));
 }
 static gboolean routing_history_step(gboolean redo) {
    rrui_schematic_viewer_t *schematic=routing_active_schematic();
    if (schematic) return rrui_schematic_viewer_history_step(schematic,!redo);
+   if (routing_auto_restore(redo)) return TRUE;
    if (routing_logic_history_step(redo)) return TRUE;
    if (routing_marks && rr_marks_history(routing_marks, redo)) {
       routing_marks_save();
@@ -2833,6 +2834,46 @@ typedef struct {
 } routing_position_t;
 static GHashTable *graph_positions;
 static GHashTable *graph_patch_positions, *graph_rack_positions;
+static routing_position_t *routing_position(const char *id);
+static void routing_position_save(const char *id, const routing_position_t *pos);
+/* AUTO is a layout operation, not a logic-graph edit. Keep a separate
+ * reversible pair of GTK position snapshots, including pinned state. */
+typedef struct { char *id; routing_position_t value; } routing_layout_undo_entry_t;
+static GPtrArray *routing_auto_before, *routing_auto_after;
+static gboolean routing_auto_redone;
+static void routing_layout_undo_entry_free(gpointer data) {
+   routing_layout_undo_entry_t *entry = data;
+   g_free(entry->id);
+   g_free(entry);
+}
+static GPtrArray *routing_auto_snapshot(void) {
+   GPtrArray *out = g_ptr_array_new_with_free_func(routing_layout_undo_entry_free);
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      routing_position_t *pos = routing_position(node->id);
+      if (!pos) continue;
+      routing_layout_undo_entry_t *entry = g_new0(routing_layout_undo_entry_t, 1);
+      entry->id = g_strdup(node->id);
+      entry->value = *pos;
+      g_ptr_array_add(out, entry);
+   }
+   return out;
+}
+static gboolean routing_auto_restore(gboolean redo) {
+   GPtrArray *items = redo ? routing_auto_after : routing_auto_before;
+   if (!items || routing_auto_redone == redo) return FALSE;
+   for (guint i = 0; i < items->len; i++) {
+      const routing_layout_undo_entry_t *entry = g_ptr_array_index(items, i);
+      routing_position_t *pos = routing_position(entry->id);
+      if (!pos) continue;
+      *pos = entry->value;
+      routing_position_save(entry->id, pos);
+   }
+   routing_auto_redone = redo;
+   graph_canvas_update_size();
+   return TRUE;
+}
+
 /* A newly created block may arrive in one graph event and gain its automatic
  * wire in the next. Keep its placement pending until the neighbor exists. */
 static GHashTable *graph_pending_connected;
@@ -18915,6 +18956,10 @@ static void routing_auto_layout_clicked(GtkButton *button, gpointer unused) {
    const gint answer = gtk_dialog_run(GTK_DIALOG(confirm));
    gtk_widget_destroy(confirm);
    if (answer != GTK_RESPONSE_ACCEPT) return;
+   g_clear_pointer(&routing_auto_before, g_ptr_array_unref);
+   g_clear_pointer(&routing_auto_after, g_ptr_array_unref);
+   routing_auto_before = routing_auto_snapshot();
+   routing_auto_redone = TRUE;
    /* Clear user pins and re-center every active and transient block using the current clock-domain topology. Does not alter audio routing. */
    graph_node_drag = -1;
    memset(graph_group_member, 0, sizeof(graph_group_member));
@@ -18922,6 +18967,8 @@ static void routing_auto_layout_clicked(GtkButton *button, gpointer unused) {
    graph_pan_x = graph_pan_y = 0.;
    graph_wheel_zoom = 1.;
    routing_layout_auto(TRUE);
+   routing_auto_after = routing_auto_snapshot();
+   routing_history_refresh();
    graph_canvas_update_size();
 }
 
