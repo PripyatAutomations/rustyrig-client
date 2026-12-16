@@ -30,7 +30,7 @@ def threshold(rules, subsystem):
             matches.append((len(pattern), level))
     return max(matches)[1]
 
-for subsystem in ("profiling.audio", "profiling.gtk", "profile.media.rtp", "profile"):
+for subsystem in ("profiling.audio", "profiling.gtk", "profile.media.rtp", "profile.bridge", "profile"):
     assert threshold(normal, subsystem) == "warn"
 assert threshold(normal, "audio.engine") == "info"
 
@@ -45,5 +45,12 @@ assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in core
 assert 'dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);' in core
 assert 'ignore_db_config ? NULL :' in core
 assert 'file_log_level_value' in core
+
+# PCM ingress counters are diagnostics; healthy activity must never
+# escape Normal as INFO, while loss remains an operational warning.
+bridge = (root / "rrclient/local.bridge.c").read_text()
+assert 'pcm_fault ? LOG_WARN : LOG_DEBUG' in bridge
+assert 'pcm_fault ? "local.bridge.audio" : "profile.bridge"' in bridge
+assert '"%s [%s] PCM ingress:' in bridge
 
 print("PASS: one Normal profile, saved startup override, explicit file/DB recovery")
