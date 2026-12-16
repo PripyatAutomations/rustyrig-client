@@ -11276,14 +11276,12 @@ static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx
    }
    return TRUE;
 }
-static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
-   (void)unused;
-   const char *id=g_object_get_data(G_OBJECT(item),"graph-property-id");
+gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
    rr_block_property_binding_t binding={0};
-   if(!rr_block_property_resolve(id,&binding)) return;
+   if(!rr_block_property_resolve(id,&binding)) return FALSE;
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
-   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Server Block Properties",
       GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -11304,11 +11302,12 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    if(!ok || !ctx.rows->len) {
       if(ctx.rows) g_ptr_array_free(ctx.rows,TRUE);
       gtk_widget_destroy(dialog);
-      return;
+      return FALSE;
    }
    if(binding.can_write && !binding.can_write(id,binding.userdata))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);
    gtk_widget_show_all(dialog);
+   gboolean accepted=FALSE;
    while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK) {
       dict *changes=dict_new();
       rr_control_result_t result=RR_CONTROL_INVALID;
@@ -11317,6 +11316,7 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
       dict_free(changes);
       if(result==RR_CONTROL_OK) {
          if(binding.changed) binding.changed(id,binding.userdata);
+         accepted=TRUE;
          break;
       }
       GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,
@@ -11327,6 +11327,11 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    }
    g_ptr_array_free(ctx.rows,TRUE);
    gtk_widget_destroy(dialog);
+   return accepted;
+}
+static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   gtk_block_properties_dialog(g_object_get_data(G_OBJECT(item),"graph-property-id"),audio_canvas);
 }
 static void audio_graph_properties_append(GtkWidget *menu,const char *id) {
    rr_block_property_binding_t binding={0};

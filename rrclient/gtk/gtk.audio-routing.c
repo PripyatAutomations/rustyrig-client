@@ -50,6 +50,7 @@
 #include <rrclient/hotkeys.h>
 #include "gtk.hotkey.h"
 #include "gtk.audio-routing.h"
+#include "gtk.server-routing.h"
 #include "gtk.profile.h"
 #include "gtk.soundboard.h"
 #include "gtk.file-editor.h"
@@ -7868,153 +7869,15 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
 /* The same descriptor schema drives Add Modem and Modem Properties.
  * Property changes are sent as one core transaction, not separate STOP
  * and START requests that could race a running graph. */
-static void routing_modem_property_engine_changed(GtkComboBox *engine, gpointer unused) {
-   (void)unused;
-   GtkWidget *mode = g_object_get_data(G_OBJECT(engine), "modem-prop-mode");
-   GtkWidget *value = g_object_get_data(G_OBJECT(engine), "modem-prop-value");
-   GtkWidget *choices = g_object_get_data(G_OBJECT(engine), "modem-prop-choices");
-   GtkWidget *mode_label = g_object_get_data(G_OBJECT(engine), "modem-prop-mode-label");
-   GtkWidget *value_label = g_object_get_data(G_OBJECT(engine), "modem-prop-value-label");
-   GtkWidget *dialog = g_object_get_data(G_OBJECT(engine), "modem-prop-dialog");
-   unsigned slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(engine), "modem-prop-slot"));
-   const char *name = gtk_combo_box_get_active_id(engine);
-   const rr_modem_ui_descriptor_t *descriptor = rr_modem_ui_find(name);
-   if (!mode || !value || !choices || !descriptor || !slot || slot > RR_LOCAL_MODEM_MAX) {
-      if (GTK_IS_DIALOG(dialog))
-         gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, FALSE);
-      return;
-   }
-   gboolean same = !strcmp(name, routing_modem_engine[slot]);
-   gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(mode));
-   gchar **modes = g_strsplit(descriptor->modes, "|", -1);
-   for (guint i = 0; modes[i]; ++i)
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(mode), modes[i], modes[i]);
-   g_strfreev(modes);
-   const char *initial = same && routing_modem_mode[slot][0] ?
-                         routing_modem_mode[slot] : rr_modem_ui_default_mode(descriptor);
-   if (!*initial || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(mode), initial))
-      gtk_combo_box_set_active(GTK_COMBO_BOX(mode), 0);
-   const gboolean numeric = rr_modem_ui_has_parameter(descriptor);
-   const gboolean discrete = rr_modem_ui_has_value_choices(descriptor);
-   const unsigned number = same ? routing_modem_parameter[slot] : descriptor->default_value;
-   gtk_spin_button_set_range(GTK_SPIN_BUTTON(value), descriptor->min_value, descriptor->max_value);
-   gtk_spin_button_set_value(GTK_SPIN_BUTTON(value), number);
-   gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(choices));
-   if (discrete) {
-      gchar **options = g_strsplit(descriptor->value_choices, "|", -1);
-      for (guint i = 0; options[i]; ++i)
-         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choices), options[i], options[i]);
-      g_strfreev(options);
-      gchar *selected = g_strdup_printf("%u", number);
-      if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(choices), selected))
-         gtk_combo_box_set_active(GTK_COMBO_BOX(choices), 0);
-      g_free(selected);
-   }
-   gtk_label_set_text(GTK_LABEL(mode_label), descriptor->mode_label);
-   gtk_label_set_text(GTK_LABEL(value_label), descriptor->value_label);
-   const gboolean show_mode = strcmp(descriptor->modes, "auto") != 0;
-   gtk_widget_set_visible(mode_label, show_mode);
-   gtk_widget_set_visible(mode, show_mode);
-   gtk_widget_set_visible(value_label, numeric);
-   gtk_widget_set_visible(value, numeric && !discrete);
-   gtk_widget_set_visible(choices, numeric && discrete);
-   /* Never silently throw away an existing capture wire when changing
-    * between 16 kHz and native 48 kHz decoder types. */
-   const char *source = routing_modem_source_id[slot];
-   gboolean compatible = !source[0] ||
-      rr_modem_pcm_rate_compatible(name, audio_modem_capture_source_rate(source));
-   gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT,
-       routing_modem_running[slot] && !routing_modem_busy_tx[slot] &&
-       rr_local_modem_worker_available(name) && compatible);
-}
-
+/* All existing modem parameters are resolved by its registered provider.
+ * Add Modem retains its separate creation wizard; edits use the common UI. */
 static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
-   unsigned slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "modem-slot"));
-   if (slot < 1 || slot > RR_LOCAL_MODEM_MAX) return;
-   GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dlg = gtk_dialog_new_with_buttons("Modem Properties",
-      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
-      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_Apply and Restart", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *grid = gtk_grid_new();
-   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
-   gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
-   gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
-                      grid, FALSE, FALSE, 0);
-   GtkWidget *engine = gtk_combo_box_text_new();
-   GtkWidget *mode = gtk_combo_box_text_new();
-   GtkWidget *value = gtk_spin_button_new_with_range(0, 5000, 1);
-   GtkWidget *choices = gtk_combo_box_text_new();
-   GtkWidget *field = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-   gtk_box_pack_start(GTK_BOX(field), value, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(field), choices, FALSE, FALSE, 0);
-   GtkWidget *labels[3] = {
-      gtk_label_new("Decoder"), gtk_label_new("Mode"), gtk_label_new("Parameter")
-   };
-   GtkWidget *fields[3] = {engine, mode, field};
-   for (unsigned i = 0; i < 3; ++i) {
-      gtk_widget_set_halign(labels[i], GTK_ALIGN_END);
-      gtk_grid_attach(GTK_GRID(grid), labels[i], 0, (gint)i, 1, 1);
-      gtk_grid_attach(GTK_GRID(grid), fields[i], 1, (gint)i, 1, 1);
-   }
-   for (size_t i = 0; i < rr_local_modem_registry_count(); ++i) {
-      rr_local_modem_worker_t worker;
-      if (!rr_local_modem_registry_at(i, &worker)) continue;
-      const rr_modem_ui_descriptor_t *descriptor = rr_modem_ui_find(worker.engine);
-      if (!descriptor) continue;
-      gchar *display = g_strdup_printf("%s%s", descriptor->display_name,
-                                       worker.available ? "" : " [not installed]");
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(engine), worker.engine, display);
-      g_free(display);
-   }
-   gchar *description = g_strdup_printf("Slot %u — input: %s. Graph wiring is retained. "
-      "Changing decoder type disables TX until explicitly re-enabled.",
-      slot, routing_modem_source_id[slot][0] ? routing_modem_source_id[slot] : "disconnected");
-   GtkWidget *note = gtk_label_new(description);
-   g_free(description);
-   gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
-   gtk_label_set_xalign(GTK_LABEL(note), 0);
-   gtk_grid_attach(GTK_GRID(grid), note, 0, 3, 2, 1);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-mode", mode);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-value", value);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-choices", choices);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-mode-label", labels[1]);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-value-label", labels[2]);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-dialog", dlg);
-   g_object_set_data(G_OBJECT(engine), "modem-prop-slot", GUINT_TO_POINTER(slot));
-   g_signal_connect(engine, "changed", G_CALLBACK(routing_modem_property_engine_changed), NULL);
-   gtk_combo_box_set_active_id(GTK_COMBO_BOX(engine), routing_modem_engine[slot]);
-   gtk_widget_show_all(dlg);
-   routing_modem_property_engine_changed(GTK_COMBO_BOX(engine), NULL);
-   if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
-      const char *chosen = gtk_combo_box_get_active_id(GTK_COMBO_BOX(engine));
-      const rr_modem_ui_descriptor_t *descriptor = rr_modem_ui_find(chosen);
-      const char *selected_mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
-      if (descriptor && selected_mode) {
-         rr_local_modem_request_t request = {
-            .action = RR_LOCAL_MODEM_RECONFIGURE, .slot = slot
-         };
-         const char *opt = !strcmp(descriptor->modes, "auto") ?
-                           rr_modem_ui_default_mode(descriptor) : selected_mode;
-         g_strlcpy(request.engine, chosen, sizeof(request.engine));
-         g_strlcpy(request.option, opt, sizeof(request.option));
-         if (rr_modem_ui_has_parameter(descriptor)) {
-            const char *selected = rr_modem_ui_has_value_choices(descriptor) ?
-               gtk_combo_box_get_active_id(GTK_COMBO_BOX(choices)) : NULL;
-            request.value = selected ? (unsigned)g_ascii_strtoull(selected, NULL, 10) :
-               (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value));
-         }
-         rr_control_result_t result=rr_local_modem_configure(slot,request.engine,request.option,request.value);
-         if(result!=RR_CONTROL_OK && result!=RR_CONTROL_PENDING) {
-            GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dlg),GTK_DIALOG_MODAL,GTK_MESSAGE_ERROR,
-               GTK_BUTTONS_CLOSE,"Modem configuration rejected (status %d)",(int)result);
-            gtk_dialog_run(GTK_DIALOG(error));gtk_widget_destroy(error);
-         }
-      }
-   }
-   gtk_widget_destroy(dlg);
+   unsigned slot=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"modem-slot"));
+   if(slot<1 || slot>RR_LOCAL_MODEM_MAX) return;
+   gchar *id=g_strdup_printf("local.modem.%u",slot);
+   if(id) gtk_block_properties_dialog(id,graph_canvas);
+   g_free(id);
 }
 
 static void routing_modem_send_text(GtkMenuItem *item, gpointer unused) {
@@ -12460,42 +12323,9 @@ const rr_block_property_provider_t *gtk_audio_routing_property_provider(const ch
    return switch_find(id)?&switch_provider:NULL;
 }
 static void routing_compact_properties(routing_compact_control_t *item) {
-   if (!strcmp(item->kind,"toggle")) {
-      GtkWidget *owner=gtk_widget_get_toplevel(graph_canvas);
-      GtkWidget *dialog=gtk_dialog_new_with_buttons("Boolean Switch Properties",GTK_IS_WINDOW(owner)?GTK_WINDOW(owner):NULL,
-         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,"_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_APPLY,NULL);
-      GtkWidget *grid=gtk_grid_new();
-      gtk_container_set_border_width(GTK_CONTAINER(grid),12);
-      gtk_grid_set_row_spacing(GTK_GRID(grid),8);gtk_grid_set_column_spacing(GTK_GRID(grid),12);
-      gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),grid,TRUE,TRUE,0);
-      GArray *rows=g_array_new(FALSE,TRUE,sizeof(routing_property_row_t));
-      g_array_set_clear_func(rows,routing_property_row_clear);
-      routing_property_inventory_t inv={.provider=&switch_provider,.id=item->uuid,.rows=rows};
-      switch_provider.foreach(NULL,item->uuid,routing_property_collect,&inv);
-      guint row=0;routing_property_render_rows(rows,grid,&row);
-      gtk_widget_show_all(dialog);
-      while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_APPLY) {
-         bool valid=true;
-         for(guint i=0;i<rows->len;i++) {
-            routing_property_row_t *e=&g_array_index(rows,routing_property_row_t,i);
-            dict_value_t v;
-            if(e->input && !routing_property_parse(e,&v)) {valid=false;gtk_widget_grab_focus(e->input);break;}
-            if(e->input && !strcmp(e->descriptor.name,"label") &&
-               (strlen(v.s)>=sizeof(item->label)||strpbrk(v.s,"\r\n"))) {valid=false;gtk_widget_grab_focus(e->input);break;}
-         }
-         if(!valid) {
-            GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,GTK_MESSAGE_ERROR,GTK_BUTTONS_CLOSE,"Invalid property value");
-            gtk_dialog_run(GTK_DIALOG(error));gtk_widget_destroy(error);continue;
-         }
-         for(guint i=0;i<rows->len;i++) {
-            routing_property_row_t *e=&g_array_index(rows,routing_property_row_t,i);
-            dict_value_t v;
-            if(e->input && routing_property_parse(e,&v) && !routing_property_equal(e->descriptor.type,&v,&e->snapshot.value))
-               rr_block_property_set(&switch_provider,NULL,item->uuid,e->descriptor.name,e->descriptor.type,&v,NULL,NULL);
-         }
-         break;
-      }
-      g_array_unref(rows);gtk_widget_destroy(dialog);return;
+   if(!strcmp(item->kind,"toggle")) {
+      gtk_block_properties_dialog(item->uuid,graph_canvas);
+      return;
    }
    GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
    GtkWidget *dialog =
