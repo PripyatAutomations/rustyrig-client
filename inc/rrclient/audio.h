@@ -8,6 +8,7 @@
 #if !defined(__rrclient_audio_h)
 #define __rrclient_audio_h
 #include <librustyaxe/core.h>
+#include <librustyrig/block.registry.h>
 #include <stddef.h>
 #include <rrclient/audio.engine.h>
 #include <stdarg.h>
@@ -94,6 +95,7 @@ typedef struct {
    char target[64];   /* C/U sink: local.mix.rx.lq, local.mix.rx.hq, local.mix.tx.lq, proc.lv2.N.in.L/R, modemN.rx */
 } rr_audio_osc_request_t;
 void audio_request_oscillator(const rr_audio_osc_request_t *request);
+extern const rr_block_property_provider_t rr_audio_oscillator_property_provider;
 /* Numeric control sources are core-owned and may override an oscillator
  * property while connected; saved defaults remain unchanged. */
 #define RRCLIENT_AUDIO_OSC_CONTROL_REQUEST "client.audio.osc.control.request"
