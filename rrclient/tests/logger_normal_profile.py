@@ -52,5 +52,8 @@ bridge = (root / "rrclient/local.bridge.c").read_text()
 assert 'pcm_fault ? LOG_WARN : LOG_DEBUG' in bridge
 assert 'pcm_fault ? "local.bridge.audio" : "profile.bridge"' in bridge
 assert '"%s [%s] PCM ingress:' in bridge
+notch = (root / "rrclient/audio.blocks.c").read_text()
+assert 'pcm_fault ? "audio.autonotch" : "profile.autonotch"' in notch
+assert threshold(normal, "profile.autonotch") == "warn"
 
 print("PASS: one Normal profile, saved startup override, explicit file/DB recovery")
