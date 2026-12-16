@@ -8006,9 +8006,12 @@ static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
             request.value = selected ? (unsigned)g_ascii_strtoull(selected, NULL, 10) :
                (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(value));
          }
-         if (rr_modem_ui_mode_supported(descriptor, opt) &&
-             rr_modem_ui_value_allowed(descriptor, request.value))
-            rr_local_modem_request(&request);
+         rr_control_result_t result=rr_local_modem_configure(slot,request.engine,request.option,request.value);
+         if(result!=RR_CONTROL_OK && result!=RR_CONTROL_PENDING) {
+            GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dlg),GTK_DIALOG_MODAL,GTK_MESSAGE_ERROR,
+               GTK_BUTTONS_CLOSE,"Modem configuration rejected (status %d)",(int)result);
+            gtk_dialog_run(GTK_DIALOG(error));gtk_widget_destroy(error);
+         }
       }
    }
    gtk_widget_destroy(dlg);
