@@ -16,15 +16,23 @@ gboolean rr_gtk_confirm_operation(GtkWindow *parent, const rrui_confirm_spec_t *
    g_free(escaped);
    g_free(markup);
    gtk_label_set_xalign(GTK_LABEL(heading), 0.);
+   gtk_label_set_line_wrap(GTK_LABEL(heading), TRUE);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(heading), PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_max_width_chars(GTK_LABEL(heading), 54);
    gtk_box_pack_start(GTK_BOX(area), heading, FALSE, FALSE, 6);
    GtkWidget *impact = gtk_label_new(spec->impact);
    gtk_label_set_line_wrap(GTK_LABEL(impact), TRUE);
    gtk_label_set_xalign(GTK_LABEL(impact), 0.);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(impact), PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_max_width_chars(GTK_LABEL(impact), 54);
    gtk_box_pack_start(GTK_BOX(area), impact, FALSE, FALSE, 4);
    char *meta = g_strdup_printf("Target: %s\nRequired role: %s", spec->target, spec->required_role);
    GtkWidget *details = gtk_label_new(meta);
    g_free(meta);
    gtk_label_set_xalign(GTK_LABEL(details), 0.);
+   gtk_label_set_line_wrap(GTK_LABEL(details), TRUE);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(details), PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_max_width_chars(GTK_LABEL(details), 54);
    gtk_box_pack_start(GTK_BOX(area), details, FALSE, FALSE, 4);
    GtkWidget *entry = NULL;
    if (spec->confirmation) {
@@ -32,9 +40,13 @@ gboolean rr_gtk_confirm_operation(GtkWindow *parent, const rrui_confirm_spec_t *
       GtkWidget *label = gtk_label_new(challenge);
       g_free(challenge);
       gtk_label_set_xalign(GTK_LABEL(label), 0.);
+      gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(label), 54);
       gtk_box_pack_start(GTK_BOX(area), label, FALSE, FALSE, 4);
       entry = gtk_entry_new();
       gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+      gtk_entry_set_width_chars(GTK_ENTRY(entry), 30);
+      gtk_entry_set_max_width_chars(GTK_ENTRY(entry), 54);
       gtk_box_pack_start(GTK_BOX(area), entry, FALSE, FALSE, 4);
    }
    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
