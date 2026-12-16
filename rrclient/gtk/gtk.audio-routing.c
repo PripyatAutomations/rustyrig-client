@@ -10,6 +10,9 @@
 #include <gio/gio.h>
 #include <math.h>
 #include <stdio.h>
+#include <errno.h>
+#include <limits.h>
+#include <float.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/roomvoice.h>
 #include <rrclient/modem.capabilities.h>
@@ -11237,6 +11240,93 @@ static bool routing_property_collect(const rr_property_descriptor_t *d,void *use
    g_array_append_val(c->rows,row);
    return true;
 }
+/* Never round integer properties through GtkSpinButton's double storage.
+ * Entries preserve the exact native representation, with checked parsing. */
+static char *routing_property_format(val_type_t type,const dict_value_t *v) {
+   switch(type) {
+      case VAL_BOOL: return g_strdup(v->i?"Yes":"No");
+      case VAL_STR: return g_strdup(v->s?v->s:"");
+      case VAL_CHAR: return g_strdup_printf("%d",(int)v->c);
+      case VAL_INT: return g_strdup_printf("%d",v->i);
+      case VAL_UINT: return g_strdup_printf("%u",v->ui);
+      case VAL_LONG: return g_strdup_printf("%ld",v->l);
+      case VAL_ULONG: return g_strdup_printf("%lu",v->ul);
+      case VAL_LLONG: return g_strdup_printf("%lld",v->ll);
+      case VAL_ULLONG: return g_strdup_printf("%llu",v->ull);
+      case VAL_FLOAT: case VAL_DOUBLE: {
+         char buf[G_ASCII_DTOSTR_BUF_SIZE];
+         return g_strdup(g_ascii_dtostr(buf,sizeof(buf),type==VAL_FLOAT?v->f:v->d));
+      }
+      default: return g_strdup("Unsupported property type");
+   }
+}
+static bool routing_property_integer(val_type_t type,const char *text,dict_value_t *out) {
+   if(!text || !*text || g_ascii_isspace(*text)) return false;
+   char *end=NULL;
+   errno=0;
+   if(type==VAL_UINT || type==VAL_ULONG || type==VAL_ULLONG) {
+      if(*text=='-') return false;
+      guint64 v=g_ascii_strtoull(text,&end,10);
+      if(errno || end==text || *end) return false;
+      switch(type) {
+         case VAL_UINT: if(v>UINT_MAX) return false; out->ui=(unsigned)v;break;
+         case VAL_ULONG: if(v>ULONG_MAX) return false; out->ul=(unsigned long)v;break;
+         case VAL_ULLONG: out->ull=v;break;
+         default: return false;
+      }
+   } else {
+      gint64 v=g_ascii_strtoll(text,&end,10);
+      if(errno || end==text || *end) return false;
+      switch(type) {
+         case VAL_CHAR: if(v<CHAR_MIN || v>CHAR_MAX) return false;out->c=(char)v;break;
+         case VAL_INT: if(v<INT_MIN || v>INT_MAX) return false;out->i=(int)v;break;
+         case VAL_LONG: if(v<LONG_MIN || v>LONG_MAX) return false;out->l=(long)v;break;
+         case VAL_LLONG: out->ll=v;break;
+         default: return false;
+      }
+   }
+   return true;
+}
+static bool routing_property_parse(routing_property_row_t *entry,dict_value_t *value) {
+   const rr_property_descriptor_t *p=&entry->descriptor;
+   GtkWidget *w=entry->input;
+   if(!w) return false;
+   *value=(dict_value_t){0};
+   if(p->type==VAL_BOOL) value->i=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w))!=FALSE;
+   else if(p->type==VAL_STR) {
+      value->s=GTK_IS_COMBO_BOX(w)?gtk_combo_box_get_active_id(GTK_COMBO_BOX(w)):gtk_entry_get_text(GTK_ENTRY(w));
+      if(!value->s) return false;
+   } else if(p->type==VAL_DOUBLE || p->type==VAL_FLOAT) {
+      double v;
+      if(GTK_IS_SPIN_BUTTON(w)) {
+         gtk_spin_button_update(GTK_SPIN_BUTTON(w));
+         v=gtk_spin_button_get_value(GTK_SPIN_BUTTON(w));
+      } else {
+         const char *text=gtk_entry_get_text(GTK_ENTRY(w));
+         char *end=NULL;errno=0;
+         v=g_ascii_strtod(text,&end);
+         if(errno || end==text || *end) return false;
+      }
+      if(!isfinite(v) || (p->type==VAL_FLOAT && fabs(v)>FLT_MAX)) return false;
+      if(p->type==VAL_FLOAT) value->f=(float)v;else value->d=v;
+   } else if(!routing_property_integer(p->type,gtk_entry_get_text(GTK_ENTRY(w)),value)) return false;
+   return rr_block_property_validate(p,p->type,value)==RR_CONTROL_OK;
+}
+static bool routing_property_equal(val_type_t type,const dict_value_t *a,const dict_value_t *b) {
+   switch(type) {
+      case VAL_BOOL: case VAL_INT: return a->i==b->i;
+      case VAL_UINT: return a->ui==b->ui;
+      case VAL_LONG: return a->l==b->l;
+      case VAL_ULONG: return a->ul==b->ul;
+      case VAL_LLONG: return a->ll==b->ll;
+      case VAL_ULLONG: return a->ull==b->ull;
+      case VAL_CHAR: return a->c==b->c;
+      case VAL_FLOAT: return a->f==b->f;
+      case VAL_DOUBLE: return a->d==b->d;
+      case VAL_STR: return !g_strcmp0(a->s,b->s);
+      default: return false;
+   }
+}
 static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "routing-property-id");
@@ -11339,19 +11429,34 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
             widget=gtk_check_button_new();
             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),snap->value.i!=0);
             entry->input=widget;
+         } else if(available && p->writable && p->type==VAL_STR && p->enum_values) {
+            widget=gtk_combo_box_text_new();
+            g_auto(GStrv) choices=g_strsplit(p->enum_values," ",-1);
+            for(guint j=0;choices[j];j++) if(*choices[j])
+               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),choices[j],choices[j]);
+            if(snap->value.s && !gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s)) {
+               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),snap->value.s,snap->value.s);
+               gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s);
+            }
+            entry->input=widget;
          } else if(available && p->writable && p->type==VAL_DOUBLE && p->has_min && p->has_max) {
             double step=p->has_step && p->step.d>0.?p->step.d:1.;
             widget=gtk_spin_button_new_with_range(p->minimum.d,p->maximum.d,step);
+            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),step<1.?MIN(15,(guint)ceil(-log10(step))+1):0);
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),snap->value.d);
-            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),step<1.?2:0);
+            entry->input=widget;
+         } else if(available && p->writable && (p->type==VAL_STR || p->type==VAL_CHAR ||
+                   p->type==VAL_INT || p->type==VAL_UINT || p->type==VAL_LONG || p->type==VAL_ULONG ||
+                   p->type==VAL_LLONG || p->type==VAL_ULLONG || p->type==VAL_FLOAT || p->type==VAL_DOUBLE)) {
+            widget=gtk_entry_new();
+            g_autofree char *value=routing_property_format(p->type,&snap->value);
+            gtk_entry_set_text(GTK_ENTRY(widget),value);
             entry->input=widget;
          } else {
-            char value[64]="Unavailable";
-            if(available && p->type==VAL_BOOL) g_strlcpy(value,snap->value.i?"Yes":"No",sizeof(value));
-            else if(available && p->type==VAL_DOUBLE) g_snprintf(value,sizeof(value),"%.2f",snap->value.d);
-            else if(available) g_strlcpy(value,"Unsupported editor",sizeof(value));
+            g_autofree char *value=available?routing_property_format(p->type,&snap->value):g_strdup("Unavailable");
             widget=gtk_label_new(value);
             gtk_label_set_xalign(GTK_LABEL(widget),0.);
+            gtk_label_set_selectable(GTK_LABEL(widget),TRUE);
          }
          gtk_grid_attach(GTK_GRID(grid),widget,1,row++,1,1);
       }
@@ -11391,13 +11496,8 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
          const rr_property_descriptor_t *p=&entry->descriptor;
          if(!entry->input || !p->writable) continue;
          dict_value_t value={0};
-         if(p->type==VAL_BOOL) {
-            value.i=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(entry->input))!=FALSE;
-            if(value.i==entry->snapshot.value.i) continue;
-         } else if(p->type==VAL_DOUBLE) {
-            value.d=gtk_spin_button_get_value(GTK_SPIN_BUTTON(entry->input));
-            if(fabs(value.d-entry->snapshot.value.d)<=1e-6) continue;
-         } else continue;
+         if(!routing_property_parse(entry,&value)) continue;
+         if(routing_property_equal(p->type,&value,&entry->snapshot.value)) continue;
          rr_block_property_set(provider,NULL,id,p->name,p->type,&value,NULL,NULL);
       }
       routing_queue();
