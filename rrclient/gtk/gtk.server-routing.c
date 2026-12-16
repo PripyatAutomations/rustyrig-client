@@ -6095,9 +6095,11 @@ static void audio_delete_rig(guint index) {
    char title[160], warning[512], confirmation[128];
    g_snprintf(title, sizeof(title), "Delete rig %s?", rig->alias);
    g_snprintf(warning, sizeof(warning),
-      "Permanently remove rig %s, its backend, VFOs, modem blocks, "
-      "RX/TX routes, room bindings and media channels. Shared sound devices "
-      "and unrelated rig blocks will be preserved. This cannot be undone.",
+      "Permanently remove rig %s and its:\n"
+      "backend, VFOs, modem blocks, RX/TX routes,\n"
+      "room bindings and media channels.\n\n"
+      "Shared sound devices and unrelated rigs will be preserved.\n"
+      "This cannot be undone.",
       rig->alias);
    g_snprintf(confirmation, sizeof(confirmation), "DELETE %s", rig->alias);
    rrui_confirm_spec_t prompt = {
