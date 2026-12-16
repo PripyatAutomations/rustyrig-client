@@ -72,6 +72,7 @@ const int num_configs = sizeof(configs) / sizeof(configs[0]);
 const char *default_css = DEFAULT_CSS;
 
 defconfig_t defcfg[] = {
+   {"net.ipv6.disable", "false", "Disable outbound IPv6 address selection; use IPv4-only DNS and connection attempts (listeners unchanged)", DEFCONFIG_BOOL, NULL},
    {"db.vacuum.interval", "3h", "Automatic client.db VACUUM interval (d/h/m/s; bare minutes; 0 disables time trigger)", DEFCONFIG_STRING, NULL},
    {"db.vacuum.restarts", "3", "Client launches since last successful VACUUM (0 disables restart trigger)", DEFCONFIG_UINT, NULL},
    {"debug.db.show-sql", "false", "Developer diagnostic: log SQLite statements with all string literals masked as ********; bound parameters never shown (sensitive, default off)", DEFCONFIG_BOOL, NULL},
