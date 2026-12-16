@@ -2048,9 +2048,6 @@ static bool gtk_script_panel_opacity(const char *id, int percent) {
    return rr_floating_panel_opacity_named(id, percent) != FALSE;
 }
 
-static bool gtk_script_switch_property(const char *id,const char *property,const char *value,char **out) {
-   return gtk_audio_routing_switch_property(id,property,value,out)!=FALSE;
-}
 static bool gtk_script_annotation_get(const char *uuid, char **text, char **font, double *x, double *y, double *wrap, bool *underline) {
    return gtk_audio_routing_annotation_get(uuid, text, font, x, y, wrap, underline) != FALSE;
 }
@@ -2076,7 +2073,7 @@ const rr_frontend_ops_t gtk_frontend_ops = {
    .panel_move = gtk_script_panel_move,
    .panel_zoom = gtk_script_panel_zoom,
    .panel_opacity = gtk_script_panel_opacity,
-   .switch_property = gtk_script_switch_property,
+   .block_property_provider = gtk_audio_routing_property_provider,
    .annotation_list = gtk_audio_routing_annotation_list,
    .annotation_get = gtk_script_annotation_get,
    .annotation_create = gtk_audio_routing_annotation_create,
