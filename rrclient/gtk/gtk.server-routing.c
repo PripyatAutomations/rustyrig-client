@@ -11257,7 +11257,7 @@ static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *
          if(p->has_max) high=p->maximum.f;
          if(p->has_step) step=p->step.f;
       }
-      if(!isfinite(low)||!isfinite(high)||low>=high) {
+      if(!p->has_min || !p->has_max || !isfinite(low) || !isfinite(high) || low>=high) {
          widget=gtk_entry_new();
          gchar value[G_ASCII_DTOSTR_BUF_SIZE];
          g_ascii_dtostr(value,sizeof(value),current);
