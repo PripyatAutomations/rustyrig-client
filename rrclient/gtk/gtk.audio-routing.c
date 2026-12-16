@@ -8304,7 +8304,7 @@ static gboolean routing_listener_dialog(unsigned slot) {
       return FALSE;
    }
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dialog = gtk_dialog_new_with_buttons("Active Ears — Stereo Listener", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Active Ears — Monitor Mixer", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
                                                    GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Close", GTK_RESPONSE_CLOSE, NULL);
    GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    routing_listener_form_t *form = g_new0(routing_listener_form_t, 1);
@@ -10514,6 +10514,35 @@ static void routing_delete_id(const char *id) {
    routing_graph_clear_selection();
    graph_canvas_update_size();
 }
+/* Shared delete confirmation preference: unset means confirm. The UI
+ * checkbox is intentionally the inverse of ui.routing.confirm-deletes. */
+static gboolean routing_confirm_deletes_enabled(void) {
+   char *setting=rrclient_database_setting_get("ui.routing.confirm-deletes");
+   gboolean enabled=!setting || g_ascii_strcasecmp(setting,"false") != 0;
+   g_free(setting);
+   return enabled;
+}
+static gboolean routing_confirm_delete(GtkWidget *parent,const char *title,
+                                       const char *description,const char *button) {
+   if(!routing_confirm_deletes_enabled()) return TRUE;
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",title);
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),"%s",description);
+   GtkWidget *skip=gtk_check_button_new_with_label("Don't show this again");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(skip),FALSE);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
+                      skip,FALSE,FALSE,6);
+   gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
+                          button,GTK_RESPONSE_ACCEPT,NULL);
+   gtk_widget_show_all(dialog);
+   const gboolean confirmed=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   if(confirmed && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(skip)))
+      rrclient_database_setting_set("ui.routing.confirm-deletes","false");
+   gtk_widget_destroy(dialog);
+   return confirmed;
+}
 static void routing_context_delete(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *target = g_object_get_data(G_OBJECT(item), "routing-delete-id");
@@ -10534,12 +10563,11 @@ static void routing_context_delete(GtkMenuItem *item, gpointer unused) {
    }
    char *id = g_strdup(target);
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                              GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "Delete routing block %s?", id);
-   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "This removes the block and its connections. This cannot be undone.");
-   gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Delete", GTK_RESPONSE_ACCEPT, NULL);
-   gboolean confirmed = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
-   gtk_widget_destroy(dialog);
+   char *title=g_strdup_printf("Delete routing block %s?",id);
+   gboolean confirmed=routing_confirm_delete(top,title,
+      "This removes the block and its connections. Use the recycle bin to recover deleted blocks.",
+      "_Delete");
+   g_free(title);
    if (!confirmed || (graph_selection && g_hash_table_size(graph_selection) > 1)) {
       g_free(id);
       return;
@@ -15241,7 +15269,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                       : kind == 'M' ? "Mono Mixer"
                       : kind == 'T' ? "Stereo Mixer"
                       : kind == 'R' ? "Explicit Resampler"
-                      : kind == 'E' ? "Stereo Listener"
+                      : kind == 'E' ? "Monitor Mixer"
                       : kind == 'P' ? "Multi-input Selector"
                                     : "A/B In";
    gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P';
@@ -15843,7 +15871,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
    routing_add_subitem(mixers, "Mono Mixer…", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer…", "utility:T");
-   routing_add_subitem(audio_routing, "Stereo Listener (L/R)…", "utility:E");
+   routing_add_subitem(mixers, "Monitor Mixer (Active RX)…", "utility:E");
    routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)…", "utility:P");
    routing_add_subitem(resamplers, "Resampler…", "utility:R");
    routing_add_subitem(audio_routing, "Switch, Input A/B…", "utility:W");
@@ -19138,13 +19166,9 @@ static void routing_clear_graph_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                              GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "Clear user-created routing blocks?");
-   gtk_message_dialog_format_secondary_text(
-      GTK_MESSAGE_DIALOG(dialog), "Removes user-created blocks and their connections. Core hardware, built-in audio pipelines and annotations are retained.");
-   gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Clear", GTK_RESPONSE_ACCEPT, NULL);
-   gboolean confirmed = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
-   gtk_widget_destroy(dialog);
+   gboolean confirmed=routing_confirm_delete(top,"Clear user-created routing blocks?",
+      "Removes user-created blocks and their connections. Core hardware, built-in audio pipelines and annotations are retained.",
+      "_Clear");
    if (!confirmed) {
       return;
    }
