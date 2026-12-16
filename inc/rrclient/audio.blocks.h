@@ -158,8 +158,10 @@ typedef struct {
    double value, minimum, maximum, step;
    bool writable, boolean;
 } rr_audio_utility_property_t;
-#define RR_AUDIO_UTILITY_PROPERTY_MAX 64
+/* Count query: out=NULL, capacity=0. Otherwise returns descriptors written.
+ * Allocating variant returns a complete snapshot, owned by caller (g_free). */
 size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *out, size_t capacity);
+rr_audio_utility_property_t *rr_audio_utility_properties_alloc(unsigned slot, size_t *count);
 /* Validate against the same descriptors used by inspectors; success means queued. */
 bool rr_audio_utility_property_set(unsigned slot, const char *name, double value);
 void rr_audio_utility_request(const rr_audio_utility_request_t *request);
