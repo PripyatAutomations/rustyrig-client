@@ -8819,6 +8819,18 @@ static void audio_auto_layout(GtkButton *button, gpointer unused) {
    if (!audio_loaded || !audio_editable || !audio_document) {
       return;
    }
+   GtkWidget *confirm = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL,
+       GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+       "Rearrange all blocks on this page?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+       "AUTO changes the current layout. The existing positions will be saved in Undo history before arranging.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel", GTK_RESPONSE_CANCEL,
+                          "_Rearrange", GTK_RESPONSE_ACCEPT, NULL);
+   const gint answer = gtk_dialog_run(GTK_DIALOG(confirm));
+   gtk_widget_destroy(confirm);
+   if (answer != GTK_RESPONSE_ACCEPT) return;
+   /* Capture the exact staged layout before AUTO mutates any positions. */
+   audio_history_capture();
    server_audio_view_t view;
    server_audio_view_build(&view);
    rr_gtk_graph_auto_layout(view.nodes, view.count, view.edges, view.edge_count, 125., 96.);
@@ -8884,6 +8896,7 @@ static void audio_auto_layout(GtkButton *button, gpointer unused) {
    }
    server_audio_view_clear(&view);
    audio_dirty = TRUE;
+   audio_history_capture();
    audio_size_canvas();
    if (audio_status) {
       audio_status_set( "Connected blocks arranged left-to-right with wire clearance. "
