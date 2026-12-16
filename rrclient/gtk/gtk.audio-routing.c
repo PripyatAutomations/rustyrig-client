@@ -11083,325 +11083,44 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
    }
    g_list_free(children);
 }
-/* Common graph Properties inspector. Stable IDs and read-only source
- * measurements are never edited as strings. DSP properties come from
- * the core schema and are applied through validated, persistent requests. */
-/* Property inspector rows use the same descriptor and value snapshot as
- * RustyScript. Dynamic inventory, independent of processor implementation. */
-typedef struct {
-   rr_property_descriptor_t descriptor;
-   rr_property_snapshot_t snapshot;
-   GtkWidget *input;
-   char *owned_string;
-   char *edit_string;
-} routing_property_row_t;
-typedef struct {
-   const rr_block_property_provider_t *provider;
-   void *owner;
-   const char *id;
-   GArray *rows;
-} routing_property_inventory_t;
-static void routing_property_row_clear(gpointer data) {
-   routing_property_row_t *row=data;
-   g_free(row->owned_string);g_free(row->edit_string);
-}
-static bool routing_property_collect(const rr_property_descriptor_t *d,void *user) {
-   routing_property_inventory_t *c=user;
-   routing_property_row_t row={.descriptor=*d};
-   if(d->readable) c->provider->read(c->owner,c->id,d->name,&row.snapshot);
-   if(row.snapshot.value_type==VAL_STR && row.snapshot.known) {
-      row.owned_string=g_strdup(row.snapshot.value.s);
-      row.snapshot.value.s=row.owned_string;
-   }
-   g_array_append_val(c->rows,row);
-   return true;
-}
-/* Never round integer properties through GtkSpinButton's double storage.
- * Entries preserve the exact native representation, with checked parsing. */
-static char *routing_property_format(val_type_t type,const dict_value_t *v) {
-   switch(type) {
-      case VAL_BOOL: return g_strdup(v->i?"Yes":"No");
-      case VAL_STR: return g_strdup(v->s?v->s:"");
-      case VAL_CHAR: return g_strdup_printf("%d",(int)v->c);
-      case VAL_INT: return g_strdup_printf("%d",v->i);
-      case VAL_UINT: return g_strdup_printf("%u",v->ui);
-      case VAL_LONG: return g_strdup_printf("%ld",v->l);
-      case VAL_ULONG: return g_strdup_printf("%lu",v->ul);
-      case VAL_LLONG: return g_strdup_printf("%lld",v->ll);
-      case VAL_ULLONG: return g_strdup_printf("%llu",v->ull);
-      case VAL_FLOAT: case VAL_DOUBLE: {
-         char buf[G_ASCII_DTOSTR_BUF_SIZE];
-         return g_strdup(g_ascii_dtostr(buf,sizeof(buf),type==VAL_FLOAT?v->f:v->d));
-      }
-      default: return g_strdup("Unsupported property type");
-   }
-}
-static bool routing_property_integer(val_type_t type,const char *text,dict_value_t *out) {
-   if(!text || !*text || g_ascii_isspace(*text)) return false;
-   char *end=NULL;
-   errno=0;
-   if(type==VAL_UINT || type==VAL_ULONG || type==VAL_ULLONG) {
-      if(*text=='-') return false;
-      guint64 v=g_ascii_strtoull(text,&end,10);
-      if(errno || end==text || *end) return false;
-      switch(type) {
-         case VAL_UINT: if(v>UINT_MAX) return false; out->ui=(unsigned)v;break;
-         case VAL_ULONG: if(v>ULONG_MAX) return false; out->ul=(unsigned long)v;break;
-         case VAL_ULLONG: out->ull=v;break;
-         default: return false;
-      }
-   } else {
-      gint64 v=g_ascii_strtoll(text,&end,10);
-      if(errno || end==text || *end) return false;
-      switch(type) {
-         case VAL_CHAR: if(v<CHAR_MIN || v>CHAR_MAX) return false;out->c=(char)v;break;
-         case VAL_INT: if(v<INT_MIN || v>INT_MAX) return false;out->i=(int)v;break;
-         case VAL_LONG: if(v<LONG_MIN || v>LONG_MAX) return false;out->l=(long)v;break;
-         case VAL_LLONG: out->ll=v;break;
-         default: return false;
-      }
-   }
-   return true;
-}
-static bool routing_property_parse(routing_property_row_t *entry,dict_value_t *value) {
-   const rr_property_descriptor_t *p=&entry->descriptor;
-   GtkWidget *w=entry->input;
-   if(!w) return false;
-   *value=(dict_value_t){0};
-   if(p->type==VAL_BOOL) value->i=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w))!=FALSE;
-   else if(p->type==VAL_STR) {
-      if(GTK_IS_COLOR_CHOOSER(w)) {
-         GdkRGBA rgba;
-         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(w),&rgba);
-         g_free(entry->edit_string);
-         entry->edit_string=gdk_rgba_to_string(&rgba);
-         value->s=entry->edit_string;
-      } else value->s=GTK_IS_COMBO_BOX(w)?gtk_combo_box_get_active_id(GTK_COMBO_BOX(w)):gtk_entry_get_text(GTK_ENTRY(w));
-      if(!value->s) return false;
-   } else if(p->type==VAL_DOUBLE || p->type==VAL_FLOAT) {
-      double v;
-      if(GTK_IS_SPIN_BUTTON(w)) {
-         gtk_spin_button_update(GTK_SPIN_BUTTON(w));
-         v=gtk_spin_button_get_value(GTK_SPIN_BUTTON(w));
-      } else {
-         const char *text=gtk_entry_get_text(GTK_ENTRY(w));
-         char *end=NULL;errno=0;
-         v=g_ascii_strtod(text,&end);
-         if(errno || end==text || *end) return false;
-      }
-      if(!isfinite(v) || (p->type==VAL_FLOAT && fabs(v)>FLT_MAX)) return false;
-      if(p->type==VAL_FLOAT) value->f=(float)v;else value->d=v;
-   } else if(!routing_property_integer(p->type,gtk_entry_get_text(GTK_ENTRY(w)),value)) return false;
-   return rr_block_property_validate(p,p->type,value)==RR_CONTROL_OK;
-}
-static bool routing_property_equal(val_type_t type,const dict_value_t *a,const dict_value_t *b) {
-   switch(type) {
-      case VAL_BOOL: case VAL_INT: return a->i==b->i;
-      case VAL_UINT: return a->ui==b->ui;
-      case VAL_LONG: return a->l==b->l;
-      case VAL_ULONG: return a->ul==b->ul;
-      case VAL_LLONG: return a->ll==b->ll;
-      case VAL_ULLONG: return a->ull==b->ull;
-      case VAL_CHAR: return a->c==b->c;
-      case VAL_FLOAT: return a->f==b->f;
-      case VAL_DOUBLE: return a->d==b->d;
-      case VAL_STR: return !g_strcmp0(a->s,b->s);
-      default: return false;
-   }
-}
-static void routing_property_render_rows(GArray *rows,GtkWidget *grid,guint *row) {
-   for (guint i=0;i<rows->len;i++) {
-         routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
-         const rr_property_descriptor_t *p=&entry->descriptor;
-         const rr_property_snapshot_t *snap=&entry->snapshot;
-         const gboolean available=snap->known && snap->available && snap->value_type==p->type;
-         const char *unit=p->unit?p->unit:"";
-         char *label_text=*unit?g_strdup_printf("%s (%s)",p->label?p->label:p->name,unit):g_strdup(p->label?p->label:p->name);
-         GtkWidget *label=gtk_label_new(label_text);
-         g_free(label_text);
-         gtk_label_set_xalign(GTK_LABEL(label),0.);
-         if(p->description) gtk_widget_set_tooltip_text(label,p->description);
-         gtk_grid_attach(GTK_GRID(grid),label,0,*row,1,1);
-         GtkWidget *widget=NULL;
-         if(available && p->writable && p->type==VAL_BOOL) {
-            widget=gtk_check_button_new();
-            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),snap->value.i!=0);
-            entry->input=widget;
-         } else if(available && p->writable && p->type==VAL_STR && !g_strcmp0(p->editor,"color")) {
-            GdkRGBA rgba;
-            widget=gtk_color_button_new();
-            if(snap->value.s && gdk_rgba_parse(&rgba,snap->value.s))
-               gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(widget),&rgba);
-            gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(widget),TRUE);
-            entry->input=widget;
-         } else if(available && p->writable && p->type==VAL_STR && p->enum_values) {
-            widget=gtk_combo_box_text_new();
-            g_auto(GStrv) choices=g_strsplit(p->enum_values," ",-1);
-            for(guint j=0;choices[j];j++) if(*choices[j])
-               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),choices[j],choices[j]);
-            if(snap->value.s && !gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s)) {
-               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),snap->value.s,snap->value.s);
-               gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s);
-            }
-            entry->input=widget;
-         } else if(available && p->writable && p->type==VAL_DOUBLE && p->has_min && p->has_max) {
-            double step=p->has_step && p->step.d>0.?p->step.d:1.;
-            widget=gtk_spin_button_new_with_range(p->minimum.d,p->maximum.d,step);
-            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),step<1.?MIN(15,(guint)ceil(-log10(step))+1):0);
-            gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),snap->value.d);
-            entry->input=widget;
-         } else if(available && p->writable && (p->type==VAL_STR || p->type==VAL_CHAR ||
-                   p->type==VAL_INT || p->type==VAL_UINT || p->type==VAL_LONG || p->type==VAL_ULONG ||
-                   p->type==VAL_LLONG || p->type==VAL_ULLONG || p->type==VAL_FLOAT || p->type==VAL_DOUBLE)) {
-            widget=gtk_entry_new();
-            g_autofree char *value=routing_property_format(p->type,&snap->value);
-            gtk_entry_set_text(GTK_ENTRY(widget),value);
-            entry->input=widget;
-         } else {
-            g_autofree char *value=available?routing_property_format(p->type,&snap->value):g_strdup("Unavailable");
-            widget=gtk_label_new(value);
-            gtk_label_set_xalign(GTK_LABEL(widget),0.);
-            gtk_label_set_selectable(GTK_LABEL(widget),TRUE);
-         }
-         gtk_grid_attach(GTK_GRID(grid),widget,1,(*row)++,1,1);
-      }
-}
-static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
+/* Property editors are supplied by the shared provider registry.
+ * Canvas tape labels are view metadata, not DSP/device parameters. */
+static void routing_context_properties(GtkMenuItem *item,gpointer unused) {
    (void)unused;
-   const char *id = g_object_get_data(G_OBJECT(item), "routing-property-id");
-   if (!id || !*id) return;
-   const rr_ag_view_node_t *node = NULL;
-   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
-      if (!strcmp(graph_snapshot->nodes[i].id, id)) {
-         node = &graph_snapshot->nodes[i];
-         break;
-      }
-   }
-   guint slot = 0;
-   char extra = 0;
-   rr_audio_utility_info_t info = {0};
-   const gboolean utility = sscanf(id, "proc.utility.%u%c", &slot, &extra) == 1 &&
-                            rr_audio_utility_get(slot, &info);
-   const rr_block_property_provider_t *provider=utility?&rr_audio_utility_property_provider:
-      g_str_has_prefix(id,"osc.")?&rr_audio_oscillator_property_provider:NULL;
-   GArray *rows=g_array_new(FALSE,TRUE,sizeof(routing_property_row_t));
-   g_array_set_clear_func(rows,routing_property_row_clear);
-   routing_property_inventory_t inventory={.provider=provider,.id=id,.rows=rows};
-   if(provider && !provider->foreach(NULL,id,routing_property_collect,&inventory))
-      g_array_set_size(rows,0);
-   GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   GtkWidget *dialog = gtk_dialog_new_with_buttons("Block Properties",
-       GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
-       GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-       "_Cancel", GTK_RESPONSE_CANCEL, "_Apply", GTK_RESPONSE_APPLY, NULL);
-   if (utility) gtk_dialog_add_button(GTK_DIALOG(dialog), "Audio & Wiring…", GTK_RESPONSE_HELP);
-   GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-   GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(scroller, 450, 390);
-   gtk_box_pack_start(GTK_BOX(body), scroller, TRUE, TRUE, 0);
-   GtkWidget *grid = gtk_grid_new();
-   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
-   gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
-   gtk_grid_set_row_spacing(GTK_GRID(grid), 7);
-   gtk_container_add(GTK_CONTAINER(scroller), grid);
-   guint row = 0;
-   GtkWidget *heading = gtk_label_new(NULL);
-   char *escaped = g_markup_escape_text(id, -1);
-   char *markup = g_strdup_printf("<b>%s</b>", escaped);
-   gtk_label_set_markup(GTK_LABEL(heading), markup);
-   g_free(markup);
-   g_free(escaped);
-   gtk_label_set_xalign(GTK_LABEL(heading), 0.);
-   gtk_label_set_line_wrap(GTK_LABEL(heading), TRUE);
-   gtk_label_set_line_wrap_mode(GTK_LABEL(heading), PANGO_WRAP_WORD_CHAR);
-   gtk_label_set_max_width_chars(GTK_LABEL(heading), 56);
-   gtk_grid_attach(GTK_GRID(grid), heading, 0, row++, 2, 1);
-   GtkWidget *identity = gtk_label_new(utility ? "Local DSP processor — typed properties and saved audio routing" :
-                                       node ? "Graph node — properties without an editor are read-only" :
-                                              "Block identity — use its specialized configuration dialog");
-   gtk_label_set_line_wrap(GTK_LABEL(identity), TRUE);
-   gtk_label_set_max_width_chars(GTK_LABEL(identity), 56);
-   gtk_label_set_xalign(GTK_LABEL(identity), 0.);
-   gtk_grid_attach(GTK_GRID(grid), identity, 0, row++, 2, 1);
-   if (node) {
-      char details[128];
-      g_snprintf(details, sizeof(details), "PCM: %u Hz, %u channel(s) · %s",
-          node->rate_hz, node->channels,
-          node->health == RR_AG_FAILED ? "Unavailable" : node->health == RR_AG_HEALTHY ? "Healthy" : "Inactive");
-      GtkWidget *status = gtk_label_new(details);
-      gtk_label_set_xalign(GTK_LABEL(status), 0.);
-      gtk_grid_attach(GTK_GRID(grid), status, 0, row++, 2, 1);
-   }
-   /* Shared label-maker tape is editable for AF Waterfall and all other
-    * local graph blocks, including inactive endpoints. */
-   char *label_key = g_strdup_printf("audio.graph.block-label.%s", id);
-   char *label_saved = rrclient_database_setting_get(label_key);
-   GtkWidget *custom_label_caption = gtk_label_new("Block label");
-   gtk_label_set_xalign(GTK_LABEL(custom_label_caption), 0.);
-   GtkWidget *custom_label = gtk_entry_new();
-   gtk_entry_set_max_length(GTK_ENTRY(custom_label), RRS_PATCH_TRUNK_LABEL_MAX - 1);
-   gtk_entry_set_text(GTK_ENTRY(custom_label), label_saved ? label_saved : "");
-   gtk_widget_set_tooltip_text(custom_label,
-       "Label-maker tape shown below block sockets; does not rename its pins or script ID.");
-   gtk_grid_attach(GTK_GRID(grid), custom_label_caption, 0, row, 1, 1);
-   gtk_grid_attach(GTK_GRID(grid), custom_label, 1, row++, 1, 1);
-   g_free(label_saved);
-   if (provider) {
-      GtkWidget *section = gtk_label_new(NULL);
-      gtk_label_set_markup(GTK_LABEL(section),
-          info.kind == 'F' ? "<b>AutoNotch settings</b>" : "<b>Properties</b>");
-      gtk_label_set_xalign(GTK_LABEL(section), 0.);
-      gtk_grid_attach(GTK_GRID(grid), section, 0, row++, 2, 1);
-      routing_property_render_rows(rows,grid,&row);
-      if (utility) {
-      char desc[200];
-      g_snprintf(desc, sizeof(desc), "Audio IN: %s\nControl: %s\nOutput route: %c",
-          info.source_a[0] ? info.source_a : "(unwired)",
-          info.control[0] ? info.control : "(stored property)", info.route);
-      GtkWidget *wires = gtk_label_new(desc);
-      gtk_label_set_xalign(GTK_LABEL(wires), 0.);
-      gtk_label_set_line_wrap(GTK_LABEL(wires), TRUE);
-      gtk_grid_attach(GTK_GRID(grid), wires, 0, row++, 2, 1);
-      if (info.kind == 'F') {
-         GtkWidget *hint = gtk_label_new(
-            "Up to six simultaneous 350–3000 Hz notches (4 CW + 2 carriers by default).\n"
-            "independent detection, decay and maximum active-track settings.\n"
-            "Remembered pitches reacquire quickly; 0 dB bypasses filtering.");
-         gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
-         gtk_label_set_xalign(GTK_LABEL(hint), 0.);
-         gtk_grid_attach(GTK_GRID(grid), hint, 0, row++, 2, 1);
-      }
-   }
-   }
-   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY), TRUE);
+   const char *id=g_object_get_data(G_OBJECT(item),"routing-property-id");
+   if(id && *id) gtk_block_properties_dialog(id,graph_canvas);
+}
+static void routing_context_block_label(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"routing-property-id");
+   if(!id || !*id) return;
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Label",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *body=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *entry=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(entry),RRS_PATCH_TRUNK_LABEL_MAX-1);
+   char *key=g_strdup_printf("audio.graph.block-label.%s",id);
+   char *saved=rrclient_database_setting_get(key);
+   gtk_entry_set_text(GTK_ENTRY(entry),saved?saved:"");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(entry),"Optional visible label");
+   gtk_widget_set_tooltip_text(entry,
+      "Visual tape label only; block and pin IDs remain stable.");
+   gtk_container_set_border_width(GTK_CONTAINER(body),12);
+   gtk_box_pack_start(GTK_BOX(body),entry,TRUE,TRUE,0);
    gtk_widget_show_all(dialog);
-   const gint response = gtk_dialog_run(GTK_DIALOG(dialog));
-   if (response == GTK_RESPONSE_APPLY) {
-      const char *new_label = gtk_entry_get_text(GTK_ENTRY(custom_label));
-      if (new_label && strlen(new_label) < RRS_PATCH_TRUNK_LABEL_MAX &&
-          !strchr(new_label, '\n') && !strchr(new_label, '\r')) {
-         rrclient_database_setting_set(label_key, new_label);
+   if(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT) {
+      const char *value=gtk_entry_get_text(GTK_ENTRY(entry));
+      if(strlen(value)<RRS_PATCH_TRUNK_LABEL_MAX && !strpbrk(value,"\r\n")) {
+         rrclient_database_setting_set(key,value);
          graph_canvas_update_size();
       }
    }
-   g_free(label_key);
-   if (response == GTK_RESPONSE_APPLY && provider) {
-      for(guint i=0;i<rows->len;i++) {
-         routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
-         const rr_property_descriptor_t *p=&entry->descriptor;
-         if(!entry->input || !p->writable) continue;
-         dict_value_t value={0};
-         if(!routing_property_parse(entry,&value)) continue;
-         if(routing_property_equal(p->type,&value,&entry->snapshot.value)) continue;
-         rr_block_property_set(provider,NULL,id,p->name,p->type,&value,NULL,NULL);
-      }
-      routing_queue();
-   }
-   g_array_unref(rows);
    gtk_widget_destroy(dialog);
-   if (response == GTK_RESPONSE_HELP && utility)
-      routing_utility_dialog(info.kind, slot);
+   g_free(saved);
+   g_free(key);
 }
 /* Shared RustyUI geometry applies equally to patchbay and rackbay.
  * Position maps are view-specific; no DSP graph mutation is involved. */
@@ -11468,8 +11187,14 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
    if (target && *target) {
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(target), g_free);
+      rr_block_property_binding_t binding={0};
+      gtk_widget_set_sensitive(properties,rr_block_property_resolve(target,&binding));
       g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
+      GtkWidget *label=gtk_menu_item_new_with_label("Block Label…");
+      g_object_set_data_full(G_OBJECT(label),"routing-property-id",g_strdup(target),g_free);
+      g_signal_connect(label,"activate",G_CALLBACK(routing_context_block_label),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    }
    routing_context_add_view_actions(menu);
