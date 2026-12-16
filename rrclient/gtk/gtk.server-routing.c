@@ -5645,10 +5645,13 @@ static void audio_add_virtual_sound_menu(GtkMenuItem *item, gpointer user) {
    (void)user;
    if (!audio_loaded || !audio_editable || !audio_document)
       return;
+   rr_audio_route_document_t *before = g_memdup2(audio_document, sizeof(*audio_document));
+   const gboolean was_dirty = audio_dirty;
    unsigned slot = 0, index = 0;
    if (!rr_audio_route_document_add_virtual_sound(audio_document, "rrserver", &slot, &index)) {
       if (audio_status)
          audio_status_set( "Could not allocate a virtual sound device. Check graph capacity and unique slot names.");
+      g_free(before);
       return;
    }
    audio_new_card_place(index);
@@ -5664,10 +5667,8 @@ static void audio_add_virtual_sound_menu(GtkMenuItem *item, gpointer user) {
       audio_status_set( note);
       g_free(note);
    }
-   double *reveal = g_new(double, 2);
-   reveal[0] = audio_document->captures[index].x;
-   reveal[1] = audio_document->captures[index].y;
-   g_idle_add(audio_reveal_staged_card, reveal);
+   audio_place_begin(node, before, was_dirty);
+   g_free(before);
 }
 static void audio_add_devices_menu(GtkMenuItem *item, gpointer user) {
    (void)item;
@@ -5716,6 +5717,8 @@ static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
    if (!audio_document || !audio_editable) {
       return;
    }
+   rr_audio_route_document_t *before = g_memdup2(audio_document, sizeof(*audio_document));
+   const gboolean was_dirty = audio_dirty;
    unsigned index = 0;
    double x = audio_add_x, y = audio_add_y;
    if (!audio_add_at_cursor && audio_scroller) {
@@ -5730,13 +5733,13 @@ static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
       if (audio_status) {
          audio_status_set( "Unable to create trunk pair.");
       }
+      g_free(before);
       return;
    }
    audio_dirty = TRUE;
    audio_size_canvas();
-   if (audio_status) {
-      audio_status_set( "Trunk A/B created on this page; Send to Page moves either end.");
-   }
+   audio_place_begin(audio_trunk_base() + index * 2u, before, was_dirty);
+   g_free(before);
 }
 static gboolean audio_tone_properties(rr_audio_route_tone_t *tone) {
    GtkWidget *top = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
