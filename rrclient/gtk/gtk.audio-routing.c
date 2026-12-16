@@ -9716,6 +9716,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
 typedef struct routing_compact_control {
    char id[64], uuid[40];
    char label[32], kind[16], unit[16];
+   char switch_style[16];
    char choices[1024];   /* Numeric display labels or enum string options. */
    char enum_value[256]; /* Literal backend value for string enum controls. */
    char effect_worker[64], effect_element[96], effect_property[96];
@@ -9755,7 +9756,7 @@ static void routing_compact_apply_hints(routing_compact_control_t *control) {
       control->step = 1.;
       g_strlcpy(control->unit, "", sizeof(control->unit));
       if (!control->has_label)
-         g_strlcpy(control->label, "A/B", sizeof(control->label));
+         g_strlcpy(control->label, "Boolean Switch", sizeof(control->label));
       return;
    }
    /* Explicit overrides are retained; absent values use metadata supplied by the active binding. Mixer gain ports currently publish dB/-60/+12/1. Future LV2
@@ -9932,6 +9933,63 @@ static void routing_compact_selector_changed(GtkComboBox *combo, gpointer data) 
    gtk_range_set_value(GTK_RANGE(control->value), value);
 }
 
+static const char *switch_styles[] = {"toggle", "rocker", "button", "lever", "checkbox", "led"};
+static const char *switch_style_labels[] = {"Toggle switch", "Rocker switch", "Push button", "Lever switch", "Checkbox", "LED button"};
+static void switch_round_rect(cairo_t *cr, double x, double y, double w, double h, double r) {
+   cairo_new_sub_path(cr);
+   cairo_arc(cr, x+w-r,y+r,r,-G_PI/2,0);
+   cairo_arc(cr, x+w-r,y+h-r,r,0,G_PI/2);
+   cairo_arc(cr, x+r,y+h-r,r,G_PI/2,G_PI);
+   cairo_arc(cr, x+r,y+r,r,G_PI,3*G_PI/2);
+   cairo_close_path(cr);
+}
+static void switch_text(cairo_t *cr, const char *text, double x, double y, double size) {
+   cairo_text_extents_t ext;
+   cairo_set_source_rgb(cr,.94,.95,.96);
+   cairo_set_font_size(cr,size);
+   cairo_text_extents(cr,text,&ext);
+   cairo_move_to(cr,x-ext.width/2-ext.x_bearing,y);
+   cairo_show_text(cr,text);
+}
+static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
+   routing_compact_control_t *c = user;
+   gboolean on = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget));
+   const char *style = c->switch_style;
+   cairo_save(cr);
+   cairo_scale(cr,gtk_widget_get_allocated_width(widget)/100.,gtk_widget_get_allocated_height(widget)/62.);
+   cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);
+   cairo_set_source_rgb(cr,on?.20:.27,on?.55:.30,on?.34:.33);
+   if (!strcmp(style,"rocker") || !strcmp(style,"button")) {
+      switch_round_rect(cr,18,8,64,32,4);
+      cairo_fill_preserve(cr); cairo_set_source_rgb(cr,.60,.64,.67); cairo_stroke(cr);
+      if (!strcmp(style,"rocker")) {
+         cairo_set_source_rgba(cr,1,1,1,.25);
+         cairo_rectangle(cr,21,on?11:32,58,5); cairo_fill(cr);
+         switch_text(cr,"O",34,29,12); switch_text(cr,"I",66,29,12);
+      } else switch_text(cr,on?"ON":"OFF",50,29,12);
+   } else if (!strcmp(style,"lever")) {
+      cairo_set_source_rgb(cr,.09,.11,.12); cairo_arc(cr,50,27,16,0,2*G_PI); cairo_fill_preserve(cr);
+      cairo_set_source_rgb(cr,.50,.54,.58); cairo_stroke(cr);
+      cairo_set_source_rgb(cr,.75,.78,.81); cairo_set_line_width(cr,7); cairo_set_line_cap(cr,CAIRO_LINE_CAP_ROUND);
+      cairo_move_to(cr,50,27); cairo_line_to(cr,on?63:37,9); cairo_stroke(cr);
+   } else if (!strcmp(style,"checkbox")) {
+      cairo_rectangle(cr,12,13,23,23); cairo_fill_preserve(cr);
+      cairo_set_source_rgb(cr,.75,.78,.81); cairo_stroke(cr);
+      if(on) { cairo_set_line_width(cr,3); cairo_move_to(cr,16,24); cairo_line_to(cr,22,30); cairo_line_to(cr,31,18); cairo_stroke(cr); }
+      switch_text(cr,"Enable",66,28,11);
+   } else if (!strcmp(style,"led")) {
+      cairo_arc(cr,50,24,18,0,2*G_PI); cairo_fill_preserve(cr);
+      cairo_set_source_rgb(cr,.60,.64,.67); cairo_stroke(cr);
+      cairo_set_source_rgb(cr,on?.23:.24,on?.78:.30,on?.42:.27); cairo_arc(cr,50,24,13,0,2*G_PI); cairo_fill(cr);
+      cairo_set_source_rgba(cr,1,1,1,on?.30:.06); cairo_arc(cr,46,20,5,0,2*G_PI); cairo_fill(cr);
+   } else {
+      switch_round_rect(cr,18,10,64,28,14); cairo_fill(cr);
+      cairo_set_source_rgb(cr,.88,.90,.92); cairo_arc(cr,on?68:32,24,11,0,2*G_PI); cairo_fill(cr);
+   }
+   switch_text(cr,on?"ON · 1":"OFF · 0",50,55,10);
+   cairo_restore(cr);
+   return TRUE;
+}
 static void routing_compact_toggle_changed(GtkToggleButton *button, gpointer user) {
    routing_compact_control_t *control = user;
    if (control->updating || !control->value) return;
@@ -9944,7 +10002,7 @@ static void routing_compact_toggle_sync(routing_compact_control_t *control) {
    control->updating = TRUE;
    gboolean active = gtk_range_get_value(GTK_RANGE(control->value)) >= .5;
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(control->toggle), active);
-   gtk_button_set_label(GTK_BUTTON(control->toggle), active ? "B" : "A");
+   gtk_widget_queue_draw(control->toggle);
    control->updating = previous;
 }
 static void routing_compact_apply_widget(routing_compact_control_t *control) {
@@ -11577,10 +11635,12 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    if (!g_strcmp0(kind, "toggle")) {
       gtk_widget_set_no_show_all(scale, TRUE);
       gtk_widget_hide(scale);
-      control->toggle = gtk_toggle_button_new_with_label("A");
-      gtk_widget_set_size_request(control->toggle, 78, 32);
+      control->toggle = gtk_toggle_button_new();
+      g_strlcpy(control->switch_style, "toggle", sizeof(control->switch_style));
+      g_signal_connect(control->toggle, "draw", G_CALLBACK(routing_switch_draw), control);
+      gtk_widget_set_size_request(control->toggle, 100, 62);
       gtk_widget_set_tooltip_text(control->toggle,
-          "Latch A (0) or B (1); drag the control's green output to an A/B switch CONTROL input");
+          "Boolean Switch: OFF (0) or ON (1)");
       gtk_box_pack_start(GTK_BOX(body), control->toggle, FALSE, FALSE, 0);
       g_signal_connect(control->toggle, "toggled",
                        G_CALLBACK(routing_compact_toggle_changed), control);
@@ -11662,7 +11722,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
    g_string_free(ids, TRUE);
    const char *fields[] = {"target",  "label",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
                            "unit",    "worker",          "element", "property", "hint-min", "hint-max", "hint-step", "value", "default", "hidden",
-                           "choices", "selected-string", "page"};
+                           "choices", "selected-string", "page", "switch-style"};
    char port[4], channel[4], x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
    char min[G_ASCII_DTOSTR_BUF_SIZE], max[G_ASCII_DTOSTR_BUF_SIZE], step[G_ASCII_DTOSTR_BUF_SIZE];
    g_snprintf(port, sizeof(port), "%d", control->port ? 1 : 0);
@@ -11704,7 +11764,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
                            hidden,
                            control->choices,
                            control->enum_value,
-                           page};
+                           page, control->switch_style};
 
    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
       char *key = g_strdup_printf("audio.control.%s.%s", control->uuid, fields[i]);
@@ -11776,6 +11836,7 @@ static void routing_compact_restore(void) {
       char *page = routing_compact_field(parts[i], "page");
       char *choices = routing_compact_field(parts[i], "choices");
       char *enum_value = routing_compact_field(parts[i], "selected-string");
+      char *switch_style = routing_compact_field(parts[i], "switch-style");
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
@@ -11842,6 +11903,7 @@ static void routing_compact_restore(void) {
             if (enum_value && strlen(enum_value) < sizeof(item->enum_value)) {
                g_strlcpy(item->enum_value, enum_value, sizeof(item->enum_value));
             }
+            if (switch_style) g_strlcpy(item->switch_style, switch_style, sizeof(item->switch_style));
             routing_compact_apply_hints(item);
             routing_compact_apply_widget(item);
             item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));
@@ -11876,6 +11938,7 @@ static void routing_compact_restore(void) {
       g_free(page);
       g_free(choices);
       g_free(enum_value);
+      g_free(switch_style);
    }
 
    g_strfreev(parts);
@@ -12081,6 +12144,36 @@ static void routing_compact_draw(cairo_t *cr) {
 }
 
 static void routing_compact_properties(routing_compact_control_t *item) {
+   if (!strcmp(item->kind,"toggle")) {
+      GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
+      GtkWidget *dialog = gtk_dialog_new_with_buttons("Boolean Switch Properties", GTK_IS_WINDOW(owner)?GTK_WINDOW(owner):NULL,
+           GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+      GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+      GtkWidget *label = gtk_entry_new(), *style = gtk_combo_box_text_new();
+      gtk_entry_set_max_length(GTK_ENTRY(label),31);
+      gtk_entry_set_text(GTK_ENTRY(label),item->label);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Label"),FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,4);
+      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Style"),FALSE,FALSE,4);
+      for (guint i=0;i<G_N_ELEMENTS(switch_styles);i++)
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(style),switch_styles[i],switch_style_labels[i]);
+      gtk_combo_box_set_active(GTK_COMBO_BOX(style),0);
+      if (item->switch_style[0]) gtk_combo_box_set_active_id(GTK_COMBO_BOX(style),item->switch_style);
+      gtk_box_pack_start(GTK_BOX(box),style,FALSE,FALSE,4);
+      gtk_widget_show_all(dialog);
+      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+         const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(style));
+         g_strlcpy(item->switch_style,id?id:"toggle",sizeof(item->switch_style));
+         g_strlcpy(item->label,gtk_entry_get_text(GTK_ENTRY(label)),sizeof(item->label));
+         item->has_label=item->label[0]!=0;
+         routing_compact_apply_hints(item);
+         routing_compact_apply_widget(item);
+         routing_compact_save(item);
+         graph_canvas_update_size();
+      }
+      gtk_widget_destroy(dialog);
+      return;
+   }
    GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons("Control Properties", GTK_IS_WINDOW(owner) ? GTK_WINDOW(owner) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -12999,7 +13092,7 @@ static const struct {
    const char *id, *label;
 } routing_control_kinds[] = {{"horizontal", "Horizontal slider"}, {"vertical", "Vertical slider"},         {"knob", "Rotary knob"},
                              {"selector", "Numeric dropdown"},    {"speech", "Speech threshold dropdown"}, {"enum", "Enum string dropdown"},
-                             {"toggle", "Boolean toggle (A/B)"},
+                             {"toggle", "Boolean Switch"},
                              {"onair", "ON AIR indicator"},       {"gate", "Boolean logic gate"},          {"true", "Constant TRUE"},
                              {"false", "Constant FALSE"},         {"ptt", "Local PTT boolean output"}};
 /* Numeric controls are already wired to their target when created. Keep
