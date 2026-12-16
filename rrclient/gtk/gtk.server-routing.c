@@ -238,7 +238,9 @@ static gboolean audio_pending_timed_out(gpointer unused) {
    if (*audio_pending_kind && audio_status && !g_strcmp0(audio_profile, audio_pending_profile) &&
        !g_strcmp0(selected(), audio_pending_profile)) {
       audio_status_set(
-         !g_strcmp0(audio_pending_kind, "backend")
+         !g_strcmp0(audio_pending_kind, "delete")
+            ? "No rig-delete result from rrserver yet. Refresh the rig inventory before trying again."
+            : !g_strcmp0(audio_pending_kind, "backend")
             ? "No rig/backend result from rrserver yet. Check server logs; Refresh to confirm the live rig catalog."
             : "No graph-apply result from rrserver yet. The edit may have been saved; check server logs before retrying Apply.");
    }
@@ -9617,6 +9619,22 @@ static const char *routing_mesh_owner(void) {
    const routing_mesh_node_t *item = routing_mesh_selected();
    return item ? item->owner : "";
 }
+/* A rejected transport send is not a server-side deletion in progress.
+ * Requests are queued asynchronously, so this runs when the send result arrives. */
+void gtk_server_routing_admin_send_failed(const char *profile, const char *command, const char *reason) {
+   if (!profile || g_strcmp0(profile, audio_profile) || !command) return;
+   const char *kind = !strcmp(command, "rig-delete") ? "delete" :
+                      !strcmp(command, "rig-backend-stage") ? "backend" :
+                      !strcmp(command, "audio-routing-put") ? "routing" : NULL;
+   if (!kind || g_strcmp0(audio_pending_kind, kind)) return;
+   audio_pending_stop(kind);
+   gchar *message = g_strdup_printf("%s could not be sent: %s",
+      !strcmp(kind, "delete") ? "Delete Rig" :
+      !strcmp(kind, "backend") ? "Rig backend request" : "Routing APPLY",
+      reason ? reason : "transport rejected request");
+   audio_status_set(message);
+   g_free(message);
+}
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
                                              const char *target, dict *fields) {
@@ -10840,15 +10858,18 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          const gboolean loading_failed = !backend && !audio_loaded && audio_fetch_timer;
          if (loading_failed)
             audio_fetch_stop();
-         audio_pending_stop(backend ? "backend" : "routing");
-         if (backend) {
+         const gboolean deleting = !g_strcmp0(audio_pending_kind, "delete");
+         if (deleting) audio_pending_stop("delete");
+         else audio_pending_stop(backend ? "backend" : "routing");
+         if (backend && !deleting) {
             audio_add_card_clear();
          }
          if (!backend && audio_live_apply_enabled && GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
          const char *reason = dict_get(row, "message", "Server rejected the request");
          gchar *message = g_strdup_printf("%s: %s",
-                                           backend ? "Add Rig rejected" : loading_failed ? "PCM graph load rejected" : "APPLY rejected",
+                                           deleting ? "Delete Rig rejected" :
+                                           backend ? "Rig backend rejected" : loading_failed ? "PCM graph load rejected" : "APPLY rejected",
                                            reason);
          if (audio_status)
             audio_status_set( message);
