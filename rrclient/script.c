@@ -2588,20 +2588,21 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    const char *id=rrs_value_string(argv[0]);
    const char *property=(op==1||op==2)?rrs_value_string(argv[1]):NULL;
    rr_block_property_binding_t binding={0};
-   if(!rr_block_property_resolve(id,&binding))
+   if(!rr_block_property_access_begin(id,&binding))
       return op==2||op==3?rrs_boolean(false):rrs_null();
+#define PROPERTY_RETURN(v) do { rrs_value_t *result_value=(v); rr_block_property_access_end(); return result_value; } while(0)
    const rr_block_property_provider_t *p=binding.provider;
    void *owner=binding.owner;
-   if(!op) return native_block_provider_properties(p,owner,id);
+   if(!op) PROPERTY_RETURN(native_block_provider_properties(p,owner,id));
    if(op==1) {
       rr_property_snapshot_t snap={0};
-      return p->read(owner,id,property,&snap)&&snap.known&&snap.available?
-         native_property_value(snap.value_type,&snap.value):rrs_null();
+      PROPERTY_RETURN(p->read(owner,id,property,&snap)&&snap.known&&snap.available?
+         native_property_value(snap.value_type,&snap.value):rrs_null());
    }
    if(binding.can_write && !binding.can_write(id,binding.userdata))
-      return rrs_boolean(false);
+      PROPERTY_RETURN(rrs_boolean(false));
    dict *changes=dict_new();
-   if(!changes) return NULL;
+   if(!changes) PROPERTY_RETURN(NULL);
    bool valid=false;
    if(op==2) {
       rr_property_descriptor_t d={0};
@@ -2626,7 +2627,8 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    dict_free(changes);
    bool ok=result==RR_CONTROL_OK||result==RR_CONTROL_PENDING;
    if(ok && binding.changed) binding.changed(id,binding.userdata);
-   return rrs_boolean(ok);
+   PROPERTY_RETURN(rrs_boolean(ok));
+#undef PROPERTY_RETURN
 }
 static rrs_value_t *native_routing_annotation(rrs_vm_t *vm, int argc, const rrs_value_t *const argv[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
