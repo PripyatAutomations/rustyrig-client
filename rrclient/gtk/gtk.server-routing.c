@@ -1629,7 +1629,7 @@ static void audio_history_reset(void) {
 }
 static void audio_history_capture(void) {
    if (!audio_document || !audio_loaded || !audio_dirty || audio_history_restoring ||
-       audio_drag_node >= 0) return;
+       (audio_drag_node >= 0 || audio_place_active)) return;
    char *snapshot = rr_audio_route_document_format(audio_document);
    if (!snapshot) return;
    if (!audio_history_ready || !audio_history.states->len) {
@@ -7927,7 +7927,7 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
       audio_marquee_update();
       return TRUE;
    }
-   if ((event->state & GDK_BUTTON1_MASK) && server_mark_motion(event)) {
+   if (!audio_place_active && (event->state & GDK_BUTTON1_MASK) && server_mark_motion(event)) {
       return TRUE;
    }
    if (audio_drag_node >= 0) {
