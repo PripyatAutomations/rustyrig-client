@@ -11217,6 +11217,26 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
 /* Common graph Properties inspector. Stable IDs and read-only source
  * measurements are never edited as strings. DSP properties come from
  * the core schema and are applied through validated, persistent requests. */
+/* Property inspector rows use the same descriptor and value snapshot as
+ * RustyScript. Dynamic inventory, independent of processor implementation. */
+typedef struct {
+   rr_property_descriptor_t descriptor;
+   rr_property_snapshot_t snapshot;
+   GtkWidget *input;
+} routing_property_row_t;
+typedef struct {
+   const rr_block_property_provider_t *provider;
+   void *owner;
+   const char *id;
+   GArray *rows;
+} routing_property_inventory_t;
+static bool routing_property_collect(const rr_property_descriptor_t *d,void *user) {
+   routing_property_inventory_t *c=user;
+   routing_property_row_t row={.descriptor=*d};
+   if(d->readable) c->provider->read(c->owner,c->id,d->name,&row.snapshot);
+   g_array_append_val(c->rows,row);
+   return true;
+}
 static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "routing-property-id");
@@ -11233,9 +11253,11 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    rr_audio_utility_info_t info = {0};
    const gboolean utility = sscanf(id, "proc.utility.%u%c", &slot, &extra) == 1 &&
                             rr_audio_utility_get(slot, &info);
-   size_t count=0;
-   g_autofree rr_audio_utility_property_t *props=utility ? rr_audio_utility_properties_alloc(slot,&count) : NULL;
-   g_autofree GtkWidget **inputs=g_new0(GtkWidget *,count);
+   const rr_block_property_provider_t *provider=utility?&rr_audio_utility_property_provider:NULL;
+   GArray *rows=g_array_new(FALSE,TRUE,sizeof(routing_property_row_t));
+   routing_property_inventory_t inventory={.provider=provider,.id=id,.rows=rows};
+   if(provider && !provider->foreach(NULL,id,routing_property_collect,&inventory))
+      g_array_set_size(rows,0);
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Block Properties",
        GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
@@ -11300,34 +11322,38 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
           info.kind == 'F' ? "<b>AutoNotch settings</b>" : "<b>Properties</b>");
       gtk_label_set_xalign(GTK_LABEL(section), 0.);
       gtk_grid_attach(GTK_GRID(grid), section, 0, row++, 2, 1);
-      for (size_t i = 0; i < count; i++) {
-         const rr_audio_utility_property_t *p = &props[i];
-         char *text = g_strdup_printf("%s%s%s", p->label, *p->unit ? " (" : "",
-                                      *p->unit ? p->unit : "");
-         char *label_text = *p->unit ? g_strconcat(text, ")", NULL) : g_strdup(text);
-         GtkWidget *label = gtk_label_new(label_text);
+      for (guint i=0;i<rows->len;i++) {
+         routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
+         const rr_property_descriptor_t *p=&entry->descriptor;
+         const rr_property_snapshot_t *snap=&entry->snapshot;
+         const gboolean available=snap->known && snap->available && snap->value_type==p->type;
+         const char *unit=p->unit?p->unit:"";
+         char *label_text=*unit?g_strdup_printf("%s (%s)",p->label?p->label:p->name,unit):g_strdup(p->label?p->label:p->name);
+         GtkWidget *label=gtk_label_new(label_text);
          g_free(label_text);
-         g_free(text);
-         gtk_label_set_xalign(GTK_LABEL(label), 0.);
-         gtk_grid_attach(GTK_GRID(grid), label, 0, row, 1, 1);
-         if (p->writable && p->boolean) {
-            inputs[i] = gtk_check_button_new();
-            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(inputs[i]), p->value >= .5);
-         } else if (p->writable) {
-            inputs[i] = gtk_spin_button_new_with_range(p->minimum, p->maximum, p->step);
-            gtk_spin_button_set_value(GTK_SPIN_BUTTON(inputs[i]), p->value);
-            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(inputs[i]), p->step < 1. ? 2 : 0);
+         gtk_label_set_xalign(GTK_LABEL(label),0.);
+         if(p->description) gtk_widget_set_tooltip_text(label,p->description);
+         gtk_grid_attach(GTK_GRID(grid),label,0,row,1,1);
+         GtkWidget *widget=NULL;
+         if(available && p->writable && p->type==VAL_BOOL) {
+            widget=gtk_check_button_new();
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),snap->value.i!=0);
+            entry->input=widget;
+         } else if(available && p->writable && p->type==VAL_DOUBLE && p->has_min && p->has_max) {
+            double step=p->has_step && p->step.d>0.?p->step.d:1.;
+            widget=gtk_spin_button_new_with_range(p->minimum.d,p->maximum.d,step);
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),snap->value.d);
+            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),step<1.?2:0);
+            entry->input=widget;
          } else {
-            char value[48];
-            if (p->boolean) {
-               g_strlcpy(value, p->value >= .5 ? "Yes" : "No", sizeof(value));
-            } else {
-               g_snprintf(value, sizeof(value), "%.2f", p->value);
-            }
-            inputs[i] = gtk_label_new(value);
-            gtk_label_set_xalign(GTK_LABEL(inputs[i]), 0.);
+            char value[64]="Unavailable";
+            if(available && p->type==VAL_BOOL) g_strlcpy(value,snap->value.i?"Yes":"No",sizeof(value));
+            else if(available && p->type==VAL_DOUBLE) g_snprintf(value,sizeof(value),"%.2f",snap->value.d);
+            else if(available) g_strlcpy(value,"Unsupported editor",sizeof(value));
+            widget=gtk_label_new(value);
+            gtk_label_set_xalign(GTK_LABEL(widget),0.);
          }
-         gtk_grid_attach(GTK_GRID(grid), inputs[i], 1, row++, 1, 1);
+         gtk_grid_attach(GTK_GRID(grid),widget,1,row++,1,1);
       }
       char desc[200];
       g_snprintf(desc, sizeof(desc), "Audio IN: %s\nControl: %s\nOutput route: %c",
@@ -11360,17 +11386,23 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    }
    g_free(label_key);
    if (response == GTK_RESPONSE_APPLY && utility) {
-      for (size_t i = 0; i < count; i++) {
-         const rr_audio_utility_property_t *p = &props[i];
-         if (!p->writable) continue;
-         float value = p->boolean ? (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(inputs[i])) ? 1.f : 0.f)
-                                  : (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(inputs[i]));
-         /* Do not overwrite unchanged values (including concurrent script edits). */
-         if (fabs((double)value-p->value)>1e-6)
-            rr_audio_utility_property_set(slot,p->name,value);
+      for(guint i=0;i<rows->len;i++) {
+         routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
+         const rr_property_descriptor_t *p=&entry->descriptor;
+         if(!entry->input || !p->writable) continue;
+         dict_value_t value={0};
+         if(p->type==VAL_BOOL) {
+            value.i=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(entry->input))!=FALSE;
+            if(value.i==entry->snapshot.value.i) continue;
+         } else if(p->type==VAL_DOUBLE) {
+            value.d=gtk_spin_button_get_value(GTK_SPIN_BUTTON(entry->input));
+            if(fabs(value.d-entry->snapshot.value.d)<=1e-6) continue;
+         } else continue;
+         rr_block_property_set(provider,NULL,id,p->name,p->type,&value,NULL,NULL);
       }
       routing_queue();
    }
+   g_array_unref(rows);
    gtk_widget_destroy(dialog);
    if (response == GTK_RESPONSE_HELP && utility)
       routing_utility_dialog(info.kind, slot);
