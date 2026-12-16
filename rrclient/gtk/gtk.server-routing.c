@@ -1,5 +1,6 @@
 #include <rrclient/gtk.status-log.h>
 #include <rrclient/gtk/gtk.block-menu.h>
+#include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <librustyui/patchbay.h>
@@ -1522,10 +1523,11 @@ static guint audio_drag_source_pin, audio_drag_target_pin;
 static gboolean audio_wire_armed; /* Click source, then destination. */
 static double audio_drag_offset_x, audio_drag_offset_y;
 static rr_audio_route_document_t *audio_place_backup;
-static gboolean audio_place_active, audio_place_was_dirty;
-static void audio_place_end(gboolean cancel) {
-   if (!audio_place_active) return;
-   audio_place_active = FALSE;
+static gboolean audio_place_was_dirty;
+static rr_gtk_block_placement_t audio_place;
+#define audio_place_active (rr_gtk_block_placement_active(&audio_place))
+static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
+   (void)unused;
    audio_drag_node = -1;
    server_audio_motion_clear();
    g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
@@ -1539,17 +1541,16 @@ static void audio_place_end(gboolean cancel) {
 }
 static void audio_place_begin(guint node, const rr_audio_route_document_t *before, gboolean was_dirty) {
    if (!audio_canvas || !audio_document || !before || node >= AUDIO_SELECTION_CAPACITY) return;
-   audio_place_end(FALSE);
+   rr_gtk_block_placement_end(&audio_place, TRUE);
    audio_place_backup = g_memdup2(before, sizeof(*before));
    if (!audio_place_backup) return;
    audio_place_was_dirty = was_dirty;
-   audio_place_active = TRUE;
    audio_drag_node = (gint)node;
    audio_drag_offset_x = RR_GTK_GRAPH_NODE_W * .5;
    audio_drag_offset_y = RR_GTK_GRAPH_NODE_H * .5;
    memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
    audio_selected_nodes[node] = TRUE;
-   gtk_widget_grab_focus(audio_canvas);
+   rr_gtk_block_placement_begin(&audio_place, audio_canvas, NULL, NULL, audio_place_finish_cb);
    audio_status_set("Move the new block, click to place, or press Escape to cancel.");
 }
 static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
@@ -7400,12 +7401,13 @@ static void audio_end_block_gesture(gboolean deselect) {
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (audio_place_active) {
-      if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
-         audio_place_end(FALSE);
+      const gboolean drop = event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS;
+      const gboolean cancel = event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS;
+      rr_gtk_block_placement_button(&audio_place, event);
+      if (drop) {
          audio_history_capture();
          audio_status_set("Block placed. APPLY to save.");
-      } else if (event->button == GDK_BUTTON_SECONDARY) {
-         audio_place_end(TRUE);
+      } else if (cancel) {
          audio_status_set("Block placement cancelled.");
       }
       return TRUE;
@@ -7931,6 +7933,8 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
    }
    GdkEventMotion placement_motion = *event;
    if (audio_place_active) {
+      rr_gtk_block_placement_motion(&audio_place, event->x / MAX(.1, audio_zoom),
+                                   event->y / MAX(.1, audio_zoom));
       placement_motion.state |= GDK_BUTTON1_MASK;
       event = &placement_motion;
    }
@@ -8710,8 +8714,7 @@ static void srvrouting_hotkeys_register(void) {
 }
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
-   if (audio_place_active && event->keyval == GDK_KEY_Escape) {
-      audio_place_end(TRUE);
+   if (rr_gtk_block_placement_key(&audio_place, event)) {
       audio_status_set("Block placement cancelled.");
       return TRUE;
    }
