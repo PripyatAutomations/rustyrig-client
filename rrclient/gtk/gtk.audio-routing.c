@@ -14822,6 +14822,12 @@ static void routing_add_oscillator(GtkButton *button, gpointer unused) {
                                               .route = 'M'};
       }
       audio_request_oscillator(&req);
+      if (req.action == 'A' && selected == 0) {
+         g_free(routing_placing_id);
+         routing_placing_id = g_strdup_printf("osc.%u", req.slot);
+         routing_graph_select(routing_placing_id, TRUE);
+         gtk_widget_grab_focus(graph_canvas);
+      }
       if (req.action == 'A') {
          const char *names[] = {"frequency", "level", "waveform"};
          for (unsigned p = 0; p < 3; p++) {
@@ -14902,6 +14908,12 @@ static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
                                                .value = gtk_spin_button_get_value(GTK_SPIN_BUTTON(value))};
          g_strlcpy(req.source, id, sizeof(req.source));
          audio_request_oscillator_control(&req);
+         if (!old_id && req.action == 'S') {
+            g_free(routing_placing_id);
+            routing_placing_id = g_strdup(id);
+            routing_graph_select(id, TRUE);
+            gtk_widget_grab_focus(graph_canvas);
+         }
       }
    }
    gtk_widget_destroy(dlg);
