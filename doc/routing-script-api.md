@@ -1,3 +1,52 @@
+## Shared block properties and server routing
+
+The shared property provider supplies typed descriptors to GTK and RustyScript.
+There is no separate script-only property schema. A block may expose any
+number of properties, and `properties(id)` returns the currently discovered
+descriptors (including types, writable state, bounds, choices and values).
+
+```javascript
+var fields = routing.block.properties("tone.detector_1");
+var hz = routing.block.get("tone.detector_1", "frequency_hz");
+routing.block.configure("tone.detector_1", {
+    frequency_hz: 3100,
+    threshold_dbfs: -42,
+    tolerance_hz: 50,
+    purity: 0.8
+});
+routing.server.audio.apply();
+```
+
+`routing.block.set(id, name, value)` and
+`routing.block.configure(id, dictionary)` use typed, provider-validated
+configuration. A multi-property update requires a provider supporting an
+atomic configuration operation; it is never implemented as a sequence of
+partially committed writes. The native script call returns whether a change
+was accepted for staging/dispatch, **not** confirmation of remote activation.
+
+SrvRouting graph block properties address the currently loaded, editable
+document through IDs such as `rig.<uuid>`, `tone.<id>`,
+`modem.<index>`, `sink.<index>`, `capture.<index>`,
+`sdr.<index>`, and `trunk.<index>`. These are document identities,
+not the text shown on canvas. The provider does not invent missing blocks.
+Editing one property marks that document dirty, and does not immediately
+rewrite a live server or authorize PTT. To persist/activate, the selected
+server must be writable and `routing.server.audio.apply()` uses the
+existing owner/superadmin, revision-checked audio-routing PUT and rollback.
+An active save or revision conflict must be resolved using the latest
+authoritative snapshot before reapplying.
+
+The server also exposes typed property descriptors through authenticated
+`audio-routing-property-list` and `audio-routing-property-get`
+administrative actions. A single `audio-routing-property-put` carries
+the block ID in `talk.target`, property name/value as typed protocol
+fields, and the expected document revision in `talk.revision`. The
+server constructs a new document snapshot, then enters the normal
+revisioned graph save/activation path. Scripts are not allowed to bypass
+that path. Rig/VFO live hardware controls remain separate authoritative
+properties, dispatched through the authenticated object-property protocol
+and the existing `rr_rig_control()` handlers.
+
 # RustyRig patchbay scripting contract
 
 The routing graph belongs to the client core. GTK, TUI, and RustyScript
