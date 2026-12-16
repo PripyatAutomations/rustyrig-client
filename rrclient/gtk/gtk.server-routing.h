@@ -6,6 +6,8 @@
 /* Shared text-only file chooser for patchbay layouts and graph documents. */
 gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **contents);
 void gtk_server_routing_auto_highlight_sync(gboolean enabled);
+/* Clear pending graph/backend/delete requests rejected by the transport. */
+void gtk_server_routing_admin_send_failed(const char *profile, const char *command, const char *reason);
 GtkWidget *gtk_server_routing_page(void);
 GtkWidget *gtk_server_pipelines_page(void);
 GtkWidget *gtk_server_routing_server_selector(void);
