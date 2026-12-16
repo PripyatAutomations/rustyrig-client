@@ -61,6 +61,12 @@ static GSource *noise_timer;
  * globally across independent SDR, audio and DSP ingress threads. */
 static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
+static bool util_bypass(const utility_t *u) {
+   double value = 0.;
+   return u->info.bypass_source[0] &&
+      audio_numeric_source_value(u->info.bypass_source, &value) &&
+      isfinite(value) && value >= .5;
+}
 guint8 rr_audio_utility_native_rate_mask(char kind) {
    /* These effects already execute their DSP in the block's configured
     * clock domain. Beep Buster is currently constrained to 16 kHz. */
@@ -92,7 +98,7 @@ unsigned rr_audio_utility_port_mask(char kind) {
       case 'P':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A;
       case 'F':
-         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS;
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS | RR_UTILITY_BYPASS;
       case 'E':
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B;
       case 'l':
@@ -144,7 +150,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_TONE_THRESH, "THRESH", RR_UTILITY_NUMBER, false, "dBFS", true, -100, 0},
                {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500},
                {RR_UTILITY_FILTER_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 10, 22800},
-               {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30}};
+               {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30},
+               {RR_UTILITY_BYPASS, "BYPASS", RR_UTILITY_BOOLEAN, false, "bool", true, 0, 1}};
    size_t total = 0;
    for (size_t i = 0; i < G_N_ELEMENTS(pins); i++) {
       if (!(mask & pins[i].bit)) {
@@ -195,6 +202,9 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
             p->valid = true;
             p->current = u->info.threshold;
+         } else if (pins[i].bit == RR_UTILITY_BYPASS) {
+            p->valid = true;
+            p->current = util_bypass(u);
          } else if (pins[i].bit == RR_UTILITY_CONTROL) {
             /* The Auto-notch pin reports its saved dB setting until a
              * valid numeric wire overrides it. Other utility controls
@@ -919,6 +929,15 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
       }
+      if (u->info.kind == 'F' && r->port_id == RR_UTILITY_BYPASS) {
+         if ((r->value == 1.f && !r->source[0]) ||
+             (r->value == 0.f && r->source[0] && strcmp(r->source,u->info.bypass_source))) return;
+         g_strlcpy(u->info.bypass_source,r->value == 1.f ? r->source : "",sizeof(u->info.bypass_source));
+         util_save(slot,"bypass_source",u->info.bypass_source);
+         if (!utility_restoring) utility_confirmed_emit(r);
+         event_emit("client.audio.route.changed",NULL,NULL);
+         return;
+      }
       resolved = *r;
       switch (r->port_id) {
          case RR_UTILITY_IN_A: resolved.action = 'I'; break;
@@ -1093,6 +1112,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_save(slot, "route", "M");
       util_save(slot, "muted_pcm", "");
       util_save(slot, "control", "");
+      util_save(slot, "bypass_source", "");
       util_save(slot, "selected", "");
       util_save(slot, "manual", "");
       util_save(slot, "auto", "");
@@ -1722,7 +1742,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             /* Zero suppression is a true PCM bypass. Keep this processor's
              * graph input/output and stream clock alive, but do not run any
              * notch detector or IIR history at all. */
-            if (db <= 0.f) {
+            if (db <= 0.f || util_bypass(u)) {
                memcpy(out, samples, n * sizeof(*out));
                u->info.notch_count = 0;
                u->info.notch_active = false;
@@ -1993,7 +2013,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          if (primary && u->info.kind == 'F' &&
              format->sample_rate_hz == 16000 && format->channels == 1 &&
              u->info.rate_hz == 16000 &&
-             (u->info.control[0] ? util_control(u) : u->info.reduction_db) <= 0.f) {
+             (util_bypass(u) || (u->info.control[0] ? util_control(u) : u->info.reduction_db) <= 0.f)) {
             u->info.notch_count = 0;
             u->info.notch_active = false;
             u->info.notch_hz = u->info.notch_width_hz = 0.f;
@@ -2296,6 +2316,8 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
             }
          }
       }
+      if (u->info.kind == 'F' && u->info.bypass_source[0])
+         rr_audio_graph_add_numeric_link(graph,u->info.bypass_source,id,1);
       if (u->info.control[0]) {
          char source[64];
          g_strlcpy(source, u->info.control, sizeof(source));
@@ -2353,6 +2375,16 @@ void rr_audio_utility_init(void) {
          if (value && *value) {
             rr_audio_utility_request_t req = {.slot = slot, .action = binds[i].action};
             g_strlcpy(req.source, value, sizeof(req.source));
+            util_apply(&req);
+         }
+         g_free(value);
+      }
+      if (utilities[slot - 1].info.kind == 'F') {
+         util_key(key,sizeof(key),slot,"bypass_source");
+         char *value=rrclient_database_setting_get(key);
+         if (value && *value) {
+            rr_audio_utility_request_t req={.slot=slot,.action='W',.port_id=RR_UTILITY_BYPASS,.value=1.f};
+            g_strlcpy(req.source,value,sizeof(req.source));
             util_apply(&req);
          }
          g_free(value);
