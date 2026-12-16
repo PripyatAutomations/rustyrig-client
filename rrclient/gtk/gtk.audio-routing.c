@@ -3261,11 +3261,10 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
         (info.kind=routing_saved_utility_kind(node->id),TRUE)))) {
       face.ports=routing_utility_ports(info.kind,slot,&count);
       face.port_count=count;
-      face.shape=RR_GTK_GRAPH_SHAPE_UTILITY;
-      if(info.kind=='F') {
-         face.shape=RR_GTK_GRAPH_SHAPE_RECT;
-         face.notch_status=TRUE;
-      }
+      face.shape=rr_audio_utility_radio_view(info.kind) ||
+                 info.kind=='F' ? RR_GTK_GRAPH_SHAPE_RECT :
+                 RR_GTK_GRAPH_SHAPE_UTILITY;
+      if(info.kind=='F') face.notch_status=TRUE;
    }
    return rr_gtk_graph_node_height(&face);
 }
