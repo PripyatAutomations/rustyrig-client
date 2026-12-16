@@ -2539,7 +2539,7 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    unsigned slot=0;
    const rr_block_property_provider_t *p=NULL;
    if(native_utility_slot(id,&slot)) p=&rr_audio_utility_property_provider;
-   else if(op==2 && native_routing_slot(id,&slot)) return native_routing_block(vm,argc,argv,GINT_TO_POINTER(2));
+   else if(native_routing_slot(id,&slot)) p=&rr_audio_oscillator_property_provider;
    else {
       if(!script_frontend_context(vm)) return NULL;
       const rr_frontend_ops_t *ops=frontend_ops();
