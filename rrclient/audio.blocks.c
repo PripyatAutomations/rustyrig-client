@@ -1,3 +1,4 @@
+#include <librustyrig/block.registry.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* Persistent utility DSP blocks, single core-thread owner. No GTK or TX.
  * Each block has an independently routable, initially muted PCM output. */
@@ -2424,7 +2425,19 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       }
    }
 }
+/* The DSP utility implementation registers its own live-instance resolver.
+ * No script or GTK dispatcher needs to recognize the utility family. */
+static rr_block_property_registration_t *utility_property_registration;
+static bool utility_property_resolve(const char *id,void *user,rr_block_property_binding_t *out) {
+   (void)user;
+   unsigned slot=utility_property_slot(id);
+   if(!slot || !rr_audio_utility_properties(slot,NULL,0)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_audio_utility_property_provider};
+   return true;
+}
 void rr_audio_utility_init(void) {
+   if(!utility_property_registration)
+      utility_property_registration=rr_block_property_register(utility_property_resolve,NULL);
    utility_restoring = true;
    if (!utility_token) {
       utility_token = event_on_message_domain_token(RR_AUDIO_UTILITY_EVENT, util_request_core, NULL, "core");

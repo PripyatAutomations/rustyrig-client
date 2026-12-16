@@ -2576,41 +2576,6 @@ static bool native_block_dict_add(dict *out,const rr_property_descriptor_t *d,co
       default: return false;
    }
 }
-/* Built-in providers register through the same runtime interface as future
- * add-ons. The script consumer never selects providers by block family. */
-static bool client_utility_properties(const char *id,void *userdata,
-   rr_block_property_binding_t *out) {
-   (void)userdata;
-   unsigned slot=0;
-   if(!native_utility_slot(id,&slot)) return false;
-   *out=(rr_block_property_binding_t){.provider=&rr_audio_utility_property_provider};
-   return true;
-}
-static bool client_oscillator_properties(const char *id,void *userdata,
-   rr_block_property_binding_t *out) {
-   (void)userdata;
-   unsigned slot=0;
-   if(!native_routing_slot(id,&slot)) return false;
-   *out=(rr_block_property_binding_t){.provider=&rr_audio_oscillator_property_provider};
-   return true;
-}
-static bool client_modem_properties(const char *id,void *userdata,
-   rr_block_property_binding_t *out) {
-   (void)userdata;
-   unsigned slot=0;
-   if(!rr_local_modem_property_slot(id,&slot)) return false;
-   *out=(rr_block_property_binding_t){.provider=&rr_local_modem_property_provider};
-   return true;
-}
-static gsize client_property_resolvers_ready;
-static void client_property_resolvers_init(void) {
-   if(g_once_init_enter(&client_property_resolvers_ready)) {
-      rr_block_property_register(client_utility_properties,NULL);
-      rr_block_property_register(client_oscillator_properties,NULL);
-      rr_block_property_register(client_modem_properties,NULL);
-      g_once_init_leave(&client_property_resolvers_ready,1);
-   }
-}
 static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
    unsigned op=GPOINTER_TO_UINT(userdata);
    if(argc!=(op==2?3:op==1||op==3?2:1) ||
@@ -2622,7 +2587,6 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    }
    const char *id=rrs_value_string(argv[0]);
    const char *property=(op==1||op==2)?rrs_value_string(argv[1]):NULL;
-   client_property_resolvers_init();
    rr_block_property_binding_t binding={0};
    if(!rr_block_property_resolve(id,&binding))
       return op==2||op==3?rrs_boolean(false):rrs_null();

@@ -1,3 +1,4 @@
+#include <librustyrig/block.registry.h>
 //
 // rrclient/audio.c: client-side audio transport through fwdsp.
 //      This is part of rustyrig-fw.
@@ -9096,7 +9097,17 @@ void audio_request_room_route(const char *profile, const char *room, char output
    audio_submit_control(&req);
 }
 
+/* Oscillator registration belongs with the implementation, not scripting. */
+static rr_block_property_registration_t *osc_property_registration;
+static bool oscillator_property_resolve(const char *id,void *user,rr_block_property_binding_t *out) {
+   (void)user;
+   if(!osc_property_slot(id)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_audio_oscillator_property_provider};
+   return true;
+}
 bool audio_init(void) {
+   if(!osc_property_registration)
+      osc_property_registration=rr_block_property_register(oscillator_property_resolve,NULL);
    /* Lock exists before any capture callback or graph publication. */
    static bool mute_registry_initialized;
    if (!mute_registry_initialized) {

@@ -1,3 +1,4 @@
+#include <librustyrig/block.registry.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* GTK-free, receive-only external decoder supervisor. Owns up to eight worker processes on the client core context. PCM taps use trylock/nonblocking sockets;
  * never block audio or forward TX PCM/PTT.
@@ -2330,7 +2331,19 @@ static void serial_modem_input_received(const rr_event_message_t *message, void 
    d->stream_len += packet->length;
 }
 
+/* A local modem instance resolves itself; providers can be unloaded
+ * without changing the global script or GTK property model. */
+static rr_block_property_registration_t *local_modem_property_registration;
+static bool local_modem_property_resolve(const char *id,void *user,rr_block_property_binding_t *out) {
+   (void)user;
+   rr_local_modem_entry_t entry;
+   if(!modem_property_state(id,&entry)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_local_modem_property_provider};
+   return true;
+}
 void rr_local_modem_init(void) {
+   if(!local_modem_property_registration)
+      local_modem_property_registration=rr_block_property_register(local_modem_property_resolve,NULL);
    if (initialized) {
       return;
    }
@@ -2362,6 +2375,8 @@ void rr_local_modem_request(const rr_local_modem_request_t *req) {
 }
 
 void rr_local_modem_shutdown(void) {
+   rr_block_property_unregister(local_modem_property_registration);
+   local_modem_property_registration=NULL;
    if (!initialized) {
       return;
    }
