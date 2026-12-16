@@ -54,6 +54,7 @@ extern void gtk_script_gui_shutdown(void);
 #include <rrclient/gtk/gtk.serverpick.h>
 #include <rrclient/gtk/gtk.vol-box.h>
 #include <rrclient/gtk/gtk.audio-routing.h>
+#include <rrclient/gtk/gtk.server-routing.h>
 #include <rrclient/gtk/gtk.receiver-directory.h>
 #include <rrclient/gtk/gtk.resources.h>
 #include <rrclient/gtk/gtk.files.h>
@@ -2067,13 +2068,31 @@ static bool gtk_script_gui_available(void) {
    return TRUE;
 }
 
+static const rr_block_property_provider_t *gtk_script_block_provider(const char *id) {
+   const rr_block_property_provider_t *provider=gtk_server_routing_property_provider(id);
+   return provider ? provider : gtk_audio_routing_property_provider(id);
+}
+static void *gtk_script_block_owner(const char *id) {
+   return gtk_server_routing_property_owner(id);
+}
+static bool gtk_script_block_can_write(const char *id) {
+   return gtk_server_routing_property_provider(id) ?
+      gtk_server_routing_property_can_write(id) : true;
+}
+static void gtk_script_block_changed(const char *id) {
+   if(gtk_server_routing_property_provider(id))
+      gtk_server_routing_property_changed(id);
+}
 const rr_frontend_ops_t gtk_frontend_ops = {
    .script_gui_available = gtk_script_gui_available,
    .panel_find = gtk_script_panel_find,
    .panel_move = gtk_script_panel_move,
    .panel_zoom = gtk_script_panel_zoom,
    .panel_opacity = gtk_script_panel_opacity,
-   .block_property_provider = gtk_audio_routing_property_provider,
+   .block_property_provider = gtk_script_block_provider,
+   .block_property_owner = gtk_script_block_owner,
+   .block_property_can_write = gtk_script_block_can_write,
+   .block_property_changed = gtk_script_block_changed,
    .annotation_list = gtk_audio_routing_annotation_list,
    .annotation_get = gtk_script_annotation_get,
    .annotation_create = gtk_audio_routing_annotation_create,

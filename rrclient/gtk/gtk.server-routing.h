@@ -3,6 +3,11 @@
 #define RR_GTK_SERVER_ROUTING_H
 #include <gtk/gtk.h>
 #include <librustyaxe/core.h>
+#include <librustyrig/block.registry.h>
+const rr_block_property_provider_t *gtk_server_routing_property_provider(const char *id);
+void *gtk_server_routing_property_owner(const char *id);
+gboolean gtk_server_routing_property_can_write(const char *id);
+void gtk_server_routing_property_changed(const char *id);
 /* Shared text-only file chooser for patchbay layouts and graph documents. */
 gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **contents);
 void gtk_server_routing_auto_highlight_sync(gboolean enabled);

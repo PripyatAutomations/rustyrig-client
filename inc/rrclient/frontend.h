@@ -136,6 +136,10 @@ typedef struct rr_frontend_ops {
     * Returned strings belong to the caller; unavailable frontends expose
     * NULL operations. These never return GTK-owned mutable pointers. */
    const rr_block_property_provider_t *(*block_property_provider)(const char *id);
+   /* Optional owning staged document for graph block properties. */
+   void *(*block_property_owner)(const char *id);
+   bool (*block_property_can_write)(const char *id);
+   void (*block_property_changed)(const char *id);
    char *(*annotation_list)(void); /* newline-separated UUIDs */
    bool (*annotation_get)(const char *uuid, char **text, char **font, double *x, double *y, double *wrap, bool *underline);
    char *(*annotation_create)(const char *text, double x, double y);

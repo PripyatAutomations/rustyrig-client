@@ -11086,3 +11086,25 @@ GtkWidget *gtk_server_pipelines_page(void) {
    g_signal_connect(pipeline_server, "changed", G_CALLBACK(pipeline_changed), NULL);
    return page;
 }
+
+/* RustyScript and the Properties dialog operate on the same staged graph.
+ * No operation in this adapter directly changes the server's live graph. */
+const rr_block_property_provider_t *gtk_server_routing_property_provider(const char *id) {
+   rr_property_descriptor_t descriptor={0};
+   return audio_loaded && audio_document && id &&
+      rr_audio_route_document_property_provider.describe(audio_document,id,"frequency_hz",&descriptor)
+      ? &rr_audio_route_document_property_provider : NULL;
+}
+void *gtk_server_routing_property_owner(const char *id) {
+   return gtk_server_routing_property_provider(id) ? audio_document : NULL;
+}
+gboolean gtk_server_routing_property_can_write(const char *id) {
+   return gtk_server_routing_property_provider(id) && audio_editable &&
+      !*audio_pending_kind && !g_strcmp0(selected(),audio_profile);
+}
+void gtk_server_routing_property_changed(const char *id) {
+   if(!gtk_server_routing_property_can_write(id)) return;
+   audio_dirty=TRUE;
+   audio_size_canvas();
+   audio_history_capture();
+}
