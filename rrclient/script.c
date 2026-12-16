@@ -3704,6 +3704,7 @@ bool rrclient_soundboard_script_enabled(void) {
 }
 
 void rrclient_script_init(void) {
+   client_property_resolvers_init();
    rrclient_script_graph_init();
    const char *path = cfg_get("security.scripting.path");
    char *default_path = NULL;
