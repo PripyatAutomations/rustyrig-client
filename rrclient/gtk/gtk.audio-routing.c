@@ -5328,7 +5328,7 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
       memcpy(live[slot-1],base,n*sizeof(*base));
       live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-         .output=FALSE,.x=0,.y=145.};
+         .output=FALSE,.x=0,.y=125.};
       if (count) *count=n;
       return live[slot-1];
    }
