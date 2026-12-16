@@ -3466,6 +3466,18 @@ static void server_audio_view_build(server_audio_view_t *v) {
       if (!server_show_implicit_processing && v->ids[n] &&
           g_str_has_prefix(v->ids[n], "auto.resample."))
          v->nodes[n].hidden = TRUE;
+
+   }
+   /* Typed PCM endpoints reserve a footer even when the current server
+    * catalog does not expose queue/drop/underrun measurements. Unknown
+    * values are displayed as dashes, never as fabricated zeros. */
+   for(guint i=0;i<v->count;i++) {
+      rr_gtk_graph_node_t *node=&v->nodes[i];
+      for(guint p=0;node->ports && p<node->port_count;p++)
+         if(node->ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO) {
+            node->pcm_stats=TRUE;
+            break;
+         }
    }
 }
 /* Associations are visual-only and keyed by server and stable node ID.
