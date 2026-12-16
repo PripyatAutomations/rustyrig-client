@@ -2533,13 +2533,6 @@ static rrs_value_t *native_vrig_audio(rrs_vm_t *vm, int argc, const rrs_value_t 
 /* Generic block property dispatch. Utility schema remains authoritative for
  * both inspector and scripts; frontend-owned controls use frontend adapter. */
 
-typedef struct {
-   const rrs_value_t *values;
-   dict *changes;
-   bool failed;
-   size_t count;
-} native_block_changes_t;
-
 static bool native_block_dict_add(dict *out,const rr_property_descriptor_t *d,const rrs_value_t *v) {
    if(!v || !d || !out) return false;
    const int kind=rrs_value_type(v);
@@ -2583,18 +2576,6 @@ static bool native_block_dict_add(dict *out,const rr_property_descriptor_t *d,co
       default: return false;
    }
 }
-static bool native_block_changes_visit(const rr_property_descriptor_t *d,void *user) {
-   native_block_changes_t *ctx=user;
-   const rrs_value_t *value=rrs_value_field(ctx->values,d->name);
-   if(!value) return true;
-   if(!native_block_dict_add(ctx->changes,d,value)) {
-      ctx->failed=true;
-      return false;
-   }
-   ctx->count++;
-   return true;
-}
-
 /* Built-in providers register through the same runtime interface as future
  * add-ons. The script consumer never selects providers by block family. */
 static bool client_utility_properties(const char *id,void *userdata,
@@ -2663,9 +2644,18 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
       valid=p->describe(owner,id,property,&d) &&
          native_block_dict_add(changes,&d,argv[2]);
    } else {
-      native_block_changes_t ctx={.values=argv[1],.changes=changes};
-      valid=p->foreach(owner,id,native_block_changes_visit,&ctx) &&
-         !ctx.failed && ctx.count>0;
+      /* Enumerate the caller's actual keys: unknown or misspelled names
+       * are errors, never silently discarded by a descriptor visitor. */
+      size_t count=rrs_dict_length(argv[1]);
+      valid=count>0;
+      for(size_t i=0;valid && i<count;i++) {
+         const char *key=NULL;
+         const rrs_value_t *value=NULL;
+         rr_property_descriptor_t descriptor={0};
+         valid=rrs_dict_entry(argv[1],i,&key,&value) &&
+            p->describe(owner,id,key,&descriptor) &&
+            native_block_dict_add(changes,&descriptor,value);
+      }
    }
    rr_control_result_t result=valid?
       rr_block_properties_configure(p,owner,id,changes,NULL,NULL):RR_CONTROL_INVALID;
