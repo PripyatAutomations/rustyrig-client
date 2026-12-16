@@ -12185,6 +12185,16 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
       !staged.id[0]?-1000000000.:GRAPH_GAIN_MIN;
    double allowed_max=staged.effect_worker[0]?staged.hint_max:
       !staged.id[0]?1000000000.:GRAPH_GAIN_MAX;
+   /* Reject invalid explicit overrides BEFORE apply_hints can replace
+    * unusable values with defaults. Do not silently rewrite script edits. */
+   if((staged.has_minimum && (!isfinite(staged.minimum) ||
+        staged.minimum<allowed_min || staged.minimum>allowed_max)) ||
+      (staged.has_maximum && (!isfinite(staged.maximum) ||
+        staged.maximum<allowed_min || staged.maximum>allowed_max)) ||
+      (staged.has_step && (!isfinite(staged.step)||staged.step<=0.)) ||
+      (staged.has_minimum && staged.has_maximum &&
+       staged.minimum>=staged.maximum))
+      return RR_CONTROL_INVALID;
    routing_compact_apply_hints(&staged);
    if(!isfinite(staged.minimum)||!isfinite(staged.maximum)||!isfinite(staged.step) ||
       staged.minimum>=staged.maximum || staged.step<=0. ||
