@@ -2576,6 +2576,41 @@ static bool native_block_dict_add(dict *out,const rr_property_descriptor_t *d,co
       default: return false;
    }
 }
+/* Register built-in property resolvers once, independently of GTK.
+ * The scripting consumer dispatches all block types through the registry. */
+static bool client_utility_properties(const char *id, void *unused,
+                                     rr_block_property_binding_t *out) {
+   (void)unused;
+   unsigned slot=0;
+   if(!native_utility_slot(id,&slot)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_audio_utility_property_provider};
+   return true;
+}
+static bool client_oscillator_properties(const char *id, void *unused,
+                                        rr_block_property_binding_t *out) {
+   (void)unused;
+   unsigned slot=0;
+   if(!native_routing_slot(id,&slot)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_audio_oscillator_property_provider};
+   return true;
+}
+static bool client_modem_properties(const char *id, void *unused,
+                                   rr_block_property_binding_t *out) {
+   (void)unused;
+   unsigned slot=0;
+   if(!rr_local_modem_property_slot(id,&slot)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_local_modem_property_provider};
+   return true;
+}
+static gsize client_property_resolvers_ready=0;
+static void client_property_resolvers_init(void) {
+   if(g_once_init_enter(&client_property_resolvers_ready)) {
+      rr_block_property_register(client_utility_properties,NULL);
+      rr_block_property_register(client_oscillator_properties,NULL);
+      rr_block_property_register(client_modem_properties,NULL);
+      g_once_init_leave(&client_property_resolvers_ready,1);
+   }
+}
 static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
    unsigned op=GPOINTER_TO_UINT(userdata);
    if(argc!=(op==2?3:op==1||op==3?2:1) ||
