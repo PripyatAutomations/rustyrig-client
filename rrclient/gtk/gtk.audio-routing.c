@@ -18905,6 +18905,16 @@ static void routing_clear_graph_clicked(GtkButton *button, gpointer unused) {
 static void routing_auto_layout_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
+   GtkWidget *confirm = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL,
+       GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+       "Rearrange all blocks on this page?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+       "AUTO will replace the manually arranged positions. Cancel keeps the layout unchanged.");
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel", GTK_RESPONSE_CANCEL,
+                          "_Rearrange", GTK_RESPONSE_ACCEPT, NULL);
+   const gint answer = gtk_dialog_run(GTK_DIALOG(confirm));
+   gtk_widget_destroy(confirm);
+   if (answer != GTK_RESPONSE_ACCEPT) return;
    /* Clear user pins and re-center every active and transient block using the current clock-domain topology. Does not alter audio routing. */
    graph_node_drag = -1;
    memset(graph_group_member, 0, sizeof(graph_group_member));
