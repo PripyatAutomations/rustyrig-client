@@ -2542,8 +2542,14 @@ static void routing_hotkeys_register(void) {
       rr_hotkey_register(b->id,b->label,b->keys,"^main/Routing$",NULL,routing_hotkey_handler,b);
    }
 }
+static gboolean routing_place_finish_pending(void);
+static void routing_place_finish(gboolean cancel);
 static gboolean routing_marks_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
+   if (event->keyval == GDK_KEY_Escape && routing_place_finish_pending()) {
+      routing_place_finish(TRUE);
+      return TRUE;
+   }
    if (routing_keyboard_navigation(event)) return TRUE;
    if ((event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) ==
            (GDK_CONTROL_MASK | GDK_SHIFT_MASK) &&
@@ -2877,6 +2883,26 @@ static gboolean routing_auto_restore(gboolean redo) {
 /* A newly created block may arrive in one graph event and gain its automatic
  * wire in the next. Keep its placement pending until the neighbor exists. */
 static GHashTable *graph_pending_connected;
+static void routing_delete_id(const char *id);
+static char *routing_placing_id;
+static gboolean routing_place_finish_pending(void) {
+   return routing_placing_id != NULL;
+}
+static void routing_place_finish(gboolean cancel) {
+   if (!routing_placing_id) return;
+   char *id = g_steal_pointer(&routing_placing_id);
+   if (cancel) {
+      routing_delete_id(id);
+   } else {
+      routing_position_t *pos = routing_position(id);
+      if (pos) {
+         pos->pinned = TRUE;
+         routing_position_save(id, pos);
+      }
+   }
+   g_free(id);
+   graph_canvas_update_size();
+}
 static gint graph_node_drag = -1;
 static double graph_node_drag_x, graph_node_drag_y;
 static double graph_node_press_x, graph_node_press_y;
@@ -12624,7 +12650,10 @@ static void routing_effect_refresh(void) {
          pos->pinned = TRUE;
          routing_position_save(block->id, pos);
          routing_graph_select(block->id, TRUE);
+         g_free(routing_placing_id);
+         routing_placing_id = g_strdup(block->id);
          routing_effect_place_pending = FALSE;
+         gtk_widget_grab_focus(graph_canvas);
       }
 
       if (!block->standalone && !pos->pinned && !pos->x && !pos->y) {
@@ -16510,6 +16539,13 @@ static void routing_end_block_gesture(gboolean deselect) {
 
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
+   if (routing_placing_id) {
+      if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
+         routing_place_finish(FALSE);
+      else if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_SECONDARY)
+         routing_place_finish(TRUE);
+      return TRUE;
+   }
    /* Route keyboard shortcuts to the actual canvas after an ordinary
     * click, not only after engaging the annotation/mark tools. */
    if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
@@ -16969,6 +17005,19 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   if (routing_placing_id) {
+      double gx, gy;
+      if (graph_pointer(event->x, event->y, &gx, &gy)) {
+         routing_position_t *pos = routing_position(routing_placing_id);
+         if (pos) {
+            pos->x = MAX(0., gx - RR_GTK_GRAPH_NODE_W * .5);
+            pos->y = MAX(0., gy - RR_GTK_GRAPH_NODE_H * .5);
+            pos->pinned = TRUE;
+            graph_canvas_update_size();
+         }
+      }
+      return TRUE;
+   }
    /* A missed button release (e.g. during a modal GTK grab) must never
     * let ordinary pointer motion move a block. Keep deliberate panning
     * and normal pin/wire handling separate from this guard. */
