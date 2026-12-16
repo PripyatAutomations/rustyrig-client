@@ -1528,6 +1528,7 @@ static gboolean audio_wire_armed; /* Click source, then destination. */
 static double audio_drag_offset_x, audio_drag_offset_y;
 static rr_audio_route_document_t *audio_place_backup;
 static gboolean audio_place_was_dirty;
+static bool audio_dirty;
 static rr_gtk_block_placement_t audio_place;
 #define audio_place_active (rr_gtk_block_placement_active(&audio_place))
 static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
@@ -1599,7 +1600,6 @@ static void audio_drag_edge_scroll(GdkEventMotion *event) {
 }
 
 static double audio_drag_x, audio_drag_y;
-static bool audio_dirty;
 /* Bounded graph snapshots make local edits undoable independently of the
  * server's revisioned transaction log. A rejected PUT never becomes an
  * irreversible local operation. */
