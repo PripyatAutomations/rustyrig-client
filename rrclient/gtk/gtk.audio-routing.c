@@ -3245,9 +3245,19 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
    if (!node) return RR_GTK_GRAPH_COMPACT_H;
    guint count = 0;
    const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(node, &count);
-   const rr_gtk_graph_node_t face = {
+   rr_gtk_graph_node_t face = {
       .title = node->id, .ports = ports, .port_count = count
    };
+   /* Geometry must account for the utility's supplementary status area,
+    * rather than using a generic compact face for drag/hit testing. */
+   unsigned slot=0;
+   char extra=0;
+   rr_audio_utility_info_t info={0};
+   if(sscanf(node->id,"proc.utility.%u%c",&slot,&extra)==1 &&
+      rr_audio_utility_get(slot,&info) && info.kind=='F') {
+      face.shape=RR_GTK_GRAPH_SHAPE_RECT;
+      face.notch_status=TRUE;
+   }
    return rr_gtk_graph_node_height(&face);
 }
 
@@ -5327,8 +5337,18 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       const rr_gtk_graph_port_t *base=rr_gtk_graph_utility_ports(kind,&n);
       if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
       memcpy(live[slot-1],base,n*sizeof(*base));
+      /* Control pins have no gain sliders, but their captions still need
+       * independent rows. Derive the bypass position from the descriptor
+       * inventory instead of a hard-coded overlapping coordinate. */
+      double last_control_y=0.;
+      for(guint i=0;i<n;i++) {
+         if(!live[slot-1][i].output &&
+            live[slot-1][i].signal!=RR_GTK_GRAPH_SIGNAL_AUDIO)
+            last_control_y=MAX(last_control_y,live[slot-1][i].y);
+      }
+      const double bypass_y=MAX(120.,last_control_y+34.);
       live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-         .output=FALSE,.x=0,.y=125.};
+         .output=FALSE,.x=0,.y=bypass_y};
       if (count) *count=n;
       return live[slot-1];
    }
