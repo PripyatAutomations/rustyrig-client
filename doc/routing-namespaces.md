@@ -169,10 +169,9 @@ entire rename already complete.
 
 Client-owned graph blocks use the `local.` prefix consistently:
 `local.chat.mix`, `local.ui.sounds`, `local.ui.sounds.hq`,
-`local.ui.onair`, `local.ui.ptt`, `local.chat.room`,
-`local.chat.ptt`, `local.chat.transport`, `local.mic.calls`, and
-`local.mic.calls.transport`. Use these exact identities
-in Routing, copied wiring, scripts, and stored graph connections.
-The `local.ui.sounds.tx` stream routing control follows the same
-namespace. Event topics (`client.ui.*`) and scripting commands
-(`chat.send`, etc.) are APIs, not graph block names.
+`local.ui.onair`, and `local.ui.ptt`. These are graph block
+identities, not protocol or transport API names.
+Existing chat control/transport endpoint constants and protocol event
+topics retain their established names (for example `chat.room`,
+`chat.ptt`, and `client.ui.*`); do not rename them as part of
+a graph block naming cleanup.

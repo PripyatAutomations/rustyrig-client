@@ -1085,7 +1085,8 @@ bool audio_source_graph_muted(const char *source) {
    return muted;
 }
 static bool audio_chat_controller_matches(const char *controller) {
-   return controller && !strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE);
+   return controller && (!strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
+                         !strcmp(controller, RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE));
 }
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static unsigned audio_mute_node_count;
