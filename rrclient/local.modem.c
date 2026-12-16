@@ -1851,6 +1851,115 @@ bool rr_local_modem_get(unsigned slot, rr_local_modem_entry_t *out) {
    return true;
 }
 
+/* A single reconfiguration request preserves slot identity and existing
+ * graph wiring. Core revalidates worker availability, PCM and TX state. */
+rr_control_result_t rr_local_modem_configure(unsigned slot,const char *engine,const char *mode,unsigned value) {
+   rr_local_modem_entry_t old;
+   const rr_modem_ui_descriptor_t *d=rr_modem_ui_find(engine);
+   if(!rr_local_modem_get(slot,&old)||!old.running) return RR_CONTROL_NOT_FOUND;
+   if(!d||!mode||!rr_modem_ui_mode_supported(d,mode)||!rr_modem_ui_value_allowed(d,value))
+      return RR_CONTROL_INVALID;
+   if(!rr_local_modem_worker_available(engine)) return RR_CONTROL_UNSUPPORTED;
+   if(old.source[0] && !rr_modem_pcm_rate_compatible(engine,audio_modem_capture_source_rate(old.source)))
+      return RR_CONTROL_INVALID;
+   if(!strcmp(old.engine,engine)&&!strcmp(old.option,mode)&&old.value==value) return RR_CONTROL_OK;
+   rr_local_modem_request_t request={.action=RR_LOCAL_MODEM_RECONFIGURE,.slot=slot,.value=value};
+   if(strlen(engine)>=sizeof(request.engine)||strlen(mode)>=sizeof(request.option)) return RR_CONTROL_INVALID;
+   g_strlcpy(request.engine,engine,sizeof(request.engine));
+   g_strlcpy(request.option,mode,sizeof(request.option));
+   rr_local_modem_request(&request);
+   return RR_CONTROL_PENDING;
+}
+bool rr_local_modem_property_slot(const char *id,unsigned *slot) {
+   unsigned n=0;int used=0;
+   if(!id||!slot||sscanf(id,"modem%u%n",&n,&used)!=1||!used||n<1||n>RR_LOCAL_MODEM_MAX) return false;
+   if(id[used] && strcmp(id+used,".rx") && strcmp(id+used,".tx")) return false;
+   *slot=n;return true;
+}
+static bool modem_property_state(const char *id,rr_local_modem_entry_t *entry) {
+   unsigned slot;
+   return rr_local_modem_property_slot(id,&slot)&&rr_local_modem_get(slot,entry)&&entry->running;
+}
+static bool modem_property_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
+   (void)owner;
+   rr_local_modem_entry_t entry;
+   if(!visit||!modem_property_state(id,&entry)) return false;
+   const rr_modem_ui_descriptor_t *d=rr_modem_ui_find(entry.engine);
+   rr_property_descriptor_t schema[]={
+      {.name="type",.label="Decoder",.type=VAL_STR,.readable=true,.writable=true},
+      {.name="mode",.label=d?d->mode_label:"Mode",.type=VAL_STR,.readable=true,.writable=d!=NULL,
+         .has_default=d!=NULL,.default_value={.s=rr_modem_ui_default_mode(d)}},
+      {.name="value",.label=d?d->value_label:"Parameter",.type=VAL_UINT,.readable=true,.writable=rr_modem_ui_has_parameter(d),
+         .has_min=d!=NULL,.minimum={.ui=d?d->min_value:0},.has_max=d!=NULL,.maximum={.ui=d?d->max_value:0},
+         .has_default=d!=NULL,.default_value={.ui=rr_modem_ui_default_value(d)},.has_step=true,.step={.ui=1}},
+      {.name="running",.label="Running",.type=VAL_BOOL,.readable=true},
+      {.name="tx_enabled",.label="TX enabled",.type=VAL_BOOL,.readable=true},
+      {.name="source",.label="Audio source",.type=VAL_STR,.readable=true}
+   };
+   for(size_t i=0;i<G_N_ELEMENTS(schema);i++) if(!visit(&schema[i],user)) return false;
+   return true;
+}
+typedef struct {const char *name;rr_property_descriptor_t *out;bool found;} modem_property_lookup_t;
+static bool modem_property_match(const rr_property_descriptor_t *d,void *user) {
+   modem_property_lookup_t *c=user;
+   if(!strcmp(c->name,d->name)) {*c->out=*d;c->found=true;}
+   return true;
+}
+static bool modem_property_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
+   if(!name||!out) return false;
+   modem_property_lookup_t c={.name=name,.out=out};
+   return modem_property_foreach(owner,id,modem_property_match,&c)&&c.found;
+}
+static bool modem_property_read(void *owner,const char *id,const char *name,rr_property_snapshot_t *out) {
+   (void)owner;
+   /* Thread-local snapshot keeps borrowed string values alive until next read. */
+   static _Thread_local rr_local_modem_entry_t entry;
+   rr_property_descriptor_t d;
+   if(!out||!modem_property_state(id,&entry)||!modem_property_describe(NULL,id,name,&d)) return false;
+   *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.observed=true,.available=true};
+   if(!strcmp(name,"type")) out->value.s=entry.engine;
+   else if(!strcmp(name,"mode")) out->value.s=entry.option;
+   else if(!strcmp(name,"value")) out->value.ui=entry.value;
+   else if(!strcmp(name,"source")) out->value.s=entry.source;
+   else if(!strcmp(name,"running")) out->value.i=entry.running;
+   else out->value.i=entry.tx_enabled;
+   return true;
+}
+static rr_control_result_t modem_property_configure(void *owner,const char *id,const dict *changes,
+   rr_block_property_complete_fn complete,void *user) {
+   (void)owner;(void)user;
+   if(complete) return RR_CONTROL_UNSUPPORTED;
+   rr_local_modem_entry_t entry;
+   if(!changes||!modem_property_state(id,&entry)) return RR_CONTROL_NOT_FOUND;
+   const char *engine=entry.engine,*mode=NULL;
+   unsigned value=0;bool has_value=false;
+   int rank=0;const char *key;dict_value_t v;val_type_t type;
+   while((rank=dict_enumerate_typed((dict *)changes,rank,&key,&v,&type))>=0) {
+      if(!strcmp(key,"type")&&type==VAL_STR&&v.s) engine=v.s;
+      else if(!strcmp(key,"mode")&&type==VAL_STR&&v.s) mode=v.s;
+      else if(!strcmp(key,"value")&&type==VAL_UINT) {value=v.ui;has_value=true;}
+      else return RR_CONTROL_INVALID;
+   }
+   const rr_modem_ui_descriptor_t *d=rr_modem_ui_find(engine);
+   if(!d) return RR_CONTROL_INVALID;
+   bool changed=strcmp(engine,entry.engine)!=0;
+   if(!mode) mode=changed?rr_modem_ui_default_mode(d):entry.option;
+   if(!has_value) value=changed?rr_modem_ui_default_value(d):entry.value;
+   return rr_local_modem_configure(entry.slot,engine,mode,value);
+}
+static rr_control_result_t modem_property_write(void *owner,const char *id,const char *name,val_type_t type,
+   const dict_value_t *v,rr_block_property_complete_fn complete,void *user) {
+   dict *changes=dict_new();
+   if(!changes) return RR_CONTROL_BACKEND_FAILED;
+   int rc=type==VAL_STR?dict_add(changes,name,v->s):type==VAL_UINT?dict_add_uint(changes,name,v->ui):-1;
+   rr_control_result_t result=rc?RR_CONTROL_INVALID:modem_property_configure(owner,id,changes,complete,user);
+   dict_free(changes);return result;
+}
+const rr_block_property_provider_t rr_local_modem_property_provider={
+   .foreach=modem_property_foreach,.describe=modem_property_describe,.read=modem_property_read,
+   .write=modem_property_write,.configure=modem_property_configure
+};
+
 static void publish_snapshot(void) {
    rr_local_modem_snapshot_t *snapshot = g_new0(rr_local_modem_snapshot_t, 1);
    struct rrclient_rx_stream streams[RR_LOCAL_MODEM_STREAMS] = {0};
