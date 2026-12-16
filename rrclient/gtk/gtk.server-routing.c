@@ -6993,6 +6993,14 @@ static void audio_sdr_block_menu(GdkEventButton *event, guint node) {
    }
    const rr_server_audio_modem_view_t *worker = g_ptr_array_index(audio_modems, modem_index);
    GtkWidget *menu = gtk_menu_new();
+   if(audio_document) for(unsigned i=0;i<audio_document->sdr_count;i++) {
+      if(!strcmp(audio_document->sdrs[i].name,worker->name)) {
+         gchar *property_id=g_strdup_printf("sdr.%u",i);
+         audio_graph_properties_append(menu,property_id);
+         g_free(property_id);
+         break;
+      }
+   }
    GPtrArray *wire_choices = g_ptr_array_new();
    GtkWidget *tune = gtk_menu_item_new_with_label("Tune VFO");
    g_object_set_data(G_OBJECT(tune), "sdr-modem", GUINT_TO_POINTER(modem_index));
@@ -7392,6 +7400,9 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
       return;
    }
    GtkWidget *menu = gtk_menu_new();
+   gchar *property_id=g_strdup_printf("trunk.%u",i);
+   audio_graph_properties_append(menu,property_id);
+   g_free(property_id);
    GtkWidget *edit = gtk_menu_item_new_with_label("Properties");
    g_object_set_data(G_OBJECT(edit), "trunk-index", GUINT_TO_POINTER(i));
    g_signal_connect(edit, "activate", G_CALLBACK(audio_trunk_properties_action), NULL);
