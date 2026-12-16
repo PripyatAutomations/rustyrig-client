@@ -11973,15 +11973,19 @@ static const rr_property_descriptor_t switch_properties[]={
    {.name="on_color",.label="ON color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"},
    {.name="off_color",.label="OFF color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"}
 };
-static routing_compact_control_t *switch_find(const char *id) {
+static routing_compact_control_t *compact_control_find(const char *id) {
    if(!id || !routing_compact_controls) return NULL;
    for(guint i=0;i<routing_compact_controls->len;i++) {
-      routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
-      if(strcmp(c->kind,"toggle")) continue;
-      if(!strcmp(c->id,id)||!strcmp(c->uuid,id)||
-         (g_str_has_prefix(id,"control.")&&!strcmp(c->uuid,id+8))) return c;
+      routing_compact_control_t *control=g_ptr_array_index(routing_compact_controls,i);
+      if(!strcmp(control->id,id)||!strcmp(control->uuid,id)||
+         (g_str_has_prefix(id,"control.")&&!strcmp(control->uuid,id+8)))
+         return control;
    }
    return NULL;
+}
+static routing_compact_control_t *switch_find(const char *id) {
+   routing_compact_control_t *control=compact_control_find(id);
+   return control && !strcmp(control->kind,"toggle") ? control : NULL;
 }
 static bool switch_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
    (void)owner;
@@ -12083,106 +12087,147 @@ static const rr_block_property_provider_t switch_provider={
    .foreach=switch_foreach,.describe=switch_describe,.read=switch_read,
    .write=switch_write,.configure=switch_configure
 };
+/* Editable widget metadata is another provider, not a bespoke dialog.
+ * The same generic Properties editor works for knobs, sliders and enums. */
+static const rr_property_descriptor_t compact_metadata[]={
+   {.name="kind",.label="Widget kind",.type=VAL_STR,.readable=true},
+   {.name="target",.label="Control target",.type=VAL_STR,.readable=true},
+   {.name="label",.label="Label",.type=VAL_STR,.readable=true,.writable=true},
+   {.name="minimum",.label="Minimum",.type=VAL_DOUBLE,.readable=true,.writable=true},
+   {.name="maximum",.label="Maximum",.type=VAL_DOUBLE,.readable=true,.writable=true},
+   {.name="step",.label="Step",.type=VAL_DOUBLE,.readable=true,.writable=true,
+      .has_min=true,.minimum={.d=0.000000001}},
+   {.name="override_minimum",.label="Override minimum",.type=VAL_BOOL,.readable=true,.writable=true},
+   {.name="override_maximum",.label="Override maximum",.type=VAL_BOOL,.readable=true,.writable=true},
+   {.name="override_step",.label="Override step",.type=VAL_BOOL,.readable=true,.writable=true},
+   {.name="unit",.label="Unit",.type=VAL_STR,.readable=true,.writable=true},
+   {.name="choices",.label="Choice labels",.type=VAL_STR,.readable=true,.writable=true}
+};
+static bool compact_metadata_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
+   (void)owner;
+   routing_compact_control_t *control=compact_control_find(id);
+   if(!control || !strcmp(control->kind,"toggle") || !visit) return false;
+   for(guint i=0;i<G_N_ELEMENTS(compact_metadata);i++)
+      if(!visit(&compact_metadata[i],user)) return false;
+   return true;
+}
+static bool compact_metadata_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
+   (void)owner;
+   routing_compact_control_t *control=compact_control_find(id);
+   if(!control || !strcmp(control->kind,"toggle") || !name || !out) return false;
+   for(guint i=0;i<G_N_ELEMENTS(compact_metadata);i++)
+      if(!strcmp(compact_metadata[i].name,name)) {
+         *out=compact_metadata[i];
+         return true;
+      }
+   return false;
+}
+static bool compact_metadata_read(void *owner,const char *id,const char *name,rr_property_snapshot_t *out) {
+   (void)owner;
+   routing_compact_control_t *c=compact_control_find(id);
+   rr_property_descriptor_t d={0};
+   if(!c||!out||!compact_metadata_describe(NULL,id,name,&d)) return false;
+   *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
+   if(!strcmp(name,"kind")) out->value.s=c->kind;
+   else if(!strcmp(name,"target")) out->value.s=c->id;
+   else if(!strcmp(name,"label")) out->value.s=c->has_label?c->label:"";
+   else if(!strcmp(name,"minimum")) out->value.d=c->minimum;
+   else if(!strcmp(name,"maximum")) out->value.d=c->maximum;
+   else if(!strcmp(name,"step")) out->value.d=c->step;
+   else if(!strcmp(name,"override_minimum")) out->value.i=c->has_minimum!=FALSE;
+   else if(!strcmp(name,"override_maximum")) out->value.i=c->has_maximum!=FALSE;
+   else if(!strcmp(name,"override_step")) out->value.i=c->has_step!=FALSE;
+   else if(!strcmp(name,"unit")) out->value.s=c->has_unit?c->unit:"";
+   else if(!strcmp(name,"choices")) out->value.s=c->choices;
+   else return false;
+   return true;
+}
+static rr_control_result_t compact_metadata_configure(void *owner,const char *id,const dict *changes,
+   rr_block_property_complete_fn complete,void *user) {
+   (void)owner;(void)user;
+   if(complete) return RR_CONTROL_UNSUPPORTED;
+   routing_compact_control_t *c=compact_control_find(id);
+   if(!c||!strcmp(c->kind,"toggle")||!changes) return RR_CONTROL_NOT_FOUND;
+   routing_compact_control_t staged=*c;
+   int rank=0;
+   const char *name=NULL;
+   dict_value_t value={0};
+   val_type_t type=VAL_END;
+   while((rank=dict_enumerate_typed((dict *)changes,rank,&name,&value,&type))>=0) {
+      rr_property_descriptor_t d={0};
+      if(!compact_metadata_describe(NULL,id,name,&d)) return RR_CONTROL_NOT_FOUND;
+      rr_control_result_t status=rr_block_property_validate(&d,type,&value);
+      if(status!=RR_CONTROL_OK) return status;
+      if(type==VAL_STR && (strpbrk(value.s,"\r\n") ||
+         (!strcmp(name,"label") && strlen(value.s)>=sizeof(staged.label)) ||
+         (!strcmp(name,"unit") && strlen(value.s)>=sizeof(staged.unit)) ||
+         (!strcmp(name,"choices") && strlen(value.s)>=sizeof(staged.choices))))
+         return RR_CONTROL_INVALID;
+      if(!strcmp(name,"label")) {
+         staged.has_label=*value.s!=0;
+         if(staged.has_label) g_strlcpy(staged.label,value.s,sizeof(staged.label));
+      } else if(!strcmp(name,"minimum")) {
+         staged.minimum=value.d;staged.has_minimum=TRUE;
+      } else if(!strcmp(name,"maximum")) {
+         staged.maximum=value.d;staged.has_maximum=TRUE;
+      } else if(!strcmp(name,"step")) {
+         staged.step=value.d;staged.has_step=TRUE;
+      } else if(!strcmp(name,"override_minimum")) staged.has_minimum=value.i!=0;
+      else if(!strcmp(name,"override_maximum")) staged.has_maximum=value.i!=0;
+      else if(!strcmp(name,"override_step")) staged.has_step=value.i!=0;
+      else if(!strcmp(name,"unit")) {
+         staged.has_unit=*value.s!=0;
+         if(staged.has_unit) g_strlcpy(staged.unit,value.s,sizeof(staged.unit));
+      } else if(!strcmp(name,"choices")) g_strlcpy(staged.choices,value.s,sizeof(staged.choices));
+      else return RR_CONTROL_READ_ONLY;
+   }
+   double allowed_min=staged.effect_worker[0]?staged.hint_min:
+      !staged.id[0]?-1000000000.:GRAPH_GAIN_MIN;
+   double allowed_max=staged.effect_worker[0]?staged.hint_max:
+      !staged.id[0]?1000000000.:GRAPH_GAIN_MAX;
+   routing_compact_apply_hints(&staged);
+   if(!isfinite(staged.minimum)||!isfinite(staged.maximum)||!isfinite(staged.step) ||
+      staged.minimum>=staged.maximum || staged.step<=0. ||
+      staged.minimum<allowed_min || staged.maximum>allowed_max ||
+      (!strcmp(staged.kind,"selector") &&
+       (floor(staged.minimum)!=staged.minimum||
+        floor(staged.maximum)!=staged.maximum||floor(staged.step)!=staged.step)))
+      return RR_CONTROL_INVALID;
+   /* Commit only after the entire dictionary passed validation. */
+   *c=staged;
+   routing_compact_apply_widget(c);
+   if(c->value && GTK_IS_RANGE(c->value))
+      c->effect_value=gtk_range_get_value(GTK_RANGE(c->value));
+   routing_compact_numeric_publish(c,'S');
+   routing_compact_save(c);
+   graph_canvas_update_size();
+   return RR_CONTROL_OK;
+}
+static rr_control_result_t compact_metadata_write(void *owner,const char *id,const char *name,
+   val_type_t type,const dict_value_t *value,rr_block_property_complete_fn complete,void *user) {
+   if(!name||!value) return RR_CONTROL_INVALID;
+   dict *changes=dict_new();
+   if(!changes) return RR_CONTROL_BACKEND_FAILED;
+   int status=type==VAL_STR?dict_add(changes,name,value->s):
+      type==VAL_BOOL?dict_add_bool(changes,name,value->i!=0):
+      type==VAL_DOUBLE?dict_add_double(changes,name,value->d):-1;
+   rr_control_result_t result=status?RR_CONTROL_TYPE_MISMATCH:
+      compact_metadata_configure(owner,id,changes,complete,user);
+   dict_free(changes);
+   return result;
+}
+static const rr_block_property_provider_t compact_metadata_provider={
+   .foreach=compact_metadata_foreach,.describe=compact_metadata_describe,
+   .read=compact_metadata_read,.write=compact_metadata_write,
+   .configure=compact_metadata_configure
+};
 const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id) {
-   return switch_find(id)?&switch_provider:NULL;
+   routing_compact_control_t *control=compact_control_find(id);
+   if(!control) return NULL;
+   return !strcmp(control->kind,"toggle")?&switch_provider:&compact_metadata_provider;
 }
 static void routing_compact_properties(routing_compact_control_t *item) {
-   if(!strcmp(item->kind,"toggle")) {
-      gtk_block_properties_dialog(item->uuid,graph_canvas);
-      return;
-   }
-   GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
-   GtkWidget *dialog =
-      gtk_dialog_new_with_buttons("Control Properties", GTK_IS_WINDOW(owner) ? GTK_WINDOW(owner) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                  "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *grid = gtk_grid_new();
-   gtk_container_set_border_width(GTK_CONTAINER(grid), 10);
-   gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
-   gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid, TRUE, TRUE, 0);
-   GtkWidget *fields[6];
-   const char *captions[] = {"Label", "Minimum", "Maximum", "Step", "Unit", "Choice labels"};
-   char min[G_ASCII_DTOSTR_BUF_SIZE], max[G_ASCII_DTOSTR_BUF_SIZE];
-   char step[G_ASCII_DTOSTR_BUF_SIZE];
-   g_ascii_formatd(min, sizeof(min), "%g", item->minimum);
-   g_ascii_formatd(max, sizeof(max), "%g", item->maximum);
-   g_ascii_formatd(step, sizeof(step), "%g", item->step);
-   const char *values[] = {item->has_label ? item->label : "", item->has_minimum ? min : "",     item->has_maximum ? max : "",
-                           item->has_step ? step : "",         item->has_unit ? item->unit : "", item->choices};
-
-   for (unsigned i = 0; i < 6; i++) {
-      GtkWidget *label = gtk_label_new(captions[i]);
-      gtk_widget_set_halign(label, GTK_ALIGN_END);
-      gtk_grid_attach(GTK_GRID(grid), label, 0, i, 1, 1);
-      fields[i] = gtk_entry_new();
-      gtk_entry_set_max_length(GTK_ENTRY(fields[i]), i == 0 ? 31 : i == 4 ? 15 : i == 5 ? 1023 : 24);
-      gtk_entry_set_text(GTK_ENTRY(fields[i]), values[i]);
-      gtk_entry_set_placeholder_text(GTK_ENTRY(fields[i]), i == 0 ? item->label : i == 1 ? min : i == 2 ? max : i == 3 ? step : item->unit);
-      if (i == 5) {
-         gtk_entry_set_placeholder_text(GTK_ENTRY(fields[i]),
-                                        !strcmp(item->kind, "enum") ? "USB, LSB, AM, FM (literal backend values)" : "Off, RX, TX (numeric display labels)");
-      }
-      gtk_grid_attach(GTK_GRID(grid), fields[i], 1, i, 1, 1);
-   }
-
-   GtkWidget *hint = gtk_label_new("Leave a property blank to inherit from the bound parameter. "
-                                   "Gain pins currently support -60…+12 dB; LV2 port metadata will supply its own ranges.");
-   gtk_label_set_line_wrap(GTK_LABEL(hint), TRUE);
-   gtk_label_set_max_width_chars(GTK_LABEL(hint), 54);
-   gtk_grid_attach(GTK_GRID(grid), hint, 0, 6, 2, 1);
-   gtk_widget_show_all(dialog);
-   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-      const char *name = gtk_entry_get_text(GTK_ENTRY(fields[0]));
-      const char *unit = gtk_entry_get_text(GTK_ENTRY(fields[4]));
-      const char *str_min = gtk_entry_get_text(GTK_ENTRY(fields[1]));
-      const char *str_max = gtk_entry_get_text(GTK_ENTRY(fields[2]));
-      const char *str_step = gtk_entry_get_text(GTK_ENTRY(fields[3]));
-      double allowed_min = item->effect_worker[0] ? item->hint_min : !item->id[0] ? -1000000000. : GRAPH_GAIN_MIN;
-      double allowed_max = item->effect_worker[0] ? item->hint_max : !item->id[0] ? 1000000000. : GRAPH_GAIN_MAX;
-      double mn = allowed_min, mx = allowed_max, st = item->step;
-      gboolean hm = routing_compact_parse_number(str_min, &mn);
-      gboolean hx = routing_compact_parse_number(str_max, &mx);
-      gboolean hs = routing_compact_parse_number(str_step, &st);
-      gboolean valid = (!*str_min || hm) && (!*str_max || hx) && (!*str_step || hs) && st > 0 && mn < mx && mn >= allowed_min && mx <= allowed_max &&
-                       (strcmp(item->kind, "selector") || (floor(mn) == mn && floor(mx) == mx && floor(st) == st));
-
-      if (!valid) {
-         GtkWidget *error = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
-                                                   "Use finite numbers with min < max, a positive step and "
-                                                   "limits within the target's supported range.");
-         gtk_dialog_run(GTK_DIALOG(error));
-         gtk_widget_destroy(error);
-         continue;
-      }
-      item->has_label = *name != 0;
-
-      if (item->has_label) {
-         g_strlcpy(item->label, name, sizeof(item->label));
-      }
-      item->has_unit = *unit != 0;
-
-      if (item->has_unit) {
-         g_strlcpy(item->unit, unit, sizeof(item->unit));
-      }
-      item->has_minimum = hm;
-      item->has_maximum = hx;
-      item->has_step = hs;
-      item->minimum = mn;
-      item->maximum = mx;
-      item->step = st;
-      /* Numeric selectors use display-only names. Enum selectors transmit
-       * these literal strings to the backend, not their ordinal indices. */
-      const char *labels = gtk_entry_get_text(GTK_ENTRY(fields[5]));
-      g_strlcpy(item->choices, labels, sizeof(item->choices));
-      routing_compact_apply_hints(item);
-      routing_compact_apply_widget(item);
-      item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));
-      routing_compact_numeric_publish(item, 'S');
-      routing_compact_save(item);
-      graph_canvas_update_size();
-      break;
-   }
-   gtk_widget_destroy(dialog);
+   if(item) gtk_block_properties_dialog(item->uuid,graph_canvas);
 }
 
 static gboolean routing_compact_graph_menu(GdkEventButton *event, double x, double y) {
