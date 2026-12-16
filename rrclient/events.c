@@ -1414,7 +1414,7 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
                 !strcmp(command, "server-manage") || !strcmp(command, "server-config-catalog-get") ||
                 !strcmp(command, "server-config-setting-put") || !strcmp(command, "server-config-user-put") ||
                 !strcmp(command, "server-config-user-add") ||
-                !strcmp(command, "rig-backend-stage") || !strcmp(command, "rig-enabled-set") || !strcmp(command, "rig-delete") || !strcmp(command, "pipeline-inventory") || access_action) {
+                !strcmp(command, "rig-backend-stage") || !strcmp(command, "rig-backend-probe") || !strcmp(command, "rig-enabled-set") || !strcmp(command, "rig-delete") || !strcmp(command, "pipeline-inventory") || access_action) {
                dict_add(message, "talk.action", command);
                dict_add(message, "talk.cmd", "admin");
             } else {
