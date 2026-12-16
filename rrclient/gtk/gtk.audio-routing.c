@@ -12004,6 +12004,32 @@ static const routing_compact_control_t *routing_compact_wire_at(double x,double 
 }
 /* Unbind only exact source matches; no disconnect path may clear another
  * controller's wiring. The same primitive serves hit testing and Wires. */
+static const char *routing_compact_wire_destination(const routing_compact_control_t *c) {
+   if(!c || !graph_snapshot) return NULL;
+   char source[64];
+   g_snprintf(source,sizeof(source),"control.%s",c->uuid);
+   /* Keep the same ordering as routing_compact_target(): meters first. */
+   for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      unsigned slot=0;
+      char tail=0, bound[64]={0};
+      if(sscanf(node->id,"meter.voltage.%u%c",&slot,&tail)==1 &&
+         !graph_missing_since[i] &&
+         audio_voltage_meter_info(slot,bound,NULL,NULL,NULL) &&
+         !strcmp(source,bound)) return node->id;
+   }
+   for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      unsigned slot=0;
+      char tail=0;
+      rr_audio_utility_info_t info={0};
+      if(sscanf(node->id,"proc.utility.%u%c",&slot,&tail)==1 &&
+         !graph_missing_since[i] && rr_audio_utility_get(slot,&info) &&
+         (!strcmp(info.bypass_source,source) || !strcmp(info.control,source)))
+         return node->id;
+   }
+   return NULL;
+}
 static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
    if(!uuid || !*uuid) return 0;
    char source[64];
@@ -16898,6 +16924,18 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       return FALSE;
    }
 
+   /* A compact CV cable is real graph wiring, even though its synthetic
+    * control.UUID runtime node is deliberately not rendered. */
+   if (event->type == GDK_2BUTTON_PRESS) {
+      const routing_compact_control_t *control=routing_compact_wire_at(gx,gy);
+      if(control) {
+         char uuid[40];
+         g_strlcpy(uuid,control->uuid,sizeof(uuid));
+         const char *destination=routing_compact_wire_destination(control);
+         if(destination && routing_compact_wire_unbind(uuid,destination))
+            return TRUE;
+      }
+   }
    if (event->type == GDK_2BUTTON_PRESS) {
       char trunk_id[64], pin_id[16], port_trunk[64];
       /* Double-click the BODY to edit; port clicks keep their wiring
