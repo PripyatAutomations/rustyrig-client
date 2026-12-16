@@ -5513,6 +5513,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       GKeyFile *kf = g_key_file_new();
       g_key_file_set_string(kf, "backend", "alias", rig_alias);
       g_key_file_set_boolean(kf, "backend", "create", existing == NULL);
+       if (!existing)
+          g_key_file_set_integer(kf, "backend", "page", (gint)audio_active_page);
       g_key_file_set_string(kf, "backend", "type", kind);
       g_key_file_set_string(kf, "backend", "device", device);
       g_key_file_set_string(kf, "backend", "model", model);
