@@ -64,6 +64,8 @@ static void rig_visual_menu(GtkWidget *menu, const char *node);
 static GtkWidget *audio_append_wire_actions(GtkWidget *menu, guint node);
 static void audio_wire_choices_append(GtkWidget *wires, GPtrArray *choices);
 static void audio_arrange_menu(GtkWidget *menu);
+static void audio_graph_properties_append(GtkWidget *menu,const char *id);
+static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused);
 
 /* Server PCM graph state is staged in the v5 document, not in local
  * audio-engine widgets. Only an authenticated, revisioned Save mutates rrserver. */
@@ -11110,4 +11112,190 @@ void gtk_server_routing_property_changed(const char *id) {
    audio_dirty=TRUE;
    audio_size_canvas();
    audio_history_capture();
+}
+
+/* One descriptor-driven GTK editor for every document-owned block. Widgets
+ * are allocated dynamically; there is no fixed field-count or type catalog. */
+typedef struct {
+   char *name;
+   val_type_t type;
+   GtkWidget *widget;
+   gboolean writable;
+} graph_property_editor_row_t;
+typedef struct {
+   const rr_block_property_provider_t *provider;
+   void *document;
+   const char *id;
+   GtkWidget *grid;
+   GPtrArray *rows;
+} graph_property_editor_t;
+static void graph_property_editor_row_free(gpointer ptr) {
+   graph_property_editor_row_t *row=ptr;
+   if(!row) return;
+   g_free(row->name);
+   g_free(row);
+}
+static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *user) {
+   graph_property_editor_t *ctx=user;
+   if(!p->readable) return true;
+   rr_property_snapshot_t state={0};
+   if(!ctx->provider->read(ctx->document,ctx->id,p->name,&state)) return false;
+   if(!state.known || !state.available) return true;
+   graph_property_editor_row_t *row=g_new0(graph_property_editor_row_t,1);
+   if(!row) return false;
+   row->name=g_strdup(p->name);
+   row->type=p->type;
+   row->writable=p->writable;
+   const char *label_text=p->label?p->label:p->name;
+   gchar *label=p->unit?g_strdup_printf("%s (%s)",label_text,p->unit):g_strdup(label_text);
+   GtkWidget *title=gtk_label_new(label);
+   g_free(label);
+   gtk_label_set_xalign(GTK_LABEL(title),0.);
+   gtk_grid_attach(GTK_GRID(ctx->grid),title,0,(gint)ctx->rows->len,1,1);
+   GtkWidget *widget=NULL;
+   if(p->type==VAL_BOOL) {
+      widget=gtk_check_button_new();
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),state.value.i!=0);
+   } else if(p->type==VAL_STR) {
+      if(p->enum_values) {
+         widget=gtk_combo_box_text_new();
+         gchar **options=g_strsplit(p->enum_values," ",-1);
+         for(guint i=0;options[i];i++) if(*options[i])
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),options[i],options[i]);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),state.value.s);
+         g_strfreev(options);
+      } else {
+         widget=gtk_entry_new();
+         gtk_entry_set_text(GTK_ENTRY(widget),state.value.s?state.value.s:"");
+      }
+   } else if(p->type==VAL_UINT || p->type==VAL_INT || p->type==VAL_DOUBLE || p->type==VAL_FLOAT) {
+      double min=-1000000.,max=1000000.,step=1.,value=0.;
+      if(p->type==VAL_UINT) {
+         min=p->has_min?p->minimum.ui:0.;
+         max=p->has_max?p->maximum.ui:UINT_MAX;
+         step=p->has_step?p->step.ui:1.;
+         value=state.value.ui;
+      } else if(p->type==VAL_INT) {
+         min=p->has_min?p->minimum.i:INT_MIN;
+         max=p->has_max?p->maximum.i:INT_MAX;
+         step=p->has_step?p->step.i:1.;
+         value=state.value.i;
+      } else if(p->type==VAL_DOUBLE) {
+         min=p->has_min?p->minimum.d:min;
+         max=p->has_max?p->maximum.d:max;
+         step=p->has_step?p->step.d:1.;
+         value=state.value.d;
+      } else {
+         min=p->has_min?p->minimum.f:min;
+         max=p->has_max?p->maximum.f:max;
+         step=p->has_step?p->step.f:1.;
+         value=state.value.f;
+      }
+      widget=gtk_spin_button_new_with_range(min,max,step>0.?step:1.);
+      gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),
+         p->type==VAL_DOUBLE||p->type==VAL_FLOAT?3:0);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),value);
+   }
+   if(!widget) {
+      g_free(row->name);g_free(row);
+      return false;
+   }
+   row->widget=widget;
+   if(p->description) gtk_widget_set_tooltip_text(widget,p->description);
+   gtk_widget_set_sensitive(widget,p->writable);
+   gtk_grid_attach(GTK_GRID(ctx->grid),widget,1,(gint)ctx->rows->len,1,1);
+   g_ptr_array_add(ctx->rows,row);
+   return true;
+}
+static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx,dict *changes) {
+   for(guint i=0;i<ctx->rows->len;i++) {
+      const graph_property_editor_row_t *row=g_ptr_array_index(ctx->rows,i);
+      if(!row->writable) continue;
+      int status=-1;
+      switch(row->type) {
+         case VAL_BOOL:
+            status=dict_add_bool(changes,row->name,
+               gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(row->widget)));break;
+         case VAL_STR: {
+            const char *value=GTK_IS_COMBO_BOX_TEXT(row->widget)?
+               gtk_combo_box_get_active_id(GTK_COMBO_BOX(row->widget)):
+               gtk_entry_get_text(GTK_ENTRY(row->widget));
+            if(value) status=dict_add(changes,row->name,value);
+            break;
+         }
+         case VAL_UINT:
+            status=dict_add_uint(changes,row->name,
+               (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget)));break;
+         case VAL_INT:
+            status=dict_add_int(changes,row->name,
+               gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget)));break;
+         case VAL_DOUBLE:
+            status=dict_add_double(changes,row->name,
+               gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget)));break;
+         case VAL_FLOAT:
+            status=dict_add_float(changes,row->name,
+               (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget)));break;
+         default: return FALSE;
+      }
+      if(status) return FALSE;
+   }
+   return TRUE;
+}
+static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"graph-property-id");
+   const rr_block_property_provider_t *provider=gtk_server_routing_property_provider(id);
+   void *document=gtk_server_routing_property_owner(id);
+   if(!provider||!document) return;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Server Block Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_OK",GTK_RESPONSE_OK,NULL);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_widget_set_size_request(scroll,420,MIN(560,100+48*12));
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),6);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_container_add(GTK_CONTAINER(scroll),grid);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),scroll,TRUE,TRUE,0);
+   graph_property_editor_t ctx={.provider=provider,.document=document,.id=id,
+      .grid=grid,.rows=g_ptr_array_new_with_free_func(graph_property_editor_row_free)};
+   bool ok=ctx.rows && provider->foreach(document,id,graph_property_editor_visit,&ctx);
+   if(!ok || !ctx.rows->len) {
+      if(ctx.rows) g_ptr_array_free(ctx.rows,TRUE);
+      gtk_widget_destroy(dialog);
+      return;
+   }
+   if(!gtk_server_routing_property_can_write(id))
+      gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);
+   gtk_widget_show_all(dialog);
+   while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK) {
+      dict *changes=dict_new();
+      rr_control_result_t result=RR_CONTROL_INVALID;
+      if(changes && graph_property_editor_collect(&ctx,changes))
+         result=rr_block_properties_configure(provider,document,id,changes,NULL,NULL);
+      dict_free(changes);
+      if(result==RR_CONTROL_OK) {
+         gtk_server_routing_property_changed(id);
+         break;
+      }
+      GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Server graph property changes were rejected (status %d)",(int)result);
+      gtk_dialog_run(GTK_DIALOG(error));
+      gtk_widget_destroy(error);
+   }
+   g_ptr_array_free(ctx.rows,TRUE);
+   gtk_widget_destroy(dialog);
+}
+static void audio_graph_properties_append(GtkWidget *menu,const char *id) {
+   if(!id||!gtk_server_routing_property_provider(id)) return;
+   GtkWidget *item=gtk_menu_item_new_with_label("Graph Properties…");
+   g_object_set_data_full(G_OBJECT(item),"graph-property-id",g_strdup(id),g_free);
+   g_signal_connect(item,"activate",G_CALLBACK(audio_graph_properties_menu),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
 }
