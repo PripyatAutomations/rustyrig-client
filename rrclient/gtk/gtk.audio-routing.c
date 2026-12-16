@@ -5345,16 +5345,25 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       const rr_gtk_graph_port_t *base=rr_gtk_graph_utility_ports(kind,&n);
       if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
       memcpy(live[slot-1],base,n*sizeof(*base));
-      /* Control pins have no gain sliders, but their captions still need
-       * independent rows. Derive the bypass position from the descriptor
-       * inventory instead of a hard-coded overlapping coordinate. */
-      double last_control_y=0.;
+      /* Control labels must occupy independent socket rows, not the
+       * notch telemetry footer. In particular, the long REDUCE dB label
+       * wraps to two lines in the half-width strip and pushes BYPASS
+       * underneath the status panel. Keep dB in the properties/telemetry,
+       * but use a one-line socket label. */
+      double audio_y=0.,control_y=0.;
       for(guint i=0;i<n;i++) {
-         if(!live[slot-1][i].output &&
-            live[slot-1][i].signal!=RR_GTK_GRAPH_SIGNAL_AUDIO)
-            last_control_y=MAX(last_control_y,live[slot-1][i].y);
+         rr_gtk_graph_port_t *pin=&live[slot-1][i];
+         if(pin->signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
+            audio_y=MAX(audio_y,pin->y);
+         if(!pin->output && pin->signal==RR_GTK_GRAPH_SIGNAL_NUMBER) {
+            pin->name="REDUCE";
+            pin->y=MAX(pin->y,audio_y+32.);
+            control_y=MAX(control_y,pin->y);
+         }
       }
-      const double bypass_y=MAX(120.,last_control_y+34.);
+      /* Two short control rows take less vertical space than one PCM
+       * connector with its gain slider; preserve clear caption spacing. */
+      const double bypass_y=MAX(audio_y+60.,control_y+29.);
       live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
          .output=FALSE,.x=0,.y=bypass_y};
       if (count) *count=n;
