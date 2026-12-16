@@ -1484,7 +1484,12 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
                b->speaker_last_loss_at=0;
             }
          }
-         Log(b->rx_pcm_rejected || new_drops || new_starvations ? LOG_WARN : LOG_INFO, "local.bridge.audio",
+         /* Periodic PCM counters are opt-in profiling, not ordinary info
+          * messages. Actual packet loss/queue faults remain visible as
+          * actionable bridge warnings. */
+         const gboolean pcm_fault = b->rx_pcm_rejected || new_drops || new_starvations;
+         Log(pcm_fault ? LOG_WARN : LOG_DEBUG,
+             pcm_fault ? "local.bridge.audio" : "profile.bridge",
              "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s rx_mix_route=%c input_rate=%u Hz mixer_queue=%zu speaker_dropped_recent=%llu speaker_starvation_recent=%llu",
              b->stream, b->driver, (long long)((now_us - b->rx_pcm_report_at) / 1000),
              (unsigned long long)b->rx_pcm_frames, (unsigned long long)b->rx_pcm_delivered,
