@@ -11416,7 +11416,8 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    rr_audio_utility_info_t info = {0};
    const gboolean utility = sscanf(id, "proc.utility.%u%c", &slot, &extra) == 1 &&
                             rr_audio_utility_get(slot, &info);
-   const rr_block_property_provider_t *provider=utility?&rr_audio_utility_property_provider:NULL;
+   const rr_block_property_provider_t *provider=utility?&rr_audio_utility_property_provider:
+      g_str_has_prefix(id,"osc.")?&rr_audio_oscillator_property_provider:NULL;
    GArray *rows=g_array_new(FALSE,TRUE,sizeof(routing_property_row_t));
    g_array_set_clear_func(rows,routing_property_row_clear);
    routing_property_inventory_t inventory={.provider=provider,.id=id,.rows=rows};
@@ -11480,13 +11481,14 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    gtk_grid_attach(GTK_GRID(grid), custom_label_caption, 0, row, 1, 1);
    gtk_grid_attach(GTK_GRID(grid), custom_label, 1, row++, 1, 1);
    g_free(label_saved);
-   if (utility) {
+   if (provider) {
       GtkWidget *section = gtk_label_new(NULL);
       gtk_label_set_markup(GTK_LABEL(section),
           info.kind == 'F' ? "<b>AutoNotch settings</b>" : "<b>Properties</b>");
       gtk_label_set_xalign(GTK_LABEL(section), 0.);
       gtk_grid_attach(GTK_GRID(grid), section, 0, row++, 2, 1);
       routing_property_render_rows(rows,grid,&row);
+      if (utility) {
       char desc[200];
       g_snprintf(desc, sizeof(desc), "Audio IN: %s\nControl: %s\nOutput route: %c",
           info.source_a[0] ? info.source_a : "(unwired)",
@@ -11505,6 +11507,7 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
          gtk_grid_attach(GTK_GRID(grid), hint, 0, row++, 2, 1);
       }
    }
+   }
    gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY), TRUE);
    gtk_widget_show_all(dialog);
    const gint response = gtk_dialog_run(GTK_DIALOG(dialog));
@@ -11517,7 +11520,7 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
       }
    }
    g_free(label_key);
-   if (response == GTK_RESPONSE_APPLY && utility) {
+   if (response == GTK_RESPONSE_APPLY && provider) {
       for(guint i=0;i<rows->len;i++) {
          routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
          const rr_property_descriptor_t *p=&entry->descriptor;
