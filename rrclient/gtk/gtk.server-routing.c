@@ -47,6 +47,7 @@
 #include <glib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 
 static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
 static gulong server_changed_handler;
@@ -5215,6 +5216,9 @@ static void audio_card_activate_menu(GtkMenuItem *item,gpointer unused) {
 }
 static void audio_physical_capture_menu(GdkEventButton *event, guint index) {
    GtkWidget *menu = gtk_menu_new();
+   gchar *property_id=g_strdup_printf("capture.%u",index);
+   audio_graph_properties_append(menu,property_id);
+   g_free(property_id);
    const gboolean exported = audio_document && index < audio_document->capture_count &&
                                audio_document->captures[index].virtual_slot != 0;
    server_audio_view_t view;
@@ -6159,6 +6163,10 @@ static void audio_block_menu(GdkEventButton *event, guint rig_index, guint slot)
       return;
    }
    GtkWidget *menu = gtk_menu_new();
+   const rr_server_audio_rig_view_t *property_rig=g_ptr_array_index(audio_rigs,rig_index);
+   gchar *property_id=g_strdup_printf("rig.%s",property_rig->id);
+   audio_graph_properties_append(menu,property_id);
+   g_free(property_id);
    GPtrArray *wire_choices = g_ptr_array_new();
    guint src = SB_COUNT;
    if (slot == SB_RX_HQ) {
@@ -6359,6 +6367,16 @@ static void audio_modem_block_menu(GdkEventButton *event, guint index) {
       }
    }
    GtkWidget *menu = gtk_menu_new();
+   if(audio_document) for(unsigned i=0;i<audio_document->modem_count;i++) {
+      const rr_audio_route_modem_t *candidate=&audio_document->modems[i];
+      if(!strcmp(candidate->rig_uuid,worker->rig_uuid) &&
+         !strcmp(candidate->name,worker->name)) {
+         gchar *property_id=g_strdup_printf("modem.%u",i);
+         audio_graph_properties_append(menu,property_id);
+         g_free(property_id);
+         break;
+      }
+   }
    GPtrArray *wire_choices = g_ptr_array_new();
    const guint destinations[] = {SB_GAIN_CODEC, SB_TX_16};
    for (guint i = 0; i < G_N_ELEMENTS(destinations); i++) {
@@ -11094,11 +11112,17 @@ GtkWidget *gtk_server_pipelines_page(void) {
 
 /* RustyScript and the Properties dialog operate on the same staged graph.
  * No operation in this adapter directly changes the server's live graph. */
+static bool server_graph_property_probe(const rr_property_descriptor_t *descriptor,void *user) {
+   (void)descriptor;
+   *(bool *)user=true;
+   return false;
+}
 const rr_block_property_provider_t *gtk_server_routing_property_provider(const char *id) {
-   rr_property_descriptor_t descriptor={0};
-   return audio_loaded && audio_document && id &&
-      rr_audio_route_document_property_provider.describe(audio_document,id,"frequency_hz",&descriptor)
-      ? &rr_audio_route_document_property_provider : NULL;
+   if(!audio_loaded||!audio_document||!id) return NULL;
+   bool found=false;
+   rr_audio_route_document_property_provider.foreach(audio_document,id,
+      server_graph_property_probe,&found);
+   return found ? &rr_audio_route_document_property_provider : NULL;
 }
 void *gtk_server_routing_property_owner(const char *id) {
    return gtk_server_routing_property_provider(id) ? audio_document : NULL;
