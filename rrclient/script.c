@@ -1,3 +1,4 @@
+#include <float.h>
 #include <limits.h>
 /* Client-owned RustyScript integration: GTK/frontend APIs and lifecycle.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -2522,46 +2523,119 @@ static rrs_value_t *native_vrig_audio(rrs_vm_t *vm, int argc, const rrs_value_t 
  * annotation persistence, UUIDs, undo stack, and hit targets. */
 /* Generic block property dispatch. Utility schema remains authoritative for
  * both inspector and scripts; frontend-owned controls use frontend adapter. */
+
+typedef struct {
+   const rrs_value_t *values;
+   dict *changes;
+   bool failed;
+   size_t count;
+} native_block_changes_t;
+
+static bool native_block_dict_add(dict *out,const rr_property_descriptor_t *d,const rrs_value_t *v) {
+   if(!v || !d || !out) return false;
+   const int kind=rrs_value_type(v);
+   switch(d->type) {
+      case VAL_BOOL:
+         return kind==RRS_BOOL && !dict_add_bool(out,d->name,rrs_value_bool(v));
+      case VAL_STR:
+         return kind==RRS_STRING && !dict_add(out,d->name,rrs_value_string(v));
+      case VAL_DOUBLE: {
+         double value;
+         return native_routing_number(v,&value) && !dict_add_double(out,d->name,value);
+      }
+      case VAL_FLOAT: {
+         double value;
+         return native_routing_number(v,&value) && isfinite(value) &&
+            value>=-FLT_MAX && value<=FLT_MAX &&
+            !dict_add_float(out,d->name,(float)value);
+      }
+      case VAL_INT:
+         return kind==RRS_INT && rrs_value_int(v)>=INT_MIN &&
+            rrs_value_int(v)<=INT_MAX && !dict_add_int(out,d->name,(int)rrs_value_int(v));
+      case VAL_UINT:
+         return kind==RRS_INT && rrs_value_int(v)>=0 &&
+            (uint64_t)rrs_value_int(v)<=UINT_MAX &&
+            !dict_add_uint(out,d->name,(unsigned)rrs_value_int(v));
+      case VAL_LONG:
+         return kind==RRS_INT && rrs_value_int(v)>=LONG_MIN &&
+            rrs_value_int(v)<=LONG_MAX && !dict_add_long(out,d->name,(long)rrs_value_int(v));
+      case VAL_ULONG:
+         return kind==RRS_INT && rrs_value_int(v)>=0 &&
+            (uint64_t)rrs_value_int(v)<=ULONG_MAX &&
+            !dict_add_ulong(out,d->name,(unsigned long)rrs_value_int(v));
+      case VAL_LLONG:
+         return kind==RRS_INT && !dict_add_llong(out,d->name,(long long)rrs_value_int(v));
+      case VAL_ULLONG:
+         return kind==RRS_INT && rrs_value_int(v)>=0 &&
+            !dict_add_ullong(out,d->name,(unsigned long long)rrs_value_int(v));
+      case VAL_CHAR:
+         return kind==RRS_INT && rrs_value_int(v)>=CHAR_MIN &&
+            rrs_value_int(v)<=CHAR_MAX && !dict_add_char(out,d->name,(char)rrs_value_int(v));
+      default: return false;
+   }
+}
+static bool native_block_changes_visit(const rr_property_descriptor_t *d,void *user) {
+   native_block_changes_t *ctx=user;
+   const rrs_value_t *value=rrs_value_field(ctx->values,d->name);
+   if(!value) return true;
+   if(!native_block_dict_add(ctx->changes,d,value)) {
+      ctx->failed=true;
+      return false;
+   }
+   ctx->count++;
+   return true;
+}
 static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
    unsigned op=GPOINTER_TO_UINT(userdata);
-   if(argc!=(op==2?3:op==1?2:1) || rrs_value_type(argv[0])!=RRS_STRING ||
-      (op && rrs_value_type(argv[1])!=RRS_STRING)) {
-      rrs_vm_raise(vm,"routing.block.properties(id), routing.block.get(id,property), routing.block.set(id,property,value)");
+   if(argc!=(op==2?3:op==1||op==3?2:1) ||
+      rrs_value_type(argv[0])!=RRS_STRING ||
+      ((op==1||op==2)&&rrs_value_type(argv[1])!=RRS_STRING) ||
+      (op==3&&rrs_value_type(argv[1])!=RRS_DICT)) {
+      rrs_vm_raise(vm,"routing.block.properties(id), get(id,property), set(id,property,value), configure(id,dict)");
       return NULL;
    }
-   const char *id=rrs_value_string(argv[0]),*property=op?rrs_value_string(argv[1]):NULL;
+   const char *id=rrs_value_string(argv[0]);
+   const char *property=(op==1||op==2)?rrs_value_string(argv[1]):NULL;
    unsigned slot=0;
    const rr_block_property_provider_t *p=NULL;
+   void *owner=NULL;
+   const rr_frontend_ops_t *ops=NULL;
    if(native_utility_slot(id,&slot)) p=&rr_audio_utility_property_provider;
    else if(native_routing_slot(id,&slot)) p=&rr_audio_oscillator_property_provider;
    else if(rr_local_modem_property_slot(id,&slot)) p=&rr_local_modem_property_provider;
    else {
       if(!script_frontend_context(vm)) return NULL;
-      const rr_frontend_ops_t *ops=frontend_ops();
+      ops=frontend_ops();
       if(ops && ops->block_property_provider) p=ops->block_property_provider(id);
+      if(p && ops && ops->block_property_owner) owner=ops->block_property_owner(id);
    }
-   if(!p) return op==2?rrs_boolean(false):rrs_null();
-   if(!op) return native_block_provider_properties(p,NULL,id);
+   if(!p) return op==2||op==3?rrs_boolean(false):rrs_null();
+   if(!op) return native_block_provider_properties(p,owner,id);
    if(op==1) {
       rr_property_snapshot_t snap={0};
-      return p->read(NULL,id,property,&snap)&&snap.known&&snap.available?native_property_value(snap.value_type,&snap.value):rrs_null();
+      return p->read(owner,id,property,&snap)&&snap.known&&snap.available?
+         native_property_value(snap.value_type,&snap.value):rrs_null();
    }
-   rr_property_descriptor_t d={0};
-   dict_value_t v={0};
-   if(!p->describe(NULL,id,property,&d)) return rrs_boolean(false);
-   if(d.type==VAL_BOOL) {
-      if(rrs_value_type(argv[2])!=RRS_BOOL) return rrs_boolean(false);
-      v.i=rrs_value_bool(argv[2]);
-   } else if(d.type==VAL_STR) {
-      if(rrs_value_type(argv[2])!=RRS_STRING) return rrs_boolean(false);
-      v.s=rrs_value_string(argv[2]);
-   } else if(d.type==VAL_UINT) {
-      if(rrs_value_type(argv[2])!=RRS_INT || rrs_value_int(argv[2])<0 ||
-         (uint64_t)rrs_value_int(argv[2])>UINT_MAX) return rrs_boolean(false);
-      v.ui=(unsigned)rrs_value_int(argv[2]);
-   } else if(d.type!=VAL_DOUBLE || !native_routing_number(argv[2],&v.d)) return rrs_boolean(false);
-   rr_control_result_t result=rr_block_property_set(p,NULL,id,property,d.type,&v,NULL,NULL);
-   return rrs_boolean(result==RR_CONTROL_OK||result==RR_CONTROL_PENDING);
+   if(ops && ops->block_property_can_write && !ops->block_property_can_write(id))
+      return rrs_boolean(false);
+   dict *changes=dict_new();
+   if(!changes) return NULL;
+   bool valid=false;
+   if(op==2) {
+      rr_property_descriptor_t d={0};
+      valid=p->describe(owner,id,property,&d) &&
+         native_block_dict_add(changes,&d,argv[2]);
+   } else {
+      native_block_changes_t ctx={.values=argv[1],.changes=changes};
+      valid=p->foreach(owner,id,native_block_changes_visit,&ctx) &&
+         !ctx.failed && ctx.count>0;
+   }
+   rr_control_result_t result=valid?
+      rr_block_properties_configure(p,owner,id,changes,NULL,NULL):RR_CONTROL_INVALID;
+   dict_free(changes);
+   bool ok=result==RR_CONTROL_OK||result==RR_CONTROL_PENDING;
+   if(ok && ops && ops->block_property_changed) ops->block_property_changed(id);
+   return rrs_boolean(ok);
 }
 static rrs_value_t *native_routing_annotation(rrs_vm_t *vm, int argc, const rrs_value_t *const argv[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
@@ -3571,6 +3645,7 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "modem.configure", native_modem_configure, NULL) &&
           rrs_vm_register_native(vm, "routing.block.create", native_routing_block, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.block.set", native_routing_block_property, GINT_TO_POINTER(2)) &&
+          rrs_vm_register_native(vm, "routing.block.configure", native_routing_block_property, GINT_TO_POINTER(3)) &&
            rrs_vm_register_native(vm, "routing.block.get", native_routing_block_property, GINT_TO_POINTER(1)) &&
            rrs_vm_register_native(vm, "routing.block.properties", native_routing_block_property, NULL) &&
           rrs_vm_register_native(vm, "routing.block.remove", native_routing_block, GINT_TO_POINTER(3)) &&
