@@ -4367,48 +4367,27 @@ static void audio_card_drop_sink(guint index) {
  * disturbing user-positioned nodes. The shared layout provides a preferred
  * position; occupancy is checked against the current staged view. */
 static void audio_new_card_place(guint index) {
-   if (!audio_document || index >= audio_document->capture_count) {
-      return;
-   }
+   if (!audio_document || index >= audio_document->capture_count) return;
+   /* Newly created cards are interactive placements, not auto-layout
+    * candidates. Start in the visible viewport rather than repeatedly
+    * pushing downward to find an unoccupied off-screen rectangle. */
    rr_audio_route_capture_node_t *card = &audio_document->captures[index];
-   server_audio_view_t current, planned;
-   server_audio_view_build(&current);
-   server_audio_view_build(&planned);
-   rr_gtk_graph_auto_layout(planned.nodes, planned.count, planned.edges, planned.edge_count, 125., 96.);
-   const guint target = audio_capture_base() + index;
-   if (target < planned.count && server_auto_place_enabled) {
-      card->x = planned.nodes[target].x;
-      card->y = planned.nodes[target].y;
+   double x = 80., y = 80.;
+   if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+      GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      x = (gtk_adjustment_get_value(h) + gtk_adjustment_get_page_size(h) * .5) /
+          MAX(.1, audio_zoom) - RR_GTK_GRAPH_NODE_W * .5;
+      y = (gtk_adjustment_get_value(v) + gtk_adjustment_get_page_size(v) * .5) /
+          MAX(.1, audio_zoom) - RR_GTK_GRAPH_NODE_H * .5;
    }
-   for (guint attempt = 0; attempt < 100; attempt++) {
-      gboolean overlaps = FALSE;
-      for (guint i = 0; i < current.count; i++) {
-         if (i == target || current.nodes[i].hidden) {
-            continue;
-         }
-         const rr_gtk_graph_node_t *n = &current.nodes[i];
-         const double other_height = rr_gtk_graph_node_height(n);
-         const rr_audio_route_sink_node_t *speaker = card->sink_ref && card->sink_ref <= audio_document->sink_count
-             ? &audio_document->sinks[card->sink_ref - 1u] : NULL;
-         const double new_height = audio_card_visual_height(speaker ? speaker->channels : 0u, card->channels);
-         if (card->x < n->x + RR_GTK_GRAPH_NODE_W + 76. && card->x + RR_GTK_GRAPH_NODE_W + 76. > n->x &&
-             card->y < n->y + other_height + 72. && card->y + new_height + 72. > n->y) {
-            card->y = n->y + other_height + 86.;
-            overlaps = TRUE;
-            break;
-         }
-      }
-      if (!overlaps) {
-         break;
-      }
-   }
+   card->x = MAX(0., x);
+   card->y = MAX(0., y);
    if (card->sink_ref && card->sink_ref <= audio_document->sink_count) {
       rr_audio_route_sink_node_t *sink = &audio_document->sinks[card->sink_ref - 1];
       sink->x = card->x;
       sink->y = card->y;
    }
-   server_audio_view_clear(&planned);
-   server_audio_view_clear(&current);
 }
 static gboolean audio_physical_capture_link(guint capture_index, guint source_channel, guint rig_index, guint target_channel, gboolean enabled);
 static gboolean audio_physical_sink_link(guint rig_index, guint source_channel, guint sink_index, guint sink_channel, gboolean enabled);
