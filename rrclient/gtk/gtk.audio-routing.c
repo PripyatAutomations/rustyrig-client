@@ -6928,6 +6928,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                        p<nodes[i].port_count; p++)
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
+      nodes[i].pcm_stats_known=nodes[i].pcm_stats;
       nodes[i].pcm_queue_ms=n->queued_ms;
       nodes[i].pcm_dropped_frames=n->dropped_frames;
       nodes[i].pcm_underruns=n->starvation_events;
