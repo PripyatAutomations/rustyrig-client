@@ -7285,18 +7285,10 @@ static gboolean audio_trunk_disconnect(const server_audio_view_t *view, guint ed
    return TRUE;
 }
 static void audio_trunk_properties(guint index) {
-   if (!audio_document || !audio_editable || index >= audio_document->trunk_count) return;
-   rr_audio_route_trunk_t *trunk = &audio_document->trunks[index];
-   char label[RRS_PATCH_TRUNK_LABEL_MAX];
-   GtkWidget *top = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
-   GtkWindow *parent = GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL;
-   if (!rr_gtk_graph_trunk_label_edit(parent, trunk->label, label)) return;
-   if (strcmp(trunk->label, label) && rr_audio_route_trunk_set_label(audio_document, index, label)) {
-      audio_dirty = TRUE;
-      audio_size_canvas();
-      if (audio_status) audio_status_set(
-         "Trunk pair label updated (staged). APPLY to save both ends.");
-   }
+   if(!audio_document||index>=audio_document->trunk_count) return;
+   gchar *id=g_strdup_printf("trunk.%u",index);
+   if(id) gtk_block_properties_dialog(id,audio_canvas);
+   g_free(id);
 }
 static void audio_trunk_properties_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
@@ -7355,10 +7347,7 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
       return;
    }
    GtkWidget *menu = gtk_menu_new();
-   gchar *property_id=g_strdup_printf("trunk.%u",i);
-   audio_graph_properties_append(menu,property_id);
-   g_free(property_id);
-   GtkWidget *edit = gtk_menu_item_new_with_label("Properties");
+   GtkWidget *edit = gtk_menu_item_new_with_label("Properties…");
    g_object_set_data(G_OBJECT(edit), "trunk-index", GUINT_TO_POINTER(i));
    g_signal_connect(edit, "activate", G_CALLBACK(audio_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
