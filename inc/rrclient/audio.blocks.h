@@ -45,7 +45,8 @@ enum {
    RR_UTILITY_TONE_THRESH = 1u << 9,
    RR_UTILITY_TONE_TOL = 1u << 10,
    RR_UTILITY_FILTER_FREQ = 1u << 11,
-   RR_UTILITY_FILTER_Q = 1u << 12
+   RR_UTILITY_FILTER_Q = 1u << 12,
+   RR_UTILITY_BYPASS = 1u << 13
 };
 unsigned rr_audio_utility_port_mask(char kind);
 /* Supported native PCM operating clocks for a utility kind. These describe
@@ -118,6 +119,7 @@ typedef struct {
    bool active;
    char kind, route, route_b;
    char source_a[64], source_b[64], control[64];
+   char bypass_source[64];
    char selected_source[64]; /* E: effective stable source ID */
    char manual_source[64];   /* E: remembered manual selection */
    bool auto_follow;         /* E: follow core active_rx, never PTT */
