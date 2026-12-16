@@ -319,6 +319,14 @@ static void directory_download_wait(void);
 static void directory_download_finished(void);
 static guint snapshot_timeout_source;
 static gboolean snapshot_pending, snapshot_dirty;
+static gboolean directory_initial_loading;
+static GtkWidget *directory_initial_content;
+static void directory_initial_ready(void) {
+   if (!directory_initial_loading) return;
+   directory_initial_loading = FALSE;
+   if (directory_initial_content)
+      gtk_widget_set_sensitive(directory_initial_content, TRUE);
+}
 /* Optimistic visual state for disconnect requests. The transport/bridge remains authoritative, and failures restore the previous row. */
 static GHashTable *disconnect_pending;
 /* Only one geographic branch at each depth: opening a country closes
@@ -523,6 +531,7 @@ static gboolean snapshot_timeout(gpointer unused) {
 
    if (snapshot_pending) {
       snapshot_pending = FALSE;
+      directory_initial_ready();
 
       if (download_status) {
          gtk_spinner_stop(GTK_SPINNER(download_spinner));
@@ -679,6 +688,7 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
       }
    }
 
+   directory_initial_ready();
    if (snapshot_busy) {
       directory_download_wait();
    } else {
@@ -2667,6 +2677,7 @@ static gboolean directory_context_release(GtkWidget *widget, GdkEventButton *eve
 static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
 
+   if (directory_initial_loading) return TRUE;
    if (event->button != GDK_BUTTON_SECONDARY ||
        (event->type != GDK_BUTTON_PRESS && event->type != GDK_2BUTTON_PRESS &&
         event->type != GDK_3BUTTON_PRESS))
@@ -4495,7 +4506,11 @@ static gboolean directory_finish_show(gpointer unused) {
    /* The page must be fully constructed before it becomes the active
     * notebook child. Do not change pages in this initialization callback:
     * the initial open is completed by show_directory() below. */
+   directory_initial_loading = TRUE;
+   directory_initial_content = box;
+   gtk_widget_set_sensitive(box, FALSE);
    gtk_widget_show_all(directory_page);
+   gtk_label_set_text(GTK_LABEL(directory_status), "Importing directories…");
    /* First open uses the cached snapshot immediately; one TTL-governed
     * refresh is deferred. Avoid duplicate snapshot/rebuild requests. */
    snapshot_request();
@@ -4695,6 +4710,8 @@ void gtk_receiver_directory_shutdown(void) {
       snapshot_timeout_source = 0;
    }
    snapshot_pending = snapshot_dirty = FALSE;
+   directory_initial_loading = FALSE;
+   directory_initial_content = NULL;
    refresh_request_pending = snapshot_busy = FALSE;
    g_clear_pointer(&snapshot_rows, g_free);
    g_clear_pointer(&snapshot_entries, g_free);
