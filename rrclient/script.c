@@ -2018,6 +2018,60 @@ static rrs_value_t *native_voltage_meter(rrs_vm_t *vm, int argc, const rrs_value
    return NULL;
 }
 
+/* Shared provider consumer, independent of block family. */
+static rrs_value_t *native_property_value(val_type_t type,const dict_value_t *v) {
+   switch(type) {
+      case VAL_BOOL: return rrs_boolean(v->i!=0);
+      case VAL_DOUBLE: return rrs_floating(v->d);
+      case VAL_FLOAT: return rrs_floating(v->f);
+      case VAL_INT: return rrs_integer(v->i);
+      case VAL_UINT: return rrs_integer(v->ui);
+      case VAL_LONG: return rrs_integer(v->l);
+      case VAL_ULONG: return v->ul<=G_MAXINT64?rrs_integer(v->ul):rrs_null();
+      case VAL_LLONG: return rrs_integer(v->ll);
+      case VAL_ULLONG: return v->ull<=G_MAXINT64?rrs_integer(v->ull):rrs_null();
+      case VAL_CHAR: return rrs_integer(v->c);
+      case VAL_STR: return v->s?rrs_string(v->s):rrs_null();
+      default: return rrs_null();
+   }
+}
+typedef struct {
+   const rr_block_property_provider_t *provider;
+   void *owner;
+   const char *id;
+   rrs_value_t *list;
+} native_property_context_t;
+static bool native_property_row(const rr_property_descriptor_t *p,void *user) {
+   native_property_context_t *c=user;
+   rr_property_snapshot_t snap={0};
+   bool available=p->readable && c->provider->read(c->owner,c->id,p->name,&snap) && snap.known && snap.available;
+   rrs_value_t *row=rrs_dictionary();
+   if(!row) return false;
+   native_utility_dict_put(row,"id",rrs_string(p->name));
+   native_utility_dict_put(row,"label",rrs_string(p->label?p->label:p->name));
+   native_utility_dict_put(row,"unit",rrs_string(p->unit?p->unit:""));
+   native_utility_dict_put(row,"type",rrs_string(p->type==VAL_BOOL?"boolean":p->type==VAL_STR?"string":p->type==VAL_DOUBLE||p->type==VAL_FLOAT?"number":"integer"));
+   native_utility_dict_put(row,"readable",rrs_boolean(p->readable));
+   native_utility_dict_put(row,"writable",rrs_boolean(p->writable));
+   native_utility_dict_put(row,"available",rrs_boolean(available));
+   native_utility_dict_put(row,"value",available?native_property_value(snap.value_type,&snap.value):rrs_null());
+   if(p->has_min) native_utility_dict_put(row,"min",native_property_value(p->type,&p->minimum));
+   if(p->has_max) native_utility_dict_put(row,"max",native_property_value(p->type,&p->maximum));
+   if(p->has_step) native_utility_dict_put(row,"step",native_property_value(p->type,&p->step));
+   if(p->has_default) native_utility_dict_put(row,"default",native_property_value(p->type,&p->default_value));
+   if(p->enum_values) native_utility_dict_put(row,"choices",rrs_string(p->enum_values));
+   if(p->description) native_utility_dict_put(row,"description",rrs_string(p->description));
+   if(p->group) native_utility_dict_put(row,"group",rrs_string(p->group));
+   if(p->editor) native_utility_dict_put(row,"editor",rrs_string(p->editor));
+   bool ok=rrs_array_append(c->list,row);
+   rrs_value_free(row);return ok;
+}
+static rrs_value_t *native_block_provider_properties(const rr_block_property_provider_t *p,void *owner,const char *id) {
+   native_property_context_t c={.provider=p,.owner=owner,.id=id,.list=rrs_array()};
+   if(!c.list) return NULL;
+   if(!p->foreach(owner,id,native_property_row,&c)) {rrs_value_free(c.list);return rrs_null();}
+   return c.list;
+}
 static rrs_value_t *native_routing_utility(rrs_vm_t *vm, int argc, const rrs_value_t *const args[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
    if (op == 8) {
@@ -2341,42 +2395,7 @@ static rrs_value_t *native_routing_utility(rrs_vm_t *vm, int argc, const rrs_val
       rr_audio_utility_request(&request);
       return rrs_boolean(true);
    }
-   if (op == 12) {
-      if (argc != 1) {
-         rrs_vm_raise(vm, "routing.utility.properties(id)");
-         return NULL;
-      }
-      size_t count=0;
-      g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(slot,&count);
-      rrs_value_t *list = rrs_array();
-      if (!list) {
-         return NULL;
-      }
-      for (size_t i = 0; i < count; i++) {
-         const rr_audio_utility_property_t *p = &props[i];
-         rrs_value_t *item = rrs_dictionary();
-         if (!item) {
-            rrs_value_free(list);
-            return NULL;
-         }
-         native_utility_dict_put(item, "id", rrs_string(p->name));
-         native_utility_dict_put(item, "label", rrs_string(p->label));
-         native_utility_dict_put(item, "unit", rrs_string(p->unit));
-         native_utility_dict_put(item, "value", p->boolean ? rrs_boolean(p->value != 0.) : rrs_floating(p->value));
-         native_utility_dict_put(item, "min", rrs_floating(p->minimum));
-         native_utility_dict_put(item, "max", rrs_floating(p->maximum));
-         native_utility_dict_put(item, "step", rrs_floating(p->step));
-         native_utility_dict_put(item, "writable", rrs_boolean(p->writable));
-         native_utility_dict_put(item, "type", rrs_string(p->boolean ? "boolean" : "number"));
-         bool ok = rrs_array_append(list, item);
-         rrs_value_free(item);
-         if (!ok) {
-            rrs_value_free(list);
-            return NULL;
-         }
-      }
-      return list;
-   }
+   if (op == 12) return native_block_provider_properties(&rr_audio_utility_property_provider, NULL, rrs_value_string(args[0]));
    rrs_vm_raise(vm, "Unsupported routing.utility operation");
    return NULL;
 }
@@ -2520,18 +2539,20 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    unsigned slot=0;
    if(native_utility_slot(id,&slot)) {
       if(!op) return native_routing_utility(vm,argc,argv,GINT_TO_POINTER(12));
-      size_t count=0;
-      g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(slot,&count);
-      for(size_t i=0;i<count;i++) {
-         const rr_audio_utility_property_t *p=&props[i];
-         if(strcmp(p->name,property)) continue;
-         if(op==1) return p->boolean?rrs_boolean(p->value!=0.):rrs_floating(p->value);
-         double value=0.;
-         if(!p->writable || (p->boolean ? rrs_value_type(argv[2])!=RRS_BOOL : !native_routing_number(argv[2],&value))) return rrs_boolean(false);
-         if(p->boolean) value=rrs_value_bool(argv[2])?1.:0.;
-         return rrs_boolean(rr_audio_utility_property_set(slot,property,value));
+      const rr_block_property_provider_t *p=&rr_audio_utility_property_provider;
+      if(op==1) {
+         rr_property_snapshot_t snap={0};
+         return p->read(NULL,id,property,&snap)&&snap.known&&snap.available?native_property_value(snap.value_type,&snap.value):rrs_null();
       }
-      return op==2?rrs_boolean(false):rrs_null();
+      rr_property_descriptor_t d={0};
+      dict_value_t v={0};
+      if(!p->describe(NULL,id,property,&d)) return rrs_boolean(false);
+      if(d.type==VAL_BOOL) {
+         if(rrs_value_type(argv[2])!=RRS_BOOL) return rrs_boolean(false);
+         v.i=rrs_value_bool(argv[2]);
+      } else if(d.type!=VAL_DOUBLE || !native_routing_number(argv[2],&v.d)) return rrs_boolean(false);
+      rr_control_result_t result=rr_block_property_set(p,NULL,id,property,d.type,&v,NULL,NULL);
+      return rrs_boolean(result==RR_CONTROL_OK||result==RR_CONTROL_PENDING);
    }
    if(op==2 && native_routing_slot(id,&slot))
       return native_routing_block(vm,argc,argv,GINT_TO_POINTER(2));
