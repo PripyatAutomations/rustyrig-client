@@ -964,6 +964,15 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    g_ptr_array_unref(panels);
 }
 
+/* The switch-page emission can precede GtkNotebook's current-page update,
+ * and fullscreen focus mode restores visibility in an AFTER handler.
+ * Reconcile the clock and bottom tabs once both transitions have settled. */
+static gboolean main_routing_chrome_sync_idle(gpointer data) {
+   GtkNotebook *notebook=GTK_NOTEBOOK(data);
+   extern void gtk_routing_clock_sync(GtkNotebook *main);
+   gtk_routing_clock_sync(notebook);
+   return G_SOURCE_REMOVE;
+}
 static void main_panels_page_switched(GtkNotebook *book, GtkWidget *page, guint number, gpointer unused) {
    (void)book;
    (void)number;
@@ -977,6 +986,9 @@ static void main_panels_page_switched(GtkNotebook *book, GtkWidget *page, guint 
    /* Routing borrows the global clock into its fixed canvas overlay. */
    extern void gtk_routing_clock_sync(GtkNotebook *main);
    gtk_routing_clock_sync(GTK_NOTEBOOK(main_notebook));
+   if (GTK_IS_NOTEBOOK(main_notebook))
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,main_routing_chrome_sync_idle,
+                      g_object_ref(main_notebook),g_object_unref);
 }
 
 /* Standalone client USB SDRs use rrsdr directly, not rrbridge or a server.
