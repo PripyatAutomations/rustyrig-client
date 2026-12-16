@@ -1518,6 +1518,37 @@ static gint audio_drag_node = -1, audio_drag_source = -1, audio_drag_target = -1
 static guint audio_drag_source_pin, audio_drag_target_pin;
 static gboolean audio_wire_armed; /* Click source, then destination. */
 static double audio_drag_offset_x, audio_drag_offset_y;
+static rr_audio_route_document_t *audio_place_backup;
+static gboolean audio_place_active, audio_place_was_dirty;
+static void audio_place_end(gboolean cancel) {
+   if (!audio_place_active) return;
+   audio_place_active = FALSE;
+   audio_drag_node = -1;
+   server_audio_motion_clear();
+   g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
+   if (cancel && audio_document && audio_place_backup) {
+      *audio_document = *audio_place_backup;
+      audio_dirty = audio_place_was_dirty;
+   }
+   g_clear_pointer(&audio_place_backup, g_free);
+   memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+   audio_size_canvas();
+}
+static void audio_place_begin(guint node, const rr_audio_route_document_t *before, gboolean was_dirty) {
+   if (!audio_canvas || !audio_document || !before || node >= AUDIO_SELECTION_CAPACITY) return;
+   audio_place_end(FALSE);
+   audio_place_backup = g_memdup2(before, sizeof(*before));
+   if (!audio_place_backup) return;
+   audio_place_was_dirty = was_dirty;
+   audio_place_active = TRUE;
+   audio_drag_node = (gint)node;
+   audio_drag_offset_x = RR_GTK_GRAPH_NODE_W * .5;
+   audio_drag_offset_y = RR_GTK_GRAPH_NODE_H * .5;
+   memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+   audio_selected_nodes[node] = TRUE;
+   gtk_widget_grab_focus(audio_canvas);
+   audio_status_set("Move the new block, click to place, or press Escape to cancel.");
+}
 /* Frozen during a block drag: occupied graph bounds + small working margin. */
 static gboolean audio_drag_bounded;
 static double audio_drag_limit_x = 100000., audio_drag_limit_y = 100000.;
@@ -4733,6 +4764,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
             *backup = *audio_document;
          }
          const gboolean was_dirty = audio_dirty;
+         rr_audio_route_document_t *place_before = !editing ? g_memdup2(audio_document, sizeof(*audio_document)) : NULL;
          const guint index = editing ? (guint)edit_index : audio_document->capture_count++;
          rr_audio_route_capture_node_t *card = &audio_document->captures[index];
          if (!editing) {
@@ -4805,6 +4837,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
                g_free(backup);
                gtk_widget_queue_draw(audio_canvas);
                gtk_label_set_text(GTK_LABEL(inventory_note), "Unable to wire the new card to this rig. No changes were staged.");
+               g_free(place_before);
                continue;
             }
             audio_active_page = rig_page;
@@ -4827,6 +4860,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
                   gtk_widget_queue_draw(audio_canvas);
                   gtk_label_set_text(GTK_LABEL(inventory_note),
                      "Unable to connect the selected RX target; no changes staged.");
+                  g_free(place_before);
                   continue;
                }
                g_free(backup);
@@ -4840,15 +4874,20 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
             if (node < G_N_ELEMENTS(audio_selected_nodes)) {
                audio_selected_nodes[node] = TRUE;
             }
-            reveal_card = g_new(double, 2);
-            reveal_card[0] = card->x;
-            reveal_card[1] = card->y;
+            if (place_before) {
+               audio_place_begin(node, place_before, was_dirty);
+            } else {
+               reveal_card = g_new(double, 2);
+               reveal_card[0] = card->x;
+               reveal_card[1] = card->y;
+            }
             gtk_widget_queue_draw(audio_canvas);
          }
          if (audio_status) {
             audio_status_set(rig_card ? "New rig sound device and RX/TX cables staged. APPLY to activate."
                : "Sound card staged. Initial RX cables added only when a target was selected; APPLY to save.");
          }
+         g_free(place_before);
          staged = TRUE;
       }
       if (staged) {
@@ -7328,6 +7367,17 @@ static void audio_end_block_gesture(gboolean deselect) {
 
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
+   if (audio_place_active) {
+      if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
+         audio_place_end(FALSE);
+         audio_history_capture();
+         audio_status_set("Block placed. APPLY to save.");
+      } else if (event->button == GDK_BUTTON_SECONDARY) {
+         audio_place_end(TRUE);
+         audio_status_set("Block placement cancelled.");
+      }
+      return TRUE;
+   }
    if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
       audio_end_block_gesture(TRUE);
    }
@@ -7843,9 +7893,14 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
 static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user) {
    (void)widget;
    (void)user;
-   if (!(event->state & GDK_BUTTON1_MASK) &&
+   if (!audio_place_active && !(event->state & GDK_BUTTON1_MASK) &&
        (audio_drag_node >= 0 || audio_drag_bounded)) {
       audio_end_block_gesture(FALSE);
+   }
+   GdkEventMotion placement_motion = *event;
+   if (audio_place_active) {
+      placement_motion.state |= GDK_BUTTON1_MASK;
+      event = &placement_motion;
    }
    if (!(event->state & (GDK_BUTTON1_MASK | GDK_BUTTON2_MASK))) {
       if (audio_panning) {
@@ -8623,6 +8678,11 @@ static void srvrouting_hotkeys_register(void) {
 }
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
+   if (audio_place_active && event->keyval == GDK_KEY_Escape) {
+      audio_place_end(TRUE);
+      audio_status_set("Block placement cancelled.");
+      return TRUE;
+   }
    if (audio_keyboard_navigation(event)) return TRUE;
    return gtk_hotkey_dispatch_canvas(widget,event);
 }
