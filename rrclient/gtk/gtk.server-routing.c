@@ -5781,69 +5781,22 @@ static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
    audio_place_begin(audio_trunk_base() + index * 2u, before, was_dirty);
    g_free(before);
 }
+/* Creation uses a transient owner; ordinary edits resolve the registered
+ * document instance. Both paths share the same descriptor-driven editor. */
 static gboolean audio_tone_properties(rr_audio_route_tone_t *tone) {
-   GtkWidget *top = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
-   GtkWidget *dialog = gtk_dialog_new_with_buttons("Tone Detector",
-      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
-   GtkWidget *grid = gtk_grid_new();
-   gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
-   gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
-   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid, TRUE, TRUE, 0);
-   const char *names[]={"frequency_hz","tolerance_hz","threshold_dbfs","purity"};
+   if(!tone) return FALSE;
    rr_audio_route_document_t *staged=g_new0(rr_audio_route_document_t,1);
-   if(!staged) {gtk_widget_destroy(dialog);return FALSE;}
+   if(!staged) return FALSE;
+   rr_audio_route_document_init(staged);
    staged->tone_count=1;
    staged->tones[0]=*tone;
    char id[80];
    g_snprintf(id,sizeof(id),"tone.%s",tone->id);
-   GtkWidget *spins[G_N_ELEMENTS(names)];
-   for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
-      rr_property_descriptor_t descriptor={0};
-      rr_property_snapshot_t snapshot={0};
-      const rr_block_property_provider_t *provider=&rr_audio_route_document_property_provider;
-      if(!provider->describe(staged,id,names[i],&descriptor) ||
-         !provider->read(staged,id,names[i],&snapshot)) {
-         g_free(staged);gtk_widget_destroy(dialog);return FALSE;
-      }
-      gchar *caption=descriptor.unit ?
-         g_strdup_printf("%s (%s)",descriptor.label?descriptor.label:descriptor.name,descriptor.unit) :
-         g_strdup(descriptor.label?descriptor.label:descriptor.name);
-      GtkWidget *label=gtk_label_new(caption);
-      g_free(caption);
-      gtk_label_set_xalign(GTK_LABEL(label),0.);
-      gtk_grid_attach(GTK_GRID(grid),label,0,i,1,1);
-      spins[i]=gtk_spin_button_new_with_range(
-         descriptor.minimum.d,descriptor.maximum.d,
-         descriptor.has_step?descriptor.step.d:1.);
-      gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spins[i]),i==3?2:1);
-      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spins[i]),snapshot.value.d);
-      gtk_grid_attach(GTK_GRID(grid),spins[i],1,i,1,1);
-   }
-   gtk_widget_show_all(dialog);
-   gboolean accepted = FALSE;
-   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
-      dict *changes=dict_new();
-      if(!changes) break;
-      for(unsigned i=0;i<G_N_ELEMENTS(names);i++)
-         dict_add_double(changes,names[i],gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[i])));
-      rr_control_result_t result=rr_block_properties_configure(
-         &rr_audio_route_document_property_provider,staged,id,changes,NULL,NULL);
-      if(result==RR_CONTROL_OK) {
-         *tone=staged->tones[0];
-         accepted=TRUE;
-      }
-      dict_free(changes);
-      if(accepted) break;
-      GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL,
-         GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE, "Frequency and tolerance exceed the detector's supported range.");
-      gtk_dialog_run(GTK_DIALOG(warning));
-      gtk_widget_destroy(warning);
-   }
+   gboolean applied=gtk_block_properties_edit(
+      &rr_audio_route_document_property_provider,staged,id,audio_canvas);
+   if(applied) *tone=staged->tones[0];
    g_free(staged);
-   gtk_widget_destroy(dialog);
-   return accepted;
+   return applied;
 }
 static void audio_add_tone(GtkMenuItem *item, gpointer unused) {
    (void)item;
@@ -11298,11 +11251,11 @@ static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx
    }
    return TRUE;
 }
-gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
-   rr_block_property_binding_t binding={0};
-   if(!rr_block_property_resolve(id,&binding)) return FALSE;
+static gboolean gtk_block_properties_edit_binding(
+   const char *id,GtkWidget *parent,rr_block_property_binding_t binding) {
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
+   if(!provider || !id) return FALSE;
    GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Properties",
       GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
@@ -11358,6 +11311,16 @@ gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
    g_ptr_array_free(ctx.rows,TRUE);
    gtk_widget_destroy(dialog);
    return accepted;
+}
+gboolean gtk_block_properties_edit(const rr_block_property_provider_t *provider,
+   void *owner,const char *id,GtkWidget *parent) {
+   return gtk_block_properties_edit_binding(id,parent,
+      (rr_block_property_binding_t){.provider=provider,.owner=owner});
+}
+gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
+   rr_block_property_binding_t binding={0};
+   return rr_block_property_resolve(id,&binding) ?
+      gtk_block_properties_edit_binding(id,parent,binding):FALSE;
 }
 static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    (void)unused;

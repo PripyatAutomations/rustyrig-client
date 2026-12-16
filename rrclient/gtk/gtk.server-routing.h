@@ -11,6 +11,9 @@ void gtk_server_routing_property_changed(const char *id);
 gboolean gtk_server_routing_apply_staged(void);
 /* Generic descriptor-driven editor; no block-family logic in this UI. */
 gboolean gtk_block_properties_dialog(const char *id, GtkWidget *parent);
+/* Used when creating a block before its instance has been registered. */
+gboolean gtk_block_properties_edit(const rr_block_property_provider_t *provider,
+                                   void *owner, const char *id, GtkWidget *parent);
 /* Shared text-only file chooser for patchbay layouts and graph documents. */
 gboolean rr_gtk_patchbay_file_dialog(gboolean save, const char *kind, gchar **contents);
 void gtk_server_routing_auto_highlight_sync(gboolean enabled);
