@@ -1828,8 +1828,9 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             Log(u->info.muted_pcm || !live || status.route == 'M' ||
                 (input_power > 100000. && output_power < 1.) ? LOG_WARN : LOG_INFO,
                 "audio.autonotch",
-                "%s PCM input_rms=%.0f output_rms=%.0f rx_mix_route=%c output_muted=%s registered=%s notches=%u",
-                id, sqrt(input_power / (double)n), sqrt(output_power / (double)n),
+                "%s PCM db=%.1f input_rms=%.0f output_rms=%.0f attenuation=%.1f dB rx_mix_route=%c output_muted=%s registered=%s notches=%u",
+                id, db, sqrt(input_power / (double)n), sqrt(output_power / (double)n),
+                10. * log10((input_power + 1.) / (output_power + 1.)),
                 live && strchr("LRSM", status.route) ? status.route : '?',
                 u->info.muted_pcm ? "yes" : "no",
                 live ? "yes" : "no", u->notch.active_count);

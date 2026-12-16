@@ -636,6 +636,35 @@ static void autonotch_test(void) {
    }
    assert(notch.frequency_hz == 0.f || notch.hold_frames == 0);
    for (unsigned i = 0; i < 320; i++) assert(fabsf(out[i] - in[i]) < 1e-5f);
+   /* Seven sequential nuisance pitches: the first six short,
+    * unconfirmed peaks must not reserve the whole tracking bank for
+    * 120 seconds and prevent a later sustained CW/carrier from notching. */
+   rr_audio_autonotch_init(&notch);
+   for (unsigned pitch = 0; pitch < 6; pitch++) {
+      for (unsigned frame = 0; frame < 4; frame++) {
+         for (unsigned i = 0; i < 320; i++) {
+            double t = (double)(frame * 320 + i) / 16000.;
+            in[i] = .2f * sinf((float)(6.283185307179586 *
+                                    (600. + pitch * 250.) * t));
+         }
+         rr_audio_autonotch_process(&notch, in, out, 320, 60.f);
+      }
+   }
+   double prior = 0., residual = 0.;
+   for (unsigned frame = 0; frame < 130; frame++) {
+      for (unsigned i = 0; i < 320; i++) {
+         double t = (double)(frame * 320 + i) / 16000.;
+         in[i] = .20f * sinf((float)(6.283185307179586 * 2130. * t));
+      }
+      rr_audio_autonotch_process(&notch, in, out, 320, 60.f);
+      if (frame >= 120)
+         for (unsigned i = 0; i < 320; i++) {
+            prior += in[i] * in[i];
+            residual += out[i] * out[i];
+         }
+   }
+   assert(notch.active_count > 0);
+   assert(residual < prior * .03);
 }
 int main(void) {
    gate_test();
