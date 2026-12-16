@@ -2594,6 +2594,42 @@ static bool native_block_changes_visit(const rr_property_descriptor_t *d,void *u
    ctx->count++;
    return true;
 }
+
+/* Built-in providers register through the same runtime interface as future
+ * add-ons. The script consumer never selects providers by block family. */
+static bool client_utility_properties(const char *id,void *userdata,
+   rr_block_property_binding_t *out) {
+   (void)userdata;
+   unsigned slot=0;
+   if(!native_utility_slot(id,&slot)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_audio_utility_property_provider};
+   return true;
+}
+static bool client_oscillator_properties(const char *id,void *userdata,
+   rr_block_property_binding_t *out) {
+   (void)userdata;
+   unsigned slot=0;
+   if(!native_routing_slot(id,&slot)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_audio_oscillator_property_provider};
+   return true;
+}
+static bool client_modem_properties(const char *id,void *userdata,
+   rr_block_property_binding_t *out) {
+   (void)userdata;
+   unsigned slot=0;
+   if(!rr_local_modem_property_slot(id,&slot)) return false;
+   *out=(rr_block_property_binding_t){.provider=&rr_local_modem_property_provider};
+   return true;
+}
+static gsize client_property_resolvers_ready;
+static void client_property_resolvers_init(void) {
+   if(g_once_init_enter(&client_property_resolvers_ready)) {
+      rr_block_property_register(client_utility_properties,NULL);
+      rr_block_property_register(client_oscillator_properties,NULL);
+      rr_block_property_register(client_modem_properties,NULL);
+      g_once_init_leave(&client_property_resolvers_ready,1);
+   }
+}
 static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rrs_value_t *const argv[],void *userdata) {
    unsigned op=GPOINTER_TO_UINT(userdata);
    if(argc!=(op==2?3:op==1||op==3?2:1) ||
@@ -2605,27 +2641,19 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    }
    const char *id=rrs_value_string(argv[0]);
    const char *property=(op==1||op==2)?rrs_value_string(argv[1]):NULL;
-   unsigned slot=0;
-   const rr_block_property_provider_t *p=NULL;
-   void *owner=NULL;
-   const rr_frontend_ops_t *ops=NULL;
-   if(native_utility_slot(id,&slot)) p=&rr_audio_utility_property_provider;
-   else if(native_routing_slot(id,&slot)) p=&rr_audio_oscillator_property_provider;
-   else if(rr_local_modem_property_slot(id,&slot)) p=&rr_local_modem_property_provider;
-   else {
-      if(!script_frontend_context(vm)) return NULL;
-      ops=frontend_ops();
-      if(ops && ops->block_property_provider) p=ops->block_property_provider(id);
-      if(p && ops && ops->block_property_owner) owner=ops->block_property_owner(id);
-   }
-   if(!p) return op==2||op==3?rrs_boolean(false):rrs_null();
+   client_property_resolvers_init();
+   rr_block_property_binding_t binding={0};
+   if(!rr_block_property_resolve(id,&binding))
+      return op==2||op==3?rrs_boolean(false):rrs_null();
+   const rr_block_property_provider_t *p=binding.provider;
+   void *owner=binding.owner;
    if(!op) return native_block_provider_properties(p,owner,id);
    if(op==1) {
       rr_property_snapshot_t snap={0};
       return p->read(owner,id,property,&snap)&&snap.known&&snap.available?
          native_property_value(snap.value_type,&snap.value):rrs_null();
    }
-   if(ops && ops->block_property_can_write && !ops->block_property_can_write(id))
+   if(binding.can_write && !binding.can_write(id,binding.userdata))
       return rrs_boolean(false);
    dict *changes=dict_new();
    if(!changes) return NULL;
@@ -2643,7 +2671,7 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
       rr_block_properties_configure(p,owner,id,changes,NULL,NULL):RR_CONTROL_INVALID;
    dict_free(changes);
    bool ok=result==RR_CONTROL_OK||result==RR_CONTROL_PENDING;
-   if(ok && ops && ops->block_property_changed) ops->block_property_changed(id);
+   if(ok && binding.changed) binding.changed(id,binding.userdata);
    return rrs_boolean(ok);
 }
 static rrs_value_t *native_routing_annotation(rrs_vm_t *vm, int argc, const rrs_value_t *const argv[], void *userdata) {
