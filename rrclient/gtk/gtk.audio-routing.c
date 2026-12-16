@@ -12214,6 +12214,47 @@ static void routing_compact_draw(cairo_t *cr) {
    }
 }
 
+/* GTK owner-thread adapter; UUID or control.UUID, never a display label. */
+gboolean gtk_audio_routing_switch_property(const char *id,const char *property,const char *value,char **out) {
+   if (out) *out=NULL;
+   if (!id || !property || !routing_compact_controls) return FALSE;
+   if (g_str_has_prefix(id,"control.")) id+=8;
+   for (guint i=0;i<routing_compact_controls->len;i++) {
+      routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      if (strcmp(c->uuid,id) || strcmp(c->kind,"toggle")) continue;
+      if (!strcmp(property,"momentary")) {
+         if (value) {
+            if (strcmp(value,"true") && strcmp(value,"false")) return FALSE;
+            c->momentary=!strcmp(value,"true");
+            if (c->momentary) routing_switch_release_state(c->toggle,c);
+         }
+         if(out) *out=g_strdup(c->momentary?"true":"false");
+      } else if (!strcmp(property,"style")) {
+         if(value) {
+            gboolean valid=FALSE;
+            for(guint j=0;j<G_N_ELEMENTS(switch_styles);j++) if(!strcmp(value,switch_styles[j])) valid=TRUE;
+            if(!valid) return FALSE;
+            g_strlcpy(c->switch_style,value,sizeof(c->switch_style));
+         }
+         if(out) *out=g_strdup(c->switch_style);
+      } else if (!strcmp(property,"on_color") || !strcmp(property,"off_color")) {
+         GdkRGBA *color=!strcmp(property,"on_color")?&c->on_color:&c->off_color;
+         if(value) {
+            GdkRGBA parsed;
+            if(!gdk_rgba_parse(&parsed,value)) return FALSE;
+            *color=parsed;
+         }
+         if(out) *out=gdk_rgba_to_string(color);
+      } else return FALSE;
+      if(value) {
+         routing_compact_save(c);
+         if(c->toggle) gtk_widget_queue_draw(c->toggle);
+         routing_queue();
+      }
+      return TRUE;
+   }
+   return FALSE;
+}
 static void routing_compact_properties(routing_compact_control_t *item) {
    if (!strcmp(item->kind,"toggle")) {
       GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
