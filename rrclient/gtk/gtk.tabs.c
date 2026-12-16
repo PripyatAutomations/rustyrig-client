@@ -725,12 +725,27 @@ static void tabs_keep_chat_composer_visible(GtkAdjustment *adjustment, gpointer 
    GtkNotebook *book = GTK_NOTEBOOK(user_data);
    GtkWidget *page = gtk_notebook_get_nth_page(book,
                                gtk_notebook_get_current_page(book));
-   if (!page || !g_object_get_data(G_OBJECT(page), "rr-chat-box")) return;
-   double bottom = MAX(gtk_adjustment_get_lower(adjustment),
-                       gtk_adjustment_get_upper(adjustment) -
-                       gtk_adjustment_get_page_size(adjustment));
-   if (gtk_adjustment_get_value(adjustment) + 0.5 < bottom)
-      gtk_adjustment_set_value(adjustment, bottom);
+   GtkWidget *box = page ? g_object_get_data(G_OBJECT(page), "rr-chat-box") : NULL;
+   GtkWidget *composer = GTK_IS_WIDGET(box) ?
+      g_object_get_data(G_OBJECT(box), "rr-chat-composer") : NULL;
+   if (!GTK_IS_WIDGET(composer) || !gtk_widget_get_visible(composer))
+      return;
+   GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
+   if (!GTK_IS_WIDGET(viewport)) return;
+   gint x = 0, y = 0;
+   if (!gtk_widget_translate_coordinates(composer, viewport, 0, 0, &x, &y))
+      return; /* A fresh fullscreen-to-windowed allocation is still pending. */
+   const gint visible_height = gtk_widget_get_allocated_height(viewport);
+   const gint composer_bottom = y + gtk_widget_get_allocated_height(composer);
+   if (visible_height <= 1 || composer_bottom <= visible_height - 2)
+      return;
+   const double low = gtk_adjustment_get_lower(adjustment);
+   const double high = MAX(low, gtk_adjustment_get_upper(adjustment) -
+                                        gtk_adjustment_get_page_size(adjustment));
+   const double wanted = CLAMP(gtk_adjustment_get_value(adjustment) +
+                               composer_bottom - visible_height + 4., low, high);
+   if (wanted > gtk_adjustment_get_value(adjustment) + .5)
+      gtk_adjustment_set_value(adjustment, wanted);
 }
 /* Recheck after GTK finishes allocating resized top/bottom docks: the
  * adjustment range may change before the final notebook allocation. */
@@ -757,12 +772,32 @@ static void tabs_chat_viewport_allocate(GtkWidget *widget, GtkAllocation *alloca
 }
 static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
                                     guint index, gpointer user_data) {
-   (void)page; (void)index;
-   GtkWidget *viewport = GTK_WIDGET(user_data);
-   if (GTK_IS_SCROLLED_WINDOW(viewport))
-      tabs_keep_chat_composer_visible(
-         gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)),
-         book);
+   (void)page; (void)index; (void)user_data;
+   /* Switching out of Routing focus mode changes both notebook and WM
+    * allocations. Defer composer reconciliation until GTK lays them out. */
+   if (!g_object_get_data(G_OBJECT(book), "rr-chat-scroll-pending")) {
+      g_object_set_data(G_OBJECT(book), "rr-chat-scroll-pending", GINT_TO_POINTER(1));
+      g_idle_add_full(G_PRIORITY_HIGH_IDLE, tabs_chat_layout_idle,
+                      g_object_ref(book), g_object_unref);
+   }
+}
+
+/* Called when Routing/SrvRouting focus mode restores the shared tab strip.
+ * A window-state transition can change allocations after switch-page; do
+ * not assume the chat composer is still within the visible viewport. */
+void gtk_tabs_chat_layout_recheck(GtkNotebook *book) {
+   if (!GTK_IS_NOTEBOOK(book)) return;
+   GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
+   if (GTK_IS_WIDGET(viewport))
+      gtk_widget_queue_resize(viewport);
+   GtkWidget *page = gtk_notebook_get_nth_page(book,
+                                              gtk_notebook_get_current_page(book));
+   if (GTK_IS_WIDGET(page)) gtk_widget_queue_resize(page);
+   if (!g_object_get_data(G_OBJECT(book), "rr-chat-scroll-pending")) {
+      g_object_set_data(G_OBJECT(book), "rr-chat-scroll-pending", GINT_TO_POINTER(1));
+      g_idle_add_full(G_PRIORITY_HIGH_IDLE, tabs_chat_layout_idle,
+                      g_object_ref(book), g_object_unref);
+   }
 }
 
 /* The status clock has one GTK owner/timer. Routing temporarily borrows

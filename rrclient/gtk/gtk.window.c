@@ -79,6 +79,9 @@ static void rr_focus_zoom_icon(GtkWidget *page, gboolean focused) {
       focused ? "Exit fullscreen focus mode (Esc)" : "Fullscreen focus mode");
 }
 
+/* Recalculate the shared chat page after a Routing/SrvRouting focus
+ * transition. The fullscreen WM event may resize the workspace later. */
+extern void gtk_tabs_chat_layout_recheck(GtkNotebook *book);
 static void rr_focus_leave(void) {
    if (!rr_focus.page) return;
    rr_focus_state_t old=rr_focus;
@@ -105,6 +108,8 @@ static void rr_focus_leave(void) {
    /* Focus-mode exit must restore the normal auto-hide preference, not
     * resurrect the main toolbar over the newly revealed tab strip. */
    auto_toolbar_apply(cfg_get_bool("ui.auto-hide-toolbar", true));
+   if (GTK_IS_NOTEBOOK(main_notebook))
+      gtk_tabs_chat_layout_recheck(GTK_NOTEBOOK(main_notebook));
 }
 static void rr_focus_enter(GtkWidget *page) {
    if (!GTK_IS_WIDGET(page) || !GTK_IS_WINDOW(main_window)) return;
