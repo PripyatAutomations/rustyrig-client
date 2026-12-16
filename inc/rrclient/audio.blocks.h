@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <librustyrig/block.registry.h>
 #include <rrclient/audio.graph.h>
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.engine.h>
@@ -164,6 +165,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
 rr_audio_utility_property_t *rr_audio_utility_properties_alloc(unsigned slot, size_t *count);
 /* Validate against the same descriptors used by inspectors; success means queued. */
 bool rr_audio_utility_property_set(unsigned slot, const char *name, double value);
+extern const rr_block_property_provider_t rr_audio_utility_property_provider;
 void rr_audio_utility_request(const rr_audio_utility_request_t *request);
 void rr_audio_utility_init(void);
 void rr_audio_utility_stop(void);
