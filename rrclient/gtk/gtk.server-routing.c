@@ -4824,6 +4824,22 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
             g_free(backup);
          }
          if (!editing) {
+            if (!rig_card) {
+               const char *card_name = card->name[0] ? card->name :
+                  (card->sink_ref && card->sink_ref <= audio_document->sink_count ?
+                   audio_document->sinks[card->sink_ref - 1].name : "");
+               char *block = g_strdup_printf("soundcard:%s", card_name);
+               const gboolean assigned = rr_audio_route_page_move(audio_document, block, audio_active_page);
+               g_free(block);
+               if (!assigned) {
+                  if (place_before) *audio_document = *place_before;
+                  audio_dirty = was_dirty;
+                  g_free(place_before);
+                  g_free(backup);
+                  gtk_label_set_text(GTK_LABEL(inventory_note), "Selected page cannot accept the sound device.");
+                  continue;
+               }
+            }
             audio_new_card_place(index);
             if (initial_wiring) {
                gboolean ok = audio_rigs && initial_ri < audio_rigs->len &&
@@ -5631,6 +5647,15 @@ static void audio_add_virtual_sound_menu(GtkMenuItem *item, gpointer user) {
       if (audio_status)
          audio_status_set( "Could not allocate a virtual sound device. Check graph capacity and unique slot names.");
       g_free(before);
+      return;
+   }
+   char *page_id = g_strdup_printf("soundcard:%s", audio_document->captures[index].name);
+   const gboolean on_page = rr_audio_route_page_move(audio_document, page_id, audio_active_page);
+   g_free(page_id);
+   if (!on_page) {
+      *audio_document = *before;
+      g_free(before);
+      audio_status_set("Could not place the virtual device on the selected page.");
       return;
    }
    audio_new_card_place(index);
