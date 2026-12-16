@@ -7875,7 +7875,7 @@ static void routing_modem_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    unsigned slot=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"modem-slot"));
    if(slot<1 || slot>RR_LOCAL_MODEM_MAX) return;
-   gchar *id=g_strdup_printf("local.modem.%u",slot);
+   gchar *id=g_strdup_printf("modem%u",slot);
    if(id) gtk_block_properties_dialog(id,graph_canvas);
    g_free(id);
 }
