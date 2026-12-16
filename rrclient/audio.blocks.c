@@ -290,7 +290,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       case 'S':
       case 'V':
          PROP("threshold", "Threshold", info.kind == 'G' ? "dBFS" : "normalized",
-              info.threshold, info.kind == 'G' ? -80 : 0, info.kind == 'G' ? 0 : 1, .05, true, false);
+              info.threshold, info.kind == 'G' ? -80 : info.kind == 'S' ? .05 : 0, info.kind == 'G' ? 0 : 1, .05, true, false);
          if (info.kind == 'V') break;
          PROP("offset", "Adaptive margin", "dB", info.offset, 3, 36, 1, true, false);
          PROP("adaptive", "Adaptive tracking", "", info.adaptive, 0, 1, 1, true, true);
@@ -313,6 +313,22 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
    }
 #undef PROP
    return MIN(count, capacity);
+}
+bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) {
+   if (!name || !isfinite(value)) return false;
+   rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX];
+   size_t count=rr_audio_utility_properties(slot,props,G_N_ELEMENTS(props));
+   for(size_t i=0;i<count;i++) {
+      const rr_audio_utility_property_t *p=&props[i];
+      if(strcmp(name,p->name)) continue;
+      if(!p->writable || value<p->minimum || value>p->maximum ||
+         (p->boolean && value!=0. && value!=1.)) return false;
+      rr_audio_utility_request_t req={.slot=slot,.action=!strcmp(name,"muted_pcm")?'U':'P',.value=(float)value};
+      g_strlcpy(req.property,name,sizeof(req.property));
+      rr_audio_utility_request(&req);
+      return true;
+   }
+   return false;
 }
 static gboolean valid_kind(char kind) {
    return kind != 0 && strchr("GSLVNWCDMTREPFHUXYlbh", kind) != NULL;
