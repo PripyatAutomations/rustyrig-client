@@ -1521,7 +1521,12 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    }
    return TRUE;
 }
+static gboolean routing_compact_source_is_widget(const char *source);
 static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
+   /* A compact control is the visual representation of its core CV source.
+    * Do not also paint the core's synthetic control.UUID node. */
+   if (node && routing_compact_source_is_widget(node->id))
+      return FALSE;
    if (!routing_pcm_node_reserved(node))
       return FALSE;
    if (!routing_show_implicit_processing &&
@@ -9627,6 +9632,19 @@ static gboolean routing_effect_pin_at(double x, double y, routing_effect_port_t 
 static gboolean routing_effect_parameter_location(const char *worker, const char *element, const char *property, double *x, double *y);
 static void routing_compact_set_effect(routing_compact_control_t *control, const routing_effect_port_t *port);
 static GPtrArray *routing_compact_controls;
+static const routing_compact_control_t *routing_compact_source_widget(const char *source) {
+   if(!source || !g_str_has_prefix(source,"control.") || !routing_compact_controls)
+      return NULL;
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *control=g_ptr_array_index(routing_compact_controls,i);
+      if(control && !strcmp(source+8,control->uuid))
+         return control;
+   }
+   return NULL;
+}
+static gboolean routing_compact_source_is_widget(const char *source) {
+   return routing_compact_source_widget(source)!=NULL;
+}
 static gboolean routing_control_drag_wire;
 static void routing_compact_sync(void);
 static double routing_compact_current(const routing_compact_control_t *control);
@@ -11843,6 +11861,38 @@ static void routing_compact_bounds(double *width, double *height) {
 static gboolean routing_compact_target(const routing_compact_control_t *item, double *x, double *y) {
    if (item->effect_worker[0]) {
       return routing_effect_parameter_location(item->effect_worker, item->effect_element, item->effect_property, x, y);
+   }
+
+   /* Draw the actual wiring from the compact widget directly to its
+    * utility socket; the core control.UUID node is only its runtime source. */
+   char source[64];
+   g_snprintf(source,sizeof(source),"control.%s",item->uuid);
+   if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      unsigned slot=0;
+      char tail=0;
+      rr_audio_utility_info_t info={0};
+      if(sscanf(node->id,"proc.utility.%u%c",&slot,&tail)!=1 ||
+         !rr_audio_utility_get(slot,&info) || graph_missing_since[i])
+         continue;
+      const gboolean bypass=!strcmp(info.bypass_source,source);
+      const gboolean value=!strcmp(info.control,source);
+      if(!bypass && !value) continue;
+      guint count=0;
+      const rr_gtk_graph_port_t *ports=routing_utility_ports(info.kind,slot,&count);
+      for(guint p=0;p<count;p++) {
+         if(ports[p].output) continue;
+         if(bypass && ports[p].name && !strcmp(ports[p].name,"BYPASS")) {
+            *x=routing_node_x(node)+ports[p].x;
+            *y=routing_node_y(node)+ports[p].y;
+            return TRUE;
+         }
+         if(value && ports[p].signal==RR_GTK_GRAPH_SIGNAL_NUMBER) {
+            *x=routing_node_x(node)+ports[p].x;
+            *y=routing_node_y(node)+ports[p].y;
+            return TRUE;
+         }
+      }
    }
 
    if (!graph_snapshot) {
