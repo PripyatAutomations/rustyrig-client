@@ -19166,9 +19166,19 @@ static void routing_clear_graph_clicked(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
-   gboolean confirmed=routing_confirm_delete(top,"Clear user-created routing blocks?",
-      "Removes user-created blocks and their connections. Core hardware, built-in audio pipelines and annotations are retained.",
-      "_Clear");
+   /* Bulk destruction always requires explicit confirmation, regardless
+    * of the per-block ui.routing.confirm-deletes preference. */
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+      "Clear user-created routing blocks?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+      "Removes user-created blocks and their connections. Core hardware, built-in audio pipelines and annotations are retained.");
+   gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
+                          "_Clear",GTK_RESPONSE_ACCEPT,NULL);
+   gboolean confirmed=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(dialog);
    if (!confirmed) {
       return;
    }
