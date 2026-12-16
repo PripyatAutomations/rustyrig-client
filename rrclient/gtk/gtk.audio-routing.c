@@ -3266,6 +3266,10 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
                  RR_GTK_GRAPH_SHAPE_UTILITY;
       if(info.kind=='F') face.notch_status=TRUE;
    }
+   face.pcm_stats = node->rate_hz || node->downstream_rate_hz;
+   for(guint i=0; !face.pcm_stats && face.ports && i<face.port_count; i++)
+      if(face.ports[i].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
+         face.pcm_stats=TRUE;
    return rr_gtk_graph_node_height(&face);
 }
 
@@ -6917,6 +6921,16 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             nodes[i].gain_pins = FALSE;
          }
       }
+      /* PCM diagnostics are part of the shared block face, not gain-slider
+       * decoration. Scripted DSP with typed AUDIO ports gets the same row. */
+      nodes[i].pcm_stats = n->rate_hz || n->downstream_rate_hz;
+      for(guint p=0; !nodes[i].pcm_stats && nodes[i].ports &&
+                       p<nodes[i].port_count; p++)
+         if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
+            nodes[i].pcm_stats=TRUE;
+      nodes[i].pcm_queue_ms=n->queued_ms;
+      nodes[i].pcm_dropped_frames=n->dropped_frames;
+      nodes[i].pcm_underruns=n->starvation_events;
    }
 
    guint edge_count = 0;
@@ -7444,16 +7458,6 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_show_text(cr, value);
          }
 
-         /* Source diagnostics are read-only and originate from the running mixer status; they are not the negotiated sound-device buffer. */
-         char status[80];
-         g_snprintf(status, sizeof(status), "Q:%ums D:%" G_GUINT64_FORMAT " U:%" G_GUINT64_FORMAT, node->queued_ms, node->dropped_frames,
-                    node->starvation_events);
-         cairo_set_source_rgb(cr, .72, .80, .84);
-         cairo_set_font_size(cr, 8);
-         /* Use the actual compact/tall block height, not the 184px maximum. */
-         cairo_move_to(cr, routing_node_x(node) + 9,
-                       y0 + rr_gtk_graph_node_height(&nodes[i]) - 9.);
-         cairo_show_text(cr, status);
       }
 
       /* Two more independent DSP stages: mixer output trims and sink input trims. Both sit inside their corresponding blocks by the L/R pins. */
