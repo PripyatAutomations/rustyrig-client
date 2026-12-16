@@ -20,7 +20,7 @@
 #include <librrprotocol/rrprotocol.h>
 #include <rrclient/spectrum.af.h>
 
-/* Boolean control sockets on ordinary SOURCE blocks and chat.capture.
+/* Boolean control sockets on ordinary SOURCE blocks and local.chat.room.
  * These IDs are stable independent of source ordering or GTK layout. */
 #define RR_AUDIO_SOURCE_MUTE_SOCKET 0x7001u
 #define RR_AUDIO_CHAT_TALKING_SOCKET 0x7002u
@@ -28,7 +28,7 @@
 #define RR_AUDIO_CHAT_TRANSPORT_SOCKET 0x7004u
 #define RR_AUDIO_CHAT_SOURCE_PCM_SOCKET 0x7005u
 #define RR_AUDIO_CHAT_PCM_OUTPUT_SOCKET 0x7006u
-#define RR_AUDIO_CHAT_TRANSPORT "chat.transport"
+#define RR_AUDIO_CHAT_TRANSPORT "local.chat.transport"
 #define RRCLIENT_AUDIO_CHAT_SOURCE_BIND "client.audio.chat.source.bind"
 typedef struct {
    char source[64]; /* empty unbinds; local.dsp0.mic.lq or local.dsp0.mic.hq */
@@ -37,8 +37,8 @@ void audio_request_chat_capture_source(const char *source);
 bool audio_chat_capture_source_connected(unsigned sample_rate);
 
 /* Private-call PCM (IRC DCC AUDIO and rrprotocol voice) needs a graph edge. */
-#define RR_AUDIO_MIC_CALL_CAPTURE "mic.calls"
-#define RR_AUDIO_MIC_CALL_TRANSPORT "mic.calls.transport"
+#define RR_AUDIO_MIC_CALL_CAPTURE "local.mic.calls"
+#define RR_AUDIO_MIC_CALL_TRANSPORT "local.mic.calls.transport"
 #define RR_AUDIO_MIC_CALL_PCM_SOCKET 0x7010u
 #define RR_AUDIO_MIC_CALL_PCM_OUTPUT_SOCKET 0x7011u
 #define RR_AUDIO_MIC_CALL_TRANSPORT_SOCKET 0x7012u
@@ -54,9 +54,8 @@ void audio_request_mic_rate_binding(bool connected);
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
 void audio_request_device_rate_binding(const char *source, bool connected);
 
-#define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
-#define RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE "chat.capture"
-#define RR_AUDIO_CHAT_PTT_SOURCE "chat.ptt"
+#define RR_AUDIO_CHAT_CONTROL_SOURCE "local.chat.room"
+#define RR_AUDIO_CHAT_PTT_SOURCE "local.chat.ptt"
 #define RR_AUDIO_CHAT_PTT_SOCKET 0x7007u
 #define RR_AUDIO_CHAT_PTT_OUTPUT_SOCKET 0x7008u
 #define RRCLIENT_AUDIO_CHAT_PTT_BIND "client.audio.chat.ptt.bind"
@@ -65,7 +64,7 @@ bool audio_chat_room_ptt_connected(void);
 #define RRCLIENT_AUDIO_SOURCE_MUTE_BIND "client.audio.source-mute.bind"
 typedef struct {
    char source[64];     /* existing PCM source node */
-   char controller[64]; /* chat.capture, or empty to disconnect */
+   char controller[64]; /* local.chat.room, or empty to disconnect */
 } rr_audio_source_mute_bind_t;
 void audio_request_source_mute_binding(const char *source, const char *controller);
 /* Gate source PCM at producer boundaries, before DSP/decoder/monitor fanout. */

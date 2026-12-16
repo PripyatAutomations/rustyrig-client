@@ -169,7 +169,9 @@ entire rename already complete.
 
 Client-owned graph blocks use the `local.` prefix consistently:
 `local.chat.mix`, `local.ui.sounds`, `local.ui.sounds.hq`,
-`local.ui.onair`, and `local.ui.ptt`. Use these exact identities
+`local.ui.onair`, `local.ui.ptt`, `local.chat.room`,
+`local.chat.ptt`, `local.chat.transport`, `local.mic.calls`, and
+`local.mic.calls.transport`. Use these exact identities
 in Routing, copied wiring, scripts, and stored graph connections.
 The `local.ui.sounds.tx` stream routing control follows the same
 namespace. Event topics (`client.ui.*`) and scripting commands
