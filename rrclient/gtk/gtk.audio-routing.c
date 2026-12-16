@@ -11226,6 +11226,8 @@ typedef struct {
    rr_property_descriptor_t descriptor;
    rr_property_snapshot_t snapshot;
    GtkWidget *input;
+   char *owned_string;
+   char *edit_string;
 } routing_property_row_t;
 typedef struct {
    const rr_block_property_provider_t *provider;
@@ -11233,10 +11235,18 @@ typedef struct {
    const char *id;
    GArray *rows;
 } routing_property_inventory_t;
+static void routing_property_row_clear(gpointer data) {
+   routing_property_row_t *row=data;
+   g_free(row->owned_string);g_free(row->edit_string);
+}
 static bool routing_property_collect(const rr_property_descriptor_t *d,void *user) {
    routing_property_inventory_t *c=user;
    routing_property_row_t row={.descriptor=*d};
    if(d->readable) c->provider->read(c->owner,c->id,d->name,&row.snapshot);
+   if(row.snapshot.value_type==VAL_STR && row.snapshot.known) {
+      row.owned_string=g_strdup(row.snapshot.value.s);
+      row.snapshot.value.s=row.owned_string;
+   }
    g_array_append_val(c->rows,row);
    return true;
 }
@@ -11294,7 +11304,13 @@ static bool routing_property_parse(routing_property_row_t *entry,dict_value_t *v
    *value=(dict_value_t){0};
    if(p->type==VAL_BOOL) value->i=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(w))!=FALSE;
    else if(p->type==VAL_STR) {
-      value->s=GTK_IS_COMBO_BOX(w)?gtk_combo_box_get_active_id(GTK_COMBO_BOX(w)):gtk_entry_get_text(GTK_ENTRY(w));
+      if(GTK_IS_COLOR_CHOOSER(w)) {
+         GdkRGBA rgba;
+         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(w),&rgba);
+         g_free(entry->edit_string);
+         entry->edit_string=gdk_rgba_to_string(&rgba);
+         value->s=entry->edit_string;
+      } else value->s=GTK_IS_COMBO_BOX(w)?gtk_combo_box_get_active_id(GTK_COMBO_BOX(w)):gtk_entry_get_text(GTK_ENTRY(w));
       if(!value->s) return false;
    } else if(p->type==VAL_DOUBLE || p->type==VAL_FLOAT) {
       double v;
@@ -11327,6 +11343,63 @@ static bool routing_property_equal(val_type_t type,const dict_value_t *a,const d
       default: return false;
    }
 }
+static void routing_property_render_rows(GArray *rows,GtkWidget *grid,guint *row) {
+   for (guint i=0;i<rows->len;i++) {
+         routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
+         const rr_property_descriptor_t *p=&entry->descriptor;
+         const rr_property_snapshot_t *snap=&entry->snapshot;
+         const gboolean available=snap->known && snap->available && snap->value_type==p->type;
+         const char *unit=p->unit?p->unit:"";
+         char *label_text=*unit?g_strdup_printf("%s (%s)",p->label?p->label:p->name,unit):g_strdup(p->label?p->label:p->name);
+         GtkWidget *label=gtk_label_new(label_text);
+         g_free(label_text);
+         gtk_label_set_xalign(GTK_LABEL(label),0.);
+         if(p->description) gtk_widget_set_tooltip_text(label,p->description);
+         gtk_grid_attach(GTK_GRID(grid),label,0,*row,1,1);
+         GtkWidget *widget=NULL;
+         if(available && p->writable && p->type==VAL_BOOL) {
+            widget=gtk_check_button_new();
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),snap->value.i!=0);
+            entry->input=widget;
+         } else if(available && p->writable && p->type==VAL_STR && !g_strcmp0(p->editor,"color")) {
+            GdkRGBA rgba;
+            widget=gtk_color_button_new();
+            if(snap->value.s && gdk_rgba_parse(&rgba,snap->value.s))
+               gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(widget),&rgba);
+            gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(widget),TRUE);
+            entry->input=widget;
+         } else if(available && p->writable && p->type==VAL_STR && p->enum_values) {
+            widget=gtk_combo_box_text_new();
+            g_auto(GStrv) choices=g_strsplit(p->enum_values," ",-1);
+            for(guint j=0;choices[j];j++) if(*choices[j])
+               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),choices[j],choices[j]);
+            if(snap->value.s && !gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s)) {
+               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),snap->value.s,snap->value.s);
+               gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s);
+            }
+            entry->input=widget;
+         } else if(available && p->writable && p->type==VAL_DOUBLE && p->has_min && p->has_max) {
+            double step=p->has_step && p->step.d>0.?p->step.d:1.;
+            widget=gtk_spin_button_new_with_range(p->minimum.d,p->maximum.d,step);
+            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),step<1.?MIN(15,(guint)ceil(-log10(step))+1):0);
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),snap->value.d);
+            entry->input=widget;
+         } else if(available && p->writable && (p->type==VAL_STR || p->type==VAL_CHAR ||
+                   p->type==VAL_INT || p->type==VAL_UINT || p->type==VAL_LONG || p->type==VAL_ULONG ||
+                   p->type==VAL_LLONG || p->type==VAL_ULLONG || p->type==VAL_FLOAT || p->type==VAL_DOUBLE)) {
+            widget=gtk_entry_new();
+            g_autofree char *value=routing_property_format(p->type,&snap->value);
+            gtk_entry_set_text(GTK_ENTRY(widget),value);
+            entry->input=widget;
+         } else {
+            g_autofree char *value=available?routing_property_format(p->type,&snap->value):g_strdup("Unavailable");
+            widget=gtk_label_new(value);
+            gtk_label_set_xalign(GTK_LABEL(widget),0.);
+            gtk_label_set_selectable(GTK_LABEL(widget),TRUE);
+         }
+         gtk_grid_attach(GTK_GRID(grid),widget,1,(*row)++,1,1);
+      }
+}
 static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "routing-property-id");
@@ -11345,6 +11418,7 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
                             rr_audio_utility_get(slot, &info);
    const rr_block_property_provider_t *provider=utility?&rr_audio_utility_property_provider:NULL;
    GArray *rows=g_array_new(FALSE,TRUE,sizeof(routing_property_row_t));
+   g_array_set_clear_func(rows,routing_property_row_clear);
    routing_property_inventory_t inventory={.provider=provider,.id=id,.rows=rows};
    if(provider && !provider->foreach(NULL,id,routing_property_collect,&inventory))
       g_array_set_size(rows,0);
@@ -11412,54 +11486,7 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
           info.kind == 'F' ? "<b>AutoNotch settings</b>" : "<b>Properties</b>");
       gtk_label_set_xalign(GTK_LABEL(section), 0.);
       gtk_grid_attach(GTK_GRID(grid), section, 0, row++, 2, 1);
-      for (guint i=0;i<rows->len;i++) {
-         routing_property_row_t *entry=&g_array_index(rows,routing_property_row_t,i);
-         const rr_property_descriptor_t *p=&entry->descriptor;
-         const rr_property_snapshot_t *snap=&entry->snapshot;
-         const gboolean available=snap->known && snap->available && snap->value_type==p->type;
-         const char *unit=p->unit?p->unit:"";
-         char *label_text=*unit?g_strdup_printf("%s (%s)",p->label?p->label:p->name,unit):g_strdup(p->label?p->label:p->name);
-         GtkWidget *label=gtk_label_new(label_text);
-         g_free(label_text);
-         gtk_label_set_xalign(GTK_LABEL(label),0.);
-         if(p->description) gtk_widget_set_tooltip_text(label,p->description);
-         gtk_grid_attach(GTK_GRID(grid),label,0,row,1,1);
-         GtkWidget *widget=NULL;
-         if(available && p->writable && p->type==VAL_BOOL) {
-            widget=gtk_check_button_new();
-            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),snap->value.i!=0);
-            entry->input=widget;
-         } else if(available && p->writable && p->type==VAL_STR && p->enum_values) {
-            widget=gtk_combo_box_text_new();
-            g_auto(GStrv) choices=g_strsplit(p->enum_values," ",-1);
-            for(guint j=0;choices[j];j++) if(*choices[j])
-               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),choices[j],choices[j]);
-            if(snap->value.s && !gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s)) {
-               gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(widget),snap->value.s,snap->value.s);
-               gtk_combo_box_set_active_id(GTK_COMBO_BOX(widget),snap->value.s);
-            }
-            entry->input=widget;
-         } else if(available && p->writable && p->type==VAL_DOUBLE && p->has_min && p->has_max) {
-            double step=p->has_step && p->step.d>0.?p->step.d:1.;
-            widget=gtk_spin_button_new_with_range(p->minimum.d,p->maximum.d,step);
-            gtk_spin_button_set_digits(GTK_SPIN_BUTTON(widget),step<1.?MIN(15,(guint)ceil(-log10(step))+1):0);
-            gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget),snap->value.d);
-            entry->input=widget;
-         } else if(available && p->writable && (p->type==VAL_STR || p->type==VAL_CHAR ||
-                   p->type==VAL_INT || p->type==VAL_UINT || p->type==VAL_LONG || p->type==VAL_ULONG ||
-                   p->type==VAL_LLONG || p->type==VAL_ULLONG || p->type==VAL_FLOAT || p->type==VAL_DOUBLE)) {
-            widget=gtk_entry_new();
-            g_autofree char *value=routing_property_format(p->type,&snap->value);
-            gtk_entry_set_text(GTK_ENTRY(widget),value);
-            entry->input=widget;
-         } else {
-            g_autofree char *value=available?routing_property_format(p->type,&snap->value):g_strdup("Unavailable");
-            widget=gtk_label_new(value);
-            gtk_label_set_xalign(GTK_LABEL(widget),0.);
-            gtk_label_set_selectable(GTK_LABEL(widget),TRUE);
-         }
-         gtk_grid_attach(GTK_GRID(grid),widget,1,row++,1,1);
-      }
+      routing_property_render_rows(rows,grid,&row);
       char desc[200];
       g_snprintf(desc, sizeof(desc), "Audio IN: %s\nControl: %s\nOutput route: %c",
           info.source_a[0] ? info.source_a : "(unwired)",
@@ -12342,93 +12369,127 @@ static void routing_compact_draw(cairo_t *cr) {
 }
 
 /* GTK owner-thread adapter; UUID or control.UUID, never a display label. */
-gboolean gtk_audio_routing_switch_property(const char *id,const char *property,const char *value,char **out) {
-   if (out) *out=NULL;
-   if (!id || !property || !routing_compact_controls) return FALSE;
-   if (g_str_has_prefix(id,"control.")) id+=8;
-   for (guint i=0;i<routing_compact_controls->len;i++) {
+/* Switch provider: one schema, native values, shared GTK/script setter.
+ * All calls are on the GTK owner thread. */
+static const rr_property_descriptor_t switch_properties[]={
+   {.name="label",.label="Label",.type=VAL_STR,.readable=true,.writable=true},
+   {.name="style",.label="Style",.type=VAL_STR,.readable=true,.writable=true,
+      .enum_values="toggle rocker button lever checkbox led",.has_default=true,.default_value={.s="toggle"}},
+   {.name="momentary",.label="Momentary",.type=VAL_BOOL,.readable=true,.writable=true,.has_default=true,.default_value={.i=0}},
+   {.name="on_color",.label="ON color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"},
+   {.name="off_color",.label="OFF color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"}
+};
+static routing_compact_control_t *switch_find(const char *id) {
+   if(!id || !routing_compact_controls) return NULL;
+   for(guint i=0;i<routing_compact_controls->len;i++) {
       routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
-      if (strcmp(c->uuid,id) || strcmp(c->kind,"toggle")) continue;
-      if (!strcmp(property,"momentary")) {
-         if (value) {
-            if (strcmp(value,"true") && strcmp(value,"false")) return FALSE;
-            c->momentary=!strcmp(value,"true");
-            if (c->momentary) routing_switch_release_state(c->toggle,c);
-         }
-         if(out) *out=g_strdup(c->momentary?"true":"false");
-      } else if (!strcmp(property,"style")) {
-         if(value) {
-            gboolean valid=FALSE;
-            for(guint j=0;j<G_N_ELEMENTS(switch_styles);j++) if(!strcmp(value,switch_styles[j])) valid=TRUE;
-            if(!valid) return FALSE;
-            g_strlcpy(c->switch_style,value,sizeof(c->switch_style));
-         }
-         if(out) *out=g_strdup(c->switch_style);
-      } else if (!strcmp(property,"on_color") || !strcmp(property,"off_color")) {
-         GdkRGBA *color=!strcmp(property,"on_color")?&c->on_color:&c->off_color;
-         if(value) {
-            GdkRGBA parsed;
-            if(!gdk_rgba_parse(&parsed,value)) return FALSE;
-            *color=parsed;
-         }
-         if(out) *out=gdk_rgba_to_string(color);
-      } else return FALSE;
-      if(value) {
-         routing_compact_save(c);
-         if(c->toggle) gtk_widget_queue_draw(c->toggle);
-         routing_queue();
-      }
-      return TRUE;
+      if(strcmp(c->kind,"toggle")) continue;
+      if(!strcmp(c->id,id)||!strcmp(c->uuid,id)||
+         (g_str_has_prefix(id,"control.")&&!strcmp(c->uuid,id+8))) return c;
    }
-   return FALSE;
+   return NULL;
+}
+static bool switch_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
+   (void)owner;
+   if(!switch_find(id)||!visit) return false;
+   for(guint i=0;i<G_N_ELEMENTS(switch_properties);i++) if(!visit(&switch_properties[i],user)) return false;
+   return true;
+}
+static bool switch_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
+   (void)owner;
+   if(!switch_find(id)||!name||!out) return false;
+   for(guint i=0;i<G_N_ELEMENTS(switch_properties);i++) if(!strcmp(name,switch_properties[i].name)) {*out=switch_properties[i];return true;}
+   return false;
+}
+static bool switch_read(void *owner,const char *id,const char *name,rr_property_snapshot_t *out) {
+   (void)owner;
+   routing_compact_control_t *c=switch_find(id);
+   rr_property_descriptor_t d;
+   if(!c||!out||!switch_describe(NULL,id,name,&d)) return false;
+   *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
+   if(!strcmp(name,"momentary")) out->value.i=c->momentary!=FALSE;
+   else if(!strcmp(name,"label")) out->value.s=c->label;
+   else if(!strcmp(name,"style")) out->value.s=c->switch_style[0]?c->switch_style:"toggle";
+   else {
+      /* GTK owner-thread scratch; consumer copies before the next read. */
+      static char color[96];
+      g_autofree char *str=gdk_rgba_to_string(!strcmp(name,"on_color")?&c->on_color:&c->off_color);
+      g_strlcpy(color,str,sizeof(color));out->value.s=color;
+   }
+   return true;
+}
+static rr_control_result_t switch_write(void *owner,const char *id,const char *name,val_type_t type,
+   const dict_value_t *v,rr_block_property_complete_fn complete,void *user) {
+   (void)owner;(void)complete;(void)user;
+   routing_compact_control_t *c=switch_find(id);
+   rr_property_descriptor_t d;
+   if(!c||!switch_describe(NULL,id,name,&d)) return RR_CONTROL_NOT_FOUND;
+   rr_control_result_t result=rr_block_property_validate(&d,type,v);
+   if(result!=RR_CONTROL_OK) return result;
+   if(!strcmp(name,"momentary")) {
+      if(c->momentary!=(v->i!=0)) {
+         c->momentary=v->i!=0;
+         if(c->value) gtk_range_set_value(GTK_RANGE(c->value),0.);
+         if(c->toggle && gtk_widget_has_grab(c->toggle)) gtk_grab_remove(c->toggle);
+      }
+   } else if(!strcmp(name,"label")) {
+      if(strlen(v->s)>=sizeof(c->label)||strpbrk(v->s,"\r\n")) return RR_CONTROL_INVALID;
+      g_strlcpy(c->label,v->s,sizeof(c->label));c->has_label=c->label[0]!=0;
+      routing_compact_apply_hints(c);routing_compact_apply_widget(c);
+   } else if(!strcmp(name,"style")) g_strlcpy(c->switch_style,v->s,sizeof(c->switch_style));
+   else {
+      GdkRGBA rgba;
+      if(!gdk_rgba_parse(&rgba,v->s)) return RR_CONTROL_INVALID;
+      if(!strcmp(name,"on_color")) c->on_color=rgba;else c->off_color=rgba;
+   }
+   routing_compact_save(c);
+   if(c->toggle) gtk_widget_queue_draw(c->toggle);
+   graph_canvas_update_size();routing_queue();
+   return RR_CONTROL_OK;
+}
+static const rr_block_property_provider_t switch_provider={
+   .foreach=switch_foreach,.describe=switch_describe,.read=switch_read,.write=switch_write
+};
+const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id) {
+   return switch_find(id)?&switch_provider:NULL;
 }
 static void routing_compact_properties(routing_compact_control_t *item) {
    if (!strcmp(item->kind,"toggle")) {
-      GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
-      GtkWidget *dialog = gtk_dialog_new_with_buttons("Boolean Switch Properties", GTK_IS_WINDOW(owner)?GTK_WINDOW(owner):NULL,
-           GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
-      GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-      GtkWidget *label = gtk_entry_new(), *style = gtk_combo_box_text_new();
-      gtk_entry_set_max_length(GTK_ENTRY(label),31);
-      gtk_entry_set_text(GTK_ENTRY(label),item->label);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Label"),FALSE,FALSE,4);
-      gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,4);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Style"),FALSE,FALSE,4);
-      for (guint i=0;i<G_N_ELEMENTS(switch_styles);i++)
-         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(style),switch_styles[i],switch_style_labels[i]);
-      gtk_combo_box_set_active(GTK_COMBO_BOX(style),0);
-      if (item->switch_style[0]) gtk_combo_box_set_active_id(GTK_COMBO_BOX(style),item->switch_style);
-      gtk_box_pack_start(GTK_BOX(box),style,FALSE,FALSE,4);
-      GtkWidget *momentary=gtk_check_button_new_with_label("Momentary");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(momentary),item->momentary);
-      gtk_box_pack_start(GTK_BOX(box),momentary,FALSE,FALSE,4);
-      GtkWidget *on=gtk_color_button_new_with_rgba(&item->on_color);
-      GtkWidget *off=gtk_color_button_new_with_rgba(&item->off_color);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("ON color"),FALSE,FALSE,4);
-      gtk_box_pack_start(GTK_BOX(box),on,FALSE,FALSE,4);
-      gtk_box_pack_start(GTK_BOX(box),gtk_label_new("OFF color"),FALSE,FALSE,4);
-      gtk_box_pack_start(GTK_BOX(box),off,FALSE,FALSE,4);
+      GtkWidget *owner=gtk_widget_get_toplevel(graph_canvas);
+      GtkWidget *dialog=gtk_dialog_new_with_buttons("Boolean Switch Properties",GTK_IS_WINDOW(owner)?GTK_WINDOW(owner):NULL,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,"_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_APPLY,NULL);
+      GtkWidget *grid=gtk_grid_new();
+      gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+      gtk_grid_set_row_spacing(GTK_GRID(grid),8);gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+      gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),grid,TRUE,TRUE,0);
+      GArray *rows=g_array_new(FALSE,TRUE,sizeof(routing_property_row_t));
+      g_array_set_clear_func(rows,routing_property_row_clear);
+      routing_property_inventory_t inv={.provider=&switch_provider,.id=item->uuid,.rows=rows};
+      switch_provider.foreach(NULL,item->uuid,routing_property_collect,&inv);
+      guint row=0;routing_property_render_rows(rows,grid,&row);
       gtk_widget_show_all(dialog);
-      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-         const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(style));
-         g_strlcpy(item->label,gtk_entry_get_text(GTK_ENTRY(label)),sizeof(item->label));
-         item->has_label=item->label[0]!=0;
-         GdkRGBA on_rgba,off_rgba;
-         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(on),&on_rgba);
-         gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(off),&off_rgba);
-         char *on_string=gdk_rgba_to_string(&on_rgba), *off_string=gdk_rgba_to_string(&off_rgba);
-         gtk_audio_routing_switch_property(item->uuid,"momentary",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(momentary))?"true":"false",NULL);
-         gtk_audio_routing_switch_property(item->uuid,"on_color",on_string,NULL);
-         gtk_audio_routing_switch_property(item->uuid,"off_color",off_string,NULL);
-         gtk_audio_routing_switch_property(item->uuid,"style",id?id:"toggle",NULL);
-         g_free(on_string);g_free(off_string);
-         routing_compact_apply_hints(item);
-         routing_compact_apply_widget(item);
-         routing_compact_save(item);
-         graph_canvas_update_size();
+      while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_APPLY) {
+         bool valid=true;
+         for(guint i=0;i<rows->len;i++) {
+            routing_property_row_t *e=&g_array_index(rows,routing_property_row_t,i);
+            dict_value_t v;
+            if(e->input && !routing_property_parse(e,&v)) {valid=false;gtk_widget_grab_focus(e->input);break;}
+            if(e->input && !strcmp(e->descriptor.name,"label") &&
+               (strlen(v.s)>=sizeof(item->label)||strpbrk(v.s,"\r\n"))) {valid=false;gtk_widget_grab_focus(e->input);break;}
+         }
+         if(!valid) {
+            GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,GTK_MESSAGE_ERROR,GTK_BUTTONS_CLOSE,"Invalid property value");
+            gtk_dialog_run(GTK_DIALOG(error));gtk_widget_destroy(error);continue;
+         }
+         for(guint i=0;i<rows->len;i++) {
+            routing_property_row_t *e=&g_array_index(rows,routing_property_row_t,i);
+            dict_value_t v;
+            if(e->input && routing_property_parse(e,&v) && !routing_property_equal(e->descriptor.type,&v,&e->snapshot.value))
+               rr_block_property_set(&switch_provider,NULL,item->uuid,e->descriptor.name,e->descriptor.type,&v,NULL,NULL);
+         }
+         break;
       }
-      gtk_widget_destroy(dialog);
-      return;
+      g_array_unref(rows);gtk_widget_destroy(dialog);return;
    }
    GtkWidget *owner = gtk_widget_get_toplevel(graph_canvas);
    GtkWidget *dialog =
