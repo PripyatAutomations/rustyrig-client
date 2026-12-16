@@ -1450,7 +1450,7 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
             } else if (*target) {
                dict_add(message, "talk.target", target);
             }
-            const char *fields[] = {"user.email", "user.real_name", "user.phone", "user.maxsessions", "request.decision", "request.grants", "request.remote"};
+            const char *fields[] = {"user.email", "user.real_name", "user.phone", "user.maxsessions", "request.decision", "request.grants"};
 
             for (size_t i = 0; i < G_N_ELEMENTS(fields); i++) {
                const char *value = dict_get(request, fields[i], NULL);
@@ -1458,6 +1458,11 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
                if (value) {
                   dict_add(message, fields[i], value);
                }
+            }
+            /* A remote-access grant is a Boolean, not a string. Preserve its
+             * type across the GTK event -> strict wire serialization boundary. */
+            if (dict_get_type(request, "request.remote") == VAL_BOOL) {
+               dict_add_bool(message, "request.remote", dict_get_bool(request, "request.remote", false));
             }
 
             accepted = ws_send_dict(NULL, connection, message, WEBSOCKET_OP_TEXT);
