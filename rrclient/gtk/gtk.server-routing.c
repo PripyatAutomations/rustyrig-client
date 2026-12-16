@@ -4898,7 +4898,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
             }
             gtk_widget_queue_draw(audio_canvas);
          }
-         if (audio_status) {
+         if (audio_status && !audio_place_active) {
             audio_status_set(rig_card ? "New rig sound device and RX/TX cables staged. APPLY to activate."
                : "Sound card staged. Initial RX cables added only when a target was selected; APPLY to save.");
          }
