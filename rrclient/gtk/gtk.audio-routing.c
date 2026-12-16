@@ -11869,6 +11869,18 @@ static gboolean routing_compact_target(const routing_compact_control_t *item, do
    g_snprintf(source,sizeof(source),"control.%s",item->uuid);
    if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
       const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      unsigned meter=0;
+      char tail=0, bound[64]={0};
+      if(sscanf(node->id,"meter.voltage.%u%c",&meter,&tail)==1 &&
+         audio_voltage_meter_info(meter,bound,NULL,NULL,NULL) &&
+         !strcmp(source,bound) && !graph_missing_since[i]) {
+         *x=routing_node_x(node)+routing_voltage_input_ports[0].x;
+         *y=routing_node_y(node)+routing_voltage_input_ports[0].y;
+         return TRUE;
+      }
+   }
+   if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
       unsigned slot=0;
       char tail=0;
       rr_audio_utility_info_t info={0};
@@ -12398,6 +12410,33 @@ static gboolean routing_compact_drag_release(double x, double y) {
                audio_request_oscillator_control(&req);
                routing_control_drag_index = -1;
                routing_control_drag_wire = FALSE;
+               routing_queue();
+               graph_canvas_update_size();
+               return TRUE;
+            }
+         }
+      }
+      /* Voltmeter accepts the same typed CV identity for numeric and
+       * Boolean controls (Boolean is read as 0/1). The compact widget is
+       * the source; do not instantiate a second graph block for it. */
+      if(graph_snapshot && strcmp(item->kind,"enum")) {
+         for(guint j=0;j<graph_snapshot->node_count;j++) {
+            const rr_ag_view_node_t *node=&graph_snapshot->nodes[j];
+            unsigned meter=0;
+            char tail=0;
+            if(sscanf(node->id,"meter.voltage.%u%c",&meter,&tail)!=1 ||
+               graph_missing_since[j] || !routing_pcm_node_visible(node))
+               continue;
+            if(hypot(x-routing_node_x(node)-routing_voltage_input_ports[0].x,
+                     y-routing_node_y(node)-routing_voltage_input_ports[0].y)>
+               routing_pin_radius()+4.)
+               continue;
+            char source[64];
+            g_snprintf(source,sizeof(source),"control.%s",item->uuid);
+            routing_compact_numeric_publish(item,'S');
+            if(audio_voltage_meter_bind(meter,source)) {
+               routing_control_drag_index=-1;
+               routing_control_drag_wire=FALSE;
                routing_queue();
                graph_canvas_update_size();
                return TRUE;
