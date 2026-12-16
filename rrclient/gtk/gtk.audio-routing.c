@@ -11233,8 +11233,8 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    rr_audio_utility_info_t info = {0};
    const gboolean utility = sscanf(id, "proc.utility.%u%c", &slot, &extra) == 1 &&
                             rr_audio_utility_get(slot, &info);
-   rr_audio_utility_property_t props[16] = {{0}};
-   GtkWidget *inputs[16] = {NULL};
+   rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX] = {{0}};
+   GtkWidget *inputs[RR_AUDIO_UTILITY_PROPERTY_MAX] = {NULL};
    const size_t count = utility ? rr_audio_utility_properties(slot, props, G_N_ELEMENTS(props)) : 0;
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Block Properties",
@@ -11365,14 +11365,9 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
          if (!p->writable) continue;
          float value = p->boolean ? (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(inputs[i])) ? 1.f : 0.f)
                                   : (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(inputs[i]));
-         rr_audio_utility_request_t req = {.slot = slot, .value = value};
-         if (!strcmp(p->name, "muted_pcm")) {
-            req.action = 'U';
-         } else {
-            req.action = 'P';
-            g_strlcpy(req.property, p->name, sizeof(req.property));
-         }
-         rr_audio_utility_request(&req);
+         /* Do not overwrite unchanged values (including concurrent script edits). */
+         if (fabs((double)value-p->value)>1e-6)
+            rr_audio_utility_property_set(slot,p->name,value);
       }
       routing_queue();
    }
