@@ -2068,13 +2068,17 @@ static bool gtk_script_gui_available(void) {
    return TRUE;
 }
 
+static bool gtk_script_server_audio_apply(void) {
+   return gtk_server_routing_apply_staged() != FALSE;
+}
+
 const rr_frontend_ops_t gtk_frontend_ops = {
    .script_gui_available = gtk_script_gui_available,
    .panel_find = gtk_script_panel_find,
    .panel_move = gtk_script_panel_move,
    .panel_zoom = gtk_script_panel_zoom,
    .panel_opacity = gtk_script_panel_opacity,
-   .server_audio_apply = gtk_server_routing_apply_staged,
+   .server_audio_apply = gtk_script_server_audio_apply,
    .annotation_list = gtk_audio_routing_annotation_list,
    .annotation_get = gtk_script_annotation_get,
    .annotation_create = gtk_audio_routing_annotation_create,
