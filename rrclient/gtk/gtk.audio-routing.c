@@ -5351,10 +5351,11 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
        * underneath the status panel. Keep dB in the properties/telemetry,
        * but use a one-line socket label. */
       double audio_y=0.,control_y=0.;
+      for(guint i=0;i<n;i++)
+         if(live[slot-1][i].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
+            audio_y=MAX(audio_y,live[slot-1][i].y);
       for(guint i=0;i<n;i++) {
          rr_gtk_graph_port_t *pin=&live[slot-1][i];
-         if(pin->signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
-            audio_y=MAX(audio_y,pin->y);
          if(!pin->output && pin->signal==RR_GTK_GRAPH_SIGNAL_NUMBER) {
             pin->name="REDUCE";
             pin->y=MAX(pin->y,audio_y+32.);
