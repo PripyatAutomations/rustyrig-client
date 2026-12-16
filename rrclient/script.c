@@ -1,3 +1,4 @@
+#include <limits.h>
 /* Client-owned RustyScript integration: GTK/frontend APIs and lifecycle.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <rrscript/host.h>
@@ -971,15 +972,8 @@ static rrs_value_t *native_modem_configure(rrs_vm_t *vm, int argc,
    if (existing && !changed_type && !strcmp(previous.option, selected_mode) &&
        previous.value == (unsigned)selected_value)
       return rrs_boolean(true);
-   rr_local_modem_request_t request = {
-      .action = RR_LOCAL_MODEM_RECONFIGURE,
-      .slot = slot,
-      .value = (unsigned)selected_value
-   };
-   g_strlcpy(request.engine, engine, sizeof(request.engine));
-   g_strlcpy(request.option, selected_mode, sizeof(request.option));
-   rr_local_modem_request(&request);
-   return rrs_boolean(true);
+   rr_control_result_t result=rr_local_modem_configure(slot,engine,selected_mode,(unsigned)selected_value);
+   return rrs_boolean(result==RR_CONTROL_OK||result==RR_CONTROL_PENDING);
 }
 
 /* A typed, backend-neutral scripting entry point for routing blocks.
@@ -2540,6 +2534,7 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    const rr_block_property_provider_t *p=NULL;
    if(native_utility_slot(id,&slot)) p=&rr_audio_utility_property_provider;
    else if(native_routing_slot(id,&slot)) p=&rr_audio_oscillator_property_provider;
+   else if(rr_local_modem_property_slot(id,&slot)) p=&rr_local_modem_property_provider;
    else {
       if(!script_frontend_context(vm)) return NULL;
       const rr_frontend_ops_t *ops=frontend_ops();
@@ -2560,6 +2555,10 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    } else if(d.type==VAL_STR) {
       if(rrs_value_type(argv[2])!=RRS_STRING) return rrs_boolean(false);
       v.s=rrs_value_string(argv[2]);
+   } else if(d.type==VAL_UINT) {
+      if(rrs_value_type(argv[2])!=RRS_INT || rrs_value_int(argv[2])<0 ||
+         (uint64_t)rrs_value_int(argv[2])>UINT_MAX) return rrs_boolean(false);
+      v.ui=(unsigned)rrs_value_int(argv[2]);
    } else if(d.type!=VAL_DOUBLE || !native_routing_number(argv[2],&v.d)) return rrs_boolean(false);
    rr_control_result_t result=rr_block_property_set(p,NULL,id,property,d.type,&v,NULL,NULL);
    return rrs_boolean(result==RR_CONTROL_OK||result==RR_CONTROL_PENDING);
