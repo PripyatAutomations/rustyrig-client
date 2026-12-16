@@ -50,7 +50,6 @@
 #include <rrclient/hotkeys.h>
 #include "gtk.hotkey.h"
 #include "gtk.audio-routing.h"
-#include "gtk.server-routing.h"
 #include "gtk.profile.h"
 #include "gtk.soundboard.h"
 #include "gtk.file-editor.h"
