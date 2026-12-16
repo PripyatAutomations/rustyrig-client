@@ -11977,6 +11977,71 @@ static void routing_compact_output_corner(const routing_compact_control_t *item,
    *out_y = corners[nearest][1];
 }
 
+/* Compact controls are the visible endpoints for core control.UUID nodes.
+ * Return the control owning a painted CV cable, using the same cubic
+ * geometry as routing_compact_draw; never depend on a hidden snapshot node. */
+static const routing_compact_control_t *routing_compact_wire_at(double x,double y) {
+   if(!routing_controls_visible || !routing_compact_controls) return NULL;
+   const double tolerance=MAX(5.,8. / MAX(.25,graph_scale));
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      double tx=0.,ty=0.;
+      if(!routing_compact_on_page(c) || !routing_compact_target(c,&tx,&ty)) continue;
+      double sx=0.,sy=0.;
+      routing_compact_output_corner(c,tx,ty,&sx,&sy);
+      const double mx=(sx+tx)*.5,my=(sy+ty)*.5;
+      const gboolean horizontal=fabs(tx-sx)>=fabs(ty-sy);
+      const double c1x=horizontal?mx:sx,c1y=horizontal?sy:my;
+      const double c2x=horizontal?mx:tx,c2y=horizontal?ty:my;
+      for(unsigned j=0;j<=64;j++) {
+         double t=j/64.,u=1.-t;
+         double px=u*u*u*sx+3*u*u*t*c1x+3*u*t*t*c2x+t*t*t*tx;
+         double py=u*u*u*sy+3*u*u*t*c1y+3*u*t*t*c2y+t*t*t*ty;
+         if(hypot(x-px,y-py)<=tolerance) return c;
+      }
+   }
+   return NULL;
+}
+/* Unbind only exact source matches; no disconnect path may clear another
+ * controller's wiring. The same primitive serves hit testing and Wires. */
+static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
+   if(!uuid || !*uuid) return 0;
+   char source[64];
+   g_snprintf(source,sizeof(source),"control.%s",uuid);
+   guint removed=0;
+   if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *n=&graph_snapshot->nodes[i];
+      if(target && strcmp(n->id,target)) continue;
+      unsigned slot=0;
+      char tail=0;
+      rr_audio_utility_info_t info={0};
+      if(sscanf(n->id,"proc.utility.%u%c",&slot,&tail)==1 &&
+         rr_audio_utility_get(slot,&info)) {
+         if(!strcmp(info.bypass_source,source)) {
+            rr_audio_utility_request_t req={.action='W',.slot=slot,
+               .port_id=RR_UTILITY_BYPASS,.value=0.f};
+            g_strlcpy(req.source,source,sizeof(req.source));
+            rr_audio_utility_request(&req);
+            removed++;
+         }
+         if(!strcmp(info.control,source)) {
+            rr_audio_utility_request_t req={.action='C',.slot=slot};
+            rr_audio_utility_request(&req);
+            removed++;
+         }
+      }
+      char bound[64]={0};
+      if(sscanf(n->id,"meter.voltage.%u%c",&slot,&tail)==1 &&
+         audio_voltage_meter_info(slot,bound,NULL,NULL,NULL) &&
+         !strcmp(bound,source) && audio_voltage_meter_bind(slot,""))
+         removed++;
+   }
+   if(removed) {
+      routing_queue();
+      graph_canvas_update_size();
+   }
+   return removed;
+}
 static void routing_compact_draw(cairo_t *cr) {
    if (!routing_controls_visible || !routing_compact_controls) {
       return;
