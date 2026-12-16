@@ -5323,7 +5323,7 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
       memcpy(live[slot-1],base,n*sizeof(*base));
       live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-         .output=FALSE,.x=0,.y=110.};
+         .output=FALSE,.x=0,.y=145.};
       if (count) *count=n;
       return live[slot-1];
    }
@@ -15716,11 +15716,11 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(effects, "LV2 Effect…", "effect");
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
-   routing_add_subitem(sources, "Sound Device (Pulse / ALSA / WASAPI)…", "pulse-device");
+   routing_add_subitem(sources, "Physical Device (Pulse / ALSA / WASAPI)…", "pulse-device");
    routing_add_subitem(generators, "Oscillator (I/Q)…", "oscillator");
    routing_add_subitem(generators, "CNG…", "utility:N");
-   GtkWidget *storage = routing_add_category(menu, "Storage");
-   routing_add_subitem(storage, "Soundboard…", "soundboard");
+   GtkWidget *toys = routing_add_category(menu, "Toys");
+   routing_add_subitem(toys, "Soundboard…", "soundboard");
    GtkWidget *boards = NULL;
    for (unsigned slot = 1; slot <= RR_SOUNDBOARD_MAX; slot++) {
       char key[96];
@@ -15728,7 +15728,7 @@ static GtkWidget *routing_add_menu_items(void) {
       char *enabled = rrclient_database_setting_get(key);
       if (enabled && !g_ascii_strcasecmp(enabled, "true")) {
          if (!boards) {
-            boards = routing_add_category(storage, "Existing Soundboards");
+            boards = routing_add_category(toys, "Existing Soundboards");
          }
          char *label = g_strdup_printf("Soundboard %u", slot);
          char *action = g_strdup_printf("soundboard:%u", slot);
@@ -15757,9 +15757,8 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(audio_routing, "Stereo Listener (L/R)…", "utility:E");
    routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)…", "utility:P");
    routing_add_subitem(resamplers, "Resampler…", "utility:R");
-   routing_add_subitem(audio_routing, "Input Switch (A/B)…", "utility:W");
-   routing_add_subitem(audio_routing, "Output Switch (A/B)…", "utility:D");
-   routing_add_subitem(mixers, "Mixer…", "mixer");
+   routing_add_subitem(audio_routing, "Switch, Input A/B…", "utility:W");
+   routing_add_subitem(audio_routing, "Switch, Output A/B…", "utility:D");
    GtkWidget *radio = routing_add_category(menu, "Radio");
    routing_add_subitem(radio, "Virtual Rig…", "vrig");
 
@@ -15768,7 +15767,8 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
       char *action = g_strconcat("widget:", routing_control_kinds[i].id, NULL);
-      routing_add_subitem(controls, routing_control_kinds[i].label, action);
+      if(strcmp(routing_control_kinds[i].id,"gate"))
+         routing_add_subitem(controls, routing_control_kinds[i].label, action);
       g_free(action);
    }
    routing_add_subitem(controls, "Numeric Value…", "numeric");
@@ -15779,13 +15779,18 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *logic = routing_add_category(menu, "Logic");
    GtkWidget *gates = routing_add_category(logic, "Gates");
    GtkWidget *constant = routing_add_category(logic, "Constants");
+   routing_add_subitem(gates, "Boolean Logic Gate…", "widget:gate");
    /* A single RustyUI catalog supplies every application's standard
     * control-block appearance, descriptions and stable action IDs. */
    for (size_t i = 0; i < rrui_patch_builtin_count(); i++) {
       const rrui_patch_block_spec_t *spec = rrui_patch_builtin_at(i);
       if (!spec) continue;
+      /* Interactive A/B switches belong with controls, never constants.
+       * Preserve the RustyUI action ID; change only menu organization. */
+      const gboolean switch_spec = spec->label && strstr(spec->label,"Switch");
       GtkWidget *target = spec->group == RRUI_PATCH_BLOCK_TIMERS ? timers
-                        : spec->group == RRUI_PATCH_BLOCK_GATES ? gates : constant;
+                        : spec->group == RRUI_PATCH_BLOCK_GATES ? gates
+                        : switch_spec ? controls : constant;
       GtkWidget *item = routing_add_subitem(target, spec->label, spec->id);
       gtk_widget_set_tooltip_text(item, spec->description);
    }
