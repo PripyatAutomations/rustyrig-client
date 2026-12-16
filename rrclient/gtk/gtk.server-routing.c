@@ -5840,16 +5840,21 @@ static void audio_add_tone(GtkMenuItem *item, gpointer unused) {
    if (!audio_tone_properties(&tone)) {
       return;
    }
+   rr_audio_route_document_t *before = g_memdup2(audio_document, sizeof(*audio_document));
+   const gboolean was_dirty = audio_dirty;
    char id[80];
    g_snprintf(id, sizeof(id), "tone.%s", tone.id);
    if (!rr_audio_route_page_move(audio_document, id, audio_active_page)) {
+      g_free(before);
       audio_status_set("No room for another detector on this page.");
       return;
    }
-   audio_document->tones[audio_document->tone_count++] = tone;
+   const guint index = audio_document->tone_count++;
+   audio_document->tones[index] = tone;
    audio_dirty = TRUE;
    audio_size_canvas();
-   audio_history_capture();
+   audio_place_begin(audio_tone_base() + index, before, was_dirty);
+   g_free(before);
 }
 static void audio_tone_action(GtkMenuItem *item, gpointer data) {
    const unsigned index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "tone-index"));
