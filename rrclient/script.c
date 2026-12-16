@@ -2537,58 +2537,32 @@ static rrs_value_t *native_routing_block_property(rrs_vm_t *vm,int argc,const rr
    }
    const char *id=rrs_value_string(argv[0]),*property=op?rrs_value_string(argv[1]):NULL;
    unsigned slot=0;
-   if(native_utility_slot(id,&slot)) {
-      if(!op) return native_routing_utility(vm,argc,argv,GINT_TO_POINTER(12));
-      const rr_block_property_provider_t *p=&rr_audio_utility_property_provider;
-      if(op==1) {
-         rr_property_snapshot_t snap={0};
-         return p->read(NULL,id,property,&snap)&&snap.known&&snap.available?native_property_value(snap.value_type,&snap.value):rrs_null();
-      }
-      rr_property_descriptor_t d={0};
-      dict_value_t v={0};
-      if(!p->describe(NULL,id,property,&d)) return rrs_boolean(false);
-      if(d.type==VAL_BOOL) {
-         if(rrs_value_type(argv[2])!=RRS_BOOL) return rrs_boolean(false);
-         v.i=rrs_value_bool(argv[2]);
-      } else if(d.type!=VAL_DOUBLE || !native_routing_number(argv[2],&v.d)) return rrs_boolean(false);
-      rr_control_result_t result=rr_block_property_set(p,NULL,id,property,d.type,&v,NULL,NULL);
-      return rrs_boolean(result==RR_CONTROL_OK||result==RR_CONTROL_PENDING);
+   const rr_block_property_provider_t *p=NULL;
+   if(native_utility_slot(id,&slot)) p=&rr_audio_utility_property_provider;
+   else if(op==2 && native_routing_slot(id,&slot)) return native_routing_block(vm,argc,argv,GINT_TO_POINTER(2));
+   else {
+      if(!script_frontend_context(vm)) return NULL;
+      const rr_frontend_ops_t *ops=frontend_ops();
+      if(ops && ops->block_property_provider) p=ops->block_property_provider(id);
    }
-   if(op==2 && native_routing_slot(id,&slot))
-      return native_routing_block(vm,argc,argv,GINT_TO_POINTER(2));
-   if(!script_frontend_context(vm)) return NULL;
-   const rr_frontend_ops_t *ops=frontend_ops();
-   if(!ops || !ops->switch_property) return op==2?rrs_boolean(false):rrs_null();
-   if(!op) {
-      const char *names[]={"momentary","style","on_color","off_color"};
-      const char *labels[]={"Momentary","Style","ON color","OFF color"};
-      rrs_value_t *list=rrs_array();
-      for(unsigned i=0;i<G_N_ELEMENTS(names);i++) {
-         char *value=NULL;
-         if(!ops->switch_property(id,names[i],NULL,&value)||!value) {g_free(value);continue;}
-         rrs_value_t *item=rrs_dictionary();
-         native_utility_dict_put(item,"id",rrs_string(names[i]));
-         native_utility_dict_put(item,"label",rrs_string(labels[i]));
-         native_utility_dict_put(item,"type",rrs_string(i?"string":"boolean"));
-         native_utility_dict_put(item,"value",i?rrs_string(value):rrs_boolean(!strcmp(value,"true")));
-         native_utility_dict_put(item,"writable",rrs_boolean(true));
-         rrs_array_append(list,item);rrs_value_free(item);g_free(value);
-      }
-      return list;
+   if(!p) return op==2?rrs_boolean(false):rrs_null();
+   if(!op) return native_block_provider_properties(p,NULL,id);
+   if(op==1) {
+      rr_property_snapshot_t snap={0};
+      return p->read(NULL,id,property,&snap)&&snap.known&&snap.available?native_property_value(snap.value_type,&snap.value):rrs_null();
    }
-   const char *value=NULL;
-   bool momentary=!strcmp(property,"momentary");
-   if(op==2) {
-      if(momentary && rrs_value_type(argv[2])==RRS_BOOL) value=rrs_value_bool(argv[2])?"true":"false";
-      else if(!momentary && rrs_value_type(argv[2])==RRS_STRING) value=rrs_value_string(argv[2]);
-      else return rrs_boolean(false);
-   }
-   char *out=NULL;
-   bool ok=ops->switch_property(id,property,value,op==2?NULL:&out);
-   if(op==2) return rrs_boolean(ok);
-   rrs_value_t *result=!ok||!out?rrs_null():momentary?rrs_boolean(!strcmp(out,"true")):rrs_string(out);
-   g_free(out);
-   return result;
+   rr_property_descriptor_t d={0};
+   dict_value_t v={0};
+   if(!p->describe(NULL,id,property,&d)) return rrs_boolean(false);
+   if(d.type==VAL_BOOL) {
+      if(rrs_value_type(argv[2])!=RRS_BOOL) return rrs_boolean(false);
+      v.i=rrs_value_bool(argv[2]);
+   } else if(d.type==VAL_STR) {
+      if(rrs_value_type(argv[2])!=RRS_STRING) return rrs_boolean(false);
+      v.s=rrs_value_string(argv[2]);
+   } else if(d.type!=VAL_DOUBLE || !native_routing_number(argv[2],&v.d)) return rrs_boolean(false);
+   rr_control_result_t result=rr_block_property_set(p,NULL,id,property,d.type,&v,NULL,NULL);
+   return rrs_boolean(result==RR_CONTROL_OK||result==RR_CONTROL_PENDING);
 }
 static rrs_value_t *native_routing_annotation(rrs_vm_t *vm, int argc, const rrs_value_t *const argv[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
