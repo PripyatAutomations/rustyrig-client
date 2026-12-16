@@ -11279,9 +11279,10 @@ static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx
 static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"graph-property-id");
-   const rr_block_property_provider_t *provider=gtk_server_routing_property_provider(id);
-   void *document=gtk_server_routing_property_owner(id);
-   if(!provider||!document) return;
+   rr_block_property_binding_t binding={0};
+   if(!rr_block_property_resolve(id,&binding)) return;
+   const rr_block_property_provider_t *provider=binding.provider;
+   void *document=binding.owner;
    GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Server Block Properties",
       GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
@@ -11305,7 +11306,7 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
       gtk_widget_destroy(dialog);
       return;
    }
-   if(!gtk_server_routing_property_can_write(id))
+   if(binding.can_write && !binding.can_write(id,binding.userdata))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);
    gtk_widget_show_all(dialog);
    while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK) {
@@ -11315,7 +11316,7 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
          result=rr_block_properties_configure(provider,document,id,changes,NULL,NULL);
       dict_free(changes);
       if(result==RR_CONTROL_OK) {
-         gtk_server_routing_property_changed(id);
+         if(binding.changed) binding.changed(id,binding.userdata);
          break;
       }
       GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,
@@ -11328,8 +11329,9 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    gtk_widget_destroy(dialog);
 }
 static void audio_graph_properties_append(GtkWidget *menu,const char *id) {
-   if(!id||!gtk_server_routing_property_provider(id)) return;
-   GtkWidget *item=gtk_menu_item_new_with_label("Graph Properties…");
+   rr_block_property_binding_t binding={0};
+   if(!id||!rr_block_property_resolve(id,&binding)) return;
+   GtkWidget *item=gtk_menu_item_new_with_label("Properties…");
    g_object_set_data_full(G_OBJECT(item),"graph-property-id",g_strdup(id),g_free);
    g_signal_connect(item,"activate",G_CALLBACK(audio_graph_properties_menu),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
