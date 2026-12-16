@@ -11233,9 +11233,9 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    rr_audio_utility_info_t info = {0};
    const gboolean utility = sscanf(id, "proc.utility.%u%c", &slot, &extra) == 1 &&
                             rr_audio_utility_get(slot, &info);
-   rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX] = {{0}};
-   GtkWidget *inputs[RR_AUDIO_UTILITY_PROPERTY_MAX] = {NULL};
-   const size_t count = utility ? rr_audio_utility_properties(slot, props, G_N_ELEMENTS(props)) : 0;
+   size_t count=0;
+   g_autofree rr_audio_utility_property_t *props=utility ? rr_audio_utility_properties_alloc(slot,&count) : NULL;
+   g_autofree GtkWidget **inputs=g_new0(GtkWidget *,count);
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Block Properties",
        GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
@@ -11300,7 +11300,7 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
           info.kind == 'F' ? "<b>AutoNotch settings</b>" : "<b>Properties</b>");
       gtk_label_set_xalign(GTK_LABEL(section), 0.);
       gtk_grid_attach(GTK_GRID(grid), section, 0, row++, 2, 1);
-      for (size_t i = 0; i < count && i < G_N_ELEMENTS(inputs); i++) {
+      for (size_t i = 0; i < count; i++) {
          const rr_audio_utility_property_t *p = &props[i];
          char *text = g_strdup_printf("%s%s%s", p->label, *p->unit ? " (" : "",
                                       *p->unit ? p->unit : "");
@@ -11360,7 +11360,7 @@ static void routing_context_properties(GtkMenuItem *item, gpointer unused) {
    }
    g_free(label_key);
    if (response == GTK_RESPONSE_APPLY && utility) {
-      for (size_t i = 0; i < count && i < G_N_ELEMENTS(inputs); i++) {
+      for (size_t i = 0; i < count; i++) {
          const rr_audio_utility_property_t *p = &props[i];
          if (!p->writable) continue;
          float value = p->boolean ? (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(inputs[i])) ? 1.f : 0.f)
