@@ -72,6 +72,12 @@
 extern gboolean gtk_pipeline_editor_apply_output(GtkWidget *, const gchar *, gchar **);
 extern GtkWidget *main_notebook;
 
+/* Forward declarations for history, placement and graph selection. */
+static GPtrArray *routing_auto_before, *routing_auto_after;
+static gboolean routing_auto_redone;
+static gboolean routing_auto_restore(gboolean redo);
+static rr_gtk_block_placement_t routing_place;
+static void routing_graph_select(const char *id, gboolean selected);
 static GtkWidget *routing_window, *split_rx, *ear_volume[2];
 static bool volume_updating;
 static GtkWidget *routing_overlay, *routing_body;
@@ -2844,8 +2850,6 @@ static void routing_position_save(const char *id, const routing_position_t *pos)
 /* AUTO is a layout operation, not a logic-graph edit. Keep a separate
  * reversible pair of GTK position snapshots, including pinned state. */
 typedef struct { char *id; routing_position_t value; } routing_layout_undo_entry_t;
-static GPtrArray *routing_auto_before, *routing_auto_after;
-static gboolean routing_auto_redone;
 static void routing_layout_undo_entry_free(gpointer data) {
    routing_layout_undo_entry_t *entry = data;
    g_free(entry->id);
@@ -2884,7 +2888,6 @@ static gboolean routing_auto_restore(gboolean redo) {
 static GHashTable *graph_pending_connected;
 static void routing_delete_id(const char *id);
 static char *routing_placing_id;
-static rr_gtk_block_placement_t routing_place;
 static void routing_place_preview(gpointer ignored, double x, double y) {
    (void)ignored;
    if (!routing_placing_id) return;
