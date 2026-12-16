@@ -10828,6 +10828,8 @@ static GHashTable *routing_wire_action_set(GPtrArray *ids) {
    }
    return set;
 }
+static guint routing_compact_wire_count_for_set(GHashTable *ids);
+static guint routing_compact_wire_disconnect_for_set(GHashTable *ids);
 static guint routing_wire_action_link_count(GHashTable *ids) {
    guint count = 0;
    for (guint i = 0; graph_snapshot && i < graph_snapshot->link_count; i++) {
@@ -10841,6 +10843,7 @@ static guint routing_wire_action_link_count(GHashTable *ids) {
          count++;
       }
    }
+   count+=routing_compact_wire_count_for_set(ids);
    for (unsigned i = 0; i < rr_logic_wire_count; i++) {
       if (g_hash_table_contains(ids, rr_logic_wires[i].from) || g_hash_table_contains(ids, rr_logic_wires[i].to)) {
          count++;
@@ -10930,6 +10933,9 @@ static void routing_wire_disconnect_all_action(GtkMenuItem *item, gpointer unuse
          }
       }
    }
+   /* Compact CV endpoints are real wires despite their hidden synthetic
+    * runtime source nodes; unlink them through the same core route owner. */
+   routing_compact_wire_disconnect_for_set(set);
    /* Remove logic wires in reverse index order; they use their own
     * evaluator-owned connection table, not the audio graph snapshot. */
    for (gint i = (gint)rr_logic_wire_count - 1; i >= 0; i--) {
@@ -12067,6 +12073,51 @@ static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
       graph_canvas_update_size();
    }
    return removed;
+}
+/* Count only compact bindings not already represented in the ordinary
+ * graph snapshot, so the Wires menu reports physical connections once. */
+static gboolean routing_compact_binding_in_snapshot(const char *source,const char *target) {
+   if(!graph_snapshot) return FALSE;
+   for(guint i=0;i<graph_snapshot->link_count;i++) {
+      const rr_ag_view_link_t *link=&graph_snapshot->links[i];
+      if(link->src>=graph_snapshot->node_count || link->dst>=graph_snapshot->node_count) continue;
+      if(!strcmp(graph_snapshot->nodes[link->src].id,source) &&
+         !strcmp(graph_snapshot->nodes[link->dst].id,target)) return TRUE;
+   }
+   return FALSE;
+}
+static guint routing_compact_wire_count_for_set(GHashTable *ids) {
+   if(!ids || !routing_compact_controls) return 0;
+   guint result=0;
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      const char *destination=routing_compact_wire_destination(c);
+      if(!destination) continue;
+      if(!g_hash_table_contains(ids,c->uuid) &&
+         !g_hash_table_contains(ids,destination)) continue;
+      char source[64];
+      g_snprintf(source,sizeof(source),"control.%s",c->uuid);
+      if(!routing_compact_binding_in_snapshot(source,destination)) result++;
+   }
+   return result;
+}
+static guint routing_compact_wire_disconnect_for_set(GHashTable *ids) {
+   if(!ids || !routing_compact_controls) return 0;
+   guint result=0;
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      const char *destination=routing_compact_wire_destination(c);
+      if(destination && (g_hash_table_contains(ids,c->uuid) ||
+                          g_hash_table_contains(ids,destination)))
+         result+=routing_compact_wire_unbind(c->uuid,destination);
+   }
+   return result;
+}
+static void routing_compact_wire_menu_disconnect(GtkMenuItem *item,gpointer ignored) {
+   (void)ignored;
+   const char *uuid=g_object_get_data(G_OBJECT(item),"control-wire-uuid");
+   const char *target=g_object_get_data(G_OBJECT(item),"control-wire-target");
+   routing_compact_wire_unbind(uuid,target);
 }
 static void routing_compact_draw(cairo_t *cr) {
    if (!routing_controls_visible || !routing_compact_controls) {
@@ -14766,6 +14817,25 @@ static gboolean routing_audio_pin_disconnect(gint hit_source, gint channel, gboo
 }
 
 static gboolean routing_wire_context_menu(GdkEventButton *event, double x, double y) {
+   const routing_compact_control_t *control=routing_compact_wire_at(x,y);
+   if(control) {
+      const char *target=routing_compact_wire_destination(control);
+      if(target) {
+         GtkWidget *menu=gtk_menu_new();
+         GtkWidget *disconnect=gtk_menu_item_new_with_label("Disconnect control wire");
+         g_object_set_data_full(G_OBJECT(disconnect),"control-wire-uuid",
+                                g_strdup(control->uuid),g_free);
+         g_object_set_data_full(G_OBJECT(disconnect),"control-wire-target",
+                                g_strdup(target),g_free);
+         g_signal_connect(disconnect,"activate",
+                          G_CALLBACK(routing_compact_wire_menu_disconnect),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),disconnect);
+         g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+         gtk_widget_show_all(menu);
+         gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+         return TRUE;
+      }
+   }
    guint index = 0;
    gint channel = 0;
 
