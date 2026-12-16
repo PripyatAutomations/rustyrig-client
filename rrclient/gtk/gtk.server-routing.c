@@ -11153,9 +11153,12 @@ void gtk_server_routing_property_changed(const char *id) {
  * are allocated dynamically; there is no fixed field-count or type catalog. */
 typedef struct {
    char *name;
+   char *original_string;
    val_type_t type;
    GtkWidget *widget;
    gboolean writable;
+   double original_number;
+   gboolean original_bool;
 } graph_property_editor_row_t;
 typedef struct {
    const rr_block_property_provider_t *provider;
@@ -11168,6 +11171,7 @@ static void graph_property_editor_row_free(gpointer ptr) {
    graph_property_editor_row_t *row=ptr;
    if(!row) return;
    g_free(row->name);
+   g_free(row->original_string);
    g_free(row);
 }
 static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *user) {
@@ -11181,6 +11185,12 @@ static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *
    row->name=g_strdup(p->name);
    row->type=p->type;
    row->writable=p->writable;
+   if(p->type==VAL_STR) row->original_string=g_strdup(state.value.s?state.value.s:"");
+   else if(p->type==VAL_BOOL) row->original_bool=state.value.i!=0;
+   else if(p->type==VAL_UINT) row->original_number=state.value.ui;
+   else if(p->type==VAL_INT) row->original_number=state.value.i;
+   else if(p->type==VAL_DOUBLE) row->original_number=state.value.d;
+   else if(p->type==VAL_FLOAT) row->original_number=state.value.f;
    const char *label_text=p->label?p->label:p->name;
    gchar *label=p->unit?g_strdup_printf("%s (%s)",label_text,p->unit):g_strdup(label_text);
    GtkWidget *title=gtk_label_new(label);
@@ -11248,28 +11258,40 @@ static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx
       if(!row->writable) continue;
       int status=-1;
       switch(row->type) {
-         case VAL_BOOL:
-            status=dict_add_bool(changes,row->name,
-               gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(row->widget)));break;
+         case VAL_BOOL: {
+            gboolean value=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(row->widget));
+            if(value!=row->original_bool) status=dict_add_bool(changes,row->name,value);
+            else status=0;
+            break;
+         }
          case VAL_STR: {
             const char *value=GTK_IS_COMBO_BOX_TEXT(row->widget)?
                gtk_combo_box_get_active_id(GTK_COMBO_BOX(row->widget)):
                gtk_entry_get_text(GTK_ENTRY(row->widget));
-            if(value) status=dict_add(changes,row->name,value);
+            if(value) status=g_strcmp0(value,row->original_string)?
+               dict_add(changes,row->name,value):0;
             break;
          }
-         case VAL_UINT:
-            status=dict_add_uint(changes,row->name,
-               (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget)));break;
-         case VAL_INT:
-            status=dict_add_int(changes,row->name,
-               gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget)));break;
-         case VAL_DOUBLE:
-            status=dict_add_double(changes,row->name,
-               gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget)));break;
-         case VAL_FLOAT:
-            status=dict_add_float(changes,row->name,
-               (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget)));break;
+         case VAL_UINT: {
+            unsigned v=(unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget));
+            status=v!=row->original_number?dict_add_uint(changes,row->name,v):0;
+            break;
+         }
+         case VAL_INT: {
+            int v=gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(row->widget));
+            status=v!=row->original_number?dict_add_int(changes,row->name,v):0;
+            break;
+         }
+         case VAL_DOUBLE: {
+            double v=gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget));
+            status=v!=row->original_number?dict_add_double(changes,row->name,v):0;
+            break;
+         }
+         case VAL_FLOAT: {
+            float v=(float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(row->widget));
+            status=v!=(float)row->original_number?dict_add_float(changes,row->name,v):0;
+            break;
+         }
          default: return FALSE;
       }
       if(status) return FALSE;
@@ -11282,7 +11304,7 @@ gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
    GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Server Block Properties",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Properties",
       GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_OK",GTK_RESPONSE_OK,NULL);
@@ -11311,11 +11333,19 @@ gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
    while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK) {
       dict *changes=dict_new();
       rr_control_result_t result=RR_CONTROL_INVALID;
-      if(changes && graph_property_editor_collect(&ctx,changes))
-         result=rr_block_properties_configure(provider,document,id,changes,NULL,NULL);
+      gboolean has_changes=FALSE;
+      if(changes && graph_property_editor_collect(&ctx,changes)) {
+         int position=0;
+         const char *key=NULL;
+         dict_value_t value={0};
+         val_type_t type=VAL_END;
+         has_changes=dict_enumerate_typed(changes,position,&key,&value,&type)>=0;
+         result=has_changes?rr_block_properties_configure(
+            provider,document,id,changes,NULL,NULL):RR_CONTROL_OK;
+      }
       dict_free(changes);
-      if(result==RR_CONTROL_OK) {
-         if(binding.changed) binding.changed(id,binding.userdata);
+      if(result==RR_CONTROL_OK || result==RR_CONTROL_PENDING) {
+         if(has_changes && binding.changed) binding.changed(id,binding.userdata);
          accepted=TRUE;
          break;
       }
