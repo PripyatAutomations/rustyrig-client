@@ -227,7 +227,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
  * block IDs cannot leak stale settings from a reused utility slot. */
 size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *out, size_t capacity) {
    rr_audio_utility_info_t info;
-   if (!out || !capacity || !rr_audio_utility_get(slot, &info)) return 0;
+   if (!rr_audio_utility_get(slot, &info)) return 0;
+   if (!out) capacity=0;
    size_t count = 0;
 #define PROP(key, title, units, val, lo, hi, increment, editable, check) do { \
    if (count < capacity) out[count] = (rr_audio_utility_property_t){ \
@@ -312,12 +313,20 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
          break;
    }
 #undef PROP
-   return MIN(count, capacity);
+   return out ? MIN(count, capacity) : count;
+}
+rr_audio_utility_property_t *rr_audio_utility_properties_alloc(unsigned slot,size_t *count) {
+   if (!count) return NULL;
+   *count=rr_audio_utility_properties(slot,NULL,0);
+   if (!*count) return NULL;
+   rr_audio_utility_property_t *props=g_new(rr_audio_utility_property_t,*count);
+   *count=rr_audio_utility_properties(slot,props,*count);
+   return props;
 }
 bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) {
    if (!name || !isfinite(value)) return false;
-   rr_audio_utility_property_t props[RR_AUDIO_UTILITY_PROPERTY_MAX];
-   size_t count=rr_audio_utility_properties(slot,props,G_N_ELEMENTS(props));
+   size_t count=0;
+   g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(slot,&count);
    for(size_t i=0;i<count;i++) {
       const rr_audio_utility_property_t *p=&props[i];
       if(strcmp(name,p->name)) continue;
