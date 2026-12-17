@@ -104,6 +104,7 @@ static rr_gtk_graph_signal_t routing_plugin_signal(guint32 type) {
       case RR_SIGNAL_SPECTRUM: return RR_GTK_GRAPH_SIGNAL_SPECTRUM;
       case RR_SIGNAL_STRING: return RR_GTK_GRAPH_SIGNAL_TEXT;
       case RR_SIGNAL_IQ: return RR_GTK_GRAPH_SIGNAL_IQ;
+      case RR_SIGNAL_REAL: return RR_GTK_GRAPH_SIGNAL_REAL;
       default: return 0;
    }
 }
@@ -444,7 +445,7 @@ static void routing_trunks_ensure(void) {
          double dy = g_key_file_get_double(file, groups[i], "offset_y", NULL);
          const rrs_patch_node_t *trunk_node = trunk ? rrs_patch_node_find(routing_trunk_graph, trunk) : NULL;
          if (trunk_node && pin && terminal && term_pin && strlen(trunk) < sizeof(w->trunk) && strlen(pin) < sizeof(w->pin) &&
-             strlen(terminal) < sizeof(w->terminal) && strlen(term_pin) < sizeof(w->terminal_pin) && signal > 0 && signal <= RR_SIGNAL_IQ && role >= 0 &&
+             strlen(terminal) < sizeof(w->terminal) && strlen(term_pin) < sizeof(w->terminal_pin) && signal > 0 && signal <= RR_SIGNAL_REAL && role >= 0 &&
              role <= 2 && channel >= 0 && channel < 32 && isfinite(dx) && isfinite(dy) && fabs(dx) < 1000. && fabs(dy) < 1000. &&
              rrui_trunk_attach_terminal(routing_trunk_graph, trunk, pin, terminal, term_pin, (unsigned)signal, (unsigned)role, output, trunk_node->page_id)) {
             g_strlcpy(w->trunk, trunk, sizeof(w->trunk));
@@ -18167,8 +18168,9 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
             case RR_GTK_GRAPH_SIGNAL_AUDIO:
                return RR_SIGNAL_PCM;
             case RR_GTK_GRAPH_SIGNAL_NUMBER:
-            case RR_GTK_GRAPH_SIGNAL_REAL:
                return RR_SIGNAL_NUMBER;
+            case RR_GTK_GRAPH_SIGNAL_REAL:
+               return RR_SIGNAL_REAL;
             case RR_GTK_GRAPH_SIGNAL_BOOLEAN:
                return RR_SIGNAL_BOOL;
             case RR_GTK_GRAPH_SIGNAL_IQ:
