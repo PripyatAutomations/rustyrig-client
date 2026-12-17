@@ -10005,7 +10005,7 @@ static gboolean audio_result(dict *row, const char *profile) {
    }
    Log(LOG_INFO, "gtk.srvrouting",
        "Graph provenance: transport=%s target-owner=%s reply-owner=%s revision=%" G_GINT64_FORMAT
-       " pages=%zu [%s] rigs=%zu blocks=%zu saved=%s",
+       " pages=%u [%s] rigs=%u blocks=%u saved=%s",
        audio_profile, *audio_owner ? audio_owner : "(direct)",
        dict_get(row, "mesh.reply.owner", "(direct)"), number,
        document->page_count, page_names->str, document->rig_count,
