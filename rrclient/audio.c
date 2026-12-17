@@ -1438,8 +1438,8 @@ static void audio_local_sdr_publish_saved(const char *key, const char *value, vo
    if (!audio_local_sdr_source_id(id)) {
       return;
    }
-   /* No PCM registration: the graph endpoint is silent until its real
-    * producer starts. Both SDR providers supply 16 kHz mono S16LE. */
+   /* A saved LQ-only route is retained independently of which provider
+    * currently occupies this VFO. No PCM registration means stopped. */
    if (!rr_audio_graph_add_node(graph, id, RR_AG_SOURCE)) {
       return;
    }
@@ -1481,7 +1481,13 @@ static void audio_local_sdr_import_blueprint(void) {
             char *key = g_strdup_printf(LOCAL_SDR_ROUTE_PREFIX "%s.route", id);
             char *existing = rrclient_database_setting_get(key);
             if (!existing) {
-               audio_local_sdr_save_route(id, (char)route);
+               /* This is an old 16k blueprint, not the live HQ route.
+                * Migration must always write the LQ key, even if FM-DX
+                * is currently occupying the same local.sdr.* slot. */
+               const char text[2]={(char)route,0};
+               rrclient_database_setting_set(key,text);
+               if(id[10]>='A' && id[10]<='Z' && !id[11])
+                  local_rx_routes[id[10]-'A']=(char)route;
             }
             g_free(existing);
             g_free(key);
