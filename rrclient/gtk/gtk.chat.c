@@ -2530,6 +2530,13 @@ bool gtk_vfo_instance_hotkey(const char *action, GtkWidget *focus) {
    return false;
 }
 
+static void room_fmdx_rds_activate(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   const char vfo=rrclient_room_active_vfo("&local-sdr");
+   if(vfo<'A' || vfo>'Z') return;
+   const char name[2]={vfo,0};
+   event_emit("client.local-bridge.rds.show",NULL,name);
+}
 static gboolean room_vfo_title_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
 
@@ -2587,6 +2594,11 @@ static gboolean room_vfo_title_clicked(GtkWidget *widget, GdkEventButton *event,
       }
    }
 
+   if (!g_ascii_strcasecmp(room_vfo_title_room,"&local-sdr")) {
+      GtkWidget *rds=gtk_menu_item_new_with_label("FM-DX RDS window");
+      g_signal_connect(rds,"activate",G_CALLBACK(room_fmdx_rds_activate),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),rds);
+   }
    GtkWidget *add = gtk_menu_item_new_with_label("Add VFO widget");
    g_signal_connect(add, "activate", G_CALLBACK(extra_vfo_add_menu), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
