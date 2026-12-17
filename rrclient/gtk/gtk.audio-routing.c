@@ -16830,7 +16830,7 @@ static gboolean routing_keyboard_navigation(GdkEventKey *event) {
             "MOVE: arrows and numpad move selected blocks; Enter finishes; Escape cancels." :
             "Enter arms keyboard movement of selected blocks; arrows pan the view.");
       if (graph_canvas)
-         gtk_widget_trigger_tooltip_query(graph_canvas);
+         gtk_tooltip_trigger_tooltip_query(gtk_widget_get_display(graph_canvas));
       return TRUE;
    }
    if (!selected || !routing_keyboard_move_mode) {
