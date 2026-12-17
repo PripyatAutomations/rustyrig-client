@@ -3578,7 +3578,7 @@ static void rig_group_properties_menu(GtkMenuItem *item,gpointer unused) {
 }
 static void rig_group_context_menu(GdkEventButton *event,guint index) {
    GtkWidget *menu=gtk_menu_new();
-   GtkWidget *properties=gtk_menu_item_new_with_label("Properties…");
+   GtkWidget *properties=gtk_menu_item_new_with_label("Properties");
    g_object_set_data(G_OBJECT(properties),"rig-group-index",GUINT_TO_POINTER(index+1));
    g_signal_connect(properties,"activate",G_CALLBACK(rig_group_properties_menu),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),properties);
@@ -6207,7 +6207,7 @@ static void audio_block_menu(GdkEventButton *event, guint rig_index, guint slot)
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
    }
    if (slot == SB_RIG) {
-      GtkWidget *backend = gtk_menu_item_new_with_label("Backend Properties…");
+      GtkWidget *backend = gtk_menu_item_new_with_label("Backend Properties");
       audio_menu_item_data(backend, rig_index, slot);
       g_signal_connect(backend, "activate", G_CALLBACK(audio_menu_backend), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), backend);
@@ -6217,7 +6217,7 @@ static void audio_block_menu(GdkEventButton *event, guint rig_index, guint slot)
       g_signal_connect(toggle, "activate", G_CALLBACK(audio_menu_rig_enabled), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), toggle);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Rig…");
+      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Rig");
       audio_menu_item_data(remove, rig_index, slot);
       g_signal_connect(remove, "activate", G_CALLBACK(audio_menu_delete_rig), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
@@ -7359,7 +7359,7 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
       return;
    }
    GtkWidget *menu = gtk_menu_new();
-   GtkWidget *edit = gtk_menu_item_new_with_label("Properties…");
+   GtkWidget *edit = gtk_menu_item_new_with_label("Properties");
    g_object_set_data(G_OBJECT(edit), "trunk-index", GUINT_TO_POINTER(i));
    g_signal_connect(edit, "activate", G_CALLBACK(audio_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
@@ -10638,7 +10638,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window…");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window");
    gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),server_rackbay_view?1:0);
    gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
@@ -11430,7 +11430,7 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
 static void audio_graph_properties_append(GtkWidget *menu,const char *id) {
    rr_block_property_binding_t binding={0};
    if(!id||!rr_block_property_resolve(id,&binding)) return;
-   GtkWidget *item=gtk_menu_item_new_with_label("Properties…");
+   GtkWidget *item=gtk_menu_item_new_with_label("Properties");
    g_object_set_data_full(G_OBJECT(item),"graph-property-id",g_strdup(id),g_free);
    g_signal_connect(item,"activate",G_CALLBACK(audio_graph_properties_menu),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),item);
