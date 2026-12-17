@@ -948,6 +948,10 @@ static void rr_resource_meter_init(GtkOverlay *overlay, GtkNotebook *tabs) {
    rr_floating_panel_set_content_fill_width(m->panel, TRUE);
    rr_floating_panel_set_initial_bottom_right(m->panel, 32, 46);
    gtk_widget_show_all(body);
+   /* Hide redundant compact toggles. Double-click the chart for the
+    * expanded history window, where the series legend remains available. */
+   gtk_widget_hide(legend);
+   gtk_widget_set_no_show_all(legend, TRUE);
    gtk_widget_set_no_show_all(rr_floating_panel_widget(m->panel), TRUE);
    /* The timer is cheap when hidden: no procfs reads or history writes. */
    m->timer = g_timeout_add_seconds(1, rr_resource_meter_sample, NULL);

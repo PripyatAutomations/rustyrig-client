@@ -3073,7 +3073,10 @@ bool gtk_chat_roomvoice_hotkey_press(void) {
 static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool is_query) {
    GtkWidget *chat_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
    /* A replay line must never establish the notebook page minimum width. */
-   gtk_widget_set_size_request(chat_box, 1, -1);
+   /* The scrollable transcript yields to the bottom-anchored composer. */
+   gtk_widget_set_size_request(chat_box, 1, 1);
+   gtk_widget_set_vexpand(chat_box, TRUE);
+   gtk_widget_set_valign(chat_box, GTK_ALIGN_FILL);
 
    if (!chat_box) {
       // XXX: throw OOM warning

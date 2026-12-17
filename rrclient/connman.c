@@ -2154,6 +2154,34 @@ bool rrclient_connect_url_proxy(const char *profile, const char *url, const char
       snprintf(t->server.sasl_mechanism, sizeof(t->server.sasl_mechanism), "%s", mechanism);
    }
    snprintf(t->server.autojoin, sizeof(t->server.autojoin), "%s", autojoin ? autojoin : "");
+   if (endpoint.irc) {
+      /* Keep channel intent scoped to this server profile, not the active
+       * tab or another IRC network. librustyirc already owns the paced,
+       * nonblocking 2.5-second JOIN scheduler. Feed it the open channel
+       * tabs as well as the configured autojoin list on every reconnect.
+       * No burst of unthrottled JOIN messages is emitted from connman. */
+      for (const client_window_t *w=windows;w;w=w->next) {
+         if (w->server!=s || !w->room ||
+             (w->room[0]!='#' && w->room[0]!='&') || w->server_status)
+            continue;
+         bool present=false;
+         char copy[AUTOJOIN_LEN], *save=NULL;
+         snprintf(copy,sizeof(copy),"%s",t->server.autojoin);
+         for (char *entry=strtok_r(copy,", ",&save);entry;
+              entry=strtok_r(NULL,", ",&save)) {
+            if (!strcasecmp(entry,w->room)) {present=true;break;}
+         }
+         if (present) continue;
+         size_t used=strlen(t->server.autojoin),len=strlen(w->room);
+         if (used+len+(used?1u:0u)>=sizeof(t->server.autojoin)) {
+            Log(LOG_WARN,"irc","Autorejoin capacity reached for %s; skipping %s",
+                s->name,w->room);
+            continue;
+         }
+         if (used) strlcat(t->server.autojoin,",",sizeof(t->server.autojoin));
+         strlcat(t->server.autojoin,w->room,sizeof(t->server.autojoin));
+      }
+   }
 
    if (endpoint.irc && irc_init()) {
       free(t);

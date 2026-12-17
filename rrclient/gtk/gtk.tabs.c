@@ -776,10 +776,11 @@ static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
    (void)index; (void)user_data;
    GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
    if (GTK_IS_SCROLLED_WINDOW(viewport)) {
-      gboolean chat = page && g_object_get_data(G_OBJECT(page), "rr-chat-box");
+      /* Keep an allocation recovery path even for an ordinary half-height
+       * chat pane: parent docks can leave a stale notebook requisition. */
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewport),
                                      GTK_POLICY_AUTOMATIC,
-                                     chat ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+                                     GTK_POLICY_AUTOMATIC);
       gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)), 0);
       gtk_widget_queue_resize(viewport);
       g_debug("gtk.tabs: page %u chat=%d; reset shared vertical viewport", index, chat);
@@ -934,6 +935,7 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
    gtk_widget_set_hexpand(page_viewport, TRUE);
    gtk_widget_set_halign(page_viewport, GTK_ALIGN_FILL);
    gtk_widget_set_vexpand(page_viewport, TRUE);
+   gtk_widget_set_valign(page_viewport, GTK_ALIGN_FILL);
    g_object_set_data(G_OBJECT(notebook), "rr-chat-page-viewport", page_viewport);
    g_signal_connect(page_viewport, "size-allocate",
                     G_CALLBACK(tabs_chat_viewport_allocate), notebook);

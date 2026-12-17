@@ -275,7 +275,7 @@ char **client_cmd_completions(const char *line, const char *word) {
 
    if (*line != '/' || action_text) {
       /* Complete against the visible chat, not the rig/control room. */
-      const char *room = ui_active_window_name();
+      const char *room = rrclient_window_room(ui_active_window_name());
 
       if (!room || (room[0] != '#' && room[0] != '&') || !*word) {
          return NULL;
@@ -326,7 +326,7 @@ char **client_cmd_completions(const char *line, const char *word) {
    char **matches = NULL;
    size_t count = 0;
 
-   const char *room = ui_active_window_name();
+   const char *room = rrclient_window_room(ui_active_window_name());
 
    if (!room || (room[0] != '#' && room[0] != '&')) {
       room = NULL;
@@ -675,7 +675,7 @@ char *client_chat_complete(const char *line, size_t *cursor, void **data) {
    if (!line || !cursor || !data || *cursor > strlen(line)) {
       return NULL;
    }
-   const char *room = ui_active_window_name();
+   const char *room = rrclient_window_room(ui_active_window_name());
    chat_completion_t *s = *data;
 
    bool repeat =

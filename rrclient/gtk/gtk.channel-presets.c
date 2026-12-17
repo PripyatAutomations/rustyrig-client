@@ -12,6 +12,7 @@
 #include <rrclient/channel.presets.h>
 #include <rrclient/vfo.h>
 #include <rrclient/vfo.snapshot.h>
+#include <rrclient/local.bridge.h>
 #include <librustyaxe/event-bus.h>
 #include <rrclient/connman.h>
 #include <glib.h>
@@ -500,15 +501,38 @@ static gboolean group_tree_context(GtkWidget *tree, GdkEventButton *event, gpoin
 static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    (void)button;
    PresetUI *ui = user;
-   /* Read the core-owned VFO through a GTK-domain snapshot, not its dict. */
-   const rrclient_vfo_snapshot_t *v = &memory_vfo_snapshot;
-   if (!memory_vfo_known || !v->available || !v->has_mode || v->freq <= 0 ||
-       !v->mode[0]) {
-      preset_status(ui, "No current VFO snapshot available; select a receiver first.");
+   /* The local SDR is not a server CAT VFO. Its core-owned, immutable UI
+    * snapshot remains available even when no CAT event has been emitted or
+    * the memory editor was opened after the last VFO notification. */
+   const char *target=gtk_entry_get_text(GTK_ENTRY(ui->room));
+   const char *active_room=gtk_chat_controls_room();
+   /* A chosen target wins over the UI's most recently focused receiver.
+    * All nonlocal VFO providers use the same core VFO snapshot path. */
+   const char *resolved=(target && *target)?target:active_room;
+   gboolean local_sdr=resolved &&
+      !g_ascii_strcasecmp(resolved,"&local-sdr");
+   rr_local_bridge_ui_state_t local={0};
+   const rrclient_vfo_snapshot_t *v=&memory_vfo_snapshot;
+   guint64 frequency=0;
+   const char *mode=NULL;
+   if (local_sdr) {
+      char selected=rrclient_room_active_vfo("&local-sdr");
+      if (!rrclient_local_bridge_ui_state_vfo(selected,&local) ||
+          !local.connected || !local.frequency_hz || !local.mode[0]) {
+         preset_status(ui,"Local SDR has no observed frequency/mode yet.");
+         return;
+      }
+      frequency=local.frequency_hz;
+      mode=local.mode;
+      gtk_entry_set_text(GTK_ENTRY(ui->room),"&local-sdr");
+   } else if (memory_vfo_known && v->available && v->has_mode &&
+              v->freq>0 && v->mode[0]) {
+      frequency=(guint64)v->freq;
+      mode=v->mode;
+   } else {
+      preset_status(ui,"No current VFO snapshot available; select a receiver first.");
       return;
    }
-   guint64 frequency = (guint64)v->freq;
-   const char *mode = v->mode;
    const char *existing_group = gtk_entry_get_text(GTK_ENTRY(ui->group));
    char *group = g_strdup(existing_group && *existing_group ? existing_group : "USER");
    ChannelSlots *slots = g_new0(ChannelSlots, 1);
@@ -532,7 +556,8 @@ static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    gtk_entry_set_text(GTK_ENTRY(ui->mode), mode);
    /* Copy an observed numeric Hz width, if supported. cat.state.power
     * can be signal strength, not TX power, so keep TX power at zero. */
-   guint width_hz = v->width > 0 && v->width <= 10000000 ? (guint)v->width : 0;
+   guint width_hz = !local_sdr && v->width > 0 && v->width <= 10000000 ?
+      (guint)v->width : 0;
    g_snprintf(value, sizeof(value), "%u", width_hz);
    gtk_entry_set_text(GTK_ENTRY(ui->width), value);
    gtk_entry_set_text(GTK_ENTRY(ui->power), "0");
