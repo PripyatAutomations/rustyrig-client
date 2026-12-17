@@ -1706,7 +1706,7 @@ GtkWidget *init_config_tab(void) {
    gtk_box_pack_start(GTK_BOX(header), gtk_label_new("Filter:"), FALSE, FALSE, 0);
    GtkWidget *search = gtk_search_entry_new();
    gtk_entry_set_width_chars(GTK_ENTRY(search), 14);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Filter config… (=key, ^prefix)");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Filter config (=key, ^prefix)");
    gtk_widget_set_tooltip_text(
       search, "Filter keys and descriptions (case-insensitive). =audio: keys containing audio; ^debug: keys starting with debug. Clear to show all fields.");
    gtk_box_pack_start(GTK_BOX(header), search, FALSE, FALSE, 0);
