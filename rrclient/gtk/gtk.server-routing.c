@@ -9717,8 +9717,14 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    if (server_marks && *audio_profile) {
       server_marks_save();
    }
+   /* Retain the selected page on a refresh of the SAME server owner.
+    * A switch to another direct or relayed owner always starts at Page 1. */
+   const gboolean same_graph_owner = !g_strcmp0(audio_profile,profile) &&
+      !g_strcmp0(audio_owner,routing_mesh_owner());
+   const unsigned wanted_page = same_graph_owner ? audio_active_page : 1;
    g_strlcpy(audio_profile, profile, sizeof(audio_profile));
    g_strlcpy(audio_owner, routing_mesh_owner(), sizeof(audio_owner));
+   if (!same_graph_owner) audio_active_page = 1;
    server_marks_reload();
    audio_loaded = FALSE;
    audio_editable = FALSE;
@@ -9734,7 +9740,7 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
       gtk_widget_set_sensitive(audio_pages_combo,FALSE);
       audio_page_refilling = FALSE;
    }
-   audio_active_page = 1;
+   audio_active_page = wanted_page;
    g_clear_pointer(&audio_applied_devices, g_free);
    audio_live_rig_states_clear();
    audio_rigs_clear();
@@ -10365,6 +10371,12 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
     * a result may switch destination. The selected target stays visible even
     * when it doesn't match the query. */
    const gboolean dirty = GTK_WIDGET(combo) == server_entry && audio_dirty;
+   /* Preserve a staged draft even when its transport drops out of the
+    * refreshed directory; never silently retarget the old document. */
+   if (dirty && !preserved && old_id && *old_id) {
+      gtk_combo_box_text_append(combo,old_id,old);
+      preserved=g_strdup(old_id);
+   }
    const char *wanted = preserved ? preserved :
                          *needle ? NULL :
                          server_selector_manual ? first :
@@ -10762,13 +10774,6 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    set_status("Server selection changed; Refresh before editing or saving");
    /* Only a committed list selection may cause a new graph request. */
    if (audio_canvas && gtk_widget_get_mapped(audio_canvas) && gtk_combo_box_get_active(combo) >= 0) {
-      audio_fetch(NULL, NULL);
-   }
-}
-static void audio_entry_activate(GtkEntry *entry, gpointer user) {
-   (void)entry;
-   (void)user;
-   if (audio_canvas && gtk_widget_get_mapped(audio_canvas)) {
       audio_fetch(NULL, NULL);
    }
 }
