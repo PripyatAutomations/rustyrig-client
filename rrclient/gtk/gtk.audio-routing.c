@@ -8212,7 +8212,7 @@ static void routing_script_destinations(GtkWidget *menu, const char *id) {
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
 }
 static void routing_block_menu_items(GtkWidget *menu, const char *id) {
-   static const char *labels[] = {"Properties…", "Auto Place", "Reset Saved Position"};
+   static const char *labels[] = {"Properties", "Auto Place", "Reset Saved Position"};
    for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
       if (i == 0 && g_str_has_prefix(id, "modem")) {
          continue;
@@ -8607,7 +8607,7 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
          unsigned slot=0; char extra=0;
          if (sscanf(n->id,"osc.%u%c",&slot,&extra)==1 &&
              slot>=1 && slot<=RR_AUDIO_OSC_MAX) {
-            GtkWidget *activate=gtk_menu_item_new_with_label("Activate block…");
+            GtkWidget *activate=gtk_menu_item_new_with_label("Activate block");
             g_object_set_data(G_OBJECT(activate),"osc-slot",GUINT_TO_POINTER(slot));
             g_signal_connect(activate,"activate",G_CALLBACK(routing_add_oscillator),NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu),activate);
@@ -11283,7 +11283,7 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       gtk_widget_set_sensitive(properties,rr_block_property_resolve(target,&binding));
       g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
-      GtkWidget *label=gtk_menu_item_new_with_label("Block Label…");
+      GtkWidget *label=gtk_menu_item_new_with_label("Block Label");
       g_object_set_data_full(G_OBJECT(label),"routing-property-id",g_strdup(target),g_free);
       g_signal_connect(label,"activate",G_CALLBACK(routing_context_block_label),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
@@ -16080,14 +16080,14 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *devices = routing_add_category(menu, "Audio Devices");
    GtkWidget *sources = devices;
    GtkWidget *effects = routing_add_category(menu, "Audio Effects");
-   routing_add_subitem(effects, "LV2 Effect…", "effect");
+   routing_add_subitem(effects, "LV2 Effect", "effect");
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
-   routing_add_subitem(sources, "Physical Device (Pulse / ALSA / WASAPI)…", "pulse-device");
-   routing_add_subitem(generators, "Oscillator (I/Q)…", "oscillator");
-   routing_add_subitem(generators, "CNG…", "utility:N");
+   routing_add_subitem(sources, "Physical Device (Pulse / ALSA / WASAPI)", "pulse-device");
+   routing_add_subitem(generators, "Oscillator (I/Q)", "oscillator");
+   routing_add_subitem(generators, "CNG", "utility:N");
    GtkWidget *toys = routing_add_category(menu, "Toys");
-   routing_add_subitem(toys, "Soundboard…", "soundboard");
+   routing_add_subitem(toys, "Soundboard", "soundboard");
    GtkWidget *boards = NULL;
    for (unsigned slot = 1; slot <= RR_SOUNDBOARD_MAX; slot++) {
       char key[96];
@@ -16106,31 +16106,31 @@ static GtkWidget *routing_add_menu_items(void) {
       g_free(enabled);
    }
    GtkWidget *processors = effects;
-   routing_add_subitem(processors, "Noise Gate…", "utility:G");
-   routing_add_subitem(processors, "Squelch + CNG…", "utility:S");
-   routing_add_subitem(dsp, "Speech Detector…", "utility:V");
-   routing_add_subitem(dsp, "Tone Detector…", "utility:Y");
-   routing_add_subitem(dsp, "Low-pass Filter…", "utility:l");
-   routing_add_subitem(dsp, "Band-pass Filter…", "utility:b");
-   routing_add_subitem(dsp, "High-pass Filter…", "utility:h");
-   routing_add_subitem(processors, "Limiter / Clipper…", "utility:L");
-   routing_add_subitem(processors, "Beep Buster (mono)…", "utility:F");
+   routing_add_subitem(processors, "Noise Gate", "utility:G");
+   routing_add_subitem(processors, "Squelch + CNG", "utility:S");
+   routing_add_subitem(dsp, "Speech Detector", "utility:V");
+   routing_add_subitem(dsp, "Tone Detector", "utility:Y");
+   routing_add_subitem(dsp, "Low-pass Filter", "utility:l");
+   routing_add_subitem(dsp, "Band-pass Filter", "utility:b");
+   routing_add_subitem(dsp, "High-pass Filter", "utility:h");
+   routing_add_subitem(processors, "Limiter / Clipper", "utility:L");
+   routing_add_subitem(processors, "Beep Buster (mono)", "utility:F");
    GtkWidget *audio_routing = routing_add_category(menu, "Routing");
    GtkWidget *mixers = routing_add_category(menu, "Mixers");
    GtkWidget *resamplers = routing_add_category(menu, "Resamplers");
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
-   routing_add_subitem(mixers, "Mono Mixer…", "utility:M");
-   routing_add_subitem(mixers, "Stereo Mixer…", "utility:T");
-   routing_add_subitem(mixers, "Monitor Mixer (Active RX)…", "utility:E");
-   routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)…", "utility:P");
-   routing_add_subitem(resamplers, "Resampler…", "utility:R");
-   routing_add_subitem(audio_routing, "Switch, Input A/B…", "utility:W");
-   routing_add_subitem(audio_routing, "Switch, Output A/B…", "utility:D");
+   routing_add_subitem(mixers, "Mono Mixer", "utility:M");
+   routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
+   routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
+   routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)", "utility:P");
+   routing_add_subitem(resamplers, "Resampler", "utility:R");
+   routing_add_subitem(audio_routing, "Switch, Input A/B", "utility:W");
+   routing_add_subitem(audio_routing, "Switch, Output A/B", "utility:D");
    GtkWidget *radio = routing_add_category(menu, "Radio");
-   routing_add_subitem(radio, "Virtual Rig…", "vrig");
+   routing_add_subitem(radio, "Virtual Rig", "vrig");
 
    GtkWidget *modems = routing_add_category(menu, "Modems");
-   routing_add_subitem(modems, "Modem…", "modem");
+   routing_add_subitem(modems, "Modem", "modem");
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
       char *action = g_strconcat("widget:", routing_control_kinds[i].id, NULL);
@@ -16138,7 +16138,7 @@ static GtkWidget *routing_add_menu_items(void) {
          routing_add_subitem(controls, routing_control_kinds[i].label, action);
       g_free(action);
    }
-   routing_add_subitem(controls, "Numeric Value…", "numeric");
+   routing_add_subitem(controls, "Numeric Value", "numeric");
    routing_add_subitem(controls, "Voltmeter (0–10 V)", "voltmeter");
    /* Timer blocks are global control graph sources; keep the palette visible
     * at the Add root instead of burying them in generic widgets. */
@@ -16146,7 +16146,7 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *logic = routing_add_category(menu, "Logic");
    GtkWidget *gates = routing_add_category(logic, "Gates");
    GtkWidget *constant = routing_add_category(logic, "Constants");
-   routing_add_subitem(gates, "Boolean Logic Gate…", "widget:gate");
+   routing_add_subitem(gates, "Boolean Logic Gate", "widget:gate");
    /* A single RustyUI catalog supplies every application's standard
     * control-block appearance, descriptions and stable action IDs. */
    for (size_t i = 0; i < rrui_patch_builtin_count(); i++) {
@@ -16167,7 +16167,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(views, "AF Waterfall (PCM input)", "new-af");
    GtkWidget *indicator = routing_add_category(menu, "Indicators");
    routing_add_subitem(indicator, "ON AIR", "onair");
-   routing_add_subitem(indicator, "Text Indicator…", "text-indicator");
+   routing_add_subitem(indicator, "Text Indicator", "text-indicator");
    routing_add_subitem(indicator, "PTT", "ptt");
    GtkWidget *misc = routing_add_category(menu, "Utilities");
    routing_add_subitem(misc, "Note", "note");
@@ -19335,7 +19335,7 @@ static void routing_layout_transfer_clicked(GtkButton *button, gpointer unused) 
    (void)button;
    (void)unused;
    GtkWidget *choice = gtk_dialog_new_with_buttons("Patchbay Export / Import", NULL, GTK_DIALOG_MODAL,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_Export…", 1, "_Import…", 2, NULL);
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Export", 1, "_Import", 2, NULL);
    GtkWidget *label = gtk_label_new("Export the selected pages, or choose a file to import.");
    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(choice))), label);
    gtk_widget_show_all(choice);
@@ -20048,7 +20048,7 @@ void gtk_audio_graph_present(void) {
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window…");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window");
       gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
