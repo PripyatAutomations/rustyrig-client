@@ -2165,7 +2165,7 @@ bool rrclient_connect_url_proxy(const char *profile, const char *url, const char
              (w->room[0]!='#' && w->room[0]!='&') || w->server_status)
             continue;
          bool present=false;
-         char copy[AUTOJOIN_LEN], *save=NULL;
+         char copy[sizeof(t->server.autojoin)], *save=NULL;
          snprintf(copy,sizeof(copy),"%s",t->server.autojoin);
          for (char *entry=strtok_r(copy,", ",&save);entry;
               entry=strtok_r(NULL,", ",&save)) {
