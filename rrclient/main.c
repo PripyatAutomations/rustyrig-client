@@ -2300,8 +2300,8 @@ static bool tui_local_sdr_mouse(tui_window_t *win, int row, int col, int button,
    (void)mods;
    (void)unused;
    /* A press might become a pan: defer click-tuning until mouse release. */
-   if (tui_local_drag_active && button == 1 &&
-       (action == TERMKEY_MOUSE_DRAG || action == TERMKEY_MOUSE_RELEASE)) {
+   if (tui_local_drag_active &&
+       ((action == TERMKEY_MOUSE_DRAG && button == 1) || action == TERMKEY_MOUSE_RELEASE)) {
       int x = CLAMP(col - 1, 0, MAX(0, tui_local_plot_cols - 1));
       if (x != tui_local_drag_x) tui_local_drag_moved = true;
       if (action == TERMKEY_MOUSE_RELEASE) {
