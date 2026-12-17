@@ -842,7 +842,7 @@ static void admin_create_user(GtkButton *button, gpointer data) {
       admin_refresh(NULL, table);
    }
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Create User", GTK_WINDOW(main_window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Cancel",
-                                                   GTK_RESPONSE_CANCEL, "Copy From…", 1004, "Edit Privs", 1003, "Create User", GTK_RESPONSE_OK, NULL);
+                                                   GTK_RESPONSE_CANCEL, "Copy From", 1004, "Edit Privs", 1003, "Create User", GTK_RESPONSE_OK, NULL);
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    char *context = g_strdup_printf("Server: %s\nA temporary password will be shown after creation.", table->profile);
    gtk_box_pack_start(GTK_BOX(box), gtk_label_new(context), FALSE, FALSE, 6);
@@ -990,7 +990,7 @@ static gboolean admin_users_context_menu(GtkWidget *widget, GdkEventButton *even
    }
    static const struct {
       const char *title, *action;
-   } entries[] = {{"Create User…", "create"},        {"Edit User…", "edit"},    {"Lock User", "lock"},
+   } entries[] = {{"Create User", "create"},        {"Edit User", "edit"},    {"Lock User", "lock"},
                   {"Unlock User", "unlock"},         {"Remove User", "remove"}, {"Reset Password…", "resetpw"},
                   {"Edit Privileges…", "privileges"}};
    GtkWidget *menu = gtk_menu_new();
@@ -1094,15 +1094,15 @@ static gboolean admin_table_context_menu(GtkWidget *widget, GdkEventButton *even
       gtk_tree_model_get(model, &iter, 2, &state, -1);
       gboolean deleted = state && (!strcmp(state, "1") || !g_ascii_strcasecmp(state, "true"));
       g_free(state);
-      admin_menu_append(menu, "Edit Topic…", "edit", table, !deleted);
-      admin_menu_append(menu, "Ban Room (Move to Deleted)…", "remove", table, !deleted);
+      admin_menu_append(menu, "Edit Topic", "edit", table, !deleted);
+      admin_menu_append(menu, "Ban Room (Move to Deleted)", "remove", table, !deleted);
       admin_menu_append(menu, "Restore Room (Unban)", "add", table, deleted);
-      admin_menu_append(menu, "Permanently Delete…", "purge-one", table, deleted);
+      admin_menu_append(menu, "Permanently Delete", "purge-one", table, deleted);
    } else if (!strcmp(table->name, "quotas")) {
-      admin_menu_append(menu, "Set TX Quota…", "TX SET", table, TRUE);
-      admin_menu_append(menu, "Add TX Quota…", "TX ADD", table, TRUE);
-      admin_menu_append(menu, "Set Bandwidth Quota…", "BW SET", table, TRUE);
-      admin_menu_append(menu, "Add Bandwidth Quota…", "BW ADD", table, TRUE);
+      admin_menu_append(menu, "Set TX Quota", "TX SET", table, TRUE);
+      admin_menu_append(menu, "Add TX Quota", "TX ADD", table, TRUE);
+      admin_menu_append(menu, "Set Bandwidth Quota", "BW SET", table, TRUE);
+      admin_menu_append(menu, "Add Bandwidth Quota", "BW ADD", table, TRUE);
    } else {
       GString *row = g_string_new("");
       GString *csv = g_string_new("");
@@ -1156,7 +1156,7 @@ static gboolean admin_table_context_menu(GtkWidget *widget, GdkEventButton *even
       admin_menu_copy(menu, "Copy Row (CSV)", csv->str);
       g_string_free(row, TRUE);
       g_string_free(csv, TRUE);
-      GtkWidget *related = gtk_menu_item_new_with_label("Find Related…");
+      GtkWidget *related = gtk_menu_item_new_with_label("Find Related");
       gtk_widget_set_sensitive(related, FALSE);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), related);
    }
@@ -1209,7 +1209,7 @@ static void admin_action(GtkButton *button, gpointer data) {
       GtkWidget *dialog =
          gtk_dialog_new_with_buttons("Edit database account", GTK_WINDOW(main_window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Cancel",
                                      GTK_RESPONSE_CANCEL, "Set Password", 1001, "Reset PW", 1002, "Edit Privs", 1003, "Save", GTK_RESPONSE_OK, NULL);
-      gtk_dialog_add_button(GTK_DIALOG(dialog), "View Sessions…", 1004);
+      gtk_dialog_add_button(GTK_DIALOG(dialog), "View Sessions", 1004);
       /* Snapshot the destination before entering the modal dialog: changing the globally selected server must not redirect this edit. */
       char destination[sizeof(table->profile)];
       g_strlcpy(destination, table->profile, sizeof(destination));
@@ -1953,14 +1953,14 @@ GtkWidget *init_admin_tab(void) {
       }
 
       if (!strcmp(table->name, "assignments")) {
-         GtkWidget *add = gtk_button_new_with_label("Assign Privilege / Group…");
+         GtkWidget *add = gtk_button_new_with_label("Assign Privilege / Group");
          g_signal_connect(add, "clicked", G_CALLBACK(admin_add_privilege), table);
          gtk_box_pack_start(GTK_BOX(buttons), add, FALSE, FALSE, 0);
       }
 
       if (!strcmp(table->name, "privsets") || !strcmp(table->name, "setentries")) {
          const char *ops[] = {"privset-create", "privset-delete", "privset-entry", "privset-unentry"};
-         const char *labels[] = {"New Group…", "Delete Group", "Add Privilege", "Remove Privilege"};
+         const char *labels[] = {"New Group", "Delete Group", "Add Privilege", "Remove Privilege"};
          int offset = !strcmp(table->name, "privsets") ? 0 : 2;
 
          for (int n = offset; n < offset + 2; n++) {
@@ -2027,11 +2027,11 @@ GtkWidget *init_admin_tab(void) {
       gtk_box_pack_start(GTK_BOX(box), admin_toolbar_viewport(buttons), FALSE, FALSE, 0);
 
       if (room_actions) {
-         GtkWidget *cluster = gtk_button_new_with_label("Cluster Rooms…");
+         GtkWidget *cluster = gtk_button_new_with_label("Cluster Rooms");
          gtk_widget_set_tooltip_text(cluster, "Browse all advertised cluster rooms; this table manages rooms on the selected server");
          g_signal_connect(cluster, "clicked", G_CALLBACK(admin_cluster_rooms_clicked), NULL);
          gtk_box_pack_start(GTK_BOX(room_actions), cluster, FALSE, FALSE, 0);
-         GtkWidget *purge = gtk_button_new_with_label("Purge Deleted…");
+         GtkWidget *purge = gtk_button_new_with_label("Purge Deleted");
          gtk_widget_set_tooltip_text(purge, "Permanently erase all deleted rooms and their chat history on the selected server");
          g_signal_connect(purge, "clicked", G_CALLBACK(admin_purge_deleted_rooms), table);
          gtk_box_pack_start(GTK_BOX(room_actions), purge, FALSE, FALSE, 0);
