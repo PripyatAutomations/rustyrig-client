@@ -959,7 +959,7 @@ static GtkWidget *build_factory_toolbox(editor_t *editor) {
    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
    gtk_widget_set_size_request(box, 300, -1);
    editor->factory_search = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(editor->factory_search), "Search GStreamer elements…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(editor->factory_search), "Search GStreamer elements");
    gtk_box_pack_start(GTK_BOX(box), editor->factory_search, FALSE, FALSE, 4);
    GtkListStore *store = gtk_list_store_new(FACTORY_COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
    append_registry_factories(store);
@@ -1110,14 +1110,14 @@ static GtkWidget *build_work_area(editor_t *editor) {
    GtkWidget *tee = gtk_button_new_with_label("Insert tee + queues");
    g_signal_connect(tee, "clicked", G_CALLBACK(add_tee_clicked), editor);
    gtk_box_pack_start(GTK_BOX(header), tee, FALSE, FALSE, 0);
-   GtkWidget *ports = gtk_button_new_with_label("LV2 Controls…");
+   GtkWidget *ports = gtk_button_new_with_label("LV2 Controls");
    gtk_widget_set_tooltip_text(ports, "List control parameters and ranges exposed by the selected LV2 effect");
    g_signal_connect(ports, "clicked", G_CALLBACK(lv2_control_ports_clicked), editor);
    gtk_box_pack_start(GTK_BOX(header), ports, FALSE, FALSE, 0);
    GtkWidget *remove_node = gtk_button_new_with_label("Remove block");
    g_signal_connect(remove_node, "clicked", G_CALLBACK(remove_node_clicked), editor);
    gtk_box_pack_start(GTK_BOX(header), remove_node, FALSE, FALSE, 0);
-   GtkWidget *branch = gtk_button_new_with_label("Add tee branch…");
+   GtkWidget *branch = gtk_button_new_with_label("Add tee branch");
    g_signal_connect(branch, "clicked", G_CALLBACK(add_branch_clicked), editor);
    gtk_box_pack_start(GTK_BOX(header), branch, FALSE, FALSE, 0);
    GtkWidget *arrange = gtk_button_new_with_label("Arrange top-down");
@@ -1345,7 +1345,7 @@ void rr_pipeline_editor_add_effect(GtkWidget *widget) {
    gtk_window_set_default_size(GTK_WINDOW(dialog), 540, 370);
    GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *search = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find LV2 effect…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find LV2 effect");
    gtk_box_pack_start(GTK_BOX(area), search, FALSE, FALSE, 6);
    GtkListStore *store = gtk_list_store_new(2, G_TYPE_STRING, G_TYPE_STRING);
    GList *features = gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_ELEMENT_FACTORY);
