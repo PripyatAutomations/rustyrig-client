@@ -211,13 +211,13 @@ int main(int argc, char **argv) {
     * a favorite. Keep these separate policies independently tested. */
    assert(!receiver_directory_entry_listed_available(first));
    assert(receiver_directory_entry_accessible(first));
-   /* Explicit operator retries must not be blocked by stale availability,
-    * while published API opt-outs and flagged listings remain protected. */
+   /* Native public candidates may be attempted despite stale availability
+    * or unknown API metadata. Explicit web-only and unapproved flags stay blocked. */
    assert(receiver_directory_entry_can_retry(g_ptr_array_index(list, 3)));
    assert(!receiver_directory_entry_can_retry(g_ptr_array_index(list, 1)));
-   assert(!receiver_directory_entry_can_retry(g_ptr_array_index(list, 2)));
+   assert(receiver_directory_entry_can_retry(g_ptr_array_index(list, 2)));
    assert(!receiver_directory_entry_can_retry(g_ptr_array_index(list, 4)));
-   assert(!receiver_directory_entry_can_retry(g_ptr_array_index(list, 5)));
+   assert(receiver_directory_entry_can_retry(g_ptr_array_index(list, 5)));
    assert(first->low_hz == 10000 && first->high_hz == 30000000);
    assert(!strcmp(first->contact, "sysop@example.invalid"));
    char *config = receiver_directory_bridge_config(first);
@@ -225,8 +225,12 @@ int main(int argc, char **argv) {
    g_free(config);
 
    for (guint i = 1; i < list->len; i++) {
-      assert(!receiver_directory_entry_accessible(g_ptr_array_index(list, i)));
-      assert(!receiver_directory_bridge_config(g_ptr_array_index(list, i)));
+      const receiver_directory_entry_t *entry = g_ptr_array_index(list, i);
+      bool denied = i == 1 || i == 4;
+      assert(receiver_directory_entry_accessible(entry) == !denied);
+      char *candidate = receiver_directory_bridge_config(entry);
+      assert((candidate != NULL) == !denied);
+      g_free(candidate);
    }
 
    assert(((receiver_directory_entry_t *)g_ptr_array_index(list, 2))->ext_api == -1);
@@ -240,6 +244,13 @@ int main(int argc, char **argv) {
    assert(!receiver_directory_entry_listed_available(web_only));
    assert(!receiver_directory_entry_can_retry(web_only));
    assert(!receiver_directory_entry_accessible(web_only));
+   /* A local Good mark can override a directory restriction, but NEVER
+    * the receiver's explicit browser-only access policy. */
+   assert(receiver_directory_set_state("http://web.invalid/", "good", "User-approved"));
+   assert(!receiver_directory_entry_accessible(receiver_directory_find_url("http://web.invalid/")));
+   assert(receiver_directory_set_state("http://web.invalid/", "unknown", ""));
+   assert(receiver_directory_set_state("http://flagged.invalid/", "good", "Operator-approved"));
+   assert(receiver_directory_entry_accessible(receiver_directory_find_url("http://flagged.invalid/")));
    /* Even a favorited listing stays prohibited, and manual Add / imported
     * manual metadata may not upgrade a published ext_api=0 to 1. */
    assert(receiver_directory_set_favorite("http://web.invalid/", true));
@@ -290,7 +301,7 @@ int main(int argc, char **argv) {
    assert(receiver_directory_find_url("http://allowed.invalid:8073/") != NULL);
    assert(receiver_directory_set_state("http://allowed.invalid:8073/", "unreachable", "Connection failed (user report)"));
    assert(!receiver_directory_entry_listed_available(receiver_directory_receiver(0)));
-   assert(!receiver_directory_entry_accessible(receiver_directory_receiver(0)));
+   assert(receiver_directory_entry_accessible(receiver_directory_receiver(0)));
    assert(receiver_directory_entry_can_retry(receiver_directory_receiver(0)));
    assert(!receiver_directory_set_state("http://allowed.invalid:8073/", "bogus", ""));
    assert(receiver_directory_set_favorite("http://allowed.invalid:8073/", true));
@@ -424,18 +435,21 @@ int main(int argc, char **argv) {
    assert(spy->users == 2 && spy->users_max == 8);
    assert(spy->low_hz == 100000 && spy->high_hz == 31000000);
    assert(receiver_directory_entry_listed_available(spy));
-   assert(!receiver_directory_entry_accessible(spy));
-   assert(receiver_directory_bridge_config(spy) == NULL);
+   assert(receiver_directory_entry_accessible(spy));
+   char *spy_config = receiver_directory_bridge_config(spy);
+   assert(spy_config && strstr(spy_config, "driver = spyserver") &&
+          strstr(spy_config, "port = 5555"));
+   g_free(spy_config);
    assert(receiver_directory_set_favorite(spy_url, true));
    assert(receiver_directory_find_url("https://owrx.example.invalid/"));
    assert(receiver_directory_find_url("http://allowed.invalid:8073"));
    receiver_directory_shutdown();
    spy = receiver_directory_find_url(spy_url);
-   assert(spy && spy->favorite && !receiver_directory_entry_accessible(spy));
+   assert(spy && spy->favorite && receiver_directory_entry_accessible(spy));
    g_string_free(spy_json, TRUE);
    assert(!spyserver_normalize("{\"servers\":[{\"streamingHost\":\"x\",\"streamingPort\":0}]}"));
    assert(!spyserver_normalize("{\"servers\":[{\"streamingHost\":\"a@b\",\"streamingPort\":5555}]}"));
-   puts("PASS: SpyServer JSON normalization, metadata-only policy, cache and favorites");
+   puts("PASS: SpyServer JSON normalization, native connection candidates, cache and favorites");
 
    const char *live = g_getenv("RRCLIENT_KIWI_TEST_LIVE_JSON");
 
