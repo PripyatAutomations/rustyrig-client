@@ -116,6 +116,34 @@ static void test_chat_half_width_composer(void) {
          g_printerr("chat composer clipped: width=%d viewport=%d top=%d bottom=%d\n",
                     widths[i], limit, y, bottom);
       assert(y >= 0 && bottom <= limit);
+
+      /* The transcript must scroll to its actual final line after every
+       * width-dependent reflow. A second manual child allocation used to
+       * leave GtkTextView's scroll page size larger than its visible area. */
+      GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(
+                               GTK_SCROLLED_WINDOW(transcript));
+      gtk_adjustment_set_value(vadj, gtk_adjustment_get_lower(vadj));
+      settle();
+      double max_scroll = MAX(gtk_adjustment_get_lower(vadj),
+           gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+      assert(max_scroll > gtk_adjustment_get_lower(vadj) + 1.);
+      gtk_adjustment_set_value(vadj, max_scroll);
+      settle();
+      GtkTextIter last;
+      GdkRectangle last_rect, visible_rect;
+      gtk_text_buffer_get_end_iter(buffer, &last);
+      gtk_text_view_get_iter_location(GTK_TEXT_VIEW(view), &last, &last_rect);
+      gtk_text_view_get_visible_rect(GTK_TEXT_VIEW(view), &visible_rect);
+      if (last_rect.y + last_rect.height > visible_rect.y + visible_rect.height + 3)
+         g_printerr("chat scroll stopped short: width=%d upper=%.1f page=%.1f "
+                    "value=%.1f end=%d visible_end=%d\\n", widths[i],
+                    gtk_adjustment_get_upper(vadj),
+                    gtk_adjustment_get_page_size(vadj),
+                    gtk_adjustment_get_value(vadj),
+                    last_rect.y + last_rect.height,
+                    visible_rect.y + visible_rect.height);
+      assert(last_rect.y + last_rect.height <=
+             visible_rect.y + visible_rect.height + 3);
    }
    gtk_widget_destroy(window);
    settle();

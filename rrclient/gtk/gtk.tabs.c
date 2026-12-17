@@ -808,8 +808,14 @@ static void tabs_diagnose_clipped_composer(GtkNotebook *book) {
       g_object_get_data(G_OBJECT(chat), "rr-chat-composer") : NULL;
    GtkWidget *viewport = g_object_get_data(G_OBJECT(book),
                                              "rr-chat-page-viewport");
+   /* Newly appended background/chat pages may still be 1x1 and unmapped.
+    * They have no meaningful geometry yet: don't report clipping until
+    * GTK has actually allocated and mapped the selected conversation. */
    if (!GTK_IS_WIDGET(editor) || !GTK_IS_WIDGET(viewport) ||
-       !gtk_widget_get_visible(editor)) return;
+       !gtk_widget_get_mapped(editor) || !gtk_widget_get_mapped(page) ||
+       gtk_widget_get_allocated_height(page) <= 1 ||
+       gtk_widget_get_allocated_height(chat) <= 1 ||
+       gtk_widget_get_allocated_height(editor) <= 1) return;
    gint x = 0, y = 0;
    if (!gtk_widget_translate_coordinates(editor, viewport, 0, 0, &x, &y))
       return;
