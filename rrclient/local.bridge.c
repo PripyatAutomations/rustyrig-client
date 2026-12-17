@@ -2380,8 +2380,12 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    const char *username = !strcmp(driver, "kiwi") ? receiver_directory_manual_username(lookup_url) : NULL;
    /* Temporary configuration is mode 0600 and unlinked on bridge stop.
     * Keep the password out of the public directory and CLI arguments. */
-   char *text = g_strdup_printf("[bridge]\nmodules = auto\n[bridge:local]\ndriver=%s\nhost=%s\nport=%d\nsecure=%s\nwaterfall=true\nmedia.stereo=true\nfrequency=%" G_GUINT64_FORMAT
+   /* The bridge runs in a separate process with its own cfg dictionary.
+    * Forward the network-wide address-family policy explicitly; otherwise
+    * Kiwi and other SDR transports silently revert to AF_UNSPEC. */
+   char *text = g_strdup_printf("[bridge]\nmodules = auto\nnet.ipv6.disable=%s\n[bridge:local]\ndriver=%s\nhost=%s\nport=%d\nsecure=%s\nwaterfall=true\nmedia.stereo=true\nfrequency=%" G_GUINT64_FORMAT
                                 "\nmode=%s\n",
+                                cfg_get_bool("net.ipv6.disable", false) ? "true" : "false",
                                 driver, host, port, tls ? "true" : "false", start_hz, start_mode);
    /* Saved SOCKS selection applies to local SDR bridges only; it is
     * never confused with the distinct "use rrserver as rrbridge" mode.
