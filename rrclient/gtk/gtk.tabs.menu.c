@@ -85,7 +85,7 @@ static GtkWidget *tab_close_menu_new(GtkNotebook *notebook, GtkWidget *page) {
    TabCloseRequest *request = tab_close_request_new(notebook, page);
    g_object_set_data_full(G_OBJECT(menu), "rr-tab-close-request", request, tab_close_request_free);
    GtkWidget *close = gtk_menu_item_new_with_label("Close");
-   GtkWidget *force = gtk_menu_item_new_with_label("Force close…");
+   GtkWidget *force = gtk_menu_item_new_with_label("Force close");
    gboolean allowed = g_object_get_data(G_OBJECT(page), "rr-tab-close-func") != NULL;
    gtk_widget_set_sensitive(close, allowed);
    gtk_widget_set_sensitive(force, allowed);
