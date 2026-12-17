@@ -248,6 +248,9 @@ typedef struct {
    uint32_t source_socket, destination_socket;
 } rr_audio_iq_request_t;
 bool audio_request_iq_block(const rr_audio_iq_request_t *request);
+/* Core-domain, synchronous borrowed raw-IQ input; never routes through PCM. */
+struct rrp_bridge_iq_frame;
+void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *frame);
 
 /* Asynchronous GTK -> core dispatch; do not mutate fwdsp or routing state on GTK. */
 void audio_request_rx_volume(int percent);
