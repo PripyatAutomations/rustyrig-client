@@ -4533,26 +4533,21 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
    }
 
    if (directory_page) {
-         int index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page);
-
-      if (index >= 0) {
+      int index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page);
+      if (index >= 0 && gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)) != index)
          gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), index);
-      }
-
-      /* The cached tree is already populated. Reopening must not invalidate
-       * its topology, schedule a second snapshot, or trigger HTTP work.
-       * Core change events and the explicit Update button handle refreshes. */
+      /* Repeated toolbar/Alt-Z clicks only select the directory. Never
+       * return to the preceding tab or start another directory refresh. */
       return;
    }
    directory_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-   /* This tool is always available from the Remote SDRs top-bar button. Keep its notebook page for full-size content but omit the tab-strip entry and regular
-    * numbered/Ctrl-Tab navigation. */
-   g_object_set_data(G_OBJECT(directory_page), "rr-tab-hidden", GINT_TO_POINTER(1));
+   /* This is a persistent notebook page, not a toggle-to-previous-tab
+    * overlay. Keep it in normal tab navigation so its first asynchronous
+    * snapshot or first tree click cannot interact with hidden-tab handling.
+    * Every toolbar/shortcut activation simply selects this same page. */
    g_object_set_data(G_OBJECT(directory_page), "rr-main-zoom", GINT_TO_POINTER(1));
    GtkWidget *directory_label = gtk_label_new("SDR Directory");
-   gtk_widget_set_no_show_all(directory_label, TRUE);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, directory_label);
-   gtk_widget_hide(directory_label);
    /* Historically the first open selected an empty notebook page and
     * populated its tree in an idle callback. User interaction during that
     * partially initialized page could cause a return to the old Chat tab
