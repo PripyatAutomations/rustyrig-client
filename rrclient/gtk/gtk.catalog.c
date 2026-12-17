@@ -1122,12 +1122,12 @@ static void resource_selection(GtkTreeSelection *selection, gpointer data) {
                                objects ? "Object updates cover this whole server; media subscriptions are separate." : "Manage the selected stream.");
    gtk_widget_set_sensitive(browser->buttons[SUB_BUTTON], online && (objects || (media && !(ours && strstr(ours, "Not discovered")))));
    bool local_port = !strcmp(kind, "local") || !strcmp(kind, "local-port") || !strcmp(kind, "device");
-   gtk_button_set_label(GTK_BUTTON(browser->buttons[SERIAL_BUTTON]), local_port            ? "Configure local port…"
+   gtk_button_set_label(GTK_BUTTON(browser->buttons[SERIAL_BUTTON]), local_port            ? "Configure local port"
                                                                      : binding && *binding ? "Disconnect serial"
-                                                                                           : "Connect serial…");
+                                                                                           : "Connect serial");
    gtk_widget_set_sensitive(browser->buttons[SERIAL_BUTTON],
                             local_port || (binding && *binding) || (online && service && *service && g_ascii_strcasecmp(state ? state : "", "busy")));
-   gtk_button_set_label(GTK_BUTTON(browser->buttons[TERMINAL_BUTTON]), "Open Terminal…");
+   gtk_button_set_label(GTK_BUTTON(browser->buttons[TERMINAL_BUTTON]), "Open Terminal");
    gtk_widget_set_sensitive(browser->buttons[TERMINAL_BUTTON], (!strcmp(kind, "device")) ||
                                                                   (!strcmp(kind, "local-port") && rr_serial_find(binding && *binding ? binding : "")) ||
                                                                   (binding && *binding && rr_serial_find(binding)) || (online && service && *service));
@@ -1449,7 +1449,7 @@ static void resource_create(void) {
    g_signal_connect(search, "changed", G_CALLBACK(resource_search_changed), NULL);
    gtk_entry_set_width_chars(GTK_ENTRY(search), 24);
    gtk_entry_set_max_width_chars(GTK_ENTRY(search), 24);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find path, name, description…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find path, name, description");
    gtk_container_add(GTK_CONTAINER(toolbar), search);
    const char *tools[] = {"Refresh all", "Expand all", "Collapse all"};
 
@@ -1509,10 +1509,10 @@ static void resource_create(void) {
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(types), type_popover);
    /* Search, then type filters, before actions, even as the row wraps. */
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), types, 2);
-   GtkWidget *ports = gtk_button_new_with_label("Local ports…");
+   GtkWidget *ports = gtk_button_new_with_label("Local ports");
    gtk_container_add(GTK_CONTAINER(toolbar), ports);
    g_signal_connect(ports, "clicked", G_CALLBACK(resource_local_configure), NULL);
-   GtkWidget *files = gtk_button_new_with_label("Files…");
+   GtkWidget *files = gtk_button_new_with_label("Files");
    gtk_container_add(GTK_CONTAINER(toolbar), files);
    g_signal_connect(files, "clicked", G_CALLBACK(resource_files), NULL);
    GtkWidget *hint = gtk_label_new("Select a resource to manage your connection");
@@ -1631,7 +1631,7 @@ static void resource_create(void) {
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(actions), 20);
    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(actions), 6);
    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(actions), 4);
-   const char *labels[] = {"Join room", "Subscribe", "Connect serial…", "Connect server", "Open Terminal…"};
+   const char *labels[] = {"Join room", "Subscribe", "Connect serial", "Connect server", "Open Terminal"};
 
    for (unsigned i = 0; i < BUTTONS; i++) {
       browser->buttons[i] = gtk_button_new_with_label(labels[i]);
