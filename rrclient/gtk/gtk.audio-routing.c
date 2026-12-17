@@ -7331,7 +7331,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (!rr_gtk_graph_trunk_node(&shapes[shown], &all[g->node_count + shown], &ports[shown * RRS_PATCH_MAX_PORTS], RRS_PATCH_MAX_PORTS)) {
          continue;
       }
-      all[g->node_count + shown].selected = routing_graph_is_selected(n->id);
+      rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
+      for(guint ci=0;ci<visual->face_control_count;ci++) {
+         double fraction=0.;
+         visual->face_bound[ci]=routing_compound_control_value(
+                       visual->face_controls[ci].id,&fraction);
+         visual->face_values[ci]=fraction;
+      }
+      visual->selected = routing_graph_is_selected(n->id);
       names[shown] = n->id;
       shown++;
    }
