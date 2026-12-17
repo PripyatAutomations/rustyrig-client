@@ -1417,9 +1417,10 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
       g_strlcat(route_line, extra, sizeof(route_line));
    }
    rrui_canvas_text(c, 0, patch_rows + 1, patch_cols,
-                    *patch_message ? patch_message : (route_count ? route_line : "No graph connections for selected block."),
-                    0xc2d1da);
-   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list", UINT32_MAX);
+                    route_count ? route_line : "No graph connections for selected block.", 0xc2d1da);
+   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols,
+                    *patch_message ? patch_message : "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list",
+                    *patch_message ? 0xc2d1da : UINT32_MAX);
    rrui_canvas_text(c, 0, patch_rows + 3, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
