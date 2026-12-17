@@ -468,6 +468,23 @@ static void rr_gtk_compound_expose(GtkButton *button,gpointer user) {
    else rr_gtk_compound_alert(w,"Cannot expose pin: unknown internal pin or conflicting interface");
    g_free(node);g_free(pin);g_free(public_id);g_free(direction);
 }
+static void rr_gtk_compound_expose_property(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *node=rr_gtk_compound_ask(w,"Expose Property","Internal block","filter0");
+   if(!node) return;
+   gchar *property=rr_gtk_compound_ask(w,"Expose Property",
+      "Existing provider property (for example bandwidth)","bandwidth");
+   gchar *public_id=rr_gtk_compound_ask(w,"Expose Property",
+      "Public property name","bandwidth");
+   gboolean ok=property && public_id &&
+       rr_compound_graph_expose_property(w->draft,public_id,node,property);
+   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   else rr_gtk_compound_alert(w,
+      "Property alias rejected. The provider remains the sole owner of its typed descriptor.");
+   g_free(node);g_free(property);g_free(public_id);
+}
 static void rr_gtk_compound_back(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_command(RRUI_GTK_PATCH_COMPOUND_EXIT,NULL,0.,0.,user);
@@ -530,6 +547,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
       {"Connect",G_CALLBACK(rr_gtk_compound_add_wire),TRUE},
       {"Expose Pin",G_CALLBACK(rr_gtk_compound_expose),TRUE},
+      {"Expose Property",G_CALLBACK(rr_gtk_compound_expose_property),TRUE},
       {"Save",G_CALLBACK(rr_gtk_compound_save),TRUE}
    };
    for(guint i=0;i<G_N_ELEMENTS(controls);i++) {
@@ -538,6 +556,13 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       g_signal_connect(b,"clicked",controls[i].callback,w);
       gtk_box_pack_start(GTK_BOX(row),b,FALSE,FALSE,0);
    }
+   GtkWidget *notice=gtk_label_new(
+      "Compound definitions are graph templates. Saving never starts DSP workers, "
+      "connects hardware, or grants TX/PTT permissions.");
+   gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
+   gtk_widget_set_halign(notice,GTK_ALIGN_START);
+   gtk_widget_set_margin_start(notice,12);
+   gtk_box_pack_start(GTK_BOX(column),notice,FALSE,FALSE,4);
    w->breadcrumb=gtk_label_new("");
    gtk_widget_set_halign(w->breadcrumb,GTK_ALIGN_START);
    gtk_widget_set_margin_start(w->breadcrumb,12);
