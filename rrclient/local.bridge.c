@@ -2095,6 +2095,9 @@ static gboolean poll_local(gpointer unused) {
       if (!b->online || !(b->caps.flags & RRP_BRIDGE_RX_IQ)) {
          continue;
       }
+      /* The native I/Q graph receives the original complex sample clock
+       * independently of 16 kHz demodulated audio. */
+      audio_iq_receive(b->stream,&frame);
       /* IQ is a raw complex-sample receiver mode, not a demodulator.
        * Count valid I/Q frames without trying to turn the I component into
        * mono audio. Future DSP/IQ graph consumers can tap this source
