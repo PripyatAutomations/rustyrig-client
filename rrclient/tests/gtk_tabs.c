@@ -108,6 +108,16 @@ static void test_chat_half_width_composer(void) {
       gtk_window_resize(GTK_WINDOW(window), widths[i], 650);
       settle();
       GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
+      GtkPolicyType hpolicy, vpolicy;
+      gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(viewport),
+                                      &hpolicy, &vpolicy);
+      assert(vpolicy == GTK_POLICY_NEVER);
+      /* The notebook must fit the visible viewport itself; otherwise the
+       * transcript scrollbar stops one composer-row above the final line. */
+      assert(gtk_widget_get_allocated_height(book) <=
+             gtk_widget_get_allocated_height(viewport) + 2);
+      assert(gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(
+             GTK_SCROLLED_WINDOW(viewport))) == 0.);
       gint x = 0, y = 0;
       assert(gtk_widget_translate_coordinates(composer, viewport, 0, 0, &x, &y));
       gint bottom = y + gtk_widget_get_allocated_height(composer);
@@ -145,6 +155,19 @@ static void test_chat_half_width_composer(void) {
       assert(last_rect.y + last_rect.height <=
              visible_rect.y + visible_rect.height + 3);
    }
+   /* Non-chat tools still need the outer page's scroll fallback. */
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(book), 1);
+   settle();
+   GtkWidget *outer = g_object_get_data(G_OBJECT(book),
+                                          "rr-chat-page-viewport");
+   GtkPolicyType hp, vp;
+   gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(outer), &hp, &vp);
+   assert(vp == GTK_POLICY_AUTOMATIC);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(book), 0);
+   settle();
+   gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(outer), &hp, &vp);
+   assert(vp == GTK_POLICY_NEVER);
+
    gtk_widget_destroy(window);
    settle();
 }

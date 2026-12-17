@@ -64,32 +64,33 @@ static void rr_adaptive_notebook_height_for_width(GtkWidget *widget, gint width,
  * received. Native side-tab notebooks retain GTK's own tab geometry. */
 static void rr_adaptive_notebook_allocate(GtkWidget *widget,
                                           GtkAllocation *allocation) {
-   GTK_WIDGET_CLASS(rr_adaptive_notebook_parent_class)->size_allocate(widget,
-                                                                     allocation);
    GtkNotebook *book = GTK_NOTEBOOK(widget);
-   if (gtk_notebook_get_show_tabs(book)) return;
    GtkWidget *page = gtk_notebook_get_nth_page(book,
-                                 gtk_notebook_get_current_page(book));
-   if (!GTK_IS_WIDGET(page) || !gtk_widget_get_visible(page)) return;
+                                  gtk_notebook_get_current_page(book));
+   GtkWidget *chat = page ? g_object_get_data(G_OBJECT(page),
+                                              "rr-chat-box") : NULL;
+   GtkWidget *viewport = g_object_get_data(G_OBJECT(widget),
+                                           "rr-chat-page-viewport");
+   GtkAllocation bounded = *allocation;
 
-   GtkAllocation child;
-   gtk_widget_get_allocation(page, &child);
-   /* A windowed GTK parent and its child may use different coordinate
-    * origins. Translate to notebook-local coordinates before clamping. */
-   gint child_x = child.x - allocation->x;
-   gint child_y = child.y - allocation->y;
-   (void)gtk_widget_translate_coordinates(page, widget, 0, 0,
-                                           &child_x, &child_y);
-   gint width = MIN(child.width, MAX(1, allocation->width - child_x));
-   gint height = MIN(child.height, MAX(1, allocation->height - child_y));
-   if (width != child.width || height != child.height) {
-      g_debug("gtk.tabs: clamping active notebook page %dx%d to %dx%d "
-              "for MAIN %dx%d", child.width, child.height, width, height,
-              allocation->width, allocation->height);
-      child.width = width;
-      child.height = height;
-      gtk_widget_size_allocate(page, &child);
+   /* GtkScrolledWindow may offer its GtkViewport child the notebook's
+    * content height rather than the visible MAIN height. In windowed mode
+    * this can be one composer-row too tall, so the transcript's scrollbar
+    * thinks the final lines are visible although they are clipped.
+    * For chat only, bound the notebook BEFORE its single GTK allocation
+    * pass, never shrink the page after GtkTextView has sized its scroll
+    * adjustment. Tool pages retain their independent scrolling. */
+   if (GTK_IS_WIDGET(chat) && GTK_IS_WIDGET(viewport) &&
+       gtk_widget_get_allocated_height(viewport) > 1) {
+      gint limit = gtk_widget_get_allocated_height(viewport);
+      if (bounded.height > limit) {
+         g_debug("gtk.tabs: notebook/chat bounded from %d to %d pixels",
+                 bounded.height, limit);
+         bounded.height = limit;
+      }
    }
+   GTK_WIDGET_CLASS(rr_adaptive_notebook_parent_class)->size_allocate(
+      widget, &bounded);
 }
 
 static void rr_adaptive_notebook_class_init(RRAdaptiveNotebookClass *klass) {
@@ -871,10 +872,16 @@ static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
    if (GTK_IS_SCROLLED_WINDOW(viewport)) {
       /* Keep an allocation recovery path even for an ordinary half-height
        * chat pane: parent docks can leave a stale notebook requisition. */
+      /* The transcript alone scrolls on chat pages. A second vertical
+       * scroller around GtkNotebook hides exactly a composer-height of
+       * text after windowed resizing. Keep it for non-chat tool pages. */
+      gboolean chat = page && g_object_get_data(G_OBJECT(page),
+                                                "rr-chat-box") != NULL;
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewport),
                                      GTK_POLICY_AUTOMATIC,
-                                     GTK_POLICY_AUTOMATIC);
-      gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)), 0);
+                                     chat ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+      gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(
+                               GTK_SCROLLED_WINDOW(viewport)), 0);
       gtk_widget_queue_resize(viewport);
       g_debug("gtk.tabs: page %u chat=%d; reset shared vertical viewport", index,
               page && g_object_get_data(G_OBJECT(page), "rr-chat-box") != NULL);
@@ -913,11 +920,19 @@ static void tabs_chat_box_allocate(GtkWidget *widget, GtkAllocation *allocation,
 
 static void tabs_chat_page_added(GtkNotebook *book, GtkWidget *page,
                                   guint index, gpointer unused) {
-   (void)index; (void)unused;
+   (void)unused;
    GtkWidget *chat = g_object_get_data(G_OBJECT(page), "rr-chat-box");
    if (GTK_IS_WIDGET(chat))
       g_signal_connect_object(chat, "size-allocate",
                               G_CALLBACK(tabs_chat_box_allocate), book, 0);
+   if ((gint)index == gtk_notebook_get_current_page(book)) {
+      GtkWidget *viewport = g_object_get_data(G_OBJECT(book),
+                                              "rr-chat-page-viewport");
+      if (GTK_IS_SCROLLED_WINDOW(viewport))
+         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(viewport),
+                    GTK_POLICY_AUTOMATIC,
+                    GTK_IS_WIDGET(chat) ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+   }
 }
 
 /* Called when Routing/SrvRouting focus mode restores the shared tab strip.
