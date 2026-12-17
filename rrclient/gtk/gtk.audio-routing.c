@@ -676,6 +676,9 @@ static void routing_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
       return;
    }
    const char *id = g_object_get_data(G_OBJECT(item), "trunk-id");
+   rrui_trunk_block_t shape;
+   if(id && rrui_trunk_block(routing_trunk_graph,id,&shape) && shape.compound)
+      return; /* Never detach compound interface wires as a delete side effect. */
    guint page = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "page"));
    if (!id) {
       return;
@@ -725,12 +728,16 @@ static gboolean routing_trunk_context(GdkEventButton *event, double x, double y)
    if (!routing_trunk_hit(x, y, id)) {
       return FALSE;
    }
+   rrui_trunk_block_t shape={0};
+   gboolean compound=rrui_trunk_block(routing_trunk_graph,id,&shape) && shape.compound;
    GtkWidget *menu = gtk_menu_new();
-   GtkWidget *edit = gtk_menu_item_new_with_label("Properties");
+   GtkWidget *edit = gtk_menu_item_new_with_label(
+      compound ? (shape.outside?"Open Internal Schematic":"Return to Parent Page")
+               : "Properties");
    g_object_set_data_full(G_OBJECT(edit), "trunk-id", g_strdup(id), g_free);
    g_signal_connect(edit, "activate", G_CALLBACK(routing_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
-   routing_send_to_page_menu(menu, id);
+   if(!compound) routing_send_to_page_menu(menu, id);
    GtkWidget *wires = gtk_menu_item_new_with_label("Wires");
    GtkWidget *wire_submenu = gtk_menu_new();
    guint count = 0;
@@ -750,10 +757,12 @@ static gboolean routing_trunk_context(GdkEventButton *event, double x, double y)
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(wires), wire_submenu);
    gtk_widget_set_sensitive(wires, count > 0);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), wires);
-   GtkWidget *remove = gtk_menu_item_new_with_label("Delete trunk pair");
-   g_object_set_data_full(G_OBJECT(remove), "trunk-id", g_strdup(id), g_free);
-   g_signal_connect(remove, "activate", G_CALLBACK(routing_trunk_menu_action), NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
+   if(!compound) {
+      GtkWidget *remove = gtk_menu_item_new_with_label("Delete trunk pair");
+      g_object_set_data_full(G_OBJECT(remove), "trunk-id", g_strdup(id), g_free);
+      g_signal_connect(remove, "activate", G_CALLBACK(routing_trunk_menu_action), NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
+   }
    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
@@ -16254,10 +16263,10 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    gtk_box_pack_start(GTK_BOX(box),parent,FALSE,FALSE,5);
    gtk_widget_show_all(dialog);
    gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
-   gchar *id=accepted?gtk_combo_box_get_active_id(GTK_COMBO_BOX(parent)):NULL;
-   uint32_t wanted=id?(uint32_t)g_ascii_strtoull(id,NULL,10):0;
+   const gchar *selected=accepted?gtk_combo_box_get_active_id(GTK_COMBO_BOX(parent)):NULL;
+   uint32_t wanted=selected?(uint32_t)g_ascii_strtoull(selected,NULL,10):0;
    gtk_widget_destroy(dialog);
-   if(!wanted) {g_free(id);return;}
+   if(!wanted) return;
    char outer[RRS_PATCH_NAME_MAX];
    const double offset=rrs_patch_node_count(routing_trunk_graph)*9.;
    gboolean ok=rrui_trunk_compound_page(routing_trunk_graph,child,wanted,
@@ -16277,7 +16286,6 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
       gtk_dialog_run(GTK_DIALOG(warn));
       gtk_widget_destroy(warn);
    }
-   g_free(id);
 }
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
