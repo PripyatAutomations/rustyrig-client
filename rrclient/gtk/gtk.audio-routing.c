@@ -213,7 +213,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          /* Center single pins (including chat PTT/TALKING). Two pins
           * use the same L/R rows on both sides; stereo source MUTE
           * aligns with L rather than floating above its output. */
-         .y = (!port->output && input_total == 1 && has_source_mute &&
+         .y = (sdr_iq_port && output_total == 1) ?
+               (node->channels == 2 ? 150. : RR_GTK_GRAPH_PIN_R_Y) :
+              (!port->output && input_total == 1 && has_source_mute &&
                node->channels == 2) ? RR_GTK_GRAPH_PIN_L_Y :
               ((port->output ? output_total : input_total) == 1) ?
                RR_GTK_GRAPH_PIN_MONO_Y :
