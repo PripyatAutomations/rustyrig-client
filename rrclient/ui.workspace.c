@@ -202,6 +202,7 @@ static bool patch_wire_mouse;
 static int patch_mouse_x, patch_mouse_y;
 static int patch_cols, patch_rows;
 static rrui_form_t *patch_editor;
+static rrui_form_t *patch_finder;
 static char patch_edit_id[64];
 static char patch_pending_delete[64];
 static unsigned patch_modem_id(const char *id) {
@@ -1385,7 +1386,7 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
               pin_details, *patch_source ? patch_source : "No pending connection");
    rrui_canvas_text(c, 0, patch_rows, patch_cols, header, 0xffff70);
    rrui_canvas_text(c, 0, patch_rows + 1, patch_cols, patch_message, 0xc2d1da);
-   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, "Arrows block | Tab/Shift-Tab pin | Enter wire | Esc cancel/clear | a auto | t list", UINT32_MAX);
+   rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list", UINT32_MAX);
    rrui_canvas_text(c, 0, patch_rows + 3, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
@@ -2838,6 +2839,89 @@ static void patch_editor_open(bool add) {
       patch_editor_close();
    }
 }
+static void patch_finder_close(void) {
+   if (!patch_finder) return;
+   rrui_tui_close(patch_finder);
+   rrui_form_free(patch_finder);
+   patch_finder = NULL;
+}
+/* Prefer compatible destinations when choosing where to finish a wire,
+ * but retain the full block inventory when no connection is pending. */
+static bool patch_finder_compatible(const char *id) {
+   if (!*patch_source || patch_source_pin < 0) return true;
+   const rr_ag_view_node_t *n = patch_node(id);
+   for (int pin = 0; pin < PIN_COUNT; pin++)
+      if (!patch_output(pin) && patch_pin_valid(n, pin) &&
+          rrui_shape_pins_compatible(&patch_ports[patch_source_pin], &patch_ports[pin]))
+         return true;
+   return false;
+}
+static void patch_finder_fill(void) {
+   if (!patch_finder) return;
+   const char *value = rrui_form_value(patch_finder, "filter");
+   char *needle = g_ascii_strdown(value ? value : "", -1);
+   rrui_form_list_clear(patch_finder, "blocks");
+   unsigned count = 0;
+   for (unsigned i = 0; i < patch_count; i++) {
+      const patch_pos_t *p = &patch_pos[i];
+      char *name = g_ascii_strdown(p->id, -1);
+      bool match = strstr(name, needle) != NULL;
+      g_free(name);
+      if (!match) continue;
+      bool compatible = patch_finder_compatible(p->id);
+      char label[120];
+      g_snprintf(label, sizeof(label), "%s%s", p->id,
+                 *patch_source ? (compatible ? "  [compatible input]" : "  [other]") : "");
+      if (rrui_form_list_append(patch_finder, "blocks", p->id, label)) count++;
+   }
+   g_free(needle);
+   rrui_form_set_value(patch_finder, "message",
+                       count ? "Choose a block, then Enter. Pending wire is preserved." : "No matching blocks.");
+   if (count) rrui_form_select(patch_finder, view_field(patch_finder, "blocks"), 0);
+   tui_redraw_request();
+}
+static void patch_finder_action(rrui_form_t *f, const char *id, const char *act, void *user) {
+   (void)id; (void)user;
+   if (f != patch_finder) return;
+   if (!strcmp(act, "cancel") || !strcmp(act, "dialog.close")) {
+      patch_finder_close();
+      return;
+   }
+   if (!strcmp(act, "filter")) {
+      patch_finder_fill();
+      rrui_form_set_focus(f, view_field(f, "blocks"));
+      return;
+   }
+   if (strcmp(act, "choose")) return;
+   const char *selected = rrui_form_value(f, "blocks");
+   if (!selected || patch_find(selected) < 0) return;
+   char target[sizeof(patch_selected)];
+   g_strlcpy(target, selected, sizeof(target));
+   patch_finder_close();
+   g_strlcpy(patch_selected, target, sizeof(patch_selected));
+   patch_pick_pin(*patch_source != 0, 0);
+   patch_ensure();
+   patch_notice(*patch_source ? "Destination found. Tab to a compatible input, then Enter to connect."
+                              : "Block found. Tab selects a pin; Enter begins a connection.");
+}
+static void patch_finder_open(void) {
+   if (patch_finder || patch_editor || rrui_tui_modal_active()) return;
+   const rrclient_ui_required_t required[] = {{"filter", RRUI_ENTRY, false}, {"blocks", RRUI_LIST, false}};
+   patch_finder = rrclient_ui_layout_load("routing-find.rrs", RRUI_DIALOG, required,
+                                         G_N_ELEMENTS(required), patch_finder_action);
+   if (!patch_finder) {
+      patch_notice("Routing block finder unavailable.");
+      return;
+   }
+   /* Most common navigation: go from an SDR output to a modem input. */
+   if (*patch_source) rrui_form_set_value(patch_finder, "filter", "modem");
+   patch_finder_fill();
+   rrui_form_set_focus(patch_finder, view_field(patch_finder, "filter"));
+   if (!rrui_tui_open(patch_finder)) {
+      patch_finder_close();
+      patch_notice("Unable to open routing block finder.");
+   }
+}
 static void patch_toggle_list(void);
 static bool patch_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) {
    (void)w;
@@ -2892,6 +2976,10 @@ static bool patch_key(tui_window_t *w, unsigned key, unsigned mods, void *unused
          patch_pos[j].selected = true;
       }
       patch_notice("All patchbay blocks selected; drag or use WHSD to move.");
+      return true;
+   }
+   if (key == '/' || key == 'f' || key == 'F') {
+      patch_finder_open();
       return true;
    }
    if (key == 'T' || key == 't') {
