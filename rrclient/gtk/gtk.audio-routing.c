@@ -6928,10 +6928,13 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                        p<nodes[i].port_count; p++)
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
-      nodes[i].pcm_stats_known=nodes[i].pcm_stats;
+      nodes[i].pcm_stats_known=n->pcm_telemetry_valid;
       nodes[i].pcm_queue_ms=n->queued_ms;
       nodes[i].pcm_dropped_frames=n->dropped_frames;
       nodes[i].pcm_underruns=n->starvation_events;
+      nodes[i].pcm_queue_range_known=n->queue_range_valid;
+      nodes[i].pcm_queue_min_ms=n->queue_min_ms;
+      nodes[i].pcm_queue_max_ms=n->queue_max_ms;
    }
 
    guint edge_count = 0;
