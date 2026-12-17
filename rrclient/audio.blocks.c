@@ -99,7 +99,7 @@ unsigned rr_audio_utility_port_mask(char kind) {
       case 'P':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A;
       case 'F':
-         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS | RR_UTILITY_BYPASS;
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS | RR_UTILITY_BYPASS | RR_UTILITY_SENSITIVITY;
       case 'E':
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B;
       case 'l':
@@ -152,7 +152,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500},
                {RR_UTILITY_FILTER_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 10, 22800},
                {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30},
-               {RR_UTILITY_BYPASS, "BYPASS", RR_UTILITY_BOOLEAN, false, "bool", true, 0, 1}};
+               {RR_UTILITY_BYPASS, "BYPASS", RR_UTILITY_BOOLEAN, false, "bool", true, 0, 1},
+               {RR_UTILITY_SENSITIVITY, "SENSITIVITY", RR_UTILITY_NUMBER, false, "", true, 0, 10}};
    size_t total = 0;
    for (size_t i = 0; i < G_N_ELEMENTS(pins); i++) {
       if (!(mask & pins[i].bit)) {
@@ -203,6 +204,11 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
             p->valid = true;
             p->current = u->info.threshold;
+         } else if (pins[i].bit == RR_UTILITY_SENSITIVITY) {
+            p->current = u->info.sensitivity;
+            p->valid = !u->info.sensitivity_source[0] ||
+               (audio_numeric_source_value(u->info.sensitivity_source, &p->current) &&
+                isfinite(p->current) && p->current >= 0. && p->current <= 10.);
          } else if (pins[i].bit == RR_UTILITY_BYPASS) {
             p->valid = true;
             p->current = util_bypass(u);
@@ -258,6 +264,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
          break;
       case 'F':
          PROP("reduction_db", "Tone suppression", "dB", info.reduction_db, 0, 60, 1, true, false);
+         PROP("sensitivity", "Detection sensitivity", "", info.sensitivity, 0, 10, 1, true, false);
          PROP("notch_cw_enabled", "Suppress CW", "", info.notch_cw_enabled, 0, 1, 1, true, true);
          PROP("notch_carrier_enabled", "Suppress steady carriers", "", info.notch_carrier_enabled, 0, 1, 1, true, true);
          PROP("notch_cw_detect_ms", "CW detection window", "ms", info.notch_cw_detect_ms, 40, 2000, 20, true, false);
@@ -631,6 +638,7 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.value = (kind == 'W' || kind == 'D') ? 0.f : -48.f;
    u->info.adaptive = true;
    u->info.reduction_db = 30.f;
+   u->info.sensitivity = 5.f;
    rr_audio_autonotch_init(&u->notch);
    u->info.notch_hold_ms = u->notch.cw_tail_ms;
    u->info.notch_cw_enabled = true;
@@ -922,6 +930,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          CLONE_PROP("tone_minimum_purity", original.tone_minimum_purity);
       } else if (original.kind == 'F') {
          CLONE_PROP("reduction_db", original.reduction_db);
+         CLONE_PROP("sensitivity", original.sensitivity);
          CLONE_PROP("notch_cw_enabled", original.notch_cw_enabled);
          CLONE_PROP("notch_carrier_enabled", original.notch_carrier_enabled);
          CLONE_PROP("notch_cw_detect_ms", original.notch_cw_detect_ms);
@@ -1009,6 +1018,15 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             utility_confirmed_emit(r);
          }
          event_emit("client.audio.route.changed", NULL, NULL);
+         return;
+      }
+      if (u->info.kind == 'F' && r->port_id == RR_UTILITY_SENSITIVITY) {
+         if ((r->value == 1.f && !g_str_has_prefix(r->source, "control.")) ||
+             (r->value == 0.f && r->source[0] && strcmp(r->source,u->info.sensitivity_source))) return;
+         g_strlcpy(u->info.sensitivity_source,r->value == 1.f ? r->source : "",sizeof(u->info.sensitivity_source));
+         util_save(slot,"sensitivity_source",u->info.sensitivity_source);
+         if (!utility_restoring) utility_confirmed_emit(r);
+         event_emit("client.audio.route.changed",NULL,NULL);
          return;
       }
       if (u->info.kind == 'F' && r->port_id == RR_UTILITY_BYPASS) {
@@ -1195,6 +1213,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_save(slot, "muted_pcm", "");
       util_save(slot, "control", "");
       util_save(slot, "bypass_source", "");
+      util_save(slot, "sensitivity_source", "");
       util_save(slot, "selected", "");
       util_save(slot, "manual", "");
       util_save(slot, "auto", "");
@@ -1507,6 +1526,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             rr_audio_gate_set(&u->gate.gate, u->info.threshold, u->info.threshold - 6.f, 5.f, 120.f, 150.f);
          }
          util_save_num(slot, "threshold", u->info.threshold);
+      } else if (!strcmp(r->property, "sensitivity") && u->info.kind == 'F') {
+         u->info.sensitivity = constrain(r->value, 0.f, 10.f);
+         util_save_num(slot, "sensitivity", u->info.sensitivity);
       } else if (!strcmp(r->property, "reduction_db") && u->info.kind == 'F') {
          u->info.reduction_db = constrain(r->value, 0.f, 60.f);
          util_save_num(slot, "reduction_db", u->info.reduction_db);
@@ -1832,6 +1854,11 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                rr_logic_signal(id, true, false);
                break;
             }
+            double sensitivity=u->info.sensitivity;
+            if (u->info.sensitivity_source[0] &&
+                audio_numeric_source_value(u->info.sensitivity_source,&sensitivity) && isfinite(sensitivity))
+               sensitivity=CLAMP(sensitivity,0.,10.);
+            u->notch.sensitivity=(float)sensitivity;
             rr_audio_autonotch_process(&u->notch, samples, out, n, db);
             u->info.notch_count = db > 0.f ? u->notch.active_count : 0;
             for (unsigned i = 0; i < RR_AUDIO_AUTONOTCH_TRACKS; i++) {
@@ -2402,6 +2429,8 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
             }
          }
       }
+      if (u->info.kind == 'F' && u->info.sensitivity_source[0])
+         rr_audio_graph_add_numeric_link(graph,u->info.sensitivity_source,id,2);
       if (u->info.kind == 'F' && u->info.bypass_source[0])
          rr_audio_graph_add_numeric_link(graph,u->info.bypass_source,id,1);
       if (u->info.control[0]) {
@@ -2478,6 +2507,14 @@ void rr_audio_utility_init(void) {
          g_free(value);
       }
       if (utilities[slot - 1].info.kind == 'F') {
+         util_key(key,sizeof(key),slot,"sensitivity_source");
+         char *sensitivity_wire=rrclient_database_setting_get(key);
+         if (sensitivity_wire && *sensitivity_wire) {
+            rr_audio_utility_request_t req={.slot=slot,.action='W',.port_id=RR_UTILITY_SENSITIVITY,.value=1.f};
+            g_strlcpy(req.source,sensitivity_wire,sizeof(req.source));
+            util_apply(&req);
+         }
+         g_free(sensitivity_wire);
          util_key(key,sizeof(key),slot,"bypass_source");
          char *value=rrclient_database_setting_get(key);
          if (value && *value) {
@@ -2585,7 +2622,7 @@ void rr_audio_utility_init(void) {
          /* Manual checked inputs are tracked in mix_checked[], never by
           * the Auto-only selected_source field. */
       }
-      const char *props[] = {"filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+      const char *props[] = {"filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
       for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
          util_key(key, sizeof(key), slot, props[i]);
          char *value = rrclient_database_setting_get(key);
