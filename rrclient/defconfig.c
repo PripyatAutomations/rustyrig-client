@@ -111,6 +111,7 @@ defconfig_t defcfg[] = {
                                                                                      DEFCONFIG_BOOL, NULL},
    {"audio.mute-talkback", "true", "Mute RX stream during TX to suppress talkback", DEFCONFIG_BOOL, NULL},
    {"ui.auto-hide-toolbar", "true", "Automatically roll down the main toolbar on top-edge hover without resizing the workspace", DEFCONFIG_BOOL, NULL},
+   {"ui.show-connecting-dialog", "true", "Show the interactive connecting progress dialog for foreground connections", DEFCONFIG_BOOL, NULL},
    {"audio.pipeline-mode", "generated", "generated: selected PulseAudio devices (default); configured: explicit custom GStreamer pipelines"},
    {"audio.capture-devices", "", "Audio Device Setup: selected microphone/synthetic endpoints for the live patchbay"},
    {"audio.playback-devices", "", "Audio Device Setup: selected PulseAudio/PipeWire speaker endpoints for the live patchbay"},
