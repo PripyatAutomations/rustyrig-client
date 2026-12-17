@@ -1877,7 +1877,7 @@ void gtk_tuning_group_menu_append(GtkWidget *menu, const char *member) {
       g_free(label); g_free(name);
    }
    gtk_menu_shell_append(GTK_MENU_SHELL(sub), gtk_separator_menu_item_new());
-   tuning_group_item(sub, "New group…", member, NULL, "new");
+   tuning_group_item(sub, "New group", member, NULL, "new");
    GtkWidget *edit = gtk_menu_item_new_with_label("Edit groups");
    GtkWidget *edits = gtk_menu_new();
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(edit), edits);
@@ -1889,8 +1889,8 @@ void gtk_tuning_group_menu_append(GtkWidget *menu, const char *member) {
       GtkWidget *item = gtk_menu_item_new_with_label(name), *actions = gtk_menu_new();
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), actions);
       gtk_menu_shell_append(GTK_MENU_SHELL(edits), item);
-      tuning_group_item(actions, "Rename…", member, ids[i], "rename");
-      tuning_group_item(actions, "Delete…", member, ids[i], "delete");
+      tuning_group_item(actions, "Rename", member, ids[i], "rename");
+      tuning_group_item(actions, "Delete", member, ids[i], "delete");
       g_free(name);
    }
    g_strfreev(ids); g_free(active);
