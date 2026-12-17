@@ -7609,6 +7609,26 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
 
+   /* A raw complex IQ socket is independent of the demodulated PCM stream.
+    * Publish it only for producers whose IPC explicitly advertises IQ, and
+    * never assign the 16 kHz audio clock to it. Actual complex rate/center
+    * are carried by each IQ frame and may be 12..384 kHz or more. */
+   {
+      rr_audio_graph_snapshot_t *iq_inventory = g_new0(rr_audio_graph_snapshot_t, 1);
+      if (iq_inventory && rr_audio_graph_snapshot(graph, iq_inventory)) {
+         for (guint i = 0; i < iq_inventory->node_count; ++i) {
+            const rr_ag_view_node_t *node = &iq_inventory->nodes[i];
+            if (node->type != RR_AG_SOURCE ||
+                !audio_local_sdr_source_id(node->id) ||
+                node->id[10] < 'A' || node->id[10] > 'Z' || node->id[11] ||
+                !rrclient_local_bridge_iq_supported(node->id[10]))
+               continue;
+            rr_audio_graph_port_register_named(graph,node->id,4096,
+               RR_SIGNAL_IQ,TRUE,0,FALSE,"IQ OUT");
+         }
+      }
+      g_free(iq_inventory);
+   }
    rr_audio_utility_publish(graph);
    /* Saved receiver-to-speaker patches are rendered only when both
     * endpoints currently exist. Unplugging a device never destroys its
