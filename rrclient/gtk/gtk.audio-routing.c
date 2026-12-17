@@ -10715,7 +10715,7 @@ static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
                                                "A block connected to %s would be left behind. Select all "
                                                "connected blocks and send the entire selection to the new page "
-                                               "together. Ordinary dragging within a page is unaffected.",
+                                               "together.",
                                                problem);
       gtk_dialog_run(GTK_DIALOG(dialog));
       gtk_widget_destroy(dialog);
@@ -10744,7 +10744,7 @@ static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
                                                "The connected block '%s' would be left behind. Select it "
                                                "together with the trunk endpoint and the other connected "
-                                               "blocks. Ordinary dragging remains unrestricted.",
+                                               "blocks.",
                                                missing_trunk ? missing_trunk : "(unknown)");
       gtk_dialog_run(GTK_DIALOG(dialog));
       gtk_widget_destroy(dialog);
