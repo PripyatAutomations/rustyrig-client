@@ -235,6 +235,20 @@ typedef struct {
    char server_profile[128], room_name[128]; /* ROOM_ROUTE only */
    char output;
 } rr_audio_control_request_t;
+/* Native-clock IQ graph requests are handled only on the audio core
+ * context. Socket IDs are persistent, independent of labels/position. */
+#define RRCLIENT_AUDIO_IQ_REQUEST "client.audio.iq.request"
+#define RRCLIENT_IQ_SOURCE_SOCKET 4096u
+#define RRCLIENT_IQ_BLOCK_MAX 16u
+typedef struct {
+   char action; /* A=add, D=delete, C=connect, X=disconnect */
+   char kind;   /* S=splitter, C=combiner (create only) */
+   unsigned slot;
+   char source[64], destination[64];
+   uint32_t source_socket, destination_socket;
+} rr_audio_iq_request_t;
+bool audio_request_iq_block(const rr_audio_iq_request_t *request);
+
 /* Asynchronous GTK -> core dispatch; do not mutate fwdsp or routing state on GTK. */
 void audio_request_rx_volume(int percent);
 void audio_request_rx_channel_volume(unsigned channel, int percent);
