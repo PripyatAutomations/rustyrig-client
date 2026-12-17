@@ -16820,10 +16820,17 @@ static gboolean routing_keyboard_navigation(GdkEventKey *event) {
          return FALSE;
       }
       routing_keyboard_move_mode = !routing_keyboard_move_mode;
-      if (graph_canvas)
-         gtk_widget_set_tooltip_text(graph_canvas, routing_keyboard_move_mode ?
+      /* Never install a canvas-wide static tooltip. It competes with the
+       * node-level query-tooltip handler and can suppress PCM hover stats
+       * after Enter toggles keyboard movement. Keep navigation help on
+       * the status label instead. */
+      if (routing_connection_status)
+         gtk_widget_set_tooltip_text(routing_connection_status,
+            routing_keyboard_move_mode ?
             "MOVE: arrows and numpad move selected blocks; Enter finishes; Escape cancels." :
             "Enter arms keyboard movement of selected blocks; arrows pan the view.");
+      if (graph_canvas)
+         gtk_widget_trigger_tooltip_query(graph_canvas);
       return TRUE;
    }
    if (!selected || !routing_keyboard_move_mode) {
