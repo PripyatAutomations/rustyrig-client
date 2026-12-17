@@ -212,7 +212,7 @@ static GtkWidget *connect_button, *favorite_button, *cluster_tune_button;
 static GtkWidget *download_status, *download_spinner;
 static GtkTreeStore *directory_store;
 static GtkTreeModelFilter *directory_filter;
-static rr_event_token_t directory_token, show_token, connection_token, failure_token, restriction_token, local_vfo_token, rds_token;
+static rr_event_token_t directory_token, show_token, connection_token, failure_token, restriction_token, local_vfo_token, rds_token, rds_show_token;
 static char *receiver_failure;
 extern bool rr_module_token_add(rr_event_token_t token);
 /* GTK owns these copies. They can never be invalidated by a core refresh. */
@@ -4727,6 +4727,22 @@ static void fmdx_rds_update(const char *event,const char *data,rrconn_t *connect
    }
    gtk_label_set_text(GTK_LABEL(panel->values[field]),split[1] && strcmp(split+1,"-") ? split+1 : "—");
 }
+static void fmdx_rds_show(const char *event,const char *data,
+                           rrconn_t *connection,void *unused) {
+   (void)event;(void)connection;(void)unused;
+   if(!data || data[0]<'A' || data[0]>'Z') return;
+   fmdx_rds_panel_t *panel=&fmdx_rds_panels[data[0]-'A'];
+   if(!panel->window) {
+      char placeholder[24];
+      g_snprintf(placeholder,sizeof(placeholder),"%c|rds.pi|-",data[0]);
+      fmdx_rds_update(NULL,placeholder,NULL,NULL);
+   }
+   if(panel->window) {
+      panel->dismissed=FALSE;
+      gtk_widget_show_all(panel->window);
+      gtk_window_present(GTK_WINDOW(panel->window));
+   }
+}
 void gtk_receiver_directory_init(void) {
    rr_event_token_t snapshot_event = event_on_message_domain_token("client.ui.receiver.snapshot", snapshot_received, NULL, "gtk");
 
@@ -4737,6 +4753,7 @@ void gtk_receiver_directory_init(void) {
    connection_token = event_on_domain_token("client.receiver-directory.connection", connection_status, NULL, "gtk");
    local_vfo_token = event_on_domain_token("client.local-bridge.vfo", local_vfo_changed, NULL, "gtk");
    rds_token = event_on_domain_token("client.local-bridge.rds", fmdx_rds_update, NULL, "gtk");
+   rds_show_token = event_on_domain_token("client.local-bridge.rds.show", fmdx_rds_show, NULL, "gtk");
    /* Reconcile local bridge disconnects on their lifecycle update as well. */
    directory_token = event_on_domain_token("client.receiver-directory.changed", directory_changed, NULL, "gtk");
    /* A newly applied Explorer catalog only rebuilds our cached projection.
@@ -4765,7 +4782,8 @@ void gtk_receiver_directory_init(void) {
 
 void gtk_receiver_directory_shutdown(void) {
    if(rds_token) event_off_token(rds_token);
-   rds_token=0;
+   if(rds_show_token) event_off_token(rds_show_token);
+   rds_token=rds_show_token=0;
    for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_panels);i++) {
       if(fmdx_rds_panels[i].window)
          gtk_widget_destroy(fmdx_rds_panels[i].window);
