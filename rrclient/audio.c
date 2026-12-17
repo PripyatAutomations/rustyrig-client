@@ -1,4 +1,6 @@
 #include <librustyrig/block.registry.h>
+#include <librustyrig/iq.h>
+#include <librrprotocol/bridge.iq.h>
 //
 // rrclient/audio.c: client-side audio transport through fwdsp.
 //      This is part of rustyrig-fw.
@@ -1411,6 +1413,279 @@ bool audio_local_sdr_source_id(const char *id) {
    return *name && strlen(name) < 32 &&
           strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == strlen(name);
 }
+/* Generic native IQ stream graph. Its typed patch model persists separately
+ * from PCM speaker routes: I/Q never aliases L/R audio or a 16 kHz bus.
+ * All mutations and execution run on the core domain. */
+#define RR_IQ_WIRE_MAX 64u
+typedef struct {
+   char source[64], destination[64];
+   uint32_t output, input;
+} rr_iq_patch_t;
+static char iq_kinds[RRCLIENT_IQ_BLOCK_MAX + 1]; /* S=split, C=combine */
+static rr_iq_patch_t iq_wires[RR_IQ_WIRE_MAX];
+static unsigned iq_wire_count;
+static rr_audio_graph_t *iq_execution_graph;
+typedef struct {
+   bool present[2];
+   rr_iq_real_frame_t parts[2];
+   float samples[2][RRP_BRIDGE_IQ_SAMPLES];
+} rr_iq_combiner_t;
+static rr_iq_combiner_t iq_combiners[RRCLIENT_IQ_BLOCK_MAX + 1];
+
+static bool audio_iq_block_id(const char *id, unsigned *slot, char *kind) {
+   unsigned n = 0; char extra = 0;
+   if (!id || !slot || !kind) return false;
+   if (sscanf(id,"local.iq.split.%u%c",&n,&extra)==1)
+      *kind = 'S';
+   else if (sscanf(id,"local.iq.combine.%u%c",&n,&extra)==1)
+      *kind = 'C';
+   else return false;
+   *slot = n;
+   return n >= 1 && n <= RRCLIENT_IQ_BLOCK_MAX && iq_kinds[n]==*kind;
+}
+static void audio_iq_id(char *id, size_t size, unsigned slot, char kind) {
+   g_snprintf(id,size,"local.iq.%s.%u",kind=='S'?"split":"combine",slot);
+}
+static uint32_t audio_iq_port(const char *id, unsigned socket, bool output) {
+   unsigned slot=0;char kind=0;
+   if (audio_local_sdr_source_id(id) && id[10]>='A' &&
+       id[10]<='Z' && !id[11])
+      return output && socket==RRCLIENT_IQ_SOURCE_SOCKET ? RR_SIGNAL_IQ : 0;
+   if (!audio_iq_block_id(id,&slot,&kind)) return 0;
+   if (kind=='S')
+      return output ? (socket==2 || socket==3 ? RR_SIGNAL_REAL : 0) :
+                      (socket==1 ? RR_SIGNAL_IQ : 0);
+   return output ? (socket==3 ? RR_SIGNAL_IQ : 0) :
+                   (socket==1 || socket==2 ? RR_SIGNAL_REAL : 0);
+}
+static void audio_iq_publish_blocks(rr_audio_graph_t *graph) {
+   for (unsigned slot=1; slot<=RRCLIENT_IQ_BLOCK_MAX; slot++) {
+      char kind=iq_kinds[slot], id[64];
+      if (kind!='S' && kind!='C') continue;
+      audio_iq_id(id,sizeof(id),slot,kind);
+      if (!rr_audio_graph_add_node(graph,id,RR_AG_PROCESSOR)) continue;
+      rr_audio_graph_set_health(graph,id,RR_AG_HEALTHY);
+      if (kind=='S') {
+         rr_audio_graph_port_register_named(graph,id,1,RR_SIGNAL_IQ,FALSE,0,FALSE,"IQ IN");
+         rr_audio_graph_port_register_named(graph,id,2,RR_SIGNAL_REAL,TRUE,0,FALSE,"I OUT");
+         rr_audio_graph_port_register_named(graph,id,3,RR_SIGNAL_REAL,TRUE,0,FALSE,"Q OUT");
+      } else {
+         rr_audio_graph_port_register_named(graph,id,1,RR_SIGNAL_REAL,FALSE,0,FALSE,"I IN");
+         rr_audio_graph_port_register_named(graph,id,2,RR_SIGNAL_REAL,FALSE,0,FALSE,"Q IN");
+         rr_audio_graph_port_register_named(graph,id,3,RR_SIGNAL_IQ,TRUE,0,FALSE,"IQ OUT");
+      }
+   }
+}
+static void audio_iq_publish_wires(rr_audio_graph_t *graph) {
+   for (unsigned n=0; n<iq_wire_count; n++) {
+      rr_iq_patch_t *w=&iq_wires[n];
+      rr_audio_graph_port_connect(graph,w->source,w->output,
+                                   w->destination,w->input,NULL);
+   }
+}
+static void audio_iq_rebuild(void) {
+   rr_audio_graph_free(iq_execution_graph);
+   iq_execution_graph=rr_audio_graph_new();
+   if (!iq_execution_graph) return;
+   /* Standalone receiver slots are stable across reconnect/provider changes.
+    * A stale producer simply emits no buffers. */
+   for (char vfo='A';vfo<='Z';vfo++) {
+      char id[32];g_snprintf(id,sizeof(id),"local.sdr.%c",vfo);
+      rr_audio_graph_add_node(iq_execution_graph,id,RR_AG_SOURCE);
+      rr_audio_graph_port_register_named(iq_execution_graph,id,
+         RRCLIENT_IQ_SOURCE_SOCKET,RR_SIGNAL_IQ,TRUE,0,FALSE,"IQ OUT");
+   }
+   audio_iq_publish_blocks(iq_execution_graph);
+   audio_iq_publish_wires(iq_execution_graph);
+   memset(iq_combiners,0,sizeof(iq_combiners));
+}
+static void audio_iq_wire_save(unsigned n) {
+   char key[64],value[256]={0};
+   g_snprintf(key,sizeof(key),"audio.iq.wire.%u",n);
+   if (n<iq_wire_count) {
+      const rr_iq_patch_t *w=&iq_wires[n];
+      g_snprintf(value,sizeof(value),"%s,%u,%s,%u",
+                 w->source,w->output,w->destination,w->input);
+   }
+   rrclient_database_setting_set(key,value);
+}
+static void audio_iq_restore(void) {
+   memset(iq_kinds,0,sizeof(iq_kinds));
+   iq_wire_count=0;
+   for (unsigned n=1;n<=RRCLIENT_IQ_BLOCK_MAX;n++) {
+      char key[64];g_snprintf(key,sizeof(key),"audio.iq.block.%u",n);
+      char *value=rrclient_database_setting_get(key);
+      if (value && (!strcmp(value,"S") || !strcmp(value,"C")))
+         iq_kinds[n]=*value;
+      g_free(value);
+   }
+   for (unsigned n=0;n<RR_IQ_WIRE_MAX;n++) {
+      char key[64];g_snprintf(key,sizeof(key),"audio.iq.wire.%u",n);
+      char *value=rrclient_database_setting_get(key);
+      rr_iq_patch_t wire={0};char extra=0;
+      if (value && sscanf(value,"%63[^,],%u,%63[^,],%u%c",
+                          wire.source,&wire.output,wire.destination,
+                          &wire.input,&extra)==4 &&
+          audio_iq_port(wire.source,wire.output,true) &&
+          audio_iq_port(wire.source,wire.output,true)==
+             audio_iq_port(wire.destination,wire.input,false) &&
+          iq_wire_count<RR_IQ_WIRE_MAX)
+         iq_wires[iq_wire_count++]=wire;
+      g_free(value);
+   }
+   audio_iq_rebuild();
+}
+bool audio_request_iq_block(const rr_audio_iq_request_t *request) {
+   if (!request || !strchr("ADCX",request->action) ||
+       !memchr(request->source,0,sizeof(request->source)) ||
+       !memchr(request->destination,0,sizeof(request->destination)))
+      return false;
+   rr_event_message_t message={
+      .name=RRCLIENT_AUDIO_IQ_REQUEST,.payload=request,.length=sizeof(*request)
+   };
+   event_emit_message(&message);
+   return true;
+}
+static void audio_iq_request_core(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload ||
+       message->length!=sizeof(rr_audio_iq_request_t)) return;
+   const rr_audio_iq_request_t *r=message->payload;
+   bool changed=false;
+   if (r->action=='A' && (r->kind=='S' || r->kind=='C') &&
+       r->slot>=1 && r->slot<=RRCLIENT_IQ_BLOCK_MAX && !iq_kinds[r->slot]) {
+      char key[64],value[2]={r->kind,0};
+      g_snprintf(key,sizeof(key),"audio.iq.block.%u",r->slot);
+      if (rrclient_database_setting_set(key,value)) {
+         iq_kinds[r->slot]=r->kind;
+         changed=true;
+      }
+   } else if (r->action=='D' && r->slot>=1 &&
+              r->slot<=RRCLIENT_IQ_BLOCK_MAX && iq_kinds[r->slot]) {
+      char id[64],key[64];
+      audio_iq_id(id,sizeof(id),r->slot,iq_kinds[r->slot]);
+      g_snprintf(key,sizeof(key),"audio.iq.block.%u",r->slot);
+      if (rrclient_database_setting_set(key,"")) {
+         iq_kinds[r->slot]=0;
+         for (unsigned n=0;n<iq_wire_count;) {
+            if (!strcmp(iq_wires[n].source,id) ||
+                !strcmp(iq_wires[n].destination,id)) {
+               memmove(&iq_wires[n],&iq_wires[n+1],
+                       (iq_wire_count-n-1)*sizeof(iq_wires[0]));
+               iq_wire_count--;
+            } else n++;
+         }
+         for (unsigned n=0;n<RR_IQ_WIRE_MAX;n++) audio_iq_wire_save(n);
+         changed=true;
+      }
+   } else if ((r->action=='C' || r->action=='X') &&
+              *r->source && *r->destination) {
+      uint32_t signal=audio_iq_port(r->source,r->source_socket,true);
+      if (!signal || signal!=audio_iq_port(r->destination,r->destination_socket,false) ||
+          !strcmp(r->source,r->destination)) return;
+      for (unsigned n=0;n<iq_wire_count;n++) {
+         rr_iq_patch_t *w=&iq_wires[n];
+         if (r->action=='X' && !strcmp(w->source,r->source) &&
+             w->output==r->source_socket &&
+             !strcmp(w->destination,r->destination) &&
+             w->input==r->destination_socket) {
+            memmove(w,w+1,(iq_wire_count-n-1)*sizeof(*w));
+            iq_wire_count--;
+            for (unsigned j=0;j<RR_IQ_WIRE_MAX;j++) audio_iq_wire_save(j);
+            changed=true;
+            break;
+         }
+         if (r->action=='C' && !strcmp(w->destination,r->destination) &&
+             w->input==r->destination_socket) {
+            if (!strcmp(w->source,r->source) && w->output==r->source_socket)
+               return; /* Already connected. */
+            Log(LOG_WARN,"audio.iq","IQ input already connected: %s:%u",
+                r->destination,r->destination_socket);
+            return;
+         }
+      }
+      if (r->action=='C' && iq_wire_count<RR_IQ_WIRE_MAX) {
+         rr_iq_patch_t *w=&iq_wires[iq_wire_count];
+         g_strlcpy(w->source,r->source,sizeof(w->source));
+         g_strlcpy(w->destination,r->destination,sizeof(w->destination));
+         w->output=r->source_socket;
+         w->input=r->destination_socket;
+         audio_iq_wire_save(iq_wire_count++);
+         changed=true;
+      }
+   }
+   if (changed) {
+      audio_iq_rebuild();
+      event_emit("client.audio.route.changed",NULL,NULL);
+   }
+}
+/* Per-frame synchronous graph execution; no sample clock conversion. */
+typedef struct {rr_audio_graph_t *graph;unsigned depth;} rr_iq_exec_ctx_t;
+static gboolean audio_iq_dispatch(const char *destination, guint32 socket,
+                                  guint32 type, const void *payload,
+                                  gsize bytes, void *user) {
+   rr_iq_exec_ctx_t *ctx=user;
+   unsigned slot=0;char kind=0;
+   if (!ctx || ctx->depth>=12 ||
+       !audio_iq_block_id(destination,&slot,&kind)) return FALSE;
+   if (kind=='S' && socket==1 && type==RR_SIGNAL_IQ &&
+       bytes==sizeof(rr_iq_buffer_t)) {
+      const rr_iq_buffer_t *input=payload;
+      float re[RRP_BRIDGE_IQ_SAMPLES],im[RRP_BRIDGE_IQ_SAMPLES];
+      rr_iq_real_frame_t i={0},q={0};
+      if (rr_iq_split(input,re,im,RRP_BRIDGE_IQ_SAMPLES,&i,&q)) {
+         ctx->depth++;
+         rr_audio_graph_port_emit(ctx->graph,destination,2,RR_SIGNAL_REAL,
+                                  &i,sizeof(i),audio_iq_dispatch,ctx);
+         rr_audio_graph_port_emit(ctx->graph,destination,3,RR_SIGNAL_REAL,
+                                  &q,sizeof(q),audio_iq_dispatch,ctx);
+         ctx->depth--;
+         return TRUE;
+      }
+   } else if (kind=='C' && (socket==1 || socket==2) &&
+              type==RR_SIGNAL_REAL && bytes==sizeof(rr_iq_real_frame_t)) {
+      const rr_iq_real_frame_t *part=payload;
+      rr_iq_combiner_t *comb=&iq_combiners[slot];
+      const unsigned ch=socket-1;
+      if (!part->frames || part->frames>RRP_BRIDGE_IQ_SAMPLES) return FALSE;
+      memcpy(comb->samples[ch],part->samples,part->frames*sizeof(float));
+      comb->parts[ch]=*part;
+      comb->parts[ch].samples=comb->samples[ch];
+      comb->present[ch]=true;
+      if (comb->present[0] && comb->present[1]) {
+         int16_t packed[2*RRP_BRIDGE_IQ_SAMPLES];
+         rr_iq_buffer_t output={0};
+         size_t frames=rr_iq_combine(&comb->parts[0],&comb->parts[1],
+                                    packed,RRP_BRIDGE_IQ_SAMPLES,&output);
+         if (frames) {
+            comb->present[0]=comb->present[1]=false;
+            ctx->depth++;
+            rr_audio_graph_port_emit(ctx->graph,destination,3,RR_SIGNAL_IQ,
+                                     &output,sizeof(output),audio_iq_dispatch,ctx);
+            ctx->depth--;
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *frame) {
+   if (!source || !frame || !iq_execution_graph ||
+       !audio_local_sdr_source_id(source) || !frame->count ||
+       frame->count>RRP_BRIDGE_IQ_SAMPLES) return;
+   rr_iq_buffer_t iq={
+      .samples=frame->samples,.frames=frame->count,
+      .first_sample=(uint64_t)frame->sequence*RRP_BRIDGE_IQ_SAMPLES,
+      .stream={.sample_rate_hz=frame->rate,.center_hz=frame->center_hz,
+               .bandwidth_hz=frame->rate,
+               .format=(rr_iq_format_t)frame->format,.channels=1}
+   };
+   if (!rr_iq_stream_valid(&iq.stream)) return;
+   rr_iq_exec_ctx_t ctx={.graph=iq_execution_graph};
+   rr_audio_graph_port_emit(ctx.graph,source,RRCLIENT_IQ_SOURCE_SOCKET,
+                            RR_SIGNAL_IQ,&iq,sizeof(iq),audio_iq_dispatch,&ctx);
+}
+
 static bool audio_local_sdr_save_route(const char *id, char route) {
    rr_audio_engine_t *engine=audio_stream_engine(id);
    const gboolean hq=engine && engine==hq_engine;
