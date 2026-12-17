@@ -13780,16 +13780,34 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
                          : n->type == RR_AG_SINK          ? "Playback sink"
                          : n->type == RR_AG_MIXER         ? "Mix bus"
                                                           : "Processor";
+      gchar *pcm_status = n->pcm_telemetry_valid
+         ? g_strdup_printf("Mixer queue: %u ms\nQueue low/high: %s\nDropped: %" G_GUINT64_FORMAT
+                           " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT,
+                           n->queued_ms,
+                           n->queue_range_valid
+                              ? "measured since stream prime (see next line)"
+                              : "not measured yet",
+                           n->dropped_frames, n->starvation_events)
+         : g_strdup("Mixer queue: not measured\nQueue low/high: not measured\nDropped: --\nStarvation/rebuffers: --");
+      if (n->pcm_telemetry_valid && n->queue_range_valid) {
+         gchar *measured = g_strdup_printf("Mixer queue: %u ms\nQueue low/high: %u / %u ms (since stream prime)\nDropped: %"
+                                           G_GUINT64_FORMAT " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT,
+                                           n->queued_ms, n->queue_min_ms, n->queue_max_ms,
+                                           n->dropped_frames, n->starvation_events);
+         g_free(pcm_status);
+         pcm_status = measured;
+      }
       gchar *details =
          g_strdup_printf("%s (%s)\nPCM: %s, %u channel(s), %s%s\n"
                          "Output clock: %s%s\nSample-rate conversion: %s\n"
-                         "Mixer queue: %u ms\nDropped: %" G_GUINT64_FORMAT " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT "%s",
+                         "%s%s",
                          n->id, type, from, (unsigned)n->channels, format, n->rate_requested && n->type == RR_AG_SOURCE ? " (requested, not measured)" : "",
                          n->downstream_rate_hz ? to : "not specified", n->rate_requested && n->type == RR_AG_SINK ? " (requested, not measured)" : "",
-                         n->resampling ? "active" : "none or not known", n->queued_ms, n->dropped_frames, n->starvation_events,
+                         n->resampling ? "active" : "none or not known", pcm_status,
                          g_str_has_prefix(n->id, "proc.lv2.") ? "\nInput and output require separate patch connections"
                          : n->read_only                       ? "\nRead-only topology"
                                                               : "");
+      g_free(pcm_status);
       if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0]) {
          gchar *with_name = g_strdup_printf("LV2 plugin: %s\n%s", n->rig, details);
          gtk_tooltip_set_text(tooltip, with_name);
