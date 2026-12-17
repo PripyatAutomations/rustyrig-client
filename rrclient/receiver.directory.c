@@ -621,8 +621,12 @@ static GPtrArray *parse_kiwi(const char *data, size_t length) {
       bool numeric_api =
          api_type == VAL_INT || api_type == VAL_UINT || api_type == VAL_LONG || api_type == VAL_ULONG || api_type == VAL_LLONG || api_type == VAL_ULLONG;
       r->ext_api = numeric_api ? CLAMP(entry_integer(json, prefix, "ext_api", -1), -1, INT_MAX) : -1;
-      if (!strcmp(r->driver, "spyserver") && !strcmp(provider, "spyserver")) {
-         r->ext_api = 0; /* Public SpyServer metadata does not grant receiver control. */
+      if (!strcmp(r->driver, "spyserver") && !strcmp(provider, "spyserver") &&
+          r->ext_api < 0) {
+         /* A validated public SpyServer directory advertises an endpoint,
+          * not authorization to retune shared hardware. Permit receive
+          * connection attempts; the native server enforces permissions. */
+         r->ext_api = 1;
       }
       r->offline = entry_flag(json, prefix, "offline");
       r->flagged = entry_flag(json, prefix, "flagged");
@@ -685,40 +689,44 @@ bool receiver_directory_entry_web_only(const receiver_directory_entry_t *r) {
    return r && r->ext_api == 0;
 }
 
+static bool receiver_directory_user_good(const receiver_directory_entry_t *r) {
+   return r && r->local_state && !strcmp(r->local_state, "good");
+}
+
+/* Display health is independent of a user's explicit Connect request.
+ * Web-only is the sole non-overridable upstream policy. Flagged/restricted
+ * rows require a deliberate local Good mark; offline/unreachable rows may
+ * still be retried because directory freshness is not connection authority. */
 bool receiver_directory_entry_listed_available(const receiver_directory_entry_t *r) {
-   /* SpyServer catalog rows are intentionally discoverable as metadata,
-    * even when the upstream has not granted native receiver access.
-    * The connection gate below remains strict: listing is not permission. */
-   if (!r || !r->driver ||
-       (receiver_directory_entry_web_only(r) && strcmp(r->driver, "spyserver")) ||
-       r->flagged || r->offline || r->deleted ||
-       (r->local_state && strcmp(r->local_state, "unknown") && strcmp(r->local_state, "good"))) {
+   if (!r || !r->driver || receiver_directory_entry_web_only(r)) return false;
+   if (!receiver_directory_user_good(r) &&
+       (r->flagged || r->deleted || r->offline ||
+        (r->local_state && strcmp(r->local_state, "unknown"))))
       return false;
-   }
-   /* The default directory filter hides Kiwi/OpenWebRX receivers with
-    * fewer API slots than their advertised total user capacity. They may
-    * still be connected by an explicit operator action: can_retry() and
-    * accessible() intentionally do not inherit this visibility filter.
-    * Favorites also bypass the listing filter in the UI. */
+   /* Capacity limits affect default discoverability, not operator attempts. */
    if ((!strcmp(r->driver, "kiwi") || !strcmp(r->driver, "openwebrx")) &&
-       r->users_max > 0 && r->ext_api > 0 && r->ext_api < r->users_max) {
+       r->users_max > 0 && r->ext_api > 0 && r->ext_api < r->users_max)
       return false;
-   }
-   if (!strcmp(r->driver, "spyserver")) {
-      return true; /* Public metadata, including browser-only receivers. */
-   }
    return receiver_directory_entry_accessible(r);
 }
 
 bool receiver_directory_entry_can_retry(const receiver_directory_entry_t *r) {
-   return r && !receiver_directory_entry_web_only(r) && r->driver &&
-          (!strcmp(r->driver, "kiwi") || !strcmp(r->driver, "openwebrx") || !strcmp(r->driver, "fmdx") || !strcmp(r->driver, "novasdr") || !strcmp(r->driver, "ubersdr") ||
-           ((!strcmp(r->driver, "rtl_tcp") || !strcmp(r->driver, "spyserver")) && r->manual)) &&
-          r->ext_api > 0 && !r->flagged && !r->deleted && (!r->local_state || strcmp(r->local_state, "restricted"));
+   if (!r || !r->driver || receiver_directory_entry_web_only(r)) return false;
+   /* Missing API metadata is not an explicit denial. Only adapters actually
+    * implemented by rrbridge are eligible; never guess a wire protocol. */
+   bool supported = !strcmp(r->driver, "kiwi") ||
+      !strcmp(r->driver, "openwebrx") || !strcmp(r->driver, "fmdx") ||
+      !strcmp(r->driver, "novasdr") || !strcmp(r->driver, "ubersdr") ||
+      !strcmp(r->driver, "rtl_tcp") || !strcmp(r->driver, "spyserver");
+   if (!supported) return false;
+   if (!receiver_directory_user_good(r) &&
+       (r->flagged || (r->local_state && !strcmp(r->local_state, "restricted"))))
+      return false;
+   return true;
 }
 
 bool receiver_directory_entry_accessible(const receiver_directory_entry_t *r) {
-   return receiver_directory_entry_can_retry(r) && !r->offline && (!r->local_state || !strcmp(r->local_state, "unknown") || !strcmp(r->local_state, "good"));
+   return receiver_directory_entry_can_retry(r);
 }
 
 char *receiver_directory_bridge_config(const receiver_directory_entry_t *r) {
