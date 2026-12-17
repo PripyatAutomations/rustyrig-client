@@ -6964,11 +6964,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                                     : RR_GTK_GRAPH_NORMAL;
 
       if (kind == RR_GTK_GRAPH_NUMBER) {
-         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = routing_wire_is_pending(g, link), .control_pin = link->control_pin};
+         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link), .control_pin = link->control_pin};
          continue;
       }
       if (kind == RR_GTK_GRAPH_BYPASS || kind == RR_GTK_GRAPH_CONTROL) {
-         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = routing_wire_is_pending(g, link)};
+         edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link)};
          continue;
       }
 
@@ -6979,7 +6979,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          for (guint channel = 0; channel < 2; channel++) {
             edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src,
                                                         .to = link->dst,
-                                                        .kind = kind, .pending = routing_wire_is_pending(g, link),
+                                                        .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
                                                         .src_pin = link->src_channels == RR_AG_CHANNEL_RIGHT ? RR_GTK_GRAPH_PIN_RIGHT : RR_GTK_GRAPH_PIN_LEFT,
                                                         .dst_pin = channel ? RR_GTK_GRAPH_PIN_RIGHT : RR_GTK_GRAPH_PIN_LEFT};
          }
@@ -6989,7 +6989,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          edges[edge_count++] =
             (rr_gtk_graph_edge_t){.from = link->src,
                                   .to = link->dst,
-                                  .kind = kind, .pending = routing_wire_is_pending(g, link),
+                                  .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
                                   .src_pin = RR_GTK_GRAPH_PIN_LEFT,
                                   .dst_pin = link->dst_channels == RR_AG_CHANNEL_STEREO
                                                 ? RR_GTK_GRAPH_PIN_LEFT
@@ -7000,7 +7000,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          edges[edge_count++] =
             (rr_gtk_graph_edge_t){.from = link->src,
                                   .to = link->dst,
-                                  .kind = kind, .pending = routing_wire_is_pending(g, link),
+                                  .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
                                   .src_pin = RR_GTK_GRAPH_PIN_RIGHT,
                                   .dst_pin = link->dst_channels == RR_AG_CHANNEL_STEREO
                                                 ? RR_GTK_GRAPH_PIN_RIGHT
