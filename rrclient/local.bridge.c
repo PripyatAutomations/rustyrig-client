@@ -392,8 +392,13 @@ static void bridge_terminal_failure(bridge_instance *b,const char *reason) {
        "%s driver=%s FAILED url=%s: %s; clearing pending/Connected SDRs",
        b->stream,b->driver,b->url?b->url:"(unknown)",reason?reason:"connection retries exhausted");
    bridge_failure_set(b->url,true);
+   /* A helper may have retried internally, but once it terminates there is
+    * no automatic reconnect. Report the actual outcome and the exact local
+    * cooldown rather than implying a retry is already scheduled. */
+   ui_print("&local-sdr", "%s [%s]: connection failed: %s; no automatic retry (manual retry in 60m)",
+            b->stream, b->driver, reason && *reason ? reason : "receiver bridge stopped");
    Log(LOG_WARN,"local.bridge.lifecycle",
-       "%s unreachable for 3600 seconds; retry permitted after cooldown expires",
+       "%s unreachable for 3600 seconds; manual retry permitted after cooldown expires",
        b->url?b->url:"(unknown)");
 }
 
