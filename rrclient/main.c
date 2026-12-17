@@ -778,7 +778,7 @@ static rrui_form_t *sdr_form, *sdr_detail, *sdr_mark_form;
 static rrui_form_t *sdr_add_form, *sdr_sources_form;
 static guint tui_sdr_sources = RR_SDR_SOURCE_ALL;
 static tui_window_t *sdr_tab;
-static bool tui_sdr_show_unavailable, tui_sdr_connected, tui_sdr_favorites, tui_sdr_proxy_bridge;
+static bool tui_sdr_show_unavailable, tui_sdr_show_web_only, tui_sdr_connected, tui_sdr_favorites, tui_sdr_proxy_bridge;
 static char tui_sdr_search[128], tui_sdr_message[256];
 static char *sdr_signature, *sdr_target;
 static gint64 sdr_checked;
@@ -810,6 +810,11 @@ static bool tui_sdr_matches(const receiver_directory_entry_t *r) {
       return false;
    }
    if (!rr_sdr_source_visible(r->driver, r->catalog, r->manual, tui_sdr_sources)) {
+      return false;
+   }
+   /* Mirror GTK: browser-only rows require explicit visibility opt-in,
+    * including favorites and SpyServer/Airspy catalog metadata. */
+   if (receiver_directory_entry_web_only(r) && !tui_sdr_show_web_only) {
       return false;
    }
 
@@ -917,8 +922,20 @@ static void tui_sdr_connect_receiver(const receiver_directory_entry_t *r) {
    }
 
    if (!receiver_directory_entry_accessible(r)) {
-      g_strlcpy(tui_sdr_message, "Receiver is restricted or flagged; see Info.", sizeof(tui_sdr_message));
-
+      const char *reason = receiver_directory_entry_web_only(r) ?
+         "Web-only receiver: no native API access. Open its website instead." :
+         r->flagged ? "Receiver flagged by its directory; see Info." :
+         r->deleted ? "Receiver removed from upstream directory." :
+         r->offline ? "Receiver reported offline; see Info." :
+         r->local_state && !strcmp(r->local_state, "restricted") ?
+            "Receiver locally marked restricted; see Info." :
+         r->local_state && !strcmp(r->local_state, "unreachable") ?
+            "Receiver locally marked unreachable; see Info." :
+         !r->driver ? "Receiver protocol unknown; no native bridge." :
+         !strcmp(r->driver, "spyserver") && !r->manual ?
+            "SpyServer catalog metadata only; add a permitted native server manually." :
+         "No supported native connection for this receiver; see Info.";
+      g_strlcpy(tui_sdr_message, reason, sizeof(tui_sdr_message));
       return;
    }
 
@@ -997,6 +1014,8 @@ static void sdr_rebuild(bool force) {
                                 : r->deleted                                                                            ? "Deleted"
                                 : r->flagged                                                                            ? "Flagged"
                                 : r->offline                                                                            ? "Reported offline"
+                                : receiver_directory_entry_web_only(r)                                                ? "Web-only"
+                                : !strcmp(r->driver ? r->driver : "", "spyserver") && !r->manual                      ? "Metadata only"
                                 : r->local_state && strcmp(r->local_state, "unknown") && strcmp(r->local_state, "good") ? r->local_state
                                 : !r->driver || (strcmp(r->driver, "kiwi") && strcmp(r->driver, "openwebrx"))           ? "Unsupported"
                                 : r->ext_api <= 0                                                                       ? "No API access"
@@ -1268,10 +1287,12 @@ static void sdr_action(rrui_form_t *f, const char *id, const char *action, void 
    if (!strcmp(action, "reset")) {
       rrui_form_set_value(f, "search", "");
       rrui_form_set_checked(f, "available", false);
+      rrui_form_set_checked(f, "web_only", false);
       rrui_form_set_checked(f, "connected", false);
       rrui_form_set_checked(f, "favorites", false);
    }
    tui_sdr_show_unavailable = rrui_form_checked(f, "available");
+   tui_sdr_show_web_only = rrui_form_checked(f, "web_only");
    tui_sdr_connected = rrui_form_checked(f, "connected");
    tui_sdr_favorites = rrui_form_checked(f, "favorites");
    tui_sdr_proxy_bridge = rrui_form_checked(f, "proxy");
@@ -1332,7 +1353,7 @@ static void sdr_action(rrui_form_t *f, const char *id, const char *action, void 
 }
 static bool sdr_init(tui_window_t *w) {
    const rrclient_ui_required_t req[] = {{"receivers", RRUI_LIST, false},     {"search", RRUI_ENTRY, false},       {"available", RRUI_CHECKBOX, false},
-                                         {"connected", RRUI_CHECKBOX, false}, {"favorites", RRUI_CHECKBOX, false}, {"proxy", RRUI_CHECKBOX, false}};
+                                         {"web_only", RRUI_CHECKBOX, false}, {"connected", RRUI_CHECKBOX, false}, {"favorites", RRUI_CHECKBOX, false}, {"proxy", RRUI_CHECKBOX, false}};
    tui_sdr_sources = rr_sdr_sources_load();
    sdr_form = rrclient_ui_layout_load("sdr-directory.rrs", RRUI_PANEL, req, G_N_ELEMENTS(req), sdr_action);
    if (!sdr_form) {
