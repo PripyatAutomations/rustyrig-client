@@ -8633,7 +8633,7 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
              * listener/selector actions remain available separately. */
             if (detail.kind == 'E' || detail.kind == 'P' || rr_audio_utility_radio_view(detail.kind)) {
                GtkWidget *mi = gtk_menu_item_new_with_label(rr_audio_utility_radio_view(detail.kind) ? "Open widget" :
-                                                            detail.kind == 'P' ? "Select active input…" : "Configure listener…");
+                                                            detail.kind == 'P' ? "Select active input" : "Configure listener");
                g_object_set_data(G_OBJECT(mi), "utility-slot", GUINT_TO_POINTER(slot));
                g_object_set_data(G_OBJECT(mi), "utility-action", GUINT_TO_POINTER(1));
                g_signal_connect(mi, "activate", G_CALLBACK(routing_utility_menu), NULL);
