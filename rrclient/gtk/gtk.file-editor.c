@@ -1611,7 +1611,7 @@ static void debug_window_open(GtkButton *button, gpointer unused) {
    gtk_box_pack_start(GTK_BOX(actions), meter, FALSE, FALSE, 0);
 #endif
 
-   GtkWidget *report = gtk_button_new_with_label("Bug Report…");
+   GtkWidget *report = gtk_button_new_with_label("Bug Report");
    gtk_widget_set_tooltip_text(report, "Review logs, redact private data and export a bug report with screenshot");
    g_signal_connect(report, "clicked", G_CALLBACK(debug_bug_report), debug_panel);
    gtk_box_pack_start(GTK_BOX(actions), report, FALSE, FALSE, 0);
