@@ -1412,11 +1412,14 @@ bool audio_local_sdr_source_id(const char *id) {
           strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == strlen(name);
 }
 static bool audio_local_sdr_save_route(const char *id, char route) {
-   char *key = g_strdup_printf(LOCAL_SDR_ROUTE_PREFIX "%s.route", id);
+   rr_audio_engine_t *engine=audio_stream_engine(id);
+   const gboolean hq=engine && engine==hq_engine;
+   char *key = g_strdup_printf(LOCAL_SDR_ROUTE_PREFIX "%s.%s", id,
+                                hq ? "route-hq" : "route");
    const char value[2] = {route, 0};
    bool ok = rrclient_database_setting_set(key, value);
    g_free(key);
-   if (ok && id[10] >= 'A' && id[10] <= 'Z' && !id[11]) {
+   if (ok && !hq && id[10] >= 'A' && id[10] <= 'Z' && !id[11]) {
       local_rx_routes[id[10] - 'A'] = route;
    }
    return ok;
@@ -1489,17 +1492,28 @@ static void audio_local_sdr_import_blueprint(void) {
    g_key_file_unref(file);
    g_free(saved);
 }
-static char audio_local_sdr_route(const char *id) {
+static char audio_local_sdr_route_for_rate(const char *id, unsigned rate) {
    if (!id || !g_str_has_prefix(id, "local.sdr.")) {
       return 'M';
    }
-   char *key = g_strdup_printf("audio.graph.local-sdr.%s.route", id);
+   const gboolean hq=rate>16000;
+   char *key = g_strdup_printf("audio.graph.local-sdr.%s.%s", id,
+                               hq ? "route-hq" : "route");
    char *saved = rrclient_database_setting_get(key);
    g_free(key);
    /* Auto-plumb creates the INITIAL source -> listening-mixer cable.
     * Once a route is saved (including M), it is explicit and the setting
     * must never reconnect or replace the operator's graph edit. */
-   const bool has_saved = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]);
+   bool has_saved = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]);
+   /* On the first HQ connection, reuse the operator's 16k listening
+    * preference. Thereafter HQ and LQ routes are independent. */
+   if(hq && !has_saved) {
+      g_free(saved);
+      key=g_strdup_printf("audio.graph.local-sdr.%s.route",id);
+      saved=rrclient_database_setting_get(key);
+      g_free(key);
+      has_saved=saved && strlen(saved)==1 && strchr("LRSM",saved[0]);
+   }
    char route = has_saved ? saved[0] : (audio_graph_auto_plumb() ? 'S' : 'M');
    /* A live Kiwi A-Z route can precede registration/persistence. Never let
     * a stale in-memory default override a saved explicit cable or mute. */
@@ -1508,6 +1522,10 @@ static char audio_local_sdr_route(const char *id) {
       route = local_rx_routes[id[10] - 'A'];
    g_free(saved);
    return route;
+}
+static char audio_local_sdr_route(const char *id) {
+   rr_audio_engine_t *engine=audio_stream_engine(id);
+   return audio_local_sdr_route_for_rate(id,engine==hq_engine ? 48000 : 16000);
 }
 static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stream_format_t *format) {
    /* 16 kHz and lower sources share one narrowband mixer; wider sources feed the HQ bus directly, retaining their original bandwidth. */
@@ -1531,6 +1549,10 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
       if (!rr_audio_engine_migrate_streams_formats(existing, target, ids, format, 1))
          goto failed;
       existing = target;
+      if(g_str_has_prefix(id,"local.sdr.")) {
+         const char route=audio_local_sdr_route_for_rate(id,format->sample_rate_hz);
+         rr_audio_engine_route(target,id,route);
+      }
    }
    rr_pcm_stream_format_t previous = {0};
    const bool previously_registered = existing &&
@@ -1552,7 +1574,7 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
       g_hash_table_add(chat_pcm_streams, g_strdup(id));
       rr_audio_engine_route(target, id, 'S');
    } else if (!existing && g_str_has_prefix(id, "local.sdr.")) {
-      char route = audio_local_sdr_route(id);
+      char route = audio_local_sdr_route_for_rate(id,format->sample_rate_hz);
       rr_audio_engine_route(target, id, route);
       if (!audio_local_sdr_save_route(id, route)) {
          Log(LOG_WARN, "audio.routing", "Could not remember SDR source %s", id);
