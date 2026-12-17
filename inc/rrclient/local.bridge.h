@@ -112,6 +112,8 @@ bool rrclient_local_bridge_tune_vfo(char vfo, uint64_t hz, const char *mode);
 bool rrclient_local_bridge_set_frequency(char vfo, uint64_t hz);
 /* Lightweight mode-capability probe for frontend selectors (no tune sent). */
 bool rrclient_local_bridge_mode_supported(char vfo, const char *mode);
+/* Core-thread probe: live producer has a raw complex-IQ IPC source. */
+bool rrclient_local_bridge_iq_supported(char vfo);
 bool rrclient_local_bridge_set_mode(char vfo, const char *mode);
 bool rrclient_local_bridge_set_width(char vfo, const char *width);
 void rrclient_local_bridge_disconnect_url(const char *url);
