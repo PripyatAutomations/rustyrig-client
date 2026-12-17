@@ -23,6 +23,7 @@
 #include <librrprotocol/server.events.h>
 #include <librrprotocol/traffic.h>
 #include <librrprotocol/wire.h>
+#include <librrprotocol/receiver.catalog-wire.h>
 #include <librrprotocol/wire-version.h>
 #include <librrprotocol/latency.h>
 #include <librrprotocol/media.health.h>
@@ -302,6 +303,17 @@ bool ws_binframe_process_client(rrconn_t *client, const char *data, size_t len) 
    if (rv < 0) {
       // invalid/unrecognized frame; parse already logged the reason
       return false;
+   }
+   /* Catalog binary chunks are reliable CONTROL frames, not media.
+    * Deliver the entire validated frame to the provider reassembler so it
+    * retains the sequence number and never enters audio/PCM paths. */
+   if (f.hdr.subsystem == RR_BINFRAME_SUBSYS_CONTROL &&
+       !memcmp(f.hdr.codec, RR_CATALOG_CODEC, 4)) {
+      rr_catalog_wire_chunk_t chunk;
+      if (!client || !client->authenticated || !rr_catalog_wire_unpack(&f, &chunk))
+         return false;
+      event_emit_binary(RR_CATALOG_FRAME_EVENT, client, data, len);
+      return true;
    }
    /* Room voice uses its own compressed media range, never a rig channel.
     * The receiving audio decoder subscribes to roomvoice.frame. */
