@@ -12,6 +12,7 @@
 //
 #include <rrclient/irc.stats.h>
 #include <rrclient/gtk/gtk.tabs.h>
+#include "gtk.chat-layout.h"
 #include <stddef.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -3071,7 +3072,7 @@ bool gtk_chat_roomvoice_hotkey_press(void) {
 }
 
 static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool is_query) {
-   GtkWidget *chat_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *chat_box = rr_bounded_chat_box_new();
    /* A replay line must never establish the notebook page minimum width. */
    /* The scrollable transcript yields to the bottom-anchored composer. */
    gtk_widget_set_size_request(chat_box, 1, 1);
@@ -3162,12 +3163,14 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
    if ((is_rig || (!is_query && room && *room)) && !(room && !g_ascii_strcasecmp(room, "&local-sdr"))) {
       GtkWidget *paned = g_object_new(rr_chat_paned_get_type(), NULL);
       gtk_widget_set_vexpand(paned, TRUE);
+      g_object_set_data(G_OBJECT(chat_box), "rr-chat-transcript", paned);
       gtk_box_pack_start(GTK_BOX(chat_box), paned, TRUE, TRUE, 0);
       /* Both children must be shrinkable: otherwise the chat view's preferred width clamps the handle and prevents the roster from expanding again. */
       gtk_paned_pack1(GTK_PANED(paned), scrolled, TRUE, TRUE);
 
       userlist_dock_room_into(GTK_PANED(paned), room);
    } else {
+      g_object_set_data(G_OBJECT(chat_box), "rr-chat-transcript", scrolled);
       gtk_box_pack_start(GTK_BOX(chat_box), scrolled, TRUE, TRUE, 0);
    }
 

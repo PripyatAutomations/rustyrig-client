@@ -17,7 +17,7 @@ typedef struct {
 G_DEFINE_TYPE(RRAdaptiveNotebook, rr_adaptive_notebook, GTK_TYPE_NOTEBOOK)
 static void rr_adaptive_notebook_width(GtkWidget *widget, gint *minimum, gint *natural) {
    GTK_WIDGET_CLASS(rr_adaptive_notebook_parent_class)->get_preferred_width(widget, minimum, natural);
-   *minimum = MIN(*minimum, 320);
+   *minimum = MIN(*minimum, 1);
 }
 
 static void rr_adaptive_notebook_width_for_height(GtkWidget *widget, gint height, gint *minimum, gint *natural) {
@@ -28,18 +28,21 @@ static void rr_adaptive_notebook_width_for_height(GtkWidget *widget, gint height
    } else {
       parent->get_preferred_width(widget, minimum, natural);
    }
-   *minimum = MIN(*minimum, 320);
+   *minimum = MIN(*minimum, 1);
 }
 
 /* Inactive pages (particularly the Routing graph) may have very tall
  * minimum requisitions. Without the same constraint on the vertical axis,
  * GtkNotebook allocates the active chat taller than its non-scrolling page
  * viewport and the message composer is clipped below the window. Allow the
- * notebook to shrink to a tabless composer-height viewport. Keep the
- * natural height intact; active pages with scrollable content can shrink. */
+ * notebook to shrink to the live MAIN viewport. Neither the minimum nor
+ * the natural height of inactive pages may reserve extra screen space. */
 static void rr_adaptive_notebook_height(GtkWidget *widget, gint *minimum, gint *natural) {
    GTK_WIDGET_CLASS(rr_adaptive_notebook_parent_class)->get_preferred_height(widget, minimum, natural);
    *minimum = MIN(*minimum, 64);
+   /* Ignore content-driven natural height from inactive pages or wrapped
+    * chat replay text. The viewport, not the page, owns the height. */
+   *natural = MAX(*minimum, MIN(*natural, 192));
 }
 
 static void rr_adaptive_notebook_height_for_width(GtkWidget *widget, gint width, gint *minimum, gint *natural) {
@@ -50,6 +53,7 @@ static void rr_adaptive_notebook_height_for_width(GtkWidget *widget, gint width,
       parent->get_preferred_height(widget, minimum, natural);
    }
    *minimum = MIN(*minimum, 64);
+   *natural = MAX(*minimum, MIN(*natural, 192));
 }
 
 static void rr_adaptive_notebook_class_init(RRAdaptiveNotebookClass *klass) {

@@ -200,6 +200,7 @@ gtk_module_objs += gtk/gtk.pipeline-model.o # Shared pipeline graph/model
 endif
 gtk_module_objs += gtk/gtk.control-panel.o # Draggable in-client control popups
 gtk_module_objs += gtk/gtk.chat.o	# Chat related stuff
+gtk_module_objs += gtk/gtk.chat-layout.o # Bounded transcript + anchored composer
 gtk_module_objs += gtk/gtk.chat-context.o
 gtk_module_objs += gtk/gtk.chat-protocol.o
 gtk_module_objs += gtk/gtk.chat.highlight.o

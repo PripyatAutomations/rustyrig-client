@@ -367,14 +367,15 @@ void gtk_ui_zoom_attach(GtkWidget *window, GtkWidget *content) {
    // resize constraints. Scrollbars retain access at the minimum zoom limit.
    zoom_viewport = gtk_scrolled_window_new(NULL, NULL);
    g_object_add_weak_pointer(G_OBJECT(zoom_viewport), (gpointer *)&zoom_viewport);
-   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(zoom_viewport), 320);
-   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(zoom_viewport), 180);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(zoom_viewport), 1);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(zoom_viewport), 1);
    /* Scrolling belongs to per-page chat/log views, not the outer notebook. Never pan the entire client in either axis.\n the notebook width; wide children must
     * handle their own reflow. */
-   GtkPolicyType vertical = GTK_POLICY_NEVER;
-   /* NEVER propagates wide child requisitions into the top-level minimum. AUTOMATIC keeps the application window tileable; leaf views should reflow and any
-    * remaining oversized content remains scrollable. */
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(zoom_viewport), GTK_POLICY_AUTOMATIC, vertical);
+   /* A tiny user-chosen window may have less room than the toolbar and tabs
+    * themselves require. Preserve access to that chrome instead of silently
+    * clipping it; in normal sizes the page and its own children reflow. */
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(zoom_viewport),
+                                  GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
    GtkAdjustment *horizontal = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(zoom_viewport));
    g_signal_connect(horizontal, "value-changed", G_CALLBACK(zoom_restrict_horizontal), NULL);
    gtk_container_add(GTK_CONTAINER(zoom_viewport), content);
@@ -401,8 +402,8 @@ void gtk_ui_zoom_apply(void) {
    zoom_percent = CLAMP(configured, 25, 300);
 
    if (zoom_viewport) {
-      GtkPolicyType vertical = GTK_POLICY_NEVER;
-      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(zoom_viewport), GTK_POLICY_NEVER, vertical);
+      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(zoom_viewport),
+                                     GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
    }
    GtkSettings *settings = gtk_settings_get_default();
 

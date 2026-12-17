@@ -9,6 +9,7 @@
 #include <X11/extensions/XTest.h>
 #endif
 #include <rrclient/gtk/gtk.tabs.c>
+#include <rrclient/gtk/gtk.chat-layout.h>
 #include <rrclient/gtk/gtk.tabs.menu.c>
 
 static void settle(void) {
@@ -50,6 +51,76 @@ static void drag_tab(GtkWidget *source, GtkWidget *target) {
 
 #endif
 
+/* The MAIN allocation is authoritative at every window width. Even when a
+ * different notebook page has a huge requisition and text reflows in the
+ * transcript, Entry/Send must stay inside the visible MAIN viewport. */
+static void test_chat_half_width_composer(void) {
+   GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *top_dock = gtk_label_new("Top dock");
+   gtk_widget_set_size_request(top_dock, 1, 165);
+   gtk_box_pack_start(GTK_BOX(root), top_dock, FALSE, FALSE, 0);
+
+   GtkWidget *book = rr_adaptive_notebook_new();
+   GtkWidget *tabs = gtk_wrapping_tabs_new(GTK_NOTEBOOK(book), GTK_POS_BOTTOM);
+   gtk_box_pack_start(GTK_BOX(root), tabs, TRUE, TRUE, 0);
+   GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *chat = rr_bounded_chat_box_new();
+   GtkWidget *transcript = gtk_scrolled_window_new(NULL, NULL);
+   GtkWidget *view = gtk_text_view_new();
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+   GString *lines = g_string_new(NULL);
+   for (guint i = 0; i < 90; ++i)
+      g_string_append_printf(lines, "This receiver message should reflow when narrow: %u abcdefghijklmnopqrstuvwxyz\n", i);
+   gtk_text_buffer_set_text(buffer, lines->str, -1);
+   g_string_free(lines, TRUE);
+   gtk_container_add(GTK_CONTAINER(transcript), view);
+   gtk_widget_set_size_request(transcript, 1, 1);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(transcript),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+   g_object_set_data(G_OBJECT(chat), "rr-chat-transcript", transcript);
+   gtk_box_pack_start(GTK_BOX(chat), transcript, TRUE, TRUE, 0);
+
+   GtkWidget *composer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   GtkWidget *entry = gtk_entry_new();
+   GtkWidget *send = gtk_button_new_with_label("Send");
+   gtk_box_pack_start(GTK_BOX(composer), entry, TRUE, TRUE, 0);
+   gtk_box_pack_end(GTK_BOX(composer), send, FALSE, FALSE, 0);
+   gtk_box_pack_end(GTK_BOX(chat), composer, FALSE, FALSE, 0);
+   g_object_set_data(G_OBJECT(chat), "rr-chat-composer", composer);
+   g_object_set_data(G_OBJECT(page), "rr-chat-box", chat);
+   gtk_box_pack_start(GTK_BOX(page), chat, TRUE, TRUE, 0);
+   gtk_notebook_append_page(GTK_NOTEBOOK(book), page, gtk_label_new("Room"));
+
+   GtkWidget *inactive = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *huge = gtk_label_new("Large inactive Routing page");
+   gtk_widget_set_size_request(huge, 950, 1050);
+   gtk_box_pack_start(GTK_BOX(inactive), huge, TRUE, TRUE, 0);
+   gtk_notebook_append_page(GTK_NOTEBOOK(book), inactive, gtk_label_new("Routing"));
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(book), 0);
+   gtk_container_add(GTK_CONTAINER(window), root);
+   gtk_window_set_default_size(GTK_WINDOW(window), 1000, 650);
+   gtk_widget_show_all(window);
+
+   const gint widths[] = {1000, 540, 380, 480, 1000};
+   for (guint i = 0; i < G_N_ELEMENTS(widths); i++) {
+      gtk_window_resize(GTK_WINDOW(window), widths[i], 650);
+      settle();
+      GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
+      gint x = 0, y = 0;
+      assert(gtk_widget_translate_coordinates(composer, viewport, 0, 0, &x, &y));
+      gint bottom = y + gtk_widget_get_allocated_height(composer);
+      gint limit = gtk_widget_get_allocated_height(viewport);
+      if (y < 0 || bottom > limit)
+         g_printerr("chat composer clipped: width=%d viewport=%d top=%d bottom=%d\n",
+                    widths[i], limit, y, bottom);
+      assert(y >= 0 && bottom <= limit);
+   }
+   gtk_widget_destroy(window);
+   settle();
+}
+
 static double channel_luminance(unsigned value) {
    double s = value / 255.0;
 
@@ -74,32 +145,9 @@ static void test_colors(GtkNotebook *notebook) {
    }
 }
 
-static void test_chat_composer_autoscroll(void) {
-   GtkWidget *book = gtk_notebook_new();
-   GtkWidget *chat_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-   GtkWidget *chat_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-   g_object_set_data(G_OBJECT(chat_page), "rr-chat-box", chat_box);
-   gtk_notebook_append_page(GTK_NOTEBOOK(book), chat_page, gtk_label_new("Chat"));
-   GtkAdjustment *adjustment = gtk_adjustment_new(0, 0, 500, 1, 100, 100);
-   /* Expanding a top dock can leave only the bottom of a tall chat page
-    * inside the notebook's vertical viewport. The composer must win. */
-   tabs_keep_chat_composer_visible(adjustment, book);
-   assert(fabs(gtk_adjustment_get_value(adjustment) - 400.) < 0.1);
-   GtkWidget *tool_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-   gtk_notebook_append_page(GTK_NOTEBOOK(book), tool_page, gtk_label_new("Routing"));
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(book), 1);
-   gtk_adjustment_set_value(adjustment, 0);
-   tabs_keep_chat_composer_visible(adjustment, book);
-   assert(gtk_adjustment_get_value(adjustment) == 0.);
-   g_object_ref_sink(book);
-   gtk_widget_destroy(book);
-   g_object_unref(book);
-   g_object_unref(adjustment);
-}
-
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
-   test_chat_composer_autoscroll();
+   test_chat_half_width_composer();
 
    for (int top = 0; top < 2; top++) {
       GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
