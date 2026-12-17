@@ -290,6 +290,10 @@ static bool rr_gtk_compound_inside(void *user) {
    rr_gtk_compound_workbench_t *w=user;
    return w->parents && w->parents->len>0;
 }
+static bool rr_gtk_compound_writable(void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   return w->writable;
+}
 static bool rr_gtk_compound_command(rrui_gtk_patch_command_t command,
    const char *id,double x,double y,void *user) {
    (void)x;(void)y;
@@ -569,11 +573,13 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
    gtk_box_pack_start(GTK_BOX(column),w->breadcrumb,FALSE,FALSE,5);
    rrui_gtk_patch_backend_t backend={.nodes=rr_gtk_compound_nodes,
       .draw=rr_gtk_compound_draw,.hit=rr_gtk_compound_hit,
-      .move=rr_gtk_compound_move,.move_group=rr_gtk_compound_move_group,
+      .move=writable?rr_gtk_compound_move:NULL,
+      .move_group=writable?rr_gtk_compound_move_group:NULL,
       .command=rr_gtk_compound_command,
       .is_compound=rr_gtk_compound_is_compound,
       .inside_compound=rr_gtk_compound_inside,
-      .collapse_selection=rr_gtk_compound_collapse};
+      .compound_writable=rr_gtk_compound_writable,
+      .collapse_selection=writable?rr_gtk_compound_collapse:NULL};
    w->canvas=rrui_gtk_patch_editor_new(&backend,w);
    if(w->canvas) {
       gtk_widget_set_hexpand(w->canvas,TRUE);
