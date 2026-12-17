@@ -84,6 +84,7 @@ typedef struct client_server {
    gint64 signon_deadline; /* monotonic, entire attempt including catalog */
    unsigned reconnect_tries;
    time_t reconnect_at;
+   char last_connect_failure[256]; /* One diagnostic per scheduled retry. */
    char nick_base[NICKLEN + 1];
    unsigned nick_suffix;
    time_t nick_deadline;
@@ -903,8 +904,11 @@ static void schedule_reconnect(client_server_t *s) {
       return;
    }
    if (s->reconnect_tries >= RRC_MAX_RECONNECTS) {
+      ui_print(NULL, "%s: Connection failed: %s; no further retries (%u attempts)",
+               s->name, s->last_connect_failure[0] ? s->last_connect_failure : "retry limit reached",
+               RRC_MAX_RECONNECTS);
+      s->last_connect_failure[0] = 0;
       cancel_reconnect(s);
-      ui_print(NULL, "%s: Giving up after %u reconnect attempts", s->name, RRC_MAX_RECONNECTS);
       return;
    }
    s->reconnect_tries++;
@@ -927,7 +931,10 @@ static void schedule_reconnect(client_server_t *s) {
    if (context == s) {
       ws_connected = -1;
    }
-   ui_print(NULL, "%s: Reconnecting in %ld seconds (attempt %u/%u)", s->name, interval, s->reconnect_tries, RRC_MAX_RECONNECTS);
+   ui_print(NULL, "%s: Connection failed: %s; retry in %lds (%u/%u)",
+            s->name, s->last_connect_failure[0] ? s->last_connect_failure : "connection closed",
+            interval, s->reconnect_tries, RRC_MAX_RECONNECTS);
+   s->last_connect_failure[0] = 0;
 }
 
 static void connection_event(const char *event, const char *data, rrconn_t *cptr, void *user) {
@@ -965,6 +972,16 @@ static void connection_event(const char *event, const char *data, rrconn_t *cptr
       s->nick_recovering = false;
    }
 
+   /* http.error carries error.msg on native transport and some WebSocket
+    * paths. Preserve it until the reconnect delay is computed; the next
+    * disconnected event must not generate a second generic notice. */
+   if (!strcmp(event, "http.error") || !strcmp(event, "irc.disconnected")) {
+      dict *detail = data ? json2dict(data) : NULL;
+      const char *reason = detail ? dict_get(detail, "error.msg", "") : "";
+      if (reason && *reason)
+         g_strlcpy(s->last_connect_failure, reason, sizeof(s->last_connect_failure));
+      if (detail) dict_free(detail);
+   }
    if (!strcmp(event, "auth.error")) {
       const char *reason = NULL;
       dict *detail = data ? json2dict(data) : NULL;
@@ -981,6 +998,7 @@ static void connection_event(const char *event, const char *data, rrconn_t *cptr
       s->login_challenge_pending = false;
       s->reconnect_pending = false;
       s->reconnect_tries = 0;
+      s->last_connect_failure[0] = 0;
       ws_connected = 1;
    } else if (!strcmp(event, "logging-in") && cptr && cptr->is_ws) {
       s->login_challenge_pending = true;
@@ -1689,6 +1707,15 @@ static void native_event(rr_transport_t *transport, enum rr_transport_event even
          }
       } else {
          Log(LOG_WARN, "connman", "Native connection to %s: %.*s", s->name, (int)MIN(len, (size_t)240), data ? (const char *)data : "");
+      }
+      /* The next retry announcement uses this reason, even if the failed
+       * transport dispatches a generic close immediately afterward. */
+      if (!changed && !first && data && len) {
+         size_t used = MIN(len, sizeof(s->last_connect_failure) - 1);
+         memcpy(s->last_connect_failure, data, used);
+         s->last_connect_failure[used] = 0;
+      } else if (changed || first) {
+         g_strlcpy(s->last_connect_failure, "TLS approval required", sizeof(s->last_connect_failure));
       }
       /* Preserve the actual WSS failure for the affected profile. Dropping this diagnostic made transport errors look like unrelated IRC failures and left the
        * user with only "Unable to reach server". */
