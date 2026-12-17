@@ -5,6 +5,7 @@
 #include "gtk.connecting.h"
 #include "gtk.floating-panel.h"
 #include <rrclient/connecting.h>
+#include <rrclient/config.layers.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/event-bus.h>
 #include <math.h>
@@ -386,6 +387,18 @@ static void connect_panel_response(RRFloatPanel *panel, gint response, gpointer 
    connect_panel_dismiss(GTK_WIDGET(user), FALSE);
 }
 
+/* This preference is declared only in defconfig. Persist a user's explicit
+ * choice immediately, rather than depending on Save Changes or exit. */
+static void connect_panel_dont_show(GtkToggleButton *button, gpointer unused) {
+   (void)unused;
+   const char *value = gtk_toggle_button_get_active(button) ? "false" : "true";
+   if (!cfg_set_value("ui.show-connecting-dialog", value) ||
+       !rrclient_config_save()) {
+      Log(LOG_WARN, "gtk.connecting",
+          "Unable to persist ui.show-connecting-dialog=%s", value);
+   }
+}
+
 static void connect_panel_button(GtkButton *button, gpointer user) {
    (void)button;
    connect_panel_close(user);
@@ -447,11 +460,15 @@ GtkWidget *rr_connect_dialog_new(GtkWindow *parent) {
    state->escape_handler = g_signal_connect(main_window, "key-press-event", G_CALLBACK(connect_panel_escape), state->canvas);
    rr_floating_panel_set_close_callback(panel, connect_panel_close, state->canvas);
    rr_floating_panel_set_response_callback(panel, connect_panel_response, state->canvas);
-   GtkWidget *actions = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
-   gtk_button_box_set_layout(GTK_BUTTON_BOX(actions), GTK_BUTTONBOX_END);
+   GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+   GtkWidget *dont_show = gtk_check_button_new_with_label("Don't show again");
+   gtk_widget_set_tooltip_text(dont_show,
+      "Hide this dialog on future connections; connection status remains available in the UI.");
+   gtk_box_pack_start(GTK_BOX(actions), dont_show, FALSE, FALSE, 4);
+   g_signal_connect(dont_show, "toggled", G_CALLBACK(connect_panel_dont_show), NULL);
    state->close_button = gtk_button_new_with_label("Cancel");
    g_signal_connect(state->close_button, "clicked", G_CALLBACK(connect_panel_button), state->canvas);
-   gtk_container_add(GTK_CONTAINER(actions), state->close_button);
+   gtk_box_pack_end(GTK_BOX(actions), state->close_button, FALSE, FALSE, 4);
    gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(panel)), actions, FALSE, FALSE, 2);
    /* This is a fixed progress illustration, not scrollable document content.
     * Ignore stale manually sized geometry from earlier connecting panels. */
@@ -545,6 +562,12 @@ static void on_progress(const rr_event_message_t *m, void *unused) {
 
    /* Only actual in-progress connections create a panel. */
    if (!canvas && v.phase == RR_CONNECT_PHASE_COMPLETE) {
+      return;
+   }
+
+   /* A hidden progress panel must never block or cancel the connection.
+    * defconfig owns the default; only an explicit false suppresses it. */
+   if (!canvas && !g_strcmp0(cfg_get("ui.show-connecting-dialog"), "false")) {
       return;
    }
 
