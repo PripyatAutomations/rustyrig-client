@@ -458,6 +458,15 @@ static bool util_input_rate_publish(const rr_audio_graph_snapshot_t *graph,
    return true;
 }
 
+/* A reused local SDR is often 16 kHz, but FM-DX delivers native HQ.
+ * Retain the user's 16k processor binding for the next receiver without
+ * generating a 48->16 converter in the currently executing path. */
+static bool util_sdr_hq_deferred(const char *source,unsigned source_rate,
+                                 unsigned destination_rate) {
+   return source && g_str_has_prefix(source,"local.sdr.") &&
+      (source_rate==44100 || source_rate==48000) &&
+      destination_rate==16000;
+}
 /* Build a converter without touching the executing input or its FIR history. */
 static rr_ag_rate_transition_t *util_input_src_prepare(utility_t *u, unsigned source_rate) {
    rr_ag_rate_transition_t *next = NULL;
@@ -503,8 +512,10 @@ static bool util_input_src_stage(utility_t *u, unsigned input, unsigned source_r
       return true;
    }
    g_mutex_unlock(&u->input_src_lock);
-   rr_ag_rate_transition_t *next = util_input_src_prepare(u, source_rate);
-   if (source_rate && source_rate != u->info.rate_hz && !next) return false;
+   const char *source=input ? u->info.source_b : u->info.source_a;
+   const bool deferred=util_sdr_hq_deferred(source,source_rate,u->info.rate_hz);
+   rr_ag_rate_transition_t *next=deferred ? NULL : util_input_src_prepare(u,source_rate);
+   if (source_rate && source_rate != u->info.rate_hz && !next && !deferred) return false;
    util_rate_publish_t ctx = {.block = u, .input = input};
    g_mutex_lock(&u->input_src_lock);
    bool committed = true;
@@ -573,8 +584,9 @@ rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
          entry->block = u;
          entry->input = input;
          entry->rate = source_rate;
-         entry->prepared = util_input_src_prepare(u, source_rate);
-         if (source_rate && source_rate != u->info.rate_hz && !entry->prepared)
+         const bool deferred=util_sdr_hq_deferred(wanted,source_rate,u->info.rate_hz);
+         entry->prepared=deferred ? NULL : util_input_src_prepare(u,source_rate);
+         if (source_rate && source_rate != u->info.rate_hz && !entry->prepared && !deferred)
             goto failed;
          if (entry->prepared) {
             const rr_audio_graph_snapshot_t *graph =
