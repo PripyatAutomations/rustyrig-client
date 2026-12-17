@@ -991,8 +991,8 @@ static gboolean admin_users_context_menu(GtkWidget *widget, GdkEventButton *even
    static const struct {
       const char *title, *action;
    } entries[] = {{"Create User", "create"},        {"Edit User", "edit"},    {"Lock User", "lock"},
-                  {"Unlock User", "unlock"},         {"Remove User", "remove"}, {"Reset Password…", "resetpw"},
-                  {"Edit Privileges…", "privileges"}};
+                  {"Unlock User", "unlock"},         {"Remove User", "remove"}, {"Reset Password", "resetpw"},
+                  {"Edit Privileges", "privileges"}};
    GtkWidget *menu = gtk_menu_new();
 
    for (guint i = 0; i < G_N_ELEMENTS(entries); i++) {
