@@ -7,6 +7,7 @@
 #include <time.h>
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/receiver.catalog-wire.h>
 #include <rrclient/connman.h>
 #include <rrclient/ui.h>
 #include <rrclient/receiver.directory.h>
@@ -28,7 +29,7 @@ typedef struct {
    char token[65], digest[65];
 } Catalog;
 static Catalog catalogs[]={{.id="fmdx"},{.id="ubersdr"},{.id="sdrlist"},{.id="receiverbook"},{.id="sdrx"},{.id="cqdx"},{.id="rbkiwi"}};
-static rr_event_token_t token;
+static rr_event_token_t token, binary_token;
 
 typedef struct {
    GPtrArray *chunks;
@@ -107,7 +108,7 @@ static bool catalog_send_request(Catalog *c,rrconn_t *conn,const char *cmd,guint
    dict_add(d,"directory.cmd",cmd);
    dict_add(d,"directory.provider",c->id);
    dict_add(d,"directory.request",c->token);
-   if (!strcmp(cmd,"list")) dict_add_uint(d,"directory.page",page);
+   if (!strcmp(cmd,"list")) { dict_add_uint(d,"directory.page",page); dict_add(d,"directory.encoding","binframe"); }
    bool sent=ws_send_dict(NULL,conn,d,WEBSOCKET_OP_TEXT);
    Log(sent ? LOG_INFO : LOG_WARN,"receiver.catalog","Directory request: provider=%s command=%s page=%u result=%s",c->id,cmd,page,sent?"sent":"send failed");
    dict_free(d);
@@ -267,6 +268,55 @@ static void received(const char *event,const char *data,rrconn_t *conn,void *unu
 done:
    dict_free(d);
 }
+static void binary_chunk(const char *event, const void *data, size_t length,
+                         rrconn_t *conn, void *unused) {
+   (void)event; (void)unused;
+   struct rr_binframe frame;
+   rr_catalog_wire_chunk_t chunk;
+   if (!data || rr_binframe_parse(data, length, &frame) ||
+       !rr_catalog_wire_unpack(&frame, &chunk)) return;
+   Catalog *c = NULL;
+   for (guint i = 0; i < G_N_ELEMENTS(catalogs); ++i)
+      if (!strcmp(catalogs[i].id, chunk.provider)) { c = &catalogs[i]; break; }
+   if (!c || c->connection != conn || c->awaiting_status ||
+       strcmp(c->token, chunk.request) ||
+       (c->total && (c->total != chunk.total || c->generation != chunk.generation)) ||
+       (c->digest[0] && strcmp(c->digest, chunk.digest))) return;
+   if (!c->chunks) {
+      c->chunks = g_ptr_array_new_with_free_func(free_chunk);
+      g_ptr_array_set_size(c->chunks, chunk.total);
+      c->total = chunk.total;
+      c->generation = chunk.generation;
+      g_strlcpy(c->digest, chunk.digest, sizeof(c->digest));
+   }
+   if (g_ptr_array_index(c->chunks, chunk.sequence) ||
+       (size_t)c->received * CHUNK + chunk.length > MAX_BYTES) return;
+   g_ptr_array_index(c->chunks, chunk.sequence) = g_bytes_new(chunk.data, chunk.length);
+   ++c->received;
+   c->retries = 0;
+   if (c->timer) rrclient_core_source_cancel(&c->timer);
+   c->timer = 0;
+   if (c->received == c->total) {
+      VerifyJob *job = g_new0(VerifyJob, 1);
+      job->chunks = c->chunks;
+      c->chunks = NULL;
+      job->total = c->total;
+      job->generation = c->generation;
+      job->fetched = c->fetched;
+      g_strlcpy(job->digest, c->digest, sizeof(job->digest));
+      g_strlcpy(job->provider, c->id, sizeof(job->provider));
+      job->context = g_main_context_ref(rrclient_core_context());
+      reset(c);
+      GThread *worker = g_thread_try_new("rr-catalog-verify", verify, job, NULL);
+      if (worker) g_thread_unref(worker);
+      else verify(job);
+   } else if (c->received % 8 == 0) {
+      c->page = c->received / 8;
+      if (catalog_send_request(c, conn, "list", c->page)) arm(c);
+   } else {
+      arm(c);
+   }
+}
 static void disconnected(const char *event,const char *data,rrconn_t *conn,void *unused) {
    (void)event;(void)data;(void)unused;
    for (guint i=0;i<G_N_ELEMENTS(catalogs);++i)
@@ -275,9 +325,11 @@ static void disconnected(const char *event,const char *data,rrconn_t *conn,void 
 void rrclient_public_catalog_init(void) {
    if (token) return;
    token=event_on_token("ws.msg.receiver-directory",received,NULL);
+   binary_token=event_on_binary_token(RR_CATALOG_FRAME_EVENT,binary_chunk,NULL);
    event_on("disconnected",disconnected,NULL);
 }
 void rrclient_public_catalog_shutdown(void) {
    for (guint i=0;i<G_N_ELEMENTS(catalogs);++i) reset(&catalogs[i]);
    if (token) {event_off_token(token);token=0;}
+   if (binary_token) {event_off_token(binary_token);binary_token=0;}
 }
