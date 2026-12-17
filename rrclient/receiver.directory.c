@@ -622,10 +622,11 @@ static GPtrArray *parse_kiwi(const char *data, size_t length) {
          api_type == VAL_INT || api_type == VAL_UINT || api_type == VAL_LONG || api_type == VAL_ULONG || api_type == VAL_LLONG || api_type == VAL_ULLONG;
       r->ext_api = numeric_api ? CLAMP(entry_integer(json, prefix, "ext_api", -1), -1, INT_MAX) : -1;
       if (!strcmp(r->driver, "spyserver") && !strcmp(provider, "spyserver") &&
-          r->ext_api < 0) {
-         /* A validated public SpyServer directory advertises an endpoint,
-          * not authorization to retune shared hardware. Permit receive
-          * connection attempts; the native server enforces permissions. */
+          spyserver_url_valid(r->url)) {
+         /* Older normalized SpyServer snapshots used ext_api=0 solely to
+          * mean "metadata only." Their native TCP URLs are public connection
+          * candidates, unlike an explicit Kiwi/OpenWebRX browser-only opt-out.
+          * Apply this only to verified SpyServer-provider catalog imports. */
          r->ext_api = 1;
       }
       r->offline = entry_flag(json, prefix, "offline");
