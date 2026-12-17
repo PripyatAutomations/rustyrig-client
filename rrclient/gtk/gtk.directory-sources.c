@@ -191,7 +191,7 @@ void rr_gtk_directory_sources_edit(GtkWindow *parent) {
    gtk_container_add(GTK_CONTAINER(scroll), ui.tree);
    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 3);
    GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-   const char *labels[] = {"Add…", "Edit…", "Open Website", "Remove", "Move Up", "Move Down"};
+   const char *labels[] = {"Add", "Edit", "Open Website", "Remove", "Move Up", "Move Down"};
    const char *names[] = {"add", "edit", "open", "remove", "up", "down"};
    for (unsigned i = 0; i < G_N_ELEMENTS(labels); i++) {
       GtkWidget *button = gtk_button_new_with_label(labels[i]);
