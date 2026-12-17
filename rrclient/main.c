@@ -2558,64 +2558,57 @@ static bool rrclient_tui_action(const char *id, void *input, void *data) {
    }
    return false;
 }
-/* Ctrl+C is an explicit confirmation in TUI mode, not a hard exit.
- * Keep the prompt in the existing window system so input remains under
- * termkey/GLib ownership and signal handlers never touch terminal state. */
-#define RR_TUI_EXIT_CONFIRM "Exit RustyRig?"
-static char tui_exit_return_window[128];
+/* Ctrl+C opens the same modal form infrastructure used by other TUI
+ * dialogs. No direct terminal writes or additional fake window/tab. */
+static rrui_form_t *tui_exit_form;
 void shutdown_app(int signum);
-
-static void rrclient_tui_exit_cancel(void) {
-   tui_window_t *dialog=tui_window_find(RR_TUI_EXIT_CONFIRM);
-   if (dialog) {
-      if (!tui_exit_return_window[0] ||
-          !tui_window_focus(tui_exit_return_window))
-         tui_window_focus("status");
-      tui_window_destroy(dialog);
+static void rrclient_tui_exit_close(void) {
+   rrui_form_t *f = tui_exit_form;
+   tui_exit_form = NULL;
+   if (f) {
+      rrui_tui_close(f);
+      rrui_form_free(f);
    }
-   tui_exit_return_window[0]=0;
    tui_redraw_request();
 }
-
-static void rrclient_tui_exit_draw(tui_window_t *win,int rows,int cols,void *unused) {
-   (void)win;(void)unused;
-   printf("\033[2;1H Exit RustyRig?\033[K");
-   printf("\033[4;1H Press Y to exit, N or Escape to return.\033[K");
-   printf("\033[%d;1H Ctrl+C exit confirmation  |  Y: Exit  N/Esc: Cancel\033[K",
-      rows>0?rows:1);
-   (void)cols;
-}
-
-static bool rrclient_tui_exit_key(tui_window_t *win,unsigned key,
-                                  unsigned mods,void *unused) {
-   (void)win;(void)unused;
-   if (mods & (TERMKEY_KEYMOD_ALT | TERMKEY_KEYMOD_CTRL)) return true;
-   if (key=='y' || key=='Y') {
-      Log(LOG_INFO,"tui","Exit confirmed by user");
+static void rrclient_tui_exit_action(rrui_form_t *f, const char *id,
+                                     const char *action, void *unused) {
+   (void)id; (void)unused;
+   if (f != tui_exit_form) return;
+   if (!strcmp(action, "cancel") || !strcmp(action, "dialog.close")) {
+      rrclient_tui_exit_close();
+   } else if (!strcmp(action, "exit")) {
+      rrclient_tui_exit_close();
+      Log(LOG_INFO, "tui", "Exit confirmed by user");
       shutdown_app(0);
-      return true;
    }
-   if (key=='n' || key=='N' || key==TERMKEY_SYM_ESCAPE || key==27 ||
-       key==TERMKEY_SYM_ENTER || key==10) {
-      rrclient_tui_exit_cancel();
-   }
-   return true;
 }
-
 static void rrclient_tui_exit_ask(tui_window_t *win) {
-   if (tui_window_find(RR_TUI_EXIT_CONFIRM)) return;
-   g_strlcpy(tui_exit_return_window,win?win->title:"status",
-             sizeof(tui_exit_return_window));
-   tui_window_t *dialog=tui_window_create(RR_TUI_EXIT_CONFIRM);
-   if (!dialog) {
-      Log(LOG_WARN,"tui","Cannot open exit confirmation; ignoring Ctrl+C");
+   (void)win;
+   if (tui_exit_form || rrui_tui_modal_active()) return;
+   const rrclient_ui_required_t required[] = {
+      {"message", RRUI_LABEL, false}, {"cancel", RRUI_BUTTON, false},
+      {"exit", RRUI_BUTTON, false}
+   };
+   tui_exit_form = rrclient_ui_layout_load("exit-confirm.rrs", RRUI_DIALOG,
+      required, G_N_ELEMENTS(required), rrclient_tui_exit_action);
+   if (!tui_exit_form) {
+      Log(LOG_WARN, "tui", "Cannot load exit confirmation; ignoring Ctrl+C");
       return;
    }
-   dialog->view_draw=rrclient_tui_exit_draw;
-   dialog->view_key=rrclient_tui_exit_key;
-   dialog->view_full_height=true;
-   tui_window_focus(RR_TUI_EXIT_CONFIRM);
-   tui_redraw_request();
+   /* Make Enter cancel by default; Exit requires deliberate selection. */
+   for (size_t i = 0; i < rrui_form_count(tui_exit_form); i++) {
+      rrui_field_t field = {0};
+      if (rrui_form_field(tui_exit_form, i, &field) &&
+          !strcmp(field.widget->id, "cancel")) {
+         rrui_form_set_focus(tui_exit_form, i);
+         break;
+      }
+   }
+   if (!rrui_tui_open(tui_exit_form)) {
+      Log(LOG_WARN, "tui", "Cannot open exit confirmation modal");
+      rrclient_tui_exit_close();
+   }
 }
 static bool rrclient_tui_dispatch(tui_window_t *win,const char *key,unsigned mods,void *unused) {
    (void)unused;
