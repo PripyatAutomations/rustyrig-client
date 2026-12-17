@@ -294,8 +294,8 @@ GtkWidget *rrclient_watched_calls_panel(void) {
    gtk_box_pack_start(GTK_BOX(panel), scroll, TRUE, TRUE, 0);
    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    gtk_box_pack_start(GTK_BOX(panel), toolbar, FALSE, FALSE, 0);
-   GtkWidget *add = gtk_button_new_with_label("Add…");
-   GtkWidget *edit = gtk_button_new_with_label("Edit…");
+   GtkWidget *add = gtk_button_new_with_label("Add");
+   GtkWidget *edit = gtk_button_new_with_label("Edit");
    GtkWidget *remove = gtk_button_new_with_label("Remove");
    gtk_box_pack_start(GTK_BOX(toolbar), add, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(toolbar), edit, FALSE, FALSE, 0);
