@@ -2,6 +2,7 @@
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
+#include "gtk.compound-editor.h"
 // SPDX-License-Identifier: GPL-2.0-only
 #include <librustyui/patchbay.h>
 #include <librustyui/patchbay.history.h>
@@ -5891,6 +5892,30 @@ static void audio_tone_menu(GdkEventButton *event, guint index) {
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
 }
+/* Server compound edits are staged in the owner-scoped revisioned
+ * audio_document. Save from this workbench does NOT activate graph edges;
+ * only the existing authenticated Apply/Save operation does that. */
+static gboolean audio_compound_catalog_commit(const char *serialized,void *user) {
+   (void)user;
+   if(!audio_loaded || !audio_editable || !audio_document) return FALSE;
+   char error[256]={0};
+   if(!rr_audio_route_document_compounds_put(audio_document,serialized,error,sizeof(error))) {
+      audio_status_set(*error?error:"Compound definitions rejected by routing model");
+      return FALSE;
+   }
+   audio_dirty=TRUE;
+   audio_status_set("Compound definitions staged; use APPLY to save the server graph revision.");
+   audio_history_capture();
+   if(audio_canvas) gtk_widget_queue_draw(audio_canvas);
+   return TRUE;
+}
+static void audio_compound_library_action(GtkMenuItem *item,gpointer user) {
+   (void)item;(void)user;
+   if(!audio_loaded || !audio_document) return;
+   rr_gtk_compound_library_open(audio_canvas,
+      rr_audio_route_document_compounds(audio_document),
+      audio_editable,audio_compound_catalog_commit,NULL);
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
@@ -5915,6 +5940,8 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
+   rr_gtk_graph_menu_item(routing,"Compound Library / Schematics…",
+      G_CALLBACK(audio_compound_library_action),NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
    rr_gtk_block_menu_sort(menu);
    return menu;
