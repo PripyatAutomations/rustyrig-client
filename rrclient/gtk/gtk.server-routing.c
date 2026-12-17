@@ -2497,6 +2497,8 @@ static void server_audio_view_clear(server_audio_view_t *view) {
       return;
    }
    for (guint i = 0; i < view->count; i++) {
+      if (view->nodes && view->nodes[i].compound_symbol)
+         g_free((gpointer)view->nodes[i].face_controls);
       g_free(view->ids[i]);
       g_free(view->details[i]);
       g_free(view->titles[i]);
@@ -3230,9 +3232,37 @@ static void server_audio_view_build(server_audio_view_t *v) {
          shape.peer_page_id = t->page[1 - end];
          shape.x = t->x[end];
          shape.y = t->y[end];
-         shape.count = MIN(t->circuits, RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS) + 1u;
+         shape.compound=t->compound_page!=0u;
+         shape.outside=shape.compound && end==0u;
+         shape.compound_page_id=t->compound_page;
+         shape.compound_shape=t->compound_shape;
+         if (shape.compound) {
+            for (guint pi=0;pi<audio_document->page_count;pi++)
+               if (audio_document->pages[pi].id==t->compound_page) {
+                  g_strlcpy(shape.compound_title,
+                     audio_document->pages[pi].title,sizeof(shape.compound_title));
+                  break;
+               }
+            if (shape.outside) {
+               shape.face_control_count=MIN(t->face_control_count,
+                                         RR_AUDIO_ROUTE_COMPOUND_MAX_CONTROLS);
+               for (guint ci=0;ci<shape.face_control_count;ci++) {
+                  const rr_audio_route_face_control_t *saved=&t->face_controls[ci];
+                  rrs_patch_compound_face_control_t *face=&shape.face_controls[ci];
+                  g_strlcpy(face->id,saved->id,sizeof(face->id));
+                  g_strlcpy(face->label,saved->label,sizeof(face->label));
+                  face->kind=(rrs_patch_compound_control_kind_t)saved->kind;
+                  face->x=saved->x;face->y=saved->y;
+               }
+            }
+         }
+         /* A exposes only wired ports; the expandable SPARE stays on B. */
+         shape.count=MIN(t->circuits,RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS)+
+            (shape.outside?0u:1u);
          shape.width = RRUI_TRUNK_BLOCK_WIDTH;
          shape.height = RRUI_TRUNK_HEADER_HEIGHT + shape.count * RRUI_TRUNK_ROW_HEIGHT + RRUI_TRUNK_FOOTER_HEIGHT;
+         for (guint ci=0;ci<shape.face_control_count;ci++)
+            shape.height=MAX(shape.height,shape.face_controls[ci].y+48.);
          for (guint k = 0; k < shape.count; k++) {
             rrui_trunk_pin_t *p = &shape.pins[k];
             g_snprintf(p->id, sizeof(p->id), "P%u", k + 1);
@@ -3272,11 +3302,21 @@ static void server_audio_view_build(server_audio_view_t *v) {
             }
          }
          v->ids[n] = g_strdup_printf("%s.%c", t->id, end ? 'B' : 'A');
-         v->details[n] = g_strdup_printf("Paired trunk to Page %u", t->page[1 - end]);
-         rr_gtk_graph_trunk_node(&shape, &v->nodes[n], &v->ports[n * 32u], 32u);
-         v->titles[n] = g_strdup(shape.label);
-         v->nodes[n].detail = v->titles[n];
-         v->nodes[n].subtitle = v->details[n];
+         v->details[n] = g_strdup_printf(shape.compound ?
+            (shape.outside?"Open schematic (Page %u)":"Compound interface (Page %u)") :
+            "Paired trunk to Page %u",t->page[1-end]);
+         rr_gtk_graph_trunk_node(&shape,&v->nodes[n],&v->ports[n*32u],32u);
+         v->titles[n]=g_strdup(shape.compound ?
+            (shape.compound_title[0]?shape.compound_title:"Compound") : shape.label);
+         /* The renderer borrows names/controls. Own them for the entire view,
+          * not only until this stack-local shape goes out of scope. */
+         if (shape.compound) v->nodes[n].title=v->titles[n];
+         v->nodes[n].detail=v->titles[n];
+         v->nodes[n].subtitle=v->details[n];
+         if (shape.outside && shape.face_control_count) {
+            v->nodes[n].face_controls=g_memdup2(shape.face_controls,
+              shape.face_control_count*sizeof(shape.face_controls[0]));
+         }
          /* Port labels are borrowed by the renderer. The shape snapshot
           * is stack-local, so the view must own its own string storage. */
          for (guint k = 0; k < shape.count; k++) {
@@ -5945,6 +5985,85 @@ static void audio_compound_library_action(GtkMenuItem *item,gpointer user) {
       owner->initial_catalog,audio_editable,
       audio_compound_catalog_commit,owner,audio_compound_owner_free);
 }
+
+/* Convert this complete server-owned page in a single staged transaction.
+ * No new DSP endpoints are created. Existing providers keep their IDs and
+ * live rights; only page membership and paired trunk metadata change. */
+static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
+   (void)item;(void)user;
+   if (!audio_loaded || !audio_editable || !audio_document ||
+       *audio_pending_kind || !audio_pages_combo) return;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "Convert Current Page to Compound",parent,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *box=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *hint=gtk_label_new(
+      "Name the new internal schematic. Existing server blocks and cables "
+      "retain their identities; A appears here and B on the new page.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_box_pack_start(GTK_BOX(box),hint,FALSE,FALSE,7);
+   GtkWidget *entry=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(entry),79);
+   gtk_entry_set_activates_default(GTK_ENTRY(entry),TRUE);
+   gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,7);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
+   gtk_widget_show_all(dialog);
+   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gchar *name=accepted?g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))):NULL;
+   gtk_widget_destroy(dialog);
+   if (!name) return;
+   g_strstrip(name);
+   if (!*name || !audio_loaded || !audio_editable || !audio_document ||
+       *audio_pending_kind) {g_free(name);return;}
+   server_audio_view_t view;
+   server_audio_view_build(&view);
+   GPtrArray *ids=g_ptr_array_new();
+   for (guint i=0;i<view.count;i++) {
+      /* GPIO and unrelated local annotations are not part of the server
+       * revisioned PCM document. Only its original node IDs are moved. */
+      if (!view.ids[i] || view.nodes[i].hidden ||
+          !(i<audio_trunk_base() || audio_tone_index(i,NULL))) continue;
+      if (rr_audio_route_page_of(audio_document,view.ids[i])==audio_active_page)
+         g_ptr_array_add(ids,view.ids[i]);
+   }
+   rr_audio_route_document_t *draft=g_memdup2(audio_document,sizeof(*audio_document));
+   char reason[256]={0};
+   unsigned child=0,pair=0;
+   gboolean ok=draft && rr_audio_route_compound_page(
+      draft,audio_active_page,name,(const char *const *)ids->pdata,ids->len,
+      120.,100.,&child,&pair,reason,sizeof(reason));
+   if (ok && audio_loaded && audio_editable && audio_document &&
+       !*audio_pending_kind) {
+      audio_history_capture();
+      *audio_document=*draft;
+      audio_dirty=TRUE;
+      audio_history_capture();
+      memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+      audio_page_fill(audio_active_page);
+      audio_size_canvas();
+      char *message=g_strdup_printf(
+         "Compound '%s' created with internal Page %u; APPLY to save.",
+         name,child);
+      audio_status_set(message);
+      g_free(message);
+   } else {
+      GtkWidget *warn=gtk_message_dialog_new(parent,
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Could not convert server page to a compound");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
+         "%s",*reason?reason:"Server document changed or graph limits were exceeded.");
+      gtk_dialog_run(GTK_DIALOG(warn));
+      gtk_widget_destroy(warn);
+   }
+   g_free(draft);
+   g_ptr_array_unref(ids);
+   server_audio_view_clear(&view);
+   g_free(name);
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
@@ -5969,6 +6088,8 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
+    rr_gtk_graph_menu_item(routing,"Convert Current Page to Compound…",
+       G_CALLBACK(audio_compound_convert_page),NULL);
    rr_gtk_graph_menu_item(routing,"Compound Library / Schematics…",
       G_CALLBACK(audio_compound_library_action),NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
@@ -7352,8 +7473,180 @@ static gboolean audio_trunk_disconnect(const server_audio_view_t *view, guint ed
    audio_size_canvas();
    return TRUE;
 }
+
+typedef struct {
+   GtkWidget *id,*label,*kind,*x,*y;
+} audio_compound_face_row_t;
+/* A mounted control is the ORIGINAL property provider, not a new value
+ * store. Its ID is resolved again when editing, so no duplicate authority. */
+static void audio_compound_properties(guint index) {
+   if (!audio_document || index>=audio_document->trunk_count ||
+       !audio_document->trunks[index].compound_page ||
+       !audio_loaded || !audio_editable || *audio_pending_kind) return;
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   const rr_audio_route_document_t *owner_doc=audio_document;
+   const gint64 base_revision=audio_revision;
+   const guint base_page=audio_document->trunks[index].compound_page;
+   gchar *baseline=rr_audio_route_document_format(audio_document);
+   if (!baseline) return;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "Compound Block Properties",parent,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog),780,520);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *shape_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+   GtkWidget *shapes=gtk_combo_box_text_new();
+   static const char *const names[]={
+      "Rectangle / IC","AND","NAND","OR","NOR","XOR",
+      "XNOR","NOT","Threshold","Utility","Capsule","Modem"
+   };
+   for (guint n=0;n<G_N_ELEMENTS(names);n++)
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(shapes),names[n]);
+   gtk_combo_box_set_active(GTK_COMBO_BOX(shapes),
+      MIN(audio_document->trunks[index].compound_shape,
+          G_N_ELEMENTS(names)-1u));
+   gtk_box_pack_start(GTK_BOX(shape_row),
+      gtk_label_new("Outside block shape"),FALSE,FALSE,5);
+   gtk_box_pack_start(GTK_BOX(shape_row),shapes,TRUE,TRUE,5);
+   gtk_box_pack_start(GTK_BOX(area),shape_row,FALSE,FALSE,6);
+   GtkWidget *hint=gtk_label_new(
+      "Mount existing property/control IDs on the A face. The original "
+      "provider handles edits; X/Y are relative to the compound block. "
+      "Clear an ID to unmount it.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_box_pack_start(GTK_BOX(area),hint,FALSE,FALSE,5);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,4);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid),10);
+   gtk_grid_set_row_spacing(GTK_GRID(grid),6);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),8);
+   gtk_container_add(GTK_CONTAINER(scroll),grid);
+   const char *columns[]={"#","Control ID","Label","Kind","X","Y"};
+   for (guint col=0;col<G_N_ELEMENTS(columns);col++)
+      gtk_grid_attach(GTK_GRID(grid),gtk_label_new(columns[col]),col,0,1,1);
+   audio_compound_face_row_t rows[RR_AUDIO_ROUTE_COMPOUND_MAX_CONTROLS]={0};
+   static const char *const kinds[]={"Knob","Slider","Toggle","Meter","LED","Text"};
+   const rr_audio_route_trunk_t *trunk=&audio_document->trunks[index];
+   for (guint i=0;i<G_N_ELEMENTS(rows);i++) {
+      audio_compound_face_row_t *row=&rows[i];
+      row->id=gtk_entry_new();row->label=gtk_entry_new();
+      gtk_entry_set_max_length(GTK_ENTRY(row->id),127);
+      gtk_entry_set_max_length(GTK_ENTRY(row->label),127);
+      gtk_widget_set_size_request(row->id,180,-1);
+      gtk_widget_set_size_request(row->label,110,-1);
+      row->kind=gtk_combo_box_text_new();
+      for (guint k=0;k<G_N_ELEMENTS(kinds);k++)
+         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(row->kind),kinds[k]);
+      row->x=gtk_spin_button_new_with_range(0.,100000.,1.);
+      row->y=gtk_spin_button_new_with_range(0.,100000.,1.);
+      const rr_audio_route_face_control_t *ctl=
+         i<trunk->face_control_count?&trunk->face_controls[i]:NULL;
+      if (ctl) {
+         gtk_entry_set_text(GTK_ENTRY(row->id),ctl->id);
+         gtk_entry_set_text(GTK_ENTRY(row->label),ctl->label);
+      }
+      gtk_combo_box_set_active(GTK_COMBO_BOX(row->kind),
+         ctl?(gint)MIN(ctl->kind,5u):0);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(row->x),ctl?ctl->x:70.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(row->y),
+         ctl?ctl->y:160.+i*48.);
+      char num[8];g_snprintf(num,sizeof(num),"%u",i+1);
+      gtk_grid_attach(GTK_GRID(grid),gtk_label_new(num),0,i+1,1,1);
+      gtk_grid_attach(GTK_GRID(grid),row->id,1,i+1,1,1);
+      gtk_grid_attach(GTK_GRID(grid),row->label,2,i+1,1,1);
+      gtk_grid_attach(GTK_GRID(grid),row->kind,3,i+1,1,1);
+      gtk_grid_attach(GTK_GRID(grid),row->x,4,i+1,1,1);
+      gtk_grid_attach(GTK_GRID(grid),row->y,5,i+1,1,1);
+   }
+   gtk_widget_show_all(dialog);
+   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   if (accepted) {
+      char *now=audio_document?rr_audio_route_document_format(audio_document):NULL;
+      const gboolean fresh=audio_loaded && audio_editable &&
+         !*audio_pending_kind && owner_doc==audio_document &&
+         audio_revision==base_revision && now && !strcmp(now,baseline) &&
+         index<audio_document->trunk_count &&
+         audio_document->trunks[index].compound_page==base_page;
+      g_free(now);
+      rr_audio_route_document_t *draft=fresh?
+         g_memdup2(audio_document,sizeof(*audio_document)):NULL;
+      gboolean ok=draft && rr_audio_route_compound_shape_set(
+         draft,index,(unsigned)gtk_combo_box_get_active(GTK_COMBO_BOX(shapes)));
+      char reason[256]="";
+      if (ok) {
+         draft->trunks[index].face_control_count=0;
+         memset(draft->trunks[index].face_controls,0,
+                sizeof(draft->trunks[index].face_controls));
+      }
+      for (guint i=0;ok && i<G_N_ELEMENTS(rows);i++) {
+         const char *raw=gtk_entry_get_text(GTK_ENTRY(rows[i].id));
+         gchar *id=g_strdup(raw);
+         g_strstrip(id);
+         if (*id) {
+            rr_audio_route_face_control_t ctl={0};
+            g_strlcpy(ctl.id,id,sizeof(ctl.id));
+            const char *label=gtk_entry_get_text(GTK_ENTRY(rows[i].label));
+            g_strlcpy(ctl.label,*label?label:id,sizeof(ctl.label));
+            ctl.kind=(unsigned)gtk_combo_box_get_active(GTK_COMBO_BOX(rows[i].kind));
+            ctl.x=gtk_spin_button_get_value(GTK_SPIN_BUTTON(rows[i].x));
+            ctl.y=gtk_spin_button_get_value(GTK_SPIN_BUTTON(rows[i].y));
+            /* A new reference must resolve to an existing provider.
+             * Previously saved orphan references may be edited/removed. */
+            gboolean old=FALSE;
+            for (guint k=0;k<trunk->face_control_count;k++)
+               if (!strcmp(trunk->face_controls[k].id,id)) {old=TRUE;break;}
+            rr_block_property_binding_t binding={0};
+            if (!old && !rr_block_property_resolve(id,&binding)) {
+               g_snprintf(reason,sizeof(reason),
+                  "No registered control/property provider for '%s'",id);
+               ok=FALSE;
+            } else {
+               ok=rr_audio_route_compound_control_put(draft,index,&ctl);
+            }
+         }
+         g_free(id);
+      }
+      if (ok) {
+         gchar *serialized=rr_audio_route_document_format(draft);
+         rr_audio_route_document_t *check=
+            serialized?g_new0(rr_audio_route_document_t,1):NULL;
+         ok=serialized && check && rr_audio_route_document_parse(
+            serialized,check,reason,sizeof(reason));
+         g_free(check);g_free(serialized);
+      }
+      if (ok) {
+         audio_history_capture();
+         *audio_document=*draft;
+         audio_dirty=TRUE;
+         audio_history_capture();
+         audio_size_canvas();
+         audio_status_set("Compound faceplate staged; APPLY to save.");
+      } else {
+         GtkWidget *warning=gtk_message_dialog_new(GTK_WINDOW(dialog),
+            GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+            "Compound properties were not staged");
+         gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
+            "%s",*reason?reason:"The graph changed, or a control reference is invalid.");
+         gtk_dialog_run(GTK_DIALOG(warning));
+         gtk_widget_destroy(warning);
+      }
+      g_free(draft);
+   }
+   gtk_widget_destroy(dialog);
+   g_free(baseline);
+}
 static void audio_trunk_properties(guint index) {
    if(!audio_document||index>=audio_document->trunk_count) return;
+   if(audio_document->trunks[index].compound_page) {
+      audio_compound_properties(index);
+      return;
+   }
    gchar *id=g_strdup_printf("trunk.%u",index);
    if(id) gtk_block_properties_dialog(id,audio_canvas);
    g_free(id);
@@ -7361,6 +7654,22 @@ static void audio_trunk_properties(guint index) {
 static void audio_trunk_properties_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    audio_trunk_properties(GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "trunk-index")));
+}
+
+static void audio_compound_open_page(guint index,guint side) {
+   if (!audio_document || index>=audio_document->trunk_count ||
+       !audio_document->trunks[index].compound_page || !audio_pages_combo) return;
+   const rr_audio_route_trunk_t *t=&audio_document->trunks[index];
+   const unsigned target=side?t->page[0]:t->compound_page;
+   gchar *key=g_strdup_printf("%u",target);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo),key);
+   g_free(key);
+}
+static void audio_compound_open_action(GtkMenuItem *item,gpointer ignored) {
+   (void)ignored;
+   audio_compound_open_page(
+      GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-index")),
+      GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-side")));
 }
 static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
@@ -7371,6 +7680,10 @@ static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
    guint side = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "trunk-side"));
    guint page = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "trunk-page"));
    if (i >= audio_document->trunk_count) {
+      return;
+   }
+   if (audio_document->trunks[i].compound_page) {
+      audio_status_set("Compound interfaces are page-owned; edit the internal schematic.");
       return;
    }
    gboolean ok = FALSE;
@@ -7415,11 +7728,22 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
       return;
    }
    GtkWidget *menu = gtk_menu_new();
-   GtkWidget *edit = gtk_menu_item_new_with_label("Properties");
+   const gboolean compound=audio_document->trunks[i].compound_page!=0;
+   GtkWidget *edit=gtk_menu_item_new_with_label(
+      compound?"Compound Properties…":"Properties");
    g_object_set_data(G_OBJECT(edit), "trunk-index", GUINT_TO_POINTER(i));
    g_signal_connect(edit, "activate", G_CALLBACK(audio_trunk_properties_action), NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),edit);
+   if (compound) {
+      GtkWidget *open=gtk_menu_item_new_with_label(
+         side?"Return to Parent Schematic":"Open Internal Schematic");
+      g_object_set_data(G_OBJECT(open),"trunk-index",GUINT_TO_POINTER(i));
+      g_object_set_data(G_OBJECT(open),"trunk-side",GUINT_TO_POINTER(side));
+      g_signal_connect(open,"activate",G_CALLBACK(audio_compound_open_action),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),open);
+   }
    GtkWidget *pages = gtk_menu_item_new_with_label("Send to Page");
+   gtk_widget_set_sensitive(pages,!compound);
    GtkWidget *submenu = gtk_menu_new();
    for (unsigned p = 0; p < audio_document->page_count; p++) {
       const rr_audio_route_page_t *page = &audio_document->pages[p];
@@ -7436,6 +7760,7 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(pages), submenu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), pages);
    GtkWidget *remove = gtk_menu_item_new_with_label("Delete trunk pair");
+   gtk_widget_set_sensitive(remove,!compound);
    g_object_set_data(G_OBJECT(remove), "trunk-index", GUINT_TO_POINTER(i));
    g_object_set_data(G_OBJECT(remove), "trunk-side", GUINT_TO_POINTER(side));
    g_signal_connect(remove, "activate", G_CALLBACK(audio_trunk_menu_action), NULL);
@@ -7717,7 +8042,28 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    if (audio_document && hit.node >= audio_trunk_base() &&
        hit.node < audio_trunk_base() + audio_document->trunk_count*2u) {
       if (!hit.on_port && event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
-         const guint index = (hit.node - audio_trunk_base()) / 2u;
+         const guint relative=hit.node-audio_trunk_base();
+         const guint index=relative/2u,side=relative%2u;
+         const rr_audio_route_trunk_t *t=&audio_document->trunks[index];
+         if (t->compound_page) {
+            /* Double-click a mounted control to edit its original provider,
+             * otherwise descend/ascend between A and B schematic pages. */
+            if (side==0) for (guint k=0;k<t->face_control_count;k++) {
+               const rr_audio_route_face_control_t *ctl=&t->face_controls[k];
+               if (fabs(x-(v.nodes[hit.node].x+ctl->x))<=23. &&
+                   fabs(y-(v.nodes[hit.node].y+ctl->y))<=27.) {
+                  gchar *id=g_strdup(ctl->id);
+                  server_audio_view_clear(&v);
+                  if(!gtk_block_properties_dialog(id,audio_canvas))
+                     audio_status_set("Mounted control provider is unavailable.");
+                  g_free(id);
+                  return TRUE;
+               }
+            }
+            server_audio_view_clear(&v);
+            audio_compound_open_page(index,side);
+            return TRUE;
+         }
          server_audio_view_clear(&v);
          audio_trunk_properties(index);
          return TRUE;
