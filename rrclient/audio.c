@@ -1525,7 +1525,7 @@ static char audio_local_sdr_route_for_rate(const char *id, unsigned rate) {
 }
 static char audio_local_sdr_route(const char *id) {
    rr_audio_engine_t *engine=audio_stream_engine(id);
-   return audio_local_sdr_route_for_rate(id,engine==hq_engine ? 48000 : 16000);
+   return audio_local_sdr_route_for_rate(id,engine && engine==hq_engine ? 48000 : 16000);
 }
 static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stream_format_t *format) {
    /* 16 kHz and lower sources share one narrowband mixer; wider sources feed the HQ bus directly, retaining their original bandwidth. */
@@ -6978,6 +6978,7 @@ static gboolean recording_graph_changed(const rr_audio_graph_snapshot_t *before,
    g_hash_table_destroy(b);
    return changed;
 }
+static void audio_graph_deferred_sdr_snapshot(rr_audio_graph_snapshot_t *graph);
 static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t count) {
    rr_audio_graph_t *graph = rr_audio_graph_new();
 
