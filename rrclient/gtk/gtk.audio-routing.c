@@ -7999,6 +7999,8 @@ static gboolean routing_block_removable(const char *id) {
    if (g_str_has_prefix(id, "meter.voltage.")) {
       return TRUE;
    }
+   if (g_str_has_prefix(id,"local.iq.split.") ||
+       g_str_has_prefix(id,"local.iq.combine.")) return TRUE;
    if (rr_client_is_speaker_mixer(id)) {
       return TRUE;
    }
@@ -8023,6 +8025,18 @@ static void routing_block_action(GtkMenuItem *item, gpointer unused) {
    }
 
    if (action == 4 && routing_block_removable(id)) {
+      if (g_str_has_prefix(id,"local.iq.split.") ||
+          g_str_has_prefix(id,"local.iq.combine.")) {
+         unsigned slot=0;char extra=0;
+         bool split=g_str_has_prefix(id,"local.iq.split.");
+         if (sscanf(id,split?"local.iq.split.%u%c":"local.iq.combine.%u%c",
+                    &slot,&extra)==1) {
+            rr_audio_iq_request_t req={.action='D',.slot=slot};
+            audio_request_iq_block(&req);
+            routing_queue();
+         }
+         return;
+      }
       if (g_str_has_prefix(id, "meter.voltage.")) {
          unsigned slot = 0;
          char tail = 0;
@@ -15902,6 +15916,28 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       }
    } else if (!strcmp(kind, "effect")) {
       routing_add_effect((GtkButton *)item, NULL);
+   } else if (!strcmp(kind,"iq-splitter") || !strcmp(kind,"iq-combiner")) {
+      const bool split=!strcmp(kind,"iq-splitter");
+      const char *suffix=split?"split":"combine";
+      for (unsigned slot=1;slot<=RRCLIENT_IQ_BLOCK_MAX;slot++) {
+         char id[64];g_snprintf(id,sizeof(id),"local.iq.%s.%u",suffix,slot);
+         char other[64];g_snprintf(other,sizeof(other),"local.iq.%s.%u",
+                                    split?"combine":"split",slot);
+         bool used=false;
+         for (guint n=0;graph_snapshot && n<graph_snapshot->node_count;n++)
+            if (!strcmp(graph_snapshot->nodes[n].id,id) ||
+                !strcmp(graph_snapshot->nodes[n].id,other)) {
+               used=true;break;
+            }
+         if (used) continue;
+         rr_audio_iq_request_t req={.action='A',
+                                    .kind=split?'S':'C',.slot=slot};
+         if (audio_request_iq_block(&req)) {
+            routing_block_assign_page(id,rr_logic_canvas_get_page());
+            routing_queue();
+         }
+         break;
+      }
    } else if (!strcmp(kind, "oscillator")) {
       routing_add_oscillator((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "numeric")) {
@@ -16109,6 +16145,8 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *processors = effects;
    routing_add_subitem(processors, "Noise Gate", "utility:G");
    routing_add_subitem(processors, "Squelch + CNG", "utility:S");
+   routing_add_subitem(dsp, "I/Q Splitter", "iq-splitter");
+   routing_add_subitem(dsp, "I/Q Combiner", "iq-combiner");
    routing_add_subitem(dsp, "Speech Detector", "utility:V");
    routing_add_subitem(dsp, "Tone Detector", "utility:Y");
    routing_add_subitem(dsp, "Low-pass Filter", "utility:l");
