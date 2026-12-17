@@ -4668,7 +4668,7 @@ gboolean gtk_receiver_directory_sdr_result(const char *table, const char *action
  * station information in a GTK-owned floating panel, not the public SDR
  * directory or PCM block. The station may change without reconnecting. */
 typedef struct {
-   GtkWidget *window, *values[10];
+   GtkWidget *window, *values[11];
    gboolean dismissed;
 } fmdx_rds_panel_t;
 static fmdx_rds_panel_t fmdx_rds_panels[26];
@@ -4677,7 +4677,8 @@ static const struct {const char *key,*label;} fmdx_rds_fields[]={
    {"rds.lps","Long PS"}, {"rds.rt0","RadioText A"},
    {"rds.rt1","RadioText B"}, {"rds.pty","Program type"},
    {"rds.tp","Traffic program"}, {"rds.ta","Traffic announcement"},
-   {"rds.ecc","Extended country"}, {"rds.stereo","Stereo"}
+   {"rds.ecc","Extended country"}, {"rds.stereo","Stereo"},
+   {"rds.lock","RDS lock"}
 };
 static gboolean fmdx_rds_hide(GtkWidget *widget,GdkEvent *event,gpointer user) {
    (void)event;
