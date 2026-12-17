@@ -1796,6 +1796,10 @@ static gint64 tui_local_last_row, tui_local_last_draw;
 static rr_event_token_t tui_local_rf_token;
 static guint tui_local_rf_timer;
 static gint64 tui_local_rf_retry_at;
+static uint64_t tui_local_view_center;
+static bool tui_local_drag_active, tui_local_drag_moved;
+static int tui_local_drag_x;
+static uint64_t tui_local_drag_center, tui_local_drag_span;
 static const uint64_t tui_local_steps[] = {100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1};
 static void tui_local_clear_rf(void) {
    tui_local_head = tui_local_history_count = 0;
@@ -1895,6 +1899,8 @@ static void tui_local_update_vfos(void) {
       tui_local_zoom_known = false;
       tui_local_zoom_requested = 0;
       tui_local_rf_retry_at = 0;
+      tui_local_view_center = 0;
+      tui_local_drag_active = tui_local_drag_moved = false;
       tui_local_freq_edit = false;
    }
 }
@@ -2144,7 +2150,7 @@ static void tui_local_sdr_draw(tui_window_t *win, int rows, int cols, void *unus
       }
       bx += n + 1;
    }
-   rrui_canvas_text(c, 0, height - 1, width, tui_local_message[0] ? tui_local_message : "Click RF: tune | Wheel/Ctrl+/-: zoom RF | Tab: controls | Esc: back",
+   rrui_canvas_text(c, 0, height - 1, width, tui_local_message[0] ? tui_local_message : "Click RF: tune | Drag RF: pan | Wheel/Ctrl+/-: zoom | Esc: back",
                     0xc2d1da);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
@@ -2165,7 +2171,7 @@ static void tui_local_change_zoom(int delta, int col) {
    const rr_bridge_spectrum_row *row = &tui_local_history[(tui_local_head + 255) % 256];
    uint64_t span = row->high_hz - row->low_hz;
    uint64_t next = zoom > tui_local_zoom ? MAX(UINT64_C(1), span >> (zoom - tui_local_zoom)) : span << (tui_local_zoom - zoom);
-   uint64_t center = state.frequency_hz;
+   uint64_t center = tui_local_view_center ? tui_local_view_center : state.frequency_hz;
    if (col > 0 && tui_local_plot_cols > 0) {
       /* Keep the RF frequency under the pointer stationary as the span
        * changes. The bridge clamps the resulting window at band edges. */
@@ -2175,6 +2181,7 @@ static void tui_local_change_zoom(int delta, int col) {
       center = (uint64_t)MAX(1.0, desired);
    }
    if (rrclient_local_bridge_request_waterfall_vfo(tui_local_vfo, true, zoom, center)) {
+      tui_local_view_center = center;
       tui_local_zoom = zoom;
       tui_local_zoom_span = next;
       tui_local_zoom_requested = g_get_monotonic_time();
@@ -2292,9 +2299,34 @@ static bool tui_local_sdr_mouse(tui_window_t *win, int row, int col, int button,
    (void)win;
    (void)mods;
    (void)unused;
-   if (action != TERMKEY_MOUSE_PRESS) {
-      return false;
+   /* A press might become a pan: defer click-tuning until mouse release. */
+   if (tui_local_drag_active && button == 1 &&
+       (action == TERMKEY_MOUSE_DRAG || action == TERMKEY_MOUSE_RELEASE)) {
+      int x = CLAMP(col - 1, 0, MAX(0, tui_local_plot_cols - 1));
+      if (x != tui_local_drag_x) tui_local_drag_moved = true;
+      if (action == TERMKEY_MOUSE_RELEASE) {
+         tui_local_drag_active = false;
+         if (tui_local_drag_moved && tui_local_plot_cols > 1) {
+            /* Dragging to the right reveals lower frequencies. Never CAT-tune. */
+            double offset = ((double)(tui_local_drag_x - x) * tui_local_drag_span) / tui_local_plot_cols;
+            double desired = (double)tui_local_drag_center + offset;
+            uint64_t center = (uint64_t)CLAMP(desired, 1.0, 60000000.0);
+            if (rrclient_local_bridge_request_waterfall_vfo(tui_local_vfo, true, tui_local_zoom, center)) {
+               tui_local_view_center = center;
+               tui_local_zoom_span = tui_local_drag_span;
+               tui_local_zoom_requested = g_get_monotonic_time();
+               tui_local_clear_rf();
+            }
+         } else if (!tui_local_drag_moved && tui_local_drag_span) {
+            uint64_t low = tui_local_drag_center > tui_local_drag_span / 2 ?
+               tui_local_drag_center - tui_local_drag_span / 2 : 0;
+            uint64_t hz = low + (uint64_t)((double)(x + 0.5) * tui_local_drag_span / tui_local_plot_cols);
+            rrclient_local_bridge_set_frequency(tui_local_vfo, hz);
+         }
+      }
+      return true;
    }
+   if (action != TERMKEY_MOUSE_PRESS) return false;
    if (row >= 3 && row < 4 + tui_local_plot_rows) {
       if (button == 1 && row == tui_local_plot_rows + 3 && tui_local_plot_cols >= 12) {
          int offset = col - (tui_local_plot_cols - 10 + 1);
@@ -2311,11 +2343,14 @@ static bool tui_local_sdr_mouse(tui_window_t *win, int row, int col, int button,
          tui_local_change_zoom(button == 4 ? 1 : -1, col);
          return true;
       }
-      if (button == 1 && tui_local_history_count && g_get_monotonic_time() - tui_local_last_row < 5000000) {
+      if (button == 1 && row >= 3 && row < tui_local_plot_rows + 3 &&
+          tui_local_history_count && g_get_monotonic_time() - tui_local_last_row < 5000000) {
          const rr_bridge_spectrum_row *latest = &tui_local_history[(tui_local_head + 255) % 256];
-         int x = CLAMP(col - 1, 0, tui_local_plot_cols - 1);
-         uint64_t hz = latest->low_hz + (latest->high_hz - latest->low_hz) * (2 * x + 1) / (2 * tui_local_plot_cols);
-         rrclient_local_bridge_set_frequency(tui_local_vfo, hz);
+         tui_local_drag_span = latest->high_hz - latest->low_hz;
+         tui_local_drag_center = latest->low_hz + tui_local_drag_span / 2;
+         tui_local_drag_x = CLAMP(col - 1, 0, tui_local_plot_cols - 1);
+         tui_local_drag_moved = false;
+         tui_local_drag_active = true;
          return true;
       }
    }
@@ -2383,7 +2418,7 @@ static gboolean tui_local_rf_tick(gpointer unused) {
       bool fresh = tui_local_history_count && now - tui_local_last_row < G_GINT64_CONSTANT(5000000);
       if (!fresh && (!tui_local_rf_retry_at || now >= tui_local_rf_retry_at)) {
          unsigned zoom = tui_local_zoom_known ? CLAMP(tui_local_zoom, state.min_zoom, state.max_zoom) : state.min_zoom;
-         rrclient_local_bridge_request_waterfall_vfo(tui_local_vfo, true, zoom, 0);
+         rrclient_local_bridge_request_waterfall_vfo(tui_local_vfo, true, zoom, tui_local_view_center);
          tui_local_rf_retry_at = now + G_GINT64_CONSTANT(10000000);
       }
    }
@@ -2408,6 +2443,8 @@ void rrclient_tui_local_sdr_open(void) {
    tui_local_zoom_known = false;
    tui_local_zoom_requested = 0;
    tui_local_rf_retry_at = 0;
+   tui_local_view_center = 0;
+   tui_local_drag_active = tui_local_drag_moved = false;
    window->view_draw = tui_local_sdr_draw;
    window->view_key = tui_local_sdr_key;
    window->view_mouse = tui_local_sdr_mouse;
