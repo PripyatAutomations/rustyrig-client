@@ -16135,17 +16135,35 @@ static void routing_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
 /* Compound definitions are saved separately from the local graph layout.
  * The workbench edits only a draft; it never rewires a live DSP endpoint.
  * Client graph instance execution is integrated through the core planner. */
-static gboolean routing_compound_catalog_commit(const char *serialized,void *unused) {
-   (void)unused;
-   if(!serialized) return FALSE;
+typedef struct {
+   gchar *original;
+} routing_compound_owner_t;
+static void routing_compound_owner_free(gpointer context) {
+   routing_compound_owner_t *owner=context;
+   if(!owner) return;
+   g_free(owner->original);
+   g_free(owner);
+}
+static gboolean routing_compound_catalog_commit(const char *serialized,void *context) {
+   routing_compound_owner_t *owner=context;
+   if(!serialized || !owner) return FALSE;
+   /* Never silently replace a newer catalog saved from another window. */
+   char *current=rrclient_database_setting_get("audio.graph.compounds.v1");
+   gboolean fresh=!g_strcmp0(current?current:"",owner->original);
+   g_free(current);
+   if(!fresh) return FALSE;
    rrclient_database_setting_set("audio.graph.compounds.v1",serialized);
+   g_free(owner->original);
+   owner->original=g_strdup(serialized);
    return TRUE;
 }
 static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   routing_compound_owner_t *owner=g_new0(routing_compound_owner_t,1);
+   owner->original=g_strdup(saved?saved:"");
    rr_gtk_compound_library_open(graph_canvas,saved,TRUE,
-      routing_compound_catalog_commit,NULL,NULL);
+      routing_compound_catalog_commit,owner,routing_compound_owner_free);
    g_free(saved);
 }
 static GtkWidget *routing_add_menu_items(void) {
