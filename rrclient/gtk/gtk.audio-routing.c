@@ -12576,6 +12576,113 @@ static gboolean routing_compound_properties(const char *id) {
    }
    return TRUE;
 }
+/* Face hit-testing operates on stable control UUIDs. Its actions go
+ * through the exact GtkRange/toggle used by the original provider; it
+ * never synthesizes a separate control stream or changes permissions. */
+typedef struct {
+   char id[40];
+   guint32 page;
+   gboolean moving, momentary;
+   double grab_x,grab_y,start_y,start_value;
+} routing_compound_face_gesture_t;
+static routing_compound_face_gesture_t compound_face_gesture;
+static gboolean routing_compound_face_hit(double x,double y,
+   rrui_trunk_block_t *face,rrs_patch_compound_face_control_t *chosen) {
+   routing_trunks_ensure();
+   for(size_t i=rrs_patch_node_count(routing_trunk_graph);i>0;i--) {
+      const rrs_patch_node_t *node=rrs_patch_node_at(routing_trunk_graph,i-1);
+      if(!node || node->page_id!=rr_logic_canvas_get_page()) continue;
+      rrui_trunk_block_t shape;
+      if(!rrui_trunk_block(routing_trunk_graph,node->id,&shape) ||
+          !shape.compound || !shape.outside) continue;
+      for(size_t j=0;j<shape.face_control_count;j++) {
+         const rrs_patch_compound_face_control_t *control=&shape.face_controls[j];
+         double cx=shape.x+control->x,cy=shape.y+control->y;
+         if(fabs(x-cx)>27. || y<cy-20. || y>cy+28.) continue;
+         if(face) *face=shape;
+         if(chosen) *chosen=*control;
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+static void routing_compound_face_finish(void) {
+   if(!compound_face_gesture.id[0]) return;
+   routing_compact_control_t *control=compact_control_find(compound_face_gesture.id);
+   if(compound_face_gesture.momentary && control && GTK_IS_RANGE(control->value))
+      gtk_range_set_value(GTK_RANGE(control->value),0.);
+   if(compound_face_gesture.moving) routing_trunks_save();
+   memset(&compound_face_gesture,0,sizeof(compound_face_gesture));
+}
+static gboolean routing_compound_face_press(double x,double y,GdkEventButton *event) {
+   if(!event || event->button!=GDK_BUTTON_PRIMARY) return FALSE;
+   rrui_trunk_block_t face;
+   rrs_patch_compound_face_control_t item;
+   if(!routing_compound_face_hit(x,y,&face,&item)) return FALSE;
+   routing_compact_control_t *control=compact_control_find(item.id);
+   if(event->type==GDK_2BUTTON_PRESS) {
+      routing_compound_face_finish();
+      if(control && control->panel) rr_floating_panel_present(control->panel);
+      return TRUE;
+   }
+   routing_compound_face_finish();
+   if(event->state & GDK_SHIFT_MASK) {
+      g_strlcpy(compound_face_gesture.id,item.id,sizeof(compound_face_gesture.id));
+      compound_face_gesture.page=face.compound_page_id;
+      compound_face_gesture.moving=TRUE;
+      compound_face_gesture.grab_x=x-face.x-item.x;
+      compound_face_gesture.grab_y=y-face.y-item.y;
+      return TRUE;
+   }
+   if(!control || !GTK_IS_RANGE(control->value)) return TRUE;
+   g_strlcpy(compound_face_gesture.id,item.id,sizeof(compound_face_gesture.id));
+   compound_face_gesture.start_y=y;
+   compound_face_gesture.start_value=gtk_range_get_value(GTK_RANGE(control->value));
+   if(item.kind==RRS_PATCH_FACE_TOGGLE) {
+      const gboolean pressed=compound_face_gesture.start_value < .5;
+      gtk_range_set_value(GTK_RANGE(control->value),pressed?1.:0.);
+      compound_face_gesture.momentary=control->momentary && pressed;
+   }
+   return TRUE;
+}
+static gboolean routing_compound_face_motion(double x,double y) {
+   if(!compound_face_gesture.id[0]) return FALSE;
+   routing_compact_control_t *control=compact_control_find(compound_face_gesture.id);
+   if(compound_face_gesture.moving) {
+      const rrs_patch_page_t *page=rrs_patch_page_find(routing_trunk_graph,
+                                      compound_face_gesture.page);
+      if(!page) {routing_compound_face_finish();return TRUE;}
+      const rrs_patch_node_t *trunk=rrs_patch_node_find(routing_trunk_graph,
+                                                    page->compound_trunk_a);
+      if(!trunk) {routing_compound_face_finish();return TRUE;}
+      for(unsigned i=0;i<page->compound_control_count;i++) {
+         const rrs_patch_compound_face_control_t *saved=&page->compound_controls[i];
+         if(strcmp(saved->id,compound_face_gesture.id)) continue;
+         rrs_patch_compound_face_control_t moved=*saved;
+         moved.x=CLAMP(x-trunk->x-compound_face_gesture.grab_x,20.,196.);
+         moved.y=CLAMP(y-trunk->y-compound_face_gesture.grab_y,90.,650.);
+         (void)rrs_patch_page_compound_control_put(routing_trunk_graph,
+                           page->id,&moved);
+         if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+         break;
+      }
+      return TRUE;
+   }
+   if(control && GTK_IS_RANGE(control->value) && !compound_face_gesture.momentary &&
+      strcmp(control->kind,"toggle") && strcmp(control->kind,"switch")) {
+      double range=control->maximum-control->minimum;
+      if(range>0.) {
+         double value=CLAMP(compound_face_gesture.start_value+
+                   (compound_face_gesture.start_y-y)*(range/150.),
+                   control->minimum,control->maximum);
+         if(control->step>0.)
+            value=control->minimum+round((value-control->minimum)/control->step)*control->step;
+         gtk_range_set_value(GTK_RANGE(control->value),
+                   CLAMP(value,control->minimum,control->maximum));
+      }
+   }
+   return TRUE;
+}
 static routing_compact_control_t *switch_find(const char *id) {
    routing_compact_control_t *control=compact_control_find(id);
    return control && !strcmp(control->kind,"toggle") ? control : NULL;
