@@ -687,10 +687,10 @@ static gboolean picker_menu(GtkWidget *tree, GdkEventButton *event, gpointer dat
    GtkWidget *menu = gtk_menu_new();
    GtkWidget *connect = gtk_menu_item_new_with_label("Connect / Disconnect");
    GtkWidget *edit = gtk_menu_item_new_with_label("Edit");
-   GtkWidget *move = gtk_menu_item_new_with_label("Move to...");
+   GtkWidget *move = gtk_menu_item_new_with_label("Move to");
    GtkWidget *remove = gtk_menu_item_new_with_label("Delete");
-   GtkWidget *priority = gtk_menu_item_new_with_label("Set Priority…");
-   GtkWidget *remove_group = gtk_menu_item_new_with_label("Delete Group…");
+   GtkWidget *priority = gtk_menu_item_new_with_label("Set Priority");
+   GtkWidget *remove_group = gtk_menu_item_new_with_label("Delete Group");
    GtkTreeModel *selected_model = NULL;
    GtkTreeIter selected_iter;
    gboolean is_group = gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(tree)), &selected_model, &selected_iter) &&
@@ -1066,7 +1066,7 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Network"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(box), name_combo, FALSE, FALSE, 0);
    GtkWidget *search = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find server…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find server");
    gtk_box_pack_start(GTK_BOX(box), search, FALSE, FALSE, 0);
    GtkListStore *store = gtk_list_store_new(2, G_TYPE_BOOLEAN, G_TYPE_STRING);
    rank = 0;
