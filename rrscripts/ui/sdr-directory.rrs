@@ -4,6 +4,7 @@ widget rr_ui_layout_3 = ui.widget.create(dict {kind="entry";id="search";parent="
 widget rr_ui_layout_4 = ui.widget.create(dict {kind="row";id="filters";parent="directory";layout="flow";});
 widget rr_ui_layout_5 = ui.widget.create(dict {kind="button";id="sources";parent="filters";label="Directories...";action="sources";});
 widget rr_ui_layout_6 = ui.widget.create(dict {kind="checkbox";id="available";parent="filters";label="Show unavailable";action="filter";});
+widget rr_ui_layout_web = ui.widget.create(dict {kind="checkbox";id="web_only";parent="filters";label="Show web-only";action="filter";});
 widget rr_ui_layout_7 = ui.widget.create(dict {kind="checkbox";id="connected";parent="filters";label="Connected";action="filter";});
 widget rr_ui_layout_8 = ui.widget.create(dict {kind="checkbox";id="favorites";parent="filters";label="Favorites";action="filter";});
 widget rr_ui_layout_9 = ui.widget.create(dict {kind="checkbox";id="proxy";parent="filters";label="Proxy bridge";action="filter";});
