@@ -16223,69 +16223,124 @@ static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
 /* Convert an existing, populated page without copying its contents.
  * A is the parent-facing IC, B remains on the original child page with the
  * live SPARE. Ordinary trunk coupling and graph delivery stay unchanged. */
+/* Convert the whole current schematic into a compound with ONE prompt:
+ * create a named child page, move the existing page contents to it, and
+ * leave only the parent-facing A symbol here. The B side is the child's
+ * live editable interface. All topology edits are staged before commit. */
 static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    routing_trunks_ensure();
    if(!routing_trunk_graph) return;
-   uint32_t child=rr_logic_canvas_get_page();
-   const rrs_patch_page_t *current=rrs_patch_page_find(routing_trunk_graph,child);
-   if(!current || child==1) return;
-   if(current->compound_parent_page) {
-      /* Return to a plain page, preserving any existing A/B wiring.
-       * Only the IC presentation and ownership metadata change. */
-      if(rrs_patch_page_set_compound(routing_trunk_graph,child,0,NULL)) {
-         routing_trunks_save();
-         graph_canvas_update_size();
-      }
-      return;
-   }
+   const uint32_t parent=rr_logic_canvas_get_page();
    GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Convert Page to Compound",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Create Compound Block",
       owner,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert",GTK_RESPONSE_ACCEPT,NULL);
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Create",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *box=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    gtk_container_set_border_width(GTK_CONTAINER(box),12);
-   GtkWidget *info=gtk_label_new("Choose the page containing the outer IC symbol.\n"
-      "The current page, its blocks, and existing connections stay in place.");
-   gtk_label_set_line_wrap(GTK_LABEL(info),TRUE);
-   GtkWidget *parent=gtk_combo_box_text_new();
-   for(size_t i=0;i<rrs_patch_page_count(routing_trunk_graph);i++) {
-      const rrs_patch_page_t *p=rrs_patch_page_at(routing_trunk_graph,i);
-      if(!p || p->id==child) continue;
-      char key[20],label[120];
-      g_snprintf(key,sizeof(key),"%u",p->id);
-      g_snprintf(label,sizeof(label),"%s",*p->title?p->title:key);
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(parent),key,label);
-   }
-   gtk_combo_box_set_active(GTK_COMBO_BOX(parent),0);
-   gtk_box_pack_start(GTK_BOX(box),info,FALSE,FALSE,5);
-   gtk_box_pack_start(GTK_BOX(box),parent,FALSE,FALSE,5);
+   GtkWidget *caption=gtk_label_new(
+      "Compound name (also used for the new internal schematic page):");
+   GtkWidget *entry=gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(entry),RR_PAGES_NAME_MAX-1);
+   gtk_entry_set_activates_default(GTK_ENTRY(entry),TRUE);
+   gtk_box_pack_start(GTK_BOX(box),caption,FALSE,FALSE,4);
+   gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,4);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
    gtk_widget_show_all(dialog);
-   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
-   const gchar *selected=accepted?gtk_combo_box_get_active_id(GTK_COMBO_BOX(parent)):NULL;
-   uint32_t wanted=selected?(uint32_t)g_ascii_strtoull(selected,NULL,10):0;
+   const gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gchar *name=accepted?g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))):NULL;
    gtk_widget_destroy(dialog);
-   if(!wanted) return;
-   char outer[RRS_PATCH_NAME_MAX];
-   const double offset=rrs_patch_node_count(routing_trunk_graph)*9.;
-   gboolean ok=rrui_trunk_compound_page(routing_trunk_graph,child,wanted,
-                               130.+offset,110.+offset,
-                               38.,110.+offset,outer);
+   if(!name) return;
+   g_strstrip(name);
+   if(!*name) {g_free(name);return;}
+
+   /* The logic model is the authority for page IDs. Save a complete
+    * snapshot, stage a matching trunk-page in a copy, then commit once. */
+   gchar *logic_before=rr_logic_export();
+   uint32_t child=0;
+   gboolean ok=logic_before && rr_logic_page_add(name,"",&child);
+   rrs_patch_graph_t *candidate=ok?rrs_patch_graph_copy(routing_trunk_graph):NULL;
+   if(!candidate) ok=FALSE;
+   while(ok && !rrs_patch_page_find(candidate,child)) {
+      if(rrs_patch_page_count(candidate)==RRS_PATCH_MAX_PAGES ||
+         !rrs_patch_page_add(candidate,"","",NULL)) ok=FALSE;
+   }
+   GPtrArray *trunks=g_ptr_array_new();
    if(ok) {
-      routing_trunks_save();
-      (void)routing_compound_open_page(wanted);
-      graph_canvas_update_size();
-   } else {
+      /* The existing B glue (when nesting inside another compound)
+       * stays on this page; all other graph nodes move into the child. */
+      const rrs_patch_page_t *outer=rrs_patch_page_find(candidate,parent);
+      const char *keep_b=outer && outer->compound_parent_page ?
+          rrs_patch_trunk_peer(candidate,outer->compound_trunk_a) : NULL;
+      for(size_t i=0;i<rrs_patch_node_count(candidate);i++) {
+         const rrs_patch_node_t *node=rrs_patch_node_at(candidate,i);
+         if(node && node->page_id==parent &&
+            (!keep_b || strcmp(keep_b,node->id)))
+            g_ptr_array_add(trunks,(gpointer)node->id);
+      }
+      char ic[RRS_PATCH_NAME_MAX],reason[256]={0};
+      const double step=rrs_patch_node_count(candidate)*6.;
+      ok=rrui_trunk_compound_into_page(candidate,parent,child,
+            (const char *const *)trunks->pdata,trunks->len,
+            120.+step,100.+step,ic,reason,sizeof(reason));
+      if(!ok && *reason) Log(LOG_WARN,"gtk.routing","%s",reason);
+   }
+   g_ptr_array_unref(trunks);
+
+   GPtrArray *logic_nodes=g_ptr_array_new();
+   if(ok) for(unsigned i=0;i<rr_logic_block_count;i++) {
+      if(rr_logic_page_of(rr_logic_blocks[i].id)==parent)
+         g_ptr_array_add(logic_nodes,(gpointer)rr_logic_blocks[i].id);
+   }
+   if(ok && logic_nodes->len)
+      ok=rr_logic_page_move_many((const char *const *)logic_nodes->pdata,
+                                   logic_nodes->len,child);
+   g_ptr_array_unref(logic_nodes);
+   if(ok) ok=rrs_patch_graph_restore(routing_trunk_graph,candidate);
+   rrs_patch_graph_free(candidate);
+   if(!ok) {
+      if(logic_before) (void)rr_logic_import(logic_before);
       GtkWidget *warn=gtk_message_dialog_new(owner,GTK_DIALOG_MODAL,
-         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
-         "Cannot convert page into a compound");
+          GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+          "Could not create compound without breaking its connections");
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
-         "The proposed hierarchy is invalid or the trunk graph is full. "
-         "Nothing was changed.");
+          "The page and routing edits were rolled back. Check graph capacity "
+          "and any cross-page interfaces, then try again.");
       gtk_dialog_run(GTK_DIALOG(warn));
       gtk_widget_destroy(warn);
+      g_free(logic_before);g_free(name);
+      return;
    }
+   routing_logic_history_capture();
+   /* Other block providers still own their runtime instances. Move ONLY
+    * their saved page membership, never their DSP endpoints or PTT grants. */
+   for(guint i=0;graph_snapshot && i<graph_snapshot->node_count;i++) {
+      const char *id=graph_snapshot->nodes[i].id;
+      if(routing_block_page(id)==parent && !rr_logic_find(id))
+         routing_block_assign_page(id,child);
+   }
+   for(guint i=0;i<routing_serial_count;i++)
+      if(routing_block_page(routing_serial_nodes[i].id)==parent)
+         routing_block_assign_page(routing_serial_nodes[i].id,child);
+   if(routing_block_page("local.ui.onair")==parent)
+      routing_block_assign_page("local.ui.onair",child);
+   if(routing_block_page("local.ui.ptt")==parent)
+      routing_block_assign_page("local.ui.ptt",child);
+   for(guint i=0;routing_compact_controls && i<routing_compact_controls->len;i++) {
+      routing_compact_control_t *control=g_ptr_array_index(routing_compact_controls,i);
+      if(control->page!=parent) continue;
+      control->page=child;
+      routing_compact_save(control);
+   }
+   routing_trunks_save();
+   routing_logic_history_capture();
+   routing_logic_page_fill(parent);
+   routing_compact_page_update();
+   routing_graph_clear_selection();
+   graph_canvas_update_size();
+   Log(LOG_INFO,"gtk.routing","Created compound '%s' on internal page %u",name,child);
+   g_free(logic_before);g_free(name);
 }
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
@@ -16337,13 +16392,6 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *resamplers = routing_add_category(menu, "Resamplers");
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
    GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to Compound…");
-   if(rr_logic_canvas_get_page()==1) gtk_widget_set_sensitive(page_compound,FALSE);
-   else {
-      routing_trunks_ensure();
-      const rrs_patch_page_t *p=rrs_patch_page_find(routing_trunk_graph,rr_logic_canvas_get_page());
-      if(p && p->compound_parent_page)
-         gtk_menu_item_set_label(GTK_MENU_ITEM(page_compound),"Restore Ordinary Page");
-   }
    g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
    GtkWidget *compound=gtk_menu_item_new_with_label("Compound Library / Schematics…");
