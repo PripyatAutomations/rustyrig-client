@@ -23,6 +23,7 @@ typedef struct {
    gboolean modified,writable;
    rr_gtk_compound_commit_fn commit;
    void *user;
+   GDestroyNotify user_destroy;
    rr_gtk_graph_node_t *nodes;
    rr_gtk_graph_port_t *ports;
    rr_gtk_graph_edge_t *edges;
@@ -509,13 +510,15 @@ static void rr_gtk_compound_destroy(GtkWidget *window,gpointer user) {
    rr_compound_graph_free(w->draft);
    rr_compound_catalog_free(w->catalog);
    g_ptr_array_free(w->parents,TRUE);
+   if(w->user_destroy) w->user_destroy(w->user);
    g_free(w);
 }
 /* Single widget/workbench entry point for local Routing and SrvRouting.
  * Supplying the SERVER document's catalog is safe only if the server's
  * existing revisioned APPLY path remains the sole activation authority. */
 static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialized,
-    gboolean writable,rr_gtk_compound_commit_fn commit,void *user) {
+    gboolean writable,rr_gtk_compound_commit_fn commit,void *user,
+    GDestroyNotify user_destroy) {
    rr_gtk_compound_workbench_t *w=g_new0(rr_gtk_compound_workbench_t,1);
    char error[256]={0};
    w->catalog=serialized && *serialized?
@@ -527,11 +530,13 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
          "Saved compound definitions are invalid: %s",*error?error:"unknown error");
       gtk_dialog_run(GTK_DIALOG(dlg));
       gtk_widget_destroy(dlg);
+      if(user_destroy) user_destroy(user);
       g_free(w);
       return;
    }
    w->parents=g_ptr_array_new_with_free_func(g_free);
    w->writable=writable;w->commit=commit;w->user=user;
+   w->user_destroy=user_destroy;
    w->window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
    gtk_window_set_title(GTK_WINDOW(w->window),"Compound Schematics");
    gtk_window_set_default_size(GTK_WINDOW(w->window),1180,750);
