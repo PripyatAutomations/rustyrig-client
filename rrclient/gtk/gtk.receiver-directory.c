@@ -212,7 +212,7 @@ static GtkWidget *connect_button, *favorite_button, *cluster_tune_button;
 static GtkWidget *download_status, *download_spinner;
 static GtkTreeStore *directory_store;
 static GtkTreeModelFilter *directory_filter;
-static rr_event_token_t directory_token, show_token, connection_token, failure_token, restriction_token, local_vfo_token;
+static rr_event_token_t directory_token, show_token, connection_token, failure_token, restriction_token, local_vfo_token, rds_token;
 static char *receiver_failure;
 extern bool rr_module_token_add(rr_event_token_t token);
 /* GTK owns these copies. They can never be invalidated by a core refresh. */
@@ -4664,6 +4664,69 @@ gboolean gtk_receiver_directory_sdr_result(const char *table, const char *action
    }
    return TRUE;
 }
+/* FM-DX provides decoded RDS over its control WebSocket. Keep each VFO's
+ * station information in a GTK-owned floating panel, not the public SDR
+ * directory or PCM block. The station may change without reconnecting. */
+typedef struct {
+   GtkWidget *window, *values[10];
+   gboolean dismissed;
+} fmdx_rds_panel_t;
+static fmdx_rds_panel_t fmdx_rds_panels[26];
+static const struct {const char *key,*label;} fmdx_rds_fields[]={
+   {"rds.pi","PI code"}, {"rds.ps","Program Service"},
+   {"rds.lps","Long PS"}, {"rds.rt0","RadioText A"},
+   {"rds.rt1","RadioText B"}, {"rds.pty","Program type"},
+   {"rds.tp","Traffic program"}, {"rds.ta","Traffic announcement"},
+   {"rds.ecc","Extended country"}, {"rds.stereo","Stereo"}
+};
+static gboolean fmdx_rds_hide(GtkWidget *widget,GdkEvent *event,gpointer user) {
+   (void)event;
+   fmdx_rds_panel_t *panel=user;
+   panel->dismissed=TRUE;
+   gtk_widget_hide(widget);
+   return TRUE; /* Preserve the current station labels for an explicit show. */
+}
+static void fmdx_rds_update(const char *event,const char *data,rrconn_t *connection,void *unused) {
+   (void)event;(void)connection;(void)unused;
+   if(!data || data[0]<'A' || data[0]>'Z' || data[1]!='|') return;
+   const char *key=data+2,*split=strchr(key,'|');
+   if(!split || split==key) return;
+   const unsigned index=(unsigned)(data[0]-'A');
+   size_t field=G_N_ELEMENTS(fmdx_rds_fields);
+   for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_fields);i++)
+      if(strlen(fmdx_rds_fields[i].key)==(size_t)(split-key) &&
+         !strncmp(key,fmdx_rds_fields[i].key,(size_t)(split-key))) {
+         field=i;break;
+      }
+   if(field==G_N_ELEMENTS(fmdx_rds_fields)) return;
+   fmdx_rds_panel_t *panel=&fmdx_rds_panels[index];
+   if(!panel->window) {
+      gchar *heading=g_strdup_printf("FM-DX RDS — local.sdr.%c",data[0]);
+      panel->window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
+      gtk_window_set_title(GTK_WINDOW(panel->window),heading);
+      gtk_window_set_default_size(GTK_WINDOW(panel->window),420,280);
+      g_free(heading);
+      GtkWidget *grid=gtk_grid_new();
+      gtk_grid_set_row_spacing(GTK_GRID(grid),7);
+      gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+      gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+      gtk_container_add(GTK_CONTAINER(panel->window),grid);
+      for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_fields);i++) {
+         GtkWidget *label=gtk_label_new(fmdx_rds_fields[i].label);
+         gtk_label_set_xalign(GTK_LABEL(label),0.);
+         gtk_grid_attach(GTK_GRID(grid),label,0,(gint)i,1,1);
+         panel->values[i]=gtk_label_new("—");
+         gtk_label_set_xalign(GTK_LABEL(panel->values[i]),0.);
+         gtk_label_set_line_wrap(GTK_LABEL(panel->values[i]),TRUE);
+         gtk_label_set_selectable(GTK_LABEL(panel->values[i]),TRUE);
+         gtk_widget_set_hexpand(panel->values[i],TRUE);
+         gtk_grid_attach(GTK_GRID(grid),panel->values[i],1,(gint)i,1,1);
+      }
+      g_signal_connect(panel->window,"delete-event",G_CALLBACK(fmdx_rds_hide),panel);
+      gtk_widget_show_all(panel->window);
+   }
+   gtk_label_set_text(GTK_LABEL(panel->values[field]),split[1] && strcmp(split+1,"-") ? split+1 : "—");
+}
 void gtk_receiver_directory_init(void) {
    rr_event_token_t snapshot_event = event_on_message_domain_token("client.ui.receiver.snapshot", snapshot_received, NULL, "gtk");
 
@@ -4673,6 +4736,7 @@ void gtk_receiver_directory_init(void) {
 
    connection_token = event_on_domain_token("client.receiver-directory.connection", connection_status, NULL, "gtk");
    local_vfo_token = event_on_domain_token("client.local-bridge.vfo", local_vfo_changed, NULL, "gtk");
+   rds_token = event_on_domain_token("client.local-bridge.rds", fmdx_rds_update, NULL, "gtk");
    /* Reconcile local bridge disconnects on their lifecycle update as well. */
    directory_token = event_on_domain_token("client.receiver-directory.changed", directory_changed, NULL, "gtk");
    /* A newly applied Explorer catalog only rebuilds our cached projection.
@@ -4700,6 +4764,13 @@ void gtk_receiver_directory_init(void) {
 }
 
 void gtk_receiver_directory_shutdown(void) {
+   if(rds_token) event_off_token(rds_token);
+   rds_token=0;
+   for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_panels);i++) {
+      if(fmdx_rds_panels[i].window)
+         gtk_widget_destroy(fmdx_rds_panels[i].window);
+      memset(&fmdx_rds_panels[i],0,sizeof(fmdx_rds_panels[i]));
+   }
    directory_failover_cancel();
    if (unreachable_expiry_source) {
       g_source_remove(unreachable_expiry_source);
