@@ -4336,7 +4336,7 @@ static gboolean directory_finish_show(gpointer unused) {
    g_object_set_data(G_OBJECT(download_status), "download-label", download_label);
    gtk_box_pack_start(GTK_BOX(box), download_status, FALSE, FALSE, 4);
    search_entry = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search_entry), "Filter name, location, host, grid, contact or hardware…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search_entry), "Filter name, location, host, grid, contact or hardware");
    gtk_box_pack_start(GTK_BOX(box), search_entry, FALSE, FALSE, 0);
    GtkWidget *filters = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
    gtk_box_pack_start(GTK_BOX(box), filters, FALSE, FALSE, 0);
