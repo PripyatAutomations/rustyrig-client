@@ -7905,6 +7905,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       g_free(iq_inventory);
    }
    rr_audio_utility_publish(graph);
+   audio_iq_publish_blocks(graph);
+   audio_iq_publish_wires(graph);
    /* Saved receiver-to-speaker patches are rendered only when both
     * endpoints currently exist. Unplugging a device never destroys its
     * connection record; it will be restored by its stable PA identity. */
@@ -9545,6 +9547,7 @@ bool audio_init(void) {
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
    audio_mic_rate_binding_restore();
+   audio_iq_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
                                   audio_mic_rate_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICE_RATE_BIND,
@@ -9638,6 +9641,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RR_SCRIPT_AUDIO_ROUTE_EVENT, script_pcm_route_event, NULL, "core");
    rrscript_audio_foreach(script_pcm_restore, NULL);
    event_on_message_domain_token(RRCLIENT_AUDIO_OSC_REQUEST, audio_osc_request, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_IQ_REQUEST, audio_iq_request_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_OSC_CONTROL_REQUEST, audio_osc_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_EFFECT_REQUEST, audio_lv2_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
