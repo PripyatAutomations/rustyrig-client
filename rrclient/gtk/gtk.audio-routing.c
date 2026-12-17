@@ -549,8 +549,15 @@ static gboolean routing_trunk_hit(double x, double y, char id[64]) {
    return FALSE;
 }
 
+static gboolean routing_compound_open_page(uint32_t page);
 static gboolean routing_trunk_properties(const char *id) {
    routing_trunks_ensure();
+   rrui_trunk_block_t shape;
+   if(routing_trunk_graph && rrui_trunk_block(routing_trunk_graph,id,&shape) &&
+      shape.compound) {
+      return routing_compound_open_page(shape.outside ?
+                      shape.compound_page_id : shape.peer_page_id);
+   }
    const char *label = routing_trunk_graph ? rrs_patch_trunk_label(routing_trunk_graph, id) : NULL;
    if (!label) return FALSE;
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
@@ -1700,6 +1707,12 @@ static void routing_marks_switch_page(uint32_t page);
 static void routing_marks_ensure(void);
 static void routing_graph_clear_selection(void);
 static GtkWidget *routing_logic_pages_combo;
+static gboolean routing_compound_open_page(uint32_t page) {
+   if(!GTK_IS_COMBO_BOX_TEXT(routing_logic_pages_combo) || !page) return FALSE;
+   char id[24];
+   g_snprintf(id,sizeof(id),"%u",page);
+   return gtk_combo_box_set_active_id(GTK_COMBO_BOX(routing_logic_pages_combo),id);
+}
 static gboolean routing_logic_pages_filling;
 static void routing_logic_page_fill(uint32_t select_id) {
    if (!GTK_IS_COMBO_BOX_TEXT(routing_logic_pages_combo)) return;
@@ -16198,6 +16211,74 @@ static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
       routing_compound_catalog_commit,owner,routing_compound_owner_free);
    g_free(saved);
 }
+/* Convert an existing, populated page without copying its contents.
+ * A is the parent-facing IC, B remains on the original child page with the
+ * live SPARE. Ordinary trunk coupling and graph delivery stay unchanged. */
+static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   routing_trunks_ensure();
+   if(!routing_trunk_graph) return;
+   uint32_t child=rr_logic_canvas_get_page();
+   const rrs_patch_page_t *current=rrs_patch_page_find(routing_trunk_graph,child);
+   if(!current || child==1) return;
+   if(current->compound_parent_page) {
+      /* Return to a plain page, preserving any existing A/B wiring.
+       * Only the IC presentation and ownership metadata change. */
+      if(rrs_patch_page_set_compound(routing_trunk_graph,child,0,NULL)) {
+         routing_trunks_save();
+         graph_canvas_update_size();
+      }
+      return;
+   }
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Convert Page to Compound",
+      owner,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Convert",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *box=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(box),12);
+   GtkWidget *info=gtk_label_new("Choose the page containing the outer IC symbol.\n"
+      "The current page, its blocks, and existing connections stay in place.");
+   gtk_label_set_line_wrap(GTK_LABEL(info),TRUE);
+   GtkWidget *parent=gtk_combo_box_text_new();
+   for(size_t i=0;i<rrs_patch_page_count(routing_trunk_graph);i++) {
+      const rrs_patch_page_t *p=rrs_patch_page_at(routing_trunk_graph,i);
+      if(!p || p->id==child) continue;
+      char key[20],label[120];
+      g_snprintf(key,sizeof(key),"%u",p->id);
+      g_snprintf(label,sizeof(label),"%s",*p->title?p->title:key);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(parent),key,label);
+   }
+   gtk_combo_box_set_active(GTK_COMBO_BOX(parent),0);
+   gtk_box_pack_start(GTK_BOX(box),info,FALSE,FALSE,5);
+   gtk_box_pack_start(GTK_BOX(box),parent,FALSE,FALSE,5);
+   gtk_widget_show_all(dialog);
+   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gchar *id=accepted?gtk_combo_box_get_active_id(GTK_COMBO_BOX(parent)):NULL;
+   uint32_t wanted=id?(uint32_t)g_ascii_strtoull(id,NULL,10):0;
+   gtk_widget_destroy(dialog);
+   if(!wanted) {g_free(id);return;}
+   char outer[RRS_PATCH_NAME_MAX];
+   const double offset=rrs_patch_node_count(routing_trunk_graph)*9.;
+   gboolean ok=rrui_trunk_compound_page(routing_trunk_graph,child,wanted,
+                               130.+offset,110.+offset,
+                               38.,110.+offset,outer);
+   if(ok) {
+      routing_trunks_save();
+      (void)routing_compound_open_page(wanted);
+      graph_canvas_update_size();
+   } else {
+      GtkWidget *warn=gtk_message_dialog_new(owner,GTK_DIALOG_MODAL,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Cannot convert page into a compound");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
+         "The proposed hierarchy is invalid or the trunk graph is full. "
+         "Nothing was changed.");
+      gtk_dialog_run(GTK_DIALOG(warn));
+      gtk_widget_destroy(warn);
+   }
+   g_free(id);
+}
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    /* Frequently used routing choices should not require navigating
@@ -16247,6 +16328,16 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *mixers = routing_add_category(menu, "Mixers");
    GtkWidget *resamplers = routing_add_category(menu, "Resamplers");
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
+   GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to Compound…");
+   if(rr_logic_canvas_get_page()==1) gtk_widget_set_sensitive(page_compound,FALSE);
+   else {
+      routing_trunks_ensure();
+      const rrs_patch_page_t *p=rrs_patch_page_find(routing_trunk_graph,rr_logic_canvas_get_page());
+      if(p && p->compound_parent_page)
+         gtk_menu_item_set_label(GTK_MENU_ITEM(page_compound),"Restore Ordinary Page");
+   }
+   g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
    GtkWidget *compound=gtk_menu_item_new_with_label("Compound Library / Schematics…");
    g_signal_connect(compound,"activate",
                     G_CALLBACK(routing_compound_library_action),NULL);
