@@ -350,6 +350,17 @@ static void routing_trunks_sync_pages(void) {
          break;
       }
    }
+   /* The logic page remains the authority for its visible title. Changing
+    * that title updates the parent compound symbol without touching wiring. */
+   for (size_t i=0;i<rr_logic_page_count();i++) {
+      rr_page_info_t page;
+      if(!rr_logic_page_at(i,&page)) continue;
+      const rrs_patch_page_t *existing=rrs_patch_page_find(routing_trunk_graph,page.id);
+      if(existing && (strcmp(existing->title,page.name) ||
+                      strcmp(existing->description,page.description)))
+         (void)rrs_patch_page_update(routing_trunk_graph,page.id,
+                                      page.name,page.description);
+   }
 }
 static void routing_trunks_save(void) {
    if (!routing_trunk_graph) {
@@ -378,6 +389,14 @@ static void routing_trunks_save(void) {
       g_key_file_set_double(file, group, "by", b->y);
       g_key_file_set_integer(file, group, "apage", (int)a->page_id);
       g_key_file_set_integer(file, group, "bpage", (int)b->page_id);
+      for(size_t p=0;p<rrs_patch_page_count(routing_trunk_graph);p++) {
+         const rrs_patch_page_t *page=rrs_patch_page_at(routing_trunk_graph,p);
+         if(page && page->compound_parent_page &&
+            !strcmp(page->compound_trunk_a,a->id)) {
+            g_key_file_set_integer(file,group,"compound_page",(int)page->id);
+            break;
+         }
+      }
    }
    routing_trunk_wires_prune();
    for (guint i = 0; routing_trunk_wires && i < routing_trunk_wires->len; i++) {
@@ -489,6 +508,19 @@ static void routing_trunks_ensure(void) {
          g_free(pin);
          g_free(terminal);
          g_free(term_pin);
+      }
+      /* Restore the optional compound annotation AFTER all A/B pairs and
+       * their real terminal cables. The annotation cannot modify topology. */
+      for(gsize i=0;i<count;i++) {
+         if(!g_str_has_prefix(groups[i],"trunk.") ||
+            !g_key_file_has_key(file,groups[i],"compound_page",NULL)) continue;
+         gint child=g_key_file_get_integer(file,groups[i],"compound_page",NULL);
+         gint parent=g_key_file_get_integer(file,groups[i],"apage",NULL);
+         gchar *a=g_key_file_get_string(file,groups[i],"a",NULL);
+         if(a && child>1 && parent>=1)
+            (void)rrs_patch_page_set_compound(routing_trunk_graph,
+                         (uint32_t)child,(uint32_t)parent,a);
+         g_free(a);
       }
       g_strfreev(groups);
    }
