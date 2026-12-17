@@ -16669,6 +16669,13 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    for(guint i=0;i<routing_serial_count;i++)
       if(routing_block_page(routing_serial_nodes[i].id)==parent)
          routing_block_assign_page(routing_serial_nodes[i].id,child);
+   /* LV2/script-driven effect faceplates may be separate from PCM workers;
+    * retain their existing identities and provider bindings. */
+   for(guint i=0;routing_effect_blocks && i<routing_effect_blocks->len;i++) {
+      const routing_effect_block_t *effect=g_ptr_array_index(routing_effect_blocks,i);
+      if(effect && routing_block_page(effect->id)==parent)
+         routing_block_assign_page(effect->id,child);
+   }
    if(routing_block_page("local.ui.onair")==parent)
       routing_block_assign_page("local.ui.onair",child);
    if(routing_block_page("local.ui.ptt")==parent)
