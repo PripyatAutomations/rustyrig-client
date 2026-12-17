@@ -8291,11 +8291,83 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          recording_last_graph = g_new(rr_audio_graph_snapshot_t, 1);
       }
       *recording_last_graph = *snapshot;
+      audio_graph_deferred_sdr_snapshot(snapshot);
       rr_event_message_t event = {.name = RRCLIENT_AUDIO_GRAPH_RESULT, .payload = snapshot, .length = sizeof(*snapshot)};
       event_emit_message(&event);
    }
    g_free(snapshot);
    rr_audio_graph_free(graph);
+}
+
+/* A live HQ receiver reuses the same local.sdr.A-Z identity as its
+ * previously connected 16k source. Keep saved LQ wires in the view, but
+ * they must not claim to execute while the SDR is delivering HQ samples.
+ * This presentation step runs AFTER the executable graph is finalized,
+ * so no dormant edge can accidentally become a DSP connection. */
+static void audio_graph_deferred_sdr_snapshot(rr_audio_graph_snapshot_t *graph) {
+   if(!graph) return;
+   guint lq=G_MAXUINT;
+   for(guint i=0;i<graph->node_count;i++)
+      if(!strcmp(graph->nodes[i].id,"local.mix.rx.lq")) { lq=i;break; }
+   for(guint i=0;i<graph->node_count;i++) {
+      const rr_ag_view_node_t *source=&graph->nodes[i];
+      if(!audio_local_sdr_source_id(source->id) ||
+         (source->rate_hz<=16000 && source->downstream_rate_hz<=16000))
+         continue;
+      /* A saved 16 kHz direct listening edge is displayed as inactive;
+       * its actual HQ replacement already connects to local.mix.rx.hq. */
+      char *key=g_strdup_printf(LOCAL_SDR_ROUTE_PREFIX "%s.route",source->id);
+      char *saved=rrclient_database_setting_get(key);
+      g_free(key);
+      const char route=saved && strlen(saved)==1 && strchr("LRSM",saved[0])
+                       ? saved[0] : 'M';
+      g_free(saved);
+      const guint8 mask=route=='L' ? RR_AG_CHANNEL_LEFT :
+                        route=='R' ? RR_AG_CHANNEL_RIGHT :
+                        route=='S' ? RR_AG_CHANNEL_STEREO : 0;
+      if(lq!=G_MAXUINT && mask && graph->link_count<RR_AUDIO_GRAPH_MAX_LINKS) {
+         graph->links[graph->link_count++]=(rr_ag_view_link_t){
+            .src=i,.dst=lq,.kind=RR_AG_NORMAL,
+            .channels=mask,.src_channels=mask,.dst_channels=mask,
+            .inactive=TRUE
+         };
+      }
+      for(guint e=0;e<graph->link_count;e++) {
+         rr_ag_view_link_t *wire=&graph->links[e];
+         if(wire->src!=i || wire->dst>=graph->node_count ||
+            wire->kind!=RR_AG_NORMAL) continue;
+         const rr_ag_view_node_t *dst=&graph->nodes[wire->dst];
+         const guint32 target=dst->rate_hz ? dst->rate_hz : dst->downstream_rate_hz;
+         if(target==16000)
+            wire->inactive=TRUE;
+      }
+   }
+   /* A 16k-only processor fed exclusively by dormant links cannot emit
+    * live PCM. Mark its output legs inactive too. A mixed-input processor
+    * with at least one active input is intentionally left alone. */
+   for(unsigned pass=0;pass<graph->node_count;pass++) {
+      gboolean changed=FALSE;
+      for(guint i=0;i<graph->node_count;i++) {
+         rr_ag_view_node_t *node=&graph->nodes[i];
+         if(node->type!=RR_AG_PROCESSOR || node->rate_hz!=16000 ||
+            node->health==RR_AG_STOPPED) continue;
+         gboolean has_dormant=FALSE,has_live=FALSE;
+         for(guint e=0;e<graph->link_count;e++) {
+            const rr_ag_view_link_t *wire=&graph->links[e];
+            if(wire->dst!=i || wire->kind!=RR_AG_NORMAL) continue;
+            if(wire->inactive) has_dormant=TRUE; else has_live=TRUE;
+         }
+         if(!has_dormant || has_live) continue;
+         node->health=RR_AG_STOPPED;
+         for(guint e=0;e<graph->link_count;e++) {
+            rr_ag_view_link_t *wire=&graph->links[e];
+            if(wire->src==i && wire->kind==RR_AG_NORMAL) {
+               wire->inactive=TRUE;changed=TRUE;
+            }
+         }
+      }
+      if(!changed) break;
+   }
 }
 
 /* Count transitions only: no per-second log spam from the GUI watchdog. If the UI shows one source, this identifies which streams the core knew. */
