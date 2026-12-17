@@ -403,7 +403,7 @@ static void board_choose_file(gtk_soundboard_t *panel, unsigned pad) {
    gtk_window_set_default_size(GTK_WINDOW(dialog), 480, 360);
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *search = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Filter available sound files…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Filter available sound files");
    gtk_box_pack_start(GTK_BOX(box), search, FALSE, FALSE, 5);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -446,7 +446,7 @@ static void board_choose_file(gtk_soundboard_t *panel, unsigned pad) {
       gtk_list_box_select_row(GTK_LIST_BOX(list), GTK_LIST_BOX_ROW(selected));
    }
    g_free(existing);
-   GtkWidget *import = gtk_button_new_with_label("Add files from computer…");
+   GtkWidget *import = gtk_button_new_with_label("Add files from computer");
    g_signal_connect(import, "clicked", G_CALLBACK(board_library_import), dialog);
    gtk_box_pack_start(GTK_BOX(box), import, FALSE, FALSE, 5);
    gtk_widget_show_all(box);
@@ -738,7 +738,7 @@ GtkWidget *gtk_soundboard_widget_new(unsigned slot) {
                                    "Each click adds an overlapping voice; hold a pad to play it only while held.");
    gtk_label_set_xalign(GTK_LABEL(note), 0.);
    gtk_box_pack_start(GTK_BOX(options), note, FALSE, FALSE, 0);
-   GtkWidget *remove = gtk_button_new_with_label("Remove board…");
+   GtkWidget *remove = gtk_button_new_with_label("Remove board");
    gtk_box_pack_start(GTK_BOX(options), remove, FALSE, FALSE, 0);
    g_signal_connect(remove, "clicked", G_CALLBACK(board_remove), panel);
    gtk_container_add(GTK_CONTAINER(settings), options);
