@@ -12508,12 +12508,15 @@ static gboolean routing_compound_properties(const char *id) {
       r->control=control;
       r->mounted=gtk_check_button_new();
       r->x=gtk_spin_button_new_with_range(20.,196.,1.);
-      r->y=gtk_spin_button_new_with_range(90.,650.,1.);
+      r->y=gtk_spin_button_new_with_range(90.,2048.,1.);
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(r->mounted),mounted!=NULL);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(r->x),
          mounted?mounted->x:66.+(row%2)*88.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(r->y),
-         mounted?mounted->y:130.+((row-1)/2)*55.);
+         mounted?mounted->y:
+             MIN(2000.,MAX(145.,RRUI_TRUNK_HEADER_HEIGHT+
+                        view.count*RRUI_TRUNK_ROW_HEIGHT+40.)+
+                        ((row-1)/2)*55.));
       GtkWidget *name=gtk_label_new(control->label[0]?control->label:control->uuid);
       gtk_widget_set_halign(name,GTK_ALIGN_START);
       gtk_widget_set_tooltip_text(name,control->uuid);
@@ -12660,7 +12663,7 @@ static gboolean routing_compound_face_motion(double x,double y) {
          if(strcmp(saved->id,compound_face_gesture.id)) continue;
          rrs_patch_compound_face_control_t moved=*saved;
          moved.x=CLAMP(x-trunk->x-compound_face_gesture.grab_x,20.,196.);
-         moved.y=CLAMP(y-trunk->y-compound_face_gesture.grab_y,90.,650.);
+         moved.y=CLAMP(y-trunk->y-compound_face_gesture.grab_y,90.,2048.);
          (void)rrs_patch_page_compound_control_put(routing_trunk_graph,
                            page->id,&moved);
          if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
