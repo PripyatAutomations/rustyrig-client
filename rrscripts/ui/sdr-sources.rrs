@@ -9,6 +9,8 @@ widget rr_ui_layout_8 = ui.widget.create(dict {kind="checkbox";id="ubersdr";pare
 widget rr_ui_layout_9 = ui.widget.create(dict {kind="checkbox";id="sdrlist";parent="sdr-sources";label="SDR List";});
 widget rr_ui_layout_10 = ui.widget.create(dict {kind="checkbox";id="sdrx";parent="sdr-sources";label="SDRx";});
 widget rr_ui_layout_11 = ui.widget.create(dict {kind="checkbox";id="receiverbook";parent="sdr-sources";label="Receiverbook";});
+widget rr_ui_layout_cqdx = ui.widget.create(dict {kind="checkbox";id="cqdx";parent="sdr-sources";label="CQDX KiwiSDR";});
+widget rr_ui_layout_rbkiwi = ui.widget.create(dict {kind="checkbox";id="rbkiwi";parent="sdr-sources";label="Receiverbook KiwiSDR";});
 widget rr_ui_layout_12 = ui.widget.create(dict {kind="checkbox";id="novasdr";parent="sdr-sources";label="NovaSDR";});
 widget rr_ui_layout_13 = ui.widget.create(dict {kind="checkbox";id="phantomsdr";parent="sdr-sources";label="PhantomSDR";});
 widget rr_ui_layout_14 = ui.widget.create(dict {kind="checkbox";id="web888";parent="sdr-sources";label="Web-888";});
