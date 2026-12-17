@@ -2245,7 +2245,10 @@ static bool tui_local_sdr_key(tui_window_t *win, unsigned key, unsigned mods, vo
       return true;
    }
    if (tui_local_focus == -1 && key >= '0' && key <= '9') {
-      tui_local_replace_digit(tui_local_digit, key - '0');
+      /* Match GTK: typing replaces the selected place and advances toward
+       * lower significance so a click followed by digits edits a suffix. */
+      if (tui_local_replace_digit(tui_local_digit, key - '0') && tui_local_digit < 8)
+         tui_local_digit++;
       return true;
    }
    if (tui_local_focus == -1 && (key == TERMKEY_SYM_UP || key == TERMKEY_SYM_DOWN)) {
