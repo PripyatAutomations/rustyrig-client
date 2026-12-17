@@ -322,6 +322,9 @@ bool cfg_mirc_colors = true;
 bool cfg_ui_gtk_vfo_on_top = true;
 int cfg_tick_interval = 100;
 bool dying = false;
+/* The TUI main loop, when active, is stopped before any teardown begins.
+ * GTK owns a separate worker loop and exits through frontend_ops()->quit. */
+static GMainLoop *rrclient_tui_loop = NULL;
 bool restarting = false;
 int cfg_ui_vfo_viscosity = -1;
 int cfg_ui_edit_delay = 3;      // Seconds to suppress freq updates after local edit
@@ -2584,13 +2587,25 @@ static void rrclient_tui_hotkeys_init(void) {
 }
 
 void shutdown_app(int signum) {
+   /* All callers (including GLib's Unix signal source) run in normal loop
+    * context. Never perform cleanup from a POSIX signal handler or while
+    * the GTK worker still owns widgets and database-backed UI state. */
+   if (dying) return;
    if (signum > 0) {
       Log(LOG_INFO, "core", "Shutting down due to signal %d", signum);
    } else {
       Log(LOG_INFO, "core", "Shutting down by user request");
    }
-   // Signal the main loop that we are dying
    dying = true;
+
+   if (ui_mode == UI_MODE_GTK) {
+      /* GTK quits on its owner thread, then the worker notifies the core
+       * loop and waits for script.fini before unloading frontend code. */
+      const rr_frontend_ops_t *ops = frontend_ops();
+      if (ops && ops->quit) ops->quit();
+   } else if (rrclient_tui_loop) {
+      g_main_loop_quit(rrclient_tui_loop);
+   }
 }
 
 #ifdef USE_MONGOOSE
@@ -2612,9 +2627,10 @@ static gboolean tui_clock_cb_real(gpointer user_data) {
    now = time(NULL);
 
    if (dying) {
-      rrclient_rrr_shutdown();
-      rrclient_cleanup();
-
+      /* One shared cleanup path follows g_main_loop_run for GTK and TUI.
+       * Do not close SQLite on the TUI clock while sources still run. */
+      if (rrclient_tui_loop)
+         g_main_loop_quit(rrclient_tui_loop);
       return G_SOURCE_REMOVE;
    }
 
@@ -2771,6 +2787,8 @@ bool rrclient_cleanup(void) {
       return true;
    }
    cleaned_up = true;
+   /* Close the local URI listener before modules, sockets and SQLite. */
+   rrclient_rrr_shutdown();
    rrclient_database_vacuum_stop();
    rrclient_identity_shutdown();
    rrclient_exec_shutdown();
@@ -2859,9 +2877,7 @@ bool rrclient_cleanup(void) {
    logger_end();
    cfg_fini();
    g_clear_pointer(&active_logfile, g_free);
-   exit(0);
-
-   return false;
+   return true;
 }
 
 #ifndef _WIN32
@@ -3021,29 +3037,24 @@ static const char *configured_client_frontend(void) {
 #endif
 }
 #ifndef _WIN32
-static gboolean rrclient_tui_termination(gpointer signal_number) {
-   int signum = GPOINTER_TO_INT(signal_number);
-
-   if (!dying) {
-      shutdown_app(signum);
-   }
-   /* The TUI clock performs coordinated cleanup, restores termios, then
-    * exits. Never call curses or tcsetattr from an async signal handler. */
-   return G_SOURCE_REMOVE;
+/* Like rrserver, let GLib turn SIGINT/SIGTERM into ordinary main-context
+ * callbacks. The default context belongs to the GTK owner thread in GUI
+ * mode and to the core/TUI thread otherwise. Keep the sources installed so
+ * repeated signals cannot interrupt an in-progress DB flush or close. */
+static gboolean rrclient_termination_signal(gpointer signal_number) {
+   shutdown_app(GPOINTER_TO_INT(signal_number));
+   return G_SOURCE_CONTINUE;
 }
 
-static void rrclient_tui_install_termination_signals(void) {
+static void rrclient_install_termination_signals(void) {
    const int signals[] = {SIGINT, SIGTERM};
-
    for (guint i = 0; i < G_N_ELEMENTS(signals); i++) {
       GSource *source = g_unix_signal_source_new(signals[i]);
-
-      if (!source) {
-         continue;
-      }
-      g_source_set_callback(source, rrclient_tui_termination,
+      if (!source) continue;
+      g_source_set_priority(source, G_PRIORITY_HIGH);
+      g_source_set_callback(source, rrclient_termination_signal,
                             GINT_TO_POINTER(signals[i]), NULL);
-      g_source_attach(source, rrclient_core_context());
+      g_source_attach(source, g_main_context_default());
       g_source_unref(source);
    }
 }
@@ -3241,6 +3252,11 @@ int main(int argc, char *argv[]) {
    }
    event_init();
    host_init();
+#ifndef _WIN32
+   /* host_init() may replace POSIX dispositions. Install after it but
+    * before opening the client's SQLite database or launching GTK. */
+   rrclient_install_termination_signals();
+#endif
 
    // add our configuration callbacks
    cfg_add_callback(NULL, "network:*", config_network_cb);
@@ -3546,10 +3562,6 @@ int main(int argc, char *argv[]) {
       tui_set_prompt_renderer(rrclient_tui_prompt);
       rrclient_tui_mouse_owned = true;
       atexit(rrclient_terminal_mouse_atexit);
-#ifndef _WIN32
-      /* Install signal sources before entering raw mode. */
-      rrclient_tui_install_termination_signals();
-#endif
       tui_init();
       // One shared tab per system output type, independent of server count.
       tui_window_create("host log");
@@ -3632,8 +3644,10 @@ int main(int argc, char *argv[]) {
    if (ui_mode == UI_MODE_TUI) {
       // TUI: run the GLib main loop. The keyboard, clock, and reconnect
       // polling are all GLib sources now (stdin is watched via tui.keys.c)
-      GMainLoop *tui_loop = g_main_loop_new(NULL, FALSE);
-      g_main_loop_run(tui_loop);
+      rrclient_tui_loop = g_main_loop_new(NULL, FALSE);
+      if (!dying) g_main_loop_run(rrclient_tui_loop);
+      g_main_loop_unref(rrclient_tui_loop);
+      rrclient_tui_loop = NULL;
    } else if (frontend_module) {
       if (gtk_worker) {
          /* A single high-priority transport sweep runs on the core context, regardless of backend. */
