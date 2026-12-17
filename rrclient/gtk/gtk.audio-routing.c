@@ -12690,6 +12690,9 @@ static gboolean routing_compact_drag_release(double x, double y) {
                } else if (info.kind == 'F' && ports[k].name &&
                           !strcmp(ports[k].name,"SENSITIVITY")) {
                   req.action='W'; req.port_id=RR_UTILITY_SENSITIVITY; req.value=1.f;
+               } else if (info.kind == 'F' && ports[k].name &&
+                          !strcmp(ports[k].name,"REDUCE")) {
+                  req.port_id=RR_UTILITY_CONTROL;
                } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
                   req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
                   if (!req.port_id) {
@@ -12697,6 +12700,35 @@ static gboolean routing_compact_drag_release(double x, double y) {
                   }
                   req.action = 'W';
                   req.value = 1.f;
+               }
+               /* Use the destination's own typed descriptor for control
+                * defaults. An operator's explicit knob overrides survive. */
+               if(req.port_id && strcmp(item->kind,"toggle")) {
+                  rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
+                  size_t count=rr_audio_utility_describe(slot,meta,G_N_ELEMENTS(meta));
+                  for(size_t m=0;m<count;m++) {
+                     if(meta[m].port_id!=req.port_id ||
+                        meta[m].signal!=RR_UTILITY_NUMBER || !meta[m].has_range)
+                        continue;
+                     if(!item->has_minimum) {
+                        item->minimum=meta[m].minimum;item->has_minimum=TRUE;
+                     }
+                     if(!item->has_maximum) {
+                        item->maximum=meta[m].maximum;item->has_maximum=TRUE;
+                     }
+                     if(!item->has_step) {
+                        item->step=meta[m].step>0. ? meta[m].step : 1.;
+                        item->has_step=TRUE;
+                     }
+                     if(!item->has_label) {
+                        g_strlcpy(item->label,meta[m].name,sizeof(item->label));
+                        item->has_label=TRUE;
+                     }
+                     routing_compact_apply_hints(item);
+                     routing_compact_apply_widget(item);
+                     routing_compact_save(item);
+                     break;
+                  }
                }
                g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
                routing_compact_numeric_publish(item, 'S');
