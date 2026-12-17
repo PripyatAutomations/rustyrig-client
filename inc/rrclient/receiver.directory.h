@@ -78,15 +78,16 @@ bool receiver_directory_settings_import(const char *path, unsigned sections);
 bool receiver_directory_favorites_export(const char *path, bool include_groups);
 bool receiver_directory_favorites_import(const char *path, bool include_groups);
 bool receiver_directory_set_state(const char *url, const char *state, const char *reason);
-/* Directory availability differs from bridge support. SpyServer metadata can
- * be visible before its IQ connector is implemented. */
+/* Directory availability differs from native bridge support. Public
+ * SpyServer entries are native connection candidates; server permissions,
+ * client capacity, and receiver control are negotiated upstream. */
 /* A published ext_api=0 explicitly forbids programmatic receiver access. */
 bool receiver_directory_entry_web_only(const receiver_directory_entry_t *receiver);
 bool receiver_directory_entry_listed_available(const receiver_directory_entry_t *receiver);
 bool receiver_directory_entry_accessible(const receiver_directory_entry_t *receiver);
-/* Explicit Connect can retry an upstream-offline or locally unreachable
- * receiver. It never overrides published API opt-out, a local restriction,
- * a flagged entry, or an unsupported driver. */
+/* Explicit Connect may retry offline/unreachable/unknown-capacity entries.
+ * A local Good mark can override flagged/restricted metadata, but never an
+ * explicit ext_api=0 web-only policy or an unimplemented transport. */
 bool receiver_directory_entry_can_retry(const receiver_directory_entry_t *receiver);
 char *receiver_directory_bridge_config(const receiver_directory_entry_t *receiver);
 void receiver_directory_shutdown(void);
