@@ -335,31 +335,14 @@ static void routing_trunk_wires_prune(void) {
 
 static double routing_trunk_drag_dx, routing_trunk_drag_dy;
 static void routing_trunks_sync_pages(void) {
-   if (!routing_trunk_graph) {
-      return;
-   }
-   guint highest = 1;
-   for (size_t i = 0; i < rr_logic_page_count(); i++) {
+   if(!routing_trunk_graph) return;
+   /* Exact IDs survive deleted/reordered pages; never infer identity from
+    * page_count or manufacture unnamed filler pages. */
+   for(size_t i=0;i<rr_logic_page_count();i++) {
       rr_page_info_t page;
-      if (rr_logic_page_at(i, &page)) {
-         highest = MAX(highest, page.id);
-      }
-   }
-   while (rrs_patch_page_count(routing_trunk_graph) < highest && rrs_patch_page_count(routing_trunk_graph) < RRS_PATCH_MAX_PAGES) {
-      if (!rrs_patch_page_add(routing_trunk_graph, "", "", NULL)) {
-         break;
-      }
-   }
-   /* The logic page remains the authority for its visible title. Changing
-    * that title updates the parent compound symbol without touching wiring. */
-   for (size_t i=0;i<rr_logic_page_count();i++) {
-      rr_page_info_t page;
-      if(!rr_logic_page_at(i,&page)) continue;
-      const rrs_patch_page_t *existing=rrs_patch_page_find(routing_trunk_graph,page.id);
-      if(existing && (strcmp(existing->title,page.name) ||
-                      strcmp(existing->description,page.description)))
-         (void)rrs_patch_page_update(routing_trunk_graph,page.id,
-                                      page.name,page.description);
+      if(rr_logic_page_at(i,&page))
+         (void)rrs_patch_page_ensure_id(routing_trunk_graph,
+                     page.id,page.name,page.description);
    }
 }
 static void routing_trunks_save(void) {
@@ -468,12 +451,9 @@ static void routing_trunks_ensure(void) {
          gint bp = g_key_file_get_integer(file, groups[i], "bpage", NULL);
          if (a && b && ap >= 1 && bp >= 1 && ap <= RRS_PATCH_MAX_PAGES && bp <= RRS_PATCH_MAX_PAGES && isfinite(ax) && isfinite(ay) && isfinite(bx) &&
              isfinite(by) && ax >= 0 && ay >= 0 && bx >= 0 && by >= 0) {
-            while (rrs_patch_page_count(routing_trunk_graph) < (size_t)MAX(ap, bp) && rrs_patch_page_count(routing_trunk_graph) < RRS_PATCH_MAX_PAGES) {
-               if (!rrs_patch_page_add(routing_trunk_graph, "", "", NULL)) {
-                  break;
-               }
-            }
-            if (rrs_patch_trunk_add(routing_trunk_graph, a, ax, ay, b, bx, by)) {
+            if (rrs_patch_page_find(routing_trunk_graph,(uint32_t)ap) &&
+                rrs_patch_page_find(routing_trunk_graph,(uint32_t)bp) &&
+                rrs_patch_trunk_add(routing_trunk_graph, a, ax, ay, b, bx, by)) {
                gchar *label = g_key_file_get_string(file, groups[i], "label", NULL);
                if (label) (void)rrs_patch_trunk_set_label(routing_trunk_graph, a, label);
                g_free(label);
@@ -16637,10 +16617,7 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    gboolean ok=logic_before && rr_logic_page_add(name,"",&child);
    rrs_patch_graph_t *candidate=ok?rrs_patch_graph_copy(routing_trunk_graph):NULL;
    if(!candidate) ok=FALSE;
-   while(ok && !rrs_patch_page_find(candidate,child)) {
-      if(rrs_patch_page_count(candidate)==RRS_PATCH_MAX_PAGES ||
-         !rrs_patch_page_add(candidate,"","",NULL)) ok=FALSE;
-   }
+   if(ok) ok=rrs_patch_page_ensure_id(candidate,child,name,"");
    GPtrArray *trunks=g_ptr_array_new();
    if(ok) {
       /* The existing B glue (when nesting inside another compound)
