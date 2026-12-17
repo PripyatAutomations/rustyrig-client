@@ -17776,6 +17776,9 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    if (!graph_pointer(event->x, event->y, &gx, &gy)) {
       return FALSE;
    }
+   /* Mounted faceplate controls override block-body navigation only
+    * within their own control bounding boxes; normal pins remain wired. */
+   if(routing_compound_face_press(gx,gy,event)) return TRUE;
 
    /* A compact CV cable is real graph wiring, even though its synthetic
     * control.UUID runtime node is deliberately not rendered. */
@@ -18197,6 +18200,16 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   if(compound_face_gesture.id[0]) {
+      if(!(event->state&GDK_BUTTON1_MASK)) {
+         routing_compound_face_finish();
+         return TRUE;
+      }
+      double gx=0.,gy=0.;
+      if(graph_pointer(event->x,event->y,&gx,&gy))
+         return routing_compound_face_motion(gx,gy);
+      return TRUE;
+   }
    if (rr_gtk_block_placement_active(&routing_place)) {
       double gx, gy;
       if (graph_pointer(event->x, event->y, &gx, &gy))
@@ -19095,6 +19108,10 @@ static gboolean routing_trunk_attach_host(const char *trunk, const char *pin, gi
 static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   if(compound_face_gesture.id[0] && event->button==GDK_BUTTON_PRIMARY) {
+      routing_compound_face_finish();
+      return TRUE;
+   }
 
    /* A pin-to-real-terminal drag is a cable, not a block move. */
    if (routing_trunk_wire_drag[0] && event->button == GDK_BUTTON_PRIMARY) {
