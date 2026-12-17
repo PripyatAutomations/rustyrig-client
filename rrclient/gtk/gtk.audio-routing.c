@@ -9024,6 +9024,10 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
          guint k = merged->node_count++;
          merged->nodes[k] = graph_snapshot->nodes[i];
          merged->nodes[k].health = RR_AG_STOPPED;
+         /* A retained offline blueprint is not a live queue. Do not
+          * display the last connection's Q/D/U as current telemetry. */
+         merged->nodes[k].pcm_telemetry_valid = FALSE;
+         merged->nodes[k].queue_range_valid = FALSE;
          missing[k] = graph_missing_since[i] ? graph_missing_since[i] : now;
          old_to_display[i] = k;
          if (!graph_missing_since[i])
