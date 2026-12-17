@@ -5895,14 +5895,38 @@ static void audio_tone_menu(GdkEventButton *event, guint index) {
 /* Server compound edits are staged in the owner-scoped revisioned
  * audio_document. Save from this workbench does NOT activate graph edges;
  * only the existing authenticated Apply/Save operation does that. */
+typedef struct {
+   gchar *server, *initial_catalog;
+   gint64 revision;
+   const rr_audio_route_document_t *document;
+} audio_compound_owner_t;
+static void audio_compound_owner_free(gpointer user) {
+   audio_compound_owner_t *owner=user;
+   if(!owner) return;
+   g_free(owner->server);
+   g_free(owner->initial_catalog);
+   g_free(owner);
+}
 static gboolean audio_compound_catalog_commit(const char *serialized,void *user) {
-   (void)user;
-   if(!audio_loaded || !audio_editable || !audio_document) return FALSE;
+   audio_compound_owner_t *owner=user;
+   /* A workbench is bound to exactly one loaded, revisioned graph owner.
+    * Another server, refresh, Apply or concurrent compound editor cannot
+    * silently receive stale definitions from this window. */
+   if(!owner || !audio_loaded || !audio_editable || !audio_document ||
+      owner->document!=audio_document || owner->revision!=audio_revision ||
+      g_strcmp0(owner->server,audio_profile) ||
+      g_strcmp0(owner->initial_catalog,
+                rr_audio_route_document_compounds(audio_document))) {
+      audio_status_set("Compound edit rejected: server graph or definitions changed; reopen workbench.");
+      return FALSE;
+   }
    char error[256]={0};
    if(!rr_audio_route_document_compounds_put(audio_document,serialized,error,sizeof(error))) {
       audio_status_set(*error?error:"Compound definitions rejected by routing model");
       return FALSE;
    }
+   g_free(owner->initial_catalog);
+   owner->initial_catalog=g_strdup(serialized);
    audio_dirty=TRUE;
    audio_status_set("Compound definitions staged; use APPLY to save the server graph revision.");
    audio_history_capture();
@@ -5912,9 +5936,14 @@ static gboolean audio_compound_catalog_commit(const char *serialized,void *user)
 static void audio_compound_library_action(GtkMenuItem *item,gpointer user) {
    (void)item;(void)user;
    if(!audio_loaded || !audio_document) return;
+   audio_compound_owner_t *owner=g_new0(audio_compound_owner_t,1);
+   owner->server=g_strdup(audio_profile);
+   owner->revision=audio_revision;
+   owner->document=audio_document;
+   owner->initial_catalog=g_strdup(rr_audio_route_document_compounds(audio_document));
    rr_gtk_compound_library_open(audio_canvas,
-      rr_audio_route_document_compounds(audio_document),
-      audio_editable,audio_compound_catalog_commit,NULL);
+      owner->initial_catalog,audio_editable,
+      audio_compound_catalog_commit,owner,audio_compound_owner_free);
 }
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
