@@ -5349,28 +5349,23 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       const rr_gtk_graph_port_t *base=rr_gtk_graph_utility_ports(kind,&n);
       if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
       memcpy(live[slot-1],base,n*sizeof(*base));
-      /* Control labels must occupy independent socket rows, not the
-       * notch telemetry footer. In particular, the long REDUCE dB label
-       * wraps to two lines in the half-width strip and pushes BYPASS
-       * underneath the status panel. Keep dB in the properties/telemetry,
-       * but use a one-line socket label. */
-      double audio_y=0.,control_y=0.;
+      /* Stable socket order: AUDIO, REDUCE, SENSITIVITY, BYPASS. Keep
+       * compact controls on separate rows and the notch panel below. */
+      double audio_y=0.;
       for(guint i=0;i<n;i++)
          if(live[slot-1][i].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             audio_y=MAX(audio_y,live[slot-1][i].y);
+      double next_y=audio_y+35.;
       for(guint i=0;i<n;i++) {
          rr_gtk_graph_port_t *pin=&live[slot-1][i];
          if(!pin->output && pin->signal==RR_GTK_GRAPH_SIGNAL_NUMBER) {
-            pin->name="REDUCE";
-            pin->y=MAX(pin->y,audio_y+32.);
-            control_y=MAX(control_y,pin->y);
+            if(!strcmp(pin->name,"REDUCE dB")) pin->name="REDUCE";
+            pin->y=next_y;
+            next_y+=31.;
          }
       }
-      /* Two short control rows take less vertical space than one PCM
-       * connector with its gain slider; preserve clear caption spacing. */
-      const double bypass_y=MAX(audio_y+60.,control_y+29.);
       live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-         .output=FALSE,.x=0,.y=bypass_y};
+         .output=FALSE,.x=0,.y=next_y};
       if (count) *count=n;
       return live[slot-1];
    }
@@ -12696,6 +12691,9 @@ static gboolean routing_compact_drag_release(double x, double y) {
                rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
                if (info.kind == 'F' && ports[k].name && !strcmp(ports[k].name,"BYPASS")) {
                   req.action='W'; req.port_id=RR_UTILITY_BYPASS; req.value=1.f;
+               } else if (info.kind == 'F' && ports[k].name &&
+                          !strcmp(ports[k].name,"SENSITIVITY")) {
+                  req.action='W'; req.port_id=RR_UTILITY_SENSITIVITY; req.value=1.f;
                } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
                   req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
                   if (!req.port_id) {
