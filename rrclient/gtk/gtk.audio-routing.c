@@ -5349,23 +5349,14 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       const rr_gtk_graph_port_t *base=rr_gtk_graph_utility_ports(kind,&n);
       if (n >= 8) return rr_gtk_graph_utility_ports(kind,count);
       memcpy(live[slot-1],base,n*sizeof(*base));
-      /* Stable socket order: AUDIO, REDUCE, SENSITIVITY, BYPASS. Keep
-       * compact controls on separate rows and the notch panel below. */
-      double audio_y=0.;
+      /* Keep compact pin captions short; spacing follows the descriptor
+       * inventory, so extra future scripting pins grow the block naturally. */
       for(guint i=0;i<n;i++)
-         if(live[slot-1][i].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
-            audio_y=MAX(audio_y,live[slot-1][i].y);
-      double next_y=audio_y+35.;
-      for(guint i=0;i<n;i++) {
-         rr_gtk_graph_port_t *pin=&live[slot-1][i];
-         if(!pin->output && pin->signal==RR_GTK_GRAPH_SIGNAL_NUMBER) {
-            if(!strcmp(pin->name,"REDUCE dB")) pin->name="REDUCE";
-            pin->y=next_y;
-            next_y+=31.;
-         }
-      }
+         if(live[slot-1][i].name && !strcmp(live[slot-1][i].name,"REDUCE dB"))
+            live[slot-1][i].name="REDUCE";
       live[slot-1][n++]=(rr_gtk_graph_port_t){.name="BYPASS",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
-         .output=FALSE,.x=0,.y=next_y};
+         .output=FALSE,.x=0};
+      rr_gtk_graph_ports_space_evenly(live[slot-1],n,75.,32.);
       if (count) *count=n;
       return live[slot-1];
    }
