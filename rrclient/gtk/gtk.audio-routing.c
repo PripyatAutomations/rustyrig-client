@@ -16594,6 +16594,7 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    /* The logic model is the authority for page IDs. Save a complete
     * snapshot, stage a matching trunk-page in a copy, then commit once. */
    gchar *logic_before=rr_logic_export();
+   if(logic_before) routing_logic_history_capture(); /* undo before mutation */
    uint32_t child=0;
    gboolean ok=logic_before && rr_logic_page_add(name,"",&child);
    rrs_patch_graph_t *candidate=ok?rrs_patch_graph_copy(routing_trunk_graph):NULL;
@@ -16609,7 +16610,17 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
       const rrs_patch_page_t *outer=rrs_patch_page_find(candidate,parent);
       const char *keep_b=outer && outer->compound_parent_page ?
           rrs_patch_trunk_peer(candidate,outer->compound_trunk_a) : NULL;
-      for(size_t i=0;i<rrs_patch_node_count(candidate);i++) {
+      /* The live Routing adapter does not yet compile trunk-to-trunk
+       * PCM routes. Never silently convert an already wired B interface
+       * into a nested bridge that the execution adapter cannot activate. */
+      for(size_t i=0;keep_b && i<rrs_patch_link_count(candidate);i++) {
+         const rrs_patch_link_t *wire=rrs_patch_link_at(candidate,i);
+         if(wire && (!strcmp(wire->from,keep_b) || !strcmp(wire->to,keep_b))) {
+            ok=FALSE;
+            break;
+         }
+      }
+      for(size_t i=0;ok && i<rrs_patch_node_count(candidate);i++) {
          const rrs_patch_node_t *node=rrs_patch_node_at(candidate,i);
          if(node && node->page_id==parent &&
             (!keep_b || strcmp(keep_b,node->id)))
@@ -16648,7 +16659,6 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
       g_free(logic_before);g_free(name);
       return;
    }
-   routing_logic_history_capture();
    /* Other block providers still own their runtime instances. Move ONLY
     * their saved page membership, never their DSP endpoints or PTT grants. */
    for(guint i=0;graph_snapshot && i<graph_snapshot->node_count;i++) {
