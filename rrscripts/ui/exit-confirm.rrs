@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+widget dialog = ui.widget.create(dict {kind="dialog";id="exit_confirm";label="Exit RustyRig?";});
+widget message = ui.widget.create(dict {kind="label";id="message";parent="exit_confirm";label="Are you sure you want to exit RustyRig?";});
+widget details = ui.widget.create(dict {kind="label";id="details";parent="exit_confirm";label="Connections will close and the client will shut down cleanly.";});
+widget actions = ui.widget.create(dict {kind="row";id="actions";parent="exit_confirm";layout="flow";});
+widget cancel = ui.widget.create(dict {kind="button";id="cancel";parent="actions";label="Cancel (Esc)";action="cancel";});
+widget exit = ui.widget.create(dict {kind="button";id="exit";parent="actions";label="Exit RustyRig";action="exit";});
