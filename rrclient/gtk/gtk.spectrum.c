@@ -262,6 +262,7 @@ static gboolean spectrum_fullscreen_key(GtkWidget *window, GdkEventKey *event, g
 typedef struct {
    char *server, *room;
    char *member;
+   char *gain_setting_key;
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
    unsigned zoom, palette_index, style;
@@ -339,6 +340,52 @@ static unsigned waterfall_pref(const char *key, unsigned fallback, unsigned max)
    g_free(saved);
 
    return value;
+}
+
+/* Persist presentation gain per viewer; new-view defaults live solely in
+ * defconfig. Bad/stale values cannot drive a GTK range outside its bounds. */
+static double waterfall_gain_load(const char *key, const char *default_key,
+                                  double min, double max) {
+   const char *configured = cfg_get(default_key);
+   char *saved = key ? rrclient_database_setting_get(key) : NULL;
+   const char *source = saved && *saved ? saved : configured;
+   char *end = NULL;
+   double gain = source ? g_ascii_strtod(source, &end) : 0.0;
+   if (!source || end == source || *end || !isfinite(gain)) {
+      gain = configured ? g_ascii_strtod(configured, NULL) : 0.0;
+   }
+   g_free(saved);
+   return CLAMP(gain, min, max);
+}
+
+static void waterfall_gain_save(const char *key, double gain) {
+   if (!key || !isfinite(gain)) return;
+   char value[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(value, sizeof(value), gain);
+   rrclient_database_setting_set(key, value);
+}
+
+/* Anonymous AF viewers get independent, reusable slots, like RF zoom. */
+static char *af_gain_key(const spectrum_panel_t *self) {
+   if (self->member && *self->member) {
+      char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, self->member, -1);
+      char *key = g_strdup_printf("ui.waterfall.af.gain.%s", hash);
+      g_free(hash);
+      return key;
+   }
+   for (unsigned slot = 0; ; ++slot) {
+      char *key = g_strdup_printf("ui.waterfall.af.gain.standalone.%u", slot);
+      gboolean used = FALSE;
+      for (GList *it = af_viewers; it; it = it->next) {
+         const spectrum_panel_t *other = it->data;
+         if (other != self && !g_strcmp0(other->gain_setting_key, key)) {
+            used = TRUE;
+            break;
+         }
+      }
+      if (!used) return key;
+      g_free(key);
+   }
 }
 
 static void waterfall_save(const char *key, unsigned value) {
@@ -886,6 +933,7 @@ static void destroy_panel(gpointer data) {
       event_off_token(p->streams_token);
    }
    g_free(p->member);
+   g_free(p->gain_setting_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -1058,6 +1106,7 @@ static void source_snapshot(const rr_event_message_t *message, void *user) {
 static void gain_changed(GtkRange *range, gpointer data) {
    spectrum_panel_t *p = data;
    p->display_gain_db = gtk_range_get_value(range);
+   waterfall_gain_save(p->gain_setting_key, p->display_gain_db);
    gtk_widget_queue_draw(p->drawing);
 }
 
@@ -1181,6 +1230,8 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
    p->palette_index = waterfall_pref("waterfall.af.palette", 0, G_N_ELEMENTS(palettes) - 1);
+   p->gain_setting_key = af_gain_key(p);
+   p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
 
    p->drawing = gtk_drawing_area_new();
    gtk_widget_add_events(p->drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
@@ -1214,8 +1265,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    gtk_box_pack_start(GTK_BOX(gain_contents), gain_label, FALSE, FALSE, 0);
    p->gain = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, -40.0, 60.0, 1.0);
    gtk_widget_set_size_request(p->gain, 94, -1);
-   gtk_range_set_value(GTK_RANGE(p->gain), 0.0);
-   p->display_gain_db = 0.0;
+   gtk_range_set_value(GTK_RANGE(p->gain), p->display_gain_db);
    gtk_scale_set_draw_value(GTK_SCALE(p->gain), FALSE);
    gtk_widget_set_tooltip_text(gain_row, "AF display gain in dB; does not change received audio or RF gain");
    gtk_box_pack_start(GTK_BOX(gain_contents), p->gain, FALSE, FALSE, 0);
@@ -1270,6 +1320,7 @@ typedef struct {
    char selected_vfo;   /* 0 = Follow Active */
    char *member;
    char *zoom_setting_key; /* Stable per waterfall, not per SDR or VFO. */
+   char *gain_setting_key;
    bool grouped, group_ready, owner_required;
    rrclient_vfo_panel_state_t group_state;
    rrclient_vfo_panel_target_t click_target;
@@ -2016,6 +2067,7 @@ static gboolean rf_leave(GtkWidget *widget, GdkEventCrossing *event, gpointer da
 static void rf_gain_changed(GtkRange *range, gpointer data) {
    rf_strip_t *p = data;
    p->display_gain_db = gtk_range_get_value(range);
+   waterfall_gain_save(p->gain_setting_key, p->display_gain_db);
    gtk_widget_queue_draw(p->drawing);
 }
 
@@ -2506,6 +2558,7 @@ static void rf_destroy(gpointer data) {
    rf_update_rtl_interest();
    rf_zoom_setting_save(p);
    g_free(p->zoom_setting_key);
+   g_free(p->gain_setting_key);
    g_free(p->member);
    g_free(p);
 }
@@ -2566,6 +2619,9 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    /* Restore one preferred RF zoom for this waterfall before subscribing
     * to any receiver; newly constructed viewers begin at 4x, not 1x. */
    rf_zoom_setting_init(p);
+   p->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
+      p->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
+   p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.rf.gain-db", -40.0, 40.0);
    p->palette_index = waterfall_pref("waterfall.rf.palette", 0, G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
    GtkWidget *overlay = gtk_overlay_new();
@@ -2596,7 +2652,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    gtk_widget_set_valign(p->enabled, GTK_ALIGN_START);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), p->enabled);
    p->gain = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, -40, 40, 1);
-   gtk_range_set_value(GTK_RANGE(p->gain), 0);
+   gtk_range_set_value(GTK_RANGE(p->gain), p->display_gain_db);
    gtk_scale_set_draw_value(GTK_SCALE(p->gain), FALSE);
    gtk_widget_set_size_request(p->gain, 105, -1);
    gtk_widget_set_halign(p->gain, GTK_ALIGN_END);
@@ -2698,7 +2754,18 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
    if (!view) return;
    spectrum_panel_t *af = g_object_get_data(G_OBJECT(view), "rr-spectrum");
    rf_strip_t *rf = g_object_get_data(G_OBJECT(view), "rr-rf-spectrum");
-   if (af) { g_free(af->member); af->member = g_strdup(member); }
+   if (af && g_strcmp0(af->member, member)) {
+      /* A docked AF view receives its permanent member identity after
+       * construction. Keep each viewer's gain independent. */
+      g_free(af->member);
+      af->member = g_strdup(member);
+      g_free(af->gain_setting_key);
+      af->gain_setting_key = af_gain_key(af);
+      af->display_gain_db = waterfall_gain_load(af->gain_setting_key,
+                                                "ui.waterfall.af.gain-db", -40.0, 60.0);
+      gtk_range_set_value(GTK_RANGE(af->gain), af->display_gain_db);
+      gtk_widget_queue_draw(af->drawing);
+   }
    if (rf && g_strcmp0(rf->member, member)) {
       /* A floating panel may be created before its permanent member ID is
        * assigned. Rebind the preference key to the stable member identity
@@ -2710,6 +2777,12 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       rf->zoom_setting_key = member && *member ?
          rf_zoom_member_key(member) : rf_zoom_standalone_key(rf);
       rf_zoom_setting_load(rf);
+      g_free(rf->gain_setting_key);
+      rf->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
+         rf->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
+      rf->display_gain_db = waterfall_gain_load(rf->gain_setting_key,
+                                                "ui.waterfall.rf.gain-db", -40.0, 40.0);
+      gtk_range_set_value(GTK_RANGE(rf->gain), rf->display_gain_db);
       rf->zoom_initialized = false;
       rf_refresh_selector(rf);
       rf_caps_changed(NULL, NULL, 0, NULL, rf);
