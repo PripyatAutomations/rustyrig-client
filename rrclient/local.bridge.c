@@ -1964,6 +1964,18 @@ static gboolean poll_local(gpointer unused) {
                return G_SOURCE_REMOVE;
             }
          }
+         /* RDS is receiver-local live metadata, not directory catalog data.
+          * GTK receives the bounded, VFO-tagged snapshot on its own event
+          * domain. This never touches the PCM path or saved routing. */
+         if (!strcmp(b->driver,"fmdx") &&
+             g_str_has_prefix(m.metadata_key,"rds.") &&
+             memchr(m.metadata_value,0,sizeof(m.metadata_value))) {
+            gchar *record=g_strdup_printf("%c|%s|%s",
+                        (char)('A'+b->slot),m.metadata_key,m.metadata_value);
+            event_emit("client.local-bridge.rds",NULL,record);
+            g_free(record);
+            continue;
+         }
          /* Private subprocess accounting, not receiver inventory fields. */
          if (memchr(m.metadata_key, 0, sizeof(m.metadata_key)) && memchr(m.metadata_value, 0, sizeof(m.metadata_value))) {
             if (!strcmp(m.metadata_key, "_rr_stats")) {
