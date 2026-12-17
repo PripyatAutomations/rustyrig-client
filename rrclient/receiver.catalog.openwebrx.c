@@ -6,6 +6,7 @@
 #include <string.h>
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/receiver.catalog-wire.h>
 #include <rrclient/connman.h>
 #include <rrclient/ui.h>
 #include <rrclient/receiver.directory.h>
@@ -92,7 +93,7 @@ static gpointer catalog_verify_worker(gpointer data) {
 }
 
 static catalog_download_t transfer;
-static rr_event_token_t catalog_token;
+static rr_event_token_t catalog_token, catalog_binary_token;
 static guint timer_id;
 static unsigned serial;
 static void free_chunk(gpointer chunk) {
@@ -124,6 +125,7 @@ static bool send_request(rrconn_t *connection, const char *command, guint page) 
 
    if (!strcmp(command, "list")) {
       dict_add_uint(d, "directory.page", page);
+      dict_add(d, "directory.encoding", "binframe");
    }
    bool sent = ws_send_dict(NULL, connection, d, WEBSOCKET_OP_TEXT);
    Log(sent ? LOG_INFO : LOG_WARN, "receiver.catalog", "Directory request: provider=openwebrx command=%s page=%u result=%s", command, page, sent ? "sent" : "send failed");
@@ -366,6 +368,62 @@ done:
    dict_free(d);
 }
 
+/* Raw CONTROL/sdir frames replace base64 JSON chunk data. Status and
+ * request metadata stay on the existing JSON protocol. SHA256 verification
+ * and cache publication remain in the original worker. */
+static void binary_chunk(const char *event, const void *data, size_t length,
+                         rrconn_t *connection, void *unused) {
+   (void)event; (void)unused;
+   if (!data || connection != transfer.connection || transfer.awaiting_status) return;
+   struct rr_binframe frame;
+   rr_catalog_wire_chunk_t chunk;
+   if (rr_binframe_parse(data, length, &frame) ||
+       !rr_catalog_wire_unpack(&frame, &chunk) ||
+       strcmp(chunk.provider, "openwebrx") || strcmp(chunk.request, transfer.token) ||
+       (transfer.total && (transfer.total != chunk.total ||
+                           transfer.generation != chunk.generation)) ||
+       (transfer.digest[0] && strcmp(transfer.digest, chunk.digest)) ||
+       (transfer.total && transfer.requested_page * 8 > chunk.sequence))
+      return;
+   if (!transfer.chunks) {
+      transfer.total = chunk.total;
+      transfer.generation = chunk.generation;
+      g_strlcpy(transfer.digest, chunk.digest, sizeof(transfer.digest));
+      transfer.chunks = g_ptr_array_new_with_free_func(free_chunk);
+      g_ptr_array_set_size(transfer.chunks, chunk.total);
+   }
+   if (g_ptr_array_index(transfer.chunks, chunk.sequence) ||
+       (size_t)transfer.received * CATALOG_CHUNK + chunk.length > CATALOG_MAX)
+      return;
+   g_ptr_array_index(transfer.chunks, chunk.sequence) = g_bytes_new(chunk.data, chunk.length);
+   transfer.received++;
+   transfer.retry = 0;
+   if (timer_id) {
+      rrclient_core_source_cancel(&timer_id);
+      timer_id = 0;
+   }
+   if (transfer.received == transfer.total) {
+      catalog_job_t *job = g_new0(catalog_job_t, 1);
+      job->chunks = transfer.chunks;
+      transfer.chunks = NULL;
+      job->total = transfer.total;
+      job->generation = transfer.generation;
+      job->fetched = transfer.fetched;
+      g_strlcpy(job->digest, transfer.digest, sizeof(job->digest));
+      job->context = g_main_context_ref(rrclient_core_context());
+      reset();
+      GThread *worker = g_thread_try_new("sdr-catalog-verify", catalog_verify_worker, job, NULL);
+      if (worker) g_thread_unref(worker);
+      else catalog_verify_worker(job);
+   } else if (transfer.received % 8 == 0) {
+      transfer.requested_page = transfer.received / 8;
+      if (send_request(connection, "list", transfer.requested_page))
+         arm();
+   } else {
+      arm();
+   }
+}
+
 static void disconnected(const char *event, const char *data, rrconn_t *connection, void *unused) {
    (void)event;
    (void)data;
@@ -401,6 +459,7 @@ void rrclient_openwebrx_catalog_init(void) {
       return;
    }
    catalog_token = event_on_token("ws.msg.receiver-directory", received, NULL);
+   catalog_binary_token = event_on_binary_token(RR_CATALOG_FRAME_EVENT, binary_chunk, NULL);
    event_on("disconnected", disconnected, NULL);
 }
 
@@ -414,5 +473,9 @@ void rrclient_openwebrx_catalog_shutdown(void) {
    if (catalog_token) {
       event_off_token(catalog_token);
       catalog_token = 0;
+   }
+   if (catalog_binary_token) {
+      event_off_token(catalog_binary_token);
+      catalog_binary_token = 0;
    }
 }
