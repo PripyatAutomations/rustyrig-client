@@ -10261,9 +10261,14 @@ static gboolean routing_knob_motion(GtkWidget *widget, GdkEventMotion *event, gp
    if (!control->knob_dragging) {
       return FALSE;
    }
-   gtk_range_set_value(
-      GTK_RANGE(control->value),
-      CLAMP(control->knob_initial + (control->knob_y - event->y_root) * (control->maximum - control->minimum) / 144., control->minimum, control->maximum));
+   const double raw=CLAMP(control->knob_initial +
+      (control->knob_y - event->y_root) * (control->maximum - control->minimum) / 144.,
+      control->minimum, control->maximum);
+   /* Mouse drag and keyboard increments share the same configured step. */
+   const double snapped=control->minimum +
+      round((raw-control->minimum)/control->step)*control->step;
+   gtk_range_set_value(GTK_RANGE(control->value),
+                       CLAMP(snapped,control->minimum,control->maximum));
 
    return TRUE;
 }
