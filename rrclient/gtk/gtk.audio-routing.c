@@ -599,14 +599,14 @@ static gboolean routing_trunk_hit(double x, double y, char id[64]) {
 }
 
 static gboolean routing_compound_open_page(uint32_t page);
+static gboolean routing_compound_properties(const char *id);
+static gboolean routing_compound_control_value(const char *id,double *fraction);
 static gboolean routing_trunk_properties(const char *id) {
    routing_trunks_ensure();
    rrui_trunk_block_t shape;
    if(routing_trunk_graph && rrui_trunk_block(routing_trunk_graph,id,&shape) &&
-      shape.compound) {
-      return routing_compound_open_page(shape.outside ?
-                      shape.compound_page_id : shape.peer_page_id);
-   }
+      shape.compound)
+      return routing_compound_properties(id);
    const char *label = routing_trunk_graph ? rrs_patch_trunk_label(routing_trunk_graph, id) : NULL;
    if (!label) return FALSE;
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
@@ -622,6 +622,15 @@ static gboolean routing_trunk_properties(const char *id) {
 static void routing_trunk_properties_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    routing_trunk_properties(g_object_get_data(G_OBJECT(item), "trunk-id"));
+}
+static void routing_compound_open_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"trunk-id");
+   rrui_trunk_block_t shape;
+   if(routing_trunk_graph && id &&
+      rrui_trunk_block(routing_trunk_graph,id,&shape) && shape.compound)
+      (void)routing_compound_open_page(shape.outside ?
+                      shape.compound_page_id : shape.peer_page_id);
 }
 static gboolean routing_trunk_pin_hit(double x, double y, char id[64], char pin[16]) {
    routing_trunks_ensure();
@@ -780,9 +789,15 @@ static gboolean routing_trunk_context(GdkEventButton *event, double x, double y)
    rrui_trunk_block_t shape={0};
    gboolean compound=rrui_trunk_block(routing_trunk_graph,id,&shape) && shape.compound;
    GtkWidget *menu = gtk_menu_new();
-   GtkWidget *edit = gtk_menu_item_new_with_label(
-      compound ? (shape.outside?"Open Internal Schematic":"Return to Parent Page")
-               : "Properties");
+   if(compound) {
+      GtkWidget *open=gtk_menu_item_new_with_label(
+         shape.outside?"Open Internal Schematic":"Return to Parent Page");
+      g_object_set_data_full(G_OBJECT(open),"trunk-id",g_strdup(id),g_free);
+      g_signal_connect(open,"activate",G_CALLBACK(routing_compound_open_action),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),open);
+   }
+   GtkWidget *edit = gtk_menu_item_new_with_label(compound?
+      "Compound Properties…":"Properties");
    g_object_set_data_full(G_OBJECT(edit), "trunk-id", g_strdup(id), g_free);
    g_signal_connect(edit, "activate", G_CALLBACK(routing_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
@@ -17507,8 +17522,13 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       /* Double-click the BODY to edit; port clicks keep their wiring
        * semantics and must never accidentally open a properties dialog. */
       if (routing_trunk_hit(gx, gy, trunk_id) &&
-          !routing_trunk_pin_hit(gx, gy, port_trunk, pin_id))
+          !routing_trunk_pin_hit(gx, gy, port_trunk, pin_id)) {
+         rrui_trunk_block_t shape;
+         if(rrui_trunk_block(routing_trunk_graph,trunk_id,&shape) && shape.compound)
+            return routing_compound_open_page(shape.outside ?
+                 shape.compound_page_id:shape.peer_page_id);
          return routing_trunk_properties(trunk_id);
+      }
    }
    if (event->type == GDK_BUTTON_PRESS) {
       if (routing_trunk_pin_hit(gx, gy, routing_trunk_wire_drag, routing_trunk_pin_drag)) {
