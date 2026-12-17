@@ -184,6 +184,8 @@ defconfig_t defcfg[] = {
    {"ui.screensaver.timeout", "3600", "Idle seconds before screensaver; 0 disables automatic launch", DEFCONFIG_UINT, NULL},
    {"ui.gtk.zoom", "100", "GTK interface zoom percent (25-300); Alt/Ctrl +/- change UI scale without resizing window", DEFCONFIG_UINT, NULL},
    {"ui.gtk.patchbay.block-style", "hybrid", "Patchbay block face finish; classic=flat, hybrid=beveled", DEFCONFIG_ENUM, "hybrid|classic"},
+   {"ui.waterfall.af.gain-db", "0", "Initial AF waterfall display gain in dB (-40 to +60)", DEFCONFIG_FLOAT, NULL},
+   {"ui.waterfall.rf.gain-db", "0", "Initial RF waterfall display gain in dB (-40 to +40)", DEFCONFIG_FLOAT, NULL},
    {"ui.gtk.patchbay.block-decoration", "medium", "Patchbay highlight intensity without changing geometry", DEFCONFIG_ENUM, "none|subtle|medium|high"},
    {"profiling.core.watchdog", "false", "Enable core stall watchdog (Debug settings; restart client to apply)", DEFCONFIG_BOOL, NULL},
    {"profiling.core.file", "true", "Write opt-in core stalls to the user state logs directory", DEFCONFIG_BOOL, NULL},
