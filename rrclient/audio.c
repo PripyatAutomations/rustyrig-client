@@ -1511,6 +1511,7 @@ static char audio_local_sdr_route_for_rate(const char *id, unsigned rate) {
     * Once a route is saved (including M), it is explicit and the setting
     * must never reconnect or replace the operator's graph edit. */
    bool has_saved = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]);
+   const gboolean hq_route_saved=has_saved;
    /* On the first HQ connection, reuse the operator's 16k listening
     * preference. Thereafter HQ and LQ routes are independent. */
    if(hq && !has_saved) {
@@ -1521,6 +1522,13 @@ static char audio_local_sdr_route_for_rate(const char *id, unsigned rate) {
       has_saved=saved && strlen(saved)==1 && strchr("LRSM",saved[0]);
    }
    char route = has_saved ? saved[0] : (audio_graph_auto_plumb() ? 'S' : 'M');
+   /* A source that was intentionally routed only through a 16k effect
+    * often has no direct LQ mixer subscription (route=M). When FM-DX
+    * occupies its slot, the effect wiring is preserved but dormant:
+    * bridge to the first native HQ listening bus rather than remaining
+    * silently disconnected. A separately saved HQ mute always wins. */
+   if(hq && !hq_route_saved && route=='M' && rr_audio_utility_wants(id))
+      route='S';
    /* A live Kiwi A-Z route can precede registration/persistence. Never let
     * a stale in-memory default override a saved explicit cable or mute. */
    if (!has_saved && id[10] >= 'A' && id[10] <= 'Z' && !id[11] &&
