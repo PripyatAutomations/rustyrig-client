@@ -747,6 +747,14 @@ static void tabs_keep_chat_composer_visible(GtkAdjustment *adjustment, gpointer 
                                composer_bottom - visible_height + 4., low, high);
    if (wanted > gtk_adjustment_get_value(adjustment) + .5)
       gtk_adjustment_set_value(adjustment, wanted);
+   else if (composer_bottom > visible_height + 4 &&
+            high <= gtk_adjustment_get_value(adjustment) + .5)
+      g_debug("gtk.tabs: composer clipped without remaining scroll range: "
+              "notebook=%d viewport=%d composer_bottom=%d adjustment=%.1f/%.1f page=%.1f",
+              gtk_widget_get_allocated_height(GTK_WIDGET(book)), visible_height,
+              composer_bottom, gtk_adjustment_get_value(adjustment),
+              gtk_adjustment_get_upper(adjustment),
+              gtk_adjustment_get_page_size(adjustment));
 }
 /* Recheck after GTK finishes allocating resized top/bottom docks: the
  * adjustment range may change before the final notebook allocation. */
@@ -793,6 +801,38 @@ static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
       g_idle_add_full(G_PRIORITY_HIGH_IDLE, tabs_chat_layout_idle,
                       g_object_ref(book), g_object_unref);
    }
+}
+
+/* The outer viewport may keep its exact allocation when a dock moves or a
+ * tab becomes visible. The chat box is reallocated independently, so watch
+ * that allocation too: relying on viewport size-allocate alone misses it. */
+static void tabs_chat_box_allocate(GtkWidget *widget, GtkAllocation *allocation,
+                                   gpointer user_data) {
+   (void)allocation;
+   GtkNotebook *book = GTK_NOTEBOOK(user_data);
+   GtkWidget *page = gtk_notebook_get_nth_page(book,
+                                               gtk_notebook_get_current_page(book));
+   if (!page || g_object_get_data(G_OBJECT(page), "rr-chat-box") != widget ||
+       g_object_get_data(G_OBJECT(book), "rr-chat-scroll-pending")) return;
+   GtkWidget *composer = g_object_get_data(G_OBJECT(widget), "rr-chat-composer");
+   GtkWidget *viewport = g_object_get_data(G_OBJECT(book), "rr-chat-page-viewport");
+   gint x = 0, y = 0;
+   if (!GTK_IS_WIDGET(composer) || !GTK_IS_WIDGET(viewport) ||
+       !gtk_widget_translate_coordinates(composer, viewport, 0, 0, &x, &y) ||
+       y + gtk_widget_get_allocated_height(composer) <=
+          gtk_widget_get_allocated_height(viewport)) return;
+   g_object_set_data(G_OBJECT(book), "rr-chat-scroll-pending", GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_HIGH_IDLE, tabs_chat_layout_idle,
+                   g_object_ref(book), g_object_unref);
+}
+
+static void tabs_chat_page_added(GtkNotebook *book, GtkWidget *page,
+                                  guint index, gpointer unused) {
+   (void)index; (void)unused;
+   GtkWidget *chat = g_object_get_data(G_OBJECT(page), "rr-chat-box");
+   if (GTK_IS_WIDGET(chat))
+      g_signal_connect_object(chat, "size-allocate",
+                              G_CALLBACK(tabs_chat_box_allocate), book, 0);
 }
 
 /* Called when Routing/SrvRouting focus mode restores the shared tab strip.
@@ -946,6 +986,11 @@ GtkWidget *gtk_wrapping_tabs_new(GtkNotebook *notebook, GtkPositionType position
                     "changed", G_CALLBACK(tabs_keep_chat_composer_visible), notebook);
    g_signal_connect(notebook, "switch-page",
                     G_CALLBACK(tabs_chat_page_selected), page_viewport);
+   g_signal_connect(notebook, "page-added",
+                    G_CALLBACK(tabs_chat_page_added), NULL);
+   for (gint i = 0; i < gtk_notebook_get_n_pages(notebook); i++)
+      tabs_chat_page_added(notebook,
+                          gtk_notebook_get_nth_page(notebook, i), (guint)i, NULL);
    /* GtkNotebook's preferred width is the largest request of *all* pages, including inactive resource views. Prevent that requisition from setting a large
     * minimum for the room/chat layout. */
    gtk_widget_set_size_request(GTK_WIDGET(notebook), 1, -1);
