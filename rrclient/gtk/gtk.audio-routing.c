@@ -177,6 +177,21 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          has_pcm_output = TRUE;
       g_snprintf(routing_plugin_labels[index][slot],
                  sizeof(routing_plugin_labels[index][slot]), "P%u", port->socket_id);
+      /* Receiver controls select I/Q dynamically. Its output pin remains
+       * permanently addressable; grey means no complex samples are currently
+       * flowing. This MUST NOT affect cable hit testing or saved topology. */
+      const gboolean sdr_iq_port =
+         port->signal_type == RR_SIGNAL_IQ && port->output &&
+         port->socket_id == RRCLIENT_IQ_SOURCE_SOCKET &&
+         g_str_has_prefix(node->id,"local.sdr.") &&
+         node->id[10] >= 'A' && node->id[10] <= 'Z' && !node->id[11];
+      gboolean iq_active=FALSE;
+      if (sdr_iq_port) {
+         rr_local_bridge_ui_state_t state={0};
+         if (rrclient_local_bridge_ui_state_vfo(node->id[10],&state))
+            iq_active=state.connected &&
+               !g_ascii_strncasecmp(state.mode,"IQ",2);
+      }
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
          .name = port->signal_type == RR_SIGNAL_PCM &&
                  (!port->label[0] || !g_ascii_strcasecmp(port->label, "AUDIO") ||
@@ -190,6 +205,8 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
          .socket_id = port->socket_id,
+         .disabled = sdr_iq_port && !iq_active,
+         .allow_inactive_patch = sdr_iq_port,
          /* The hit target must be at the same outer edge as the socket.
           * In particular MUTE must not float 9% inside the face. */
          .x = port->output ? RR_GTK_GRAPH_NODE_W : 0.,
@@ -7026,6 +7043,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       edges[edge_count++] = (rr_gtk_graph_edge_t){
          .from = wire->src, .to = wire->dst,
          .kind = RR_GTK_GRAPH_NORMAL, .exact_ports = TRUE,
+         .pending = nodes[wire->src].ports[source_pos].disabled ||
+                    nodes[wire->dst].ports[dest_pos].disabled ||
+                    nodes[wire->src].stale || nodes[wire->dst].stale,
          .from_port = (guint16)source_pos, .to_port = (guint16)dest_pos
       };
    }
