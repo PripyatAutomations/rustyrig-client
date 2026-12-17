@@ -309,7 +309,7 @@ GtkWidget *gtk_admin_access_page(GtkListStore *groups) {
    rr_gtk_status_watch(access_request_status,"gtk.admin.access",LOG_INFO);
    access_request_filter = gtk_search_entry_new();
    gtk_entry_set_width_chars(GTK_ENTRY(access_request_filter), 16);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(access_request_filter), "Filter requests…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(access_request_filter), "Filter requests");
    gtk_box_pack_start(GTK_BOX(actions), gtk_label_new("Filter:"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(actions), access_request_filter, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(actions), refresh, FALSE, FALSE, 0);
