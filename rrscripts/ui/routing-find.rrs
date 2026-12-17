@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-only
+widget finder = ui.widget.create(dict {kind="dialog";id="finder";label="Find routing block";});
+widget filter = ui.widget.create(dict {kind="entry";id="filter";parent="finder";label="Block name contains (Enter to filter)";max_length=63;action="filter";});
+widget blocks = ui.widget.create(dict {kind="list";id="blocks";parent="finder";label="Matching blocks (Enter to jump)";height_rows=12;action="choose";});
+widget actions = ui.widget.create(dict {kind="row";id="actions";parent="finder";layout="flow";});
+widget choose = ui.widget.create(dict {kind="button";id="choose";parent="actions";label="Go to block";action="choose";});
+widget cancel = ui.widget.create(dict {kind="button";id="cancel";parent="actions";label="Cancel";action="cancel";});
+widget message = ui.widget.create(dict {kind="label";id="message";parent="finder";label="";});
