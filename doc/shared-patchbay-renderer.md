@@ -56,6 +56,23 @@ authorization or an audio scheduler; those remain backend operations.
 | Live state, permissions, retries | Backend interface | Client PCM executor | Owner-scoped server revisions |
 | Auto-plumb, signal/rate conversion | Graph authority | Client planner | Server planner |
 
+**Compound hierarchy workbench (December 17, 2026):** the shared
+`rrui_gtk_patch_editor_t` backend now exposes optional hierarchical
+navigation, contextual **Open Internal Schematic**, **Edit Shared Definition**,
+**Make Independent Copy**, and **Collapse Selection** commands.
+`rr_gtk_graph_node_t.compound_symbol` renders an IC-like marker through
+the shared RustyUI painter without replacing typed pins or geometry.
+Both Routing and SrvRouting invoke the same
+`rrclient/gtk/gtk.compound-editor.h` workbench via
+**Add → Routing → Compound Library / Schematics…**. It renders the
+core compound graph with two virtual glue blocks and normal wires.
+The local catalog is stored in client preferences and the server catalog
+is staged in the existing revisioned routing document. The workbench is
+**definition editing, not yet live Routing graph instance plumbing**:
+authority-specific parent-canvas block insertion, wire activation and
+execution-provider scheduling are still outstanding. Server editing requires
+the normal authenticated APPLY, and stale server/session saves are refused.
+
 **Migration progress (December 2026):** both current canvases now call
 `rrui_gtk_patch_viewport_scroll` and `rrui_gtk_patch_zoom_anchor` from
 the common RustyUI editor header, with their backend-specific pan/zoom
