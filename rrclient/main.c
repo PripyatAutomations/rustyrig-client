@@ -1794,6 +1794,8 @@ static rr_bridge_spectrum_row tui_local_history[256];
 static unsigned tui_local_head, tui_local_history_count;
 static gint64 tui_local_last_row, tui_local_last_draw;
 static rr_event_token_t tui_local_rf_token;
+static guint tui_local_rf_timer;
+static gint64 tui_local_rf_retry_at;
 static const uint64_t tui_local_steps[] = {100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1};
 static void tui_local_clear_rf(void) {
    tui_local_head = tui_local_history_count = 0;
@@ -1892,6 +1894,7 @@ static void tui_local_update_vfos(void) {
       tui_local_zoom = 0;
       tui_local_zoom_known = false;
       tui_local_zoom_requested = 0;
+      tui_local_rf_retry_at = 0;
       tui_local_freq_edit = false;
    }
 }
@@ -2359,6 +2362,32 @@ static bool tui_local_sdr_mouse(tui_window_t *win, int row, int col, int button,
    return false;
 }
 
+/* GTK requests RF acquisition when its viewer opens. The TUI must do the
+ * same; merely subscribing to the row event never starts the bridge stream.
+ * Retry only while no fresh rows arrive, since receivers may finish connecting
+ * after the tab opens. Keep the retry bounded and independent of RX audio. */
+static gboolean tui_local_rf_tick(gpointer unused) {
+   (void)unused;
+   tui_window_t *window = tui_window_find("&local-sdr");
+   if (!window || window->view_draw != tui_local_sdr_draw) {
+      tui_local_rf_timer = 0;
+      return G_SOURCE_REMOVE;
+   }
+   tui_local_update_vfos();
+   rr_local_bridge_ui_state_t state = {0};
+   if (rrclient_local_bridge_ui_state_vfo(tui_local_vfo, &state) && state.connected && state.waterfall) {
+      gint64 now = g_get_monotonic_time();
+      bool fresh = tui_local_history_count && now - tui_local_last_row < G_GINT64_CONSTANT(5000000);
+      if (!fresh && (!tui_local_rf_retry_at || now >= tui_local_rf_retry_at)) {
+         unsigned zoom = tui_local_zoom_known ? CLAMP(tui_local_zoom, state.min_zoom, state.max_zoom) : state.min_zoom;
+         rrclient_local_bridge_request_waterfall_vfo(tui_local_vfo, true, zoom, 0);
+         tui_local_rf_retry_at = now + G_GINT64_CONSTANT(10000000);
+      }
+   }
+   if (tui_active_window() == window) tui_redraw_request();
+   return G_SOURCE_CONTINUE;
+}
+
 void rrclient_tui_local_sdr_open(void) {
    if (ui_mode != UI_MODE_TUI) {
       return;
@@ -2375,6 +2404,7 @@ void rrclient_tui_local_sdr_open(void) {
    tui_local_zoom = 0;
    tui_local_zoom_known = false;
    tui_local_zoom_requested = 0;
+   tui_local_rf_retry_at = 0;
    window->view_draw = tui_local_sdr_draw;
    window->view_key = tui_local_sdr_key;
    window->view_mouse = tui_local_sdr_mouse;
@@ -2383,6 +2413,11 @@ void rrclient_tui_local_sdr_open(void) {
    tui_local_focus = -1;
    tui_local_message[0] = 0;
    tui_window_focus("&local-sdr");
+   /* Start immediately for an already-connected receiver, and retain a
+    * timer for delayed connection and stale-row recovery. */
+   tui_local_rf_tick(NULL);
+   if (!tui_local_rf_timer)
+      tui_local_rf_timer = g_timeout_add_seconds(2, tui_local_rf_tick, NULL);
    tui_redraw_request();
 }
 
