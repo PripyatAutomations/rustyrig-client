@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef RRCLIENT_GTK_COMPOUND_EDITOR_H
+#define RRCLIENT_GTK_COMPOUND_EDITOR_H
+/* Common client/SrvRouting compound workbench. Both hosts pass an existing
+ * serialized catalog and an owner-authorized commit callback; the workbench
+ * cannot activate PCM, run code, or grant PTT. All geometry and gestures
+ * belong to the shared RustyUI patchbay editor and renderer. */
+#include <gtk/gtk.h>
+#include <librustyrig/compound.graph.h>
+#include <librustyui/gtk.patchbay.editor.h>
+#include <librustyui/gtk.patchbay.render.h>
+#include <librustyui/patchbay.h>
+#include <string.h>
+#include <stdlib.h>
+
+typedef gboolean (*rr_gtk_compound_commit_fn)(const char *serialized,void *user);
+typedef struct {
+   GtkWidget *window,*canvas,*breadcrumb;
+   rr_compound_catalog_t *catalog;
+   rr_compound_graph_t *draft;
+   GPtrArray *parents;
+   char current[RR_COMPOUND_NAME_MAX];
+   gboolean modified,writable;
+   rr_gtk_compound_commit_fn commit;
+   void *user;
+   rr_gtk_graph_node_t *nodes;
+   rr_gtk_graph_port_t *ports;
+   rr_gtk_graph_edge_t *edges;
+   rrui_patch_block_t *blocks;
+   guint node_count,edge_count;
+} rr_gtk_compound_workbench_t;
+#define RR_GTK_COMPOUND_MAX_PINS 64u
+#define RR_GTK_COMPOUND_GLUE_IN "__interface_inputs"
+#define RR_GTK_COMPOUND_GLUE_OUT "__interface_outputs"
+
+static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w);
+static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
+   if(!w) return;
+   if(w->breadcrumb)
+      gtk_label_set_text(GTK_LABEL(w->breadcrumb),
+         *w->current ? w->current : "Compound Library — create a definition");
+   if(w->canvas) {
+      rr_gtk_compound_rebuild(w);
+      gtk_widget_queue_draw(w->canvas);
+   }
+}
+static void rr_gtk_compound_clear_view(rr_gtk_compound_workbench_t *w) {
+   g_clear_pointer(&w->nodes,g_free);
+   g_clear_pointer(&w->ports,g_free);
+   g_clear_pointer(&w->edges,g_free);
+   g_clear_pointer(&w->blocks,g_free);
+   w->node_count=w->edge_count=0;
+}
+static rr_gtk_graph_signal_t rr_gtk_compound_signal(guint32 type) {
+   switch(type) {
+      case 1: return RR_GTK_GRAPH_SIGNAL_BOOLEAN;
+      case 2: return RR_GTK_GRAPH_SIGNAL_NUMBER;
+      case 3: return RR_GTK_GRAPH_SIGNAL_AUDIO;
+      case 4: return RR_GTK_GRAPH_SIGNAL_SERIAL;
+      case 5: return RR_GTK_GRAPH_SIGNAL_SPECTRUM;
+      case 6: return RR_GTK_GRAPH_SIGNAL_TEXT;
+      case 7: return RR_GTK_GRAPH_SIGNAL_IQ;
+      case 8: return RR_GTK_GRAPH_SIGNAL_REAL;
+      default:return RR_GTK_GRAPH_SIGNAL_NUMBER;
+   }
+}
+static void rr_gtk_compound_port(rr_gtk_compound_workbench_t *w,guint node,
+   const char *name,guint32 signal,gboolean output) {
+   if(node>=w->node_count || w->nodes[node].port_count>=RR_GTK_COMPOUND_MAX_PINS)
+      return;
+   rr_gtk_graph_node_t *n=&w->nodes[node];
+   guint index=n->port_count++;
+   rr_gtk_graph_port_t *p=&w->ports[node*RR_GTK_COMPOUND_MAX_PINS+index];
+   *p=(rr_gtk_graph_port_t){.name=name,.signal=rr_gtk_compound_signal(signal),
+      .output=output,.x=output?RR_GTK_GRAPH_NODE_W:0.,
+      .y=45.+24.*index};
+}
+static guint rr_gtk_compound_node_index(const rr_gtk_compound_workbench_t *w,const char *id) {
+   if(!id) return w->node_count;
+   for(guint i=0;i<w->node_count;i++)
+      if(w->blocks[i].id && !strcmp(w->blocks[i].id,id)) return i;
+   return w->node_count;
+}
+static gint rr_gtk_compound_pin_index(const rr_gtk_compound_workbench_t *w,
+   guint node,const char *port,gboolean output) {
+   if(node>=w->node_count || !port) return -1;
+   for(guint j=0;j<w->nodes[node].port_count;j++) {
+      const rr_gtk_graph_port_t *p=&w->nodes[node].ports[j];
+      if(p->output==output && p->name && !strcmp(p->name,port)) return (gint)j;
+   }
+   return -1;
+}
+static void rr_gtk_compound_edge(rr_gtk_compound_workbench_t *w,
+   const char *source,const char *out,const char *target,const char *in) {
+   guint a=rr_gtk_compound_node_index(w,source),b=rr_gtk_compound_node_index(w,target);
+   if(a==w->node_count || b==w->node_count || w->edge_count>=1024) return;
+   gint ap=rr_gtk_compound_pin_index(w,a,out,TRUE),
+        bp=rr_gtk_compound_pin_index(w,b,in,FALSE);
+   if(ap<0 || bp<0) return;
+   w->edges[w->edge_count++]=(rr_gtk_graph_edge_t){
+      .from=a,.to=b,.kind=RR_GTK_GRAPH_NORMAL,
+      .exact_ports=TRUE,.from_port=(guint16)ap,.to_port=(guint16)bp};
+}
+static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
+   rr_gtk_compound_clear_view(w);
+   if(!w->draft) return;
+   guint children=(guint)rr_compound_graph_node_count(w->draft);
+   w->node_count=children+2;
+   w->nodes=g_new0(rr_gtk_graph_node_t,w->node_count);
+   w->blocks=g_new0(rrui_patch_block_t,w->node_count);
+   w->ports=g_new0(rr_gtk_graph_port_t,w->node_count*RR_GTK_COMPOUND_MAX_PINS);
+   w->edges=g_new0(rr_gtk_graph_edge_t,1024);
+   const char *special[]={RR_GTK_COMPOUND_GLUE_IN,RR_GTK_COMPOUND_GLUE_OUT};
+   const char *titles[]={"Compound Inputs","Compound Outputs"};
+   for(guint j=0;j<2;j++) {
+      rr_gtk_graph_node_t *n=&w->nodes[j];
+      n->title=titles[j];
+      n->detail="Virtual interface — no DSP process";
+      n->shape=RR_GTK_GRAPH_SHAPE_UTILITY;
+      n->x=j?MAX(1080.,(double)(children/3+1)*290.):24.;
+      n->y=90.;
+      n->ports=&w->ports[j*RR_GTK_COMPOUND_MAX_PINS];
+      w->blocks[j]=(rrui_patch_block_t){.id=special[j],
+        .x=n->x,.y=n->y,.width=RR_GTK_GRAPH_NODE_W,.height=RR_GTK_GRAPH_COMPACT_H};
+   }
+   for(guint i=0;i<children;i++) {
+      rr_compound_node_view_t item={0};
+      if(!rr_compound_graph_node_at(w->draft,i,&item)) continue;
+      guint index=i+2;
+      rr_gtk_graph_node_t *n=&w->nodes[index];
+      n->title=item.instance_id;
+      n->detail=item.compound?item.definition_id:item.plugin_id;
+      n->compound_symbol=item.compound;
+      n->shape=RR_GTK_GRAPH_SHAPE_UTILITY;
+      n->x=item.x || item.y?item.x:302.+(i%3)*285.;
+      n->y=item.x || item.y?item.y:90.+(i/3)*230.;
+      n->ports=&w->ports[index*RR_GTK_COMPOUND_MAX_PINS];
+      w->blocks[index]=(rrui_patch_block_t){.id=item.instance_id,
+         .x=n->x,.y=n->y,.width=RR_GTK_GRAPH_NODE_W,.height=RR_GTK_GRAPH_COMPACT_H};
+      if(item.compound) {
+         const rr_compound_graph_t *child=rr_compound_catalog_graph(w->catalog,item.definition_id);
+         for(size_t p=0;child && p<rr_compound_graph_interface_count(child);p++) {
+            rr_compound_interface_view_t info;
+            if(rr_compound_graph_interface_at(child,p,&info))
+               rr_gtk_compound_port(w,index,info.id,info.signal_type,info.output);
+         }
+      } else for(size_t p=0;p<rr_compound_graph_port_count(w->draft);p++) {
+         rr_compound_port_view_t info;
+         if(rr_compound_graph_port_at(w->draft,p,&info) &&
+            !strcmp(info.node_id,item.instance_id))
+            rr_gtk_compound_port(w,index,info.port_id,info.signal_type,info.output);
+      }
+   }
+   for(size_t i=0;i<rr_compound_graph_interface_count(w->draft);i++) {
+      rr_compound_interface_view_t info;
+      if(!rr_compound_graph_interface_at(w->draft,i,&info)) continue;
+      rr_gtk_compound_port(w,info.output?1:0,info.id,info.signal_type,!info.output);
+   }
+   for(guint i=0;i<w->node_count;i++) {
+      rr_gtk_graph_node_t *n=&w->nodes[i];
+      rr_gtk_graph_ports_space_evenly((rr_gtk_graph_port_t *)n->ports,n->port_count,49.,23.);
+      w->blocks[i].height=rr_gtk_graph_node_height(n);
+      rrui_gtk_patch_editor_t *editor=rrui_gtk_patch_editor_get(w->canvas);
+      n->selected=editor && rrui_patch_selection_has(&editor->selection,w->blocks[i].id);
+   }
+   for(size_t i=0;i<rr_compound_graph_wire_count(w->draft);i++) {
+      rr_compound_wire_view_t link;
+      if(rr_compound_graph_wire_at(w->draft,i,&link))
+         rr_gtk_compound_edge(w,link.source,link.output,link.target,link.input);
+   }
+   for(size_t i=0;i<rr_compound_graph_binding_count(w->draft);i++) {
+      rr_compound_binding_view_t b;
+      if(!rr_compound_graph_binding_at(w->draft,i,&b)) continue;
+      if(b.output)
+         rr_gtk_compound_edge(w,b.node_id,b.port_id,RR_GTK_COMPOUND_GLUE_OUT,b.external_id);
+      else
+         rr_gtk_compound_edge(w,RR_GTK_COMPOUND_GLUE_IN,b.external_id,b.node_id,b.port_id);
+   }
+}
+static size_t rr_gtk_compound_nodes(void *user,const rrui_patch_block_t **out) {
+   rr_gtk_compound_workbench_t *w=user;
+   rr_gtk_compound_rebuild(w);
+   if(out) *out=w->blocks;
+   return w->node_count;
+}
+static void rr_gtk_compound_draw(cairo_t *cr,const rrui_patch_view_t *view,void *user) {
+   (void)view;
+   rr_gtk_compound_workbench_t *w=user;
+   rr_gtk_compound_rebuild(w);
+   rr_gtk_graph_draw(cr,w->nodes,w->node_count,w->edges,w->edge_count);
+}
+static rrui_patch_target_t rr_gtk_compound_hit(double x,double y,const char **id,void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   rr_gtk_compound_rebuild(w);
+   rr_gtk_graph_hit_t hit={0};
+   if(!rr_gtk_graph_hit(w->nodes,w->node_count,x,y,8.,&hit) ||
+      hit.node>=w->node_count || hit.node<2) return RRUI_PATCH_EMPTY;
+   if(id) *id=w->blocks[hit.node].id;
+   return RRUI_PATCH_BLOCK;
+}
+static gboolean rr_gtk_compound_move_group(const rrui_patch_block_t *blocks,size_t count,void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft || !blocks || !count) return FALSE;
+   for(size_t i=0;i<count;i++)
+      if(!blocks[i].id || rr_gtk_compound_node_index(w,blocks[i].id)<2) return FALSE;
+   for(size_t i=0;i<count;i++)
+      if(!rr_compound_graph_set_position(w->draft,blocks[i].id,blocks[i].x,blocks[i].y))
+         return FALSE;
+   w->modified=TRUE;
+   rr_gtk_compound_refresh(w);
+   return TRUE;
+}
+static bool rr_gtk_compound_move(const char *id,double x,double y,void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft || !rr_compound_graph_set_position(w->draft,id,x,y))
+      return false;
+   w->modified=TRUE;
+   rr_gtk_compound_refresh(w);
+   return true;
+}
+static void rr_gtk_compound_alert(rr_gtk_compound_workbench_t *w,const char *text) {
+   GtkWidget *dialog=gtk_message_dialog_new(GTK_WINDOW(w->window),GTK_DIALOG_MODAL,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,"%s",text?text:"Compound operation rejected");
+   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_destroy(dialog);
+}
+static gchar *rr_gtk_compound_ask(rr_gtk_compound_workbench_t *w,
+    const char *title,const char *caption,const char *initial) {
+   GtkWidget *dlg=gtk_dialog_new_with_buttons(title,GTK_WINDOW(w->window),
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_OK",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+   GtkWidget *label=gtk_label_new(caption);
+   GtkWidget *entry=gtk_entry_new();
+   gtk_widget_set_margin_start(label,12);gtk_widget_set_margin_end(label,12);
+   gtk_widget_set_margin_top(label,12);
+   gtk_widget_set_margin_start(entry,12);gtk_widget_set_margin_end(entry,12);
+   gtk_widget_set_margin_bottom(entry,12);
+   if(initial) gtk_entry_set_text(GTK_ENTRY(entry),initial);
+   gtk_box_pack_start(GTK_BOX(area),label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(area),entry,FALSE,FALSE,0);
+   gtk_widget_show_all(dlg);
+   gchar *result=NULL;
+   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT)
+      result=g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
+   gtk_widget_destroy(dlg);
+   return result;
+}
+static gboolean rr_gtk_compound_publish_draft(rr_gtk_compound_workbench_t *w) {
+   if(!w->modified || !w->draft || !*w->current) return TRUE;
+   rr_compound_graph_t *copy=rr_compound_graph_clone(w->draft);
+   char error[256]={0};
+   guint64 revision=rr_compound_catalog_revision(w->catalog,w->current)+1;
+   if(!copy || !rr_compound_catalog_publish(w->catalog,w->current,
+                                           revision,copy,error,sizeof(error))) {
+      rr_compound_graph_free(copy);
+      rr_gtk_compound_alert(w,*error?error:"Compound definition validation failed");
+      return FALSE;
+   }
+   w->modified=FALSE;
+   return TRUE;
+}
+static gboolean rr_gtk_compound_open_definition(rr_gtk_compound_workbench_t *w,
+    const char *definition,gboolean push) {
+   if(!definition || !*definition || !rr_compound_catalog_graph(w->catalog,definition))
+      return FALSE;
+   if(!rr_gtk_compound_publish_draft(w)) return FALSE;
+   if(push && *w->current)
+      g_ptr_array_add(w->parents,g_strdup(w->current));
+   rr_compound_graph_free(w->draft);
+   w->draft=rr_compound_graph_clone(rr_compound_catalog_graph(w->catalog,definition));
+   if(!w->draft) return FALSE;
+   g_strlcpy(w->current,definition,sizeof(w->current));
+   w->modified=FALSE;
+   rrui_gtk_patch_editor_t *e=rrui_gtk_patch_editor_get(w->canvas);
+   if(e) rrui_patch_selection_clear(&e->selection);
+   rr_gtk_compound_refresh(w);
+   return TRUE;
+}
+static bool rr_gtk_compound_is_compound(const char *id,void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   for(size_t i=0;w->draft && i<rr_compound_graph_node_count(w->draft);i++) {
+      rr_compound_node_view_t n;
+      if(rr_compound_graph_node_at(w->draft,i,&n) &&
+         n.compound && !strcmp(id,n.instance_id)) return true;
+   }
+   return false;
+}
+static bool rr_gtk_compound_inside(void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   return w->parents && w->parents->len>0;
+}
+static bool rr_gtk_compound_command(rrui_gtk_patch_command_t command,
+   const char *id,double x,double y,void *user) {
+   (void)x;(void)y;
+   rr_gtk_compound_workbench_t *w=user;
+   if(command==RRUI_GTK_PATCH_COMPOUND_EXIT) {
+      if(!w->parents->len) return false;
+      char *parent=g_strdup(g_ptr_array_index(w->parents,w->parents->len-1));
+      gboolean ok=rr_gtk_compound_open_definition(w,parent,FALSE);
+      if(ok) g_ptr_array_remove_index(w->parents,w->parents->len-1);
+      g_free(parent);
+      return !!ok;
+   }
+   if(!id) return false;
+   for(size_t i=0;w->draft && i<rr_compound_graph_node_count(w->draft);i++) {
+      rr_compound_node_view_t n={0};
+      if(!rr_compound_graph_node_at(w->draft,i,&n) || strcmp(id,n.instance_id) || !n.compound)
+         continue;
+      char definition[RR_COMPOUND_NAME_MAX];
+      g_strlcpy(definition,n.definition_id,sizeof(definition));
+      if(command==RRUI_GTK_PATCH_COMPOUND_ENTER ||
+         command==RRUI_GTK_PATCH_COMPOUND_EDIT_DEFINITION)
+         return !!rr_gtk_compound_open_definition(w,definition,TRUE);
+      if(command==RRUI_GTK_PATCH_COMPOUND_INDEPENDENT && w->writable) {
+         gchar *name=rr_gtk_compound_ask(w,"Make Independent Copy",
+             "New unique definition ID","user.radio.copy");
+         if(!name) return false;
+         const rr_compound_graph_t *original=rr_compound_catalog_graph(w->catalog,definition);
+         rr_compound_graph_t *copy=rr_compound_graph_clone(original);
+         char error[256]={0};
+         bool ok=copy && rr_compound_catalog_publish(w->catalog,name,1,copy,error,sizeof(error));
+         if(!ok) rr_compound_graph_free(copy);
+         if(ok) ok=rr_compound_graph_retarget_instance(w->draft,id,name);
+         if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+         else rr_gtk_compound_alert(w,*error?error:"Unable to copy compound definition");
+         g_free(name);
+         return ok;
+      }
+   }
+   return false;
+}
+static bool rr_gtk_compound_collapse(const char *const *ids,size_t count,void *user) {
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft || count<2) return false;
+   gchar *definition=rr_gtk_compound_ask(w,"Collapse Selection",
+      "New reusable definition ID","user.radio.module");
+   if(!definition) return false;
+   gchar *instance=rr_gtk_compound_ask(w,"Compound Instance",
+      "Instance ID on this schematic","module0");
+   char error[256]={0};
+   bool ok=instance && rr_compound_graph_collapse_selection(w->catalog,&w->draft,
+       ids,count,definition,instance,1,error,sizeof(error));
+   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   else rr_gtk_compound_alert(w,*error?error:"Selection cannot be collapsed");
+   g_free(instance);g_free(definition);
+   return ok;
+}
+static void rr_gtk_compound_new(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !rr_gtk_compound_publish_draft(w)) return;
+   gchar *name=rr_gtk_compound_ask(w,"New Compound","Definition ID","user.radio.module");
+   if(!name) return;
+   rr_compound_graph_t *g=rr_compound_graph_new();
+   char error[256]={0};
+   bool ok=g && rr_compound_catalog_publish(w->catalog,name,1,g,error,sizeof(error));
+   if(!ok) rr_compound_graph_free(g);
+   if(ok) rr_gtk_compound_open_definition(w,name,FALSE);
+   else rr_gtk_compound_alert(w,*error?error:"Invalid or duplicate definition ID");
+   g_free(name);
+}
+static void rr_gtk_compound_choose(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("Open Compound Definition",
+      GTK_WINDOW(w->window),GTK_DIALOG_MODAL,"_Cancel",GTK_RESPONSE_CANCEL,
+      "_Open",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *list=gtk_combo_box_text_new();
+   for(size_t i=0;i<rr_compound_catalog_definition_count(w->catalog);i++) {
+      const char *name=rr_compound_catalog_definition_at(w->catalog,i);
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(list),name);
+   }
+   gtk_combo_box_set_active(GTK_COMBO_BOX(list),0);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),list,
+                      FALSE,FALSE,12);
+   gtk_widget_show_all(dlg);
+   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT) {
+      gchar *name=gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(list));
+      if(name) rr_gtk_compound_open_definition(w,name,FALSE);
+      g_free(name);
+   }
+   gtk_widget_destroy(dlg);
+}
+static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *id=rr_gtk_compound_ask(w,"Add Primitive","Instance ID","filter0");
+   if(!id) return;
+   gchar *plugin=rr_gtk_compound_ask(w,"Add Primitive","Provider plugin ID","gr:filter");
+   gchar *provider=rr_gtk_compound_ask(w,"Add Primitive","Provider","gr");
+   gboolean ok=plugin && provider && rr_compound_graph_add_native(w->draft,id,plugin,provider);
+   if(ok) {
+      rr_compound_graph_set_position(w->draft,id,320.,80.+180.*rr_compound_graph_node_count(w->draft));
+      w->modified=TRUE;rr_gtk_compound_refresh(w);
+   } else rr_gtk_compound_alert(w,"Could not add primitive: invalid or duplicate instance ID");
+   g_free(id);g_free(plugin);g_free(provider);
+}
+static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *id=rr_gtk_compound_ask(w,"Insert Compound","Instance ID","child0");
+   if(!id) return;
+   gchar *definition=rr_gtk_compound_ask(w,"Insert Compound",
+                                         "Existing definition ID","user.radio.module");
+   gboolean ok=definition && rr_compound_catalog_graph(w->catalog,definition) &&
+      rr_compound_graph_add_instance(w->draft,id,definition);
+   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   else rr_gtk_compound_alert(w,"Cannot insert compound: check definition and instance IDs");
+   g_free(id);g_free(definition);
+}
+static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *node=rr_gtk_compound_ask(w,"Port","Primitive instance ID","filter0");
+   if(!node) return;
+   gchar *port=rr_gtk_compound_ask(w,"Port","Stable pin ID","iq_in");
+   gchar *type=rr_gtk_compound_ask(w,"Port","Signal: 1 bool, 2 number, 3 PCM, 4 serial, 5 spectrum, 6 text, 7 IQ, 8 real","7");
+   gchar *rate=rr_gtk_compound_ask(w,"Port","Sample rate Hz (0 = unspecified)","48000");
+   gchar *direction=rr_gtk_compound_ask(w,"Port","Direction: input or output","input");
+   char *end=NULL;
+   unsigned long t=type?strtoul(type,&end,10):0;
+   gboolean ok=type && end && !*end && t>=1 && t<=8;
+   unsigned long hz=0;
+   if(ok) {
+      end=NULL;hz=rate?strtoul(rate,&end,10):0;
+      ok=rate && end && !*end && hz<=192000;
+   }
+   if(ok) ok=direction && (!strcmp(direction,"input")||!strcmp(direction,"output")) &&
+      rr_compound_graph_add_port(w->draft,node,port,(guint32)t,(guint32)hz,
+                                 !strcmp(direction,"output"),FALSE);
+   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   else rr_gtk_compound_alert(w,"Invalid or duplicate typed port");
+   g_free(node);g_free(port);g_free(type);g_free(rate);g_free(direction);
+}
+static void rr_gtk_compound_add_wire(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *source=rr_gtk_compound_ask(w,"Wire","Source block","filter0");
+   if(!source) return;
+   gchar *out=rr_gtk_compound_ask(w,"Wire","Source output pin","out");
+   gchar *target=rr_gtk_compound_ask(w,"Wire","Destination block","demod0");
+   gchar *in=rr_gtk_compound_ask(w,"Wire","Destination input pin","in");
+   gboolean ok=out && target && in &&
+      rr_compound_graph_connect(w->draft,w->catalog,source,out,target,in);
+   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   else rr_gtk_compound_alert(w,"Wire rejected: incompatible types/rates or occupied input");
+   g_free(source);g_free(out);g_free(target);g_free(in);
+}
+static void rr_gtk_compound_expose(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *node=rr_gtk_compound_ask(w,"Expose Pin","Internal block","filter0");
+   if(!node) return;
+   gchar *pin=rr_gtk_compound_ask(w,"Expose Pin","Internal pin","iq_in");
+   gchar *public_id=rr_gtk_compound_ask(w,"Expose Pin","External stable pin ID","iq");
+   gchar *direction=rr_gtk_compound_ask(w,"Expose Pin","External direction: input or output","input");
+   gboolean ok=pin && public_id && direction &&
+      (!strcmp(direction,"input")||!strcmp(direction,"output")) &&
+      rr_compound_graph_expose(w->draft,w->catalog,public_id,
+                               !strcmp(direction,"output"),node,pin);
+   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   else rr_gtk_compound_alert(w,"Cannot expose pin: unknown internal pin or conflicting interface");
+   g_free(node);g_free(pin);g_free(public_id);g_free(direction);
+}
+static void rr_gtk_compound_back(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_command(RRUI_GTK_PATCH_COMPOUND_EXIT,NULL,0.,0.,user);
+}
+static void rr_gtk_compound_save(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !rr_gtk_compound_publish_draft(w)) return;
+   char *text=rr_compound_catalog_format(w->catalog);
+   if(!text || !w->commit || !w->commit(text,w->user))
+      rr_gtk_compound_alert(w,"Cannot commit compound catalog to the selected graph owner.");
+   rr_compound_catalog_text_free(text);
+}
+static void rr_gtk_compound_destroy(GtkWidget *window,gpointer user) {
+   (void)window;
+   rr_gtk_compound_workbench_t *w=user;
+   rr_gtk_compound_clear_view(w);
+   rr_compound_graph_free(w->draft);
+   rr_compound_catalog_free(w->catalog);
+   g_ptr_array_free(w->parents,TRUE);
+   g_free(w);
+}
+/* Single widget/workbench entry point for local Routing and SrvRouting.
+ * Supplying the SERVER document's catalog is safe only if the server's
+ * existing revisioned APPLY path remains the sole activation authority. */
+static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialized,
+    gboolean writable,rr_gtk_compound_commit_fn commit,void *user) {
+   rr_gtk_compound_workbench_t *w=g_new0(rr_gtk_compound_workbench_t,1);
+   char error[256]={0};
+   w->catalog=serialized && *serialized?
+       rr_compound_catalog_parse(serialized,error,sizeof(error)):
+       rr_compound_catalog_new();
+   if(!w->catalog) {
+      GtkWidget *dlg=gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(parent)),
+         GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Saved compound definitions are invalid: %s",*error?error:"unknown error");
+      gtk_dialog_run(GTK_DIALOG(dlg));
+      gtk_widget_destroy(dlg);
+      g_free(w);
+      return;
+   }
+   w->parents=g_ptr_array_new_with_free_func(g_free);
+   w->writable=writable;w->commit=commit;w->user=user;
+   w->window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   gtk_window_set_title(GTK_WINDOW(w->window),"Compound Schematics");
+   gtk_window_set_default_size(GTK_WINDOW(w->window),1180,750);
+   if(parent && GTK_IS_WINDOW(gtk_widget_get_toplevel(parent)))
+      gtk_window_set_transient_for(GTK_WINDOW(w->window),
+                                   GTK_WINDOW(gtk_widget_get_toplevel(parent)));
+   GtkWidget *column=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+   gtk_container_add(GTK_CONTAINER(w->window),column);
+   GtkWidget *row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+   gtk_box_pack_start(GTK_BOX(column),row,FALSE,FALSE,5);
+   struct {const char *label; GCallback callback; gboolean edit;} controls[]={
+      {"Back",G_CALLBACK(rr_gtk_compound_back),FALSE},
+      {"Definitions",G_CALLBACK(rr_gtk_compound_choose),FALSE},
+      {"New",G_CALLBACK(rr_gtk_compound_new),TRUE},
+      {"Add Primitive",G_CALLBACK(rr_gtk_compound_add_native),TRUE},
+      {"Insert Compound",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
+      {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
+      {"Connect",G_CALLBACK(rr_gtk_compound_add_wire),TRUE},
+      {"Expose Pin",G_CALLBACK(rr_gtk_compound_expose),TRUE},
+      {"Save",G_CALLBACK(rr_gtk_compound_save),TRUE}
+   };
+   for(guint i=0;i<G_N_ELEMENTS(controls);i++) {
+      GtkWidget *b=gtk_button_new_with_label(controls[i].label);
+      gtk_widget_set_sensitive(b,!controls[i].edit || writable);
+      g_signal_connect(b,"clicked",controls[i].callback,w);
+      gtk_box_pack_start(GTK_BOX(row),b,FALSE,FALSE,0);
+   }
+   w->breadcrumb=gtk_label_new("");
+   gtk_widget_set_halign(w->breadcrumb,GTK_ALIGN_START);
+   gtk_widget_set_margin_start(w->breadcrumb,12);
+   gtk_box_pack_start(GTK_BOX(column),w->breadcrumb,FALSE,FALSE,5);
+   rrui_gtk_patch_backend_t backend={.nodes=rr_gtk_compound_nodes,
+      .draw=rr_gtk_compound_draw,.hit=rr_gtk_compound_hit,
+      .move=rr_gtk_compound_move,.move_group=rr_gtk_compound_move_group,
+      .command=rr_gtk_compound_command,
+      .is_compound=rr_gtk_compound_is_compound,
+      .inside_compound=rr_gtk_compound_inside,
+      .collapse_selection=rr_gtk_compound_collapse};
+   w->canvas=rrui_gtk_patch_editor_new(&backend,w);
+   if(w->canvas) {
+      gtk_widget_set_hexpand(w->canvas,TRUE);
+      gtk_widget_set_vexpand(w->canvas,TRUE);
+      gtk_box_pack_start(GTK_BOX(column),w->canvas,TRUE,TRUE,0);
+   }
+   g_signal_connect(w->window,"destroy",G_CALLBACK(rr_gtk_compound_destroy),w);
+   if(rr_compound_catalog_definition_count(w->catalog))
+      rr_gtk_compound_open_definition(w,rr_compound_catalog_definition_at(w->catalog,0),FALSE);
+   else rr_gtk_compound_refresh(w);
+   gtk_widget_show_all(w->window);
+}
+#endif
