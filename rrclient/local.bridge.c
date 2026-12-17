@@ -2090,6 +2090,14 @@ static gboolean poll_local(gpointer unused) {
       if (!b->online || !(b->caps.flags & RRP_BRIDGE_RX_IQ)) {
          continue;
       }
+      /* IQ is a raw complex-sample receiver mode, not a demodulator.
+       * Count valid I/Q frames without trying to turn the I component into
+       * mono audio. Future DSP/IQ graph consumers can tap this source
+       * independently of the existing 16 kHz PCM output. */
+      if (!g_ascii_strcasecmp(b->mode, "IQ")) {
+         b->iq_frames++;
+         continue;
+      }
       if (!rr_bridge_iq_dsp_configure(&b->iq_dsp, frame.rate, frame.center_hz, b->frequency_hz, b->mode)) {
          b->iq_bad++;
          gint64 current = g_get_monotonic_time();
