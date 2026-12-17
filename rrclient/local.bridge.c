@@ -2095,14 +2095,12 @@ static gboolean poll_local(gpointer unused) {
       if (!b->online || !(b->caps.flags & RRP_BRIDGE_RX_IQ)) {
          continue;
       }
-      /* The native I/Q graph receives the original complex sample clock
-       * independently of 16 kHz demodulated audio. */
-      audio_iq_receive(b->stream,&frame);
-      /* IQ is a raw complex-sample receiver mode, not a demodulator.
-       * Count valid I/Q frames without trying to turn the I component into
-       * mono audio. Future DSP/IQ graph consumers can tap this source
-       * independently of the existing 16 kHz PCM output. */
-      if (!g_ascii_strcasecmp(b->mode, "IQ")) {
+      /* Native I/Q is an operator-selected mode. An AF-demodulated SDR
+       * keeps its remembered IQ cable, but the source must NOT execute it
+       * while the VFO is in USB/AM/FM etc.  IQ12..IQ384 retain their real
+       * capture clock and bypass the 16 kHz audio demodulator entirely. */
+      if (!g_ascii_strncasecmp(b->mode,"IQ",2)) {
+         audio_iq_receive(b->stream,&frame);
          b->iq_frames++;
          continue;
       }
