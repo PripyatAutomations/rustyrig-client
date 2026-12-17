@@ -852,8 +852,10 @@ void gtk_routing_clock_sync(GtkNotebook *main) {
       }
       gtk_widget_show_all(bar);
    } else {
-      gtk_widget_set_no_show_all(bar, TRUE);
-      gtk_widget_hide(bar);
+      /* Moving the clock onto Routing must not hide the global tab strip.
+       * Only explicit focus mode (in gtk.window.c) may hide the strip. */
+      gtk_widget_set_no_show_all(bar, FALSE);
+      gtk_widget_show(bar);
    }
 }
 
