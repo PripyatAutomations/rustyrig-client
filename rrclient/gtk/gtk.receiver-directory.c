@@ -1891,7 +1891,7 @@ static void populate(void) {
    if (!directory_page) {
       return;
    }
-   gint64 started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
+   gint64 started = g_get_monotonic_time();
    GtkAdjustment *scroll = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(directory_tree));
    double scroll_position = scroll ? gtk_adjustment_get_value(scroll) : 0.;
    GtkTreeModel *old_model;
@@ -2177,9 +2177,12 @@ static void populate(void) {
       restore->value = scroll_position;
       g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, directory_restore_viewport_idle, restore, NULL);
    }
-   if (started) {
+   gint64 elapsed_ms = (g_get_monotonic_time() - started) / 1000;
+   if (elapsed_ms >= 250)
+      Log(LOG_WARN, "gtk.receiver-directory",
+          "Slow SDR directory tree rebuild: %" G_GINT64_FORMAT " ms, %zu receivers", elapsed_ms, snapshot_count);
+   if (rr_gtk_profile_enabled())
       rr_gtk_profile_slow("sdr-directory.populate", started);
-   }
 }
 
 /* Inline, nonmodal loading state: users can see the tab immediately. */
@@ -4313,6 +4316,7 @@ static gboolean directory_unreachable_tick(gpointer unused) {
 }
 static gboolean directory_finish_show(gpointer unused) {
    (void)unused;
+   gint64 started = g_get_monotonic_time();
 
    if (!directory_page || !main_notebook) {
       return G_SOURCE_REMOVE;
@@ -4518,6 +4522,11 @@ static gboolean directory_finish_show(gpointer unused) {
    if (!unreachable_expiry_source)
       unreachable_expiry_source=g_timeout_add_seconds(15,directory_unreachable_tick,NULL);
 
+   /* Expose cold-start GTK cost even without detailed profiling enabled. */
+   gint64 elapsed_ms = (g_get_monotonic_time() - started) / 1000;
+   if (elapsed_ms >= 250)
+      Log(LOG_WARN, "gtk.receiver-directory",
+          "Slow SDR directory UI construction: %" G_GINT64_FORMAT " ms", elapsed_ms);
    /* Keep loading visible until asynchronous directory fetch completes. */
    return G_SOURCE_REMOVE;
 }
