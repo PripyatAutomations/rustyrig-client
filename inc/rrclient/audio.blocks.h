@@ -101,7 +101,7 @@ typedef struct {
    unsigned multiplicity;
    char unit[16];
    bool has_range;
-   double minimum, maximum;
+   double minimum, maximum, step; /* CV editor hints, not DSP gain. */
    bool valid;
    double current;
    unsigned rate_hz;
