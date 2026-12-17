@@ -23,6 +23,7 @@
 #include "gtk.scripts.h"
 #ifdef RR_HAVE_RUSTYSCRIPT
 #include <rrscript/host.h>
+#include <librustyrig/script.host.h>
 extern rrscript_host_t *rrclient_script_host;
 #endif
 
@@ -36,6 +37,8 @@ static RRFloatPanel *debug_panel;
 static GtkListStore *debug_store;
 static GtkWidget *debug_table;
 static GtkWidget *debug_input;
+static GtkWidget *debug_uptime_label;
+static guint debug_uptime_timer;
 static rr_event_token_t debug_diagnostics_token, debug_open_token, macro_reply_token;
 enum { DBG_TIME, DBG_LEVEL, DBG_SOURCE, DBG_LOCATION, DBG_HANDLER, DBG_MESSAGE, DBG_PATH, DBG_SEVERITY, DBG_COUNT, DBG_COLUMNS };
 
@@ -812,12 +815,40 @@ static gboolean debug_input_key(GtkWidget *widget, GdkEventKey *event, gpointer 
    }
    return FALSE;
 }
+/* Read host state only; never evaluate a VM from the GTK sample timer. */
+static gboolean debug_uptime_update(gpointer unused) {
+   (void)unused;
+   if (!GTK_IS_LABEL(debug_uptime_label)) return G_SOURCE_REMOVE;
+#ifdef RR_HAVE_RUSTYSCRIPT
+   if (rrclient_script_host) {
+      gint64 uptime = rrscript_host_uptime_seconds(rrclient_script_host);
+      gint64 console = rrscript_host_console_uptime_seconds(rrclient_script_host);
+      char label[160];
+      g_snprintf(label, sizeof(label),
+         "Script host: %" G_GINT64_FORMAT "d %02" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT
+         "  |  Console: %" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT ":%02" G_GINT64_FORMAT,
+         uptime / 86400, (uptime / 3600) % 24, (uptime / 60) % 60, uptime % 60,
+         console / 3600, (console / 60) % 60, console % 60);
+      gtk_label_set_text(GTK_LABEL(debug_uptime_label), label);
+   } else {
+      gtk_label_set_text(GTK_LABEL(debug_uptime_label), "Script host unavailable");
+   }
+#else
+   gtk_label_set_text(GTK_LABEL(debug_uptime_label), "RustyScript unavailable");
+#endif
+   return G_SOURCE_CONTINUE;
+}
 static void debug_close(gpointer unused) {
    (void)unused;
    if (!debug_panel) {
       return;
    }
    RRFloatPanel *panel = debug_panel;
+   if (debug_uptime_timer) {
+      g_source_remove(debug_uptime_timer);
+      debug_uptime_timer = 0;
+   }
+   debug_uptime_label = NULL;
    debug_panel = NULL;
    debug_table = NULL;
    debug_input = NULL;
@@ -851,6 +882,14 @@ void gtk_scripts_debug_open(void) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(filter), "Errors Only");
    gtk_combo_box_set_active(GTK_COMBO_BOX(filter), 0);
    gtk_box_pack_start(GTK_BOX(toolbar), filter, FALSE, FALSE, 2);
+   debug_uptime_label = gtk_label_new("");
+   gtk_label_set_xalign(GTK_LABEL(debug_uptime_label), 0.);
+   gtk_widget_set_tooltip_text(debug_uptime_label,
+      "Monotonic elapsed time since the RustyScript host/console was created; not OS or machine uptime. "
+      "Evaluate time.monotonic(), system.uptime(), or script.uptime() in the console.");
+   gtk_box_pack_start(GTK_BOX(toolbar), debug_uptime_label, FALSE, FALSE, 8);
+   debug_uptime_update(NULL);
+   debug_uptime_timer = g_timeout_add_seconds(1, debug_uptime_update, NULL);
    GtkWidget *copy = gtk_button_new_with_label("Copy");
    GtkWidget *open = gtk_button_new_with_label("Open Script");
    GtkWidget *clear = gtk_button_new_with_label("Clear");
