@@ -16145,7 +16145,7 @@ static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
    (void)item;(void)unused;
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    rr_gtk_compound_library_open(graph_canvas,saved,TRUE,
-      routing_compound_catalog_commit,NULL);
+      routing_compound_catalog_commit,NULL,NULL);
    g_free(saved);
 }
 static GtkWidget *routing_add_menu_items(void) {
