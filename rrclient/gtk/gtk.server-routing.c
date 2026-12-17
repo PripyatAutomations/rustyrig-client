@@ -52,7 +52,7 @@
 #include <float.h>
 #include <limits.h>
 
-static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
+static GtkWidget *server_entry, *server_search, *editor, *status, *revision_label, *save_button;
 static gulong server_changed_handler;
 /* Distinguish user-pinned servers from automatically selected active servers. */
 static gboolean server_selector_manual, server_selector_refreshing;
@@ -1825,6 +1825,9 @@ static void audio_history_clicked(GtkButton *button, gpointer user) {
  * routing document, not the client's local logic-page global. */
 static void audio_page_fill(unsigned wanted) {
    if (!audio_pages_combo || !audio_document) return;
+   /* The page chooser only reflects the active destination's versioned
+    * graph. No stale pages are selectable during a mesh target switch. */
+   gtk_widget_set_sensitive(audio_pages_combo,audio_loaded || audio_document->page_count > 0);
    audio_page_refilling = TRUE;
    const size_t count = audio_document->page_count;
    rrui_gtk_patch_page_item_t *items =
@@ -9725,6 +9728,13 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    audio_drag_node = audio_drag_source = audio_drag_target = -1;
    audio_panning = FALSE;
    g_clear_pointer(&audio_document, g_free);
+   if (GTK_IS_COMBO_BOX_TEXT(audio_pages_combo)) {
+      audio_page_refilling = TRUE;
+      gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(audio_pages_combo));
+      gtk_widget_set_sensitive(audio_pages_combo,FALSE);
+      audio_page_refilling = FALSE;
+   }
+   audio_active_page = 1;
    g_clear_pointer(&audio_applied_devices, g_free);
    audio_live_rig_states_clear();
    audio_rigs_clear();
@@ -10000,7 +10010,18 @@ static void audio_save(GtkButton *button, gpointer unused) {
    g_free(graph);
 }
 static gboolean audio_result(dict *row, const char *profile) {
-   if (!row || !audio_canvas || !*audio_profile || g_strcmp0(profile, audio_profile) || g_strcmp0(selected(), audio_profile)) {
+   if (!row || !audio_canvas || !*audio_profile || g_strcmp0(profile, audio_profile) ||
+       g_strcmp0(selected(), audio_profile) || g_strcmp0(routing_mesh_owner(),audio_owner)) {
+      return TRUE;
+   }
+   /* Never let a direct reply or another mesh node's snapshot replace the
+    * selected owner's page catalog, even when both share one transport. */
+   const char *reply_owner=dict_get(row,"mesh.reply.owner","");
+   if (*audio_owner ? strcmp(reply_owner,audio_owner) :
+       (*reply_owner && dict_get_bool(row,"mesh.reply.relayed",false))) {
+      Log(LOG_WARN,"gtk.srvrouting",
+          "Ignored routing snapshot for wrong owner: transport=%s expected=%s received=%s",
+          profile,*audio_owner?audio_owner:"(direct)",*reply_owner?reply_owner:"(direct)");
       return TRUE;
    }
    audio_fetch_stop();
@@ -10206,6 +10227,11 @@ static gboolean routing_admin_command_event(GtkWidget *label, const char *profil
 }
 static gboolean server_selector_online(const char *profile);
 static void server_selector_refresh(GtkComboBoxText *combo);
+static void server_search_changed(GtkEditable *entry, gpointer user) {
+   (void)entry; (void)user;
+   if (GTK_IS_COMBO_BOX_TEXT(server_entry))
+      server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+}
 static gboolean routing_mesh_nodes_result(const char *action, dict *row, const char *profile);
 static void routing_mesh_nodes_request(const char *profile) {
    if (!profile || !*profile || !server_selector_online(profile)) {
@@ -10286,6 +10312,9 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
    const char *preferred = server_selector_online(selected_server) ? selected_server :
                            server_selector_online(admin_server) ? admin_server : NULL;
    gchar *first = NULL, *preserved = NULL;
+   const char *query = GTK_IS_ENTRY(server_search) ?
+      gtk_entry_get_text(GTK_ENTRY(server_search)) : "";
+   gchar *needle = g_utf8_casefold(query, -1);
    /* A connection profile is never presented as the server identity.
     * The node-name was pinned or verified on connection establishment. */
    const guint changed_signal = g_signal_lookup("changed", GTK_TYPE_COMBO_BOX);
@@ -10302,52 +10331,54 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
       const char *name = get_server_property(profile, "server.node-name");
       gchar *label = name && *name ? g_strdup_printf("%s (via %s)", name, profile) :
                        g_strdup_printf("%s (connection profile)", profile);
-      gtk_combo_box_text_append(combo, profile, label);
-      if (!first) {
-         first = g_strdup(profile);
-      }
-      if (!preserved && (!g_strcmp0(old_id, profile) ||
-                         !strcmp(old, label) || !strcmp(old, profile))) {
-         preserved = g_strdup(profile);
+      gboolean chosen = !g_strcmp0(old_id, profile);
+      gchar *fold = g_utf8_casefold(label, -1);
+      gboolean matched = !*needle || strstr(fold,needle);
+      g_free(fold);
+      if (matched || chosen) {
+         gtk_combo_box_text_append(combo, profile, label);
+         if (!first) first = g_strdup(profile);
+         if (chosen) preserved = g_strdup(profile);
       }
       g_free(label);
       if (routing_mesh_nodes) {
          for (guint k = 0; k < routing_mesh_nodes->len; k++) {
             const routing_mesh_node_t *node = g_ptr_array_index(routing_mesh_nodes, k);
             if (!strcmp(node->profile, profile)) {
-               gtk_combo_box_text_append(combo, node->label, node->label);
-               if (!g_strcmp0(old_id, node->label) ||
-                   !strcmp(node->label, old)) {
-                  g_free(preserved);
-                  preserved = g_strdup(node->label);
+               gboolean chosen = !g_strcmp0(old_id, node->label);
+               gchar *fold = g_utf8_casefold(node->label, -1);
+               gboolean matched = !*needle || strstr(fold,needle);
+               g_free(fold);
+               if (matched || chosen) {
+                  gtk_combo_box_text_append(combo, node->label, node->label);
+                  if (!first) first = g_strdup(node->label);
+                  if (chosen) {
+                     g_free(preserved);
+                     preserved = g_strdup(node->label);
+                  }
                }
             }
          }
       }
    }
-   /* A staged draft is never redirected to another server on refresh. */
+   /* Filtering must never change the graph owner; only explicitly choosing
+    * a result may switch destination. The selected target stays visible even
+    * when it doesn't match the query. */
    const gboolean dirty = GTK_WIDGET(combo) == server_entry && audio_dirty;
-   const char *wanted = dirty ? preserved :
-                         server_selector_manual && preserved ? preserved :
-                         preferred ? preferred : preserved ? preserved : first;
-   if (wanted) {
-      if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), wanted)) {
-         gtk_entry_set_text(GTK_ENTRY(entry), old);
-      }
-   } else {
-      /* Preserve the real profile ID for an offline server with staged
-       * changes. The editable combo may display a human-readable label,
-       * which is not a routable server identity. */
-      gtk_entry_set_text(GTK_ENTRY(entry),
-         dirty ? (old_id && *old_id ? old_id : old) : "");
-   }
-   const gboolean switched = g_strcmp0(old, gtk_entry_get_text(GTK_ENTRY(entry))) != 0;
-   g_signal_handlers_unblock_matched(combo, G_SIGNAL_MATCH_ID, changed_signal, 0, NULL, NULL, NULL);
-   if (switched && !dirty) {
+   const char *wanted = preserved ? preserved :
+                         *needle ? NULL :
+                         server_selector_manual ? first :
+                         preferred ? preferred : first;
+   if (wanted) gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),wanted);
+   const gboolean switched = g_strcmp0(old_id,
+      gtk_combo_box_get_active_id(GTK_COMBO_BOX(combo))) != 0;
+   g_signal_handlers_unblock_matched(combo,G_SIGNAL_MATCH_ID,changed_signal,0,NULL,NULL,NULL);
+   if (switched && !dirty && !*needle) {
       server_selector_refreshing = TRUE;
-      g_signal_emit_by_name(combo, "changed");
+      g_signal_emit_by_name(combo,"changed");
       server_selector_refreshing = FALSE;
    }
+   g_free(needle);
    g_free(preserved);
    g_free(old_id);
    g_free(first);
@@ -10452,8 +10483,12 @@ static void server_selector_popup_notify(GObject *object, GParamSpec *param, gpo
 GtkWidget *gtk_server_routing_server_selector(void) {
    GtkWidget *combo = gtk_combo_box_text_new_with_entry();
    GtkWidget *entry = rr_gtk_editable_combo_entry(combo);
-   if (entry)
+   if (entry) {
       gtk_entry_set_max_length(GTK_ENTRY(entry), 127);
+      /* Search lives in a separate field: displayed labels must never be
+       * accepted as manually entered administration destinations. */
+      gtk_editable_set_editable(GTK_EDITABLE(entry), FALSE);
+   }
    gtk_widget_set_tooltip_text(combo, "Live RustyRig servers; open the list to refresh available connections");
    g_signal_connect(combo, "map", G_CALLBACK(server_selector_mapped), NULL);
    g_signal_connect(combo, "notify::popup-shown", G_CALLBACK(server_selector_popup_notify), NULL);
@@ -10633,7 +10668,7 @@ static const char *selected(void) {
    const char *id = rr_gtk_editable_combo_id(server_entry);
    if (id && server_selector_online(id))
       return id;
-   return rr_gtk_editable_combo_text(server_entry);
+   return ""; /* Never route an arbitrary typed label as a target. */
 }
 static void server_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
@@ -10668,10 +10703,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
             }
          }
          g_signal_handler_block(combo, server_changed_handler);
-         if (!gtk_combo_box_set_active_id(combo, restore)) {
-            GtkWidget *entry = gtk_bin_get_child(GTK_BIN(combo));
-            gtk_entry_set_text(GTK_ENTRY(entry), restore);
-         }
+         (void)gtk_combo_box_set_active_id(combo, restore);
          g_signal_handler_unblock(combo, server_changed_handler);
          return;
       }
@@ -10718,11 +10750,17 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (revision_label) {
       gtk_label_set_text(GTK_LABEL(revision_label), "Revision: —");
    }
-   if (audio_status) {
-      audio_status_set( "Server selection changed; select from the list or press Enter to load.");
+   audio_active_page = 1;
+   if (GTK_IS_COMBO_BOX_TEXT(audio_pages_combo)) {
+      audio_page_refilling = TRUE;
+      gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(audio_pages_combo));
+      gtk_widget_set_sensitive(audio_pages_combo,FALSE);
+      audio_page_refilling = FALSE;
    }
+   if (audio_status)
+      audio_status_set("Server selection changed; loading selected server's pages.");
    set_status("Server selection changed; Refresh before editing or saving");
-   /* Drop-down selection reloads immediately; text input waits for Enter. */
+   /* Only a committed list selection may cause a new graph request. */
    if (audio_canvas && gtk_widget_get_mapped(audio_canvas) && gtk_combo_box_get_active(combo) >= 0) {
       audio_fetch(NULL, NULL);
    }
@@ -10958,7 +10996,14 @@ GtkWidget *gtk_server_routing_page(void) {
    g_object_add_weak_pointer(G_OBJECT(server_entry), (gpointer *)&server_entry);
    GtkWidget *server_text = rr_gtk_editable_combo_entry(server_entry);
    if (server_text)
-      gtk_entry_set_placeholder_text(GTK_ENTRY(server_text), "Server");
+      gtk_entry_set_placeholder_text(GTK_ENTRY(server_text), "Choose server");
+   server_search = gtk_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(server_search),"Find server…");
+   gtk_entry_set_max_length(GTK_ENTRY(server_search),100);
+   gtk_widget_set_size_request(server_search,128,-1);
+   gtk_widget_set_tooltip_text(server_search,
+      "Filter direct and relayed servers by partial name, UUID or connection profile. Typing does not change the active server.");
+   g_signal_connect(server_search,"changed",G_CALLBACK(server_search_changed),NULL);
    gtk_widget_set_size_request(server_entry, 170, -1);
    gtk_widget_set_hexpand(server_entry, FALSE);
    gtk_widget_set_tooltip_text(server_entry, "Choose a cluster server by its signed node identity; a connection profile is just the transport.");
@@ -11151,6 +11196,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(advanced, "Stored server control graph (not yet executing)");
    gtk_widget_set_sensitive(audio_save_button, FALSE);
    /* Keep selector and actions in one wrapping, compact toolbar. */
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), server_search, -1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), server_entry, -1);
    rrui_gtk_patch_history_controls_t history_controls = rrui_gtk_patch_history_controls(
       GTK_FLOW_BOX(toolbar), G_CALLBACK(audio_history_clicked),
@@ -11291,7 +11337,8 @@ GtkWidget *gtk_server_routing_page(void) {
        event_on_domain_token("client.ui.srvrouting.error", audio_remote_error, NULL, "gtk");
    if (remote_error_token) rr_module_token_add(remote_error_token);
    server_changed_handler = g_signal_connect(server_entry, "changed", G_CALLBACK(server_changed), NULL);
-   g_signal_connect(server_text, "activate", G_CALLBACK(audio_entry_activate), NULL);
+   /* Server names are selected, never manually entered. The search box
+    * filters choices without triggering routing changes. */
    g_signal_connect(page, "map", G_CALLBACK(audio_page_mapped), NULL);
    g_signal_connect(page, "unmap", G_CALLBACK(audio_page_unmapped), NULL);
    g_signal_connect(auto_button, "clicked", G_CALLBACK(audio_auto_layout), NULL);
