@@ -68,6 +68,7 @@ static void rig_visual_menu(GtkWidget *menu, const char *node);
 static GtkWidget *audio_append_wire_actions(GtkWidget *menu, guint node);
 static void audio_wire_choices_append(GtkWidget *wires, GPtrArray *choices);
 static void audio_arrange_menu(GtkWidget *menu);
+static void audio_page_menu_append(GtkWidget *menu, const char *id);
 static void audio_graph_properties_append(GtkWidget *menu,const char *id);
 static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused);
 
@@ -3690,16 +3691,7 @@ static void rig_group_properties_menu(GtkMenuItem *item,gpointer unused) {
    guint encoded=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"rig-group-index"));
    if (encoded) rig_group_properties(encoded-1);
 }
-static void rig_group_context_menu(GdkEventButton *event,guint index) {
-   GtkWidget *menu=gtk_menu_new();
-   GtkWidget *properties=gtk_menu_item_new_with_label("Properties");
-   g_object_set_data(G_OBJECT(properties),"rig-group-index",GUINT_TO_POINTER(index+1));
-   g_signal_connect(properties,"activate",G_CALLBACK(rig_group_properties_menu),NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),properties);
-   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
-   gtk_widget_show_all(menu);
-   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
-}
+static void rig_group_context_menu(GdkEventButton *event,guint index);
 static void rig_visual_ensure(void) {
    if (rig_visual_cache && !strcmp(rig_visual_profile,audio_view_identity())) return;
    g_clear_pointer(&rig_visual_cache,g_hash_table_destroy);
@@ -3762,6 +3754,39 @@ static void rig_visual_partition(const server_audio_view_t *v,
    for (guint n=0;n<v->count;n++)
       owners[n]=rig_visual_owner(v,n);
    rrui_gtk_patch_owner_components(v->nodes,owners,v->count,components,48.);
+}
+/* Rig-header actions operate on the same visible owner selection as a
+ * header drag. Page moves and arrangement reuse the regular staged-graph
+ * handlers, including cross-page connection checks and revisioned APPLY. */
+static void rig_group_context_menu(GdkEventButton *event,guint index) {
+   if (!audio_rigs || index>=audio_rigs->len) return;
+   server_audio_view_t view;
+   server_audio_view_build(&view);
+   memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+   char *anchor=NULL;
+   for (guint n=0;n<view.count && n<G_N_ELEMENTS(audio_selected_nodes);n++) {
+      if (view.nodes[n].hidden || rig_visual_owner(&view,n)!=index+1) continue;
+      audio_selected_nodes[n]=TRUE;
+      if (!anchor && view.ids[n]) anchor=g_strdup(view.ids[n]);
+   }
+   server_audio_view_clear(&view);
+   audio_rig_title_selection=TRUE;
+   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+
+   GtkWidget *menu=gtk_menu_new();
+   GtkWidget *properties=gtk_menu_item_new_with_label("Properties");
+   g_object_set_data(G_OBJECT(properties),"rig-group-index",GUINT_TO_POINTER(index+1));
+   g_signal_connect(properties,"activate",G_CALLBACK(rig_group_properties_menu),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),properties);
+   if (anchor && audio_document) {
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+      audio_page_menu_append(menu,anchor);
+      audio_arrange_menu(menu);
+   }
+   g_free(anchor);
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
 }
 static void audio_rig_groups_draw(cairo_t *cr,const server_audio_view_t *v,gboolean headers) {
    if (!audio_rigs || !v || !v->count) return;
