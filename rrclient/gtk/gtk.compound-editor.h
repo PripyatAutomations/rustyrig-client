@@ -198,7 +198,7 @@ static rrui_patch_target_t rr_gtk_compound_hit(double x,double y,const char **id
    if(id) *id=w->blocks[hit.node].id;
    return RRUI_PATCH_BLOCK;
 }
-static gboolean rr_gtk_compound_move_group(const rrui_patch_block_t *blocks,size_t count,void *user) {
+static bool rr_gtk_compound_move_group(const rrui_patch_block_t *blocks,size_t count,void *user) {
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft || !blocks || !count) return FALSE;
    for(size_t i=0;i<count;i++)
