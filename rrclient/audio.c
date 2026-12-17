@@ -7944,7 +7944,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             if (rr_audio_engine_stream_status(hq_engine, HQ_BUS_LEGACY_ID, &bridge)) {
                node->resampling = bridge.resampling;
                node->queued_ms = (guint32)(bridge.queued_frames * 1000u / bridge.mixer_rate_hz);
-               node->pcm_telemetry_valid = true;
+               node->pcm_telemetry_valid = bridge.mixer_rate_hz != 0;
+               node->queue_range_valid = bridge.queue_range_valid && bridge.mixer_rate_hz != 0;
+               if (node->queue_range_valid) {
+                  node->queue_min_ms = (guint32)(bridge.queue_min_frames * 1000u / bridge.mixer_rate_hz);
+                  node->queue_max_ms = (guint32)(bridge.queue_max_frames * 1000u / bridge.mixer_rate_hz);
+               }
                node->dropped_frames = bridge.dropped_frames;
                node->starvation_events = bridge.starvation_events;
             }
@@ -8181,8 +8186,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->resampling=hq ? (status.mixer_rate_hz!=16000) : status.resampling;
                node->queued_ms=status.mixer_rate_hz ?
                   (guint32)(status.queued_frames*1000u/status.mixer_rate_hz) : 0;
-               node->pcm_telemetry_valid = true;
-               node->dropped_frames=status.dropped_frames;
+               node->pcm_telemetry_valid = status.mixer_rate_hz != 0;
+               node->queue_range_valid = status.queue_range_valid && status.mixer_rate_hz != 0;
+               if (node->queue_range_valid) {
+                  node->queue_min_ms = (guint32)(status.queue_min_frames * 1000u / status.mixer_rate_hz);
+                  node->queue_max_ms = (guint32)(status.queue_max_frames * 1000u / status.mixer_rate_hz);
+               }
+               node->dropped_frames = status.dropped_frames;
                node->starvation_events=status.starvation_events;
             }
             continue;
@@ -8227,7 +8237,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->sample_format = status.source.format;
             node->resampling = status.resampling;
             node->queued_ms = status.mixer_rate_hz ? (guint32)(status.queued_frames * 1000u / status.mixer_rate_hz) : 0;
-            node->pcm_telemetry_valid = true;
+            node->pcm_telemetry_valid = status.mixer_rate_hz != 0;
+            node->queue_range_valid = status.queue_range_valid && status.mixer_rate_hz != 0;
+            if (node->queue_range_valid) {
+               node->queue_min_ms = (guint32)(status.queue_min_frames * 1000u / status.mixer_rate_hz);
+               node->queue_max_ms = (guint32)(status.queue_max_frames * 1000u / status.mixer_rate_hz);
+            }
             node->dropped_frames = status.dropped_frames;
             node->starvation_events = status.starvation_events;
          }
