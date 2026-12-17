@@ -536,7 +536,7 @@ static void logview_export_clicked(GtkButton *button, gpointer user) {
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
    }
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-   GtkWidget *bundle = gtk_menu_item_new_with_label("Diagnostic Bundle (ZIP)…");
+   GtkWidget *bundle = gtk_menu_item_new_with_label("Diagnostic Bundle (ZIP)");
    g_signal_connect(bundle, "activate", G_CALLBACK(logview_export_bundle_menu), v);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), bundle);
    gtk_widget_show_all(menu);
@@ -652,7 +652,7 @@ static gboolean context(GtkWidget *widget, GdkEventButton *event, gpointer data)
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    copy_option(menu, "Copy Selected Rows (CSV)", v, TRUE);
    copy_option(menu, "Copy Selected Rows (TSV)", v, FALSE);
-   GtkWidget *related = gtk_menu_item_new_with_label("Find Related…");
+   GtkWidget *related = gtk_menu_item_new_with_label("Find Related");
    gtk_widget_set_sensitive(related, FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), related);
    gtk_widget_show_all(menu);
@@ -1057,7 +1057,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
    c.profile = gtk_combo_box_text_new();
    gtk_widget_set_hexpand(c.profile, TRUE);
    GtkWidget *load = gtk_button_new_with_label("Load");
-   GtkWidget *save = gtk_button_new_with_label("Save…");
+   GtkWidget *save = gtk_button_new_with_label("Save");
    gtk_box_pack_start(GTK_BOX(profile_row), c.profile, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(profile_row), load, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(profile_row), save, FALSE, FALSE, 0);
@@ -1075,7 +1075,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
    if (view->session_path) {
       gtk_entry_set_text(GTK_ENTRY(c.session_file), view->session_path);
    }
-   GtkWidget *browse = gtk_button_new_with_label("Browse…");
+   GtkWidget *browse = gtk_button_new_with_label("Browse");
    GtkWidget *capture = gtk_button_new_with_label("Start capture");
    GtkWidget *stop_capture = gtk_button_new_with_label("Stop");
    gtk_box_pack_start(GTK_BOX(session_row), c.session_file, TRUE, TRUE, 0);
@@ -1192,7 +1192,7 @@ GtkLogView *gtk_logview_new(unsigned limit) {
    g_signal_connect(export_button, "clicked", G_CALLBACK(logview_export_clicked), v);
    g_signal_connect(levels_button, "clicked", G_CALLBACK(composer_open), v);
    v->filter = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(v->filter), "Filter logs…");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(v->filter), "Filter logs");
    gtk_entry_set_width_chars(GTK_ENTRY(v->filter), 24);
    gtk_box_pack_start(GTK_BOX(top), v->client, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(top), v->host, FALSE, FALSE, 0);
