@@ -12527,6 +12527,29 @@ static gboolean routing_compound_properties(const char *id) {
       g_ptr_array_add(rows,r);
       row++;
    }
+   /* Keep orphaned saved face references inspectable/removable. Removing
+    * a control from a provider never silently deletes persisted layout. */
+   for(unsigned i=0;i<page->compound_control_count;i++) {
+      const rrs_patch_compound_face_control_t *old=&page->compound_controls[i];
+      routing_compact_control_t *resolved=compact_control_find(old->id);
+      if(resolved && resolved->page==page->id) continue;
+      routing_compound_face_row_t *r=g_new0(routing_compound_face_row_t,1);
+      r->mounted=gtk_check_button_new();
+      r->x=gtk_spin_button_new_with_range(20.,196.,1.);
+      r->y=gtk_spin_button_new_with_range(90.,2048.,1.);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(r->mounted),TRUE);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(r->x),old->x);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(r->y),old->y);
+      GtkWidget *label=gtk_label_new(old->label[0]?old->label:old->id);
+      gtk_widget_set_tooltip_text(label,"Unavailable original control — uncheck to remove from faceplate.");
+      g_object_set_data_full(G_OBJECT(r->mounted),"orphan-id",g_strdup(old->id),g_free);
+      gtk_grid_attach(GTK_GRID(grid),r->mounted,0,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),label,1,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),r->x,2,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),r->y,3,row,1,1);
+      g_ptr_array_add(rows,r);
+      row++;
+   }
    if(row==1)
       gtk_grid_attach(GTK_GRID(grid),
          gtk_label_new("No controls are on the internal page yet."),0,1,4,1);
@@ -12539,6 +12562,13 @@ static gboolean routing_compound_properties(const char *id) {
           view.compound_page_id,(uint32_t)gtk_combo_box_get_active(GTK_COMBO_BOX(shape)));
       for(guint i=0;ok && i<rows->len;i++) {
          routing_compound_face_row_t *r=g_ptr_array_index(rows,i);
+         const char *orphan=g_object_get_data(G_OBJECT(r->mounted),"orphan-id");
+         if(orphan) {
+            if(!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(r->mounted)))
+               ok=rrs_patch_page_compound_control_remove(candidate,
+                            view.compound_page_id,orphan);
+            continue;
+         }
          if(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(r->mounted))) {
             rrs_patch_compound_face_control_t ref={0};
             g_strlcpy(ref.id,r->control->uuid,sizeof(ref.id));
