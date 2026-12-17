@@ -2146,6 +2146,10 @@ static gboolean finish(gpointer unused) {
       GPtrArray *incoming = job->parsed;
       job->parsed = NULL;
       if (incoming) {
+         /* The parsed provider count is independent of the merged cache.
+          * Reporting only receivers->len makes a SpyServer refresh look
+          * like thousands of newly discovered SpyServers. */
+         const guint provider_count = incoming->len;
          g_ptr_array_free(receivers, TRUE);
          receivers = incoming;
          merge_records(job->provider);
@@ -2153,7 +2157,9 @@ static gboolean finish(gpointer unused) {
          restore_states();
          provider_record_success(job->provider, job->url, job->body->str, job->body->len);
          last_fetch_error[0] = 0;
-         g_snprintf(status_text, sizeof(status_text), "%s directory updated; %u cached receivers across providers.", job->provider, receivers->len);
+         g_snprintf(status_text, sizeof(status_text),
+                    "%s directory updated: %u receivers from this provider; %u total cached.",
+                    job->provider, provider_count, receivers->len);
       } else {
          const char *reason = job->result != 0 ? (job->result_error[0] ? job->result_error : "OK")
                               : job->status == 200 ? "Invalid or unsupported directory payload"
@@ -2557,6 +2563,7 @@ static bool import_snapshot(const char *data, size_t length, const char *origin,
    if (secondary) {
       /* Independent provider import: preserve Kiwi cache validators/deadline
        * and any unrelated manual/cluster receivers. */
+      const guint provider_count = list->len;
       g_ptr_array_free(receivers, TRUE);
       receivers = list;
       merge_records(provider);
@@ -2600,7 +2607,9 @@ static bool import_snapshot(const char *data, size_t length, const char *origin,
             provider_record_success(provider, feed, data, length);
          }
       }
-      g_snprintf(status_text, sizeof(status_text), "Imported %s provider: %u receivers cached.", provider, receivers->len);
+      g_snprintf(status_text, sizeof(status_text),
+                 "Imported %s provider: %u receivers in snapshot; %u total cached.",
+                 provider, provider_count, receivers->len);
       dict_free(meta);
       changed();
       return true;
