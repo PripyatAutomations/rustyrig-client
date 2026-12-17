@@ -2,7 +2,6 @@
 widget rr_ui_layout_2 = ui.widget.create(dict {kind="panel";id="directory";label="SDR Directory";});
 widget rr_ui_layout_3 = ui.widget.create(dict {kind="entry";id="search";parent="directory";label="Search (Enter to filter)";max_length=127;action="filter";});
 widget rr_ui_layout_4 = ui.widget.create(dict {kind="row";id="filters";parent="directory";layout="flow";});
-widget rr_ui_layout_5 = ui.widget.create(dict {kind="button";id="sources";parent="filters";label="Directories...";action="sources";});
 widget rr_ui_layout_6 = ui.widget.create(dict {kind="checkbox";id="available";parent="filters";label="Show unavailable";action="filter";});
 widget rr_ui_layout_web = ui.widget.create(dict {kind="checkbox";id="web_only";parent="filters";label="Show web-only";action="filter";});
 widget rr_ui_layout_7 = ui.widget.create(dict {kind="checkbox";id="connected";parent="filters";label="Connected";action="filter";});
@@ -12,6 +11,9 @@ widget rr_ui_layout_10 = ui.widget.create(dict {kind="button";id="random";parent
 widget rr_ui_layout_11 = ui.widget.create(dict {kind="label";id="summary";parent="directory";label="";max_length=512;});
 widget rr_ui_layout_12 = ui.widget.create(dict {kind="list";id="receivers";parent="directory";label="Receivers (Enter to connect/disconnect)";expand_y=true;action="connect";});
 widget rr_ui_layout_13 = ui.widget.create(dict {kind="row";id="actions";parent="directory";layout="flow";});
+// Keep the directory selector after the expanding receiver list so the TUI
+// auto-scroll-to-focus cannot hide it above the fold.
+widget rr_ui_layout_5 = ui.widget.create(dict {kind="button";id="sources";parent="actions";label="Directories...";action="sources";});
 widget rr_ui_layout_14 = ui.widget.create(dict {kind="button";id="add";parent="actions";label="Add SDR";action="add";});
 widget rr_ui_layout_15 = ui.widget.create(dict {kind="button";id="connect";parent="actions";label="Connect/Disconnect";action="connect";});
 widget rr_ui_layout_16 = ui.widget.create(dict {kind="button";id="info";parent="actions";label="Info";action="info";});
