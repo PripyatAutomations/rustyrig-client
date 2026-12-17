@@ -47,7 +47,8 @@ enum {
    RR_UTILITY_TONE_TOL = 1u << 10,
    RR_UTILITY_FILTER_FREQ = 1u << 11,
    RR_UTILITY_FILTER_Q = 1u << 12,
-   RR_UTILITY_BYPASS = 1u << 13
+   RR_UTILITY_BYPASS = 1u << 13,
+   RR_UTILITY_SENSITIVITY = 1u << 14
 };
 unsigned rr_audio_utility_port_mask(char kind);
 /* Supported native PCM operating clocks for a utility kind. These describe
@@ -121,6 +122,7 @@ typedef struct {
    char kind, route, route_b;
    char source_a[64], source_b[64], control[64];
    char bypass_source[64];
+   char sensitivity_source[64]; /* F: separate 0..10 numeric CV */
    char selected_source[64]; /* E: effective stable source ID */
    char manual_source[64];   /* E: remembered manual selection */
    bool auto_follow;         /* E: follow core active_rx, never PTT */
@@ -130,6 +132,7 @@ typedef struct {
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
    float reduction_db; /* F: persisted 0..60 dB narrowband carrier suppression */
+   float sensitivity; /* F: persisted 0..10, 5 is baseline */
    float notch_hold_ms; /* F: legacy alias of CW tail */
    float notch_cw_tail_ms, notch_carrier_tail_ms;
    float notch_cw_detect_ms, notch_carrier_detect_ms;
