@@ -12411,6 +12411,164 @@ static routing_compact_control_t *compact_control_find(const char *id) {
    }
    return NULL;
 }
+/* The parent IC draws/operates the *same* control UUID as its child page.
+ * A mounted control is not a second widget/property provider. */
+static gboolean routing_compound_control_value(const char *id,double *fraction) {
+   routing_compact_control_t *control=compact_control_find(id);
+   if(!control || !fraction || control->maximum<=control->minimum) return FALSE;
+   *fraction=CLAMP((routing_compact_current(control)-control->minimum)/
+                   (control->maximum-control->minimum),0.,1.);
+   return TRUE;
+}
+typedef struct {
+   routing_compact_control_t *control;
+   GtkWidget *mounted,*x,*y;
+} routing_compound_face_row_t;
+static rrs_patch_compound_control_kind_t routing_compound_face_kind(
+   const routing_compact_control_t *control) {
+   if(!control) return RRS_PATCH_FACE_KNOB;
+   if(!strcmp(control->kind,"toggle") || !strcmp(control->kind,"switch"))
+      return RRS_PATCH_FACE_TOGGLE;
+   if(!strcmp(control->kind,"slider")) return RRS_PATCH_FACE_SLIDER;
+   if(!strcmp(control->kind,"meter")) return RRS_PATCH_FACE_METER;
+   if(!strcmp(control->kind,"led")) return RRS_PATCH_FACE_LED;
+   if(!strcmp(control->kind,"text")) return RRS_PATCH_FACE_TEXT;
+   return RRS_PATCH_FACE_KNOB;
+}
+static gboolean routing_compound_properties(const char *id) {
+   routing_trunks_ensure();
+   rrui_trunk_block_t view;
+   if(!routing_trunk_graph || !rrui_trunk_block(routing_trunk_graph,id,&view) ||
+      !view.compound) return FALSE;
+   const rrs_patch_page_t *page=rrs_patch_page_find(
+      routing_trunk_graph,view.compound_page_id);
+   if(!page) return FALSE;
+   GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Compound Block Properties",
+       owner,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+       "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog),640,510);
+   GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(content),12);
+   GtkWidget *heading=gtk_label_new(page->title[0]?page->title:"Compound");
+   gtk_widget_set_halign(heading,GTK_ALIGN_START);
+   gtk_box_pack_start(GTK_BOX(content),heading,FALSE,FALSE,5);
+   GtkWidget *shape=gtk_combo_box_text_new();
+   static const char *const names[]={
+      "Rectangle / IC","AND","NAND","OR","NOR","XOR","XNOR",
+      "NOT","Threshold","Utility","Capsule","Modem"
+   };
+   for(unsigned i=0;i<G_N_ELEMENTS(names);i++)
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(shape),names[i]);
+   gtk_combo_box_set_active(GTK_COMBO_BOX(shape),
+      page->compound_shape<G_N_ELEMENTS(names)?(int)page->compound_shape:0);
+   GtkWidget *shape_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+   gtk_box_pack_start(GTK_BOX(shape_row),
+      gtk_label_new("Outside block shape"),FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(shape_row),shape,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(content),shape_row,FALSE,FALSE,8);
+
+   GtkWidget *hint=gtk_label_new("Mount existing child-page controls on the outside face. "
+      "These are the same live controls, not copies. Set their positions relative "
+      "to the upper-left of the IC block.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_box_pack_start(GTK_BOX(content),hint,FALSE,FALSE,5);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+       GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   gtk_box_pack_start(GTK_BOX(content),scroll,TRUE,TRUE,4);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),7);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),10);
+   gtk_container_add(GTK_CONTAINER(scroll),grid);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Mount"),0,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Control"),1,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("X"),2,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Y"),3,0,1,1);
+   GPtrArray *rows=g_ptr_array_new_with_free_func(g_free);
+   guint row=1;
+   for(guint i=0;routing_compact_controls && i<routing_compact_controls->len;i++) {
+      routing_compact_control_t *control=g_ptr_array_index(routing_compact_controls,i);
+      if(control->page!=page->id || !control->uuid[0]) continue;
+      const rrs_patch_compound_face_control_t *mounted=NULL;
+      for(unsigned j=0;j<page->compound_control_count;j++)
+         if(!strcmp(page->compound_controls[j].id,control->uuid)) {
+            mounted=&page->compound_controls[j];break;
+         }
+      routing_compound_face_row_t *r=g_new0(routing_compound_face_row_t,1);
+      r->control=control;
+      r->mounted=gtk_check_button_new();
+      r->x=gtk_spin_button_new_with_range(20.,196.,1.);
+      r->y=gtk_spin_button_new_with_range(90.,650.,1.);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(r->mounted),mounted!=NULL);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(r->x),
+         mounted?mounted->x:66.+(row%2)*88.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(r->y),
+         mounted?mounted->y:130.+((row-1)/2)*55.);
+      GtkWidget *name=gtk_label_new(control->label[0]?control->label:control->uuid);
+      gtk_widget_set_halign(name,GTK_ALIGN_START);
+      gtk_widget_set_tooltip_text(name,control->uuid);
+      gtk_grid_attach(GTK_GRID(grid),r->mounted,0,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),name,1,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),r->x,2,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),r->y,3,row,1,1);
+      g_ptr_array_add(rows,r);
+      row++;
+   }
+   if(row==1)
+      gtk_grid_attach(GTK_GRID(grid),
+         gtk_label_new("No controls are on the internal page yet."),0,1,4,1);
+   gtk_widget_show_all(dialog);
+   const gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gboolean ok=TRUE;
+   if(accepted) {
+      rrs_patch_graph_t *candidate=rrs_patch_graph_copy(routing_trunk_graph);
+      ok=candidate && rrs_patch_page_compound_shape_set(candidate,
+          view.compound_page_id,(uint32_t)gtk_combo_box_get_active(GTK_COMBO_BOX(shape)));
+      for(guint i=0;ok && i<rows->len;i++) {
+         routing_compound_face_row_t *r=g_ptr_array_index(rows,i);
+         if(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(r->mounted))) {
+            rrs_patch_compound_face_control_t ref={0};
+            g_strlcpy(ref.id,r->control->uuid,sizeof(ref.id));
+            g_strlcpy(ref.label,r->control->label,sizeof(ref.label));
+            ref.kind=routing_compound_face_kind(r->control);
+            ref.x=gtk_spin_button_get_value(GTK_SPIN_BUTTON(r->x));
+            ref.y=gtk_spin_button_get_value(GTK_SPIN_BUTTON(r->y));
+            ok=rrs_patch_page_compound_control_put(candidate,
+                  view.compound_page_id,&ref);
+         } else {
+            /* Removal is idempotent: an unchecked unmounted control isn't
+             * an error, but an old control must disappear from the face. */
+            const rrs_patch_page_t *p=rrs_patch_page_find(candidate,
+                                       view.compound_page_id);
+            for(unsigned k=0;p && k<p->compound_control_count;k++)
+               if(!strcmp(p->compound_controls[k].id,r->control->uuid)) {
+                  ok=rrs_patch_page_compound_control_remove(candidate,
+                         view.compound_page_id,r->control->uuid);
+                  break;
+               }
+         }
+      }
+      if(ok) ok=rrs_patch_graph_restore(routing_trunk_graph,candidate);
+      if(ok) {routing_trunks_save();graph_canvas_update_size();}
+      rrs_patch_graph_free(candidate);
+   }
+   g_ptr_array_free(rows,TRUE);
+   gtk_widget_destroy(dialog);
+   if(accepted && !ok) {
+      GtkWidget *warning=gtk_message_dialog_new(owner,GTK_DIALOG_MODAL,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+         "Could not save compound faceplate");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
+         "Check control limits (16 maximum) and each position. "
+         "The previous shape and placements were preserved.");
+      gtk_dialog_run(GTK_DIALOG(warning));
+      gtk_widget_destroy(warning);
+   }
+   return TRUE;
+}
 static routing_compact_control_t *switch_find(const char *id) {
    routing_compact_control_t *control=compact_control_find(id);
    return control && !strcmp(control->kind,"toggle") ? control : NULL;
