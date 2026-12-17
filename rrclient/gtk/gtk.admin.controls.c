@@ -1005,7 +1005,7 @@ GtkWidget *gtk_admin_controls_page(void) {
    GtkWidget *filter_header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
    control_filter = gtk_search_entry_new();
    gtk_entry_set_width_chars(GTK_ENTRY(control_filter), 24);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(control_filter), "Filter controls… (=key, ^prefix)");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(control_filter), "Filter controls (=key, ^prefix)");
    gtk_box_pack_start(GTK_BOX(filter_header), gtk_label_new("Filter:"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(filter_header), control_filter, FALSE, FALSE, 0);
    /* Server selection is shared by every Admin page. Keep this combo
