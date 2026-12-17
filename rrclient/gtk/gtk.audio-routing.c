@@ -3,6 +3,7 @@
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
+#include "gtk.compound-editor.h"
 #include <rrclient/modem.serial.pins.h>
 // RustyRig GTK RX routing window. Licensed under the project's MIT/GPL terms.
 #include <gtk/gtk.h>
@@ -16131,6 +16132,22 @@ static void routing_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
       gtk_widget_destroy(dialog);
    }
 }
+/* Compound definitions are saved separately from the local graph layout.
+ * The workbench edits only a draft; it never rewires a live DSP endpoint.
+ * Client graph instance execution is integrated through the core planner. */
+static gboolean routing_compound_catalog_commit(const char *serialized,void *unused) {
+   (void)unused;
+   if(!serialized) return FALSE;
+   rrclient_database_setting_set("audio.graph.compounds.v1",serialized);
+   return TRUE;
+}
+static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_gtk_compound_library_open(graph_canvas,saved,TRUE,
+      routing_compound_catalog_commit,NULL);
+   g_free(saved);
+}
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    /* Frequently used routing choices should not require navigating
@@ -16180,6 +16197,10 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *mixers = routing_add_category(menu, "Mixers");
    GtkWidget *resamplers = routing_add_category(menu, "Resamplers");
    routing_add_subitem(audio_routing, "Trunk pair", "trunk");
+   GtkWidget *compound=gtk_menu_item_new_with_label("Compound Library / Schematics…");
+   g_signal_connect(compound,"activate",
+                    G_CALLBACK(routing_compound_library_action),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),compound);
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
