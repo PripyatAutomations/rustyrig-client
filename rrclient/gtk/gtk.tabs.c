@@ -783,7 +783,8 @@ static void tabs_chat_page_selected(GtkNotebook *book, GtkWidget *page,
                                      GTK_POLICY_AUTOMATIC);
       gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)), 0);
       gtk_widget_queue_resize(viewport);
-      g_debug("gtk.tabs: page %u chat=%d; reset shared vertical viewport", index, chat);
+      g_debug("gtk.tabs: page %u chat=%d; reset shared vertical viewport", index,
+              page && g_object_get_data(G_OBJECT(page), "rr-chat-box") != NULL);
    }
    /* Switching out of Routing focus mode changes both notebook and WM
     * allocations. Defer composer reconciliation until GTK lays them out. */
