@@ -7884,10 +7884,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
 
-   /* A raw complex IQ socket is independent of the demodulated PCM stream.
-    * Publish it only for producers whose IPC explicitly advertises IQ, and
-    * never assign the 16 kHz audio clock to it. Actual complex rate/center
-    * are carried by each IQ frame and may be 12..384 kHz or more. */
+   /* All SDR slots advertise a permanent IQ OUT port, even while a current
+    * receiver is in AF mode, offline, or lacks IQ support. Wiring belongs
+    * to the slot, and the executor emits only when native complex IQ arrives.
+    * Never assign the 16 kHz speaker clock to the IQ output. */
    {
       rr_audio_graph_snapshot_t *iq_inventory = g_new0(rr_audio_graph_snapshot_t, 1);
       if (iq_inventory && rr_audio_graph_snapshot(graph, iq_inventory)) {
@@ -7895,8 +7895,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             const rr_ag_view_node_t *node = &iq_inventory->nodes[i];
             if (node->type != RR_AG_SOURCE ||
                 !audio_local_sdr_source_id(node->id) ||
-                node->id[10] < 'A' || node->id[10] > 'Z' || node->id[11] ||
-                !rrclient_local_bridge_iq_supported(node->id[10]))
+                node->id[10] < 'A' || node->id[10] > 'Z' || node->id[11])
                continue;
             rr_audio_graph_port_register_named(graph,node->id,4096,
                RR_SIGNAL_IQ,TRUE,0,FALSE,"IQ OUT");
