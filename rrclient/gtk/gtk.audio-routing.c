@@ -16626,6 +16626,11 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
 
    /* The logic model is the authority for page IDs. Save a complete
     * snapshot, stage a matching trunk-page in a copy, then commit once. */
+   /* Save the source's visual annotations and viewport before moving its
+    * layout; these belong to the schematic, not the execution graph. */
+   routing_marks_ensure();
+   routing_marks_save();
+   routing_page_view_save(parent);
    gchar *logic_before=rr_logic_export();
    if(logic_before) routing_logic_history_capture(); /* undo before mutation */
    uint32_t child=0;
@@ -16720,6 +16725,34 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
       routing_compact_save(control);
    }
    routing_trunks_save();
+   /* Carry the *whole schematic*, not just DSP nodes: marks, background and
+    * viewport go to the new internal page with the blocks they annotate. */
+   char *anno_old=g_strdup_printf("audio.graph.annotations.page.%u",parent);
+   char *anno_new=g_strdup_printf("audio.graph.annotations.page.%u",child);
+   char *marks=rrclient_database_setting_get(anno_old);
+   if(marks) rrclient_database_setting_set(anno_new,marks);
+   RRMarks *empty=rr_marks_new(NULL,NULL);
+   if(empty) {
+      char *blank=rr_marks_dump(empty);
+      if(blank) rrclient_database_setting_set(anno_old,blank);
+      g_free(blank);
+      rr_marks_free(empty);
+   }
+   g_free(marks);g_free(anno_old);g_free(anno_new);
+   char *color_old=routing_page_background_key(parent);
+   char *color_new=routing_page_background_key(child);
+   char *background=rrclient_database_setting_get(color_old);
+   if(background) rrclient_database_setting_set(color_new,background);
+   rrclient_database_setting_set(color_old,"auto");
+   g_free(background);g_free(color_old);g_free(color_new);
+   char *view_old=g_strdup_printf("audio.graph.page.%u.viewport",parent);
+   char *view_new=g_strdup_printf("audio.graph.page.%u.viewport",child);
+   char *viewport=rrclient_database_setting_get(view_old);
+   if(viewport) rrclient_database_setting_set(view_new,viewport);
+   rrclient_database_setting_set(view_old,"1;0;0");
+   g_free(viewport);g_free(view_old);g_free(view_new);
+   routing_marks_switch_page(parent);
+   routing_page_view_restore(parent);
    routing_logic_history_capture();
    routing_logic_page_fill(parent);
    routing_compact_page_update();
