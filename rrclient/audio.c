@@ -7523,7 +7523,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
              * fed by HQ PCM expose a real, inspectable implicit converter. */
             const unsigned source_rate = audio_modem_capture_source_rate(modems[i].source);
             const unsigned worker_rate = modems[i].input_rate_hz ? modems[i].input_rate_hz : 16000;
-            const bool convert = (source_rate == 44100 || source_rate == 48000) && worker_rate == 16000;
+            const bool convert = (source_rate == 44100 || source_rate == 48000) &&
+                                 worker_rate == 16000 &&
+                                 !g_str_has_prefix(modems[i].source,"local.sdr.");
             char converter[64];
             const char *destination = rx_id;
             if (convert) {
