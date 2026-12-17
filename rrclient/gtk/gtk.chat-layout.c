@@ -62,17 +62,15 @@ static void bounded_chat_preferred_width_for_height(GtkWidget *widget, gint heig
 }
 
 static void bounded_chat_allocate(GtkWidget *widget, GtkAllocation *allocation) {
+   /* GtkBox owns a CSS gadget which must be allocated by GtkBox itself.
+    * Skipping this caused "Drawing a gadget with negative dimensions" in
+    * windowed mode. Reallocate only our two content children afterward. */
+   GTK_WIDGET_CLASS(rr_bounded_chat_box_parent_class)->size_allocate(
+      widget, allocation);
    GtkWidget *transcript = g_object_get_data(G_OBJECT(widget),
-                                               "rr-chat-transcript");
+                                             "rr-chat-transcript");
    GtkWidget *composer = chat_composer(widget);
-   if (!GTK_IS_WIDGET(transcript) || !GTK_IS_WIDGET(composer)) {
-      GTK_WIDGET_CLASS(rr_bounded_chat_box_parent_class)->size_allocate(
-         widget, allocation);
-      return;
-   }
-
-   gtk_widget_set_allocation(widget, allocation);
-   gtk_widget_set_clip(widget, allocation);
+   if (!GTK_IS_WIDGET(transcript) || !GTK_IS_WIDGET(composer)) return;
    gint border = (gint)gtk_container_get_border_width(GTK_CONTAINER(widget));
    gint x = allocation->x + border;
    gint y = allocation->y + border;

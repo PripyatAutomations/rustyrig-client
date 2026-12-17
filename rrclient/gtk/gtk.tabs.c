@@ -56,12 +56,49 @@ static void rr_adaptive_notebook_height_for_width(GtkWidget *widget, gint width,
    *natural = MAX(*minimum, MIN(*natural, 192));
 }
 
+/* GtkNotebook can still allocate its active child from the original page
+ * requisition, even after this subclass has lowered the notebook's own
+ * requested minimum. In a narrow window, height-for-width requests from
+ * wrapped content can then put the composer below the visible MAIN pane.
+ * The page allocation may not extend outside the rectangle we actually
+ * received. Native side-tab notebooks retain GTK's own tab geometry. */
+static void rr_adaptive_notebook_allocate(GtkWidget *widget,
+                                          GtkAllocation *allocation) {
+   GTK_WIDGET_CLASS(rr_adaptive_notebook_parent_class)->size_allocate(widget,
+                                                                     allocation);
+   GtkNotebook *book = GTK_NOTEBOOK(widget);
+   if (gtk_notebook_get_show_tabs(book)) return;
+   GtkWidget *page = gtk_notebook_get_nth_page(book,
+                                 gtk_notebook_get_current_page(book));
+   if (!GTK_IS_WIDGET(page) || !gtk_widget_get_visible(page)) return;
+
+   GtkAllocation child;
+   gtk_widget_get_allocation(page, &child);
+   /* A windowed GTK parent and its child may use different coordinate
+    * origins. Translate to notebook-local coordinates before clamping. */
+   gint child_x = child.x - allocation->x;
+   gint child_y = child.y - allocation->y;
+   (void)gtk_widget_translate_coordinates(page, widget, 0, 0,
+                                           &child_x, &child_y);
+   gint width = MIN(child.width, MAX(1, allocation->width - child_x));
+   gint height = MIN(child.height, MAX(1, allocation->height - child_y));
+   if (width != child.width || height != child.height) {
+      g_debug("gtk.tabs: clamping active notebook page %dx%d to %dx%d "
+              "for MAIN %dx%d", child.width, child.height, width, height,
+              allocation->width, allocation->height);
+      child.width = width;
+      child.height = height;
+      gtk_widget_size_allocate(page, &child);
+   }
+}
+
 static void rr_adaptive_notebook_class_init(RRAdaptiveNotebookClass *klass) {
    GtkWidgetClass *widget = GTK_WIDGET_CLASS(klass);
    widget->get_preferred_width = rr_adaptive_notebook_width;
    widget->get_preferred_width_for_height = rr_adaptive_notebook_width_for_height;
    widget->get_preferred_height = rr_adaptive_notebook_height;
    widget->get_preferred_height_for_width = rr_adaptive_notebook_height_for_width;
+   widget->size_allocate = rr_adaptive_notebook_allocate;
 }
 
 static void rr_adaptive_notebook_init(RRAdaptiveNotebook *self) {
@@ -760,6 +797,43 @@ static void tabs_keep_chat_composer_visible(GtkAdjustment *adjustment, gpointer 
               gtk_adjustment_get_upper(adjustment),
               gtk_adjustment_get_page_size(adjustment));
 }
+/* Emit a bounded, actionable warning only if GTK still places the input
+ * outside MAIN after the page and scroll adjustment have settled. */
+static void tabs_diagnose_clipped_composer(GtkNotebook *book) {
+   GtkWidget *page = gtk_notebook_get_nth_page(book,
+                                 gtk_notebook_get_current_page(book));
+   GtkWidget *chat = page ? g_object_get_data(G_OBJECT(page),
+                                               "rr-chat-box") : NULL;
+   GtkWidget *editor = GTK_IS_WIDGET(chat) ?
+      g_object_get_data(G_OBJECT(chat), "rr-chat-composer") : NULL;
+   GtkWidget *viewport = g_object_get_data(G_OBJECT(book),
+                                             "rr-chat-page-viewport");
+   if (!GTK_IS_WIDGET(editor) || !GTK_IS_WIDGET(viewport) ||
+       !gtk_widget_get_visible(editor)) return;
+   gint x = 0, y = 0;
+   if (!gtk_widget_translate_coordinates(editor, viewport, 0, 0, &x, &y))
+      return;
+   gint w = gtk_widget_get_allocated_width(viewport);
+   gint h = gtk_widget_get_allocated_height(viewport);
+   gint bottom = y + gtk_widget_get_allocated_height(editor);
+   if (h <= 1 || (y >= 0 && bottom <= h)) return;
+   static gint last_w = -1, last_h = -1, last_bottom = -1;
+   if (last_w == w && last_h == h && ABS(last_bottom - bottom) < 8) return;
+   last_w = w;
+   last_h = h;
+   last_bottom = bottom;
+   g_warning("gtk.tabs: CHAT COMPOSER OUTSIDE MAIN viewport=%dx%d "
+             "notebook=%dx%d page=%dx%d chat=%dx%d editor_y=%d "
+             "editor_h=%d bottom=%d",
+             w, h, gtk_widget_get_allocated_width(GTK_WIDGET(book)),
+             gtk_widget_get_allocated_height(GTK_WIDGET(book)),
+             gtk_widget_get_allocated_width(page),
+             gtk_widget_get_allocated_height(page),
+             gtk_widget_get_allocated_width(chat),
+             gtk_widget_get_allocated_height(chat), y,
+             gtk_widget_get_allocated_height(editor), bottom);
+}
+
 /* Recheck after GTK finishes allocating resized top/bottom docks: the
  * adjustment range may change before the final notebook allocation. */
 static gboolean tabs_chat_layout_idle(gpointer user_data) {
@@ -769,6 +843,7 @@ static gboolean tabs_chat_layout_idle(gpointer user_data) {
    if (GTK_IS_SCROLLED_WINDOW(viewport))
       tabs_keep_chat_composer_visible(
          gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(viewport)), book);
+   tabs_diagnose_clipped_composer(book);
    return G_SOURCE_REMOVE;
 }
 static void tabs_chat_viewport_allocate(GtkWidget *widget, GtkAllocation *allocation,
