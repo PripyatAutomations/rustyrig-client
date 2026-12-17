@@ -394,6 +394,23 @@ static void routing_trunks_save(void) {
          if(page && page->compound_parent_page &&
             !strcmp(page->compound_trunk_a,a->id)) {
             g_key_file_set_integer(file,group,"compound_page",(int)page->id);
+            g_key_file_set_integer(file,group,"compound_shape",(int)page->compound_shape);
+            g_key_file_set_integer(file,group,"compound_controls",
+                                   (int)page->compound_control_count);
+            for(unsigned k=0;k<page->compound_control_count;k++) {
+               const rrs_patch_compound_face_control_t *ctl=&page->compound_controls[k];
+               char key[48];
+               g_snprintf(key,sizeof(key),"control.%u.id",k);
+               g_key_file_set_string(file,group,key,ctl->id);
+               g_snprintf(key,sizeof(key),"control.%u.label",k);
+               g_key_file_set_string(file,group,key,ctl->label);
+               g_snprintf(key,sizeof(key),"control.%u.kind",k);
+               g_key_file_set_integer(file,group,key,(int)ctl->kind);
+               g_snprintf(key,sizeof(key),"control.%u.x",k);
+               g_key_file_set_double(file,group,key,ctl->x);
+               g_snprintf(key,sizeof(key),"control.%u.y",k);
+               g_key_file_set_double(file,group,key,ctl->y);
+            }
             break;
          }
       }
@@ -517,9 +534,41 @@ static void routing_trunks_ensure(void) {
          gint child=g_key_file_get_integer(file,groups[i],"compound_page",NULL);
          gint parent=g_key_file_get_integer(file,groups[i],"apage",NULL);
          gchar *a=g_key_file_get_string(file,groups[i],"a",NULL);
-         if(a && child>1 && parent>=1)
-            (void)rrs_patch_page_set_compound(routing_trunk_graph,
-                         (uint32_t)child,(uint32_t)parent,a);
+         if(a && child>1 && parent>=1 &&
+            rrs_patch_page_set_compound(routing_trunk_graph,
+                         (uint32_t)child,(uint32_t)parent,a)) {
+            gint shape=g_key_file_get_integer(file,groups[i],"compound_shape",NULL);
+            if(shape>=0 && shape<=11)
+               (void)rrs_patch_page_compound_shape_set(routing_trunk_graph,
+                                             (uint32_t)child,(uint32_t)shape);
+            gint count=g_key_file_get_integer(file,groups[i],"compound_controls",NULL);
+            if(count>=0 && count<=RRS_PATCH_COMPOUND_MAX_CONTROLS)
+               for(gint k=0;k<count;k++) {
+                  rrs_patch_compound_face_control_t ctl={0};
+                  char key[48];
+                  g_snprintf(key,sizeof(key),"control.%d.id",k);
+                  gchar *id=g_key_file_get_string(file,groups[i],key,NULL);
+                  g_snprintf(key,sizeof(key),"control.%d.label",k);
+                  gchar *label=g_key_file_get_string(file,groups[i],key,NULL);
+                  g_snprintf(key,sizeof(key),"control.%d.kind",k);
+                  gint kind=g_key_file_get_integer(file,groups[i],key,NULL);
+                  g_snprintf(key,sizeof(key),"control.%d.x",k);
+                  double x=g_key_file_get_double(file,groups[i],key,NULL);
+                  g_snprintf(key,sizeof(key),"control.%d.y",k);
+                  double y=g_key_file_get_double(file,groups[i],key,NULL);
+                  if(id && label && strlen(id)<sizeof(ctl.id) &&
+                     strlen(label)<sizeof(ctl.label) &&
+                     kind>=0 && kind<=RRS_PATCH_FACE_TEXT) {
+                     g_strlcpy(ctl.id,id,sizeof(ctl.id));
+                     g_strlcpy(ctl.label,label,sizeof(ctl.label));
+                     ctl.kind=(rrs_patch_compound_control_kind_t)kind;
+                     ctl.x=x;ctl.y=y;
+                     (void)rrs_patch_page_compound_control_put(
+                               routing_trunk_graph,(uint32_t)child,&ctl);
+                  }
+                  g_free(id);g_free(label);
+               }
+         }
          g_free(a);
       }
       g_strfreev(groups);
