@@ -2317,7 +2317,7 @@ static void favorites_transfer_clicked(GtkButton *button, gpointer unused) {
    enum { FAVORITES_EXPORT = 1, FAVORITES_IMPORT = 2 };
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons("SDR Favorites — Import / Export", GTK_WINDOW(main_window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel",
-                                  GTK_RESPONSE_CANCEL, "_Export…", FAVORITES_EXPORT, "_Import…", FAVORITES_IMPORT, NULL);
+                                  GTK_RESPONSE_CANCEL, "_Export", FAVORITES_EXPORT, "_Import", FAVORITES_IMPORT, NULL);
    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    gtk_container_set_border_width(GTK_CONTAINER(content), 12);
    GtkWidget *hint = gtk_label_new("Export favorites to a portable JSON file, or merge favorites from one. "
@@ -2751,23 +2751,23 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
          char *kind = NULL, *name = NULL;
          gtk_tree_model_get(model, &selected, COL_GROUP, &kind, COL_LOCATION, &name, -1);
          if (!g_strcmp0(kind, "1")) {
-            GtkWidget *create = gtk_menu_item_new_with_label("New Favorites Group…");
+            GtkWidget *create = gtk_menu_item_new_with_label("New Favorites Group");
             g_signal_connect(create, "activate", G_CALLBACK(directory_favorite_group_create), NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), create);
          } else if (!g_strcmp0(kind, "1.9")) {
-            GtkWidget *create = gtk_menu_item_new_with_label("New User SDR Group…");
+            GtkWidget *create = gtk_menu_item_new_with_label("New User SDR Group");
             g_signal_connect(create, "activate", G_CALLBACK(directory_user_group_create), NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), create);
-            GtkWidget *add = gtk_menu_item_new_with_label("Add SDR…");
+            GtkWidget *add = gtk_menu_item_new_with_label("Add SDR");
             g_signal_connect(add, "activate", G_CALLBACK(add_sdr_clicked), NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
          } else if (!g_strcmp0(kind, "1.91")) {
-            GtkWidget *remove = gtk_menu_item_new_with_label("Delete User SDR Group…");
+            GtkWidget *remove = gtk_menu_item_new_with_label("Delete User SDR Group");
             g_object_set_data_full(G_OBJECT(remove), "user-group", g_strdup(name), g_free);
             g_signal_connect(remove, "activate", G_CALLBACK(directory_user_group_delete), NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
          } else if (!g_strcmp0(kind, "1.5")) {
-            GtkWidget *remove = gtk_menu_item_new_with_label("Delete Favorites Group…");
+            GtkWidget *remove = gtk_menu_item_new_with_label("Delete Favorites Group");
             g_object_set_data_full(G_OBJECT(remove), "favorite-group", g_strdup(name), g_free);
             g_signal_connect(remove, "activate", G_CALLBACK(directory_favorite_group_delete), NULL);
             gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
@@ -2825,7 +2825,7 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
          /* Web-888 and PhantomSDR Kiwi emulation normally uses the public
           * receiver's own port; UberSDR exposes it on the optional 8073 port. */
          char *target = g_strdup(r->url);
-         kiwi_compat = gtk_menu_item_new_with_label("Add Kiwi-compatible connection (operator-enabled)…");
+         kiwi_compat = gtk_menu_item_new_with_label("Add Kiwi-compatible connection (operator-enabled)");
          g_object_set_data_full(G_OBJECT(kiwi_compat), "kiwi-compatible-url", target, g_free);
          g_object_set_data_full(G_OBJECT(kiwi_compat), "kiwi-compatible-name",
                                 g_strdup(r->name ? r->name : "SDR"), g_free);
@@ -4273,7 +4273,7 @@ static void directory_proxy_settings(GtkButton *button,gpointer unused) {
    const char *connect_key="receiver-directory.proxy.connections";
    directory_proxy_fill(GTK_COMBO_BOX_TEXT(updates),update_key);
    directory_proxy_fill(GTK_COMBO_BOX_TEXT(connections),connect_key);
-   GtkWidget *edit=gtk_button_new_with_label("Edit Proxies…");
+   GtkWidget *edit=gtk_button_new_with_label("Edit Proxies");
    GtkWidget *selectors[]={updates,connections};
    g_signal_connect(edit,"clicked",G_CALLBACK(directory_proxy_settings_edit),selectors);
    gtk_box_pack_start(GTK_BOX(area),edit,FALSE,FALSE,0);
@@ -4349,7 +4349,7 @@ static gboolean directory_finish_show(gpointer unused) {
    gtk_widget_set_tooltip_text(proxy_settings,"SDR Directory Settings: visibility, network and proxies");
    gtk_box_pack_start(GTK_BOX(filters),proxy_settings,FALSE,FALSE,0);
    g_signal_connect(proxy_settings,"clicked",G_CALLBACK(directory_proxy_settings),NULL);
-   GtkWidget *source_edit = gtk_button_new_with_label("Edit Directories…");
+   GtkWidget *source_edit = gtk_button_new_with_label("Edit Directories");
    gtk_widget_set_tooltip_text(source_edit, "Configure source URLs, automatic or explicit type, grouping and priority");
    gtk_box_pack_start(GTK_BOX(filters), source_edit, FALSE, FALSE, 0);
    g_signal_connect(source_edit, "clicked", G_CALLBACK(directory_source_editor_clicked), NULL);
@@ -4443,29 +4443,29 @@ static gboolean directory_finish_show(gpointer unused) {
    gtk_box_pack_start(GTK_BOX(status_row), directory_failure_dismiss, FALSE, FALSE, 0);
    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    gtk_box_pack_start(GTK_BOX(box), buttons, FALSE, FALSE, 0);
-   GtkWidget *add_sdr = gtk_button_new_with_label("Add SDR…");
+   GtkWidget *add_sdr = gtk_button_new_with_label("Add SDR");
    gtk_box_pack_start(GTK_BOX(buttons), add_sdr, FALSE, FALSE, 0);
    g_signal_connect(add_sdr, "clicked", G_CALLBACK(add_sdr_clicked), NULL);
    connect_button = gtk_button_new_with_label("Connect");
    favorite_button = gtk_button_new_with_label("Add to favorites");
    gtk_widget_set_tooltip_text(connect_button, "Connect to the SDR using the selected local or rrserver bridge policy");
    gtk_box_pack_start(GTK_BOX(buttons), connect_button, FALSE, FALSE, 0);
-   cluster_tune_button = gtk_button_new_with_label("Tune Slice…");
+   cluster_tune_button = gtk_button_new_with_label("Tune Slice");
    gtk_widget_set_no_show_all(cluster_tune_button, TRUE);
    gtk_box_pack_start(GTK_BOX(buttons), cluster_tune_button, FALSE, FALSE, 0);
    g_signal_connect(cluster_tune_button, "clicked", G_CALLBACK(directory_tune_cluster_clicked), NULL);
    gtk_box_pack_start(GTK_BOX(buttons), favorite_button, FALSE, FALSE, 0);
-   GtkWidget *new_favorite_group = gtk_button_new_with_label("New Favorites Group…");
+   GtkWidget *new_favorite_group = gtk_button_new_with_label("New Favorites Group");
    gtk_widget_set_tooltip_text(new_favorite_group, "Create a folder under Favorites; drag SDRs onto the folder to organize them");
    gtk_box_pack_start(GTK_BOX(buttons), new_favorite_group, FALSE, FALSE, 0);
    g_signal_connect(new_favorite_group, "clicked", G_CALLBACK(directory_favorite_group_create), NULL);
-   GtkWidget *favorites_io = gtk_button_new_with_label("Favorites Import/Export…");
+   GtkWidget *favorites_io = gtk_button_new_with_label("Favorites Import/Export");
    gtk_widget_set_tooltip_text(favorites_io, "Import or export SDR favorites as JSON, optionally including folders");
    gtk_box_pack_start(GTK_BOX(buttons), favorites_io, FALSE, FALSE, 0);
    g_signal_connect(favorites_io, "clicked", G_CALLBACK(favorites_transfer_clicked), NULL);
    g_signal_connect(connect_button, "clicked", G_CALLBACK(connect_clicked), NULL);
    g_signal_connect(favorite_button, "clicked", G_CALLBACK(favorite_clicked), NULL);
-   GtkWidget *import = gtk_button_new_with_label("Import JSON…");
+   GtkWidget *import = gtk_button_new_with_label("Import JSON");
    url_button = gtk_button_new_with_label("Copy URL");
    refresh_button = gtk_button_new_with_label("Update Directory (Network)");
    gtk_widget_set_tooltip_text(refresh_button, "Explicitly request fresh SDR catalog data from a connected server, or fetch an HTTPS directory without a "
