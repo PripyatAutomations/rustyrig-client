@@ -924,16 +924,14 @@ static void tui_sdr_connect_receiver(const receiver_directory_entry_t *r) {
    if (!receiver_directory_entry_accessible(r)) {
       const char *reason = receiver_directory_entry_web_only(r) ?
          "Web-only receiver: no native API access. Open its website instead." :
-         r->flagged ? "Receiver flagged by its directory; see Info." :
+         r->flagged ? "Directory flagged this receiver. Mark Good to allow a native connection attempt." :
          r->deleted ? "Receiver removed from upstream directory." :
          r->offline ? "Receiver reported offline; see Info." :
          r->local_state && !strcmp(r->local_state, "restricted") ?
-            "Receiver locally marked restricted; see Info." :
+            "Receiver locally marked restricted. Mark Good to allow a connection attempt." :
          r->local_state && !strcmp(r->local_state, "unreachable") ?
             "Receiver locally marked unreachable; see Info." :
          !r->driver ? "Receiver protocol unknown; no native bridge." :
-         !strcmp(r->driver, "spyserver") && !r->manual ?
-            "SpyServer catalog metadata only; add a permitted native server manually." :
          "No supported native connection for this receiver; see Info.";
       g_strlcpy(tui_sdr_message, reason, sizeof(tui_sdr_message));
       return;
