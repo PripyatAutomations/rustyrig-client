@@ -204,7 +204,7 @@ static void port_info(GtkWindow *parent, const char *name) {
 
 void gtk_serial_configure(GtkWindow *parent, const char *initial) {
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Local serial ports", parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Cancel",
-                                                   GTK_RESPONSE_CANCEL, "Delete…", 1002, "Port info…", 1003, "Save", GTK_RESPONSE_OK, NULL);
+                                                   GTK_RESPONSE_CANCEL, "Delete", 1002, "Port info", 1003, "Save", GTK_RESPONSE_OK, NULL);
    GtkWidget *grid = gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
@@ -235,7 +235,7 @@ void gtk_serial_configure(GtkWindow *parent, const char *initial) {
    field(GTK_GRID(grid), "Name (select or type a new name)", names, 0);
    field(GTK_GRID(grid), "Endpoint type", editor.type, 1);
    field(GTK_GRID(grid), "Device / PTY link / capture path", editor.path, 2);
-   GtkWidget *browse = gtk_button_new_with_label("Browse…");
+   GtkWidget *browse = gtk_button_new_with_label("Browse");
    gtk_grid_attach(GTK_GRID(grid), browse, 2, 2, 1, 1);
    g_signal_connect(browse, "clicked", G_CALLBACK(browse_path), &editor);
    field(GTK_GRID(grid), "Baud", editor.baud, 3);
@@ -364,7 +364,7 @@ static void serial_attach_result(const char *event, const char *payload, rrconn_
 
 char *gtk_serial_attach_named(GtkWindow *parent, const char *profile, const char *service) {
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Connect serial resource", parent, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Cancel",
-                                                   GTK_RESPONSE_CANCEL, "Configure local ports…", 1001, "Connect", GTK_RESPONSE_ACCEPT, NULL);
+                                                   GTK_RESPONSE_CANCEL, "Configure local ports", 1001, "Connect", GTK_RESPONSE_ACCEPT, NULL);
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    char *context = g_strdup_printf("Server: %s\nResource: %s\nChoose a configured endpoint, or type a new name for a PTY.", profile, service);
    gtk_box_pack_start(GTK_BOX(box), gtk_label_new(context), FALSE, FALSE, 8);
