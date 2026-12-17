@@ -32,6 +32,11 @@ static PresetUI *active;
 static rrclient_vfo_snapshot_t memory_vfo_snapshot;
 static gboolean memory_vfo_known;
 static rr_event_token_t memory_vfo_token;
+static gboolean memory_copy_pending;
+static rrclient_vfo_snapshot_request_t memory_copy_target;
+static void memory_copy_fill(PresetUI *ui,guint64 frequency,
+                             const char *mode,guint width_hz);
+static void preset_status(PresetUI *ui,const char *message);
 static void memory_vfo_received(const rr_event_message_t *message, void *unused) {
    (void)unused;
    if (!message || !message->payload || message->length != sizeof(memory_vfo_snapshot)) return;
@@ -40,6 +45,17 @@ static void memory_vfo_received(const rr_event_message_t *message, void *unused)
        !memchr(v->mode, 0, sizeof(v->mode))) return;
    memory_vfo_snapshot = *v;
    memory_vfo_known = TRUE;
+   if (!active || !memory_copy_pending ||
+       g_ascii_strcasecmp(v->room,memory_copy_target.room) ||
+       strcmp(v->server,memory_copy_target.profile) ||
+       v->vfo[0]!=memory_copy_target.vfo) return;
+   memory_copy_pending=FALSE;
+   if (!v->available || !v->has_mode || v->freq<=0 || !v->mode[0]) {
+      preset_status(active,"No observed VFO frequency/mode for the selected room.");
+      return;
+   }
+   memory_copy_fill(active,(guint64)v->freq,v->mode,
+      v->width>0 && v->width<=10000000?(guint)v->width:0);
 }
 
 /* Group headings have no channel number. G_MAXUINT is model metadata,
@@ -498,41 +514,10 @@ static gboolean group_tree_context(GtkWidget *tree, GdkEventButton *event, gpoin
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
    return TRUE;
 }
-static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
-   (void)button;
-   PresetUI *ui = user;
-   /* The local SDR is not a server CAT VFO. Its core-owned, immutable UI
-    * snapshot remains available even when no CAT event has been emitted or
-    * the memory editor was opened after the last VFO notification. */
-   const char *target=gtk_entry_get_text(GTK_ENTRY(ui->room));
-   const char *active_room=gtk_chat_controls_room();
-   /* A chosen target wins over the UI's most recently focused receiver.
-    * All nonlocal VFO providers use the same core VFO snapshot path. */
-   const char *resolved=(target && *target)?target:active_room;
-   gboolean local_sdr=resolved &&
-      !g_ascii_strcasecmp(resolved,"&local-sdr");
-   rr_local_bridge_ui_state_t local={0};
-   const rrclient_vfo_snapshot_t *v=&memory_vfo_snapshot;
-   guint64 frequency=0;
-   const char *mode=NULL;
-   if (local_sdr) {
-      char selected=rrclient_room_active_vfo("&local-sdr");
-      if (!rrclient_local_bridge_ui_state_vfo(selected,&local) ||
-          !local.connected || !local.frequency_hz || !local.mode[0]) {
-         preset_status(ui,"Local SDR has no observed frequency/mode yet.");
-         return;
-      }
-      frequency=local.frequency_hz;
-      mode=local.mode;
-      gtk_entry_set_text(GTK_ENTRY(ui->room),"&local-sdr");
-   } else if (memory_vfo_known && v->available && v->has_mode &&
-              v->freq>0 && v->mode[0]) {
-      frequency=(guint64)v->freq;
-      mode=v->mode;
-   } else {
-      preset_status(ui,"No current VFO snapshot available; select a receiver first.");
-      return;
-   }
+
+static void memory_copy_fill(PresetUI *ui,guint64 frequency,const char *mode,
+                             guint width_hz) {
+   if (!ui || !frequency || !mode || !*mode) return;
    const char *existing_group = gtk_entry_get_text(GTK_ENTRY(ui->group));
    char *group = g_strdup(existing_group && *existing_group ? existing_group : "USER");
    ChannelSlots *slots = g_new0(ChannelSlots, 1);
@@ -556,8 +541,7 @@ static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    gtk_entry_set_text(GTK_ENTRY(ui->mode), mode);
    /* Copy an observed numeric Hz width, if supported. cat.state.power
     * can be signal strength, not TX power, so keep TX power at zero. */
-   guint width_hz = !local_sdr && v->width > 0 && v->width <= 10000000 ?
-      (guint)v->width : 0;
+
    g_snprintf(value, sizeof(value), "%u", width_hz);
    gtk_entry_set_text(GTK_ENTRY(ui->width), value);
    gtk_entry_set_text(GTK_ENTRY(ui->power), "0");
@@ -569,6 +553,51 @@ static void copy_from_vfo_clicked(GtkButton *button, gpointer user) {
    preset_status(ui, "Copied active VFO into a new unsaved memory. Edit its name and click Save.");
    g_free(group);
 }
+static void copy_from_vfo_clicked(GtkButton *button,gpointer user) {
+   (void)button;
+   PresetUI *ui=user;
+   if (!ui) return;
+   const char *chosen=gtk_entry_get_text(GTK_ENTRY(ui->room));
+   const char *active_room=gtk_chat_controls_room();
+   const char *room=chosen && *chosen ? chosen : active_room;
+   if (!room || !*room) {
+      preset_status(ui,"Select a VFO-bearing room first.");
+      return;
+   }
+   if (!g_ascii_strcasecmp(room,"&local-sdr")) {
+      rr_local_bridge_ui_state_t local={0};
+      char vfo=gtk_combo_box_get_active(GTK_COMBO_BOX(ui->vfo))==1?'B':'A';
+      if (!rrclient_local_bridge_ui_state_vfo(vfo,&local) ||
+          !local.connected || !local.frequency_hz || !local.mode[0]) {
+         preset_status(ui,"Local SDR has no observed frequency/mode yet.");
+         return;
+      }
+      memory_copy_fill(ui,local.frequency_hz,local.mode,0);
+      return;
+   }
+   gchar *selected=gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ui->server));
+   const char *profile=selected && *selected ? selected : rrclient_selected_server();
+   if (!profile || !*profile) {
+      preset_status(ui,"Select the owning server for this room.");
+      g_free(selected);
+      return;
+   }
+   rrclient_vfo_snapshot_request_t req={0};
+   g_strlcpy(req.profile,profile,sizeof(req.profile));
+   g_strlcpy(req.room,room,sizeof(req.room));
+   req.vfo=gtk_combo_box_get_active(GTK_COMBO_BOX(ui->vfo))==1?'B':'A';
+   memory_copy_pending=TRUE;
+   memory_copy_target=req;
+   /* The core resolves room-scoped object providers, SDR media and legacy
+    * CAT fallback in the requested connection. A stale statusbar snapshot
+    * from another room is never copied as a channel memory. */
+   preset_status(ui,"Reading observed VFO state from the selected room…");
+   event_emit_message(&(rr_event_message_t){
+      .name=RRCLIENT_VFO_SNAPSHOT_REQUEST_EVENT,
+      .sender="gtk",.payload=&req,.length=sizeof(req)});
+   g_free(selected);
+}
+
 static void use_current_clicked(GtkButton *button, gpointer user) {
    (void)button;
    PresetUI *ui = user;
@@ -662,6 +691,7 @@ static void destroyed(GtkWidget *widget, gpointer user) {
    if (memory_vfo_token) event_off_token(memory_vfo_token);
    memory_vfo_token = 0;
    memory_vfo_known = FALSE;
+   memory_copy_pending = FALSE;
    g_clear_pointer(&ui->drag_group, g_free);
    g_hash_table_destroy(ui->group_rows);
    g_object_unref(ui->store);
@@ -821,6 +851,7 @@ void gtk_channel_presets_show(void) {
    /* Subscribe only after the panel is fully constructed and visible.
     * Failure to subscribe must not prevent normal memory editing. */
    memory_vfo_known = FALSE;
+   memory_copy_pending = FALSE;
    memory_vfo_token = event_on_message_domain_token(RRCLIENT_VFO_SNAPSHOT_EVENT,
                                                      memory_vfo_received, NULL, "gtk");
    if (!memory_vfo_token)

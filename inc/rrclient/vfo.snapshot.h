@@ -19,6 +19,14 @@ typedef struct {
    bool available;
 } rrclient_vfo_snapshot_t;
 #define RRCLIENT_VFO_SNAPSHOT_EVENT "client.ui.vfo.snapshot"
+/* GTK requests the observed state of a particular server/room/VFO.
+ * Core returns the ordinary snapshot event, including its source identity. */
+typedef struct {
+   char profile[512];
+   char room[128];
+   char vfo;
+} rrclient_vfo_snapshot_request_t;
+#define RRCLIENT_VFO_SNAPSHOT_REQUEST_EVENT "client.ui.vfo.snapshot.request"
 typedef struct {
    char profile[512], room[128], grid[32], mode[32], holder[128];
    char recording_user[128], recording_sources[2048];

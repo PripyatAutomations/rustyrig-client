@@ -17,6 +17,8 @@
 #include <librrprotocol/http.h>
 #include <rrclient/irc.h>
 #include <rrclient/connman.h>
+#include <rrclient/vfo.h>
+#include <rrclient/vfo.snapshot.h>
 #include <rrclient/connecting.h>
 #include <rrclient/media.direct.h>
 #include <rrclient/ui.h>
@@ -1258,6 +1260,8 @@ static void password_change_response(const char *event, const char *data, rrconn
 
 void connman_register_events(void) {
    event_on_message_domain_token(RRCLIENT_TLS_PIN_REPLY_EVENT, tls_pin_reply_event, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_VFO_SNAPSHOT_REQUEST_EVENT,
+      rrclient_vfo_snapshot_request,NULL,"core");
    event_on_message_domain_token(RRCLIENT_PASSWORD_SUBMIT_EVENT, password_change_submit, NULL, "core");
    event_on_message_domain_token(RRCLIENT_PASSWORD_RETRY_EVENT, password_change_retry, NULL, "core");
    event_on("client.password-change.required", password_change_required, NULL);

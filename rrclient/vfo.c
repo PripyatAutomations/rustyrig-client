@@ -552,6 +552,92 @@ bool vfo_update_ui(void) {
    return false;
 }
 
+
+/* Snapshot requests are scoped to one connection and one room. Unlike the
+ * statusbar's last-published snapshot, they cannot silently copy the VFO
+ * of the previously selected rig. No tuning requests are generated. */
+typedef struct {
+   rrclient_vfo_snapshot_request_t target;
+   rrclient_vfo_snapshot_t snapshot;
+} rrclient_vfo_copy_read_t;
+static void rrclient_vfo_copy_read_context(void *userdata) {
+   rrclient_vfo_copy_read_t *read=userdata;
+   const rrclient_vfo_snapshot_request_t *req=&read->target;
+   rrclient_vfo_snapshot_t *out=&read->snapshot;
+   snprintf(out->room,sizeof(out->room),"%s",req->room);
+   snprintf(out->server,sizeof(out->server),"%s",req->profile);
+   snprintf(out->vfo,sizeof(out->vfo),"%c",req->vfo);
+   uint32_t frequency=0;
+   const char *mode=NULL;
+   if (rrclient_media_sdr_vfo(req->room,NULL,0,&frequency,NULL,&mode)) {
+      out->freq=(long)frequency;
+      snprintf(out->mode,sizeof(out->mode),"%s",
+               mode && !strcmp(mode,"NFM")?"FM":mode?mode:"");
+      out->has_mode=out->mode[0]!=0;
+   } else {
+      const char *uuid=rrclient_media_vfo_uuid(req->room,req->vfo);
+      if (uuid) {
+         const dict *frequency_property=rrclient_object_property(uuid,"frequency");
+         const dict *mode_property=rrclient_object_property(uuid,"mode");
+         const dict *width_property=rrclient_object_property(uuid,"width");
+         if (frequency_property &&
+             dict_get_bool((dict *)frequency_property,"property.known",false) &&
+             dict_get_bool((dict *)frequency_property,"property.available",false)) {
+            const char *value=dict_get((dict *)frequency_property,"property.value",NULL);
+            char *end=NULL;
+            unsigned long long number=value?strtoull(value,&end,10):0;
+            if (value && end && !*end && number && number<=LONG_MAX)
+               out->freq=(long)number;
+         }
+         if (mode_property &&
+             dict_get_bool((dict *)mode_property,"property.known",false) &&
+             dict_get_bool((dict *)mode_property,"property.available",false)) {
+            const char *value=dict_get((dict *)mode_property,"property.value",NULL);
+            if (value) snprintf(out->mode,sizeof(out->mode),"%s",value);
+         }
+         if (width_property &&
+             dict_get_bool((dict *)width_property,"property.known",false) &&
+             dict_get_bool((dict *)width_property,"property.available",false))
+            out->width=(int)dict_get_long((dict *)width_property,"property.value",0);
+         out->has_mode=out->mode[0]!=0;
+      }
+      /* Older servers report only CAT values. Never borrow their state
+       * when the requested room is not the connection's active VFO room. */
+      if (!out->freq && !out->has_mode &&
+          rrclient_media_active_room() &&
+          !strcasecmp(rrclient_media_active_room(),req->room)) {
+         char id[2]={req->vfo,0};
+         out->freq=vfo_state_get_long(id,"cat.state.freq",0);
+         const char *value=vfo_state_get(id,"cat.state.mode",NULL);
+         if (value) snprintf(out->mode,sizeof(out->mode),"%s",value);
+         out->width=(int)vfo_state_get_long(id,"cat.state.width",0);
+         out->has_mode=out->mode[0]!=0;
+      }
+   }
+   out->available=out->freq>0 && out->has_mode;
+}
+void rrclient_vfo_snapshot_request(const rr_event_message_t *message,void *unused) {
+   (void)unused;
+   if (!message || !message->payload ||
+       message->length!=sizeof(rrclient_vfo_snapshot_request_t)) return;
+   rrclient_vfo_copy_read_t read={0};
+   memcpy(&read.target,message->payload,sizeof(read.target));
+   if (!memchr(read.target.profile,0,sizeof(read.target.profile)) ||
+       !memchr(read.target.room,0,sizeof(read.target.room)) ||
+       !read.target.room[0] ||
+       read.target.vfo<'A' || read.target.vfo>'Z') return;
+   rrconn_t *connection=rrclient_connection_find(read.target.profile);
+   if (connection && rrclient_connection_state(read.target.profile)==1)
+      rrclient_connection_dispatch(connection,rrclient_vfo_copy_read_context,&read);
+   else {
+      snprintf(read.snapshot.room,sizeof(read.snapshot.room),"%s",read.target.room);
+      snprintf(read.snapshot.server,sizeof(read.snapshot.server),"%s",read.target.profile);
+      snprintf(read.snapshot.vfo,sizeof(read.snapshot.vfo),"%c",read.target.vfo);
+   }
+   event_emit_message(&(rr_event_message_t){
+      .name=RRCLIENT_VFO_SNAPSHOT_EVENT,.sender="core",
+      .payload=&read.snapshot,.length=sizeof(read.snapshot)});
+}
 /* Save/load the component view when entering a server connection context. */
 typedef struct {
    dict *vfo_state;

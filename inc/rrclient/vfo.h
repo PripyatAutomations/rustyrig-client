@@ -8,6 +8,7 @@
 #if !defined(__rrclient_vfo_h)
 #define __rrclient_vfo_h
 #include <librustyaxe/config.h>
+#include <librustyaxe/event-bus.h>
 
 // Central VFO state (rrclient/vfo.c) -- UI-agnostic, shared by TUI and GTK.
 // There may be multiple VFOs, each identified by a single upper case letter
