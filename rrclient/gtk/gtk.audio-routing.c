@@ -13780,23 +13780,18 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
                          : n->type == RR_AG_SINK          ? "Playback sink"
                          : n->type == RR_AG_MIXER         ? "Mix bus"
                                                           : "Processor";
-      gchar *pcm_status = n->pcm_telemetry_valid
-         ? g_strdup_printf("Mixer queue: %u ms\nQueue low/high: %s\nDropped: %" G_GUINT64_FORMAT
-                           " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT,
-                           n->queued_ms,
-                           n->queue_range_valid
-                              ? "measured since stream prime (see next line)"
-                              : "not measured yet",
-                           n->dropped_frames, n->starvation_events)
-         : g_strdup("Mixer queue: not measured\nQueue low/high: not measured\nDropped: --\nStarvation/rebuffers: --");
-      if (n->pcm_telemetry_valid && n->queue_range_valid) {
-         gchar *measured = g_strdup_printf("Mixer queue: %u ms\nQueue low/high: %u / %u ms (since stream prime)\nDropped: %"
-                                           G_GUINT64_FORMAT " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT,
-                                           n->queued_ms, n->queue_min_ms, n->queue_max_ms,
-                                           n->dropped_frames, n->starvation_events);
-         g_free(pcm_status);
-         pcm_status = measured;
-      }
+      gchar *pcm_status;
+      if (!n->pcm_telemetry_valid)
+         pcm_status = g_strdup("Mixer queue: not measured\nQueue low/high: not measured\nDropped: --\nStarvation/rebuffers: --");
+      else if (!n->queue_range_valid)
+         pcm_status = g_strdup_printf("Mixer queue: %u ms\nQueue low/high: not measured yet\nDropped: %"
+                                      G_GUINT64_FORMAT " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT,
+                                      n->queued_ms, n->dropped_frames, n->starvation_events);
+      else
+         pcm_status = g_strdup_printf("Mixer queue: %u ms\nQueue low/high: %u / %u ms (since stream prime)\nDropped: %"
+                                      G_GUINT64_FORMAT " frames\nStarvation/rebuffers: %" G_GUINT64_FORMAT,
+                                      n->queued_ms, n->queue_min_ms, n->queue_max_ms,
+                                      n->dropped_frames, n->starvation_events);
       gchar *details =
          g_strdup_printf("%s (%s)\nPCM: %s, %u channel(s), %s%s\n"
                          "Output clock: %s%s\nSample-rate conversion: %s\n"
