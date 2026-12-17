@@ -1681,7 +1681,8 @@ static void local_child_exited(GPid pid, gint status, gpointer user) {
           "%s driver=%s worker exited pid=%ld status=%s shutdown=%s result=%s",
           b->stream,b->driver,(long)b->pid,detail,expected?"requested":"unexpected",
           success?"success":expected?"terminated during shutdown":"failed");
-      ui_print("&local-sdr", "%s: rrbridge terminated (%s)", b->stream, detail);
+      if (expected)
+         ui_print("&local-sdr", "%s: rrbridge terminated (%s)", b->stream, detail);
       /* A worker that never reached STATE=online generally died before the
        * first outbound connect (module, ABI, config or exec problem).
        * Preserve the child diagnostics and notify the directory UI. */
@@ -1969,7 +1970,6 @@ static gboolean poll_local(gpointer unused) {
                bridge_terminal_failure(b,notice);
                bridge_stop(b);
                event_emit("client.receiver-directory.failed", NULL, notice);
-               ui_print("&local-sdr", "%s", notice);
                g_free(notice);
                return G_SOURCE_REMOVE;
             }
