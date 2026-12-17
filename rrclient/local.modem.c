@@ -1272,9 +1272,16 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
             d->drops++;
          continue;
       }
+      /* A reused local.sdr.* endpoint may have changed from a 16k SDR to
+       * native FM-DX HQ. Preserve its saved low-rate modem wiring, but do
+       * not silently make a 48->16 converter or count an inactive wire as
+       * lost PCM. It will resume if a 16k receiver reuses the same slot. */
+      if (g_str_has_prefix(source,"local.sdr.") &&
+          (rate_hz==44100 || rate_hz==48000) &&
+          d->input_rate_hz==16000)
+         continue;
       /* Avoid accidentally advertising unsupported native-rate conversion.
-       * The initial bridge handles 44.1/48 kHz sources into legacy 16k RX
-       * workers. Other rate-domain connections require graph negotiation. */
+       * Other rate-domain connections require explicit negotiation. */
       if (d->input_rate_hz != 16000 || (rate_hz != 44100 && rate_hz != 48000)) {
          d->drops++;
          continue;
