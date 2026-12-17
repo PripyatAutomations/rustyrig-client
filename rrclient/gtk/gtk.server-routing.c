@@ -851,6 +851,38 @@ static void audio_pan_begin(GdkEventButton *event) {
    audio_panning = audio_patch_drag.action == RRUI_PATCH_PAN;
 }
 static void audio_size_canvas(void);
+
+/* Runtime readbacks can arrive before the revisioned graph snapshot and
+ * its subsequent rig catalog. Preserve only bounded, session-local state,
+ * never in the staged audio document, and apply it when the rig appears.
+ * The server also sends a periodic readback heartbeat for lost updates. */
+typedef struct {
+   char capture[16], playback[16], backend[24];
+   gint64 observed_us;
+} audio_live_rig_state_t;
+static GHashTable *audio_live_rig_states; /* rig UUID -> latest runtime tuple */
+static void audio_live_rig_states_clear(void) {
+   if (audio_live_rig_states)
+      g_hash_table_remove_all(audio_live_rig_states);
+}
+static const audio_live_rig_state_t *audio_live_rig_state_get(const char *uuid) {
+   const audio_live_rig_state_t *state = audio_live_rig_states ?
+      g_hash_table_lookup(audio_live_rig_states, uuid) : NULL;
+   return state && g_get_monotonic_time() - state->observed_us < 15000000 ?
+      state : NULL;
+}
+static void audio_live_rig_state_observe(const char *id, const char *capture,
+                                        const char *playback, const char *backend) {
+   if (!audio_live_rig_states)
+      audio_live_rig_states = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                   g_free, g_free);
+   audio_live_rig_state_t *state = g_new0(audio_live_rig_state_t, 1);
+   g_strlcpy(state->capture, capture, sizeof(state->capture));
+   g_strlcpy(state->playback, playback, sizeof(state->playback));
+   g_strlcpy(state->backend, backend, sizeof(state->backend));
+   state->observed_us = g_get_monotonic_time();
+   g_hash_table_replace(audio_live_rig_states, g_strdup(id), state);
+}
 static void audio_rigs_clear(void) {
    server_audio_motion_clear();
    audio_modems_clear();
@@ -885,6 +917,37 @@ static void audio_rig_update(dict *row) {
    for (guint i = 0; i < audio_rigs->len; i++) {
       rr_server_audio_rig_view_t *existing = g_ptr_array_index(audio_rigs, i);
       if (!strcmp(existing->id, id)) {
+         /* A repeated inventory row is new authoritative backend metadata,
+          * not a duplicate to discard. Keep a newer live status tuple when
+          * one arrived between the graph snapshot and this catalog row. */
+         const audio_live_rig_state_t *live = audio_live_rig_state_get(id);
+         g_strlcpy(existing->backend_type,
+                   dict_get(row, "backend_type", existing->backend_type),
+                   sizeof(existing->backend_type));
+         g_strlcpy(existing->backend_connection,
+                   live ? live->backend :
+                   dict_get(row, "backend_connection", existing->backend_connection),
+                   sizeof(existing->backend_connection));
+         g_strlcpy(existing->capture_runtime,
+                   live ? live->capture :
+                   dict_get(row, "capture_runtime", existing->capture_runtime),
+                   sizeof(existing->capture_runtime));
+         g_strlcpy(existing->playback_runtime,
+                   live ? live->playback :
+                   dict_get(row, "playback_runtime", existing->playback_runtime),
+                   sizeof(existing->playback_runtime));
+         g_strlcpy(existing->backend_version,
+                   dict_get(row, "backend_version", existing->backend_version),
+                   sizeof(existing->backend_version));
+         g_strlcpy(existing->backend_last_error,
+                   dict_get(row, "backend_last_error", existing->backend_last_error),
+                   sizeof(existing->backend_last_error));
+         g_strlcpy(existing->backend_last_reply,
+                   dict_get(row, "backend_last_reply", existing->backend_last_reply),
+                   sizeof(existing->backend_last_reply));
+         existing->backend_enabled = dict_get_bool(row, "backend_enabled", existing->backend_enabled);
+         existing->backend_tx_enabled = dict_get_bool(row, "backend_tx_enabled", existing->backend_tx_enabled);
+         if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
          return;
       }
    }
@@ -925,6 +988,12 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->playback_device, dict_get(row, "playback_device", "default"), sizeof(view->playback_device));
    g_strlcpy(view->capture_runtime, dict_get(row, "capture_runtime", "unknown"), sizeof(view->capture_runtime));
    g_strlcpy(view->playback_runtime, dict_get(row, "playback_runtime", "unknown"), sizeof(view->playback_runtime));
+   const audio_live_rig_state_t *latest = audio_live_rig_state_get(id);
+   if (latest) {
+      g_strlcpy(view->capture_runtime, latest->capture, sizeof(view->capture_runtime));
+      g_strlcpy(view->playback_runtime, latest->playback, sizeof(view->playback_runtime));
+      g_strlcpy(view->backend_connection, latest->backend, sizeof(view->backend_connection));
+   }
    view->has_rx = !strcmp(dict_get(row, "rx_configured", "false"), "true");
    view->has_tx = !strcmp(dict_get(row, "tx_configured", "false"), "true");
    const char *rate = dict_get(row, "device_rate_hz", "0");
@@ -934,6 +1003,10 @@ static void audio_rig_update(dict *row) {
    }
    view->pulse = !strcmp(dict_get(row, "device_backend", ""), "pulse");
    g_ptr_array_add(audio_rigs, view);
+   Log(LOG_INFO, "gtk.server-routing",
+       "SrvRouting [%s] rig %s inventory: backend=%s CAT=%s%s",
+       audio_profile, view->alias, view->backend_type,
+       view->backend_connection, latest ? " (early live readback)" : "");
    audio_size_canvas();
    audio_place_new_rig_if_ready(audio_rigs->len - 1u, view->id);
 }
@@ -9501,6 +9574,26 @@ static void audio_status_rate_changed(GtkRange *range, gpointer user) {
       audio_status_rate_timer = g_timeout_add(300, audio_status_rate_send, NULL);
 }
 static gboolean audio_status_runtime_result(const char *action, dict *row, const char *profile) {
+   /* A state-only push may precede SrvRouting's revisioned snapshot or rig
+    * catalog. Keep it for that rig and merge it at inventory arrival rather
+    * than dropping the first Connected notification forever. */
+   if (row && !g_strcmp0(action, "status-rig") &&
+       *audio_subscribed_profile && !g_strcmp0(profile, audio_subscribed_profile) &&
+       !g_strcmp0(profile, audio_profile) && !g_strcmp0(selected(), audio_profile)) {
+      const char *id = dict_get(row, "id", "");
+      const char *rx = dict_get(row, "capture_runtime", "");
+      const char *tx = dict_get(row, "playback_runtime", "");
+      const char *cat = dict_get(row, "backend_connection", "");
+      if (*id && strlen(id) < 64 &&
+          (!strcmp(rx, "ready") || !strcmp(rx, "opening") ||
+           !strcmp(rx, "failed") || !strcmp(rx, "unwired")) &&
+          (!strcmp(tx, "ready") || !strcmp(tx, "opening") ||
+           !strcmp(tx, "failed") || !strcmp(tx, "unwired")) &&
+          (!strcmp(cat, "connected") || !strcmp(cat, "connecting") ||
+           !strcmp(cat, "reconnecting") || !strcmp(cat, "disconnected") ||
+           !strcmp(cat, "tx-inhibited")))
+         audio_live_rig_state_observe(id, rx, tx, cat);
+   }
    if (!row || !audio_rigs || !audio_canvas || !gtk_widget_get_mapped(audio_canvas) ||
        !audio_loaded || !*audio_subscribed_profile ||
        g_strcmp0(profile, audio_subscribed_profile) ||
@@ -9555,8 +9648,8 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
       if (strcmp(rig->capture_runtime, rx) || strcmp(rig->playback_runtime, tx) ||
           strcmp(rig->backend_connection, cat)) {
          Log(LOG_INFO, "gtk.server-routing",
-             "SrvRouting [%s] rig %s live state changed: capture=%s playback=%s",
-             audio_profile, rig->alias, rx, tx);
+             "SrvRouting [%s] rig %s live state changed: capture=%s playback=%s CAT=%s",
+             audio_profile, rig->alias, rx, tx, cat);
          g_strlcpy(rig->capture_runtime, rx, sizeof(rig->capture_runtime));
          g_strlcpy(rig->playback_runtime, tx, sizeof(rig->playback_runtime));
          g_strlcpy(rig->backend_connection, cat, sizeof(rig->backend_connection));
@@ -9608,6 +9701,7 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    audio_panning = FALSE;
    g_clear_pointer(&audio_document, g_free);
    g_clear_pointer(&audio_applied_devices, g_free);
+   audio_live_rig_states_clear();
    audio_rigs_clear();
    audio_devices_clear();
    audio_devices_pending = FALSE;
@@ -10551,6 +10645,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    ++audio_fetch_serial;
    audio_add_card_clear();
    audio_view_subscription(NULL);
+   audio_live_rig_states_clear();
    loaded = FALSE;
    may_edit = FALSE;
    audio_loaded = FALSE;
