@@ -17068,6 +17068,78 @@ static void routing_end_block_gesture(gboolean deselect) {
    }
 }
 
+/* Exact typed IQ/REAL sockets use their registered IDs, never the
+ * PCM L/R ordinal or a guessed label. These wires are core-owned. */
+static guint32 routing_iq_socket(gint node_index,gint ordinal,
+                                 gboolean output,rr_gtk_graph_signal_t *signal) {
+   if (!graph_snapshot || node_index<0 ||
+       (guint)node_index>=graph_snapshot->node_count || ordinal<0) return 0;
+   guint count=0;
+   const rr_gtk_graph_port_t *ports=
+      routing_plugin_descriptors(&graph_snapshot->nodes[node_index],&count);
+   gint index=0;
+   for (guint i=0;ports && i<count;i++) {
+      if (ports[i].output!=output) continue;
+      if (index++!=ordinal) continue;
+      if (ports[i].signal!=RR_GTK_GRAPH_SIGNAL_IQ &&
+          ports[i].signal!=RR_GTK_GRAPH_SIGNAL_REAL) return 0;
+      if (signal) *signal=ports[i].signal;
+      return ports[i].socket_id;
+   }
+   return 0;
+}
+static gboolean routing_iq_unwire_pin(gint hit,gint ordinal,gboolean input) {
+   gint index=hit<0 ? -hit-1:hit;
+   guint32 socket=routing_iq_socket(index,ordinal,!input,NULL);
+   if (!socket || !graph_snapshot) return FALSE;
+   for (guint n=0;n<graph_snapshot->typed_wire_count;n++) {
+      const rr_ag_view_typed_wire_t *wire=&graph_snapshot->typed_wires[n];
+      if (input ? wire->dst!=(guint)index || wire->destination_socket!=socket :
+                  wire->src!=(guint)index || wire->source_socket!=socket)
+         continue;
+      if (wire->src>=graph_snapshot->node_count ||
+          wire->dst>=graph_snapshot->node_count) continue;
+      rr_audio_iq_request_t request={.action='X',
+         .source_socket=wire->source_socket,
+         .destination_socket=wire->destination_socket};
+      g_strlcpy(request.source,graph_snapshot->nodes[wire->src].id,
+                sizeof(request.source));
+      g_strlcpy(request.destination,graph_snapshot->nodes[wire->dst].id,
+                sizeof(request.destination));
+      if (audio_request_iq_block(&request)) {
+         routing_queue();
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+static gboolean routing_iq_wire_drop(double x,double y) {
+   if (!graph_snapshot || graph_drag_channel<0) return FALSE;
+   gint hit=-1,ordinal=-1;gboolean input=FALSE;
+   if (!graph_port_at(x,y,&hit,&ordinal,&input)) return FALSE;
+   gint origin=graph_drag_source<0 ? -graph_drag_source-1 : graph_drag_source;
+   gint target=hit<0 ? -hit-1 : hit;
+   if (origin<0 || target<0 || origin==target ||
+       (guint)origin>=graph_snapshot->node_count ||
+       (guint)target>=graph_snapshot->node_count ||
+       graph_drag_mixer==input) return FALSE;
+   gint src=input ? origin : target;
+   gint dst=input ? target : origin;
+   gint src_pin=input ? graph_drag_channel : ordinal;
+   gint dst_pin=input ? ordinal : graph_drag_channel;
+   rr_gtk_graph_signal_t source_signal=0,target_signal=0;
+   guint32 out=routing_iq_socket(src,src_pin,TRUE,&source_signal);
+   guint32 in=routing_iq_socket(dst,dst_pin,FALSE,&target_signal);
+   if (!out || !in || source_signal!=target_signal) return FALSE;
+   rr_audio_iq_request_t request={.action='C',
+      .source_socket=out,.destination_socket=in};
+   g_strlcpy(request.source,graph_snapshot->nodes[src].id,sizeof(request.source));
+   g_strlcpy(request.destination,graph_snapshot->nodes[dst].id,sizeof(request.destination));
+   if (!audio_request_iq_block(&request)) return FALSE;
+   routing_queue();
+   return TRUE;
+}
+
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
    if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
@@ -17397,6 +17469,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          }
          graph_drag_source = graph_drag_channel = -1;
          graph_drag_mixer = graph_drag_moved = FALSE;
+         if (routing_iq_unwire_pin(hit_source, hit_channel, hit_mixer))
+            return TRUE;
          if (routing_audio_pin_disconnect(hit_source, hit_channel, hit_mixer, event)) {
             return TRUE;
          }
@@ -18799,6 +18873,15 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
       }
    }
    double gx, gy, snap_x = 0., snap_y = 0.;
+   /* Typed complex and real-sample routes are dispatched to their own
+    * backend, not to the PCM mixer or numeric control cable handlers. */
+   if (graph_drag_moved && graph_pointer(event->x,event->y,&gx,&gy) &&
+       routing_iq_wire_drop(gx,gy)) {
+      graph_drag_source=graph_drag_channel=-1;
+      graph_drag_mixer=graph_drag_moved=FALSE;
+      graph_canvas_update_size();
+      return TRUE;
+   }
    gint source_index = -1;
    gboolean hit = graph_pointer(event->x, event->y, &gx, &gy) && routing_drag_target(gx, gy, &source_index, &snap_x, &snap_y);
 
