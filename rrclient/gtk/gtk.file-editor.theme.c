@@ -339,7 +339,7 @@ GtkWidget *rrclient_gtk_theme_panel(void) {
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(chooser), "Stock");
    }
    gtk_box_pack_start(GTK_BOX(chooser_row), chooser, FALSE, FALSE, 0);
-   GtkWidget *save_theme = gtk_button_new_with_label("Save Theme…");
+   GtkWidget *save_theme = gtk_button_new_with_label("Save Theme");
    g_signal_connect(save_theme, "clicked", G_CALLBACK(theme_save_clicked), chooser);
    gtk_box_pack_start(GTK_BOX(chooser_row), save_theme, FALSE, FALSE, 0);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
@@ -400,9 +400,9 @@ GtkWidget *rrclient_gtk_theme_panel(void) {
       gtk_box_pack_start(GTK_BOX(row), field->value, TRUE, TRUE, 0);
       g_object_set_data_full(G_OBJECT(row), "theme-field", field, theme_field_free);
       GtkWidget *pick = gtk_button_new_with_label(
-         (g_str_has_suffix(def->key, ".label.font") || g_str_has_prefix(def->key, "theme.font."))                                              ? "Font…"
-         : g_str_has_prefix(def->key, "theme.map.") || g_str_has_suffix(def->key, ".label.tape") || g_str_has_suffix(def->key, ".label.ink") ? "Choose…"
-                                                                                                                                             : "Palette…");
+         (g_str_has_suffix(def->key, ".label.font") || g_str_has_prefix(def->key, "theme.font."))                                              ? "Font"
+         : g_str_has_prefix(def->key, "theme.map.") || g_str_has_suffix(def->key, ".label.tape") || g_str_has_suffix(def->key, ".label.ink") ? "Choose"
+                                                                                                                                             : "Palette");
       g_signal_connect(pick, "clicked", G_CALLBACK(theme_field_pick), field);
       gtk_box_pack_start(GTK_BOX(row), pick, FALSE, FALSE, 0);
       GtkWidget *reset = gtk_button_new_with_label(g_str_has_prefix(def->key, "theme.map.") ? "Auto" : "Reset");
