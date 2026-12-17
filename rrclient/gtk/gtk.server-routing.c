@@ -9993,6 +9993,24 @@ static gboolean audio_result(dict *row, const char *profile) {
       audio_status_set( error[0] ? error : "Server returned an unsupported routing graph");
       return TRUE;
    }
+   /* The transport profile is not the graph owner. Log the immutable mesh
+    * owner and actual server document pages on EVERY authoritative response,
+    * so direct-versus-relay discrepancies can be diagnosed without applying
+    * or resetting either graph. Do not rely on client-side page selection. */
+   GString *page_names = g_string_new(NULL);
+   for (guint i = 0; i < document->page_count; i++) {
+      if (i) g_string_append(page_names, ", ");
+      g_string_append_printf(page_names, "%u:%s", document->pages[i].id,
+                             document->pages[i].title);
+   }
+   Log(LOG_INFO, "gtk.srvrouting",
+       "Graph provenance: transport=%s target-owner=%s reply-owner=%s revision=%" G_GINT64_FORMAT
+       " pages=%zu [%s] rigs=%zu blocks=%zu saved=%s",
+       audio_profile, *audio_owner ? audio_owner : "(direct)",
+       dict_get(row, "mesh.reply.owner", "(direct)"), number,
+       document->page_count, page_names->str, document->rig_count,
+       document->page_block_count, dict_get(row, "saved", "false"));
+   g_string_free(page_names, TRUE);
    if (audio_sdr_refresh_preserve_draft) {
       audio_sdr_refresh_preserve_draft = FALSE;
       if (audio_dirty) {
