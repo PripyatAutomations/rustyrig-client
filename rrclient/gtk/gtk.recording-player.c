@@ -546,7 +546,7 @@ void gtk_recording_player_show(const char *path) {
    gtk_box_pack_start(GTK_BOX(controls), player.reverse, FALSE, FALSE, 6);
    player.position_label = gtk_label_new("00:00:00 / 00:00:00");
    gtk_box_pack_start(GTK_BOX(controls), player.position_label, TRUE, TRUE, 0);
-   GtkWidget *delete_btn = gtk_button_new_with_label("Delete…");
+   GtkWidget *delete_btn = gtk_button_new_with_label("Delete");
    player.delete_button = delete_btn;
    gtk_widget_set_sensitive(delete_btn, user_recording(path));
    gtk_widget_set_tooltip_text(delete_btn, "Permanently delete this recording, with confirmation");
