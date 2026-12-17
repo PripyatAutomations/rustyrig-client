@@ -31,8 +31,8 @@ typedef struct {
    guint node_count,edge_count;
 } rr_gtk_compound_workbench_t;
 #define RR_GTK_COMPOUND_MAX_PINS 64u
-#define RR_GTK_COMPOUND_GLUE_IN "__interface_inputs"
-#define RR_GTK_COMPOUND_GLUE_OUT "__interface_outputs"
+#define RR_GTK_COMPOUND_GLUE_IN "@compound.inputs"
+#define RR_GTK_COMPOUND_GLUE_OUT "@compound.outputs"
 
 static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w);
 static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
