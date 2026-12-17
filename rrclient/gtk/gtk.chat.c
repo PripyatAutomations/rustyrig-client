@@ -3362,7 +3362,8 @@ static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
    tab->is_query = is_query;
    snprintf(tab->room, sizeof(tab->room), "%s", room);
    snprintf(tab->server, sizeof(tab->server), "%s", gtk_chat_profile() ? gtk_chat_profile() : "");
-   tab->page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+   tab->page = rr_bounded_chat_page_new();
+   gtk_box_set_spacing(GTK_BOX(tab->page), 3);
    GtkWidget *box = create_chat_box_for_room(!is_query && !strcasecmp(room, ws_authoritative_room()), room, is_query);
    g_object_set_data(G_OBJECT(tab->page), "rr-chat-box", box);
    tab->view = chat_textview;
@@ -4329,7 +4330,8 @@ bool chat_init(void) {
    rr_module_token_add(event_on_message_domain_token(RRCLIENT_AUDIO_GRAPH_RESULT, radio_widgets_graph, NULL, "gtk"));
    rr_module_token_add(event_on_message_domain_token(RR_AUDIO_UTILITY_APPLIED_EVENT, radio_widgets_changed, NULL, "gtk"));
    room_tabs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-   status_tab = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+   status_tab = rr_bounded_chat_page_new();
+   gtk_box_set_spacing(GTK_BOX(status_tab), 3);
    GtkWidget *status_tab_label = gtk_label_new(NULL);
    char tab_desc[64];
    memset(tab_desc, 0, sizeof(tab_desc));

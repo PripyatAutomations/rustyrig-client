@@ -82,3 +82,53 @@ static void rr_bounded_chat_box_init(RRBoundedChatBox *self) {
 GtkWidget *rr_bounded_chat_box_new(void) {
    return g_object_new(rr_bounded_chat_box_get_type(), NULL);
 }
+
+/* GtkNotebook can allocate a page using another (inactive) tab's height-
+ * for-width requisition, even when the notebook itself fits the visible
+ * workspace. A GtkBox then faithfully puts its bottom-packed editor beyond
+ * MAIN. Bound the *page* before GtkBox's CSS gadget and its children are
+ * allocated; never reallocate the transcript afterward because its scroll
+ * adjustment must describe the final visible height. */
+typedef struct { GtkBox parent; } RRBoundedChatPage;
+typedef struct { GtkBoxClass parent_class; } RRBoundedChatPageClass;
+G_DEFINE_TYPE(RRBoundedChatPage, rr_bounded_chat_page, GTK_TYPE_BOX)
+
+static void bounded_chat_page_allocate(GtkWidget *widget,
+                                        GtkAllocation *allocation) {
+   GtkAllocation bounded = *allocation;
+   GtkWidget *book = gtk_widget_get_parent(widget);
+   if (GTK_IS_NOTEBOOK(book) && !gtk_notebook_get_show_tabs(GTK_NOTEBOOK(book))) {
+      gint parent_height = gtk_widget_get_allocated_height(book);
+      if (parent_height > 1) {
+         gint offset_x = 0, offset_y = 0;
+         /* Use widget-coordinate translation, not allocation->y - parent->y:
+          * GtkNotebook owns a GdkWindow on some GTK builds and its page
+          * allocations can use a different coordinate origin. */
+         if (!gtk_widget_translate_coordinates(widget, book, 0, 0,
+                                               &offset_x, &offset_y))
+            offset_y = 0;
+         gint max_height = MAX(1, parent_height - MAX(0, offset_y));
+         if (bounded.height > max_height) {
+            g_debug("gtk.chat: page height %d exceeds MAIN notebook %d "
+                    "(top=%d); bounding to %d", bounded.height, parent_height,
+                    offset_y, max_height);
+            bounded.height = max_height;
+         }
+      }
+   }
+   GTK_WIDGET_CLASS(rr_bounded_chat_page_parent_class)->size_allocate(
+      widget, &bounded);
+}
+
+static void rr_bounded_chat_page_class_init(RRBoundedChatPageClass *klass) {
+   GTK_WIDGET_CLASS(klass)->size_allocate = bounded_chat_page_allocate;
+}
+
+static void rr_bounded_chat_page_init(RRBoundedChatPage *page) {
+   gtk_orientable_set_orientation(GTK_ORIENTABLE(page),
+                                  GTK_ORIENTATION_VERTICAL);
+}
+
+GtkWidget *rr_bounded_chat_page_new(void) {
+   return g_object_new(rr_bounded_chat_page_get_type(), NULL);
+}

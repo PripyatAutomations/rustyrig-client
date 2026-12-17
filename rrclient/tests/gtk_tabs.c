@@ -99,7 +99,15 @@ static void test_chat_half_width_composer(void) {
    gtk_box_pack_start(GTK_BOX(inactive), huge, TRUE, TRUE, 0);
    gtk_notebook_append_page(GTK_NOTEBOOK(book), inactive, gtk_label_new("Routing"));
    gtk_notebook_set_current_page(GTK_NOTEBOOK(book), 0);
-   gtk_container_add(GTK_CONTAINER(window), root);
+   /* Mirror the actual outer zoom scroller and fixed window chrome;
+    * testing a bare GtkNotebook missed the windowed-only clipping case. */
+   GtkWidget *main_scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(main_scroll),
+                                  GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(main_scroll), 1);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(main_scroll), 1);
+   gtk_container_add(GTK_CONTAINER(main_scroll), root);
+   gtk_container_add(GTK_CONTAINER(window), main_scroll);
    gtk_window_set_default_size(GTK_WINDOW(window), 1000, 650);
    gtk_widget_show_all(window);
 
@@ -116,6 +124,10 @@ static void test_chat_half_width_composer(void) {
        * transcript scrollbar stops one composer-row above the final line. */
       assert(gtk_widget_get_allocated_height(book) <=
              gtk_widget_get_allocated_height(viewport) + 2);
+      GtkAdjustment *outer_adj = gtk_scrolled_window_get_vadjustment(
+                                      GTK_SCROLLED_WINDOW(viewport));
+      assert(gtk_widget_get_allocated_height(book) <=
+             MAX(1., gtk_adjustment_get_page_size(outer_adj)) + 2.);
       assert(gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(
              GTK_SCROLLED_WINDOW(viewport))) == 0.);
       gint x = 0, y = 0;

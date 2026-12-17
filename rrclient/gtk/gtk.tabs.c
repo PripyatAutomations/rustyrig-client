@@ -83,6 +83,15 @@ static void rr_adaptive_notebook_allocate(GtkWidget *widget,
    if (GTK_IS_WIDGET(chat) && GTK_IS_WIDGET(viewport) &&
        gtk_widget_get_allocated_height(viewport) > 1) {
       gint limit = gtk_widget_get_allocated_height(viewport);
+      /* GtkScrolledWindow's allocation includes its frame and possible
+       * scrollbar; the adjustment page_size is the actual content area. */
+      if (GTK_IS_SCROLLED_WINDOW(viewport)) {
+         GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(
+                                 GTK_SCROLLED_WINDOW(viewport));
+         gdouble visible = gtk_adjustment_get_page_size(adj);
+         if (visible > 1.)
+            limit = MIN(limit, MAX(1, (gint)visible));
+      }
       if (bounded.height > limit) {
          g_debug("gtk.tabs: notebook/chat bounded from %d to %d pixels",
                  bounded.height, limit);

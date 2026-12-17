@@ -7,5 +7,7 @@
 /* Vertical chat layout with an allocation-reserved composer. Children are
  * still ordinary GtkBox children, so they retain normal GTK ownership. */
 GtkWidget *rr_bounded_chat_box_new(void);
+/* Notebook page which must fit its parent's visible MAIN allocation. */
+GtkWidget *rr_bounded_chat_page_new(void);
 
 #endif
