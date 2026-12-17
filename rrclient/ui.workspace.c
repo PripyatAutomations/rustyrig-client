@@ -1090,6 +1090,12 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
          unsigned dst = l->dst_channels ? l->dst_channels : mask;
          int dch = (dst == 2) ? 1 : (dst == 1) ? 0 : (int)ch;
          int sp = PIN_OUT_L + (int)ch, dp = PIN_IN_L + dch;
+         /* A mono PCM source may fan its ONE output into both mixer
+          * channels. The graph mask describes destination routing; it
+          * does not imply that a second source pin exists. */
+         if (l->kind == RR_AG_NORMAL && route_snapshot.nodes[l->src].channels == 1 &&
+             mask == RR_AG_CHANNEL_STEREO)
+            sp = PIN_OUT_L;
          if (l->kind == RR_AG_NUMBER) {
             if (l->control_pin > 2) {
                continue;
@@ -1385,7 +1391,34 @@ static void patch_draw(tui_window_t *w, int rows, int cols, void *unused) {
    g_snprintf(header, sizeof(header), "%u blocks / %u wires | %s [%s] | %s", patch_count, route_snapshot.link_count + rr_logic_wire_count, patch_selected,
               pin_details, *patch_source ? patch_source : "No pending connection");
    rrui_canvas_text(c, 0, patch_rows, patch_cols, header, 0xffff70);
-   rrui_canvas_text(c, 0, patch_rows + 1, patch_cols, patch_message, 0xc2d1da);
+   /* Keep the selected block's actual graph connection visible even
+    * when the other end is far offscreen. Never infer a cable from sound. */
+   char route_line[240] = "";
+   unsigned route_count = 0;
+   for (unsigned e = 0; e < route_snapshot.link_count; e++) {
+      const rr_ag_view_link_t *link = &route_snapshot.links[e];
+      if (link->src >= route_snapshot.node_count || link->dst >= route_snapshot.node_count) continue;
+      const char *src = route_snapshot.nodes[link->src].id;
+      const char *dst = route_snapshot.nodes[link->dst].id;
+      bool outgoing = patch_same_visual_node(patch_selected, src);
+      bool incoming = patch_same_visual_node(patch_selected, dst);
+      if (!outgoing && !incoming) continue;
+      if (!route_count) {
+         g_snprintf(route_line, sizeof(route_line), "%s %s %s%s",
+                    outgoing ? "OUT ->" : "IN <-", outgoing ? dst : src,
+                    link->inactive ? "[inactive]" : "[active]",
+                    link->kind == RR_AG_NORMAL ? " PCM" : "");
+      }
+      route_count++;
+   }
+   if (route_count > 1) {
+      char extra[40];
+      g_snprintf(extra, sizeof(extra), " (+%u more; T: list)", route_count - 1);
+      g_strlcat(route_line, extra, sizeof(route_line));
+   }
+   rrui_canvas_text(c, 0, patch_rows + 1, patch_cols,
+                    *patch_message ? patch_message : (route_count ? route_line : "No graph connections for selected block."),
+                    0xc2d1da);
    rrui_canvas_text(c, 0, patch_rows + 2, patch_cols, "Arrows block | Tab pin | Enter wire | / find block | Esc cancel | a auto | t list", UINT32_MAX);
    rrui_canvas_text(c, 0, patch_rows + 3, patch_cols, "N Add | P Properties | Ctrl+A all | Shift add / Ctrl toggle | Drag group | Shift+wheel pan", UINT32_MAX);
    rrui_canvas_draw(c, 2, 1);
