@@ -8471,9 +8471,10 @@ static gboolean audio_canvas_tooltip(GtkWidget *widget, gint px, gint py, gboole
          direction = port->output ? "OUT" : "IN";
          signal = port->signal == RR_GTK_GRAPH_SIGNAL_AUDIO ? "PCM" : port->signal == RR_GTK_GRAPH_SIGNAL_NUMBER ? "number" : "boolean";
       }
-      gchar *details = g_strdup_printf("%s\n%s\n%s%s%s%s%s", node->title ? node->title : "", graph.ids[hit.node] ? graph.ids[hit.node] : "",
+      gchar *details = g_strdup_printf("%s\n%s\n%s%s%s%s%s%s", node->title ? node->title : "", graph.ids[hit.node] ? graph.ids[hit.node] : "",
                                        graph.details[hit.node] ? graph.details[hit.node] : "", hit.on_port ? "\n" : "", pin_name, hit.on_port ? " — " : "",
-                                       hit.on_port ? (direction) : "");
+                                       hit.on_port ? direction : "",
+                                       node->pcm_stats ? "\nPCM Q/D/U: unavailable from server\nQueue low/high: unavailable from server" : "");
       if (details) {
          if (hit.on_port) {
             gchar *with_type = g_strdup_printf("%s (%s)", details, signal);
