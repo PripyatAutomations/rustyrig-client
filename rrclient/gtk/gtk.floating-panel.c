@@ -2664,9 +2664,19 @@ static gint panel_minimum_width(RRFloatPanel *p) {
 
 /* Zoom and panel geometry update live. The settings popover is independently
  * anchored to a fixed toplevel rectangle while open. */
+/* Scroll viewport floors are part of panel geometry; retaining the
+ * original 160x80 minimum prevents a shrunken panel from shrinking. */
+static void panel_zoom_scroller(RRFloatPanel *p, double scale) {
+   if (!p || !GTK_IS_SCROLLED_WINDOW(p->content_scroller)) return;
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(p->content_scroller),
+                                              MAX(16, (gint)round(160. * scale)));
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(p->content_scroller),
+                                               MAX(8, (gint)round(80. * scale)));
+}
 static void panel_zoom_apply(RRFloatPanel *p, gint old_zoom, gint old_width, gint old_height) {
    double old_scale = MAX(.10, 1.0 + old_zoom / 100.0);
    double scale = MAX(.10, 1.0 + p->zoom / 100.0);
+   panel_zoom_scroller(p, scale);
    if (p->scale_wrapper) {
       rr_scale_container_set_zoom(p->scale_wrapper, scale);
    }
@@ -4626,6 +4636,7 @@ void rr_floating_panel_show(RRFloatPanel *p) {
 
    /* The saved slider value was set before its change handler existed, and most panels build their widgets after rr_floating_panel_new(). Reapply the saved
     * zoom to the now-complete widget hierarchy. */
+   panel_zoom_scroller(p, MAX(.10, 1.0 + p->zoom / 100.0));
    if (p->scale_wrapper) {
       rr_scale_container_set_zoom(p->scale_wrapper, MAX(.10, 1.0 + p->zoom / 100.0));
    }
