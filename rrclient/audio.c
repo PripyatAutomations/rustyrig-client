@@ -928,8 +928,13 @@ static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *
       return;
    const bool enabled = *(const bool *)event->payload;
    if (!rrclient_database_setting_set("audio.graph.tx.transport.connected",
-                                       enabled ? "true" : "false"))
+                                       enabled ? "true" : "false")) {
+      Log(LOG_WARN, "audio.tx", "Unable to persist TX transport cable %s; preserving previous live routing",
+          enabled ? "connected" : "disconnected");
       return;
+   }
+   Log(LOG_INFO, "audio.tx", "TX mixer -> media transport PCM cable %s",
+       enabled ? "connected" : "disconnected");
    /* A removed TX cable drops queued frames rather than replaying them
     * after a subsequent reconnect, including during an active PTT. */
    g_atomic_int_inc(&tx_transport_generation);
@@ -949,6 +954,9 @@ static void audio_tx_transport_bind_restore(void) {
    char *saved = rrclient_database_setting_get("audio.graph.tx.transport.connected");
    g_atomic_int_set(&tx_transport_connected,
       saved && (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
+   Log(LOG_INFO, "audio.tx", "Restored TX mixer -> transport cable: %s%s",
+       g_atomic_int_get(&tx_transport_connected) ? "connected" : "disconnected",
+       !saved ? " (no saved cable)" : "");
    g_free(saved);
 }
 
