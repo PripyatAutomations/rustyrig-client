@@ -1,21 +1,22 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# The displayed physical SRC connection and the running converter share a
-# single core-owned binding, editable from both cable endpoints in Routing.
+# The primary microphone SRC has two independent user-owned PCM edges.
 set -eu
 cd "$(dirname "$0")/../.."
 ui=rrclient/gtk/gtk.audio-routing.c
 core=rrclient/audio.c
 header=inc/rrclient/audio.h
-grep -Fq 'RRCLIENT_AUDIO_MIC_RATE_BIND "client.audio.mic.rate.bind"' "$header"
-grep -Fq 'routing_mic_rate_target = -1' "$ui"
-grep -Fq 'audio_request_mic_rate_binding(true);' "$ui"
-grep -Fq 'audio_request_mic_rate_binding(false);' "$ui"
-grep -Fq 'strcmp(src, "local.src.dsp0.hq")' "$ui"
-grep -Fq 'strcmp(dst, "local.src.dsp0.resample16")' "$ui"
-grep -Fq 'strcmp(src, "local.src.dsp0.resample16")' "$ui"
-grep -Fq 'strcmp(dst, "local.src.dsp0")' "$ui"
-grep -Fq 'g_atomic_int_get(&primary_mic_rate_connected)' "$core"
-grep -Fq 'audio_mic_rate_bind_core' "$core"
-grep -Fq 'rrclient_database_setting_set("audio.graph.mic.rate16.connected"' "$core"
-echo 'PASS: microphone graph converter cable is editable and governs execution'
+grep -Fq 'void audio_request_mic_rate_edge(bool input_edge, bool connected);' "$header"
+grep -Fq 'audio_request_mic_rate_edge(routing_mic_rate_input_edge, true);' "$ui"
+grep -Fq 'audio_request_mic_rate_edge(!strcmp(src, "local.dsp0.mic.hq"), false);' "$ui"
+grep -Fq '"local.dsp0.mic.hq"' "$ui"
+grep -Fq '"local.dsp0.mic.resample.lq"' "$ui"
+grep -Fq '"local.dsp0.mic.lq"' "$ui"
+grep -Fq 'audio_mic_rate_graph_connected()' "$core"
+grep -Fq 'audio.graph.mic.rate16.input' "$core"
+grep -Fq 'audio.graph.mic.rate16.output' "$core"
+grep -Fq 'if (g_atomic_int_get(&primary_mic_rate_input_connected))' "$core"
+grep -Fq 'if (g_atomic_int_get(&primary_mic_rate_output_connected))' "$core"
+! grep -Fq 'primary_mic_rate_connected' "$core"
+! grep -Fq 'audio_request_mic_rate_binding(' "$ui"
+echo 'PASS: separate microphone SRC input/output cables, runtime requires both'
