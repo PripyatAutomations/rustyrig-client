@@ -1993,7 +1993,20 @@ static rr_audio_route_rig_t *audio_edit_override(const char *uuid) {
    return rr_audio_route_document_ensure(audio_document, uuid);
 }
 static rr_audio_route_state_t audio_rig_state(const char *uuid) {
-   return rr_audio_route_document_state(audio_document, uuid);
+   rr_audio_route_state_t state = rr_audio_route_document_state(audio_document, uuid);
+   /* A physical source/sink exists only if the graph actually contains
+    * its patch cable. Retired rig-local flags are not routing authority. */
+   state.capture_to_rx = FALSE;
+   state.playback_to_device = FALSE;
+   if (audio_document && uuid) {
+      for (unsigned i = 0; i < audio_document->capture_edge_count; i++)
+         if (!g_ascii_strcasecmp(audio_document->capture_edges[i].rig_uuid, uuid))
+            state.capture_to_rx = TRUE;
+      for (unsigned i = 0; i < audio_document->sink_edge_count; i++)
+         if (!g_ascii_strcasecmp(audio_document->sink_edges[i].rig_uuid, uuid))
+            state.playback_to_device = TRUE;
+   }
+   return state;
 }
 static void audio_block_position(guint rig_index, guint slot, double *x, double *y) {
    const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, rig_index);
