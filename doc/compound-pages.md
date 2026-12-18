@@ -234,3 +234,27 @@ opaque subprocess-island activation adapter before these typed pages are
 executed. The initial page domain and rejection rules are in place; live
 subprocess hosting, dynamic shared-memory/audio pins, and isolated per-host
 worker replacement are not yet implemented.
+
+## Opaque subprocess plans (implemented model boundary)
+
+The shared compound compiler now deliberately emits **one opaque host node**
+for any nested GStreamer or GNU Radio definition rather than flattening its
+internal elements into the parent PCM graph. Each host records the definition
+ID, immutable revision, execution domain, and stable instance path. Ordinary
+routing cables resolve only to public host pins, with no internal element IDs.
+
+`rr_compound_subprocess_plan_build(catalog, definition, error, capacity)`
+compiles the private typed graph separately for the future worker manager.
+Publication and catalog loading validate this private plan *as well as* the
+outer graph, avoiding a validation bypass caused by opaque host lowering.
+Internal properties are not exported yet; specialized definitions reject
+property promotion. The outer host does **not** run until the worker
+activation layer is implemented.
+
+The regression test `tests/compound_graph.c` now verifies the host boundary,
+private DSP plan, versioned identity, and rejection of foreign page blocks.
+
+**Not yet wired:** launching the candidate fwdsp process, installing
+explicit PCM tap sockets from published host pins, READY acknowledgment,
+transactional cutover, and rollback. These must be added as a host provider,
+not special-cased in each editor.
