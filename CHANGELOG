@@ -9,6 +9,10 @@ rustyrig-fw (1.0.8) testing; urgency=medium
   * Guard Remote Undo/Redo and zoom bar callbacks by their owning tab to
     prevent inactive widgets from operating on the rebound graph controller.
 
+  * Keep each Remote graph history allocation permanently owned by its host,
+    removing the global history park/restore transfer on tab switches and
+    separating conflicted draft history from the current server revision.
+
   * Reuse shared native FM-DX, UberSDR, SDR List, SDRx and Receiverbook
     normalizers instead of maintaining separate client copies.
 
