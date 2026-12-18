@@ -78,7 +78,8 @@ static GtkWidget *audio_canvas, *audio_status, *audio_revision_label, *audio_sav
 static GtkWidget *server_schematic_window;
 static GtkWidget *server_schematic_inline;
 static GtkWidget *server_view_stack;
-static GtkWidget *server_schematic_copy_button,*server_schematic_export_button;
+static GtkWidget *server_schematic_copy_button,*server_schematic_export_button,
+                 *server_schematic_arrange_button;
 static rrui_schematic_viewer_t *server_active_schematic(void) {
    if (!server_view_stack || !server_schematic_inline ||
        gtk_stack_get_visible_child(GTK_STACK(server_view_stack))!=server_schematic_inline)
@@ -95,8 +96,14 @@ static void server_schematic_export_inline(GtkButton *button,gpointer unused) {
    rrui_schematic_viewer_t *v=server_active_schematic();
    if (v) rrui_schematic_viewer_export(button,v);
 }
+static void server_schematic_arrange_inline(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   rrui_schematic_viewer_t *v=server_active_schematic();
+   if (v) rrui_schematic_viewer_arrange_activate(item,v);
+}
 static void server_schematic_toolbar_visible(gboolean visible) {
-   GtkWidget *buttons[]={server_schematic_copy_button,server_schematic_export_button};
+   GtkWidget *buttons[]={server_schematic_copy_button,server_schematic_export_button,
+                          server_schematic_arrange_button};
    for (unsigned i=0;i<G_N_ELEMENTS(buttons);i++) {
       if (!buttons[i]) continue;
       GtkWidget *item=gtk_widget_get_parent(buttons[i]);
@@ -11117,13 +11124,22 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),view_selector,-1);
    server_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
    server_schematic_export_button=gtk_button_new_with_label("Export SVG");
+   server_schematic_arrange_button=rrui_schematic_viewer_arrange_menu(
+      G_CALLBACK(server_schematic_arrange_inline),NULL);
    g_signal_connect(server_schematic_copy_button,"clicked",
       G_CALLBACK(server_schematic_copy_inline),NULL);
    g_signal_connect(server_schematic_export_button,"clicked",
       G_CALLBACK(server_schematic_export_inline),NULL);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),server_schematic_copy_button,-1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),server_schematic_export_button,-1);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),server_schematic_arrange_button,-1);
    gtk_widget_set_no_show_all(server_schematic_copy_button,TRUE);
+   gtk_widget_set_no_show_all(server_schematic_arrange_button,TRUE);
+   GtkWidget *server_schematic_arrange_item=gtk_widget_get_parent(server_schematic_arrange_button);
+   if (server_schematic_arrange_item) {
+      gtk_widget_set_no_show_all(server_schematic_arrange_item,TRUE);
+      gtk_widget_hide(server_schematic_arrange_item);
+   }
    GtkWidget *server_schematic_copy_item=gtk_widget_get_parent(server_schematic_copy_button);
    GtkWidget *server_schematic_export_item=gtk_widget_get_parent(server_schematic_export_button);
    if (server_schematic_copy_item) {
@@ -11137,10 +11153,13 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_no_show_all(server_schematic_export_button,TRUE);
    gtk_widget_hide(server_schematic_copy_button);
    gtk_widget_hide(server_schematic_export_button);
+   gtk_widget_hide(server_schematic_arrange_button);
    g_object_add_weak_pointer(G_OBJECT(server_schematic_copy_button),
       (gpointer *)&server_schematic_copy_button);
    g_object_add_weak_pointer(G_OBJECT(server_schematic_export_button),
       (gpointer *)&server_schematic_export_button);
+   g_object_add_weak_pointer(G_OBJECT(server_schematic_arrange_button),
+      (gpointer *)&server_schematic_arrange_button);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), audio_pages_combo, -1);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), pages_button, -1);
    server_annotation_tools = toolbar;
