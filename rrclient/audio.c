@@ -893,8 +893,10 @@ static volatile gint tx_pcm_queued;
 #define TX_MIX_QUEUE_LIMIT 8
 typedef struct {
    int16_t mono[TX_MIX_FRAME_COUNT];
+   gint transport_generation;
 } tx_mix_packet_t;
 static volatile gint tx_transport_connected;
+static volatile gint tx_transport_generation;
 void audio_request_tx_transport_binding(bool connected) {
    const bool selected = connected;
    const rr_event_message_t event = {
@@ -913,6 +915,7 @@ static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *
       return;
    /* A removed TX cable drops queued frames rather than replaying them
     * after a subsequent reconnect, including during an active PTT. */
+   g_atomic_int_inc(&tx_transport_generation);
    g_atomic_int_set(&tx_transport_connected, enabled);
    if (tx_engine)
       rr_audio_engine_reset_all(tx_engine);
@@ -936,17 +939,23 @@ static void audio_tx_transport_bind_restore(void) {
 static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    (void)unused;
 
+   const gint generation = g_atomic_int_get(&tx_transport_generation);
    if (!tx_pcm_queue || !g_atomic_int_get(&tx_transport_connected) ||
        frames != TX_MIX_FRAME_COUNT ||
-       g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) {
+       g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT)
       return;
-   }
    tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
+   packet->transport_generation = generation;
 
    for (size_t i = 0; i < frames; i++) {
       packet->mono[i] = (int16_t)(((int32_t)stereo[2 * i] + stereo[2 * i + 1]) / 2);
    }
 
+   if (generation != g_atomic_int_get(&tx_transport_generation) ||
+       !g_atomic_int_get(&tx_transport_connected)) {
+      g_free(packet);
+      return;
+   }
    g_atomic_int_inc(&tx_pcm_queued);
    g_async_queue_push(tx_pcm_queue, packet);
 }
@@ -988,7 +997,9 @@ static gboolean tx_mix_drain(gpointer unused) {
       char vfo[2] = {vfo_state_get_active(), 0};
       const char *selected = rrclient_media_current_codec(true);
 
-      if (g_atomic_int_get(&tx_transport_connected) && tx_codec[0] && selected &&
+      if (g_atomic_int_get(&tx_transport_connected) &&
+          packet->transport_generation == g_atomic_int_get(&tx_transport_generation) &&
+          tx_codec[0] && selected &&
           !strncmp(selected, tx_codec, 4) &&
           (ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false))) {
          fwdsp_write_samples(tx_codec, true, packet->mono, sizeof(packet->mono));
