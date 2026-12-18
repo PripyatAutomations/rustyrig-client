@@ -172,6 +172,43 @@ int main(int argc, char **argv) {
    graph_drag_source=graph_drag_channel=-1;graph_drag_mixer=FALSE;
    graph_snapshot=before_y;
    g_free(yv);
+   /* Both TX buses must have real draggable output and input sockets.
+    * The HQ path is not an alias for the 16k PCM transport. */
+   rr_audio_graph_snapshot_t *txv = g_new0(rr_audio_graph_snapshot_t, 1);
+   txv->node_count = 2;
+   graph_snapshot = txv;
+   graph_missing_since[0] = graph_missing_since[1] = 0;
+   for (guint mode = 0; mode < 2; mode++) {
+      const char *mix = mode ? "local.mix.tx.hq" : "local.mix.tx.lq";
+      const char *transport = mode ? "local.transport.tx.hq" : "local.transport.tx.lq";
+      g_strlcpy(txv->nodes[0].id, mix, sizeof(txv->nodes[0].id));
+      g_strlcpy(txv->nodes[1].id, transport, sizeof(txv->nodes[1].id));
+      txv->nodes[0].type = RR_AG_MIXER;
+      txv->nodes[0].pcm_output = TRUE;
+      txv->nodes[0].channels = 2;
+      txv->nodes[0].health = RR_AG_HEALTHY;
+      txv->nodes[1].type = RR_AG_PROCESSOR;
+      txv->nodes[1].channels = mode ? 2 : 1;
+      txv->nodes[1].health = RR_AG_HEALTHY;
+      routing_position_t *mp = routing_position(mix);
+      routing_position_t *tp = routing_position(transport);
+      mp->x = 15; mp->y = 20;
+      tp->x = 370; tp->y = 20;
+      double mx = mp->x + RR_GTK_GRAPH_NODE_W;
+      double my = mp->y + RR_GTK_GRAPH_PIN_L_Y;
+      double tx = tp->x;
+      double ty = tp->y + RR_GTK_GRAPH_PIN_MONO_Y;
+      graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+      assert(routing_drag_target(tx, ty, &resolved, &sx, &sy));
+      assert(resolved == 0 && routing_tx_transport_hq == !!mode);
+      graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+      assert(routing_drag_target(mx, my, &resolved, &sx, &sy));
+      assert(resolved == 0 && routing_tx_transport_hq == !!mode);
+   }
+   graph_drag_source = graph_drag_channel = -1;
+   graph_drag_mixer = FALSE;
+   graph_snapshot = before_y;
+   g_free(txv);
    /* A stopped block is still part of the editor's saved view. Hiding
     * inactive blocks must affect visibility only, not the graph itself. */
    rr_audio_graph_snapshot_t *saved_view = graph_snapshot;
