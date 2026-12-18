@@ -930,30 +930,6 @@ static void picker_new_server(GtkButton *button, gpointer data) {
    gtk_show_server_editor(NULL);
 }
 
-/* Search filters rows, not membership; checked state stays in the underlying store. */
-static gboolean picker_member_visible(GtkTreeModel *model, GtkTreeIter *iter, gpointer search) {
-   const char *query = gtk_entry_get_text(GTK_ENTRY(search));
-
-   if (!*query) {
-      return TRUE;
-   }
-   char *name = NULL;
-   gtk_tree_model_get(model, iter, 1, &name, -1);
-   char *folded = g_utf8_casefold(name ? name : "", -1);
-   char *wanted = g_utf8_casefold(query, -1);
-   gboolean yes = strstr(folded, wanted) != NULL;
-   g_free(name);
-   g_free(folded);
-   g_free(wanted);
-
-   return yes;
-}
-
-static void picker_member_search(GtkEditable *entry, gpointer filter) {
-   (void)entry;
-   gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(filter));
-}
-
 static void picker_member_toggle(GtkCellRendererToggle *cell, gchar *path, gpointer filter) {
    (void)cell;
    GtkTreeIter visible, source;
@@ -971,13 +947,12 @@ static void picker_member_toggle(GtkCellRendererToggle *cell, gchar *path, gpoin
 static void picker_member_choose_network(GtkComboBox *combo, gpointer data) {
    GtkListStore *store = data;
 
-   /* Only apply when an actual existing combo item is selected, not typing. */
-   if (gtk_combo_box_get_active(combo) < 0) {
-      return;
-   }
-   GtkWidget *entry = gtk_bin_get_child(GTK_BIN(combo));
-   const char *name = gtk_entry_get_text(GTK_ENTRY(entry));
+   /* Existing network names come exclusively from the configured list. */
+   if (gtk_combo_box_get_active(combo) < 0) return;
+   char *name = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(combo));
+   if (!name) return;
    char *key = g_strdup_printf("network:%s.servers", name);
+   g_free(name);
    const char *members = cfg_get(key);
    gchar **names = g_strsplit_set(members ? members : "", ", \t\r\n", -1);
    GtkTreeIter iter;
@@ -1014,7 +989,7 @@ static gboolean picker_dialog_escape(GtkWidget *dialog, GdkEventKey *event, gpoi
 }
 
 void gtk_server_picker_edit_network(GtkButton *button, gpointer data);
-/* Editable network selector plus searchable membership checklist. */
+/* Existing-network selector and configured-profile membership checklist. */
 void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    (void)button;
    GtkWidget *tree = data ? GTK_WIDGET(data) : picker_tree;
@@ -1038,9 +1013,10 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
    gtk_box_set_spacing(GTK_BOX(box), 8);
-   GtkWidget *name_combo = gtk_combo_box_text_new_with_entry();
-   GtkWidget *name = gtk_bin_get_child(GTK_BIN(name_combo));
-   gtk_entry_set_placeholder_text(GTK_ENTRY(name), "Choose an existing network or type a new name");
+   GtkWidget *name_combo = gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(name_combo), "New network");
+   GtkWidget *new_name = gtk_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(new_name), "Name for a new network");
    int rank = 0;
    const char *key;
    char *value;
@@ -1065,9 +1041,7 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    }
    gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Network"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(box), name_combo, FALSE, FALSE, 0);
-   GtkWidget *search = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find server");
-   gtk_box_pack_start(GTK_BOX(box), search, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(box), new_name, FALSE, FALSE, 0);
    GtkListStore *store = gtk_list_store_new(2, G_TYPE_BOOLEAN, G_TYPE_STRING);
    rank = 0;
    while ((rank = dict_enumerate(cfg, rank, &key, &value)) >= 0) {
@@ -1080,9 +1054,7 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
       gtk_list_store_append(store, &item);
       gtk_list_store_set(store, &item, 0, FALSE, 1, profile, -1);
    }
-   GtkTreeModel *filter = gtk_tree_model_filter_new(GTK_TREE_MODEL(store), NULL);
-   gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(filter), picker_member_visible, search, NULL);
-   GtkWidget *list = gtk_tree_view_new_with_model(filter);
+   GtkWidget *list = gtk_tree_view_new_with_model(GTK_TREE_MODEL(store));
    gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(list), FALSE);
    GtkCellRenderer *check = gtk_cell_renderer_toggle_new();
    GtkCellRenderer *label = gtk_cell_renderer_text_new();
@@ -1092,8 +1064,7 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    gtk_tree_view_column_add_attribute(column, check, "active", 0);
    gtk_tree_view_column_add_attribute(column, label, "text", 1);
    gtk_tree_view_append_column(GTK_TREE_VIEW(list), column);
-   g_signal_connect(check, "toggled", G_CALLBACK(picker_member_toggle), filter);
-   g_signal_connect(search, "changed", G_CALLBACK(picker_member_search), filter);
+   g_signal_connect(check, "toggled", G_CALLBACK(picker_member_toggle), store);
    g_signal_connect(name_combo, "changed", G_CALLBACK(picker_member_choose_network), store);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_widget_set_size_request(scroll, -1, 260);
@@ -1104,15 +1075,18 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    rr_gtk_status_watch(error,"gtk.serverpick",LOG_INFO);
    gtk_box_pack_start(GTK_BOX(box), error, FALSE, FALSE, 0);
 
-   if (initial_index >= 0) {
-      gtk_combo_box_set_active(GTK_COMBO_BOX(name_combo), initial_index);
-   }
+   gtk_combo_box_set_active(GTK_COMBO_BOX(name_combo), initial_index >= 0 ? initial_index + 1 : 0);
+   gtk_widget_set_visible(new_name, initial_index < 0);
    gtk_widget_show_all(dialog);
+   gtk_widget_set_visible(new_name, gtk_combo_box_get_active(GTK_COMBO_BOX(name_combo)) == 0);
    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-      const char *group = gtk_entry_get_text(GTK_ENTRY(name));
+      gchar *selected=gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(name_combo));
+      const char *group=gtk_combo_box_get_active(GTK_COMBO_BOX(name_combo)) == 0 ?
+                        gtk_entry_get_text(GTK_ENTRY(new_name)) : selected;
 
-      if (!*group || strspn(group, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(group)) {
+      if (!group || !*group || strspn(group, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(group)) {
          gtk_label_set_text(GTK_LABEL(error), "Use letters, digits, _ or - for a network name.");
+         g_free(selected);
          continue;
       }
       GString *members = g_string_new("");
@@ -1133,11 +1107,11 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
          more = gtk_tree_model_iter_next(GTK_TREE_MODEL(store), &item);
       }
       gboolean ok = rrclient_database_network_set(group, members->str);
+      g_free(selected);
       g_string_free(members, TRUE);
 
       if (ok) {
          gtk_widget_destroy(dialog);
-         g_object_unref(filter);
          g_object_unref(store);
          g_free(existing);
          gtk_server_editor_refresh_networks();
@@ -1153,7 +1127,6 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    }
    gtk_widget_destroy(dialog);
    picker_child_dialogs--;
-   g_object_unref(filter);
    g_object_unref(store);
    g_free(existing);
 }
