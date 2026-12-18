@@ -205,6 +205,26 @@ int main(int argc, char **argv) {
       assert(routing_drag_target(mx, my, &resolved, &sx, &sy));
       assert(resolved == 0 && routing_tx_transport_hq == !!mode);
    }
+   /* Native microphone -> HQ mixer remains independent of the LQ path. */
+   g_strlcpy(txv->nodes[0].id, "local.dsp0.mic.hq", sizeof(txv->nodes[0].id));
+   txv->nodes[0].type = RR_AG_SOURCE;
+   txv->nodes[0].channels = 1;
+   g_strlcpy(txv->nodes[1].id, "local.mix.tx.hq", sizeof(txv->nodes[1].id));
+   txv->nodes[1].type = RR_AG_MIXER;
+   txv->nodes[1].channels = 2;
+   routing_position_t *hq_mic = routing_position("local.dsp0.mic.hq");
+   routing_position_t *hq_mix = routing_position("local.mix.tx.hq");
+   hq_mic->x = 15; hq_mic->y = 20;
+   hq_mix->x = 370; hq_mix->y = 20;
+   graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+   assert(routing_drag_target(hq_mix->x, hq_mix->y + RR_GTK_GRAPH_PIN_L_Y,
+                              &resolved, &sx, &sy));
+   assert(routing_tx_hq_mic_target == 0);
+   graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+   assert(routing_drag_target(hq_mic->x + RR_GTK_GRAPH_NODE_W,
+                              hq_mic->y + RR_GTK_GRAPH_PIN_MONO_Y,
+                              &resolved, &sx, &sy));
+   assert(routing_tx_hq_mic_target == 1);
    graph_drag_source = graph_drag_channel = -1;
    graph_drag_mixer = FALSE;
    graph_snapshot = before_y;
