@@ -1815,6 +1815,7 @@ static gboolean audio_history_ready;
 static GtkWidget *audio_history_undo_button, *audio_history_redo_button;
 static gboolean audio_history_restoring;
 static gboolean audio_history_timer_started;
+static void audio_history_refresh(void);
 static gboolean audio_lock_mine, audio_lock_writable;
 static GtkWidget *audio_lock_label, *audio_lock_button;
 static char audio_lock_holder[512];
@@ -10130,10 +10131,8 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    audio_devices_refresh_after_pending = FALSE;
    gtk_widget_set_sensitive(audio_save_button, FALSE);
    srvgpio_refresh();
-   /* Opening a Remote editor requests its exclusive write lease.
-    * Viewers remain able to inspect the snapshot when another user holds it. */
-   routing_admin_command_event(audio_status,profile,
-                               "audio-routing-lock-acquire","",NULL,NULL);
+   /* The graph is always readable. Request a lease only after the
+    * authoritative reply confirms that this account may write. */
    if (routing_admin_command_event(audio_status, profile, "audio-routing-get", "", NULL, NULL)) {
       g_strlcpy(audio_fetch_profile, audio_profile, sizeof(audio_fetch_profile));
       g_strlcpy(audio_fetch_owner, audio_owner, sizeof(audio_fetch_owner));
@@ -10564,6 +10563,9 @@ static gboolean audio_result(dict *row, const char *profile) {
    audio_lock_writable = !g_strcmp0(dict_get(row, "writable", "false"), "true");
    audio_lock_result(row,profile);
    audio_editable = audio_lock_writable && audio_lock_mine;
+   if (audio_lock_writable && !dict_get_bool(row,"lock.held",FALSE))
+      routing_admin_command_event(audio_status,audio_profile,
+                                  "audio-routing-lock-acquire","",NULL,NULL);
    audio_persistent = !g_strcmp0(dict_get(row, "persistent", "true"), "true");
    audio_loaded = TRUE;
    audio_add_controls_update();
