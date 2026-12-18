@@ -6897,6 +6897,50 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
    server_audio_view_clear(&view);
    g_free(name);
 }
+/* Every selection creates an independent graph instance, never a
+ * second reference to the same runtime object. The server still must
+ * authorize activation; staging a definition cannot start DSP/PTT. */
+static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   const char *definition=user;
+   if(!definition || !audio_document || !audio_loaded ||
+      !audio_editable || *audio_pending_kind) return;
+   char id[96]={0},reason[256]={0};
+   if(!rr_audio_route_compound_instance_add(audio_document,definition,
+      audio_active_page,120.,100.,id,sizeof(id),reason,sizeof(reason))) {
+      audio_status_set(*reason?reason:"Could not create IC instance.");
+      return;
+   }
+   audio_dirty=TRUE;
+   audio_history_capture();
+   audio_size_canvas();
+   char *message=g_strdup_printf(
+      "IC %s (%s) staged; Apply saves the independent instance. Backend not activated.",
+      id,definition);
+   audio_status_set(message);
+   g_free(message);
+}
+static void audio_compound_insert_menu(GtkWidget *special) {
+   GtkWidget *choices=rr_gtk_graph_menu_category(special,"Compound Block (IC)");
+   rr_compound_catalog_t *catalog=audio_document &&
+      audio_document->compound_catalog[0] ?
+      rr_compound_catalog_parse(audio_document->compound_catalog,NULL,0):NULL;
+   guint count=catalog?(guint)rr_compound_catalog_definition_count(catalog):0;
+   for(guint i=0;i<count;i++) {
+      const char *name=rr_compound_catalog_definition_at(catalog,i);
+      if(!name) continue;
+      GtkWidget *choice=gtk_menu_item_new_with_label(name);
+      g_signal_connect_data(choice,"activate",G_CALLBACK(audio_compound_insert),
+         g_strdup(name),(GClosureNotify)g_free,0);
+      gtk_menu_shell_append(GTK_MENU_SHELL(choices),choice);
+   }
+   if(!count) {
+      GtkWidget *none=gtk_menu_item_new_with_label("No saved IC definitions");
+      gtk_widget_set_sensitive(none,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(choices),none);
+   }
+   rr_compound_catalog_free(catalog);
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    rr_audio_page_type_t domain=RR_AUDIO_PAGE_ROUTING;
@@ -6943,6 +6987,7 @@ static GtkWidget *audio_add_menu_items(void) {
     rr_gtk_graph_menu_item(routing,"Convert Current Page to Compound…",
        G_CALLBACK(audio_compound_convert_page),NULL);
    GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
+   audio_compound_insert_menu(special);
    rr_gtk_graph_menu_item(special,"Compound Library / Schematics…",
       G_CALLBACK(audio_compound_library_action),NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
