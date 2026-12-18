@@ -162,6 +162,7 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
 static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user);
 static gboolean audio_native_pcm_tick(gpointer unused);
 static void audio_primary_capture_reconcile(void);
+static void audio_modem_hq_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
 static void audio_primary_native_playback_stop(void);
 static bool primary_modem_hq_running;
@@ -957,7 +958,10 @@ static void audio_tx_hq_mic_bind_core(const rr_event_message_t *event, void *use
    g_atomic_int_set(&tx_hq_mic_connected, enabled);
    if (tx_hq_engine)
       rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq", enabled ? 'S' : 'M');
-   if (audio_enabled) audio_primary_capture_reconcile();
+   if (audio_enabled) {
+      audio_primary_capture_reconcile();
+      audio_modem_hq_capture_reconcile();
+   }
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
@@ -7535,7 +7539,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_add_node(graph, "local.transport.tx.hq", RR_AG_PROCESSOR);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.hq", tx_hq_rate, tx_hq_rate);
    rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.hq", tx_hq_rate, 16000);
-   rr_audio_graph_set_health(graph, "local.mix.tx.hq", tx_hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
+   rr_audio_graph_set_health(graph, "local.mix.tx.hq",
+                             tx_hq_engine && tx_pcm_queue ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.lq", 16000, 16000);
    rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.lq", 16000, 16000);
    rr_audio_graph_set_health(graph, "local.mix.tx.lq", tx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
@@ -7554,7 +7559,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       !tx_engine ? RR_AG_FAILED : !tx_bound ? RR_AG_STOPPED :
       tx_ready ? RR_AG_HEALTHY : RR_AG_STARTING);
    rr_audio_graph_set_health(graph, "local.transport.tx.hq",
-      !tx_hq_engine ? RR_AG_FAILED :
+      !tx_hq_engine || !tx_pcm_queue ? RR_AG_FAILED :
       g_atomic_int_get(&tx_transport_mode) != 2 ? RR_AG_STOPPED :
       tx_codec[0] && tx_channel && tx_channel->subscribed &&
       tx_channel->stream_valid && !tx_channel->disabled &&
