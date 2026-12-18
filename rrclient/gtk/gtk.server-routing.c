@@ -11797,8 +11797,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    h->history_redo=history.redo;
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
-   g_signal_connect(page,"map",G_CALLBACK(audio_page_mapped),NULL);
-   g_signal_connect(page,"unmap",G_CALLBACK(audio_page_unmapped),NULL);
+   g_signal_connect(page,"map",G_CALLBACK(audio_page_mapped),h);
+   g_signal_connect(page,"unmap",G_CALLBACK(audio_page_unmapped),h);
 }
 static void remote_host_tabs_attach(GtkWidget *parent) {
    (void)parent;
@@ -11956,14 +11956,19 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (audio_status)
       audio_status_set("Server selection changed; loading selected server's pages.");
    set_status("Server selection changed; Refresh before editing or saving");
-   /* Only a committed list selection may cause a new graph request. */
-   if (audio_canvas && gtk_widget_get_mapped(audio_canvas) && gtk_combo_box_get_active(combo) >= 0) {
-      audio_fetch(NULL, NULL);
-   }
+   /* Build/select the destination host's widget BEFORE sending its GET.
+    * Otherwise the response or loading state targets the old tab. */
    remote_host_tabs_sync();
+   if (audio_canvas && gtk_widget_get_mapped(audio_canvas) &&
+       gtk_combo_box_get_active(combo) >= 0)
+      audio_fetch(NULL,NULL);
 }
 static void audio_page_mapped(GtkWidget *widget, gpointer user) {
-   (void)user;
+   remote_host_tab_t *host=user;
+   /* The newly created page can map before server_changed finishes binding
+    * its target. It must never fetch the outgoing host into the new canvas. */
+   if (host && (strcmp(host->profile,audio_profile) ||
+                strcmp(host->owner,audio_owner))) return;
    if (GTK_IS_NOTEBOOK(remote_host_notebook) &&
        gtk_notebook_page_num(remote_host_notebook,widget)>=0 &&
        gtk_notebook_get_nth_page(remote_host_notebook,
@@ -11978,7 +11983,9 @@ static void audio_page_mapped(GtkWidget *widget, gpointer user) {
       audio_fetch(NULL, NULL);
 }
 static void audio_page_unmapped(GtkWidget *widget, gpointer user) {
-   (void)user;
+   remote_host_tab_t *host=user;
+   if (host && (strcmp(host->profile,audio_profile) ||
+                strcmp(host->owner,audio_owner))) return;
    /* Unmapping the old tab after a switch must not unsubscribe the new
     * target's live status feed. */
    if (GTK_IS_NOTEBOOK(remote_host_notebook) &&
