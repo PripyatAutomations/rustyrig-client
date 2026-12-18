@@ -13851,6 +13851,26 @@ static void routing_control_kind_changed(GtkComboBox *selector, gpointer data) {
    }
 }
 
+/* The channel picker refers exclusively to stereo gain faders; neither
+ * DSP control ports nor LV2 properties have an L/R channel. */
+static void routing_control_channel_visibility(GtkComboBox *target, gpointer data) {
+   GtkWidget **widgets = data;
+   const char *id = gtk_combo_box_get_active_id(target);
+   gboolean stereo_gain = FALSE;
+   if (id && (*id == 'I' || *id == 'P') && graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->node_count; i++) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+         if (!strcmp(node->id, id + 1)) {
+            stereo_gain = routing_gain_channels(node) > 1;
+            break;
+         }
+      }
+   }
+   gtk_widget_set_visible(widgets[0], stereo_gain);
+   gtk_widget_set_visible(widgets[1], stereo_gain);
+   if (!stereo_gain) gtk_combo_box_set_active(GTK_COMBO_BOX(widgets[1]), 0);
+}
+
 static const struct {
    const char *id, *label;
 } routing_control_kinds[] = {{"horizontal", "Horizontal slider"}, {"vertical", "Vertical slider"},         {"knob", "Rotary knob"},
@@ -13974,7 +13994,14 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
       gtk_grid_attach(GTK_GRID(grid), widgets[i], 1, i, 1, 1);
    }
 
+   GtkWidget *channel_widgets[] = {gtk_grid_get_child_at(GTK_GRID(grid), 0, 2), ear};
+   g_object_set_data_full(G_OBJECT(target), "routing-channel-widgets",
+                          g_memdup2(channel_widgets, sizeof(channel_widgets)), g_free);
+   g_signal_connect(target, "changed", G_CALLBACK(routing_control_channel_visibility),
+                    g_object_get_data(G_OBJECT(target), "routing-channel-widgets"));
    gtk_widget_show_all(dialog);
+   routing_control_channel_visibility(GTK_COMBO_BOX(target),
+                                      g_object_get_data(G_OBJECT(target), "routing-channel-widgets"));
    gboolean create_gate_after_close = FALSE;
 
    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
