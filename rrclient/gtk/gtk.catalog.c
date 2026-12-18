@@ -29,6 +29,8 @@
 #include "gtk.control-panel.h"
 #include "gtk.serial.h"
 #include "gtk.server-routing.h"
+#include <rrclient/database.h>
+#include <librustyrig/compound.graph.h>
 #include "gtk.admin.command.h"
 
 resource_browser *browser;
@@ -1376,6 +1378,69 @@ static void resource_expand(GtkButton *button, gpointer data) {
    }
 }
 
+/* Local compound catalog lives in the client's own database, not in
+ * any server inventory. Only its serialized payload is exact; objects
+ * created by parsing it and GTK model allocations are not counted here. */
+void resource_catalog_local_project(void) {
+   if(!browser) return;
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GtkTreeIter current;
+   gboolean exists=FALSE;
+   for(gboolean ok=gtk_tree_model_iter_children(model,&current,&browser->local_root);
+       ok;ok=gtk_tree_model_iter_next(model,&current)) {
+      char *kind=NULL;
+      gtk_tree_model_get(model,&current,KIND,&kind,-1);
+      exists=!g_strcmp0(kind,"catalog");
+      g_free(kind);
+      if(exists) break;
+   }
+   if(exists) gtk_tree_store_remove(browser->store,&current);
+   GtkTreeIter root;
+   gtk_tree_store_append(browser->store,&root,&browser->local_root);
+   gtk_tree_store_set(browser->store,&root,NAME,"Catalog",KIND,"catalog",
+      PROFILE,"",STATE,"Local client",DETAILS,"Locally stored compound definitions",-1);
+   char *payload=rrclient_database_setting_get("audio.graph.compounds.v1");
+   const size_t size=payload?strlen(payload):0;
+   char error[256]={0};
+   rr_compound_catalog_t *catalog=payload&&*payload?
+      rr_compound_catalog_parse(payload,error,sizeof(error)):NULL;
+   const size_t count=catalog?rr_compound_catalog_definition_count(catalog):0;
+   gchar *summary=g_strdup_printf("%zu definitions · %zu serialized bytes",count,size);
+   gtk_tree_store_set(browser->store,&root,STATE,summary,-1);
+   g_free(summary);
+   GtkTreeIter stats;
+   gtk_tree_store_append(browser->store,&stats,&root);
+   summary=g_strdup_printf("Serialized payload: %zu bytes (exact). "
+      "Memory usage >= %zu bytes; parsed definitions, GTK rows and allocator "
+      "overhead not included. Network catalog traffic: 0 for this local DB.",
+      size,size);
+   gtk_tree_store_set(browser->store,&stats,NAME,"Size and transport",
+      KIND,"catalog-stat",DETAILS,summary,PROFILE,"",-1);
+   g_free(summary);
+   if(payload && *payload && !catalog) {
+      gtk_tree_store_set(browser->store,&root,STATE,"Invalid local catalog",
+         DETAILS,*error?error:"Could not parse saved compound catalog",-1);
+   }
+   for(size_t i=0;i<count;i++) {
+      const char *name=rr_compound_catalog_definition_at(catalog,i);
+      const rr_compound_graph_t *graph=rr_compound_catalog_graph(catalog,name);
+      if(!graph) continue;
+      GtkTreeIter definition;
+      gtk_tree_store_append(browser->store,&definition,&root);
+      const char *domain=rr_compound_graph_page_type(graph)==RR_COMPOUND_PAGE_GSTREAMER?
+         "GStreamer":rr_compound_graph_page_type(graph)==RR_COMPOUND_PAGE_GNURADIO?
+         "GNU Radio":rr_compound_graph_page_type(graph)==RR_COMPOUND_PAGE_LV2?
+         "LV2":"Routing";
+      summary=g_strdup_printf("%zu nodes · %zu wires · %zu public pins",
+         rr_compound_graph_node_count(graph),rr_compound_graph_wire_count(graph),
+         rr_compound_graph_interface_count(graph));
+      gtk_tree_store_set(browser->store,&definition,NAME,name,KIND,"catalog",
+         STATE,domain,DETAILS,summary,PROFILE,"",-1);
+      g_free(summary);
+   }
+   rr_compound_catalog_free(catalog);
+   g_free(payload);
+}
 static gboolean resource_tick(gpointer data) {
    (void)data;
 
@@ -1594,6 +1659,7 @@ static void resource_create(void) {
    gtk_tree_store_set(browser->store, &browser->serial_root, NAME, "Serial Ports", KIND, "serial-folder", STATE, "Local serial endpoints", -1);
    gtk_tree_store_append(browser->store, &browser->network_root, &browser->local_root);
    gtk_tree_store_set(browser->store, &browser->network_root, NAME, "Network Services", KIND, "group", STATE, "Local network services", -1);
+   resource_catalog_local_project();
    GtkTreePath *local_path = gtk_tree_model_get_path(GTK_TREE_MODEL(browser->store), &browser->local_root);
    GtkTreePath *local_visible = resource_view_path(local_path);
 
