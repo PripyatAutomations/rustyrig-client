@@ -12062,13 +12062,7 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *advanced = gtk_button_new_with_label("Advanced");
    gtk_widget_set_tooltip_text(advanced, "Stored server control graph (not yet executing)");
    gtk_widget_set_sensitive(audio_save_button, FALSE);
-   /* New host tabs are opened exclusively through this dialog. */
-   GtkWidget *remote_button=gtk_button_new_with_label("Remote…");
-   gtk_widget_set_tooltip_text(remote_button,
-      "Open or select an authenticated server routing tab");
-   g_signal_connect(remote_button,"clicked",
-      G_CALLBACK(remote_host_add_clicked),NULL);
-   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),remote_button,-1);
+   /* The enclosing notebook owns the single Remote… launcher. */
    audio_lock_button=gtk_button_new_with_label("Request edit lock");
    gtk_widget_set_tooltip_text(audio_lock_button,
       "Only one authenticated session may edit this server graph.");
