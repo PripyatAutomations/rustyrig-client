@@ -17,7 +17,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 - [x] Basic per-host graph actions (Add, AUTO, Find Block, Splices, Export/Import, Refresh, Setup Wizard, Apply, lease, pages, History).
 - [x] Guard inactive canvas, Undo/Redo, zoom, and main Remote toolbar callbacks by originating host (`bac9251`, `052171e`, `32e0d24`, `fab359d`). **Transitional safety only**; shared controller and callback ownership remain.
 - [x] Remote history is now held in a host-owned `graph_editor_state_t` rather than moved to/from the file-static `audio_history` swap slot (`649b7bc`). A conflicted draft retains a separate archived history. The remaining active-history pointer is transitional until `GraphEditor` exists.
-- [x] Remote graph documents, selected-node arrays, wire/drag targets, marquee, panning, patch viewport gestures and group-drag controllers now live in per-host `graph_editor_state_t` (`d7b7a09`, `c66eff1`, `57d909c`, `dfa00d1`). The active pointer and GTK callbacks still need conversion to explicit instance arguments.
+- [x] Remote graph documents, selected-node arrays, wire/drag targets, marquee, panning, patch viewport gestures, group-drag controllers, active page, zoom, keyboard-move mode and dirty flag now live in per-host `graph_editor_state_t` (`d7b7a09`, `c66eff1`, `57d909c`, `dfa00d1`, `69aac79`). The active pointer and GTK callbacks still need conversion to explicit instance arguments.
 
 ## Remaining work — priority order
 
@@ -34,7 +34,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 ### P1: actual editor instance extraction (architectural requirement)
 
 - [ ] Define a reusable, GTK-independent `GraphEditorState` (document, page, revision, history, selection, dragging, wiring, viewport, pending submissions, lock, backend target). Use ownership/lifetime methods instead of moving values between file-static globals.
-- [ ] Move **all** canvas gesture and drawing state from file-scope `gtk.server-routing.c` variables into the tab/editor instance. Attach instance to widgets via `g_object_set_data_full` or signal user-data. No active-global pointer rebinding in normal callbacks.
+- [ ] Move **remaining** canvas gesture and drawing state from file-scope `gtk.server-routing.c` variables into the tab/editor instance. Attach instance to widgets via `g_object_set_data_full` or signal user-data. No active-global pointer rebinding in normal callbacks.
 - [ ] Move async GET/PUT, backend property requests and inventory into per-editor backend objects, with explicit target (transport profile + signed mesh owner) and generation/revision/request correlation. Pending operations must survive switching tabs.
 - [ ] Migrate the remaining GTK toolbar, geometry, page operations, annotation controls, schematic/rackbay views, selection and context menus into **one shared** editor widget/control contract consumed by both Local and Remote.
 - [ ] Remove the hidden original `routing_page_widget` singleton/staging dependency once all host instances are independently constructed. Also eliminate `server_entry` as the global source of host identity; use target from each editor's backend.
