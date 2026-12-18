@@ -10131,6 +10131,14 @@ static gboolean audio_result(dict *row, const char *profile) {
       const gboolean newer = current && strcmp(current, audio_pending_snapshot);
       g_free(current);
       if (newer) {
+         /* The submitted earlier draft succeeded even though subsequent
+          * edits remain staged. Clear only that candidate's old error. */
+         for (guint i = 0; audio_history_ready && i < audio_history.states->len; ++i) {
+            const char *state = rrui_patch_history_at(&audio_history, i);
+            if (state && !strcmp(state, audio_pending_snapshot))
+               rrui_patch_history_set_rejection(&audio_history, i, NULL);
+         }
+         audio_history_refresh();
          g_free(document);
          audio_revision = number;
          audio_pending_stop("routing");
