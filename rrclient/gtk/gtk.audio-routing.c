@@ -5578,6 +5578,8 @@ static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
+static gboolean routing_tx_transport_hq;
+static gint routing_tx_hq_mic_target = -1;
 static gboolean routing_mic_rate_input_edge;
 static char routing_device_rate_target[64]; /* Secondary device SRC endpoint */
 static gboolean routing_device_rate_input_edge;
@@ -5667,6 +5669,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_mic_call_capture_target = -1;
    routing_mic_rate_target = -1;
    routing_tx_transport_target = -1;
+   routing_tx_hq_mic_target = -1;
+   routing_tx_transport_hq = FALSE;
    routing_device_rate_target[0] = '\0';
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
@@ -5761,20 +5765,49 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* TX bus PCM reaches the encoder only via an operator-connected cable.
-    * Both output-first and input-first drag gestures select this edge. */
-   if ((!graph_drag_mixer && !strcmp(origin_node->id, "local.mix.tx.lq")) ||
-       (graph_drag_mixer && !strcmp(origin_node->id, "local.transport.tx.lq"))) {
+   /* Both rate domains use explicit output-first/input-first PCM gestures.
+    * Connecting either transport selects that encoder input exclusively. */
+   if ((!graph_drag_mixer &&
+        (!strcmp(origin_node->id, "local.mix.tx.lq") ||
+         !strcmp(origin_node->id, "local.mix.tx.hq"))) ||
+       (graph_drag_mixer &&
+        (!strcmp(origin_node->id, "local.transport.tx.lq") ||
+         !strcmp(origin_node->id, "local.transport.tx.hq")))) {
       gint hit = -1, pin = -1;
       gboolean input = FALSE;
       if (graph_port_at(x, y, &hit, &pin, &input)) {
          const gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const gboolean hq = g_str_has_suffix(origin_node->id, ".hq");
+            const char *mix = hq ? "local.mix.tx.hq" : "local.mix.tx.lq";
+            const char *transport = hq ? "local.transport.tx.hq" : "local.transport.tx.lq";
+            if (graph_drag_mixer ? (!input &&
+                !strcmp(graph_snapshot->nodes[peer].id, mix)) :
+                (input && pin == 0 &&
+                 !strcmp(graph_snapshot->nodes[peer].id, transport))) {
+               routing_tx_transport_target = origin;
+               routing_tx_transport_hq = hq;
+               *source_index = graph_drag_mixer ? peer : origin;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
+   /* The native-rate primary microphone is an independent HQ TX source.
+    * This does not connect the 16k mic/SRC route. */
+   if ((!graph_drag_mixer && !strcmp(origin_node->id, "local.dsp0.mic.hq")) ||
+       (graph_drag_mixer && !strcmp(origin_node->id, "local.mix.tx.hq"))) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input)) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
          if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
-             (graph_drag_mixer ? (!input &&
-               !strcmp(graph_snapshot->nodes[peer].id, "local.mix.tx.lq")) :
-               (input && pin == 0 &&
-               !strcmp(graph_snapshot->nodes[peer].id, "local.transport.tx.lq")))) {
-            routing_tx_transport_target = origin;
+             (graph_drag_mixer ?
+                (!input && !strcmp(graph_snapshot->nodes[peer].id, "local.dsp0.mic.hq")) :
+                (input && !strcmp(graph_snapshot->nodes[peer].id, "local.mix.tx.hq")))) {
+            routing_tx_hq_mic_target = origin;
             *source_index = graph_drag_mixer ? peer : origin;
             *snap_x = x;
             *snap_y = y;
@@ -14726,7 +14759,8 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
 
       /* The TX transport is a PCM processor with an operator-patchable
        * input, not a mixer. Its only executable ingress is 16 kHz mono. */
-      if (!strcmp(node->id, "local.transport.tx.lq")) {
+      if (!strcmp(node->id, "local.transport.tx.lq") ||
+          !strcmp(node->id, "local.transport.tx.hq")) {
          if (hypot(x - routing_node_x(node),
                    y - routing_node_y(node) - RR_GTK_GRAPH_PIN_MONO_Y) <= radius) {
             *source = -(gint)i - 1;
@@ -15061,8 +15095,12 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    const char *from = graph_snapshot->nodes[link->src].id;
    const char *to = graph_snapshot->nodes[link->dst].id;
 
-   if (!strcmp(from, "local.mix.tx.lq") &&
-       !strcmp(to, "local.transport.tx.lq"))
+   if ((!strcmp(from, "local.mix.tx.lq") &&
+        !strcmp(to, "local.transport.tx.lq")) ||
+       (!strcmp(from, "local.mix.tx.hq") &&
+        !strcmp(to, "local.transport.tx.hq")) ||
+       (!strcmp(from, "local.dsp0.mic.hq") &&
+        !strcmp(to, "local.mix.tx.hq")))
       return TRUE;
    if (!strcmp(from, RR_AUDIO_CHAT_PTT_SOURCE) &&
        !strcmp(to, RR_AUDIO_CHAT_CONTROL_SOURCE))
@@ -15253,9 +15291,18 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
-   if (!strcmp(src, "local.mix.tx.lq") &&
-       !strcmp(dst, "local.transport.tx.lq")) {
-      audio_request_tx_transport_binding(false);
+   if ((!strcmp(src, "local.mix.tx.lq") &&
+        !strcmp(dst, "local.transport.tx.lq")) ||
+       (!strcmp(src, "local.mix.tx.hq") &&
+        !strcmp(dst, "local.transport.tx.hq"))) {
+      audio_request_tx_transport_binding_rate(false,
+         !strcmp(dst, "local.transport.tx.hq"));
+      routing_queue();
+      return TRUE;
+   }
+   if (!strcmp(src, "local.dsp0.mic.hq") &&
+       !strcmp(dst, "local.mix.tx.hq")) {
+      audio_request_tx_hq_mic_binding(false);
       routing_queue();
       return TRUE;
    }
@@ -18785,7 +18832,13 @@ static void routing_graph_commit_connected_target(gint source_index) {
    }
    if (routing_tx_transport_target >= 0) {
       routing_tx_transport_target = -1;
-      audio_request_tx_transport_binding(true);
+      audio_request_tx_transport_binding_rate(true, routing_tx_transport_hq);
+      routing_queue();
+      return;
+   }
+   if (routing_tx_hq_mic_target >= 0) {
+      routing_tx_hq_mic_target = -1;
+      audio_request_tx_hq_mic_binding(true);
       routing_queue();
       return;
    }
