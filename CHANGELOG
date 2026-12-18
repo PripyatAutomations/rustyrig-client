@@ -6,6 +6,9 @@ rustyrig-fw (1.0.8) testing; urgency=medium
   * Bind Remote toolbar actions to the originating host session, rejecting
     late inactive-tab actions instead of applying them to another graph.
 
+  * Guard Remote Undo/Redo and zoom bar callbacks by their owning tab to
+    prevent inactive widgets from operating on the rebound graph controller.
+
   * Reuse shared native FM-DX, UberSDR, SDR List, SDRx and Receiverbook
     normalizers instead of maintaining separate client copies.
 
