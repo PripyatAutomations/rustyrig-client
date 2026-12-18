@@ -10344,9 +10344,9 @@ static gboolean audio_result(dict *row, const char *profile) {
                       saved && (!applied || *warning) ? (*warning ? warning : "Routing persisted but not active; see rrserver logs.")
                     : saved ? (audio_persistent ? "Server PCM graph applied and saved (SQLite)." : "Temporary server PCM graph applied.")
                     : graph_empty ? (!audio_editable ? "Empty server graph loaded (read-only)."
-                                       : "Empty server graph loaded. Use Add to create blocks; APPLY saves changes.")
+                                       : "Empty server graph loaded. Add blocks to apply changes automatically; confirm device changes with APPLY.")
                     : !audio_editable ? "Server PCM routing read-only; owner/superadmin required"
-                    : audio_persistent ? "Live server routing loaded. Drag pins; APPLY persists to SQLite."
+                    : audio_persistent ? "SrvRouting live: ordinary edits apply automatically; audio-device changes require explicit APPLY."
                                        : "File-managed server: ordinary edits go live automatically but reset at restart; device changes need APPLY.");
    /* Every successful server graph load also requests that same server's
     * RustyAxe device inventory. Add → Sound Card must not require opening
