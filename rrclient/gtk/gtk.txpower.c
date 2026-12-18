@@ -120,7 +120,7 @@ static gboolean tx_power_refresh(gpointer unused) {
 }
 
 GtkWidget *create_txpower_box(void) {
-   GtkWidget *tx_power_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *tx_power_vbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
    GtkWidget *tx_power_label = gtk_label_new(NULL);
    gtk_label_set_markup(GTK_LABEL(tx_power_label), "TX <u>P</u>wr");
    gtk_widget_set_tooltip_text(tx_power_label, "Transmit Power");
@@ -128,7 +128,7 @@ GtkWidget *create_txpower_box(void) {
    gtk_widget_set_tooltip_text(tx_power_slider,
                                "Transmit power as a percentage of the selected rig/mode maximum (0% inhibits client PTT ON (PTT OFF remains available))");
    /* Compact enough to sit beside Mode/Width in a narrow VFO side panel. */
-   gtk_widget_set_size_request(tx_power_slider, 82, -1);
+   gtk_widget_set_size_request(tx_power_slider, 78, -1);
    gtk_scale_set_draw_value(GTK_SCALE(tx_power_slider), TRUE);
    gtk_scale_set_value_pos(GTK_SCALE(tx_power_slider), GTK_POS_RIGHT);
    gtk_box_pack_start(GTK_BOX(tx_power_vbox), tx_power_label, FALSE, FALSE, 0);
