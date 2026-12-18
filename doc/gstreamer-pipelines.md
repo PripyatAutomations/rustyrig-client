@@ -1,3 +1,27 @@
+# GStreamer in compound routing pages
+
+The separate **Pipelines** and **Srv Pipelines** tabs have been retired.
+The patchbay views are now **Local** and **Remote**. In the shared Compound
+Library workbench, **GStreamer Element** enumerates the locally installed
+GStreamer element registry, including factory names and categories, with
+a searchable picker. A selected factory becomes a provider-qualified primitive
+(`gst:<factory>`, provider `gst`); always-present raw-audio pads are imported
+as explicitly connectable compound PCM pins.
+
+This is the **composition/model stage**, not DSP activation. Compound
+GStreamer elements are not yet compiled from the saved catalog and launched
+as one fwdsp worker. Arbitrary request pads, caps negotiation, multi-branch
+graphs, worker replacement and remote registry discovery remain unfinished.
+For remotely executed compounds, the server must validate against its own
+installed plugins; the client's registry is not authoritative.
+
+The old GTK pipeline-model implementation remains in the codebase temporarily
+for graph import logic, but no separate editor tab is constructed. Existing
+configured pipeline definitions remain readable by the runtime until their
+compound conversion is implemented.
+
+## Historical pipeline editor design (retired)
+
 # GStreamer pipeline editor
 
 Open the embedded editor from **Audio Routing → Pipelines**.
