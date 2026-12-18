@@ -55,6 +55,12 @@ typedef struct {
    bool connected;
 } rr_audio_mic_rate_edge_request_t;
 void audio_request_mic_rate_edge(bool input_edge, bool connected);
+/* TX mixer to encoded media is another explicit PCM cable, not a built-in
+ * always-on forwarding shortcut. PTT and codec checks are additional gates. */
+#define RRCLIENT_AUDIO_TX_TRANSPORT_BIND "client.audio.tx.transport.bind"
+#define RR_AUDIO_TX_TRANSPORT_IN_SOCKET 0x7020u
+#define RR_AUDIO_TX_TRANSPORT_OUT_SOCKET 0x7021u
+void audio_request_tx_transport_binding(bool connected);
 /* One native-rate capture and one operator-controlled visible SRC per extra
  * microphone. IDs use local.dspN.mic.lq and local.dspN.mic.hq. */
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
