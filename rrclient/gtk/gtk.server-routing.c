@@ -4263,7 +4263,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
             rr_compound_catalog_graph(catalog,definition):NULL;
          v->ids[n]=g_strdup(addon->id);
          v->titles[n]=g_strdup_printf("%s",definition ? definition : addon->plugin_id);
-         v->details[n]=g_strdup_printf("IC %s • %s • backend not activated",
+         v->details[n]=g_strdup_printf(
+             "IC %s • %s • worker health not yet subscribed; external pins inactive",
              addon->id,definition?definition:"unresolved add-on");
          rr_gtk_graph_port_t *pins=&v->ports[n*32u];
          guint inputs=0,outputs=0;
@@ -6987,7 +6988,7 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
    audio_history_capture();
    audio_size_canvas();
    char *message=g_strdup_printf(
-      "IC %s (%s) staged; Apply saves the independent instance. Backend not activated.",
+      "IC %s (%s) staged; Apply prepares its independent backend. External pins inactive.",
       id,definition);
    audio_status_set(message);
    g_free(message);
