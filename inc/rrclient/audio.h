@@ -46,10 +46,15 @@ bool audio_chat_capture_source_connected(unsigned sample_rate);
 #define RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND "client.audio.mic.calls.source.bind"
 void audio_request_mic_call_capture_source(const char *source);
 
-/* The microphone's native->16k SRC is a real, operator-editable graph
- * connection. Both stage edges are committed/released together. */
+/* Native microphone SRC has two independently patchable PCM cables:
+ * mic.hq -> mic.resample.lq (input), resample.lq -> mic.lq (output).
+ * Neither cable runs the converter unless the other is also connected. */
 #define RRCLIENT_AUDIO_MIC_RATE_BIND "client.audio.mic.rate.bind"
-void audio_request_mic_rate_binding(bool connected);
+typedef struct {
+   bool input_edge; /* true=HQ->SRC, false=SRC->16k mic source */
+   bool connected;
+} rr_audio_mic_rate_edge_request_t;
+void audio_request_mic_rate_edge(bool input_edge, bool connected);
 /* One native-rate capture and one operator-controlled visible SRC per extra
  * microphone. IDs use local.dspN.mic.lq and local.dspN.mic.hq. */
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
