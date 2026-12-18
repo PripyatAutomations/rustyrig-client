@@ -55,6 +55,7 @@
 
 static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
 static gulong server_changed_handler;
+static void remote_host_restore_selection(gint64 revision);
 /* Distinguish user-pinned servers from automatically selected active servers. */
 static gboolean server_selector_manual, server_selector_refreshing;
 #define RR_SERVER_AUDIO_MODEMS_MAX 64u
