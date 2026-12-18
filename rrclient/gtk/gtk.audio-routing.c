@@ -12152,18 +12152,30 @@ static gboolean routing_compact_target(const routing_compact_control_t *item, do
          !rr_audio_utility_get(slot,&info) || graph_missing_since[i])
          continue;
       const gboolean bypass=!strcmp(info.bypass_source,source);
+      const gboolean sensitivity=!strcmp(info.sensitivity_source,source);
       const gboolean value=!strcmp(info.control,source);
-      if(!bypass && !value) continue;
+      unsigned bound_slot=0,bound_port=0;
+      const gboolean stored=routing_compact_utility_target(item->id,&bound_slot,&bound_port) && bound_slot==slot;
+      if(!bypass && !sensitivity && !value && !stored) continue;
       guint count=0;
       const rr_gtk_graph_port_t *ports=routing_utility_ports(info.kind,slot,&count);
       for(guint p=0;p<count;p++) {
          if(ports[p].output) continue;
-         if(bypass && ports[p].name && !strcmp(ports[p].name,"BYPASS")) {
+         if((bypass || (stored && bound_port==RR_UTILITY_BYPASS)) &&
+            ports[p].name && !strcmp(ports[p].name,"BYPASS")) {
             *x=routing_node_x(node)+ports[p].x;
             *y=routing_node_y(node)+ports[p].y;
             return TRUE;
          }
-         if(value && ports[p].signal==RR_GTK_GRAPH_SIGNAL_NUMBER) {
+         if((sensitivity || (stored && bound_port==RR_UTILITY_SENSITIVITY)) &&
+            ports[p].name && g_str_has_prefix(ports[p].name,"SENS")) {
+            *x=routing_node_x(node)+ports[p].x;
+            *y=routing_node_y(node)+ports[p].y;
+            return TRUE;
+         }
+         if((value || (stored && bound_port==RR_UTILITY_CONTROL)) &&
+            ports[p].signal==RR_GTK_GRAPH_SIGNAL_NUMBER &&
+            (!ports[p].name || !g_str_has_prefix(ports[p].name,"SENS"))) {
             *x=routing_node_x(node)+ports[p].x;
             *y=routing_node_y(node)+ports[p].y;
             return TRUE;
@@ -13175,10 +13187,10 @@ static gboolean routing_compact_drag_release(double x, double y) {
                if (info.kind == 'F' && ports[k].name && !strcmp(ports[k].name,"BYPASS")) {
                   req.action='W'; req.port_id=RR_UTILITY_BYPASS; req.value=1.f;
                } else if (info.kind == 'F' && ports[k].name &&
-                          !strcmp(ports[k].name,"SENSITIVITY")) {
+                          g_str_has_prefix(ports[k].name,"SENS")) {
                   req.action='W'; req.port_id=RR_UTILITY_SENSITIVITY; req.value=1.f;
                } else if (info.kind == 'F' && ports[k].name &&
-                          !strcmp(ports[k].name,"REDUCE")) {
+                          g_str_has_prefix(ports[k].name,"REDUC")) {
                   req.port_id=RR_UTILITY_CONTROL;
                } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
                   req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
@@ -13220,6 +13232,11 @@ static gboolean routing_compact_drag_release(double x, double y) {
                g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
                routing_compact_numeric_publish(item, 'S');
                rr_audio_utility_request(&req);
+               if(req.port_id) {
+                  g_snprintf(item->id,sizeof(item->id),"U|%u|%u",slot,req.port_id);
+                  item->effect_worker[0]=item->effect_element[0]=item->effect_property[0]=0;
+                  routing_compact_save(item);
+               }
                routing_control_drag_index = -1;
                routing_control_drag_wire = FALSE;
                routing_queue();
