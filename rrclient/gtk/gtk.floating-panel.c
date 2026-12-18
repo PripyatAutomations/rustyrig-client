@@ -3864,9 +3864,15 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    GtkWidget *panel_overlay = gtk_overlay_new();
    GtkCssProvider *face_css = gtk_css_provider_new();
    gtk_widget_set_name(panel_overlay, "rr-scaled-panel-face");
+   /* Normal panels retain the previous translucent face; the VFO's
+    * frequency digits need a fully solid backdrop for legibility.
+    * The independent panel opacity control still applies to both. */
    gtk_css_provider_load_from_data(face_css,
-      "#rr-scaled-panel-face { background-color: @theme_bg_color; border: 1px solid @borders; border-radius: 4px; padding: 3px; }",
+      "#rr-scaled-panel-face { background-color: alpha(@theme_bg_color, 0.86); border: 1px solid @borders; border-radius: 4px; padding: 3px; }"
+      "#rr-scaled-panel-face.rr-panel-solid-face { background-color: @theme_bg_color; }",
       -1, NULL);
+   if (!strcmp(id, "rig-vfo"))
+      gtk_style_context_add_class(gtk_widget_get_style_context(panel_overlay), "rr-panel-solid-face");
    gtk_style_context_add_provider(gtk_widget_get_style_context(panel_overlay),
       GTK_STYLE_PROVIDER(face_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
    g_object_unref(face_css);
