@@ -11688,6 +11688,63 @@ static void remote_host_editor_activate(remote_host_tab_t *h) {
    audio_lock_mine=h->lock_mine;
    audio_lock_refresh_ui();
 }
+/* Action callbacks bind to their originating Remote session, rather than
+ * silently acting on whichever server the global selector currently names.
+ * This transitional dispatch will disappear when callbacks use GraphEditor. */
+typedef enum {
+   REMOTE_ACTION_REFRESH,
+   REMOTE_ACTION_AUTO_LAYOUT,
+   REMOTE_ACTION_FIND,
+   REMOTE_ACTION_SPLICES,
+   REMOTE_ACTION_EXPORT_GRAPH,
+   REMOTE_ACTION_IMPORT_GRAPH,
+   REMOTE_ACTION_SETUP,
+   REMOTE_ACTION_ADVANCED,
+   REMOTE_ACTION_ADD,
+   REMOTE_ACTION_APPLY,
+   REMOTE_ACTION_LOCK,
+   REMOTE_ACTION_RECOVER,
+   REMOTE_ACTION_PAGE_CHANGE,
+   REMOTE_ACTION_HISTORY_SHOW
+} remote_action_t;
+
+typedef struct {
+   remote_host_tab_t *host;
+   remote_action_t action;
+} remote_action_binding_t;
+
+static void remote_host_action(GtkWidget *widget, gpointer data) {
+   const remote_action_binding_t *binding=data;
+   remote_host_tab_t *h=binding->host;
+   if (!h || h->canvas!=audio_canvas ||
+       g_strcmp0(h->profile,audio_profile) ||
+       g_strcmp0(h->owner,audio_owner)) return;
+   switch (binding->action) {
+   case REMOTE_ACTION_REFRESH: audio_fetch(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_AUTO_LAYOUT: audio_auto_layout(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_FIND: server_find_block_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_SPLICES: audio_splices_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_EXPORT_GRAPH: audio_export_graph(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_IMPORT_GRAPH: audio_import_graph(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_SETUP: audio_setup_wizard(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_ADVANCED: advanced_graph_open(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_ADD: audio_add_button_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_APPLY: audio_save(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_LOCK: audio_lock_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_RECOVER: remote_host_recovery_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_PAGE_CHANGE: audio_page_changed(GTK_COMBO_BOX(widget),NULL); break;
+   case REMOTE_ACTION_HISTORY_SHOW: audio_history_show(GTK_BUTTON(widget),NULL); break;
+   }
+}
+static void remote_host_action_connect(GtkWidget *widget,const char *signal,
+                                       remote_host_tab_t *host,remote_action_t action) {
+   remote_action_binding_t *binding=g_new(remote_action_binding_t,1);
+   binding->host=host;
+   binding->action=action;
+   g_signal_connect_data(widget,signal,G_CALLBACK(remote_host_action),binding,
+                         (GClosureNotify)g_free,0);
+}
+
 static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *page=h->page;
    GtkWidget *toolbar=rr_gtk_graph_toolbar_new();
@@ -11712,19 +11769,19 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_sensitive(apply,FALSE);
    gtk_widget_set_sensitive(recover,FALSE);
    gtk_widget_set_sensitive(pages_button,FALSE);
-   g_signal_connect(refresh,"clicked",G_CALLBACK(audio_fetch),NULL);
-   g_signal_connect(auto_layout,"clicked",G_CALLBACK(audio_auto_layout),NULL);
-   g_signal_connect(find,"clicked",G_CALLBACK(server_find_block_clicked),NULL);
-   g_signal_connect(splices,"clicked",G_CALLBACK(audio_splices_clicked),NULL);
-   g_signal_connect(export_graph,"clicked",G_CALLBACK(audio_export_graph),NULL);
-   g_signal_connect(import_graph,"clicked",G_CALLBACK(audio_import_graph),NULL);
-   g_signal_connect(setup,"clicked",G_CALLBACK(audio_setup_wizard),NULL);
-   g_signal_connect(advanced,"clicked",G_CALLBACK(advanced_graph_open),NULL);
-   g_signal_connect(add,"clicked",G_CALLBACK(audio_add_button_clicked),NULL);
-   g_signal_connect(apply,"clicked",G_CALLBACK(audio_save),NULL);
-   g_signal_connect(lock,"clicked",G_CALLBACK(audio_lock_clicked),NULL);
-   g_signal_connect(recover,"clicked",G_CALLBACK(remote_host_recovery_clicked),NULL);
-   g_signal_connect(pages,"changed",G_CALLBACK(audio_page_changed),NULL);
+   remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
+   remote_host_action_connect(auto_layout,"clicked",h,REMOTE_ACTION_AUTO_LAYOUT);
+   remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
+   remote_host_action_connect(splices,"clicked",h,REMOTE_ACTION_SPLICES);
+   remote_host_action_connect(export_graph,"clicked",h,REMOTE_ACTION_EXPORT_GRAPH);
+   remote_host_action_connect(import_graph,"clicked",h,REMOTE_ACTION_IMPORT_GRAPH);
+   remote_host_action_connect(setup,"clicked",h,REMOTE_ACTION_SETUP);
+   remote_host_action_connect(advanced,"clicked",h,REMOTE_ACTION_ADVANCED);
+   remote_host_action_connect(add,"clicked",h,REMOTE_ACTION_ADD);
+   remote_host_action_connect(apply,"clicked",h,REMOTE_ACTION_APPLY);
+   remote_host_action_connect(lock,"clicked",h,REMOTE_ACTION_LOCK);
+   remote_host_action_connect(recover,"clicked",h,REMOTE_ACTION_RECOVER);
+   remote_host_action_connect(pages,"changed",h,REMOTE_ACTION_PAGE_CHANGE);
    GtkWidget *actions[]={auto_layout,add,find,splices,export_graph,import_graph,
       pages,pages_button,refresh,setup,apply,lock,recover,advanced};
    for (guint i=0;i<G_N_ELEMENTS(actions);i++)
@@ -11733,7 +11790,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
       GTK_FLOW_BOX(toolbar),G_CALLBACK(audio_history_clicked),
       G_CALLBACK(audio_history_clicked),NULL);
    GtkWidget *history_button=gtk_button_new_with_label("History");
-   g_signal_connect(history_button,"clicked",G_CALLBACK(audio_history_show),NULL);
+   remote_host_action_connect(history_button,"clicked",h,REMOTE_ACTION_HISTORY_SHOW);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),history_button,-1);
    gtk_box_pack_start(GTK_BOX(page),toolbar,FALSE,FALSE,0);
 
