@@ -11603,6 +11603,23 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_box_pack_start(GTK_BOX(page),server_clock_overlay,TRUE,TRUE,0);
    audio_size_canvas();
 
+   /* A failed graph submission remains prominent until dismissed or a
+    * successful subsequent PUT acknowledges a new graph. Ordinary status
+    * notifications cannot erase this error or its History link. */
+   audio_apply_alert = gtk_info_bar_new_with_buttons(
+      "Open History", GTK_RESPONSE_APPLY, "Dismiss", GTK_RESPONSE_CLOSE, NULL);
+   gtk_info_bar_set_message_type(GTK_INFO_BAR(audio_apply_alert), GTK_MESSAGE_ERROR);
+   gtk_widget_set_no_show_all(audio_apply_alert, TRUE);
+   audio_apply_alert_text = gtk_label_new("");
+   gtk_label_set_xalign(GTK_LABEL(audio_apply_alert_text), 0);
+   gtk_label_set_line_wrap(GTK_LABEL(audio_apply_alert_text), TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(audio_apply_alert_text), 110);
+   gtk_container_add(GTK_CONTAINER(gtk_info_bar_get_content_area(GTK_INFO_BAR(audio_apply_alert))),
+                     audio_apply_alert_text);
+   g_signal_connect(audio_apply_alert, "response",
+                    G_CALLBACK(audio_apply_alert_response), NULL);
+   gtk_box_pack_start(GTK_BOX(page), audio_apply_alert, FALSE, FALSE, 0);
+   gtk_widget_show_all(gtk_info_bar_get_content_area(GTK_INFO_BAR(audio_apply_alert)));
    /* Identical bottom-right zoom controls; server revision and status share
     * the same footer, so nothing increases the vertical toolbar count. */
    GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
