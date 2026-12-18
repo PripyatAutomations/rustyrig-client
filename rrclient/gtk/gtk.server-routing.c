@@ -105,6 +105,11 @@ typedef struct graph_editor_state {
    guint fetch_timer, fetch_serial;
    char fetch_profile[128], fetch_owner[64];
    GtkWidget *fetch_status;
+   /* PUT transaction metadata always belongs to its submitting editor. */
+   char pending_kind[24], pending_profile[128];
+   guint pending_timer;
+   char *pending_snapshot, *pending_draft_snapshot;
+   gboolean auto_paused_for_rejection;
    gboolean keyboard_move_mode;
    bool selected_nodes[AUDIO_SELECTION_CAPACITY];
    gint64 selection_revision;
@@ -298,8 +303,12 @@ static void audio_status_set(const char *message) {
 /* A queued admin command is not a server acknowledgment. Keep the GTK status
  * tied to a server result and surface a missing reply rather than leaving
  * "awaiting response" on screen forever. */
-static char audio_pending_kind[24], audio_pending_profile[128];
-static guint audio_pending_timer;
+#define audio_pending_kind (graph_editor_active->pending_kind)
+#define audio_pending_profile (graph_editor_active->pending_profile)
+#define audio_pending_timer (graph_editor_active->pending_timer)
+#define audio_pending_snapshot (graph_editor_active->pending_snapshot)
+#define audio_pending_draft_snapshot (graph_editor_active->pending_draft_snapshot)
+#define audio_auto_paused_for_rejection (graph_editor_active->auto_paused_for_rejection)
 #define audio_loaded (graph_editor_active->loaded)
 #define audio_editable (graph_editor_active->editable)
 #define audio_persistent (graph_editor_active->persistent)
@@ -361,14 +370,22 @@ static void audio_add_card_clear(void) {
    audio_add_card_page = 0;
    audio_add_card_deadline = 0;
 }
-static char *audio_pending_snapshot, *audio_pending_draft_snapshot;
-static gboolean audio_auto_paused_for_rejection;
 static void audio_history_warn_submitted(const char *snapshot, const char *message);
 /* Ordinary graph edits are revisioned live by default. Device configuration
  * changes require explicit APPLY; no global live-edit mode switch. */
-static gboolean audio_pending_timed_out(gpointer unused) {
-   (void)unused;
-   audio_pending_timer = 0;
+static gboolean audio_pending_timed_out(gpointer user) {
+   graph_editor_state_t *owner=user;
+   owner->pending_timer=0;
+   /* The sending tab still owns its transaction if another widget is mapped.
+    * Only UI refresh/history callbacks still require the active controller. */
+   if (owner!=graph_editor_active) {
+      if (!strcmp(owner->pending_kind,"routing"))
+         owner->auto_paused_for_rejection=TRUE;
+      owner->pending_kind[0]=0;
+      g_clear_pointer(&owner->pending_snapshot,g_free);
+      g_clear_pointer(&owner->pending_draft_snapshot,g_free);
+      return G_SOURCE_REMOVE;
+   }
    if (!strcmp(audio_pending_kind, "backend")) {
       audio_add_card_clear();
    }
@@ -414,7 +431,8 @@ static void audio_pending_start(const char *kind) {
    g_strlcpy(audio_pending_kind, kind, sizeof(audio_pending_kind));
    /* Live hardware/backend reloads may outlast the network round trip.
     * This only affects feedback; the server remains authoritative. */
-   audio_pending_timer = g_timeout_add_seconds(15, audio_pending_timed_out, NULL);
+   audio_pending_timer = g_timeout_add_seconds(15, audio_pending_timed_out,
+                                               graph_editor_active);
 }
 static void server_marks_save(void) {
    if (!server_marks || !*audio_profile) {
@@ -11457,6 +11475,10 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       if (host->editor_state) {
          if (host->editor_state->fetch_timer)
             g_source_remove(host->editor_state->fetch_timer);
+         if (host->editor_state->pending_timer)
+            g_source_remove(host->editor_state->pending_timer);
+         g_clear_pointer(&host->editor_state->pending_snapshot,g_free);
+         g_clear_pointer(&host->editor_state->pending_draft_snapshot,g_free);
          g_clear_pointer(&host->editor_state->place_backup,g_free);
          g_clear_pointer(&host->editor_state->marquee_marks_base,g_hash_table_unref);
          g_clear_pointer(&host->editor_state->group_controller,rrui_patch_group_free);
