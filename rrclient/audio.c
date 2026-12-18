@@ -3253,6 +3253,23 @@ static void audio_tx_encoded(const char codec[5], const void *data, size_t len, 
    if (!conn || !conn->authenticated || !conn->is_ws || !channel || !channel->stream_valid || !channel->subscribed || channel->disabled ||
        channel->direction != RR_BINFRAME_DIR_TX || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO || strncmp(channel->codec, codec, 4) ||
        strncmp(tx_codec, codec, 4)) {
+      /* A live encoder producing packets without a usable media endpoint is
+       * a real TX fault, not silence or normal PTT idle. Throttle diagnostics
+       * so one broken connection does not flood the client log. */
+      static gint64 last_unavailable_us;
+      gint64 now_us = g_get_monotonic_time();
+      if (now_us < last_unavailable_us || now_us - last_unavailable_us >= 5000000) {
+         last_unavailable_us = now_us;
+         Log(LOG_WARN, "audio.tx",
+             "Encoded %4.4s TX frame cannot reach media: conn=%s ws=%s channel=%s subscribed=%s stream=%s enabled=%s codec=%s encoder=%s",
+             codec, conn && conn->authenticated ? "authenticated" : "unavailable",
+             conn && conn->is_ws ? "yes" : "no", channel ? "selected" : "none",
+             channel && channel->subscribed ? "yes" : "no",
+             channel && channel->stream_valid ? "valid" : "missing",
+             channel && !channel->disabled ? "yes" : "no",
+             channel && channel->codec[0] ? channel->codec : "(none)",
+             tx_codec[0] ? tx_codec : "(none)");
+      }
       return;
    }
    if (vrig_owns_channel(channel)) {
