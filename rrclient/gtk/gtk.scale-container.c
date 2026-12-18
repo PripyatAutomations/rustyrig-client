@@ -1,165 +1,208 @@
-// This is part of RustyRig: https://github.com/PripyatAutomations/rustyrig-fw
+// RustyRig GTK3 scaled container: one Cairo transform for the entire native subtree.
 // SPDX-License-Identifier: GPL-2.0-only
-// See doc/LICENSE for the full GNU General Public License version 2 text.
-/* Native-widget, per-panel zoom. Unlike a Cairo surface this keeps controls and their event windows interactive at every scale. */
+#include <gtk/gtk.h>
 #include <math.h>
-#include <string.h>
 #include "gtk.scale-container.h"
-#include "gtk.core.h"
 
+/* A single offscreen native GTK subtree is painted with a Cairo transform.
+ * The GDK embedder maps pointer coordinates back into child coordinates;
+ * never rescale fonts, widget margins, or individual child geometries. */
 typedef struct {
-   GtkWidget *content;
-   GtkCssProvider *css;
+   GtkContainer parent;
+   GtkWidget *child;
+   GdkWindow *offscreen;
    double scale;
-} RRScaleContainer;
+} RRScaleBin;
+typedef struct { GtkContainerClass parent; } RRScaleBinClass;
+G_DEFINE_TYPE(RRScaleBin, rr_scale_bin, GTK_TYPE_CONTAINER)
 
-/* Capture native geometry once. Every zoom operation derives from the same
- * baseline so repeated 70% -> 100% changes never accumulate rounding error. */
-typedef struct {
-   gint width, height;
-   gint margin_left, margin_right, margin_top, margin_bottom;
-   gint box_spacing, border_width, icon_pixels;
-} RRScaleGeometry;
+static int scaled(double n) { return MAX(1, (int)ceil(n)); }
 
-static void rr_scale_geometry(GtkWidget *widget, double scale) {
-   RRScaleGeometry *geometry = g_object_get_data(G_OBJECT(widget), "rr-panel-base-geometry");
-   if (!geometry) {
-      geometry = g_new0(RRScaleGeometry, 1);
-      gtk_widget_get_size_request(widget, &geometry->width, &geometry->height);
-      geometry->margin_left = gtk_widget_get_margin_start(widget);
-      geometry->margin_right = gtk_widget_get_margin_end(widget);
-      geometry->margin_top = gtk_widget_get_margin_top(widget);
-      geometry->margin_bottom = gtk_widget_get_margin_bottom(widget);
-      geometry->box_spacing = GTK_IS_BOX(widget) ? gtk_box_get_spacing(GTK_BOX(widget)) : -1;
-      geometry->border_width = GTK_IS_CONTAINER(widget) ?
-          (gint)gtk_container_get_border_width(GTK_CONTAINER(widget)) : -1;
-      geometry->icon_pixels = GTK_IS_IMAGE(widget) ?
-          gtk_image_get_pixel_size(GTK_IMAGE(widget)) : -1;
-      g_object_set_data_full(G_OBJECT(widget), "rr-panel-base-geometry", geometry, g_free);
-   }
-   if (geometry->width > 0 || geometry->height > 0) {
-      gtk_widget_set_size_request(widget,
-          geometry->width > 0 ? MAX(1, (gint)round(geometry->width * scale)) : geometry->width,
-          geometry->height > 0 ? MAX(1, (gint)round(geometry->height * scale)) : geometry->height);
-   }
-   gtk_widget_set_margin_start(widget, MAX(0, (gint)round(geometry->margin_left * scale)));
-   gtk_widget_set_margin_end(widget, MAX(0, (gint)round(geometry->margin_right * scale)));
-   gtk_widget_set_margin_top(widget, MAX(0, (gint)round(geometry->margin_top * scale)));
-   gtk_widget_set_margin_bottom(widget, MAX(0, (gint)round(geometry->margin_bottom * scale)));
-   if (GTK_IS_BOX(widget) && geometry->box_spacing >= 0)
-      gtk_box_set_spacing(GTK_BOX(widget), MAX(0, (gint)round(geometry->box_spacing * scale)));
-   if (GTK_IS_CONTAINER(widget) && geometry->border_width > 0)
-      gtk_container_set_border_width(GTK_CONTAINER(widget),
-          MAX(0, (guint)round(geometry->border_width * scale)));
-   if (GTK_IS_IMAGE(widget) && geometry->icon_pixels > 0)
-      gtk_image_set_pixel_size(GTK_IMAGE(widget), MAX(1, (gint)round(geometry->icon_pixels * scale)));
+static void bin_get_width(GtkWidget *widget, gint *min, gint *nat) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   gint a = 1, c = 1;
+   if (b->child && gtk_widget_get_visible(b->child))
+      gtk_widget_get_preferred_width(b->child, &a, &c);
+   *min = scaled(a * b->scale);
+   *nat = scaled(c * b->scale);
 }
-
-static void rr_scale_widget(GtkWidget *widget, double scale, GtkCssProvider *css) {
-   /* Custom Cairo canvases maintain their own visual and pointer-coordinate transforms; scaling their size request again would apply zoom twice. */
-   if (g_object_get_data(G_OBJECT(widget), "rr-scale-exempt")) {
-      return;
+static void bin_get_height(GtkWidget *widget, gint *min, gint *nat) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   gint a = 1, c = 1;
+   if (b->child && gtk_widget_get_visible(b->child))
+      gtk_widget_get_preferred_height(b->child, &a, &c);
+   *min = scaled(a * b->scale);
+   *nat = scaled(c * b->scale);
+}
+static void bin_get_height_for_width(GtkWidget *widget, gint width, gint *min, gint *nat) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   gint a = 1, c = 1;
+   if (b->child && gtk_widget_get_visible(b->child))
+      gtk_widget_get_preferred_height_for_width(b->child, scaled(width / b->scale), &a, &c);
+   *min = scaled(a * b->scale);
+   *nat = scaled(c * b->scale);
+}
+static void bin_get_width_for_height(GtkWidget *widget, gint height, gint *min, gint *nat) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   gint a = 1, c = 1;
+   if (b->child && gtk_widget_get_visible(b->child))
+      gtk_widget_get_preferred_width_for_height(b->child, scaled(height / b->scale), &a, &c);
+   *min = scaled(a * b->scale);
+   *nat = scaled(c * b->scale);
+}
+static void bin_add(GtkContainer *container, GtkWidget *child) {
+   RRScaleBin *b = (RRScaleBin *)container;
+   if (b->child) { g_warning("RRScaleBin already contains a widget"); return; }
+   b->child = child;
+   if (b->offscreen) gtk_widget_set_parent_window(child, b->offscreen);
+   gtk_widget_set_parent(child, GTK_WIDGET(b));
+}
+static void bin_remove(GtkContainer *container, GtkWidget *child) {
+   RRScaleBin *b = (RRScaleBin *)container;
+   if (b->child != child) return;
+   gboolean visible = gtk_widget_get_visible(child);
+   gtk_widget_unparent(child);
+   b->child = NULL;
+   if (visible) gtk_widget_queue_resize(GTK_WIDGET(b));
+}
+static void bin_forall(GtkContainer *container, gboolean internals,
+                       GtkCallback callback, gpointer data) {
+   RRScaleBin *b = (RRScaleBin *)container;
+   (void)internals;
+   if (b->child) callback(b->child, data);
+}
+static GType bin_child_type(GtkContainer *container) {
+   return ((RRScaleBin *)container)->child ? G_TYPE_NONE : GTK_TYPE_WIDGET;
+}
+static GdkWindow *bin_pick(GdkWindow *window, gdouble x, gdouble y, RRScaleBin *b) {
+   (void)window;
+   if (!b->offscreen || !b->child || !gtk_widget_get_visible(b->child)) return NULL;
+   double cx = x / b->scale, cy = y / b->scale;
+   return cx >= 0 && cy >= 0 && cx < gdk_window_get_width(b->offscreen) &&
+          cy < gdk_window_get_height(b->offscreen) ? b->offscreen : NULL;
+}
+static void bin_to_embedder(GdkWindow *window, gdouble x, gdouble y,
+                            gdouble *out_x, gdouble *out_y, RRScaleBin *b) {
+   (void)window;
+   *out_x = x * b->scale; *out_y = y * b->scale;
+}
+static void bin_from_embedder(GdkWindow *window, gdouble x, gdouble y,
+                              gdouble *out_x, gdouble *out_y, RRScaleBin *b) {
+   (void)window;
+   *out_x = x / b->scale; *out_y = y / b->scale;
+}
+static void bin_realize(GtkWidget *widget) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   GtkAllocation a;
+   gtk_widget_get_allocation(widget, &a);
+   gtk_widget_set_realized(widget, TRUE);
+   GdkWindowAttr attrs = {0};
+   attrs.window_type = GDK_WINDOW_CHILD;
+   attrs.wclass = GDK_INPUT_OUTPUT;
+   attrs.x = a.x; attrs.y = a.y;
+   attrs.width = MAX(1, a.width); attrs.height = MAX(1, a.height);
+   attrs.visual = gtk_widget_get_visual(widget);
+   attrs.event_mask = gtk_widget_get_events(widget) | GDK_EXPOSURE_MASK |
+      GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
+      GDK_SCROLL_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK;
+   GdkWindow *window = gdk_window_new(gtk_widget_get_parent_window(widget), &attrs,
+                                      GDK_WA_X | GDK_WA_Y | GDK_WA_VISUAL);
+   gtk_widget_set_window(widget, window);
+   gdk_window_set_user_data(window, widget);
+   g_signal_connect(window, "pick-embedded-child", G_CALLBACK(bin_pick), b);
+   attrs.window_type = GDK_WINDOW_OFFSCREEN;
+   attrs.x = 0; attrs.y = 0;
+   attrs.width = scaled(a.width / b->scale);
+   attrs.height = scaled(a.height / b->scale);
+   b->offscreen = gdk_window_new(gdk_screen_get_root_window(gtk_widget_get_screen(widget)),
+                                 &attrs, GDK_WA_X | GDK_WA_Y | GDK_WA_VISUAL);
+   gdk_window_set_user_data(b->offscreen, widget);
+   if (b->child) gtk_widget_set_parent_window(b->child, b->offscreen);
+   gdk_offscreen_window_set_embedder(b->offscreen, window);
+   g_signal_connect(b->offscreen, "to-embedder", G_CALLBACK(bin_to_embedder), b);
+   g_signal_connect(b->offscreen, "from-embedder", G_CALLBACK(bin_from_embedder), b);
+   gdk_window_show(b->offscreen);
+}
+static void bin_unrealize(GtkWidget *widget) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   if (b->offscreen) {
+      gdk_window_set_user_data(b->offscreen, NULL);
+      gdk_window_destroy(b->offscreen);
+      b->offscreen = NULL;
    }
-   rr_scale_geometry(widget, scale);
-   /* Track the actual provider, not a boolean: a widget can be reparented to another floating panel with a different zoom. */
-   GtkCssProvider *prior = g_object_get_data(G_OBJECT(widget), "rr-scale-styled");
-
-   if (css && prior != css) {
-      if (prior) {
-         gtk_style_context_remove_provider(gtk_widget_get_style_context(widget), GTK_STYLE_PROVIDER(prior));
+   GTK_WIDGET_CLASS(rr_scale_bin_parent_class)->unrealize(widget);
+}
+static void bin_size_allocate(GtkWidget *widget, GtkAllocation *a) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   gtk_widget_set_allocation(widget, a);
+   gint width = scaled(a->width / b->scale), height = scaled(a->height / b->scale);
+   if (gtk_widget_get_realized(widget)) {
+      gdk_window_move_resize(gtk_widget_get_window(widget), a->x, a->y,
+                             MAX(1, a->width), MAX(1, a->height));
+      gdk_window_move_resize(b->offscreen, 0, 0, width, height);
+   }
+   if (b->child && gtk_widget_get_visible(b->child)) {
+      GtkAllocation child = { .x = 0, .y = 0, .width = width, .height = height };
+      gtk_widget_size_allocate(b->child, &child);
+   }
+}
+static gboolean bin_draw(GtkWidget *widget, cairo_t *cr) {
+   RRScaleBin *b = (RRScaleBin *)widget;
+   if (gtk_cairo_should_draw_window(cr, gtk_widget_get_window(widget))) {
+      if (b->offscreen && b->child && gtk_widget_get_visible(b->child)) {
+         cairo_surface_t *surface = gdk_offscreen_window_get_surface(b->offscreen);
+         if (surface) {
+            cairo_save(cr);
+            cairo_scale(cr, b->scale, b->scale);
+            cairo_set_source_surface(cr, surface, 0, 0);
+            cairo_paint(cr);
+            cairo_restore(cr);
+         }
       }
-      gtk_style_context_add_provider(gtk_widget_get_style_context(widget), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-      g_object_set_data_full(G_OBJECT(widget), "rr-scale-styled", g_object_ref(css), g_object_unref);
+   } else if (b->offscreen && gtk_cairo_should_draw_window(cr, b->offscreen)) {
+      gtk_render_background(gtk_widget_get_style_context(widget), cr, 0, 0,
+                            gdk_window_get_width(b->offscreen),
+                            gdk_window_get_height(b->offscreen));
+      if (b->child) gtk_container_propagate_draw(GTK_CONTAINER(widget), b->child, cr);
    }
-   if (GTK_IS_CONTAINER(widget)) {
-      GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
-
-      for (GList *i = children; i; i = i->next) {
-         rr_scale_widget(GTK_WIDGET(i->data), scale, css);
-      }
-
-      g_list_free(children);
-   }
+   return FALSE;
 }
-
-static void rr_scale_install(GtkWidget *widget, GtkWidget *wrapper);
-static void rr_scale_child_added(GtkContainer *container, GtkWidget *child, gpointer user) {
-   (void)container;
-   GtkWidget *wrapper = GTK_WIDGET(user);
-   RRScaleContainer *ctx = g_object_get_data(G_OBJECT(wrapper), "rr-scale-context");
-
-   if (!ctx) {
-      return;
-   }
-
-   if (ctx->scale != 1.0) {
-      rr_scale_widget(child, ctx->scale, ctx->css);
-      gtk_ui_zoom_widget_tree(child);
-   }
-   rr_scale_install(child, wrapper);
+static gboolean bin_damage(GtkWidget *widget, GdkEventExpose *event) {
+   (void)event;
+   gdk_window_invalidate_rect(gtk_widget_get_window(widget), NULL, FALSE);
+   return TRUE;
 }
-
-static void rr_scale_install(GtkWidget *widget, GtkWidget *wrapper) {
-   if (!GTK_IS_CONTAINER(widget)) {
-      return;
-   }
-
-   /* Use a weak object-bound signal connection so a reparented child cannot call into freed zoom state after its former panel closes. */
-   if (g_object_get_data(G_OBJECT(widget), "rr-scale-observed") != wrapper) {
-      g_object_set_data(G_OBJECT(widget), "rr-scale-observed", wrapper);
-      g_signal_connect_object(widget, "add", G_CALLBACK(rr_scale_child_added), G_OBJECT(wrapper), 0);
-   }
-   GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
-
-   for (GList *i = children; i; i = i->next) {
-      rr_scale_install(GTK_WIDGET(i->data), wrapper);
-   }
-
-   g_list_free(children);
+static void rr_scale_bin_class_init(RRScaleBinClass *klass) {
+   GtkWidgetClass *w = GTK_WIDGET_CLASS(klass);
+   GtkContainerClass *c = GTK_CONTAINER_CLASS(klass);
+   w->realize = bin_realize; w->unrealize = bin_unrealize;
+   w->size_allocate = bin_size_allocate; w->draw = bin_draw;
+   w->get_preferred_width = bin_get_width;
+   w->get_preferred_height = bin_get_height;
+   w->get_preferred_height_for_width = bin_get_height_for_width;
+   w->get_preferred_width_for_height = bin_get_width_for_height;
+   c->add = bin_add; c->remove = bin_remove;
+   c->forall = bin_forall; c->child_type = bin_child_type;
+   g_signal_override_class_closure(g_signal_lookup("damage-event", GTK_TYPE_WIDGET),
+                                   rr_scale_bin_get_type(),
+                                   g_cclosure_new(G_CALLBACK(bin_damage), NULL, NULL));
 }
-
-static void rr_scale_dispose(gpointer data) {
-   RRScaleContainer *ctx = data;
-   g_clear_object(&ctx->css);
-   g_free(ctx);
+static void rr_scale_bin_init(RRScaleBin *b) {
+   b->scale = 1.0;
+   gtk_widget_set_has_window(GTK_WIDGET(b), TRUE);
 }
-
 GtkWidget *rr_scale_container_new(GtkWidget *content) {
    g_return_val_if_fail(GTK_IS_WIDGET(content), NULL);
-   GtkWidget *wrapper = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-   RRScaleContainer *ctx = g_new0(RRScaleContainer, 1);
-   ctx->content = content;
-   ctx->scale = 1.0;
-   g_object_set_data(G_OBJECT(wrapper), "rr-local-geometry-scale", &ctx->scale);
-   ctx->css = gtk_css_provider_new();
-   gtk_style_context_add_class(gtk_widget_get_style_context(wrapper), "rr-scale-container");
-   gtk_style_context_add_provider(gtk_widget_get_style_context(wrapper), GTK_STYLE_PROVIDER(ctx->css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-   g_object_set_data_full(G_OBJECT(wrapper), "rr-scale-context", ctx, rr_scale_dispose);
-   gtk_box_pack_start(GTK_BOX(wrapper), content, TRUE, TRUE, 0);
-
-   return wrapper;
+   GtkWidget *widget = g_object_new(rr_scale_bin_get_type(), NULL);
+   gtk_container_add(GTK_CONTAINER(widget), content);
+   return widget;
 }
-
-void rr_scale_container_set_zoom(GtkWidget *wrapper, double scale) {
-   RRScaleContainer *ctx = g_object_get_data(G_OBJECT(wrapper), "rr-scale-context");
-
-   if (!ctx) {
-      return;
-   }
-   ctx->scale = CLAMP(scale, .10, 3.0);
-   char css[240];
-   /* Use the inherited desktop font as our baseline. A hard-coded 13px
-    * font made floating controls microscopic on HiDPI/4K displays and
-    * cancelled the user's GTK font DPI and global UI zoom. em is relative
-    * to the parent font; only the panel-local zoom changes that ratio. */
-   g_snprintf(css, sizeof(css),
-              ".rr-scale-container { font-size: %.3fem; } "
-              ".rr-scale-container button, .rr-scale-container entry, "
-              ".rr-scale-container combobox { min-height: %.2fem; padding: %.2fem; }",
-              ctx->scale, 1.55, .31);
-   gtk_css_provider_load_from_data(ctx->css, css, -1, NULL);
-   rr_scale_widget(ctx->content, ctx->scale, ctx->css);
-   gtk_ui_zoom_widget_tree(ctx->content);
-   rr_scale_install(ctx->content, wrapper);
-   gtk_widget_queue_resize(wrapper);
+void rr_scale_container_set_zoom(GtkWidget *widget, double scale) {
+   g_return_if_fail(G_TYPE_CHECK_INSTANCE_TYPE(widget, rr_scale_bin_get_type()));
+   RRScaleBin *b = (RRScaleBin *)widget;
+   scale = CLAMP(scale, .10, 3.0);
+   if (fabs(scale - b->scale) < 0.0001) return;
+   b->scale = scale;
+   gtk_widget_queue_resize(widget);
+   gtk_widget_queue_draw(widget);
 }
