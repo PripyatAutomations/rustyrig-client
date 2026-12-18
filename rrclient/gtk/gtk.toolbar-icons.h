@@ -16,6 +16,8 @@ static const rr_icon_asset rr_icon_assets[] = {
    {"chevron-down", "<path d=\"m5 9 7 7 7-7\"/>"},
    {"zoom-in", "<circle cx=\"10\" cy=\"10\" r=\"7\"/><path d=\"m15 15 6 6M10 6v8M6 10h8\"/>"},
    {"zoom-out", "<circle cx=\"10\" cy=\"10\" r=\"7\"/><path d=\"m15 15 6 6M6 10h8\"/>"},
+   {"lock-keyhole", "<rect x=\"4\" y=\"10\" width=\"16\" height=\"12\" rx=\"2\"/><path d=\"M7 10V7a5 5 0 0 1 10 0v3\"/><circle cx=\"12\" cy=\"15\" r=\"1.2\"/><path d=\"M12 16.2v2\"/>"},
+   {"lock-keyhole-open", "<rect x=\"4\" y=\"10\" width=\"16\" height=\"12\" rx=\"2\"/><path d=\"M7 10V7a5 5 0 0 1 9-3\"/><circle cx=\"12\" cy=\"15\" r=\"1.2\"/><path d=\"M12 16.2v2\"/>"},
    {"timeline", "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2M3 4v5h5\"/>"},
    {"folder-open", "<path d=\"M3 7V4h7l2 3h9v12H3zM3 19l4-9h15l-4 9z\"/>"},
    {"journal", "<path d=\"M6 3h13a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 3v18M11 8h7M11 12h7M11 16h5\"/>"},
