@@ -10567,7 +10567,7 @@ static gboolean audio_result(dict *row, const char *profile) {
                                   "audio-routing-lock-acquire","",NULL,NULL);
    audio_persistent = !g_strcmp0(dict_get(row, "persistent", "true"), "true");
    audio_loaded = TRUE;
-   audio_add_controls_update();
+   audio_lock_refresh_ui();
    audio_dirty = FALSE;
    /* Preserve Undo/Redo across acknowledged live commits. If a different
     * administrator supplied a new snapshot, start a fresh history instead
@@ -11421,6 +11421,28 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    }
    const char *next_profile = selected();
    const char *next_owner = routing_mesh_owner();
+   if (*audio_pending_kind && (g_strcmp0(next_profile,audio_profile) ||
+                               g_strcmp0(next_owner,audio_owner))) {
+      /* The response belongs to the still-active graph controller. Switching
+       * before it finishes would orphan the revision acknowledgement. */
+      const char *restore = audio_profile;
+      if (*audio_owner && routing_mesh_nodes) {
+         for (guint i=0;i<routing_mesh_nodes->len;i++) {
+            const routing_mesh_node_t *node=g_ptr_array_index(routing_mesh_nodes,i);
+            if (!strcmp(node->owner,audio_owner) &&
+                !strcmp(node->profile,audio_profile)) {
+               restore=node->label;
+               break;
+            }
+         }
+      }
+      g_signal_handler_block(combo,server_changed_handler);
+      (void)gtk_combo_box_set_active_id(combo,restore);
+      g_signal_handler_unblock(combo,server_changed_handler);
+      audio_status_set("A graph operation is awaiting server acknowledgement; "
+                       "finish it before switching Remote tabs.");
+      return;
+   }
    if (audio_dirty && audio_loaded && !remote_host_active_session() &&
        (g_strcmp0(next_profile, audio_profile) ||
         g_strcmp0(next_owner, audio_owner))) {
@@ -11462,6 +11484,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    audio_lock_mine=FALSE;
    audio_lock_writable=FALSE;
    audio_lock_holder[0]=0;
+   audio_lock_refresh_ui();
    /* Switching servers discards the previous target's debounce state. */
    audio_live_last_edit_us = 0;
    audio_pending_stop(NULL);
