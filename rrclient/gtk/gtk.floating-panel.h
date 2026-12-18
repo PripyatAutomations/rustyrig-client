@@ -67,7 +67,7 @@ void rr_floating_panel_set_min_width_widget(RRFloatPanel *panel, GtkWidget *widg
 void rr_floating_panel_fit_content(RRFloatPanel *panel);
 /* Discard legacy oversized saved geometry for panels with redesigned compact layouts; retains their screen position and other preferences. */
 void rr_floating_panel_reset_saved_size(RRFloatPanel *panel);
-/* Zoom adjustment -100..+200 relative to 100% (0 = normal size). Custom content (e.g. Cairo graphs) handles its own rendering at this scale. */
+/* Legacy custom-content initialization callback (invoked at 1.0). The panel's single offscreen Cairo wrapper owns all visual zoom, including custom content. */
 void rr_floating_panel_set_zoom_callback(RRFloatPanel *panel, void (*callback)(double scale, gpointer user), gpointer user);
 /* Use default pin state only for a panel without a saved window-state record. */
 void rr_floating_panel_default_pinned(RRFloatPanel *panel, gboolean pinned);
