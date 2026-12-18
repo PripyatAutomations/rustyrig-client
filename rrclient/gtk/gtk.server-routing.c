@@ -238,6 +238,7 @@ static void audio_add_card_clear(void) {
    audio_add_card_deadline = 0;
 }
 static char *audio_pending_snapshot;
+static void audio_history_warn_submitted(const char *snapshot, const char *message);
 static gboolean audio_live_apply_enabled;
 static GtkWidget *server_live_apply_toggle;
 static gboolean audio_pending_timed_out(gpointer unused) {
@@ -258,6 +259,11 @@ static gboolean audio_pending_timed_out(gpointer unused) {
             ? "No rig/backend result from rrserver yet. Check server logs; Refresh to confirm the live rig catalog."
             : "No graph-apply result from rrserver yet. The edit may have been saved; check server logs before retrying Apply.");
    }
+   if (!g_strcmp0(audio_pending_kind, "routing") && audio_pending_snapshot &&
+       !g_strcmp0(audio_profile, audio_pending_profile) &&
+       !g_strcmp0(selected(), audio_pending_profile))
+      audio_history_warn_submitted(audio_pending_snapshot,
+         "Apply acknowledgment timed out; server may have saved this graph. Refresh server state before retrying.");
    audio_pending_kind[0] = 0;
    g_clear_pointer(&audio_pending_snapshot, g_free);
    return G_SOURCE_REMOVE;
@@ -1816,6 +1822,18 @@ static void audio_history_warn_current(const char *message) {
    if (audio_history.states && audio_history.states->len) {
       rrui_patch_history_set_warning(&audio_history, audio_history.current, message);
       audio_history_refresh();
+   }
+}
+static void audio_history_warn_submitted(const char *snapshot, const char *message) {
+   if (!audio_history_ready || !snapshot || !*snapshot || !message) return;
+   audio_history_capture();
+   for (guint i = 0; i < audio_history.states->len; ++i) {
+      const char *state = rrui_patch_history_at(&audio_history, i);
+      if (state && !strcmp(state, snapshot)) {
+         rrui_patch_history_set_warning(&audio_history, i, message);
+         audio_history_refresh();
+         return;
+      }
    }
 }
 static gboolean audio_history_tick(gpointer ignored) {
@@ -10038,7 +10056,9 @@ static void audio_save(GtkButton *button, gpointer unused) {
    }
    char *graph = rr_audio_route_document_format(audio_document);
    if (!graph) {
-      audio_status_set( "Invalid staged PCM graph");
+      audio_status_set("Invalid staged PCM graph");
+      audio_history_warn_current(
+         "Staged graph could not be serialized; this diagnostic applies to the draft, not necessarily the last recorded edit.");
       return;
    }
    char parse_error[256] = "";
