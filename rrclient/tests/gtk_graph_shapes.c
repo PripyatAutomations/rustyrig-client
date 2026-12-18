@@ -23,7 +23,7 @@ static void check_rackbay_socket_path_isolation(void) {
    for (int y=45;y<=60;y++)
       for (int x=45;x<=60;x++)
          assert(pixels[y*stride+x*4+3]==0);
-   assert(pixels[100*stride+108*4+3]!=0);
+   assert(pixels[100*stride+107*4+3]!=0);
    rr_gtk_graph_set_rackbay_style(previous);
    cairo_destroy(cr);
    cairo_surface_destroy(surface);
