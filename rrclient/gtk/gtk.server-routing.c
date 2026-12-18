@@ -67,6 +67,8 @@ typedef struct {
    /* A parked draft is deliberately not a second live graph controller.
     * Restore it only if the server still reports the base revision. */
    char *draft;
+   /* Live model ownership moves into this session while its tab is idle. */
+   rr_audio_route_document_t *parked_document;
    gint64 draft_revision;
    unsigned draft_page;
    gboolean view_saved;
@@ -11239,6 +11241,7 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
+      g_clear_pointer(&host->parked_document,g_free);
       g_clear_pointer(&host->selection,g_free);
       if (host->history_ready) rrui_patch_history_clear(&host->history);
       g_ptr_array_remove_index(remote_host_tabs,i);
@@ -11350,6 +11353,9 @@ static void remote_host_park_draft(void) {
    if (!snapshot) return;
    g_free(host->draft);
    host->draft=snapshot;
+   g_clear_pointer(&host->parked_document,g_free);
+   host->parked_document=audio_document;
+   audio_document=NULL;
    host->draft_revision=audio_revision;
    host->draft_page=audio_active_page;
 }
@@ -11361,15 +11367,21 @@ static void remote_host_restore_draft(gint64 revision) {
                        "Parked draft retained; it was NOT applied over the newer graph.");
       return;
    }
-   rr_audio_route_document_t *restored=g_new0(rr_audio_route_document_t,1);
-   char error[256]={0};
-   if (!rr_audio_route_document_parse(host->draft,restored,error,sizeof(error))) {
-      audio_status_set(error[0]?error:"Parked graph draft failed validation.");
-      g_free(restored);
-      return;
+   rr_audio_route_document_t *restored=host->parked_document;
+   if (!restored) {
+      /* A text fallback is retained for older sessions and explicit
+       * recovery when the parked live object cannot be transferred. */
+      restored=g_new0(rr_audio_route_document_t,1);
+      char error[256]={0};
+      if (!rr_audio_route_document_parse(host->draft,restored,error,sizeof(error))) {
+         audio_status_set(error[0]?error:"Parked graph draft failed validation.");
+         g_free(restored);
+         return;
+      }
    }
    g_clear_pointer(&audio_document,g_free);
    audio_document=restored;
+   host->parked_document=NULL;
    audio_dirty=TRUE;
    audio_active_page=host->draft_page ? host->draft_page : 1;
    audio_page_fill(audio_active_page);
@@ -11634,8 +11646,9 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
     * and is renewed by the per-host heartbeat. */
    remote_host_save_view();
    remote_host_save_selection();
-   remote_host_park_draft();
+   /* Capture final undo snapshot before transferring the mutable document. */
    remote_host_park_history();
+   remote_host_park_draft();
    audio_lock_mine=FALSE;
    audio_lock_writable=FALSE;
    audio_lock_holder[0]=0;
