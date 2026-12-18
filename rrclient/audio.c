@@ -1086,6 +1086,9 @@ bool audio_tx_source_push(const char *id, const void *pcm, size_t frames) {
 
 /* The separate HQ mixer retains native samples until this final converter.
  * There is precisely one selected encoded-media ingress at a time. */
+static int16_t tx_hq_pending[TX_MIX_FRAME_COUNT];
+static size_t tx_hq_pending_count;
+static gint tx_hq_pending_generation;
 static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    (void)unused;
    if (!tx_pcm_queue || !tx_hq_resampler ||
@@ -1096,19 +1099,27 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused)
    if (!rr_pcm_resampler_process(tx_hq_resampler, stereo, frames,
                                  converted, G_N_ELEMENTS(converted) / 2, &produced))
       return;
-   if (produced != TX_MIX_FRAME_COUNT) return;
    const gint generation = g_atomic_int_get(&tx_transport_generation);
-   tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
-   packet->transport_generation = generation;
-   for (size_t i = 0; i < TX_MIX_FRAME_COUNT; i++)
-      packet->mono[i] = (int16_t)(((int32_t)converted[2 * i] + converted[2 * i + 1]) / 2);
-   if (generation != g_atomic_int_get(&tx_transport_generation) ||
-       g_atomic_int_get(&tx_transport_mode) != 2) {
-      g_free(packet);
-      return;
+   if (tx_hq_pending_generation != generation) {
+      tx_hq_pending_generation = generation;
+      tx_hq_pending_count = 0;
    }
-   g_atomic_int_inc(&tx_pcm_queued);
-   g_async_queue_push(tx_pcm_queue, packet);
+   /* Streaming FIR output need not produce exactly 320 frames on every
+    * invocation (notably 44.1 kHz). Accumulate complete codec blocks. */
+   for (size_t i = 0; i < produced; i++) {
+      tx_hq_pending[tx_hq_pending_count++] =
+         (int16_t)(((int32_t)converted[2 * i] + converted[2 * i + 1]) / 2);
+      if (tx_hq_pending_count != TX_MIX_FRAME_COUNT) continue;
+      tx_hq_pending_count = 0;
+      if (g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT ||
+          generation != g_atomic_int_get(&tx_transport_generation) ||
+          g_atomic_int_get(&tx_transport_mode) != 2) return;
+      tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
+      packet->transport_generation = generation;
+      memcpy(packet->mono, tx_hq_pending, sizeof(packet->mono));
+      g_atomic_int_inc(&tx_pcm_queued);
+      g_async_queue_push(tx_pcm_queue, packet);
+   }
 }
 
 static gboolean tx_mix_drain(gpointer unused) {
@@ -4542,7 +4553,8 @@ static void audio_modem_hq_capture_reconcile(void) {
                         rr_local_modem_source_wants("local.dsp0.mic.hq") ||
                         g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
                         audio_lv2_wants("local.dsp0.mic.hq") ||
-                        rrclient_roomvoice_hq_capture_needed());
+                        rrclient_roomvoice_hq_capture_needed() ||
+                        g_atomic_int_get(&tx_hq_mic_connected));
    const char *mic_backend = NULL, *mic_name = NULL;
    const bool primary_native_graph =
       !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
