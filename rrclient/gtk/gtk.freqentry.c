@@ -795,7 +795,7 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
       // remaining to the right, and we're not at the first digit.
       if (i > 0 && (fe->num_digits - i) % 3 == 0) {
          GtkWidget *sep = gtk_label_new(" ");
-         gtk_box_pack_start(GTK_BOX(fe), sep, FALSE, FALSE, 4);
+         gtk_box_pack_start(GTK_BOX(fe), sep, FALSE, FALSE, 2);
       }
 
       GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -811,7 +811,7 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
       gtk_entry_set_max_length(GTK_ENTRY(entry), 1);
       gtk_entry_set_width_chars(GTK_ENTRY(entry), 1);
       gtk_entry_set_alignment(GTK_ENTRY(entry), 0.5);
-      gtk_widget_set_size_request(entry, 20, 30);
+      gtk_widget_set_size_request(entry, 19, 25);
       // Font (monospace) comes from the .freq-digit CSS class in [gtk-css]
       gtk_widget_set_name(entry, "freq-digit");
       gtk_entry_set_text(GTK_ENTRY(entry), "0"); // start zeroed
