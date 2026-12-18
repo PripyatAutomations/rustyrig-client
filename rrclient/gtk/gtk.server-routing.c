@@ -11129,7 +11129,10 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
 }
 static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    (void)button;(void)user;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Open Remote Host",NULL,
+   GtkWidget *parent=routing_page_widget ?
+      gtk_widget_get_toplevel(routing_page_widget) : NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Open Remote Host",
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Open",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *chooser=gtk_server_routing_server_selector();
@@ -11141,10 +11144,15 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
                       chooser,FALSE,FALSE,0);
    gtk_widget_show_all(dialog);
    if(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT &&
-      GTK_IS_COMBO_BOX(server_entry)) {
+      GTK_IS_COMBO_BOX_TEXT(server_entry)) {
       const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(chooser));
-      if(id && *id)
-         gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id);
+      if(id && *id) {
+         /* The internal selector is hidden, so refresh its authenticated
+          * host inventory explicitly before selecting the requested host. */
+         server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+         if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id))
+            audio_status_set("Remote host unavailable; connect and authenticate before opening its routing graph.");
+      }
    }
    gtk_widget_destroy(dialog);
 }
@@ -11153,11 +11161,6 @@ static void remote_host_tabs_attach(GtkWidget *parent) {
    gtk_notebook_set_show_border(GTK_NOTEBOOK(remote_host_notebook),FALSE);
    gtk_widget_set_hexpand(remote_host_notebook,TRUE);
    gtk_widget_set_vexpand(remote_host_notebook,FALSE);
-   GtkWidget *button=gtk_button_new_with_label("+");
-   gtk_widget_set_tooltip_text(button,"Open another authenticated remote host");
-   g_signal_connect(button,"clicked",G_CALLBACK(remote_host_add_clicked),NULL);
-   gtk_widget_show(button);
-   gtk_notebook_set_action_widget(GTK_NOTEBOOK(remote_host_notebook),button,GTK_PACK_END);
    gtk_box_pack_start(GTK_BOX(parent),remote_host_notebook,FALSE,FALSE,0);
    g_signal_connect(remote_host_notebook,"switch-page",G_CALLBACK(remote_host_tab_switched),NULL);
 }
@@ -11474,15 +11477,17 @@ GtkWidget *gtk_server_routing_page(void) {
    routing_page_widget = page;
    gtk_style_context_add_class(gtk_widget_get_style_context(page), "rr-routing-page");
    remote_host_tabs_attach(page);
-   /* One toolbar, with the remote selector where Routing has its profile
-    * chooser. Do not steal another row from the canvas. */
+   /* Local and Remote use the same patch toolbar layout. The host chooser
+    * is a dialog action; remote identity lives in the host tab strip. */
    GtkWidget *toolbar = rr_gtk_graph_toolbar_new();
    server_entry = gtk_server_routing_server_selector();
    /* Asynchronous replies must not retain a selector after teardown. */
    g_object_add_weak_pointer(G_OBJECT(server_entry), (gpointer *)&server_entry);
-   gtk_widget_set_size_request(server_entry, 170, -1);
-   gtk_widget_set_hexpand(server_entry, FALSE);
-   gtk_widget_set_tooltip_text(server_entry, "Choose a cluster server by its signed node identity; a connection profile is just the transport.");
+   /* Preserve the existing validated selector as internal model/state
+    * owner, never show it as a second divergent toolbar control. */
+   gtk_widget_set_no_show_all(server_entry,TRUE);
+   gtk_widget_hide(server_entry);
+   gtk_box_pack_start(GTK_BOX(page),server_entry,FALSE,FALSE,0);
    char *inactive_saved = rrclient_database_setting_get(SERVER_SHOW_INACTIVE_KEY);
    server_show_inactive_blocks = !inactive_saved || strcmp(inactive_saved, "false");
    g_free(inactive_saved);
@@ -11666,8 +11671,13 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *advanced = gtk_button_new_with_label("Advanced");
    gtk_widget_set_tooltip_text(advanced, "Stored server control graph (not yet executing)");
    gtk_widget_set_sensitive(audio_save_button, FALSE);
-   /* Keep selector and actions in one wrapping, compact toolbar. */
-   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), server_entry, -1);
+   /* New host tabs are opened exclusively through this dialog. */
+   GtkWidget *remote_button=gtk_button_new_with_label("Remote…");
+   gtk_widget_set_tooltip_text(remote_button,
+      "Open or select an authenticated server routing tab");
+   g_signal_connect(remote_button,"clicked",
+      G_CALLBACK(remote_host_add_clicked),NULL);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),remote_button,-1);
    rrui_gtk_patch_history_controls_t history_controls = rrui_gtk_patch_history_controls(
       GTK_FLOW_BOX(toolbar), G_CALLBACK(audio_history_clicked),
       G_CALLBACK(audio_history_clicked), NULL);
