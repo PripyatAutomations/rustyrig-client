@@ -989,6 +989,8 @@ static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *
    }
    if (tx_engine)
       rr_audio_engine_reset_all(tx_engine);
+   if (tx_hq_engine)
+      rr_audio_engine_reset_all(tx_hq_engine);
    if (tx_pcm_queue) {
       tx_mix_packet_t *packet;
       while ((packet = g_async_queue_try_pop(tx_pcm_queue))) {
@@ -1098,16 +1100,17 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused)
    if (!tx_pcm_queue || !tx_hq_resampler ||
        g_atomic_int_get(&tx_transport_mode) != 2 ||
        g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) return;
+   const gint generation = g_atomic_int_get(&tx_transport_generation);
+   if (tx_hq_pending_generation != generation) {
+      tx_hq_pending_generation = generation;
+      tx_hq_pending_count = 0;
+      rr_pcm_resampler_reset(tx_hq_resampler);
+   }
    int16_t converted[2048];
    size_t produced = 0;
    if (!rr_pcm_resampler_process(tx_hq_resampler, stereo, frames,
                                  converted, G_N_ELEMENTS(converted) / 2, &produced))
       return;
-   const gint generation = g_atomic_int_get(&tx_transport_generation);
-   if (tx_hq_pending_generation != generation) {
-      tx_hq_pending_generation = generation;
-      tx_hq_pending_count = 0;
-   }
    /* Streaming FIR output need not produce exactly 320 frames on every
     * invocation (notably 44.1 kHz). Accumulate complete codec blocks. */
    for (size_t i = 0; i < produced; i++) {
