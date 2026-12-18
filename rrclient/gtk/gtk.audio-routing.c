@@ -14724,6 +14724,18 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
       unsigned modem_slot = 0;
       gboolean modem_input = routing_modem_slot(node, &modem_slot);
 
+      /* The TX transport is a PCM processor with an operator-patchable
+       * input, not a mixer. Its only executable ingress is 16 kHz mono. */
+      if (!strcmp(node->id, "local.transport.tx.lq")) {
+         if (hypot(x - routing_node_x(node),
+                   y - routing_node_y(node) - RR_GTK_GRAPH_PIN_MONO_Y) <= radius) {
+            *source = -(gint)i - 1;
+            *channel = 0;
+            *mixer = TRUE;
+            return TRUE;
+         }
+         continue;
+      }
       if (node->type != RR_AG_MIXER && !modem_input && !lv2_input) {
          continue;
       }
