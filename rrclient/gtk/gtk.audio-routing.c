@@ -5819,7 +5819,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const char *source = graph_drag_mixer ? other : origin_node->id;
             const char *dest = graph_drag_mixer ? origin_node->id : other;
             char root[64];
-            if (routing_secondary_rate_edge(source, dest, root)) {
+            gboolean input_edge = FALSE;
+            if (routing_secondary_rate_edge(source, dest, root, &input_edge)) {
+               routing_device_rate_input_edge = input_edge;
                g_strlcpy(routing_device_rate_target, root, sizeof(routing_device_rate_target));
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
@@ -15245,8 +15247,9 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       return TRUE;
    }
    char secondary_root[64];
-   if (routing_secondary_rate_edge(src, dst, secondary_root)) {
-      audio_request_device_rate_binding(secondary_root, false);
+   gboolean secondary_input_edge = FALSE;
+   if (routing_secondary_rate_edge(src, dst, secondary_root, &secondary_input_edge)) {
+      audio_request_device_rate_edge(secondary_root, secondary_input_edge, false);
       routing_queue();
       return TRUE;
    }
@@ -18772,7 +18775,8 @@ static void routing_graph_commit_connected_target(gint source_index) {
       return;
    }
    if (routing_device_rate_target[0]) {
-      audio_request_device_rate_binding(routing_device_rate_target, true);
+      audio_request_device_rate_edge(routing_device_rate_target,
+                                     routing_device_rate_input_edge, true);
       routing_device_rate_target[0] = '\0';
       routing_queue();
       return;
