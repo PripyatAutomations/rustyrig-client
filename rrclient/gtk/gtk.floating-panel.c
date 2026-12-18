@@ -3841,12 +3841,10 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    /* Chat tab destruction may destroy a dock child before its panel owner. */
    g_object_add_weak_pointer(G_OBJECT(p->frame), (gpointer *)&p->frame);
    gtk_widget_set_opacity(p->frame, p->opacity / 100.0);
+   gtk_frame_set_shadow_type(GTK_FRAME(p->frame), GTK_SHADOW_NONE);
+   /* The visible panel face is INSIDE RRScaleBin, including its border
+    * and padding. The positioning frame itself contributes no chrome. */
    gtk_style_context_add_class(gtk_widget_get_style_context(p->frame), "rr-floating-panel");
-   GtkCssProvider *css = gtk_css_provider_new();
-   gtk_css_provider_load_from_data(
-      css, ".rr-floating-panel { background-color: @theme_bg_color; border: 1px solid @borders; border-radius: 4px; padding: 3px; }", -1, NULL);
-   gtk_style_context_add_provider(gtk_widget_get_style_context(p->frame), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-   g_object_unref(css);
    gtk_widget_set_halign(p->frame, GTK_ALIGN_START);
    gtk_widget_set_valign(p->frame, GTK_ALIGN_START);
    gtk_widget_set_margin_start(p->frame, 12);
@@ -3864,6 +3862,14 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(p->frame, "key-press-event", G_CALLBACK(panel_modal_key), p);
    /* The resize grip floats over the content instead of reserving a dedicated row below it. Keep the overlay inside the panel frame. */
    GtkWidget *panel_overlay = gtk_overlay_new();
+   GtkCssProvider *face_css = gtk_css_provider_new();
+   gtk_widget_set_name(panel_overlay, "rr-scaled-panel-face");
+   gtk_css_provider_load_from_data(face_css,
+      "#rr-scaled-panel-face { background-color: @theme_bg_color; border: 1px solid @borders; border-radius: 4px; padding: 3px; }",
+      -1, NULL);
+   gtk_style_context_add_provider(gtk_widget_get_style_context(panel_overlay),
+      GTK_STYLE_PROVIDER(face_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(face_css);
    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
    p->panel_layout_box = panel;
    gtk_container_add(GTK_CONTAINER(panel_overlay), panel);
