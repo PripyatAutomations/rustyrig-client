@@ -7,6 +7,7 @@
  * belong to the shared RustyUI patchbay editor and renderer. */
 #include <gtk/gtk.h>
 #include <librustyrig/compound.graph.h>
+#include <librustyrig/audio.route.model.h>
 #include <librustyui/gtk.patchbay.editor.h>
 #include <librustyui/gtk.patchbay.render.h>
 #include <librustyui/patchbay.h>
@@ -35,6 +36,61 @@ typedef struct {
    rrui_patch_block_t *blocks;
    guint node_count,edge_count;
 } rr_gtk_compound_workbench_t;
+/* One shared Add Page prompt. Page type is metadata, independent of
+ * runtime activation and of the ordinary graph node catalog. */
+static inline const char *rr_gtk_page_domain_name(rr_audio_page_type_t type) {
+   switch (type) {
+      case RR_AUDIO_PAGE_GSTREAMER: return "GStreamer";
+      case RR_AUDIO_PAGE_GNURADIO: return "GNU Radio";
+      case RR_AUDIO_PAGE_LV2: return "LV2";
+      default: return "Routing";
+   }
+}
+static inline gboolean rr_gtk_typed_page_create(GtkWidget *owner,
+   char *name, size_t name_size, char *description, size_t description_size,
+   rr_audio_page_type_t *type) {
+   GtkWidget *top=owner?gtk_widget_get_toplevel(owner):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Add Page",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Create",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *grid=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   GtkWidget *n=gtk_entry_new(), *d=gtk_entry_new();
+   GtkWidget *domain=gtk_combo_box_text_new();
+   gtk_entry_set_max_length(GTK_ENTRY(n),(gint)name_size-1);
+   gtk_entry_set_max_length(GTK_ENTRY(d),(gint)description_size-1);
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"Routing");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"GStreamer");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"GNU Radio");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),"LV2");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(domain),0);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Name"),0,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),n,1,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Description"),0,1,1,1);
+   gtk_grid_attach(GTK_GRID(grid),d,1,1,1,1);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Page type"),0,2,1,1);
+   gtk_grid_attach(GTK_GRID(grid),domain,1,2,1,1);
+   gtk_box_pack_start(GTK_BOX(area),grid,FALSE,FALSE,0);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
+   gtk_entry_set_activates_default(GTK_ENTRY(n),TRUE);
+   gtk_widget_show_all(dialog);
+   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   if (accepted) {
+      const char *text=gtk_entry_get_text(GTK_ENTRY(n));
+      if (!*text || !g_utf8_validate(text,-1,NULL)) accepted=FALSE;
+      else {
+         g_strlcpy(name,text,name_size);
+         g_strlcpy(description,gtk_entry_get_text(GTK_ENTRY(d)),description_size);
+         *type=(rr_audio_page_type_t)gtk_combo_box_get_active(GTK_COMBO_BOX(domain));
+      }
+   }
+   gtk_widget_destroy(dialog);
+   return accepted;
+}
 #define RR_GTK_COMPOUND_MAX_PINS 64u
 #define RR_GTK_COMPOUND_GLUE_IN "@compound.inputs"
 #define RR_GTK_COMPOUND_GLUE_OUT "@compound.outputs"
