@@ -10666,6 +10666,55 @@ static gboolean remote_host_background_put_ack(remote_host_tab_t *host,
    return TRUE;
 }
 
+/* Route a rejected graph PUT to the originating tab without borrowing the
+ * selected editor's history, alert widgets or draft. Rejection events have
+ * no request UUID yet, so only the exact outstanding owner/transport PUT is
+ * eligible; do not treat unrelated backend failures as graph rejections. */
+static gboolean remote_host_background_put_rejected(dict *row,const char *profile) {
+   if (!row || !profile || !remote_host_tabs) return FALSE;
+   const char *owner=dict_get(row,"mesh.reply.owner","");
+   const char *reason=dict_get(row,"message","Server rejected graph APPLY");
+   for (guint i=0;i<remote_host_tabs->len;i++) {
+      remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
+      graph_editor_state_t *state=host->editor_state;
+      if (!state || state==graph_editor_active ||
+          g_strcmp0(host->profile,profile) ||
+          g_strcmp0(host->owner,owner) ||
+          strcmp(state->pending_kind,"routing") ||
+          g_strcmp0(state->pending_profile,profile) ||
+          g_strcmp0(state->pending_owner,owner)) continue;
+      state->auto_paused_for_rejection=TRUE;
+      if (state->ready && state->history.states) {
+         const char *submitted=state->pending_draft_snapshot ?
+               state->pending_draft_snapshot : state->pending_snapshot;
+         if (submitted)
+            for (guint j=0;j<state->history.states->len;j++) {
+               const char *snapshot=rrui_patch_history_at(&state->history,j);
+               if (snapshot && !strcmp(snapshot,submitted)) {
+                  rrui_patch_history_set_rejection(&state->history,j,reason);
+                  rrui_patch_history_set_delivery(&state->history,j,
+                                                    RRUI_HISTORY_DELIVERY_PENDING);
+                  break;
+               }
+            }
+      }
+      if (state->pending_timer) {
+         g_source_remove(state->pending_timer);
+         state->pending_timer=0;
+      }
+      state->pending_kind[0]=0;
+      g_clear_pointer(&state->pending_snapshot,g_free);
+      g_clear_pointer(&state->pending_draft_snapshot,g_free);
+      if (GTK_IS_LABEL(host->status_label)) {
+         char *message=g_strdup_printf("Graph APPLY rejected: %s",reason);
+         gtk_label_set_text(GTK_LABEL(host->status_label),message);
+         g_free(message);
+      }
+      return TRUE;
+   }
+   return FALSE;
+}
+
 /* A background Remote GET must never be handed to the visible editor.
  * Keep the verified graph in its originating host's model, leaving its GTK
  * viewport and any unsaved draft untouched. The next activation still
@@ -12937,6 +12986,11 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       }
       return TRUE;
    }
+   /* Rejection events also need their signed-owner dispatch before the
+    * selected-host gate; otherwise background A errors can mutate B. */
+   if (!g_strcmp0(table,"server-audio-routing") &&
+       !g_strcmp0(action,"rejected") &&
+       remote_host_background_put_rejected(row,profile)) return TRUE;
    /* Graph snapshots are keyed by transport AND signed mesh owner. The
     * selected-owner filter below applies only to other event families:
     * running it first would drop a valid background host snapshot when two
