@@ -7483,10 +7483,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                rr_audio_graph_set_pcm_rates(graph, converter, rate, 16000);
                rr_audio_graph_set_health(graph, converter,
                   ep->started && ep->src16 ? RR_AG_HEALTHY : RR_AG_STOPPED);
-               if (g_atomic_int_get(&ep->rate16_connected)) {
+               if (g_atomic_int_get(&ep->rate16_input_connected))
                   rr_audio_graph_add_link(graph, hq, converter, RR_AG_NORMAL);
+               if (g_atomic_int_get(&ep->rate16_output_connected))
                   rr_audio_graph_add_link(graph, converter, ep->id, RR_AG_NORMAL);
-               }
             }
          }
       }
