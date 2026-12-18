@@ -4,6 +4,10 @@ rustyrig-fw (1.0.8) testing; urgency=medium
     marquee/pan/drag gestures and Undo/Redo histories in per-tab
     GraphEditorState storage instead of file-static state transfers.
 
+  * Move Remote block-placement transactions and cursor coordinates into
+    their owning graph editor; cancel the outgoing gesture before host
+    switches without clearing the destination tab's dirty/page state.
+
   * Ignore GTK canvas input, redraw and viewport-resize callbacks originating
     from inactive Remote graph tabs until per-host controllers are extracted.
 
