@@ -9994,6 +9994,33 @@ static void routing_compact_numeric_publish(const routing_compact_control_t *con
    g_snprintf(req.source, sizeof(req.source), "control.%s", control->uuid);
    audio_request_oscillator_control(&req);
 }
+/* Utility controls use the same typed source identity as drag-to-pin wiring.
+ * Persist the destination as U|slot|port, never as a fake mixer gain. */
+static gboolean routing_compact_utility_target(const char *id, unsigned *slot, unsigned *port) {
+   char trailing;
+   return id && sscanf(id, "U|%u|%u%c", slot, port, &trailing) == 2 && *slot && *port;
+}
+static void routing_compact_bind_utility(routing_compact_control_t *control) {
+   unsigned slot = 0, port = 0;
+   rr_audio_utility_info_t info;
+   if (!control || !routing_compact_utility_target(control->id, &slot, &port) ||
+       !rr_audio_utility_get(slot, &info)) return;
+   rr_audio_utility_port_t ports[RR_AUDIO_UTILITY_PORT_MAX];
+   size_t count = rr_audio_utility_describe(slot, ports, G_N_ELEMENTS(ports));
+   for (size_t i = 0; i < count; i++) {
+      rr_audio_utility_port_t *meta = &ports[i];
+      if (!meta->valid || meta->output || meta->port_id != port ||
+          (meta->signal != RR_UTILITY_NUMBER &&
+           !(meta->signal == RR_UTILITY_BOOLEAN && !strcmp(control->kind,"toggle")))) continue;
+      rr_audio_utility_request_t req = {.slot = slot, .port_id = port,
+                                        .action = info.kind == 'F' && port == RR_UTILITY_CONTROL ? 'C' : 'W',
+                                        .value = 1.f};
+      g_snprintf(req.source, sizeof(req.source), "control.%s", control->uuid);
+      routing_compact_numeric_publish(control, 'S');
+      rr_audio_utility_request(&req);
+      return;
+   }
+}
 static void routing_compact_schedule_save(routing_compact_control_t *control);
 static void routing_compact_selector_changed(GtkComboBox *combo, gpointer data) {
    routing_compact_control_t *control = data;
@@ -10170,8 +10197,8 @@ static double routing_compact_current(const routing_compact_control_t *control) 
       return control->effect_value;
    }
 
-   if (!graph_snapshot || !control->id[0]) {
-      return control->effect_value; /* Unbound numeric selector state. */
+   if (!graph_snapshot || !control->id[0] || g_str_has_prefix(control->id, "U|")) {
+      return control->effect_value; /* Unbound or utility numeric control state. */
    }
 
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
@@ -10305,6 +10332,11 @@ static void routing_compact_changed(GtkRange *range, gpointer user) {
       return;
    }
 
+   if (g_str_has_prefix(control->id, "U|")) {
+      if (control->knob) gtk_widget_queue_draw(control->knob);
+      graph_canvas_update_size();
+      return; /* The bound utility subscribes to control.UUID, not gain. */
+   }
    if (control->port) {
       audio_request_port_gain(control->id, control->channel, db);
    } else {
@@ -11975,6 +12007,7 @@ static void routing_compact_restore(void) {
             routing_compact_apply_widget(item);
             item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));
             routing_compact_numeric_publish(item, 'S');
+            routing_compact_bind_utility(item);
 
             if (!g_strcmp0(hidden, "true")) {
                item->hidden = TRUE;
@@ -13871,6 +13904,32 @@ static void routing_control_channel_visibility(GtkComboBox *target, gpointer dat
    if (!stereo_gain) gtk_combo_box_set_active(GTK_COMBO_BOX(widgets[1]), 0);
 }
 
+/* Build choices from DSP-owned port descriptors, not a widget-specific
+ * list of hardcoded Beep Buster fields. */
+static void routing_utility_control_choices(GtkComboBoxText *choice, GHashTable *ports) {
+   if (!graph_snapshot) return;
+   for (guint n = 0; n < graph_snapshot->node_count; n++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[n];
+      unsigned slot = 0; char trailing;
+      rr_audio_utility_info_t info;
+      if (graph_missing_since[n] ||
+          sscanf(node->id, "proc.utility.%u%c", &slot, &trailing) != 1 ||
+          !rr_audio_utility_get(slot, &info)) continue;
+      rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
+      size_t count = rr_audio_utility_describe(slot, meta, G_N_ELEMENTS(meta));
+      for (size_t i = 0; i < count; i++) {
+         if (!meta[i].valid || meta[i].output ||
+             (meta[i].signal != RR_UTILITY_NUMBER && meta[i].signal != RR_UTILITY_BOOLEAN)) continue;
+         gchar *id = g_strdup_printf("U|%u|%u", slot, meta[i].port_id);
+         gchar *label = g_strdup_printf("%s / %s", node->id, meta[i].name);
+         rr_audio_utility_port_t *saved = g_new(rr_audio_utility_port_t, 1);
+         *saved = meta[i];
+         g_hash_table_replace(ports, g_strdup(id), saved);
+         gtk_combo_box_text_append(choice, id, label);
+         g_free(label); g_free(id);
+      }
+   }
+}
 static const struct {
    const char *id, *label;
 } routing_control_kinds[] = {{"horizontal", "Horizontal slider"}, {"vertical", "Vertical slider"},         {"knob", "Rotary knob"},
@@ -13959,6 +14018,8 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(target), "", "Unbound — connect green pin");
    routing_effect_choices(GTK_COMBO_BOX_TEXT(target), effect_ports);
+   GHashTable *utility_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   routing_utility_control_choices(GTK_COMBO_BOX_TEXT(target), utility_ports);
 
    if (graph_snapshot) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
@@ -14034,8 +14095,9 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
          graph_canvas_update_size();
       } else if (id && channel && kind) {
          gboolean effect = g_str_has_prefix(id, "E|");
+         gboolean utility = g_str_has_prefix(id, "U|");
          guint before = routing_compact_controls ? routing_compact_controls->len : 0;
-         routing_compact_add(!effect && *id ? id + 1 : "", (unsigned)g_ascii_strtoull(channel, NULL, 10), !effect && *id == 'P',
+         routing_compact_add(!effect && *id ? (utility ? id : id + 1) : "", (unsigned)g_ascii_strtoull(channel, NULL, 10), !effect && *id == 'P',
                              gtk_entry_get_text(GTK_ENTRY(name)), kind, NULL, 0., 0.);
          if (routing_compact_controls && routing_compact_controls->len > before) {
             routing_compact_control_t *new_control = g_ptr_array_index(routing_compact_controls, routing_compact_controls->len - 1);
@@ -14045,6 +14107,29 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
             new_control->y = MAX(0., y - ROUTING_CONTROL_HEIGHT / 2.);
             if (id && (*id == 'I' || *id == 'P')) {
                routing_compact_place_by_target(new_control, id + 1);
+            }
+            if (utility) {
+               rr_audio_utility_port_t *meta = g_hash_table_lookup(utility_ports, id);
+               if (meta) {
+                  if (meta->has_range) {
+                     new_control->minimum = meta->minimum;
+                     new_control->maximum = meta->maximum;
+                     new_control->step = meta->step > 0. ? meta->step : 1.;
+                     new_control->has_minimum = new_control->has_maximum = new_control->has_step = TRUE;
+                  }
+                  if (!new_control->has_label) {
+                     g_strlcpy(new_control->label, meta->name, sizeof(new_control->label));
+                     new_control->has_label = TRUE;
+                  }
+                  if (*meta->unit) {
+                     g_strlcpy(new_control->unit, meta->unit, sizeof(new_control->unit));
+                     new_control->has_unit = TRUE;
+                  }
+                  new_control->effect_value = meta->valid ? meta->current : new_control->effect_value;
+                  routing_compact_apply_hints(new_control);
+                  routing_compact_apply_widget(new_control);
+                  routing_compact_bind_utility(new_control);
+               }
             }
             routing_compact_save(new_control);
             routing_graph_select(new_control->uuid, TRUE);
@@ -14065,6 +14150,7 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
       }
    }
    g_hash_table_unref(effect_ports);
+   g_hash_table_unref(utility_ports);
    gtk_widget_destroy(dialog);
    if (create_gate_after_close) {
       routing_create_position_logic();
