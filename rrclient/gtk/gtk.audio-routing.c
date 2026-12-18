@@ -68,6 +68,7 @@
 #include "gtk.server-routing.h"
 #include "gtk.help.h"
 #include "gtk.editable-combo.h"
+#include "gtk.toolbar-icons.h"
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
 #endif
@@ -20674,7 +20675,7 @@ void gtk_audio_graph_present(void) {
                                      remote_open,GTK_PACK_END);
       gtk_widget_show(remote_open);
       patchbay_server_tabs_update();
-      GtkWidget *profiles_button=gtk_button_new_with_label("Load/Save Profiles…");
+      GtkWidget *profiles_button=rr_icon_button("folder-open");
       gtk_widget_set_tooltip_text(profiles_button,
          "Manage saved stream routing profiles in a separate dialog");
       g_signal_connect(profiles_button,"clicked",
@@ -20967,7 +20968,7 @@ void gtk_audio_graph_present(void) {
          routing_logic_history_source = g_timeout_add(250, routing_logic_history_tick, NULL);
       }
       routing_history_refresh();
-      GtkWidget *history_button = gtk_button_new_with_label("History");
+      GtkWidget *history_button = rr_icon_button("timeline");
       gtk_widget_set_tooltip_text(history_button, "Browse local graph undo and redo history");
       g_signal_connect(history_button, "clicked", G_CALLBACK(routing_history_show), NULL);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools), history_button, -1);
