@@ -23,6 +23,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 - [x] Per-editor GET timer/status and background snapshot storage (`3e3f2d7`, `a028884`). A response from a background host caches its model only, leaves it marked unloaded/read-only, and requires an active GET for inventory and lease verification. **PUT acknowledgments and broader event notifications are still shared** and require source-specific correlation.
 - [x] Same-transport mesh-host snapshot dispatch now bypasses the selected-host event filter. Background snapshots are accepted only while that specific editor has a matching GET in flight (`b5c27ed`, `5770799`). PUT ack/rejection dispatch remains an independent P0 task.
 - [x] Per-editor pending PUT snapshot, kind, auto-pause flag and timeout (`5f719d0`), with safe teardown on tab close. Pending PUT still intentionally prevents host switching; fully independent PUT acknowledgment correlation is **not complete**.
+- [x] Added host-specific background PUT acknowledgement handling with signed owner, transport, pending kind and revision checks (`8039d86`, `a7b8e7b`). Preserves newer local drafts; an inactive editor remains read-only/unloaded until GET. **The pending-APPLY tab-switch gate is still enabled** and rejection events still require equivalent host-specific routing before the gate can be removed.
 
 ## Remaining work — priority order
 
