@@ -260,7 +260,7 @@ typedef struct {
    char device[256];
    bool capture, started, modem_hq_started, modem_hq_shared;
    bool native_capture;
-   volatile gint rate16_connected;
+   volatile gint rate16_input_connected, rate16_output_connected;
    rr_pcm_resampler_t *src16;
    unsigned modem_hq_rate_hz;
    gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
@@ -280,28 +280,45 @@ static rr_client_extra_audio_t *extra_audio;
 static unsigned extra_audio_count;
 static unsigned extra_audio_capacity;
 static void audio_extra_maintenance(void);
-/* Core-owned graph edge binding; the device never reopens for a second rate. */
-typedef struct { char source[64]; bool connected; } rr_audio_device_rate_request_t;
-void audio_request_device_rate_binding(const char *source, bool connected) {
+/* Secondary SRCs are owned by two independent PCM cables. */
+static bool audio_extra_rate16_wired(const rr_client_extra_audio_t *ep) {
+   return ep && g_atomic_int_get(&ep->rate16_input_connected) &&
+          g_atomic_int_get(&ep->rate16_output_connected);
+}
+static void audio_modem_capture_changed(const rr_event_message_t *message, void *unused);
+typedef struct {
+   char source[64];
+   bool input_edge, connected;
+} rr_audio_device_rate_request_t;
+void audio_request_device_rate_edge(const char *source, bool input_edge, bool connected) {
    if (!source || !g_str_has_prefix(source, "local.dsp") || strlen(source) >= 64) return;
-   rr_audio_device_rate_request_t request = {.connected = connected};
+   rr_audio_device_rate_request_t request = {.input_edge = input_edge,
+                                              .connected = connected};
    g_strlcpy(request.source, source, sizeof(request.source));
    event_emit_message(&(rr_event_message_t){.name = RRCLIENT_AUDIO_DEVICE_RATE_BIND,
                                             .payload = &request, .length = sizeof(request)});
 }
 static void audio_device_rate_bind_core(const rr_event_message_t *event, void *unused) {
    (void)unused;
-   if (!event || !event->payload || event->length != sizeof(rr_audio_device_rate_request_t)) return;
+   if (!event || !event->payload || event->length != sizeof(rr_audio_device_rate_request_t))
+      return;
    const rr_audio_device_rate_request_t *request = event->payload;
    if (!memchr(request->source, 0, sizeof(request->source))) return;
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_extra_audio_t *ep = &extra_audio[i];
       if (!ep->capture || strcmp(ep->id, request->source)) continue;
-      char *key = g_strdup_printf("audio.graph.device.%s.rate16.connected", ep->id);
-      bool saved = rrclient_database_setting_set(key, request->connected ? "true" : "false");
+      char *key = g_strdup_printf("audio.graph.device.%s.rate16.%s",
+         ep->id, request->input_edge ? "input" : "output");
+      const bool saved = rrclient_database_setting_set(
+         key, request->connected ? "true" : "false");
       g_free(key);
       if (!saved) return;
-      g_atomic_int_set(&ep->rate16_connected, request->connected);
+      if (ep->src16)
+         rr_pcm_resampler_reset(ep->src16);
+      g_atomic_int_set(request->input_edge ? &ep->rate16_input_connected :
+                       &ep->rate16_output_connected, request->connected);
+      if (audio_enabled)
+         audio_modem_capture_changed(NULL, NULL);
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
    }
@@ -3776,7 +3793,7 @@ static void audio_extra_capture_native_pcm(const char *name, const void *pcm, si
    if (!audio_source_graph_muted(hq))
       audio_extra_modem_hq_pcm(hq, pcm, bytes, ep);
    if (audio_source_graph_muted(ep->id) || !ep->src16 ||
-       !g_atomic_int_get(&ep->rate16_connected)) return;
+       !audio_extra_rate16_wired(ep)) return;
    const int16_t *samples = pcm;
    const size_t frames = bytes / sizeof(int16_t);
    for (size_t offset = 0; offset < frames; offset += 1024) {
@@ -3858,7 +3875,7 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
    }
    char hq_source[64];
    audio_extra_hq_name(ep->id, hq_source, sizeof(hq_source));
-   bool connected = ep->capture ? ((g_atomic_int_get(&ep->rate16_connected) &&
+   bool connected = ep->capture ? ((audio_extra_rate16_wired(ep) &&
                                     (g_atomic_int_get(&ep->route_mask) != 0 ||
                                      rr_local_modem_source_wants(ep->id) ||
                                      rr_audio_utility_wants(ep->id))) ||
@@ -4094,7 +4111,7 @@ static void audio_extra_start(void) {
       }
       char id[64];
       g_snprintf(id, sizeof(id), "local.dsp%u.%s.%s",
-                 i + 1u, capture ? "mic" : "speaker", capture ? "16" : "hq");
+                 i + 1u, capture ? "mic" : "speaker", capture ? "lq" : "hq");
       bool duplicate = false;
       for (unsigned j = 0; j < extra_audio_count; j++) {
          if (!strcmp(extra_audio[j].id, id)) {
@@ -4114,12 +4131,19 @@ static void audio_extra_start(void) {
       ep->capture = capture;
       ep->sink_fd = -1;
       if (ep->capture) {
-         char *rate_key = g_strdup_printf("audio.graph.device.%s.rate16.connected", ep->id);
-         char *rate_saved = rrclient_database_setting_get(rate_key);
-         g_atomic_int_set(&ep->rate16_connected, !rate_saved ||
-            !g_ascii_strcasecmp(rate_saved, "true") || !strcmp(rate_saved, "1"));
-         g_free(rate_saved);
-         g_free(rate_key);
+         /* A newly selected card starts with both SRC edges disconnected. */
+         char *input_key = g_strdup_printf("audio.graph.device.%s.rate16.input", ep->id);
+         char *output_key = g_strdup_printf("audio.graph.device.%s.rate16.output", ep->id);
+         char *input_saved = rrclient_database_setting_get(input_key);
+         char *output_saved = rrclient_database_setting_get(output_key);
+         g_atomic_int_set(&ep->rate16_input_connected,
+            input_saved && (!g_ascii_strcasecmp(input_saved, "true") || !strcmp(input_saved, "1")));
+         g_atomic_int_set(&ep->rate16_output_connected,
+            output_saved && (!g_ascii_strcasecmp(output_saved, "true") || !strcmp(output_saved, "1")));
+         g_free(input_key);
+         g_free(output_key);
+         g_free(input_saved);
+         g_free(output_saved);
          char *key = g_strdup_printf("audio.graph.device.%s.route", ep->id);
          char *saved = rrclient_database_setting_get(key);
          gint mask = saved && saved[0] ? mic_route_mask(saved[0]) : 0;
@@ -4450,7 +4474,7 @@ static void audio_modem_capture_changed(const rr_event_message_t *message, void 
       }
       char hq[64];
       audio_extra_hq_name(ep->id, hq, sizeof(hq));
-      bool wanted = (g_atomic_int_get(&ep->rate16_connected) &&
+      bool wanted = (audio_extra_rate16_wired(ep) &&
                     (g_atomic_int_get(&ep->route_mask) != 0 ||
                      rr_local_modem_source_wants(ep->id) ||
                      rr_audio_utility_wants(ep->id))) ||
