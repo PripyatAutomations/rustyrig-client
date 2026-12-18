@@ -10862,7 +10862,7 @@ static gboolean remote_host_background_put_ack(remote_host_tab_t *host,
    g_clear_pointer(&state->pending_snapshot,g_free);
    g_clear_pointer(&state->pending_draft_snapshot,g_free);
    if (GTK_IS_LABEL(host->revision_label)) {
-      char *label=g_strdup_printf("Revision: %" G_GINT64_FORMAT,number);
+      char *label=g_strdup_printf("Revision: 0x%llx", (unsigned long long)number);
       gtk_label_set_text(GTK_LABEL(host->revision_label),label);
       g_free(label);
    }
@@ -10976,7 +10976,7 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
          state->fetch_timer=0;
       }
       if (GTK_IS_LABEL(host->revision_label)) {
-         char *label=g_strdup_printf("Revision: %" G_GINT64_FORMAT,number);
+         char *label=g_strdup_printf("Revision: 0x%llx", (unsigned long long)number);
          gtk_label_set_text(GTK_LABEL(host->revision_label),label);
          g_free(label);
       }
@@ -11091,7 +11091,7 @@ static gboolean audio_result(dict *row, const char *profile) {
          audio_pending_stop("routing");
          remote_host_tab_t *release_host=remote_host_active_session();
          if (release_host) release_host->release_after_apply=FALSE;
-         gchar *revision_label = g_strdup_printf("Revision: %" G_GINT64_FORMAT, audio_revision);
+         gchar *revision_label = g_strdup_printf("Revision: 0x%llx", (unsigned long long)audio_revision);
          gtk_label_set_text(GTK_LABEL(audio_revision_label), revision_label);
          g_free(revision_label);
          audio_status_set(audio_devices_changed() ?
@@ -11157,7 +11157,7 @@ static gboolean audio_result(dict *row, const char *profile) {
       g_timeout_add(250, audio_history_tick, NULL);
    }
    gtk_widget_set_sensitive(audio_save_button, audio_editable);
-   gchar *label = g_strdup_printf("Revision: %" G_GINT64_FORMAT, audio_revision);
+   gchar *label = g_strdup_printf("Revision: 0x%llx", (unsigned long long)audio_revision);
    gtk_label_set_text(GTK_LABEL(audio_revision_label), label);
    g_free(label);
    audio_size_canvas();
@@ -13655,7 +13655,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
    gtk_widget_set_sensitive(save_button, may_edit);
    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(editor));
    gtk_text_buffer_set_text(buffer, data, -1);
-   gchar *title = g_strdup_printf("Revision: %" G_GINT64_FORMAT, current_revision);
+   gchar *title = g_strdup_printf("Revision: 0x%llx", (unsigned long long)current_revision);
    gtk_label_set_text(GTK_LABEL(revision_label), title);
    g_free(title);
    set_status(may_edit ? "Server graph loaded (owner/superadmin; inactive until runtime integration)"
