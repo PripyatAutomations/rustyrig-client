@@ -414,6 +414,10 @@ static gboolean audio_pending_timed_out(gpointer user) {
          "Automatic Apply paused. Refresh server state before retrying.");
    }
    audio_pending_kind[0] = 0;
+   if (owner==graph_editor_active) {
+      remote_host_tab_t *host=remote_host_active_session();
+      if (host) host->release_after_apply=FALSE;
+   }
    g_clear_pointer(&audio_pending_snapshot, g_free);
    g_clear_pointer(&audio_pending_draft_snapshot, g_free);
    return G_SOURCE_REMOVE;
@@ -1961,7 +1965,7 @@ static void audio_lock_style(GtkWidget *button) {
       gtk_css_provider_load_from_data(css,
          ".rr-lock-owned { background-image: none; background-color: #ad3038; color: #fff; }"
          ".rr-lock-free { background-image: none; background-color: #267d4c; color: #fff; }"
-         ".rr-lock-busy { background-image: none; background-color: #666; color: #fff; }", -1, NULL);
+         ".rr-lock-busy { background-image: none; background-color: #8c3540; color: #fff; }", -1, NULL);
       GdkScreen *screen=gdk_screen_get_default();
       if (screen) {
          gtk_style_context_add_provider_for_screen(screen,GTK_STYLE_PROVIDER(css),
@@ -11054,13 +11058,14 @@ static gboolean audio_result(dict *row, const char *profile) {
    /* A successful PUT returns a saved snapshot. Also clear a pending
     * Apply when a newer authoritative revision arrives via subscription:
     * another valid snapshot must not leave a stale timeout running. */
+   const gboolean release_ack_expected=saved && !strcmp(audio_pending_kind,"routing");
    if (saved || (*audio_pending_kind && !strcmp(audio_pending_kind, "routing") && number > previous_revision))
       audio_pending_stop("routing");
    /* Release only after a confirmed successful activation, with no newer
     * draft. A rejection, warning or unknown result leaves the lease held. */
    remote_host_tab_t *release_host=remote_host_active_session();
-   if (release_host && release_host->release_after_apply && saved && applied &&
-       !*apply_warning && !audio_dirty && audio_lock_mine) {
+   if (release_host && release_host->release_after_apply && release_ack_expected &&
+       applied && !*apply_warning && !audio_dirty && audio_lock_mine) {
       release_host->release_after_apply=FALSE;
       routing_admin_command_event_owner(audio_status,audio_profile,audio_owner,
           "audio-routing-lock-release","",NULL,NULL);
@@ -11124,6 +11129,8 @@ void gtk_server_routing_admin_send_failed(const char *profile, const char *comma
                       !strcmp(command, "audio-routing-put") ? "routing" : NULL;
    if (!kind || g_strcmp0(audio_pending_kind, kind)) return;
    audio_pending_stop(kind);
+   remote_host_tab_t *host=remote_host_active_session();
+   if (host) host->release_after_apply=FALSE;
    gchar *message = g_strdup_printf("%s could not be sent: %s",
       !strcmp(kind, "delete") ? "Delete Rig" :
       !strcmp(kind, "backend") ? "Rig backend request" : "Routing APPLY",
