@@ -1856,7 +1856,7 @@ static void routing_page_background_draw(cairo_t *cr) {
       const int w=gtk_widget_get_allocated_width(graph_canvas);
       const int h=gtk_widget_get_allocated_height(graph_canvas);
       rrui_gtk_page_background_paint(cr,value,w,h);
-      rr_gtk_typed_page_tint(cr,w,h,routing_page_domain(rr_logic_canvas_get_page()));
+      rr_gtk_typed_page_tint(cr,w,h,routing_page_domain(rr_logic_canvas_get_page()),FALSE);
    }
    g_free(value);
    g_free(key);
@@ -21008,6 +21008,8 @@ void gtk_audio_graph_present(void) {
       gtk_widget_show_all(visibility_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(visibility_button), visibility_popover);
       gtk_box_pack_start(GTK_BOX(settings_box), visibility_button, FALSE, FALSE, 0);
+      GtkWidget *colors_button=rr_gtk_routing_colors_button_new();
+      gtk_box_pack_start(GTK_BOX(settings_box),colors_button,FALSE,FALSE,0);
 
       gtk_container_add(GTK_CONTAINER(settings), settings_box);
       gtk_widget_show_all(settings_box);
