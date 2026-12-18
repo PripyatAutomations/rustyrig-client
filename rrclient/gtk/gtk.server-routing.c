@@ -3783,7 +3783,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    /* The physical card itself has one owner and one block. Native
     * playback and capture endpoints remain independent execution streams,
     * but their speaker inputs/microphone outputs share this graph node. */
-   static const char *const speaker_names[8] = {"FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"};
+   static const char *const speaker_names[8] = {"FL IN", "FR IN", "FC IN", "LFE IN", "RL IN", "RR IN", "SL IN", "SR IN"};
    const guint base = rigs * SB_COUNT + modems;
    /* One complete RX-only chain per slice. These nodes describe the live
     * independent mixer and UUID-bound fwdsp encoder, not a shared rig host. */
@@ -4030,22 +4030,25 @@ static void server_audio_view_build(server_audio_view_t *v) {
                gboolean incoming = end == (ch->direction == 1 ? 0u : 1u);
                p->direction = incoming ? RRS_PATCH_INPUT : RRS_PATCH_OUTPUT;
                p->x = incoming ? 0. : shape.width;
-               strcpy(p->label, ch->direction == 1 ? "A>B" : "B>A");
-               /* The sending socket supplies the shared caption even
-                * when the peer is on a different page. Until a sender
-                * is attached, the destination is a provisional caption. */
-               const char *terminal = ch->source[0] ? ch->source : ch->destination;
-               guint pin = ch->source[0] ? ch->source_pin : ch->destination_pin;
-               for (guint m = 0; terminal[0] && m < existing; m++) {
+               /* Label each face with the exact pin hooked to that face.
+                * The two ends may have distinct names (e.g. L OUT on the
+                * source page and FL IN on the playback-device page).
+                * The header already shows the paired page/direction. */
+               const gboolean local_output = !incoming;
+               const char *terminal = local_output ? ch->destination : ch->source;
+               guint pin = local_output ? ch->destination_pin : ch->source_pin;
+               if (!*terminal) {
+                  terminal = local_output ? ch->source : ch->destination;
+                  pin = local_output ? ch->source_pin : ch->destination_pin;
+               }
+               g_strlcpy(p->label, "UNCONNECTED", sizeof(p->label));
+               for (guint m = 0; *terminal && m < existing; m++) {
                   if (!v->ids[m] || strcmp(v->ids[m], terminal) ||
-                      pin >= v->nodes[m].port_count) {
+                      pin >= v->nodes[m].port_count)
                      continue;
-                  }
                   const char *name = v->nodes[m].ports[pin].name;
-                  if (name && *name) {
-                     g_snprintf(p->label, sizeof(p->label), "%s  %s", name,
-                                ch->direction == 1 ? "A>B" : "B>A");
-                  }
+                  if (name && *name)
+                     g_strlcpy(p->label, name, sizeof(p->label));
                   break;
                }
             }
