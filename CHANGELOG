@@ -4,6 +4,9 @@ rustyrig-fw (1.0.8) testing; urgency=medium
     background graph snapshots in their originating host tab, without
     replacing the selected tab's model or granting an edit lease.
 
+  * Keep Remote PUT submission snapshots, pending kind and timeout with
+    their originating editor, including safe timeout cleanup on tab close.
+
   * Keep Remote graph documents, selection, page, zoom, dirty status,
     marquee/pan/drag gestures and Undo/Redo histories in per-tab
     GraphEditorState storage instead of file-static state transfers.
