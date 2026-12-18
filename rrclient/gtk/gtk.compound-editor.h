@@ -500,7 +500,7 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
          if(f) {
             const GList *templates=gst_element_factory_get_static_pad_templates(f);
             for(const GList *p=templates;p;p=p->next) {
-               const GstStaticPadTemplate *pad=p->data;
+               GstStaticPadTemplate *pad=p->data;
                if(pad->presence!=GST_PAD_ALWAYS) continue;
                GstCaps *caps=gst_static_caps_get(&pad->static_caps);
                gboolean raw=FALSE;
