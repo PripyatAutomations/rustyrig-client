@@ -5107,19 +5107,6 @@ static gboolean audio_trunk_bridges(const rr_audio_route_document_t *doc, const 
    }
    return FALSE;
 }
-/* Rendered links to retired, hidden rig-owned device slots are not
- * user-authored patch cables. They are synthesized by the server topology
- * view and must not strand a visible selection when sending it to a page.
- * Real user-authored wires (including physical sound-card wiring) remain
- * subject to cross-page validation. */
-static gboolean audio_page_move_implicit_hidden_edge(const server_audio_view_t *view,
-                                                       const rr_gtk_graph_edge_t *edge,
-                                                       guint rig_count) {
-   const guint fixed=rig_count*SB_COUNT;
-   return view && edge && edge->from<fixed && edge->to<fixed &&
-          edge->from/SB_COUNT==edge->to/SB_COUNT &&
-          (view->nodes[edge->from].hidden || view->nodes[edge->to].hidden);
-}
 /* Atomic selected-block move. Ordinary connections are page-local; a trunk
  * crosses pages via its paired endpoints, never via a dangling direct cable.
  * Selection is evaluated as one transaction, not block-by-block. */
@@ -5156,12 +5143,10 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
       /* Internal read-only links between a rig's built-in processing
        * stages are runtime topology, not user-authored patch cables.
        * They must not prevent moving an explicitly selected group. */
-      const guint rig_count=audio_rigs ? audio_rigs->len : 0;
-      const guint fixed=rig_count*SB_COUNT;
-      if (audio_page_move_implicit_hidden_edge(&view,wire,rig_count) ||
-          (wire->from<fixed && wire->to<fixed &&
-           wire->from/SB_COUNT==wire->to/SB_COUNT &&
-           !audio_link_supported(wire->from%SB_COUNT,wire->to%SB_COUNT)))
+      const guint fixed=audio_rigs ? audio_rigs->len*SB_COUNT : 0;
+      if (wire->from<fixed && wire->to<fixed &&
+          wire->from/SB_COUNT==wire->to/SB_COUNT &&
+          !audio_link_supported(wire->from%SB_COUNT,wire->to%SB_COUNT))
          continue;
       /* A fully connected trunk makes the engine's direct route
        * logically continuous, but its visible physical cables end at
