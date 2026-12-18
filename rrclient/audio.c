@@ -964,56 +964,22 @@ static void audio_tx_hq_mic_bind_core(const rr_event_message_t *event, void *use
    }
    event_emit("client.audio.route.changed", NULL, NULL);
 }
-static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
-   (void)user;
-   if (!event || !event->payload || event->length != sizeof(bool))
+/* One persisted choice is authoritative. Neither transport may be enabled
+ * concurrently, including after a crash during a route change. */
+#define TX_TRANSPORT_MODE_SETTING "audio.graph.tx.transport.mode"
+static void audio_tx_transport_select(unsigned mode) {
+   if (mode > 2 || mode == (unsigned)g_atomic_int_get(&tx_transport_mode))
       return;
-   const bool enabled = *(const bool *)event->payload;
-   if (!rrclient_database_setting_set("audio.graph.tx.transport.connected",
-                                       enabled ? "true" : "false")) {
-      Log(LOG_WARN, "audio.tx", "Unable to persist TX transport cable %s; preserving previous live routing",
-          enabled ? "connected" : "disconnected");
+   const char *name = mode == 2 ? "hq" : mode == 1 ? "lq" : "off";
+   if (!rrclient_database_setting_set(TX_TRANSPORT_MODE_SETTING, name)) {
+      Log(LOG_WARN, "audio.tx", "Cannot persist TX transport mode %s; retaining previous route", name);
       return;
    }
-   Log(LOG_INFO, "audio.tx", "TX mixer -> media transport PCM cable %s",
-       enabled ? "connected" : "disconnected");
-   /* A removed TX cable drops queued frames rather than replaying them
-    * after a subsequent reconnect, including during an active PTT. */
+   /* Invalidate queued PCM before publishing the new transport selection.
+    * No stale mixer packet can cross from LQ to HQ (or vice versa). */
    g_atomic_int_inc(&tx_transport_generation);
-   g_atomic_int_set(&tx_transport_connected, enabled);
-   if (enabled) {
-      g_atomic_int_set(&tx_transport_mode, 1);
-      rrclient_database_setting_set("audio.graph.tx.transport.hq.connected", "false");
-   } else if (g_atomic_int_get(&tx_transport_mode) == 1) {
-      g_atomic_int_set(&tx_transport_mode, 0);
-   }
-   if (tx_engine)
-      rr_audio_engine_reset_all(tx_engine);
-   if (tx_hq_engine)
-      rr_audio_engine_reset_all(tx_hq_engine);
-   if (tx_pcm_queue) {
-      tx_mix_packet_t *packet;
-      while ((packet = g_async_queue_try_pop(tx_pcm_queue))) {
-         g_atomic_int_add(&tx_pcm_queued, -1);
-         g_free(packet);
-      }
-   }
-   event_emit("client.audio.route.changed", NULL, NULL);
-}
-static void audio_tx_hq_transport_bind_core(const rr_event_message_t *event, void *user) {
-   (void)user;
-   if (!event || !event->payload || event->length != sizeof(bool)) return;
-   const bool enabled = *(const bool *)event->payload;
-   if (!rrclient_database_setting_set("audio.graph.tx.transport.hq.connected",
-                                        enabled ? "true" : "false")) return;
-   if (enabled) {
-      g_atomic_int_set(&tx_transport_connected, FALSE);
-      rrclient_database_setting_set("audio.graph.tx.transport.connected", "false");
-      g_atomic_int_set(&tx_transport_mode, 2);
-   } else if (g_atomic_int_get(&tx_transport_mode) == 2) {
-      g_atomic_int_set(&tx_transport_mode, 0);
-   }
-   g_atomic_int_inc(&tx_transport_generation);
+   g_atomic_int_set(&tx_transport_connected, mode == 1);
+   g_atomic_int_set(&tx_transport_mode, (gint)mode);
    if (tx_engine) rr_audio_engine_reset_all(tx_engine);
    if (tx_hq_engine) rr_audio_engine_reset_all(tx_hq_engine);
    tx_mix_packet_t *packet;
@@ -1021,24 +987,44 @@ static void audio_tx_hq_transport_bind_core(const rr_event_message_t *event, voi
       g_atomic_int_add(&tx_pcm_queued, -1);
       g_free(packet);
    }
-   Log(LOG_INFO, "audio.tx", "HQ TX mixer -> transport cable %s",
-       enabled ? "connected" : "disconnected");
+   Log(LOG_INFO, "audio.tx", "Exclusive TX transport selected: %s", name);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
+static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool)) return;
+   const bool enabled = *(const bool *)event->payload;
+   if (enabled) audio_tx_transport_select(1);
+   else if (g_atomic_int_get(&tx_transport_mode) == 1)
+      audio_tx_transport_select(0);
+}
+static void audio_tx_hq_transport_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool)) return;
+   const bool enabled = *(const bool *)event->payload;
+   if (enabled) audio_tx_transport_select(2);
+   else if (g_atomic_int_get(&tx_transport_mode) == 2)
+      audio_tx_transport_select(0);
+}
 static void audio_tx_transport_bind_restore(void) {
-   char *saved = rrclient_database_setting_get("audio.graph.tx.transport.connected");
-   g_atomic_int_set(&tx_transport_connected,
-      saved && (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
-   Log(LOG_INFO, "audio.tx", "Restored TX mixer -> transport cable: %s%s",
-       g_atomic_int_get(&tx_transport_connected) ? "connected" : "disconnected",
-       !saved ? " (no saved cable)" : "");
-   g_free(saved);
-   char *hq = rrclient_database_setting_get("audio.graph.tx.transport.hq.connected");
-   const gboolean hq_connected = hq && (!g_ascii_strcasecmp(hq, "true") || !strcmp(hq, "1"));
-   g_free(hq);
-   if (hq_connected) g_atomic_int_set(&tx_transport_connected, FALSE);
-   g_atomic_int_set(&tx_transport_mode, hq_connected ? 2 :
-                    g_atomic_int_get(&tx_transport_connected) ? 1 : 0);
+   char *mode = rrclient_database_setting_get(TX_TRANSPORT_MODE_SETTING);
+   /* Restore any pre-selector saved graph once, then use the single setting
+    * exclusively. If both old cables were recorded, HQ wins consistently. */
+   if (!mode) {
+      char *low = rrclient_database_setting_get("audio.graph.tx.transport.connected");
+      char *high = rrclient_database_setting_get("audio.graph.tx.transport.hq.connected");
+      const bool hq = high && (!g_ascii_strcasecmp(high, "true") || !strcmp(high, "1"));
+      const bool lq = low && (!g_ascii_strcasecmp(low, "true") || !strcmp(low, "1"));
+      mode = g_strdup(hq ? "hq" : lq ? "lq" : "off");
+      rrclient_database_setting_set(TX_TRANSPORT_MODE_SETTING, mode);
+      g_free(low);
+      g_free(high);
+   }
+   const gint selected = !strcmp(mode, "hq") ? 2 : !strcmp(mode, "lq") ? 1 : 0;
+   g_atomic_int_set(&tx_transport_mode, selected);
+   g_atomic_int_set(&tx_transport_connected, selected == 1);
+   Log(LOG_INFO, "audio.tx", "Restored exclusive TX transport: %s", mode);
+   g_free(mode);
    char *mic = rrclient_database_setting_get("audio.graph.tx.hq.mic.connected");
    g_atomic_int_set(&tx_hq_mic_connected,
                     mic && (!g_ascii_strcasecmp(mic, "true") || !strcmp(mic, "1")));
