@@ -238,6 +238,7 @@ static void audio_add_card_clear(void) {
    audio_add_card_deadline = 0;
 }
 static char *audio_pending_snapshot, *audio_pending_draft_snapshot;
+static gboolean audio_auto_paused_for_rejection;
 static void audio_history_warn_submitted(const char *snapshot, const char *message);
 /* Ordinary graph edits are revisioned live by default. Device configuration
  * changes require explicit APPLY; no global live-edit mode switch. */
@@ -258,10 +259,15 @@ static gboolean audio_pending_timed_out(gpointer unused) {
    }
    if (!g_strcmp0(audio_pending_kind, "routing") && audio_pending_snapshot &&
        !g_strcmp0(audio_profile, audio_pending_profile) &&
-       !g_strcmp0(selected(), audio_pending_profile))
+       !g_strcmp0(selected(), audio_pending_profile)) {
+      /* An unacknowledged write is neither success nor rejection. Do not
+       * automatically issue another CAS PUT against an unknown revision. */
+      audio_auto_paused_for_rejection = TRUE;
       audio_history_warn_submitted(audio_pending_draft_snapshot ?
             audio_pending_draft_snapshot : audio_pending_snapshot,
-         "Apply acknowledgment timed out; server may have saved this graph. Refresh server state before retrying.");
+         "Apply acknowledgment timed out; server may have saved this graph. "
+         "Automatic Apply paused. Refresh server state before retrying.");
+   }
    audio_pending_kind[0] = 0;
    g_clear_pointer(&audio_pending_snapshot, g_free);
    g_clear_pointer(&audio_pending_draft_snapshot, g_free);
@@ -1790,7 +1796,6 @@ static char *audio_apply_alert_snapshot;
 /* Automatic revisioned PUTs exclude device reconfiguration. */
 static gboolean audio_live_apply_dispatch;
 static gint64 audio_live_last_edit_us;
-static gboolean audio_auto_paused_for_rejection;
 static void audio_save(GtkButton *button, gpointer unused);
 static void audio_history_refresh(void) {
    rrui_schematic_viewer_t *schematic=server_active_schematic();
@@ -2127,13 +2132,17 @@ static void audio_apply_alert_rejected(const char *snapshot, const char *reason,
       audio_live_apply_dispatch && audio_devices_changed() :
       audio_pending_snapshot && audio_pending_draft_snapshot &&
          strcmp(audio_pending_snapshot, audio_pending_draft_snapshot);
+   const gboolean generic_parser_error =
+      strstr(reason, "header or syntax") != NULL;
    char *message = g_strdup_printf(
-      "%s — graph NOT activated.\n%s\nReason: %s\n%s"
+      "%s — graph NOT activated. Automatic Apply paused.\n%s\nReason: %s\n%s%s"
       "The failure identifies the submitted batch, not a proven individual cause. "
-      "Open History to inspect or exclude edits.",
+      "Open History to inspect or exclude edits; use APPLY to retry manually.",
       local_preflight ? "LOCAL VALIDATION REJECTED" : "SERVER REJECTED APPLY",
       operations, reason,
-      devices_omitted ? "Device configuration in the draft was NOT included in this submission.\n" : "");
+      devices_omitted ? "Device configuration in the draft was NOT included in this submission.\n" : "",
+      generic_parser_error ?
+         "Possible model/library mismatch or damaged payload. Compare schema, bytes and SHA256 in client and rrserver logs; rebuild and restart the server with the matching librustyrig.\n" : "");
    g_free(operations);
    if (GTK_IS_LABEL(audio_apply_alert_text)) {
       gtk_label_set_text(GTK_LABEL(audio_apply_alert_text), message);
