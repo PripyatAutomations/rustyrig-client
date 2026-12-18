@@ -11425,6 +11425,23 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          if (loading_failed)
             audio_fetch_stop();
          const gboolean deleting = !g_strcmp0(audio_pending_kind, "delete");
+         const char *reason = dict_get(row, "message", "Server rejected the request");
+         /* Tie failures to the *submitted* serialized graph, which might
+          * already be behind newer staged edits. Never blame the newest edit
+          * merely because it is the current undo-history cursor. */
+         if (!backend && !deleting && !loading_failed && audio_pending_snapshot) {
+            audio_history_capture();
+            if (audio_history_ready) {
+               for (guint i = 0; i < audio_history.states->len; ++i) {
+                  const char *state = rrui_patch_history_at(&audio_history, i);
+                  if (state && !strcmp(state, audio_pending_snapshot)) {
+                     rrui_patch_history_set_rejection(&audio_history, i, reason);
+                     break;
+                  }
+               }
+               audio_history_refresh();
+            }
+         }
          if (deleting) audio_pending_stop("delete");
          else audio_pending_stop(backend ? "backend" : "routing");
          if (backend && !deleting) {
@@ -11432,14 +11449,6 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          }
          if (!backend && audio_live_apply_enabled && GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
-         const char *reason = dict_get(row, "message", "Server rejected the request");
-         if (!backend && !deleting && !loading_failed && audio_dirty) {
-            audio_history_capture();
-            if (audio_history_ready && audio_history.states->len) {
-               rrui_patch_history_set_rejection(&audio_history, audio_history.current, reason);
-               audio_history_refresh();
-            }
-         }
          gchar *message = g_strdup_printf("%s: %s",
                                            deleting ? "Delete Rig rejected" :
                                            backend ? "Rig backend rejected" : loading_failed ? "PCM graph load rejected" : "APPLY rejected",
