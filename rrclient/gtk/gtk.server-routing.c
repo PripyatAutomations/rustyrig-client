@@ -2096,6 +2096,7 @@ static void audio_lock_result(dict *row,const char *profile) {
        g_strcmp0(selected(),audio_profile)) return;
    audio_lock_mine=dict_get_bool(row,"lock.mine",FALSE);
    audio_lock_held=dict_get_bool(row,"lock.held",FALSE);
+   const char *lease_result=dict_get(row,"result","status");
    remote_host_tab_t *host=remote_host_active_session();
    if (host) {
       host->lock_mine=audio_lock_mine;
@@ -2115,6 +2116,15 @@ static void audio_lock_result(dict *row,const char *profile) {
                 sizeof(audio_lock_holder));
    if (host) g_strlcpy(host->lock_holder,audio_lock_holder,sizeof(host->lock_holder));
    audio_lock_refresh_ui();
+   if (!strcmp(lease_result,"denied")) {
+      audio_lock_writable=FALSE;
+      audio_lock_refresh_ui();
+      audio_status_set(dict_get(row,"reason","Destination denied graph editing permission."));
+   } else if (!strcmp(lease_result,"busy")) {
+      audio_status_set(audio_lock_holder);
+   } else if (!strcmp(lease_result,"acquired") || !strcmp(lease_result,"renewed")) {
+      audio_status_set("Exclusive edit lease acquired; graph changes are now enabled.");
+   }
 }
 
 static GtkWidget *audio_apply_alert, *audio_apply_alert_text;
@@ -13112,6 +13122,12 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
     * profile and signed owner; only the current host owns the visible UI. */
    if (!g_strcmp0(table,"audio-routing-lock")) {
       if (!g_strcmp0(action,"status") && row && profile) {
+         Log(LOG_INFO,"gtk.srvrouting",
+            "Graph lease status received: transport=%s owner=%s result=%s mine=%d held=%d",
+            profile,dict_get(row,"mesh.reply.owner",""),
+            dict_get(row,"result","status"),
+            dict_get_bool(row,"lock.mine",FALSE),
+            dict_get_bool(row,"lock.held",FALSE));
          const char *reply_owner=dict_get(row,"mesh.reply.owner","");
          if (remote_host_tabs) {
             for (guint i=0;i<remote_host_tabs->len;i++) {
