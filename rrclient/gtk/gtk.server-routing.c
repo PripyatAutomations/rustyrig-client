@@ -2604,9 +2604,16 @@ static char *audio_page_background_key(unsigned page) {
 static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
    char *key = audio_page_background_key(audio_active_page);
    char *saved = rrclient_database_setting_get(key);
-   rrui_gtk_page_background_paint(cr, saved,
-       gtk_widget_get_allocated_width(canvas),
-       gtk_widget_get_allocated_height(canvas));
+   const int width=gtk_widget_get_allocated_width(canvas);
+   const int height=gtk_widget_get_allocated_height(canvas);
+   rrui_gtk_page_background_paint(cr,saved,width,height);
+   rr_audio_page_type_t type=RR_AUDIO_PAGE_ROUTING;
+   if (audio_document) for (guint i=0;i<audio_document->page_count;i++)
+      if (audio_document->pages[i].id==audio_active_page) {
+         type=audio_document->pages[i].type;
+         break;
+      }
+   rr_gtk_typed_page_tint(cr,width,height,type);
    g_free(saved);
    g_free(key);
 }
