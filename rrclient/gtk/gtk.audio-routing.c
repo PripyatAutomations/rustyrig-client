@@ -67,13 +67,10 @@
 #include "gtk.wire-sag.h"
 #include "gtk.server-routing.h"
 #include "gtk.help.h"
-#include "gtk.pipeline-editor.h"
 #include "gtk.editable-combo.h"
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
 #endif
-/* Uses the Config editor's validated cfg merge and dirty-state handling. */
-extern gboolean gtk_pipeline_editor_apply_output(GtkWidget *, const gchar *, gchar **);
 extern GtkWidget *main_notebook;
 
 /* Forward declarations for history, placement and graph selection. */
@@ -957,7 +954,7 @@ static void routing_rackbay_updated(const char *event, const char *data, rrconn_
 
 static void routing_rackbay_apply(gboolean enabled, gboolean persist);
 
-static GtkWidget *audio_tabs, *pipeline_editor_widget;
+static GtkWidget *audio_tabs;
 static char *graph_focus_id;
 static GtkWidget *graph_profiles;
 static GtkWidget *graph_profile_load_button, *graph_profile_save_button, *graph_profile_remove_button;
@@ -5258,7 +5255,6 @@ static double graph_gain_y(const rr_ag_view_node_t *node, unsigned channel) {
 #define GRAPH_GAIN_MAX 12.0
 static void graph_gain_drag(double x);
 static const char *pipeline_for_node(const char *id);
-static void routing_focus_pipeline(const char *id);
 static gboolean graph_drag_mixer, graph_drag_moved;
 static gint graph_drag_modem_target = -1;
 static gboolean graph_drag_tx_mix;
@@ -9420,140 +9416,6 @@ static const char *pipeline_for_node(const char *id) {
    }
 
    return NULL;
-}
-
-static const char *node_for_pipeline(const char *id) {
-   if (!g_strcmp0(id, "local.dsp0.speaker.hq")) {
-      return "local.dsp0.speaker.hq";
-   }
-
-   if (!g_strcmp0(id, "local.dsp0.mic.lq")) {
-      return "local.dsp0.mic.lq";
-   }
-
-   return NULL;
-}
-
-static void routing_focus_node(const char *id) {
-   if (!id || !audio_tabs) {
-      return;
-   }
-   g_free(graph_focus_id);
-   graph_focus_id = g_strdup(id);
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
-   graph_canvas_update_size();
-}
-
-static void pipeline_element_focused(const gchar *pipeline, gpointer user) {
-   (void)user;
-   const char *node = node_for_pipeline(pipeline);
-
-   if (node) {
-      routing_focus_node(node);
-   }
-}
-
-static gboolean pipeline_apply(const gchar *json, gpointer user) {
-   (void)user;
-   GtkWidget *parent = audio_tabs ? gtk_widget_get_toplevel(audio_tabs) : NULL;
-   gchar *error = NULL;
-   gboolean ok = gtk_pipeline_editor_apply_output(parent, json, &error);
-
-   if (!ok) {
-      GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                                 GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", error ? error : "Cannot apply GStreamer pipeline changes.");
-      gtk_dialog_run(GTK_DIALOG(dialog));
-      gtk_widget_destroy(dialog);
-   }
-
-   if (ok) {
-      routing_effect_refresh();
-   }
-   g_free(error);
-
-   return ok;
-}
-
-static gchar *pipeline_config_json(void) {
-   dict *document = dict_new();
-
-   if (!document) {
-      return NULL;
-   }
-   const char *key;
-   char *value;
-   guint count = 0;
-   int rank = 0;
-   gboolean ok = TRUE;
-   while ((rank = dict_enumerate(cfg, rank, &key, &value)) >= 0) {
-      if (!g_str_has_prefix(key, "pipeline:")) {
-         continue;
-      }
-
-      if (count >= 512) {
-         ok = FALSE;
-         break;
-      }
-      gchar *id_key = g_strdup_printf("pipelines.%u.id", count);
-      gchar *launch_key = g_strdup_printf("pipelines.%u.launch", count);
-      ok = !dict_add(document, id_key, key + 9) && !dict_add(document, launch_key, value ? value : "");
-      g_free(id_key);
-      g_free(launch_key);
-
-      if (!ok) {
-         break;
-      }
-      count++;
-   }
-
-   if (ok) {
-      ok = !dict_add_uint(document, "pipelines.count", count);
-   }
-   gchar *json = ok ? dict2json(document) : NULL;
-   dict_free(document);
-
-   return json;
-}
-
-static void routing_focus_pipeline(const char *id) {
-   const char *pipeline = pipeline_for_node(id);
-
-   if (!pipeline || !audio_tabs) {
-      return;
-   }
-#ifdef RR_HAVE_GSTREAMER
-
-   if (pipeline_editor_widget) {
-      rr_pipeline_editor_select(pipeline_editor_widget, pipeline);
-   }
-#endif
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
-}
-
-static GtkWidget *pipeline_page_new(void) {
-#ifndef RR_HAVE_GSTREAMER
-
-   return gtk_label_new("Pipelines require a GStreamer-enabled GTK build.");
-#else
-   gchar *json = pipeline_config_json();
-   GError *error = NULL;
-   GtkWidget *editor = json ? rr_pipeline_editor_new(json, pipeline_apply, NULL, pipeline_element_focused, NULL, &error) : NULL;
-   g_free(json);
-
-   if (!editor) {
-      g_warning("Cannot initialize integrated GStreamer editor: %s", error ? error->message : "out of memory");
-      GtkWidget *label = gtk_label_new(error ? error->message : "Unable to initialize the integrated pipeline editor");
-      g_clear_error(&error);
-
-      return label;
-   }
-   pipeline_editor_widget = editor;
-   gtk_widget_set_hexpand(editor, TRUE);
-   gtk_widget_set_vexpand(editor, TRUE);
-   g_object_set_data(G_OBJECT(editor), "rr-scale-exempt", GINT_TO_POINTER(1));
-
-   return editor;
-#endif
 }
 
 static void routing_lv2_disconnect(GtkMenuItem *item, gpointer unused) {
@@ -21677,7 +21539,7 @@ void gtk_audio_routing_shutdown(void) {
       routing_focus_page = NULL;
       routing_focus_toolbar = NULL;
       graph_canvas = NULL;
-      audio_tabs = pipeline_editor_widget = NULL;
+      audio_tabs = NULL;
       g_clear_pointer(&graph_focus_id, g_free);
       graph_profiles = NULL;
       graph_profile_load_button = graph_profile_save_button = graph_profile_remove_button = NULL;
