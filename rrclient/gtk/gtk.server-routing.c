@@ -100,6 +100,8 @@ static GtkWidget *remote_draft_recovery_button;
 static void remote_host_tabs_attach(GtkWidget *parent);
 static void remote_host_editor_activate(remote_host_tab_t *host);
 static void remote_host_editor_build(remote_host_tab_t *host);
+/* The shared full-screen/focus controller is defined by the routing UI. */
+extern void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *canvas);
 static void audio_setup_wizard(GtkButton *button, gpointer unused);
 static void advanced_graph_open(GtkButton *button, gpointer unused);
 static void audio_page_mapped(GtkWidget *widget, gpointer user);
