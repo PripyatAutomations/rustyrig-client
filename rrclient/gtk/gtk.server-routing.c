@@ -12148,75 +12148,97 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
                             host->selector_id))
       remote_host_editor_activate(host);
 }
-static void remote_host_add_clicked(GtkButton *button,gpointer user) {
-   (void)button;(void)user;
-   GtkWidget *parent=routing_page_widget ?
-      gtk_widget_get_toplevel(routing_page_widget) : NULL;
-   enum { REMOTE_MANAGE_CONNECTIONS=1001 };
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Open Remote Host",
-      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
-      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel",GTK_RESPONSE_CANCEL,
-      "_Manage Connections…",REMOTE_MANAGE_CONNECTIONS,
-      "_Open",GTK_RESPONSE_ACCEPT,NULL);
-   GtkWidget *chooser=gtk_server_routing_server_selector();
-   routing_visible_chooser=chooser;
-   gtk_widget_set_margin_start(chooser,12);
-   gtk_widget_set_margin_end(chooser,12);
-   gtk_widget_set_margin_top(chooser,10);
-   gtk_widget_set_margin_bottom(chooser,10);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
-                      chooser,FALSE,FALSE,0);
-   GtkWidget *hint=gtk_label_new(
-      "Choose an authenticated server to open its Remote tab. "
-      "Use Manage Connections to add or connect to a new host first.");
-   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
-   gtk_widget_set_margin_start(hint,12);
-   gtk_widget_set_margin_end(hint,12);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
-                      hint,FALSE,FALSE,5);
-   routing_discovery_hint=hint;
-   /* Prefetch before allowing the first click. GTK builds its popup from
-    * the model at opening time; updating only the hidden selector (or
-    * rebuilding the visible popup after it opens) caused the two-click bug. */
-   server_selector_request_mesh();
-   if (routing_discovery_pending && g_hash_table_size(routing_discovery_pending)) {
-      gtk_label_set_text(GTK_LABEL(hint),"Discovering connected mesh hosts…");
-      gtk_widget_set_sensitive(chooser,FALSE);
-      if (routing_discovery_timeout) g_source_remove(routing_discovery_timeout);
-      routing_discovery_timeout=g_timeout_add_seconds(5,routing_visible_chooser_timeout,NULL);
-   } else {
-      routing_visible_chooser_ready();
-   }
-   gtk_widget_show_all(dialog);
-   const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
-   if(response==GTK_RESPONSE_ACCEPT &&
-      GTK_IS_COMBO_BOX_TEXT(server_entry)) {
-      const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(chooser));
-      if(id && *id) {
-         /* The internal selector is hidden, so refresh its authenticated
-          * host inventory explicitly before selecting the requested host. */
-         server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
-         remote_host_opening=TRUE;
-         const gboolean ok=gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id);
-         if(ok) remote_host_tabs_sync();
-         remote_host_opening=FALSE;
-         if(!ok)
-            audio_status_set("Remote host unavailable; connect and authenticate before opening its routing graph.");
-      }
-   }
+/* The Remote... launcher is a notebook tab. Its chooser belongs to the
+ * main window as a popover, never an independent transient GtkDialog. */
+static GtkWidget *remote_host_open_popover;
+static void remote_host_open_closed(GtkWidget *widget, gpointer unused) {
+   (void)widget; (void)unused;
    routing_visible_chooser=NULL;
    routing_discovery_hint=NULL;
+   remote_host_open_popover=NULL;
    if (routing_discovery_timeout) {
       g_source_remove(routing_discovery_timeout);
       routing_discovery_timeout=0;
    }
-   if (routing_discovery_pending) g_hash_table_remove_all(routing_discovery_pending);
-   gtk_widget_destroy(dialog);
-   /* The existing server picker owns authentication and connection setup.
-    * Do not invent another connection UI or accept arbitrary host strings. */
-   if(response==REMOTE_MANAGE_CONNECTIONS)
+   if (routing_discovery_pending)
+      g_hash_table_remove_all(routing_discovery_pending);
+}
+static void remote_host_open_action(GtkButton *button,gpointer user) {
+   (void)button;
+   const gboolean manage=GPOINTER_TO_INT(user);
+   gchar *id=NULL;
+   if (!manage && GTK_IS_COMBO_BOX(routing_visible_chooser))
+      id=g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(routing_visible_chooser)));
+   if (GTK_IS_WIDGET(remote_host_open_popover))
+      gtk_widget_destroy(remote_host_open_popover);
+   if (manage) {
       gtk_show_server_chooser();
+   } else if (id && *id && GTK_IS_COMBO_BOX_TEXT(server_entry)) {
+      server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+      remote_host_opening=TRUE;
+      gboolean ok=gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id);
+      if (ok) remote_host_tabs_sync();
+      remote_host_opening=FALSE;
+      if (!ok)
+         audio_status_set("Remote host unavailable; connect and authenticate before opening its routing graph.");
+   }
+   g_free(id);
+}
+static void remote_host_add_clicked(GtkButton *button,gpointer user) {
+   (void)button;(void)user;
+   if (GTK_IS_WIDGET(remote_host_open_popover)) {
+      gtk_popover_popup(GTK_POPOVER(remote_host_open_popover));
+      return;
+   }
+   if (!GTK_IS_NOTEBOOK(remote_host_notebook) || !GTK_IS_WIDGET(remote_host_launcher))
+      return;
+   GtkWidget *anchor=gtk_notebook_get_tab_label(remote_host_notebook,remote_host_launcher);
+   if (!GTK_IS_WIDGET(anchor)) anchor=remote_host_launcher;
+   GtkWidget *popover=gtk_popover_new(anchor);
+   remote_host_open_popover=popover;
+   gtk_popover_set_modal(GTK_POPOVER(popover),TRUE);
+   g_signal_connect(popover,"destroy",G_CALLBACK(remote_host_open_closed),NULL);
+   GtkWidget *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+   gtk_container_set_border_width(GTK_CONTAINER(box),12);
+   GtkWidget *heading=gtk_label_new(NULL);
+   gtk_label_set_markup(GTK_LABEL(heading),"<b>Open Remote Host</b>");
+   gtk_widget_set_halign(heading,GTK_ALIGN_START);
+   gtk_box_pack_start(GTK_BOX(box),heading,FALSE,FALSE,0);
+   GtkWidget *chooser=gtk_server_routing_server_selector();
+   routing_visible_chooser=chooser;
+   gtk_widget_set_size_request(chooser,290,-1);
+   gtk_box_pack_start(GTK_BOX(box),chooser,FALSE,FALSE,0);
+   GtkWidget *hint=gtk_label_new(
+      "Choose an authenticated server to open its Remote tab. "
+      "Use Manage Connections to add or connect to a new host first.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(hint),42);
+   gtk_widget_set_halign(hint,GTK_ALIGN_START);
+   routing_discovery_hint=hint;
+   gtk_box_pack_start(GTK_BOX(box),hint,FALSE,FALSE,0);
+   GtkWidget *actions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
+   GtkWidget *manage=gtk_button_new_with_label("Manage Connections…");
+   GtkWidget *open=gtk_button_new_with_label("Open");
+   gtk_widget_set_hexpand(manage,TRUE);
+   gtk_widget_set_halign(open,GTK_ALIGN_END);
+   g_signal_connect(manage,"clicked",G_CALLBACK(remote_host_open_action),GINT_TO_POINTER(1));
+   g_signal_connect(open,"clicked",G_CALLBACK(remote_host_open_action),GINT_TO_POINTER(0));
+   gtk_box_pack_start(GTK_BOX(actions),manage,TRUE,TRUE,0);
+   gtk_box_pack_end(GTK_BOX(actions),open,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(box),actions,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(popover),box);
+   /* Start enumeration before presenting the selector, rather than
+    * rebuilding its popup after the user opens it. */
+   server_selector_request_mesh();
+   if (routing_discovery_pending && g_hash_table_size(routing_discovery_pending)) {
+      gtk_label_set_text(GTK_LABEL(hint),"Discovering connected mesh hosts…");
+      gtk_widget_set_sensitive(chooser,FALSE);
+      routing_discovery_timeout=g_timeout_add_seconds(5,routing_visible_chooser_timeout,NULL);
+   } else {
+      routing_visible_chooser_ready();
+   }
+   gtk_widget_show_all(popover);
+   gtk_popover_popup(GTK_POPOVER(popover));
 }
 /* Each host owns its GTK graph surface. The routing backend still has a
  * single active controller, rebound to the selected tab on activation.
