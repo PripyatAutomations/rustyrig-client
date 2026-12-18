@@ -10411,15 +10411,13 @@ static gboolean audio_result(dict *row, const char *profile) {
       if (newer) {
          /* The submitted earlier draft succeeded even though subsequent
           * edits remain staged. Clear only that candidate's old error. */
-         for (guint i = 0; audio_history_ready && i < audio_history.states->len; ++i) {
-            const char *state = rrui_patch_history_at(&audio_history, i);
-            if (state && !strcmp(state, audio_pending_draft_snapshot ?
-                                              audio_pending_draft_snapshot : audio_pending_snapshot)) {
-               rrui_patch_history_set_rejection(&audio_history, i, NULL);
-               rrui_patch_history_set_warning(&audio_history, i,
-                  *apply_warning ? apply_warning :
-                  !applied_reply ? "Saved on server but live graph activation failed" : NULL);
-            }
+         gint accepted_index = audio_history_find(audio_pending_draft_snapshot ?
+                                         audio_pending_draft_snapshot : audio_pending_snapshot);
+         if (accepted_index >= 0) {
+            rrui_patch_history_set_rejection(&audio_history, (guint)accepted_index, NULL);
+            rrui_patch_history_set_warning(&audio_history, (guint)accepted_index,
+               *apply_warning ? apply_warning :
+               !applied_reply ? "Saved on server but live graph activation failed" : NULL);
          }
          audio_history_acknowledge(audio_pending_draft_snapshot ?
             audio_pending_draft_snapshot : audio_pending_snapshot,
@@ -11800,14 +11798,10 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          if (!backend && !deleting && !loading_failed && audio_pending_snapshot) {
             audio_history_capture();
             if (audio_history_ready) {
-               for (guint i = 0; i < audio_history.states->len; ++i) {
-                  const char *state = rrui_patch_history_at(&audio_history, i);
-                  if (state && !strcmp(state, audio_pending_draft_snapshot ?
-                                                    audio_pending_draft_snapshot : audio_pending_snapshot)) {
-                     rrui_patch_history_set_rejection(&audio_history, i, reason);
-                     break;
-                  }
-               }
+               gint rejected_index = audio_history_find(audio_pending_draft_snapshot ?
+                                         audio_pending_draft_snapshot : audio_pending_snapshot);
+               if (rejected_index >= 0)
+                  rrui_patch_history_set_rejection(&audio_history, (guint)rejected_index, reason);
                audio_history_refresh();
             }
          }
