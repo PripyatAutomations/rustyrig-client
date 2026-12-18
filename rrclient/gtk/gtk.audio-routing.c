@@ -20469,7 +20469,7 @@ const char *gtk_audio_graph_hotkey_context(void) {
        gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook))) != graph_page)
       return NULL;
    int page=gtk_notebook_get_current_page(GTK_NOTEBOOK(audio_tabs));
-   return page==0?"main/Local":page==1?"main/Remote":NULL;
+   return page==0?"main/Local":page>0?"main/Remote":NULL;
 }
 gboolean gtk_audio_graph_patchbay_active(void) {
    if (!GTK_IS_NOTEBOOK(main_notebook) || !GTK_IS_NOTEBOOK(audio_tabs) || !graph_page) {
@@ -20480,7 +20480,7 @@ gboolean gtk_audio_graph_patchbay_active(void) {
       return FALSE;
    }
    gint subpage = gtk_notebook_get_current_page(GTK_NOTEBOOK(audio_tabs));
-   return subpage == 0 || subpage == 1;
+   return subpage >= 0;
 }
 /* Server-only tabs follow authenticated live connections, not stale profiles. */
 static gboolean patchbay_has_server(void) {
@@ -20524,26 +20524,10 @@ static gboolean patchbay_disabled_tab_press(GtkWidget *widget, GdkEventButton *e
    return FALSE;
 }
 static void patchbay_server_tabs_update(void) {
-   if (!GTK_IS_NOTEBOOK(audio_tabs)) {
-      return;
-   }
-   GtkNotebook *book = GTK_NOTEBOOK(audio_tabs);
-   gboolean online = patchbay_has_server();
-   for (gint index = 1; index < gtk_notebook_get_n_pages(book); index++) {
-      GtkWidget *page = gtk_notebook_get_nth_page(book, index);
-      if (!page) {
-         continue;
-      }
-      GtkWidget *label = gtk_notebook_get_tab_label(book, page);
-      if (label) {
-         gtk_widget_set_sensitive(label, online);
-      }
-      gtk_widget_set_sensitive(page, online);
-   }
-   gint selected = gtk_notebook_get_current_page(book);
-   if (!online && selected > 0) {
-      gtk_notebook_set_current_page(book, 0);
-   }
+   /* Keep host tabs accessible when the transport is offline: the editor
+    * needs to show the saved graph and offline state without jumping to
+    * *LOCAL*. Actual server commands remain authenticated and gated by
+    * the Remote controller. */
 }
 static void patchbay_subpage_changed(GtkNotebook *book, GtkWidget *page, guint index, gpointer user) {
    (void)book;
@@ -20616,8 +20600,25 @@ void gtk_audio_graph_present(void) {
          }
          g_object_unref(css);
       }
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), routing_page, gtk_label_new("Local"));
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), gtk_server_routing_page(), gtk_label_new("Remote"));
+      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), routing_page, gtk_label_new("*LOCAL*"));
+      /* Remote… opens the existing authenticated host picker. Host pages
+       * are peers of *LOCAL*, not subpages under another Remote editor. */
+      GtkWidget *remote_launcher=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+      GtkWidget *remote_editor=gtk_server_routing_page();
+      gtk_box_pack_start(GTK_BOX(remote_launcher),remote_editor,TRUE,TRUE,0);
+      GtkWidget *remote_prompt=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+      gtk_widget_set_halign(remote_prompt,GTK_ALIGN_CENTER);
+      gtk_widget_set_valign(remote_prompt,GTK_ALIGN_CENTER);
+      GtkWidget *remote_hint=gtk_label_new("Open a remote routing editor for an authenticated host.");
+      GtkWidget *remote_open=gtk_button_new_with_label("Remote…");
+      g_signal_connect_swapped(remote_open,"clicked",
+         G_CALLBACK(gtk_server_routing_open_dialog),NULL);
+      gtk_box_pack_start(GTK_BOX(remote_prompt),remote_hint,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(remote_prompt),remote_open,FALSE,FALSE,0);
+      gtk_box_pack_start(GTK_BOX(remote_launcher),remote_prompt,TRUE,TRUE,0);
+      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs),remote_launcher,
+                               gtk_label_new("Remote…"));
+      gtk_server_routing_bind_host_tabs(GTK_NOTEBOOK(audio_tabs),remote_launcher);
       patchbay_server_tabs_update();
       GtkWidget *profiles = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
       graph_profiles = gtk_combo_box_text_new_with_entry();
