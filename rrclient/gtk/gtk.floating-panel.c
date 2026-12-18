@@ -2040,6 +2040,7 @@ static void panel_enforce_viewport(RRFloatPanel *p) {
       max_w = MIN(max_w, MAX(160, ow * (int)p->max_restored_percent / 100));
       max_h = MIN(max_h, MAX(120, oh * (int)p->max_restored_percent / 100));
    }
+   double panel_scale = MAX(.10, 1.0 + p->zoom / 100.0);
    int request_w = -1, request_h = -1;
    gtk_widget_get_size_request(p->frame, &request_w, &request_h);
    int allocated_w = gtk_widget_get_allocated_width(p->frame);
@@ -2053,22 +2054,22 @@ static void panel_enforce_viewport(RRFloatPanel *p) {
        * contribute size to viewport enforcement or saved geometry. */
       gint header_min = 0, header_nat = 0;
       gtk_widget_get_preferred_height(p->header_scale_wrapper, &header_min, &header_nat);
-      height = MAX(1, header_nat + 8);
+      height = MAX(1, (gint)ceil(header_nat * panel_scale) + 8);
    } else if (p->content_sized && p->content_scroller) {
       /* Measure real child requisition rather than an old saved rectangle.
        * Keep natural sizing until the controls exceed the viewport. */
       gint child_min_w = 0, child_nat_w = 0, child_min_h = 0, child_nat_h = 0;
       gtk_widget_get_preferred_width(p->scale_wrapper, &child_min_w, &child_nat_w);
       /* Wrapped content needs measuring at its actual available width. */
-      gint fit_w = MAX(1, MIN(child_nat_w, max_w - 24));
+      gint fit_w = MAX(1, MIN(child_nat_w, (gint)floor((max_w - 24) / panel_scale)));
       gtk_widget_get_preferred_height_for_width(p->scale_wrapper, fit_w, &child_min_h, &child_nat_h);
       gint header_min = 0, header_nat = 0, header_min_w = 0, header_nat_w = 0;
       gtk_widget_get_preferred_height(p->header_scale_wrapper, &header_min, &header_nat);
       gtk_widget_get_preferred_width(p->header_scale_wrapper, &header_min_w, &header_nat_w);
       /* Use child/header natural requisitions, not current allocation:
        * the current allocation may already be a viewport cap. */
-      int needed_w = MAX(160, MAX(child_nat_w, header_nat_w) + 24);
-      int needed_h = MAX(100, child_nat_h + header_nat + 24);
+      int needed_w = MAX(24, (gint)ceil(MAX(child_nat_w, header_nat_w) * panel_scale) + 24);
+      int needed_h = MAX(24, (gint)ceil((child_nat_h + header_nat) * panel_scale) + 24);
       gboolean overflow_w = needed_w > max_w;
       gboolean overflow_h = needed_h > max_h;
       GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(p->content_scroller);
@@ -2659,7 +2660,8 @@ static gint panel_minimum_width(RRFloatPanel *p) {
 
    /* Respect the unchanged frequency entry's natural width and zoom; the
     * compact VFO panel needs only a small extra allowance for its chrome. */
-   return MAX(100, MAX(minimum, natural) + 12);
+   double scale = MAX(.10, 1.0 + p->zoom / 100.0);
+   return MAX(24, (gint)ceil(MAX(minimum, natural) * scale) + 12);
 }
 
 /* Zoom and panel geometry update live. The settings popover is independently
@@ -2674,8 +2676,9 @@ static void panel_zoom_apply(RRFloatPanel *p, gint old_zoom, gint old_width, gin
       rr_scale_container_set_zoom(p->panel_scale_wrapper, scale);
 
    if (!p->content_sized && p->resizable && !p->rolled && old_width > 1 && old_height > 1) {
-      gint min_w = p->dock_edge >= 0 ? 90 : panel_minimum_width(p);
-      gint min_h = p->dock_edge >= 0 ? 48 : 180;
+      gint min_w = p->dock_edge >= 0 ? MAX(24, (gint)round(90. * scale)) : panel_minimum_width(p);
+      gint min_h = p->dock_edge >= 0 ? MAX(20, (gint)round(48. * scale))
+                                     : MAX(28, (gint)round(100. * scale));
       gint max_w, max_h;
       if (p->dock_edge >= 0) {
          /* The dock's GtkFixed is scrollable; do not cap user sizes to
