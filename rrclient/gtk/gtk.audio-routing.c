@@ -2071,7 +2071,11 @@ static void routing_logic_history_capture(void) {
    if (!routing_logic_history_ready || routing_logic_history_restoring) return;
    gchar *snapshot = rr_logic_export();
    if (snapshot) {
-      rrui_patch_history_capture(&routing_logic_history, snapshot);
+      const char *before = rrui_patch_history_at(&routing_logic_history,
+                                                  routing_logic_history.current);
+      char *operation = rrui_patch_history_describe_keyfile_diff(before, snapshot);
+      rrui_patch_history_capture_labeled(&routing_logic_history, snapshot, operation);
+      g_free(operation);
       g_free(snapshot);
    }
 }
