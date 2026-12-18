@@ -10622,8 +10622,11 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
    for (guint i=0;i<remote_host_tabs->len;i++) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
       graph_editor_state_t *state=host->editor_state;
-      if (!state || g_strcmp0(host->profile,profile) ||
-          g_strcmp0(host->owner,owner) || (!*owner && relayed)) continue;
+      if (!state || !state->fetch_timer ||
+          g_strcmp0(host->profile,profile) ||
+          g_strcmp0(host->owner,owner) || (!*owner && relayed) ||
+          g_strcmp0(state->fetch_profile,profile) ||
+          g_strcmp0(state->fetch_owner,owner)) continue;
       if (state==graph_editor_active) return FALSE;
       /* A saved PUT acknowledgment must be resolved by the sender's own
        * transaction handler; never misclassify it as an ordinary GET. */
@@ -12871,6 +12874,13 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       }
       return TRUE;
    }
+   /* Graph snapshots are keyed by transport AND signed mesh owner. The
+    * selected-owner filter below applies only to other event families:
+    * running it first would drop a valid background host snapshot when two
+    * tabs share the same transport. audio_result verifies the owner itself. */
+   if (!g_strcmp0(table,"server-audio-routing") &&
+       !g_strcmp0(action,"snapshot"))
+      return audio_result(row,profile);
    /* A connection can carry responses from several mesh owners. Refuse
     * stale replies from a previously selected server before touching a
     * revision, hardware list, graph, or draft edit. */
@@ -12950,9 +12960,6 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          audio_status_set(msg);
          g_free(msg);
          return TRUE;
-      }
-      if (!g_strcmp0(action, "snapshot")) {
-         return audio_result(row, profile);
       }
       if (!g_strcmp0(profile, audio_profile) && !g_strcmp0(selected(), audio_profile) && row &&
           (!g_strcmp0(action, "backend-failed") || !g_strcmp0(action, "rejected"))) {
