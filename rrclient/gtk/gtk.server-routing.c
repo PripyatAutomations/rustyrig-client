@@ -9562,7 +9562,7 @@ static void srvrouting_hotkeys_register(void) {
    registered=TRUE;
    for(unsigned i=0;i<G_N_ELEMENTS(srvrouting_hotkeys);i++) {
       rrui_gtk_patch_hotkey_t *b=&srvrouting_hotkeys[i];
-      rr_hotkey_register(b->id,b->label,b->keys,"^main/SrvRouting$",NULL,srvrouting_hotkey_handler,b);
+      rr_hotkey_register(b->id,b->label,b->keys,"^main/(SrvRouting|Remote)$",NULL,srvrouting_hotkey_handler,b);
    }
 }
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
