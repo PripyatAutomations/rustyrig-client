@@ -21008,7 +21008,7 @@ void gtk_audio_graph_present(void) {
       gtk_widget_show_all(visibility_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(visibility_button), visibility_popover);
       gtk_box_pack_start(GTK_BOX(settings_box), visibility_button, FALSE, FALSE, 0);
-      GtkWidget *colors_button=rr_gtk_routing_colors_button_new();
+      GtkWidget *colors_button=rr_gtk_routing_colors_button_new(FALSE);
       gtk_box_pack_start(GTK_BOX(settings_box),colors_button,FALSE,FALSE,0);
 
       gtk_container_add(GTK_CONTAINER(settings), settings_box);
