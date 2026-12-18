@@ -1926,8 +1926,9 @@ static void audio_history_mark(const char *snapshot, rrui_history_delivery_t del
 static void audio_history_acknowledge(const char *snapshot, gboolean partial) {
    gint target = audio_history_find(snapshot);
    if (target < 0) return;
-   /* Each earlier pending operation is part of this acknowledged batch.
-    * The last snapshot remains amber if sound-device edits were omitted. */
+   /* Earlier pending operations belong to this acknowledged batch.
+    * When the submitted graph omits device changes, none of those whole
+    * history snapshots is fully acknowledged: keep ALL such rows amber. */
    for (gint i = 0; i <= target; ++i) {
       rrui_history_delivery_t delivery =
          rrui_patch_history_delivery(&audio_history, (guint)i);
@@ -1935,8 +1936,8 @@ static void audio_history_acknowledge(const char *snapshot, gboolean partial) {
           delivery == RRUI_HISTORY_DELIVERY_SENDING ||
           delivery == RRUI_HISTORY_DELIVERY_PARTIAL)
          rrui_patch_history_set_delivery(&audio_history, (guint)i,
-            partial && i == target ? RRUI_HISTORY_DELIVERY_PARTIAL :
-                                      RRUI_HISTORY_DELIVERY_APPLIED);
+            partial ? RRUI_HISTORY_DELIVERY_PARTIAL :
+                      RRUI_HISTORY_DELIVERY_APPLIED);
    }
    audio_history_refresh();
 }
