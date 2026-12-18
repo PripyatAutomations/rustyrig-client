@@ -5573,6 +5573,7 @@ static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
+static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
 static gboolean routing_mic_rate_input_edge;
 static char routing_device_rate_target[64]; /* Secondary device SRC pairing */
 static gint routing_offline_target = -1;
@@ -5658,6 +5659,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_chat_capture_target = -1;
    routing_mic_call_capture_target = -1;
    routing_mic_rate_target = -1;
+   routing_tx_transport_target = -1;
    routing_device_rate_target[0] = '\0';
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
@@ -5752,9 +5754,29 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* The microphone's native-to-16k conversion is one executable
-    * connection group. Either stage cable reconnects the whole converter
-    * pair, so there cannot be an orphan processor that silently runs. */
+   /* TX bus PCM reaches the encoder only via an operator-connected cable.
+    * Both output-first and input-first drag gestures select this edge. */
+   if ((!graph_drag_mixer && !strcmp(origin_node->id, "local.mix.tx.lq")) ||
+       (graph_drag_mixer && !strcmp(origin_node->id, "local.transport.tx.lq"))) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input)) {
+         const gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
+             (graph_drag_mixer ? (!input &&
+               !strcmp(graph_snapshot->nodes[peer].id, "local.mix.tx.lq")) :
+               (input && pin == 0 &&
+               !strcmp(graph_snapshot->nodes[peer].id, "local.transport.tx.lq")))) {
+            routing_tx_transport_target = origin;
+            *source_index = graph_drag_mixer ? peer : origin;
+            *snap_x = x;
+            *snap_y = y;
+            return TRUE;
+         }
+      }
+   }
+   /* The microphone converter has independently patchable input and
+    * output PCM cables. No stage may auto-create the other cable. */
    if (graph_drag_channel == 0 &&
        (!strcmp(origin_node->id, "local.dsp0.mic.hq") ||
         !strcmp(origin_node->id, "local.dsp0.mic.resample.lq") ||
@@ -15013,6 +15035,9 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    const char *from = graph_snapshot->nodes[link->src].id;
    const char *to = graph_snapshot->nodes[link->dst].id;
 
+   if (!strcmp(from, "local.mix.tx.lq") &&
+       !strcmp(to, "local.transport.tx.lq"))
+      return TRUE;
    if (!strcmp(from, RR_AUDIO_CHAT_PTT_SOURCE) &&
        !strcmp(to, RR_AUDIO_CHAT_CONTROL_SOURCE))
       return TRUE;
@@ -15202,6 +15227,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (!strcmp(src, "local.mix.tx.lq") &&
+       !strcmp(dst, "local.transport.tx.lq")) {
+      audio_request_tx_transport_binding(false);
+      routing_queue();
+      return TRUE;
+   }
    if ((!strcmp(src, "local.dsp0.mic.hq") &&
         !strcmp(dst, "local.dsp0.mic.resample.lq")) ||
        (!strcmp(src, "local.dsp0.mic.resample.lq") &&
@@ -18723,6 +18754,12 @@ static void routing_graph_commit_connected_target(gint source_index) {
          audio_request_chat_capture_source(graph_snapshot->nodes[selected].id);
          routing_queue();
       }
+      return;
+   }
+   if (routing_tx_transport_target >= 0) {
+      routing_tx_transport_target = -1;
+      audio_request_tx_transport_binding(true);
+      routing_queue();
       return;
    }
    if (routing_mic_rate_target >= 0) {
