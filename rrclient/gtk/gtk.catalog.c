@@ -521,6 +521,14 @@ static void resource_update_rows(resource_branch *branch, GtkTreeIter *parent) {
    for (gboolean more = gtk_tree_model_iter_children(model, &iter, parent); more; more = gtk_tree_model_iter_next(model, &iter)) {
       char *kind, *uuid, *room, *service, *state, *snapshot_text;
       gtk_tree_model_get(model, &iter, KIND, &kind, UUID, &uuid, ROOM, &room, SERVICE, &service, SERVER_STATE, &state, CLIENT_SNAPSHOT, &snapshot_text, -1);
+      /* Catalog diagnostics are immutable client-side projections of a
+       * completed inventory, not live service status rows. Do not rewrite
+       * their measured counters as generic "Discovered" state. */
+      if(kind && g_str_has_prefix(kind,"catalog")) {
+         g_free(kind);g_free(uuid);g_free(room);g_free(service);
+         g_free(state);g_free(snapshot_text);
+         continue;
+      }
       dict *snapshot = snapshot_text ? json2dict(snapshot_text) : NULL;
       const char *availability = state && *state ? state : "Discovered";
       char ours[256] = "", binding[64] = "";
