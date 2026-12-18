@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Replace the Local graph's always-visible preset selector row with a
+    Load/Save Profiles dialog; retain Load, Save, Remove and overwrite
+    confirmation, and move layout export/import and Splices into the
+    existing wrapping toolbar.
+
   * Dispatch inactive Remote APPLY rejections to their submitting editor,
     matching signed owner and pending PUT; preserve newer graph drafts when
     an older PUT is acknowledged. The tab-switch APPLY gate remains until
