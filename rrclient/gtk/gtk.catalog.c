@@ -1368,6 +1368,7 @@ static void resource_refresh_all(GtkButton *button, gpointer data) {
    }
 
    event_emit("client.resources.status-request", NULL, NULL);
+   resource_catalog_local_project(); /* Refresh locally saved IC definitions too. */
    GHashTableIter iter;
    gpointer key, value;
    g_hash_table_iter_init(&iter, browser->branches);
