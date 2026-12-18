@@ -86,6 +86,37 @@ availability. A factory being listed is **not authorization** to execute
 it, and the target worker must still validate availability and public
 IC pins before activation.
 
+## Auditing graph catalogs in Explorer
+
+The **Explorer Settings** popover is the existing persistent multi-select
+visibility filter, now explicitly divided into Catalogs, Catalog graphs,
+Graph blocks, Graph pins, Graph wires and Catalog transfer statistics.
+You can turn off verbose wires or pins without disabling ordinary site,
+rig and room discovery; the choices persist in the client database.
+
+Under **This Client → Catalog**, locally stored compound definitions
+expand to **Public pins**, **Blocks → block ID → named input/output pins**,
+and **Wires**. Details show provider/factory, signal type, rate, mix
+capability and endpoints as reported by the saved definition. They are
+snapshot/catalog values rather than current worker health.
+
+Server inventory now publishes a bounded passive read-only audit of
+active Routing pages and IC instances. Under each site in Resource
+Explorer, **Catalog → Graph inventory → Routing graph → Page → IC →
+public pins** shows the owning page, stable IC ID, definition and exposed
+pins. Only the first 16 public pins of each IC are published in this
+initial bounded format; the parent record reports the full pin count.
+A catalog pin is not evidence that the backend is running or connected.
+Other server graph block types currently appear through the existing
+inventory resources and aggregate routing counts; a full per-pin live
+graph dump has not been published to the catalog.
+
+The catalog is discovery metadata and is deliberately **not** the
+authoritative revisioned graph edit interface. Do not assume cached
+catalog data is the latest committed graph or that it grants remote
+read/write access. Existing mesh and per-resource visibility checks
+remain in force.
+
 ## GTK Resource Explorer: IRC networks
 
 Authenticated IRC connections appear under the top-level **IRC Servers**
