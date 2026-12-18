@@ -1838,6 +1838,9 @@ static gboolean audio_history_exclude(guint index, guint64 revision, gpointer us
        rrui_patch_history_label(&audio_history, index) : "change");
    audio_history_capture_named(label);
    g_free(label);
+   /* Diagnostic reconciliation is always manual Apply, even when the
+    * optional live-Apply debounce is enabled for normal edits. */
+   audio_live_last_edit_us = 0;
    audio_page_fill(audio_active_page);
    audio_size_canvas();
    gtk_widget_queue_draw(audio_canvas);
@@ -9966,6 +9969,11 @@ static void audio_save(GtkButton *button, gpointer unused) {
       gchar *message = g_strdup_printf("Invalid staged PCM graph: %s",
                                         parse_error[0] ? parse_error : "document validation failed");
       audio_status_set(message);
+      audio_history_capture();
+      if (audio_history_ready && audio_history.states->len)
+         rrui_patch_history_set_rejection(&audio_history, audio_history.current,
+                                           parse_error[0] ? parse_error : "Local graph preflight rejected");
+      audio_history_refresh();
       g_free(message);
       g_free(graph);
       return;
@@ -10106,6 +10114,8 @@ static gboolean audio_result(dict *row, const char *profile) {
       !strcmp(g_ptr_array_index(audio_history.states, audio_history.current), current_history_text);
    g_free(current_history_text);
    if (!same_history) audio_history_reset();
+   else if (saved_reply)
+      rrui_patch_history_set_rejection(&audio_history, audio_history.current, NULL);
    if (!audio_history_timer_started) {
       audio_history_timer_started = TRUE;
       g_timeout_add(250, audio_history_tick, NULL);
