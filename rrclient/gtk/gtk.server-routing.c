@@ -72,6 +72,10 @@ typedef struct {
    gboolean view_saved;
    unsigned view_page;
    double view_zoom, view_x, view_y;
+   /* Ownership of history's GPtrArrays moves with the active controller.
+    * No history records are cloned, shared or leaked between host tabs. */
+   rrui_patch_history_t history;
+   gboolean history_ready;
 } remote_host_tab_t;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
@@ -86,6 +90,8 @@ static void remote_host_park_draft(void);
 static void remote_host_restore_draft(gint64 revision);
 static void remote_host_save_view(void);
 static void remote_host_restore_view(void);
+static void remote_host_park_history(void);
+static gboolean remote_host_resume_history(gint64 revision);
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
@@ -10590,7 +10596,8 @@ static gboolean audio_result(dict *row, const char *profile) {
       audio_history.states->len &&
       !strcmp(g_ptr_array_index(audio_history.states, audio_history.current), current_history_text);
    g_free(current_history_text);
-   if (!same_history) audio_history_reset();
+   const gboolean resumed_history = !saved_reply && remote_host_resume_history(number);
+   if (!same_history && !resumed_history) audio_history_reset();
    /* Restore a parked per-host draft only after an authoritative graph
     * fetch, and only against its unchanged optimistic-lock revision. */
    if (!saved_reply) remote_host_restore_draft(number);
@@ -11235,6 +11242,32 @@ static void remote_host_restore_view(void) {
    gtk_adjustment_set_value(v,CLAMP(host->view_y,gtk_adjustment_get_lower(v),
       MAX(gtk_adjustment_get_lower(v),gtk_adjustment_get_upper(v)-gtk_adjustment_get_page_size(v))));
 }
+/* Park the exact history object including its revision, cursor, labels,
+ * warnings and delivery states. A new active host starts with no history. */
+static void remote_host_park_history(void) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || !audio_history_ready) return;
+   /* A tab's history is moved back to the controller when it is opened. */
+   if (host->history_ready) return;
+   audio_history_capture();
+   host->history=audio_history;
+   host->history_ready=TRUE;
+   memset(&audio_history,0,sizeof(audio_history));
+   audio_history_ready=FALSE;
+}
+static gboolean remote_host_resume_history(gint64 revision) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || !host->history_ready) return FALSE;
+   /* Keep the archived timeline intact on conflict; never apply its
+    * cursor against another editor's newer server revision. */
+   if (host->draft && host->draft_revision!=revision) return FALSE;
+   audio_history=host->history;
+   memset(&host->history,0,sizeof(host->history));
+   host->history_ready=FALSE;
+   audio_history_ready=TRUE;
+   audio_history_refresh();
+   return TRUE;
+}
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !audio_dirty || !audio_document) return;
@@ -11267,11 +11300,10 @@ static void remote_host_restore_draft(gint64 revision) {
    audio_dirty=TRUE;
    audio_active_page=host->draft_page ? host->draft_page : 1;
    audio_page_fill(audio_active_page);
-   audio_history_reset();
    audio_add_controls_update();
    audio_history_refresh();
    audio_size_canvas();
-   audio_status_set("Restored this host's staged graph draft; no server changes applied.");
+   audio_status_set("Restored this host's staged graph draft and undo timeline; no server changes applied.");
    g_clear_pointer(&host->draft,g_free);
 }
 
@@ -11531,6 +11563,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    }
    remote_host_save_view();
    remote_host_park_draft();
+   remote_host_park_history();
    audio_lock_mine=FALSE;
    audio_lock_writable=FALSE;
    audio_lock_holder[0]=0;
