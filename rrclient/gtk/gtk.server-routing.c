@@ -99,6 +99,8 @@ typedef struct graph_editor_state {
    unsigned active_page;
    double zoom;
    bool dirty;
+   gboolean loaded, editable, persistent;
+   gint64 server_revision;
    gboolean keyboard_move_mode;
    bool selected_nodes[AUDIO_SELECTION_CAPACITY];
    gint64 selection_revision;
@@ -294,7 +296,10 @@ static void audio_status_set(const char *message) {
  * "awaiting response" on screen forever. */
 static char audio_pending_kind[24], audio_pending_profile[128];
 static guint audio_pending_timer;
-static gboolean audio_loaded;
+#define audio_loaded (graph_editor_active->loaded)
+#define audio_editable (graph_editor_active->editable)
+#define audio_persistent (graph_editor_active->persistent)
+#define audio_revision (graph_editor_active->server_revision)
 static guint audio_fetch_timer, audio_fetch_serial;
 static char audio_fetch_profile[128], audio_fetch_owner[37];
 static void audio_fetch_stop(void) {
@@ -572,8 +577,7 @@ void gtk_server_routing_wire_sag_sync(double sag) {
       gtk_widget_queue_draw(audio_canvas);
    }
 }
-static gint64 audio_revision;
-static gboolean audio_loaded, audio_editable, audio_persistent;
+
 typedef struct {
    char id[64], alias[64];
    bool has_rx, has_tx;
