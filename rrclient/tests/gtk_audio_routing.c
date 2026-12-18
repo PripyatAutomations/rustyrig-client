@@ -387,6 +387,18 @@ int main(int argc, char **argv) {
    assert(!routing_tx_pcm_device_source(&mic_view->nodes[0]));
    assert(!routing_tx_pcm_device_source(&mic_view->nodes[1]));
    assert(routing_tx_pcm_device_source(&mic_view->nodes[2]));
+   /* Every secondary mic uses the SAME two independently identified
+    * cables and the canonical local.dspN.mic.lq source ID. */
+   char secondary_root[64];
+   gboolean secondary_input = FALSE;
+   assert(routing_secondary_rate_edge("local.dsp1.mic.hq",
+      "local.dsp1.mic.resample.lq", secondary_root, &secondary_input));
+   assert(secondary_input && !strcmp(secondary_root, "local.dsp1.mic.lq"));
+   assert(routing_secondary_rate_edge("local.dsp1.mic.resample.lq",
+      "local.dsp1.mic.lq", secondary_root, &secondary_input));
+   assert(!secondary_input && !strcmp(secondary_root, "local.dsp1.mic.lq"));
+   assert(!routing_secondary_rate_edge("local.dsp1.mic.hq",
+      "local.dsp1.mic.lq", secondary_root, &secondary_input));
    routing_mic_rate_target = -1;
    graph_drag_source = graph_drag_channel = -1;
    graph_drag_mixer = FALSE;
