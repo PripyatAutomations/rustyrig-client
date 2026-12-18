@@ -101,7 +101,8 @@ static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
    if(w->breadcrumb) {
       const rr_compound_page_type_t type=rr_compound_graph_page_type(w->draft);
       const char *mode=type==RR_COMPOUND_PAGE_GSTREAMER?"GStreamer":
-                       type==RR_COMPOUND_PAGE_GNURADIO?"GNU Radio":"Graph";
+                       type==RR_COMPOUND_PAGE_GNURADIO?"GNU Radio":
+                       type==RR_COMPOUND_PAGE_LV2?"LV2":"Routing";
       gchar *label=g_strdup_printf("%s  [%s]",
          *w->current?w->current:"Compound Library — create a definition",mode);
       gtk_label_set_text(GTK_LABEL(w->breadcrumb),label);
@@ -445,6 +446,7 @@ static void rr_gtk_compound_new(GtkButton *button,gpointer user) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"Graph — native RustyRig blocks");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GStreamer — GStreamer elements only");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GNU Radio — GNU Radio blocks only");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"LV2 — LV2 plugin blocks only");
    gtk_combo_box_set_active(GTK_COMBO_BOX(type_combo),0);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
                       type_combo,FALSE,FALSE,12);
@@ -493,10 +495,12 @@ static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    if(!id) return;
    const rr_compound_page_type_t type=rr_compound_graph_page_type(w->draft);
    const char *provider_name=type==RR_COMPOUND_PAGE_GNURADIO?"gr":
-                             type==RR_COMPOUND_PAGE_GSTREAMER?"gst":"rr-core";
+                             type==RR_COMPOUND_PAGE_GSTREAMER?"gst":
+                             type==RR_COMPOUND_PAGE_LV2?"lv2":"rr-core";
    gchar *plugin=rr_gtk_compound_ask(w,"Add Primitive","Provider plugin ID",
                              type==RR_COMPOUND_PAGE_GNURADIO?"gr:filter":
                              type==RR_COMPOUND_PAGE_GSTREAMER?"gst:audioconvert":
+                             type==RR_COMPOUND_PAGE_LV2?"lv2:plugin":
                              "rr-core:processor");
    gchar *provider=g_strdup(provider_name);
    gboolean ok=plugin && provider && rr_compound_graph_add_native(w->draft,id,plugin,provider);
