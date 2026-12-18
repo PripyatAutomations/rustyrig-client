@@ -7853,23 +7853,20 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       char tx[64];
       g_snprintf(tx, sizeof(tx), "rig.%08x.tx", g_str_hash(streams[i].id));
 
-      if (streams[i].active_rx && streams[i].active_tx) {
-         g_strlcpy(tx, "rig.sink", sizeof(tx));
-      }
+      /* Stable TX endpoint ownership follows this receiver attachment,
+       * never the current focus or the transport's ordinal rig slot. */
       rr_audio_graph_add_node(graph, tx, RR_AG_SINK);
       rr_audio_graph_set_health(graph, tx, RR_AG_STOPPED);
 
       if (rrclient_media_rx_is_active_tx(streams[i].uuid)) {
          rr_audio_graph_add_channel_link(graph, "local.transport.tx.lq", tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
-         /* Direct modem→rig.sink represents the same authorized 16k TX
-          * encoder path, not a bypass of the mixer or PTT gating. */
-         if (!strcmp(tx, "rig.sink")) {
-            for (size_t j = 0; j < modem_count; j++) {
-               if (modems[j].tx_enabled && !strcmp(modems[j].tx_target, "rig.sink")) {
-                  char from[64];
-                  g_snprintf(from, sizeof(from), "modem%u.tx", modems[j].slot);
-                  rr_audio_graph_add_channel_link(graph, from, tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
-               }
+         /* A direct modem wire is bound to this receiver's immutable
+          * stream-derived endpoint. It cannot silently move on focus change. */
+         for (size_t j = 0; j < modem_count; j++) {
+            if (modems[j].tx_enabled && !strcmp(modems[j].tx_target, tx)) {
+               char from[64];
+               g_snprintf(from, sizeof(from), "modem%u.tx", modems[j].slot);
+               rr_audio_graph_add_channel_link(graph, from, tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
             }
          }
       }
@@ -8238,18 +8235,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             continue;
          }
 
-         if (g_str_has_prefix(node->id, "rig.") && (g_str_has_suffix(node->id, ".tx") || !strcmp(node->id, "rig.sink"))) {
+         if (g_str_has_prefix(node->id, "rig.") && g_str_has_suffix(node->id, ".tx")) {
             for (size_t k = 0; k < count; k++) {
                char id[64];
-               g_snprintf(id, sizeof(id), "rig.%08x.", g_str_hash(streams[k].id));
-
-               if (!strcmp(node->id, "rig.sink")) {
-                  if (!(streams[k].active_rx && streams[k].active_tx)) {
-                     continue;
-                  }
-               } else if (!g_str_has_prefix(node->id, id)) {
-                  continue;
-               }
+               g_snprintf(id, sizeof(id), "rig.%08x.tx", g_str_hash(streams[k].id));
+               if (strcmp(node->id, id)) continue;
                g_snprintf(node->rig, sizeof(node->rig), "%s TX", streams[k].room);
                node->rate_hz = 16000;
                node->channels = 1;
