@@ -11210,6 +11210,19 @@ typedef struct {
 } routing_mesh_node_t;
 static GPtrArray *routing_mesh_nodes;
 static GHashTable *routing_mesh_request_times;
+/* A dialog chooser is separate from the hidden editor state selector.
+ * Discovery responses must refresh the visible widget too. */
+static GtkWidget *routing_visible_chooser;
+static GtkWidget *routing_discovery_hint;
+static GHashTable *routing_discovery_pending;
+static guint routing_discovery_timeout;
+static void routing_visible_chooser_ready(void);
+static gboolean routing_visible_chooser_timeout(gpointer unused) {
+   (void)unused;
+   routing_discovery_timeout = 0;
+   routing_visible_chooser_ready();
+   return G_SOURCE_REMOVE;
+}
 static const routing_mesh_node_t *routing_mesh_selected(void) {
    /* Network events may precede construction of this tab. */
    if (!GTK_IS_COMBO_BOX(server_entry) || !routing_mesh_nodes) return NULL;
@@ -11294,6 +11307,12 @@ static void routing_mesh_nodes_request(const char *profile) {
       gint64 *when = g_new(gint64, 1);
       *when = now;
       g_hash_table_replace(routing_mesh_request_times, g_strdup(profile), when);
+      if (GTK_IS_COMBO_BOX_TEXT(routing_visible_chooser)) {
+         if (!routing_discovery_pending)
+            routing_discovery_pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+         g_hash_table_add(routing_discovery_pending, g_strdup(profile));
+         gtk_widget_set_sensitive(routing_visible_chooser, FALSE);
+      }
    }
 }
 
@@ -11339,8 +11358,15 @@ static gboolean routing_mesh_nodes_result(const char *action, dict *row, const c
                  *alias && strcmp(alias,owner) ? alias : "Unnamed server",profile);
       g_ptr_array_add(routing_mesh_nodes, node);
       (void)via;
-   } else if (!strcmp(action, "end") && GTK_IS_COMBO_BOX_TEXT(server_entry)) {
-      server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+   } else if (!strcmp(action, "end")) {
+      if (GTK_IS_COMBO_BOX_TEXT(server_entry))
+         server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+      if (GTK_IS_COMBO_BOX_TEXT(routing_visible_chooser))
+         server_selector_refresh(GTK_COMBO_BOX_TEXT(routing_visible_chooser));
+      if (routing_discovery_pending)
+         g_hash_table_remove(routing_discovery_pending, profile);
+      if (!routing_discovery_pending || !g_hash_table_size(routing_discovery_pending))
+         routing_visible_chooser_ready();
    }
    return TRUE;
 }
@@ -11417,6 +11443,15 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
    g_free(old_id);
    g_free(first);
    g_free(old);
+}
+static void routing_visible_chooser_ready(void) {
+   if (!GTK_IS_COMBO_BOX_TEXT(routing_visible_chooser)) return;
+   server_selector_refresh(GTK_COMBO_BOX_TEXT(routing_visible_chooser));
+   gtk_widget_set_sensitive(routing_visible_chooser, TRUE);
+   if (GTK_IS_LABEL(routing_discovery_hint))
+      gtk_label_set_text(GTK_LABEL(routing_discovery_hint),
+         "Choose an authenticated server to open its Remote tab. "
+         "Use Manage Connections to add or connect to a new host first.");
 }
 static void server_selector_request_mesh(void) {
    for (unsigned i = 0; i < 1024; i++) {
@@ -12125,6 +12160,7 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
       "_Manage Connections…",REMOTE_MANAGE_CONNECTIONS,
       "_Open",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *chooser=gtk_server_routing_server_selector();
+   routing_visible_chooser=chooser;
    gtk_widget_set_margin_start(chooser,12);
    gtk_widget_set_margin_end(chooser,12);
    gtk_widget_set_margin_top(chooser,10);
@@ -12139,6 +12175,19 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    gtk_widget_set_margin_end(hint,12);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
                       hint,FALSE,FALSE,5);
+   routing_discovery_hint=hint;
+   /* Prefetch before allowing the first click. GTK builds its popup from
+    * the model at opening time; updating only the hidden selector (or
+    * rebuilding the visible popup after it opens) caused the two-click bug. */
+   server_selector_request_mesh();
+   if (routing_discovery_pending && g_hash_table_size(routing_discovery_pending)) {
+      gtk_label_set_text(GTK_LABEL(hint),"Discovering connected mesh hosts…");
+      gtk_widget_set_sensitive(chooser,FALSE);
+      if (routing_discovery_timeout) g_source_remove(routing_discovery_timeout);
+      routing_discovery_timeout=g_timeout_add_seconds(5,routing_visible_chooser_timeout,NULL);
+   } else {
+      routing_visible_chooser_ready();
+   }
    gtk_widget_show_all(dialog);
    const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
    if(response==GTK_RESPONSE_ACCEPT &&
@@ -12156,6 +12205,13 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
             audio_status_set("Remote host unavailable; connect and authenticate before opening its routing graph.");
       }
    }
+   routing_visible_chooser=NULL;
+   routing_discovery_hint=NULL;
+   if (routing_discovery_timeout) {
+      g_source_remove(routing_discovery_timeout);
+      routing_discovery_timeout=0;
+   }
+   if (routing_discovery_pending) g_hash_table_remove_all(routing_discovery_pending);
    gtk_widget_destroy(dialog);
    /* The existing server picker owns authentication and connection setup.
     * Do not invent another connection UI or accept arbitrary host strings. */
