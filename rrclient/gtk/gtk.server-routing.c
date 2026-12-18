@@ -2067,19 +2067,24 @@ static gboolean audio_history_step(gboolean redo) {
    guint index = redo ? audio_history.current + 1 : audio_history.current - 1;
    return audio_history_restore(index, audio_history.revision, NULL);
 }
+static void audio_history_show_graph(GtkWidget *parent) {
+   audio_history_capture();
+   rrui_gtk_history_show(parent, &audio_history_window, &audio_history,
+      "SrvRouting — Apply / Undo History",
+      "Revisioned server graph operations. Amber means pending/partial; red means a submitted batch was rejected. A rejection does not prove which individual operation caused it. Annotation history is separate.",
+      audio_history_restore, NULL,
+      audio_loaded && audio_editable && audio_history_ready &&
+      !*audio_pending_kind && audio_drag_node < 0);
+   rrui_gtk_history_set_exclude(audio_history_window, audio_history_exclude);
+}
 static void audio_history_show(GtkButton *button, gpointer user) {
    (void)user;
    rrui_schematic_viewer_t *schematic=server_active_schematic();
    if (schematic) {
-      rrui_schematic_viewer_history_show(button,schematic);
+      rrui_schematic_viewer_history_show(button, schematic);
       return;
    }
-   audio_history_capture();
-   rrui_gtk_history_show(GTK_WIDGET(button), &audio_history_window, &audio_history,
-      "SrvRouting — Undo History", "Selected server's staged graph snapshots. Restore stages a change; APPLY saves through server revision checks. Annotation history is separate.",
-      audio_history_restore, NULL,
-      audio_loaded && audio_editable && audio_history_ready && !*audio_pending_kind && audio_drag_node < 0);
-   rrui_gtk_history_set_exclude(audio_history_window, audio_history_exclude);
+   audio_history_show_graph(GTK_WIDGET(button));
 }
 /* A rejected PUT remains visible when later status updates arrive, even
  * when the History window is closed. The candidate may contain a batch of
@@ -2144,7 +2149,9 @@ static void audio_apply_alert_rejected(const char *snapshot, const char *reason,
 static void audio_apply_alert_response(GtkInfoBar *bar, gint response, gpointer user) {
    (void)bar; (void)user;
    if (response == GTK_RESPONSE_APPLY) {
-      audio_history_show(GTK_BUTTON(audio_save_button), NULL);
+      /* The rejection pertains to the PCM graph, even when the
+       * Schematic view has its own separate edit history open. */
+      audio_history_show_graph(GTK_WIDGET(audio_apply_alert));
       gint index = audio_history_find(audio_apply_alert_snapshot);
       if (index >= 0 && audio_history_window && audio_history_window->view) {
          GtkTreePath *path = gtk_tree_path_new_from_indices(index, -1);
