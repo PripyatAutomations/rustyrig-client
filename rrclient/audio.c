@@ -8173,10 +8173,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_set_health(graph, tx, RR_AG_STOPPED);
 
       if (rrclient_media_rx_is_active_tx(streams[i].uuid)) {
-         rr_audio_graph_add_channel_link(graph,
-            g_atomic_int_get(&tx_transport_mode) == 2 ?
-               "local.transport.tx.hq" : "local.transport.tx.lq",
-            tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+         if (g_atomic_int_get(&tx_transport_mode))
+            rr_audio_graph_add_channel_link(graph,
+               g_atomic_int_get(&tx_transport_mode) == 2 ?
+                  "local.transport.tx.hq" : "local.transport.tx.lq",
+               tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
          /* A direct modem wire is bound to this receiver's immutable
           * stream-derived endpoint. It cannot silently move on focus change. */
          for (size_t j = 0; j < modem_count; j++) {
@@ -8373,6 +8374,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
          node->pcm_output = !strcmp(node->id,"local.dsp0.mic.lq") ||
+                            !strcmp(node->id,"local.dsp0.mic.hq") ||
                             (node->type == RR_AG_PROCESSOR &&
                              g_str_has_prefix(node->id,"local.dsp") &&
                              g_str_has_suffix(node->id, ".mic.lq")) ||
