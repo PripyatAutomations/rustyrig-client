@@ -102,6 +102,14 @@ typedef struct graph_editor_history {
    guint drag_source_pin, drag_target_pin;
    gboolean wire_armed;
    double drag_offset_x, drag_offset_y;
+   gboolean marquee_active, marquee_additive, panning;
+   double marquee_x0, marquee_y0, marquee_x1, marquee_y1;
+   bool marquee_base[AUDIO_SELECTION_CAPACITY];
+   GHashTable *marquee_marks_base;
+   rrui_patch_view_t patch_view;
+   rrui_patch_drag_t patch_drag;
+   rrui_patch_group_t *group_controller;
+   gboolean rig_title_selection;
    rrui_patch_history_t history;
    gboolean ready;
    gint64 revision;
@@ -911,26 +919,29 @@ static GtkWidget *audio_scroller;
 
 /* Shift-drag selects blocks wholly enclosed by the marquee.
  * Ctrl+Shift adds to the current selection, matching Client Routing. */
-static gboolean audio_marquee_active, audio_marquee_additive;
-static double audio_marquee_x0, audio_marquee_y0;
-static double audio_marquee_x1, audio_marquee_y1;
-static bool audio_marquee_base[AUDIO_SELECTION_CAPACITY];
-static GHashTable *audio_marquee_marks_base;
+#define audio_marquee_active (graph_editor_active->marquee_active)
+#define audio_marquee_additive (graph_editor_active->marquee_additive)
+#define audio_marquee_x0 (graph_editor_active->marquee_x0)
+#define audio_marquee_y0 (graph_editor_active->marquee_y0)
+#define audio_marquee_x1 (graph_editor_active->marquee_x1)
+#define audio_marquee_y1 (graph_editor_active->marquee_y1)
+#define audio_marquee_base (graph_editor_active->marquee_base)
+#define audio_marquee_marks_base (graph_editor_active->marquee_marks_base)
 static void audio_marquee_update(void);
 static void audio_marquee_end(void);
-static gboolean audio_panning;
+#define audio_panning (graph_editor_active->panning)
 static double audio_push_threshold = 28.;
 static guint audio_obstacle_mode = 2;
 static gboolean audio_dock_enabled = TRUE;
 static double audio_dock_capture = 18., audio_dock_release = 96., audio_dock_speed = 900.;
 static gboolean server_rackbay_view;
 static gboolean audio_edge_scroll_enabled = TRUE;
-static rrui_patch_view_t audio_patch_view;
-static rrui_patch_drag_t audio_patch_drag;
-static rrui_patch_group_t *audio_group_controller;
+#define audio_patch_view (graph_editor_active->patch_view)
+#define audio_patch_drag (graph_editor_active->patch_drag)
+#define audio_group_controller (graph_editor_active->group_controller)
 /* A title click selects the rig as a unit; the next block-body click must
  * break that implicit group selection without changing explicit multi-select. */
-static gboolean audio_rig_title_selection;
+#define audio_rig_title_selection (graph_editor_active->rig_title_selection)
 static void server_audio_motion_clear(void);
 /* GTK adjustments are viewport adapters; RustyUI owns gesture math. */
 static void audio_patch_read_view(void) {
@@ -11361,6 +11372,8 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
       if (host->editor_history) {
+         g_clear_pointer(&host->editor_history->marquee_marks_base,g_hash_table_unref);
+         g_clear_pointer(&host->editor_history->group_controller,rrui_patch_group_free);
          g_clear_pointer(&host->editor_history->document,g_free);
          if (host->editor_history->ready)
             rrui_patch_history_clear(&host->editor_history->history);
