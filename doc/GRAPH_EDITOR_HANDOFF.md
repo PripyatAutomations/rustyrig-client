@@ -16,6 +16,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 - [x] Per-host GTK focus/fullscreen attachment; activation before GET on host switch.
 - [x] Basic per-host graph actions (Add, AUTO, Find Block, Splices, Export/Import, Refresh, Setup Wizard, Apply, lease, pages, History).
 - [x] Guard inactive canvas, Undo/Redo, zoom, and main Remote toolbar callbacks by originating host (`bac9251`, `052171e`, `32e0d24`, `fab359d`). **Transitional safety only**; shared controller and callback ownership remain.
+- [x] Remote history is now held in a host-owned `graph_editor_history_t` rather than moved to/from the file-static `audio_history` swap slot (`649b7bc`). A conflicted draft retains a separate archived history. The remaining active-history pointer is transitional until `GraphEditor` exists.
 
 ## Remaining work — priority order
 
