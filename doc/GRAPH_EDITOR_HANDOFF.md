@@ -1,0 +1,70 @@
+# Graph editor consolidation — implementation handoff
+
+Updated: 2026-12-18. Work directly on `main`; no PRs, new branches, or legacy compatibility paths. This is a **work-in-progress checklist**, not a claim of a finished editor.
+
+## Original proposal / acceptance criteria
+
+One graph-editor implementation and interaction model for `*LOCAL*` and any number of Remote host tabs. The only intended difference is the backend and displayed identity. Opening a host via `Remote…` creates/selects a host-owned editor; no reparenting. Each graph editor owns its document, revisions, history, selection, viewport, pending operations, controls, and active session. Server graph mutations are guarded by a server-authoritative exclusive lease with visible username, editing-session UUID, and hosting server. GStreamer/GNU Radio compound pages accept only their own block types; regular pages exclude those worker blocks until the subprocess boundary is fully defined. Remove Pipeline/SrvPipeline tabs and redundant enumeration when migrated.
+
+## Implemented in recent main commits (still needs build/runtime verification)
+
+- [x] Shared top-level Routing workspace with `*LOCAL*` and host-named Remote tabs opened using `Remote…`.
+- [x] Host tabs have own graph document slots, bounded history, parked drafts, selected-block state, page/zoom/scroll snapshots, and lease metadata.
+- [x] Server-exclusive renewable graph lease and PUT gate; details returned on reads; disconnect and expiry checks.
+- [x] Tab dirtiness marker; conflicted parked drafts may be exported or explicitly discarded without writing server state.
+- [x] **No more GTK widget reparenting:** each Remote host now constructs its own graph canvas, viewport, toolbar, footer, and clock overlay. `remote_host_editor_activate` currently rebinds legacy file-static controller/widget pointers to the active tab. Commits `0e3caf2`, `0d0ee2f`, `3cdd72b`, `31fbd45`, `a94e732`.
+- [x] Per-host GTK focus/fullscreen attachment; activation before GET on host switch.
+- [x] Basic per-host graph actions (Add, AUTO, Find Block, Splices, Export/Import, Refresh, Setup Wizard, Apply, lease, pages, History).
+
+## Remaining work — priority order
+
+### P0: compile and correct event routing (do before declaring ready)
+
+- [ ] **Native build** of `rustyrig-client`, `rustyrig-rrserver`, `librustyaxe/librustyui`, and `librrprotocol` on Devuan/Debian trixie. No native build was run for these recent commits. Resolve compiler/linker warnings, missing forward declarations, and GTK assertions.
+- [ ] Test `*LOCAL*` + two Remote tabs, direct and mesh-relayed. Verify opening, closing, reordering, switching, dragging, save/autoapply, page navigation, tooltips, fullscreen, clock and bottom tabs, and chat layout after fullscreen.
+- [ ] Audit **every** GTK callback, timer, event bus notification, response, and async reply for its originating host. Handlers in `gtk.server-routing.c` still mostly read global `audio_*` pointers. Ensure inactive canvases cannot draw/mutate the active graph, and stale replies cannot attach to the wrong document.
+- [ ] Fix active-host `map`/`unmap` ordering, device/rig list callbacks, subscription ownership, and lazy first-load. Remove duplicate GETs when switches and mappings overlap.
+- [ ] Audit graph-wide actions that bypass `audio-routing-put` (rig provisioning, wizard, configuration, script mutations, graph reconciliation). Ensure all user-originated mutations respect exclusive lease; reconcile/system operations must still be safe and authenticated.
+- [ ] Test lease status/acquire/renew/release over mesh. Inactive-tab lease updates, disconnect/expiry, session UUID semantics, and multi-host locking must remain correct. Add automated tests for contention and rejection.
+
+### P1: actual editor instance extraction (architectural requirement)
+
+- [ ] Define a reusable, GTK-independent `GraphEditorState` (document, page, revision, history, selection, dragging, wiring, viewport, pending submissions, lock, backend target). Use ownership/lifetime methods instead of moving values between file-static globals.
+- [ ] Move **all** canvas gesture and drawing state from file-scope `gtk.server-routing.c` variables into the tab/editor instance. Attach instance to widgets via `g_object_set_data_full` or signal user-data. No active-global pointer rebinding in normal callbacks.
+- [ ] Move async GET/PUT, backend property requests and inventory into per-editor backend objects, with explicit target (transport profile + signed mesh owner) and generation/revision/request correlation. Pending operations must survive switching tabs.
+- [ ] Migrate the remaining GTK toolbar, geometry, page operations, annotation controls, schematic/rackbay views, selection and context menus into **one shared** editor widget/control contract consumed by both Local and Remote.
+- [ ] Remove the hidden original `routing_page_widget` singleton/staging dependency once all host instances are independently constructed. Also eliminate `server_entry` as the global source of host identity; use target from each editor's backend.
+- [ ] Eliminate all remaining differences in toolbar organization, pin behavior, block creation, wires, snapping, keyboard shortcuts, selection and the fullscreen contract. Ensure one `Remote…` launcher in the top notebook.
+- [ ] Move per-tab lock ownership into a real backend/session instance; treat lock loss while editing as read-only immediately, protect draft, and surface holder identity. Avoid lease reuse after reconnection with different authenticated session.
+
+### P2: typed graph pages and subprocess integration
+
+- [ ] Finish compound page conversion: name prompt, create page, move selected graph, create paired trunk/compound connector; persist outer symbol shape and bundled controls/positions.
+- [ ] Enforce per-page block families in both model/validation and GTK menus: native Graph, GStreamer-only, GNU Radio-only. A worker subprocess page cannot depend directly on native graph pins until its host boundary is explicit.
+- [ ] Migrate Pipeline/SrvPipeline enumeration functions to typed page/block management, then retire those tabs without parallel legacy pathways.
+- [ ] Finish GNU Radio/GStreamer subprocess launch, endpoint wiring, lifecycle, error reporting and safe hot swap. Do this only after editor ownership and graph validation are stable.
+- [ ] Test graph revision rollback/conflict, rejected syntax, physical sound-card changes, rig delete, worker crash, and recovery (no live graph modified by UI-only operations).
+
+## Specific source hotspots
+
+- `rrclient/gtk/gtk.server-routing.c`: `remote_host_editor_build`, `remote_host_editor_activate`, `remote_host_tabs_sync`, `server_changed`, `audio_result`, `gtk_server_routing_result`, and all `audio_canvas_*` callbacks. **Currently separate widgets, but not separate controllers.**
+- `rrclient/gtk/gtk.audio-routing.c`: shared top-level notebook and Local editor; `gtk_server_routing_bind_host_tabs` caller, fullscreen/focus behavior and `Remote…` launcher.
+- `rrserver/events.admin.c`: exclusive lease, `admin_routing_config`, rig backend and deletion; audit other mutators.
+- `librustyaxe/librustyui/`: patchbay document/history/renderer/GTK controls, shared owner and schematic helpers.
+
+## Runtime acceptance smoke test
+
+1. Open Local and Remote host A and host B; confirm distinct live `GtkDrawingArea` objects and no reparenting.
+2. Edit A, leave its draft and selected blocks, switch B and edit; switch A and verify document, Undo/Redo, viewport and selection are not B's.
+3. Two accounts contend for A: one owns lock; the other sees username/session/server and can view, but cannot modify. Disconnect holder; lock becomes available, without stale ownership.
+4. Open A over signed mesh; open B on the same transport; ensure replies and releases apply to the correct immutable mesh owner.
+5. Introduce external graph revision while A is inactive: conflict preserves parked draft; export works; discard leaves server graph unmodified.
+6. Verify Local and Remote toolbar/menus/keyboard/drag/auto-place/compound behavior match.
+7. Leave Remote fullscreen, return to Chat: input, bottom tabs, clock, and layout remain intact.
+8. GNU Radio/GStreamer page type guards reject invalid block families both before display and on server validation.
+
+## Rules
+
+- The editor currently has separate host GTK widgets, **not** fully independent editor/controller instances.
+- Do not mask missing capabilities by calling them finished or retain legacy duplicate pathways just to avoid changing beta APIs.
+- Keep commits on `main`; build/test before further large-scale file-static migration.
