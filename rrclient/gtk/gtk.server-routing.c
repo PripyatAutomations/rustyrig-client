@@ -10686,9 +10686,13 @@ static gboolean audio_result(dict *row, const char *profile) {
    const char *reply_owner=dict_get(row,"mesh.reply.owner","");
    if (*audio_owner ? strcmp(reply_owner,audio_owner) :
        (*reply_owner && dict_get_bool(row,"mesh.reply.relayed",false))) {
-      Log(LOG_WARN,"gtk.srvrouting",
-          "Ignored routing snapshot for wrong owner: transport=%s expected=%s received=%s",
-          profile,*audio_owner?audio_owner:"(direct)",*reply_owner?reply_owner:"(direct)");
+      /* Another tab may address a different signed mesh owner through
+       * exactly this transport. Route its outstanding GET without touching
+       * the selected graph's widgets, history or revision. */
+      if (!remote_host_background_snapshot(row,profile))
+         Log(LOG_WARN,"gtk.srvrouting",
+             "Ignored routing snapshot for wrong owner: transport=%s expected=%s received=%s",
+             profile,*audio_owner?audio_owner:"(direct)",*reply_owner?reply_owner:"(direct)");
       return TRUE;
    }
    audio_fetch_stop();
