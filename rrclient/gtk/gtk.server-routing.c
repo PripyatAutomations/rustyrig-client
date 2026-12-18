@@ -87,15 +87,26 @@ typedef struct {
    double view_zoom, view_x, view_y;
    /* Ownership of history's GPtrArrays moves with the active controller.
     * No history records are cloned, shared or leaked between host tabs. */
-   rrui_patch_history_t history;
-   gboolean history_ready;
-   gint64 history_revision;
+   /* Permanent history ownership; no transfer on host changes. */
+   struct graph_editor_history *editor_history;
+
    gboolean lock_mine;
    /* Array is allocated after the graph's selection capacity is known. */
    gpointer selection;
    gsize selection_bytes;
    gint64 selection_revision;
 } remote_host_tab_t;
+typedef struct graph_editor_history {
+   rrui_patch_history_t history;
+   gboolean ready;
+   gint64 revision;
+   /* If an external revision conflicts with a parked draft, preserve the
+    * old draft timeline without exposing it to the new live document. */
+   rrui_patch_history_t conflict_history;
+   gboolean conflict_ready;
+} graph_editor_history_t;
+static graph_editor_history_t graph_editor_fallback;
+static graph_editor_history_t *graph_editor_active = &graph_editor_fallback;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
 static GPtrArray *remote_host_tabs;
@@ -1862,9 +1873,10 @@ static double audio_drag_x, audio_drag_y;
  * server's revisioned transaction log. A rejected PUT never becomes an
  * irreversible local operation. */
 #define AUDIO_HISTORY_MAX 48
-static rrui_patch_history_t audio_history;
+/* Histories live in their own editor, never in a process-global swap slot. */
+#define audio_history (graph_editor_active->history)
+#define audio_history_ready (graph_editor_active->ready)
 static rrui_gtk_history_window_t *audio_history_window;
-static gboolean audio_history_ready;
 static GtkWidget *audio_history_undo_button, *audio_history_redo_button;
 static gboolean audio_history_restoring;
 static gboolean audio_history_timer_started;
@@ -11340,7 +11352,13 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       g_clear_pointer(&host->draft,g_free);
       g_clear_pointer(&host->parked_document,g_free);
       g_clear_pointer(&host->selection,g_free);
-      if (host->history_ready) rrui_patch_history_clear(&host->history);
+      if (host->editor_history) {
+      if (host->editor_history->ready)
+         rrui_patch_history_clear(&host->editor_history->history);
+      if (host->editor_history->conflict_ready)
+         rrui_patch_history_clear(&host->editor_history->conflict_history);
+      g_free(host->editor_history);
+   }
       g_ptr_array_remove_index(remote_host_tabs,i);
       return;
    }
@@ -11387,40 +11405,34 @@ static void remote_host_restore_view(void) {
    gtk_adjustment_set_value(v,CLAMP(host->view_y,gtk_adjustment_get_lower(v),
       MAX(gtk_adjustment_get_lower(v),gtk_adjustment_get_upper(v)-gtk_adjustment_get_page_size(v))));
 }
-/* Park the exact history object including its revision, cursor, labels,
- * warnings and delivery states. A new active host starts with no history. */
+/* The active history already belongs to this host, even while its
+ * widgets are unmapped. Switching no longer moves its GPtrArrays. */
 static void remote_host_park_history(void) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !audio_history_ready) return;
-   /* A tab's history is moved back to the controller when it is opened. */
-   if (host->history_ready) return;
    audio_history_capture();
-   host->history=audio_history;
-   host->history_ready=TRUE;
-   host->history_revision=audio_revision;
-   memset(&audio_history,0,sizeof(audio_history));
-   audio_history_ready=FALSE;
+   graph_editor_active->revision=audio_revision;
 }
 static gboolean remote_host_resume_history(gint64 revision) {
    remote_host_tab_t *host=remote_host_active_session();
-   if (!host || !host->history_ready) return FALSE;
-   /* Keep the archived timeline intact on conflict; never apply its
-    * cursor against another editor's newer server revision. */
-   if (host->history_revision!=revision) {
-      /* No pending draft: an external author legitimately changed the
-       * revision. Invalidate the older history rather than replay stale
-       * operations against a different graph. */
-      if (!host->draft) {
-         rrui_patch_history_clear(&host->history);
-         memset(&host->history,0,sizeof(host->history));
-         host->history_ready=FALSE;
+   if (!host || !host->editor_history) return FALSE;
+   graph_editor_history_t *state=host->editor_history;
+   if (!state->ready) return FALSE;
+   if (state->revision!=revision) {
+      if (host->draft && !state->conflict_ready) {
+         /* Park the draft's timeline separately; its undo entries cannot
+          * be applied to the externally advanced server graph. */
+         state->conflict_history=state->history;
+         state->conflict_ready=TRUE;
+         memset(&state->history,0,sizeof(state->history));
+         state->ready=FALSE;
+      } else if (!host->draft) {
+         rrui_patch_history_clear(&state->history);
+         memset(&state->history,0,sizeof(state->history));
+         state->ready=FALSE;
       }
       return FALSE;
    }
-   audio_history=host->history;
-   memset(&host->history,0,sizeof(host->history));
-   host->history_ready=FALSE;
-   audio_history_ready=TRUE;
    audio_history_refresh();
    return TRUE;
 }
@@ -11539,6 +11551,7 @@ static void remote_host_tabs_sync(void) {
    }
    if (!remote_host_opening) return;
    remote_host_tab_t *host=g_new0(remote_host_tab_t,1);
+   host->editor_history=g_new0(graph_editor_history_t,1);
    g_strlcpy(host->profile,profile,sizeof(host->profile));
    g_strlcpy(host->owner,owner?owner:"",sizeof(host->owner));
    g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
@@ -11670,6 +11683,7 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
  * Crucially, no GtkWidget is moved out of any other tab. */
 static void remote_host_editor_activate(remote_host_tab_t *h) {
    if (!h || !GTK_IS_WIDGET(h->canvas)) return;
+   graph_editor_active=h->editor_history;
    audio_canvas=h->canvas;
    audio_scroller=h->scroller;
    server_view_stack=h->view_stack;
