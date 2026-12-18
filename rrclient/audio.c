@@ -889,6 +889,11 @@ static GAsyncQueue *tx_pcm_queue;
 static GSource *tx_drain_source;
 static volatile gint tx_pcm_queued;
 /* 16k TX mixer -> encoder transport is a separately saved PCM cable. */
+#define TX_MIX_FRAME_COUNT 320
+#define TX_MIX_QUEUE_LIMIT 8
+typedef struct {
+   int16_t mono[TX_MIX_FRAME_COUNT];
+} tx_mix_packet_t;
 static volatile gint tx_transport_connected;
 void audio_request_tx_transport_binding(bool connected) {
    const bool selected = connected;
@@ -926,11 +931,6 @@ static void audio_tx_transport_bind_restore(void) {
       saved && (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
    g_free(saved);
 }
-#define TX_MIX_FRAME_COUNT 320
-#define TX_MIX_QUEUE_LIMIT 8
-typedef struct {
-   int16_t mono[TX_MIX_FRAME_COUNT];
-} tx_mix_packet_t;
 
 /* Called on the dedicated mixer thread. Never write to fwdsp/transport here; a bounded queue hands the mixed PCM to the core context. */
 static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
