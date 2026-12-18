@@ -1852,10 +1852,12 @@ static void routing_page_background_draw(cairo_t *cr) {
    char *value = rrclient_database_setting_get(key);
    /* The page color is rendered in device pixels, before graph scaling.
     * The graphical style and validation live in librustyui. */
-   if (graph_canvas)
-      rrui_gtk_page_background_paint(cr, value,
-          gtk_widget_get_allocated_width(graph_canvas),
-          gtk_widget_get_allocated_height(graph_canvas));
+   if (graph_canvas) {
+      const int w=gtk_widget_get_allocated_width(graph_canvas);
+      const int h=gtk_widget_get_allocated_height(graph_canvas);
+      rrui_gtk_page_background_paint(cr,value,w,h);
+      rr_gtk_typed_page_tint(cr,w,h,routing_page_domain(rr_logic_canvas_get_page()));
+   }
    g_free(value);
    g_free(key);
 }
