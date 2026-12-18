@@ -192,22 +192,23 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
                KIND,"catalog-block",STATE,"IC",DETAILS,block_detail,
                PROFILE,branch->profile,-1);
             g_free(block_detail);
-            const char *pins=dict_get(entry,"inventory.action","");
-            gchar **lines=g_strsplit(pins,"\n",17);
-            for(guint k=0;lines && lines[k] && k<16;k++) {
-               if(!*lines[k]) continue;
-               gchar **parts=g_strsplit(lines[k],"|",4);
-               if(g_strv_length(parts)==4) {
+            gchar **lines=g_strsplit(description,"\n",-1);
+            guint shown=0;
+            for(guint k=0;lines && lines[k] && shown<16;k++) {
+               if(!g_str_has_prefix(lines[k],"PIN|")) continue;
+               gchar **parts=g_strsplit(lines[k],"|",5);
+               if(g_strv_length(parts)==5) {
                   GtkTreeIter pin;
                   gtk_tree_store_append(browser->store,&pin,&block);
                   gchar *pin_detail=g_strdup_printf(
                      "Block: %s · %s · signal %s · %s Hz",
-                     id,parts[1],parts[2],parts[3]);
+                     id,parts[2],parts[3],parts[4]);
                   gtk_tree_store_set(browser->store,&pin,
-                     NAME,parts[0],KIND,"catalog-pin",
-                     STATE,parts[1],DETAILS,pin_detail,
+                     NAME,parts[1],KIND,"catalog-pin",
+                     STATE,parts[2],DETAILS,pin_detail,
                      PROFILE,branch->profile,-1);
                   g_free(pin_detail);
+                  shown++;
                }
                g_strfreev(parts);
             }
