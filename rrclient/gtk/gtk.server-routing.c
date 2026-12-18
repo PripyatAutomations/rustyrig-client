@@ -1866,7 +1866,9 @@ static gboolean audio_history_exclude(guint index, guint64 revision, gpointer us
    char *candidate = rrui_patch_history_exclude_keyfile_delta(before, selected,
                                                                current, reason, sizeof(reason));
    if (!candidate) {
-      audio_status_set(*reason ? reason : "Unable to exclude that change safely");
+      const char *message = *reason ? reason : "Unable to exclude that change safely";
+      audio_status_set(message);
+      rrui_gtk_history_report_error(audio_history_window, message);
       return FALSE;
    }
    rr_audio_route_document_t *restored = g_new0(rr_audio_route_document_t, 1);
@@ -1876,6 +1878,7 @@ static gboolean audio_history_exclude(guint index, guint64 revision, gpointer us
       gchar *message = g_strdup_printf("Cannot exclude change: %s",
                                        *reason ? reason : "resulting graph is invalid");
       audio_status_set(message);
+      rrui_gtk_history_report_error(audio_history_window, message);
       g_free(message);
       g_free(restored);
       return FALSE;
