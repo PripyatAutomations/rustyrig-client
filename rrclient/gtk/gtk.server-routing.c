@@ -69,6 +69,7 @@ static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
 static GPtrArray *remote_host_tabs;
 static gboolean remote_host_switching;
+static gboolean remote_host_opening;
 static void remote_host_tabs_attach(GtkWidget *parent);
 static void remote_host_editor_attach(GtkWidget *destination);
 static void remote_host_tabs_sync(void);
@@ -11058,12 +11059,14 @@ static void remote_host_tabs_sync(void) {
    if (!GTK_IS_NOTEBOOK(remote_host_notebook) || !GTK_IS_COMBO_BOX(server_entry))
       return;
    const char *profile=selected();
-   if (!*profile) return;
+   if (!*profile || (!remote_host_opening && !remote_host_tabs)) return;
    const char *owner=routing_mesh_owner();
    const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry));
    if (!id || !*id) return;
-   if (!remote_host_tabs)
+   if (!remote_host_tabs) {
+      if (!remote_host_opening) return;
       remote_host_tabs=g_ptr_array_new_with_free_func(g_free);
+   }
    for(guint i=0;i<remote_host_tabs->len;i++) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
       if(!strcmp(host->profile,profile) && !g_strcmp0(host->owner,owner)) {
@@ -11075,6 +11078,7 @@ static void remote_host_tabs_sync(void) {
          return;
       }
    }
+   if (!remote_host_opening) return;
    remote_host_tab_t *host=g_new0(remote_host_tab_t,1);
    g_strlcpy(host->profile,profile,sizeof(host->profile));
    g_strlcpy(host->owner,owner?owner:"",sizeof(host->owner));
@@ -11173,7 +11177,11 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
          /* The internal selector is hidden, so refresh its authenticated
           * host inventory explicitly before selecting the requested host. */
          server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
-         if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id))
+         remote_host_opening=TRUE;
+         const gboolean ok=gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id);
+         if(ok) remote_host_tabs_sync();
+         remote_host_opening=FALSE;
+         if(!ok)
             audio_status_set("Remote host unavailable; connect and authenticate before opening its routing graph.");
       }
    }
@@ -11195,6 +11203,12 @@ static void remote_host_editor_attach(GtkWidget *destination) {
       gtk_container_remove(GTK_CONTAINER(old),routing_page_widget);
    gtk_container_add(GTK_CONTAINER(destination),routing_page_widget);
    gtk_widget_show(routing_page_widget);
+   if (remote_host_launcher) {
+      GtkWidget *prompt=g_object_get_data(G_OBJECT(remote_host_launcher),
+                                           "rr-remote-prompt");
+      if (GTK_IS_WIDGET(prompt))
+         gtk_widget_show_all(prompt);
+   }
    g_object_unref(routing_page_widget);
 }
 static void remote_host_tabs_attach(GtkWidget *parent) {
