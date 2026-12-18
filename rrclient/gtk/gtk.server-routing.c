@@ -23,6 +23,7 @@
 #include <librustyaxe/event-bus.h>
 #include <librustyscript/signal.gate.h>
 #include "gtk.toolbar-icons.h"
+#include "gtk.graph-toolbar.shared.h"
 #include "gtk.editable-combo.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
  * graph snapshot as the client and the existing admin request transport.
@@ -12311,19 +12312,20 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
 
    /* Match Local: files, splices, AUTO, settings, history, Add, Find,
     * Refresh, view, page selector. Remote adds only the lease icon. */
-   GtkWidget *prefix[]={folder,splices,auto_layout,settings,lock};
-   for(guint i=0;i<G_N_ELEMENTS(prefix);i++)
-      gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),prefix[i],-1);
-   rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
-      GTK_FLOW_BOX(toolbar),G_CALLBACK(remote_host_history_clicked),
-      G_CALLBACK(remote_host_history_clicked),h);
    GtkWidget *history_button=rr_icon_button("timeline");
    gtk_widget_set_tooltip_text(history_button,"Browse remote graph history");
    remote_host_action_connect(history_button,"clicked",h,REMOTE_ACTION_HISTORY_SHOW);
-   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),history_button,-1);
-   GtkWidget *suffix[]={add,find,refresh,view,pages,pages_button};
-   for(guint i=0;i<G_N_ELEMENTS(suffix);i++)
-      gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),suffix[i],-1);
+   rr_gtk_graph_toolbar_items_t items={
+      .files=folder,.splices=splices,.auto_layout=auto_layout,
+      .settings=settings,.lock=lock,.history=history_button,
+      .add=add,.find=find,.refresh=refresh,.view=view,
+      .pages=pages,.page_menu=pages_button,
+      .undo_clicked=G_CALLBACK(remote_host_history_clicked),
+      .redo_clicked=G_CALLBACK(remote_host_history_clicked),
+      .history_data=h
+   };
+   rrui_gtk_patch_history_controls_t history=
+      rr_gtk_graph_toolbar_compose(toolbar,&items);
    gtk_box_pack_start(GTK_BOX(page),toolbar,FALSE,FALSE,0);
 
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
