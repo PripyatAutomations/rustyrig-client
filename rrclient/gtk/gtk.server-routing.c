@@ -1815,6 +1815,59 @@ static gboolean audio_history_ready;
 static GtkWidget *audio_history_undo_button, *audio_history_redo_button;
 static gboolean audio_history_restoring;
 static gboolean audio_history_timer_started;
+static gboolean audio_lock_mine, audio_lock_writable;
+static GtkWidget *audio_lock_label, *audio_lock_button;
+static char audio_lock_holder[512];
+static gboolean audio_lock_heartbeat_started;
+static void audio_lock_refresh_ui(void) {
+   if (GTK_IS_LABEL(audio_lock_label))
+      gtk_label_set_text(GTK_LABEL(audio_lock_label),audio_lock_holder[0]?
+         audio_lock_holder:(audio_lock_mine?"Graph locked by this session":"Graph: read-only"));
+   if (GTK_IS_BUTTON(audio_lock_button))
+      gtk_button_set_label(GTK_BUTTON(audio_lock_button),
+                           audio_lock_mine?"Release lock":"Request edit lock");
+   audio_editable=audio_loaded && audio_lock_writable && audio_lock_mine;
+   audio_add_controls_update();
+   if (GTK_IS_WIDGET(audio_save_button))
+      gtk_widget_set_sensitive(audio_save_button,audio_editable);
+   audio_history_refresh();
+}
+static gboolean audio_lock_heartbeat(gpointer unused) {
+   (void)unused;
+   if (audio_lock_mine && *audio_profile && !g_strcmp0(selected(),audio_profile))
+      routing_admin_command_event(audio_status,audio_profile,
+                                   "audio-routing-lock-renew","",NULL,NULL);
+   return G_SOURCE_CONTINUE;
+}
+static void audio_lock_clicked(GtkButton *button,gpointer unused) {
+   (void)button;(void)unused;
+   if (!*audio_profile) return;
+   if (audio_lock_mine && (audio_dirty || *audio_pending_kind)) {
+      audio_status_set("Apply or discard staged edits before releasing the graph lock.");
+      return;
+   }
+   routing_admin_command_event(audio_status,audio_profile,
+      audio_lock_mine?"audio-routing-lock-release":"audio-routing-lock-acquire",
+      "",NULL,NULL);
+}
+static void audio_lock_result(dict *row,const char *profile) {
+   if (!row || !profile || strcmp(profile,audio_profile) ||
+       g_strcmp0(selected(),audio_profile)) return;
+   audio_lock_mine=dict_get_bool(row,"lock.mine",FALSE);
+   if (audio_lock_mine)
+      g_strlcpy(audio_lock_holder,"Editing lock: this session",sizeof(audio_lock_holder));
+   else if (dict_get_bool(row,"lock.held",FALSE))
+      g_snprintf(audio_lock_holder,sizeof(audio_lock_holder),
+         "Locked by %s · session %s · server %s",
+         dict_get(row,"lock.username","unknown"),
+         dict_get(row,"lock.session_uuid","unknown"),
+         dict_get(row,"lock.server","unknown"));
+   else
+      g_strlcpy(audio_lock_holder,"Graph unlocked (read-only until acquired)",
+                sizeof(audio_lock_holder));
+   audio_lock_refresh_ui();
+}
+
 static GtkWidget *audio_apply_alert, *audio_apply_alert_text;
 static char *audio_apply_alert_snapshot;
 /* Automatic revisioned PUTs exclude device reconfiguration. */
@@ -10077,6 +10130,10 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    audio_devices_refresh_after_pending = FALSE;
    gtk_widget_set_sensitive(audio_save_button, FALSE);
    srvgpio_refresh();
+   /* Opening a Remote editor requests its exclusive write lease.
+    * Viewers remain able to inspect the snapshot when another user holds it. */
+   routing_admin_command_event(audio_status,profile,
+                               "audio-routing-lock-acquire","",NULL,NULL);
    if (routing_admin_command_event(audio_status, profile, "audio-routing-get", "", NULL, NULL)) {
       g_strlcpy(audio_fetch_profile, audio_profile, sizeof(audio_fetch_profile));
       g_strlcpy(audio_fetch_owner, audio_owner, sizeof(audio_fetch_owner));
@@ -10504,7 +10561,9 @@ static gboolean audio_result(dict *row, const char *profile) {
    audio_revision = number;
    audio_wire_armed = FALSE;
    audio_drag_source = audio_drag_target = -1;
-   audio_editable = !g_strcmp0(dict_get(row, "writable", "false"), "true");
+   audio_lock_writable = !g_strcmp0(dict_get(row, "writable", "false"), "true");
+   audio_lock_result(row,profile);
+   audio_editable = audio_lock_writable && audio_lock_mine;
    audio_persistent = !g_strcmp0(dict_get(row, "persistent", "true"), "true");
    audio_loaded = TRUE;
    audio_add_controls_update();
@@ -11394,8 +11453,14 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    }
    if (*audio_profile) {
       server_marks_save();
+      if (audio_lock_mine)
+         routing_admin_command_event(audio_status,audio_profile,
+                                     "audio-routing-lock-release","",NULL,NULL);
    }
    remote_host_park_draft();
+   audio_lock_mine=FALSE;
+   audio_lock_writable=FALSE;
+   audio_lock_holder[0]=0;
    /* Switching servers discards the previous target's debounce state. */
    audio_live_last_edit_us = 0;
    audio_pending_stop(NULL);
@@ -11869,6 +11934,15 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(remote_button,"clicked",
       G_CALLBACK(remote_host_add_clicked),NULL);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),remote_button,-1);
+   audio_lock_button=gtk_button_new_with_label("Request edit lock");
+   gtk_widget_set_tooltip_text(audio_lock_button,
+      "Only one authenticated session may edit this server graph.");
+   g_signal_connect(audio_lock_button,"clicked",G_CALLBACK(audio_lock_clicked),NULL);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),audio_lock_button,-1);
+   if (!audio_lock_heartbeat_started) {
+      audio_lock_heartbeat_started=TRUE;
+      g_timeout_add_seconds(30,audio_lock_heartbeat,NULL);
+   }
    rrui_gtk_patch_history_controls_t history_controls = rrui_gtk_patch_history_controls(
       GTK_FLOW_BOX(toolbar), G_CALLBACK(audio_history_clicked),
       G_CALLBACK(audio_history_clicked), NULL);
@@ -12021,6 +12095,12 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_label_set_ellipsize(GTK_LABEL(audio_status), PANGO_ELLIPSIZE_END);
    gtk_widget_set_hexpand(audio_status, TRUE);
    gtk_box_pack_start(GTK_BOX(footer), audio_status, TRUE, TRUE, 0);
+   audio_lock_label=gtk_label_new("Graph: read-only");
+   gtk_widget_set_tooltip_text(audio_lock_label,
+      "Exclusive server graph lock holder (username, session UUID, hosting server)");
+   gtk_label_set_ellipsize(GTK_LABEL(audio_lock_label),PANGO_ELLIPSIZE_END);
+   gtk_label_set_max_width_chars(GTK_LABEL(audio_lock_label),58);
+   gtk_box_pack_start(GTK_BOX(footer),audio_lock_label,FALSE,FALSE,4);
    gtk_box_pack_start(GTK_BOX(footer), audio_revision_label, FALSE, FALSE, 4);
    rrui_gtk_patch_zoom_bar_t zoom = rrui_gtk_patch_zoom_bar_new(
       audio_zoom,G_CALLBACK(audio_zoom_step),G_CALLBACK(audio_zoom_reset),
@@ -12062,6 +12142,10 @@ GtkWidget *gtk_server_routing_page(void) {
 }
 
 gboolean gtk_server_routing_result(const char *table, const char *action, dict *row, const char *profile) {
+   if (!g_strcmp0(table,"audio-routing-lock")) {
+      if (!g_strcmp0(action,"status")) audio_lock_result(row,profile);
+      return TRUE;
+   }
    if (!g_strcmp0(table, "server-mesh-nodes")) {
       return routing_mesh_nodes_result(action, row, profile);
    }
