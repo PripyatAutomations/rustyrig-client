@@ -888,6 +888,44 @@ void audio_request_oscillator(const rr_audio_osc_request_t *req) {
 static GAsyncQueue *tx_pcm_queue;
 static GSource *tx_drain_source;
 static volatile gint tx_pcm_queued;
+/* 16k TX mixer -> encoder transport is a separately saved PCM cable. */
+static volatile gint tx_transport_connected;
+void audio_request_tx_transport_binding(bool connected) {
+   const bool selected = connected;
+   const rr_event_message_t event = {
+      .name = RRCLIENT_AUDIO_TX_TRANSPORT_BIND,
+      .payload = &selected, .length = sizeof(selected)
+   };
+   event_emit_message(&event);
+}
+static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool))
+      return;
+   const bool enabled = *(const bool *)event->payload;
+   if (!rrclient_database_setting_set("audio.graph.tx.transport.connected",
+                                       enabled ? "true" : "false"))
+      return;
+   /* A removed TX cable drops queued frames rather than replaying them
+    * after a subsequent reconnect, including during an active PTT. */
+   g_atomic_int_set(&tx_transport_connected, enabled);
+   if (tx_engine)
+      rr_audio_engine_reset_all(tx_engine);
+   if (tx_pcm_queue) {
+      tx_mix_packet_t *packet;
+      while ((packet = g_async_queue_try_pop(tx_pcm_queue))) {
+         g_atomic_int_add(&tx_pcm_queued, -1);
+         g_free(packet);
+      }
+   }
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+static void audio_tx_transport_bind_restore(void) {
+   char *saved = rrclient_database_setting_get("audio.graph.tx.transport.connected");
+   g_atomic_int_set(&tx_transport_connected,
+      saved && (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
+   g_free(saved);
+}
 #define TX_MIX_FRAME_COUNT 320
 #define TX_MIX_QUEUE_LIMIT 8
 typedef struct {
@@ -898,7 +936,9 @@ typedef struct {
 static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    (void)unused;
 
-   if (!tx_pcm_queue || frames != TX_MIX_FRAME_COUNT || g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) {
+   if (!tx_pcm_queue || !g_atomic_int_get(&tx_transport_connected) ||
+       frames != TX_MIX_FRAME_COUNT ||
+       g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) {
       return;
    }
    tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
@@ -948,7 +988,9 @@ static gboolean tx_mix_drain(gpointer unused) {
       char vfo[2] = {vfo_state_get_active(), 0};
       const char *selected = rrclient_media_current_codec(true);
 
-      if (tx_codec[0] && selected && !strncmp(selected, tx_codec, 4) && (ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false))) {
+      if (g_atomic_int_get(&tx_transport_connected) && tx_codec[0] && selected &&
+          !strncmp(selected, tx_codec, 4) &&
+          (ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false))) {
          fwdsp_write_samples(tx_codec, true, packet->mono, sizeof(packet->mono));
       }
       g_free(packet);
@@ -7300,7 +7342,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.lq", 16000, 16000);
    rr_audio_graph_set_health(graph, "local.mix.tx.lq", tx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.transport.tx.lq", tx_codec[0] && rrclient_media_current_channel(true) ? RR_AG_HEALTHY : RR_AG_STOPPED);
-   rr_audio_graph_add_link(graph, "local.mix.tx.lq", "local.transport.tx.lq", RR_AG_NORMAL);
+   if (g_atomic_int_get(&tx_transport_connected))
+      rr_audio_graph_add_link(graph, "local.mix.tx.lq",
+                              "local.transport.tx.lq", RR_AG_NORMAL);
+   /* The transport has actual IN/OUT PCM sockets. Its input is safe to
+    * reconnect independently of any microphone or selected rig. */
+   rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
+      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
+   rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
+      RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
    rr_audio_graph_add_node(graph, "local.mix.rx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.resample.rx.hq", RR_AG_PROCESSOR);
    rr_audio_graph_add_node(graph, "local.mix.rx.hq", RR_AG_MIXER);
@@ -9572,9 +9622,12 @@ bool audio_init(void) {
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
    audio_mic_rate_binding_restore();
+   audio_tx_transport_bind_restore();
    audio_iq_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
                                   audio_mic_rate_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_TX_TRANSPORT_BIND,
+                                  audio_tx_transport_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICE_RATE_BIND,
                                   audio_device_rate_bind_core, NULL, "core");
    /* An independent source bank must not depend on speaker playback,
