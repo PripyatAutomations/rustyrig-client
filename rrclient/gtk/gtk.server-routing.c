@@ -81,6 +81,7 @@ static gboolean remote_host_opening;
 static void remote_host_tabs_attach(GtkWidget *parent);
 static void remote_host_editor_attach(GtkWidget *destination);
 static void remote_host_tabs_sync(void);
+static remote_host_tab_t *remote_host_active_session(void);
 static void remote_host_park_draft(void);
 static void remote_host_restore_draft(gint64 revision);
 static void remote_host_save_view(void);
