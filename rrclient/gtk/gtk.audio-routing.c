@@ -5912,11 +5912,18 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean hq_switch_input = info.kind == 'D' &&
                                 !strcmp(other->id, "local.mix.rx.hq") &&
                                 (other->rate_hz == 44100 || other->rate_hz == 48000);
+      /* A passive AF waterfall observes PCM; it does not execute an
+       * in-line rate conversion. Accept any supported native capture
+       * clock (including device-negotiated rates other than 44.1/48 kHz).
+       * The AF viewer's rate-aware core tap handles the source format. */
+      const guint32 source_rate = other->downstream_rate_hz ?
+                                  other->downstream_rate_hz : other->rate_hz;
       gboolean pcm = !utility_boolean && (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
-                     (flexible ? (other->rate_hz == 16000 || other->rate_hz == 44100 || other->rate_hz == 48000)
-                               : hq_switch_input ||
-                                 (inline_pcm && other->rate_hz == info.rate_hz) ||
-                                 (!inline_pcm && other->rate_hz == 16000)) &&
+                     (af_view ? (source_rate >= 8000 && source_rate <= 192000)
+                              : flexible ? (source_rate == 16000 || source_rate == 44100 || source_rate == 48000)
+                              : hq_switch_input ||
+                                (inline_pcm && source_rate == info.rate_hz) ||
+                                (!inline_pcm && source_rate == 16000)) &&
                      (other->channels == 1 || ((flexible || inline_pcm) && other->channels == 2) ||
                       g_str_has_prefix(other->id, "soundboard."));
       unsigned pin = graph_drag_mixer ? (unsigned)graph_drag_channel : 0;
