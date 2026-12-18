@@ -6892,6 +6892,25 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
 }
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
+   rr_audio_page_type_t domain=RR_AUDIO_PAGE_ROUTING;
+   if (audio_document) for (guint i=0;i<audio_document->page_count;i++)
+      if (audio_document->pages[i].id==audio_active_page) {
+         domain=audio_document->pages[i].type;
+         break;
+      }
+   if (domain!=RR_AUDIO_PAGE_ROUTING) {
+      /* A specialized page is not an ordinary PCM patchbay. Its native
+       * blocks must be created in the typed compound workbench, never
+       * offered as executable rig/ALSA/trunk blocks on this canvas. */
+      GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
+      rr_gtk_graph_menu_item(special,"Compound Library / Schematics…",
+         G_CALLBACK(audio_compound_library_action),NULL);
+      GtkWidget *notice=gtk_menu_item_new_with_label(
+         "Edit specialized blocks in the Compound Library");
+      gtk_widget_set_sensitive(notice,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),notice);
+      return menu;
+   }
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
    rr_gtk_graph_menu_item(devices, "Rig", G_CALLBACK(audio_add_rig_menu), NULL);
    rr_gtk_graph_menu_item(devices, "Remote RTL-SDR", G_CALLBACK(audio_add_sdr_menu), NULL);
