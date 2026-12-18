@@ -78,7 +78,6 @@ typedef struct {
     * Restore it only if the server still reports the base revision. */
    char *draft;
    /* Live model ownership moves into this session while its tab is idle. */
-   rr_audio_route_document_t *parked_document;
    gint64 document_revision;
    gint64 draft_revision;
    unsigned draft_page;
@@ -95,6 +94,8 @@ typedef struct {
    gint64 selection_revision;
 } remote_host_tab_t;
 typedef struct graph_editor_history {
+   /* Each editor holds its graph document for its entire tab lifetime. */
+   rr_audio_route_document_t *document;
    rrui_patch_history_t history;
    gboolean ready;
    gint64 revision;
@@ -124,7 +125,6 @@ static void remote_host_tabs_sync(void);
 static remote_host_tab_t *remote_host_active_session(void);
 static void remote_host_park_draft(void);
 static void remote_host_restore_draft(gint64 revision);
-static void remote_host_restore_clean_document(gint64 revision);
 static void remote_host_save_view(void);
 static void remote_host_restore_view(void);
 static void remote_host_park_history(void);
@@ -1669,7 +1669,9 @@ static void audio_devices_dialog_open(GtkButton *button, gpointer unused) {
    audio_device_rows = NULL;
    gtk_widget_destroy(dialog);
 }
-static rr_audio_route_document_t *audio_document;
+/* The active document is resolved through its owning editor. No graph
+ * document pointer is transferred to or from a global swap slot. */
+#define audio_document (graph_editor_active->document)
 static void audio_add_controls_update(void) {
    const gboolean enabled = audio_loaded && audio_editable && audio_document;
    if (audio_add_button)
@@ -10690,7 +10692,6 @@ static gboolean audio_result(dict *row, const char *profile) {
    /* Restore a parked per-host draft only after an authoritative graph
     * fetch, and only against its unchanged optimistic-lock revision. */
    if (!saved_reply) {
-      remote_host_restore_clean_document(number);
       remote_host_restore_draft(number);
       remote_host_restore_selection(number);
    }
@@ -11282,12 +11283,13 @@ static gboolean remote_host_recover_draft(remote_host_tab_t *host) {
    if (answer==GTK_RESPONSE_REJECT) {
       discard=TRUE;
       g_clear_pointer(&host->draft,g_free);
-      g_clear_pointer(&host->display_title,g_free);
-      g_clear_pointer(&host->parked_document,g_free);
-      if (host->history_ready) {
-         rrui_patch_history_clear(&host->history);
-         memset(&host->history,0,sizeof(host->history));
-         host->history_ready=FALSE;
+      /* Discard the conflicting draft timeline, never another host's
+       * active document or valid undo history. */
+      if (host->editor_history && host->editor_history->conflict_ready) {
+         rrui_patch_history_clear(&host->editor_history->conflict_history);
+         memset(&host->editor_history->conflict_history,0,
+                sizeof(host->editor_history->conflict_history));
+         host->editor_history->conflict_ready=FALSE;
       }
       g_clear_pointer(&host->selection,g_free);
       host->selection_bytes=0;
@@ -11348,9 +11350,9 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
-      g_clear_pointer(&host->parked_document,g_free);
       g_clear_pointer(&host->selection,g_free);
       if (host->editor_history) {
+         g_clear_pointer(&host->editor_history->document,g_free);
          if (host->editor_history->ready)
             rrui_patch_history_clear(&host->editor_history->history);
          if (host->editor_history->conflict_ready)
@@ -11454,8 +11456,8 @@ static void remote_host_restore_selection(gint64 revision) {
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !audio_document) return;
-   /* Even a clean document belongs to its host. A fresh GET will validate
-    * its revision before transferring it back into the active controller. */
+   /* The document stays in this editor; the serialized draft is kept
+    * separately for revision conflict recovery, without pointer transfer. */
    if (audio_dirty) {
       char *snapshot=rr_audio_route_document_format(audio_document);
       if (!snapshot) return; /* Never transfer an unexportable dirty model. */
@@ -11465,23 +11467,7 @@ static void remote_host_park_draft(void) {
       host->draft_page=audio_active_page;
       remote_host_tab_dirty_update(host,TRUE);
    }
-   g_clear_pointer(&host->parked_document,g_free);
-   host->parked_document=audio_document;
    host->document_revision=audio_revision;
-   audio_document=NULL;
-}
-static void remote_host_restore_clean_document(gint64 revision) {
-   remote_host_tab_t *host=remote_host_active_session();
-   if (!host || host->draft || !host->parked_document) return;
-   if (host->document_revision==revision) {
-      g_clear_pointer(&audio_document,g_free);
-      audio_document=host->parked_document;
-      host->parked_document=NULL;
-      audio_page_fill(audio_active_page);
-   } else {
-      /* Remote revision advanced: the freshly fetched server model wins. */
-      g_clear_pointer(&host->parked_document,g_free);
-   }
 }
 static void remote_host_restore_draft(gint64 revision) {
    remote_host_tab_t *host=remote_host_active_session();
@@ -11493,21 +11479,17 @@ static void remote_host_restore_draft(gint64 revision) {
                        "Parked draft retained; it was NOT applied over the newer graph.");
       return;
    }
-   rr_audio_route_document_t *restored=host->parked_document;
-   if (!restored) {
-      /* A text fallback is retained for older sessions and explicit
-       * recovery when the parked live object cannot be transferred. */
-      restored=g_new0(rr_audio_route_document_t,1);
-      char error[256]={0};
-      if (!rr_audio_route_document_parse(host->draft,restored,error,sizeof(error))) {
-         audio_status_set(error[0]?error:"Parked graph draft failed validation.");
-         g_free(restored);
-         return;
-      }
+   /* Rebuild from the immutable draft snapshot, not a graph pointer
+    * borrowed from whichever tab happened to be active. */
+   rr_audio_route_document_t *restored=g_new0(rr_audio_route_document_t,1);
+   char error[256]={0};
+   if (!rr_audio_route_document_parse(host->draft,restored,error,sizeof(error))) {
+      audio_status_set(error[0]?error:"Parked graph draft failed validation.");
+      g_free(restored);
+      return;
    }
    g_clear_pointer(&audio_document,g_free);
    audio_document=restored;
-   host->parked_document=NULL;
    audio_dirty=TRUE;
    audio_active_page=host->draft_page ? host->draft_page : 1;
    audio_page_fill(audio_active_page);
@@ -12052,7 +12034,8 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    audio_devices_clear();
    audio_devices_pending = FALSE;
    audio_devices_refresh_after_pending = FALSE;
-   g_clear_pointer(&audio_document, g_free);
+   /* Preserve the destination editor's model until its targeted GET
+    * arrives and validates the remote revision. */
    audio_dirty = FALSE;
    audio_drag_node = audio_drag_source = audio_drag_target = -1;
    if (audio_save_button) {
