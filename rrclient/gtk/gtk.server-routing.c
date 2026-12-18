@@ -2077,6 +2077,74 @@ static void audio_history_show(GtkButton *button, gpointer user) {
       audio_loaded && audio_editable && audio_history_ready && !*audio_pending_kind && audio_drag_node < 0);
    rrui_gtk_history_set_exclude(audio_history_window, audio_history_exclude);
 }
+/* A rejected PUT remains visible when later status updates arrive, even
+ * when the History window is closed. The candidate may contain a batch of
+ * edits, so the final operation is a locator, not a proven root cause. */
+static void audio_apply_alert_clear(void) {
+   g_clear_pointer(&audio_apply_alert_snapshot, g_free);
+   if (GTK_IS_WIDGET(audio_apply_alert))
+      gtk_widget_hide(audio_apply_alert);
+}
+static void audio_apply_alert_rejected(const char *snapshot, const char *reason,
+                                       gboolean local_preflight) {
+   if (!reason || !*reason) reason = "unknown graph validation failure";
+   gint target = audio_history_find(snapshot);
+   GString *edits = g_string_new(NULL);
+   guint count = 0;
+   if (target >= 0) {
+      for (gint i = target; i > 0; --i) {
+         rrui_history_delivery_t delivery =
+            rrui_patch_history_delivery(&audio_history, (guint)i);
+         if (delivery == RRUI_HISTORY_DELIVERY_APPLIED ||
+             delivery == RRUI_HISTORY_DELIVERY_NONE) break;
+         if (count < 3) {
+            const char *op = rrui_patch_history_label(&audio_history, (guint)i);
+            if (edits->len) g_string_prepend(edits, "; ");
+            g_string_prepend(edits, op ? op : "Graph change");
+         }
+         ++count;
+      }
+   }
+   char *message = g_strdup_printf(
+      "%s — submitted graph not activated. %s%s%s%s%s\nReason: %s\n"
+      "The rejection identifies this candidate/batch, not necessarily its last edit. "
+      "Open History to inspect or exclude changes.",
+      local_preflight ? "LOCAL VALIDATION REJECTED" : "SERVER REJECTED APPLY",
+      count == 1 ? "Operation: " : count > 1 ? "Batch ending with: " : "",
+      count ? (rrui_patch_history_label(&audio_history, (guint)target) ?
+               rrui_patch_history_label(&audio_history, (guint)target) : "Graph change") : "",
+      count > 1 ? " (" : "",
+      count > 1 ? "multiple staged edits" : "",
+      count > 1 ? ")" : "",
+      reason);
+   if (GTK_IS_LABEL(audio_apply_alert_text)) {
+      gtk_label_set_text(GTK_LABEL(audio_apply_alert_text), message);
+      gtk_widget_set_tooltip_text(audio_apply_alert, message);
+      gtk_widget_show(audio_apply_alert);
+   }
+   g_free(audio_apply_alert_snapshot);
+   audio_apply_alert_snapshot = g_strdup(snapshot);
+   Log(LOG_WARN, "gtk.srvrouting", "%s; change count=%u; staged operations: %s",
+       message, count, edits->str);
+   g_free(message);
+   g_string_free(edits, TRUE);
+}
+static void audio_apply_alert_response(GtkInfoBar *bar, gint response, gpointer user) {
+   (void)bar; (void)user;
+   if (response == GTK_RESPONSE_APPLY) {
+      audio_history_show(GTK_BUTTON(audio_save_button), NULL);
+      gint index = audio_history_find(audio_apply_alert_snapshot);
+      if (index >= 0 && audio_history_window && audio_history_window->view) {
+         GtkTreePath *path = gtk_tree_path_new_from_indices(index, -1);
+         GtkTreeSelection *selection = gtk_tree_view_get_selection(
+            GTK_TREE_VIEW(audio_history_window->view));
+         gtk_tree_selection_select_path(selection, path);
+         gtk_tree_view_scroll_to_cell(GTK_TREE_VIEW(audio_history_window->view),
+                                       path, NULL, TRUE, .5, 0.);
+         gtk_tree_path_free(path);
+      }
+   } else audio_apply_alert_clear();
+}
 static void audio_history_clicked(GtkButton *button, gpointer user) {
    (void)user;
    const gboolean redo = GTK_WIDGET(button) == audio_history_redo_button;
