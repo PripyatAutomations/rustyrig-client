@@ -13173,7 +13173,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_container_add(GTK_CONTAINER(wire_popover), wire_box);
    gtk_widget_show_all(wire_box);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
-   GtkWidget *colors_button=rr_gtk_routing_colors_button_new();
+   GtkWidget *colors_button=rr_gtk_routing_colors_button_new(TRUE);
    gtk_box_pack_start(GTK_BOX(settings_body),colors_button,FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(settings_popover), settings_body);
    gtk_widget_show_all(settings_body);
