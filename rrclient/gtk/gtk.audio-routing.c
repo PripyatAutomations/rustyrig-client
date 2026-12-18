@@ -69,6 +69,7 @@
 #include "gtk.help.h"
 #include "gtk.editable-combo.h"
 #include "gtk.toolbar-icons.h"
+#include "gtk.graph-toolbar.shared.h"
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
 #endif
@@ -20715,8 +20716,8 @@ void gtk_audio_graph_present(void) {
       routing_marks_ensure();
       /* A separate wrapping row keeps the preset selector usable and prevents a growing toolbar from setting the window's minimum width. */
       GtkWidget *tools = rr_gtk_graph_toolbar_new();
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools),profiles_button,-1);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools),copy_wiring,-1);
+      
+      
       char *annotations_visible = rrclient_database_setting_get("audio.graph.annotation-tools-visible");
       routing_annotation_tools_visible = !annotations_visible || strcmp(annotations_visible, "false");
       g_free(annotations_visible);
@@ -20724,7 +20725,7 @@ void gtk_audio_graph_present(void) {
       GtkWidget *auto_layout = gtk_button_new_with_label("AUTO");
       gtk_widget_set_tooltip_text(auto_layout, "Auto-arrange by wire topology in non-overlapping, wrapped columns; reset saved positions");
       g_signal_connect(auto_layout, "clicked", G_CALLBACK(routing_auto_layout_clicked), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), auto_layout, -1);
+      
       /* Advanced graph appearance controls belong in one compact gear.
        * The popup retains native keyboard/touch controls and the old keys. */
       char *saved_snap = rrclient_database_setting_get(GRAPH_SNAP_KEY);
@@ -20971,18 +20972,7 @@ void gtk_audio_graph_present(void) {
       gtk_container_add(GTK_CONTAINER(settings), settings_box);
       gtk_widget_show_all(settings_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(gear), settings);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), gear, -1);
-      rrui_gtk_patch_history_controls_t history_controls = rrui_gtk_patch_history_controls(
-         GTK_FLOW_BOX(tools), G_CALLBACK(routing_history_clicked),
-         G_CALLBACK(routing_history_clicked), NULL);
-      routing_history_undo_button = history_controls.undo;
-      routing_history_redo_button = history_controls.redo;
-      g_object_add_weak_pointer(G_OBJECT(history_controls.undo), (gpointer *)&routing_history_undo_button);
-      g_object_add_weak_pointer(G_OBJECT(history_controls.redo), (gpointer *)&routing_history_redo_button);
-      gtk_widget_set_tooltip_text(history_controls.undo,
-         "Undo local logic graph or annotation edit (Ctrl+Z); PCM/device changes excluded.");
-      gtk_widget_set_tooltip_text(history_controls.redo,
-         "Redo local logic graph or annotation edit (Ctrl+Shift+Z); PCM/device changes excluded.");
+      
       if (!routing_logic_history_ready) {
          rrui_patch_history_init(&routing_logic_history, 64);
          routing_logic_history_ready = TRUE;
@@ -20991,23 +20981,22 @@ void gtk_audio_graph_present(void) {
          g_free(baseline);
          routing_logic_history_source = g_timeout_add(250, routing_logic_history_tick, NULL);
       }
-      routing_history_refresh();
       GtkWidget *history_button = rr_icon_button("timeline");
       gtk_widget_set_tooltip_text(history_button, "Browse local graph undo and redo history");
       g_signal_connect(history_button, "clicked", G_CALLBACK(routing_history_show), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), history_button, -1);
+      
       GtkWidget *add_button = gtk_button_new_with_label("Add");
       gtk_widget_set_tooltip_text(add_button, "Add controls, effects, modems and gates (same menu as right-click on empty patchbay space)");
       g_signal_connect(add_button, "clicked", G_CALLBACK(routing_toolbar_add_clicked), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), add_button, -1);
+      
       GtkWidget *find_button = gtk_button_new_with_label("Find Block");
       gtk_widget_set_tooltip_text(find_button, "Search all Routing pages; center and select without moving blocks");
       g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), find_button, -1);
+      
       GtkWidget *refresh_button = gtk_button_new_with_label("Refresh");
       gtk_widget_set_tooltip_text(refresh_button, "Reload routing from live core and immediately prune deleted or stale graph blocks");
       g_signal_connect(refresh_button, "clicked", G_CALLBACK(routing_refresh_clicked), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), refresh_button, -1);
+      
       /* One page selector partitions PCM, logic, serial and annotations.
        * Only paired trunks may intentionally link separate pages. */
       routing_logic_pages_combo = gtk_combo_box_text_new();
@@ -21023,7 +21012,7 @@ void gtk_audio_graph_present(void) {
       gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools),view_selector,-1);
+      
       routing_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
       routing_schematic_export_button=gtk_button_new_with_label("Export SVG");
       g_signal_connect(routing_schematic_copy_button,"clicked",
@@ -21054,10 +21043,33 @@ void gtk_audio_graph_present(void) {
          (gpointer *)&routing_schematic_copy_button);
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_export_button),
          (gpointer *)&routing_schematic_export_button);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), routing_logic_pages_combo, -1);
+      
       GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
          G_CALLBACK(routing_logic_page_edit), G_CALLBACK(routing_logic_pages_manage), NULL);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools), pages_button, -1);
+      
+      /* Both editors use precisely this composition, with separate widget
+       * instances and callbacks. Only Remote provides a lock. */
+      rr_gtk_graph_toolbar_items_t items={
+         .files=profiles_button,.splices=copy_wiring,.auto_layout=auto_layout,
+         .settings=gear,.history=history_button,.add=add_button,
+         .find=find_button,.refresh=refresh_button,.view=view_selector,
+         .pages=routing_logic_pages_combo,.page_menu=pages_button,
+         .undo_clicked=G_CALLBACK(routing_history_clicked),
+         .redo_clicked=G_CALLBACK(routing_history_clicked)
+      };
+      rrui_gtk_patch_history_controls_t history_controls=
+         rr_gtk_graph_toolbar_compose(tools,&items);
+      routing_history_undo_button=history_controls.undo;
+      routing_history_redo_button=history_controls.redo;
+      g_object_add_weak_pointer(G_OBJECT(history_controls.undo),
+         (gpointer *)&routing_history_undo_button);
+      g_object_add_weak_pointer(G_OBJECT(history_controls.redo),
+         (gpointer *)&routing_history_redo_button);
+      gtk_widget_set_tooltip_text(history_controls.undo,
+         "Undo local logic graph or annotation edit (Ctrl+Z); PCM/device changes excluded.");
+      gtk_widget_set_tooltip_text(history_controls.redo,
+         "Redo local logic graph or annotation edit (Ctrl+Shift+Z); PCM/device changes excluded.");
+      routing_history_refresh();
       /* The actions stay at the front of the same wrapping toolbar.
        * Annotation buttons follow with icon AND caption; hiding drawing
        * tools never hides Add/Refresh/Settings/Auto. */
