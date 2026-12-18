@@ -78,6 +78,10 @@ typedef struct {
    gboolean history_ready;
    gint64 history_revision;
    gboolean lock_mine;
+   /* Array is allocated after the graph's selection capacity is known. */
+   gpointer selection;
+   gsize selection_bytes;
+   gint64 selection_revision;
 } remote_host_tab_t;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
@@ -10614,7 +10618,10 @@ static gboolean audio_result(dict *row, const char *profile) {
    if (!same_history && !resumed_history) audio_history_reset();
    /* Restore a parked per-host draft only after an authoritative graph
     * fetch, and only against its unchanged optimistic-lock revision. */
-   if (!saved_reply) remote_host_restore_draft(number);
+   if (!saved_reply) {
+      remote_host_restore_draft(number);
+      remote_host_restore_selection(number);
+   }
    if (saved_reply && audio_history_ready && audio_history.states->len) {
       audio_history_acknowledge(audio_pending_draft_snapshot ?
          audio_pending_draft_snapshot : audio_pending_snapshot, FALSE);
@@ -11215,6 +11222,7 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
+      g_clear_pointer(&host->selection,g_free);
       if (host->history_ready) rrui_patch_history_clear(&host->history);
       g_ptr_array_remove_index(remote_host_tabs,i);
       return;
@@ -11298,6 +11306,23 @@ static gboolean remote_host_resume_history(gint64 revision) {
    audio_history_ready=TRUE;
    audio_history_refresh();
    return TRUE;
+}
+static void remote_host_save_selection(void) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host) return;
+   g_free(host->selection);
+   host->selection=g_memdup2(audio_selected_nodes,sizeof(audio_selected_nodes));
+   host->selection_bytes=sizeof(audio_selected_nodes);
+   host->selection_revision=audio_revision;
+}
+static void remote_host_restore_selection(gint64 revision) {
+   remote_host_tab_t *host=remote_host_active_session();
+   memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+   if (host && host->selection && host->selection_bytes==sizeof(audio_selected_nodes) &&
+       host->selection_revision==revision) {
+      memcpy(audio_selected_nodes,host->selection,sizeof(audio_selected_nodes));
+   }
+   if (GTK_IS_WIDGET(audio_canvas)) gtk_widget_queue_draw(audio_canvas);
 }
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
@@ -11590,6 +11615,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    /* Switching away is NOT closing a host editor: its lease stays owned
     * and is renewed by the per-host heartbeat. */
    remote_host_save_view();
+   remote_host_save_selection();
    remote_host_park_draft();
    remote_host_park_history();
    audio_lock_mine=FALSE;
