@@ -106,7 +106,8 @@ typedef struct graph_editor_state {
    char fetch_profile[128], fetch_owner[64];
    GtkWidget *fetch_status;
    /* PUT transaction metadata always belongs to its submitting editor. */
-   char pending_kind[24], pending_profile[128];
+   char pending_kind[24], pending_profile[128], pending_owner[64];
+   gint64 pending_base_revision;
    guint pending_timer;
    char *pending_snapshot, *pending_draft_snapshot;
    gboolean auto_paused_for_rejection;
@@ -428,6 +429,9 @@ static void audio_pending_stop(const char *kind) {
 static void audio_pending_start(const char *kind) {
    audio_pending_stop(NULL);
    g_strlcpy(audio_pending_profile, audio_profile, sizeof(audio_pending_profile));
+   g_strlcpy(graph_editor_active->pending_owner,audio_owner,
+             sizeof(graph_editor_active->pending_owner));
+   graph_editor_active->pending_base_revision=audio_revision;
    g_strlcpy(audio_pending_kind, kind, sizeof(audio_pending_kind));
    /* Live hardware/backend reloads may outlast the network round trip.
     * This only affects feedback; the server remains authoritative. */
@@ -10611,6 +10615,57 @@ static void audio_save(GtkButton *button, gpointer unused) {
    }
    g_free(graph);
 }
+/* An inactive host's acknowledged PUT is never allowed to mutate the
+ * selected editor's document, revision, or history. The incoming revision
+ * must advance the exact transport + signed-owner transaction that sent it.
+ * The full graph/lease reconciliation is done on that host's next GET. */
+static gboolean remote_host_background_put_ack(remote_host_tab_t *host,
+                                                dict *row,const char *profile) {
+   graph_editor_state_t *state=host->editor_state;
+   if (!state || strcmp(state->pending_kind,"routing") ||
+       g_strcmp0(state->pending_profile,profile) ||
+       g_strcmp0(state->pending_owner,host->owner)) return FALSE;
+   const char *revision=dict_get(row,"revision","");
+   char *end=NULL;
+   gint64 number=g_ascii_strtoll(revision,&end,10);
+   if (!*revision || !end || *end || number<=state->pending_base_revision)
+      return TRUE; /* Not a confirmed revision of this transaction. */
+   if (state->pending_timer) {
+      g_source_remove(state->pending_timer);
+      state->pending_timer=0;
+   }
+   /* A successful PUT may have left newer local edits pending. Never drop
+    * the inactive editor's model or dirty flag just to accept a revision. */
+   state->server_revision=number;
+   state->editable=FALSE; /* Lease and device inventory require active GET. */
+   state->loaded=FALSE;
+   if (state->ready && state->pending_draft_snapshot && state->history.states) {
+      for (guint j=0;j<state->history.states->len;j++) {
+         const char *snapshot=rrui_patch_history_at(&state->history,j);
+         if (snapshot && !strcmp(snapshot,state->pending_draft_snapshot)) {
+            rrui_patch_history_set_delivery(&state->history,j,
+                                              RRUI_HISTORY_DELIVERY_APPLIED);
+            if (!dict_get_bool(row,"applied",TRUE))
+               rrui_patch_history_set_warning(&state->history,j,
+                  "Server saved the revision but live activation failed.");
+            break;
+         }
+      }
+   }
+   state->pending_kind[0]=0;
+   g_clear_pointer(&state->pending_snapshot,g_free);
+   g_clear_pointer(&state->pending_draft_snapshot,g_free);
+   if (GTK_IS_LABEL(host->revision_label)) {
+      char *label=g_strdup_printf("Revision: %" G_GINT64_FORMAT,number);
+      gtk_label_set_text(GTK_LABEL(host->revision_label),label);
+      g_free(label);
+   }
+   if (GTK_IS_LABEL(host->status_label))
+      gtk_label_set_text(GTK_LABEL(host->status_label),
+         "Graph PUT acknowledged; select this host to refresh lease and graph.");
+   return TRUE;
+}
+
 /* A background Remote GET must never be handed to the visible editor.
  * Keep the verified graph in its originating host's model, leaving its GTK
  * viewport and any unsaved draft untouched. The next activation still
@@ -10628,9 +10683,10 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
           g_strcmp0(state->fetch_profile,profile) ||
           g_strcmp0(state->fetch_owner,owner)) continue;
       if (state==graph_editor_active) return FALSE;
-      /* A saved PUT acknowledgment must be resolved by the sender's own
-       * transaction handler; never misclassify it as an ordinary GET. */
-      if (dict_get_bool(row,"saved",FALSE)) return TRUE;
+      /* PUT acknowledgments are revisioned transactions, not background
+       * GET snapshots. Keep their handling in the originating editor. */
+      if (dict_get_bool(row,"saved",FALSE))
+         return remote_host_background_put_ack(host,row,profile);
       if (state->dirty || host->draft) {
          /* Keep the local draft; a later activation checks the revision. */
          return TRUE;
