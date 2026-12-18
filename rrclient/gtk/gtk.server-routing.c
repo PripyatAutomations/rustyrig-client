@@ -8196,6 +8196,16 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
    }
    const guint gpio_base=audio_trunk_base()+
       (audio_document ? audio_document->trunk_count*2u : 0u);
+   const guint ic_base=gpio_base+
+      (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+
+      (audio_document ? audio_document->tone_count : 0u);
+   /* Never turn a currently unbound IC pin into a GPIO/physical audio
+    * command. Typed IC wiring becomes executable only after the worker
+    * host owns explicit public endpoints. */
+   if(audio_document && (from>=ic_base || to>=ic_base)) {
+      audio_status_set("IC port wiring is unavailable until its backend host is active.");
+      return FALSE;
+   }
    if (audio_tone_index(to, NULL)) {
       if (rr_audio_route_page_of(audio_document, v->ids[from]) !=
           rr_audio_route_page_of(audio_document, v->ids[to])) {
