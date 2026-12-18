@@ -1461,6 +1461,15 @@ int main(void) {
    assert(gtk_server_routing_result("server-audio-routing", "rejected", rejected, "node-a"));
    assert(audio_dirty && audio_document == draft_before_rejection && audio_revision == revision_before_rejection);
    assert(strstr(gtk_label_get_text(GTK_LABEL(audio_status)), "Invalid graph test refusal"));
+   assert(GTK_IS_INFO_BAR(audio_apply_alert) && gtk_widget_get_visible(audio_apply_alert));
+   assert(strstr(gtk_label_get_text(GTK_LABEL(audio_apply_alert_text)), "SERVER REJECTED APPLY"));
+   assert(strstr(gtk_label_get_text(GTK_LABEL(audio_apply_alert_text)), "Invalid graph test refusal"));
+   assert(strstr(gtk_label_get_text(GTK_LABEL(audio_apply_alert_text)), "not a proven individual cause"));
+   gint rejected_entry = audio_history_find(audio_pending_draft_snapshot);
+   assert(rejected_entry >= 0);
+   assert(rrui_patch_history_rejection(&audio_history, (guint)rejected_entry));
+   assert(!strcmp(rrui_patch_history_rejection(&audio_history, (guint)rejected_entry),
+                  "Invalid graph test refusal"));
    dict_free(rejected);
    /* A non-device edit is sent automatically even while a rig's hardware
     * selection remains unconfirmed. The submitted graph never activates
@@ -1480,6 +1489,11 @@ int main(void) {
    assert(!strcmp(rig->capture_device, "alsa_input.test_rig"));
    g_free(auto_sent);
    audio_pending_stop("routing");
+   /* An ordinary status change cannot dismiss the red rejection notice. */
+   audio_status_set("Another worker reported a status update.");
+   assert(gtk_widget_get_visible(audio_apply_alert));
+   gtk_info_bar_response(GTK_INFO_BAR(audio_apply_alert), GTK_RESPONSE_CLOSE);
+   assert(!gtk_widget_get_visible(audio_apply_alert));
    /* Backend-stage failures have their own typed reply: the "awaiting"
     * message must not remain forever after rrserver rejects the request. */
    dict *backend_failure = dict_new();
