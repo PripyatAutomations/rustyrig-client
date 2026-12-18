@@ -1653,13 +1653,14 @@ static void resource_create(void) {
    }
 
    GtkWidget *types = gtk_menu_button_new();
-   gtk_button_set_label(GTK_BUTTON(types), "Show Resources");
+   gtk_button_set_label(GTK_BUTTON(types), "Explorer Settings");
    gtk_menu_button_set_direction(GTK_MENU_BUTTON(types), GTK_ARROW_DOWN);
    GtkWidget *arrow = rr_icon_new("chevron-down");
    gtk_button_set_image(GTK_BUTTON(types), arrow);
    gtk_button_set_image_position(GTK_BUTTON(types), GTK_POS_RIGHT);
    gtk_button_set_always_show_image(GTK_BUTTON(types), TRUE);
-   gtk_widget_set_tooltip_text(types, "Filter Resource Explorer by object type (select multiple)");
+   gtk_widget_set_tooltip_text(types,
+      "Choose visible resource, catalog, graph, block, pin, wire and statistics categories");
    GtkWidget *type_popover = gtk_popover_new(types);
    GtkWidget *type_grid = gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(type_grid), 3);
