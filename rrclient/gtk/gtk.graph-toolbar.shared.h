@@ -10,7 +10,7 @@
 
 typedef struct {
    GtkWidget *files, *splices, *auto_layout, *settings;
-   GtkWidget *lock; /* NULL for the permanent Local editor. */
+   GtkWidget *apply, *lock; /* NULL for the permanent Local editor. */
    GtkWidget *history, *add, *find, *refresh;
    GtkWidget *view, *pages, *page_menu;
    GCallback undo_clicked, redo_clicked;
@@ -23,15 +23,18 @@ static inline rrui_gtk_patch_history_controls_t rr_gtk_graph_toolbar_compose(
    GtkWidget *toolbar, const rr_gtk_graph_toolbar_items_t *items) {
    GtkFlowBox *flow=GTK_FLOW_BOX(toolbar);
    GtkWidget *before[]={items->files,items->splices,items->auto_layout,
-                        items->settings,items->lock};
+                        items->settings};
    for(guint i=0;i<G_N_ELEMENTS(before);i++)
       if(before[i]) gtk_flow_box_insert(flow,before[i],-1);
 
    rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
       flow,items->undo_clicked,items->redo_clicked,items->history_data);
 
+   /* Keep Apply immediately left of the Remote lock, at the right end.
+    * Local leaves both optional slots empty. */
    GtkWidget *after[]={items->history,items->add,items->find,items->refresh,
-                       items->view,items->pages,items->page_menu};
+                       items->view,items->pages,items->page_menu,
+                       items->apply,items->lock};
    for(guint i=0;i<G_N_ELEMENTS(after);i++)
       if(after[i]) gtk_flow_box_insert(flow,after[i],-1);
    return history;
