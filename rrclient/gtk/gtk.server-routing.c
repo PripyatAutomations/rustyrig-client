@@ -1908,9 +1908,11 @@ static void audio_history_capture(void) {
  * operation. Multiple edits may have been coalesced into one server PUT. */
 static gint audio_history_find(const char *snapshot) {
    if (!audio_history_ready || !snapshot) return -1;
-   for (guint i = 0; i < audio_history.states->len; ++i) {
-      const char *state = rrui_patch_history_at(&audio_history, i);
-      if (state && !strcmp(state, snapshot)) return (gint)i;
+   /* A restored/redo state may equal an earlier snapshot. Prefer the
+    * active branch's newest entry over a historically identical graph. */
+   for (gint i = (gint)audio_history.current; i >= 0; --i) {
+      const char *state = rrui_patch_history_at(&audio_history, (guint)i);
+      if (state && !strcmp(state, snapshot)) return i;
    }
    return -1;
 }
@@ -2106,18 +2108,18 @@ static void audio_apply_alert_rejected(const char *snapshot, const char *reason,
          ++count;
       }
    }
+   char *operations = count ?
+      g_strdup_printf("%u staged operation%s%s: %s%s", count, count == 1 ? "" : "s",
+                      count > 3 ? " (last 3 shown)" : "",
+                      edits->str, count > 3 ? "; …" : "") :
+      g_strdup("Submitted operation could not be identified in local History");
    char *message = g_strdup_printf(
-      "%s — submitted graph not activated. %s%s%s%s%s\nReason: %s\n"
-      "The rejection identifies this candidate/batch, not necessarily its last edit. "
-      "Open History to inspect or exclude changes.",
+      "%s — graph NOT activated.\n%s\nReason: %s\n"
+      "The failure identifies the submitted batch, not a proven individual cause. "
+      "Open History to inspect or exclude edits.",
       local_preflight ? "LOCAL VALIDATION REJECTED" : "SERVER REJECTED APPLY",
-      count == 1 ? "Operation: " : count > 1 ? "Batch ending with: " : "",
-      count ? (rrui_patch_history_label(&audio_history, (guint)target) ?
-               rrui_patch_history_label(&audio_history, (guint)target) : "Graph change") : "",
-      count > 1 ? " (" : "",
-      count > 1 ? "multiple staged edits" : "",
-      count > 1 ? ")" : "",
-      reason);
+      operations, reason);
+   g_free(operations);
    if (GTK_IS_LABEL(audio_apply_alert_text)) {
       gtk_label_set_text(GTK_LABEL(audio_apply_alert_text), message);
       gtk_widget_set_tooltip_text(audio_apply_alert, message);
