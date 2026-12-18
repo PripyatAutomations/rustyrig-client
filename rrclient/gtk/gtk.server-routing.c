@@ -76,6 +76,7 @@ typedef struct {
     * No history records are cloned, shared or leaked between host tabs. */
    rrui_patch_history_t history;
    gboolean history_ready;
+   gboolean lock_mine;
 } remote_host_tab_t;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
@@ -1851,9 +1852,19 @@ static void audio_lock_refresh_ui(void) {
 }
 static gboolean audio_lock_heartbeat(gpointer unused) {
    (void)unused;
-   if (audio_lock_mine && *audio_profile && !g_strcmp0(selected(),audio_profile))
-      routing_admin_command_event(audio_status,audio_profile,
-                                   "audio-routing-lock-renew","",NULL,NULL);
+   /* Keep every OPEN host's lease alive, not just the visible controller.
+    * The backend itself will reject renewal after a disconnect or expiry. */
+   if (remote_host_tabs) {
+      for (guint i=0;i<remote_host_tabs->len;i++) {
+         remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
+         if (!host->lock_mine) continue;
+         routing_admin_command_event_owner(audio_status,host->profile,host->owner,
+             "audio-routing-lock-renew","",NULL,NULL);
+      }
+   } else if (audio_lock_mine && *audio_profile) {
+      routing_admin_command_event_owner(audio_status,audio_profile,audio_owner,
+         "audio-routing-lock-renew","",NULL,NULL);
+   }
    return G_SOURCE_CONTINUE;
 }
 static void audio_lock_clicked(GtkButton *button,gpointer unused) {
@@ -1871,6 +1882,8 @@ static void audio_lock_result(dict *row,const char *profile) {
    if (!row || !profile || strcmp(profile,audio_profile) ||
        g_strcmp0(selected(),audio_profile)) return;
    audio_lock_mine=dict_get_bool(row,"lock.mine",FALSE);
+   remote_host_tab_t *host=remote_host_active_session();
+   if (host) host->lock_mine=audio_lock_mine;
    if (dict_get_bool(row,"lock.held",FALSE))
       g_snprintf(audio_lock_holder,sizeof(audio_lock_holder),
          "%s %s · session %s · server %s",
@@ -11193,6 +11206,11 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
                           "Reopen it and apply or discard the draft before closing.");
          return;
       }
+      if (host->lock_mine) {
+         routing_admin_command_event_owner(audio_status,host->profile,host->owner,
+             "audio-routing-lock-release","",NULL,NULL);
+         host->lock_mine=FALSE;
+      }
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
@@ -11555,12 +11573,9 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
          return;
       }
    }
-   if (*audio_profile) {
-      server_marks_save();
-      if (audio_lock_mine)
-         routing_admin_command_event_owner(audio_status,audio_profile,audio_owner,
-                                     "audio-routing-lock-release","",NULL,NULL);
-   }
+   if (*audio_profile) server_marks_save();
+   /* Switching away is NOT closing a host editor: its lease stays owned
+    * and is renewed by the per-host heartbeat. */
    remote_host_save_view();
    remote_host_park_draft();
    remote_host_park_history();
