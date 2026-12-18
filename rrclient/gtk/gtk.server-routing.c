@@ -9561,6 +9561,20 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
                tone->x = CLAMP(before_x[n] + move_dx, 0., audio_drag_limit_x);
                tone->y = CLAMP(before_y[n] + move_dy, 0., audio_drag_limit_y);
                audio_dirty = TRUE;
+            } else if (audio_document && n >= audio_trunk_base() +
+                          audio_document->trunk_count*2u +
+                          (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u) +
+                          audio_document->tone_count &&
+                          n < audio_trunk_base() + audio_document->trunk_count*2u +
+                          (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u) +
+                          audio_document->tone_count + audio_document->addon_count) {
+               const guint base=audio_trunk_base()+audio_document->trunk_count*2u+
+                  (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+
+                  audio_document->tone_count;
+               rr_audio_route_addon_t *instance=&audio_document->addons[n-base];
+               instance->x=CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x);
+               instance->y=CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y);
+               audio_dirty=TRUE;
             } else if (n >= audio_trunk_base()) {
                guint relative = n - audio_trunk_base();
                guint ti = relative / 2u, side = relative % 2u;
