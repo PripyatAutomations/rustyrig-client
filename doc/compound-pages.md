@@ -130,3 +130,59 @@ path. Compound metadata cannot authorize PTT, TX, devices or workers.
 * **GNU Radio execution**: optional `rrgnuradio` scheduling has not
   been integrated with compound pages. Compound boundaries do not
   imply subprocess boundaries.
+
+## Backend-typed compound pages: Graph, GStreamer, GNU Radio
+
+The long-term editor model is **one compound page format** with a declared
+execution backend, not three separately implemented canvas editors.
+
+* **Graph** (default): ordinary RustyRig PCM/control routing. Nested compounds
+  flatten into backend islands as before.
+* **GStreamer**: typed GStreamer factory elements, property descriptors, named
+  ports, tees and taps. A completed compound becomes *one supervised fwdsp
+  pipeline*, with externally exposed PCM/control pins on its A side.
+* **GNU Radio**: typed GNU Radio blocks and connections compiled into a
+  supervised flowgraph with the same public compound interface rules.
+
+A page's backend is an execution *constraint*, not a visual skin. A compound
+may contain nested pages; connections crossing backend boundaries require an
+explicit adapter/transport block. No implicit PCM format changes, PTT
+authorization, or worker spawning should follow from a drag gesture.
+
+### Compilation and activation lifecycle
+
+1. Snapshot the compound definition and expand nested references into a
+   deterministic, versioned, typed plan. Stable instance IDs become named
+   GStreamer elements so metrics, properties and faults map back to the same
+   patchbay blocks.
+2. Resolve block providers, property values and clock/format contracts.
+   Produce a pipeline recipe with explicit input/output sockets and named
+   monitoring taps. Validate without touching the currently active worker.
+3. Compile a launch description and validate it against the target host's
+   **installed** GStreamer registry (not GTK's local plugin registry when
+   compiling a remote server graph). Reject cycles, missing plugins, invalid
+   pads, missing queue boundaries, incompatible caps or unauthorized sinks.
+4. Start a **candidate** fwdsp worker and wait for its real PLAYING/READY
+   acknowledgment plus agreed PCM caps. Retain the old worker during staging.
+5. Under an atomic graph activation revision, move PCM endpoints to the new
+   worker, invalidate pending old-generation buffers, then retire the former
+   worker. If the candidate fails, keep the original path running and report
+   errors against the exact component/connection.
+6. Persist the compound definition and selected compiled revision together.
+   Preview, undo/redo and authentication must use the existing graph revision
+   machinery rather than a parallel text-pipeline control path.
+
+### Current implementation boundary
+
+The **headless typed linear pipeline compiler** lives in librustyrig's
+`libfwdspmgr/pipeline.recipe.{h,c}` as
+`rr_pipeline_graph_recipe_compile()`. It validates named nodes,
+factory identifiers, typed PCM rates, properties, unique edges, connection
+order and complete topology without needing GTK/GStreamer in the host
+process. It refuses branched graphs, feedback and implicit resampling;
+branch/tee queue placement, real pad descriptors, registry validation,
+worker hot-swap and graph-page UI are **not implemented by this stage**.
+
+The pre-existing Pipelines tab and its model remain available while those
+pieces are integrated. Do not remove it before the compound editor provides
+equivalent import/export and an audited activation route.
