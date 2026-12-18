@@ -8215,6 +8215,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                              g_str_has_suffix(node->id, ".mic.lq")) ||
                             !strcmp(node->id,"local.dsp0.mic.resample.lq") ||
                             !strcmp(node->id,"local.mix.rx.hq") || !strcmp(node->id,"local.mix.rx.lq") ||
+                            !strcmp(node->id,"local.mix.tx.lq") ||
                             !strcmp(node->id,"local.chat.mix") ||
                              !strcmp(node->id,DECODER_RX_ID) ||
                              !strcmp(node->id,UI_SOUNDS_ID) ||
