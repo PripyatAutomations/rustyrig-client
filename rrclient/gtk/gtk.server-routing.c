@@ -96,6 +96,10 @@ typedef struct {
 typedef struct graph_editor_state {
    /* Each editor holds its graph document for its entire tab lifetime. */
    rr_audio_route_document_t *document;
+   unsigned active_page;
+   double zoom;
+   bool dirty;
+   gboolean keyboard_move_mode;
    bool selected_nodes[AUDIO_SELECTION_CAPACITY];
    gint64 selection_revision;
    gint drag_node, drag_source, drag_target;
@@ -119,6 +123,7 @@ typedef struct graph_editor_state {
    gboolean conflict_ready;
 } graph_editor_state_t;
 static graph_editor_state_t graph_editor_fallback = {
+   .active_page=1, .zoom=1.,
    .drag_node=-1, .drag_source=-1, .drag_target=-1
 };
 static graph_editor_state_t *graph_editor_active = &graph_editor_fallback;
@@ -217,7 +222,7 @@ static guint server_schematic_refresh_source;
 static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_button;
 static void audio_add_controls_update(void);
 static GtkWidget *audio_pages_combo;
-static unsigned audio_active_page = 1;
+#define audio_active_page (graph_editor_active->active_page)
 static char audio_place_rig_uuid[64];
 static gboolean audio_add_at_cursor;
 static double audio_add_x, audio_add_y;
@@ -240,7 +245,7 @@ static gboolean server_show_implicit_processing = TRUE;
 /* Keep unsaved local graph edits when a new SDR is added/removed remotely. */
 static gboolean audio_sdr_refresh_preserve_draft;
 static void audio_sdr_refresh_graph(void);
-static double audio_zoom = 1.;
+#define audio_zoom (graph_editor_active->zoom)
 static RRMarks *server_marks;
 static GtkWidget *server_annotation_tools;
 static gboolean server_annotations_visible = TRUE;
@@ -889,7 +894,7 @@ static void audio_modems_clear(void) {
 }
 /* Selected graph nodes are editor-owned and never transmitted as a mutation. */
 #define audio_selected_nodes (graph_editor_active->selected_nodes)
-static gboolean audio_keyboard_move_mode;
+#define audio_keyboard_move_mode (graph_editor_active->keyboard_move_mode)
 static GHashTable *server_wire_highlights;
 static void server_auto_highlight_changed(GtkToggleButton *, gpointer);
 static GtkWidget *server_auto_highlight_check;
@@ -1817,7 +1822,7 @@ static rr_audio_route_document_t *audio_automatic_document(void) {
 #define audio_drag_offset_y (graph_editor_active->drag_offset_y)
 static rr_audio_route_document_t *audio_place_backup;
 static gboolean audio_place_was_dirty;
-static bool audio_dirty;
+#define audio_dirty (graph_editor_active->dirty)
 static rr_gtk_block_placement_t audio_place;
 #define audio_place_active (rr_gtk_block_placement_active(&audio_place))
 static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
@@ -11550,6 +11555,8 @@ static void remote_host_tabs_sync(void) {
    if (!remote_host_opening) return;
    remote_host_tab_t *host=g_new0(remote_host_tab_t,1);
    host->editor_state=g_new0(graph_editor_state_t,1);
+   host->editor_state->active_page=1;
+   host->editor_state->zoom=1.;
    host->editor_state->drag_node=-1;
    host->editor_state->drag_source=-1;
    host->editor_state->drag_target=-1;
