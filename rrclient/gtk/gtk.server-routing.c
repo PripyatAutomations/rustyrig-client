@@ -5478,9 +5478,30 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
       memcpy(audio_document, staged, sizeof(*staged));
       audio_dirty = TRUE;
       memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
-      /* A whole selected-group move is one atomic undo entry, even if the
-       * user switches pages before the periodic capture timer fires. */
-      audio_history_capture();
+      /* A whole selected-group move is one atomic undo entry with its
+       * destination and actual moved block IDs for fault isolation. */
+      const char *page_title = NULL;
+      for (unsigned p = 0; p < audio_document->page_count; ++p)
+         if (audio_document->pages[p].id == page) {
+            page_title = audio_document->pages[p].title;
+            break;
+         }
+      GString *operation = g_string_new(NULL);
+      g_string_append_printf(operation, "Send to Page %u (%s): ", page,
+                             page_title ? page_title : "unnamed");
+      guint moved_count = 0;
+      for (guint i = 0; i < view.count; ++i) {
+         if (!moving[i] || !view.ids[i]) continue;
+         if (moved_count < 4) {
+            if (moved_count) g_string_append(operation, ", ");
+            g_string_append(operation, view.ids[i]);
+         }
+         moved_count++;
+      }
+      if (moved_count > 4)
+         g_string_append_printf(operation, " (+%u more)", moved_count - 4);
+      audio_history_capture_named(operation->str);
+      g_string_free(operation, TRUE);
       audio_size_canvas();
       if (audio_status) {
          audio_status_set( "Connected selection moved together. Applying automatically.");
