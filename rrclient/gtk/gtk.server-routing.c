@@ -11071,8 +11071,28 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       if (g_ptr_array_index(remote_host_tabs,i)!=host) continue;
       if (gtk_notebook_get_nth_page(remote_host_notebook,
             gtk_notebook_get_current_page(remote_host_notebook))==host->page) {
-         audio_status_set("Select another Remote tab before closing this active editor.");
-         return;
+         /* Do not let the single global controller discard a dirty draft.
+          * Once per-host sessions exist, the target can instead be parked. */
+         if (audio_dirty) {
+            audio_status_set("Apply or discard staged changes before closing this Remote tab.");
+            return;
+         }
+         GtkWidget *next=NULL;
+         for (guint j=0;j<remote_host_tabs->len;j++) {
+            remote_host_tab_t *candidate=g_ptr_array_index(remote_host_tabs,j);
+            if (candidate!=host) { next=candidate->page; break; }
+         }
+         if (!next) {
+            audio_status_set("Open another Remote tab before closing the last active editor.");
+            return;
+         }
+         gint next_page=gtk_notebook_page_num(remote_host_notebook,next);
+         if (next_page<0) return;
+         gtk_notebook_set_current_page(remote_host_notebook,next_page);
+         /* A rejected host change must leave both tabs and edits intact. */
+         if (gtk_notebook_get_nth_page(remote_host_notebook,
+               gtk_notebook_get_current_page(remote_host_notebook))!=next)
+            return;
       }
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
