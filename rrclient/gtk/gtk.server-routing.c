@@ -2114,12 +2114,20 @@ static void audio_apply_alert_rejected(const char *snapshot, const char *reason,
                       count > 3 ? " (last 3 shown)" : "",
                       edits->str, count > 3 ? "; …" : "") :
       g_strdup("Submitted operation could not be identified in local History");
+   /* The source draft can include a device change that was deliberately
+    * removed from the automatic PUT. Never suggest that change caused a
+    * rejection of a graph which did not even contain it. */
+   const gboolean devices_omitted = local_preflight ?
+      audio_live_apply_dispatch && audio_devices_changed() :
+      audio_pending_snapshot && audio_pending_draft_snapshot &&
+         strcmp(audio_pending_snapshot, audio_pending_draft_snapshot);
    char *message = g_strdup_printf(
-      "%s — graph NOT activated.\n%s\nReason: %s\n"
+      "%s — graph NOT activated.\n%s\nReason: %s\n%s"
       "The failure identifies the submitted batch, not a proven individual cause. "
       "Open History to inspect or exclude edits.",
       local_preflight ? "LOCAL VALIDATION REJECTED" : "SERVER REJECTED APPLY",
-      operations, reason);
+      operations, reason,
+      devices_omitted ? "Device configuration in the draft was NOT included in this submission.\n" : "");
    g_free(operations);
    if (GTK_IS_LABEL(audio_apply_alert_text)) {
       gtk_label_set_text(GTK_LABEL(audio_apply_alert_text), message);
