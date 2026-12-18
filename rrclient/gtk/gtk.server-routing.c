@@ -10150,6 +10150,8 @@ static gboolean audio_result(dict *row, const char *profile) {
    audio_applied_devices = g_new(rr_audio_route_document_t, 1);
    *audio_applied_devices = *document;
    const gboolean saved_reply = !g_strcmp0(dict_get(row, "saved", "false"), "true");
+   const gboolean applied_reply = !g_strcmp0(dict_get(row, "applied", "true"), "true");
+   const char *apply_warning = dict_get(row, "warning", "");
    if (saved_reply && audio_pending_snapshot && audio_dirty && audio_document) {
       char *current = rr_audio_route_document_format(audio_document);
       const gboolean newer = current && strcmp(current, audio_pending_snapshot);
@@ -10159,8 +10161,12 @@ static gboolean audio_result(dict *row, const char *profile) {
           * edits remain staged. Clear only that candidate's old error. */
          for (guint i = 0; audio_history_ready && i < audio_history.states->len; ++i) {
             const char *state = rrui_patch_history_at(&audio_history, i);
-            if (state && !strcmp(state, audio_pending_snapshot))
+            if (state && !strcmp(state, audio_pending_snapshot)) {
                rrui_patch_history_set_rejection(&audio_history, i, NULL);
+               rrui_patch_history_set_warning(&audio_history, i,
+                  *apply_warning ? apply_warning :
+                  !applied_reply ? "Saved on server but live graph activation failed" : NULL);
+            }
          }
          audio_history_refresh();
          g_free(document);
@@ -10200,8 +10206,15 @@ static gboolean audio_result(dict *row, const char *profile) {
       !strcmp(g_ptr_array_index(audio_history.states, audio_history.current), current_history_text);
    g_free(current_history_text);
    if (!same_history) audio_history_reset();
-   else if (saved_reply)
+   if (saved_reply && audio_history_ready && audio_history.states->len) {
+      /* A saved-but-not-activated graph is a WARNING rather than a
+       * successful live activation. Keep the diagnostic for later review. */
       rrui_patch_history_set_rejection(&audio_history, audio_history.current, NULL);
+      rrui_patch_history_set_warning(&audio_history, audio_history.current,
+         *apply_warning ? apply_warning :
+         !applied_reply ? "Server persisted the revision but did not activate the PCM graph" : NULL);
+      audio_history_refresh();
+   }
    if (!audio_history_timer_started) {
       audio_history_timer_started = TRUE;
       g_timeout_add(250, audio_history_tick, NULL);
