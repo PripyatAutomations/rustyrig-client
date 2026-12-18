@@ -930,18 +930,18 @@ static void picker_new_server(GtkButton *button, gpointer data) {
    gtk_show_server_editor(NULL);
 }
 
-static void picker_member_toggle(GtkCellRendererToggle *cell, gchar *path, gpointer filter) {
+static void picker_member_toggle(GtkCellRendererToggle *cell, gchar *path, gpointer data) {
    (void)cell;
-   GtkTreeIter visible, source;
+   GtkListStore *store=GTK_LIST_STORE(data);
+   GtkTreeIter iter;
+   if (!gtk_tree_model_get_iter_from_string(GTK_TREE_MODEL(store), &iter, path)) return;
+   gboolean checked=FALSE;
+   gtk_tree_model_get(GTK_TREE_MODEL(store), &iter, 0, &checked, -1);
+   gtk_list_store_set(store, &iter, 0, !checked, -1);
+}
 
-   if (!gtk_tree_model_get_iter_from_string(GTK_TREE_MODEL(filter), &visible, path)) {
-      return;
-   }
-   gtk_tree_model_filter_convert_iter_to_child_iter(GTK_TREE_MODEL_FILTER(filter), &source, &visible);
-   GtkTreeModel *model = gtk_tree_model_filter_get_model(GTK_TREE_MODEL_FILTER(filter));
-   gboolean checked = FALSE;
-   gtk_tree_model_get(model, &source, 0, &checked, -1);
-   gtk_list_store_set(GTK_LIST_STORE(model), &source, 0, !checked, -1);
+static void picker_member_name_visibility(GtkComboBox *combo, gpointer data) {
+   gtk_widget_set_visible(GTK_WIDGET(data), gtk_combo_box_get_active(combo) == 0);
 }
 
 static void picker_member_choose_network(GtkComboBox *combo, gpointer data) {
@@ -1066,6 +1066,7 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
    gtk_tree_view_append_column(GTK_TREE_VIEW(list), column);
    g_signal_connect(check, "toggled", G_CALLBACK(picker_member_toggle), store);
    g_signal_connect(name_combo, "changed", G_CALLBACK(picker_member_choose_network), store);
+   g_signal_connect(name_combo, "changed", G_CALLBACK(picker_member_name_visibility), new_name);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_widget_set_size_request(scroll, -1, 260);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
@@ -1112,6 +1113,7 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
 
       if (ok) {
          gtk_widget_destroy(dialog);
+         picker_child_dialogs--;
          g_object_unref(store);
          g_free(existing);
          gtk_server_editor_refresh_networks();
