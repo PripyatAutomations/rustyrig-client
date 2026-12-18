@@ -8,6 +8,9 @@ rustyrig-fw (1.0.8) testing; urgency=medium
     their owning graph editor; cancel the outgoing gesture before host
     switches without clearing the destination tab's dirty/page state.
 
+  * Scope Remote graph load/editability/persistence flags and server revision
+    to each editor instead of the last selected server's globals.
+
   * Ignore GTK canvas input, redraw and viewport-resize callbacks originating
     from inactive Remote graph tabs until per-host controllers are extracted.
 
