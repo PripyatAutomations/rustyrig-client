@@ -4706,6 +4706,8 @@ static gboolean fmdx_rds_ensure(unsigned index) {
    p->station = gtk_label_new("—");
    gtk_label_set_xalign(GTK_LABEL(p->station), 0.0f);
    gtk_label_set_ellipsize(GTK_LABEL(p->station), PANGO_ELLIPSIZE_END);
+   gtk_label_set_width_chars(GTK_LABEL(p->station), 1);
+   gtk_label_set_max_width_chars(GTK_LABEL(p->station), 24);
    gtk_widget_set_hexpand(p->station, TRUE);
    PangoAttrList *attrs = pango_attr_list_new();
    pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
@@ -4722,6 +4724,8 @@ static gboolean fmdx_rds_ensure(unsigned index) {
    gtk_label_set_yalign(GTK_LABEL(p->text), 0.0f);
    gtk_label_set_line_wrap(GTK_LABEL(p->text), TRUE);
    gtk_label_set_line_wrap_mode(GTK_LABEL(p->text), PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_width_chars(GTK_LABEL(p->text), 1);
+   gtk_label_set_max_width_chars(GTK_LABEL(p->text), 40);
    gtk_label_set_selectable(GTK_LABEL(p->text), TRUE);
    gtk_widget_set_hexpand(p->text, TRUE);
    gtk_widget_set_vexpand(p->text, TRUE);
