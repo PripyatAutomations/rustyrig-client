@@ -114,6 +114,13 @@ typedef struct graph_editor_state {
    rrui_patch_drag_t patch_drag;
    rrui_patch_group_t *group_controller;
    gboolean rig_title_selection;
+   /* Placement is a canvas gesture, not transport-global state. */
+   rr_gtk_block_placement_t placement;
+   rr_audio_route_document_t *place_backup;
+   gboolean place_was_dirty;
+   char place_rig_uuid[64];
+   gboolean add_at_cursor;
+   double add_x, add_y;
    rrui_patch_history_t history;
    gboolean ready;
    gint64 revision;
@@ -223,9 +230,10 @@ static GtkWidget *audio_add_button, *audio_add_page_button, *audio_edit_page_but
 static void audio_add_controls_update(void);
 static GtkWidget *audio_pages_combo;
 #define audio_active_page (graph_editor_active->active_page)
-static char audio_place_rig_uuid[64];
-static gboolean audio_add_at_cursor;
-static double audio_add_x, audio_add_y;
+#define audio_place_rig_uuid (graph_editor_active->place_rig_uuid)
+#define audio_add_at_cursor (graph_editor_active->add_at_cursor)
+#define audio_add_x (graph_editor_active->add_x)
+#define audio_add_y (graph_editor_active->add_y)
 static gboolean audio_page_refilling;
 static void audio_size_canvas(void);
 static void server_schematic_refresh_schedule(void);
@@ -1820,10 +1828,10 @@ static rr_audio_route_document_t *audio_automatic_document(void) {
 #define audio_wire_armed (graph_editor_active->wire_armed)
 #define audio_drag_offset_x (graph_editor_active->drag_offset_x)
 #define audio_drag_offset_y (graph_editor_active->drag_offset_y)
-static rr_audio_route_document_t *audio_place_backup;
-static gboolean audio_place_was_dirty;
+#define audio_place_backup (graph_editor_active->place_backup)
+#define audio_place_was_dirty (graph_editor_active->place_was_dirty)
 #define audio_dirty (graph_editor_active->dirty)
-static rr_gtk_block_placement_t audio_place;
+#define audio_place (graph_editor_active->placement)
 #define audio_place_active (rr_gtk_block_placement_active(&audio_place))
 static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
    (void)unused;
@@ -11378,6 +11386,7 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
       if (host->editor_state) {
+         g_clear_pointer(&host->editor_state->place_backup,g_free);
          g_clear_pointer(&host->editor_state->marquee_marks_base,g_hash_table_unref);
          g_clear_pointer(&host->editor_state->group_controller,rrui_patch_group_free);
          g_clear_pointer(&host->editor_state->document,g_free);
@@ -12018,9 +12027,13 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
     * and is renewed by the per-host heartbeat. */
    if (GTK_IS_WIDGET(remote_draft_recovery_button))
       gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
+   /* Placement belongs to the outgoing canvas. Cancel it while its state
+    * is still active, before binding any destination editor. */
+   if (audio_place_active)
+      rr_gtk_block_placement_end(&audio_place,TRUE);
    remote_host_save_view();
    remote_host_save_selection();
-   /* Capture final undo snapshot before transferring the mutable document. */
+   /* Capture the outgoing editor's final undo snapshot. */
    remote_host_park_history();
    remote_host_park_draft();
    /* Rebind the visible GTK pointers AFTER parking the old host, but
@@ -12062,10 +12075,9 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    audio_devices_clear();
    audio_devices_pending = FALSE;
    audio_devices_refresh_after_pending = FALSE;
-   /* Preserve the destination editor's model until its targeted GET
-    * arrives and validates the remote revision. */
-   audio_dirty = FALSE;
-   audio_drag_node = audio_drag_source = audio_drag_target = -1;
+   /* Never reset the destination editor's per-tab dirty/page/gesture
+    * state here. Its own GET validates the server revision, and a parked
+    * draft is retained if that revision changed. */
    if (audio_save_button) {
       gtk_widget_set_sensitive(audio_save_button, FALSE);
    }
@@ -12080,7 +12092,6 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (revision_label) {
       gtk_label_set_text(GTK_LABEL(revision_label), "Revision: —");
    }
-   audio_active_page = 1;
    if (GTK_IS_COMBO_BOX_TEXT(audio_pages_combo)) {
       audio_page_refilling = TRUE;
       gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(audio_pages_combo));
