@@ -11129,12 +11129,8 @@ static remote_host_tab_t *remote_host_active_session(void) {
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !audio_dirty || !audio_document) return;
-   /* Serialize before clearing the shared controller. A partially
-    * completed placement is not a stable document snapshot. */
-   if (audio_drag_node>=0 || audio_place_active) {
-      audio_status_set("Finish the current graph gesture before changing Remote tabs.");
-      return;
-   }
+   /* Snapshot before the single live controller is reset. In-progress
+    * pointer gestures are canceled by the normal host-switch teardown. */
    char *snapshot=rr_audio_route_document_format(audio_document);
    if (!snapshot) return;
    g_free(host->draft);
