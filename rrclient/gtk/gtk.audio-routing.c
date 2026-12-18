@@ -13758,13 +13758,7 @@ static gboolean routing_effect_press(double x, double y, gboolean dbl) {
       }
 
       if (dbl) {
-#ifdef RR_HAVE_GSTREAMER
-
-         if (pipeline_editor_widget) {
-            rr_pipeline_editor_select(pipeline_editor_widget, !strcmp(b->worker, "local.dsp0.speaker.hq") ? "local.dsp0.speaker.hq" : "local.dsp0.mic.lq");
-         }
-#endif
-
+         /* Pipeline tabs were removed; the graph editor owns this view. */
          if (audio_tabs) {
             gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
          }
