@@ -10636,7 +10636,7 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
       char *end=NULL;
       gint64 number=g_ascii_strtoll(rev,&end,10);
       if (!*rev || !end || *end || number<0 ||
-          (state->loaded && number<state->server_revision)) return TRUE;
+          (state->document && number<state->server_revision)) return TRUE;
       rr_audio_route_document_t *model=g_new0(rr_audio_route_document_t,1);
       char error[256]={0};
       if (!rr_audio_route_document_parse(dict_get(row,"data",""),model,
@@ -10649,8 +10649,10 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
       g_clear_pointer(&state->document,g_free);
       state->document=model;
       state->server_revision=number;
-      state->loaded=TRUE;
-      state->editable=FALSE; /* Never grant editing without active lease. */
+      /* A cached model is not a fully activated editor: its rig inventory,
+       * permissions and lease must still be refreshed when selected. */
+      state->loaded=FALSE;
+      state->editable=FALSE;
       state->persistent=dict_get_bool(row,"persistent",TRUE);
       if (state->fetch_timer) {
          g_source_remove(state->fetch_timer);
