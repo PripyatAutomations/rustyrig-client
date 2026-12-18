@@ -99,6 +99,7 @@ void rr_floating_panel_set_visible_in_view(const char *id, gboolean visible);
 /* Transient, GTK-thread-only visibility masks. These never persist panel state, change minimization, or restore panels which were already hidden. */
 #define RR_FLOATING_HIDE_MANUAL (1u << 0)
 #define RR_FLOATING_HIDE_TAB (1u << 1)
+#define RR_FLOATING_HIDE_MODAL (1u << 2)
 /* Wrap the central content in four independently splittable edge docks. */
 GtkWidget *rr_floating_panel_chat_workspace(GtkWidget *chat, GtkWidget *page);
 GtkWidget *rr_floating_panel_main_workspace(GtkWidget *content, GtkWidget *notebook);
