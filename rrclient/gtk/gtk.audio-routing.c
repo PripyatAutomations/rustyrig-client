@@ -6921,11 +6921,18 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                .y = routing_node_y(n),
                                /* The stable routing path is the bold headline. Receiver/device description occupies the regular-weight line beneath it. */
                                .label_tape = block_user_labels[i][0] ? block_user_labels[i] : NULL,
+                               /* rig.sink is an internal active-TX alias, not a
+                                * user-facing rig identity. Use the actual
+                                * attached stream's room (published by core),
+                                * never a locally inferred rig slot number. */
                                .title = local_dsp_titles[i][0] ? local_dsp_titles[i]
+                                        : !strcmp(n->id, "rig.sink") && n->rig[0] ? n->rig
                                         : g_str_has_prefix(n->id, "proc.utility.") && n->rig[0] ? n->rig : n->id,
                                .hidden = !routing_pcm_node_visible(n),
                                .ports_only = routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"),
-                               .subtitle = g_str_has_prefix(n->id, "proc.utility.")    ? n->id
+                               .subtitle = !strcmp(n->id, "rig.sink") && n->rig[0]
+                                              ? "Active TX audio / PTT"
+                                           : g_str_has_prefix(n->id, "proc.utility.")    ? n->id
                                            : lv2_subtitles[i][0]                       ? lv2_subtitles[i]
                                            : n->rig[0]                                 ? n->rig
                                            : g_str_has_prefix(n->id, "modem")          ? ""
