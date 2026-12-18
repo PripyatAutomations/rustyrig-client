@@ -63,7 +63,8 @@ static gboolean server_selector_manual, server_selector_refreshing;
  * and pending requests have been moved into per-host session objects. */
 typedef struct {
    char profile[128], owner[64], selector_id[256];
-   GtkWidget *page, *tab_widget;
+   GtkWidget *page, *tab_widget, *tab_label;
+   char *display_title;
    /* A parked draft is deliberately not a second live graph controller.
     * Restore it only if the server still reports the base revision. */
    char *draft;
@@ -102,6 +103,7 @@ static void remote_host_restore_view(void);
 static void remote_host_park_history(void);
 static gboolean remote_host_resume_history(gint64 revision);
 static void remote_host_lock_tab_update(remote_host_tab_t *host, dict *row);
+static void remote_host_tab_dirty_update(remote_host_tab_t *host, gboolean dirty);
 static gboolean remote_host_recover_draft(remote_host_tab_t *host);
 static void remote_host_recovery_clicked(GtkButton *button, gpointer unused);
 static const char *routing_mesh_owner(void);
@@ -1861,6 +1863,14 @@ static void audio_lock_refresh_ui(void) {
       gtk_widget_set_sensitive(audio_save_button,audio_editable);
    audio_history_refresh();
 }
+static void remote_host_tab_dirty_update(remote_host_tab_t *host,gboolean dirty) {
+   if (!host || !GTK_IS_LABEL(host->tab_label) || !host->display_title) return;
+   gchar *label=dirty?g_strdup_printf("● %s",host->display_title):
+                      g_strdup(host->display_title);
+   if (g_strcmp0(gtk_label_get_text(GTK_LABEL(host->tab_label)),label))
+      gtk_label_set_text(GTK_LABEL(host->tab_label),label);
+   g_free(label);
+}
 static void remote_host_lock_tab_update(remote_host_tab_t *host, dict *row) {
    if (!host || !GTK_IS_WIDGET(host->tab_widget) || !row) return;
    const gboolean held=dict_get_bool(row,"lock.held",FALSE);
@@ -2106,6 +2116,8 @@ static void audio_history_warn_submitted(const char *snapshot, const char *messa
 }
 static gboolean audio_history_tick(gpointer ignored) {
    (void)ignored;
+   remote_host_tab_t *host=remote_host_active_session();
+   if (host) remote_host_tab_dirty_update(host,audio_dirty || host->draft!=NULL);
    audio_history_capture();
    audio_history_refresh();
    if (audio_dirty && audio_loaded && audio_editable &&
@@ -11232,6 +11244,7 @@ static gboolean remote_host_recover_draft(remote_host_tab_t *host) {
    if (answer==GTK_RESPONSE_REJECT) {
       discard=TRUE;
       g_clear_pointer(&host->draft,g_free);
+      g_clear_pointer(&host->display_title,g_free);
       g_clear_pointer(&host->parked_document,g_free);
       if (host->history_ready) {
          rrui_patch_history_clear(&host->history);
@@ -11242,6 +11255,7 @@ static gboolean remote_host_recover_draft(remote_host_tab_t *host) {
       host->selection_bytes=0;
       if (GTK_IS_WIDGET(remote_draft_recovery_button))
          gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
+      remote_host_tab_dirty_update(host,FALSE);
       audio_status_set("Parked draft discarded; live server graph unchanged.");
    }
    gtk_widget_destroy(dialog);
@@ -11413,6 +11427,7 @@ static void remote_host_park_draft(void) {
    audio_document=NULL;
    host->draft_revision=audio_revision;
    host->draft_page=audio_active_page;
+   remote_host_tab_dirty_update(host,TRUE);
 }
 static void remote_host_restore_draft(gint64 revision) {
    remote_host_tab_t *host=remote_host_active_session();
@@ -11449,6 +11464,7 @@ static void remote_host_restore_draft(gint64 revision) {
    if (GTK_IS_WIDGET(remote_draft_recovery_button))
       gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
    g_clear_pointer(&host->draft,g_free);
+   remote_host_tab_dirty_update(host,TRUE);
 }
 
 /* Host-page tabs are navigation handles for the authoritative server
@@ -11490,7 +11506,9 @@ static void remote_host_tabs_sync(void) {
        g_strdup(node && *node?node:profile);
    GtkWidget *tab=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
    host->tab_widget=tab;
+   host->display_title=g_strdup(title);
    GtkWidget *label=gtk_label_new(title);
+   host->tab_label=label;
    GtkWidget *close=gtk_button_new_from_icon_name("window-close",GTK_ICON_SIZE_MENU);
    gtk_button_set_relief(GTK_BUTTON(close),GTK_RELIEF_NONE);
    gtk_widget_set_focus_on_click(close,FALSE);
