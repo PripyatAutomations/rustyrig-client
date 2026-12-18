@@ -6946,6 +6946,8 @@ static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
                             G_CALLBACK(audio_canvas_menu_page), NULL);
+   /* Server configuration is a context action, not another toolbar item. */
+   rr_gtk_graph_menu_item(menu,"Setup Wizard…",G_CALLBACK(audio_setup_wizard),NULL);
    rr_gtk_routing_focus_append_menu(menu,routing_page_widget);
 }
 static void audio_add_canvas_menu(GdkEventButton *event) {
@@ -12122,6 +12124,9 @@ typedef enum {
    REMOTE_ACTION_APPLY,
    REMOTE_ACTION_LOCK,
    REMOTE_ACTION_RECOVER,
+   REMOTE_ACTION_SDR_SCAN,
+   REMOTE_ACTION_SDR_STATUS,
+   REMOTE_ACTION_VIEW_CHANGE,
    REMOTE_ACTION_PAGE_CHANGE,
    REMOTE_ACTION_HISTORY_SHOW
 } remote_action_t;
@@ -12152,6 +12157,9 @@ static void remote_host_action(GtkWidget *widget, gpointer data) {
    case REMOTE_ACTION_APPLY: audio_save(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_LOCK: audio_lock_clicked(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_RECOVER: remote_host_recovery_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_SDR_SCAN: audio_sdr_rescan(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_SDR_STATUS: audio_sdr_status_request(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_VIEW_CHANGE: server_view_changed(GTK_COMBO_BOX(widget),NULL); break;
    case REMOTE_ACTION_PAGE_CHANGE: audio_page_changed(GTK_COMBO_BOX(widget),NULL); break;
    case REMOTE_ACTION_HISTORY_SHOW: audio_history_show(GTK_BUTTON(widget),NULL); break;
    }
@@ -12207,52 +12215,109 @@ static void remote_host_zoom_changed(GtkRange *range,gpointer user) {
 
 static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *page=h->page;
+   /* Local and every Remote host own separate GTK widgets, with the same
+    * compact wrapping toolbar, size rules and control order. */
+   gtk_style_context_add_class(gtk_widget_get_style_context(page),"rr-routing-page");
    GtkWidget *toolbar=rr_gtk_graph_toolbar_new();
-   GtkWidget *refresh=gtk_button_new_with_label("Refresh");
-   GtkWidget *auto_layout=gtk_button_new_with_label("AUTO");
-   GtkWidget *find=gtk_button_new_with_label("Find Block");
-   GtkWidget *splices=gtk_button_new_with_label("Splices");
-   GtkWidget *export_graph=gtk_button_new_with_label("Export");
-   GtkWidget *import_graph=gtk_button_new_with_label("Import");
-   GtkWidget *setup=gtk_button_new_with_label("Setup Wizard");
-   GtkWidget *advanced=gtk_button_new_with_label("Advanced");
-   GtkWidget *add=gtk_button_new_with_label("Add");
-   GtkWidget *apply=gtk_button_new_with_label("APPLY");
-   GtkWidget *lock=rr_icon_button("lock-keyhole-open");
+   GtkWidget *folder=gtk_menu_button_new();
+   gtk_button_set_image(GTK_BUTTON(folder),rr_icon_new("folder-open"));
+   gtk_widget_set_tooltip_text(folder,"Import/export graph files or recover a parked draft");
+   GtkWidget *files_popover=gtk_popover_new(folder);
+   GtkWidget *files_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   gtk_container_set_border_width(GTK_CONTAINER(files_box),8);
+   GtkWidget *export_graph=gtk_button_new_with_label("Export Graph to File…");
+   GtkWidget *import_graph=gtk_button_new_with_label("Import Graph from File…");
    GtkWidget *recover=gtk_button_new_with_label("Recover Draft…");
-   GtkWidget *pages=gtk_combo_box_text_new();
-   GtkWidget *pages_button=rrui_gtk_patch_pages_menu(
-      G_CALLBACK(audio_page_edit),G_CALLBACK(audio_pages_manage),NULL);
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(pages),"1","Page 1");
-   gtk_combo_box_set_active(GTK_COMBO_BOX(pages),0);
-   gtk_widget_set_sensitive(add,FALSE);
-   gtk_widget_set_sensitive(apply,FALSE);
+   gtk_widget_set_tooltip_text(recover,"Export or discard a retained server revision-conflict draft");
    gtk_widget_set_sensitive(recover,FALSE);
-   gtk_widget_set_sensitive(pages_button,FALSE);
-   remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
-   remote_host_action_connect(auto_layout,"clicked",h,REMOTE_ACTION_AUTO_LAYOUT);
-   remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
-   remote_host_action_connect(splices,"clicked",h,REMOTE_ACTION_SPLICES);
    remote_host_action_connect(export_graph,"clicked",h,REMOTE_ACTION_EXPORT_GRAPH);
    remote_host_action_connect(import_graph,"clicked",h,REMOTE_ACTION_IMPORT_GRAPH);
-   remote_host_action_connect(setup,"clicked",h,REMOTE_ACTION_SETUP);
-   remote_host_action_connect(advanced,"clicked",h,REMOTE_ACTION_ADVANCED);
-   remote_host_action_connect(add,"clicked",h,REMOTE_ACTION_ADD);
-   remote_host_action_connect(apply,"clicked",h,REMOTE_ACTION_APPLY);
-   remote_host_action_connect(lock,"clicked",h,REMOTE_ACTION_LOCK);
    remote_host_action_connect(recover,"clicked",h,REMOTE_ACTION_RECOVER);
+   gtk_box_pack_start(GTK_BOX(files_box),export_graph,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(files_box),import_graph,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(files_box),recover,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(files_popover),files_box);
+   gtk_widget_show_all(files_box);
+   gtk_menu_button_set_popover(GTK_MENU_BUTTON(folder),files_popover);
+
+   GtkWidget *splices=gtk_button_new_with_label("Splices");
+   gtk_widget_set_tooltip_text(splices,"Review and copy block IDs and explicit graph connections");
+   remote_host_action_connect(splices,"clicked",h,REMOTE_ACTION_SPLICES);
+   GtkWidget *auto_layout=gtk_button_new_with_label("AUTO");
+   gtk_widget_set_tooltip_text(auto_layout,"Arrange blocks by wire topology");
+   remote_host_action_connect(auto_layout,"clicked",h,REMOTE_ACTION_AUTO_LAYOUT);
+
+   /* Local uses one settings gear rather than a row of advanced buttons. */
+   GtkWidget *settings=gtk_menu_button_new();
+   gtk_button_set_image(GTK_BUTTON(settings),
+      gtk_image_new_from_icon_name("preferences-system-symbolic",GTK_ICON_SIZE_BUTTON));
+   gtk_widget_set_tooltip_text(settings,"Remote graph settings and operations");
+   GtkWidget *settings_popover=gtk_popover_new(settings);
+   GtkWidget *settings_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+   gtk_container_set_border_width(GTK_CONTAINER(settings_box),8);
+   GtkWidget *advanced=gtk_button_new_with_label("Advanced…");
+   GtkWidget *apply=gtk_button_new_with_label("Apply Staged Device Changes");
+   GtkWidget *scan=gtk_button_new_with_label("Rescan SDR Devices");
+   GtkWidget *sdr_status=gtk_button_new_with_label("SDR Status");
+   gtk_widget_set_sensitive(apply,FALSE);
+   remote_host_action_connect(advanced,"clicked",h,REMOTE_ACTION_ADVANCED);
+   remote_host_action_connect(apply,"clicked",h,REMOTE_ACTION_APPLY);
+   remote_host_action_connect(scan,"clicked",h,REMOTE_ACTION_SDR_SCAN);
+   remote_host_action_connect(sdr_status,"clicked",h,REMOTE_ACTION_SDR_STATUS);
+   gtk_box_pack_start(GTK_BOX(settings_box),advanced,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(settings_box),apply,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(settings_box),scan,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(settings_box),sdr_status,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(settings_popover),settings_box);
+   gtk_widget_show_all(settings_box);
+   gtk_menu_button_set_popover(GTK_MENU_BUTTON(settings),settings_popover);
+
+   GtkWidget *lock=rr_icon_button("lock-keyhole-open");
+   gtk_widget_set_tooltip_text(lock,"Server graph editing lease; ownership shown on hover");
+   remote_host_action_connect(lock,"clicked",h,REMOTE_ACTION_LOCK);
+   GtkWidget *add=gtk_button_new_with_label("Add");
+   gtk_widget_set_tooltip_text(add,"Add a graph block; requests an edit lease on first modification");
+   gtk_widget_set_sensitive(add,FALSE);
+   remote_host_action_connect(add,"clicked",h,REMOTE_ACTION_ADD);
+   GtkWidget *find=gtk_button_new_with_label("Find Block");
+   gtk_widget_set_tooltip_text(find,"Locate and center a block without changing the graph");
+   remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
+   GtkWidget *refresh=gtk_button_new_with_label("Refresh");
+   gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
+   remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
+
+   GtkWidget *view=gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Patchbay");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Rackbay");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Schematic");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Open Schematic Window");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(view),server_rackbay_view?1:0);
+   gtk_widget_set_tooltip_text(view,"Three views of the same remote graph");
+   remote_host_action_connect(view,"changed",h,REMOTE_ACTION_VIEW_CHANGE);
+   GtkWidget *pages=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(pages),"1","Page 1");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(pages),0);
+   gtk_widget_set_tooltip_text(pages,"Remote graph page");
    remote_host_action_connect(pages,"changed",h,REMOTE_ACTION_PAGE_CHANGE);
-   GtkWidget *actions[]={auto_layout,add,find,splices,export_graph,import_graph,
-      pages,pages_button,refresh,setup,apply,lock,recover,advanced};
-   for (guint i=0;i<G_N_ELEMENTS(actions);i++)
-      gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),actions[i],-1);
+   GtkWidget *pages_button=rrui_gtk_patch_pages_menu(
+      G_CALLBACK(audio_page_edit),G_CALLBACK(audio_pages_manage),NULL);
+   gtk_widget_set_sensitive(pages_button,FALSE);
+
+   /* Match Local: files, splices, AUTO, settings, history, Add, Find,
+    * Refresh, view, page selector. Remote adds only the lease icon. */
+   GtkWidget *prefix[]={folder,splices,auto_layout,settings,lock};
+   for(guint i=0;i<G_N_ELEMENTS(prefix);i++)
+      gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),prefix[i],-1);
    rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
       GTK_FLOW_BOX(toolbar),G_CALLBACK(remote_host_history_clicked),
       G_CALLBACK(remote_host_history_clicked),h);
    GtkWidget *history_button=rr_icon_button("timeline");
-   gtk_widget_set_tooltip_text(history_button, "Browse remote graph undo and redo history");
+   gtk_widget_set_tooltip_text(history_button,"Browse remote graph history");
    remote_host_action_connect(history_button,"clicked",h,REMOTE_ACTION_HISTORY_SHOW);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),history_button,-1);
+   GtkWidget *suffix[]={add,find,refresh,view,pages,pages_button};
+   for(guint i=0;i<G_N_ELEMENTS(suffix);i++)
+      gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),suffix[i],-1);
    gtk_box_pack_start(GTK_BOX(page),toolbar,FALSE,FALSE,0);
 
    GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
