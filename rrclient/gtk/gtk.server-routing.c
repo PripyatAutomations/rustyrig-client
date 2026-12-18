@@ -8584,6 +8584,57 @@ static void audio_end_block_gesture(gboolean deselect) {
    }
 }
 
+/* A trunk is painted above ordinary blocks. Do not let a newly placed
+ * trunk conceal another block; find nearby free space before finishing the
+ * placement gesture. This changes only the new trunk's position. */
+static gboolean audio_place_trunk_avoid_overlap(void) {
+   if (!audio_document || audio_drag_node < 0) return FALSE;
+   const guint base = audio_trunk_base();
+   const guint n = (guint)audio_drag_node;
+   if (n < base || n >= base + audio_document->trunk_count * 2u) return FALSE;
+   const guint relative = n - base, index = relative / 2u, side = relative % 2u;
+   rr_audio_route_trunk_t *trunk = &audio_document->trunks[index];
+   server_audio_motion_clear();
+   server_audio_view_t view = {0};
+   server_audio_view_build(&view);
+   if (n >= view.count) { server_audio_view_clear(&view); return FALSE; }
+   const double ox = view.nodes[n].x, oy = view.nodes[n].y;
+   const double w = RR_GTK_GRAPH_NODE_W;
+   const double h = rr_gtk_graph_node_height(&view.nodes[n]);
+   const double gap = 24.;
+   gboolean moved = FALSE;
+   for (guint radius = 0; radius < 24; radius++) {
+      /* Prefer the next column, then the next row. */
+      const double x = ox + (radius % 6u) * (w + gap);
+      const double y = oy + (radius / 6u) * (h + gap);
+      gboolean occupied = FALSE;
+      for (guint i = 0; i < view.count; i++) {
+         if (i == n || view.nodes[i].hidden) continue;
+         const rr_gtk_graph_node_t *other = &view.nodes[i];
+         if (x < other->x + w + gap && x + w + gap > other->x &&
+             y < other->y + rr_gtk_graph_node_height(other) + gap &&
+             y + h + gap > other->y) {
+            occupied = TRUE;
+            break;
+         }
+      }
+      if (!occupied) {
+         if (radius) {
+            trunk->x[side] = x;
+            trunk->y[side] = y;
+            audio_dirty = TRUE;
+            moved = TRUE;
+         }
+         break;
+      }
+   }
+   server_audio_view_clear(&view);
+   if (moved) {
+      audio_size_canvas();
+      audio_status_set("Trunk moved into free space to avoid hiding another block.");
+   }
+   return moved;
+}
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
@@ -8599,6 +8650,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    if (audio_place_active) {
       const gboolean drop = event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS;
       const gboolean cancel = event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS;
+      if (drop) (void)audio_place_trunk_avoid_overlap();
       rr_gtk_block_placement_button(&audio_place, event);
       if (drop) {
          audio_history_capture();
