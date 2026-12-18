@@ -51,6 +51,41 @@ read on the server with `tools/rr-get-audit-log`. Client audit replay and a
 `/audit` command are not implemented. Automatic chat replay is a separate
 feature and does not replay audit events.
 
+## Catalog observability and GStreamer capabilities (December 2026)
+
+**Explorer → This Client → Catalog** enumerates definitions saved in the
+client's local compound library and their node/wire/public-pin counts.
+**Explorer → [each discovered server] → Catalog** is a separate projection
+of the **completed downloaded inventory**, not a new server graph query.
+Each site in a relayed inventory owns its own subtree; a direct connection
+supersedes duplicate mesh copies. **Graph inventory → GStreamer elements**
+expands the server's bounded factory-name batches into searchable entries.
+Use **Refresh all** to refresh both the local saved definitions and remote
+inventory. A disconnected node keeps the previously downloaded snapshot
+where the Explorer retains that profile.
+
+The size display distinguishes exact retained serialized JSON bytes and
+record counts from **memory floors**, which do not include dictionary
+structures, GTK tree rows, allocator overhead, other cached representations
+or in-flight messages. Client receive totals count JSON payloads delivered
+to the Resource Explorer's active inventory request, **not** complete
+TLS/WebSocket frames or all mesh traffic. Relayed snapshots do not claim
+per-node transport attribution. Server-reported catalog metrics include
+always-on cached descriptor/serialized-byte samples (at most every 30 s)
+and cumulative successful mesh descriptor payload sends. Detailed
+received/ACK timing is profiling-dependent; the absence of those counters
+does not mean zero traffic.
+
+The shared, headless `rr_audio_gst_factory_foreach()` enumerator in
+`librustyrig` uses the installed GStreamer registry on **each host**.
+The GTK compound Add chooser and rrserver use the same factory naming
+and metadata source. rrserver publishes a bounded sequence of signed
+`gst-element-page` catalog services instead of one service per factory.
+This avoids thousands of signatures and preserves server-local plugin
+availability. A factory being listed is **not authorization** to execute
+it, and the target worker must still validate availability and public
+IC pins before activation.
+
 ## GTK Resource Explorer: IRC networks
 
 Authenticated IRC connections appear under the top-level **IRC Servers**
