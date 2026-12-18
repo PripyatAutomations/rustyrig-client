@@ -735,6 +735,51 @@ int main(void) {
       puts("SKIP: GTK display unavailable");
       return 0;
    }
+   /* Automatic SrvRouting keeps non-device page, wire and geometry
+    * changes live without activating staged sound-card configuration. */
+   audio_applied_devices = g_new0(rr_audio_route_document_t, 1);
+   rr_audio_route_document_init(audio_applied_devices);
+   audio_applied_devices->sink_count = 1;
+   g_strlcpy(audio_applied_devices->sinks[0].name, "pulse:confirmed",
+             sizeof(audio_applied_devices->sinks[0].name));
+   audio_applied_devices->sinks[0].channels = 2;
+   audio_applied_devices->sinks[0].sample_rate_hz = 48000;
+   audio_document = g_memdup2(audio_applied_devices, sizeof(*audio_document));
+   audio_document->defaults.remote_rx = true;
+   audio_document->sinks[0].x = 235.;
+   g_strlcpy(audio_document->sinks[0].name, "pulse:unconfirmed",
+             sizeof(audio_document->sinks[0].name));
+   unsigned moved_page = 0;
+   assert(rr_audio_route_page_add(audio_document, "Remote DSP", "", &moved_page));
+   assert(rr_audio_route_page_move(audio_document, "rig.alpha.mix.rx.hq", moved_page));
+   assert(audio_devices_changed());
+   rr_audio_route_document_t *automatic = audio_automatic_document();
+   assert(automatic);
+   assert(automatic->defaults.remote_rx);
+   assert(automatic->sinks[0].x == 235.);
+   assert(!strcmp(automatic->sinks[0].name, "pulse:confirmed"));
+   assert(rr_audio_route_page_of(automatic, "rig.alpha.mix.rx.hq") == moved_page);
+   char *candidate_text = rr_audio_route_document_format(automatic);
+   rr_audio_route_document_t *verified_auto = g_new0(rr_audio_route_document_t, 1);
+   assert(candidate_text &&
+          rr_audio_route_document_parse(candidate_text, verified_auto, NULL, 0));
+   g_free(candidate_text);
+   g_free(verified_auto);
+   g_free(automatic);
+   /* Adding a physical sink must never retarget an index-based cable in
+    * the automatically applied revision. */
+   audio_document->sink_count = 2;
+   g_strlcpy(audio_document->sinks[1].name, "pulse:new-card",
+             sizeof(audio_document->sinks[1].name));
+   audio_document->sinks[1].channels = 2;
+   audio_document->sinks[1].sample_rate_hz = 48000;
+   automatic = audio_automatic_document();
+   assert(automatic && automatic->sink_count == 1);
+   assert(!strcmp(automatic->sinks[0].name, "pulse:confirmed"));
+   assert(automatic->defaults.remote_rx);
+   g_free(automatic);
+   g_clear_pointer(&audio_document, g_free);
+   g_clear_pointer(&audio_applied_devices, g_free);
    /* The Add Sound Device selector must retain the entire ALSA/Pulse
     * description, including suffixes after the old 36-character cutoff.
     * Its selected full name and endpoint ID must also remain readable. */
