@@ -10009,11 +10009,11 @@ static void routing_compact_bind_utility(routing_compact_control_t *control) {
    size_t count = rr_audio_utility_describe(slot, ports, G_N_ELEMENTS(ports));
    for (size_t i = 0; i < count; i++) {
       rr_audio_utility_port_t *meta = &ports[i];
-      if (!meta->valid || meta->output || meta->port_id != port ||
+      if (meta->output || meta->port_id != port ||
           (meta->signal != RR_UTILITY_NUMBER &&
            !(meta->signal == RR_UTILITY_BOOLEAN && !strcmp(control->kind,"toggle")))) continue;
       rr_audio_utility_request_t req = {.slot = slot, .port_id = port,
-                                        .action = info.kind == 'F' && port == RR_UTILITY_CONTROL ? 'C' : 'W',
+                                        .action = port == RR_UTILITY_CONTROL || port == RR_UTILITY_THRESHOLD ? 'C' : 'W',
                                         .value = 1.f};
       g_snprintf(req.source, sizeof(req.source), "control.%s", control->uuid);
       routing_compact_numeric_publish(control, 'S');
@@ -13918,7 +13918,7 @@ static void routing_utility_control_choices(GtkComboBoxText *choice, GHashTable 
       rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
       size_t count = rr_audio_utility_describe(slot, meta, G_N_ELEMENTS(meta));
       for (size_t i = 0; i < count; i++) {
-         if (!meta[i].valid || meta[i].output ||
+         if (meta[i].output ||
              (meta[i].signal != RR_UTILITY_NUMBER && meta[i].signal != RR_UTILITY_BOOLEAN)) continue;
          gchar *id = g_strdup_printf("U|%u|%u", slot, meta[i].port_id);
          gchar *label = g_strdup_printf("%s / %s", node->id, meta[i].name);
@@ -13928,6 +13928,19 @@ static void routing_utility_control_choices(GtkComboBoxText *choice, GHashTable 
          gtk_combo_box_text_append(choice, id, label);
          g_free(label); g_free(id);
       }
+   }
+}
+static void routing_control_utility_kind_changed(GtkComboBox *target, gpointer data) {
+   GtkWidget **args = data;
+   GHashTable *ports = g_object_get_data(G_OBJECT(target), "routing-utility-ports");
+   const char *id = gtk_combo_box_get_active_id(target);
+   const rr_audio_utility_port_t *port = id && ports ? g_hash_table_lookup(ports, id) : NULL;
+   if (!port) return;
+   const char *kind = gtk_combo_box_get_active_id(GTK_COMBO_BOX(args[0]));
+   if (port->signal == RR_UTILITY_BOOLEAN) {
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(args[0]), "toggle");
+   } else if (!kind || !strcmp(kind, "enum")) {
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(args[0]), "knob");
    }
 }
 static const struct {
@@ -14020,6 +14033,12 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
    routing_effect_choices(GTK_COMBO_BOX_TEXT(target), effect_ports);
    GHashTable *utility_ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
    routing_utility_control_choices(GTK_COMBO_BOX_TEXT(target), utility_ports);
+   g_object_set_data(G_OBJECT(target), "routing-utility-ports", utility_ports);
+   GtkWidget *kind_widgets[] = {widget_kind};
+   g_object_set_data_full(G_OBJECT(target), "routing-kind-widgets",
+                          g_memdup2(kind_widgets, sizeof(kind_widgets)), g_free);
+   g_signal_connect(target, "changed", G_CALLBACK(routing_control_utility_kind_changed),
+                    g_object_get_data(G_OBJECT(target), "routing-kind-widgets"));
 
    if (graph_snapshot) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
@@ -14120,12 +14139,13 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
                   if (!new_control->has_label) {
                      g_strlcpy(new_control->label, meta->name, sizeof(new_control->label));
                      new_control->has_label = TRUE;
+                     rr_floating_panel_set_title(new_control->panel, new_control->label);
                   }
                   if (*meta->unit) {
                      g_strlcpy(new_control->unit, meta->unit, sizeof(new_control->unit));
                      new_control->has_unit = TRUE;
                   }
-                  new_control->effect_value = meta->valid ? meta->current : new_control->effect_value;
+                  if (meta->valid) new_control->effect_value = meta->current;
                   routing_compact_apply_hints(new_control);
                   routing_compact_apply_widget(new_control);
                   routing_compact_bind_utility(new_control);
