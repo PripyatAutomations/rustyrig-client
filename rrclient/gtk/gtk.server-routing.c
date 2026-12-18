@@ -4287,7 +4287,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             .x=addon->x,.y=addon->y,
             .title=v->titles[n],.subtitle=v->details[n],
             .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
-            .compound_symbol=TRUE,.stale=TRUE,
+            .compound_symbol=TRUE,.runtime_led=4,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
          };
@@ -6954,6 +6954,7 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
    if(!definition || !audio_document || !audio_loaded ||
       !audio_editable || *audio_pending_kind) return;
    char id[96]={0},reason[256]={0};
+   audio_history_capture();
    if(!rr_audio_route_compound_instance_add(audio_document,definition,
       audio_active_page,120.,100.,id,sizeof(id),reason,sizeof(reason))) {
       audio_status_set(*reason?reason:"Could not create IC instance.");
