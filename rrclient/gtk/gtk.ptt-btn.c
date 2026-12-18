@@ -583,9 +583,14 @@ GtkWidget *ptt_button_create(void) {
    GtkWidget *ptt_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    ptt_button = gtk_toggle_button_new_with_label("PTT OFF");
    gtk_widget_set_tooltip_text(ptt_button, "Push To Talk toggle");
-   // fixed min width so label changes (callsigns up to 16 chars, PTT OFF/ON,
-   // PENDING, TOT EXPIRED) don't resize it
-   gtk_widget_set_size_request(ptt_button, 180, -1);
+   /* Keep the VFO compact without changing layout as PTT states change.
+    * Long callsigns may ellipsize; critical short states stay readable. */
+   gtk_widget_set_size_request(ptt_button, 128, -1);
+   GtkWidget *ptt_caption = gtk_bin_get_child(GTK_BIN(ptt_button));
+   if (GTK_IS_LABEL(ptt_caption)) {
+      gtk_label_set_ellipsize(GTK_LABEL(ptt_caption), PANGO_ELLIPSIZE_END);
+      gtk_label_set_max_width_chars(GTK_LABEL(ptt_caption), 14);
+   }
 
    // try to avoid leaking memory due to buggy GUI code...
    if (!ptt_box || !ptt_button) {
