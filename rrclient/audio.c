@@ -342,6 +342,7 @@ static rr_audio_engine_t *rx_engine;  /* 16 kHz graph-owned radio/AF mixer */
 static rr_audio_engine_t *hq_engine;  /* 44.1/48 kHz final playback bus */
 static rr_audio_engine_t *osc_engine; /* Independent 16 kHz DSP source bank (not started as a mixer) */
 static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
+static rr_audio_engine_t *tx_hq_engine; /* Independent native-rate TX PCM mixer */
 static rr_audio_engine_t *chat_engine; /* Independent native 48k chat speaker mixer */
 static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owned */
 static char chat_mix_route = 'M';
@@ -914,6 +915,12 @@ typedef struct {
 } tx_mix_packet_t;
 static volatile gint tx_transport_connected;
 static volatile gint tx_transport_generation;
+/* 0: none, 1: 16k TX mixer, 2: native-rate TX mixer.
+ * The encoder always consumes 16k after the selected path's final SRC. */
+static volatile gint tx_transport_mode;
+static volatile gint tx_hq_mic_connected;
+static rr_pcm_resampler_t *tx_hq_resampler;
+static guint tx_hq_rate;
 void audio_request_tx_transport_binding(bool connected) {
    const bool selected = connected;
    const rr_event_message_t event = {
@@ -921,6 +928,37 @@ void audio_request_tx_transport_binding(bool connected) {
       .payload = &selected, .length = sizeof(selected)
    };
    event_emit_message(&event);
+}
+void audio_request_tx_transport_binding_rate(bool connected, bool hq) {
+   if (!hq) {
+      audio_request_tx_transport_binding(connected);
+      return;
+   }
+   const bool selected = connected;
+   const rr_event_message_t event = {
+      .name = RRCLIENT_AUDIO_TX_HQ_TRANSPORT_BIND,
+      .payload = &selected, .length = sizeof(selected)
+   };
+   event_emit_message(&event);
+}
+void audio_request_tx_hq_mic_binding(bool connected) {
+   const rr_event_message_t event = {
+      .name = RRCLIENT_AUDIO_TX_HQ_MIC_BIND,
+      .payload = &connected, .length = sizeof(connected)
+   };
+   event_emit_message(&event);
+}
+static void audio_tx_hq_mic_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool)) return;
+   const bool enabled = *(const bool *)event->payload;
+   if (!rrclient_database_setting_set("audio.graph.tx.hq.mic.connected",
+                                        enabled ? "true" : "false")) return;
+   g_atomic_int_set(&tx_hq_mic_connected, enabled);
+   if (tx_hq_engine)
+      rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq", enabled ? 'S' : 'M');
+   if (audio_enabled) audio_primary_capture_reconcile();
+   event_emit("client.audio.route.changed", NULL, NULL);
 }
 static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
@@ -939,6 +977,12 @@ static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *
     * after a subsequent reconnect, including during an active PTT. */
    g_atomic_int_inc(&tx_transport_generation);
    g_atomic_int_set(&tx_transport_connected, enabled);
+   if (enabled) {
+      g_atomic_int_set(&tx_transport_mode, 1);
+      rrclient_database_setting_set("audio.graph.tx.transport.hq.connected", "false");
+   } else if (g_atomic_int_get(&tx_transport_mode) == 1) {
+      g_atomic_int_set(&tx_transport_mode, 0);
+   }
    if (tx_engine)
       rr_audio_engine_reset_all(tx_engine);
    if (tx_pcm_queue) {
@@ -950,6 +994,31 @@ static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *
    }
    event_emit("client.audio.route.changed", NULL, NULL);
 }
+static void audio_tx_hq_transport_bind_core(const rr_event_message_t *event, void *user) {
+   (void)user;
+   if (!event || !event->payload || event->length != sizeof(bool)) return;
+   const bool enabled = *(const bool *)event->payload;
+   if (!rrclient_database_setting_set("audio.graph.tx.transport.hq.connected",
+                                        enabled ? "true" : "false")) return;
+   if (enabled) {
+      g_atomic_int_set(&tx_transport_connected, FALSE);
+      rrclient_database_setting_set("audio.graph.tx.transport.connected", "false");
+      g_atomic_int_set(&tx_transport_mode, 2);
+   } else if (g_atomic_int_get(&tx_transport_mode) == 2) {
+      g_atomic_int_set(&tx_transport_mode, 0);
+   }
+   g_atomic_int_inc(&tx_transport_generation);
+   if (tx_engine) rr_audio_engine_reset_all(tx_engine);
+   if (tx_hq_engine) rr_audio_engine_reset_all(tx_hq_engine);
+   tx_mix_packet_t *packet;
+   while (tx_pcm_queue && (packet = g_async_queue_try_pop(tx_pcm_queue))) {
+      g_atomic_int_add(&tx_pcm_queued, -1);
+      g_free(packet);
+   }
+   Log(LOG_INFO, "audio.tx", "HQ TX mixer -> transport cable %s",
+       enabled ? "connected" : "disconnected");
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
 static void audio_tx_transport_bind_restore(void) {
    char *saved = rrclient_database_setting_get("audio.graph.tx.transport.connected");
    g_atomic_int_set(&tx_transport_connected,
@@ -958,6 +1027,16 @@ static void audio_tx_transport_bind_restore(void) {
        g_atomic_int_get(&tx_transport_connected) ? "connected" : "disconnected",
        !saved ? " (no saved cable)" : "");
    g_free(saved);
+   char *hq = rrclient_database_setting_get("audio.graph.tx.transport.hq.connected");
+   const gboolean hq_connected = hq && (!g_ascii_strcasecmp(hq, "true") || !strcmp(hq, "1"));
+   g_free(hq);
+   if (hq_connected) g_atomic_int_set(&tx_transport_connected, FALSE);
+   g_atomic_int_set(&tx_transport_mode, hq_connected ? 2 :
+                    g_atomic_int_get(&tx_transport_connected) ? 1 : 0);
+   char *mic = rrclient_database_setting_get("audio.graph.tx.hq.mic.connected");
+   g_atomic_int_set(&tx_hq_mic_connected,
+                    mic && (!g_ascii_strcasecmp(mic, "true") || !strcmp(mic, "1")));
+   g_free(mic);
 }
 
 /* Called on the dedicated mixer thread. Never write to fwdsp/transport here; a bounded queue hands the mixed PCM to the core context. */
@@ -965,7 +1044,7 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    (void)unused;
 
    const gint generation = g_atomic_int_get(&tx_transport_generation);
-   if (!tx_pcm_queue || !g_atomic_int_get(&tx_transport_connected) ||
+   if (!tx_pcm_queue || g_atomic_int_get(&tx_transport_mode) != 1 ||
        frames != TX_MIX_FRAME_COUNT ||
        g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT)
       return;
@@ -977,7 +1056,7 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    }
 
    if (generation != g_atomic_int_get(&tx_transport_generation) ||
-       !g_atomic_int_get(&tx_transport_connected)) {
+       g_atomic_int_get(&tx_transport_mode) != 1) {
       g_free(packet);
       return;
    }
@@ -1005,6 +1084,33 @@ bool audio_tx_source_push(const char *id, const void *pcm, size_t frames) {
    return tx_engine && id && *id && pcm && frames && rr_audio_engine_push_pcm(tx_engine, id, pcm, frames);
 }
 
+/* The separate HQ mixer retains native samples until this final converter.
+ * There is precisely one selected encoded-media ingress at a time. */
+static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused) {
+   (void)unused;
+   if (!tx_pcm_queue || !tx_hq_resampler ||
+       g_atomic_int_get(&tx_transport_mode) != 2 ||
+       g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) return;
+   int16_t converted[2048];
+   size_t produced = 0;
+   if (!rr_pcm_resampler_process(tx_hq_resampler, stereo, frames,
+                                 converted, G_N_ELEMENTS(converted) / 2, &produced))
+      return;
+   if (produced != TX_MIX_FRAME_COUNT) return;
+   const gint generation = g_atomic_int_get(&tx_transport_generation);
+   tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
+   packet->transport_generation = generation;
+   for (size_t i = 0; i < TX_MIX_FRAME_COUNT; i++)
+      packet->mono[i] = (int16_t)(((int32_t)converted[2 * i] + converted[2 * i + 1]) / 2);
+   if (generation != g_atomic_int_get(&tx_transport_generation) ||
+       g_atomic_int_get(&tx_transport_mode) != 2) {
+      g_free(packet);
+      return;
+   }
+   g_atomic_int_inc(&tx_pcm_queued);
+   g_async_queue_push(tx_pcm_queue, packet);
+}
+
 static gboolean tx_mix_drain(gpointer unused) {
    (void)unused;
 
@@ -1022,7 +1128,7 @@ static gboolean tx_mix_drain(gpointer unused) {
       char vfo[2] = {vfo_state_get_active(), 0};
       const char *selected = rrclient_media_current_codec(true);
 
-      if (g_atomic_int_get(&tx_transport_connected) &&
+      if (g_atomic_int_get(&tx_transport_mode) &&
           packet->transport_generation == g_atomic_int_get(&tx_transport_generation) &&
           tx_codec[0] && selected &&
           !strncmp(selected, tx_codec, 4) &&
@@ -9718,6 +9824,10 @@ bool audio_init(void) {
                                   audio_mic_rate_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_TX_TRANSPORT_BIND,
                                   audio_tx_transport_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_TX_HQ_TRANSPORT_BIND,
+                                  audio_tx_hq_transport_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_TX_HQ_MIC_BIND,
+                                  audio_tx_hq_mic_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICE_RATE_BIND,
                                   audio_device_rate_bind_core, NULL, "core");
    /* An independent source bank must not depend on speaker playback,
