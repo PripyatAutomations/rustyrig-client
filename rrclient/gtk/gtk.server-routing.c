@@ -1064,7 +1064,6 @@ static void audio_modem_update(dict *row) {
  * inputs carry PCM only; serial bytes never flow through this audio graph. */
 enum {
    SB_RIG,
-   SB_CAPTURE,
    SB_RX_HQ,
    SB_RX_SRC,
    SB_RX_16,
@@ -1076,7 +1075,6 @@ enum {
    SB_TX_16,
    SB_TX_SRC,
    SB_TX_HQ,
-   SB_PLAYBACK,
    SB_COUNT
 };
 typedef struct {
@@ -1086,7 +1084,6 @@ typedef struct {
 } server_block_spec_t;
 G_STATIC_ASSERT(SB_COUNT == RR_AUDIO_ROUTE_RIG_BLOCKS);
 static const server_block_spec_t server_specs[SB_COUNT] = {{"rig", "Rig controls", 40., 300., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"mic.rx.hq", "Sound card capture (RX)", 40., 40., RR_GTK_GRAPH_IO_SOURCE},
                                                            {"mix.rx.hq", "RX HQ mixer", 390., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"resample.rx.lq", "RX HQ → 16k SRC", 740., 40., RR_GTK_GRAPH_IO_BOTH},
                                                            {"mix.rx.lq", "RX 16k mixer", 1090., 40., RR_GTK_GRAPH_IO_BOTH},
@@ -1098,7 +1095,7 @@ static const server_block_spec_t server_specs[SB_COUNT] = {{"rig", "Rig controls
                                                            {"mix.tx.lq", "TX 16k mixer", 390., 560., RR_GTK_GRAPH_IO_BOTH},
                                                            {"resample.tx.hq", "TX 16k → HQ SRC", 740., 560., RR_GTK_GRAPH_IO_BOTH},
                                                            {"mix.tx.hq", "TX HQ mixer", 1090., 560., RR_GTK_GRAPH_IO_BOTH},
-                                                           {"speaker.tx.hq", "Sound card playback (TX)", 1440., 560., RR_GTK_GRAPH_IO_SINK}};
+};
 typedef struct {
    rr_gtk_graph_node_t *nodes;
    rr_gtk_graph_port_t *ports;
@@ -2326,9 +2323,6 @@ static gboolean audio_modem_hq_link_edit(guint modem_index, gboolean enable) {
    return TRUE;
 }
 static gboolean audio_link_on(const rr_audio_route_state_t *r, guint src, guint dst) {
-   if (src == SB_CAPTURE && dst == SB_RX_HQ) {
-      return r->capture_to_rx;
-   }
    if (src == SB_RX_HQ && dst == SB_RX_SRC) {
       return TRUE;
    }
@@ -2368,15 +2362,11 @@ static gboolean audio_link_on(const rr_audio_route_state_t *r, guint src, guint 
    if (src == SB_TX_SRC && dst == SB_TX_HQ) {
       return TRUE;
    }
-   if (src == SB_TX_HQ && dst == SB_PLAYBACK) {
-      return r->playback_to_device;
-   }
    return FALSE;
 }
 static gboolean audio_link_supported(guint src, guint dst) {
-   return (src == SB_CAPTURE && dst == SB_RX_HQ) ||
-          (src == SB_RX_16 && (dst == SB_GAIN_CODEC || dst == SB_GAIN_SERIAL)) || (src == SB_SERIAL && (dst == SB_GAIN_CODEC || dst == SB_TX_16)) ||
-          (src == SB_NET_TX && (dst == SB_TX_16 || dst == SB_GAIN_SERIAL)) || (src == SB_TX_HQ && dst == SB_PLAYBACK) ||
+   return (src == SB_RX_16 && (dst == SB_GAIN_CODEC || dst == SB_GAIN_SERIAL)) || (src == SB_SERIAL && (dst == SB_GAIN_CODEC || dst == SB_TX_16)) ||
+          (src == SB_NET_TX && (dst == SB_TX_16 || dst == SB_GAIN_SERIAL)) ||
           (src == SB_GAIN_SERIAL && dst == SB_SERIAL) || (src == SB_RX_HQ && dst == SB_TX_HQ);
 }
 static gboolean audio_link_edit(guint rig_index, guint src, guint dst, gboolean enable) {
@@ -2389,12 +2379,7 @@ static gboolean audio_link_edit(guint rig_index, guint src, guint dst, gboolean 
       return FALSE;
    }
    rr_audio_route_state_t before = rig->state;
-   if (src == SB_CAPTURE) {
-      if (!view->has_rx) {
-         return FALSE;
-      }
-      rig->state.capture_to_rx = enable;
-   } else if (dst == SB_GAIN_CODEC && src == SB_RX_16) {
+   if (dst == SB_GAIN_CODEC && src == SB_RX_16) {
       rig->state.remote_rx = enable;
    } else if (dst == SB_GAIN_CODEC && src == SB_SERIAL) {
       rig->state.aux_to_transport = enable;
@@ -2409,11 +2394,6 @@ static gboolean audio_link_edit(guint rig_index, guint src, guint dst, gboolean 
       rig->state.talkback_to_serial = enable;
    } else if (src == SB_GAIN_SERIAL && dst == SB_SERIAL) {
       rig->state.modem_input_enabled = enable;
-   } else if (src == SB_TX_HQ && dst == SB_PLAYBACK) {
-      /* Allow a valid PCM cable even if audio.sink=none is currently
-       * configured. The separate host device selection still controls
-       * whether a physical TX/playback endpoint is available. */
-      rig->state.playback_to_device = enable;
    } else if (src == SB_RX_HQ && dst == SB_TX_HQ) {
       if (!view->has_rx || !view->has_tx) {
          return FALSE;
@@ -2464,10 +2444,6 @@ static void audio_size_canvas(void) {
        * beyond x=1790; those untouched blocks could be drawn off-canvas
        * and no amount of panning would reach them. */
       for (guint p = 0; p < SB_COUNT; p++) {
-         /* Retired hardware blocks do not occupy the server patchbay. */
-         if (p == SB_CAPTURE || p == SB_PLAYBACK) {
-            continue;
-         }
          double x, y;
          audio_block_position(i, p, &x, &y);
          if (isfinite(x) && isfinite(y)) {
@@ -6429,16 +6405,12 @@ static void audio_block_menu(GdkEventButton *event, guint rig_index, guint slot)
    g_free(property_id);
    GPtrArray *wire_choices = g_ptr_array_new();
    guint src = SB_COUNT;
-   if (slot == SB_RX_HQ) {
-      src = SB_CAPTURE;
-   } else if (slot == SB_GAIN_CODEC || slot == SB_GAIN_SERIAL) {
+   if (slot == SB_GAIN_CODEC || slot == SB_GAIN_SERIAL) {
       src = SB_RX_16;
    } else if (slot == SB_TX_16) {
       src = SB_NET_TX;
    } else if (slot == SB_TX_HQ) {
       src = SB_RX_HQ;
-   } else if (slot == SB_PLAYBACK) {
-      src = SB_TX_HQ;
    }
    if (src < SB_COUNT) {
       const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, rig_index);
@@ -7413,16 +7385,7 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
    } else if ((guint)from < fixed && (guint)to < fixed && (guint)from / SB_COUNT == (guint)to / SB_COUNT) {
       guint rig_index = (guint)from / SB_COUNT;
       guint src = (guint)from % SB_COUNT, dst = (guint)to % SB_COUNT;
-      if (src == SB_TX_HQ && dst == SB_PLAYBACK) {
-         /* Either lane enables/disables the complete stereo
-          * primary playback route. Reject crossed channel pins. */
-         accepted = (source_pin == 1 && target_pin == 0) || (source_pin == 2 && target_pin == 1);
-         if (accepted) {
-            accepted = audio_link_edit(rig_index, src, dst, enable);
-         }
-      } else {
-         accepted = audio_link_edit(rig_index, src, dst, enable);
-      }
+      accepted = audio_link_edit(rig_index, src, dst, enable);
    }
    return accepted;
 }
@@ -9859,8 +9822,6 @@ static void audio_splices_clicked(GtkButton *button, gpointer unused) {
             case SB_RX_SRC: case SB_TX_SRC: kind = "resampler"; break;
             case SB_RX_16: case SB_TX_16: case SB_RX_HQ: case SB_TX_HQ:
             case SB_GAIN_CODEC: case SB_GAIN_SERIAL: kind = "mixer"; break;
-            case SB_CAPTURE: kind = "audio.source"; break;
-            case SB_PLAYBACK: kind = "audio.sink"; break;
             case SB_RIG: kind = "rig.backend"; break;
             default: kind = "graph.block"; break;
          }
