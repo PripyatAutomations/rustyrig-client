@@ -167,6 +167,20 @@ static gboolean bin_draw(GtkWidget *widget, cairo_t *cr) {
       GtkStyleContext *style = gtk_widget_get_style_context(b->child ? b->child : widget);
       gint w = gdk_window_get_width(b->offscreen);
       gint h = gdk_window_get_height(b->offscreen);
+      /* A windowless GtkOverlay may not submit its own themed background
+       * during offscreen damage. Start with a fully opaque base; the
+       * outer floating frame still controls user-requested opacity. */
+      GdkRGBA bg;
+      if (!gtk_style_context_lookup_color(style, "theme_bg_color", &bg)) {
+         GtkStyleContext *parent_style = gtk_widget_get_style_context(widget);
+         if (!gtk_style_context_lookup_color(parent_style, "theme_bg_color", &bg))
+            gdk_rgba_parse(&bg, "#292c32");
+      }
+      cairo_save(cr);
+      cairo_set_source_rgb(cr, bg.red, bg.green, bg.blue);
+      cairo_rectangle(cr, 0, 0, w, h);
+      cairo_fill(cr);
+      cairo_restore(cr);
       gtk_render_background(style, cr, 0, 0, w, h);
       gtk_render_frame(style, cr, 0, 0, w, h);
       if (b->child) gtk_container_propagate_draw(GTK_CONTAINER(widget), b->child, cr);
