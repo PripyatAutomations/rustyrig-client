@@ -108,19 +108,25 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
                KIND,"catalog",PROFILE,branch->profile,-1);
             has_gst_group=TRUE;
          }
-         gchar **names=g_strsplit(dict_get(entry,"inventory.description",""),"\n",-1);
-         for(guint k=0;names && names[k] && k<48;k++) {
-            if(!*names[k]) continue;
-            gst_elements++;
-            if(gst_elements>2048) continue;
-            GtkTreeIter element;
-            gtk_tree_store_append(browser->store,&element,&gst_group);
-            gtk_tree_store_set(browser->store,&element,
-               NAME,names[k],KIND,"catalog",PROFILE,branch->profile,
-               STATE,"Installed factory",
-               DETAILS,"From the owning server's downloaded GStreamer registry",-1);
-         }
+         const char *batch=dict_get(entry,"inventory.description","");
+         gchar **names=g_strsplit(batch,"\n",-1);
+         guint entries=0;
+         for(guint k=0;names && names[k] && k<48;k++)
+            if(*names[k]) entries++;
+         gst_elements+=entries;
          g_strfreev(names);
+         /* A compact batch is retained as one model row. The children
+          * are created only when expanded; an idle Explorer does not
+          * allocate thousands of GtkTreeIters per connected server. */
+         GtkTreeIter batch_row,placeholder;
+         gtk_tree_store_append(browser->store,&batch_row,&gst_group);
+         gtk_tree_store_set(browser->store,&batch_row,
+            NAME,name,KIND,"catalog-gst-batch",PROFILE,branch->profile,
+            STATE,"Expand for factories",CLIENT_SNAPSHOT,batch,-1);
+         gtk_tree_store_append(browser->store,&placeholder,&batch_row);
+         gtk_tree_store_set(browser->store,&placeholder,
+            NAME,"Expand to load factory names",KIND,"catalog-placeholder",
+            PROFILE,branch->profile,-1);
       }
       if(is_graph) {
          graph_records++;
@@ -137,8 +143,7 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
       dict_free(entry);
    }
    if(has_gst_group) {
-      gchar *count=g_strdup_printf("%u factories%s",gst_elements,
-         gst_elements>2048?" (first 2048 shown)":"");
+      gchar *count=g_strdup_printf("%u factories in lazy batches",gst_elements);
       gtk_tree_store_set(browser->store,&gst_group,STATE,count,-1);
       g_free(count);
    }
