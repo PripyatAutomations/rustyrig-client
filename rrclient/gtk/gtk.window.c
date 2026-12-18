@@ -645,12 +645,16 @@ bool ui_confirm_dialog(GtkWindow *parent, const char *message) {
    }
 
    g_list_free(top_windows);
+   /* Floating panels are GTK overlay children, not separate toplevels.
+    * Keep the confirmation unobstructed without changing persisted panel state. */
+   rr_floating_panels_set_hidden(RR_FLOATING_HIDE_MODAL, TRUE);
    g_signal_connect(dialog, "key-press-event", G_CALLBACK(on_confirm_dialog_key), NULL);
    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_YES);
    gtk_widget_show(dialog);
    gtk_window_present(GTK_WINDOW(dialog));
    gboolean confirmed = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_YES;
    gtk_widget_destroy(dialog);
+   rr_floating_panels_set_hidden(RR_FLOATING_HIDE_MODAL, FALSE);
 
    for (GList *it = demoted; it; it = it->next) {
       GtkWidget *window = it->data;
