@@ -2021,11 +2021,10 @@ static void remote_host_lock_tab_update(remote_host_tab_t *host, dict *row) {
    const gboolean held=dict_get_bool(row,"lock.held",FALSE);
    gchar *tooltip;
    if (!held) tooltip=g_strdup_printf("%s — graph unlocked",host->profile);
-   else tooltip=g_strdup_printf("%s — %s by %s (session %s) on %s",
-      host->profile,host->lock_mine?"editing":"locked",
-      dict_get(row,"lock.username","unknown"),
-      dict_get(row,"lock.session_uuid","unknown"),
-      dict_get(row,"lock.server","unknown"));
+   else tooltip=g_strdup_printf("%s — %s by %s",
+      host->display_title?host->display_title:host->profile,
+      host->lock_mine?"editing":"locked",
+      dict_get(row,"lock.username","unknown"));
    gtk_widget_set_tooltip_text(host->tab_widget,tooltip);
    g_free(tooltip);
 }
@@ -2107,11 +2106,10 @@ static void audio_lock_result(dict *row,const char *profile) {
    }
    if (dict_get_bool(row,"lock.held",FALSE))
       g_snprintf(audio_lock_holder,sizeof(audio_lock_holder),
-         "%s %s · session %s · server %s",
+         "%s %s · server %s",
          audio_lock_mine?"Editing as":"Locked by",
          dict_get(row,"lock.username","unknown"),
-         dict_get(row,"lock.session_uuid","unknown"),
-         dict_get(row,"lock.server","unknown"));
+         host && host->display_title?host->display_title:profile);
    else
       g_strlcpy(audio_lock_holder,"Graph unlocked (read-only until acquired)",
                 sizeof(audio_lock_holder));
@@ -11107,7 +11105,7 @@ static gboolean audio_result(dict *row, const char *profile) {
 typedef struct {
    char profile[128];
    char owner[37];
-   char label[240];
+   char label[240], selector_id[240];
 } routing_mesh_node_t;
 static GPtrArray *routing_mesh_nodes;
 static GHashTable *routing_mesh_request_times;
@@ -11118,7 +11116,7 @@ static const routing_mesh_node_t *routing_mesh_selected(void) {
    if (!text) return NULL;
    for (guint i = 0; i < routing_mesh_nodes->len; i++) {
       const routing_mesh_node_t *item = g_ptr_array_index(routing_mesh_nodes, i);
-      if (!strcmp(item->label, text)) {
+      if (!strcmp(item->selector_id, text)) {
          return item;
       }
    }
@@ -11233,9 +11231,11 @@ static gboolean routing_mesh_nodes_result(const char *action, dict *row, const c
       routing_mesh_node_t *node = g_new0(routing_mesh_node_t, 1);
       g_strlcpy(node->owner, owner, sizeof(node->owner));
       g_strlcpy(node->profile, profile, sizeof(node->profile));
-      /* UUID disambiguates duplicate aliases across the mesh. */
-      g_snprintf(node->label, sizeof(node->label), "%s [%.*s] ↗ via %s",
-                 *alias ? alias : owner, 8, owner, profile);
+      /* Stable UUID remains in the ComboBox ID, never the visible label. */
+      g_snprintf(node->selector_id,sizeof(node->selector_id),
+                 "mesh:%s:%s",profile,owner);
+      g_snprintf(node->label,sizeof(node->label),"%s (via %s)",
+                 *alias ? alias : "Unnamed server",profile);
       g_ptr_array_add(routing_mesh_nodes, node);
       (void)via;
    } else if (!strcmp(action, "end") && GTK_IS_COMBO_BOX_TEXT(server_entry)) {
@@ -11278,13 +11278,13 @@ static void server_selector_refresh(GtkComboBoxText *combo) {
          for (guint k = 0; k < routing_mesh_nodes->len; k++) {
             const routing_mesh_node_t *node = g_ptr_array_index(routing_mesh_nodes, k);
             if (!strcmp(node->profile, profile)) {
-               gboolean chosen = !g_strcmp0(old_id, node->label);
+               gboolean chosen = !g_strcmp0(old_id, node->selector_id);
                {
-                  gtk_combo_box_text_append(combo, node->label, node->label);
-                  if (!first) first = g_strdup(node->label);
+                  gtk_combo_box_text_append(combo, node->selector_id, node->label);
+                  if (!first) first = g_strdup(node->selector_id);
                   if (chosen) {
                      g_free(preserved);
-                     preserved = g_strdup(node->label);
+                     preserved = g_strdup(node->selector_id);
                   }
                }
             }
@@ -11352,9 +11352,12 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
          found = g_new0(routing_mesh_node_t, 1);
          g_strlcpy(found->profile, profile, sizeof(found->profile));
          g_strlcpy(found->owner, owner, sizeof(found->owner));
-         const char *safe = label && g_utf8_validate(label, -1, NULL) ? label : owner;
-         g_snprintf(found->label, sizeof(found->label), "%.*s [%.8s] ↗ via %s",
-                    90, safe, owner, profile);
+         const char *safe = label && *label && g_utf8_validate(label, -1, NULL) ?
+                            label : "Unnamed server";
+         g_snprintf(found->selector_id,sizeof(found->selector_id),
+                    "mesh:%s:%s",profile,owner);
+         g_snprintf(found->label,sizeof(found->label),"%.*s (via %s)",
+                    90,safe,profile);
          g_ptr_array_add(routing_mesh_nodes, found);
       }
    }
@@ -11369,7 +11372,7 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
             break;
          }
       }
-      if (!node || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry), node->label)) {
+      if (!node || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry), node->selector_id)) {
          remote_host_opening=FALSE;
          return FALSE;
       }
@@ -11903,9 +11906,17 @@ static void remote_host_tabs_sync(void) {
    gtk_widget_set_size_request(host->page,1,1);
    remote_host_editor_build(host);
    const char *node=get_server_property(profile,"server.node-name");
-   char *title=owner && *owner ?
-       g_strdup_printf("%s [%.8s]",node && *node?node:profile,owner) :
-       g_strdup(node && *node?node:profile);
+   const char *friendly=node && *node?node:profile;
+   if (owner && *owner && routing_mesh_nodes) {
+      for (guint i=0;i<routing_mesh_nodes->len;i++) {
+         const routing_mesh_node_t *mesh=g_ptr_array_index(routing_mesh_nodes,i);
+         if (!strcmp(mesh->profile,profile) && !strcmp(mesh->owner,owner)) {
+            friendly=mesh->label;
+            break;
+         }
+      }
+   }
+   char *title=g_strdup(friendly);
    GtkWidget *tab=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
    host->tab_widget=tab;
    host->display_title=g_strdup(title);
@@ -12311,7 +12322,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
             const routing_mesh_node_t *node=g_ptr_array_index(routing_mesh_nodes,i);
             if (!strcmp(node->owner,audio_owner) &&
                 !strcmp(node->profile,audio_profile)) {
-               restore=node->label;
+               restore=node->selector_id;
                break;
             }
          }
@@ -12343,7 +12354,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
                   g_ptr_array_index(routing_mesh_nodes, i);
                if (!strcmp(node->owner, audio_owner) &&
                    !strcmp(node->profile, audio_profile)) {
-                  restore = node->label;
+                  restore = node->selector_id;
                   break;
                }
             }
@@ -13039,7 +13050,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_box_pack_start(GTK_BOX(footer), audio_status, TRUE, TRUE, 0);
    audio_lock_label=gtk_label_new("Graph: read-only");
    gtk_widget_set_tooltip_text(audio_lock_label,
-      "Exclusive server graph lock holder (username, session UUID, hosting server)");
+      "Exclusive server graph lock holder (username and server name)");
    gtk_label_set_ellipsize(GTK_LABEL(audio_lock_label),PANGO_ELLIPSIZE_END);
    gtk_label_set_max_width_chars(GTK_LABEL(audio_lock_label),58);
    gtk_box_pack_start(GTK_BOX(footer),audio_lock_label,FALSE,FALSE,4);
@@ -13102,11 +13113,10 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
                host->lock_held=dict_get_bool(row,"lock.held",FALSE);
                if (host->lock_held)
                   g_snprintf(host->lock_holder,sizeof(host->lock_holder),
-                     "%s %s · session %s · server %s",
+                     "%s %s · server %s",
                      host->lock_mine?"Editing as":"Locked by",
                      dict_get(row,"lock.username","unknown"),
-                     dict_get(row,"lock.session_uuid","unknown"),
-                     dict_get(row,"lock.server","unknown"));
+                     host->display_title?host->display_title:profile);
                else
                   g_strlcpy(host->lock_holder,
                      "Graph unlocked (read-only until acquired)",sizeof(host->lock_holder));
