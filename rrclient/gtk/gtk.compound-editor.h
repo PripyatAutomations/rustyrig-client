@@ -40,9 +40,15 @@ typedef struct {
 static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w);
 static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
    if(!w) return;
-   if(w->breadcrumb)
-      gtk_label_set_text(GTK_LABEL(w->breadcrumb),
-         *w->current ? w->current : "Compound Library — create a definition");
+   if(w->breadcrumb) {
+      const rr_compound_page_type_t type=rr_compound_graph_page_type(w->draft);
+      const char *mode=type==RR_COMPOUND_PAGE_GSTREAMER?"GStreamer":
+                       type==RR_COMPOUND_PAGE_GNURADIO?"GNU Radio":"Graph";
+      gchar *label=g_strdup_printf("%s  [%s]",
+         *w->current?w->current:"Compound Library — create a definition",mode);
+      gtk_label_set_text(GTK_LABEL(w->breadcrumb),label);
+      g_free(label);
+   }
    if(w->canvas) {
       rr_gtk_compound_rebuild(w);
       gtk_widget_queue_draw(w->canvas);
@@ -360,9 +366,26 @@ static void rr_gtk_compound_new(GtkButton *button,gpointer user) {
    if(!w->writable || !rr_gtk_compound_publish_draft(w)) return;
    gchar *name=rr_gtk_compound_ask(w,"New Compound","Definition ID","user.radio.module");
    if(!name) return;
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("Page Execution Type",
+      GTK_WINDOW(w->window),GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Create",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *type_combo=gtk_combo_box_text_new();
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"Graph — native RustyRig blocks");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GStreamer — GStreamer elements only");
+   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(type_combo),"GNU Radio — GNU Radio blocks only");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(type_combo),0);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dlg))),
+                      type_combo,FALSE,FALSE,12);
+   gtk_widget_show_all(dlg);
+   gint selected=gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT ?
+      gtk_combo_box_get_active(GTK_COMBO_BOX(type_combo)) : -1;
+   gtk_widget_destroy(dlg);
+   if(selected<0) {g_free(name);return;}
    rr_compound_graph_t *g=rr_compound_graph_new();
    char error[256]={0};
-   bool ok=g && rr_compound_catalog_publish(w->catalog,name,1,g,error,sizeof(error));
+   bool ok=g && rr_compound_graph_set_page_type(g,
+                   (rr_compound_page_type_t)selected) &&
+                   rr_compound_catalog_publish(w->catalog,name,1,g,error,sizeof(error));
    if(!ok) rr_compound_graph_free(g);
    if(ok) rr_gtk_compound_open_definition(w,name,FALSE);
    else rr_gtk_compound_alert(w,*error?error:"Invalid or duplicate definition ID");
@@ -396,8 +419,14 @@ static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    if(!w->writable || !w->draft) return;
    gchar *id=rr_gtk_compound_ask(w,"Add Primitive","Instance ID","filter0");
    if(!id) return;
-   gchar *plugin=rr_gtk_compound_ask(w,"Add Primitive","Provider plugin ID","gr:filter");
-   gchar *provider=rr_gtk_compound_ask(w,"Add Primitive","Provider","gr");
+   const rr_compound_page_type_t type=rr_compound_graph_page_type(w->draft);
+   const char *provider_name=type==RR_COMPOUND_PAGE_GNURADIO?"gr":
+                             type==RR_COMPOUND_PAGE_GSTREAMER?"gst":"rr-core";
+   gchar *plugin=rr_gtk_compound_ask(w,"Add Primitive","Provider plugin ID",
+                             type==RR_COMPOUND_PAGE_GNURADIO?"gr:filter":
+                             type==RR_COMPOUND_PAGE_GSTREAMER?"gst:audioconvert":
+                             "rr-core:processor");
+   gchar *provider=g_strdup(provider_name);
    gboolean ok=plugin && provider && rr_compound_graph_add_native(w->draft,id,plugin,provider);
    if(ok) {
       rr_compound_graph_set_position(w->draft,id,320.,80.+180.*rr_compound_graph_node_count(w->draft));
@@ -488,6 +517,10 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft) return;
+   if(rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER) {
+      rr_gtk_compound_alert(w,"GStreamer elements may only be placed on GStreamer pages.");
+      return;
+   }
    gchar *factory=rr_gtk_compound_gst_choose(w);
    if(!factory) return;
    gchar *id=rr_gtk_compound_ask(w,"Add GStreamer Element","Stable instance ID",factory);
