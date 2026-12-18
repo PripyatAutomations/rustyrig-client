@@ -1461,6 +1461,11 @@ int main(void) {
    assert(gtk_server_routing_result("server-audio-routing", "rejected", rejected, "node-a"));
    assert(audio_dirty && audio_document == draft_before_rejection && audio_revision == revision_before_rejection);
    assert(strstr(gtk_label_get_text(GTK_LABEL(audio_status)), "Invalid graph test refusal"));
+   assert(audio_auto_paused_for_rejection);
+   const unsigned rejected_requests = requests;
+   audio_live_last_edit_us = g_get_monotonic_time() - G_USEC_PER_SEC;
+   audio_history_tick(NULL);
+   assert(requests == rejected_requests); /* edit remains local after rejection */
    assert(GTK_IS_INFO_BAR(audio_apply_alert) && gtk_widget_get_visible(audio_apply_alert));
    assert(strstr(gtk_label_get_text(GTK_LABEL(audio_apply_alert_text)), "SERVER REJECTED APPLY"));
    assert(strstr(gtk_label_get_text(GTK_LABEL(audio_apply_alert_text)), "Invalid graph test refusal"));
@@ -1480,6 +1485,7 @@ int main(void) {
    audio_live_apply_dispatch = FALSE;
    assert(requests == requests_before_auto + 1);
    assert(!strcmp(last_action, "audio-routing-put"));
+   assert(audio_auto_paused_for_rejection); /* manually invoked PUT does not implicitly resume auto */
    assert(audio_pending_snapshot && audio_pending_draft_snapshot);
    rr_audio_route_document_t *auto_sent = g_new0(rr_audio_route_document_t, 1);
    assert(rr_audio_route_document_parse(last_tail, auto_sent, NULL, 0));
