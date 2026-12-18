@@ -464,6 +464,7 @@ const resource_type_choice_t resource_type_choices[] = {
    {"local", "Local resources", TRUE}, {"local-port", "Local ports", TRUE},
    {"network-service", "Network services", TRUE}, {"device", "Devices", TRUE},
    {"sdr-device", "SDR hardware", TRUE}, {"attachment", "Attachments", TRUE},
+   {"catalog", "Catalog inventory / stats", TRUE},
    {"audio-routing", "Audio routing / graphs", FALSE},
    {"audio-card", "Sound cards", FALSE}, {"audio-source", "Audio inputs", FALSE},
    {"audio-sink", "Audio outputs", FALSE}, {"rig-menu", "Rig menu items", FALSE},
@@ -499,6 +500,7 @@ static const char *resource_kind_category(const char *kind) {
    if (!strcmp(kind, "cat") || !strcmp(kind, "serial-folder")) return "serial";
    if (!strcmp(kind, "share")) return "file";
    if (!strcmp(kind, "rig-menu-item")) return "rig-menu";
+   if (g_str_has_prefix(kind, "catalog")) return "catalog";
    if (!strcmp(kind, "performance-stat") || !strcmp(kind, "health-event")) return "performance";
    if (!strcmp(kind, "user-directory") || !strcmp(kind, "user")) return "users";
    if (g_str_has_prefix(kind, "audio-graph") || g_str_has_prefix(kind, "audio-routing") ||
