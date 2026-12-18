@@ -76,6 +76,15 @@ static inline void rr_gtk_typed_page_tint(cairo_t *cr, int width, int height,
    cairo_fill(cr);
    cairo_restore(cr);
 }
+/* Both Routing settings buttons edit one client-wide config palette.
+ * There is no per-server, per-tab or page-ID override for these tints. */
+static void rr_gtk_page_colors_redraw_all(void) {
+   GList *windows=gtk_window_list_toplevels();
+   for(GList *it=windows;it;it=it->next)
+      if(GTK_IS_WIDGET(it->data))
+         gtk_widget_queue_draw(GTK_WIDGET(it->data));
+   g_list_free(windows);
+}
 typedef struct {
    GtkWidget *chooser,*domain;
    gboolean updating;
@@ -100,8 +109,7 @@ static void rr_gtk_page_colors_changed(GObject *chooser,GParamSpec *pspec,gpoint
    gchar *rgba=gdk_rgba_to_string(&color);
    if(cfg_set_value(rr_gtk_page_color_keys[index],rgba)) {
       rrclient_config_mark_dirty();
-      GtkWidget *top=gtk_widget_get_toplevel(GTK_WIDGET(chooser));
-      if(GTK_IS_WIDGET(top)) gtk_widget_queue_draw(top);
+      rr_gtk_page_colors_redraw_all();
    }
    g_free(rgba);
 }
@@ -119,9 +127,20 @@ static void rr_gtk_page_colors_reset(GtkButton *button,gpointer user) {
       ui->updating=TRUE;
       gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(ui->chooser),&color);
       ui->updating=FALSE;
-      GtkWidget *top=gtk_widget_get_toplevel(ui->chooser);
-      if(GTK_IS_WIDGET(top)) gtk_widget_queue_draw(top);
+      rr_gtk_page_colors_redraw_all();
    }
+}
+static void rr_gtk_page_colors_open(GtkWidget *popover,gpointer user) {
+   (void)popover;
+   rr_gtk_page_colors_ui_t *ui=user;
+   rr_gtk_page_colors_select(GTK_COMBO_BOX(ui->domain),ui);
+}
+static void rr_gtk_page_colors_close(GtkPopover *popover,gpointer user) {
+   (void)popover;(void)user;
+   /* Apply interactively while dragging RGBA controls; persist once when
+    * the palette closes, to avoid continuous config DB writes. */
+   if(rrclient_config_is_dirty())
+      (void)rrclient_config_save();
 }
 static inline GtkWidget *rr_gtk_routing_colors_button_new(gboolean remote) {
    GtkWidget *button=gtk_menu_button_new();
@@ -148,6 +167,8 @@ static inline GtkWidget *rr_gtk_routing_colors_button_new(gboolean remote) {
    g_signal_connect(domain,"changed",G_CALLBACK(rr_gtk_page_colors_select),ui);
    g_signal_connect(chooser,"notify::rgba",G_CALLBACK(rr_gtk_page_colors_changed),ui);
    g_signal_connect(reset,"clicked",G_CALLBACK(rr_gtk_page_colors_reset),ui);
+   g_signal_connect(popover,"show",G_CALLBACK(rr_gtk_page_colors_open),ui);
+   g_signal_connect(popover,"closed",G_CALLBACK(rr_gtk_page_colors_close),NULL);
    gtk_combo_box_set_active(GTK_COMBO_BOX(domain),remote ? 1 : 0);
    gtk_widget_show_all(box);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(button),popover);
