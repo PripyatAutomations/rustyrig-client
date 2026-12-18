@@ -25,6 +25,7 @@
 #include <librustyaxe/core.h>
 #include "gtk.receiver-directory.h"
 #include "gtk.profile.h"
+#include "gtk.floating-panel.h"
 #include "gtk.directory-sources.h"
 #include "gtk.chat.h"
 #include "gtk.catalog.h"
@@ -4668,85 +4669,107 @@ gboolean gtk_receiver_directory_sdr_result(const char *table, const char *action
    }
    return TRUE;
 }
-/* FM-DX provides decoded RDS over its control WebSocket. Keep each VFO's
- * station information in a GTK-owned floating panel, not the public SDR
- * directory or PCM block. The station may change without reconnecting. */
+/* FM-DX RadioText is a compact, dockable utility panel per local VFO.
+ * Panel geometry and dock placement belong to the shared panel framework. */
 typedef struct {
-   GtkWidget *window, *values[11];
+   RRFloatPanel *panel;
+   GtkWidget *station, *type, *text;
    gboolean dismissed;
 } fmdx_rds_panel_t;
 static fmdx_rds_panel_t fmdx_rds_panels[26];
-static const struct {const char *key,*label;} fmdx_rds_fields[]={
-   {"rds.pi","PI code"}, {"rds.ps","Program Service"},
-   {"rds.lps","Long PS"}, {"rds.rt0","RadioText A"},
-   {"rds.rt1","RadioText B"}, {"rds.pty","Program type"},
-   {"rds.tp","Traffic program"}, {"rds.ta","Traffic announcement"},
-   {"rds.ecc","Extended country"}, {"rds.stereo","Stereo"},
-   {"rds.lock","RDS lock"}
-};
-static gboolean fmdx_rds_hide(GtkWidget *widget,GdkEvent *event,gpointer user) {
-   (void)event;
-   fmdx_rds_panel_t *panel=user;
-   panel->dismissed=TRUE;
-   gtk_widget_hide(widget);
-   return TRUE; /* Preserve the current station labels for an explicit show. */
+
+static void fmdx_rds_close(gpointer user) {
+   fmdx_rds_panel_t *panel = user;
+   panel->dismissed = TRUE;
 }
-static void fmdx_rds_update(const char *event,const char *data,rrconn_t *connection,void *unused) {
-   (void)event;(void)connection;(void)unused;
-   if(!data || data[0]<'A' || data[0]>'Z' || data[1]!='|') return;
-   const char *key=data+2,*split=strchr(key,'|');
-   if(!split || split==key) return;
-   const unsigned index=(unsigned)(data[0]-'A');
-   size_t field=G_N_ELEMENTS(fmdx_rds_fields);
-   for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_fields);i++)
-      if(strlen(fmdx_rds_fields[i].key)==(size_t)(split-key) &&
-         !strncmp(key,fmdx_rds_fields[i].key,(size_t)(split-key))) {
-         field=i;break;
-      }
-   if(field==G_N_ELEMENTS(fmdx_rds_fields)) return;
-   fmdx_rds_panel_t *panel=&fmdx_rds_panels[index];
-   if(!panel->window) {
-      gchar *heading=g_strdup_printf("FM-DX RDS — local.sdr.%c",data[0]);
-      panel->window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
-      gtk_window_set_title(GTK_WINDOW(panel->window),heading);
-      gtk_window_set_default_size(GTK_WINDOW(panel->window),420,280);
-      g_free(heading);
-      GtkWidget *grid=gtk_grid_new();
-      gtk_grid_set_row_spacing(GTK_GRID(grid),7);
-      gtk_grid_set_column_spacing(GTK_GRID(grid),12);
-      gtk_container_set_border_width(GTK_CONTAINER(grid),12);
-      gtk_container_add(GTK_CONTAINER(panel->window),grid);
-      for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_fields);i++) {
-         GtkWidget *label=gtk_label_new(fmdx_rds_fields[i].label);
-         gtk_label_set_xalign(GTK_LABEL(label),0.);
-         gtk_grid_attach(GTK_GRID(grid),label,0,(gint)i,1,1);
-         panel->values[i]=gtk_label_new("—");
-         gtk_label_set_xalign(GTK_LABEL(panel->values[i]),0.);
-         gtk_label_set_line_wrap(GTK_LABEL(panel->values[i]),TRUE);
-         gtk_label_set_selectable(GTK_LABEL(panel->values[i]),TRUE);
-         gtk_widget_set_hexpand(panel->values[i],TRUE);
-         gtk_grid_attach(GTK_GRID(grid),panel->values[i],1,(gint)i,1,1);
-      }
-      g_signal_connect(panel->window,"delete-event",G_CALLBACK(fmdx_rds_hide),panel);
-      gtk_widget_show_all(panel->window);
-   }
-   gtk_label_set_text(GTK_LABEL(panel->values[field]),split[1] && strcmp(split+1,"-") ? split+1 : "—");
+
+static gboolean fmdx_rds_ensure(unsigned index) {
+   fmdx_rds_panel_t *p = &fmdx_rds_panels[index];
+   if (p->panel) return TRUE;
+   GtkWidget *root = main_window ? gtk_bin_get_child(GTK_BIN(main_window)) : NULL;
+   if (!GTK_IS_OVERLAY(root) || !GTK_IS_NOTEBOOK(main_notebook)) return FALSE;
+
+   char *id = g_strdup_printf("fmdx-radiotext-%c", (char)('A' + index));
+   char *title = g_strdup_printf("RadioText — SDR %c", (char)('A' + index));
+   p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, title);
+   g_free(id);
+   g_free(title);
+   if (!p->panel) return FALSE;
+   rr_floating_panel_set_close_callback(p->panel, fmdx_rds_close, p);
+   rr_floating_panel_set_resizable(p->panel, TRUE);
+   rr_floating_panel_set_default_dimensions(p->panel, 310, 125);
+
+   GtkWidget *body = rr_floating_panel_body(p->panel);
+   GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_box_pack_start(GTK_BOX(body), header, FALSE, FALSE, 0);
+
+   p->station = gtk_label_new("—");
+   gtk_label_set_xalign(GTK_LABEL(p->station), 0.0f);
+   gtk_label_set_ellipsize(GTK_LABEL(p->station), PANGO_ELLIPSIZE_END);
+   gtk_widget_set_hexpand(p->station, TRUE);
+   PangoAttrList *attrs = pango_attr_list_new();
+   pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
+   gtk_label_set_attributes(GTK_LABEL(p->station), attrs);
+   pango_attr_list_unref(attrs);
+   gtk_box_pack_start(GTK_BOX(header), p->station, TRUE, TRUE, 0);
+
+   p->type = gtk_label_new("");
+   gtk_label_set_xalign(GTK_LABEL(p->type), 1.0f);
+   gtk_box_pack_end(GTK_BOX(header), p->type, FALSE, FALSE, 0);
+
+   p->text = gtk_label_new("Waiting for RadioText…");
+   gtk_label_set_xalign(GTK_LABEL(p->text), 0.0f);
+   gtk_label_set_yalign(GTK_LABEL(p->text), 0.0f);
+   gtk_label_set_line_wrap(GTK_LABEL(p->text), TRUE);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(p->text), PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_selectable(GTK_LABEL(p->text), TRUE);
+   gtk_widget_set_hexpand(p->text, TRUE);
+   gtk_widget_set_vexpand(p->text, TRUE);
+   gtk_box_pack_start(GTK_BOX(body), p->text, TRUE, TRUE, 3);
+
+   gtk_widget_show_all(rr_floating_panel_widget(p->panel));
+   rr_floating_panel_hide(p->panel);
+   return TRUE;
 }
-static void fmdx_rds_show(const char *event,const char *data,
-                           rrconn_t *connection,void *unused) {
-   (void)event;(void)connection;(void)unused;
-   if(!data || data[0]<'A' || data[0]>'Z') return;
-   fmdx_rds_panel_t *panel=&fmdx_rds_panels[data[0]-'A'];
-   if(!panel->window) {
-      char placeholder[24];
-      g_snprintf(placeholder,sizeof(placeholder),"%c|rds.pi|-",data[0]);
-      fmdx_rds_update(NULL,placeholder,NULL,NULL);
+
+static void fmdx_rds_update(const char *event, const char *data,
+                            rrconn_t *connection, void *unused) {
+   (void)event; (void)connection; (void)unused;
+   if (!data || data[0] < 'A' || data[0] > 'Z' || data[1] != '|') return;
+   const char *key = data + 2, *split = strchr(key, '|');
+   if (!split || split == key) return;
+   size_t len = (size_t)(split - key);
+   gboolean ps = len == 6 && !strncmp(key, "rds.ps", len);
+   gboolean lps = len == 7 && !strncmp(key, "rds.lps", len);
+   gboolean rt = (len == 7 && (!strncmp(key, "rds.rt0", len) ||
+                              !strncmp(key, "rds.rt1", len)));
+   gboolean pty = len == 7 && !strncmp(key, "rds.pty", len);
+   if (!ps && !lps && !rt && !pty) return;
+
+   fmdx_rds_panel_t *p = &fmdx_rds_panels[data[0] - 'A'];
+   gboolean fresh = !p->panel;
+   if (!fmdx_rds_ensure((unsigned)(data[0] - 'A'))) return;
+   const char *value = split[1] && strcmp(split + 1, "-") ? split + 1 : "";
+   if (ps || lps) {
+      if (*value) gtk_label_set_text(GTK_LABEL(p->station), value);
+      else if (ps) gtk_label_set_text(GTK_LABEL(p->station), "—");
+   } else if (pty) {
+      gtk_label_set_text(GTK_LABEL(p->type), value);
+   } else {
+      gtk_label_set_text(GTK_LABEL(p->text), *value ? value : "Waiting for RadioText…");
    }
-   if(panel->window) {
-      panel->dismissed=FALSE;
-      gtk_widget_show_all(panel->window);
-      gtk_window_present(GTK_WINDOW(panel->window));
-   }
+   if (fresh && !p->dismissed) rr_floating_panel_show(p->panel);
+}
+
+static void fmdx_rds_show(const char *event, const char *data,
+                          rrconn_t *connection, void *unused) {
+   (void)event; (void)connection; (void)unused;
+   if (!data || data[0] < 'A' || data[0] > 'Z') return;
+   fmdx_rds_panel_t *p = &fmdx_rds_panels[data[0] - 'A'];
+   if (!fmdx_rds_ensure((unsigned)(data[0] - 'A'))) return;
+   p->dismissed = FALSE;
+   rr_floating_panel_restore(p->panel);
+   rr_floating_panel_show(p->panel);
 }
 void gtk_receiver_directory_init(void) {
    rr_event_token_t snapshot_event = event_on_message_domain_token("client.ui.receiver.snapshot", snapshot_received, NULL, "gtk");
@@ -4790,8 +4813,8 @@ void gtk_receiver_directory_shutdown(void) {
    if(rds_show_token) event_off_token(rds_show_token);
    rds_token=rds_show_token=0;
    for(size_t i=0;i<G_N_ELEMENTS(fmdx_rds_panels);i++) {
-      if(fmdx_rds_panels[i].window)
-         gtk_widget_destroy(fmdx_rds_panels[i].window);
+      if (fmdx_rds_panels[i].panel)
+         rr_floating_panel_destroy(fmdx_rds_panels[i].panel);
       memset(&fmdx_rds_panels[i],0,sizeof(fmdx_rds_panels[i]));
    }
    directory_failover_cancel();
