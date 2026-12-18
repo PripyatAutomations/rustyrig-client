@@ -4342,7 +4342,7 @@ static void routing_serial_draw(cairo_t *cr) {
                g_snprintf(id, sizeof(id), "rig.%08x.tx", g_str_hash(rx->id));
                for (guint k = 0; k < graph_snapshot->node_count; k++) {
                   const rr_ag_view_node_t *node = &graph_snapshot->nodes[k];
-                  if (strcmp(node->id, id) && !(rx->active_rx && rx->active_tx && !strcmp(node->id, "rig.sink"))) {
+                  if (strcmp(node->id, id)) {
                      continue;
                   }
                   double px, py;
@@ -5834,7 +5834,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    gboolean from_soundboard = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "soundboard.");
    gboolean from_modem_tx = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "modem") && g_str_has_suffix(origin_node->id, ".tx");
    gboolean from_tx_mix = graph_drag_mixer && !strcmp(origin_node->id, "local.mix.tx.lq");
-   gboolean from_rig_sink = graph_drag_mixer && !strcmp(origin_node->id, "rig.sink");
+   gboolean from_rig_sink = graph_drag_mixer && g_str_has_prefix(origin_node->id, "rig.") &&
+                             g_str_has_suffix(origin_node->id, ".tx");
    const char *required_bus = graph_drag_mixer ? origin_node->id : (origin_node->downstream_rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq");
    const double limit =
       (graph_touch_pointer ? CLAMP(30. / MAX(.01, graph_scale), 24., 48.) : CLAMP(18. / MAX(.01, graph_scale), 14., 34.)) * graph_connection_looseness;
@@ -6144,11 +6145,10 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean tx_input = ((from_mic || from_ui_sounds || from_soundboard || from_osc || (from_modem_tx && !graph_drag_channel)) && !strcmp(n->id, "local.mix.tx.lq")) ||
                           (from_tx_mix && (g_str_has_prefix(n->id, "local.dsp") || !strcmp(n->id,"local.ui.sounds") || g_str_has_prefix(n->id, "soundboard.") ||
                                            (g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx"))));
-      /* Audio and PTT are separate modem pins. Direct audio targets only
-       * the active rig sink; PTT may target any real TX rig resource. */
+      /* An individual TX endpoint owns its own audio and PTT pins.
+       * Focus changes cannot retarget either wire. */
       gboolean rig_target = from_modem_tx && n->type == RR_AG_SINK &&
-                            (graph_drag_channel ? (g_str_has_prefix(n->id, "rig.") && (g_str_has_suffix(n->id, ".tx") || !strcmp(n->id, "rig.sink")))
-                                                : !strcmp(n->id, "rig.sink"));
+                            g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx");
       gboolean rig_reverse = from_rig_sink && n->type == RR_AG_SOURCE && g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx");
       gboolean valid =
          tx_input || rig_target || rig_reverse || modem_connection || lv2_connection ||
@@ -6339,7 +6339,7 @@ static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
        g_str_has_prefix(n->id, "soundboard.")) {
       return FALSE;
    }
-   if (g_str_has_prefix(n->id, "modem") || !strcmp(n->id, "rig.sink") || (g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx"))) {
+   if (g_str_has_prefix(n->id, "modem") || (g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx"))) {
       return FALSE;
    }
 
@@ -6921,18 +6921,13 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                .y = routing_node_y(n),
                                /* The stable routing path is the bold headline. Receiver/device description occupies the regular-weight line beneath it. */
                                .label_tape = block_user_labels[i][0] ? block_user_labels[i] : NULL,
-                               /* rig.sink is an internal active-TX alias, not a
-                                * user-facing rig identity. Use the actual
-                                * attached stream's room (published by core),
-                                * never a locally inferred rig slot number. */
+                               /* Stable per-receiver graph ID stays authoritative
+                                * even as the focused RIG selector changes. */
                                .title = local_dsp_titles[i][0] ? local_dsp_titles[i]
-                                        : !strcmp(n->id, "rig.sink") && n->rig[0] ? n->rig
                                         : g_str_has_prefix(n->id, "proc.utility.") && n->rig[0] ? n->rig : n->id,
                                .hidden = !routing_pcm_node_visible(n),
                                .ports_only = routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"),
-                               .subtitle = !strcmp(n->id, "rig.sink") && n->rig[0]
-                                              ? "Active TX audio / PTT"
-                                           : g_str_has_prefix(n->id, "proc.utility.")    ? n->id
+                               .subtitle = g_str_has_prefix(n->id, "proc.utility.")    ? n->id
                                            : lv2_subtitles[i][0]                       ? lv2_subtitles[i]
                                            : n->rig[0]                                 ? n->rig
                                            : g_str_has_prefix(n->id, "modem")          ? ""
@@ -6981,7 +6976,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                              : RR_GTK_GRAPH_IO_BOTH,
                                .gain_pins = !g_str_has_prefix(n->id, "modem") && routing_gain_supported(n),
                                .ptt_pin = g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx"),
-                               .ptt_input = g_str_has_prefix(n->id, "rig.") && (g_str_has_suffix(n->id, ".tx") || !strcmp(n->id, "rig.sink")),
+                               .ptt_input = g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx"),
                                .fwdsp = (n->type == RR_AG_SINK && !strcmp(n->id, "local.dsp0.speaker.hq")) || g_str_has_prefix(n->id, "proc.lv2.")};
       if (g_str_has_prefix(n->id, "meter.voltage.")) {
          nodes[i].ports = routing_voltage_input_ports;
@@ -14497,8 +14492,9 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
 
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      /* Reverse dragging from rig.sink: audio and PTT sockets are distinct. */
-      if (node->type == RR_AG_SINK && !strcmp(node->id, "rig.sink")) {
+      /* Each receiver-owned TX endpoint exposes distinct audio/PTT inputs. */
+      if (node->type == RR_AG_SINK && g_str_has_prefix(node->id, "rig.") &&
+          g_str_has_suffix(node->id, ".tx")) {
          double px = routing_node_x(node), py = routing_node_y(node);
          if (hypot(x - px, y - py - RR_GTK_GRAPH_PIN_MONO_Y) <= radius || hypot(x - px, y - py - (RR_GTK_GRAPH_NODE_H - 16)) <= radius) {
             *source = -(gint)i - 1;
@@ -18777,13 +18773,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
             char sink_id[64];
             g_snprintf(sink_id, sizeof(sink_id), "rig.%08x.tx", g_str_hash(rx->id));
 
-            if (strcmp(dst->id, "rig.sink") && strcmp(dst->id, sink_id)) {
-               continue;
-            }
-
-            if (!strcmp(dst->id, "rig.sink") && !(rx->active_rx && rx->active_tx)) {
-               continue;
-            }
+            if (strcmp(dst->id, sink_id)) continue;
             audio_request_mic_tx_route(rx->uuid);
             routing_queue();
             break;
@@ -18792,46 +18782,24 @@ static void routing_graph_commit_connected_target(gint source_index) {
       unsigned slot = 0;
 
       if (sscanf(src->id, "modem%u.tx", &slot) == 1 && slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
-         const char *target_id = NULL;
-
-         for (guint i = 0; i < graph_snapshot->node_count; i++) {
-            const rr_ag_view_node_t *candidate = &graph_snapshot->nodes[i];
-
-            if (candidate->type != RR_AG_SOURCE || g_str_has_prefix(candidate->id, "modem")) {
-               continue;
-            }
-            char hash[64];
-            g_snprintf(hash, sizeof(hash), "rig.%08x.", g_str_hash(candidate->id));
-
-            if (g_str_has_prefix(dst->id, hash)) {
-               target_id = candidate->id;
+         /* A wire to a specific rig sink carries that endpoint's identity.
+          * PTT resolves to the underlying stream ID; audio retains the
+          * corresponding stable TX sink ID rather than the focused rig. */
+         if (routing_rx_snapshot) {
+            for (guint k = 0; k < routing_rx_snapshot->count; k++) {
+               const struct rrclient_rx_stream *rx=&routing_rx_snapshot->streams[k];
+               char sink_id[64];
+               g_snprintf(sink_id,sizeof(sink_id),"rig.%08x.tx",g_str_hash(rx->id));
+               if (strcmp(dst->id,sink_id)) continue;
+               rr_local_modem_request_t req={
+                  .action=graph_drag_channel ? RR_LOCAL_MODEM_PTT_ROUTE : RR_LOCAL_MODEM_TX_ROUTE,
+                  .slot=slot
+               };
+               g_strlcpy(req.source,graph_drag_channel ? rx->id : sink_id,sizeof(req.source));
+               rr_local_modem_request(&req);
+               routing_queue();
                break;
             }
-
-            if (!strcmp(dst->id, "rig.sink") && !strcmp(candidate->id, "rig.src") && routing_rx_snapshot) {
-               for (guint k = 0; k < routing_rx_snapshot->count; k++) {
-                  if (routing_rx_snapshot->streams[k].active_rx && routing_rx_snapshot->streams[k].active_tx) {
-                     target_id = routing_rx_snapshot->streams[k].id;
-                     break;
-                  }
-               }
-
-               if (target_id) {
-                  break;
-               }
-            }
-         }
-
-         /* The audio sink ID is self-contained; only PTT requires a
-          * stable underlying rig stream ID. */
-         if (!graph_drag_channel && !strcmp(dst->id, "rig.sink")) {
-            target_id = "rig.sink";
-         }
-         if (target_id) {
-            rr_local_modem_request_t req = {.action = graph_drag_channel ? RR_LOCAL_MODEM_PTT_ROUTE : RR_LOCAL_MODEM_TX_ROUTE, .slot = slot};
-            g_strlcpy(req.source, graph_drag_channel ? target_id : "rig.sink", sizeof(req.source));
-            rr_local_modem_request(&req);
-            routing_queue();
          }
       }
    } else if (graph_drag_modem_target > 0) {
@@ -18977,7 +18945,8 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
       }
       return RR_SIGNAL_BOOL;
    }
-   if (!strcmp(n->id, "rig.sink") && input && ordinal == 1) {
+   if (g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx") &&
+       input && ordinal == 1) {
       if (role) {
          *role = RR_SIGNAL_ROLE_PTT;
       }
@@ -19351,7 +19320,7 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
                   const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[k];
                   char id[64];
                   g_snprintf(id, sizeof(id), "rig.%08x.tx", g_str_hash(rx->id));
-                  if (!rx->active_tx || (strcmp(node->id, id) && !(rx->active_rx && !strcmp(node->id, "rig.sink")))) {
+                  if (!rx->active_tx || strcmp(node->id, id)) {
                      continue;
                   }
                   rr_vrig_tx_destination_t req = {.slot = routing_serial_nodes[routing_serial_drag].slot};
