@@ -259,7 +259,8 @@ static gboolean audio_pending_timed_out(gpointer unused) {
    if (!g_strcmp0(audio_pending_kind, "routing") && audio_pending_snapshot &&
        !g_strcmp0(audio_profile, audio_pending_profile) &&
        !g_strcmp0(selected(), audio_pending_profile))
-      audio_history_warn_submitted(audio_pending_snapshot,
+      audio_history_warn_submitted(audio_pending_draft_snapshot ?
+            audio_pending_draft_snapshot : audio_pending_snapshot,
          "Apply acknowledgment timed out; server may have saved this graph. Refresh server state before retrying.");
    audio_pending_kind[0] = 0;
    g_clear_pointer(&audio_pending_snapshot, g_free);
@@ -1602,10 +1603,21 @@ static gboolean audio_devices_changed(void) {
    }
    for (unsigned i = 0; i < b->rig_count; i++) {
       const rr_audio_route_rig_t *y = &b->rigs[i];
+      gboolean found = FALSE;
       for (unsigned j = 0; j < a->rig_count; j++) {
          const rr_audio_route_rig_t *x = &a->rigs[j];
-         if (!strcmp(x->uuid,y->uuid) && (strcmp(x->capture_device,y->capture_device) || strcmp(x->playback_device,y->playback_device) || strcmp(x->source_endpoint,y->source_endpoint) || strcmp(x->sink_endpoint,y->sink_endpoint) || x->capture_channel != y->capture_channel || x->playback_channels != y->playback_channels || x->playback_left_channel != y->playback_left_channel || x->playback_right_channel != y->playback_right_channel)) return TRUE;
+         if (strcmp(x->uuid, y->uuid)) continue;
+         found = TRUE;
+         if (strcmp(x->capture_device,y->capture_device) || strcmp(x->playback_device,y->playback_device) ||
+             strcmp(x->source_endpoint,y->source_endpoint) || strcmp(x->sink_endpoint,y->sink_endpoint) ||
+             x->capture_channel != y->capture_channel || x->playback_channels != y->playback_channels ||
+             x->playback_left_channel != y->playback_left_channel ||
+             x->playback_right_channel != y->playback_right_channel) return TRUE;
+         break;
       }
+      if (!found && (*y->capture_device || *y->playback_device || *y->source_endpoint ||
+                     *y->sink_endpoint || y->capture_channel || y->playback_channels ||
+                     y->playback_left_channel || y->playback_right_channel)) return TRUE;
    }
    return FALSE;
 }
@@ -10249,7 +10261,8 @@ static gboolean audio_result(dict *row, const char *profile) {
           * edits remain staged. Clear only that candidate's old error. */
          for (guint i = 0; audio_history_ready && i < audio_history.states->len; ++i) {
             const char *state = rrui_patch_history_at(&audio_history, i);
-            if (state && !strcmp(state, audio_pending_snapshot)) {
+            if (state && !strcmp(state, audio_pending_draft_snapshot ?
+                                              audio_pending_draft_snapshot : audio_pending_snapshot)) {
                rrui_patch_history_set_rejection(&audio_history, i, NULL);
                rrui_patch_history_set_warning(&audio_history, i,
                   *apply_warning ? apply_warning :
@@ -10263,8 +10276,9 @@ static gboolean audio_result(dict *row, const char *profile) {
          gchar *revision_label = g_strdup_printf("Revision: %" G_GINT64_FORMAT, audio_revision);
          gtk_label_set_text(GTK_LABEL(audio_revision_label), revision_label);
          g_free(revision_label);
-         audio_status_set(
-                            "Server applied earlier revision; newer local edits preserved. Click APPLY again to send them.");
+         audio_status_set(audio_devices_changed() ?
+            "Non-device graph changes applied; audio-device changes still staged for explicit APPLY." :
+            "Server applied previous revision; newer graph edits preserved for automatic Apply.");
          return TRUE;
       }
    }
@@ -11608,7 +11622,8 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             if (audio_history_ready) {
                for (guint i = 0; i < audio_history.states->len; ++i) {
                   const char *state = rrui_patch_history_at(&audio_history, i);
-                  if (state && !strcmp(state, audio_pending_snapshot)) {
+                  if (state && !strcmp(state, audio_pending_draft_snapshot ?
+                                                    audio_pending_draft_snapshot : audio_pending_snapshot)) {
                      rrui_patch_history_set_rejection(&audio_history, i, reason);
                      break;
                   }
