@@ -186,3 +186,27 @@ worker hot-swap and graph-page UI are **not implemented by this stage**.
 The pre-existing Pipelines tab and its model remain available while those
 pieces are integrated. Do not remove it before the compound editor provides
 equivalent import/export and an audited activation route.
+
+## Remote host tabs
+
+The embedded routing notebook uses **Local** for client-owned PCM and **Remote**
+for server-owned revisioned routing. The redundant Pipelines/Srv Pipelines
+notebooks are no longer constructed; GStreamer factories are available from
+the shared compound workbench's searchable **GStreamer Element** picker.
+
+Remote includes a host tab strip. Selecting an authenticated server from its
+dropdown or using **+** opens one tab per (transport profile, signed mesh owner).
+Revisiting that identity selects its existing tab. Tabs may use the verified
+server name for presentation, but identities never derive from the label.
+Switching tabs selects the same host through the existing authenticated server
+selector, so all revision checks and authorized APPLY behavior remain intact.
+Unreachable hosts cannot be switched to, and declining to discard a dirty
+draft returns to the original host tab.
+
+**Current boundary:** this first host-tab layer is a per-host navigation
+workspace over the existing single Remote editor instance. It does not yet
+retain separate uncommitted graphs or undo stacks simultaneously. Those fields,
+including pending admin requests, document revision and mesh owner, currently
+live in file-global GTK state and must be moved to a `RemoteSession` per host
+before independent concurrent staging is safe. Do not duplicate
+`gtk_server_routing_page()` while it still uses those globals.
