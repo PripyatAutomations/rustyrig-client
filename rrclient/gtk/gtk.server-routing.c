@@ -11546,6 +11546,8 @@ static void remote_host_tabs_sync(void) {
    gtk_notebook_set_tab_reorderable(remote_host_notebook,host->page,TRUE);
    gtk_widget_show_all(host->page);
    gtk_widget_show_all(tab);
+   rr_gtk_routing_focus_attach(host->page,
+      g_object_get_data(G_OBJECT(host->page),"rr-focus-toolbar"),host->canvas);
    g_ptr_array_add(remote_host_tabs,host);
    g_free(title);
    remote_host_editor_activate(host);
@@ -11763,6 +11765,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    h->history_redo=history.redo;
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
+   g_signal_connect(page,"map",G_CALLBACK(audio_page_mapped),NULL);
+   g_signal_connect(page,"unmap",G_CALLBACK(audio_page_unmapped),NULL);
 }
 static void remote_host_tabs_attach(GtkWidget *parent) {
    (void)parent;
@@ -11914,8 +11918,12 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    remote_host_tabs_sync();
 }
 static void audio_page_mapped(GtkWidget *widget, gpointer user) {
-   (void)widget;
    (void)user;
+   if (GTK_IS_NOTEBOOK(remote_host_notebook) &&
+       gtk_notebook_page_num(remote_host_notebook,widget)>=0 &&
+       gtk_notebook_get_nth_page(remote_host_notebook,
+          gtk_notebook_get_current_page(remote_host_notebook))!=widget)
+      return;
    if (GTK_IS_COMBO_BOX_TEXT(server_entry)) {
       server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
    }
@@ -11925,8 +11933,14 @@ static void audio_page_mapped(GtkWidget *widget, gpointer user) {
       audio_fetch(NULL, NULL);
 }
 static void audio_page_unmapped(GtkWidget *widget, gpointer user) {
-   (void)widget;
    (void)user;
+   /* Unmapping the old tab after a switch must not unsubscribe the new
+    * target's live status feed. */
+   if (GTK_IS_NOTEBOOK(remote_host_notebook) &&
+       gtk_notebook_page_num(remote_host_notebook,widget)>=0 &&
+       gtk_notebook_get_nth_page(remote_host_notebook,
+          gtk_notebook_get_current_page(remote_host_notebook))!=widget)
+      return;
    audio_view_subscription(NULL);
 }
 static void fetch(GtkButton *button, gpointer user) {
