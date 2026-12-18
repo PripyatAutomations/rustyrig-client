@@ -12300,6 +12300,28 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
    if (!g_strcmp0(table, "server-mesh-nodes")) {
       return routing_mesh_nodes_result(action, row, profile);
    }
+   /* Lease acknowledgements may arrive after a different Remote tab has
+    * become active. Always update the matching host session by immutable
+    * profile and signed owner; only the current host owns the visible UI. */
+   if (!g_strcmp0(table,"audio-routing-lock")) {
+      if (!g_strcmp0(action,"status") && row && profile) {
+         const char *reply_owner=dict_get(row,"mesh.reply.owner","");
+         if (remote_host_tabs) {
+            for (guint i=0;i<remote_host_tabs->len;i++) {
+               remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
+               if (strcmp(host->profile,profile) || strcmp(host->owner,reply_owner))
+                  continue;
+               host->lock_mine=dict_get_bool(row,"lock.mine",FALSE);
+               if (!strcmp(profile,audio_profile) && !strcmp(reply_owner,audio_owner))
+                  audio_lock_result(row,profile);
+               return TRUE;
+            }
+         }
+         if (!strcmp(profile,audio_profile) && !strcmp(reply_owner,audio_owner))
+            audio_lock_result(row,profile);
+      }
+      return TRUE;
+   }
    /* A connection can carry responses from several mesh owners. Refuse
     * stale replies from a previously selected server before touching a
     * revision, hardware list, graph, or draft edit. */
@@ -12318,12 +12340,6 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             }
          }
       }
-   }
-   /* A mesh connection can deliver lock responses for several owner UUIDs;
-    * apply only the response for the currently selected graph. */
-   if (!g_strcmp0(table,"audio-routing-lock")) {
-      if (!g_strcmp0(action,"status")) audio_lock_result(row,profile);
-      return TRUE;
    }
    if (!g_strcmp0(table, "server-gpio")) return srvgpio_result(action,row,profile);
    if (!g_strcmp0(table, "audio-devices")) {
