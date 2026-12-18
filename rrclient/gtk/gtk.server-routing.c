@@ -1790,6 +1790,7 @@ static char *audio_apply_alert_snapshot;
 /* Automatic revisioned PUTs exclude device reconfiguration. */
 static gboolean audio_live_apply_dispatch;
 static gint64 audio_live_last_edit_us;
+static gboolean audio_auto_paused_for_rejection;
 static void audio_save(GtkButton *button, gpointer unused);
 static void audio_history_refresh(void) {
    rrui_schematic_viewer_t *schematic=server_active_schematic();
@@ -1970,7 +1971,7 @@ static gboolean audio_history_tick(gpointer ignored) {
    audio_history_capture();
    audio_history_refresh();
    if (audio_dirty && audio_loaded && audio_editable &&
-       !*audio_pending_kind && audio_drag_node < 0 && !audio_place_active &&
+       !audio_auto_paused_for_rejection && !*audio_pending_kind && audio_drag_node < 0 && !audio_place_active &&
        audio_live_last_edit_us &&
        g_get_monotonic_time() - audio_live_last_edit_us >= 650000) {
       audio_live_last_edit_us = 0; /* one attempt per edit; no retry storm */
@@ -10285,6 +10286,7 @@ static void audio_save(GtkButton *button, gpointer unused) {
    const gboolean valid = rr_audio_route_document_parse(graph, preflight, parse_error, sizeof(parse_error));
    g_free(preflight);
    if (!valid) {
+      if (audio_live_apply_dispatch) audio_auto_paused_for_rejection = TRUE;
       gchar *message = g_strdup_printf("Invalid staged PCM graph: %s",
                                         parse_error[0] ? parse_error : "document validation failed");
       audio_status_set(message);
@@ -10326,6 +10328,17 @@ static void audio_save(GtkButton *button, gpointer unused) {
    if (audio_live_apply_dispatch || !device_change || rr_gtk_confirm_operation(NULL, &prompt)) {
       char revision[32];
       g_snprintf(revision, sizeof(revision), "%" G_GINT64_FORMAT, audio_revision);
+      gchar *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, graph, -1);
+      GKeyFile *header = g_key_file_new();
+      gint schema = -1;
+      if (g_key_file_load_from_data(header, graph, -1, G_KEY_FILE_NONE, NULL))
+         schema = g_key_file_get_integer(header, "audio-routing", "version", NULL);
+      Log(LOG_INFO, "gtk.srvrouting",
+          "SrvRouting PUT payload: target=%s expected-revision=%s schema=%d bytes=%zu sha256=%s auto=%d staged-devices=%d",
+          audio_profile, revision, schema, strlen(graph), digest ? digest : "(unavailable)",
+          audio_live_apply_dispatch, device_change);
+      g_key_file_unref(header);
+      g_free(digest);
       if (routing_admin_command_event(audio_status, audio_profile, "audio-routing-put", graph, revision, NULL)) {
          audio_history_capture();
          audio_pending_start("routing");
@@ -10335,7 +10348,8 @@ static void audio_save(GtkButton *button, gpointer unused) {
             audio_pending_draft_snapshot : audio_pending_snapshot,
             RRUI_HISTORY_DELIVERY_SENDING);
          audio_status_set(audio_live_apply_dispatch ?
-            "Applying ordinary graph edits; unconfirmed audio-device changes remain staged…" :
+            (device_change ? "Applying graph edits; unconfirmed sound-device changes remain staged…" :
+                             "Applying graph edits automatically…") :
             "Applying versioned PCM connections to the live server…");
       }
    }
@@ -10410,7 +10424,10 @@ static gboolean audio_result(dict *row, const char *profile) {
    const gboolean applied_reply = !g_strcmp0(dict_get(row, "applied", "true"), "true");
    const char *apply_warning = dict_get(row, "warning", "");
    if (saved_reply && audio_pending_snapshot && !*dict_get(row, "warning", "") &&
-       applied_reply) audio_apply_alert_clear();
+       applied_reply) {
+      audio_auto_paused_for_rejection = FALSE;
+      audio_apply_alert_clear();
+   }
    if (saved_reply && audio_pending_snapshot && audio_dirty && audio_document) {
       char *current = rr_audio_route_document_format(audio_document);
       const gboolean newer = current && strcmp(current, audio_pending_snapshot);
@@ -11052,6 +11069,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    /* Switching servers discards the previous target's debounce state. */
    audio_live_last_edit_us = 0;
    audio_pending_stop(NULL);
+   audio_auto_paused_for_rejection = FALSE;
    audio_apply_alert_clear();
    audio_fetch_stop();
    ++audio_fetch_serial;
@@ -11813,6 +11831,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             }
          }
          if (!backend && !deleting && !loading_failed && audio_pending_snapshot) {
+            audio_auto_paused_for_rejection = TRUE;
             const char *submitted = audio_pending_draft_snapshot ?
                                     audio_pending_draft_snapshot : audio_pending_snapshot;
             audio_apply_alert_rejected(submitted, reason, FALSE);
