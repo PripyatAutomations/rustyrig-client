@@ -6935,7 +6935,8 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
     rr_gtk_graph_menu_item(routing,"Convert Current Page to Compound…",
        G_CALLBACK(audio_compound_convert_page),NULL);
-   rr_gtk_graph_menu_item(routing,"Compound Library / Schematics…",
+   GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
+   rr_gtk_graph_menu_item(special,"Compound Library / Schematics…",
       G_CALLBACK(audio_compound_library_action),NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
    rr_gtk_block_menu_sort(menu);
