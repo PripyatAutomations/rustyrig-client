@@ -16969,10 +16969,11 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to Compound…");
    g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
+   GtkWidget *special=routing_add_category(menu,"Special");
    GtkWidget *compound=gtk_menu_item_new_with_label("Compound Library / Schematics…");
    g_signal_connect(compound,"activate",
                     G_CALLBACK(routing_compound_library_action),NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),compound);
+   gtk_menu_shell_append(GTK_MENU_SHELL(special),compound);
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
