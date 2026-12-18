@@ -59,11 +59,12 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
    gchar *details=g_strdup_printf(
       "Cached JSON payload: %" G_GUINT64_FORMAT " bytes (exact); "
       "payload + pointer floor: %" G_GUINT64_FORMAT " bytes; "
-      "excludes parsed objects, GTK tree rows and allocator overhead.",
+      "excludes parsed objects, GTK tree rows and allocator overhead. "
+      "RX counts measure inventory event JSON, not TLS/WebSocket wire frames.",
       bytes,bytes+(guint64)records*(sizeof(gpointer)+1));
    gchar *state=direct?g_strdup_printf(
-      "Connection RX %" G_GUINT64_FORMAT " msgs / %" G_GUINT64_FORMAT
-      " bytes · %" G_GUINT64_FORMAT " snapshots",
+      "Inventory RX %" G_GUINT64_FORMAT " events / %" G_GUINT64_FORMAT
+      " JSON bytes · %" G_GUINT64_FORMAT " snapshots",
       branch->catalog_rx_messages,branch->catalog_rx_bytes,
       branch->catalog_snapshots):
       g_strdup("Relayed snapshot · per-hop traffic unknown");
