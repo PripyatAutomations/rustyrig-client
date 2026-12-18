@@ -4370,7 +4370,12 @@ gboolean rr_floating_panel_opacity_named(const char *id, gint percent) {
 
 void rr_floating_panel_set_title(RRFloatPanel *p, const char *title) {
    if (p && p->title) {
-      gtk_label_set_text(GTK_LABEL(p->title), title ? title : p->id);
+      const char *label=title ? title : p->id;
+      gtk_label_set_text(GTK_LABEL(p->title), label);
+      /* Compact VFO headers ellipsize long site/room identifiers. Keep
+       * their full text accessible without allocating extra width. */
+      if (!strcmp(p->id,"rig-vfo"))
+         gtk_widget_set_tooltip_text(p->title, label);
    }
 }
 
