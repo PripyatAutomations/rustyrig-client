@@ -13,11 +13,54 @@ typedef struct {
    double scale;
 } RRScaleContainer;
 
+/* Capture native geometry once. Every zoom operation derives from the same
+ * baseline so repeated 70% -> 100% changes never accumulate rounding error. */
+typedef struct {
+   gint width, height;
+   gint margin_left, margin_right, margin_top, margin_bottom;
+   gint box_spacing, border_width, icon_pixels;
+} RRScaleGeometry;
+
+static void rr_scale_geometry(GtkWidget *widget, double scale) {
+   RRScaleGeometry *geometry = g_object_get_data(G_OBJECT(widget), "rr-panel-base-geometry");
+   if (!geometry) {
+      geometry = g_new0(RRScaleGeometry, 1);
+      gtk_widget_get_size_request(widget, &geometry->width, &geometry->height);
+      geometry->margin_left = gtk_widget_get_margin_start(widget);
+      geometry->margin_right = gtk_widget_get_margin_end(widget);
+      geometry->margin_top = gtk_widget_get_margin_top(widget);
+      geometry->margin_bottom = gtk_widget_get_margin_bottom(widget);
+      geometry->box_spacing = GTK_IS_BOX(widget) ? gtk_box_get_spacing(GTK_BOX(widget)) : -1;
+      geometry->border_width = GTK_IS_CONTAINER(widget) ?
+          (gint)gtk_container_get_border_width(GTK_CONTAINER(widget)) : -1;
+      geometry->icon_pixels = GTK_IS_IMAGE(widget) ?
+          gtk_image_get_pixel_size(GTK_IMAGE(widget)) : -1;
+      g_object_set_data_full(G_OBJECT(widget), "rr-panel-base-geometry", geometry, g_free);
+   }
+   if (geometry->width > 0 || geometry->height > 0) {
+      gtk_widget_set_size_request(widget,
+          geometry->width > 0 ? MAX(1, (gint)round(geometry->width * scale)) : geometry->width,
+          geometry->height > 0 ? MAX(1, (gint)round(geometry->height * scale)) : geometry->height);
+   }
+   gtk_widget_set_margin_start(widget, MAX(0, (gint)round(geometry->margin_left * scale)));
+   gtk_widget_set_margin_end(widget, MAX(0, (gint)round(geometry->margin_right * scale)));
+   gtk_widget_set_margin_top(widget, MAX(0, (gint)round(geometry->margin_top * scale)));
+   gtk_widget_set_margin_bottom(widget, MAX(0, (gint)round(geometry->margin_bottom * scale)));
+   if (GTK_IS_BOX(widget) && geometry->box_spacing >= 0)
+      gtk_box_set_spacing(GTK_BOX(widget), MAX(0, (gint)round(geometry->box_spacing * scale)));
+   if (GTK_IS_CONTAINER(widget) && geometry->border_width > 0)
+      gtk_container_set_border_width(GTK_CONTAINER(widget),
+          MAX(0, (guint)round(geometry->border_width * scale)));
+   if (GTK_IS_IMAGE(widget) && geometry->icon_pixels > 0)
+      gtk_image_set_pixel_size(GTK_IMAGE(widget), MAX(1, (gint)round(geometry->icon_pixels * scale)));
+}
+
 static void rr_scale_widget(GtkWidget *widget, double scale, GtkCssProvider *css) {
    /* Custom Cairo canvases maintain their own visual and pointer-coordinate transforms; scaling their size request again would apply zoom twice. */
    if (g_object_get_data(G_OBJECT(widget), "rr-scale-exempt")) {
       return;
    }
+   rr_scale_geometry(widget, scale);
    /* Track the actual provider, not a boolean: a widget can be reparented to another floating panel with a different zoom. */
    GtkCssProvider *prior = g_object_get_data(G_OBJECT(widget), "rr-scale-styled");
 
