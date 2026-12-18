@@ -9807,6 +9807,13 @@ bool audio_init(void) {
       g_source_attach(osc_pump_source, rrclient_core_context());
    }
 
+   /* fwdsp's encoded-output callbacks inspect the currently selected media
+    * connection and submit frames to its socket. Those objects are owned by
+    * the rrclient core context, not GLib's default main/GTK context.
+    * Without this assignment, the fwdsp fd reactor can invoke TX callbacks
+    * off-core, where rrclient_connection_context() has no active connection:
+    * correctly mixed and encoded TX audio then disappears silently. */
+   fwdsp_set_reactor_context(rrclient_core_context());
    /* Register before starting the first encoder so early codec headers are not discarded by the shared fwdsp manager. */
    fwdsp_set_encoded_output_callback(audio_tx_encoded, NULL);
    fwdsp_set_named_encoded_output_callback(audio_vrig_encoded, NULL);
