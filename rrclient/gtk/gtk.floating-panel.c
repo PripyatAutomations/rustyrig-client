@@ -17,7 +17,6 @@ struct rr_floating_panel {
    GtkWidget *frame, *scrim, *body, *header, *compact_drag_handle, *scale_wrapper, *panel_scale_wrapper, *content_scroller, *header_scale_wrapper, *panel_layout_box, *title,
       *title_hit, *roll, *minimize, *restore_tab, *menu, *close_button, *menu_close, *menu_on_top, *menu_minimize, *menu_button, *menu_shrinkwrap, *resize_grip;
    GtkWidget *resize_targets[8];
-   GtkCssProvider *scale_css;
    GtkWidget *min_width_widget;
    GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize;
    gboolean fit_content, content_sized, floating_only, never_scroll, all_views;
@@ -3893,10 +3892,6 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(p->minimize, "clicked", G_CALLBACK(panel_minimize), p);
    g_signal_connect(p->roll, "clicked", G_CALLBACK(panel_roll), p);
    gtk_widget_set_tooltip_text(p->roll, "Roll up panel");
-   p->scale_css = gtk_css_provider_new();
-   GtkStyleContext *panel_style = gtk_widget_get_style_context(p->frame);
-   gtk_style_context_add_class(panel_style, "rr-panel-local-zoom");
-   gtk_style_context_add_provider(panel_style, GTK_STYLE_PROVIDER(p->scale_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
    /* GtkMenuButton owns the popover toggle. Reparenting a GtkPopover
     * during a GtkButton::clicked handler made this menu fail to open. */
    GtkWidget *menu_button = gtk_menu_button_new();
@@ -4747,7 +4742,6 @@ void rr_floating_panel_destroy(RRFloatPanel *p) {
       g_object_unref(p->menu);
       p->menu = NULL;
    }
-   g_clear_object(&p->scale_css);
    g_free(p->chat_room);
    g_free(p->chat_server);
    g_free(p->id);
@@ -5215,9 +5209,10 @@ void rr_floating_panel_set_zoom_callback(RRFloatPanel *p, void (*callback)(doubl
    p->zoom_callback = callback;
    p->zoom_data = user;
 
-   if (callback) {
-      callback(MAX(.10, 1.0 + p->zoom / 100.0), user);
-   }
+   /* Existing canvas callbacks initialize unscaled native content.
+    * Subsequent panel zoom is applied by RRScaleBin alone; notifying
+    * children with the panel scale would double-zoom custom drawings. */
+   if (callback) callback(1.0, user);
 }
 
 void rr_floating_panel_set_closable(RRFloatPanel *p, gboolean closable) {
