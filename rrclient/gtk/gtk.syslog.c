@@ -13,6 +13,7 @@
 #include <rrclient/connman.h>
 #include <rrclient/gtk/gtk.core.h>
 #include <rrclient/gtk/gtk.logview.h>
+#include "gtk.toolbar-icons.h"
 
 extern GtkWidget *main_notebook;
 extern bool dying;
@@ -170,8 +171,13 @@ GtkWidget *init_log_tab(void) {
    gtk_log_owner = g_thread_self();
    shared_log = gtk_logview_new(3000);
    GtkWidget *page = gtk_logview_widget(shared_log);
-   GtkWidget *label = gtk_label_new(NULL);
-   gtk_label_set_markup(GTK_LABEL(label), "(<u>3</u>) Log");
+   GtkWidget *label = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+   GtkWidget *icon = rr_icon_new("journal");
+   GtkWidget *caption = gtk_label_new(NULL);
+   gtk_label_set_markup(GTK_LABEL(caption), "(<u>3</u>) Log");
+   gtk_box_pack_start(GTK_BOX(label), icon, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(label), caption, FALSE, FALSE, 0);
+   gtk_widget_show_all(label);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), page, label);
    event_on_binary("media.frame.log", host_log_frame_handler, NULL);
 
