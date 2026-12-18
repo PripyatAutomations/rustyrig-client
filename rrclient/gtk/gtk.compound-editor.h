@@ -672,6 +672,16 @@ static void rr_gtk_compound_gst_search(GtkEditable *editable,gpointer user) {
    (void)editable;
    gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(user));
 }
+static bool rr_gtk_compound_gst_collect(const rr_audio_gst_factory_info_t *factory,void *user) {
+   GtkListStore *store=GTK_LIST_STORE(user);
+   GtkTreeIter iter;
+   gtk_list_store_append(store,&iter);
+   gtk_list_store_set(store,&iter,
+      0,factory->factory,
+      1,factory->klass?factory->klass:"",
+      2,factory->description?factory->description:"",-1);
+   return true;
+}
 static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
    GError *error=NULL;
    if(!gst_init_check(NULL,NULL,&error)) {
@@ -688,17 +698,9 @@ static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(search),"Search installed GStreamer elements");
    gtk_box_pack_start(GTK_BOX(area),search,FALSE,FALSE,5);
    GtkListStore *store=gtk_list_store_new(3,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
-   GList *features=gst_registry_get_feature_list(gst_registry_get(),GST_TYPE_ELEMENT_FACTORY);
-   for(GList *p=features;p;p=p->next) {
-      GstElementFactory *factory=GST_ELEMENT_FACTORY(p->data);
-      GtkTreeIter iter;
-      gtk_list_store_append(store,&iter);
-      gtk_list_store_set(store,&iter,
-         0,gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),
-         1,gst_element_factory_get_klass(factory),
-         2,gst_element_factory_get_description(factory),-1);
-   }
-   gst_plugin_feature_list_free(features);
+   /* Identical host-neutral discovery API to rrserver's published
+    * element inventory. No separate GTK-side registry interpretation. */
+   rr_audio_gst_factory_foreach(rr_gtk_compound_gst_collect,store);
    GtkTreeModel *filter=gtk_tree_model_filter_new(GTK_TREE_MODEL(store),NULL);
    gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(filter),
       rr_gtk_compound_gst_visible,search,NULL);
