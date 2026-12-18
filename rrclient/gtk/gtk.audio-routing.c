@@ -1765,6 +1765,22 @@ static gboolean routing_compound_open_page(uint32_t page) {
    g_snprintf(id,sizeof(id),"%u",page);
    return gtk_combo_box_set_active_id(GTK_COMBO_BOX(routing_logic_pages_combo),id);
 }
+static rr_audio_page_type_t routing_page_domain(uint32_t page) {
+   if (page==1) return RR_AUDIO_PAGE_ROUTING;
+   char *key=g_strdup_printf("audio.graph.page.%u.type",page);
+   char *saved=rrclient_database_setting_get(key);
+   guint64 number=saved?g_ascii_strtoull(saved,NULL,10):0;
+   g_free(saved);
+   g_free(key);
+   return number<=RR_AUDIO_PAGE_LV2?(rr_audio_page_type_t)number:RR_AUDIO_PAGE_ROUTING;
+}
+static void routing_page_domain_save(uint32_t page,rr_audio_page_type_t type) {
+   char *key=g_strdup_printf("audio.graph.page.%u.type",page);
+   char value[12];
+   g_snprintf(value,sizeof(value),"%u",(unsigned)type);
+   rrclient_database_setting_set(key,value);
+   g_free(key);
+}
 static gboolean routing_logic_pages_filling;
 static void routing_logic_page_fill(uint32_t select_id) {
    if (!GTK_IS_COMBO_BOX_TEXT(routing_logic_pages_combo)) return;
@@ -1888,9 +1904,14 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
    char *color_key = routing_page_background_key(page.id);
    char *saved_color = create ? NULL : rrclient_database_setting_get(color_key);
    rrui_gtk_patch_page_edit_result_t result = {0};
-   const gboolean accepted = rrui_gtk_patch_page_edit_dialog(
-      owner,create,page.name,page.description,saved_color,
-      RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,!create && page.id != 1,&result);
+   char new_name[RR_PAGES_NAME_MAX]={0},new_description[RR_PAGES_DESC_MAX]={0};
+   rr_audio_page_type_t new_type=RR_AUDIO_PAGE_ROUTING;
+   const gboolean accepted = create ?
+      rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
+         new_description,sizeof(new_description),&new_type) :
+      rrui_gtk_patch_page_edit_dialog(
+         owner,FALSE,page.name,page.description,saved_color,
+         RR_PAGES_NAME_MAX-1,RR_PAGES_DESC_MAX-1,page.id != 1,&result);
    g_free(saved_color);
    g_free(color_key);
    if (accepted) {
@@ -1901,8 +1922,9 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
       const gboolean deleting = result.delete_requested;
       gboolean ok = FALSE;
       if (!deleting) {
-         ok = create ? rr_logic_page_add(result.name,result.description,&id) :
+         ok = create ? rr_logic_page_add(new_name,new_description,&id) :
                        rr_logic_page_update(id,result.name,result.description);
+         if (ok && create) routing_page_domain_save(id,new_type);
       } else {
          /* A page is NOT permission to delete its attached hardware,
           * virtual devices or cross-page trunks. Deleting logic gates is
@@ -1954,7 +1976,7 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
          /* Keep deleted-page background and annotation data in persistent
           * storage so undo restores the exact appearance. The page itself
           * is removed from the live model and cannot be selected. */
-         if (!deleting) {
+         if (!deleting && !create) {
             char *key = routing_page_background_key(id);
             rrclient_database_setting_set(key,result.background);
             g_free(key);
