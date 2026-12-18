@@ -9527,7 +9527,7 @@ static void routing_focus_pipeline(const char *id) {
       rr_pipeline_editor_select(pipeline_editor_widget, pipeline);
    }
 #endif
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 1);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
 }
 
 static GtkWidget *pipeline_page_new(void) {
@@ -20607,7 +20607,7 @@ const char *gtk_audio_graph_hotkey_context(void) {
        gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook))) != graph_page)
       return NULL;
    int page=gtk_notebook_get_current_page(GTK_NOTEBOOK(audio_tabs));
-   return page==0?"main/Routing":page==1?"main/SrvRouting":NULL;
+   return page==0?"main/Local":page==1?"main/Remote":NULL;
 }
 gboolean gtk_audio_graph_patchbay_active(void) {
    if (!GTK_IS_NOTEBOOK(main_notebook) || !GTK_IS_NOTEBOOK(audio_tabs) || !graph_page) {
@@ -20667,7 +20667,7 @@ static void patchbay_server_tabs_update(void) {
    }
    GtkNotebook *book = GTK_NOTEBOOK(audio_tabs);
    gboolean online = patchbay_has_server();
-   for (gint index = 1; index <= 3; index += 2) {
+   for (gint index = 1; index < gtk_notebook_get_n_pages(book); index++) {
       GtkWidget *page = gtk_notebook_get_nth_page(book, index);
       if (!page) {
          continue;
@@ -20679,8 +20679,8 @@ static void patchbay_server_tabs_update(void) {
       gtk_widget_set_sensitive(page, online);
    }
    gint selected = gtk_notebook_get_current_page(book);
-   if (!online && (selected == 1 || selected == 3)) {
-      gtk_notebook_set_current_page(book, selected == 1 ? 0 : 2);
+   if (!online && selected > 0) {
+      gtk_notebook_set_current_page(book, 0);
    }
 }
 static void patchbay_subpage_changed(GtkNotebook *book, GtkWidget *page, guint index, gpointer user) {
@@ -20754,10 +20754,8 @@ void gtk_audio_graph_present(void) {
          }
          g_object_unref(css);
       }
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), routing_page, gtk_label_new("Routing"));
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), gtk_server_routing_page(), gtk_label_new("Srv Routing"));
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), pipeline_page_new(), gtk_label_new("Pipelines"));
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), gtk_server_pipelines_page(), gtk_label_new("Srv Pipelines"));
+      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), routing_page, gtk_label_new("Local"));
+      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), gtk_server_routing_page(), gtk_label_new("Remote"));
       patchbay_server_tabs_update();
       GtkWidget *profiles = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
       graph_profiles = gtk_combo_box_text_new_with_entry();
@@ -21290,21 +21288,11 @@ void gtk_audio_graph_present(void) {
    }
 }
 
+/* Old API entry point remains an alias for the compound-capable Local view.
+ * The dedicated pipeline tabs no longer exist. */
 void gtk_audio_graph_present_pipeline(const char *pipeline_id) {
-   gtk_audio_graph_present();
-
-   if (!audio_tabs) {
-      return;
-   }
-#ifdef RR_HAVE_GSTREAMER
-
-   if (pipeline_id && pipeline_editor_widget) {
-      rr_pipeline_editor_select(pipeline_editor_widget, pipeline_id);
-   }
-#else
    (void)pipeline_id;
-#endif
-   gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 1);
+   gtk_audio_graph_present_patchbay();
 }
 
 static void routing_snapshot_event(const rr_event_message_t *message, void *unused) {
