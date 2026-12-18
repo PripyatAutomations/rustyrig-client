@@ -12,6 +12,9 @@
 #include <librustyui/patchbay.h>
 #include <string.h>
 #include <stdlib.h>
+#ifdef RR_HAVE_GSTREAMER
+#include <gst/gst.h>
+#endif
 
 typedef gboolean (*rr_gtk_compound_commit_fn)(const char *serialized,void *user);
 typedef struct {
@@ -402,6 +405,125 @@ static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    } else rr_gtk_compound_alert(w,"Could not add primitive: invalid or duplicate instance ID");
    g_free(id);g_free(plugin);g_free(provider);
 }
+
+#ifdef RR_HAVE_GSTREAMER
+/* Local GStreamer registry supplies provider metadata. The compound catalog
+ * stores factory IDs, not in-process GstElement pointers. The eventual
+ * worker must revalidate these factories on its own host. */
+static gboolean rr_gtk_compound_gst_visible(GtkTreeModel *model,GtkTreeIter *iter,gpointer user) {
+   GtkEntry *search=GTK_ENTRY(user);
+   const char *query=gtk_entry_get_text(search);
+   if(!query || !*query) return TRUE;
+   gchar *name=NULL,*klass=NULL,*description=NULL;
+   gtk_tree_model_get(model,iter,0,&name,1,&klass,2,&description,-1);
+   gchar *needle=g_utf8_casefold(query,-1);
+   gchar *n=g_utf8_casefold(name?name:"",-1);
+   gchar *k=g_utf8_casefold(klass?klass:"",-1);
+   gchar *d=g_utf8_casefold(description?description:"",-1);
+   gboolean match=strstr(n,needle)||strstr(k,needle)||strstr(d,needle);
+   g_free(name);g_free(klass);g_free(description);
+   g_free(needle);g_free(n);g_free(k);g_free(d);
+   return match;
+}
+static void rr_gtk_compound_gst_search(GtkEditable *editable,gpointer user) {
+   (void)editable;
+   gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(user));
+}
+static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
+   GError *error=NULL;
+   if(!gst_init_check(NULL,NULL,&error)) {
+      rr_gtk_compound_alert(w,error?error->message:"GStreamer is unavailable");
+      g_clear_error(&error);
+      return NULL;
+   }
+   GtkWidget *dlg=gtk_dialog_new_with_buttons("GStreamer Element",GTK_WINDOW(w->window),
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dlg),620,440);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+   GtkWidget *search=gtk_search_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search),"Search installed GStreamer elements");
+   gtk_box_pack_start(GTK_BOX(area),search,FALSE,FALSE,5);
+   GtkListStore *store=gtk_list_store_new(3,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
+   GList *features=gst_registry_get_feature_list(gst_registry_get(),GST_TYPE_ELEMENT_FACTORY);
+   for(GList *p=features;p;p=p->next) {
+      GstElementFactory *factory=GST_ELEMENT_FACTORY(p->data);
+      GtkTreeIter iter;
+      gtk_list_store_append(store,&iter);
+      gtk_list_store_set(store,&iter,
+         0,gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)),
+         1,gst_element_factory_get_klass(factory),
+         2,gst_element_factory_get_description(factory),-1);
+   }
+   gst_plugin_feature_list_free(features);
+   GtkTreeModel *filter=gtk_tree_model_filter_new(GTK_TREE_MODEL(store),NULL);
+   gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(filter),
+      rr_gtk_compound_gst_visible,search,NULL);
+   g_signal_connect(search,"changed",G_CALLBACK(rr_gtk_compound_gst_search),filter);
+   GtkWidget *view=gtk_tree_view_new_with_model(filter);
+   GtkCellRenderer *renderer=gtk_cell_renderer_text_new();
+   gtk_tree_view_append_column(GTK_TREE_VIEW(view),
+      gtk_tree_view_column_new_with_attributes("Factory",renderer,"text",0,NULL));
+   gtk_tree_view_append_column(GTK_TREE_VIEW(view),
+      gtk_tree_view_column_new_with_attributes("Category",renderer,"text",1,NULL));
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   gtk_container_add(GTK_CONTAINER(scroll),view);
+   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,4);
+   gtk_widget_show_all(dlg);
+   gchar *chosen=NULL;
+   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT) {
+      GtkTreeModel *model=NULL;
+      GtkTreeIter iter;
+      if(gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(view)),
+                                         &model,&iter))
+         gtk_tree_model_get(model,&iter,0,&chosen,-1);
+   }
+   gtk_widget_destroy(dlg);
+   g_object_unref(filter);
+   g_object_unref(store);
+   return chosen;
+}
+static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft) return;
+   gchar *factory=rr_gtk_compound_gst_choose(w);
+   if(!factory) return;
+   gchar *id=rr_gtk_compound_ask(w,"Add GStreamer Element","Stable instance ID",factory);
+   if(id) {
+      gchar *plugin=g_strdup_printf("gst:%s",factory);
+      if(rr_compound_graph_add_native(w->draft,id,plugin,"gst")) {
+         rr_compound_graph_set_position(w->draft,id,320.,
+            80.+180.*rr_compound_graph_node_count(w->draft));
+         GstElementFactory *f=gst_element_factory_find(factory);
+         if(f) {
+            const GList *templates=gst_element_factory_get_static_pad_templates(f);
+            for(const GList *p=templates;p;p=p->next) {
+               const GstStaticPadTemplate *pad=p->data;
+               if(pad->presence!=GST_PAD_ALWAYS) continue;
+               GstCaps *caps=gst_static_caps_get(&pad->static_caps);
+               gboolean raw=FALSE;
+               for(guint i=0;caps && i<gst_caps_get_size(caps);i++)
+                  if(!strcmp(gst_structure_get_name(gst_caps_get_structure(caps,i)),
+                             "audio/x-raw")) { raw=TRUE;break; }
+               if(raw)
+                  rr_compound_graph_add_port(w->draft,id,pad->name_template,
+                     3,0,pad->direction==GST_PAD_SRC,FALSE);
+               if(caps) gst_caps_unref(caps);
+            }
+            gst_object_unref(f);
+         }
+         w->modified=TRUE;
+         rr_gtk_compound_refresh(w);
+      } else rr_gtk_compound_alert(w,"Could not add GStreamer element: duplicate or invalid instance");
+      g_free(plugin);
+   }
+   g_free(id);
+   g_free(factory);
+}
+#endif
+
 static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -552,6 +674,9 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       {"Definitions",G_CALLBACK(rr_gtk_compound_choose),FALSE},
       {"New",G_CALLBACK(rr_gtk_compound_new),TRUE},
       {"Add Primitive",G_CALLBACK(rr_gtk_compound_add_native),TRUE},
+#ifdef RR_HAVE_GSTREAMER
+      {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
+#endif
       {"Insert Compound",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
       {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
       {"Connect",G_CALLBACK(rr_gtk_compound_add_wire),TRUE},
