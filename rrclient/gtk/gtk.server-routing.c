@@ -1609,6 +1609,80 @@ static gboolean audio_devices_changed(void) {
 }
 
 
+/* Return a revision suitable for automatic activation. Only device
+ * configuration/inventory changes are held for explicit APPLY; all normal
+ * routing, page, position, trunk and DSP edits continue to go live.
+ * Keep drafts completely untouched. The server still performs full graph
+ * validation and revision checks before activating anything. */
+static rr_audio_route_document_t *audio_automatic_document(void) {
+   if (!audio_document || !audio_applied_devices) return NULL;
+   rr_audio_route_document_t *draft =
+      g_memdup2(audio_document, sizeof(*audio_document));
+   const rr_audio_route_document_t *base = audio_applied_devices;
+   if (!draft || !audio_devices_changed()) return draft;
+   const gboolean inventory_changed =
+      draft->sink_count != base->sink_count ||
+      draft->capture_count != base->capture_count;
+   if (inventory_changed) {
+      /* Edges are index-based; never silently retarget an existing
+       * device cable while a card is being added or removed. */
+      draft->sink_count = base->sink_count;
+      memcpy(draft->sinks, base->sinks, sizeof(draft->sinks));
+      draft->capture_count = base->capture_count;
+      memcpy(draft->captures, base->captures, sizeof(draft->captures));
+      draft->sink_edge_count = base->sink_edge_count;
+      memcpy(draft->sink_edges, base->sink_edges, sizeof(draft->sink_edges));
+      draft->capture_edge_count = base->capture_edge_count;
+      memcpy(draft->capture_edges, base->capture_edges, sizeof(draft->capture_edges));
+   } else {
+      /* Preserve ordinary layout edits, but keep the last confirmed
+       * hardware identity, rate and channel selection. */
+      for (unsigned i = 0; i < draft->sink_count; ++i) {
+         rr_audio_route_sink_node_t *dst = &draft->sinks[i];
+         const rr_audio_route_sink_node_t *src = &base->sinks[i];
+         g_strlcpy(dst->name, src->name, sizeof(dst->name));
+         dst->sample_rate_hz = src->sample_rate_hz;
+         dst->channels = src->channels;
+      }
+      for (unsigned i = 0; i < draft->capture_count; ++i) {
+         rr_audio_route_capture_node_t *dst = &draft->captures[i];
+         const rr_audio_route_capture_node_t *src = &base->captures[i];
+         g_strlcpy(dst->name, src->name, sizeof(dst->name));
+         dst->sample_rate_hz = src->sample_rate_hz;
+         dst->channels = src->channels;
+         dst->sink_ref = src->sink_ref;
+         dst->virtual_slot = src->virtual_slot;
+      }
+   }
+   for (unsigned i = 0; i < draft->rig_count; ++i) {
+      rr_audio_route_rig_t *dst = &draft->rigs[i];
+      const rr_audio_route_rig_t *src = NULL;
+      for (unsigned j = 0; j < base->rig_count; ++j)
+         if (!strcmp(dst->uuid, base->rigs[j].uuid)) {
+            src = &base->rigs[j];
+            break;
+         }
+      if (src) {
+         g_strlcpy(dst->capture_device, src->capture_device, sizeof(dst->capture_device));
+         g_strlcpy(dst->playback_device, src->playback_device, sizeof(dst->playback_device));
+         g_strlcpy(dst->source_endpoint, src->source_endpoint, sizeof(dst->source_endpoint));
+         g_strlcpy(dst->sink_endpoint, src->sink_endpoint, sizeof(dst->sink_endpoint));
+         dst->capture_channel = src->capture_channel;
+         dst->playback_channels = src->playback_channels;
+         dst->playback_left_channel = src->playback_left_channel;
+         dst->playback_right_channel = src->playback_right_channel;
+      } else {
+         /* A new rig is not permission to activate newly selected
+          * hardware until the operator explicitly confirms it. */
+         dst->capture_device[0] = dst->playback_device[0] = 0;
+         dst->source_endpoint[0] = dst->sink_endpoint[0] = 0;
+         dst->capture_channel = dst->playback_channels = 0;
+         dst->playback_left_channel = dst->playback_right_channel = 0;
+      }
+   }
+   return draft;
+}
+
 static gint audio_drag_node = -1, audio_drag_source = -1, audio_drag_target = -1;
 static guint audio_drag_source_pin, audio_drag_target_pin;
 static gboolean audio_wire_armed; /* Click source, then destination. */
