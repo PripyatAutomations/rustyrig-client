@@ -1736,17 +1736,25 @@ static void audio_history_reset(void) {
    g_free(snapshot);
    audio_history_refresh();
 }
-static void audio_history_capture(void) {
+static void audio_history_capture_named(const char *name) {
    if (!audio_document || !audio_loaded || !audio_dirty || audio_history_restoring ||
        (audio_drag_node >= 0 || audio_place_active)) return;
    char *snapshot = rr_audio_route_document_format(audio_document);
    if (!snapshot) return;
    if (!audio_history_ready || !audio_history.states->len) {
       audio_history_reset();
-   } else if (rrui_patch_history_capture(&audio_history, snapshot)) {
-      audio_live_last_edit_us = g_get_monotonic_time();
+   } else {
+      const char *before = rrui_patch_history_at(&audio_history, audio_history.current);
+      char *description = name ? g_strdup(name) :
+         rrui_patch_history_describe_keyfile_diff(before, snapshot);
+      if (rrui_patch_history_capture_labeled(&audio_history, snapshot, description))
+         audio_live_last_edit_us = g_get_monotonic_time();
+      g_free(description);
    }
    g_free(snapshot);
+}
+static void audio_history_capture(void) {
+   audio_history_capture_named(NULL);
 }
 static gboolean audio_history_tick(gpointer ignored) {
    (void)ignored;
@@ -1791,6 +1799,52 @@ static gboolean audio_history_restore(guint index, guint64 revision, gpointer us
    audio_history_refresh();
    return TRUE;
 }
+/* Exclude one historical edit from the current draft, not a rollback
+ * to an earlier snapshot. Conflicts and invalid graph candidates fail closed. */
+static gboolean audio_history_exclude(guint index, guint64 revision, gpointer user) {
+   (void)user;
+   if (!audio_loaded || !audio_editable || !audio_dirty || !audio_history_ready ||
+       *audio_pending_kind || audio_drag_node >= 0 || audio_place_active || !index)
+      return FALSE;
+   audio_history_capture();
+   if (revision != audio_history.revision || index > audio_history.current) return FALSE;
+   const char *before = rrui_patch_history_at(&audio_history, index - 1);
+   const char *selected = rrui_patch_history_at(&audio_history, index);
+   const char *current = rrui_patch_history_at(&audio_history, audio_history.current);
+   char reason[256] = "";
+   char *candidate = rrui_patch_history_exclude_keyfile_delta(before, selected,
+                                                               current, reason, sizeof(reason));
+   if (!candidate) {
+      audio_status_set(*reason ? reason : "Unable to exclude that change safely");
+      return FALSE;
+   }
+   rr_audio_route_document_t *restored = g_new0(rr_audio_route_document_t, 1);
+   gboolean valid = rr_audio_route_document_parse(candidate, restored, reason, sizeof(reason));
+   g_free(candidate);
+   if (!valid) {
+      gchar *message = g_strdup_printf("Cannot exclude change: %s",
+                                       *reason ? reason : "resulting graph is invalid");
+      audio_status_set(message);
+      g_free(message);
+      g_free(restored);
+      return FALSE;
+   }
+   /* Only stage: the normal authenticated, version-checked APPLY is separate. */
+   g_clear_pointer(&audio_document, g_free);
+   audio_document = restored;
+   audio_dirty = TRUE;
+   char *label = g_strdup_printf("Exclude: %s",
+       rrui_patch_history_label(&audio_history, index) ?
+       rrui_patch_history_label(&audio_history, index) : "change");
+   audio_history_capture_named(label);
+   g_free(label);
+   audio_page_fill(audio_active_page);
+   audio_size_canvas();
+   gtk_widget_queue_draw(audio_canvas);
+   audio_status_set("Selected change excluded from draft. Review wiring, then APPLY to submit.");
+   audio_history_refresh();
+   return TRUE;
+}
 static gboolean audio_history_step(gboolean redo) {
    audio_history_capture();
    if (!audio_history_ready || !rrui_patch_history_can_step(&audio_history, redo)) return FALSE;
@@ -1809,6 +1863,7 @@ static void audio_history_show(GtkButton *button, gpointer user) {
       "SrvRouting — Undo History", "Selected server's staged graph snapshots. Restore stages a change; APPLY saves through server revision checks. Annotation history is separate.",
       audio_history_restore, NULL,
       audio_loaded && audio_editable && audio_history_ready && !*audio_pending_kind && audio_drag_node < 0);
+   rrui_gtk_history_set_exclude(audio_history_window, audio_history_exclude);
 }
 static void audio_history_clicked(GtkButton *button, gpointer user) {
    (void)user;
@@ -11368,6 +11423,13 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          if (!backend && audio_live_apply_enabled && GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
             gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
          const char *reason = dict_get(row, "message", "Server rejected the request");
+         if (!backend && !deleting && !loading_failed && audio_dirty) {
+            audio_history_capture();
+            if (audio_history_ready && audio_history.states->len) {
+               rrui_patch_history_set_rejection(&audio_history, audio_history.current, reason);
+               audio_history_refresh();
+            }
+         }
          gchar *message = g_strdup_printf("%s: %s",
                                            deleting ? "Delete Rig rejected" :
                                            backend ? "Rig backend rejected" : loading_failed ? "PCM graph load rejected" : "APPLY rejected",
