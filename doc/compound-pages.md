@@ -210,3 +210,27 @@ including pending admin requests, document revision and mesh owner, currently
 live in file-global GTK state and must be moved to a `RemoteSession` per host
 before independent concurrent staging is safe. Do not duplicate
 `gtk_server_routing_page()` while it still uses those globals.
+
+## Strict backend page domains
+
+A compound definition now persists its execution page type in the shared
+`librustyrig` catalog:
+
+* **Graph** accepts ordinary routing primitives and compound host instances;
+  it rejects direct `gst` and `gr` primitives.
+* **GStreamer** accepts only `gst` primitives; a normal routing page may
+  reference the specialized definition solely as a subprocess compound
+  through explicit public pins.
+* **GNU Radio** accepts only `gr` primitives under the same restriction.
+
+The model enforces this during block addition, page-type changes and catalog
+parsing, not merely from GTK menus. The compound workbench asks for type on
+creation and shows it in the breadcrumb. GStreamer registry enumeration is
+available only on GStreamer pages. An ordinary Graph page cannot reference
+internal GStreamer/GNU Radio blocks by direct block ID.
+
+**Execution boundary:** the existing flattening compiler still needs an
+opaque subprocess-island activation adapter before these typed pages are
+executed. The initial page domain and rejection rules are in place; live
+subprocess hosting, dynamic shared-memory/audio pins, and isolated per-host
+worker replacement are not yet implemented.
