@@ -1481,6 +1481,51 @@ static gboolean resource_tick(gpointer data) {
    return G_SOURCE_CONTINUE;
 }
 
+/* Catalog factory batches are projected lazily. The signed inventory
+ * already holds the names; expanding a batch makes only its own rows. */
+static void resource_catalog_expanded(GtkTreeView *view,GtkTreeIter *selected,
+                                      GtkTreePath *path,gpointer unused) {
+   (void)view;(void)path;(void)unused;
+   if(!browser || !selected) return;
+   GtkTreeIter iter;
+   gtk_tree_model_filter_convert_iter_to_child_iter(browser->filter,&iter,selected);
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   char *kind=NULL,*batch=NULL,*profile=NULL;
+   gtk_tree_model_get(model,&iter,KIND,&kind,CLIENT_SNAPSHOT,&batch,
+                      PROFILE,&profile,-1);
+   if(g_strcmp0(kind,"catalog-gst-batch") || !batch || !*batch) {
+      g_free(kind);g_free(batch);g_free(profile);
+      return;
+   }
+   GtkTreeIter child;
+   if(gtk_tree_model_iter_children(model,&child,&iter)) {
+      char *first_kind=NULL;
+      gtk_tree_model_get(model,&child,KIND,&first_kind,-1);
+      gboolean pending=!g_strcmp0(first_kind,"catalog-placeholder");
+      g_free(first_kind);
+      if(!pending) {
+         g_free(kind);g_free(batch);g_free(profile);
+         return;
+      }
+      gtk_tree_store_remove(browser->store,&child);
+   }
+   gchar **names=g_strsplit(batch,"\n",-1);
+   guint count=0;
+   for(guint i=0;names && names[i] && i<48;i++) {
+      if(!*names[i]) continue;
+      GtkTreeIter factory;
+      gtk_tree_store_append(browser->store,&factory,&iter);
+      gtk_tree_store_set(browser->store,&factory,
+         NAME,names[i],KIND,"catalog",STATE,"Installed factory",
+         PROFILE,profile?profile:"",
+         DETAILS,"From downloaded server GStreamer catalog; not a live executable endpoint",-1);
+      count++;
+   }
+   gchar *state=g_strdup_printf("%u factories",count);
+   gtk_tree_store_set(browser->store,&iter,STATE,state,-1);
+   g_free(state);g_strfreev(names);
+   g_free(kind);g_free(batch);g_free(profile);
+}
 static void resource_create(void) {
    if (browser) {
       return;
@@ -1724,6 +1769,7 @@ static void resource_create(void) {
    gtk_box_pack_start(GTK_BOX(box), browser->status, FALSE, FALSE, 0);
    g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)), "changed", G_CALLBACK(resource_selection), NULL);
    g_signal_connect(browser->tree, "row-activated", G_CALLBACK(resource_row_activated), NULL);
+   g_signal_connect(browser->tree, "row-expanded", G_CALLBACK(resource_catalog_expanded), NULL);
    g_signal_connect(browser->tree, "button-press-event", G_CALLBACK(resource_uuid_context), NULL);
    g_signal_connect(browser->page, "destroy", G_CALLBACK(resource_destroy), browser);
    browser->timer = g_timeout_add_seconds(2, resource_tick, browser);
