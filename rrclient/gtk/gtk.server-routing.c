@@ -5331,6 +5331,7 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
    }
    rr_audio_route_document_t *staged = g_memdup2(audio_document, sizeof(*audio_document));
    gboolean ok = TRUE;
+   gchar *move_error = NULL;
    for (guint i = 0; i < view.count && ok; i++) {
       if (!moving[i] || !view.ids[i]) {
          continue;
@@ -5358,18 +5359,19 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
       ok = snapshot && verified &&
            rr_audio_route_document_parse(snapshot, verified, reason, sizeof(reason));
       if (!ok) {
-         gchar *message = g_strdup_printf("Page move rejected: %s",
-                                           reason[0] ? reason : "invalid staged PCM graph");
-         audio_status_set(message);
-         audio_history_warn_current(message);
-         g_free(message);
+         move_error = g_strdup_printf("Page move rejected (draft unchanged): %s",
+                                      reason[0] ? reason : "invalid staged PCM graph");
       }
       g_free(verified);
       g_free(snapshot);
    }
    if (!ok) {
-      audio_history_warn_current("Page move blocked: a block could not be placed or the resulting graph was invalid. Draft unchanged.");
+      const char *message = move_error ? move_error :
+         "Page move blocked: a block could not be placed. Draft unchanged.";
+      audio_status_set(message);
+      audio_history_warn_current(message);
    }
+   g_free(move_error);
    if (ok) {
       memcpy(audio_document, staged, sizeof(*staged));
       audio_dirty = TRUE;
