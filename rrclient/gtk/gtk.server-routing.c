@@ -57,10 +57,15 @@ static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
 static gulong server_changed_handler;
 /* Distinguish user-pinned servers from automatically selected active servers. */
 static gboolean server_selector_manual, server_selector_refreshing;
-/* Host tabs are keyed to the authenticated transport profile and the signed
- * mesh owner, never to a mutable server label. The currently active editor
- * remains the sole owner of revisioned mutations until its document, history
- * and pending requests have been moved into per-host session objects. */
+/* Host tabs are keyed to the authenticated transport profile and signed
+ * mesh owner, never to a mutable server label.
+ *
+ * Consolidation checklist / next-session handoff:
+ *   doc/GRAPH_EDITOR_HANDOFF.md
+ *
+ * Each host now owns separate GTK widgets and parked graph state, but legacy
+ * callbacks still share the active controller. Complete the per-instance
+ * callback/backend migration before treating simultaneous editors as done. */
 typedef struct {
    char profile[128], owner[64], selector_id[256];
    GtkWidget *page, *tab_widget, *tab_label;
