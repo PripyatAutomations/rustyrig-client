@@ -12362,16 +12362,22 @@ static void remote_host_history_clicked(GtkButton *button,gpointer user) {
    if (!h || !remote_host_control_active(GTK_WIDGET(button))) return;
    audio_history_clicked(button,NULL);
 }
+/* The zoom bar creates its own button/popup hierarchy. Unlike graph
+ * toolbar actions, these callbacks must not require the originating
+ * control to be a descendant of the Remote notebook page. The active
+ * editor already owns the bound slider, canvas and zoom state. */
 static void remote_host_zoom_step(GtkButton *button,gpointer direction) {
-   if (!remote_host_control_active(GTK_WIDGET(button))) return;
+   if (!GTK_IS_RANGE(audio_zoom_slider) || !GTK_IS_WIDGET(audio_canvas))
+      return;
    audio_zoom_step(button,direction);
 }
 static void remote_host_zoom_reset(GtkButton *button,gpointer user) {
-   if (!remote_host_control_active(GTK_WIDGET(button))) return;
+   if (!GTK_IS_RANGE(audio_zoom_slider) || !GTK_IS_WIDGET(audio_canvas))
+      return;
    audio_zoom_reset(button,user);
 }
 static void remote_host_zoom_changed(GtkRange *range,gpointer user) {
-   if (!remote_host_control_active(GTK_WIDGET(range))) return;
+   if (range != GTK_RANGE(audio_zoom_slider)) return;
    audio_zoom_changed(range,user);
 }
 
