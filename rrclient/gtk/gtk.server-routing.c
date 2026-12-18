@@ -2712,17 +2712,14 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                                  (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 1u) +
                                                  (srvgpio_model.links ? srvgpio_model.links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES + rigs,
                                               1u));
-   static const guint topology[][2] = {{SB_CAPTURE, SB_RX_HQ},      {SB_RX_HQ, SB_RX_SRC},       {SB_RX_SRC, SB_RX_16},      {SB_RX_16, SB_GAIN_CODEC},
-                                       {SB_SERIAL, SB_GAIN_CODEC},  {SB_SERIAL, SB_TX_16},       {SB_GAIN_CODEC, SB_NET_RX}, {SB_RX_16, SB_GAIN_SERIAL},
-                                       {SB_GAIN_SERIAL, SB_SERIAL}, {SB_NET_TX, SB_GAIN_SERIAL}, {SB_RX_HQ, SB_TX_HQ},       {SB_NET_TX, SB_TX_16},
-                                       {SB_TX_16, SB_TX_SRC},       {SB_TX_SRC, SB_TX_HQ},       {SB_TX_HQ, SB_PLAYBACK}};
+   static const guint topology[][2] = {{SB_RX_HQ, SB_RX_SRC},       {SB_RX_SRC, SB_RX_16},       {SB_RX_16, SB_GAIN_CODEC},
+                                       {SB_SERIAL, SB_GAIN_CODEC},  {SB_SERIAL, SB_TX_16},        {SB_GAIN_CODEC, SB_NET_RX},
+                                       {SB_RX_16, SB_GAIN_SERIAL},  {SB_GAIN_SERIAL, SB_SERIAL}, {SB_NET_TX, SB_GAIN_SERIAL},
+                                       {SB_RX_HQ, SB_TX_HQ},        {SB_NET_TX, SB_TX_16},       {SB_TX_16, SB_TX_SRC},
+                                       {SB_TX_SRC, SB_TX_HQ}};
    for (guint i = 0; i < rigs; i++) {
       const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
       rr_audio_route_state_t state = audio_rig_state(rig->id);
-      /* audio.source describes the rig's existing fwdsp source, not its
-       * independently routable physical capture_device. */
-      const char *rig_capture=rig->audio_source;
-      const char *rig_playback=rig->audio_sink;
       for (guint slot = 0; slot < SB_COUNT; slot++) {
          guint n = i * SB_COUNT + slot;
          rr_gtk_graph_node_t *node = &v->nodes[n];
@@ -2730,38 +2727,16 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const server_block_spec_t *spec = &server_specs[slot];
          double x, y;
          audio_block_position(i, slot, &x, &y);
-         /* Reuse the rig's configured generator; never create another DSP source. */
-         const gboolean pink_generator=slot==SB_CAPTURE && g_str_has_prefix(rig_capture,"src.");
-         const gboolean named_sink=slot==SB_PLAYBACK && g_str_has_prefix(rig_playback,"sink.");
-         /* Only the backend control node has a special suffix. All other
-          * per-rig blocks use their spec name; physical sinks are separate. */
-         v->ids[n] = pink_generator ? g_strdup_printf("%s.%s",rig->alias,rig_capture) :
-                        named_sink ? g_strdup_printf("%s.%s",rig->alias,rig_playback) :
-                        slot == SB_RIG ? g_strdup_printf("%s.backend", rig->alias) : g_strdup_printf("%s.%s", rig->alias, spec->name);
-         if (pink_generator) {
-             v->details[n]=g_strdup("Existing src.pink generator · RX pink-noise PCM source");
-          } else if (slot == SB_GAIN_CODEC || slot == SB_GAIN_SERIAL) {
+         /* Rig-owned hardware is not a graph node. Physical I/O is created
+          * only by explicit sound-card/source blocks and their patch cables. */
+         v->ids[n] = slot == SB_RIG ? g_strdup_printf("%s.backend", rig->alias) :
+                                      g_strdup_printf("%s.%s", rig->alias, spec->name);
+         if (slot == SB_GAIN_CODEC || slot == SB_GAIN_SERIAL) {
             v->details[n] = g_strdup_printf("%u%% · server mixer", slot == SB_GAIN_CODEC ? state.remote_gain_percent : state.serial_gain_percent);
          } else if (slot == SB_RX_SRC) {
             v->details[n] = g_strdup_printf("%u Hz → 16000 Hz", rig->hq_rate);
          } else if (slot == SB_TX_SRC) {
             v->details[n] = g_strdup_printf("16000 Hz → %u Hz", rig->hq_rate);
-         } else if (slot == SB_CAPTURE || slot == SB_PLAYBACK) {
-            const rr_audio_route_rig_t *selected_device = audio_override(rig->id);
-            const char *name = selected_device ? (slot == SB_CAPTURE ? selected_device->capture_device : selected_device->playback_device) : "";
-            if (slot == SB_PLAYBACK && selected_device && selected_device->playback_channels) {
-               v->details[n] =
-                  g_strdup_printf("%s · %u Hz · %s · %u ch · L→%u R→%u", rig->pulse ? "Pulse/PipeWire" : "fwdsp endpoint", rig->hq_rate,
-                                  *name                ? name
-                                  : slot == SB_CAPTURE ? rig->capture_device
-                                                       : rig->playback_device,
-                                  selected_device->playback_channels, selected_device->playback_left_channel, selected_device->playback_right_channel);
-            } else {
-               v->details[n] = g_strdup_printf("%s · %u Hz · %s", rig->pulse ? "Pulse/PipeWire" : "fwdsp endpoint", rig->hq_rate,
-                                               *name                ? name
-                                               : slot == SB_CAPTURE ? rig->capture_device
-                                                                    : rig->playback_device);
-            }
          } else if (slot == SB_RIG) {
             v->details[n] = g_strdup_printf("CAT: %s. Backend %s · rig %s · %s. Physical microphone "
                                             "and speaker PCM are owned by independent sound-card blocks.",
@@ -2783,11 +2758,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
          *node = (rr_gtk_graph_node_t){.x = x,
                                        .y = y,
                                        .selected = audio_selected_nodes[n],
-                                       .title = pink_generator ? rig_capture : named_sink ? rig_playback : v->ids[n],
+                                       .title = v->ids[n],
                                        /* UUID stays in v->ids/details for tooltips, not as pin text. */
-                                       .subtitle = pink_generator ? (!strcmp(rig_capture,"src.pink") ? "Signal Generator · Pink Noise" : "Configured Signal Source")
-                                                    : named_sink ? "Configured Signal Sink"
-                                                    : slot == SB_RIG      ? (rig->backend_enabled ? rig->backend_connection : "DISABLED")
+                                       .subtitle = slot == SB_RIG ? (rig->backend_enabled ? rig->backend_connection : "DISABLED")
                                                    : slot == SB_NET_RX ? "server → listeners"
                                                    : slot == SB_NET_TX ? "authorized talker → rig"
                                                                        : spec->name,
@@ -2800,9 +2773,6 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                        /* Rig, generator and transport worker states need
                                         * their own authoritative readback. Never infer they
                                         * are running from physical sound-card readiness. */
-                                       /* Hide obsolete rig-owned hardware devices; keep their slot
-                                        * indices reserved for stable v6 graph layouts. */
-                                       .hidden = (slot == SB_CAPTURE && !pink_generator) || (slot == SB_PLAYBACK && !named_sink),
                                        /* A disabled rig retains its graph identity and
                                         * connections, but every owned block is inactive.
                                         * Re-enabling restores the saved topology. */
@@ -2847,12 +2817,6 @@ static void server_audio_view_build(server_audio_view_t *v) {
             pins[1] = (rr_gtk_graph_port_t){.name = "L OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 80.};
             pins[2] = (rr_gtk_graph_port_t){.name = "R OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 116.};
             node->port_count = 3;
-         } else if (slot == SB_PLAYBACK) {
-            /* Primary HQ playback is stereo: a matching input for each
-             * left/right mixer output, with a single paired route flag. */
-            pins[0] = (rr_gtk_graph_port_t){.name = "L IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE, .x = 0., .y = 80.};
-            pins[1] = (rr_gtk_graph_port_t){.name = "R IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE, .x = 0., .y = 116.};
-            node->port_count = 2;
          } else if (slot == SB_NET_RX || slot == SB_NET_TX) {
             char endpoint[128];
             const gboolean output = slot == SB_NET_TX;
@@ -2900,26 +2864,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
           * audio.sink=none hides the retired rig-owned device block.
           * Inactive routes must survive until an independent sound sink
           * is configured; dropping the edges loses saved L/R wiring. */
-         if ((src == SB_CAPTURE && !g_str_has_prefix(rig_capture,"src.")) ||
-             (src == SB_RX_HQ && dst == SB_TX_HQ && (!rig->has_rx || !rig->has_tx))) {
-            continue;
-         }
-         if (audio_link_on(&state, src, dst)) {
-            if (src == SB_TX_HQ && dst == SB_PLAYBACK) {
-               /* This is a two-lane HQ route, never a phantom mono edge.
-                * Both lanes follow the one playback_to_device flag. */
-               for (guint channel = 0; channel < 2; channel++) {
-                  v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){.from = i * SB_COUNT + src,
-                                                                    .to = i * SB_COUNT + dst,
-                                                                    .kind = RR_GTK_GRAPH_NORMAL,
-                                                                    .exact_ports = TRUE,
-                                                                    .from_port = (guint16)(channel + 1),
-                                                                    .to_port = (guint16)channel};
-               }
-            } else {
-               server_audio_edge(v, i, src, dst);
-            }
-         }
+         if (src == SB_RX_HQ && dst == SB_TX_HQ && (!rig->has_rx || !rig->has_tx)) continue;
+         if (audio_link_on(&state, src, dst))
+            server_audio_edge(v, i, src, dst);
       }
    }
    /* Executable VFO feedback-free control routes connect distinct rig
