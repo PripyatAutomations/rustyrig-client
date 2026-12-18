@@ -21334,12 +21334,6 @@ static gboolean routing_watchdog(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 
-/* Local RX playback gain, separate from per-ear routing and rig speaker volume. */
-static void routing_rx_gain_changed(GtkRange *range, gpointer unused) {
-   (void)unused;
-   audio_request_rx_volume((int)gtk_range_get_value(range));
-}
-
 static void routing_volume_changed(GtkRange *range, gpointer user) {
    if (volume_updating) {
       return;
@@ -21492,7 +21486,7 @@ void gtk_audio_routing_init(void) {
    rr_floating_panel_set_content_sized(routing_panel);
    routing_window = rr_floating_panel_widget(routing_panel);
    routing_body = rr_floating_panel_body(routing_panel);
-   /* Three compact horizontal faders avoid the tall two-column vertical mixer layout. All existing control callbacks and DB keys stay intact. */
+   /* Two channel volume faders; the obsolete separate RX gain is no longer editable here. */
    GtkWidget *grid = gtk_grid_new();
    gtk_container_set_border_width(GTK_CONTAINER(grid), 2);
    gtk_grid_set_row_spacing(GTK_GRID(grid), 1);
@@ -21521,24 +21515,10 @@ void gtk_audio_routing_init(void) {
       g_signal_connect(ear_volume[ear], "value-changed", G_CALLBACK(routing_volume_changed), GUINT_TO_POINTER(ear));
    }
 
-   /* RX Gain controls the fwdsp playback sink, not the rig speaker level. */
-   GtkWidget *gain_label = gtk_label_new("Gain");
-   gtk_widget_set_halign(gain_label, GTK_ALIGN_END);
-   gtk_widget_set_tooltip_text(gain_label, "RX playback gain (fwdsp)");
-   gtk_grid_attach(GTK_GRID(grid), gain_label, 0, 2, 1, 1);
-   rx_vol_slider = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
-   gtk_scale_set_draw_value(GTK_SCALE(rx_vol_slider), FALSE);
-   gtk_widget_set_size_request(rx_vol_slider, 112, -1);
-   gtk_widget_set_hexpand(rx_vol_slider, FALSE);
-   gtk_widget_set_tooltip_text(rx_vol_slider, "Client RX playback gain (independent of rig speaker volume)");
-   gtk_range_set_value(GTK_RANGE(rx_vol_slider), CLAMP(cfg_get_int("audio.volume.rx", 30), 0, 100));
-   g_signal_connect(rx_vol_slider, "value-changed", G_CALLBACK(routing_rx_gain_changed), NULL);
-   gtk_grid_attach(GTK_GRID(grid), rx_vol_slider, 1, 2, 1, 1);
-
    split_rx = gtk_check_button_new_with_label("Link L/R");
    gtk_widget_set_halign(split_rx, GTK_ALIGN_CENTER);
    gtk_widget_set_tooltip_text(split_rx, "Lock left and right playback volumes together, or adjust independently");
-   gtk_grid_attach(GTK_GRID(grid), split_rx, 0, 3, 2, 1);
+   gtk_grid_attach(GTK_GRID(grid), split_rx, 0, 2, 2, 1);
    g_signal_connect(split_rx, "toggled", G_CALLBACK(routing_changed), NULL);
 
    /* Start linked, preserving the previous non-split default. */
