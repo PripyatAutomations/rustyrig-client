@@ -7376,7 +7376,20 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.lq", 16000, 16000);
    rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.lq", 16000, 16000);
    rr_audio_graph_set_health(graph, "local.mix.tx.lq", tx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   rr_audio_graph_set_health(graph, "local.transport.tx.lq", tx_codec[0] && rrclient_media_current_channel(true) ? RR_AG_HEALTHY : RR_AG_STOPPED);
+   /* TX transport is persistent, not a PTT-gated PCM source. A configured
+    * transport with a valid TX channel is READY even while PTT is released.
+    * Distinguish waiting for media negotiation from an intentionally removed
+    * transport cable, rather than marking both as a failed-looking STOPPED. */
+   const gboolean tx_bound = g_atomic_int_get(&tx_transport_connected) != 0;
+   const struct rr_client_media_chan *tx_channel = rrclient_media_current_channel(true);
+   const gboolean tx_ready = tx_engine && tx_bound && tx_codec[0] && tx_channel &&
+      tx_channel->stream_valid && tx_channel->subscribed && !tx_channel->disabled &&
+      tx_channel->direction == RR_BINFRAME_DIR_TX &&
+      tx_channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+      !strncmp(tx_channel->codec, tx_codec, 4);
+   rr_audio_graph_set_health(graph, "local.transport.tx.lq",
+      !tx_engine ? RR_AG_FAILED : !tx_bound ? RR_AG_STOPPED :
+      tx_ready ? RR_AG_HEALTHY : RR_AG_STARTING);
    if (g_atomic_int_get(&tx_transport_connected))
       rr_audio_graph_add_link(graph, "local.mix.tx.lq",
                               "local.transport.tx.lq", RR_AG_NORMAL);
