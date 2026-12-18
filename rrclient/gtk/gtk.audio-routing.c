@@ -20327,6 +20327,59 @@ static void graph_profile_remove(GtkButton *button, gpointer unused) {
    g_free(name);
 }
 
+/* Profile controls are transient: one toolbar action opens a dialog instead
+ * of reserving a full editor row for an editable selector. */
+static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   GtkWidget *parent=graph_page ? gtk_widget_get_toplevel(graph_page) : NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Load/Save Audio Profiles",
+      GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close", GTK_RESPONSE_CLOSE, NULL);
+   GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(content),12);
+   gtk_box_set_spacing(GTK_BOX(content),8);
+   GtkWidget *description=gtk_label_new(
+      "Load a saved stream route profile, or enter a name to save the current routes.");
+   gtk_label_set_xalign(GTK_LABEL(description),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(description),TRUE);
+   gtk_box_pack_start(GTK_BOX(content),description,FALSE,FALSE,0);
+   graph_profiles=gtk_combo_box_text_new_with_entry();
+   gtk_widget_set_size_request(graph_profiles,300,-1);
+   GtkWidget *entry=graph_profile_entry();
+   if (entry)
+      g_signal_connect(entry,"changed",G_CALLBACK(graph_profile_entry_changed),NULL);
+   gtk_box_pack_start(GTK_BOX(content),graph_profiles,FALSE,FALSE,0);
+   GtkWidget *actions=gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
+   gtk_button_box_set_layout(GTK_BUTTON_BOX(actions),GTK_BUTTONBOX_START);
+   gtk_box_set_spacing(GTK_BOX(actions),6);
+   graph_profile_load_button=gtk_button_new_with_label("Load");
+   graph_profile_save_button=gtk_button_new_with_label("Save");
+   graph_profile_remove_button=gtk_button_new_with_label("Remove");
+   gtk_widget_set_tooltip_text(graph_profile_load_button,
+      "Apply the selected profile's saved stream routes");
+   gtk_widget_set_tooltip_text(graph_profile_save_button,
+      "Save current routes; replacing a profile requires confirmation");
+   gtk_widget_set_tooltip_text(graph_profile_remove_button,
+      "Delete a saved profile without changing active audio routing");
+   g_signal_connect(graph_profile_load_button,"clicked",G_CALLBACK(graph_profile_load),NULL);
+   g_signal_connect(graph_profile_save_button,"clicked",G_CALLBACK(graph_profile_save),NULL);
+   g_signal_connect(graph_profile_remove_button,"clicked",G_CALLBACK(graph_profile_remove),NULL);
+   gtk_container_add(GTK_CONTAINER(actions),graph_profile_load_button);
+   gtk_container_add(GTK_CONTAINER(actions),graph_profile_save_button);
+   gtk_container_add(GTK_CONTAINER(actions),graph_profile_remove_button);
+   gtk_box_pack_start(GTK_BOX(content),actions,FALSE,FALSE,0);
+   graph_profile_refresh(NULL);
+   gtk_widget_show_all(dialog);
+   (void)gtk_dialog_run(GTK_DIALOG(dialog));
+   graph_profiles=NULL;
+   graph_profile_load_button=NULL;
+   graph_profile_save_button=NULL;
+   graph_profile_remove_button=NULL;
+   gtk_widget_destroy(dialog);
+}
+
 static gboolean routing_auto_plumb(void) {
    char *v = rrclient_database_setting_get("audio.graph.auto-plumb");
    gboolean enabled = !v || g_ascii_strcasecmp(v, "false");
@@ -20621,44 +20674,24 @@ void gtk_audio_graph_present(void) {
                                      remote_open,GTK_PACK_END);
       gtk_widget_show(remote_open);
       patchbay_server_tabs_update();
-      GtkWidget *profiles = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
-      graph_profiles = gtk_combo_box_text_new_with_entry();
-      GtkWidget *profile_entry = graph_profile_entry();
-      if (profile_entry)
-         g_signal_connect(profile_entry, "changed", G_CALLBACK(graph_profile_entry_changed), NULL);
-      /* A profile selector is a compact control, not a text field that
-       * should consume the entire routing width. */
-      gtk_widget_set_hexpand(graph_profiles, FALSE);
-      gtk_widget_set_size_request(graph_profiles, 230, -1);
-      gtk_widget_set_tooltip_text(graph_profiles, "***AUTO*** is live routing; edit a link to start a New Preset, or choose a saved preset");
-      gtk_box_pack_start(GTK_BOX(profiles), graph_profiles, FALSE, FALSE, 0);
-      GtkWidget *load = gtk_button_new_with_label("Load");
-      GtkWidget *save = gtk_button_new_with_label("Save");
-      GtkWidget *remove = gtk_button_new_with_label("Remove");
-      GtkWidget *layout_transfer = gtk_button_new_with_label("Export / Import");
-      GtkWidget *copy_wiring = gtk_button_new_with_label("Splices");
+      GtkWidget *profiles_button=gtk_button_new_with_label("Load/Save Profiles…");
+      gtk_widget_set_tooltip_text(profiles_button,
+         "Manage saved stream routing profiles in a separate dialog");
+      g_signal_connect(profiles_button,"clicked",
+         G_CALLBACK(graph_profile_dialog_open),NULL);
+      GtkWidget *layout_transfer=gtk_button_new_with_label("Export / Import");
+      GtkWidget *copy_wiring=gtk_button_new_with_label("Splices");
       gtk_widget_set_tooltip_text(copy_wiring,
          "Review and copy block IDs, types and explicit connections; does not modify the graph");
-      g_signal_connect(copy_wiring, "clicked", G_CALLBACK(routing_splices_clicked), NULL);
-      g_signal_connect(layout_transfer, "clicked", G_CALLBACK(routing_layout_transfer_clicked), NULL);
-      graph_profile_load_button = load;
-      graph_profile_save_button = save;
-      graph_profile_remove_button = remove;
-      gtk_widget_set_tooltip_text(load, "Apply the selected profile's stream routes");
-      gtk_widget_set_tooltip_text(save, "Save the current routes; replacing an existing preset requires confirmation");
-      gtk_widget_set_tooltip_text(remove, "Delete the selected saved profile (confirmation required)");
-      g_signal_connect(load, "clicked", G_CALLBACK(graph_profile_load), NULL);
-      g_signal_connect(save, "clicked", G_CALLBACK(graph_profile_save), NULL);
-      g_signal_connect(remove, "clicked", G_CALLBACK(graph_profile_remove), NULL);
-      gtk_box_pack_start(GTK_BOX(profiles), load, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(profiles), save, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(profiles), remove, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(profiles), layout_transfer, FALSE, FALSE, 0);
-      gtk_box_pack_start(GTK_BOX(profiles), copy_wiring, FALSE, FALSE, 0);
+      g_signal_connect(copy_wiring,"clicked",G_CALLBACK(routing_splices_clicked),NULL);
+      g_signal_connect(layout_transfer,"clicked",G_CALLBACK(routing_layout_transfer_clicked),NULL);
 
       routing_marks_ensure();
       /* A separate wrapping row keeps the preset selector usable and prevents a growing toolbar from setting the window's minimum width. */
       GtkWidget *tools = rr_gtk_graph_toolbar_new();
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),profiles_button,-1);
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),layout_transfer,-1);
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),copy_wiring,-1);
       char *annotations_visible = rrclient_database_setting_get("audio.graph.annotation-tools-visible");
       routing_annotation_tools_visible = !annotations_visible || strcmp(annotations_visible, "false");
       g_free(annotations_visible);
@@ -21004,14 +21037,12 @@ void gtk_audio_graph_present(void) {
        * Annotation buttons follow with icon AND caption; hiding drawing
        * tools never hides Add/Refresh/Settings/Auto. */
       /* Drawing tools now live under Add > Annotations, preserving canvas height. */
-      /* Keep the preset row and graph actions in one edge-revealed unit. */
+      /* One wrapping toolbar; profile controls appear only in their dialog. */
       GtkWidget *focus_toolbar=gtk_box_new(GTK_ORIENTATION_VERTICAL,1);
       routing_focus_toolbar=focus_toolbar;
-      gtk_box_pack_start(GTK_BOX(focus_toolbar),profiles,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(focus_toolbar),tools,FALSE,FALSE,0);
       gtk_box_pack_start(GTK_BOX(routing_page),focus_toolbar,FALSE,FALSE,0);
 
-      graph_profile_refresh(NULL);
       /* Routing gesture help is available on the toolbar tooltip, without consuming another full-height line above the canvas. */
       GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
       /* The graph has its own Cairo zoom. Never scale its viewport size request through the generic widget wrapper as well. */
