@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Track Remote graph GET timeouts per editor and retain owner-verified
+    background graph snapshots in their originating host tab, without
+    replacing the selected tab's model or granting an edit lease.
+
   * Keep Remote graph documents, selection, page, zoom, dirty status,
     marquee/pan/drag gestures and Undo/Redo histories in per-tab
     GraphEditorState storage instead of file-static state transfers.
