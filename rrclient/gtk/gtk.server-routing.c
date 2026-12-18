@@ -10677,16 +10677,19 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
    for (guint i=0;i<remote_host_tabs->len;i++) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
       graph_editor_state_t *state=host->editor_state;
-      if (!state || !state->fetch_timer ||
-          g_strcmp0(host->profile,profile) ||
-          g_strcmp0(host->owner,owner) || (!*owner && relayed) ||
+      const gboolean saved=dict_get_bool(row,"saved",FALSE);
+      if (!state || g_strcmp0(host->profile,profile) ||
+          g_strcmp0(host->owner,owner) || (!*owner && relayed)) continue;
+      if (saved) {
+         /* A PUT is correlated by its own pending owner/transport; it does
+          * not need a GET timer to remain alive after a tab switch. */
+         if (state==graph_editor_active) return FALSE;
+         return remote_host_background_put_ack(host,row,profile);
+      }
+      if (!state->fetch_timer ||
           g_strcmp0(state->fetch_profile,profile) ||
           g_strcmp0(state->fetch_owner,owner)) continue;
       if (state==graph_editor_active) return FALSE;
-      /* PUT acknowledgments are revisioned transactions, not background
-       * GET snapshots. Keep their handling in the originating editor. */
-      if (dict_get_bool(row,"saved",FALSE))
-         return remote_host_background_put_ack(host,row,profile);
       if (state->dirty || host->draft) {
          /* Keep the local draft; a later activation checks the revision. */
          return TRUE;
