@@ -65,10 +65,12 @@ typedef struct {
    char profile[128], owner[64], selector_id[256];
    GtkWidget *page;
 } remote_host_tab_t;
-static GtkWidget *remote_host_notebook;
+static GtkNotebook *remote_host_notebook;
+static GtkWidget *remote_host_launcher;
 static GPtrArray *remote_host_tabs;
 static gboolean remote_host_switching;
 static void remote_host_tabs_attach(GtkWidget *parent);
+static void remote_host_editor_attach(GtkWidget *destination);
 static void remote_host_tabs_sync(void);
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
@@ -11066,9 +11068,10 @@ static void remote_host_tabs_sync(void) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
       if(!strcmp(host->profile,profile) && !g_strcmp0(host->owner,owner)) {
          g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
+         remote_host_editor_attach(host->page);
          if(!remote_host_switching)
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(remote_host_notebook),
-                                           gtk_notebook_page_num(GTK_NOTEBOOK(remote_host_notebook),host->page));
+            gtk_notebook_set_current_page(remote_host_notebook,
+                                           gtk_notebook_page_num(remote_host_notebook,host->page));
          return;
       }
    }
@@ -11084,14 +11087,15 @@ static void remote_host_tabs_sync(void) {
        g_strdup(node && *node?node:profile);
    GtkWidget *label=gtk_label_new(title);
    gtk_widget_set_tooltip_text(label,profile);
-   gtk_notebook_append_page(GTK_NOTEBOOK(remote_host_notebook),host->page,label);
+   gtk_notebook_append_page(remote_host_notebook,host->page,label);
    gtk_widget_show_all(host->page);
    gtk_widget_show(label);
    g_ptr_array_add(remote_host_tabs,host);
    g_free(title);
+   remote_host_editor_attach(host->page);
    if(!remote_host_switching)
-      gtk_notebook_set_current_page(GTK_NOTEBOOK(remote_host_notebook),
-                                  gtk_notebook_page_num(GTK_NOTEBOOK(remote_host_notebook),host->page));
+      gtk_notebook_set_current_page(remote_host_notebook,
+                                  gtk_notebook_page_num(remote_host_notebook,host->page));
 }
 static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
                                     guint index,gpointer user) {
@@ -11105,7 +11109,10 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
    }
    if(!host) return;
    const char *current=gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry));
-   if(!g_strcmp0(current,host->selector_id)) return;
+   if(!g_strcmp0(current,host->selector_id)) {
+      remote_host_editor_attach(host->page);
+      return;
+   }
    const gint previous=gtk_notebook_page_num(notebook,
       remote_host_tabs->len?((remote_host_tab_t *)g_ptr_array_index(remote_host_tabs,0))->page:NULL);
    /* Preserve current host position when staged edits reject a switch. */
@@ -11127,6 +11134,9 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
          audio_status_set("Remote host is unavailable; reconnect before opening its graph.");
    }
    remote_host_switching=FALSE;
+   if(changed && !g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry)),
+                            host->selector_id))
+      remote_host_editor_attach(host->page);
 }
 static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    (void)button;(void)user;
@@ -11173,13 +11183,39 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    if(response==REMOTE_MANAGE_CONNECTIONS)
       gtk_show_server_chooser();
 }
+/* Reparent the one live Remote canvas, not duplicate its global revision or
+ * APPLY owner. The selected host tab is the actual editor container. */
+static void remote_host_editor_attach(GtkWidget *destination) {
+   if (!GTK_IS_CONTAINER(destination) || !GTK_IS_WIDGET(routing_page_widget) ||
+       gtk_widget_get_parent(routing_page_widget)==destination)
+      return;
+   g_object_ref(routing_page_widget);
+   GtkWidget *old=gtk_widget_get_parent(routing_page_widget);
+   if (GTK_IS_CONTAINER(old))
+      gtk_container_remove(GTK_CONTAINER(old),routing_page_widget);
+   gtk_container_add(GTK_CONTAINER(destination),routing_page_widget);
+   gtk_widget_show(routing_page_widget);
+   g_object_unref(routing_page_widget);
+}
 static void remote_host_tabs_attach(GtkWidget *parent) {
-   remote_host_notebook=gtk_notebook_new();
-   gtk_notebook_set_show_border(GTK_NOTEBOOK(remote_host_notebook),FALSE);
-   gtk_widget_set_hexpand(remote_host_notebook,TRUE);
-   gtk_widget_set_vexpand(remote_host_notebook,FALSE);
-   gtk_box_pack_start(GTK_BOX(parent),remote_host_notebook,FALSE,FALSE,0);
-   g_signal_connect(remote_host_notebook,"switch-page",G_CALLBACK(remote_host_tab_switched),NULL);
+   (void)parent;
+   /* Parent notebook is registered after the Local/Remote pages exist. */
+}
+void gtk_server_routing_bind_host_tabs(GtkNotebook *tabs,GtkWidget *launcher_page) {
+   remote_host_notebook=tabs;
+   remote_host_launcher=launcher_page;
+   if (!tabs) return;
+   g_signal_connect(tabs,"switch-page",G_CALLBACK(remote_host_tab_switched),NULL);
+}
+gboolean gtk_server_routing_is_host_page(GtkWidget *page) {
+   if (!page || !remote_host_tabs) return FALSE;
+   for(guint i=0;i<remote_host_tabs->len;i++)
+      if(((remote_host_tab_t *)g_ptr_array_index(remote_host_tabs,i))->page==page)
+         return TRUE;
+   return FALSE;
+}
+void gtk_server_routing_open_dialog(void) {
+   remote_host_add_clicked(NULL,NULL);
 }
 static void server_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
