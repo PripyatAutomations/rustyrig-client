@@ -36,6 +36,24 @@ typedef struct {
    rrui_patch_block_t *blocks;
    guint node_count,edge_count;
 } rr_gtk_compound_workbench_t;
+/* A subtle domain wash sits above the existing per-page background,
+ * below the patch grid and blocks. It affects neither graph geometry nor
+ * server-side state. Routing retains the normal theme background. */
+static inline void rr_gtk_typed_page_tint(cairo_t *cr, int width, int height,
+   rr_audio_page_type_t type) {
+   double r=0.,g=0.,b=0.;
+   switch(type) {
+      case RR_AUDIO_PAGE_GSTREAMER: r=.07;g=.46;b=.63;break;
+      case RR_AUDIO_PAGE_GNURADIO: r=.53;g=.35;b=.74;break;
+      case RR_AUDIO_PAGE_LV2: r=.57;g=.49;b=.12;break;
+      default:return;
+   }
+   cairo_save(cr);
+   cairo_set_source_rgba(cr,r,g,b,.16);
+   cairo_rectangle(cr,0.,0.,MAX(width,0),MAX(height,0));
+   cairo_fill(cr);
+   cairo_restore(cr);
+}
 /* One shared Add Page prompt. Page type is metadata, independent of
  * runtime activation and of the ordinary graph node catalog. */
 static inline const char *rr_gtk_page_domain_name(rr_audio_page_type_t type) {
