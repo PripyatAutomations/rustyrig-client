@@ -20550,6 +20550,11 @@ void gtk_audio_graph_present_patchbay(void) {
    }
    gtk_script_gui_patchbay_update();
 }
+static void routing_open_remote_clicked(GtkButton *button,gpointer user) {
+   (void)button;
+   (void)user;
+   gtk_server_routing_open_dialog();
+}
 void gtk_audio_graph_present(void) {
    if (!GTK_IS_NOTEBOOK(main_notebook)) {
       return;
@@ -20601,24 +20606,24 @@ void gtk_audio_graph_present(void) {
          g_object_unref(css);
       }
       gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs), routing_page, gtk_label_new("*LOCAL*"));
-      /* Remote… opens the existing authenticated host picker. Host pages
-       * are peers of *LOCAL*, not subpages under another Remote editor. */
-      GtkWidget *remote_launcher=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+      /* One notebook: *LOCAL* and one host-named tab per remote target.
+       * Keep the remote controller owned but unmapped until its first host
+       * is opened, never render an empty Remote editor as a fake second tab. */
+      GtkWidget *remote_staging=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+      g_object_ref_sink(remote_staging);
+      g_object_set_data_full(G_OBJECT(graph_page),"rr-remote-staging",
+                             remote_staging,(GDestroyNotify)g_object_unref);
       GtkWidget *remote_editor=gtk_server_routing_page();
-      gtk_box_pack_start(GTK_BOX(remote_launcher),remote_editor,TRUE,TRUE,0);
-      GtkWidget *remote_prompt=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
-      gtk_widget_set_halign(remote_prompt,GTK_ALIGN_CENTER);
-      gtk_widget_set_valign(remote_prompt,GTK_ALIGN_CENTER);
-      GtkWidget *remote_hint=gtk_label_new("Open a remote routing editor for an authenticated host.");
+      gtk_box_pack_start(GTK_BOX(remote_staging),remote_editor,TRUE,TRUE,0);
+      gtk_server_routing_bind_host_tabs(GTK_NOTEBOOK(audio_tabs),NULL);
       GtkWidget *remote_open=gtk_button_new_with_label("Remote…");
-      g_signal_connect_swapped(remote_open,"clicked",
-         G_CALLBACK(gtk_server_routing_open_dialog),NULL);
-      gtk_box_pack_start(GTK_BOX(remote_prompt),remote_hint,FALSE,FALSE,0);
-      gtk_box_pack_start(GTK_BOX(remote_prompt),remote_open,FALSE,FALSE,0);
-      gtk_box_pack_start(GTK_BOX(remote_launcher),remote_prompt,TRUE,TRUE,0);
-      gtk_notebook_append_page(GTK_NOTEBOOK(audio_tabs),remote_launcher,
-                               gtk_label_new("Remote…"));
-      gtk_server_routing_bind_host_tabs(GTK_NOTEBOOK(audio_tabs),remote_launcher);
+      gtk_widget_set_tooltip_text(remote_open,
+         "Open or select an authenticated host routing tab");
+      g_signal_connect(remote_open,"clicked",
+         G_CALLBACK(routing_open_remote_clicked),NULL);
+      gtk_notebook_set_action_widget(GTK_NOTEBOOK(audio_tabs),
+                                     remote_open,GTK_PACK_END);
+      gtk_widget_show(remote_open);
       patchbay_server_tabs_update();
       GtkWidget *profiles = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
       graph_profiles = gtk_combo_box_text_new_with_entry();
@@ -21104,7 +21109,12 @@ void gtk_audio_graph_present(void) {
    }
    gtk_widget_show_all(graph_page);
    rr_gtk_routing_focus_attach(routing_focus_page,routing_focus_toolbar,graph_canvas);
-   GtkWidget *server_focus_page=gtk_notebook_get_nth_page(GTK_NOTEBOOK(audio_tabs),1);
+   GtkWidget *server_focus_page=g_object_get_data(G_OBJECT(graph_page),"rr-remote-staging");
+   if (GTK_IS_CONTAINER(server_focus_page)) {
+      GList *children=gtk_container_get_children(GTK_CONTAINER(server_focus_page));
+      server_focus_page=children ? GTK_WIDGET(children->data) : NULL;
+      g_list_free(children);
+   }
    if (GTK_IS_WIDGET(server_focus_page)) {
       GtkWidget *server_toolbar=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-toolbar");
       GtkWidget *server_canvas=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-canvas");
