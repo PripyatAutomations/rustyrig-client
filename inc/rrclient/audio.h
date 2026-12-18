@@ -61,10 +61,10 @@ void audio_request_mic_rate_edge(bool input_edge, bool connected);
 #define RR_AUDIO_TX_TRANSPORT_IN_SOCKET 0x7020u
 #define RR_AUDIO_TX_TRANSPORT_OUT_SOCKET 0x7021u
 void audio_request_tx_transport_binding(bool connected);
-/* One native-rate capture and one operator-controlled visible SRC per extra
- * microphone. IDs use local.dspN.mic.lq and local.dspN.mic.hq. */
+/* Secondary microphone rate conversion likewise has two distinct
+ * operator-owned PCM cables. No old single switch implies both. */
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
-void audio_request_device_rate_binding(const char *source, bool connected);
+void audio_request_device_rate_edge(const char *source, bool input_edge, bool connected);
 
 #define RR_AUDIO_CHAT_CONTROL_SOURCE "chat.room"
 #define RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE "chat.capture"
