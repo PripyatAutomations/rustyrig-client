@@ -1855,11 +1855,10 @@ static void audio_lock_result(dict *row,const char *profile) {
    if (!row || !profile || strcmp(profile,audio_profile) ||
        g_strcmp0(selected(),audio_profile)) return;
    audio_lock_mine=dict_get_bool(row,"lock.mine",FALSE);
-   if (audio_lock_mine)
-      g_strlcpy(audio_lock_holder,"Editing lock: this session",sizeof(audio_lock_holder));
-   else if (dict_get_bool(row,"lock.held",FALSE))
+   if (dict_get_bool(row,"lock.held",FALSE))
       g_snprintf(audio_lock_holder,sizeof(audio_lock_holder),
-         "Locked by %s · session %s · server %s",
+         "%s %s · session %s · server %s",
+         audio_lock_mine?"Editing as":"Locked by",
          dict_get(row,"lock.username","unknown"),
          dict_get(row,"lock.session_uuid","unknown"),
          dict_get(row,"lock.server","unknown"));
@@ -12144,10 +12143,6 @@ GtkWidget *gtk_server_routing_page(void) {
 }
 
 gboolean gtk_server_routing_result(const char *table, const char *action, dict *row, const char *profile) {
-   if (!g_strcmp0(table,"audio-routing-lock")) {
-      if (!g_strcmp0(action,"status")) audio_lock_result(row,profile);
-      return TRUE;
-   }
    if (!g_strcmp0(table, "server-mesh-nodes")) {
       return routing_mesh_nodes_result(action, row, profile);
    }
@@ -12169,6 +12164,12 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             }
          }
       }
+   }
+   /* A mesh connection can deliver lock responses for several owner UUIDs;
+    * apply only the response for the currently selected graph. */
+   if (!g_strcmp0(table,"audio-routing-lock")) {
+      if (!g_strcmp0(action,"status")) audio_lock_result(row,profile);
+      return TRUE;
    }
    if (!g_strcmp0(table, "server-gpio")) return srvgpio_result(action,row,profile);
    if (!g_strcmp0(table, "audio-devices")) {
