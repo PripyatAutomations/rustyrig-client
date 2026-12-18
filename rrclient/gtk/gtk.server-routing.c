@@ -76,6 +76,7 @@ typedef struct {
     * No history records are cloned, shared or leaked between host tabs. */
    rrui_patch_history_t history;
    gboolean history_ready;
+   gint64 history_revision;
    gboolean lock_mine;
 } remote_host_tab_t;
 static GtkNotebook *remote_host_notebook;
@@ -11214,6 +11215,7 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
+      if (host->history_ready) rrui_patch_history_clear(&host->history);
       g_ptr_array_remove_index(remote_host_tabs,i);
       return;
    }
@@ -11270,6 +11272,7 @@ static void remote_host_park_history(void) {
    audio_history_capture();
    host->history=audio_history;
    host->history_ready=TRUE;
+   host->history_revision=audio_revision;
    memset(&audio_history,0,sizeof(audio_history));
    audio_history_ready=FALSE;
 }
@@ -11278,7 +11281,17 @@ static gboolean remote_host_resume_history(gint64 revision) {
    if (!host || !host->history_ready) return FALSE;
    /* Keep the archived timeline intact on conflict; never apply its
     * cursor against another editor's newer server revision. */
-   if (host->draft && host->draft_revision!=revision) return FALSE;
+   if (host->history_revision!=revision) {
+      /* No pending draft: an external author legitimately changed the
+       * revision. Invalidate the older history rather than replay stale
+       * operations against a different graph. */
+      if (!host->draft) {
+         rrui_patch_history_clear(&host->history);
+         memset(&host->history,0,sizeof(host->history));
+         host->history_ready=FALSE;
+      }
+      return FALSE;
+   }
    audio_history=host->history;
    memset(&host->history,0,sizeof(host->history));
    host->history_ready=FALSE;
