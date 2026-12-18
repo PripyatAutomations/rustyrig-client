@@ -10593,9 +10593,69 @@ static void audio_save(GtkButton *button, gpointer unused) {
    }
    g_free(graph);
 }
+/* A background Remote GET must never be handed to the visible editor.
+ * Keep the verified graph in its originating host's model, leaving its GTK
+ * viewport and any unsaved draft untouched. The next activation still
+ * refreshes device inventories and lease permissions through normal GET. */
+static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
+   if (!row || !profile || !remote_host_tabs) return FALSE;
+   const char *owner=dict_get(row,"mesh.reply.owner","");
+   const gboolean relayed=dict_get_bool(row,"mesh.reply.relayed",FALSE);
+   for (guint i=0;i<remote_host_tabs->len;i++) {
+      remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
+      graph_editor_state_t *state=host->editor_state;
+      if (!state || g_strcmp0(host->profile,profile) ||
+          g_strcmp0(host->owner,owner) || (!*owner && relayed)) continue;
+      if (state==graph_editor_active) return FALSE;
+      /* A saved PUT acknowledgment must be resolved by the sender's own
+       * transaction handler; never misclassify it as an ordinary GET. */
+      if (dict_get_bool(row,"saved",FALSE)) return TRUE;
+      if (state->dirty || host->draft) {
+         /* Keep the local draft; a later activation checks the revision. */
+         return TRUE;
+      }
+      const char *rev=dict_get(row,"revision","");
+      char *end=NULL;
+      gint64 number=g_ascii_strtoll(rev,&end,10);
+      if (!*rev || !end || *end || number<0 ||
+          (state->loaded && number<state->server_revision)) return TRUE;
+      rr_audio_route_document_t *model=g_new0(rr_audio_route_document_t,1);
+      char error[256]={0};
+      if (!rr_audio_route_document_parse(dict_get(row,"data",""),model,
+                                          error,sizeof(error))) {
+         g_free(model);
+         Log(LOG_WARN,"gtk.srvrouting",
+             "Background Remote graph rejected for %s: %s",host->profile,error);
+         return TRUE;
+      }
+      g_clear_pointer(&state->document,g_free);
+      state->document=model;
+      state->server_revision=number;
+      state->loaded=TRUE;
+      state->editable=FALSE; /* Never grant editing without active lease. */
+      state->persistent=dict_get_bool(row,"persistent",TRUE);
+      if (state->fetch_timer) {
+         g_source_remove(state->fetch_timer);
+         state->fetch_timer=0;
+      }
+      if (GTK_IS_LABEL(host->revision_label)) {
+         char *label=g_strdup_printf("Revision: %" G_GINT64_FORMAT,number);
+         gtk_label_set_text(GTK_LABEL(host->revision_label),label);
+         g_free(label);
+      }
+      if (GTK_IS_LABEL(host->status_label))
+         gtk_label_set_text(GTK_LABEL(host->status_label),
+                            "Background graph updated; select tab to verify edit lease.");
+      return TRUE;
+   }
+   return FALSE;
+}
+
 static gboolean audio_result(dict *row, const char *profile) {
    if (!row || !audio_canvas || !*audio_profile || g_strcmp0(profile, audio_profile) ||
        g_strcmp0(selected(), audio_profile) || g_strcmp0(routing_mesh_owner(),audio_owner)) {
+      /* The source host can complete its GET while another tab is visible. */
+      (void)remote_host_background_snapshot(row,profile);
       return TRUE;
    }
    /* Never let a direct reply or another mesh node's snapshot replace the
