@@ -2560,7 +2560,7 @@ static void audio_page_fill(unsigned wanted) {
    for (size_t i = 0; i < count; i++) {
       const rr_audio_route_page_t *p = &audio_document->pages[i];
       items[i] = (rrui_gtk_patch_page_item_t){
-         .id=p->id, .name=p->title, .description=NULL
+         .id=p->id, .name=p->title, .description=rr_gtk_page_domain_name(p->type)
       };
    }
    audio_active_page = rrui_gtk_patch_pages_fill(
@@ -2665,9 +2665,14 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
    char *color_key = audio_page_background_key(audio_active_page);
    char *saved_color = create ? NULL : rrclient_database_setting_get(color_key);
    rrui_gtk_patch_page_edit_result_t result = {0};
-   const gboolean accepted = rrui_gtk_patch_page_edit_dialog(
-      owner,create,current.title,current.description,saved_color,
-      79,255,!create && audio_active_page != 1,&result);
+   char new_name[80]={0}, new_description[256]={0};
+   rr_audio_page_type_t new_type=RR_AUDIO_PAGE_ROUTING;
+   const gboolean accepted = create ?
+      rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
+         new_description,sizeof(new_description),&new_type) :
+      rrui_gtk_patch_page_edit_dialog(
+         owner,FALSE,current.title,current.description,saved_color,
+         79,255,audio_active_page != 1,&result);
    g_free(saved_color);
    g_free(color_key);
    if (accepted) {
@@ -2675,10 +2680,15 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
       const gboolean deleting = result.delete_requested;
       const gboolean ok = deleting ?
          rr_audio_route_page_remove(audio_document, id, result.delete_blocks) :
-         create ? rr_audio_route_page_add(audio_document,result.name,result.description,&id) :
+         create ? rr_audio_route_page_add(audio_document,new_name,new_description,&id) :
                   rr_audio_route_page_update(audio_document,id,result.name,result.description);
       if (ok) {
-         if (!deleting) {
+         if (create) for (guint i=0;i<audio_document->page_count;i++)
+            if (audio_document->pages[i].id==id) {
+               audio_document->pages[i].type=new_type;
+               break;
+            }
+         if (!deleting && !create) {
             char *key = audio_page_background_key(id);
             rrclient_database_setting_set(key,result.background);
             g_free(key);
