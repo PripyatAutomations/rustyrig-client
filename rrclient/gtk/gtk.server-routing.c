@@ -11222,7 +11222,7 @@ static gboolean routing_mesh_nodes_result(const char *action, dict *row, const c
       }
    } else if (!strcmp(action, "row") && row && server_selector_online(profile)) {
       const char *owner = dict_get(row, "uuid", "");
-      const char *alias = dict_get(row, "alias", owner);
+      const char *alias = dict_get(row, "alias", "");
       const char *via = dict_get(row, "via", "");
       if (!g_uuid_string_is_valid(owner) || strlen(alias) > 100 ||
           strlen(profile) >= 128 || !g_utf8_validate(alias, -1, NULL)) {
@@ -11235,7 +11235,7 @@ static gboolean routing_mesh_nodes_result(const char *action, dict *row, const c
       g_snprintf(node->selector_id,sizeof(node->selector_id),
                  "mesh:%s:%s",profile,owner);
       g_snprintf(node->label,sizeof(node->label),"%s (via %s)",
-                 *alias ? alias : "Unnamed server",profile);
+                 *alias && strcmp(alias,owner) ? alias : "Unnamed server",profile);
       g_ptr_array_add(routing_mesh_nodes, node);
       (void)via;
    } else if (!strcmp(action, "end") && GTK_IS_COMBO_BOX_TEXT(server_entry)) {
@@ -11352,8 +11352,8 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
          found = g_new0(routing_mesh_node_t, 1);
          g_strlcpy(found->profile, profile, sizeof(found->profile));
          g_strlcpy(found->owner, owner, sizeof(found->owner));
-         const char *safe = label && *label && g_utf8_validate(label, -1, NULL) ?
-                            label : "Unnamed server";
+         const char *safe = label && *label && strcmp(label,owner) &&
+                            g_utf8_validate(label, -1, NULL) ? label : "Unnamed server";
          g_snprintf(found->selector_id,sizeof(found->selector_id),
                     "mesh:%s:%s",profile,owner);
          g_snprintf(found->label,sizeof(found->label),"%.*s (via %s)",
