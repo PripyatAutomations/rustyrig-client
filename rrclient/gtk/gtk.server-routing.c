@@ -1522,9 +1522,17 @@ static gboolean audio_devices_result(const char *action, dict *row, const char *
       }
       audio_devices_show_rows();
       const char *message = row ? dict_get(row, "message", "") : "";
-      const gboolean pulse = row && !strcmp(dict_get(row, "pulse_loaded", "false"), "true");
+      const char *pulse_field = row ? dict_get(row, "pulse_loaded", "") : "";
+      const char *alsa_field = row ? dict_get(row, "alsa_loaded", "") : "";
+      const gboolean pulse = !strcmp(pulse_field, "true");
       audio_server_pulse_loaded = pulse;
-      const gboolean alsa = row && !strcmp(dict_get(row, "alsa_loaded", "false"), "true");
+      const gboolean alsa = !strcmp(alsa_field, "true");
+      /* A relayed device inventory can contain device rows without host
+       * capability flags. Missing flags mean unknown, not unavailable. */
+      const char *alsa_state = !*alsa_field ? "not reported" :
+          alsa ? "ready" : "unavailable";
+      const char *pulse_state = !*pulse_field ? "not reported" :
+          pulse ? "ready" : "unavailable";
       const guint inputs = audio_capture_devices ? audio_capture_devices->len : 0;
       const guint outputs = audio_playback_devices ? audio_playback_devices->len : 0;
       guint alsa_devices = 0, pulse_devices = 0;
@@ -1546,17 +1554,17 @@ static gboolean audio_devices_result(const char *action, dict *row, const char *
                                   "Install matching librustyaxe audio packages on the server and "
                                   "Refresh: current rrserver builds retry missing providers on demand. "
                                   "If loading still fails, inspect the server audio.device/module logs.",
-                                  *message ? message : "No server endpoints reported.", " ", alsa ? "loaded" : "NOT loaded", pulse ? "loaded" : "NOT loaded");
+                                  *message ? message : "No server endpoints reported.", " ", alsa_state, pulse_state);
       } else if (*message) {
          status = g_strdup_printf("%s (%u cached capture, %u cached playback; "
                                   "ALSA %u listed/provider %s, Pulse/PipeWire %u listed/provider %s)",
-                                  message, inputs, outputs, alsa_devices, alsa ? "ready" : "unavailable",
-                                  pulse_devices, pulse ? "ready" : "unavailable");
+                                  message, inputs, outputs, alsa_devices, alsa_state,
+                                  pulse_devices, pulse_state);
       } else {
          status = g_strdup_printf("%u cached server capture, %u cached playback; "
                                   "ALSA: %u listed, provider %s; Pulse/PipeWire: %u listed, provider %s.",
-                                  inputs, outputs, alsa_devices, alsa ? "ready" : "unavailable",
-                                  pulse_devices, pulse ? "ready" : "unavailable");
+                                  inputs, outputs, alsa_devices, alsa_state,
+                                  pulse_devices, pulse_state);
       }
       audio_devices_picker_refresh(status);
       if (audio_status) {
@@ -2319,9 +2327,19 @@ static gboolean audio_history_tick(gpointer ignored) {
        audio_live_last_edit_us &&
        g_get_monotonic_time() - audio_live_last_edit_us >= 650000) {
       audio_live_last_edit_us = 0; /* one attempt per edit; no retry storm */
-      audio_live_apply_dispatch = TRUE;
-      audio_save(NULL, NULL);
-      audio_live_apply_dispatch = FALSE;
+      /* Never auto-submit a graph with unconfirmed hardware changes.
+       * Previously the automatic serializer removed newly added sound
+       * cards, saved a misleading newer revision, and left the user's
+       * visible card in an ephemeral local draft. Require one explicit
+       * confirmed APPLY for the whole revision instead. */
+      if (audio_devices_changed()) {
+         audio_status_set("Sound-device changes NOT saved: click APPLY to confirm "
+                          "the entire graph before Refresh, closing or restarting.");
+      } else {
+         audio_live_apply_dispatch = TRUE;
+         audio_save(NULL, NULL);
+         audio_live_apply_dispatch = FALSE;
+      }
    }
    return G_SOURCE_CONTINUE;
 }
@@ -10690,6 +10708,11 @@ static void audio_save(GtkButton *button, gpointer unused) {
       return;
    }
    if (*audio_pending_kind) return;
+   if (audio_live_apply_dispatch && audio_devices_changed()) {
+      audio_status_set("Automatic Apply blocked: sound-device changes require "
+                       "explicit APPLY of the complete staged graph.");
+      return;
+   }
    if (!audio_dirty) {
       if (!audio_live_apply_dispatch)
          audio_status_set("No pending graph changes; ordinary edits apply automatically.");
