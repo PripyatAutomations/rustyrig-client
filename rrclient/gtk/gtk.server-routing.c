@@ -11684,10 +11684,9 @@ static void remote_host_recovery_clicked(GtkButton *button,gpointer unused) {
    remote_host_recover_draft(remote_host_active_session());
 }
 
-/* Closing a background tab must not change the selected graph or its
- * pending APPLY ownership. Keep the active tab until another host is selected:
- * the controller is still single-instance, so destroying its GTK parent
- * would otherwise destroy a live editor. */
+/* Closing an active Remote tab selects another Remote host, or the
+ * permanent *LOCAL* page when it was the last host. Never destroy the
+ * active Remote controller while callbacks still point to its widgets. */
 static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
    (void)button;
    remote_host_tab_t *host=user;
@@ -11707,17 +11706,46 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
             remote_host_tab_t *candidate=g_ptr_array_index(remote_host_tabs,j);
             if (candidate!=host) { next=candidate->page; break; }
          }
-         if (!next) {
-            audio_status_set("Open another Remote tab before closing the last active editor.");
-            return;
+         if (next) {
+            gint next_page=gtk_notebook_page_num(remote_host_notebook,next);
+            if (next_page<0) return;
+            gtk_notebook_set_current_page(remote_host_notebook,next_page);
+            /* A rejected host change must leave both tabs and edits intact. */
+            if (gtk_notebook_get_nth_page(remote_host_notebook,
+                  gtk_notebook_get_current_page(remote_host_notebook))!=next)
+               return;
+         } else {
+            /* *LOCAL* is permanent and cannot be closed. The final Remote
+             * tab must not require creating a throwaway second host. */
+            GtkWidget *local=gtk_notebook_get_nth_page(remote_host_notebook,0);
+            if (!local || gtk_server_routing_is_host_page(local)) return;
+            audio_view_subscription(NULL);
+            gtk_notebook_set_current_page(remote_host_notebook,0);
+            if (gtk_notebook_get_nth_page(remote_host_notebook,
+                  gtk_notebook_get_current_page(remote_host_notebook))!=local)
+               return;
+            /* All remaining controller/widget aliases refer to this tab;
+             * detach them before its owning GTK page and state are freed. */
+            graph_editor_active=&graph_editor_fallback;
+            audio_canvas=NULL;
+            audio_scroller=NULL;
+            server_view_stack=NULL;
+            audio_status=NULL;
+            audio_revision_label=NULL;
+            audio_pages_combo=NULL;
+            audio_zoom_slider=NULL;
+            audio_add_button=NULL;
+            audio_add_page_button=NULL;
+            audio_save_button=NULL;
+            audio_lock_label=NULL;
+            audio_lock_button=NULL;
+            remote_draft_recovery_button=NULL;
+            audio_history_undo_button=NULL;
+            audio_history_redo_button=NULL;
+            audio_profile[0]=audio_owner[0]=0;
+            audio_lock_mine=audio_lock_held=audio_lock_writable=FALSE;
+            audio_lock_holder[0]=0;
          }
-         gint next_page=gtk_notebook_page_num(remote_host_notebook,next);
-         if (next_page<0) return;
-         gtk_notebook_set_current_page(remote_host_notebook,next_page);
-         /* A rejected host change must leave both tabs and edits intact. */
-         if (gtk_notebook_get_nth_page(remote_host_notebook,
-               gtk_notebook_get_current_page(remote_host_notebook))!=next)
-            return;
       }
       if (host->draft && !remote_host_recover_draft(host)) return;
       if (host->lock_mine) {
