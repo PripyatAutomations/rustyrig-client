@@ -8,6 +8,8 @@
 #include <gtk/gtk.h>
 #include <librustyrig/compound.graph.h>
 #include <librustyrig/audio.route.model.h>
+#include <librustyaxe/config.h>
+#include <rrclient/config.layers.h>
 #include <librustyui/gtk.patchbay.editor.h>
 #include <librustyui/gtk.patchbay.render.h>
 #include <librustyui/patchbay.h>
@@ -36,23 +38,120 @@ typedef struct {
    rrui_patch_block_t *blocks;
    guint node_count,edge_count;
 } rr_gtk_compound_workbench_t;
-/* A subtle domain wash sits above the existing per-page background,
- * below the patch grid and blocks. It affects neither graph geometry nor
- * server-side state. Routing retains the normal theme background. */
-static inline void rr_gtk_typed_page_tint(cairo_t *cr, int width, int height,
-   rr_audio_page_type_t type) {
-   double r=0.,g=0.,b=0.;
+/* Page domains use an RGBA wash above the user's existing base color.
+ * The grid is rendered afterward by the common patchbay painter. Local
+ * and Remote Routing have independent colors; specialized domains share
+ * one palette across both host types. */
+static const char *const rr_gtk_page_color_keys[5]={
+   "ui.theme.routing-page.bg-color",
+   "ui.theme.remote-routing-page.bg-color",
+   "ui.theme.lv2-page.bg-color",
+   "ui.theme.gr-page.bg-color",
+   "ui.theme.gst-page.bg-color"
+};
+static const char *const rr_gtk_page_color_labels[5]={
+   "Local Routing","Remote Routing","LV2","GNU Radio","GStreamer"
+};
+static inline guint rr_gtk_page_color_index(rr_audio_page_type_t type,gboolean remote) {
    switch(type) {
-      case RR_AUDIO_PAGE_GSTREAMER: r=.07;g=.46;b=.63;break;
-      case RR_AUDIO_PAGE_GNURADIO: r=.53;g=.35;b=.74;break;
-      case RR_AUDIO_PAGE_LV2: r=.57;g=.49;b=.12;break;
-      default:return;
+      case RR_AUDIO_PAGE_LV2: return 2;
+      case RR_AUDIO_PAGE_GNURADIO: return 3;
+      case RR_AUDIO_PAGE_GSTREAMER: return 4;
+      default:return remote ? 1 : 0;
    }
+}
+static inline gboolean rr_gtk_page_color_read(guint index,GdkRGBA *color) {
+   const char *value=index<G_N_ELEMENTS(rr_gtk_page_color_keys)?
+      cfg_get(rr_gtk_page_color_keys[index]):NULL;
+   return value && gdk_rgba_parse(color,value);
+}
+static inline void rr_gtk_typed_page_tint(cairo_t *cr, int width, int height,
+   rr_audio_page_type_t type,gboolean remote) {
+   GdkRGBA c={0};
+   if(!rr_gtk_page_color_read(rr_gtk_page_color_index(type,remote),&c) ||
+      c.alpha<=0.) return;
    cairo_save(cr);
-   cairo_set_source_rgba(cr,r,g,b,.16);
+   cairo_set_source_rgba(cr,c.red,c.green,c.blue,c.alpha);
    cairo_rectangle(cr,0.,0.,MAX(width,0),MAX(height,0));
    cairo_fill(cr);
    cairo_restore(cr);
+}
+typedef struct {
+   GtkWidget *chooser,*domain;
+   gboolean updating;
+} rr_gtk_page_colors_ui_t;
+static void rr_gtk_page_colors_select(GtkComboBox *combo,gpointer user) {
+   rr_gtk_page_colors_ui_t *ui=user;
+   guint index=(guint)gtk_combo_box_get_active(combo);
+   GdkRGBA color={0};
+   if (!rr_gtk_page_color_read(index,&color)) return;
+   ui->updating=TRUE;
+   gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(ui->chooser),&color);
+   ui->updating=FALSE;
+}
+static void rr_gtk_page_colors_changed(GObject *chooser,GParamSpec *pspec,gpointer user) {
+   (void)pspec;
+   rr_gtk_page_colors_ui_t *ui=user;
+   if(ui->updating) return;
+   gint index=gtk_combo_box_get_active(GTK_COMBO_BOX(ui->domain));
+   if(index<0 || index >= (gint)G_N_ELEMENTS(rr_gtk_page_color_keys)) return;
+   GdkRGBA color={0};
+   gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(chooser),&color);
+   gchar *rgba=gdk_rgba_to_string(&color);
+   if(cfg_set_value(rr_gtk_page_color_keys[index],rgba)) {
+      rrclient_config_mark_dirty();
+      GtkWidget *top=gtk_widget_get_toplevel(GTK_WIDGET(chooser));
+      if(GTK_IS_WIDGET(top)) gtk_widget_queue_draw(top);
+   }
+   g_free(rgba);
+}
+static void rr_gtk_page_colors_reset(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_page_colors_ui_t *ui=user;
+   gint index=gtk_combo_box_get_active(GTK_COMBO_BOX(ui->domain));
+   if(index<0 || index >= (gint)G_N_ELEMENTS(rr_gtk_page_color_keys)) return;
+   const char *key=rr_gtk_page_color_keys[index];
+   const defconfig_t *def=cfg_defconfig_find(key);
+   GdkRGBA color={0};
+   if(!def || !def->val || !gdk_rgba_parse(&color,def->val)) return;
+   if(cfg_set_value(key,def->val)) {
+      rrclient_config_mark_dirty();
+      ui->updating=TRUE;
+      gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(ui->chooser),&color);
+      ui->updating=FALSE;
+      GtkWidget *top=gtk_widget_get_toplevel(ui->chooser);
+      if(GTK_IS_WIDGET(top)) gtk_widget_queue_draw(top);
+   }
+}
+static inline GtkWidget *rr_gtk_routing_colors_button_new(void) {
+   GtkWidget *button=gtk_menu_button_new();
+   gtk_button_set_label(GTK_BUTTON(button),"Colors…");
+   gtk_widget_set_tooltip_text(button,
+      "RGBA page tints with alpha over the current theme or page background");
+   GtkWidget *popover=gtk_popover_new(button);
+   GtkWidget *box=gtk_box_new(GTK_ORIENTATION_VERTICAL,7);
+   gtk_container_set_border_width(GTK_CONTAINER(box),9);
+   GtkWidget *domain=gtk_combo_box_text_new();
+   for(guint i=0;i<G_N_ELEMENTS(rr_gtk_page_color_labels);i++)
+      gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(domain),rr_gtk_page_color_labels[i]);
+   GtkWidget *chooser=gtk_color_chooser_widget_new();
+   gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(chooser),TRUE);
+   gtk_widget_set_size_request(chooser,340,310);
+   GtkWidget *reset=gtk_button_new_with_label("Restore default for selected page type");
+   rr_gtk_page_colors_ui_t *ui=g_new0(rr_gtk_page_colors_ui_t,1);
+   ui->chooser=chooser;ui->domain=domain;
+   g_object_set_data_full(G_OBJECT(popover),"rr-page-colors-ui",ui,g_free);
+   gtk_box_pack_start(GTK_BOX(box),domain,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(box),chooser,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(box),reset,FALSE,FALSE,0);
+   gtk_container_add(GTK_CONTAINER(popover),box);
+   g_signal_connect(domain,"changed",G_CALLBACK(rr_gtk_page_colors_select),ui);
+   g_signal_connect(chooser,"notify::rgba",G_CALLBACK(rr_gtk_page_colors_changed),ui);
+   g_signal_connect(reset,"clicked",G_CALLBACK(rr_gtk_page_colors_reset),ui);
+   gtk_combo_box_set_active(GTK_COMBO_BOX(domain),0);
+   gtk_widget_show_all(box);
+   gtk_menu_button_set_popover(GTK_MENU_BUTTON(button),popover);
+   return button;
 }
 /* One shared Add Page prompt. Page type is metadata, independent of
  * runtime activation and of the ordinary graph node catalog. */
