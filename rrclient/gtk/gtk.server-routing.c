@@ -64,6 +64,11 @@ static gboolean server_selector_manual, server_selector_refreshing;
 typedef struct {
    char profile[128], owner[64], selector_id[256];
    GtkWidget *page;
+   /* A parked draft is deliberately not a second live graph controller.
+    * Restore it only if the server still reports the base revision. */
+   char *draft;
+   gint64 draft_revision;
+   unsigned draft_page;
 } remote_host_tab_t;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
@@ -73,6 +78,8 @@ static gboolean remote_host_opening;
 static void remote_host_tabs_attach(GtkWidget *parent);
 static void remote_host_editor_attach(GtkWidget *destination);
 static void remote_host_tabs_sync(void);
+static void remote_host_park_draft(void);
+static void remote_host_restore_draft(gint64 revision);
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
@@ -10511,6 +10518,9 @@ static gboolean audio_result(dict *row, const char *profile) {
       !strcmp(g_ptr_array_index(audio_history.states, audio_history.current), current_history_text);
    g_free(current_history_text);
    if (!same_history) audio_history_reset();
+   /* Restore a parked per-host draft only after an authoritative graph
+    * fetch, and only against its unchanged optimistic-lock revision. */
+   if (!saved_reply) remote_host_restore_draft(number);
    if (saved_reply && audio_history_ready && audio_history.states->len) {
       audio_history_acknowledge(audio_pending_draft_snapshot ?
          audio_pending_draft_snapshot : audio_pending_snapshot, FALSE);
@@ -10788,11 +10798,8 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
    }
    /* Preserve drafts: a context-menu jump must never silently discard
     * uncommitted wiring on a different server. */
-   if (audio_dirty && (g_strcmp0(profile, audio_profile) ||
-                       g_strcmp0(owner ? owner : "", routing_mesh_owner()))) {
-      audio_status_set("Apply or discard the staged graph before switching servers.");
-      return FALSE;
-   }
+   /* Each open host retains its own staged document. The switch handler
+    * parks the outgoing draft before resetting the shared controller. */
    if (owner && *owner) {
       if (!routing_mesh_nodes) {
          routing_mesh_nodes = g_ptr_array_new_with_free_func(g_free);
@@ -11096,9 +11103,62 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       }
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
+      g_clear_pointer(&host->draft,g_free);
       g_ptr_array_remove_index(remote_host_tabs,i);
       return;
    }
+}
+
+/* Remember dirty documents by immutable transport+owner, not by display
+ * name or notebook index. The active controller is still shared, but a tab
+ * switch no longer destroys an unrelated host's unsaved edits. */
+static remote_host_tab_t *remote_host_active_session(void) {
+   if (!remote_host_tabs) return NULL;
+   for (guint i=0;i<remote_host_tabs->len;i++) {
+      remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
+      if (!strcmp(host->profile,audio_profile) &&
+          !strcmp(host->owner,audio_owner)) return host;
+   }
+   return NULL;
+}
+static void remote_host_park_draft(void) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || !audio_dirty || !audio_document) return;
+   /* Serialize before clearing the shared controller. Never park a
+    * half-completed pointer gesture or a pending async transaction. */
+   char *snapshot=rr_audio_route_document_format(audio_document);
+   if (!snapshot) return;
+   g_free(host->draft);
+   host->draft=snapshot;
+   host->draft_revision=audio_revision;
+   host->draft_page=audio_active_page;
+}
+static void remote_host_restore_draft(gint64 revision) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || !host->draft || !audio_document) return;
+   if (host->draft_revision!=revision) {
+      audio_status_set("Host graph revision changed while this tab was inactive. "
+                       "Parked draft retained; it was NOT applied over the newer graph.");
+      return;
+   }
+   rr_audio_route_document_t *restored=g_new0(rr_audio_route_document_t,1);
+   char error[256]={0};
+   if (!rr_audio_route_document_parse(host->draft,restored,error,sizeof(error))) {
+      audio_status_set(error[0]?error:"Parked graph draft failed validation.");
+      g_free(restored);
+      return;
+   }
+   g_clear_pointer(&audio_document,g_free);
+   audio_document=restored;
+   audio_dirty=TRUE;
+   audio_active_page=host->draft_page ? host->draft_page : 1;
+   audio_page_fill(audio_active_page);
+   audio_history_reset();
+   audio_add_controls_update();
+   audio_history_refresh();
+   audio_size_canvas();
+   audio_status_set("Restored this host's staged graph draft; no server changes applied.");
+   g_clear_pointer(&host->draft,g_free);
 }
 
 /* Host-page tabs are navigation handles for the authoritative server
@@ -11296,7 +11356,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    }
    const char *next_profile = selected();
    const char *next_owner = routing_mesh_owner();
-   if (audio_dirty && audio_loaded &&
+   if (audio_dirty && audio_loaded && !remote_host_active_session() &&
        (g_strcmp0(next_profile, audio_profile) ||
         g_strcmp0(next_owner, audio_owner))) {
       rrui_confirm_spec_t prompt = {
@@ -11330,6 +11390,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (*audio_profile) {
       server_marks_save();
    }
+   remote_host_park_draft();
    /* Switching servers discards the previous target's debounce state. */
    audio_live_last_edit_us = 0;
    audio_pending_stop(NULL);
