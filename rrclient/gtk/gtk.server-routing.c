@@ -1958,7 +1958,7 @@ static gboolean audio_history_restore(guint index, guint64 revision, gpointer us
    audio_size_canvas();
    gtk_widget_queue_draw(audio_canvas);
    if (audio_status)
-      audio_status_set( redo ? "Redo staged; APPLY to save." : "Undo staged; APPLY to save.");
+      audio_status_set( redo ? "Redo queued for automatic Apply." : "Undo queued for automatic Apply.");
    audio_history_restoring = FALSE;
    audio_live_last_edit_us = g_get_monotonic_time();
    audio_history_refresh();
@@ -2006,13 +2006,12 @@ static gboolean audio_history_exclude(guint index, guint64 revision, gpointer us
        rrui_patch_history_label(&audio_history, index) : "change");
    audio_history_capture_named(label);
    g_free(label);
-   /* Diagnostic reconciliation is always manual Apply, even when the
-    * optional live-Apply debounce is enabled for normal edits. */
-   audio_live_last_edit_us = 0;
+   /* Safe reconciliation follows the same automatic, revision-checked
+    * path as every other non-device graph edit. */
    audio_page_fill(audio_active_page);
    audio_size_canvas();
    gtk_widget_queue_draw(audio_canvas);
-   audio_status_set("Selected change excluded from draft. Review wiring, then APPLY to submit.");
+   audio_status_set("Selected change excluded; automatic Apply pending. Review wiring.");
    audio_history_refresh();
    return TRUE;
 }
@@ -2196,7 +2195,7 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
          audio_size_canvas();
          if (audio_status)
             audio_status_set(
-               deleting ? "Page deleted (and explicitly selected removable blocks removed). APPLY to save; Undo available."
+               deleting ? "Page deleted; automatic Apply pending. Undo available."
                         : "Server page staged; APPLY to persist.");
       } else if (audio_status) {
          audio_status_set(
@@ -5234,7 +5233,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
          }
          if (audio_status && !audio_place_active) {
             audio_status_set(rig_card ? "New rig sound device and RX/TX cables staged. APPLY to activate."
-               : "Sound card staged. Initial RX cables added only when a target was selected; APPLY to save.");
+               : "Sound device staged for explicit APPLY; initial RX cables added only when a target was selected.");
          }
          g_free(place_before);
          staged = TRUE;
@@ -5484,7 +5483,7 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
       audio_history_capture();
       audio_size_canvas();
       if (audio_status) {
-         audio_status_set( "Connected selection moved together. APPLY to save.");
+         audio_status_set( "Connected selection moved together. Applying automatically.");
       }
    }
    g_free(staged);
@@ -6253,7 +6252,7 @@ static gboolean audio_compound_catalog_commit(const char *serialized,void *user)
    g_free(owner->initial_catalog);
    owner->initial_catalog=g_strdup(serialized);
    audio_dirty=TRUE;
-   audio_status_set("Compound definitions staged; use APPLY to save the server graph revision.");
+   audio_status_set("Compound definitions changed; automatic Apply pending.");
    audio_history_capture();
    if(audio_canvas) gtk_widget_queue_draw(audio_canvas);
    return TRUE;
@@ -6330,7 +6329,7 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
       audio_page_fill(audio_active_page);
       audio_size_canvas();
       char *message=g_strdup_printf(
-         "Compound '%s' created with internal Page %u; APPLY to save.",
+         "Compound '%s' created with internal Page %u; automatic Apply pending.",
          name,child);
       audio_status_set(message);
       g_free(message);
@@ -7898,7 +7897,7 @@ static void audio_compound_properties(guint index) {
          audio_dirty=TRUE;
          audio_history_capture();
          audio_size_canvas();
-         audio_status_set("Compound faceplate staged; APPLY to save.");
+         audio_status_set("Compound faceplate updated; automatic Apply pending.");
       } else {
          GtkWidget *warning=gtk_message_dialog_new(GTK_WINDOW(dialog),
             GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
@@ -8078,7 +8077,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       rr_gtk_block_placement_button(&audio_place, event);
       if (drop) {
          audio_history_capture();
-         audio_status_set("Block placed. APPLY to save.");
+         audio_status_set("Block placed; automatic Apply pending.");
       } else if (cancel) {
          audio_status_set("Block placement cancelled.");
       }
@@ -8182,7 +8181,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
                removed = audio_wire_disconnect(&v, (guint)cable);
             }
             if (audio_status) {
-               audio_status_set( removed ? "PCM cable disconnected (staged). APPLY to save."
+               audio_status_set( removed ? "PCM cable disconnected; automatic Apply pending."
                                                                    : "Fixed internal PCM connection cannot be disconnected.");
             }
             server_audio_view_clear(&v);
@@ -9663,7 +9662,7 @@ static void audio_auto_layout(GtkButton *button, gpointer unused) {
    audio_size_canvas();
    if (audio_status) {
       audio_status_set( "Connected blocks arranged left-to-right with wire clearance. "
-                                                  "APPLY to save positions.");
+                                                  "Positions are applied automatically.");
    }
 }
 /* The remote graph is owned by rrserver, but its device invalidations
@@ -10074,7 +10073,7 @@ static void audio_import_graph(GtkButton *button, gpointer unused) {
    audio_dirty = TRUE;
    audio_size_canvas();
    gtk_widget_queue_draw(audio_canvas);
-   audio_status_set( "PCM graph imported and staged. Review wiring; APPLY to save on server.");
+   audio_status_set( "PCM graph imported. Review wiring; automatic Apply pending unless sound-device configuration changed.");
 }
 static void local_export_graph(GtkButton *button, gpointer unused) {
    (void)button;
@@ -11172,7 +11171,7 @@ GtkWidget *gtk_server_routing_page(void) {
    server_rackbay_view = rack_saved && !strcmp(rack_saved, "true");
    g_free(rack_saved);
    GtkWidget *auto_button = gtk_button_new_with_label("AUTO");
-   gtk_widget_set_tooltip_text(auto_button, "Arrange connected blocks left-to-right, with clear space for wires; Apply to save.");
+   gtk_widget_set_tooltip_text(auto_button, "Arrange connected blocks left-to-right, with clear space for wires; changes apply automatically.");
    GtkWidget *settings = gtk_menu_button_new();
    gtk_button_set_image(GTK_BUTTON(settings), gtk_image_new_from_icon_name("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON));
    gtk_widget_set_tooltip_text(settings, "Patchbay movement and appearance settings");
