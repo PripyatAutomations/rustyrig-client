@@ -11672,6 +11672,13 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *page=h->page;
    GtkWidget *toolbar=rr_gtk_graph_toolbar_new();
    GtkWidget *refresh=gtk_button_new_with_label("Refresh");
+   GtkWidget *auto_layout=gtk_button_new_with_label("AUTO");
+   GtkWidget *find=gtk_button_new_with_label("Find Block");
+   GtkWidget *splices=gtk_button_new_with_label("Splices");
+   GtkWidget *export_graph=gtk_button_new_with_label("Export");
+   GtkWidget *import_graph=gtk_button_new_with_label("Import");
+   GtkWidget *setup=gtk_button_new_with_label("Setup Wizard");
+   GtkWidget *advanced=gtk_button_new_with_label("Advanced");
    GtkWidget *add=gtk_button_new_with_label("Add");
    GtkWidget *apply=gtk_button_new_with_label("APPLY");
    GtkWidget *lock=gtk_button_new_with_label("Request edit lock");
@@ -11686,12 +11693,20 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_sensitive(recover,FALSE);
    gtk_widget_set_sensitive(pages_button,FALSE);
    g_signal_connect(refresh,"clicked",G_CALLBACK(audio_fetch),NULL);
+   g_signal_connect(auto_layout,"clicked",G_CALLBACK(audio_auto_layout),NULL);
+   g_signal_connect(find,"clicked",G_CALLBACK(server_find_block_clicked),NULL);
+   g_signal_connect(splices,"clicked",G_CALLBACK(audio_splices_clicked),NULL);
+   g_signal_connect(export_graph,"clicked",G_CALLBACK(audio_export_graph),NULL);
+   g_signal_connect(import_graph,"clicked",G_CALLBACK(audio_import_graph),NULL);
+   g_signal_connect(setup,"clicked",G_CALLBACK(audio_setup_wizard),NULL);
+   g_signal_connect(advanced,"clicked",G_CALLBACK(advanced_graph_open),NULL);
    g_signal_connect(add,"clicked",G_CALLBACK(audio_add_button_clicked),NULL);
    g_signal_connect(apply,"clicked",G_CALLBACK(audio_save),NULL);
    g_signal_connect(lock,"clicked",G_CALLBACK(audio_lock_clicked),NULL);
    g_signal_connect(recover,"clicked",G_CALLBACK(remote_host_recovery_clicked),NULL);
    g_signal_connect(pages,"changed",G_CALLBACK(audio_page_changed),NULL);
-   GtkWidget *actions[]={refresh,add,apply,lock,recover,pages,pages_button};
+   GtkWidget *actions[]={auto_layout,add,find,splices,export_graph,import_graph,
+      pages,pages_button,refresh,setup,apply,lock,recover,advanced};
    for (guint i=0;i<G_N_ELEMENTS(actions);i++)
       gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),actions[i],-1);
    rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
@@ -11722,7 +11737,18 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_hexpand(stack,TRUE);
    gtk_widget_set_vexpand(stack,TRUE);
    gtk_stack_add_named(GTK_STACK(stack),scroll,"graph");
-   gtk_box_pack_start(GTK_BOX(page),stack,TRUE,TRUE,0);
+   GtkWidget *overlay=gtk_overlay_new();
+   gtk_widget_set_hexpand(overlay,TRUE);
+   gtk_widget_set_vexpand(overlay,TRUE);
+   gtk_container_add(GTK_CONTAINER(overlay),stack);
+   GtkWidget *clock_host=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
+   gtk_widget_set_halign(clock_host,GTK_ALIGN_END);
+   gtk_widget_set_valign(clock_host,GTK_ALIGN_END);
+   gtk_widget_set_margin_end(clock_host,8);
+   gtk_widget_set_margin_bottom(clock_host,6);
+   gtk_overlay_add_overlay(GTK_OVERLAY(overlay),clock_host);
+   g_object_set_data(G_OBJECT(page),"rr-routing-clock-host",clock_host);
+   gtk_box_pack_start(GTK_BOX(page),overlay,TRUE,TRUE,0);
    g_signal_connect(canvas,"scroll-event",G_CALLBACK(audio_canvas_scroll),NULL);
    g_signal_connect(canvas,"key-press-event",G_CALLBACK(audio_canvas_key),NULL);
    g_signal_connect(canvas,"draw",G_CALLBACK(audio_draw),NULL);
