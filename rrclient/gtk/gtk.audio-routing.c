@@ -5616,6 +5616,18 @@ static gboolean routing_offline_pin_target(double x, double y, gint origin,
 }
 /* One qualified secondary microphone SRC pair; no generic wire may silently
  * attach a second hardware reader or bypass the explicit converter. */
+/* A high-rate mic or the SRC's intermediate output is NOT a TX-mixer
+ * producer. Only the 16k source after the actual conversion can be
+ * patched into local.mix.tx.lq. Validate both gesture directions. */
+static gboolean routing_tx_pcm_device_source(const rr_ag_view_node_t *node) {
+   if (!node || !g_str_has_prefix(node->id, "local.dsp") ||
+       !rr_audio_graph_pcm_output(node) ||
+       !strcmp(node->id, "local.dsp0.mic.resample.lq"))
+      return FALSE;
+   const guint32 rate = node->downstream_rate_hz ?
+                        node->downstream_rate_hz : node->rate_hz;
+   return rate == 16000;
+}
 static gboolean routing_secondary_rate_edge(const char *src, const char *dst, char root[64]) {
    if (!src || !dst || !root || !g_str_has_prefix(src, "local.dsp") ||
        !strstr(src, ".mic.")) return FALSE;
@@ -5831,7 +5843,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    gboolean from_lv2 = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "proc.lv2.");
    gboolean from_osc = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "osc.");
    gboolean from_lv2_input = graph_drag_mixer && g_str_has_prefix(origin_node->id, "proc.lv2.");
-   gboolean from_mic = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "local.dsp");
+   gboolean from_mic = !graph_drag_mixer && routing_tx_pcm_device_source(origin_node);
    gboolean from_ui_sounds = !graph_drag_mixer && !strcmp(origin_node->id, "local.ui.sounds");
    gboolean from_soundboard = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "soundboard.");
    gboolean from_modem_tx = !graph_drag_mixer && g_str_has_prefix(origin_node->id, "modem") && g_str_has_suffix(origin_node->id, ".tx");
@@ -6145,7 +6157,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean lv2_reverse_input = from_lv2_input && (routing_lv2_source(n) || reverse_from_effect);
       gboolean lv2_connection = to_lv2 || lv2_output || lv2_reverse_input;
       gboolean tx_input = ((from_mic || from_ui_sounds || from_soundboard || from_osc || (from_modem_tx && !graph_drag_channel)) && !strcmp(n->id, "local.mix.tx.lq")) ||
-                          (from_tx_mix && (g_str_has_prefix(n->id, "local.dsp") || !strcmp(n->id,"local.ui.sounds") || g_str_has_prefix(n->id, "soundboard.") ||
+                          (from_tx_mix && (routing_tx_pcm_device_source(n) || !strcmp(n->id,"local.ui.sounds") || g_str_has_prefix(n->id, "soundboard.") ||
                                            (g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx"))));
       /* An individual TX endpoint owns its own audio and PTT pins.
        * Focus changes cannot retarget either wire. */
