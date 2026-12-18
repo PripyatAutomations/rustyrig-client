@@ -1737,6 +1737,8 @@ static void audio_devices_dialog_open(GtkButton *button, gpointer unused) {
 /* The active document is resolved through its owning editor. No graph
  * document pointer is transferred to or from a global swap slot. */
 #define audio_document (graph_editor_active->document)
+/* Lock state is needed by toolbar sensitivity before the lock UI callbacks. */
+static gboolean audio_lock_mine, audio_lock_writable, audio_lock_held;
 static void audio_add_controls_update(void) {
    const gboolean enabled = audio_loaded && audio_document && (audio_editable || (audio_lock_writable && !audio_lock_held));
    if (audio_add_button)
@@ -1952,7 +1954,6 @@ static GtkWidget *audio_history_undo_button, *audio_history_redo_button;
 static gboolean audio_history_restoring;
 static gboolean audio_history_timer_started;
 static void audio_history_refresh(void);
-static gboolean audio_lock_mine, audio_lock_writable, audio_lock_held;
 static GtkWidget *audio_lock_label, *audio_lock_button;
 static char audio_lock_holder[512];
 static gboolean audio_lock_heartbeat_started;
