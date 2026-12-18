@@ -20,6 +20,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 - [x] Remote graph documents, selected-node arrays, wire/drag targets, marquee, panning, patch viewport gestures, group-drag controllers, active page, zoom, keyboard-move mode and dirty flag now live in per-host `graph_editor_state_t` (`d7b7a09`, `c66eff1`, `57d909c`, `dfa00d1`, `69aac79`). The active pointer and GTK callbacks still need conversion to explicit instance arguments.
 - [x] Remote block placement and rig-placement coordinates now belong to `graph_editor_state_t`; switching cancels an outgoing placement before rebinding, and no longer resets the incoming tab's dirty/page/drag fields (`fc308fb`). Still need explicit host-bound async operations and common Local/Remote controller.
 - [x] Remote graph loaded/editable/persistent flags and server revision are now instance-owned (`10fd9c3`). Note that async GET/PUT correlation, pending submission and lease presentation are still not fully per-editor.
+- [x] Per-editor GET timer/status and background snapshot storage (`3e3f2d7`, `a028884`). A response from a background host updates only that host's owned model and leaves its editor read-only until lease verification. **PUT acknowledgments and broader event notifications are still shared** and require source-specific correlation.
 
 ## Remaining work — priority order
 
