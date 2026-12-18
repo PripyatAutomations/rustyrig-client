@@ -70,6 +70,7 @@ typedef struct {
    char *draft;
    /* Live model ownership moves into this session while its tab is idle. */
    rr_audio_route_document_t *parked_document;
+   gint64 document_revision;
    gint64 draft_revision;
    unsigned draft_page;
    gboolean view_saved;
@@ -98,6 +99,7 @@ static void remote_host_tabs_sync(void);
 static remote_host_tab_t *remote_host_active_session(void);
 static void remote_host_park_draft(void);
 static void remote_host_restore_draft(gint64 revision);
+static void remote_host_restore_clean_document(gint64 revision);
 static void remote_host_save_view(void);
 static void remote_host_restore_view(void);
 static void remote_host_park_history(void);
@@ -10653,6 +10655,7 @@ static gboolean audio_result(dict *row, const char *profile) {
    /* Restore a parked per-host draft only after an authoritative graph
     * fetch, and only against its unchanged optimistic-lock revision. */
    if (!saved_reply) {
+      remote_host_restore_clean_document(number);
       remote_host_restore_draft(number);
       remote_host_restore_selection(number);
    }
@@ -11415,19 +11418,35 @@ static void remote_host_restore_selection(gint64 revision) {
 }
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
-   if (!host || !audio_dirty || !audio_document) return;
-   /* Snapshot before the single live controller is reset. In-progress
-    * pointer gestures are canceled by the normal host-switch teardown. */
-   char *snapshot=rr_audio_route_document_format(audio_document);
-   if (!snapshot) return;
-   g_free(host->draft);
-   host->draft=snapshot;
+   if (!host || !audio_document) return;
+   /* Even a clean document belongs to its host. A fresh GET will validate
+    * its revision before transferring it back into the active controller. */
+   if (audio_dirty) {
+      char *snapshot=rr_audio_route_document_format(audio_document);
+      if (!snapshot) return; /* Never transfer an unexportable dirty model. */
+      g_free(host->draft);
+      host->draft=snapshot;
+      host->draft_revision=audio_revision;
+      host->draft_page=audio_active_page;
+      remote_host_tab_dirty_update(host,TRUE);
+   }
    g_clear_pointer(&host->parked_document,g_free);
    host->parked_document=audio_document;
+   host->document_revision=audio_revision;
    audio_document=NULL;
-   host->draft_revision=audio_revision;
-   host->draft_page=audio_active_page;
-   remote_host_tab_dirty_update(host,TRUE);
+}
+static void remote_host_restore_clean_document(gint64 revision) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || host->draft || !host->parked_document) return;
+   if (host->document_revision==revision) {
+      g_clear_pointer(&audio_document,g_free);
+      audio_document=host->parked_document;
+      host->parked_document=NULL;
+      audio_page_fill(audio_active_page);
+   } else {
+      /* Remote revision advanced: the freshly fetched server model wins. */
+      g_clear_pointer(&host->parked_document,g_free);
+   }
 }
 static void remote_host_restore_draft(gint64 revision) {
    remote_host_tab_t *host=remote_host_active_session();
