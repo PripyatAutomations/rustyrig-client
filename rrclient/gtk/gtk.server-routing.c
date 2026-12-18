@@ -12337,7 +12337,9 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *settings_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
    gtk_container_set_border_width(GTK_CONTAINER(settings_box),8);
    GtkWidget *advanced=gtk_button_new_with_label("Advanced…");
-   GtkWidget *apply=gtk_button_new_with_label("Apply Staged Device Changes");
+   GtkWidget *apply=gtk_button_new_with_label("APPLY");
+   gtk_widget_set_tooltip_text(apply,
+      "Confirm and save the complete staged server graph, including sound-device changes.");
    GtkWidget *scan=gtk_button_new_with_label("Rescan SDR Devices");
    GtkWidget *sdr_status=gtk_button_new_with_label("SDR Status");
    GtkWidget *copy_svg=gtk_button_new_with_label("Copy Schematic SVG");
@@ -12348,7 +12350,6 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    remote_host_action_connect(scan,"clicked",h,REMOTE_ACTION_SDR_SCAN);
    remote_host_action_connect(sdr_status,"clicked",h,REMOTE_ACTION_SDR_STATUS);
    gtk_box_pack_start(GTK_BOX(settings_box),advanced,FALSE,FALSE,0);
-   gtk_box_pack_start(GTK_BOX(settings_box),apply,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),scan,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),sdr_status,FALSE,FALSE,0);
    g_signal_connect(copy_svg,"clicked",G_CALLBACK(server_schematic_copy_inline),NULL);
@@ -12397,7 +12398,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    remote_host_action_connect(history_button,"clicked",h,REMOTE_ACTION_HISTORY_SHOW);
    rr_gtk_graph_toolbar_items_t items={
       .files=folder,.splices=splices,.auto_layout=auto_layout,
-      .settings=settings,.lock=lock,.history=history_button,
+      .settings=settings,.apply=apply,.lock=lock,.history=history_button,
       .add=add,.find=find,.refresh=refresh,.view=view,
       .pages=pages,.page_menu=pages_button,
       .undo_clicked=G_CALLBACK(remote_host_history_clicked),
