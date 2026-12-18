@@ -64,6 +64,10 @@ static gboolean server_selector_manual, server_selector_refreshing;
 typedef struct {
    char profile[128], owner[64], selector_id[256];
    GtkWidget *page, *tab_widget, *tab_label;
+   GtkWidget *canvas, *scroller, *view_stack, *status_label, *revision_label;
+   GtkWidget *pages_combo, *zoom_slider, *add_button, *save_button;
+   GtkWidget *lock_label, *lock_button, *recovery_button;
+   GtkWidget *history_undo, *history_redo, *pages_button;
    char *display_title;
    /* A parked draft is deliberately not a second live graph controller.
     * Restore it only if the server still reports the base revision. */
@@ -94,7 +98,8 @@ static gboolean remote_host_switching;
 static gboolean remote_host_opening;
 static GtkWidget *remote_draft_recovery_button;
 static void remote_host_tabs_attach(GtkWidget *parent);
-static void remote_host_editor_attach(GtkWidget *destination);
+static void remote_host_editor_activate(remote_host_tab_t *host);
+static void remote_host_editor_build(remote_host_tab_t *host);
 static void remote_host_tabs_sync(void);
 static remote_host_tab_t *remote_host_active_session(void);
 static void remote_host_park_draft(void);
@@ -11505,7 +11510,7 @@ static void remote_host_tabs_sync(void) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
       if(!strcmp(host->profile,profile) && !g_strcmp0(host->owner,owner)) {
          g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
-         remote_host_editor_attach(host->page);
+         remote_host_editor_activate(host);
          if(!remote_host_switching)
             gtk_notebook_set_current_page(remote_host_notebook,
                                            gtk_notebook_page_num(remote_host_notebook,host->page));
@@ -11517,8 +11522,9 @@ static void remote_host_tabs_sync(void) {
    g_strlcpy(host->profile,profile,sizeof(host->profile));
    g_strlcpy(host->owner,owner?owner:"",sizeof(host->owner));
    g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
-   host->page=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);
+   host->page=gtk_box_new(GTK_ORIENTATION_VERTICAL,1);
    gtk_widget_set_size_request(host->page,1,1);
+   remote_host_editor_build(host);
    const char *node=get_server_property(profile,"server.node-name");
    char *title=owner && *owner ?
        g_strdup_printf("%s [%.8s]",node && *node?node:profile,owner) :
@@ -11542,7 +11548,7 @@ static void remote_host_tabs_sync(void) {
    gtk_widget_show_all(tab);
    g_ptr_array_add(remote_host_tabs,host);
    g_free(title);
-   remote_host_editor_attach(host->page);
+   remote_host_editor_activate(host);
    if(!remote_host_switching)
       gtk_notebook_set_current_page(remote_host_notebook,
                                   gtk_notebook_page_num(remote_host_notebook,host->page));
@@ -11560,7 +11566,7 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
    if(!host) return;
    const char *current=gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry));
    if(!g_strcmp0(current,host->selector_id)) {
-      remote_host_editor_attach(host->page);
+      remote_host_editor_activate(host);
       return;
    }
    const gint previous=gtk_notebook_page_num(notebook,
@@ -11586,7 +11592,7 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
    remote_host_switching=FALSE;
    if(changed && !g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry)),
                             host->selector_id))
-      remote_host_editor_attach(host->page);
+      remote_host_editor_activate(host);
 }
 static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    (void)button;(void)user;
@@ -11637,25 +11643,126 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    if(response==REMOTE_MANAGE_CONNECTIONS)
       gtk_show_server_chooser();
 }
-/* Reparent the one live Remote canvas, not duplicate its global revision or
- * APPLY owner. The selected host tab is the actual editor container. */
-static void remote_host_editor_attach(GtkWidget *destination) {
-   if (!GTK_IS_CONTAINER(destination) || !GTK_IS_WIDGET(routing_page_widget) ||
-       gtk_widget_get_parent(routing_page_widget)==destination)
-      return;
-   g_object_ref(routing_page_widget);
-   GtkWidget *old=gtk_widget_get_parent(routing_page_widget);
-   if (GTK_IS_CONTAINER(old))
-      gtk_container_remove(GTK_CONTAINER(old),routing_page_widget);
-   gtk_container_add(GTK_CONTAINER(destination),routing_page_widget);
-   gtk_widget_show_all(routing_page_widget);
-   if (remote_host_launcher) {
-      GtkWidget *prompt=g_object_get_data(G_OBJECT(remote_host_launcher),
-                                           "rr-remote-prompt");
-      if (GTK_IS_WIDGET(prompt))
-         gtk_widget_show_all(prompt);
-   }
-   g_object_unref(routing_page_widget);
+/* Each host owns its GTK graph surface. The routing backend still has a
+ * single active controller, rebound to the selected tab on activation.
+ * Crucially, no GtkWidget is moved out of any other tab. */
+static void remote_host_editor_activate(remote_host_tab_t *h) {
+   if (!h || !GTK_IS_WIDGET(h->canvas)) return;
+   audio_canvas=h->canvas;
+   audio_scroller=h->scroller;
+   server_view_stack=h->view_stack;
+   audio_status=h->status_label;
+   audio_revision_label=h->revision_label;
+   audio_pages_combo=h->pages_combo;
+   audio_zoom_slider=h->zoom_slider;
+   audio_add_button=h->add_button;
+   audio_add_page_button=h->pages_button;
+   audio_save_button=h->save_button;
+   audio_lock_label=h->lock_label;
+   audio_lock_button=h->lock_button;
+   remote_draft_recovery_button=h->recovery_button;
+   audio_history_undo_button=h->history_undo;
+   audio_history_redo_button=h->history_redo;
+   audio_lock_mine=h->lock_mine;
+   audio_lock_refresh_ui();
+}
+static void remote_host_editor_build(remote_host_tab_t *h) {
+   GtkWidget *page=h->page;
+   GtkWidget *toolbar=rr_gtk_graph_toolbar_new();
+   GtkWidget *refresh=gtk_button_new_with_label("Refresh");
+   GtkWidget *add=gtk_button_new_with_label("Add");
+   GtkWidget *apply=gtk_button_new_with_label("APPLY");
+   GtkWidget *lock=gtk_button_new_with_label("Request edit lock");
+   GtkWidget *recover=gtk_button_new_with_label("Recover Draft…");
+   GtkWidget *pages=gtk_combo_box_text_new();
+   GtkWidget *pages_button=rrui_gtk_patch_pages_menu(
+      G_CALLBACK(audio_page_edit),G_CALLBACK(audio_pages_manage),NULL);
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(pages),"1","Page 1");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(pages),0);
+   gtk_widget_set_sensitive(add,FALSE);
+   gtk_widget_set_sensitive(apply,FALSE);
+   gtk_widget_set_sensitive(recover,FALSE);
+   gtk_widget_set_sensitive(pages_button,FALSE);
+   g_signal_connect(refresh,"clicked",G_CALLBACK(audio_fetch),NULL);
+   g_signal_connect(add,"clicked",G_CALLBACK(audio_add_button_clicked),NULL);
+   g_signal_connect(apply,"clicked",G_CALLBACK(audio_save),NULL);
+   g_signal_connect(lock,"clicked",G_CALLBACK(audio_lock_clicked),NULL);
+   g_signal_connect(recover,"clicked",G_CALLBACK(remote_host_recovery_clicked),NULL);
+   g_signal_connect(pages,"changed",G_CALLBACK(audio_page_changed),NULL);
+   GtkWidget *actions[]={refresh,add,apply,lock,recover,pages,pages_button};
+   for (guint i=0;i<G_N_ELEMENTS(actions);i++)
+      gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),actions[i],-1);
+   rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
+      GTK_FLOW_BOX(toolbar),G_CALLBACK(audio_history_clicked),
+      G_CALLBACK(audio_history_clicked),NULL);
+   GtkWidget *history_button=gtk_button_new_with_label("History");
+   g_signal_connect(history_button,"clicked",G_CALLBACK(audio_history_show),NULL);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),history_button,-1);
+   gtk_box_pack_start(GTK_BOX(page),toolbar,FALSE,FALSE,0);
+
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                   GTK_POLICY_ALWAYS,GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_hexpand(scroll,TRUE);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   g_signal_connect(scroll,"size-allocate",G_CALLBACK(audio_scroller_resized),NULL);
+   GtkWidget *canvas=gtk_drawing_area_new();
+   gtk_widget_set_can_focus(canvas,TRUE);
+   gtk_widget_set_has_tooltip(canvas,TRUE);
+   gtk_widget_add_events(canvas,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK|
+      GDK_POINTER_MOTION_MASK|GDK_SCROLL_MASK|GDK_SMOOTH_SCROLL_MASK|GDK_TOUCH_MASK);
+   GtkGesture *press=gtk_gesture_long_press_new(canvas);
+   gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press),TRUE);
+   g_signal_connect(press,"pressed",G_CALLBACK(audio_canvas_long_press),NULL);
+   g_object_set_data_full(G_OBJECT(canvas),"rr-long-press",press,g_object_unref);
+   gtk_container_add(GTK_CONTAINER(scroll),canvas);
+   GtkWidget *stack=gtk_stack_new();
+   gtk_widget_set_hexpand(stack,TRUE);
+   gtk_widget_set_vexpand(stack,TRUE);
+   gtk_stack_add_named(GTK_STACK(stack),scroll,"graph");
+   gtk_box_pack_start(GTK_BOX(page),stack,TRUE,TRUE,0);
+   g_signal_connect(canvas,"scroll-event",G_CALLBACK(audio_canvas_scroll),NULL);
+   g_signal_connect(canvas,"key-press-event",G_CALLBACK(audio_canvas_key),NULL);
+   g_signal_connect(canvas,"draw",G_CALLBACK(audio_draw),NULL);
+   g_signal_connect(canvas,"query-tooltip",G_CALLBACK(audio_canvas_tooltip),NULL);
+   g_signal_connect(canvas,"button-press-event",G_CALLBACK(audio_canvas_press),NULL);
+   g_signal_connect(canvas,"motion-notify-event",G_CALLBACK(audio_canvas_motion),NULL);
+   g_signal_connect(canvas,"button-release-event",G_CALLBACK(audio_canvas_release),NULL);
+
+   GtkWidget *footer=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+   GtkWidget *status=gtk_label_new("Loading server graph…");
+   GtkWidget *lock_label=gtk_label_new("Graph: read-only");
+   GtkWidget *revision=gtk_label_new("Revision: —");
+   gtk_label_set_ellipsize(GTK_LABEL(status),PANGO_ELLIPSIZE_END);
+   gtk_label_set_xalign(GTK_LABEL(status),0.);
+   gtk_widget_set_hexpand(status,TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(lock_label),58);
+   gtk_label_set_ellipsize(GTK_LABEL(lock_label),PANGO_ELLIPSIZE_END);
+   gtk_box_pack_start(GTK_BOX(footer),status,TRUE,TRUE,0);
+   gtk_box_pack_start(GTK_BOX(footer),lock_label,FALSE,FALSE,4);
+   gtk_box_pack_start(GTK_BOX(footer),revision,FALSE,FALSE,4);
+   rrui_gtk_patch_zoom_bar_t zoom=rrui_gtk_patch_zoom_bar_new(
+      1.,G_CALLBACK(audio_zoom_step),G_CALLBACK(audio_zoom_reset),
+      G_CALLBACK(audio_zoom_changed),NULL);
+   gtk_box_pack_start(GTK_BOX(footer),zoom.bar,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(page),footer,FALSE,FALSE,0);
+   h->canvas=canvas;
+   h->scroller=scroll;
+   h->view_stack=stack;
+   h->status_label=status;
+   h->revision_label=revision;
+   h->pages_combo=pages;
+   h->zoom_slider=zoom.slider;
+   h->add_button=add;
+   h->save_button=apply;
+   h->lock_button=lock;
+   h->lock_label=lock_label;
+   h->recovery_button=recover;
+   h->pages_button=pages_button;
+   h->history_undo=history.undo;
+   h->history_redo=history.redo;
+   g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
+   g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
 }
 static void remote_host_tabs_attach(GtkWidget *parent) {
    (void)parent;
