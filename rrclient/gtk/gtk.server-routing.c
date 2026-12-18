@@ -57,6 +57,10 @@ static GtkWidget *server_entry, *editor, *status, *revision_label, *save_button;
 static gulong server_changed_handler;
 /* Distinguish user-pinned servers from automatically selected active servers. */
 static gboolean server_selector_manual, server_selector_refreshing;
+#define RR_SERVER_AUDIO_MODEMS_MAX 64u
+#define AUDIO_SELECTION_CAPACITY                                                                                                                               \
+   (RR_AUDIO_ROUTE_MAX_RIGS * RR_AUDIO_ROUTE_RIG_BLOCKS + RR_SERVER_AUDIO_MODEMS_MAX * 4u + RR_AUDIO_ROUTE_MAX_SINKS + RR_AUDIO_ROUTE_MAX_CAPTURES +           \
+    RR_AUDIO_ROUTE_MAX_TRUNKS * 2u + RR_AUDIO_ROUTE_MAX_TONES)
 /* Host tabs are keyed to the authenticated transport profile and signed
  * mesh owner, never to a mutable server label.
  *
@@ -88,14 +92,16 @@ typedef struct {
    struct graph_editor_history *editor_history;
 
    gboolean lock_mine;
-   /* Array is allocated after the graph's selection capacity is known. */
-   gpointer selection;
-   gsize selection_bytes;
-   gint64 selection_revision;
 } remote_host_tab_t;
 typedef struct graph_editor_history {
    /* Each editor holds its graph document for its entire tab lifetime. */
    rr_audio_route_document_t *document;
+   bool selected_nodes[AUDIO_SELECTION_CAPACITY];
+   gint64 selection_revision;
+   gint drag_node, drag_source, drag_target;
+   guint drag_source_pin, drag_target_pin;
+   gboolean wire_armed;
+   double drag_offset_x, drag_offset_y;
    rrui_patch_history_t history;
    gboolean ready;
    gint64 revision;
@@ -104,7 +110,9 @@ typedef struct graph_editor_history {
    rrui_patch_history_t conflict_history;
    gboolean conflict_ready;
 } graph_editor_history_t;
-static graph_editor_history_t graph_editor_fallback;
+static graph_editor_history_t graph_editor_fallback = {
+   .drag_node=-1, .drag_source=-1, .drag_target=-1
+};
 static graph_editor_history_t *graph_editor_active = &graph_editor_fallback;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
@@ -863,7 +871,6 @@ typedef struct {
    gboolean modem_aprs;
    char mode[8];
 } rr_server_audio_modem_view_t;
-#define RR_SERVER_AUDIO_MODEMS_MAX 64u
 static GPtrArray *audio_modems;
 static void audio_modems_clear(void) {
    if (!audio_modems) {
@@ -872,11 +879,8 @@ static void audio_modems_clear(void) {
       g_ptr_array_set_size(audio_modems, 0);
    }
 }
-/* Local selection state only: never transmitted as a server graph edit. */
-#define AUDIO_SELECTION_CAPACITY                                                                                                                               \
-   (RR_AUDIO_ROUTE_MAX_RIGS * RR_AUDIO_ROUTE_RIG_BLOCKS + RR_SERVER_AUDIO_MODEMS_MAX * 4u + RR_AUDIO_ROUTE_MAX_SINKS + RR_AUDIO_ROUTE_MAX_CAPTURES +           \
-    RR_AUDIO_ROUTE_MAX_TRUNKS * 2u + RR_AUDIO_ROUTE_MAX_TONES)
-static bool audio_selected_nodes[AUDIO_SELECTION_CAPACITY];
+/* Selected graph nodes are editor-owned and never transmitted as a mutation. */
+#define audio_selected_nodes (graph_editor_active->selected_nodes)
 static gboolean audio_keyboard_move_mode;
 static GHashTable *server_wire_highlights;
 static void server_auto_highlight_changed(GtkToggleButton *, gpointer);
@@ -1791,10 +1795,15 @@ static rr_audio_route_document_t *audio_automatic_document(void) {
    return draft;
 }
 
-static gint audio_drag_node = -1, audio_drag_source = -1, audio_drag_target = -1;
-static guint audio_drag_source_pin, audio_drag_target_pin;
-static gboolean audio_wire_armed; /* Click source, then destination. */
-static double audio_drag_offset_x, audio_drag_offset_y;
+/* Wiring and drag targets belong to the editor that initiated the gesture. */
+#define audio_drag_node (graph_editor_active->drag_node)
+#define audio_drag_source (graph_editor_active->drag_source)
+#define audio_drag_target (graph_editor_active->drag_target)
+#define audio_drag_source_pin (graph_editor_active->drag_source_pin)
+#define audio_drag_target_pin (graph_editor_active->drag_target_pin)
+#define audio_wire_armed (graph_editor_active->wire_armed)
+#define audio_drag_offset_x (graph_editor_active->drag_offset_x)
+#define audio_drag_offset_y (graph_editor_active->drag_offset_y)
 static rr_audio_route_document_t *audio_place_backup;
 static gboolean audio_place_was_dirty;
 static bool audio_dirty;
@@ -11291,8 +11300,9 @@ static gboolean remote_host_recover_draft(remote_host_tab_t *host) {
                 sizeof(host->editor_history->conflict_history));
          host->editor_history->conflict_ready=FALSE;
       }
-      g_clear_pointer(&host->selection,g_free);
-      host->selection_bytes=0;
+      if (host->editor_history)
+         memset(host->editor_history->selected_nodes,0,
+                sizeof(host->editor_history->selected_nodes));
       if (GTK_IS_WIDGET(remote_draft_recovery_button))
          gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
       remote_host_tab_dirty_update(host,FALSE);
@@ -11350,7 +11360,6 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
-      g_clear_pointer(&host->selection,g_free);
       if (host->editor_history) {
          g_clear_pointer(&host->editor_history->document,g_free);
          if (host->editor_history->ready)
@@ -11438,19 +11447,14 @@ static gboolean remote_host_resume_history(gint64 revision) {
 }
 static void remote_host_save_selection(void) {
    remote_host_tab_t *host=remote_host_active_session();
-   if (!host) return;
-   g_free(host->selection);
-   host->selection=g_memdup2(audio_selected_nodes,sizeof(audio_selected_nodes));
-   host->selection_bytes=sizeof(audio_selected_nodes);
-   host->selection_revision=audio_revision;
+   if (host && host->editor_history)
+      host->editor_history->selection_revision=audio_revision;
 }
 static void remote_host_restore_selection(gint64 revision) {
    remote_host_tab_t *host=remote_host_active_session();
-   memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
-   if (host && host->selection && host->selection_bytes==sizeof(audio_selected_nodes) &&
-       host->selection_revision==revision) {
-      memcpy(audio_selected_nodes,host->selection,sizeof(audio_selected_nodes));
-   }
+   if (!host || !host->editor_history ||
+       host->editor_history->selection_revision!=revision)
+      memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
    if (GTK_IS_WIDGET(audio_canvas)) gtk_widget_queue_draw(audio_canvas);
 }
 static void remote_host_park_draft(void) {
@@ -11532,6 +11536,9 @@ static void remote_host_tabs_sync(void) {
    if (!remote_host_opening) return;
    remote_host_tab_t *host=g_new0(remote_host_tab_t,1);
    host->editor_history=g_new0(graph_editor_history_t,1);
+   host->editor_history->drag_node=-1;
+   host->editor_history->drag_source=-1;
+   host->editor_history->drag_target=-1;
    g_strlcpy(host->profile,profile,sizeof(host->profile));
    g_strlcpy(host->owner,owner?owner:"",sizeof(host->owner));
    g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
