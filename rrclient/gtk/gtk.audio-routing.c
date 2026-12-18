@@ -20239,16 +20239,9 @@ static GHashTable *routing_layout_choose_pages(const char *verb) {
    gtk_widget_destroy(dialog);
    return selected;
 }
-static void routing_layout_transfer_clicked(GtkButton *button, gpointer unused) {
-   (void)button;
-   (void)unused;
-   GtkWidget *choice = gtk_dialog_new_with_buttons("Patchbay Export / Import", NULL, GTK_DIALOG_MODAL,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_Export", 1, "_Import", 2, NULL);
-   GtkWidget *label = gtk_label_new("Export the selected pages, or choose a file to import.");
-   gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(choice))), label);
-   gtk_widget_show_all(choice);
-   gint action = gtk_dialog_run(GTK_DIALOG(choice));
-   gtk_widget_destroy(choice);
+/* Portable graph-page files are separate from named, database-backed
+ * audio route profiles. Both actions live in the folder dialog. */
+static void routing_layout_transfer(gint action) {
    if (action == 1) {
       GHashTable *pages = routing_layout_choose_pages("Export patchbay pages");
       if (!pages) return;
@@ -20277,6 +20270,18 @@ static void routing_layout_transfer_clicked(GtkButton *button, gpointer unused) 
       }
       g_free(snapshot);
    }
+}
+
+static void routing_layout_export_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   routing_layout_transfer(1);
+}
+
+static void routing_layout_import_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   routing_layout_transfer(2);
 }
 
 static void graph_profile_load(GtkButton *button, gpointer unused) {
@@ -20328,7 +20333,7 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
    GtkWidget *parent=graph_page ? gtk_widget_get_toplevel(graph_page) : NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Load/Save Audio Profiles",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Load/Save — Profiles and Graph Files",
       GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
       GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Close", GTK_RESPONSE_CLOSE, NULL);
@@ -20336,7 +20341,7 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    gtk_container_set_border_width(GTK_CONTAINER(content),12);
    gtk_box_set_spacing(GTK_BOX(content),8);
    GtkWidget *description=gtk_label_new(
-      "Load a saved stream route profile, or enter a name to save the current routes.");
+      "Saved audio route profiles (stored locally): select a profile to load, or enter a name to save the current routes.");
    gtk_label_set_xalign(GTK_LABEL(description),0.);
    gtk_label_set_line_wrap(GTK_LABEL(description),TRUE);
    gtk_box_pack_start(GTK_BOX(content),description,FALSE,FALSE,0);
@@ -20366,6 +20371,34 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    gtk_container_add(GTK_CONTAINER(actions),graph_profile_remove_button);
    gtk_box_pack_start(GTK_BOX(content),actions,FALSE,FALSE,0);
    graph_profile_refresh(NULL);
+
+   GtkWidget *separator=gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+   gtk_box_pack_start(GTK_BOX(content),separator,FALSE,FALSE,6);
+   GtkWidget *files_title=gtk_label_new(NULL);
+   gtk_label_set_markup(GTK_LABEL(files_title),"<b>Portable graph layout files</b>");
+   gtk_label_set_xalign(GTK_LABEL(files_title),0.);
+   gtk_box_pack_start(GTK_BOX(content),files_title,FALSE,FALSE,0);
+   GtkWidget *files_hint=gtk_label_new(
+      "Import or export selected patchbay pages as files. These transfer graph "
+      "layouts between installations; they are not named audio route profiles.");
+   gtk_label_set_xalign(GTK_LABEL(files_hint),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(files_hint),TRUE);
+   gtk_box_pack_start(GTK_BOX(content),files_hint,FALSE,FALSE,0);
+   GtkWidget *file_actions=gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
+   gtk_button_box_set_layout(GTK_BUTTON_BOX(file_actions),GTK_BUTTONBOX_START);
+   gtk_box_set_spacing(GTK_BOX(file_actions),6);
+   GtkWidget *import_button=gtk_button_new_with_label("Import Pages from File…");
+   GtkWidget *export_button=gtk_button_new_with_label("Export Pages to File…");
+   gtk_widget_set_tooltip_text(import_button,
+      "Read a portable graph layout file and choose which pages to import");
+   gtk_widget_set_tooltip_text(export_button,
+      "Choose graph pages to export to a portable layout file");
+   g_signal_connect(import_button,"clicked",G_CALLBACK(routing_layout_import_clicked),NULL);
+   g_signal_connect(export_button,"clicked",G_CALLBACK(routing_layout_export_clicked),NULL);
+   gtk_container_add(GTK_CONTAINER(file_actions),import_button);
+   gtk_container_add(GTK_CONTAINER(file_actions),export_button);
+   gtk_box_pack_start(GTK_BOX(content),file_actions,FALSE,FALSE,0);
+
    gtk_widget_show_all(dialog);
    (void)gtk_dialog_run(GTK_DIALOG(dialog));
    graph_profiles=NULL;
@@ -20671,21 +20704,18 @@ void gtk_audio_graph_present(void) {
       patchbay_server_tabs_update();
       GtkWidget *profiles_button=rr_icon_button("folder-open");
       gtk_widget_set_tooltip_text(profiles_button,
-         "Manage saved stream routing profiles in a separate dialog");
+         "Load/save local route profiles or import/export portable graph-page files");
       g_signal_connect(profiles_button,"clicked",
          G_CALLBACK(graph_profile_dialog_open),NULL);
-      GtkWidget *layout_transfer=gtk_button_new_with_label("Export / Import");
       GtkWidget *copy_wiring=gtk_button_new_with_label("Splices");
       gtk_widget_set_tooltip_text(copy_wiring,
          "Review and copy block IDs, types and explicit connections; does not modify the graph");
       g_signal_connect(copy_wiring,"clicked",G_CALLBACK(routing_splices_clicked),NULL);
-      g_signal_connect(layout_transfer,"clicked",G_CALLBACK(routing_layout_transfer_clicked),NULL);
 
       routing_marks_ensure();
       /* A separate wrapping row keeps the preset selector usable and prevents a growing toolbar from setting the window's minimum width. */
       GtkWidget *tools = rr_gtk_graph_toolbar_new();
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),profiles_button,-1);
-      gtk_flow_box_insert(GTK_FLOW_BOX(tools),layout_transfer,-1);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),copy_wiring,-1);
       char *annotations_visible = rrclient_database_setting_get("audio.graph.annotation-tools-visible");
       routing_annotation_tools_visible = !annotations_visible || strcmp(annotations_visible, "false");
