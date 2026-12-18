@@ -11749,6 +11749,42 @@ static void remote_host_action_connect(GtkWidget *widget,const char *signal,
                          remote_host_action_binding_free,0);
 }
 
+/* Shared zoom controls retain their direction argument. Resolve ownership
+ * from the emitting widget, never from the mutable server selector. */
+static remote_host_tab_t *remote_host_control_owner(GtkWidget *widget) {
+   if (!remote_host_tabs) return NULL;
+   for (GtkWidget *p=widget;p;p=gtk_widget_get_parent(p)) {
+      for (guint i=0;i<remote_host_tabs->len;i++) {
+         remote_host_tab_t *h=g_ptr_array_index(remote_host_tabs,i);
+         if (p==h->page) return h;
+      }
+   }
+   return NULL;
+}
+static gboolean remote_host_control_active(GtkWidget *widget) {
+   remote_host_tab_t *h=remote_host_control_owner(widget);
+   return h && h->canvas==audio_canvas &&
+       !g_strcmp0(h->profile,audio_profile) &&
+       !g_strcmp0(h->owner,audio_owner);
+}
+static void remote_host_history_clicked(GtkButton *button,gpointer user) {
+   remote_host_tab_t *h=user;
+   if (!h || !remote_host_control_active(GTK_WIDGET(button))) return;
+   audio_history_clicked(button,NULL);
+}
+static void remote_host_zoom_step(GtkButton *button,gpointer direction) {
+   if (!remote_host_control_active(GTK_WIDGET(button))) return;
+   audio_zoom_step(button,direction);
+}
+static void remote_host_zoom_reset(GtkButton *button,gpointer user) {
+   if (!remote_host_control_active(GTK_WIDGET(button))) return;
+   audio_zoom_reset(button,user);
+}
+static void remote_host_zoom_changed(GtkRange *range,gpointer user) {
+   if (!remote_host_control_active(GTK_WIDGET(range))) return;
+   audio_zoom_changed(range,user);
+}
+
 static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *page=h->page;
    GtkWidget *toolbar=rr_gtk_graph_toolbar_new();
@@ -11791,8 +11827,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    for (guint i=0;i<G_N_ELEMENTS(actions);i++)
       gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),actions[i],-1);
    rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
-      GTK_FLOW_BOX(toolbar),G_CALLBACK(audio_history_clicked),
-      G_CALLBACK(audio_history_clicked),NULL);
+      GTK_FLOW_BOX(toolbar),G_CALLBACK(remote_host_history_clicked),
+      G_CALLBACK(remote_host_history_clicked),h);
    GtkWidget *history_button=gtk_button_new_with_label("History");
    remote_host_action_connect(history_button,"clicked",h,REMOTE_ACTION_HISTORY_SHOW);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),history_button,-1);
@@ -11851,8 +11887,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_box_pack_start(GTK_BOX(footer),lock_label,FALSE,FALSE,4);
    gtk_box_pack_start(GTK_BOX(footer),revision,FALSE,FALSE,4);
    rrui_gtk_patch_zoom_bar_t zoom=rrui_gtk_patch_zoom_bar_new(
-      1.,G_CALLBACK(audio_zoom_step),G_CALLBACK(audio_zoom_reset),
-      G_CALLBACK(audio_zoom_changed),NULL);
+      1.,G_CALLBACK(remote_host_zoom_step),G_CALLBACK(remote_host_zoom_reset),
+      G_CALLBACK(remote_host_zoom_changed),NULL);
    gtk_box_pack_start(GTK_BOX(footer),zoom.bar,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(page),footer,FALSE,FALSE,0);
    h->canvas=canvas;
