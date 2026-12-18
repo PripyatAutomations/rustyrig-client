@@ -147,6 +147,11 @@ static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused);
 /* Server PCM graph state is staged in the v5 document, not in local
  * audio-engine widgets. Only an authenticated, revisioned Save mutates rrserver. */
 static GtkWidget *audio_canvas, *audio_status, *audio_revision_label, *audio_save_button;
+/* Until the controller is instance-owned, a parked host must never dispatch
+ * GTK input or draw using another host's rebound graph/controller state. */
+static gboolean audio_canvas_is_active(GtkWidget *widget) {
+   return widget && widget == audio_canvas;
+}
 static GtkWidget *server_schematic_window;
 static GtkWidget *server_schematic_inline;
 static GtkWidget *server_view_stack;
@@ -3079,8 +3084,8 @@ static void audio_size_canvas(void) {
 /* Re-evaluate available pan room when the window/viewport is resized.
  * Needed when the canvas was first sized before GTK realized the tab. */
 static void audio_scroller_resized(GtkWidget *widget, GtkAllocation *allocation, gpointer unused) {
-   (void)widget;
    (void)unused;
+   if (widget != audio_scroller) return;
    if (!audio_canvas || !allocation || allocation->width <= 1 || allocation->height <= 1) {
       return;
    }
@@ -4654,7 +4659,7 @@ static void server_schematic_refresh_schedule(void) {
       G_PRIORITY_LOW,50,server_schematic_refresh_idle,NULL,NULL);
 }
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
-   (void)widget;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    (void)user;
    server_audio_view_t current = {0};
    if (!audio_motion_view_valid)
@@ -6787,6 +6792,8 @@ static void audio_add_canvas_menu(GdkEventButton *event) {
 static void audio_canvas_long_press(GtkGestureLongPress *gesture,
                                     gdouble x,gdouble y,gpointer unused) {
    (void)x; (void)y; (void)unused;
+   if (!audio_canvas_is_active(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture))))
+      return;
    GdkEvent *event=gtk_get_current_event();
    audio_add_canvas_menu((GdkEventButton *)event);
    if (event) gdk_event_free(event);
@@ -8394,6 +8401,7 @@ static void audio_end_block_gesture(gboolean deselect) {
 
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    if (audio_place_active) {
       const gboolean drop = event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS;
       const gboolean cancel = event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS;
@@ -8940,8 +8948,8 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    return TRUE;
 }
 static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user) {
-   (void)widget;
    (void)user;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    if (!audio_place_active && !(event->state & GDK_BUTTON1_MASK) &&
        (audio_drag_node >= 0 || audio_drag_bounded)) {
       audio_end_block_gesture(FALSE);
@@ -9208,8 +9216,8 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
    return FALSE;
 }
 static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, gpointer user) {
-   (void)widget;
    (void)user;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    if (audio_panning && rrui_patch_pointer_up(&audio_patch_drag, event->button)) {
       audio_panning = FALSE;
       return TRUE;
@@ -9417,8 +9425,8 @@ static gboolean rig_group_set_tooltip(GtkTooltip *tip,guint index) {
 /* The visible labels are compact; hover shows exact backend identities,
  * configuration and individual pin direction/type. No remote data is edited. */
 static gboolean audio_canvas_tooltip(GtkWidget *widget, gint px, gint py, gboolean keyboard, GtkTooltip *tip, gpointer user) {
-   (void)widget;
    (void)user;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    if (keyboard || !audio_loaded) {
       return FALSE;
    }
@@ -9730,6 +9738,7 @@ static void srvrouting_hotkeys_register(void) {
 }
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    if (rr_gtk_block_placement_key(&audio_place, event)) {
       audio_status_set("Block placement cancelled.");
       return TRUE;
@@ -9816,8 +9825,8 @@ static void server_viewport_zoom(double factor, double x, double y, void *user) 
            gtk_adjustment_get_upper(v) - gtk_adjustment_get_page_size(v))));
 }
 static gboolean audio_canvas_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer unused) {
-   (void)widget;
    (void)unused;
+   if (!audio_canvas_is_active(widget)) return FALSE;
    if (!GTK_IS_SCROLLED_WINDOW(audio_scroller))
       return FALSE;
    const rrui_gtk_patch_viewport_backend_t backend = {
