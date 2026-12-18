@@ -11888,6 +11888,19 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    /* Capture final undo snapshot before transferring the mutable document. */
    remote_host_park_history();
    remote_host_park_draft();
+   /* Rebind the visible GTK pointers AFTER parking the old host, but
+    * BEFORE clearing page controls and setting the loading status. A tab
+    * switch must never reset the outgoing tab's controls or viewport. */
+   if (remote_host_tabs) {
+      for (guint i=0;i<remote_host_tabs->len;i++) {
+         remote_host_tab_t *next=g_ptr_array_index(remote_host_tabs,i);
+         if (!g_strcmp0(next->profile,next_profile) &&
+             !g_strcmp0(next->owner,next_owner)) {
+            remote_host_editor_activate(next);
+            break;
+         }
+      }
+   }
    audio_lock_mine=FALSE;
    audio_lock_writable=FALSE;
    audio_lock_holder[0]=0;
