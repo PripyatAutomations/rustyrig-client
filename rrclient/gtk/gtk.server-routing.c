@@ -1807,6 +1807,17 @@ static void audio_history_capture_named(const char *name) {
 static void audio_history_capture(void) {
    audio_history_capture_named(NULL);
 }
+/* In manual/non-live mode there may be no server response until APPLY.
+ * Record preflight diagnostics against the currently staged state, without
+ * treating a blocked operation as a successful graph edit. */
+static void audio_history_warn_current(const char *message) {
+   if (!message || !*message || !audio_history_ready) return;
+   audio_history_capture();
+   if (audio_history.states && audio_history.states->len) {
+      rrui_patch_history_set_warning(&audio_history, audio_history.current, message);
+      audio_history_refresh();
+   }
+}
 static gboolean audio_history_tick(gpointer ignored) {
    (void)ignored;
    audio_history_capture();
@@ -5308,6 +5319,12 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
                                                missing ? missing : "(unknown)");
       gtk_dialog_run(GTK_DIALOG(dialog));
       gtk_widget_destroy(dialog);
+      gchar *warning = g_strdup_printf(
+         "Page move blocked (draft unchanged): connected block '%s' was not selected.",
+         missing);
+      audio_status_set(warning);
+      audio_history_warn_current(warning);
+      g_free(warning);
       g_free(moving);
       server_audio_view_clear(&view);
       return FALSE;
@@ -5320,15 +5337,15 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
       }
       if (audio_tone_index(i, NULL)) {
          ok = rr_audio_route_page_move(staged, view.ids[i], page);
-      } else if (i >= audio_trunk_base()) {
+      } else if (i >= audio_trunk_base() &&
+                 i < audio_trunk_base() + staged->trunk_count * 2u) {
          guint relative = i - audio_trunk_base();
          guint ti = relative / 2u, side = relative % 2u;
-         if (ti >= staged->trunk_count) {
-            ok = FALSE;
-         } else {
-            staged->trunks[ti].page[side] = page;
-         }
+         staged->trunks[ti].page[side] = page;
       } else {
+         /* GPIO blocks have ordinary page-placement metadata in the PCM
+          * document; they are NOT trunk endpoints. Their GPIO settings
+          * and wires continue to belong to the separate GPIO provider. */
          ok = rr_audio_route_page_move(staged, view.ids[i], page);
       }
    }
@@ -5344,15 +5361,22 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
          gchar *message = g_strdup_printf("Page move rejected: %s",
                                            reason[0] ? reason : "invalid staged PCM graph");
          audio_status_set(message);
+         audio_history_warn_current(message);
          g_free(message);
       }
       g_free(verified);
       g_free(snapshot);
    }
+   if (!ok) {
+      audio_history_warn_current("Page move blocked: a block could not be placed or the resulting graph was invalid. Draft unchanged.");
+   }
    if (ok) {
       memcpy(audio_document, staged, sizeof(*staged));
       audio_dirty = TRUE;
       memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+      /* A whole selected-group move is one atomic undo entry, even if the
+       * user switches pages before the periodic capture timer fires. */
+      audio_history_capture();
       audio_size_canvas();
       if (audio_status) {
          audio_status_set( "Connected selection moved together. APPLY to save.");
