@@ -16904,6 +16904,21 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
 }
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
+   if (routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
+      /* Specialized subprocess pages cannot offer normal audio, radio,
+       * control or routing primitives. Edit their typed definition in the
+       * shared compound workbench instead. */
+      GtkWidget *special=routing_add_category(menu,"Special");
+      GtkWidget *library=gtk_menu_item_new_with_label("Compound Library / Schematics…");
+      g_signal_connect(library,"activate",
+         G_CALLBACK(routing_compound_library_action),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(special),library);
+      GtkWidget *notice=gtk_menu_item_new_with_label(
+         "Edit specialized blocks in the Compound Library");
+      gtk_widget_set_sensitive(notice,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),notice);
+      return menu;
+   }
    /* Frequently used routing choices should not require navigating
     * three nested menus to distinguish multi-input selection from A/B. */
 
