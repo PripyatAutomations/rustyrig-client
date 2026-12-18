@@ -7024,10 +7024,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
                                .detail = graph_missing_since[i] ? "Missing runtime block — saved routing retained"
-                                         : !strcmp(n->id, "local.transport.tx.lq") ?
+                                         : (!strcmp(n->id, "local.transport.tx.lq") ||
+                                            !strcmp(n->id, "local.transport.tx.hq")) ?
                                              (n->health == RR_AG_HEALTHY ? "IDLE — TX ready, awaiting PTT"
                                               : n->health == RR_AG_STARTING ? "WAITING — TX codec/channel not ready"
-                                              : n->health == RR_AG_STOPPED ? "DISCONNECTED — TX transport cable removed"
+                                              : n->health == RR_AG_STOPPED ? "DISCONNECTED — TX path not selected"
                                               : "FAILED — TX mixer unavailable")
                                          : n->health == RR_AG_STOPPED ? "Inactive — saved routing retained"
                                          : n->health == RR_AG_STARTING ? "Opening audio device"
