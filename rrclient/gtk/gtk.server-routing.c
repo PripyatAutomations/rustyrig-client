@@ -237,7 +237,7 @@ static void audio_add_card_clear(void) {
    audio_add_card_page = 0;
    audio_add_card_deadline = 0;
 }
-static char *audio_pending_snapshot;
+static char *audio_pending_snapshot, *audio_pending_draft_snapshot;
 static void audio_history_warn_submitted(const char *snapshot, const char *message);
 /* Ordinary graph edits are revisioned live by default. Device configuration
  * changes require explicit APPLY; no global live-edit mode switch. */
@@ -263,6 +263,7 @@ static gboolean audio_pending_timed_out(gpointer unused) {
          "Apply acknowledgment timed out; server may have saved this graph. Refresh server state before retrying.");
    audio_pending_kind[0] = 0;
    g_clear_pointer(&audio_pending_snapshot, g_free);
+   g_clear_pointer(&audio_pending_draft_snapshot, g_free);
    return G_SOURCE_REMOVE;
 }
 static void audio_pending_stop(const char *kind) {
@@ -274,6 +275,7 @@ static void audio_pending_stop(const char *kind) {
    }
    audio_pending_kind[0] = 0;
    g_clear_pointer(&audio_pending_snapshot, g_free);
+   g_clear_pointer(&audio_pending_draft_snapshot, g_free);
 }
 static void audio_pending_start(const char *kind) {
    audio_pending_stop(NULL);
@@ -10099,7 +10101,17 @@ static void audio_save(GtkButton *button, gpointer unused) {
       audio_status_set( "No staged PCM changes to apply.");
       return;
    }
-   char *graph = rr_audio_route_document_format(audio_document);
+   /* An automatic submission uses the last confirmed sound-device
+    * configuration. The entire draft (including pending device edits)
+    * stays in the editor and is only sent by the explicit APPLY action. */
+   rr_audio_route_document_t *automatic =
+      audio_live_apply_dispatch ? audio_automatic_document() : NULL;
+   if (audio_live_apply_dispatch && !automatic) {
+      audio_status_set("Device inventory not yet confirmed; automatic routing edit held.");
+      return;
+   }
+   char *graph = rr_audio_route_document_format(automatic ? automatic : audio_document);
+   g_free(automatic);
    if (!graph) {
       audio_status_set("Invalid staged PCM graph");
       audio_history_warn_current(
@@ -10134,19 +10146,28 @@ static void audio_save(GtkButton *button, gpointer unused) {
                                  .confirmation = "APPLY",
                                  .severity = RRUI_CONFIRM_PRIVILEGED};
    const gboolean device_change = audio_devices_changed();
-   if (device_change && audio_live_apply_dispatch) {
-      audio_status_set("Audio device changes staged; click APPLY to confirm and activate.");
-      g_free(graph);
-      return;
+   if (audio_live_apply_dispatch && audio_applied_devices) {
+      char *applied_graph = rr_audio_route_document_format(audio_applied_devices);
+      gboolean unchanged = applied_graph && !strcmp(graph, applied_graph);
+      g_free(applied_graph);
+      if (unchanged) {
+         if (device_change)
+            audio_status_set("Audio device configuration staged; explicit APPLY required. Other graph edits remain live.");
+         g_free(graph);
+         return;
+      }
    }
-   if (!device_change || rr_gtk_confirm_operation(NULL, &prompt)) {
+   if (audio_live_apply_dispatch || !device_change || rr_gtk_confirm_operation(NULL, &prompt)) {
       char revision[32];
       g_snprintf(revision, sizeof(revision), "%" G_GINT64_FORMAT, audio_revision);
       if (routing_admin_command_event(audio_status, audio_profile, "audio-routing-put", graph, revision, NULL)) {
          audio_history_capture();
          audio_pending_start("routing");
          audio_pending_snapshot = g_strdup(graph);
-         audio_status_set( "Applying versioned PCM connections to the live server…");
+         audio_pending_draft_snapshot = rr_audio_route_document_format(audio_document);
+         audio_status_set(audio_live_apply_dispatch ?
+            "Applying ordinary graph edits; unconfirmed audio-device changes remain staged…" :
+            "Applying versioned PCM connections to the live server…");
       }
    }
    g_free(graph);
