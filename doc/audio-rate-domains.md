@@ -36,10 +36,17 @@ bandwidth; it does **not** change the network codec list.
 
 [sound card microphone — 44.1/48 kHz]
                  |
-      [local.dsp0.mic.lq fwdsp]
-       audioresample + downmix
-                 |
-      [16 kHz mono — TX/DCC/codec]
+       [local.dsp0.mic.hq — native mono source]
+                 |  (user-owned PCM input cable)
+       [local.dsp0.mic.resample.lq — native to 16 kHz]
+                 |  (user-owned PCM output cable)
+       [local.dsp0.mic.lq — 16 kHz mono producer]
+                 |  (explicit TX mixer input)
+       [local.mix.tx.lq — 16 kHz stereo mixer]
+                 |  (explicit TX transport cable)
+       [local.transport.tx.lq — mono encoder input]
+                 |  (PTT/ACL/talker/codec authorization is separate)
+       [selected authorized TX media transport]
 ```
 
 The client uses two independent `rr_audio_engine` mixer clocks, with
@@ -53,6 +60,37 @@ work, preserving the newest audio rather than monopolizing the mixer lock.
 The shared audio engine defaults to **activity-driven** output (so empty
 codec streams do not encode silence), but a continuous-clock physical
 playback sink can explicitly opt into silent 20 ms output frames.
+
+### Explicit local microphone and encoder wiring (December 2026)
+
+The primary and secondary microphone converters are ordinary PCM graph
+processors with independently connectable **IN** and **OUT** sockets.
+Connecting the HQ source to the converter does not connect its 16 kHz
+output, and connecting that output does not invent an HQ source edge.
+A converter executes only when both cables exist. Deleting a cable flushes
+its FIR history, so reconnecting cannot replay old microphone samples.
+
+Use these canonical IDs for the primary microphone:
+
+- `local.dsp0.mic.hq` → `local.dsp0.mic.resample.lq` (**MONO IN**)
+- `local.dsp0.mic.resample.lq` (**MONO OUT**) → `local.dsp0.mic.lq` (**MONO IN**)
+- `local.dsp0.mic.lq` (**MONO OUT**) → `local.mix.tx.lq` (**AUDIO IN**)
+- `local.mix.tx.lq` (**AUDIO OUT**) → `local.transport.tx.lq` (**MONO IN**)
+
+`.resample.lq` is named for its **16 kHz output domain**; the input
+accepts the native 44.1/48 kHz source. A direct HQ-to-16k mixer or
+HQ-to-transport cable is invalid. All these PCM connections are initially
+disconnected. Newer per-edge settings are authoritative; the old single-bit
+`audio.graph.mic.rate16.connected` cannot auto-reconnect both stages.
+The TX mixer-to-transport edge is also separate and defaults disconnected.
+Its queued TX buffers carry a graph generation so quick disconnect/reconnect
+cannot deliver stale PCM. No audio wire grants PTT authority.
+
+Additional cards use `local.dspN.mic.hq`,
+`local.dspN.mic.resample.lq`, and `local.dspN.mic.lq` with the
+same independent SRC socket behavior. Both SRC edges start disconnected
+until the user wires them. Legacy `.mic.16` identifiers and one-bit SRC
+settings are not restored as executable connections.
 
 ### Modem TX: direct rig sink or TX mixer
 
