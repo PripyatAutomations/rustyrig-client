@@ -5575,7 +5575,8 @@ static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
 static gboolean routing_mic_rate_input_edge;
-static char routing_device_rate_target[64]; /* Secondary device SRC pairing */
+static char routing_device_rate_target[64]; /* Secondary device SRC endpoint */
+static gboolean routing_device_rate_input_edge;
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
 static gint routing_offline_kind;
@@ -5629,18 +5630,20 @@ static gboolean routing_tx_pcm_device_source(const rr_ag_view_node_t *node) {
                         node->downstream_rate_hz : node->rate_hz;
    return rate == 16000;
 }
-static gboolean routing_secondary_rate_edge(const char *src, const char *dst, char root[64]) {
+static gboolean routing_secondary_rate_edge(const char *src, const char *dst,
+                                            char root[64], gboolean *input_edge) {
    if (!src || !dst || !root || !g_str_has_prefix(src, "local.dsp") ||
        !strstr(src, ".mic.")) return FALSE;
    const char *suffix = g_str_has_suffix(src, ".hq") ? ".hq" :
                         g_str_has_suffix(src, ".resample.lq") ? ".resample.lq" : NULL;
-   if (!suffix) return FALSE;
+   if (!suffix || !input_edge) return FALSE;
    const size_t len = strlen(src) - strlen(suffix);
    if (len + sizeof(".lq") >= 64) return FALSE;
    memcpy(root, src, len);
    root[len] = '\0';
    g_strlcat(root, ".lq", 64);
-   if (!strcmp(suffix, ".resample.lq")) return !strcmp(dst, root);
+   *input_edge = strcmp(suffix, ".resample.lq") != 0;
+   if (!*input_edge) return !strcmp(dst, root);
    char converter[64];
    if (g_snprintf(converter, sizeof(converter), "%.*s.resample.lq", (int)len, src) >= (int)sizeof(converter))
       return FALSE;
