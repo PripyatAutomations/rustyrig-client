@@ -10109,7 +10109,8 @@ static void audio_save(GtkButton *button, gpointer unused) {
    }
    if (*audio_pending_kind) return;
    if (!audio_dirty) {
-      audio_status_set( "No staged PCM changes to apply.");
+      if (!audio_live_apply_dispatch)
+         audio_status_set("No pending graph changes; ordinary edits apply automatically.");
       return;
    }
    /* An automatic submission uses the last confirmed sound-device
@@ -10346,7 +10347,7 @@ static gboolean audio_result(dict *row, const char *profile) {
                                        : "Empty server graph loaded. Use Add to create blocks; APPLY saves changes.")
                     : !audio_editable ? "Server PCM routing read-only; owner/superadmin required"
                     : audio_persistent ? "Live server routing loaded. Drag pins; APPLY persists to SQLite."
-                                       : "File-managed server: live routing edits are temporary and will reset at restart.");
+                                       : "File-managed server: ordinary edits go live automatically but reset at restart; device changes need APPLY.");
    /* Every successful server graph load also requests that same server's
     * RustyAxe device inventory. Add → Sound Card must not require opening
     * a separate admin dialog first, and disconnected profiles must not leak
@@ -11338,6 +11339,9 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(export_graph, "clicked", G_CALLBACK(audio_export_graph), NULL);
    g_signal_connect(import_graph, "clicked", G_CALLBACK(audio_import_graph), NULL);
    audio_save_button = gtk_button_new_with_label("APPLY");
+   gtk_widget_set_tooltip_text(audio_save_button,
+      "Explicitly confirm staged audio-device configuration or retry a rejected graph revision. "
+      "Other SrvRouting changes apply automatically.");
    GtkWidget *advanced = gtk_button_new_with_label("Advanced");
    gtk_widget_set_tooltip_text(advanced, "Stored server control graph (not yet executing)");
    gtk_widget_set_sensitive(audio_save_button, FALSE);
