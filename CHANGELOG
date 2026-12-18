@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Dispatch inactive Remote APPLY rejections to their submitting editor,
+    matching signed owner and pending PUT; preserve newer graph drafts when
+    an older PUT is acknowledged. The tab-switch APPLY gate remains until
+    end-to-end response correlation has passed runtime testing.
+
   * Correlate inactive Remote graph PUT acknowledgments with the sending
     editor's transport, signed mesh owner, pending transaction and revision.
     Keep newer draft edits intact and require an active GET to revalidate
