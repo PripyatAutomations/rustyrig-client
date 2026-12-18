@@ -393,6 +393,52 @@ int main(int argc, char **argv) {
    graph_snapshot = before_mic;
    g_free(mic_view);
 
+   /* The TX mixer-to-transport wire is a real mono PCM destination,
+    * editable from the mixer's OUT or the encoder's IN. */
+   rr_audio_graph_snapshot_t *before_tx = graph_snapshot;
+   rr_audio_graph_snapshot_t *tx_view = g_new0(rr_audio_graph_snapshot_t, 1);
+   tx_view->node_count = 2;
+   g_strlcpy(tx_view->nodes[0].id, "local.mix.tx.lq", sizeof(tx_view->nodes[0].id));
+   g_strlcpy(tx_view->nodes[1].id, "local.transport.tx.lq", sizeof(tx_view->nodes[1].id));
+   tx_view->nodes[0].type = RR_AG_MIXER;
+   tx_view->nodes[0].channels = 2;
+   tx_view->nodes[0].pcm_output = TRUE;
+   tx_view->nodes[1].type = RR_AG_PROCESSOR;
+   tx_view->nodes[1].channels = 1;
+   for (unsigned i = 0; i < 2; i++) {
+      tx_view->nodes[i].rate_hz = 16000;
+      tx_view->nodes[i].downstream_rate_hz = 16000;
+      tx_view->nodes[i].health = RR_AG_HEALTHY;
+      graph_missing_since[i] = 0;
+      g_hash_table_replace(routing_block_pages,
+         g_strdup(tx_view->nodes[i].id), GUINT_TO_POINTER(rr_logic_canvas_get_page()));
+   }
+   tx_view->typed_port_count = 2;
+   tx_view->typed_ports[0] = (rr_ag_view_port_t){
+      .node = 1, .socket_id = RR_AUDIO_TX_TRANSPORT_IN_SOCKET,
+      .signal_type = RR_SIGNAL_PCM, .output = FALSE};
+   tx_view->typed_ports[1] = (rr_ag_view_port_t){
+      .node = 1, .socket_id = RR_AUDIO_TX_TRANSPORT_OUT_SOCKET,
+      .signal_type = RR_SIGNAL_PCM, .output = TRUE};
+   graph_snapshot = tx_view;
+   routing_position_t *tx_mix_pos = routing_position("local.mix.tx.lq");
+   routing_position_t *tx_transport_pos = routing_position("local.transport.tx.lq");
+   tx_mix_pos->x = 50.; tx_mix_pos->y = 50.;
+   tx_transport_pos->x = 400.; tx_transport_pos->y = 50.;
+   graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+   assert(routing_drag_target(tx_transport_pos->x,
+      tx_transport_pos->y + RR_GTK_GRAPH_PIN_MONO_Y, &resolved, &sx, &sy));
+   assert(resolved == 0 && routing_tx_transport_target == 0);
+   graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+   assert(routing_drag_target(tx_mix_pos->x + RR_GTK_GRAPH_NODE_W,
+      tx_mix_pos->y + RR_GTK_GRAPH_PIN_R_Y, &resolved, &sx, &sy));
+   assert(resolved == 0 && routing_tx_transport_target == 1);
+   routing_tx_transport_target = -1;
+   graph_drag_source = graph_drag_channel = -1;
+   graph_drag_mixer = FALSE;
+   graph_snapshot = before_tx;
+   g_free(tx_view);
+
    /* Reentrant initialization must not create a second panel or event hooks. */
    GtkWidget *first_panel = routing_window;
    gtk_audio_routing_init();
