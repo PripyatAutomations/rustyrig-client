@@ -6924,10 +6924,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                /* Stable per-receiver graph ID stays authoritative
                                 * even as the focused RIG selector changes. */
                                .title = local_dsp_titles[i][0] ? local_dsp_titles[i]
+                                        : g_str_has_prefix(n->id, "rig.") &&
+                                          g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->rig
                                         : g_str_has_prefix(n->id, "proc.utility.") && n->rig[0] ? n->rig : n->id,
                                .hidden = !routing_pcm_node_visible(n),
                                .ports_only = routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"),
-                               .subtitle = g_str_has_prefix(n->id, "proc.utility.")    ? n->id
+                               .subtitle = g_str_has_prefix(n->id, "rig.") &&
+                                           g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->id
+                                           : g_str_has_prefix(n->id, "proc.utility.")    ? n->id
                                            : lv2_subtitles[i][0]                       ? lv2_subtitles[i]
                                            : n->rig[0]                                 ? n->rig
                                            : g_str_has_prefix(n->id, "modem")          ? ""
