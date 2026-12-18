@@ -1462,6 +1462,24 @@ int main(void) {
    assert(audio_dirty && audio_document == draft_before_rejection && audio_revision == revision_before_rejection);
    assert(strstr(gtk_label_get_text(GTK_LABEL(audio_status)), "Invalid graph test refusal"));
    dict_free(rejected);
+   /* A non-device edit is sent automatically even while a rig's hardware
+    * selection remains unconfirmed. The submitted graph never activates
+    * that selection; the full draft remains staged for explicit APPLY. */
+   const unsigned requests_before_auto = requests;
+   audio_live_apply_dispatch = TRUE;
+   audio_save(NULL, NULL);
+   audio_live_apply_dispatch = FALSE;
+   assert(requests == requests_before_auto + 1);
+   assert(!strcmp(last_action, "audio-routing-put"));
+   assert(audio_pending_snapshot && audio_pending_draft_snapshot);
+   rr_audio_route_document_t *auto_sent = g_new0(rr_audio_route_document_t, 1);
+   assert(rr_audio_route_document_parse(last_tail, auto_sent, NULL, 0));
+   rr_audio_route_rig_t *auto_rig =
+      rr_audio_route_document_ensure(auto_sent, "a1234567-1234-1234-1234-123456789abc");
+   assert(auto_rig && !*auto_rig->capture_device);
+   assert(!strcmp(rig->capture_device, "alsa_input.test_rig"));
+   g_free(auto_sent);
+   audio_pending_stop("routing");
    /* Backend-stage failures have their own typed reply: the "awaiting"
     * message must not remain forever after rrserver rejects the request. */
    dict *backend_failure = dict_new();
