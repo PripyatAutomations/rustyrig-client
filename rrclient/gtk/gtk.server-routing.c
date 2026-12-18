@@ -10637,6 +10637,15 @@ static gboolean remote_host_background_put_ack(remote_host_tab_t *host,
    /* A successful PUT may have left newer local edits pending. Never drop
     * the inactive editor's model or dirty flag just to accept a revision. */
    state->server_revision=number;
+   /* An accepted PUT can still be older than edits in this tab. Never
+    * mark the draft clean or make this tab writable on an offline ACK. */
+   if (state->pending_snapshot && state->document) {
+      char *current=rr_audio_route_document_format(state->document);
+      if (current) {
+         state->dirty=strcmp(current,state->pending_snapshot)!=0;
+         g_free(current);
+      }
+   }
    state->editable=FALSE; /* Lease and device inventory require active GET. */
    state->loaded=FALSE;
    if (state->ready && state->pending_draft_snapshot && state->history.states) {
