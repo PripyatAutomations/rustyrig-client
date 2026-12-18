@@ -20,6 +20,12 @@ void gtk_server_routing_auto_highlight_sync(gboolean enabled);
 /* Clear pending graph/backend/delete requests rejected by the transport. */
 void gtk_server_routing_admin_send_failed(const char *profile, const char *command, const char *reason);
 GtkWidget *gtk_server_routing_page(void);
+/* Host pages live in the same outer notebook as *LOCAL*. Until the live
+ * graph controller is instance-scoped, one Remote editor body is reparented
+ * into the selected host page; never duplicate stateful GTK controllers. */
+void gtk_server_routing_bind_host_tabs(GtkNotebook *tabs, GtkWidget *launcher_page);
+gboolean gtk_server_routing_is_host_page(GtkWidget *page);
+void gtk_server_routing_open_dialog(void);
 GtkWidget *gtk_server_pipelines_page(void);
 GtkWidget *gtk_server_routing_server_selector(void);
 /* Open the graph editor for a direct profile or a signed mesh owner. */
