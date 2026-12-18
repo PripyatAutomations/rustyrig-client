@@ -22,6 +22,84 @@
 #include <stdio.h>
 #include <string.h>
 
+/* One snapshot of the actual downloaded inventory per direct connection.
+ * Never count a relayed row twice across merged domains; this subtree is
+ * explicitly scoped to the profile through which it was downloaded. */
+void resource_catalog_project(resource_branch *branch) {
+   if (!browser || !branch || !branch->root_valid || branch->irc) return;
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GtkTreeIter row;
+   gboolean found=FALSE;
+   for(gboolean ok=gtk_tree_model_iter_children(model,&row,&branch->root);ok;
+       ok=gtk_tree_model_iter_next(model,&row)) {
+      char *kind=NULL;
+      gtk_tree_model_get(model,&row,KIND,&kind,-1);
+      found=!g_strcmp0(kind,"catalog");
+      g_free(kind);
+      if(found) break;
+   }
+   if(found) gtk_tree_store_remove(browser->store,&row);
+   GtkTreeIter root,stats,graph;
+   gtk_tree_store_append(browser->store,&root,&branch->root);
+   gtk_tree_store_set(browser->store,&root,NAME,"Catalog",KIND,"catalog",
+      PROFILE,branch->profile,STATE,branch->inventory?"Cached":"Not downloaded",-1);
+   const guint records=branch->inventory?branch->inventory->len:0;
+   guint64 bytes=0;
+   guint graph_records=0;
+   for(guint i=0;branch->inventory && i<records;i++) {
+      const char *raw=g_ptr_array_index(branch->inventory,i);
+      if(raw) bytes+=strlen(raw);
+   }
+   gchar *summary=g_strdup_printf("%u records · %" G_GUINT64_FORMAT " payload bytes",records,bytes);
+   gtk_tree_store_set(browser->store,&root,DETAILS,summary,-1);
+   g_free(summary);
+   gtk_tree_store_append(browser->store,&stats,&root);
+   gchar *details=g_strdup_printf(
+      "Exact retained JSON: %" G_GUINT64_FORMAT " bytes; approximate floor: %" G_GUINT64_FORMAT
+      " bytes (JSON plus pointers, excludes dict/tree/allocator overhead)",
+      bytes,bytes+(guint64)records*(sizeof(gpointer)+1));
+   gchar *state=g_strdup_printf("RX %" G_GUINT64_FORMAT " messages / %" G_GUINT64_FORMAT
+      " bytes; %" G_GUINT64_FORMAT " complete snapshots",
+      branch->catalog_rx_messages,branch->catalog_rx_bytes,branch->catalog_snapshots);
+   gtk_tree_store_set(browser->store,&stats,NAME,"Size and transport",
+      KIND,"catalog-stat",PROFILE,branch->profile,STATE,state,DETAILS,details,-1);
+   g_free(details);g_free(state);
+   gtk_tree_store_append(browser->store,&graph,&root);
+   gtk_tree_store_set(browser->store,&graph,NAME,"Graph inventory",
+      KIND,"catalog",PROFILE,branch->profile,-1);
+   const guint limit=512;
+   for(guint i=0;branch->inventory && i<records;i++) {
+      const char *raw=g_ptr_array_index(branch->inventory,i);
+      dict *entry=raw?json2dict(raw):NULL;
+      if(!entry) continue;
+      const char *kind=dict_get(entry,"inventory.kind","");
+      gboolean is_graph=g_str_has_prefix(kind,"audio-") ||
+         g_str_has_prefix(kind,"graph-") ||
+         g_str_has_prefix(kind,"pipeline-") ||
+         g_str_has_prefix(kind,"gst-") ||
+         g_str_has_prefix(kind,"lv2-") ||
+         g_str_has_prefix(kind,"gr-");
+      if(is_graph) {
+         graph_records++;
+         if(graph_records<=limit) {
+            const char *name=dict_get(entry,"inventory.name","");
+            const char *uuid=dict_get(entry,"inventory.uuid","");
+            GtkTreeIter child;
+            gtk_tree_store_append(browser->store,&child,&graph);
+            gtk_tree_store_set(browser->store,&child,
+               NAME,*name?name:(*uuid?uuid:kind),KIND,"catalog",
+               STATE,kind,PROFILE,branch->profile,UUID,uuid,
+               DETAILS,raw,-1);
+         }
+      }
+      dict_free(entry);
+   }
+   gchar *graph_label=g_strdup_printf("%u graph-related records%s",
+      graph_records,graph_records>limit?" (first 512 displayed)":"");
+   gtk_tree_store_set(browser->store,&graph,STATE,graph_label,
+      DETAILS,"From downloaded inventory; not a live graph query",-1);
+   g_free(graph_label);
+}
 gboolean resource_find_uuid(GtkTreeIter *root, const char *uuid, GtkTreeIter *found) {
    GtkTreeModel *model = GTK_TREE_MODEL(browser->store);
    GtkTreeIter child;
@@ -98,6 +176,11 @@ void resource_row(const char *event, const char *text, rrconn_t *connection, voi
       return;
    }
    const char *cmd = dict_get(row, "object.cmd", "");
+   if(!strcmp(cmd,"inventory-entry") || !strcmp(cmd,"inventory-end") ||
+      !strcmp(cmd,"result")) {
+      branch->catalog_rx_messages++;
+      branch->catalog_rx_bytes+=strlen(text);
+   }
 
    if (!strcmp(cmd, "result")) {
       branch->loading = false;
@@ -109,6 +192,7 @@ void resource_row(const char *event, const char *text, rrconn_t *connection, voi
    } else if (!strcmp(cmd, "inventory-end")) {
       branch->loading = false;
       branch->loaded = true;
+      branch->catalog_snapshots++;
 
       if (branch->pending_inventory) {
          if (branch->inventory) {
@@ -637,6 +721,7 @@ void resource_domain_rebuild(const char *domain) {
       }
 
       if (branch->root_valid) {
+         resource_catalog_project(branch);
          if (branch->online) {
             resource_set_string(&branch->root, STATE, "Connected");
             resource_set_string(&branch->root, OURS, branch->subscription ? branch->subscription : "");
