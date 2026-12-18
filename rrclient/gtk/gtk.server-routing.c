@@ -3229,15 +3229,23 @@ static void audio_size_canvas(void) {
    }
    /* Keep enough free workspace for mouse-drag panning even when the
     * graph is smaller than the scrolled window (notably on 4K displays). */
+   /* A newly constructed/parked editor can have zoom=0 before its
+    * host view is restored. Dividing by zero here previously passed an
+    * overflowing rectangle to GTK/pixman on first Remote tab display. */
+   const double zoom = isfinite(audio_zoom) && audio_zoom >= .10 ?
+                       MIN(audio_zoom, 6.) : 1.;
    if (audio_scroller) {
       int viewport_w = gtk_widget_get_allocated_width(audio_scroller);
       int viewport_h = gtk_widget_get_allocated_height(audio_scroller);
       if (viewport_w > 1 && viewport_h > 1) {
-         width = MAX(width + 220., ((double)viewport_w + 480.) / audio_zoom);
-         height = MAX(height + 220., ((double)viewport_h + 360.) / audio_zoom);
+         width = MAX(width + 220., ((double)viewport_w + 480.) / zoom);
+         height = MAX(height + 220., ((double)viewport_h + 360.) / zoom);
       }
    }
-   gtk_widget_set_size_request(audio_canvas, (int)ceil(width * audio_zoom), (int)ceil(height * audio_zoom));
+   /* GTK allocation is an int and pixman has narrower practical bounds. */
+   int pixels_w = isfinite(width) ? (int)CLAMP(ceil(width * zoom), 1., 32760.) : 1200;
+   int pixels_h = isfinite(height) ? (int)CLAMP(ceil(height * zoom), 1., 32760.) : 900;
+   gtk_widget_set_size_request(audio_canvas,pixels_w,pixels_h);
    gtk_widget_queue_draw(audio_canvas);
    server_schematic_refresh_schedule();
 }
@@ -11086,9 +11094,10 @@ static gboolean audio_result(dict *row, const char *profile) {
    audio_status_set(
                       saved && (!applied || *warning) ? (*warning ? warning : "Routing persisted but not active; see rrserver logs.")
                     : saved ? (audio_persistent ? "Server PCM graph applied and saved (SQLite)." : "Temporary server PCM graph applied.")
-                    : graph_empty ? (!audio_editable ? "Empty server graph loaded (read-only)."
-                                       : "Empty server graph loaded. Add blocks to apply changes automatically; confirm device changes with APPLY.")
-                    : !audio_editable ? "Server PCM routing read-only; owner/superadmin required"
+                    : !audio_lock_writable ? "Server graph is read-only: destination owner/superadmin grant required."
+                    : audio_lock_held && !audio_lock_mine ? "Server graph is locked by another session; inspect the lock tooltip."
+                    : !audio_lock_mine ? "Server graph loaded unlocked; first edit requests the exclusive lease."
+                    : graph_empty ? "Empty server graph loaded. Add blocks to apply changes automatically; confirm device changes with APPLY."
                     : audio_persistent ? "SrvRouting live: ordinary edits apply automatically; audio-device changes require explicit APPLY."
                                        : "File-managed server: ordinary edits go live automatically but reset at restart; device changes need APPLY.");
    /* Every successful server graph load also requests that same server's
@@ -13111,6 +13120,12 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
                   continue;
                host->lock_mine=dict_get_bool(row,"lock.mine",FALSE);
                host->lock_held=dict_get_bool(row,"lock.held",FALSE);
+               const char *lease_result=dict_get(row,"result","status");
+               if (strcmp(lease_result,"renewed") && strcmp(lease_result,"status"))
+                  Log(LOG_INFO,"gtk.srvrouting",
+                     "Edit lease result=%s host=%s held=%d mine=%d",
+                     lease_result,host->display_title?host->display_title:profile,
+                     host->lock_held,host->lock_mine);
                if (host->lock_held)
                   g_snprintf(host->lock_holder,sizeof(host->lock_holder),
                      "%s %s · server %s",
