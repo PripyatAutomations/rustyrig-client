@@ -76,7 +76,7 @@ static void rr_focus_zoom_icon(GtkWidget *page, gboolean focused) {
    gtk_button_set_image(GTK_BUTTON(button), icon);
    gtk_widget_show(icon);
    gtk_widget_set_tooltip_text(button,
-      focused ? "Exit fullscreen focus mode (Esc)" : "Fullscreen focus mode");
+      focused ? "Exit fullscreen focus mode" : "Fullscreen focus mode");
 }
 
 /* Recalculate the shared chat page after a Routing/SrvRouting focus
@@ -175,47 +175,20 @@ static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer
    else if (event->y>=72.) gtk_widget_hide(rr_focus.toolbar);
    return FALSE; /* Preserve the graph's pan/drag/zoom event handlers. */
 }
-/* Capture the escape keys at the toplevel, before child controls consume
- * them. The routing canvas is not guaranteed to hold keyboard focus after
- * interacting with a toolbar, popup, or embedded editor. */
+/* Keep fullscreen under explicit F11/toolbar control. Escape remains
+ * available to close menus and cancel edits without changing window mode. */
 bool gui_fullscreen_toggle(void);
 static void fullscreen_save_preference(gboolean fullscreen);
 static gboolean fullscreen_request_pending;
 static gboolean main_window_fullscreen_keys(GtkWidget *widget, GdkEventKey *event, gpointer unused) {
    (void)widget;
    (void)unused;
-   if (event->keyval == GDK_KEY_Escape) {
-      if (rr_focus.page) {
-         rr_focus_leave();
-         return TRUE;
-      }
-      /* Recovery path for the ordinary main window, on ANY tab.
-       * Do not depend on the hotkey registry, a visible toolbar or the
-       * focused child accepting F11. Leave windowed-state Escape alone. */
-      GdkWindow *gdk = gtk_widget_get_window(main_window);
-      if (GTK_IS_WINDOW(main_window) &&
-          (cfg_fullscreen || (gdk && (gdk_window_get_state(gdk) & GDK_WINDOW_STATE_FULLSCREEN)))) {
-         fullscreen_request_pending = TRUE;
-         gtk_window_unfullscreen(GTK_WINDOW(main_window));
-         gtk_window_set_resizable(GTK_WINDOW(main_window), TRUE);
-         fullscreen_save_preference(FALSE);
-         gtk_ui_zoom_recheck();
-         return TRUE;
-      }
-   }
    if (event->keyval == GDK_KEY_F11) {
       if (rr_focus.page)
          rr_focus_leave();
       else
          gui_fullscreen_toggle();
       return TRUE;
-   }
-   return FALSE;
-}
-static gboolean rr_focus_key(GtkWidget *widget,GdkEventKey *event,gpointer page) {
-   (void)widget;
-   if (rr_focus.page==page && event->keyval==GDK_KEY_Escape) {
-      rr_focus_leave(); return TRUE;
    }
    return FALSE;
 }
@@ -239,7 +212,6 @@ void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *c
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
    g_signal_connect_after(canvas,"motion-notify-event",G_CALLBACK(rr_focus_motion),page);
-   g_signal_connect(canvas,"key-press-event",G_CALLBACK(rr_focus_key),page);
    g_signal_connect(page,"destroy",G_CALLBACK(rr_focus_destroy),NULL);
    GtkWidget *owner=gtk_widget_get_parent(page);
    if (GTK_IS_NOTEBOOK(owner) &&
@@ -364,7 +336,7 @@ static void main_toolbar_fullscreen_refresh(gboolean fullscreen) {
    gtk_button_set_image(GTK_BUTTON(fullscreen_toolbar_button), icon);
    gtk_widget_show(icon);
    gtk_widget_set_tooltip_text(fullscreen_toolbar_button,
-      fullscreen ? "Exit fullscreen (F11 or Esc)" : "Enter fullscreen (F11)");
+      fullscreen ? "Exit fullscreen (F11)" : "Enter fullscreen (F11)");
 }
 static void main_toolbar_fullscreen_clicked(GtkButton *button, gpointer unused) {
    (void)button;
@@ -433,7 +405,7 @@ static int cfg_ui_gtk_main_tabstrip = GTK_POS_BOTTOM; // module-local
 /* Ignore transient WM state notifications while the initial fullscreen
  * request and window placement are being negotiated. */
 static gboolean fullscreen_startup_settled;
-/* fullscreen_request_pending is declared above for the global escape handler. */
+/* fullscreen_request_pending is declared above for the window-state handler. */
 static gboolean fullscreen_window_state(GtkWidget *widget, GdkEventWindowState *event, gpointer unused);
 extern bool cfg_ui_gtk_vfo_on_top; // Defined by the rrclient host.
 extern bool cfg_fullscreen;
