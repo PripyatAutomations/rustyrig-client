@@ -5572,7 +5572,8 @@ static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input.
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Explicit chat.room AUDIO IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
-static gint routing_mic_rate_target = -1; /* Native mic -> graph SRC -> 16k domain */
+static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
+static gboolean routing_mic_rate_input_edge;
 static char routing_device_rate_target[64]; /* Secondary device SRC pairing */
 static gint routing_offline_target = -1;
 static guint routing_offline_src_pin, routing_offline_dst_pin;
@@ -5760,6 +5761,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                  (!strcmp(source, "local.dsp0.mic.resample.lq") &&
                   !strcmp(dest, "local.dsp0.mic.lq")))) {
                routing_mic_rate_target = origin;
+               routing_mic_rate_input_edge = !strcmp(source, "local.dsp0.mic.hq");
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
                *snap_y = y;
@@ -15192,7 +15194,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
         !strcmp(dst, "local.dsp0.mic.resample.lq")) ||
        (!strcmp(src, "local.dsp0.mic.resample.lq") &&
         !strcmp(dst, "local.dsp0.mic.lq"))) {
-      audio_request_mic_rate_binding(false);
+      audio_request_mic_rate_edge(!strcmp(src, "local.dsp0.mic.hq"), false);
       routing_queue();
       return TRUE;
    }
@@ -18713,7 +18715,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
    }
    if (routing_mic_rate_target >= 0) {
       routing_mic_rate_target = -1;
-      audio_request_mic_rate_binding(true);
+      audio_request_mic_rate_edge(routing_mic_rate_input_edge, true);
       routing_queue();
       return;
    }
