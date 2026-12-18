@@ -2067,8 +2067,12 @@ static void panel_enforce_viewport(RRFloatPanel *p) {
       gtk_widget_get_preferred_width(p->header_scale_wrapper, &header_min_w, &header_nat_w);
       /* Use child/header natural requisitions, not current allocation:
        * the current allocation may already be a viewport cap. */
-      int needed_w = MAX(24, (gint)ceil(MAX(child_nat_w, header_nat_w) * panel_scale) + 24);
-      int needed_h = MAX(24, (gint)ceil((child_nat_h + header_nat) * panel_scale) + 24);
+      /* The compact VFO has a small painted face and no resize grips.
+       * Do not add the generic 24-pixel safety allowance to both axes. */
+      const gboolean compact_vfo=!strcmp(p->id,"rig-vfo");
+      const gint face_allowance=compact_vfo ? 8 : 24;
+      int needed_w = MAX(24, (gint)ceil(MAX(child_nat_w, header_nat_w) * panel_scale) + face_allowance);
+      int needed_h = MAX(24, (gint)ceil((child_nat_h + header_nat) * panel_scale) + face_allowance);
       gboolean overflow_w = needed_w > max_w;
       gboolean overflow_h = needed_h > max_h;
       GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(p->content_scroller);
@@ -4021,7 +4025,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       /* A long rig/room name must not dictate the width of the VFO panel. */
       gtk_label_set_ellipsize(GTK_LABEL(p->title), PANGO_ELLIPSIZE_END);
       gtk_label_set_width_chars(GTK_LABEL(p->title), 1);
-      gtk_label_set_max_width_chars(GTK_LABEL(p->title), 28);
+      gtk_label_set_max_width_chars(GTK_LABEL(p->title), 17);
    }
 
    if (!strcmp(id, "RX Audio Routing")) {
