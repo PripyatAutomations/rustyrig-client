@@ -7,6 +7,27 @@
 #include <librustyui/gtk.patchbay.owner.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
 
+/* A preexisting Cairo current point must never become a phantom cable to
+ * the first Rackbay socket. The renderer must start each ring path anew. */
+static void check_rackbay_socket_path_isolation(void) {
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,180,180);
+   cairo_t *cr=cairo_create(surface);
+   const gboolean previous=rr_gtk_graph_rackbay_style();
+   rr_gtk_graph_set_rackbay_style(TRUE);
+   cairo_set_source_rgb(cr,1.,1.,1.);
+   cairo_move_to(cr,5.,5.); /* Simulates preceding caption or connector. */
+   rr_gtk_graph_typed_port_draw(cr,100.,100.,RR_GTK_GRAPH_SIGNAL_AUDIO,TRUE);
+   cairo_surface_flush(surface);
+   const unsigned char *pixels=cairo_image_surface_get_data(surface);
+   const int stride=cairo_image_surface_get_stride(surface);
+   for (int y=45;y<=60;y++)
+      for (int x=45;x<=60;x++)
+         assert(pixels[y*stride+x*4+3]==0);
+   assert(pixels[100*stride+108*4+3]!=0);
+   rr_gtk_graph_set_rackbay_style(previous);
+   cairo_destroy(cr);
+   cairo_surface_destroy(surface);
+}
 static void check_shape(rr_gtk_graph_shape_t shape) {
    assert(rr_gtk_graph_shape_contains(shape, RR_GTK_GRAPH_NODE_W * .5, RR_GTK_GRAPH_NODE_H * .5));
    assert(!rr_gtk_graph_shape_contains(shape, -2, 20));
@@ -117,6 +138,7 @@ static void check_rig_group_islands(void) {
    assert(parts[3] != parts[2]);
 }
 int main(void) {
+   check_rackbay_socket_path_isolation();
    assert(!strcmp(rrui_gtk_wire_type(3),"AUDIO"));
    GString *wire_lines=g_string_new(NULL);
    rrui_gtk_wire_line(wire_lines,10,"AUDIO","local.mix.rx.lq","local.resample.rx.hq");
