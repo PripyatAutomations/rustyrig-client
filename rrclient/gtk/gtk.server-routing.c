@@ -90,6 +90,7 @@ static GtkWidget *remote_host_launcher;
 static GPtrArray *remote_host_tabs;
 static gboolean remote_host_switching;
 static gboolean remote_host_opening;
+static GtkWidget *remote_draft_recovery_button;
 static void remote_host_tabs_attach(GtkWidget *parent);
 static void remote_host_editor_attach(GtkWidget *destination);
 static void remote_host_tabs_sync(void);
@@ -101,6 +102,8 @@ static void remote_host_restore_view(void);
 static void remote_host_park_history(void);
 static gboolean remote_host_resume_history(gint64 revision);
 static void remote_host_lock_tab_update(remote_host_tab_t *host, dict *row);
+static gboolean remote_host_recover_draft(remote_host_tab_t *host);
+static void remote_host_recovery_clicked(GtkButton *button, gpointer unused);
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
@@ -11193,6 +11196,62 @@ static const char *selected(void) {
    return ""; /* Never route an arbitrary typed label as a target. */
 }
 
+/* Recover a saved graph draft without overwriting a different live revision. */
+static gboolean remote_host_recover_draft(remote_host_tab_t *host) {
+   if (!host || !host->draft) return TRUE;
+   GtkWidget *parent=routing_page_widget ?
+      gtk_widget_get_toplevel(routing_page_widget) : NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Parked Remote graph draft",
+      GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Keep Draft",GTK_RESPONSE_CANCEL,
+      "_Export Copy…",GTK_RESPONSE_ACCEPT,
+      "_Discard Draft",GTK_RESPONSE_REJECT,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gchar *description=g_strdup_printf(
+      "An unsaved graph for %s (revision %" G_GINT64_FORMAT
+      ") is parked in this tab.\n"
+      "Export its graph document before discarding if needed.\n"
+      "Discard does not change the server's running graph.",
+      host->profile,host->draft_revision);
+   GtkWidget *info=gtk_label_new(description);
+   gtk_label_set_xalign(GTK_LABEL(info),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(info),TRUE);
+   gtk_box_pack_start(GTK_BOX(area),info,FALSE,FALSE,12);
+   g_free(description);
+   gtk_widget_show_all(dialog);
+   gboolean discard=FALSE;
+   gint answer;
+   while ((answer=gtk_dialog_run(GTK_DIALOG(dialog)))==GTK_RESPONSE_ACCEPT) {
+      gchar *copy=g_strdup(host->draft);
+      gboolean exported=rr_gtk_patchbay_file_dialog(TRUE,"server-audio",&copy);
+      g_free(copy);
+      audio_status_set(exported?"Parked draft exported; original retained.":
+                               "Draft export canceled or failed; original retained.");
+   }
+   if (answer==GTK_RESPONSE_REJECT) {
+      discard=TRUE;
+      g_clear_pointer(&host->draft,g_free);
+      g_clear_pointer(&host->parked_document,g_free);
+      if (host->history_ready) {
+         rrui_patch_history_clear(&host->history);
+         memset(&host->history,0,sizeof(host->history));
+         host->history_ready=FALSE;
+      }
+      g_clear_pointer(&host->selection,g_free);
+      host->selection_bytes=0;
+      if (GTK_IS_WIDGET(remote_draft_recovery_button))
+         gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
+      audio_status_set("Parked draft discarded; live server graph unchanged.");
+   }
+   gtk_widget_destroy(dialog);
+   return discard;
+}
+static void remote_host_recovery_clicked(GtkButton *button,gpointer unused) {
+   (void)button;(void)unused;
+   remote_host_recover_draft(remote_host_active_session());
+}
+
 /* Closing a background tab must not change the selected graph or its
  * pending APPLY ownership. Keep the active tab until another host is selected:
  * the controller is still single-instance, so destroying its GTK parent
@@ -11228,11 +11287,7 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
                gtk_notebook_get_current_page(remote_host_notebook))!=next)
             return;
       }
-      if (host->draft) {
-         audio_status_set("This Remote tab has a parked unsaved graph. "
-                          "Reopen it and apply or discard the draft before closing.");
-         return;
-      }
+      if (host->draft && !remote_host_recover_draft(host)) return;
       if (host->lock_mine) {
          routing_admin_command_event_owner(audio_status,host->profile,host->owner,
              "audio-routing-lock-release","",NULL,NULL);
@@ -11363,6 +11418,8 @@ static void remote_host_restore_draft(gint64 revision) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !host->draft || !audio_document) return;
    if (host->draft_revision!=revision) {
+      if (GTK_IS_WIDGET(remote_draft_recovery_button))
+         gtk_widget_set_sensitive(remote_draft_recovery_button,TRUE);
       audio_status_set("Host graph revision changed while this tab was inactive. "
                        "Parked draft retained; it was NOT applied over the newer graph.");
       return;
@@ -11389,6 +11446,8 @@ static void remote_host_restore_draft(gint64 revision) {
    audio_history_refresh();
    audio_size_canvas();
    audio_status_set("Restored this host's staged graph draft and undo timeline; no server changes applied.");
+   if (GTK_IS_WIDGET(remote_draft_recovery_button))
+      gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
    g_clear_pointer(&host->draft,g_free);
 }
 
@@ -11644,6 +11703,8 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (*audio_profile) server_marks_save();
    /* Switching away is NOT closing a host editor: its lease stays owned
     * and is renewed by the per-host heartbeat. */
+   if (GTK_IS_WIDGET(remote_draft_recovery_button))
+      gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
    remote_host_save_view();
    remote_host_save_selection();
    /* Capture final undo snapshot before transferring the mutable document. */
@@ -12120,6 +12181,13 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(advanced, "Stored server control graph (not yet executing)");
    gtk_widget_set_sensitive(audio_save_button, FALSE);
    /* The enclosing notebook owns the single Remote… launcher. */
+   remote_draft_recovery_button=gtk_button_new_with_label("Recover Draft…");
+   gtk_widget_set_tooltip_text(remote_draft_recovery_button,
+      "Export or discard a draft retained after a server revision conflict.");
+   gtk_widget_set_sensitive(remote_draft_recovery_button,FALSE);
+   g_signal_connect(remote_draft_recovery_button,"clicked",
+      G_CALLBACK(remote_host_recovery_clicked),NULL);
+   gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),remote_draft_recovery_button,-1);
    audio_lock_button=gtk_button_new_with_label("Request edit lock");
    gtk_widget_set_tooltip_text(audio_lock_button,
       "Only one authenticated session may edit this server graph.");
