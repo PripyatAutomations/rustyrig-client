@@ -20542,12 +20542,7 @@ static void patchbay_subpage_changed(GtkNotebook *book, GtkWidget *page, guint i
 }
 void gtk_audio_graph_present_patchbay(void) {
    gtk_audio_graph_present();
-   if (GTK_IS_NOTEBOOK(audio_tabs)) {
-      gint index = gtk_notebook_get_current_page(GTK_NOTEBOOK(audio_tabs));
-      if (index != 0 && index != 1) {
-         gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
-      }
-   }
+   /* Visiting Routing must not throw away an existing host tab selection. */
    gtk_script_gui_patchbay_update();
 }
 static void routing_open_remote_clicked(GtkButton *button,gpointer user) {
@@ -20614,6 +20609,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data_full(G_OBJECT(graph_page),"rr-remote-staging",
                              remote_staging,(GDestroyNotify)g_object_unref);
       GtkWidget *remote_editor=gtk_server_routing_page();
+      g_object_set_data(G_OBJECT(graph_page),"rr-remote-editor",remote_editor);
       gtk_box_pack_start(GTK_BOX(remote_staging),remote_editor,TRUE,TRUE,0);
       gtk_server_routing_bind_host_tabs(GTK_NOTEBOOK(audio_tabs),NULL);
       GtkWidget *remote_open=gtk_button_new_with_label("Remote…");
@@ -21109,12 +21105,8 @@ void gtk_audio_graph_present(void) {
    }
    gtk_widget_show_all(graph_page);
    rr_gtk_routing_focus_attach(routing_focus_page,routing_focus_toolbar,graph_canvas);
-   GtkWidget *server_focus_page=g_object_get_data(G_OBJECT(graph_page),"rr-remote-staging");
-   if (GTK_IS_CONTAINER(server_focus_page)) {
-      GList *children=gtk_container_get_children(GTK_CONTAINER(server_focus_page));
-      server_focus_page=children ? GTK_WIDGET(children->data) : NULL;
-      g_list_free(children);
-   }
+   GtkWidget *server_focus_page=g_object_get_data(G_OBJECT(graph_page),
+                                                   "rr-remote-editor");
    if (GTK_IS_WIDGET(server_focus_page)) {
       GtkWidget *server_toolbar=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-toolbar");
       GtkWidget *server_canvas=g_object_get_data(G_OBJECT(server_focus_page),"rr-focus-canvas");
