@@ -2464,6 +2464,20 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
        format->format == RR_PCM_S16LE && !strcmp(id, "local.dsp0.mic.lq")) {
       audio_mic_tx_deliver(pcm, frames);
    }
+   /* HQ microphone -> independent HQ TX mixer: explicitly patched and
+    * PTT-gated, never downsampled merely because a microphone exists. */
+   if (!strcmp(id, "local.dsp0.mic.hq") && tx_hq_engine &&
+       g_atomic_int_get(&tx_hq_mic_connected) &&
+       g_atomic_int_get(&tx_transport_mode) == 2 &&
+       format->channels == 1 && format->format == RR_PCM_S16LE &&
+       format->sample_rate_hz == tx_hq_rate &&
+       !rr_local_modem_tx_in_progress()) {
+      char vfo[2] = {vfo_state_get_active(), 0};
+      const char *codec = rrclient_media_current_codec(true);
+      if ((ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false)) &&
+          tx_codec[0] && codec && !strncmp(codec, tx_codec, 4))
+         rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
+   }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
    const int16_t *samples = pcm;
@@ -4404,7 +4418,8 @@ static bool audio_primary_capture_connected(void) {
            g_atomic_int_get(&mic_call_capture_input) ||
            (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
            audio_mic_rate_graph_connected() ||
-           (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
+           (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)) ||
+           g_atomic_int_get(&tx_hq_mic_connected));
 }
 static bool audio_client_capture_start(void) {
    const char *device = cfg_get("audio.capture-device");
@@ -10129,6 +10144,25 @@ bool audio_init(void) {
       tx_ok = rr_audio_engine_start(tx_engine);
    }
 
+   /* HQ is an independent TX clock, never the RX speaker mixer. The only
+    * rate conversion is at its own transport's final encoder boundary. */
+   tx_hq_rate = audio_hq_capture_rate();
+   if (tx_hq_rate != 44100 && tx_hq_rate != 48000)
+      tx_hq_rate = 48000;
+   tx_hq_resampler = rr_pcm_resampler_new(tx_hq_rate, 16000);
+   tx_hq_engine = rr_audio_engine_new_rate(tx_hq_rate, tx_hq_mix_output, NULL);
+   const rr_pcm_stream_format_t tx_hq_format = {tx_hq_rate, 1, RR_PCM_S16LE};
+   if (!tx_hq_resampler || !tx_hq_engine ||
+       !rr_audio_engine_add_stream_format(tx_hq_engine, "local.dsp0.mic.hq", &tx_hq_format) ||
+       !rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq",
+                              g_atomic_int_get(&tx_hq_mic_connected) ? 'S' : 'M') ||
+       !rr_audio_engine_start(tx_hq_engine)) {
+      if (tx_hq_engine) rr_audio_engine_free(tx_hq_engine);
+      tx_hq_engine = NULL;
+      rr_pcm_resampler_free(tx_hq_resampler);
+      tx_hq_resampler = NULL;
+      Log(LOG_WARN, "audio.tx", "HQ TX mixer unavailable; LQ TX remains enabled");
+   }
    if (tx_ok) {
       GSource *timer = g_timeout_source_new(10);
       g_source_set_callback(timer, tx_mix_drain, NULL, NULL);
@@ -10496,6 +10530,12 @@ void ws_audio_shutdown(void) {
       rr_audio_engine_free(tx_engine);
       tx_engine = NULL;
    }
+   if (tx_hq_engine) {
+      rr_audio_engine_free(tx_hq_engine);
+      tx_hq_engine = NULL;
+   }
+   rr_pcm_resampler_free(tx_hq_resampler);
+   tx_hq_resampler = NULL;
 
    if (tx_pcm_queue) {
       tx_mix_packet_t *packet;
