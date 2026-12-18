@@ -8009,6 +8009,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       0x6d01u, RR_SIGNAL_PCM, FALSE, audio_hq_capture_rate(), FALSE, "MONO IN");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
       0x6d02u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
+   /* mic.lq receives the SRC output when native capture is selected,
+    * while remaining the mono producer exposed to TX and modem routes.
+    * Both sockets must remain present after disconnecting the binding. */
+   rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
+      0x6d03u, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
       RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.hq",
