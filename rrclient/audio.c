@@ -79,11 +79,11 @@ static char tx_codec[5] = {0};
 static time_t tx_pcm_warned = 0;
 /* Capture and core can access the TX patch concurrently. */
 G_LOCK_DEFINE_STATIC(mic_tx_target);
-static char mic_tx_target[64] = "auto";
+static char mic_tx_target[64] = "none";
 /* Mono mic may independently feed either or both legs of local.mix.tx.lq. The final
  * negotiated TX encoder remains mono and downsamples only at its boundary.
  * This route is core-domain owned, not accessed by the microphone callback. */
-static char mic_tx_channels = 'S';
+static char mic_tx_channels = 'M';
 static bool primary_capture_running;
 static rr_audio_host_endpoint_t *primary_native_capture;
 static rr_audio_host_endpoint_t *primary_native_playback;
@@ -171,32 +171,51 @@ static unsigned primary_modem_hq_rate_hz;
  * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
 G_LOCK_DEFINE_STATIC(primary_mic_src);
 static rr_pcm_resampler_t *primary_mic_src16;
-/* Core-owned connection state. The UI may request changes, but PCM execution
- * and graph publication both read this one atomic binding. */
-static volatile gint primary_mic_rate_connected = 1;
-void audio_request_mic_rate_binding(bool connected) {
-   const bool selected = connected;
+/* Independent PCM edges. No audio crosses the SRC without BOTH cables. */
+static volatile gint primary_mic_rate_input_connected;
+static volatile gint primary_mic_rate_output_connected;
+static bool audio_mic_rate_graph_connected(void) {
+   return g_atomic_int_get(&primary_mic_rate_input_connected) &&
+          g_atomic_int_get(&primary_mic_rate_output_connected);
+}
+void audio_request_mic_rate_edge(bool input_edge, bool connected) {
+   const rr_audio_mic_rate_edge_request_t req = {input_edge, connected};
    rr_event_message_t event = {
-      .name = RRCLIENT_AUDIO_MIC_RATE_BIND, .payload = &selected, .length = sizeof(selected)
+      .name = RRCLIENT_AUDIO_MIC_RATE_BIND, .payload = &req, .length = sizeof(req)
    };
    event_emit_message(&event);
 }
 static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
-   if (!event || !event->payload || event->length != sizeof(bool)) return;
-   const bool enabled = *(const bool *)event->payload;
-   if (!rrclient_database_setting_set("audio.graph.mic.rate16.connected",
-                                      enabled ? "true" : "false")) return;
-   g_atomic_int_set(&primary_mic_rate_connected, enabled);
+   if (!event || !event->payload ||
+       event->length != sizeof(rr_audio_mic_rate_edge_request_t))
+      return;
+   const rr_audio_mic_rate_edge_request_t *req = event->payload;
+   const char *key = req->input_edge ?
+      "audio.graph.mic.rate16.input" : "audio.graph.mic.rate16.output";
+   if (!rrclient_database_setting_set(key, req->connected ? "true" : "false"))
+      return;
+   /* A new cable cannot replay FIR samples from a previous generation. */
+   G_LOCK(primary_mic_src);
+   if (primary_mic_src16)
+      rr_pcm_resampler_reset(primary_mic_src16);
+   G_UNLOCK(primary_mic_src);
+   g_atomic_int_set(req->input_edge ? &primary_mic_rate_input_connected :
+                    &primary_mic_rate_output_connected, req->connected);
+   if (audio_enabled)
+      audio_primary_capture_reconcile();
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 static void audio_mic_rate_binding_restore(void) {
-   char *saved = rrclient_database_setting_get("audio.graph.mic.rate16.connected");
-   /* Existing graph presets used the mic's built-in 16k route: preserve it
-    * until an operator explicitly disconnects the visible SRC edge. */
-   g_atomic_int_set(&primary_mic_rate_connected,
-                    !saved || (!g_ascii_strcasecmp(saved, "true") || !strcmp(saved, "1")));
-   g_free(saved);
+   char *input = rrclient_database_setting_get("audio.graph.mic.rate16.input");
+   char *output = rrclient_database_setting_get("audio.graph.mic.rate16.output");
+   /* Old one-bit bindings do not prove both physical graph cables exist. */
+   g_atomic_int_set(&primary_mic_rate_input_connected,
+      input && (!g_ascii_strcasecmp(input, "true") || !strcmp(input, "1")));
+   g_atomic_int_set(&primary_mic_rate_output_connected,
+      output && (!g_ascii_strcasecmp(output, "true") || !strcmp(output, "1")));
+   g_free(input);
+   g_free(output);
 }
 static unsigned primary_mic_native_rate;
 static bool primary_mic_native_capture;
@@ -3318,7 +3337,7 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
    /* Native consumers see the source clock. No second HQ hardware reader. */
    audio_primary_modem_hq_pcm("local.dsp0.mic.hq", samples, length, NULL);
    /* No executable graph edge means no PCM enters the 16k domain. */
-   if (!g_atomic_int_get(&primary_mic_rate_connected)) return;
+   if (!audio_mic_rate_graph_connected()) return;
    const size_t frames = length / sizeof(int16_t);
    for (size_t offset = 0; offset < frames; offset += 1024) {
       const size_t take = MIN(frames - offset, (size_t)1024);
@@ -4176,6 +4195,7 @@ static bool audio_primary_capture_connected(void) {
            rrclient_roomvoice_hq_capture_needed() ||
            g_atomic_int_get(&mic_call_capture_input) ||
            (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
+           audio_mic_rate_graph_connected() ||
            (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)));
 }
 static bool audio_client_capture_start(void) {
@@ -7341,10 +7361,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
             primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
-         if (g_atomic_int_get(&primary_mic_rate_connected)) {
+         if (g_atomic_int_get(&primary_mic_rate_input_connected))
             rr_audio_graph_add_link(graph, "local.dsp0.mic.hq", converter, RR_AG_NORMAL);
+         if (g_atomic_int_get(&primary_mic_rate_output_connected))
             rr_audio_graph_add_link(graph, converter, "local.dsp0.mic.lq", RR_AG_NORMAL);
-         }
       }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
@@ -9610,7 +9630,8 @@ bool audio_init(void) {
    if (saved_channels && saved_channels[0] && !saved_channels[1] && strchr("MLRS", saved_channels[0])) {
       mic_tx_channels = saved_channels[0];
    } else {
-      mic_tx_channels = !strcmp(mic_tx_target, "none") ? 'M' : 'S';
+       /* Missing saved channel edges never imply a TX microphone route. */
+       mic_tx_channels = 'M';
    }
    /* Reconcile configurations saved before per-channel TX routing. */
    if (!strcmp(mic_tx_target, "none")) {
