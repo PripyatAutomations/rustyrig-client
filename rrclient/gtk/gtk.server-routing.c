@@ -101,6 +101,10 @@ typedef struct graph_editor_state {
    bool dirty;
    gboolean loaded, editable, persistent;
    gint64 server_revision;
+   /* An in-flight GET belongs to the source editor. */
+   guint fetch_timer, fetch_serial;
+   char fetch_profile[128], fetch_owner[64];
+   GtkWidget *fetch_status;
    gboolean keyboard_move_mode;
    bool selected_nodes[AUDIO_SELECTION_CAPACITY];
    gint64 selection_revision;
@@ -300,8 +304,10 @@ static guint audio_pending_timer;
 #define audio_editable (graph_editor_active->editable)
 #define audio_persistent (graph_editor_active->persistent)
 #define audio_revision (graph_editor_active->server_revision)
-static guint audio_fetch_timer, audio_fetch_serial;
-static char audio_fetch_profile[128], audio_fetch_owner[37];
+#define audio_fetch_timer (graph_editor_active->fetch_timer)
+#define audio_fetch_serial (graph_editor_active->fetch_serial)
+#define audio_fetch_profile (graph_editor_active->fetch_profile)
+#define audio_fetch_owner (graph_editor_active->fetch_owner)
 static void audio_fetch_stop(void) {
    if (audio_fetch_timer) {
       g_source_remove(audio_fetch_timer);
@@ -309,13 +315,11 @@ static void audio_fetch_stop(void) {
    }
 }
 static gboolean audio_fetch_timed_out(gpointer user) {
-   if (GPOINTER_TO_UINT(user) != audio_fetch_serial)
-      return G_SOURCE_REMOVE;
-   audio_fetch_timer = 0;
-   if (!audio_loaded && !g_strcmp0(audio_profile, audio_fetch_profile) &&
-       !g_strcmp0(audio_owner, audio_fetch_owner) &&
-       !g_strcmp0(selected(), audio_fetch_profile))
-      audio_status_set("Server PCM graph request timed out. Check selected mesh node and server logs; click Refresh to retry.");
+   graph_editor_state_t *state=user;
+   state->fetch_timer=0;
+   if (!state->loaded && GTK_IS_LABEL(state->fetch_status))
+      gtk_label_set_text(GTK_LABEL(state->fetch_status),
+         "Server PCM graph request timed out. Check mesh node and server logs; click Refresh to retry.");
    return G_SOURCE_REMOVE;
 }
 /* Display a verified relay rejection at the graph which requested it.
@@ -10280,8 +10284,9 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    if (routing_admin_command_event(audio_status, profile, "audio-routing-get", "", NULL, NULL)) {
       g_strlcpy(audio_fetch_profile, audio_profile, sizeof(audio_fetch_profile));
       g_strlcpy(audio_fetch_owner, audio_owner, sizeof(audio_fetch_owner));
+      graph_editor_active->fetch_status=audio_status;
       audio_fetch_timer = g_timeout_add_seconds(15, audio_fetch_timed_out,
-                                                 GUINT_TO_POINTER(audio_fetch_serial));
+                                                 graph_editor_active);
       audio_status_set("Loading live server PCM graph…");
    } else {
       audio_profile[0] = 0;
@@ -11390,6 +11395,8 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
       if (host->editor_state) {
+         if (host->editor_state->fetch_timer)
+            g_source_remove(host->editor_state->fetch_timer);
          g_clear_pointer(&host->editor_state->place_backup,g_free);
          g_clear_pointer(&host->editor_state->marquee_marks_base,g_hash_table_unref);
          g_clear_pointer(&host->editor_state->group_controller,rrui_patch_group_free);
@@ -12062,8 +12069,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    audio_pending_stop(NULL);
    audio_auto_paused_for_rejection = FALSE;
    audio_apply_alert_clear();
-   audio_fetch_stop();
-   ++audio_fetch_serial;
+   /* Outgoing GET keeps its editor timer: another tab may be active. */
    audio_add_card_clear();
    audio_view_subscription(NULL);
    audio_live_rig_states_clear();
