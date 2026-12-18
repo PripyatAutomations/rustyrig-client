@@ -19,6 +19,8 @@
 typedef gboolean (*rr_gtk_compound_commit_fn)(const char *serialized,void *user);
 typedef struct {
    GtkWidget *window,*canvas,*breadcrumb;
+   GtkWidget *add_native_button,*add_gst_button,*insert_compound_button,
+             *expose_property_button;
    rr_compound_catalog_t *catalog;
    rr_compound_graph_t *draft;
    GPtrArray *parents;
@@ -49,6 +51,19 @@ static void rr_gtk_compound_refresh(rr_gtk_compound_workbench_t *w) {
       gtk_label_set_text(GTK_LABEL(w->breadcrumb),label);
       g_free(label);
    }
+   const rr_compound_page_type_t type=rr_compound_graph_page_type(w->draft);
+   if(w->add_native_button)
+      gtk_widget_set_sensitive(w->add_native_button,
+         w->writable && w->draft && type!=RR_COMPOUND_PAGE_GSTREAMER);
+   if(w->add_gst_button)
+      gtk_widget_set_sensitive(w->add_gst_button,
+         w->writable && w->draft && type==RR_COMPOUND_PAGE_GSTREAMER);
+   if(w->insert_compound_button)
+      gtk_widget_set_sensitive(w->insert_compound_button,
+         w->writable && w->draft && type==RR_COMPOUND_PAGE_GRAPH);
+   if(w->expose_property_button)
+      gtk_widget_set_sensitive(w->expose_property_button,
+         w->writable && w->draft && type==RR_COMPOUND_PAGE_GRAPH);
    if(w->canvas) {
       rr_gtk_compound_rebuild(w);
       gtk_widget_queue_draw(w->canvas);
@@ -346,7 +361,8 @@ static bool rr_gtk_compound_command(rrui_gtk_patch_command_t command,
 }
 static bool rr_gtk_compound_collapse(const char *const *ids,size_t count,void *user) {
    rr_gtk_compound_workbench_t *w=user;
-   if(!w->writable || !w->draft || count<2) return false;
+   if(!w->writable || !w->draft || count<2 ||
+      rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GRAPH) return false;
    gchar *definition=rr_gtk_compound_ask(w,"Collapse Selection",
       "New reusable definition ID","user.radio.module");
    if(!definition) return false;
@@ -719,6 +735,10 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
    };
    for(guint i=0;i<G_N_ELEMENTS(controls);i++) {
       GtkWidget *b=gtk_button_new_with_label(controls[i].label);
+      if(!strcmp(controls[i].label,"Add Primitive")) w->add_native_button=b;
+      else if(!strcmp(controls[i].label,"GStreamer Element")) w->add_gst_button=b;
+      else if(!strcmp(controls[i].label,"Insert Compound")) w->insert_compound_button=b;
+      else if(!strcmp(controls[i].label,"Expose Property")) w->expose_property_button=b;
       gtk_widget_set_sensitive(b,!controls[i].edit || writable);
       g_signal_connect(b,"clicked",controls[i].callback,w);
       gtk_box_pack_start(GTK_BOX(row),b,FALSE,FALSE,0);
