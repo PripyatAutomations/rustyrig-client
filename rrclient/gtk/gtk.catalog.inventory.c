@@ -46,6 +46,9 @@ void resource_catalog_project(resource_branch *branch) {
    const guint records=branch->inventory?branch->inventory->len:0;
    guint64 bytes=0;
    guint graph_records=0;
+   guint gst_elements=0;
+   GtkTreeIter gst_group;
+   gboolean has_gst_group=FALSE;
    for(guint i=0;branch->inventory && i<records;i++) {
       const char *raw=g_ptr_array_index(branch->inventory,i);
       if(raw) bytes+=strlen(raw);
@@ -79,6 +82,28 @@ void resource_catalog_project(resource_branch *branch) {
          g_str_has_prefix(kind,"gst-") ||
          g_str_has_prefix(kind,"lv2-") ||
          g_str_has_prefix(kind,"gr-");
+      if(!strcmp(kind,"gst-element-page")) {
+         if(!has_gst_group) {
+            gtk_tree_store_append(browser->store,&gst_group,&graph);
+            gtk_tree_store_set(browser->store,&gst_group,NAME,"GStreamer elements",
+               KIND,"catalog",STATE,"Published by owning server",PROFILE,branch->profile,-1);
+            has_gst_group=TRUE;
+         }
+         const char *batch=dict_get(entry,"inventory.description","");
+         gchar **names=g_strsplit(batch,"\n",-1);
+         for(guint k=0;names && names[k] && k<48;k++) {
+            if(!*names[k]) continue;
+            gst_elements++;
+            if(gst_elements>2048) continue;
+            GtkTreeIter element;
+            gtk_tree_store_append(browser->store,&element,&gst_group);
+            gtk_tree_store_set(browser->store,&element,
+               NAME,names[k],KIND,"catalog",PROFILE,branch->profile,
+               STATE,"Installed factory",DETAILS,
+               "From downloaded GStreamer registry inventory; backend availability is server-local",-1);
+         }
+         g_strfreev(names);
+      }
       if(is_graph) {
          graph_records++;
          if(graph_records<=limit) {
@@ -93,6 +118,12 @@ void resource_catalog_project(resource_branch *branch) {
          }
       }
       dict_free(entry);
+   }
+   if(has_gst_group) {
+      gchar *count_label=g_strdup_printf("%u factories%s",gst_elements,
+         gst_elements>2048?" (first 2048 displayed)":"");
+      gtk_tree_store_set(browser->store,&gst_group,STATE,count_label,-1);
+      g_free(count_label);
    }
    gchar *graph_label=g_strdup_printf("%u graph-related records%s",
       graph_records,graph_records>limit?" (first 512 displayed)":"");
