@@ -6949,8 +6949,8 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
  * second reference to the same runtime object. The server still must
  * authorize activation; staging a definition cannot start DSP/PTT. */
 static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
-   (void)item;
-   const char *definition=user;
+   (void)user;
+   const char *definition=g_object_get_data(G_OBJECT(item),"rr-ic-definition");
    if(!definition || !audio_document || !audio_loaded ||
       !audio_editable || *audio_pending_kind) return;
    char id[96]={0},reason[256]={0};
@@ -6979,8 +6979,9 @@ static void audio_compound_insert_menu(GtkWidget *special) {
       const char *name=rr_compound_catalog_definition_at(catalog,i);
       if(!name) continue;
       GtkWidget *choice=gtk_menu_item_new_with_label(name);
-      g_signal_connect_data(choice,"activate",G_CALLBACK(audio_compound_insert),
-         g_strdup(name),(GClosureNotify)g_free,0);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-definition",
+         g_strdup(name),g_free);
+      g_signal_connect(choice,"activate",G_CALLBACK(audio_compound_insert),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(choices),choice);
    }
    if(!count) {
