@@ -11059,6 +11059,28 @@ static const char *selected(void) {
    return ""; /* Never route an arbitrary typed label as a target. */
 }
 
+/* Closing a background tab must not change the selected graph or its
+ * pending APPLY ownership. Keep the active tab until another host is selected:
+ * the controller is still single-instance, so destroying its GTK parent
+ * would otherwise destroy a live editor. */
+static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
+   (void)button;
+   remote_host_tab_t *host=user;
+   if (!remote_host_tabs || !GTK_IS_NOTEBOOK(remote_host_notebook)) return;
+   for (guint i=0;i<remote_host_tabs->len;i++) {
+      if (g_ptr_array_index(remote_host_tabs,i)!=host) continue;
+      if (gtk_notebook_get_nth_page(remote_host_notebook,
+            gtk_notebook_get_current_page(remote_host_notebook))==host->page) {
+         audio_status_set("Select another Remote tab before closing this active editor.");
+         return;
+      }
+      gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
+      if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
+      g_ptr_array_remove_index(remote_host_tabs,i);
+      return;
+   }
+}
+
 /* Host-page tabs are navigation handles for the authoritative server
  * selector. A host edit never gets copied into a second global editor.
  * Switching while a draft is dirty retains the existing APPLY/discard gate. */
@@ -11096,11 +11118,20 @@ static void remote_host_tabs_sync(void) {
    char *title=owner && *owner ?
        g_strdup_printf("%s [%.8s]",node && *node?node:profile,owner) :
        g_strdup(node && *node?node:profile);
+   GtkWidget *tab=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
    GtkWidget *label=gtk_label_new(title);
-   gtk_widget_set_tooltip_text(label,profile);
-   gtk_notebook_append_page(remote_host_notebook,host->page,label);
+   GtkWidget *close=gtk_button_new_from_icon_name("window-close",GTK_ICON_SIZE_MENU);
+   gtk_button_set_relief(GTK_BUTTON(close),GTK_RELIEF_NONE);
+   gtk_widget_set_focus_on_click(close,FALSE);
+   gtk_widget_set_tooltip_text(close,"Close this Remote tab");
+   gtk_widget_set_tooltip_text(tab,profile);
+   gtk_box_pack_start(GTK_BOX(tab),label,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(tab),close,FALSE,FALSE,0);
+   g_signal_connect(close,"clicked",G_CALLBACK(remote_host_tab_close_clicked),host);
+   gtk_notebook_append_page(remote_host_notebook,host->page,tab);
+   gtk_notebook_set_tab_reorderable(remote_host_notebook,host->page,TRUE);
    gtk_widget_show_all(host->page);
-   gtk_widget_show(label);
+   gtk_widget_show_all(tab);
    g_ptr_array_add(remote_host_tabs,host);
    g_free(title);
    remote_host_editor_attach(host->page);
