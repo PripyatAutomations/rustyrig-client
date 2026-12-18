@@ -11101,6 +11101,11 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
                gtk_notebook_get_current_page(remote_host_notebook))!=next)
             return;
       }
+      if (host->draft) {
+         audio_status_set("This Remote tab has a parked unsaved graph. "
+                          "Reopen it and apply or discard the draft before closing.");
+         return;
+      }
       gint page=gtk_notebook_page_num(remote_host_notebook,host->page);
       if (page>=0) gtk_notebook_remove_page(remote_host_notebook,page);
       g_clear_pointer(&host->draft,g_free);
@@ -11124,8 +11129,12 @@ static remote_host_tab_t *remote_host_active_session(void) {
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !audio_dirty || !audio_document) return;
-   /* Serialize before clearing the shared controller. Never park a
-    * half-completed pointer gesture or a pending async transaction. */
+   /* Serialize before clearing the shared controller. A partially
+    * completed placement is not a stable document snapshot. */
+   if (audio_drag_node>=0 || audio_place_active) {
+      audio_status_set("Finish the current graph gesture before changing Remote tabs.");
+      return;
+   }
    char *snapshot=rr_audio_route_document_format(audio_document);
    if (!snapshot) return;
    g_free(host->draft);
