@@ -11736,13 +11736,17 @@ static void remote_host_action(GtkWidget *widget, gpointer data) {
    case REMOTE_ACTION_HISTORY_SHOW: audio_history_show(GTK_BUTTON(widget),NULL); break;
    }
 }
+static void remote_host_action_binding_free(gpointer data,GClosure *closure) {
+   (void)closure;
+   g_free(data);
+}
 static void remote_host_action_connect(GtkWidget *widget,const char *signal,
                                        remote_host_tab_t *host,remote_action_t action) {
    remote_action_binding_t *binding=g_new(remote_action_binding_t,1);
    binding->host=host;
    binding->action=action;
    g_signal_connect_data(widget,signal,G_CALLBACK(remote_host_action),binding,
-                         (GClosureNotify)g_free,0);
+                         remote_host_action_binding_free,0);
 }
 
 static void remote_host_editor_build(remote_host_tab_t *h) {
