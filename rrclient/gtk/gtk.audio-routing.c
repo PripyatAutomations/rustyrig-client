@@ -2677,7 +2677,7 @@ static void routing_hotkeys_register(void) {
    registered=TRUE;
    for(unsigned i=0;i<G_N_ELEMENTS(routing_hotkeys);i++) {
       rrui_gtk_patch_hotkey_t *b=&routing_hotkeys[i];
-      rr_hotkey_register(b->id,b->label,b->keys,"^main/Routing$",NULL,routing_hotkey_handler,b);
+      rr_hotkey_register(b->id,b->label,b->keys,"^main/(Routing|Local)$",NULL,routing_hotkey_handler,b);
    }
 }
 static gboolean routing_place_finish_pending(void);
@@ -13903,7 +13903,7 @@ static gboolean routing_effect_press(double x, double y, gboolean dbl) {
 #endif
 
          if (audio_tabs) {
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 1);
+            gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
          }
       } else {
          routing_effect_drag_index = i;
