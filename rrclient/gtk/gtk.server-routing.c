@@ -386,6 +386,12 @@ static gboolean audio_pending_timed_out(gpointer user) {
       if (!strcmp(owner->pending_kind,"routing"))
          owner->auto_paused_for_rejection=TRUE;
       owner->pending_kind[0]=0;
+      if (remote_host_tabs) {
+         for (guint i=0;i<remote_host_tabs->len;i++) {
+            remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
+            if (host->editor_state==owner) host->release_after_apply=FALSE;
+         }
+      }
       g_clear_pointer(&owner->pending_snapshot,g_free);
       g_clear_pointer(&owner->pending_draft_snapshot,g_free);
       return G_SOURCE_REMOVE;
@@ -2096,6 +2102,7 @@ static void audio_lock_result(dict *row,const char *profile) {
       host->lock_mine=audio_lock_mine;
       host->lock_held=audio_lock_held;
       host->last_lock_request_us=0;
+      if (!host->lock_mine) host->release_after_apply=FALSE;
       remote_host_lock_tab_update(host,row);
    }
    if (dict_get_bool(row,"lock.held",FALSE))
@@ -13093,6 +13100,17 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
                   continue;
                host->lock_mine=dict_get_bool(row,"lock.mine",FALSE);
                host->lock_held=dict_get_bool(row,"lock.held",FALSE);
+               if (host->lock_held)
+                  g_snprintf(host->lock_holder,sizeof(host->lock_holder),
+                     "%s %s · session %s · server %s",
+                     host->lock_mine?"Editing as":"Locked by",
+                     dict_get(row,"lock.username","unknown"),
+                     dict_get(row,"lock.session_uuid","unknown"),
+                     dict_get(row,"lock.server","unknown"));
+               else
+                  g_strlcpy(host->lock_holder,
+                     "Graph unlocked (read-only until acquired)",sizeof(host->lock_holder));
+               if (!host->lock_mine) host->release_after_apply=FALSE;
                remote_host_lock_tab_update(host,row);
                if (!strcmp(profile,audio_profile) && !strcmp(reply_owner,audio_owner))
                   audio_lock_result(row,profile);
