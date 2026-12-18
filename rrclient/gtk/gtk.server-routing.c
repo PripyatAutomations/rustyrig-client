@@ -239,17 +239,14 @@ static void audio_add_card_clear(void) {
 }
 static char *audio_pending_snapshot;
 static void audio_history_warn_submitted(const char *snapshot, const char *message);
-static gboolean audio_live_apply_enabled;
-static GtkWidget *server_live_apply_toggle;
+/* Ordinary graph edits are revisioned live by default. Device configuration
+ * changes require explicit APPLY; no global live-edit mode switch. */
 static gboolean audio_pending_timed_out(gpointer unused) {
    (void)unused;
    audio_pending_timer = 0;
    if (!strcmp(audio_pending_kind, "backend")) {
       audio_add_card_clear();
    }
-   if (audio_live_apply_enabled && !g_strcmp0(audio_pending_kind, "routing") &&
-       GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
    if (*audio_pending_kind && audio_status && !g_strcmp0(audio_profile, audio_pending_profile) &&
        !g_strcmp0(selected(), audio_pending_profile)) {
       audio_status_set(
@@ -1700,8 +1697,7 @@ static gboolean audio_history_ready;
 static GtkWidget *audio_history_undo_button, *audio_history_redo_button;
 static gboolean audio_history_restoring;
 static gboolean audio_history_timer_started;
-/* Deliberately opt-in: automatic live PUTs may reopen hardware endpoints.
- * Each PUT remains revision-checked and server-authorized. */
+/* Automatic revisioned PUTs exclude device reconfiguration. */
 static gboolean audio_live_apply_dispatch;
 static gint64 audio_live_last_edit_us;
 static void audio_save(GtkButton *button, gpointer unused);
@@ -1840,9 +1836,10 @@ static gboolean audio_history_tick(gpointer ignored) {
    (void)ignored;
    audio_history_capture();
    audio_history_refresh();
-   if (audio_live_apply_enabled && audio_dirty && audio_loaded && audio_editable &&
-       !*audio_pending_kind && audio_live_last_edit_us &&
-       g_get_monotonic_time() - audio_live_last_edit_us >= 1000000) {
+   if (audio_dirty && audio_loaded && audio_editable &&
+       !*audio_pending_kind && audio_drag_node < 0 && !audio_place_active &&
+       audio_live_last_edit_us &&
+       g_get_monotonic_time() - audio_live_last_edit_us >= 650000) {
       audio_live_last_edit_us = 0; /* one attempt per edit; no retry storm */
       audio_live_apply_dispatch = TRUE;
       audio_save(NULL, NULL);
@@ -9471,32 +9468,6 @@ static void server_auto_place_changed(GtkToggleButton *button, gpointer unused) 
    server_auto_place_enabled = gtk_toggle_button_get_active(button);
    rrclient_database_setting_set(SERVER_AUTO_PLACE_KEY, server_auto_place_enabled ? "true" : "false");
 }
-static void server_live_apply_changed(GtkToggleButton *toggle, gpointer unused) {
-   (void)unused;
-   const gboolean enabled = gtk_toggle_button_get_active(toggle);
-   if (enabled) {
-      rrui_confirm_spec_t prompt = {
-         .title = "Enable live server patchbay edits",
-         .summary = "Apply and persist each SrvRouting edit automatically after a short pause",
-         .impact = "Hardware capture/playback changes may reopen sound devices and briefly interrupt audio. "
-                   "All changes remain revision-checked and authorized by rrserver; TX/PTT safety checks remain active. "
-                   "Undo/Redo creates a new server revision rather than changing another administrator's history.",
-         .target = audio_profile,
-         .required_role = "owner or superadmin",
-         .confirmation = "LIVE",
-         .severity = RRUI_CONFIRM_PRIVILEGED
-      };
-      if (!audio_loaded || !audio_editable || !rr_gtk_confirm_operation(NULL, &prompt)) {
-         gtk_toggle_button_set_active(toggle, FALSE);
-         return;
-      }
-   }
-   audio_live_apply_enabled = enabled;
-   audio_live_last_edit_us = enabled && audio_dirty ? g_get_monotonic_time() : 0;
-   if (audio_status) audio_status_set(
-       enabled ? "Live Apply enabled. Edits are debounced, revision-checked, and saved automatically."
-               : "Live Apply disabled. Changes remain staged until APPLY.");
-}
 static void audio_wire_sag_changed(GtkSpinButton *spin, gpointer unused) {
    (void)unused;
    rr_gtk_routing_wire_sag_set(gtk_spin_button_get_value(spin));
@@ -10254,9 +10225,6 @@ static gboolean audio_result(dict *row, const char *profile) {
    if (saved || (*audio_pending_kind && !strcmp(audio_pending_kind, "routing") && number > previous_revision))
       audio_pending_stop("routing");
    const char *warning = dict_get(row, "warning", "");
-   if (saved && (!applied || *warning) && audio_live_apply_enabled &&
-       GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
    /* An empty graph is a successful revisioned load, including over a
     * mesh relay. Legacy servers omit the flag; inspect their parsed model. */
    const gboolean graph_empty = !audio_document->rig_count && !audio_document->sdr_count &&
@@ -10808,10 +10776,8 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (*audio_profile) {
       server_marks_save();
    }
-   /* Live Apply is authorized for one selected remote server only. A
-    * target switch always requires explicit opt-in again. */
-   if (GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle) && audio_live_apply_enabled)
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
+   /* Switching servers discards the previous target's debounce state. */
+   audio_live_last_edit_us = 0;
    audio_pending_stop(NULL);
    audio_fetch_stop();
    ++audio_fetch_serial;
@@ -11112,14 +11078,6 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
    g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
-   GtkWidget *live_apply = gtk_check_button_new_with_label("Live Apply changes (Undo/Redo supported)");
-   server_live_apply_toggle = live_apply;
-   gtk_widget_set_tooltip_text(live_apply,
-       "Opt-in: debounce graph edits then automatically apply a version-checked server revision. "
-       "May briefly reopen physical audio devices. Disabled on server rejection.");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(live_apply), audio_live_apply_enabled);
-   g_signal_connect(live_apply, "toggled", G_CALLBACK(server_live_apply_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), live_apply, FALSE, FALSE, 0);
    GtkWidget *wire_button = gtk_menu_button_new();
    gtk_button_set_label(GTK_BUTTON(wire_button), "Wire Settings ▸");
    gtk_widget_set_tooltip_text(wire_button, "Wire styles, shadows and cable highlighting");
@@ -11568,8 +11526,6 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          if (backend && !deleting) {
             audio_add_card_clear();
          }
-         if (!backend && audio_live_apply_enabled && GTK_IS_TOGGLE_BUTTON(server_live_apply_toggle))
-            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(server_live_apply_toggle), FALSE);
          gchar *message = g_strdup_printf("%s: %s",
                                            deleting ? "Delete Rig rejected" :
                                            backend ? "Rig backend rejected" : loading_failed ? "PCM graph load rejected" : "APPLY rejected",
