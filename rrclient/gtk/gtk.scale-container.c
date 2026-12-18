@@ -160,9 +160,15 @@ static gboolean bin_draw(GtkWidget *widget, cairo_t *cr) {
          }
       }
    } else if (b->offscreen && gtk_cairo_should_draw_window(cr, b->offscreen)) {
-      gtk_render_background(gtk_widget_get_style_context(widget), cr, 0, 0,
-                            gdk_window_get_width(b->offscreen),
-                            gdk_window_get_height(b->offscreen));
+      /* The panel face is a windowless GtkOverlay. Its CSS background is
+       * not automatically painted when the subtree is embedded offscreen.
+       * Paint the child's style explicitly before drawing its controls,
+       * otherwise a 100%-opaque panel still appears transparent. */
+      GtkStyleContext *style = gtk_widget_get_style_context(b->child ? b->child : widget);
+      gint w = gdk_window_get_width(b->offscreen);
+      gint h = gdk_window_get_height(b->offscreen);
+      gtk_render_background(style, cr, 0, 0, w, h);
+      gtk_render_frame(style, cr, 0, 0, w, h);
       if (b->child) gtk_container_propagate_draw(GTK_CONTAINER(widget), b->child, cr);
    }
    return FALSE;
