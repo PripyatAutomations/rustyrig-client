@@ -7519,6 +7519,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.transport.tx.lq", RR_AG_PROCESSOR);
+   rr_audio_graph_add_node(graph, "local.mix.tx.hq", RR_AG_MIXER);
+   rr_audio_graph_add_node(graph, "local.transport.tx.hq", RR_AG_PROCESSOR);
+   rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.hq", tx_hq_rate, tx_hq_rate);
+   rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.hq", tx_hq_rate, 16000);
+   rr_audio_graph_set_health(graph, "local.mix.tx.hq", tx_hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.lq", 16000, 16000);
    rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.lq", 16000, 16000);
    rr_audio_graph_set_health(graph, "local.mix.tx.lq", tx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
@@ -7536,6 +7541,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_health(graph, "local.transport.tx.lq",
       !tx_engine ? RR_AG_FAILED : !tx_bound ? RR_AG_STOPPED :
       tx_ready ? RR_AG_HEALTHY : RR_AG_STARTING);
+   rr_audio_graph_set_health(graph, "local.transport.tx.hq",
+      !tx_hq_engine ? RR_AG_FAILED :
+      g_atomic_int_get(&tx_transport_mode) != 2 ? RR_AG_STOPPED :
+      tx_codec[0] && tx_channel && tx_channel->subscribed &&
+      tx_channel->stream_valid && !tx_channel->disabled &&
+      tx_channel->direction == RR_BINFRAME_DIR_TX &&
+      tx_channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
+      !strncmp(tx_channel->codec, tx_codec, 4) ? RR_AG_HEALTHY : RR_AG_STARTING);
+   if (g_atomic_int_get(&tx_transport_mode) == 2)
+      rr_audio_graph_add_link(graph, "local.mix.tx.hq",
+                              "local.transport.tx.hq", RR_AG_NORMAL);
    if (g_atomic_int_get(&tx_transport_connected))
       rr_audio_graph_add_link(graph, "local.mix.tx.lq",
                               "local.transport.tx.lq", RR_AG_NORMAL);
@@ -7544,6 +7560,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
       RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
    rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
+      RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
+   rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
+      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, tx_hq_rate, FALSE, "STEREO IN");
+   rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
       RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
    rr_audio_graph_add_node(graph, "local.mix.rx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.resample.rx.hq", RR_AG_PROCESSOR);
@@ -7596,6 +7616,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          (primary_capture_running && primary_mic_native_capture) || primary_modem_hq_running
             ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
+   if (!no_microphone && g_atomic_int_get(&tx_hq_mic_connected))
+      rr_audio_graph_add_link(graph, "local.dsp0.mic.hq", "local.mix.tx.hq", RR_AG_NORMAL);
    if (!no_microphone && native_mic_configured) {
       /* The converter is in the device's declared topology even while the
        * capture worker is idle: operators must be able to restore wires. */
@@ -8134,7 +8156,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_graph_set_health(graph, tx, RR_AG_STOPPED);
 
       if (rrclient_media_rx_is_active_tx(streams[i].uuid)) {
-         rr_audio_graph_add_channel_link(graph, "local.transport.tx.lq", tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+         rr_audio_graph_add_channel_link(graph,
+            g_atomic_int_get(&tx_transport_mode) == 2 ?
+               "local.transport.tx.hq" : "local.transport.tx.lq",
+            tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
          /* A direct modem wire is bound to this receiver's immutable
           * stream-derived endpoint. It cannot silently move on focus change. */
          for (size_t j = 0; j < modem_count; j++) {
@@ -8337,6 +8362,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                             !strcmp(node->id,"local.dsp0.mic.resample.lq") ||
                             !strcmp(node->id,"local.mix.rx.hq") || !strcmp(node->id,"local.mix.rx.lq") ||
                             !strcmp(node->id,"local.mix.tx.lq") ||
+                            !strcmp(node->id,"local.mix.tx.hq") ||
                             !strcmp(node->id,"local.chat.mix") ||
                              !strcmp(node->id,DECODER_RX_ID) ||
                              !strcmp(node->id,UI_SOUNDS_ID) ||
@@ -8507,6 +8533,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             continue;
          }
 
+         if (!strcmp(node->id, "local.transport.tx.hq")) {
+            node->rate_hz = tx_hq_rate;
+            node->downstream_rate_hz = 16000;
+            node->channels = 2;
+            node->sample_format = RR_PCM_S16LE;
+            node->read_only = TRUE;
+            node->resampling = TRUE;
+            g_strlcpy(node->rig, "HQ TX -> final 16k codec SRC", sizeof(node->rig));
+            continue;
+         }
          if (!strcmp(node->id, "local.transport.tx.lq")) {
             node->rate_hz = node->downstream_rate_hz = 16000;
             node->channels = 1;
