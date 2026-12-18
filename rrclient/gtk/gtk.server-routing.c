@@ -63,7 +63,7 @@ static gboolean server_selector_manual, server_selector_refreshing;
  * and pending requests have been moved into per-host session objects. */
 typedef struct {
    char profile[128], owner[64], selector_id[256];
-   GtkWidget *page;
+   GtkWidget *page, *tab_widget;
    /* A parked draft is deliberately not a second live graph controller.
     * Restore it only if the server still reports the base revision. */
    char *draft;
@@ -98,6 +98,7 @@ static void remote_host_save_view(void);
 static void remote_host_restore_view(void);
 static void remote_host_park_history(void);
 static gboolean remote_host_resume_history(gint64 revision);
+static void remote_host_lock_tab_update(remote_host_tab_t *host, dict *row);
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
@@ -1855,6 +1856,19 @@ static void audio_lock_refresh_ui(void) {
       gtk_widget_set_sensitive(audio_save_button,audio_editable);
    audio_history_refresh();
 }
+static void remote_host_lock_tab_update(remote_host_tab_t *host, dict *row) {
+   if (!host || !GTK_IS_WIDGET(host->tab_widget) || !row) return;
+   const gboolean held=dict_get_bool(row,"lock.held",FALSE);
+   gchar *tooltip;
+   if (!held) tooltip=g_strdup_printf("%s — graph unlocked",host->profile);
+   else tooltip=g_strdup_printf("%s — %s by %s (session %s) on %s",
+      host->profile,host->lock_mine?"editing":"locked",
+      dict_get(row,"lock.username","unknown"),
+      dict_get(row,"lock.session_uuid","unknown"),
+      dict_get(row,"lock.server","unknown"));
+   gtk_widget_set_tooltip_text(host->tab_widget,tooltip);
+   g_free(tooltip);
+}
 static gboolean audio_lock_heartbeat(gpointer unused) {
    (void)unused;
    /* Keep every OPEN host's lease alive, not just the visible controller.
@@ -1888,7 +1902,10 @@ static void audio_lock_result(dict *row,const char *profile) {
        g_strcmp0(selected(),audio_profile)) return;
    audio_lock_mine=dict_get_bool(row,"lock.mine",FALSE);
    remote_host_tab_t *host=remote_host_active_session();
-   if (host) host->lock_mine=audio_lock_mine;
+   if (host) {
+      host->lock_mine=audio_lock_mine;
+      remote_host_lock_tab_update(host,row);
+   }
    if (dict_get_bool(row,"lock.held",FALSE))
       g_snprintf(audio_lock_holder,sizeof(audio_lock_holder),
          "%s %s · session %s · server %s",
@@ -11401,6 +11418,7 @@ static void remote_host_tabs_sync(void) {
        g_strdup_printf("%s [%.8s]",node && *node?node:profile,owner) :
        g_strdup(node && *node?node:profile);
    GtkWidget *tab=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,4);
+   host->tab_widget=tab;
    GtkWidget *label=gtk_label_new(title);
    GtkWidget *close=gtk_button_new_from_icon_name("window-close",GTK_ICON_SIZE_MENU);
    gtk_button_set_relief(GTK_BUTTON(close),GTK_RELIEF_NONE);
@@ -12312,6 +12330,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
                if (strcmp(host->profile,profile) || strcmp(host->owner,reply_owner))
                   continue;
                host->lock_mine=dict_get_bool(row,"lock.mine",FALSE);
+               remote_host_lock_tab_update(host,row);
                if (!strcmp(profile,audio_profile) && !strcmp(reply_owner,audio_owner))
                   audio_lock_result(row,profile);
                return TRUE;
