@@ -90,6 +90,10 @@ static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
                                              const char *target, dict *fields);
+static gboolean routing_admin_command_event_owner(GtkWidget *label, const char *profile,
+                                                   const char *owner, const char *command,
+                                                   const char *tail, const char *target,
+                                                   dict *fields);
 static GtkWidget *control_preview;
 static const char *selected(void);
 static gboolean pipeline_result(const char *action, dict *row, const char *profile);
@@ -10686,10 +10690,10 @@ void gtk_server_routing_admin_send_failed(const char *profile, const char *comma
    audio_status_set(message);
    g_free(message);
 }
-static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
-                                             const char *command, const char *tail,
-                                             const char *target, dict *fields) {
-   const char *owner = routing_mesh_owner();
+static gboolean routing_admin_command_event_owner(GtkWidget *label, const char *profile,
+                                                   const char *owner, const char *command,
+                                                   const char *tail, const char *target,
+                                                   dict *fields) {
    if (!*owner) {
       return gtk_admin_command_event(label, profile, command, tail, target, fields);
    }
@@ -10706,6 +10710,12 @@ static gboolean routing_admin_command_event(GtkWidget *label, const char *profil
    gboolean sent = gtk_admin_command_event(label, profile, command, tail, target, options);
    dict_free(options);
    return sent;
+}
+static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
+                                             const char *command, const char *tail,
+                                             const char *target, dict *fields) {
+   return routing_admin_command_event_owner(label,profile,routing_mesh_owner(),
+                                             command,tail,target,fields);
 }
 static gboolean server_selector_online(const char *profile);
 static void server_selector_refresh(GtkComboBoxText *combo);
@@ -11516,7 +11526,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    if (*audio_profile) {
       server_marks_save();
       if (audio_lock_mine)
-         routing_admin_command_event(audio_status,audio_profile,
+         routing_admin_command_event_owner(audio_status,audio_profile,audio_owner,
                                      "audio-routing-lock-release","",NULL,NULL);
    }
    remote_host_save_view();
