@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Correlate inactive Remote graph PUT acknowledgments with the sending
+    editor's transport, signed mesh owner, pending transaction and revision.
+    Keep newer draft edits intact and require an active GET to revalidate
+    graph inventory and edit lease before further changes.
+
   * Dispatch Remote graph snapshots before the selected mesh-owner event
     filter, and accept background snapshots only for a matching outstanding
     GET (transport + signed owner). This prevents same-transport host tabs
