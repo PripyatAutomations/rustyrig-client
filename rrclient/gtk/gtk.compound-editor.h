@@ -123,7 +123,7 @@ static void rr_gtk_page_colors_reset(GtkButton *button,gpointer user) {
       if(GTK_IS_WIDGET(top)) gtk_widget_queue_draw(top);
    }
 }
-static inline GtkWidget *rr_gtk_routing_colors_button_new(void) {
+static inline GtkWidget *rr_gtk_routing_colors_button_new(gboolean remote) {
    GtkWidget *button=gtk_menu_button_new();
    gtk_button_set_label(GTK_BUTTON(button),"Colors…");
    gtk_widget_set_tooltip_text(button,
@@ -148,7 +148,7 @@ static inline GtkWidget *rr_gtk_routing_colors_button_new(void) {
    g_signal_connect(domain,"changed",G_CALLBACK(rr_gtk_page_colors_select),ui);
    g_signal_connect(chooser,"notify::rgba",G_CALLBACK(rr_gtk_page_colors_changed),ui);
    g_signal_connect(reset,"clicked",G_CALLBACK(rr_gtk_page_colors_reset),ui);
-   gtk_combo_box_set_active(GTK_COMBO_BOX(domain),0);
+   gtk_combo_box_set_active(GTK_COMBO_BOX(domain),remote ? 1 : 0);
    gtk_widget_show_all(box);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(button),popover);
    return button;
