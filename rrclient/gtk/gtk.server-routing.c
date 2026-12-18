@@ -28,6 +28,7 @@
  * graph snapshot as the client and the existing admin request transport.
  * Deliberately does not expose a GTK-thread path to physical PTT. */
 #include "gtk.server-routing.h"
+#include "gtk.serverpick.h"
 #include "gtk.confirm.h"
 #include "gtk.admin.command.h"
 #include "gtk.control-graph.h"
@@ -11131,10 +11132,13 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    (void)button;(void)user;
    GtkWidget *parent=routing_page_widget ?
       gtk_widget_get_toplevel(routing_page_widget) : NULL;
+   enum { REMOTE_MANAGE_CONNECTIONS=1001 };
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Open Remote Host",
       GTK_IS_WINDOW(parent)?GTK_WINDOW(parent):NULL,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel",GTK_RESPONSE_CANCEL,"_Open",GTK_RESPONSE_ACCEPT,NULL);
+      "_Cancel",GTK_RESPONSE_CANCEL,
+      "_Manage Connections…",REMOTE_MANAGE_CONNECTIONS,
+      "_Open",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *chooser=gtk_server_routing_server_selector();
    gtk_widget_set_margin_start(chooser,12);
    gtk_widget_set_margin_end(chooser,12);
@@ -11142,8 +11146,17 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    gtk_widget_set_margin_bottom(chooser,10);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
                       chooser,FALSE,FALSE,0);
+   GtkWidget *hint=gtk_label_new(
+      "Choose an authenticated server to open its Remote tab. "
+      "Use Manage Connections to add or connect to a new host first.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_widget_set_margin_start(hint,12);
+   gtk_widget_set_margin_end(hint,12);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
+                      hint,FALSE,FALSE,5);
    gtk_widget_show_all(dialog);
-   if(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT &&
+   const gint response=gtk_dialog_run(GTK_DIALOG(dialog));
+   if(response==GTK_RESPONSE_ACCEPT &&
       GTK_IS_COMBO_BOX_TEXT(server_entry)) {
       const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(chooser));
       if(id && *id) {
@@ -11155,6 +11168,10 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
       }
    }
    gtk_widget_destroy(dialog);
+   /* The existing server picker owns authentication and connection setup.
+    * Do not invent another connection UI or accept arbitrary host strings. */
+   if(response==REMOTE_MANAGE_CONNECTIONS)
+      gtk_show_server_chooser();
 }
 static void remote_host_tabs_attach(GtkWidget *parent) {
    remote_host_notebook=gtk_notebook_new();
