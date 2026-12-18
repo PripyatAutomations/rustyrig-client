@@ -1443,9 +1443,77 @@ void resource_catalog_local_project(void) {
       summary=g_strdup_printf("%zu nodes · %zu wires · %zu public pins",
          rr_compound_graph_node_count(graph),rr_compound_graph_wire_count(graph),
          rr_compound_graph_interface_count(graph));
-      gtk_tree_store_set(browser->store,&definition,NAME,name,KIND,"catalog",
+      gtk_tree_store_set(browser->store,&definition,NAME,name,KIND,"catalog-graph",
          STATE,domain,DETAILS,summary,PROFILE,"",-1);
       g_free(summary);
+      GtkTreeIter ports,blocks,wires;
+      gtk_tree_store_append(browser->store,&ports,&definition);
+      gtk_tree_store_set(browser->store,&ports,NAME,"Public pins",
+         KIND,"catalog",STATE,"IC boundary",PROFILE,"",-1);
+      for(size_t j=0;j<rr_compound_graph_interface_count(graph);j++) {
+         rr_compound_interface_view_t pin={0};
+         if(!rr_compound_graph_interface_at(graph,j,&pin)) continue;
+         GtkTreeIter entry;
+         gtk_tree_store_append(browser->store,&entry,&ports);
+         summary=g_strdup_printf("%s · signal=%u · rate=%u Hz · mix=%s",
+            pin.output?"OUT":"IN",pin.signal_type,pin.rate_hz,
+            pin.allow_mix?"yes":"no");
+         gtk_tree_store_set(browser->store,&entry,
+            NAME,pin.id,KIND,"catalog-pin",STATE,pin.output?"Output":"Input",
+            DETAILS,summary,PROFILE,"",-1);
+         g_free(summary);
+      }
+      gtk_tree_store_append(browser->store,&blocks,&definition);
+      gtk_tree_store_set(browser->store,&blocks,NAME,"Blocks",
+         KIND,"catalog",PROFILE,"",-1);
+      for(size_t j=0;j<rr_compound_graph_node_count(graph);j++) {
+         rr_compound_node_view_t block={0};
+         if(!rr_compound_graph_node_at(graph,j,&block)) continue;
+         GtkTreeIter node;
+         gtk_tree_store_append(browser->store,&node,&blocks);
+         summary=g_strdup_printf("ID: %s · provider: %s · factory: %s%s%s",
+            block.instance_id?block.instance_id:"",
+            block.provider?block.provider:"",
+            block.plugin_id?block.plugin_id:"",
+            block.compound?" · definition: ":"",
+            block.compound&&block.definition_id?block.definition_id:"");
+         gtk_tree_store_set(browser->store,&node,
+            NAME,block.instance_id?block.instance_id:"(unnamed)",
+            KIND,"catalog-block",STATE,block.provider?block.provider:"",
+            DETAILS,summary,PROFILE,"",-1);
+         g_free(summary);
+         for(size_t k=0;k<rr_compound_graph_port_count(graph);k++) {
+            rr_compound_port_view_t pin={0};
+            if(!rr_compound_graph_port_at(graph,k,&pin) ||
+               g_strcmp0(pin.node_id,block.instance_id)) continue;
+            GtkTreeIter entry;
+            gtk_tree_store_append(browser->store,&entry,&node);
+            summary=g_strdup_printf(
+               "%s · signal=%u · rate=%u Hz · mix=%s · block=%s",
+               pin.output?"OUT":"IN",pin.signal_type,pin.rate_hz,
+               pin.allow_mix?"yes":"no",block.instance_id);
+            gtk_tree_store_set(browser->store,&entry,
+               NAME,pin.port_id?pin.port_id:"(unnamed)",
+               KIND,"catalog-pin",STATE,pin.output?"Output":"Input",
+               DETAILS,summary,PROFILE,"",-1);
+            g_free(summary);
+         }
+      }
+      gtk_tree_store_append(browser->store,&wires,&definition);
+      gtk_tree_store_set(browser->store,&wires,NAME,"Wires",KIND,"catalog",
+         PROFILE,"",-1);
+      for(size_t j=0;j<rr_compound_graph_wire_count(graph);j++) {
+         rr_compound_wire_view_t wire={0};
+         if(!rr_compound_graph_wire_at(graph,j,&wire)) continue;
+         GtkTreeIter edge;
+         gtk_tree_store_append(browser->store,&edge,&wires);
+         summary=g_strdup_printf("%s.%s → %s.%s",
+            wire.source,wire.output,wire.target,wire.input);
+         gtk_tree_store_set(browser->store,&edge,
+            NAME,summary,KIND,"catalog-wire",PROFILE,"",
+            STATE,"Connected",DETAILS,summary,-1);
+         g_free(summary);
+      }
    }
    rr_compound_catalog_free(catalog);
    g_free(payload);
