@@ -1478,7 +1478,8 @@ static void panel_temporary_visibility(RRFloatPanel *p) {
     * widget. Pages that hide panels must still permit Alt+? to open it. */
    gboolean is_help = !g_strcmp0(p->id, "client-help");
    gboolean view_hidden = !is_help && !rr_floating_panel_visible_in_view(p->id);
-   if (view_hidden || (!is_help && effective_hide && !p->temporary_override && !p->rooted_workspace)) {
+   if ((effective_hide & RR_FLOATING_HIDE_MODAL) || view_hidden ||
+       (!is_help && effective_hide && !p->temporary_override && !p->rooted_workspace)) {
       if (!p->minimized && gtk_widget_get_visible(p->frame)) {
          p->temporarily_hidden = TRUE;
       }
@@ -1521,7 +1522,7 @@ void rr_floating_panels_view_changed(GtkWidget *page) {
    }
 }
 void rr_floating_panels_set_hidden(guint reason, gboolean hidden) {
-   const guint supported = RR_FLOATING_HIDE_MANUAL | RR_FLOATING_HIDE_TAB;
+   const guint supported = RR_FLOATING_HIDE_MANUAL | RR_FLOATING_HIDE_TAB | RR_FLOATING_HIDE_MODAL;
    reason &= supported;
 
    if (!reason) {
