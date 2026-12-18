@@ -69,6 +69,9 @@ typedef struct {
    char *draft;
    gint64 draft_revision;
    unsigned draft_page;
+   gboolean view_saved;
+   unsigned view_page;
+   double view_zoom, view_x, view_y;
 } remote_host_tab_t;
 static GtkNotebook *remote_host_notebook;
 static GtkWidget *remote_host_launcher;
@@ -80,6 +83,8 @@ static void remote_host_editor_attach(GtkWidget *destination);
 static void remote_host_tabs_sync(void);
 static void remote_host_park_draft(void);
 static void remote_host_restore_draft(gint64 revision);
+static void remote_host_save_view(void);
+static void remote_host_restore_view(void);
 static const char *routing_mesh_owner(void);
 static gboolean routing_admin_command_event(GtkWidget *label, const char *profile,
                                              const char *command, const char *tail,
@@ -10553,6 +10558,9 @@ static gboolean audio_result(dict *row, const char *profile) {
    audio_drag_node = -1;
    g_clear_pointer(&audio_document, g_free);
    audio_document = document;
+   remote_host_tab_t *view_host=remote_host_active_session();
+   if (view_host && view_host->view_saved && !saved_reply)
+      audio_active_page=view_host->view_page ? view_host->view_page : 1;
    audio_page_fill(audio_active_page);
    server_marks_reload();
    const gint64 previous_revision = audio_revision;
@@ -10603,6 +10611,7 @@ static gboolean audio_result(dict *row, const char *profile) {
    gtk_label_set_text(GTK_LABEL(audio_revision_label), label);
    g_free(label);
    audio_size_canvas();
+   remote_host_restore_view();
    const gboolean saved = !g_strcmp0(dict_get(row, "saved", "false"), "true");
    const gboolean applied = !g_strcmp0(dict_get(row, "applied", "true"), "true");
    /* A successful PUT returns a saved snapshot. Also clear a pending
@@ -11186,6 +11195,35 @@ static remote_host_tab_t *remote_host_active_session(void) {
    }
    return NULL;
 }
+/* Navigation state is tab-owned even while the GTK canvas remains shared. */
+static void remote_host_save_view(void) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || !GTK_IS_SCROLLED_WINDOW(audio_scroller)) return;
+   GtkAdjustment *h=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   GtkAdjustment *v=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   host->view_zoom=audio_zoom;
+   host->view_x=gtk_adjustment_get_value(h);
+   host->view_y=gtk_adjustment_get_value(v);
+   host->view_page=audio_active_page;
+   host->view_saved=TRUE;
+}
+static void remote_host_restore_view(void) {
+   remote_host_tab_t *host=remote_host_active_session();
+   if (!host || !host->view_saved || !GTK_IS_SCROLLED_WINDOW(audio_scroller))
+      return;
+   if (GTK_IS_RANGE(audio_zoom_slider))
+      gtk_range_set_value(GTK_RANGE(audio_zoom_slider),host->view_zoom);
+   else {
+      audio_zoom=host->view_zoom;
+      audio_size_canvas();
+   }
+   GtkAdjustment *h=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   GtkAdjustment *v=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+   gtk_adjustment_set_value(h,CLAMP(host->view_x,gtk_adjustment_get_lower(h),
+      MAX(gtk_adjustment_get_lower(h),gtk_adjustment_get_upper(h)-gtk_adjustment_get_page_size(h))));
+   gtk_adjustment_set_value(v,CLAMP(host->view_y,gtk_adjustment_get_lower(v),
+      MAX(gtk_adjustment_get_lower(v),gtk_adjustment_get_upper(v)-gtk_adjustment_get_page_size(v))));
+}
 static void remote_host_park_draft(void) {
    remote_host_tab_t *host=remote_host_active_session();
    if (!host || !audio_dirty || !audio_document) return;
@@ -11480,6 +11518,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
          routing_admin_command_event(audio_status,audio_profile,
                                      "audio-routing-lock-release","",NULL,NULL);
    }
+   remote_host_save_view();
    remote_host_park_draft();
    audio_lock_mine=FALSE;
    audio_lock_writable=FALSE;
