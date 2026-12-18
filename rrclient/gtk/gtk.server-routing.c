@@ -10816,6 +10816,7 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
       }
    }
    server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
+   remote_host_opening=TRUE;
    if (owner && *owner) {
       const routing_mesh_node_t *node = NULL;
       for (guint i = 0; i < routing_mesh_nodes->len; i++) {
@@ -10826,11 +10827,17 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
          }
       }
       if (!node || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry), node->label)) {
+         remote_host_opening=FALSE;
          return FALSE;
       }
    } else {
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry), profile);
+      if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry), profile)) {
+         remote_host_opening=FALSE;
+         return FALSE;
+      }
    }
+   remote_host_tabs_sync();
+   remote_host_opening=FALSE;
    /* Traverse nested notebooks from the actual editor widget rather than
     * guessing page numbers or making a duplicate routing editor. */
    for (GtkWidget *child = routing_page_widget; child;) {
@@ -11202,7 +11209,7 @@ static void remote_host_editor_attach(GtkWidget *destination) {
    if (GTK_IS_CONTAINER(old))
       gtk_container_remove(GTK_CONTAINER(old),routing_page_widget);
    gtk_container_add(GTK_CONTAINER(destination),routing_page_widget);
-   gtk_widget_show(routing_page_widget);
+   gtk_widget_show_all(routing_page_widget);
    if (remote_host_launcher) {
       GtkWidget *prompt=g_object_get_data(G_OBJECT(remote_host_launcher),
                                            "rr-remote-prompt");
