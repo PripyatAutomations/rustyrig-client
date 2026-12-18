@@ -4,7 +4,7 @@
 #ifndef RRCLIENT_GTK_SCALE_CONTAINER_H
 #define RRCLIENT_GTK_SCALE_CONTAINER_H
 #include <gtk/gtk.h>
-/* Scale the native GTK widget subtree without replacing its input windows. This preserves normal focus, selection, scrolling and popovers. */
+/* GTK3 offscreen GdkWindow + Cairo transform: scale one complete native subtree; map pointer coordinates back to its unscaled GTK geometry. Independent toplevel popovers remain owned by GTK. */
 GtkWidget *rr_scale_container_new(GtkWidget *content);
 void rr_scale_container_set_zoom(GtkWidget *wrapper, double scale);
 #endif
