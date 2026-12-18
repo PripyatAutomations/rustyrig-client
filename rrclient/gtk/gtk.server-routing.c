@@ -1736,6 +1736,52 @@ static void audio_history_reset(void) {
    g_free(snapshot);
    audio_history_refresh();
 }
+/* Resolve the rig's indexed geometry back to the same named block the
+ * shared SrvRouting canvas displays. Only override a pure move label; keep
+ * the generic descriptor for compound edits or wiring changes. */
+static char *audio_history_move_label(const char *before, const char *description) {
+   const char *prefix = "Move block: rig.";
+   if (!before || !description || !g_str_has_prefix(description, prefix) || !audio_document)
+      return NULL;
+   const char *uuid = description + strlen(prefix);
+   rr_audio_route_document_t *prior = g_new0(rr_audio_route_document_t, 1);
+   if (!rr_audio_route_document_parse(before, prior, NULL, 0)) {
+      g_free(prior);
+      return NULL;
+   }
+   const rr_audio_route_rig_t *old = NULL, *now = NULL;
+   for (unsigned i = 0; i < prior->rig_count; ++i)
+      if (!strcmp(prior->rigs[i].uuid, uuid)) old = &prior->rigs[i];
+   for (unsigned i = 0; i < audio_document->rig_count; ++i)
+      if (!strcmp(audio_document->rigs[i].uuid, uuid)) now = &audio_document->rigs[i];
+   char *result = NULL;
+   if (old && now) {
+      const char *alias = uuid;
+      for (guint i = 0; audio_rigs && i < audio_rigs->len; ++i) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
+         if (!strcmp(rig->id, uuid)) { alias = rig->alias; break; }
+      }
+      GString *names = g_string_new("");
+      unsigned changed = 0;
+      for (unsigned slot = 0; slot < SB_COUNT; ++slot) {
+         if (old->placed[slot] == now->placed[slot] &&
+             old->x[slot] == now->x[slot] && old->y[slot] == now->y[slot])
+            continue;
+         if (changed < 3) {
+            if (changed) g_string_append(names, "; ");
+            g_string_append_printf(names, "%s.%s", alias,
+                                   slot == SB_RIG ? "backend" : server_specs[slot].name);
+         }
+         ++changed;
+      }
+      if (changed == 1) result = g_strdup_printf("Move block: %s", names->str);
+      else if (changed > 1) result = g_strdup_printf("Move %u blocks: %s%s",
+                                         changed, names->str, changed > 3 ? "; …" : "");
+      g_string_free(names, TRUE);
+   }
+   g_free(prior);
+   return result;
+}
 static void audio_history_capture_named(const char *name) {
    if (!audio_document || !audio_loaded || !audio_dirty || audio_history_restoring ||
        (audio_drag_node >= 0 || audio_place_active)) return;
@@ -1747,6 +1793,11 @@ static void audio_history_capture_named(const char *name) {
       const char *before = rrui_patch_history_at(&audio_history, audio_history.current);
       char *description = name ? g_strdup(name) :
          rrui_patch_history_describe_keyfile_diff(before, snapshot);
+      char *precise = name ? NULL : audio_history_move_label(before, description);
+      if (precise) {
+         g_free(description);
+         description = precise;
+      }
       if (rrui_patch_history_capture_labeled(&audio_history, snapshot, description))
          audio_live_last_edit_us = g_get_monotonic_time();
       g_free(description);
