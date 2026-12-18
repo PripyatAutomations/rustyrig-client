@@ -1785,6 +1785,8 @@ static gboolean audio_history_ready;
 static GtkWidget *audio_history_undo_button, *audio_history_redo_button;
 static gboolean audio_history_restoring;
 static gboolean audio_history_timer_started;
+static GtkWidget *audio_apply_alert, *audio_apply_alert_text;
+static char *audio_apply_alert_snapshot;
 /* Automatic revisioned PUTs exclude device reconfiguration. */
 static gboolean audio_live_apply_dispatch;
 static gint64 audio_live_last_edit_us;
@@ -1823,6 +1825,8 @@ static void audio_history_reset(void) {
    }
    char *snapshot = audio_document ? rr_audio_route_document_format(audio_document) : NULL;
    rrui_patch_history_reset(&audio_history, snapshot);
+   if (audio_history.states && audio_history.states->len)
+      rrui_patch_history_set_delivery(&audio_history, 0, RRUI_HISTORY_DELIVERY_APPLIED);
    g_free(snapshot);
    audio_history_refresh();
 }
@@ -1888,14 +1892,51 @@ static void audio_history_capture_named(const char *name) {
          g_free(description);
          description = precise;
       }
-      if (rrui_patch_history_capture_labeled(&audio_history, snapshot, description))
+      if (rrui_patch_history_capture_labeled(&audio_history, snapshot, description)) {
+         rrui_patch_history_set_delivery(&audio_history, audio_history.current,
+                                         RRUI_HISTORY_DELIVERY_PENDING);
          audio_live_last_edit_us = g_get_monotonic_time();
+      }
       g_free(description);
    }
    g_free(snapshot);
 }
 static void audio_history_capture(void) {
    audio_history_capture_named(NULL);
+}
+/* Submission metadata refers to the staged snapshot, not a guessed causal
+ * operation. Multiple edits may have been coalesced into one server PUT. */
+static gint audio_history_find(const char *snapshot) {
+   if (!audio_history_ready || !snapshot) return -1;
+   for (guint i = 0; i < audio_history.states->len; ++i) {
+      const char *state = rrui_patch_history_at(&audio_history, i);
+      if (state && !strcmp(state, snapshot)) return (gint)i;
+   }
+   return -1;
+}
+static void audio_history_mark(const char *snapshot, rrui_history_delivery_t delivery) {
+   gint i = audio_history_find(snapshot);
+   if (i >= 0) {
+      rrui_patch_history_set_delivery(&audio_history, (guint)i, delivery);
+      audio_history_refresh();
+   }
+}
+static void audio_history_acknowledge(const char *snapshot, gboolean partial) {
+   gint target = audio_history_find(snapshot);
+   if (target < 0) return;
+   /* Each earlier pending operation is part of this acknowledged batch.
+    * The last snapshot remains amber if sound-device edits were omitted. */
+   for (gint i = 0; i <= target; ++i) {
+      rrui_history_delivery_t delivery =
+         rrui_patch_history_delivery(&audio_history, (guint)i);
+      if (delivery == RRUI_HISTORY_DELIVERY_PENDING ||
+          delivery == RRUI_HISTORY_DELIVERY_SENDING ||
+          delivery == RRUI_HISTORY_DELIVERY_PARTIAL)
+         rrui_patch_history_set_delivery(&audio_history, (guint)i,
+            partial && i == target ? RRUI_HISTORY_DELIVERY_PARTIAL :
+                                      RRUI_HISTORY_DELIVERY_APPLIED);
+   }
+   audio_history_refresh();
 }
 /* In manual/non-live mode there may be no server response until APPLY.
  * Record preflight diagnostics against the currently staged state, without
@@ -1953,6 +1994,7 @@ static gboolean audio_history_restore(guint index, guint64 revision, gpointer us
    g_clear_pointer(&audio_document, g_free);
    audio_document = restored;
    rrui_patch_history_commit_index(&audio_history, index);
+   rrui_patch_history_set_delivery(&audio_history, index, RRUI_HISTORY_DELIVERY_PENDING);
    audio_dirty = TRUE;
    audio_page_fill(audio_active_page);
    audio_size_canvas();
