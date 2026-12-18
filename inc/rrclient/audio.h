@@ -61,6 +61,12 @@ void audio_request_mic_rate_edge(bool input_edge, bool connected);
 #define RR_AUDIO_TX_TRANSPORT_IN_SOCKET 0x7020u
 #define RR_AUDIO_TX_TRANSPORT_OUT_SOCKET 0x7021u
 void audio_request_tx_transport_binding(bool connected);
+/* HQ and LQ TX transports select one executable encoder ingress. HQ samples
+ * remain 44.1/48 kHz until the final resampler into the negotiated codec. */
+#define RRCLIENT_AUDIO_TX_HQ_TRANSPORT_BIND "client.audio.tx.transport.hq.bind"
+#define RRCLIENT_AUDIO_TX_HQ_MIC_BIND "client.audio.tx.mic.hq.bind"
+void audio_request_tx_transport_binding_rate(bool connected, bool hq);
+void audio_request_tx_hq_mic_binding(bool connected);
 /* Secondary microphone rate conversion likewise has two distinct
  * operator-owned PCM cables. No old single switch implies both. */
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
