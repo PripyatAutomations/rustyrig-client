@@ -3467,7 +3467,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    const guint existing = rigs * SB_COUNT + modems + sdrs * 3u + captures;
    const guint trunks = audio_document ? audio_document->trunk_count : 0;
    v->count = existing + trunks * 2u + (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0) +
-      (audio_document ? audio_document->tone_count : 0u);
+      (audio_document ? audio_document->tone_count + audio_document->addon_count : 0u);
    v->nodes = g_new0(rr_gtk_graph_node_t, MAX(v->count, 1u));
    v->ports = g_new0(rr_gtk_graph_port_t, MAX(v->count, 1u) * 32u);
    v->port_labels = g_new0(gchar *, MAX(v->count, 1u) * 32u);
@@ -4245,6 +4245,54 @@ static void server_audio_view_build(server_audio_view_t *v) {
          }
          break;
       }
+   }
+   /* Definition-backed IC blocks extend the existing patchbay snapshot.
+    * A repeated definition is NEVER a shared instance: the addon ID is
+    * instance-qualified in this server graph, with independent state.
+    * The supervisor is not yet connected, so do not report these as live. */
+   if(audio_document && audio_document->addon_count) {
+      rr_compound_catalog_t *catalog=audio_document->compound_catalog[0] ?
+         rr_compound_catalog_parse(audio_document->compound_catalog,NULL,0) : NULL;
+      const guint start=existing+trunks*2u+
+         (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+audio_document->tone_count;
+      for(guint i=0;i<audio_document->addon_count;i++) {
+         const rr_audio_route_addon_t *addon=&audio_document->addons[i];
+         const guint n=start+i;
+         const char *definition=rr_audio_route_compound_instance_definition(addon);
+         const rr_compound_graph_t *graph=definition && catalog ?
+            rr_compound_catalog_graph(catalog,definition):NULL;
+         v->ids[n]=g_strdup(addon->id);
+         v->titles[n]=g_strdup_printf("%s",definition ? definition : addon->plugin_id);
+         v->details[n]=g_strdup_printf("IC %s • %s • backend not activated",
+             addon->id,definition?definition:"unresolved add-on");
+         rr_gtk_graph_port_t *pins=&v->ports[n*32u];
+         guint inputs=0,outputs=0;
+         const guint port_count=graph?
+            MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
+         for(guint k=0;k<port_count;k++) {
+            rr_compound_interface_view_t pin={0};
+            if(!rr_compound_graph_interface_at(graph,k,&pin)) continue;
+            const guint offset=n*32u+k;
+            v->port_labels[offset]=g_strdup(pin.id);
+            pins[k]=(rr_gtk_graph_port_t){
+               .name=v->port_labels[offset],
+               .signal=rr_gtk_compound_signal(pin.signal_type),
+               .output=pin.output,
+               .disabled=TRUE, /* No host stream endpoint yet. */
+               .x=pin.output?RR_GTK_GRAPH_NODE_W:0.,
+               .y=65.+30.*(pin.output?outputs++:inputs++)
+            };
+         }
+         v->nodes[n]=(rr_gtk_graph_node_t){
+            .x=addon->x,.y=addon->y,
+            .title=v->titles[n],.subtitle=v->details[n],
+            .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
+            .compound_symbol=TRUE,.stale=TRUE,
+            .ports=pins,.port_count=port_count,
+            .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
+         };
+      }
+      rr_compound_catalog_free(catalog);
    }
    /* Page selection changes visibility only. Preserve original indices so
     * the staged executor and pointer hit tests never confuse node identity. */
