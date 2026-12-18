@@ -306,6 +306,93 @@ int main(int argc, char **argv) {
    graph_snapshot = prior_plugin_view;
    g_free(plugin_view);
 
+   /* Primary microphone: all three blocks have real PCM sockets.
+    * The two SRC edges must resolve independently, from EITHER end. */
+   rr_audio_graph_snapshot_t *before_mic = graph_snapshot;
+   rr_audio_graph_snapshot_t *mic_view = g_new0(rr_audio_graph_snapshot_t, 1);
+   const char *mic_ids[] = {"local.dsp0.mic.hq",
+                            "local.dsp0.mic.resample.lq",
+                            "local.dsp0.mic.lq"};
+   mic_view->node_count = 3;
+   for (unsigned i = 0; i < 3; i++) {
+      rr_ag_view_node_t *node = &mic_view->nodes[i];
+      g_strlcpy(node->id, mic_ids[i], sizeof(node->id));
+      node->type = i ? RR_AG_PROCESSOR : RR_AG_SOURCE;
+      node->health = RR_AG_HEALTHY;
+      node->pcm_output = TRUE;
+      node->channels = 1;
+      node->rate_hz = i == 2 ? 16000 : 48000;
+      node->downstream_rate_hz = i == 0 ? 48000 : 16000;
+      routing_position_t *position = routing_position(mic_ids[i]);
+      position->x = 40. + i * 320.;
+      position->y = 40.;
+      graph_missing_since[i] = 0;
+      if (!routing_block_pages)
+         routing_block_pages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      g_hash_table_replace(routing_block_pages, g_strdup(mic_ids[i]),
+                           GUINT_TO_POINTER(rr_logic_canvas_get_page()));
+   }
+   mic_view->typed_port_count = 6;
+   mic_view->typed_ports[0] = (rr_ag_view_port_t){
+      .node = 0, .socket_id = RR_AUDIO_SOURCE_MUTE_SOCKET,
+      .signal_type = RR_SIGNAL_BOOL, .output = FALSE};
+   g_strlcpy(mic_view->typed_ports[0].label, "MUTE",
+             sizeof(mic_view->typed_ports[0].label));
+   mic_view->typed_ports[1] = (rr_ag_view_port_t){
+      .node = 0, .socket_id = RR_AUDIO_CHAT_SOURCE_PCM_SOCKET,
+      .signal_type = RR_SIGNAL_PCM, .output = TRUE};
+   mic_view->typed_ports[2] = (rr_ag_view_port_t){
+      .node = 1, .socket_id = 0x6d01u,
+      .signal_type = RR_SIGNAL_PCM, .output = FALSE};
+   mic_view->typed_ports[3] = (rr_ag_view_port_t){
+      .node = 1, .socket_id = 0x6d02u,
+      .signal_type = RR_SIGNAL_PCM, .output = TRUE};
+   mic_view->typed_ports[4] = (rr_ag_view_port_t){
+      .node = 2, .socket_id = 0x6d03u,
+      .signal_type = RR_SIGNAL_PCM, .output = FALSE};
+   mic_view->typed_ports[5] = (rr_ag_view_port_t){
+      .node = 2, .socket_id = RR_AUDIO_CHAT_SOURCE_PCM_SOCKET,
+      .signal_type = RR_SIGNAL_PCM, .output = TRUE};
+   graph_snapshot = mic_view;
+   routing_show_inactive_blocks = TRUE;
+   routing_position_t *hq_pos = routing_position(mic_ids[0]);
+   routing_position_t *src_pos = routing_position(mic_ids[1]);
+   routing_position_t *lq_pos = routing_position(mic_ids[2]);
+   gint src_hit = -1, dst_hit = -1;
+   gboolean is_input = FALSE;
+   const double mono_y = RR_GTK_GRAPH_PIN_MONO_Y;
+   assert(graph_port_at(hq_pos->x + RR_GTK_GRAPH_NODE_W, hq_pos->y + mono_y,
+                        &src_hit, &dst_hit, &is_input));
+   assert(src_hit == 0 && !is_input && dst_hit == 0);
+   assert(graph_port_at(src_pos->x, src_pos->y + mono_y,
+                        &src_hit, &dst_hit, &is_input));
+   assert(src_hit == -2 && is_input && dst_hit == 0);
+   graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+   assert(routing_drag_target(src_pos->x, src_pos->y + mono_y,
+                              &resolved, &sx, &sy));
+   assert(resolved == 0 && routing_mic_rate_input_edge);
+   graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+   assert(routing_drag_target(hq_pos->x + RR_GTK_GRAPH_NODE_W,
+                              hq_pos->y + mono_y, &resolved, &sx, &sy));
+   assert(resolved == 0 && routing_mic_rate_input_edge);
+   graph_drag_source = 1; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+   assert(routing_drag_target(lq_pos->x, lq_pos->y + mono_y,
+                              &resolved, &sx, &sy));
+   assert(resolved == 1 && !routing_mic_rate_input_edge);
+   graph_drag_source = -3; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+   assert(routing_drag_target(src_pos->x + RR_GTK_GRAPH_NODE_W,
+                              src_pos->y + mono_y, &resolved, &sx, &sy));
+   assert(resolved == 1 && !routing_mic_rate_input_edge);
+   /* Native HQ cannot be an executable direct input to the 16k TX mixer. */
+   assert(!routing_tx_pcm_device_source(&mic_view->nodes[0]));
+   assert(!routing_tx_pcm_device_source(&mic_view->nodes[1]));
+   assert(routing_tx_pcm_device_source(&mic_view->nodes[2]));
+   routing_mic_rate_target = -1;
+   graph_drag_source = graph_drag_channel = -1;
+   graph_drag_mixer = FALSE;
+   graph_snapshot = before_mic;
+   g_free(mic_view);
+
    /* Reentrant initialization must not create a second panel or event hooks. */
    GtkWidget *first_panel = routing_window;
    gtk_audio_routing_init();
