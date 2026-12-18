@@ -4531,7 +4531,11 @@ static void rig_visual_assign(GtkMenuItem *item,gpointer unused) {
    }
    if (!changed && target==view.count) rig_visual_store(node,uuid);
    server_audio_view_clear(&view);
-   if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
+   /* Ownership and frame bounds are derived from the visible graph.  The
+    * motion cache predates the newly assigned member; invalidate it now,
+    * rather than waiting for the next drag to rebuild the geometry. */
+   server_audio_motion_clear();
+   audio_size_canvas();
 }
 static void rig_visual_menu(GtkWidget *menu,const char *node) {
    if (!menu || !node || !*node || !audio_rigs || !audio_rigs->len) return;
@@ -12192,9 +12196,10 @@ static remote_host_tab_t *remote_host_control_owner(GtkWidget *widget) {
 }
 static gboolean remote_host_control_active(GtkWidget *widget) {
    remote_host_tab_t *h=remote_host_control_owner(widget);
+   /* The active editor instance is authoritative.  The hidden transport
+    * selector can lag tab activation and must not disable zoom controls. */
    return h && h->canvas==audio_canvas &&
-       !g_strcmp0(h->profile,audio_profile) &&
-       !g_strcmp0(h->owner,audio_owner);
+       h->editor_state==graph_editor_active;
 }
 static void remote_host_history_clicked(GtkButton *button,gpointer user) {
    remote_host_tab_t *h=user;
