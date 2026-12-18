@@ -129,7 +129,8 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
             NAME,"Expand to load factory names",KIND,"catalog-placeholder",
             PROFILE,branch->profile,-1);
       }
-      if(is_graph) {
+      if(is_graph && strcmp(kind,"audio-graph-summary") &&
+         strcmp(kind,"audio-graph-page") && strcmp(kind,"audio-graph-ic")) {
          graph_records++;
          if(graph_records<=512) {
             const char *uuid=dict_get(entry,"inventory.uuid","");
@@ -143,6 +144,78 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
       }
       dict_free(entry);
    }
+   /* Build an actual catalog-only graph hierarchy. Do not mistake these
+    * passive records for a current authenticated writable routing graph. */
+   GtkTreeIter routing_root;
+   gboolean has_routing=FALSE;
+   GHashTable *pages=g_hash_table_new_full(g_direct_hash,g_direct_equal,NULL,g_free);
+   for(unsigned pass=0;pass<3;pass++)
+      for(guint i=begin;i<end;i++) {
+         const char *raw=g_ptr_array_index(branch->inventory,i);
+         dict *entry=raw?json2dict(raw):NULL;
+         if(!entry) continue;
+         const char *kind=dict_get(entry,"inventory.kind","");
+         gboolean match=pass==0?!strcmp(kind,"audio-graph-summary"):
+            pass==1?!strcmp(kind,"audio-graph-page"):
+                    !strcmp(kind,"audio-graph-ic");
+         if(!match) {dict_free(entry);continue;}
+         if(!has_routing) {
+            gtk_tree_store_append(browser->store,&routing_root,&graph);
+            gtk_tree_store_set(browser->store,&routing_root,
+               NAME,"Routing graph",KIND,"catalog-graph",
+               PROFILE,branch->profile,STATE,"Catalog snapshot",-1);
+            has_routing=TRUE;
+         }
+         const char *name=dict_get(entry,"inventory.name","");
+         const char *description=dict_get(entry,"inventory.description","");
+         const char *state=dict_get(entry,"inventory.state","");
+         guint page=dict_get_uint(entry,"inventory.subsystem",0);
+         if(pass==0) {
+            gtk_tree_store_set(browser->store,&routing_root,STATE,state,
+               DETAILS,description,-1);
+         } else if(pass==1) {
+            GtkTreeIter *saved=g_new0(GtkTreeIter,1);
+            gtk_tree_store_append(browser->store,saved,&routing_root);
+            gtk_tree_store_set(browser->store,saved,NAME,name,
+               KIND,"catalog-graph",PROFILE,branch->profile,
+               STATE,"Page",DETAILS,description,-1);
+            g_hash_table_replace(pages,GUINT_TO_POINTER(page),saved);
+         } else {
+            GtkTreeIter *owner=g_hash_table_lookup(pages,GUINT_TO_POINTER(page));
+            GtkTreeIter block;
+            gtk_tree_store_append(browser->store,&block,owner?owner:&routing_root);
+            const char *id=dict_get(entry,"inventory.service","");
+            const char *definition=dict_get(entry,"inventory.model","");
+            gchar *block_detail=g_strdup_printf("Block ID: %s · definition: %s · %s",
+               id,definition,description);
+            gtk_tree_store_set(browser->store,&block,NAME,name,
+               KIND,"catalog-block",STATE,"IC",DETAILS,block_detail,
+               PROFILE,branch->profile,-1);
+            g_free(block_detail);
+            const char *pins=dict_get(entry,"inventory.action","");
+            gchar **lines=g_strsplit(pins,"\n",17);
+            for(guint k=0;lines && lines[k] && k<16;k++) {
+               if(!*lines[k]) continue;
+               gchar **parts=g_strsplit(lines[k],"|",4);
+               if(g_strv_length(parts)==4) {
+                  GtkTreeIter pin;
+                  gtk_tree_store_append(browser->store,&pin,&block);
+                  gchar *pin_detail=g_strdup_printf(
+                     "Block: %s · %s · signal %s · %s Hz",
+                     id,parts[1],parts[2],parts[3]);
+                  gtk_tree_store_set(browser->store,&pin,
+                     NAME,parts[0],KIND,"catalog-pin",
+                     STATE,parts[1],DETAILS,pin_detail,
+                     PROFILE,branch->profile,-1);
+                  g_free(pin_detail);
+               }
+               g_strfreev(parts);
+            }
+            g_strfreev(lines);
+         }
+         dict_free(entry);
+      }
+   g_hash_table_destroy(pages);
    if(has_gst_group) {
       gchar *count=g_strdup_printf("%u factories in lazy batches",gst_elements);
       gtk_tree_store_set(browser->store,&gst_group,STATE,count,-1);
