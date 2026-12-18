@@ -8083,15 +8083,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * its route is connected or not, so a detached patch can be rebuilt
     * from either end. The mono output is consumed by mic.lq (the TX
     * bus's 16 kHz source), never directly wired across rate domains. */
-   rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
-      0x6d01u, RR_SIGNAL_PCM, FALSE, audio_hq_capture_rate(), FALSE, "MONO IN");
-   rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
-      0x6d02u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
-   /* mic.lq receives the SRC output when native capture is selected,
-    * while remaining the mono producer exposed to TX and modem routes.
-    * Both sockets must remain present after disconnecting the binding. */
-   rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
-      0x6d03u, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
+   if (native_mic_configured) {
+      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
+         0x6d01u, RR_SIGNAL_PCM, FALSE, audio_hq_capture_rate(), FALSE, "MONO IN");
+      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
+         0x6d02u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
+      /* mic.lq is the 16k SRC consumer only for native capture.
+       * A custom 16k pipeline is an independent SOURCE, not a fake
+       * 48k converter INPUT it cannot actually consume. */
+      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
+         0x6d03u, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
+   }
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
       RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.hq",
