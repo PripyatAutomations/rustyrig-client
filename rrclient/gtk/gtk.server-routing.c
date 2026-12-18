@@ -12079,7 +12079,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    rrui_gtk_patch_history_controls_t history=rrui_gtk_patch_history_controls(
       GTK_FLOW_BOX(toolbar),G_CALLBACK(remote_host_history_clicked),
       G_CALLBACK(remote_host_history_clicked),h);
-   GtkWidget *history_button=gtk_button_new_with_label("History");
+   GtkWidget *history_button=rr_icon_button("timeline");
+   gtk_widget_set_tooltip_text(history_button, "Browse remote graph undo and redo history");
    remote_host_action_connect(history_button,"clicked",h,REMOTE_ACTION_HISTORY_SHOW);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),history_button,-1);
    gtk_box_pack_start(GTK_BOX(page),toolbar,FALSE,FALSE,0);
@@ -12777,7 +12778,7 @@ GtkWidget *gtk_server_routing_page(void) {
    audio_history_redo_button = history_controls.redo;
    g_object_add_weak_pointer(G_OBJECT(history_controls.undo), (gpointer *)&audio_history_undo_button);
    g_object_add_weak_pointer(G_OBJECT(history_controls.redo), (gpointer *)&audio_history_redo_button);
-   GtkWidget *history_button = gtk_button_new_with_label("History");
+   GtkWidget *history_button = rr_icon_button("timeline");
    gtk_widget_set_tooltip_text(history_button, "Browse staged server graph undo and redo history");
    g_signal_connect(history_button, "clicked", G_CALLBACK(audio_history_show), NULL);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), history_button, -1);
