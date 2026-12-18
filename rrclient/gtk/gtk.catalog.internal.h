@@ -38,6 +38,9 @@ typedef struct {
    GHashTable *irc_rows, *expanded;
    bool valid[5], loading, online, loaded, local_site_seen, root_valid, irc, inventory_push, quiet_update;
    uint64_t requested_at;
+   /* Observed Resource Explorer inventory transport, not all mesh catalog
+    * traffic: only accepted packets for the active request are counted. */
+   guint64 catalog_rx_messages,catalog_rx_bytes,catalog_snapshots;
    guint generation;
 } resource_branch;
 typedef struct {
@@ -96,6 +99,8 @@ void resource_health_jump(GtkTreeModel *model, GtkTreeIter *item);
 void resource_local_update(void);
 void resource_domain_assign(resource_branch *branch, const char *identity);
 void resource_domain_rebuild(const char *domain);
+void resource_catalog_project(resource_branch *branch);
+void resource_catalog_local_project(void);
 void resource_expansion_save(resource_branch *branch);
 void resource_expansion_restore(resource_branch *branch);
 gboolean resource_restore_scroll(gpointer unused);
