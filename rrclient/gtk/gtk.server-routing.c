@@ -6954,9 +6954,32 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
    if(!definition || !audio_document || !audio_loaded ||
       !audio_editable || *audio_pending_kind) return;
    char id[96]={0},reason[256]={0};
+   /* The same free-space placement policy applies to ICs as other
+    * blocks: don't create every instance on top of the previous one. */
+   double x=120.,y=100.;
+   server_audio_view_t occupied={0};
+   server_audio_view_build(&occupied);
+   for(guint trial=0;trial<160;trial++) {
+      gboolean collide=FALSE;
+      for(guint n=0;n<occupied.count;n++) {
+         const rr_gtk_graph_node_t *block=&occupied.nodes[n];
+         if(block->hidden) continue;
+         if(x < block->x+RR_GTK_GRAPH_NODE_W+12. &&
+            x+RR_GTK_GRAPH_NODE_W+12. > block->x &&
+            y < block->y+rr_gtk_graph_node_height(block)+12. &&
+            y+RR_GTK_GRAPH_COMPACT_H+12. > block->y) {
+            collide=TRUE;
+            break;
+         }
+      }
+      if(!collide) break;
+      x=120.+(trial%4u)*280.;
+      y=100.+(trial/4u)*230.;
+   }
+   server_audio_view_clear(&occupied);
    audio_history_capture();
    if(!rr_audio_route_compound_instance_add(audio_document,definition,
-      audio_active_page,120.,100.,id,sizeof(id),reason,sizeof(reason))) {
+      audio_active_page,x,y,id,sizeof(id),reason,sizeof(reason))) {
       audio_status_set(*reason?reason:"Could not create IC instance.");
       return;
    }
