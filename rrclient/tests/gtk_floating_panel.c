@@ -252,6 +252,27 @@ int main(int argc, char **argv) {
    g_assert_cmpint(requested_height, ==, -1);
    g_assert_cmpint(gtk_widget_get_allocated_width(compact->frame), >, natural_width);
    g_assert_cmpint(gtk_widget_get_allocated_height(compact->frame), >, natural_height);
+   /* The single Cairo wrapper must uniformly scale the panel without
+    * changing the widget's own geometry or applying a second header zoom. */
+   g_assert_nonnull(compact->panel_scale_wrapper);
+   g_assert_true(compact->scale_wrapper == compact->body);
+   g_assert_true(compact->header_scale_wrapper == compact->header);
+   gint native_width = -1, native_height = -1;
+   gtk_widget_get_size_request(compact_canvas, &native_width, &native_height);
+   g_assert_cmpint(native_width, ==, 95);
+   g_assert_cmpint(native_height, ==, 42);
+   compact->zoom = -50;
+   panel_zoom_apply(compact, 25, -1, -1);
+   drain_events();
+   g_assert_cmpint(gtk_widget_get_allocated_width(compact->frame), <, natural_width);
+   g_assert_cmpint(gtk_widget_get_allocated_height(compact->frame), <, natural_height);
+   gint after_width = -1, after_height = -1;
+   gtk_widget_get_size_request(compact_canvas, &after_width, &after_height);
+   g_assert_cmpint(after_width, ==, native_width);
+   g_assert_cmpint(after_height, ==, native_height);
+   compact->zoom = 25;
+   panel_zoom_apply(compact, -50, -1, -1);
+   drain_events();
    /* Persist the operator's choice, then recreate with the original
     * compact default. The explicit manual sizing choice must survive. */
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(compact->menu_shrinkwrap), FALSE);
