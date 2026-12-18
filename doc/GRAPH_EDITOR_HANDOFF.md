@@ -24,6 +24,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 - [x] Same-transport mesh-host snapshot dispatch now bypasses the selected-host event filter. Background snapshots are accepted only while that specific editor has a matching GET in flight (`b5c27ed`, `5770799`). PUT ack/rejection dispatch remains an independent P0 task.
 - [x] Per-editor pending PUT snapshot, kind, auto-pause flag and timeout (`5f719d0`), with safe teardown on tab close. Pending PUT still intentionally prevents host switching; fully independent PUT acknowledgment correlation is **not complete**.
 - [x] Added host-specific background PUT acknowledgement handling with signed owner, transport, pending kind and revision checks (`8039d86`, `a7b8e7b`). Preserves newer local drafts; an inactive editor remains read-only/unloaded until GET. **The pending-APPLY tab-switch gate is still enabled** and rejection events still require equivalent host-specific routing before the gate can be removed.
+- [x] Reject events for inactive Remote tabs now match the submitting editor's pending routing PUT and signed mesh owner, and mark that tab's submitted history rather than the selected graph (`1e560d2`). Inactive ACK keeps a draft dirty when it differs from the submitted payload (`aafbe51`). Missing request UUID means this is still not proven under concurrent same-owner writes; retain tab-switch gate until verified.
 
 ## Remaining work — priority order
 
