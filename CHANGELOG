@@ -1,8 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
-  * Keep Remote graph documents, selection, marquee/pan/drag gestures and
-    Undo/Redo histories in per-tab GraphEditorState storage instead of
-    transferring mutable model state through file-static globals.
+  * Keep Remote graph documents, selection, page, zoom, dirty status,
+    marquee/pan/drag gestures and Undo/Redo histories in per-tab
+    GraphEditorState storage instead of file-static state transfers.
 
   * Ignore GTK canvas input, redraw and viewport-resize callbacks originating
     from inactive Remote graph tabs until per-host controllers are extracted.
