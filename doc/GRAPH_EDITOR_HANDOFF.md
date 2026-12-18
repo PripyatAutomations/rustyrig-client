@@ -15,7 +15,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 - [x] **No more GTK widget reparenting:** each Remote host now constructs its own graph canvas, viewport, toolbar, footer, and clock overlay. `remote_host_editor_activate` currently rebinds legacy file-static controller/widget pointers to the active tab. Commits `0e3caf2`, `0d0ee2f`, `3cdd72b`, `31fbd45`, `a94e732`.
 - [x] Per-host GTK focus/fullscreen attachment; activation before GET on host switch.
 - [x] Basic per-host graph actions (Add, AUTO, Find Block, Splices, Export/Import, Refresh, Setup Wizard, Apply, lease, pages, History).
-- [x] Guard inactive canvas callbacks and bind the main Remote toolbar actions to the originating host (`bac9251`, `052171e`, `32e0d24`). **Transitional safety only**; shared controller and callback ownership remain.
+- [x] Guard inactive canvas, Undo/Redo, zoom, and main Remote toolbar callbacks by originating host (`bac9251`, `052171e`, `32e0d24`, `fab359d`). **Transitional safety only**; shared controller and callback ownership remain.
 
 ## Remaining work — priority order
 
@@ -23,7 +23,7 @@ One graph-editor implementation and interaction model for `*LOCAL*` and any numb
 
 - [ ] **Native build** of `rustyrig-client`, `rustyrig-rrserver`, `librustyaxe/librustyui`, and `librrprotocol` on Devuan/Debian trixie. No native build was run for these recent commits. Resolve compiler/linker warnings, missing forward declarations, and GTK assertions.
 - [ ] Test `*LOCAL*` + two Remote tabs, direct and mesh-relayed. Verify opening, closing, reordering, switching, dragging, save/autoapply, page navigation, tooltips, fullscreen, clock and bottom tabs, and chat layout after fullscreen.
-- [ ] Audit remaining **page menus, zoom controls, Undo/Redo, timers**, event bus notifications, responses, and async replies for their originating host. Main toolbar and canvas callbacks now have inactive-host guards, not independent controllers.
+- [ ] Audit remaining **page menus, timers**, event bus notifications, responses, and async replies for their originating host. Main toolbar and canvas callbacks now have inactive-host guards, not independent controllers.
 - [ ] Audit **every** GTK callback, timer, event bus notification, response, and async reply for its originating host. Handlers in `gtk.server-routing.c` still mostly read global `audio_*` pointers. Ensure inactive canvases cannot draw/mutate the active graph, and stale replies cannot attach to the wrong document.
 - [ ] Fix active-host `map`/`unmap` ordering, device/rig list callbacks, subscription ownership, and lazy first-load. Remove duplicate GETs when switches and mappings overlap.
 - [ ] Audit graph-wide actions that bypass `audio-routing-put` (rig provisioning, wizard, configuration, script mutations, graph reconciliation). Ensure all user-originated mutations respect exclusive lease; reconcile/system operations must still be safe and authenticated.
