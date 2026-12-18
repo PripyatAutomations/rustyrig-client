@@ -442,23 +442,6 @@ static void toggle_authorized_ptt(void) {
    audio_menu_ptt_gate(GTK_MENU_ITEM(item), NULL);
    gtk_widget_destroy(item);
 }
-static void drag_hq_playback_wire(gboolean remove) {
-   double sx, sy, dx, dy;
-   audio_block_position(0, SB_TX_HQ, &sx, &sy);
-   audio_block_position(0, SB_PLAYBACK, &dx, &dy);
-   GdkEventButton press = {0};
-   press.type = GDK_BUTTON_PRESS;
-   press.button = GDK_BUTTON_PRIMARY;
-   press.x = (sx + 145.6) * audio_zoom;
-   press.y = (sy + 44.) * audio_zoom;
-   assert(audio_canvas_press(audio_canvas, &press, NULL));
-   GdkEventButton release = {0};
-   release.button = GDK_BUTTON_PRIMARY;
-   release.state = remove ? GDK_CONTROL_MASK : 0;
-   release.x = (dx + 14.4) * audio_zoom;
-   release.y = (dy + 44.) * audio_zoom;
-   assert(audio_canvas_release(audio_canvas, &release, NULL));
-}
 static void double_click_wire(guint from, guint to) {
    server_audio_view_t view;
    server_audio_view_build(&view);
@@ -671,10 +654,10 @@ static void drag_selected_blocks(void) {
    select.keyval = GDK_KEY_a;
    assert(audio_canvas_key(audio_canvas, &select, NULL));
    assert(audio_selected_nodes[SB_GAIN_CODEC]);
-   assert(audio_selected_nodes[SB_PLAYBACK]);
+   assert(audio_selected_nodes[SB_TX_HQ]);
    double x, y, px, py;
    audio_block_position(0, SB_GAIN_CODEC, &x, &y);
-   audio_block_position(0, SB_PLAYBACK, &px, &py);
+   audio_block_position(0, SB_TX_HQ, &px, &py);
    GdkEventButton press = {0};
    press.type = GDK_BUTTON_PRESS;
    press.button = GDK_BUTTON_PRIMARY;
@@ -693,14 +676,14 @@ static void drag_selected_blocks(void) {
    assert(audio_canvas_release(audio_canvas, &release, NULL));
    double x2, y2, px2, py2;
    audio_block_position(0, SB_GAIN_CODEC, &x2, &y2);
-   audio_block_position(0, SB_PLAYBACK, &px2, &py2);
+   audio_block_position(0, SB_TX_HQ, &px2, &py2);
    assert(x2 == x + 40. && y2 == y + 28.);
    assert(px2 == px + 40. && py2 == py + 28.);
    select.state = 0;
    select.keyval = GDK_KEY_Escape;
    assert(audio_canvas_key(audio_canvas, &select, NULL));
    assert(!audio_selected_nodes[SB_GAIN_CODEC]);
-   assert(!audio_selected_nodes[SB_PLAYBACK]);
+   assert(!audio_selected_nodes[SB_TX_HQ]);
 
    GdkEventButton pan = {0};
    pan.type = GDK_BUTTON_PRESS;
@@ -1103,25 +1086,7 @@ int main(void) {
       assert(!(wire->from == SB_NET_RX && wire->to == SB_TX_16));
       assert(!(wire->from == SB_NET_TX && wire->to == SB_NET_RX));
    }
-   assert(view.nodes[SB_CAPTURE].shape == RR_GTK_GRAPH_SHAPE_RECT);
-   assert(!strcmp(view.nodes[SB_CAPTURE].subtitle, "device.rx.hq"));
-   assert(!strcmp(view.nodes[SB_CAPTURE].title, "rig0.device.rx.hq"));
-   assert(!strcmp(view.nodes[SB_PLAYBACK].title, "rig0.device.tx.hq"));
-   assert(view.nodes[SB_PLAYBACK].port_count == 2);
-   assert(!view.nodes[SB_PLAYBACK].ports[0].output && !view.nodes[SB_PLAYBACK].ports[1].output);
-   assert(!strcmp(view.nodes[SB_PLAYBACK].ports[0].name, "L IN"));
-   assert(!strcmp(view.nodes[SB_PLAYBACK].ports[1].name, "R IN"));
-   guint playback_links = 0;
-   for (guint e = 0; e < view.edge_count; e++) {
-      const rr_gtk_graph_edge_t *wire = &view.edges[e];
-      if (wire->from != SB_TX_HQ || wire->to != SB_PLAYBACK) {
-         continue;
-      }
-      assert(wire->exact_ports);
-      assert(wire->from_port == wire->to_port + 1);
-      playback_links++;
-   }
-   assert(playback_links == 2);
+   /* Physical sound devices are only explicit blocks, never rig-owned slots. */
    assert(!strcmp(view.nodes[SB_RIG].title, "rig0.backend"));
    assert(view.nodes[SB_RIG].port_count == rr_audio_route_rig_control_port_count());
    assert(!strcmp(view.nodes[SB_RIG].ports[0].name, "PTT"));
@@ -1284,24 +1249,6 @@ int main(void) {
    drag_to_modem_input(FALSE);
    assert(rig->state.modem_input_enabled);
    assert(rig->state.playback_to_device);
-   /* An RX-only legacy audio.sink=none setting cannot disable valid
-    * software PCM routing edits; physical playback is configured separately. */
-   rr_server_audio_rig_view_t *physical = g_ptr_array_index(audio_rigs, 0);
-   physical->has_tx = FALSE;
-   drag_hq_playback_wire(TRUE);
-   assert(!rig->state.playback_to_device);
-   drag_hq_playback_wire(FALSE);
-   assert(rig->state.playback_to_device);
-   physical->has_tx = TRUE;
-   server_audio_view_build(&view);
-   playback_links = 0;
-   for (guint e = 0; e < view.edge_count; e++) {
-      if (view.edges[e].from == SB_TX_HQ && view.edges[e].to == SB_PLAYBACK) {
-         playback_links++;
-      }
-   }
-   assert(playback_links == 2);
-   server_audio_view_clear(&view);
    double_click_wire(SB_RX_16, SB_GAIN_SERIAL);
    assert(!rig->state.serial_rx);
    drag_wire(SB_RX_16, SB_GAIN_SERIAL, FALSE, FALSE);
