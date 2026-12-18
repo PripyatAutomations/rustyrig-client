@@ -1734,7 +1734,7 @@ static void audio_devices_dialog_open(GtkButton *button, gpointer unused) {
  * document pointer is transferred to or from a global swap slot. */
 #define audio_document (graph_editor_active->document)
 static void audio_add_controls_update(void) {
-   const gboolean enabled = audio_loaded && audio_editable && audio_document;
+   const gboolean enabled = audio_loaded && audio_document && (audio_editable || (audio_lock_writable && !audio_lock_held));
    if (audio_add_button)
       gtk_widget_set_sensitive(audio_add_button, enabled);
    if (audio_add_page_button)
@@ -2090,6 +2090,7 @@ static void audio_lock_result(dict *row,const char *profile) {
    if (host) {
       host->lock_mine=audio_lock_mine;
       host->lock_held=audio_lock_held;
+      host->last_lock_request_us=0;
       remote_host_lock_tab_update(host,row);
    }
    if (dict_get_bool(row,"lock.held",FALSE))
@@ -6926,7 +6927,7 @@ static void audio_add_canvas_menu(GdkEventButton *event) {
    GtkWidget *menu = gtk_menu_new();
    GtkWidget *add = gtk_menu_item_new_with_label("Add");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(add), audio_add_menu_items());
-   gtk_widget_set_sensitive(add, audio_loaded && audio_editable && audio_document);
+   gtk_widget_set_sensitive(add, audio_loaded && audio_document && (audio_editable || (audio_lock_writable && !audio_lock_held)));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
    audio_canvas_view_menu(menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
@@ -8551,6 +8552,15 @@ static void audio_end_block_gesture(gboolean deselect) {
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
+   /* Only an editing gesture asks for the lease. Middle/Alt-drag pan,
+    * right-click inspection, scrolling and zoom remain lock-free. */
+   if (!audio_lock_mine && audio_loaded && event->button == GDK_BUTTON_PRIMARY &&
+       !(event->state & GDK_MOD1_MASK)) {
+      if (audio_lock_writable && !audio_lock_held) {
+         (void)audio_lock_request_for_edit();
+         return TRUE;
+      }
+   }
    if (audio_place_active) {
       const gboolean drop = event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS;
       const gboolean cancel = event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS;
@@ -10059,7 +10069,7 @@ static void server_show_inactive_changed(GtkToggleButton *button, gpointer unuse
 static void audio_auto_layout(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
-   if (!audio_loaded || !audio_editable || !audio_document) {
+   if (!audio_loaded || !audio_document || !audio_lock_request_for_edit()) {
       return;
    }
    GtkWidget *confirm = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL,
@@ -10535,7 +10545,8 @@ static void audio_export_graph(GtkButton *button, gpointer unused) {
 static void audio_import_graph(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
-   if (!audio_loaded || !audio_editable || !audio_document || g_strcmp0(audio_profile, selected())) {
+   if (!audio_loaded || !audio_document || g_strcmp0(audio_profile, selected()) ||
+       !audio_lock_request_for_edit()) {
       return;
    }
    gchar *source = NULL;
@@ -10965,6 +10976,8 @@ static gboolean audio_result(dict *row, const char *profile) {
          g_free(document);
          audio_revision = number;
          audio_pending_stop("routing");
+         remote_host_tab_t *release_host=remote_host_active_session();
+         if (release_host) release_host->release_after_apply=FALSE;
          gchar *revision_label = g_strdup_printf("Revision: %" G_GINT64_FORMAT, audio_revision);
          gtk_label_set_text(GTK_LABEL(audio_revision_label), revision_label);
          g_free(revision_label);
@@ -11043,6 +11056,15 @@ static gboolean audio_result(dict *row, const char *profile) {
     * another valid snapshot must not leave a stale timeout running. */
    if (saved || (*audio_pending_kind && !strcmp(audio_pending_kind, "routing") && number > previous_revision))
       audio_pending_stop("routing");
+   /* Release only after a confirmed successful activation, with no newer
+    * draft. A rejection, warning or unknown result leaves the lease held. */
+   remote_host_tab_t *release_host=remote_host_active_session();
+   if (release_host && release_host->release_after_apply && saved && applied &&
+       !*apply_warning && !audio_dirty && audio_lock_mine) {
+      release_host->release_after_apply=FALSE;
+      routing_admin_command_event_owner(audio_status,audio_profile,audio_owner,
+          "audio-routing-lock-release","",NULL,NULL);
+   }
    const char *warning = dict_get(row, "warning", "");
    /* An empty graph is a successful revisioned load, including over a
     * mesh relay. Legacy servers omit the flag; inspect their parsed model. */
@@ -12051,7 +12073,9 @@ static void remote_host_action(GtkWidget *widget, gpointer data) {
    case REMOTE_ACTION_IMPORT_GRAPH: audio_import_graph(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_SETUP: audio_setup_wizard(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_ADVANCED: advanced_graph_open(GTK_BUTTON(widget),NULL); break;
-   case REMOTE_ACTION_ADD: audio_add_button_clicked(GTK_BUTTON(widget),NULL); break;
+   case REMOTE_ACTION_ADD:
+      if (audio_lock_request_for_edit()) audio_add_button_clicked(GTK_BUTTON(widget),NULL);
+      break;
    case REMOTE_ACTION_APPLY: audio_save(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_LOCK: audio_lock_clicked(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_RECOVER: remote_host_recovery_clicked(GTK_BUTTON(widget),NULL); break;
@@ -12344,6 +12368,7 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    }
    audio_lock_mine=FALSE;
    audio_lock_writable=FALSE;
+   audio_lock_held=FALSE;
    audio_lock_holder[0]=0;
    audio_lock_refresh_ui();
    /* Switching servers discards the previous target's debounce state. */
@@ -12812,6 +12837,7 @@ GtkWidget *gtk_server_routing_page(void) {
    audio_add_button = add_button;
    gtk_widget_set_sensitive(add_button, FALSE);
    gtk_widget_set_tooltip_text(add_button, "Add devices to the server PCM graph; same menu on empty-canvas right click");
+   g_signal_connect(add_button, "clicked", G_CALLBACK(audio_lock_edit_clicked), NULL);
    g_signal_connect(add_button, "clicked", G_CALLBACK(audio_add_button_clicked), NULL);
    GtkWidget *export_graph = gtk_button_new_with_label("Export");
    GtkWidget *import_graph = gtk_button_new_with_label("Import");
@@ -13191,6 +13217,8 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          }
          if (deleting) audio_pending_stop("delete");
          else audio_pending_stop(backend ? "backend" : "routing");
+         remote_host_tab_t *release_host=remote_host_active_session();
+         if (release_host) release_host->release_after_apply=FALSE;
          if (backend && !deleting) {
             audio_add_card_clear();
          }
