@@ -85,9 +85,7 @@ typedef struct {
    gboolean view_saved;
    unsigned view_page;
    double view_zoom, view_x, view_y;
-   /* Ownership of history's GPtrArrays moves with the active controller.
-    * No history records are cloned, shared or leaked between host tabs. */
-   /* Permanent history ownership; no transfer on host changes. */
+   /* Each editor owns its history allocations for its entire lifetime. */
    struct graph_editor_history *editor_history;
 
    gboolean lock_mine;
@@ -11353,12 +11351,12 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
       g_clear_pointer(&host->parked_document,g_free);
       g_clear_pointer(&host->selection,g_free);
       if (host->editor_history) {
-      if (host->editor_history->ready)
-         rrui_patch_history_clear(&host->editor_history->history);
-      if (host->editor_history->conflict_ready)
-         rrui_patch_history_clear(&host->editor_history->conflict_history);
-      g_free(host->editor_history);
-   }
+         if (host->editor_history->ready)
+            rrui_patch_history_clear(&host->editor_history->history);
+         if (host->editor_history->conflict_ready)
+            rrui_patch_history_clear(&host->editor_history->conflict_history);
+         g_free(host->editor_history);
+      }
       g_ptr_array_remove_index(remote_host_tabs,i);
       return;
    }
