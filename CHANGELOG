@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Ignore GTK canvas input, redraw and viewport-resize callbacks originating
+    from inactive Remote graph tabs until per-host controllers are extracted.
+
   * Reuse shared native FM-DX, UberSDR, SDR List, SDRx and Receiverbook
     normalizers instead of maintaining separate client copies.
 
