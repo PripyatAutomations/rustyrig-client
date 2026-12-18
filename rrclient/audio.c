@@ -8000,6 +8000,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * No synthetic PCM edge is created merely by joining a room. */
    /* A physical capture SOURCE exposes its PCM output regardless of
     * whether a chat cable is connected, so GTK can create the wire. */
+   /* The primary native-clock -> 16 kHz SRC is an actual two-port
+    * processor, not a decorative link. Expose its typed sockets whether
+    * its route is connected or not, so a detached patch can be rebuilt
+    * from either end. The mono output is consumed by mic.lq (the TX
+    * bus's 16 kHz source), never directly wired across rate domains. */
+   rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
+      0x6d01u, RR_SIGNAL_PCM, FALSE, audio_hq_capture_rate(), FALSE, "MONO IN");
+   rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
+      0x6d02u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
       RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.hq",
@@ -8042,7 +8051,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (snapshot && rr_audio_graph_snapshot(graph, snapshot)) {
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
-         node->pcm_output = !strcmp(node->id,"local.mix.rx.hq") || !strcmp(node->id,"local.mix.rx.lq") ||
+         node->pcm_output = !strcmp(node->id,"local.dsp0.mic.lq") ||
+                            !strcmp(node->id,"local.dsp0.mic.resample.lq") ||
+                            !strcmp(node->id,"local.mix.rx.hq") || !strcmp(node->id,"local.mix.rx.lq") ||
                             !strcmp(node->id,"local.chat.mix") ||
                              !strcmp(node->id,DECODER_RX_ID) ||
                              !strcmp(node->id,UI_SOUNDS_ID) ||
