@@ -12259,6 +12259,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *apply=gtk_button_new_with_label("Apply Staged Device Changes");
    GtkWidget *scan=gtk_button_new_with_label("Rescan SDR Devices");
    GtkWidget *sdr_status=gtk_button_new_with_label("SDR Status");
+   GtkWidget *copy_svg=gtk_button_new_with_label("Copy Schematic SVG");
+   GtkWidget *export_svg=gtk_button_new_with_label("Export Schematic SVG…");
    gtk_widget_set_sensitive(apply,FALSE);
    remote_host_action_connect(advanced,"clicked",h,REMOTE_ACTION_ADVANCED);
    remote_host_action_connect(apply,"clicked",h,REMOTE_ACTION_APPLY);
@@ -12268,6 +12270,10 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_box_pack_start(GTK_BOX(settings_box),apply,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),scan,FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(settings_box),sdr_status,FALSE,FALSE,0);
+   g_signal_connect(copy_svg,"clicked",G_CALLBACK(server_schematic_copy_inline),NULL);
+   g_signal_connect(export_svg,"clicked",G_CALLBACK(server_schematic_export_inline),NULL);
+   gtk_box_pack_start(GTK_BOX(settings_box),copy_svg,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(settings_box),export_svg,FALSE,FALSE,0);
    gtk_container_add(GTK_CONTAINER(settings_popover),settings_box);
    gtk_widget_show_all(settings_box);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(settings),settings_popover);
