@@ -7487,6 +7487,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   rr_audio_graph_add_link(graph, hq, converter, RR_AG_NORMAL);
                if (g_atomic_int_get(&ep->rate16_output_connected))
                   rr_audio_graph_add_link(graph, converter, ep->id, RR_AG_NORMAL);
+               /* Secondary SRC has real sockets even when unplugged. */
+               rr_audio_graph_port_register_named(graph, converter, 0x6d01u,
+                  RR_SIGNAL_PCM, FALSE, rate, FALSE, "MONO IN");
+               rr_audio_graph_port_register_named(graph, converter, 0x6d02u,
+                  RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
+               rr_audio_graph_port_register_named(graph, ep->id, 0x6d03u,
+                  RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
+               rr_audio_graph_port_register_named(graph, ep->id,
+                  RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
+               rr_audio_graph_port_register_named(graph, hq,
+                  RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, rate, TRUE, "MONO OUT");
             }
          }
       }
@@ -8161,6 +8172,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
          node->pcm_output = !strcmp(node->id,"local.dsp0.mic.lq") ||
+                            (node->type == RR_AG_PROCESSOR &&
+                             g_str_has_prefix(node->id,"local.dsp") &&
+                             g_str_has_suffix(node->id, ".mic.lq")) ||
                             !strcmp(node->id,"local.dsp0.mic.resample.lq") ||
                             !strcmp(node->id,"local.mix.rx.hq") || !strcmp(node->id,"local.mix.rx.lq") ||
                             !strcmp(node->id,"local.chat.mix") ||
