@@ -652,10 +652,12 @@ static void vfo_control_add(GtkWidget *control, const char *name) {
                                   "Expand or collapse TX / RX Codecs");
       gtk_widget_set_size_request(toggle, 22, 14);
       g_object_set_data(G_OBJECT(toggle), "rr-vfo-collapse-id", (gpointer)id);
+      GtkWidget *collapse = g_object_get_data(G_OBJECT(control), "rr-vfo-collapse-target");
+      if (!GTK_IS_REVEALER(collapse)) collapse = revealer;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), expanded);
-      gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), expanded);
+      gtk_revealer_set_reveal_child(GTK_REVEALER(collapse), expanded);
       gtk_box_pack_end(GTK_BOX(header), toggle, FALSE, FALSE, 0);
-      g_signal_connect(toggle, "toggled", G_CALLBACK(vfo_group_collapse), revealer);
+      g_signal_connect(toggle, "toggled", G_CALLBACK(vfo_group_collapse), collapse);
    }
    g_object_set_data(G_OBJECT(handle), "rr-vfo-child", child);
    gtk_style_context_add_class(gtk_widget_get_style_context(child), "rr-vfo-group");
@@ -754,8 +756,13 @@ GtkWidget *create_vfo_box(void) {
    g_object_add_weak_pointer(G_OBJECT(tx_power_vbox), (gpointer *)&vfo_tx_power_box);
    gtk_widget_show(tx_power_vbox);
    GtkWidget *mode_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-   gtk_box_pack_start(GTK_BOX(mode_row), mode_box, FALSE, FALSE, 0);
+   GtkWidget *mode_revealer = gtk_revealer_new();
+   gtk_revealer_set_transition_type(GTK_REVEALER(mode_revealer), GTK_REVEALER_TRANSITION_TYPE_NONE);
+   gtk_revealer_set_reveal_child(GTK_REVEALER(mode_revealer), TRUE);
+   gtk_container_add(GTK_CONTAINER(mode_revealer), mode_box);
+   gtk_box_pack_start(GTK_BOX(mode_row), mode_revealer, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(mode_row), tx_power_vbox, FALSE, FALSE, 0);
+   g_object_set_data(G_OBJECT(mode_row), "rr-vfo-collapse-target", mode_revealer);
    gtk_widget_show(mode_row);
    vfo_control_add(mode_row, "⋮⋮ Mode");
 
@@ -771,7 +778,12 @@ GtkWidget *create_vfo_box(void) {
    GtkWidget *codec_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    vfo_codec_row = codec_row;
    g_object_add_weak_pointer(G_OBJECT(codec_row), (gpointer *)&vfo_codec_row);
-   gtk_box_pack_start(GTK_BOX(codec_row), codec_selectors, FALSE, FALSE, 0);
+   GtkWidget *codec_revealer = gtk_revealer_new();
+   gtk_revealer_set_transition_type(GTK_REVEALER(codec_revealer), GTK_REVEALER_TRANSITION_TYPE_NONE);
+   gtk_revealer_set_reveal_child(GTK_REVEALER(codec_revealer), TRUE);
+   gtk_container_add(GTK_CONTAINER(codec_revealer), codec_selectors);
+   gtk_box_pack_start(GTK_BOX(codec_row), codec_revealer, FALSE, FALSE, 0);
+   g_object_set_data(G_OBJECT(codec_row), "rr-vfo-collapse-target", codec_revealer);
 
    // These globals are borrowed widget references used by protocol/event
    // callbacks.  Clear them automatically if the VFO window is destroyed.
