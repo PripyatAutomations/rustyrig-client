@@ -1363,7 +1363,6 @@ void gtk_show_server_chooser(void) {
    g_list_free(columns);
    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), columns_width + 24);
    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
-   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 520);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
    gtk_widget_set_hexpand(scroll, TRUE);
