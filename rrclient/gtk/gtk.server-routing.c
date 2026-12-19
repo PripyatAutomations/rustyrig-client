@@ -5490,6 +5490,24 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
    gtk_grid_attach(GTK_GRID(picker_grid), speaker, 1, 5, 1, 1);
    gtk_grid_attach(GTK_GRID(picker_grid), speaker_details, 1, 6, 1, 1);
    gtk_box_pack_start(GTK_BOX(body), picker_grid, FALSE, FALSE, 2);
+   /* Explicit direction selection avoids treating a duplex card as a
+    * mandatory paired capture/playback resource. An independent channel
+    * stays a separate patch pin, even when both feed one rig. */
+   GtkWidget *mode_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+   GtkWidget *device_mode = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(device_mode), "auto", "From selected URIs");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(device_mode), "capture", "Capture only");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(device_mode), "playback", "Playback only");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(device_mode), "duplex", "Full duplex");
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(device_mode),
+      before ? (before->channels && old_sink ? "duplex" :
+                before->channels ? "capture" : "playback") : "auto");
+   gtk_widget_set_tooltip_text(device_mode,
+      "Choose which independent device directions to create. No input "
+      "channel is mixed or copied unless explicit PCM cables do so.");
+   gtk_box_pack_start(GTK_BOX(mode_row), gtk_label_new("Device mode:"), FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(mode_row), device_mode, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(body), mode_row, FALSE, FALSE, 2);
    const char *mic_initial = before && before->channels ? before->name : "none";
    const char *spk_initial = old_sink ? old_sink->name : "none";
    gtk_entry_set_text(GTK_ENTRY(source_uri), !strcmp(mic_initial, "default")        ? "pulse://default"
@@ -5556,12 +5574,21 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
    g_snprintf(out_width, sizeof(out_width), "%u", old_sink ? old_sink->channels : 2);
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels), mic_width);
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(layout), out_width);
-   gtk_grid_attach(GTK_GRID(advanced_grid), gtk_label_new("Mic channels"), 0, 1, 1, 1);
-   gtk_grid_attach(GTK_GRID(advanced_grid), channels, 1, 1, 1, 1);
-   gtk_grid_attach(GTK_GRID(advanced_grid), gtk_label_new("Speaker rate"), 0, 2, 1, 1);
-   gtk_grid_attach(GTK_GRID(advanced_grid), out_rate, 1, 2, 1, 1);
-   gtk_grid_attach(GTK_GRID(advanced_grid), gtk_label_new("Speaker channels"), 0, 3, 1, 1);
-   gtk_grid_attach(GTK_GRID(advanced_grid), layout, 1, 3, 1, 1);
+   /* Layout is an ordinary configuration choice, not an obscure
+    * advanced tuning parameter. Each capture channel is separately
+    * exposed and wired; "Stereo" never means forced downmix. */
+   GtkWidget *layout_row = gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(layout_row), 4);
+   gtk_grid_set_column_spacing(GTK_GRID(layout_row), 8);
+   gtk_grid_attach(GTK_GRID(layout_row), gtk_label_new("Capture channels:"), 0, 0, 1, 1);
+   gtk_grid_attach(GTK_GRID(layout_row), channels, 1, 0, 1, 1);
+   gtk_grid_attach(GTK_GRID(layout_row), gtk_label_new("Playback channels:"), 0, 1, 1, 1);
+   gtk_grid_attach(GTK_GRID(layout_row), layout, 1, 1, 1, 1);
+   gtk_widget_set_tooltip_text(channels, "Mono exposes one capture pin; stereo exposes independent LEFT and RIGHT PCM pins.");
+   gtk_widget_set_tooltip_text(layout, "Playback channels are separately wired to sound-device outputs.");
+   gtk_box_pack_start(GTK_BOX(body), layout_row, FALSE, FALSE, 2);
+   gtk_grid_attach(GTK_GRID(advanced_grid), gtk_label_new("Speaker rate"), 0, 1, 1, 1);
+   gtk_grid_attach(GTK_GRID(advanced_grid), out_rate, 1, 1, 1, 1);
    gtk_widget_show_all(dialog);
    /* Manual URI fields are primary and never locked by remote enumeration.
     * Give keyboard focus to capture so a server with no enumerated cards
@@ -5647,8 +5674,15 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
        * Empty or none always disable that direction. */
       const char *mic = !strcmp(mic_id, "pulse:default") ? "default" : mic_id;
       const char *out = !strcmp(out_id, "pulse:default") ? "default" : out_id;
-      const gboolean mic_on = valid_mic && strcmp(mic, "none");
-      const gboolean out_on = valid_out && strcmp(out, "none");
+      const char *mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(device_mode));
+      const gboolean want_mic = g_strcmp0(mode, "playback") != 0;
+      const gboolean want_out = g_strcmp0(mode, "capture") != 0;
+      const gboolean mic_on = want_mic && valid_mic && strcmp(mic, "none");
+      const gboolean out_on = want_out && valid_out && strcmp(out, "none");
+      const gboolean direction_missing =
+         (!g_strcmp0(mode, "capture") && !mic_on) ||
+         (!g_strcmp0(mode, "playback") && !out_on) ||
+         (!g_strcmp0(mode, "duplex") && (!mic_on || !out_on));
       const char *initial_target = initial_rig ? gtk_combo_box_get_active_id(GTK_COMBO_BOX(initial_rig)) : NULL;
       const gboolean initial_wiring = !editing && !rig_card && mic_on &&
          initial_target && strcmp(initial_target, "none");
@@ -5683,9 +5717,12 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
             duplicate = TRUE;
          }
       }
-      if (!valid_mic || !valid_out) {
+      if ((want_mic && !valid_mic) || (want_out && !valid_out)) {
          gtk_label_set_text(GTK_LABEL(inventory_note), "Invalid address. Use alsa://<ALSA PCM name> or "
                                                        "pulse://<Pulse sink/source name>, or choose None.");
+      } else if (direction_missing) {
+         gtk_label_set_text(GTK_LABEL(inventory_note),
+            "The selected device mode requires the corresponding Capture and/or Playback URI.");
       } else if (!mic_on && !out_on) {
          gtk_label_set_text(GTK_LABEL(inventory_note), "Select at least one input or output; use Remove to delete the card.");
       } else if (!same_backend || duplicate) {
