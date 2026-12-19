@@ -1360,6 +1360,130 @@ static void resource_refresh(resource_branch *branch) {
    event_emit("client.resources.refresh-request", NULL, branch->profile);
 }
 
+
+/* Live local graph inspector. GTK owner thread, borrowed routing snapshot. */
+static void resource_local_graph_project(void) {
+   if (!browser) return;
+   GtkTreeModel *model = GTK_TREE_MODEL(browser->store);
+   GtkTreeIter iter;
+   for (gboolean ok = gtk_tree_model_iter_children(model, &iter, &browser->local_root);
+        ok; ok = gtk_tree_model_iter_next(model, &iter)) {
+      char *kind = NULL, *name = NULL;
+      gtk_tree_model_get(model, &iter, KIND, &kind, NAME, &name, -1);
+      gboolean match = !g_strcmp0(kind, "catalog-graph") && !g_strcmp0(name, "Routing");
+      g_free(kind); g_free(name);
+      if (match) { gtk_tree_store_remove(browser->store, &iter); break; }
+   }
+   GtkTreeIter root;
+   gtk_tree_store_append(browser->store, &root, &browser->local_root);
+   gtk_tree_store_set(browser->store, &root, NAME, "Routing", KIND, "catalog-graph",
+                      PROFILE, "", STATE, "Local graph", -1);
+   const rr_audio_graph_snapshot_t *g = gtk_audio_routing_snapshot_view();
+   if (!g) {
+      gtk_tree_store_set(browser->store, &root, STATE, "No snapshot",
+         DETAILS, "Open Local Routing, then refresh Explorer.", -1);
+      return;
+   }
+   guint nodes = MIN(g->node_count, RR_AUDIO_GRAPH_MAX_NODES);
+   guint links = MIN(g->link_count, RR_AUDIO_GRAPH_MAX_LINKS);
+   guint ports = MIN(g->typed_port_count, RR_AUDIO_GRAPH_MAX_TYPED_PORTS);
+   guint wires = MIN(g->typed_wire_count, RR_AUDIO_GRAPH_MAX_TYPED_WIRES);
+   gchar *detail = g_strdup_printf("%u blocks · %u PCM links · %u typed pins · %u typed wires",
+                                   nodes, links, ports, wires);
+   gtk_tree_store_set(browser->store, &root, STATE, detail, -1);
+   g_free(detail);
+   GtkTreeIter stats, blocks, connections;
+   gtk_tree_store_append(browser->store, &stats, &root);
+   detail = g_strdup_printf("Snapshot capacity: %zu bytes; nodes=%u, PCM links=%u, typed ports=%u, typed wires=%u. Excludes runtime buffers and GTK rows.",
+                            sizeof(*g), nodes, links, ports, wires);
+   gtk_tree_store_set(browser->store, &stats, NAME, "Size and counts", KIND, "catalog-stat",
+                      DETAILS, detail, PROFILE, "", -1);
+   g_free(detail);
+   gtk_tree_store_append(browser->store, &blocks, &root);
+   gtk_tree_store_set(browser->store, &blocks, NAME, "Blocks", KIND, "catalog", PROFILE, "", -1);
+   for (guint n = 0; n < nodes; n++) {
+      const rr_ag_view_node_t *node = &g->nodes[n];
+      GtkTreeIter block;
+      gtk_tree_store_append(browser->store, &block, &blocks);
+      detail = g_strdup_printf("ID=%s · type=%u · health=%u · rate=%u Hz · channels=%u · queue=%u ms · dropped=%" G_GUINT64_FORMAT " · underruns=%" G_GUINT64_FORMAT "%s",
+                                node->id, (unsigned)node->type, (unsigned)node->health,
+                                node->rate_hz, node->channels, node->queued_ms,
+                                node->dropped_frames, node->starvation_events,
+                                node->pcm_telemetry_valid ? "" : " · telemetry unavailable");
+      gtk_tree_store_set(browser->store, &block, NAME, node->id, KIND, "catalog-block",
+                         STATE, node->read_only ? "Read-only" : "Local", DETAILS, detail,
+                         PROFILE, "", -1);
+      g_free(detail);
+      for (guint p = 0; p < ports; p++) {
+         const rr_ag_view_port_t *pin = &g->typed_ports[p];
+         if (pin->node != n) continue;
+         GtkTreeIter row;
+         gtk_tree_store_append(browser->store, &row, &block);
+         gchar *id = g_strdup_printf("%s/socket.%u", node->id, pin->socket_id);
+         detail = g_strdup_printf("Socket=%u · label=%s · %s · signal=%u · rate=%u Hz · mix=%s",
+                                  pin->socket_id, pin->label, pin->output ? "OUT" : "IN",
+                                  pin->signal_type, pin->rate_hz, pin->allow_mix ? "yes" : "no");
+         gtk_tree_store_set(browser->store, &row, NAME, id, KIND, "catalog-pin",
+                            STATE, pin->output ? "Output" : "Input", DETAILS, detail,
+                            PROFILE, "", -1);
+         g_free(id); g_free(detail);
+      }
+      /* Only advertise PCM pins observed in the real connection topology. */
+      for (guint output = 0; output < 2; output++) {
+         unsigned mask = 0;
+         for (guint l = 0; l < links; l++) {
+            const rr_ag_view_link_t *link = &g->links[l];
+            if (output && link->src == n) mask |= link->src_channels;
+            if (!output && link->dst == n) mask |= link->dst_channels;
+         }
+         for (unsigned channel = RR_AG_CHANNEL_LEFT; channel <= RR_AG_CHANNEL_RIGHT; channel <<= 1) {
+            if (!(mask & channel)) continue;
+            char id[160];
+            if (!rr_audio_graph_pcm_port_address(node, output, channel, id, sizeof(id))) continue;
+            GtkTreeIter row;
+            gtk_tree_store_append(browser->store, &row, &block);
+            detail = g_strdup_printf("ID=%s · PCM %s · rate=%u Hz · format=%u",
+                                     id, output ? "output" : "input",
+                                     node->rate_hz, node->sample_format);
+            gtk_tree_store_set(browser->store, &row, NAME, id, KIND, "catalog-pin",
+                               STATE, output ? "Output" : "Input", DETAILS, detail,
+                               PROFILE, "", -1);
+            g_free(detail);
+         }
+      }
+   }
+   gtk_tree_store_append(browser->store, &connections, &root);
+   gtk_tree_store_set(browser->store, &connections, NAME, "Connections",
+                      KIND, "catalog", PROFILE, "", -1);
+   for (guint l = 0; l < links; l++) {
+      const rr_ag_view_link_t *wire = &g->links[l];
+      if (wire->src >= nodes || wire->dst >= nodes) continue;
+      GtkTreeIter row;
+      gtk_tree_store_append(browser->store, &row, &connections);
+      detail = g_strdup_printf("%s → %s", g->nodes[wire->src].id, g->nodes[wire->dst].id);
+      gchar *info = g_strdup_printf("kind=%u · source channels=%u · target channels=%u",
+                                    (unsigned)wire->kind, wire->src_channels, wire->dst_channels);
+      gtk_tree_store_set(browser->store, &row, NAME, detail, KIND, "catalog-wire",
+                         STATE, wire->inactive ? "Inactive" : "Connected",
+                         DETAILS, info, PROFILE, "", -1);
+      g_free(info); g_free(detail);
+   }
+   for (guint w = 0; w < wires; w++) {
+      const rr_ag_view_typed_wire_t *wire = &g->typed_wires[w];
+      if (wire->src >= nodes || wire->dst >= nodes) continue;
+      GtkTreeIter row;
+      gtk_tree_store_append(browser->store, &row, &connections);
+      detail = g_strdup_printf("%s/socket.%u → %s/socket.%u",
+                               g->nodes[wire->src].id, wire->source_socket,
+                               g->nodes[wire->dst].id, wire->destination_socket);
+      gchar *info = g_strdup_printf("wire ID=%" G_GUINT64_FORMAT " · signal=%u",
+                                    wire->wire_id, wire->signal_type);
+      gtk_tree_store_set(browser->store, &row, NAME, detail, KIND, "catalog-wire",
+                         STATE, "Connected", DETAILS, info, PROFILE, "", -1);
+      g_free(info); g_free(detail);
+   }
+}
+
 static void resource_refresh_all(GtkButton *button, gpointer data) {
    (void)button;
    (void)data;
@@ -1370,6 +1494,7 @@ static void resource_refresh_all(GtkButton *button, gpointer data) {
 
    event_emit("client.resources.status-request", NULL, NULL);
    resource_catalog_local_project(); /* Refresh locally saved IC definitions too. */
+   resource_local_graph_project();
    GHashTableIter iter;
    gpointer key, value;
    g_hash_table_iter_init(&iter, browser->branches);
@@ -1784,6 +1909,7 @@ static void resource_create(void) {
    gtk_tree_store_append(browser->store, &browser->network_root, &browser->local_root);
    gtk_tree_store_set(browser->store, &browser->network_root, NAME, "Network Services", KIND, "group", STATE, "Local network services", -1);
    resource_catalog_local_project();
+   resource_local_graph_project();
    GtkTreePath *local_path = gtk_tree_model_get_path(GTK_TREE_MODEL(browser->store), &browser->local_root);
    GtkTreePath *local_visible = resource_view_path(local_path);
 
