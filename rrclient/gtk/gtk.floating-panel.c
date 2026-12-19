@@ -3592,6 +3592,9 @@ static gboolean panel_resize_press(GtkWidget *widget, GdkEventButton *event, gpo
       g_free(key);
    }
    p->resizing = TRUE;
+   /* Keep the active resize handle as the GTK event target while its
+    * geometry changes under the pointer (notably on AF waterfalls). */
+   gtk_grab_add(widget);
    p->snapped_x = p->snapped_y = FALSE;
    p->resize_x = event->x_root;
    p->resize_y = event->y_root;
@@ -3791,9 +3794,24 @@ static gboolean panel_resize_to(RRFloatPanel *p, double x_root, double y_root, g
    return TRUE;
 }
 
+static gboolean panel_resize_release(GtkWidget *widget, GdkEventButton *event, gpointer data);
+
 static gboolean panel_resize_move(GtkWidget *widget, GdkEventMotion *event, gpointer data) {
-   (void)widget;
-   return panel_resize_to(data, event->x_root, event->y_root, (event->state & GDK_SHIFT_MASK) != 0);
+   RRFloatPanel *p = data;
+   if (!p->resizing) {
+      return FALSE;
+   }
+   /* If GTK missed the button release, finish the resize instead of
+    * leaving the next pointer motion permanently resizing this panel. */
+   if (!(event->state & GDK_BUTTON1_MASK)) {
+      GdkEventButton release = {0};
+      release.button = GDK_BUTTON_PRIMARY;
+      release.x_root = event->x_root;
+      release.y_root = event->y_root;
+      release.state = event->state;
+      return panel_resize_release(widget, &release, data);
+   }
+   return panel_resize_to(p, event->x_root, event->y_root, (event->state & GDK_SHIFT_MASK) != 0);
 }
 
 static gboolean panel_resize_release(GtkWidget *widget, GdkEventButton *event, gpointer data) {
@@ -3804,6 +3822,9 @@ static gboolean panel_resize_release(GtkWidget *widget, GdkEventButton *event, g
    }
    panel_resize_to(p, event->x_root, event->y_root, (event->state & GDK_SHIFT_MASK) != 0);
    p->resizing = FALSE;
+   if (gtk_widget_has_grab(widget)) {
+      gtk_grab_remove(widget);
+   }
    /* A deliberate manual resize supersedes the monitor-restore cap. */
    if (p->dock_edge < 0) {
       p->max_restored_percent = 0;
