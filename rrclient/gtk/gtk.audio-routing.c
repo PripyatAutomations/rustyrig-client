@@ -7058,6 +7058,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                           g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->rig
                                         : g_str_has_prefix(n->id, "proc.utility.") && n->rig[0] ? n->rig : n->id,
                                .hidden = !routing_pcm_node_visible(n),
+                               /* Stream origin is a cluster transport even when
+                                * the actual decoder has a local client-rx ID. */
+                               .network_transport = g_str_has_prefix(n->id, "client-rx-") ||
+                                                    g_str_has_prefix(n->id, "saved.rx.") ||
+                                                    !strcmp(n->id, "local.transport.tx.lq") ||
+                                                    !strcmp(n->id, "local.transport.tx.hq"),
                                .ports_only = routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"),
                                .subtitle = remote_rx_titles[i][0] ? n->id
                                            : g_str_has_prefix(n->id, "rig.") &&
