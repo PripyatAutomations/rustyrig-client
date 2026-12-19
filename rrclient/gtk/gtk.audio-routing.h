@@ -17,6 +17,8 @@ void gtk_audio_routing_shutdown(void);
 void gtk_audio_graph_present(void);
 /* Locate a stable local block ID, switch to its page, select and center it. */
 gboolean gtk_audio_graph_focus_block(const char *id);
+/* Reuse the editor's generic descriptor-driven Properties dialog. */
+gboolean gtk_audio_graph_edit_block_properties(const char *id);
 void gtk_audio_graph_hide(void);
 void gtk_audio_graph_toggle(void);
 void gtk_audio_graph_present_pipeline(const char *pipeline_id);
