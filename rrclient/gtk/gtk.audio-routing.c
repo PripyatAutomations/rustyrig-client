@@ -5621,6 +5621,7 @@ static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
 static gboolean routing_tx_transport_hq;
+static unsigned routing_tx_transport_channel;
 static gint routing_tx_hq_mic_target = -1;
 static unsigned routing_tx_hq_mic_channel;
 static gboolean routing_mic_rate_input_edge;
@@ -5715,6 +5716,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_tx_transport_target = -1;
    routing_tx_hq_mic_target = -1;
    routing_tx_transport_hq = FALSE;
+   routing_tx_transport_channel = 0;
    routing_device_rate_target[0] = '\0';
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
@@ -5827,10 +5829,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const char *transport = hq ? "local.transport.tx.hq" : "local.transport.tx.lq";
             if (graph_drag_mixer ? (!input &&
                 !strcmp(graph_snapshot->nodes[peer].id, mix)) :
-                (input && pin == 0 &&
+                (input && (pin == 0 || pin == 1) &&
                  !strcmp(graph_snapshot->nodes[peer].id, transport))) {
                routing_tx_transport_target = origin;
                routing_tx_transport_hq = hq;
+               routing_tx_transport_channel = (unsigned)(graph_drag_mixer ? graph_drag_channel : pin);
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
                *snap_y = y;
@@ -14762,13 +14765,15 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
          continue;
       }
       /* The TX transport is a PCM processor with an operator-patchable
-       * input, not a mixer. Its only executable ingress is 16 kHz mono. */
+       * input, not a mixer. Each input pin carries an independent mono PCM lane. */
       if (!strcmp(node->id, "local.transport.tx.lq") ||
           !strcmp(node->id, "local.transport.tx.hq")) {
-         if (hypot(x - routing_node_x(node),
-                   y - routing_node_y(node) - RR_GTK_GRAPH_PIN_MONO_Y) <= radius) {
+         for (unsigned lane = 0; lane < 2; lane++) {
+            const double pin_y = lane ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y;
+            if (hypot(x - routing_node_x(node),
+                      y - routing_node_y(node) - pin_y) > radius) continue;
             *source = -(gint)i - 1;
-            *channel = 0;
+            *channel = (gint)lane;
             *mixer = TRUE;
             return TRUE;
          }
@@ -15299,8 +15304,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
         !strcmp(dst, "local.transport.tx.lq")) ||
        (!strcmp(src, "local.mix.tx.hq") &&
         !strcmp(dst, "local.transport.tx.hq"))) {
-      audio_request_tx_transport_binding_rate(false,
-         !strcmp(dst, "local.transport.tx.hq"));
+      audio_request_tx_transport_binding_channel_rate(false,
+          !strcmp(dst, "local.transport.tx.hq"), (unsigned)channel);
       routing_queue();
       return TRUE;
    }
@@ -18942,7 +18947,8 @@ static void routing_graph_commit_connected_target(gint source_index) {
    }
    if (routing_tx_transport_target >= 0) {
       routing_tx_transport_target = -1;
-      audio_request_tx_transport_binding_rate(true, routing_tx_transport_hq);
+      audio_request_tx_transport_binding_channel_rate(true,
+          routing_tx_transport_hq, routing_tx_transport_channel);
       routing_queue();
       return;
    }
