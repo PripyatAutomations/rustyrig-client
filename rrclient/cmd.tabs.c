@@ -30,6 +30,7 @@
 #include <rrclient/frontend.h>
 #include <rrclient/rooms.h>
 #include <rrclient/media.h>
+#include <rrclient/local.bridge.h>
 
 extern bool dying;
 extern time_t now;
@@ -114,6 +115,17 @@ bool cmd_win(int argc, char **args) {
          return true;
       }
       bool error;
+
+      /* &local-sdr is owned by this client, not a remote IRC server.
+       * Stop every receiver/worker before tearing down its room and tab. */
+      if (!strcasecmp(room, "&local-sdr")) {
+         rrclient_local_bridge_disconnect();
+         rrclient_media_room_parted(room);
+         rrclient_room_part(room);
+         error = ui_close_window(room);
+         free(room);
+         return error;
+      }
 
       /* Closing a channel tab is an explicit leave, even when forced or offline. Cancel any pending/reconnect JOIN immediately so an in-flight or failed PART
        * cannot resurrect the tab on reconnect. */
