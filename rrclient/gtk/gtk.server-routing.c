@@ -4201,6 +4201,37 @@ static void server_audio_view_build(server_audio_view_t *v) {
             v->port_labels[offset] = g_strdup(shape.pins[k].label);
             v->ports[offset].name = v->port_labels[offset];
          }
+         /* A circuit is complete only after *both* terminal endpoints
+          * exist and their exact graph pins still resolve. A decorative
+          * trunk cable cannot make an unbound circuit executable. */
+         guint incomplete = 0;
+         for (guint k = 0; k < t->circuits; k++) {
+            const rr_audio_route_trunk_circuit_t *ch = &t->channel[k];
+            gboolean source_ok = FALSE, destination_ok = FALSE;
+            for (guint m = 0; m < existing; m++) {
+               if (!v->ids[m]) continue;
+               if (ch->source[0] && !strcmp(v->ids[m], ch->source) &&
+                   ch->source_pin < v->nodes[m].port_count)
+                  source_ok = TRUE;
+               if (ch->destination[0] && !strcmp(v->ids[m], ch->destination) &&
+                   ch->destination_pin < v->nodes[m].port_count)
+                  destination_ok = TRUE;
+            }
+            if (!source_ok || !destination_ok) incomplete++;
+         }
+         if (incomplete) {
+            /* failed activates the standard red error border/shadow used
+             * by executable graph nodes. This is an editor diagnostic,
+             * never a mutation of live wiring or server edit leases. */
+            v->nodes[n].failed = TRUE;
+            v->nodes[n].runtime_led = 3;
+            gchar *detail = g_strdup_printf(
+               "%u incomplete trunk circuit%s: connect both endpoints "
+               "on the paired pages. No PCM will cross an unbound circuit. %s",
+               incomplete, incomplete == 1 ? "" : "s", v->details[n]);
+            g_free(v->details[n]);
+            v->details[n] = detail;
+         }
          v->nodes[n].selected = n < AUDIO_SELECTION_CAPACITY ? audio_selected_nodes[n] : FALSE;
          v->nodes[n].hidden = t->page[end] != audio_active_page;
       }
