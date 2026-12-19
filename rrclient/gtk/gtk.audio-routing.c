@@ -16374,7 +16374,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    }
    if (kind == 'G' || kind == 'S' || kind == 'L' || kind == 'N' || kind == 'C' || kind == 'F') {
       gtk_grid_attach(GTK_GRID(grid),
-                      gtk_label_new(kind == 'F'   ? "Beep reduction (0–120; 120 = hard cut):"
+                      gtk_label_new(kind == 'F'   ? "Beep reduction (0–120; 120 = full notch):"
                                      : kind == 'L'   ? "Peak ceiling (dBFS):"
                                     : kind == 'N' ? "Noise level (dBFS):"
                                     : kind == 'S' ? "Speech confidence to open (0..1):"
