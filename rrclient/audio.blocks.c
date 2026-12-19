@@ -1193,7 +1193,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       g_mutex_unlock(&u->input_src_lock);
       g_mutex_clear(&u->input_src_lock);
       rr_logic_signal(id, false, false);
-      if (u->info.kind == RR_UTILITY_AF_VIEW) rr_af_spectrum_forget(id);
+      if (u->info.kind == RR_UTILITY_AF_VIEW) {
+         char right_id[80];
+         g_snprintf(right_id, sizeof(right_id), "%s:right", id);
+         rr_af_spectrum_forget(id);
+         rr_af_spectrum_forget(right_id);
+      }
       if (!rr_audio_utility_radio_view(u->info.kind)) audio_local_rx_stop(id);
       if (u->info.kind == 'D' || u->info.kind == 'T' || u->info.kind == 'E') {
          char second[64];
