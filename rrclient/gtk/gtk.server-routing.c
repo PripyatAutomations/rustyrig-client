@@ -3550,14 +3550,22 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                             "and speaker PCM are owned by independent sound-card blocks.",
                                             rig->backend_connection, rig->backend_type, rig->alias,
                                             rig->backend_enabled ? "control only" : "DISABLED (enabled=false)");
-         } else if (slot == SB_NET_RX) {
-            v->details[n] = g_strdup("Outbound RX PCM: fwdsp encodes server RX audio for subscribed "
-                                     "listeners. This endpoint does not connect to TX.");
-         } else if (slot == SB_NET_TX) {
-            v->details[n] = g_strdup_printf("Inbound TX PCM: decoded audio from an authorized remote "
-                                            "talker enters the separate TX mixer. PTT is enforced "
-                                            "by the server. Talkback fan-out %s",
-                                            state.talkback_to_codec ? "ON" : "OFF");
+         } else if (slot == SB_NET_RX || slot == SB_NET_TX) {
+            const gboolean sending = slot == SB_NET_RX;
+            const unsigned pcm_rate = sending ? rig->transport_rx_rate : rig->transport_tx_rate;
+            const unsigned lanes = sending ? rig->transport_rx_channels : rig->transport_tx_channels;
+            const char *codec = sending ? rig->transport_rx_codec : rig->transport_tx_codec;
+            v->details[n] = pcm_rate && (lanes == 1 || lanes == 2) ?
+               g_strdup_printf("%s: codec %s, %u Hz, %u mono lane%s (L%s). "
+                               "PTT and codec authorization remain server-owned.",
+                               sending ? "Network RX encoder" : "Authorized TX decoder",
+                               *codec ? codec : "unknown", pcm_rate, lanes,
+                               lanes == 2 ? "s" : "", lanes == 2 ? "/R" : "") :
+               g_strdup_printf("%s: PCM profile %s. No unique negotiated "
+                               "rate/channel shape reported; L-only 16 kHz "
+                               "placeholder until a media channel is selected.",
+                               sending ? "Network RX encoder" : "Authorized TX decoder",
+                               *codec ? codec : "pending");
          } else if (slot == SB_SERIAL) {
             v->details[n] = g_strdup("16 kHz PCM IN/OUT · output may feed network mixer; no PTT");
          } else {
@@ -3633,14 +3641,27 @@ static void server_audio_view_build(server_audio_view_t *v) {
          } else if (slot == SB_NET_RX || slot == SB_NET_TX) {
             char endpoint[128];
             const gboolean output = slot == SB_NET_TX;
+            const unsigned actual_rate = output ? rig->transport_tx_rate : rig->transport_rx_rate;
+            const unsigned actual_channels = output ? rig->transport_tx_channels : rig->transport_rx_channels;
+            const unsigned rate = (actual_rate == 16000 || actual_rate == 48000) ?
+                                  actual_rate : 16000;
+            const unsigned channels = (actual_channels == 1 || actual_channels == 2) ?
+                                      actual_channels : 1;
             rr_audio_route_port_descriptor_t port;
-            if (rr_audio_route_transport_id(rig->id, endpoint, sizeof(endpoint)) && rr_audio_route_transport_port_at(endpoint, output, &port)) {
-               pins[0] = (rr_gtk_graph_port_t){.name = output ? "TALKER OUT" : "RX TO NET",
+            if (rr_audio_route_transport_id(rig->id, endpoint, sizeof(endpoint)) &&
+                rr_audio_route_transport_port_format_at(endpoint, output, rate, channels, 0, &port)) {
+               pins[0] = (rr_gtk_graph_port_t){.name = port.pin_id,
                                                .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
                                                .output = output,
                                                .x = output ? RR_GTK_GRAPH_NODE_W : 0.,
-                                               .y = 98.};
+                                               .y = channels == 2 ? 80. : 98.};
                node->port_count = 1;
+               if (output && channels == 2 &&
+                   rr_audio_route_transport_port_format_at(endpoint, true, rate, channels, 1, &port)) {
+                  pins[node->port_count++] = (rr_gtk_graph_port_t){
+                     .name = port.pin_id, .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+                     .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 116.};
+               }
             }
          } else if (slot == SB_SERIAL) {
             /* Same PCM descriptor as any other audio processor. */
@@ -3669,6 +3690,20 @@ static void server_audio_view_build(server_audio_view_t *v) {
                .name = "MONITOR",
                .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
                .x = RR_GTK_GRAPH_NODE_W, .y = slot == SB_NET_RX ? 98. : 144.};
+         }
+         /* Keep MONITOR at index 1 for existing tone-detector links.
+          * Add R as a separate mono input, not an interleaved connector. */
+         if (slot == SB_NET_RX && rig->transport_rx_channels == 2 &&
+             (rig->transport_rx_rate == 16000 || rig->transport_rx_rate == 48000)) {
+            char endpoint[128];
+            rr_audio_route_port_descriptor_t port;
+            if (rr_audio_route_transport_id(rig->id, endpoint, sizeof(endpoint)) &&
+                rr_audio_route_transport_port_format_at(
+                   endpoint, false, rig->transport_rx_rate, 2, 1, &port)) {
+               pins[node->port_count++] = (rr_gtk_graph_port_t){
+                  .name = port.pin_id, .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+                  .output = FALSE, .x = 0., .y = 116.};
+            }
          }
       }
       for (guint link = 0; link < G_N_ELEMENTS(topology); link++) {
