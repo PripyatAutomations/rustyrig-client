@@ -29,7 +29,7 @@ static struct {
    char requested_channel;
    rr_audio_graph_snapshot_t *graph;
    guint record_timer;
-   GtkWidget *write_buttons[3]; /* rename, new folder, delete */
+   GtkWidget *write_buttons[4]; /* rename, new folder, delete, batch move */
    GtkTreeStore *store;
    char *directory, *root;
    gboolean closing, readonly;
@@ -1267,6 +1267,12 @@ static void open_browser(const char *event, const char *payload, rrconn_t *conne
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(ui.store), COL_NAME, GTK_SORT_ASCENDING);
    ui.tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(ui.store));
    rr_gtk_tree_style(ui.tree);
+   gtk_tree_selection_set_mode(
+      gtk_tree_view_get_selection(GTK_TREE_VIEW(ui.tree)),
+      GTK_SELECTION_MULTIPLE);
+   gtk_widget_set_tooltip_text(ui.tree,
+      "Ctrl-click to select individual recordings; Shift-click for a range. "
+      "Use Move Selected or Delete for batch operations.");
    const char *columns[] = {"Name", "Size", "Modified"};
 
    for (unsigned i = 0; i < 3; i++) {
@@ -1294,8 +1300,8 @@ static void open_browser(const char *event, const char *payload, rrconn_t *conne
    gtk_box_pack_start(GTK_BOX(body), scroll, TRUE, TRUE, 0);
    GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
    gtk_box_pack_start(GTK_BOX(body), buttons, FALSE, FALSE, 0);
-   const char *names[] = {"Home", "Test WAVs", "Up", "Refresh", "Play", "Stop Playback", "Rename / Move", "Download", "New Folder", "Delete"};
-   const char *ops[] = {"home", "testdata", "up", "refresh", "play", "stop", "rename", "download", "mkdir", "delete"};
+   const char *names[] = {"Home", "Test WAVs", "Up", "Refresh", "Play", "Stop Playback", "Rename / Move", "Move Selected", "Download", "New Folder", "Delete"};
+   const char *ops[] = {"home", "testdata", "up", "refresh", "play", "stop", "rename", "move", "download", "mkdir", "delete"};
 
    for (unsigned i = 0; i < G_N_ELEMENTS(names); i++) {
       GtkWidget *btn = gtk_button_new_with_label(names[i]);
@@ -1307,6 +1313,8 @@ static void open_browser(const char *event, const char *payload, rrconn_t *conne
          ui.write_buttons[1] = btn;
       } else if (!strcmp(ops[i], "delete")) {
          ui.write_buttons[2] = btn;
+      } else if (!strcmp(ops[i], "move")) {
+         ui.write_buttons[3] = btn;
       }
    }
 
