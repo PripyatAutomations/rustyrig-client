@@ -8447,21 +8447,34 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * its route is connected or not, so a detached patch can be rebuilt
     * from either end. The mono output is consumed by mic.lq (the TX
     * bus's 16 kHz source), never directly wired across rate domains. */
+   const unsigned mic_width = audio_primary_mic_width();
    if (native_mic_configured) {
-      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
-         0x6d01u, RR_SIGNAL_PCM, FALSE, audio_hq_capture_rate(), FALSE, "MONO IN");
-      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
-         0x6d02u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
-      /* mic.lq is the 16k SRC consumer only for native capture.
-       * A custom 16k pipeline is an independent SOURCE, not a fake
-       * 48k converter INPUT it cannot actually consume. */
-      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
-         0x6d03u, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
+      /* Each physical channel has its own stable input and output socket.
+       * Do not collapse the two jacks into one anonymous stereo port. */
+      for (unsigned ch = 0; ch < mic_width; ch++) {
+         const guint32 base = ch ? 0x6d10u : 0x6d00u;
+         const char *input = mic_width == 1 ? "MONO IN" : ch ? "R IN" : "L IN";
+         const char *output = mic_width == 1 ? "MONO OUT" : ch ? "R OUT" : "L OUT";
+         rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
+            base + 1u, RR_SIGNAL_PCM, FALSE, audio_hq_capture_rate(), FALSE, input);
+         rr_audio_graph_port_register_named(graph, "local.dsp0.mic.resample.lq",
+            base + 2u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, output);
+         rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
+            base + 3u, RR_SIGNAL_PCM, FALSE, 16000, FALSE, input);
+      }
    }
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
-      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "AUDIO");
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE,
+      mic_width == 2 ? "L OUT" : "MONO OUT");
    rr_audio_graph_port_register_named(graph, "local.dsp0.mic.hq",
-      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE, "MONO OUT");
+      RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_SIGNAL_PCM, TRUE, 0, TRUE,
+      mic_width == 2 ? "L OUT" : "MONO OUT");
+   if (mic_width == 2) {
+      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.lq",
+         0x6d24u, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "R OUT");
+      rr_audio_graph_port_register_named(graph, "local.dsp0.mic.hq",
+         0x6d25u, RR_SIGNAL_PCM, TRUE, audio_hq_capture_rate(), TRUE, "R OUT");
+   }
    const char *chat_input = g_atomic_pointer_get(&chat_capture_source);
    if (chat_input) {
       /* A typed PCM output must exist even if it isn't a primary mic. */
