@@ -21,6 +21,7 @@
 #include "gtk.floating-panel.h"
 #include "gtk.file-editor.h"
 #include "gtk.scripts.h"
+#include "gtk.catalog.h"
 #ifdef RR_HAVE_RUSTYSCRIPT
 #include <rrscript/host.h>
 #include <librustyrig/script.host.h>
@@ -38,6 +39,8 @@ static GtkListStore *debug_store;
 static GtkWidget *debug_table;
 static GtkWidget *debug_input;
 static GtkWidget *debug_uptime_label;
+static GtkWidget *debug_explorer_button;
+static char *debug_resource_profile,*debug_resource_id;
 static guint debug_uptime_timer;
 static rr_event_token_t debug_diagnostics_token, debug_open_token, macro_reply_token;
 enum { DBG_TIME, DBG_LEVEL, DBG_SOURCE, DBG_LOCATION, DBG_HANDLER, DBG_MESSAGE, DBG_PATH, DBG_SEVERITY, DBG_COUNT, DBG_COLUMNS };
@@ -838,6 +841,13 @@ static gboolean debug_uptime_update(gpointer unused) {
 #endif
    return G_SOURCE_CONTINUE;
 }
+static void debug_inspect_in_explorer(GtkButton *button,gpointer unused) {
+   (void)button;(void)unused;
+   if(debug_resource_id && *debug_resource_id)
+      (void)gtk_resources_focus_block(
+         g_strcmp0(debug_resource_profile,"This Client")?debug_resource_profile:"",
+         debug_resource_id);
+}
 static void debug_close(gpointer unused) {
    (void)unused;
    if (!debug_panel) {
@@ -852,6 +862,9 @@ static void debug_close(gpointer unused) {
    debug_panel = NULL;
    debug_table = NULL;
    debug_input = NULL;
+   debug_explorer_button = NULL;
+   g_clear_pointer(&debug_resource_profile,g_free);
+   g_clear_pointer(&debug_resource_id,g_free);
    rr_floating_panel_destroy(panel);
 }
 void gtk_scripts_debug_open(void) {
@@ -882,6 +895,13 @@ void gtk_scripts_debug_open(void) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(filter), "Errors Only");
    gtk_combo_box_set_active(GTK_COMBO_BOX(filter), 0);
    gtk_box_pack_start(GTK_BOX(toolbar), filter, FALSE, FALSE, 2);
+   debug_explorer_button=gtk_button_new_with_label("Inspect in Explorer");
+   gtk_widget_set_tooltip_text(debug_explorer_button,
+      "Return to the cached Explorer block that opened this Script Console");
+   gtk_widget_set_sensitive(debug_explorer_button,debug_resource_id!=NULL);
+   g_signal_connect(debug_explorer_button,"clicked",
+      G_CALLBACK(debug_inspect_in_explorer),NULL);
+   gtk_box_pack_start(GTK_BOX(toolbar),debug_explorer_button,FALSE,FALSE,2);
    debug_uptime_label = gtk_label_new("");
    gtk_label_set_xalign(GTK_LABEL(debug_uptime_label), 0.);
    gtk_widget_set_tooltip_text(debug_uptime_label,
@@ -959,6 +979,12 @@ void gtk_scripts_debug_open(void) {
 void gtk_scripts_debug_open_context(const char *owner,const char *resource_id) {
    gtk_scripts_debug_open();
    if(!GTK_IS_TEXT_VIEW(debug_input) || !resource_id || !*resource_id) return;
+   g_free(debug_resource_profile);
+   g_free(debug_resource_id);
+   debug_resource_profile=g_strdup(owner&&*owner?owner:"This Client");
+   debug_resource_id=g_strdup(resource_id);
+   if(GTK_IS_WIDGET(debug_explorer_button))
+      gtk_widget_set_sensitive(debug_explorer_button,TRUE);
    gchar *escaped_id=g_strescape(resource_id,NULL);
    gchar *escaped_owner=g_strescape(owner&&*owner?owner:"This Client",NULL);
    gchar *hint=g_strdup_printf("// Explorer resource (%s): %s\n",
