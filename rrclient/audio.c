@@ -941,11 +941,13 @@ static GSource *tx_drain_source;
 static volatile gint tx_pcm_queued;
 /* 16k TX mixer -> encoder transport is a separately saved PCM cable. */
 #define TX_MIX_FRAME_COUNT 320
+#define TX_HQ_FRAME_COUNT 960
 #define TX_MIX_QUEUE_LIMIT 8
 typedef struct {
    /* Preserve independent lanes until the selected codec boundary.
     * The existing 16 kHz codec is mono; never average here. */
-   int16_t interleaved[TX_MIX_FRAME_COUNT * 2];
+   int16_t interleaved[TX_HQ_FRAME_COUNT * 2];
+   unsigned frames;
    unsigned channel_mask;
    gint transport_generation;
 } tx_mix_packet_t;
@@ -1158,8 +1160,9 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, v
       return;
    tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
    packet->transport_generation = generation;
+   packet->frames = (unsigned)frames;
    packet->channel_mask = mask & (unsigned)g_atomic_int_get(&tx_transport_channel_mask);
-   memcpy(packet->interleaved, stereo, sizeof(packet->interleaved));
+   memcpy(packet->interleaved, stereo, frames * 2 * sizeof(int16_t));
 
    if (generation != g_atomic_int_get(&tx_transport_generation) ||
        g_atomic_int_get(&tx_transport_mode) != 1) {
@@ -1203,6 +1206,25 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask
        g_atomic_int_get(&tx_transport_mode) != 2 ||
        g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) return;
    const gint generation = g_atomic_int_get(&tx_transport_generation);
+   /* Native-clock Opus must never pass through the old 16k SRC.
+    * At a 44.1k physical clock, users need an explicit 44.1->48k
+    * converter in the graph before this fixed-rate codec endpoint. */
+   if (rr_audio_codec_is_hq(tx_codec)) {
+      if (tx_hq_rate != 48000 || frames != TX_HQ_FRAME_COUNT) return;
+      tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
+      packet->transport_generation = generation;
+      packet->frames = (unsigned)frames;
+      packet->channel_mask = mask & (unsigned)g_atomic_int_get(&tx_transport_channel_mask);
+      memcpy(packet->interleaved, stereo, frames * 2 * sizeof(int16_t));
+      if (generation != g_atomic_int_get(&tx_transport_generation) ||
+          g_atomic_int_get(&tx_transport_mode) != 2) {
+         g_free(packet);
+         return;
+      }
+      g_atomic_int_inc(&tx_pcm_queued);
+      g_async_queue_push(tx_pcm_queue, packet);
+      return;
+   }
    if (tx_hq_pending_generation != generation) {
       tx_hq_pending_generation = generation;
       tx_hq_pending_count = 0;
@@ -1227,9 +1249,10 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask
           g_atomic_int_get(&tx_transport_mode) != 2) return;
       tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
       packet->transport_generation = generation;
+      packet->frames = TX_MIX_FRAME_COUNT;
       packet->channel_mask = tx_hq_pending_mask;
       tx_hq_pending_mask = 0;
-      memcpy(packet->interleaved, tx_hq_pending, sizeof(packet->interleaved));
+      memcpy(packet->interleaved, tx_hq_pending, sizeof(tx_hq_pending));
       g_atomic_int_inc(&tx_pcm_queued);
       g_async_queue_push(tx_pcm_queue, packet);
    }
