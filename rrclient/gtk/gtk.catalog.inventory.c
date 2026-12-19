@@ -30,8 +30,9 @@ static void resource_plugin_field(GtkTreeIter *parent, const char *profile,
    GtkTreeIter field;
    gtk_tree_store_append(browser->store,&field,parent);
    gtk_tree_store_set(browser->store,&field,NAME,label,
-      KIND,"catalog-plugin-detail",STATE,value,DETAILS,value,
-      PROFILE,profile?profile:"",-1);
+      KIND,"catalog-plugin-detail",
+      STATE,!strcmp(label,"Original catalog record")?"Cached JSON":value,
+      DETAILS,value,PROFILE,profile?profile:"",-1);
 }
 
 /* Display descriptor fields only when explicitly advertised. Unknown
@@ -213,15 +214,15 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          const char *state=dict_get(entry,"inventory.state","");
          GtkTreeIter plugin;
          gtk_tree_store_append(browser->store,&plugin,parent);
-         gchar *summary=g_strdup_printf("type=%s%s%s%s%s%s%s\nCatalog record: %s",
+         gchar *summary=g_strdup_printf("type=%s%s%s%s%s%s%s",
             kind,*plugin_id?" · plugin=":"",plugin_id,
             *version?" · version=":"",version,
-            *description?" · ":"",description,raw);
+            *description?" · ":"",description);
          gtk_tree_store_set(browser->store,&plugin,
             NAME,*name?name:(*plugin_id?plugin_id:kind),
             KIND,"catalog-plugin",PROFILE,branch->profile,
             STATE,*state?state:"Advertised",DETAILS,summary,
-            BINDING,*plugin_id?plugin_id:name,CLIENT_SNAPSHOT,raw,-1);
+            BINDING,*plugin_id?plugin_id:name,-1);
          g_free(summary);
          resource_plugin_field(&plugin,branch->profile,"Factory / plugin ID",plugin_id);
          resource_plugin_field(&plugin,branch->profile,"Version",version);
