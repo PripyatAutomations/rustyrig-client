@@ -352,14 +352,11 @@ static void do_connect_from_tree(GtkTreeView *view) {
       g_free(entry);
    }
 
-   picker_close(NULL);
-   // Give the main window focus before scheduling the chat input grab.
-   focus_main_window();
-
-   // Return focus to the chat input. This must be deferred: focus-set
-   // during destruction gets overridden when GTK finishes processing
-   // the window removal, so we grab it on the next idle cycle instead.
-   g_idle_add((GSourceFunc)focus_chat_entry_idle, NULL);
+   /* Connecting, disconnecting and cancelling are ordinary row actions,
+    * not acceptance of a modal chooser. Keep the picker visible so the
+    * operator can toggle several hosts and see the new state immediately. */
+   if (GTK_IS_WIDGET(picker_tree))
+      picker_refresh(picker_tree);
 }
 
 static gboolean focus_chat_entry_idle(gpointer user_data) {
