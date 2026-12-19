@@ -414,7 +414,7 @@ static gboolean resource_self_matches(GtkTreeModel *model, GtkTreeIter *iter) {
       kind ? kind : "");
    gchar *haystack = g_utf8_casefold(combined, -1);
    g_free(combined);
-   gchar *needle = g_utf8_casefold(query, -1);
+   const char *needle=browser->search_folded?browser->search_folded:"";
    gboolean match = strstr(haystack, needle) != NULL;
    g_free(name);
    g_free(details);
@@ -426,21 +426,36 @@ static gboolean resource_self_matches(GtkTreeModel *model, GtkTreeIter *iter) {
    g_free(room);
    g_free(state);
    g_free(haystack);
-   g_free(needle);
 
    return match;
 }
 
-void resource_search_changed(GtkEditable *entry, gpointer unused) {
-   (void)entry;
+/* Cache is valid until any source tree mutation or change in search/type
+ * settings. GTK calls visible_func repeatedly on the same subtrees. */
+void resource_filter_invalidate(GtkTreeModel *model, gpointer unused) {
+   (void)model; (void)unused;
+   if(browser && browser->filter_cache)
+      g_hash_table_remove_all(browser->filter_cache);
+}
+static gboolean resource_search_apply(gpointer unused) {
    (void)unused;
-
-   if (!browser || !browser->filter) {
-      return;
-   }
+   if(!browser) return G_SOURCE_REMOVE;
+   browser->search_timer=0;
+   resource_filter_invalidate(NULL,NULL);
    gtk_tree_model_filter_refilter(browser->filter);
-   /* Search must not permanently open every settings branch. */
    resource_zebra_invalidate();
+   return G_SOURCE_REMOVE;
+}
+void resource_search_changed(GtkEditable *entry, gpointer unused) {
+   (void)entry;(void)unused;
+   if(!browser || !browser->filter) return;
+   g_free(browser->search_folded);
+   browser->search_folded=g_utf8_casefold(
+      gtk_entry_get_text(GTK_ENTRY(browser->search)),-1);
+   resource_filter_invalidate(NULL,NULL);
+   if(browser->search_timer) g_source_remove(browser->search_timer);
+   /* Coalesce keystrokes. This must remain UI-only, no remote request. */
+   browser->search_timer=g_timeout_add(180,resource_search_apply,NULL);
 }
 
 static gboolean resource_hidden_source_performance(GtkTreeModel *model, GtkTreeIter *iter) {
@@ -558,7 +573,20 @@ static gboolean resource_advanced_category(const char *category) {
 }
 
 static gboolean resource_type_match(GtkTreeModel *model, GtkTreeIter *iter) {
+   GtkTreePath *path=gtk_tree_model_get_path(model,iter);
+   gchar *key=path?gtk_tree_path_to_string(path):NULL;
+   if(path) gtk_tree_path_free(path);
+   if(key && browser->filter_cache) {
+      gpointer cached=g_hash_table_lookup(browser->filter_cache,key);
+      if(cached) {
+         g_free(key);
+         return GPOINTER_TO_INT(cached)==2;
+      }
+   }
+   gboolean result=FALSE;
    if (resource_hidden_source_performance(model, iter)) {
+      goto done;
+   }
       return FALSE;
    }
    char *kind = NULL;
@@ -571,20 +599,24 @@ static gboolean resource_type_match(GtkTreeModel *model, GtkTreeIter *iter) {
     * hidden audio graph must not accidentally reveal the graph. */
    gboolean blocked = category && resource_advanced_category(category) && !enabled;
    g_free(kind);
-   if (blocked) {
-      return FALSE;
-   }
+   if (blocked) goto done;
    if ((structural || enabled) && resource_self_matches(model, iter)) {
-      return TRUE;
+      result=TRUE;
+      goto done;
    }
    GtkTreeIter child;
    for (gboolean more = gtk_tree_model_iter_children(model, &child, iter); more;
         more = gtk_tree_model_iter_next(model, &child)) {
       if (resource_type_match(model, &child)) {
-         return TRUE;
+         result=TRUE;
+         break;
       }
    }
-   return FALSE;
+done:
+   if(key && browser->filter_cache)
+      g_hash_table_replace(browser->filter_cache,key,GINT_TO_POINTER(result?2:1));
+   else g_free(key);
+   return result;
 }
 
 gboolean resource_type_visible(GtkTreeModel *model, GtkTreeIter *iter, gpointer unused) {
