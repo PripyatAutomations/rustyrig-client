@@ -13991,6 +13991,12 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
           * Only signed relayed responses use a mesh owner as a tab key. */
          const char *reply_owner=relayed ?
             dict_get(row,"mesh.reply.owner","") : "";
+         if (relayed && !*reply_owner) {
+            Log(LOG_WARN,"gtk.srvrouting",
+                "Rejected relayed graph lease reply without signed owner: transport=%s",
+                profile);
+            return TRUE;
+         }
          if (remote_host_tabs) {
             for (guint i=0;i<remote_host_tabs->len;i++) {
                remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
