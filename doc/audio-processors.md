@@ -5,14 +5,20 @@
 The native mono **Auto-notch / CW Filter** is available from **Routing →
 Add → Audio → Processors** (or via the TUI routing editor). It consumes
 16 kHz mono PCM and exposes an audio **IN**, audio **OUT**, and numeric
-**REDUCTION_DB** input (0–60 dB) and boolean **NOTCH ACTIVE** output.
+**REDUCTION_DB** input (0–120 dB) and boolean **NOTCH ACTIVE** output.
 The stored **Tone suppression** property defaults to 30 dB and is used
 until a numeric control source is connected. The NOTCH ACTIVE output is
 1 only while the DSP is actively suppressing a tracked carrier; it returns
 to 0 when filtering disengages or the input stream stops. The faceplate
 shows a red LED when active plus the detected center frequency and nominal
 -3 dB notch width (approximately center/Q with Q=45).
-Set 0 dB for exact bypass. Output starts unwired/muted like other utility
+Set 0 dB for exact bypass. At the special maximum **120**, Beep Buster
+hard-mutes output samples to digital zero whenever an enabled CW/carrier
+detector holds a qualifying tone. This is a **full PCM cut while the tone is
+held**, not perfect source separation: overlapping speech and other audio
+are muted too. Detection still needs time to recognize a new tone, and the
+hold setting determines when audio resumes. Settings 1–119 continue using
+the selective IIR notch instead of hard-muting the stream. Output starts unwired/muted like other utility
 processors: connect both audio pins and route its output explicitly.
 
 The filter analyzes 20 ms PCM windows across approximately 350–1700 Hz.
@@ -30,7 +36,7 @@ contains independent settings for keyed CW and continuous nuisance carriers:
 | Carrier decay / hold | 45000 ms | 1000–120000 ms |
 | Maximum CW notches | 2 | 0–4 |
 | Maximum carrier notches | 2 | 0–4 |
-| Tone suppression | 30 dB | 0–60 dB |
+| Tone suppression | 30 dB | 0–120 dB |
 
 **CW** requires repeated same-frequency keyed bursts separated by an off
 interval; its detection window is the minimum duration of the confirming
