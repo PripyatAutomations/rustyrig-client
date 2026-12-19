@@ -7002,7 +7002,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       gboolean source = n->type == RR_AG_SOURCE;
       /* Canonical IDs are already present in the graph. Display no alternate
        * identity: user labels remain a separate optional annotation. */
-      const char *route = n->route == 'L' ? "L" : n->route == 'R' ? "R" : n->route == 'M' ? "Muted" : "Stereo";
+      /* Routing a mono PCM source to both mixer lanes duplicates that mono
+       * lane; it does not turn the network codec into stereo. */
+      const char *route = n->route == 'L' ? "L" :
+                          n->route == 'R' ? "R" :
+                          n->route == 'M' ? "Muted" :
+                          n->channels == 1 ? "Mono -> L/R" : "Stereo";
       char input[20], output[20];
       routing_rate_label(n->rate_hz, input, sizeof(input));
       routing_rate_label(n->downstream_rate_hz, output, sizeof(output));
