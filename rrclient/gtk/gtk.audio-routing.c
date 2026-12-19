@@ -20858,7 +20858,6 @@ void gtk_audio_graph_present(void) {
       GtkWidget *remote_editor=gtk_server_routing_page();
       g_object_set_data(G_OBJECT(graph_page),"rr-remote-editor",remote_editor);
       gtk_box_pack_start(GTK_BOX(remote_staging),remote_editor,TRUE,TRUE,0);
-      gtk_server_routing_bind_host_tabs(GTK_NOTEBOOK(audio_tabs),NULL);
       GtkWidget *remote_open=gtk_button_new_with_label("Remote…");
       gtk_widget_set_tooltip_text(remote_open,
          "Open or select an authenticated host routing tab");
@@ -20866,6 +20865,9 @@ void gtk_audio_graph_present(void) {
          G_CALLBACK(routing_open_remote_clicked),NULL);
       gtk_notebook_set_action_widget(GTK_NOTEBOOK(audio_tabs),
                                      remote_open,GTK_PACK_END);
+      /* The chooser is a popover anchored to the action button, not a
+       * separate Remote launcher tab (which no longer exists). */
+      gtk_server_routing_bind_host_tabs(GTK_NOTEBOOK(audio_tabs),remote_open);
       gtk_widget_show(remote_open);
       patchbay_server_tabs_update();
       GtkWidget *profiles_button=rr_icon_button("folder-open");
