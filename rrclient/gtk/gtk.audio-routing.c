@@ -7017,7 +7017,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_strlcpy(format_details[i], "PCM format unknown", sizeof(format_details[i]));
       }
 
-      if (source && !n->read_only && !g_str_has_prefix(n->id, "control.") && !g_str_has_prefix(n->id, "osc.")) {
+      if (!strcmp(n->id, "local.dsp0.mic.hq"))
+         g_strlcpy(format_details[i], "Native mono microphone capture", sizeof(format_details[i]));
+      else if (!strcmp(n->id, "local.dsp0.mic.resample.lq"))
+         g_strlcpy(format_details[i], "Mono SRC: native rate -> 16 kHz", sizeof(format_details[i]));
+      else if (!strcmp(n->id, "local.dsp0.mic.lq"))
+         g_strlcpy(format_details[i], "16 kHz mono mic output (from SRC)", sizeof(format_details[i]));
+
+      if (source && !n->read_only && !g_str_has_prefix(n->id, "control.") && !g_str_has_prefix(n->id, "osc.") &&
+          strcmp(n->id, "local.dsp0.mic.hq")) {
          /* A mono RX stream is fanned out to two independently routable mixer ears. Show two destination pins, not a fake mono socket next to two unrelated
           * gain controls. */
          char *summary = g_strdup_printf("%s | %s%s", route, format_details[i], n->channels == 1 ? " -> L/R" : "");
@@ -7078,6 +7086,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : !strcmp(n->id, RR_AUDIO_MIC_CALL_CAPTURE) ? "Private-call TX · AUDIO IN"
                                            : !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE) ? "Local room PTT control"
                                            : g_str_has_prefix(n->id, "control.")       ? "Numeric control"
+                                           : !strcmp(n->id, "local.dsp0.mic.resample.lq") ? "Native -> 16 kHz mono resampler"
+                                           : !strcmp(n->id, "local.dsp0.mic.lq") ? "16 kHz mono microphone output"
                                            : n->type == RR_AG_PROCESSOR                ? "Audio processor"
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
