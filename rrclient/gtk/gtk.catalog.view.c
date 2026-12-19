@@ -447,6 +447,14 @@ static gboolean resource_search_apply(gpointer unused) {
    resource_zebra_invalidate();
    return G_SOURCE_REMOVE;
 }
+void resource_search_apply_now(void) {
+   if(!browser || !browser->filter) return;
+   if(browser->search_timer) {
+      g_source_remove(browser->search_timer);
+      browser->search_timer=0;
+   }
+   resource_search_apply(NULL);
+}
 void resource_search_changed(GtkEditable *entry, gpointer unused) {
    (void)entry;(void)unused;
    if(!browser || !browser->filter) return;
