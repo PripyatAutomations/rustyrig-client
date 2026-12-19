@@ -11213,9 +11213,14 @@ static gboolean remote_host_background_snapshot(dict *row,const char *profile) {
          gtk_label_set_text(GTK_LABEL(host->revision_label),label);
          g_free(label);
       }
-      if (GTK_IS_LABEL(host->status_label))
-         gtk_label_set_text(GTK_LABEL(host->status_label),
-                            "Background graph updated; select tab to verify edit lease.");
+      if (GTK_IS_LABEL(host->status_label)) {
+         gchar *notice=state->focus_block_id?
+            g_strdup_printf("Resources fetched for %s. Select this Remote tab to finish navigation.",
+               state->focus_block_id):
+            g_strdup("Background graph updated; select tab to verify edit lease.");
+         gtk_label_set_text(GTK_LABEL(host->status_label),notice);
+         g_free(notice);
+      }
       return TRUE;
    }
    return FALSE;
@@ -12217,6 +12222,7 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
             g_source_remove(host->editor_state->fetch_timer);
          if (host->editor_state->pending_timer)
             g_source_remove(host->editor_state->pending_timer);
+         g_clear_pointer(&host->editor_state->focus_block_id,g_free);
          g_clear_pointer(&host->editor_state->pending_snapshot,g_free);
          g_clear_pointer(&host->editor_state->pending_draft_snapshot,g_free);
          g_clear_pointer(&host->editor_state->place_backup,g_free);
@@ -13866,8 +13872,10 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
           (!g_strcmp0(action, "backend-failed") || !g_strcmp0(action, "rejected"))) {
          const gboolean backend = !g_strcmp0(action, "backend-failed");
          const gboolean loading_failed = !backend && !audio_loaded && audio_fetch_timer;
-         if (loading_failed)
+         if (loading_failed) {
             audio_fetch_stop();
+            g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
+         }
          const gboolean deleting = !g_strcmp0(audio_pending_kind, "delete");
          const char *reason = dict_get(row, "message", "Server rejected the request");
          /* Tie failures to the *submitted* serialized graph, which might
