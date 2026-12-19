@@ -1748,6 +1748,57 @@ static void resource_local_graph_project(void) {
                          PROFILE, "", -1);
       g_free(detail);
       resource_local_graph_properties(&block, node->id);
+      GtkTreeIter neighbors;
+      gboolean have_neighbors=FALSE;
+      for(guint l=0;l<links;l++) {
+         const rr_ag_view_link_t *wire=&g->links[l];
+         if(wire->src>=nodes || wire->dst>=nodes ||
+            (wire->src!=n && wire->dst!=n)) continue;
+         if(!have_neighbors) {
+            gtk_tree_store_append(browser->store,&neighbors,&block);
+            gtk_tree_store_set(browser->store,&neighbors,NAME,"Connected To",
+               KIND,"catalog",PROFILE,"",-1);
+            have_neighbors=TRUE;
+         }
+         gboolean outgoing=wire->src==n;
+         const char *peer=g->nodes[outgoing?wire->dst:wire->src].id;
+         GtkTreeIter edge;
+         gtk_tree_store_append(browser->store,&edge,&neighbors);
+         gchar *label=g_strdup_printf("%s %s",outgoing?"→":"←",peer);
+         gchar *message=g_strdup_printf(
+            "wire audio %s > %s · kind=%u · src channels=%u · dst channels=%u%s",
+            g->nodes[wire->src].id,g->nodes[wire->dst].id,
+            (unsigned)wire->kind,wire->src_channels,wire->dst_channels,
+            wire->inactive?" · inactive":"");
+         gtk_tree_store_set(browser->store,&edge,NAME,label,
+            KIND,"catalog-wire",STATE,wire->inactive?"Inactive":"Connected",
+            DETAILS,message,PROFILE,"",-1);
+         g_free(label);g_free(message);
+      }
+      for(guint w=0;w<wires;w++) {
+         const rr_ag_view_typed_wire_t *wire=&g->typed_wires[w];
+         if(wire->src>=nodes || wire->dst>=nodes ||
+            (wire->src!=n && wire->dst!=n)) continue;
+         if(!have_neighbors) {
+            gtk_tree_store_append(browser->store,&neighbors,&block);
+            gtk_tree_store_set(browser->store,&neighbors,NAME,"Connected To",
+               KIND,"catalog",PROFILE,"",-1);
+            have_neighbors=TRUE;
+         }
+         gboolean outgoing=wire->src==n;
+         const char *peer=g->nodes[outgoing?wire->dst:wire->src].id;
+         GtkTreeIter edge;
+         gtk_tree_store_append(browser->store,&edge,&neighbors);
+         gchar *label=g_strdup_printf("%s %s",outgoing?"→":"←",peer);
+         gchar *message=g_strdup_printf(
+            "wire typed %s/socket.%u > %s/socket.%u · signal=%u · wire ID=%" G_GUINT64_FORMAT,
+            g->nodes[wire->src].id,wire->source_socket,
+            g->nodes[wire->dst].id,wire->destination_socket,
+            wire->signal_type,wire->wire_id);
+         gtk_tree_store_set(browser->store,&edge,NAME,label,
+            KIND,"catalog-wire",STATE,"Connected",DETAILS,message,PROFILE,"",-1);
+         g_free(label);g_free(message);
+      }
       for (guint p = 0; p < ports; p++) {
          const rr_ag_view_port_t *pin = &g->typed_ports[p];
          if (pin->node != n) continue;
