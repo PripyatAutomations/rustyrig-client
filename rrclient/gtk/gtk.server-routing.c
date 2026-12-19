@@ -36,6 +36,8 @@
 #include "gtk.freqentry.h"
 #include "gtk.graph.h"
 #include "gtk.audio-routing.h"
+#include "gtk.catalog.h"
+#include "gtk.scripts.h"
 #include "gtk.wire-sag.h"
 #include "gtk.canvas-marks.h"
 #include <rrclient/database.h>
@@ -6095,9 +6097,42 @@ static void audio_page_move_action(GtkMenuItem *item, gpointer unused) {
    unsigned page = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rrui-page"));
    (void)audio_page_move_group(id, page);
 }
+typedef struct { gchar *profile,*id; } server_inspect_target_t;
+static void server_inspect_target_free(gpointer ptr) {
+   server_inspect_target_t *target=ptr;
+   if(!target) return;
+   g_free(target->profile);g_free(target->id);g_free(target);
+}
+static void server_inspect_in_explorer(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   server_inspect_target_t *target=g_object_get_data(G_OBJECT(item),"server-inspect-target");
+   if(target && target->id)
+      (void)gtk_resources_focus_block(target->profile,target->id);
+}
+static void server_inspect_in_script_console(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   server_inspect_target_t *target=g_object_get_data(G_OBJECT(item),"server-inspect-target");
+   if(target && target->id)
+      gtk_scripts_debug_open_context(target->profile,target->id);
+}
+static void server_inspect_menu_item(GtkWidget *menu,const char *label,
+                                     const char *id,GCallback callback) {
+   GtkWidget *entry=gtk_menu_item_new_with_label(label);
+   server_inspect_target_t *target=g_new0(server_inspect_target_t,1);
+   target->profile=g_strdup(selected());
+   target->id=g_strdup(id);
+   g_object_set_data_full(G_OBJECT(entry),"server-inspect-target",
+      target,server_inspect_target_free);
+   g_signal_connect(entry,"activate",callback,NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+}
 static void audio_page_menu_append(GtkWidget *menu, const char *id) {
    if (!menu || !id) return;
    rig_visual_menu(menu,id);
+   server_inspect_menu_item(menu,"Inspect in Explorer",id,
+      G_CALLBACK(server_inspect_in_explorer));
+   server_inspect_menu_item(menu,"Inspect in Script Console",id,
+      G_CALLBACK(server_inspect_in_script_console));
    if (!audio_document || audio_document->page_count < 2) return;
    const size_t count = audio_document->page_count;
    rrui_gtk_patch_page_item_t *pages =
