@@ -954,6 +954,26 @@ static volatile gint tx_transport_generation;
 /* 0: none, 1: 16k TX mixer, 2: native-rate TX mixer.
  * The encoder always consumes 16k after the selected path's final SRC. */
 static volatile gint tx_transport_mode;
+/* Operator-patched encoder pins: 1=L, 2=R, 3=L+R. */
+static volatile gint tx_transport_channel_mask;
+#define TX_TRANSPORT_CHANNELS_SETTING "audio.graph.tx.transport.channels"
+#define RRCLIENT_AUDIO_TX_TRANSPORT_CHANNEL_BIND "client.audio.tx.transport.channel.bind"
+typedef struct {
+   guint8 channel;
+   gboolean connected;
+   gboolean hq;
+} rr_tx_transport_channel_request_t;
+void audio_request_tx_transport_binding_channel_rate(bool connected, bool hq,
+                                                      unsigned channel) {
+   if (channel > 1) return;
+   const rr_tx_transport_channel_request_t req = {
+      .channel = (guint8)channel, .connected = connected, .hq = hq
+   };
+   event_emit_message(&(rr_event_message_t){
+      .name = RRCLIENT_AUDIO_TX_TRANSPORT_CHANNEL_BIND,
+      .payload = &req, .length = sizeof(req)
+   });
+}
 /* Updated by the core timer; mixer callbacks only read this atomic gate.
  * Audio is not queued or resampled while PTT is released. */
 static volatile gint tx_ptt_gate_open;
@@ -1043,6 +1063,31 @@ static void audio_tx_transport_select(unsigned mode) {
    Log(LOG_INFO, "audio.tx", "Exclusive TX transport selected: %s", name);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
+static void audio_tx_transport_channel_bind_core(const rr_event_message_t *event,
+                                                     void *user) {
+   (void)user;
+   if (!event || !event->payload ||
+       event->length != sizeof(rr_tx_transport_channel_request_t)) return;
+   const rr_tx_transport_channel_request_t *req = event->payload;
+   if (req->channel > 1) return;
+   const unsigned mode = req->hq ? 2u : 1u;
+   const unsigned old_mode = (unsigned)g_atomic_int_get(&tx_transport_mode);
+   const unsigned prior = old_mode == mode ?
+      (unsigned)g_atomic_int_get(&tx_transport_channel_mask) : 0u;
+   const unsigned bit = 1u << req->channel;
+   const unsigned next = req->connected ? prior | bit : prior & ~bit;
+   const unsigned selected = next ? mode : 0u;
+   if (selected == old_mode && next == prior) return;
+   char saved[4];
+   g_snprintf(saved, sizeof(saved), "%u", next);
+   if (!rrclient_database_setting_set(TX_TRANSPORT_CHANNELS_SETTING, saved))
+      return;
+   audio_tx_transport_select(selected);
+   if ((unsigned)g_atomic_int_get(&tx_transport_mode) != selected) return;
+   g_atomic_int_set(&tx_transport_channel_mask, (gint)next);
+   g_atomic_int_inc(&tx_transport_generation);
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
 static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
    if (!event || !event->payload || event->length != sizeof(bool)) return;
@@ -1076,7 +1121,13 @@ static void audio_tx_transport_bind_restore(void) {
    const gint selected = !strcmp(mode, "hq") ? 2 : !strcmp(mode, "lq") ? 1 : 0;
    g_atomic_int_set(&tx_transport_mode, selected);
    g_atomic_int_set(&tx_transport_connected, selected == 1);
-   Log(LOG_INFO, "audio.tx", "Restored exclusive TX transport: %s", mode);
+   char *channels = rrclient_database_setting_get(TX_TRANSPORT_CHANNELS_SETTING);
+   const unsigned restored_mask = channels && !strcmp(channels, "3") ? 3u :
+                                  channels && !strcmp(channels, "2") ? 2u : 1u;
+   g_atomic_int_set(&tx_transport_channel_mask, selected ? (gint)restored_mask : 0);
+   Log(LOG_INFO, "audio.tx", "Restored TX transport: %s, lanes=%u", mode,
+       (unsigned)g_atomic_int_get(&tx_transport_channel_mask));
+   g_free(channels);
    g_free(mode);
    char *mic = rrclient_database_setting_get("audio.graph.tx.hq.mic.connected");
    char *right = rrclient_database_setting_get("audio.graph.tx.hq.mic.connected.right");
@@ -1099,7 +1150,7 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, v
       return;
    tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
    packet->transport_generation = generation;
-   packet->channel_mask = mask;
+   packet->channel_mask = mask & (unsigned)g_atomic_int_get(&tx_transport_channel_mask);
    memcpy(packet->interleaved, stereo, sizeof(packet->interleaved));
 
    if (generation != g_atomic_int_get(&tx_transport_generation) ||
@@ -1160,7 +1211,7 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask
    for (size_t i = 0; i < produced; i++) {
       tx_hq_pending[2 * tx_hq_pending_count] = converted[2 * i];
       tx_hq_pending[2 * tx_hq_pending_count + 1] = converted[2 * i + 1];
-      tx_hq_pending_mask |= mask;
+      tx_hq_pending_mask |= mask & (unsigned)g_atomic_int_get(&tx_transport_channel_mask);
       if (++tx_hq_pending_count != TX_MIX_FRAME_COUNT) continue;
       tx_hq_pending_count = 0;
       if (g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT ||
@@ -10172,6 +10223,8 @@ bool audio_init(void) {
                                   audio_tx_transport_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_TX_HQ_TRANSPORT_BIND,
                                   audio_tx_hq_transport_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_TX_TRANSPORT_CHANNEL_BIND,
+                                  audio_tx_transport_channel_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_TX_HQ_MIC_BIND,
                                   audio_tx_hq_mic_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_DEVICE_RATE_BIND,
