@@ -65,6 +65,19 @@ static void resource_selection(GtkTreeSelection *selection, gpointer data);
 static gboolean resource_tick(gpointer data);
 static void resource_refresh(resource_branch *branch);
 static void resource_local_plugins_project(void);
+/* Same primary Find entry as other views; no network actions. */
+static gboolean resource_find_hotkey(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
+   (void)widget;(void)unused;
+   if(!browser || !GTK_IS_WIDGET(browser->search)) return FALSE;
+   if((event->state & GDK_CONTROL_MASK) && !(event->state & (GDK_MOD1_MASK|GDK_SUPER_MASK)) &&
+      (event->keyval==GDK_KEY_f || event->keyval==GDK_KEY_F)) {
+      gtk_widget_grab_focus(browser->search);
+      gtk_editable_select_region(GTK_EDITABLE(browser->search),0,-1);
+      return TRUE;
+   }
+   return FALSE;
+}
+
 /* Keep Explorer controls visually consistent with the other compact toolbars.
  * Apply CSS only to these buttons, never to the application-wide GTK theme. */
 static void resource_compact_button(GtkWidget *button) {
@@ -2353,13 +2366,15 @@ static void resource_create(void) {
    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(toolbar), 2);
    gtk_widget_set_halign(toolbar, GTK_ALIGN_FILL);
    gtk_box_pack_start(GTK_BOX(box), toolbar, FALSE, FALSE, 0);
-   gtk_container_add(GTK_CONTAINER(toolbar), gtk_label_new("Search:"));
+   g_signal_connect(browser->page,"key-press-event",G_CALLBACK(resource_find_hotkey),NULL);
+   gtk_container_add(GTK_CONTAINER(toolbar), gtk_label_new("Find:"));
    GtkWidget *search = gtk_search_entry_new();
    browser->search = search;
    g_signal_connect(search, "changed", G_CALLBACK(resource_search_changed), NULL);
    gtk_entry_set_width_chars(GTK_ENTRY(search), 20);
    gtk_entry_set_max_width_chars(GTK_ENTRY(search), 24);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find path, name, description");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find block, pin, plugin, page, ID…");
+   gtk_widget_set_tooltip_text(search,"Find in cached resources (Ctrl+F). No server requests.");
    gtk_container_add(GTK_CONTAINER(toolbar), search);
    const char *tools[] = {"Refresh all", "Expand all", "Collapse all"};
 
