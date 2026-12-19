@@ -653,6 +653,8 @@ typedef struct {
    gboolean rx_independent, audio_per_vfo;
    gboolean backend_tx_enabled;
    gboolean backend_enabled, room_key_set;
+   gboolean network_frames_valid;
+   guint64 network_rx_deliveries, network_tx_received;
 } rr_server_audio_rig_view_t;
 static GPtrArray *audio_rigs;
 /* Live status is never written to the v5 graph or undo history. The server
@@ -3556,6 +3558,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                        .shape = RR_GTK_GRAPH_SHAPE_RECT,
                                        .fwdsp = slot == SB_NET_RX || slot == SB_NET_TX,
                                        .network_transport = slot == SB_NET_RX || slot == SB_NET_TX,
+                                       .network_frames_sent_known = slot == SB_NET_RX && rig->network_frames_valid,
+                                       .network_frames_sent = slot == SB_NET_RX ? rig->network_rx_deliveries : 0,
+                                       .network_frames_received_known = slot == SB_NET_TX && rig->network_frames_valid,
+                                       .network_frames_received = slot == SB_NET_TX ? rig->network_tx_received : 0,
                                        /* Rig, generator and transport worker states need
                                         * their own authoritative readback. Never infer they
                                         * are running from physical sound-card readiness. */
@@ -10604,6 +10610,43 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
        g_strcmp0(profile, audio_subscribed_profile) ||
        g_strcmp0(profile, audio_profile) || g_strcmp0(selected(), audio_profile))
       return TRUE;
+   if (!g_strcmp0(action, "status-media")) {
+      /* One bounded status batch per visible-tab refresh. The server sends
+       * stable rig UUIDs, so no site alias or media-slot guess is involved. */
+      const char *frames = dict_get(row, "frames", "");
+      if (strlen(frames) > RR_AUDIO_ROUTE_MAX_RIGS * 100u) return TRUE;
+      gchar **entries = g_strsplit(frames, ";", -1);
+      gboolean changed = FALSE;
+      unsigned count = 0;
+      for (guint i = 0; entries[i] && *entries[i] &&
+                         count++ < RR_AUDIO_ROUTE_MAX_RIGS; i++) {
+         char *eq = strchr(entries[i], '=');
+         if (!eq || eq == entries[i] || eq - entries[i] >= 64) continue;
+         char *comma = strchr(eq + 1, ',');
+         if (!comma) continue;
+         *eq++ = 0;
+         *comma++ = 0;
+         char *rx_end = NULL, *tx_end = NULL;
+         guint64 rx = g_ascii_strtoull(eq, &rx_end, 10);
+         guint64 tx = g_ascii_strtoull(comma, &tx_end, 10);
+         if (rx_end == eq || *rx_end || tx_end == comma || *tx_end) continue;
+         for (guint n = 0; n < audio_rigs->len; n++) {
+            rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, n);
+            if (strcmp(rig->id, entries[i])) continue;
+            if (!rig->network_frames_valid || rig->network_rx_deliveries != rx ||
+                rig->network_tx_received != tx) {
+               rig->network_frames_valid = TRUE;
+               rig->network_rx_deliveries = rx;
+               rig->network_tx_received = tx;
+               changed = TRUE;
+            }
+            break;
+         }
+      }
+      g_strfreev(entries);
+      if (changed) gtk_widget_queue_draw(audio_canvas);
+      return TRUE;
+   }
    if (!g_strcmp0(action, "status-tone")) {
       const char *signals = dict_get(row, "signals", "");
       if (strlen(signals) > RR_AUDIO_ROUTE_MAX_TONES * 68u) {
