@@ -17226,6 +17226,53 @@ gboolean gtk_audio_graph_edit_block_properties(const char *id) {
    gtk_block_properties_dialog(id,graph_canvas);
    return TRUE;
 }
+void gtk_audio_graph_compact_foreach(rr_gtk_routing_compact_visit_fn visit,void *user) {
+   if(!visit || !routing_compact_controls) return;
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      if(!c || !*c->uuid) continue;
+      visit(c->uuid,*c->label?c->label:c->kind,c->kind,c->id,c->page,user);
+   }
+}
+guint64 gtk_audio_graph_compact_revision(void) {
+   guint64 hash=G_GUINT64_CONSTANT(14695981039346656037);
+   if(!routing_compact_controls) return hash;
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      if(!c) continue;
+      const char *fields[]={c->uuid,c->kind,c->id,c->label};
+      for(guint f=0;f<G_N_ELEMENTS(fields);f++)
+         for(const unsigned char *p=(const unsigned char*)fields[f];*p;p++)
+            hash=(hash^*p)*G_GUINT64_CONSTANT(1099511628211);
+      hash=(hash^c->page)*G_GUINT64_CONSTANT(1099511628211);
+   }
+   return hash;
+}
+gboolean gtk_audio_graph_focus_compact(const char *uuid) {
+   if(!uuid || !*uuid || !routing_compact_controls) return FALSE;
+   gtk_audio_graph_present();
+   if(GTK_IS_NOTEBOOK(audio_tabs))
+      gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs),0);
+   for(guint i=0;i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      if(!c || strcmp(c->uuid,uuid)) continue;
+      if(c->page!=rr_logic_canvas_get_page() && GTK_IS_COMBO_BOX_TEXT(routing_logic_pages_combo)) {
+         char page[24];
+         g_snprintf(page,sizeof(page),"%u",c->page);
+         if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(routing_logic_pages_combo),page))
+            return FALSE;
+      }
+      const double width=MAX(1,gtk_widget_get_allocated_width(graph_canvas));
+      const double height=MAX(1,gtk_widget_get_allocated_height(graph_canvas));
+      graph_pan_x=MIN(0.,width*.5-(c->x+60.)*graph_scale);
+      graph_pan_y=MIN(0.,height*.5-(c->y+35.)*graph_scale);
+      routing_page_view_save(rr_logic_canvas_get_page());
+      graph_canvas_update_size();
+      gtk_widget_queue_draw(graph_canvas);
+      return TRUE;
+   }
+   return FALSE;
+}
 static void routing_toolbar_add_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    routing_create_at_cursor = FALSE;
