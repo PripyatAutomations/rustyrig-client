@@ -9984,8 +9984,8 @@ static gboolean audio_canvas_tooltip(GtkWidget *widget, gint px, gint py, gboole
       }
       gchar *network = NULL;
       if (node->network_frames_sent_known)
-         network = g_strdup_printf("\nEncoded AUDIO frames delivered to subscribers: %" G_GUINT64_FORMAT
-                                   "\nOne frame delivered to two listeners counts twice.",
+         network = g_strdup_printf("\nEncoded AUDIO frames queued for subscribers: %" G_GUINT64_FORMAT
+                                   "\nOne frame queued to two listeners counts twice; receipt not confirmed.",
                                    node->network_frames_sent);
       else if (node->network_frames_received_known)
          network = g_strdup_printf("\nEncoded AUDIO frames accepted for TX decoding: %" G_GUINT64_FORMAT,
