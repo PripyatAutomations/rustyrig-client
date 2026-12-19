@@ -1,5 +1,46 @@
 # Native audio codec selection
 
+## Mono-first and HQ Opus profiles (beta)
+
+The 16 kHz **mono** `opus` profile remains the default for conventional
+radio/SSB: 20 ms PCM blocks (320 samples) and a 24 kbit/s target.
+
+The following optional codec IDs identify full PCM transport contracts, not
+just encoder names:
+
+| Codec | PCM ingress / decoded PCM | 20 ms raw block | Opus target |
+| --- | --- | --- | --- |
+| `opus` | 16 kHz mono | 320 samples / 640 bytes | 24 kbit/s |
+| `op48` | 48 kHz mono | 960 samples / 1920 bytes | 64 kbit/s |
+| `ops2` | 48 kHz stereo (independent L/R) | 960 frames / 3840 bytes | 128 kbit/s |
+
+`op48` and `ops2` use the **existing** native-rate microphone/mixer
+infrastructure; ordinary room voice already runs 48 kHz mono Opus through its
+own libopus codec path and independent chat playback mixer. Radio media uses
+the separate fwdsp codecs to retain per-channel subscriber fanout and
+recording hooks. These are not additional physical sound-card workers.
+
+The server advertises `media.pcm-rate` and `media.pcm-channels` for codecs
+with known formats. The client rejects contradictory metadata. Native-rate
+rig RX feeds the appropriate HQ encoder without first using the 16 kHz SSB
+bus; incoming HQ audio enters the existing 48 kHz speaker/TX mixer without
+an artificial 48->16->48 round trip. Serial/modem narrowband routes remain
+16 kHz-only; connecting them to HQ media needs a **visible** resampler.
+
+The HQ IDs are **not in the shipped default** `codecs.allowed`. During
+beta testing, configure the same optional codec IDs on both ends and
+select one explicitly with `/rxcodec op48`, `/rxcodec ops2`,
+`/txcodec op48` or `/txcodec ops2`, as appropriate. The native
+sound-card/mixer clock must actually be 48 kHz; 44.1 kHz is not silently
+converted to 48 kHz. Stereo TX requires both explicit L/R patch cables.
+Do not select HQ for a rig without a matching physical/native-rate graph.
+
+The room's `+H` preference alone **does not** change the PCM wire format.
+An advertised or selected codec ID determines the rate and channel count.
+A configured HQ stream is not proof of radio bandwidth, regulatory
+authorization, or correct transmitter modulation.
+
+
 The GTK RX/TX pickers and the shared GTK/TUI commands use the codec list
 negotiated with the server. The supplied configuration and built-in defaults
 provide these mono codecs:
