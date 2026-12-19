@@ -63,6 +63,7 @@ static rr_event_token_t irc_row_token, irc_complete_token;
 static void resource_selection(GtkTreeSelection *selection, gpointer data);
 static gboolean resource_tick(gpointer data);
 static void resource_refresh(resource_branch *branch);
+static void resource_local_plugins_project(void);
 
 GtkTreePath *resource_view_path(GtkTreePath *child_path) {
    if (!child_path || !browser) {
