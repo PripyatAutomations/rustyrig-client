@@ -13923,7 +13923,8 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          audio_fetch(NULL, NULL);
          return TRUE;
       }
-      if (!g_strcmp0(action, "status-rig") || !g_strcmp0(action, "status-tone"))
+      if (!g_strcmp0(action, "status-rig") || !g_strcmp0(action, "status-tone") ||
+          !g_strcmp0(action, "status-media"))
          return audio_status_runtime_result(action, row, profile);
       if (!g_strcmp0(action, "backend-probe") && row && !g_strcmp0(profile, audio_profile)) {
          gchar *msg = g_strdup_printf("CAT probe %s for %s; state: %s; flrig: %s%s%s. Watch the live connection badge.",
