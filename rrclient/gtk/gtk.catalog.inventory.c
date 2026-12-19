@@ -37,7 +37,7 @@ static void resource_plugin_field(GtkTreeIter *parent, const char *profile,
 /* Display descriptor fields only when explicitly advertised. Unknown
  * values are not synthesized from another host's installed plugins. */
 static void resource_plugin_optional_group(GtkTreeIter *plugin, const char *profile,
-                                            const dict *entry, const char *heading,
+                                            dict *entry, const char *heading,
                                             const char *const *keys,
                                             const char *const *labels, guint count) {
    GtkTreeIter group;
