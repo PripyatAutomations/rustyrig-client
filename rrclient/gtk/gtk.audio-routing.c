@@ -95,6 +95,17 @@ static rr_audio_graph_snapshot_t *graph_snapshot;
 const rr_audio_graph_snapshot_t *gtk_audio_routing_snapshot_view(void) {
    return graph_snapshot;
 }
+guint64 gtk_audio_routing_snapshot_revision(void) {
+   if (!graph_snapshot) return 0;
+   /* The snapshot is bounded, fully initialized and read on its GTK owner thread. */
+   const guint8 *bytes = (const guint8 *)graph_snapshot;
+   guint64 hash = G_GUINT64_CONSTANT(14695981039346656037);
+   for (gsize i = 0; i < sizeof(*graph_snapshot); ++i) {
+      hash ^= bytes[i];
+      hash *= G_GUINT64_CONSTANT(1099511628211);
+   }
+   return hash ? hash : 1;
+}
 /* Draw core-declared plugin sockets without interpreting plugin or pin names.
  * The buffers are partitioned by node to keep pointers stable for this frame. */
 #define ROUTING_PLUGIN_PORTS_PER_NODE RR_AUDIO_GRAPH_MAX_TYPED_PORTS_PER_NODE
