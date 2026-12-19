@@ -12,13 +12,14 @@ until a numeric control source is connected. The NOTCH ACTIVE output is
 to 0 when filtering disengages or the input stream stops. The faceplate
 shows a red LED when active plus the detected center frequency and nominal
 -3 dB notch width (approximately center/Q with Q=45).
-Set 0 dB for exact bypass. At the special maximum **120**, Beep Buster
-hard-mutes output samples to digital zero whenever an enabled CW/carrier
-detector holds a qualifying tone. This is a **full PCM cut while the tone is
-held**, not perfect source separation: overlapping speech and other audio
-are muted too. Detection still needs time to recognize a new tone, and the
-hold setting determines when audio resumes. Settings 1–119 continue using
-the selective IIR notch instead of hard-muting the stream. Output starts unwired/muted like other utility
+Set 0 dB for exact bypass. At the special maximum **120**, the dry
+contribution to the detected tone's narrow notch is completely removed.
+**Only the detected notch frequency region is rejected**: other audio
+continues through the same PCM stream. This is not broadband muting and
+does not erase an arbitrary finite frequency band with mathematically
+perfect rejection; actual attenuation depends on notch width, tracking,
+filter settling and precision. Settings 1–119 blend the notched output
+with a nonzero dry contribution. Output starts unwired/muted like other utility
 processors: connect both audio pins and route its output explicitly.
 
 The filter analyzes 20 ms PCM windows across approximately 350–1700 Hz.
