@@ -34,6 +34,27 @@ static void resource_plugin_field(GtkTreeIter *parent, const char *profile,
       PROFILE,profile?profile:"",-1);
 }
 
+/* Display descriptor fields only when explicitly advertised. Unknown
+ * values are not synthesized from another host's installed plugins. */
+static void resource_plugin_optional_group(GtkTreeIter *plugin, const char *profile,
+                                            const dict *entry, const char *heading,
+                                            const char *const *keys,
+                                            const char *const *labels, guint count) {
+   GtkTreeIter group;
+   gboolean created=FALSE;
+   for(guint i=0;i<count;i++) {
+      const char *value=dict_get(entry,keys[i],"");
+      if(!value || !*value) continue;
+      if(!created) {
+         gtk_tree_store_append(browser->store,&group,plugin);
+         gtk_tree_store_set(browser->store,&group,NAME,heading,
+            KIND,"catalog-plugin-detail",PROFILE,profile,-1);
+         created=TRUE;
+      }
+      resource_plugin_field(&group,profile,labels[i],value);
+   }
+}
+
 /* Catalog projections are scoped to actual inventory site boundaries.
  * A relayed snapshot never makes the relay appear to own another site's
  * factory list. Direct inventory replaces relayed details for that site. */
@@ -206,6 +227,29 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          resource_plugin_field(&plugin,branch->profile,"Provider",provider);
          resource_plugin_field(&plugin,branch->profile,"Catalog type",kind);
          resource_plugin_field(&plugin,branch->profile,"Description",description);
+         static const char *const capability_keys[]={
+            "inventory.capabilities","inventory.category","inventory.class",
+            "inventory.rank","inventory.license","inventory.author",
+            "inventory.package","inventory.origin","inventory.uri"};
+         static const char *const capability_labels[]={
+            "Capabilities","Category","Class","Rank","License","Author",
+            "Package","Origin","URI"};
+         static const char *const pin_keys[]={
+            "inventory.pins","inventory.ports","inventory.inputs",
+            "inventory.outputs","inventory.pad-templates","inventory.caps"};
+         static const char *const pin_labels[]={
+            "Pins","Ports","Inputs","Outputs","Pad templates","Caps"};
+         static const char *const property_keys[]={
+            "inventory.properties","inventory.parameters","inventory.controls",
+            "inventory.arguments"};
+         static const char *const property_labels[]={
+            "Properties","Parameters","Controls","Arguments"};
+         resource_plugin_optional_group(&plugin,branch->profile,entry,"Capabilities",
+            capability_keys,capability_labels,G_N_ELEMENTS(capability_keys));
+         resource_plugin_optional_group(&plugin,branch->profile,entry,"Pins and ports",
+            pin_keys,pin_labels,G_N_ELEMENTS(pin_keys));
+         resource_plugin_optional_group(&plugin,branch->profile,entry,"Properties",
+            property_keys,property_labels,G_N_ELEMENTS(property_keys));
          resource_plugin_field(&plugin,branch->profile,"Original catalog record",raw);
          plugin_records++;
       }
