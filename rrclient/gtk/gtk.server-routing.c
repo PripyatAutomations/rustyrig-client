@@ -3150,6 +3150,10 @@ static gboolean audio_link_on(const rr_audio_route_state_t *r, guint src, guint 
    if (src == SB_RX_HQ && dst == SB_TX_HQ) {
       return r->capture_monitor && r->capture_to_rx;
    }
+   if (src == SB_RX_HQ && dst == SB_NET_RX)
+      return r->remote_rx && r->capture_to_rx;
+   if (src == SB_NET_TX && dst == SB_TX_HQ)
+      return r->tx_playback;
    if (src == SB_GAIN_SERIAL && dst == SB_SERIAL) {
       return r->modem_input_enabled;
    }
@@ -3166,7 +3170,8 @@ static gboolean audio_link_on(const rr_audio_route_state_t *r, guint src, guint 
 }
 static gboolean audio_link_supported(guint src, guint dst) {
    return (src == SB_RX_16 && (dst == SB_GAIN_CODEC || dst == SB_GAIN_SERIAL)) || (src == SB_SERIAL && (dst == SB_GAIN_CODEC || dst == SB_TX_16)) ||
-          (src == SB_NET_TX && (dst == SB_TX_16 || dst == SB_GAIN_SERIAL)) ||
+          (src == SB_NET_TX && (dst == SB_TX_16 || dst == SB_GAIN_SERIAL || dst == SB_TX_HQ)) ||
+          (src == SB_RX_HQ && dst == SB_NET_RX) ||
           (src == SB_GAIN_SERIAL && dst == SB_SERIAL) || (src == SB_RX_HQ && dst == SB_TX_HQ);
 }
 static gboolean audio_link_edit(guint rig_index, guint src, guint dst, gboolean enable) {
@@ -3179,7 +3184,8 @@ static gboolean audio_link_edit(guint rig_index, guint src, guint dst, gboolean 
       return FALSE;
    }
    rr_audio_route_state_t before = rig->state;
-   if (dst == SB_GAIN_CODEC && src == SB_RX_16) {
+   if ((dst == SB_GAIN_CODEC && src == SB_RX_16) ||
+       (dst == SB_NET_RX && src == SB_RX_HQ)) {
       rig->state.remote_rx = enable;
    } else if (dst == SB_GAIN_CODEC && src == SB_SERIAL) {
       rig->state.aux_to_transport = enable;
@@ -3713,9 +3719,26 @@ static void server_audio_view_build(server_audio_view_t *v) {
           * Inactive routes must survive until an independent sound sink
           * is configured; dropping the edges loses saved L/R wiring. */
          if (src == SB_RX_HQ && dst == SB_TX_HQ && (!rig->has_rx || !rig->has_tx)) continue;
+         /* The live HQ codec uses native capture/playback mixers.
+          * Hide obsolete narrowband network links while 48k is selected,
+          * but leave saved SSB/serial routes intact for later switches. */
+         const gboolean rx_native = rig->transport_rx_rate == 48000;
+         const gboolean tx_native = rig->transport_tx_rate == 48000;
+         if (rx_native &&
+             ((src == SB_RX_16 && dst == SB_GAIN_CODEC) ||
+              (src == SB_SERIAL && dst == SB_GAIN_CODEC) ||
+              (src == SB_GAIN_CODEC && dst == SB_NET_RX))) continue;
+         if (tx_native &&
+             (src == SB_NET_TX && (dst == SB_TX_16 || dst == SB_GAIN_SERIAL))) continue;
          if (audio_link_on(&state, src, dst))
             server_audio_edge(v, i, src, dst);
       }
+      if (rig->transport_rx_rate == 48000 &&
+          audio_link_on(&state, SB_RX_HQ, SB_NET_RX))
+         server_audio_edge(v, i, SB_RX_HQ, SB_NET_RX);
+      if (rig->transport_tx_rate == 48000 &&
+          audio_link_on(&state, SB_NET_TX, SB_TX_HQ))
+         server_audio_edge(v, i, SB_NET_TX, SB_TX_HQ);
    }
    /* Executable VFO feedback-free control routes connect distinct rig
     * backend blocks. Source pins are observations; PTT remains separate. */
