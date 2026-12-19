@@ -3363,6 +3363,16 @@ static void audio_vrig_encoded(const char *identity, const char codec[5], const 
       return;
    }
 }
+/* Core/media callbacks increment on successful transport queue acceptance.
+ * GTK reads the total under the same lock; never count setup packets. */
+G_LOCK_DEFINE_STATIC(tx_network_frame_stats);
+static guint64 tx_network_frames_sent;
+guint64 audio_tx_network_frames_sent(void) {
+   G_LOCK(tx_network_frame_stats);
+   guint64 frames = tx_network_frames_sent;
+   G_UNLOCK(tx_network_frame_stats);
+   return frames;
+}
 static uint32_t tx_frame_sequence;
 static char tx_frame_channel[64];
 static void audio_tx_encoded(const char codec[5], const void *data, size_t len, bool setup, void *unused) {
@@ -3425,6 +3435,11 @@ static void audio_tx_encoded(const char codec[5], const void *data, size_t len, 
    }
    bool sent = rrclient_send_tx_audio_frame(conn, frame, (size_t)n, setup);
    free(frame);
+   if (sent && !setup) {
+      G_LOCK(tx_network_frame_stats);
+      ++tx_network_frames_sent;
+      G_UNLOCK(tx_network_frame_stats);
+   }
 
    if (!sent && !setup) {
       static gint64 last_warn_us;
