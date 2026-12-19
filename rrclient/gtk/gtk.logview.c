@@ -694,14 +694,14 @@ static const LogPreset log_presets[] = {
     * activity remains WARN+. These also apply to a selected server. */
    {"New rig troubleshooting",
     "*:warn,rig.*:debug,backend.*:debug,cat.*:debug,flrig.*:debug,hamlib.*:debug,"
-    "serial.*:info,ptt.*:debug,media.*:debug,ws.media:debug,audio.*:info,audio.tx.graph:debug,"
+    "serial.*:info,ptt.*:debug,media.*:debug,ws.media:debug,audio.*:info,audio.tx.graph:debug,audio.rx.path:debug,"
     "pcm.*:debug,fwdsp.*:info,routing.*:debug,gtk.routing:info,"
     "gtk.server-routing:debug,gtk.srvrouting:debug,rrproto.admin:debug,"
     "rrproto.wire:debug,rrproto.srv:warn"},
    {"New Station T/S",
     "*:warn,auth.*:info,rrproto.auth:debug,rrproto.wire:debug,rrproto.admin:debug,"
     "connman.*:debug,connman:debug,mesh.identity:info,media.*:debug,ws.media:debug,"
-    "audio.device:debug,audio.capture:debug,audio.playback:debug,audio.tx:debug,audio.tx.graph:debug,"
+    "audio.device:debug,audio.capture:debug,audio.playback:debug,audio.tx:debug,audio.tx.graph:debug,audio.rx.path:debug,"
     "routing.*:debug,gtk.server-routing:debug,gtk.srvrouting:debug,"
     "fwdsp.*:info,backend.*:info,ptt.*:info"},
    {"New Cluster T/S",
