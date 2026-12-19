@@ -217,9 +217,13 @@ static char *selected(gboolean *folder) {
    GtkTreeIter iter;
    GtkTreeModel *model = NULL;
 
-   if (!ui.tree || !gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(ui.tree)), &model, &iter)) {
-      return NULL;
-   }
+   if (!ui.tree) return NULL;
+   GtkTreeSelection *selection=gtk_tree_view_get_selection(GTK_TREE_VIEW(ui.tree));
+   GList *rows=gtk_tree_selection_get_selected_rows(selection,&model);
+   if (!rows) return NULL;
+   gboolean found=gtk_tree_model_get_iter(model,&iter,rows->data);
+   g_list_free_full(rows,(GDestroyNotify)gtk_tree_path_free);
+   if (!found) return NULL;
    char *path = NULL;
    gtk_tree_model_get(model, &iter, COL_PATH, &path, COL_DIR, folder, -1);
 
@@ -227,6 +231,117 @@ static char *selected(gboolean *folder) {
 }
 
 /* Display the real nested directory hierarchy, without following symlinks. Bound expansion so a malicious or enormous tree cannot freeze GTK forever. */
+/* Own a snapshot before opening a modal dialog: GTK selection/tree rows can
+ * change during a refresh, and ".." is navigation, never an operation. */
+typedef struct { char *path; gboolean directory; } recording_target_t;
+static void recording_target_free(gpointer item) {
+   recording_target_t *target=item;
+   if (!target) return;
+   g_free(target->path);
+   g_free(target);
+}
+static GPtrArray *recording_selected_targets(void) {
+   GPtrArray *items=g_ptr_array_new_with_free_func(recording_target_free);
+   if (!ui.tree) return items;
+   GtkTreeModel *model=NULL;
+   GList *rows=gtk_tree_selection_get_selected_rows(
+      gtk_tree_view_get_selection(GTK_TREE_VIEW(ui.tree)),&model);
+   for (GList *it=rows;it;it=it->next) {
+      GtkTreeIter row;
+      if (!gtk_tree_model_get_iter(model,&row,it->data)) continue;
+      char *name=NULL,*path=NULL;
+      gboolean directory=FALSE;
+      gtk_tree_model_get(model,&row,COL_NAME,&name,COL_PATH,&path,
+                         COL_DIR,&directory,-1);
+      if (name && strcmp(name,"..") && path && in_root(path) &&
+          !g_file_test(path,G_FILE_TEST_IS_SYMLINK)) {
+         recording_target_t *target=g_new0(recording_target_t,1);
+         target->path=path;target->directory=directory;
+         g_ptr_array_add(items,target);
+         path=NULL;
+      }
+      g_free(name);g_free(path);
+   }
+   g_list_free_full(rows,(GDestroyNotify)gtk_tree_path_free);
+   return items;
+}
+/* A parent directory selection already covers its children; delete/move
+ * only the outermost target once. For paired .ogg/.flac files, the move
+ * helper transfers the sibling atomically and the duplicate is skipped. */
+static gboolean recording_target_child(const char *path,const char *parent) {
+   size_t n=strlen(parent);
+   return g_str_has_prefix(path,parent) && path[n]==G_DIR_SEPARATOR;
+}
+static gboolean recording_move_covered(GPtrArray *items,guint i) {
+   recording_target_t *self=g_ptr_array_index(items,i);
+   for (guint j=0;j<items->len;j++) {
+      if (j==i) continue;
+      recording_target_t *other=g_ptr_array_index(items,j);
+      if (other->directory && recording_target_child(self->path,other->path))
+         return TRUE;
+      if (!self->directory && !other->directory) {
+         const char *ext=strrchr(self->path,'.');
+         const char *other_ext=strrchr(other->path,'.');
+         if (ext && other_ext && (( !strcmp(ext,".ogg") && !strcmp(other_ext,".flac")) ||
+                                 (!strcmp(ext,".flac") && !strcmp(other_ext,".ogg"))) &&
+             (size_t)(ext-self->path)==(size_t)(other_ext-other->path) &&
+             !strncmp(self->path,other->path,ext-self->path))
+            return j<i;
+      }
+   }
+   return FALSE;
+}
+static char *recording_choose_bulk_folder(guint count) {
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "Move Selected Recordings",GTK_WINDOW(main_window),
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Continue",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   char *message=g_strdup_printf("Move %u selected item%s to:",count,count==1?"":"s");
+   gtk_box_pack_start(GTK_BOX(content),gtk_label_new(message),FALSE,FALSE,8);
+   g_free(message);
+   GtkWidget *combo=gtk_combo_box_text_new();
+   GPtrArray *folders=g_ptr_array_new_with_free_func(g_free);
+   move_folder_collect(folders,ui.root,0);
+   g_ptr_array_sort(folders,move_folder_sort);
+   for (guint i=0;i<folders->len;i++) {
+      const char *folder=g_ptr_array_index(folders,i);
+      const char *rel=folder+strlen(ui.root);
+      while (*rel==G_DIR_SEPARATOR) rel++;
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo),folder,
+                                *rel?rel:"Recordings (root)");
+   }
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),ui.directory);
+   g_ptr_array_free(folders,TRUE);
+   gtk_box_pack_start(GTK_BOX(content),combo,FALSE,FALSE,8);
+   gtk_widget_show_all(dialog);
+   char *chosen=NULL;
+   if (gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT) {
+      const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(combo));
+      if (id && move_folder_allowed(id)) chosen=g_strdup(id);
+   }
+   gtk_widget_destroy(dialog);
+   return chosen;
+}
+static gboolean recording_confirm_bulk(const char *verb,guint count,
+                                       const char *destination) {
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_WINDOW(main_window),GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,
+      GTK_BUTTONS_NONE,"%s %u selected item%s?",
+      verb,count,count==1?"":"s");
+   if (destination)
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+         "Destination: %s\nExisting files will not be overwritten. Paired recording formats move together.",destination);
+   else
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+         "This permanently deletes the selected files and empty folders. This cannot be undone.");
+   gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
+                          verb,GTK_RESPONSE_ACCEPT,NULL);
+   gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_CANCEL);
+   gboolean yes=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(dialog);
+   return yes;
+}
 static unsigned refresh_rows;
 static void append_directory(GtkTreeIter *parent, const char *directory, unsigned depth) {
    if (depth >= 24 || refresh_rows >= 3000 || !move_folder_allowed(directory)) {
