@@ -442,6 +442,7 @@ static gboolean resource_search_apply(gpointer unused) {
    if(!browser) return G_SOURCE_REMOVE;
    browser->search_timer=0;
    resource_filter_invalidate(NULL,NULL);
+   resource_filter_invalidate(NULL,NULL);
    gtk_tree_model_filter_refilter(browser->filter);
    resource_zebra_invalidate();
    return G_SOURCE_REMOVE;
@@ -670,6 +671,7 @@ void resource_type_toggle_all(GtkToggleButton *item, gpointer unused) {
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(browser->type_toggle_all), select_all);
    browser->type_bulk_update = FALSE;
    resource_filter_invalidate(NULL,NULL);
+   resource_filter_invalidate(NULL,NULL);
    gtk_tree_model_filter_refilter(browser->filter);
    resource_zebra_invalidate();
    gtk_widget_queue_draw(browser->tree);
@@ -692,6 +694,7 @@ void resource_type_changed(GtkToggleButton *item, gpointer data) {
    }
    resource_type_pref_save(type, gtk_toggle_button_get_active(item));
    resource_type_sync_all();
+   resource_filter_invalidate(NULL,NULL);
    resource_filter_invalidate(NULL,NULL);
    gtk_tree_model_filter_refilter(browser->filter);
    resource_zebra_invalidate();
@@ -718,6 +721,7 @@ void resource_type_defaults(GtkButton *button, gpointer unused) {
    }
    browser->type_bulk_update = FALSE;
    resource_type_sync_all();
+   resource_filter_invalidate(NULL,NULL);
    resource_filter_invalidate(NULL,NULL);
    gtk_tree_model_filter_refilter(browser->filter);
    resource_zebra_invalidate();
