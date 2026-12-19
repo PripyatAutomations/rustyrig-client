@@ -175,9 +175,11 @@ static rr_pcm_resampler_t *primary_mic_src16;
 /* Independent PCM edges. No audio crosses the SRC without BOTH cables. */
 static volatile gint primary_mic_rate_input_connected;
 static volatile gint primary_mic_rate_output_connected;
+static unsigned audio_primary_mic_width(void);
 static bool audio_mic_rate_graph_connected(void) {
+   const gint valid = audio_primary_mic_width() == 2 ? 3 : 1;
    return (g_atomic_int_get(&primary_mic_rate_input_connected) &
-           g_atomic_int_get(&primary_mic_rate_output_connected)) != 0;
+           g_atomic_int_get(&primary_mic_rate_output_connected) & valid) != 0;
 }
 void audio_request_mic_rate_edge_channel(bool input_edge, unsigned channel, bool connected) {
    if (channel > 1) return;
