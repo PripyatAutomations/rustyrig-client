@@ -977,22 +977,37 @@ void audio_request_tx_transport_binding_rate(bool connected, bool hq) {
    };
    event_emit_message(&event);
 }
-void audio_request_tx_hq_mic_binding(bool connected) {
-   const rr_event_message_t event = {
-      .name = RRCLIENT_AUDIO_TX_HQ_MIC_BIND,
-      .payload = &connected, .length = sizeof(connected)
+typedef struct {
+   guint8 channel;
+   gboolean connected;
+} rr_tx_hq_mic_channel_request_t;
+void audio_request_tx_hq_mic_binding_channel(unsigned channel, bool connected) {
+   if (channel > 1) return;
+   const rr_tx_hq_mic_channel_request_t req = {
+      .channel = (guint8)channel, .connected = connected
    };
-   event_emit_message(&event);
+   event_emit_message(&(rr_event_message_t){
+      .name = RRCLIENT_AUDIO_TX_HQ_MIC_BIND, .payload = &req, .length = sizeof(req)
+   });
+}
+void audio_request_tx_hq_mic_binding(bool connected) {
+   audio_request_tx_hq_mic_binding_channel(0, connected);
 }
 static void audio_tx_hq_mic_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
-   if (!event || !event->payload || event->length != sizeof(bool)) return;
-   const bool enabled = *(const bool *)event->payload;
-   if (!rrclient_database_setting_set("audio.graph.tx.hq.mic.connected",
-                                        enabled ? "true" : "false")) return;
-   g_atomic_int_set(&tx_hq_mic_connected, enabled);
+   if (!event || !event->payload || event->length != sizeof(rr_tx_hq_mic_channel_request_t)) return;
+   const rr_tx_hq_mic_channel_request_t *req = event->payload;
+   if (req->channel > 1) return;
+   const char *key = req->channel ?
+      "audio.graph.tx.hq.mic.connected.right" : "audio.graph.tx.hq.mic.connected";
+   if (!rrclient_database_setting_set(key, req->connected ? "true" : "false")) return;
+   const unsigned bit = 1u << req->channel;
+   const unsigned current = (unsigned)g_atomic_int_get(&tx_hq_mic_connected);
+   const unsigned next = req->connected ? current | bit : current & ~bit;
+   g_atomic_int_set(&tx_hq_mic_connected, (gint)next);
    if (tx_hq_engine)
-      rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq", enabled ? 'S' : 'M');
+      rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq",
+                            mic_route_from_mask(next));
    if (audio_enabled) {
       audio_primary_capture_reconcile();
       audio_modem_hq_capture_reconcile();
@@ -1061,9 +1076,12 @@ static void audio_tx_transport_bind_restore(void) {
    Log(LOG_INFO, "audio.tx", "Restored exclusive TX transport: %s", mode);
    g_free(mode);
    char *mic = rrclient_database_setting_get("audio.graph.tx.hq.mic.connected");
-   g_atomic_int_set(&tx_hq_mic_connected,
-                    mic && (!g_ascii_strcasecmp(mic, "true") || !strcmp(mic, "1")));
+   char *right = rrclient_database_setting_get("audio.graph.tx.hq.mic.connected.right");
+   const unsigned left = mic && (!g_ascii_strcasecmp(mic, "true") || !strcmp(mic, "1")) ? 1u : 0u;
+   const unsigned right_mask = right && (!g_ascii_strcasecmp(right, "true") || !strcmp(right, "1")) ? 2u : 0u;
+   g_atomic_int_set(&tx_hq_mic_connected, (gint)(left | right_mask));
    g_free(mic);
+   g_free(right);
 }
 
 /* Called on the dedicated mixer thread. Never write to fwdsp/transport here; a bounded queue hands the mixed PCM to the core context. */
@@ -9442,7 +9460,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
             "local.dsp0.mic.hq", &tx_format) && mic_registered;
          if (mic_registered)
             rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq",
-                                  g_atomic_int_get(&tx_hq_mic_connected) ? 'S' : 'M');
+                                  mic_route_from_mask((unsigned)g_atomic_int_get(&tx_hq_mic_connected)));
       }
       if (!mic_registered)
          Log(LOG_WARN, "audio.device", "Mic channel-width reconfiguration failed; capture stays disconnected");
@@ -10426,7 +10444,7 @@ bool audio_init(void) {
    if (!tx_hq_resampler || !tx_hq_engine ||
        !rr_audio_engine_add_stream_format(tx_hq_engine, "local.dsp0.mic.hq", &tx_hq_format) ||
        !rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq",
-                              g_atomic_int_get(&tx_hq_mic_connected) ? 'S' : 'M') ||
+                              mic_route_from_mask((unsigned)g_atomic_int_get(&tx_hq_mic_connected))) ||
        !rr_audio_engine_start(tx_hq_engine)) {
       if (tx_hq_engine) rr_audio_engine_free(tx_hq_engine);
       tx_hq_engine = NULL;
