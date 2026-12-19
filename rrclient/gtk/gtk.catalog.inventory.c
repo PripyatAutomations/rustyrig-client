@@ -120,6 +120,7 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
    GtkTreeIter gst_group,lv2_group,gr_group,core_group,other_group;
    gboolean has_gst_group=FALSE,has_lv2_group=FALSE,has_gr_group=FALSE;
    gboolean has_core_group=FALSE,has_other_group=FALSE;
+   guint lv2_records=0,gr_records=0,gst_records=0,core_records=0,other_records=0;
    for(guint i=begin;i<end;i++) {
       const char *raw=g_ptr_array_index(branch->inventory,i);
       dict *entry=raw?json2dict(raw):NULL;
@@ -251,6 +252,11 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          resource_plugin_optional_group(&plugin,branch->profile,entry,"Properties",
             property_keys,property_labels,G_N_ELEMENTS(property_keys));
          resource_plugin_field(&plugin,branch->profile,"Original catalog record",raw);
+         if(parent==&lv2_group) lv2_records++;
+         else if(parent==&gr_group) gr_records++;
+         else if(parent==&gst_group) gst_records++;
+         else if(parent==&core_group) core_records++;
+         else other_records++;
          plugin_records++;
       }
       if(is_graph && strcmp(kind,"audio-graph-summary") &&
@@ -341,11 +347,31 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          dict_free(entry);
       }
    g_hash_table_destroy(pages);
-   label=g_strdup_printf("%u records · %u GStreamer factories in batches",plugin_records,gst_elements);
+   if(has_lv2_group) {
+      label=g_strdup_printf("%u advertised factories",lv2_records);
+      gtk_tree_store_set(browser->store,&lv2_group,STATE,label,-1);
+      g_free(label);
+   }
+   if(has_gr_group) {
+      label=g_strdup_printf("%u advertised factories",gr_records);
+      gtk_tree_store_set(browser->store,&gr_group,STATE,label,-1);
+      g_free(label);
+   }
+   if(has_core_group) {
+      label=g_strdup_printf("%u advertised factories",core_records);
+      gtk_tree_store_set(browser->store,&core_group,STATE,label,-1);
+      g_free(label);
+   }
+   if(has_other_group) {
+      label=g_strdup_printf("%u advertised factories",other_records);
+      gtk_tree_store_set(browser->store,&other_group,STATE,label,-1);
+      g_free(label);
+   }
+   label=g_strdup_printf("%u plugin records · %u GStreamer factories in batches",plugin_records,gst_elements);
    gtk_tree_store_set(browser->store,&plugins,STATE,label,-1);
    g_free(label);
    if(has_gst_group) {
-      gchar *count=g_strdup_printf("%u factories in lazy batches",gst_elements);
+      gchar *count=g_strdup_printf("%u records · %u factories in lazy batches",gst_records,gst_elements);
       gtk_tree_store_set(browser->store,&gst_group,STATE,count,-1);
       g_free(count);
    }
