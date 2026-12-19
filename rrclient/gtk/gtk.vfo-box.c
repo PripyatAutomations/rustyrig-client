@@ -40,6 +40,7 @@ static GtkWidget *vfo_layout_box = NULL;
 static GtkWidget *vfo_controls_row = NULL;
 static GtkWidget *vfo_mode_box = NULL;
 static GtkWidget *vfo_codec_box = NULL;
+static GtkWidget *vfo_codec_row = NULL;
 static GtkWidget *vfo_ptt_box = NULL, *vfo_tx_power_box = NULL;
 static GtkWidget *vfo_sdr_button;
 static bool vfo_local_sdr, vfo_rx_only, vfo_sdr_connected;
@@ -89,6 +90,8 @@ static void vfo_ptt_visibility_update(void) {
    gtk_widget_set_visible(vfo_ptt_box, !sdr);
    gtk_widget_set_sensitive(vfo_ptt_box, !sdr && !vfo_rx_only);
    gtk_widget_set_tooltip_text(vfo_ptt_box, vfo_rx_only ? "TX unavailable in the selected room" : NULL);
+   if (vfo_codec_row) gtk_widget_set_visible(vfo_codec_row,
+      (vfo_codec_box && gtk_widget_get_visible(vfo_codec_box)) || gtk_widget_get_visible(vfo_ptt_box));
 }
 
 /* Preserve RX frequency, mode and audio in receive-only contexts. */
@@ -115,6 +118,9 @@ void vfo_controls_set_rx_only(bool rx_only) {
       const char *room = gtk_chat_controls_room();
       gtk_widget_set_visible(vfo_codec_box, !room || g_ascii_strcasecmp(room, "&local-sdr") != 0);
    }
+   if (vfo_codec_row) gtk_widget_set_visible(vfo_codec_row,
+       (vfo_codec_box && gtk_widget_get_visible(vfo_codec_box)) ||
+       (vfo_ptt_box && gtk_widget_get_visible(vfo_ptt_box)));
 }
 
 void vfo_controls_set_local_sdr(bool local) {
@@ -128,6 +134,9 @@ void vfo_controls_set_local_sdr(bool local) {
    if (vfo_tx_power_box) {
       gtk_widget_set_visible(vfo_tx_power_box, !local && !vfo_rx_only);
    }
+   if (vfo_codec_row) gtk_widget_set_visible(vfo_codec_row,
+       (vfo_codec_box && gtk_widget_get_visible(vfo_codec_box)) ||
+       (vfo_ptt_box && gtk_widget_get_visible(vfo_ptt_box)));
    vfo_sdr_button_update();
 
    if (local) {
@@ -735,7 +744,6 @@ GtkWidget *create_vfo_box(void) {
    gtk_box_pack_start(GTK_BOX(mode_box), vfo_sdr_button, FALSE, FALSE, 0);
    g_object_add_weak_pointer(G_OBJECT(vfo_sdr_button), (gpointer *)&vfo_sdr_button);
    gtk_widget_show(mode_box);
-   vfo_control_add(mode_box, "⋮⋮ Mode");
 
    /* Pack the compact power control immediately after Mode/Width. At
     * side-panel widths it can share that row; Codecs then wraps below.
@@ -745,7 +753,11 @@ GtkWidget *create_vfo_box(void) {
    vfo_tx_power_box = tx_power_vbox;
    g_object_add_weak_pointer(G_OBJECT(tx_power_vbox), (gpointer *)&vfo_tx_power_box);
    gtk_widget_show(tx_power_vbox);
-   vfo_control_add(tx_power_vbox, "⋮⋮ TX Power");
+   GtkWidget *mode_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+   gtk_box_pack_start(GTK_BOX(mode_row), mode_box, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(mode_row), tx_power_vbox, FALSE, FALSE, 0);
+   gtk_widget_show(mode_row);
+   vfo_control_add(mode_row, "⋮⋮ Mode");
 
    // CODEC selectors
    GtkWidget *codec_selectors = create_codec_selector_vbox(&tx_codec_combo, &rx_codec_combo);
@@ -754,7 +766,12 @@ GtkWidget *create_vfo_box(void) {
       const char *room = gtk_chat_controls_room();
       gtk_widget_set_visible(codec_selectors, !room || g_ascii_strcasecmp(room, "&local-sdr") != 0);
    }
-   vfo_control_add(codec_selectors, "⋮⋮ Codecs");
+   /* Codecs and PTT occupy the same second row; TX power sits directly
+    * above PTT in the right-hand column. Codec visibility stays independent. */
+   GtkWidget *codec_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+   vfo_codec_row = codec_row;
+   g_object_add_weak_pointer(G_OBJECT(codec_row), (gpointer *)&vfo_codec_row);
+   gtk_box_pack_start(GTK_BOX(codec_row), codec_selectors, FALSE, FALSE, 0);
 
    // These globals are borrowed widget references used by protocol/event
    // callbacks.  Clear them automatically if the VFO window is destroyed.
@@ -803,7 +820,11 @@ GtkWidget *create_vfo_box(void) {
    vfo_ptt_box = ptt_box;
    g_object_add_weak_pointer(G_OBJECT(ptt_box), (gpointer *)&vfo_ptt_box);
    gtk_widget_show(ptt_box);
-   vfo_control_add(ptt_box, "⋮⋮ PTT");
+   gtk_box_pack_start(GTK_BOX(codec_row), ptt_box, FALSE, FALSE, 0);
+   gtk_widget_show(codec_row);
+   vfo_control_add(codec_row, "⋮⋮ Codecs");
+   gtk_widget_set_visible(codec_row, gtk_widget_get_visible(codec_selectors) ||
+                                            gtk_widget_get_visible(ptt_box));
    vfo_layout_restore();
    vfo_ptt_visibility_update();
    gtk_flow_box_invalidate_filter(GTK_FLOW_BOX(vfo_controls_row));
