@@ -3635,9 +3635,21 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
       const size_t take = MIN(frames - offset, (size_t)1024);
       int16_t stereo_in[2048], stereo_out[2048], mono[1024];
       const int16_t *src = pcm + offset * channels;
+      const unsigned wired_channels =
+         (unsigned)(g_atomic_int_get(&primary_mic_rate_input_connected) &
+                    g_atomic_int_get(&primary_mic_rate_output_connected));
       if (channels == 1) {
          for (size_t i = 0; i < take; i++)
             stereo_in[2 * i] = stereo_in[2 * i + 1] = src[i];
+         src = stereo_in;
+      } else {
+         /* An unwired channel cannot sneak through the SRC just because
+          * the other channel is connected. Both are processed on one
+          * clock, but the signal paths remain independent. */
+         for (size_t i = 0; i < take; i++) {
+            stereo_in[2 * i] = (wired_channels & 1u) ? src[2 * i] : 0;
+            stereo_in[2 * i + 1] = (wired_channels & 2u) ? src[2 * i + 1] : 0;
+         }
          src = stereo_in;
       }
       size_t produced = 0;
