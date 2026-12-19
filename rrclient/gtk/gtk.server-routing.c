@@ -111,6 +111,8 @@ typedef struct graph_editor_state {
    guint fetch_timer, fetch_serial;
    char fetch_profile[128], fetch_owner[64];
    GtkWidget *fetch_status;
+   /* One pending Explorer jump per host, never shared across Remote tabs. */
+   char *focus_block_id;
    /* PUT transaction metadata always belongs to its submitting editor. */
    char pending_kind[24], pending_profile[128], pending_owner[64];
    gint64 pending_base_revision;
@@ -324,6 +326,11 @@ static void audio_status_set(const char *message) {
 #define audio_fetch_serial (graph_editor_active->fetch_serial)
 #define audio_fetch_profile (graph_editor_active->fetch_profile)
 #define audio_fetch_owner (graph_editor_active->fetch_owner)
+static gboolean server_focus_loaded_block(const char *block_id);
+static void audio_focus_finish(const char *message) {
+   g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
+   audio_status_set(message);
+}
 static void audio_fetch_stop(void) {
    if (audio_fetch_timer) {
       g_source_remove(audio_fetch_timer);
@@ -333,9 +340,18 @@ static void audio_fetch_stop(void) {
 static gboolean audio_fetch_timed_out(gpointer user) {
    graph_editor_state_t *state=user;
    state->fetch_timer=0;
-   if (!state->loaded && GTK_IS_LABEL(state->fetch_status))
-      gtk_label_set_text(GTK_LABEL(state->fetch_status),
-         "Server PCM graph request timed out. Check mesh node and server logs; click Refresh to retry.");
+   if (!state->loaded && GTK_IS_LABEL(state->fetch_status)) {
+      if(state->focus_block_id) {
+         gchar *message=g_strdup_printf(
+            "Fetching resources timed out for %s. Refresh this host to retry.",
+            state->focus_block_id);
+         gtk_label_set_text(GTK_LABEL(state->fetch_status),message);
+         g_free(message);
+         g_clear_pointer(&state->focus_block_id,g_free);
+      } else
+         gtk_label_set_text(GTK_LABEL(state->fetch_status),
+            "Server PCM graph request timed out. Check mesh node and server logs; click Refresh to retry.");
+   }
    return G_SOURCE_REMOVE;
 }
 /* Display a verified relay rejection at the graph which requested it.
@@ -356,6 +372,7 @@ static void audio_remote_error(const char *event, const char *payload,
        !g_strcmp0(audio_owner, audio_fetch_owner) &&
        !g_strcmp0(selected(), audio_profile) && *reason) {
       audio_fetch_stop();
+      g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
       gchar *message = g_strdup_printf("Linked server routing rejected: %s", reason);
       audio_status_set(message);
       g_free(message);
@@ -10718,6 +10735,7 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
       audio_status_set("Loading live server PCM graph…");
    } else {
       audio_profile[0] = 0;
+      g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
       audio_status_set( "Unable to request server routing");
    }
 }
@@ -11414,6 +11432,20 @@ static gboolean audio_result(dict *row, const char *profile) {
     * RustyAxe device inventory. Add → Sound Card must not require opening
     * a separate admin dialog first, and disconnected profiles must not leak
     * previously discovered device names into the picker. */
+   if(graph_editor_active->focus_block_id) {
+      gchar *requested=g_strdup(graph_editor_active->focus_block_id);
+      if(server_focus_loaded_block(requested)) {
+         gchar *message=g_strdup_printf("Ready — %s",requested);
+         audio_focus_finish(message);
+         g_free(message);
+      } else {
+         gchar *message=g_strdup_printf(
+            "Graph ready; requested block %s was not found on this server.",requested);
+         audio_focus_finish(message);
+         g_free(message);
+      }
+      g_free(requested);
+   }
    if (!audio_devices_pending && !audio_devices_ready) {
       audio_devices_fetch(NULL, NULL);
    }
@@ -11762,15 +11794,9 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
 /* Cross-navigation from Explorer. Keep the source host and instance ID
  * authoritative; never select a same-named block on a different host.
  * A missing/uncached graph is not silently substituted by another editor. */
-gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
-                                        const char *label, const char *block_id) {
-   if(!profile || !*profile || !block_id || !*block_id ||
-      !gtk_server_routing_open_target(profile,owner,label))
+static gboolean server_focus_loaded_block(const char *block_id) {
+   if(!block_id || !*block_id || !audio_loaded || !audio_document)
       return FALSE;
-   if(!audio_document || !audio_loaded || g_strcmp0(audio_profile,selected())) {
-      audio_status_set("Remote editor opened; block navigation awaits this host's graph snapshot.");
-      return FALSE;
-   }
    guint target_page=0, target_index=G_MAXUINT;
    guint saved_page=audio_active_page;
    for(size_t p=0;p<audio_document->page_count && target_index==G_MAXUINT;p++) {
@@ -11820,6 +11846,39 @@ gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
    if(GTK_IS_WIDGET(audio_canvas)) gtk_widget_queue_draw(audio_canvas);
    server_audio_view_clear(&view);
    return TRUE;
+}
+/* The owning host tab contains the pending request. Replies for a different
+ * mesh owner cannot fulfill it, even through the same transport profile. */
+gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
+                                        const char *label, const char *block_id) {
+   if(!profile || !*profile || !block_id || !*block_id ||
+      !gtk_server_routing_open_target(profile,owner,label))
+      return FALSE;
+   if(audio_loaded && audio_document && !g_strcmp0(audio_profile,profile) &&
+      !g_strcmp0(audio_owner,owner?owner:"")) {
+      gboolean found=server_focus_loaded_block(block_id);
+      if(found) audio_status_set("Ready");
+      else audio_status_set("Graph ready; requested block was not found on this server.");
+      return found;
+   }
+   g_free(graph_editor_active->focus_block_id);
+   graph_editor_active->focus_block_id=g_strdup(block_id);
+   gchar *message=g_strdup_printf("Fetching resources (%s): graph for %s…",
+      label&&*label?label:profile,block_id);
+   audio_status_set(message);
+   g_free(message);
+   /* The editor usually starts GET on map. If that did not happen, start
+    * the ordinary authenticated GET here; never invent a second request. */
+   if(!audio_fetch_timer && !audio_loaded) {
+      audio_fetch(NULL,NULL);
+      if(audio_fetch_timer) {
+         message=g_strdup_printf("Fetching resources (%s): graph for %s…",
+            label&&*label?label:profile,block_id);
+         audio_status_set(message);
+         g_free(message);
+      }
+   }
+   return TRUE; /* Accepted navigation; selection completes on GET reply. */
 }
 static void server_selector_mapped(GtkWidget *widget, gpointer unused) {
    (void)unused;
