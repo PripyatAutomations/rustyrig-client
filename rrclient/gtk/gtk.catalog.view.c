@@ -474,6 +474,7 @@ const resource_type_choice_t resource_type_choices[] = {
    {"sdr-device", "SDR hardware", TRUE}, {"attachment", "Attachments", TRUE},
    {"catalog", "Catalogs / inventories", TRUE},
    {"catalog-graph", "Catalog graphs", TRUE},
+   {"catalog-plugins", "Enumerated Plugins", TRUE},
    {"catalog-block", "Graph blocks / IDs", TRUE},
    {"catalog-pin", "Graph pins / ports", TRUE},
    {"catalog-wire", "Graph wires / connections", FALSE},
@@ -513,6 +514,9 @@ static const char *resource_kind_category(const char *kind) {
    if (!strcmp(kind, "cat") || !strcmp(kind, "serial-folder")) return "serial";
    if (!strcmp(kind, "share")) return "file";
    if (!strcmp(kind, "rig-menu-item")) return "rig-menu";
+   if (!strcmp(kind,"catalog-plugin") || !strcmp(kind,"catalog-plugins") ||
+       !strcmp(kind,"catalog-gst-batch") || !strcmp(kind,"catalog-placeholder"))
+      return "catalog-plugins";
    if (!strcmp(kind,"catalog-graph") || !strcmp(kind,"catalog-block") ||
        !strcmp(kind,"catalog-pin") || !strcmp(kind,"catalog-wire") ||
        !strcmp(kind,"catalog-stat")) return kind;
