@@ -11554,6 +11554,116 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
    const char *id=g_object_get_data(G_OBJECT(item),"routing-inspect-id");
    if(id && *id) gtk_scripts_debug_open_context("This Client",id);
 }
+
+/* Explicitly move a saved RX source's pending mixer patch to a live source
+ * for the same room. Never infer the server profile or touch PTT wiring. */
+static void routing_rebind_rx_activate(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *old_id = g_object_get_data(G_OBJECT(item), "rr-rebind-old");
+   const char *new_id = g_object_get_data(G_OBJECT(item), "rr-rebind-new");
+   if (!graph_snapshot || !old_id || !new_id) return;
+   gint old_i = -1, new_i = -1;
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (graph_missing_since[i] && !strcmp(n->id, old_id) &&
+          g_str_has_prefix(n->id, "saved.rx.")) old_i = (gint)i;
+      if (!graph_missing_since[i] && !strcmp(n->id, new_id) &&
+          g_str_has_prefix(n->id, "client-rx-") &&
+          n->health != RR_AG_STOPPED && n->health != RR_AG_FAILED)
+         new_i = (gint)i;
+   }
+   if (old_i < 0 || new_i < 0) return;
+   const rr_ag_view_node_t *old = &graph_snapshot->nodes[old_i];
+   const rr_ag_view_node_t *live = &graph_snapshot->nodes[new_i];
+   if (old->type != live->type || !old->stream_room[0] ||
+       g_ascii_strcasecmp(old->stream_room, live->stream_room)) return;
+   GtkWidget *confirm = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_QUESTION,
+      GTK_BUTTONS_NONE, "Rebind saved receiver?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+      "Move RX mixer connections for %s from %s to %s? This will change the local playback routing.",
+      old->stream_room, old->stream_profile, live->stream_profile);
+   gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel", GTK_RESPONSE_CANCEL,
+                          "_Rebind", GTK_RESPONSE_ACCEPT, NULL);
+   gint answer = gtk_dialog_run(GTK_DIALOG(confirm));
+   gtk_widget_destroy(confirm);
+   if (answer != GTK_RESPONSE_ACCEPT) return;
+   char old_buf[64], new_buf[64], old_name[64], new_name[64];
+   g_strlcpy(old_name, routing_wire_endpoint(old, old_buf), sizeof(old_name));
+   g_strlcpy(new_name, routing_wire_endpoint(live, new_buf), sizeof(new_name));
+   unsigned mask = 0;
+   guint moved = 0;
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->src != (guint)old_i || wire->dst >= graph_snapshot->node_count ||
+          wire->kind != RR_AG_NORMAL ||
+          strcmp(graph_snapshot->nodes[wire->dst].id, "local.mix.rx.lq"))
+         continue;
+      mask |= wire->dst_channels;
+      wire->src = (guint)new_i;
+      moved++;
+   }
+   if (!moved || !(mask & RR_AG_CHANNEL_STEREO)) {
+      Log(LOG_WARN, "gtk.routing", "Rebind RX: no saved 16k RX mixer links for %s", old_id);
+      return;
+   }
+   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len; i++) {
+      routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+      if (!strcmp(intent->from, old_name) &&
+          !strcmp(intent->to, "local.mix.rx.lq") &&
+          intent->kind == RR_AG_NORMAL) {
+         g_strlcpy(intent->from, new_name, sizeof(intent->from));
+         intent->pending = TRUE;
+         intent->last_attempt = 0;
+      }
+   }
+   routing_position_t *old_pos = routing_position(old_id);
+   routing_position_t *new_pos = routing_position(new_id);
+   if (old_pos && new_pos) {
+      *new_pos = *old_pos;
+      routing_position_save(new_id, new_pos);
+   }
+   routing_block_assign_page(new_id, routing_block_page(old_id));
+   audio_request_rx_stream_route(new_id,
+      (mask & RR_AG_CHANNEL_STEREO) == RR_AG_CHANNEL_STEREO ? 'S' :
+      (mask & RR_AG_CHANNEL_RIGHT) ? 'R' : 'L');
+   routing_blueprint_save(graph_snapshot);
+   Log(LOG_INFO, "gtk.routing", "Rebound %u RX wires from %s to %s (route=%u)",
+       moved, old_name, new_name, mask);
+   routing_queue();
+   graph_canvas_update_size();
+}
+static void routing_rebind_rx_menu(GtkWidget *menu, const char *id) {
+   if (!graph_snapshot || !id || !g_str_has_prefix(id, "saved.rx.")) return;
+   const rr_ag_view_node_t *old = NULL;
+   for (guint i = 0; i < graph_snapshot->node_count; i++)
+      if (!strcmp(id, graph_snapshot->nodes[i].id) && graph_missing_since[i])
+         old = &graph_snapshot->nodes[i];
+   if (!old) return;
+   GtkWidget *entry = gtk_menu_item_new_with_label("Rebind Source…");
+   GtkWidget *choices = gtk_menu_new();
+   guint count = 0;
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (graph_missing_since[i] || !g_str_has_prefix(n->id, "client-rx-") ||
+          n->health == RR_AG_STOPPED || n->health == RR_AG_FAILED ||
+          n->type != old->type || !old->stream_room[0] ||
+          g_ascii_strcasecmp(old->stream_room, n->stream_room)) continue;
+      gchar *caption = g_strdup_printf("%s / %s (%s)", n->stream_profile,
+                                        n->stream_room, n->id);
+      GtkWidget *choice = gtk_menu_item_new_with_label(caption);
+      g_free(caption);
+      g_object_set_data_full(G_OBJECT(choice), "rr-rebind-old", g_strdup(id), g_free);
+      g_object_set_data_full(G_OBJECT(choice), "rr-rebind-new", g_strdup(n->id), g_free);
+      g_signal_connect(choice, "activate", G_CALLBACK(routing_rebind_rx_activate), NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(choices), choice);
+      count++;
+   }
+   gtk_widget_set_sensitive(entry, count != 0);
+   if (count) gtk_menu_item_set_submenu(GTK_MENU_ITEM(entry), choices);
+   else gtk_widget_destroy(choices);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
+}
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    if (target && *target) {
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
@@ -11566,6 +11676,7 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       g_object_set_data_full(G_OBJECT(label),"routing-property-id",g_strdup(target),g_free);
       g_signal_connect(label,"activate",G_CALLBACK(routing_context_block_label),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+      routing_rebind_rx_menu(menu, target);
       GtkWidget *inspect=gtk_menu_item_new_with_label("Inspect in Explorer");
       g_object_set_data_full(G_OBJECT(inspect),"routing-inspect-id",g_strdup(target),g_free);
       g_signal_connect(inspect,"activate",G_CALLBACK(routing_inspect_in_explorer),NULL);
