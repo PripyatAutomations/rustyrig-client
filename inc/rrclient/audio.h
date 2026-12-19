@@ -53,8 +53,10 @@ void audio_request_mic_call_capture_source(const char *source);
 typedef struct {
    bool input_edge; /* true=HQ->SRC, false=SRC->16k mic source */
    bool connected;
+   uint8_t channel; /* 0 mono/left, 1 right; no implicit coupling */
 } rr_audio_mic_rate_edge_request_t;
 void audio_request_mic_rate_edge(bool input_edge, bool connected);
+void audio_request_mic_rate_edge_channel(bool input_edge, unsigned channel, bool connected);
 /* TX mixer to encoded media is another explicit PCM cable, not a built-in
  * always-on forwarding shortcut. PTT and codec checks are additional gates. */
 #define RRCLIENT_AUDIO_TX_TRANSPORT_BIND "client.audio.tx.transport.bind"
