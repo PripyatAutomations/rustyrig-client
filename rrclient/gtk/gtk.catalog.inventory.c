@@ -321,7 +321,7 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
                id,definition,description);
             gtk_tree_store_set(browser->store,&block,NAME,name,
                KIND,"catalog-block",STATE,"IC",DETAILS,block_detail,
-               PROFILE,branch->profile,-1);
+               BINDING,id,PROFILE,branch->profile,-1);
             g_free(block_detail);
             gchar **lines=g_strsplit(description,"\n",-1);
             guint shown=0;
