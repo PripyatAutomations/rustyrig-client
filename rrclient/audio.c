@@ -1218,6 +1218,18 @@ static gboolean tx_mix_drain(gpointer unused) {
          /* All current fwdsp encoder inputs advertise one PCM channel.
           * Select the connected mono lane at full level. Stereo codec
           * negotiation must be explicit; never feed it double-width PCM. */
+         static gboolean stereo_codec_warning_emitted;
+         if (packet->channel_mask == RR_AG_CHANNEL_STEREO &&
+             !stereo_codec_warning_emitted) {
+            Log(LOG_WARN, "audio.tx",
+                "TX has both L/R lanes connected but codec %.4s accepts mono PCM; "
+                "encoding L only at full level (no hidden L+R downmix). "
+                "Stereo transmission requires a negotiated stereo codec.",
+                tx_codec);
+            stereo_codec_warning_emitted = TRUE;
+         }
+         if (packet->channel_mask != RR_AG_CHANNEL_STEREO)
+            stereo_codec_warning_emitted = FALSE;
          const unsigned chosen = packet->channel_mask & RR_AG_CHANNEL_LEFT ?
                                  RR_AG_CHANNEL_LEFT :
                                  packet->channel_mask & RR_AG_CHANNEL_RIGHT ?
