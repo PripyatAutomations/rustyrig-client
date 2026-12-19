@@ -28,6 +28,7 @@
 #include <rrclient/sercom.h>
 #include <rrclient/vrig.audio.h>
 #include <rrclient/spectrum.af.h>
+#include <rrclient/waterfall.palette.h>
 #include <rrclient/config.layers.h>
 #include <rrclient/objects.h>
 #include <rrclient/receiver.directory.h>
@@ -3446,6 +3447,26 @@ static float decoder_waterfall[DECODER_HISTORY][RR_AF_BINS];
 static unsigned decoder_head, decoder_count;
 static uint32_t decoder_max_hz;
 static char decoder_af_source[64];
+static unsigned decoder_palette;
+static void decoder_palette_load(void) {
+   char *value=rrclient_database_setting_get("waterfall.af.palette");
+   if(value && *value) {
+      char *end=NULL;
+      unsigned long selected=strtoul(value,&end,10);
+      if(end && !*end && selected<RR_WATERFALL_PALETTE_COUNT)
+         decoder_palette=(unsigned)selected;
+   }
+   g_free(value);
+}
+static void decoder_palette_change(int step) {
+   decoder_palette=(unsigned)((int)decoder_palette+step+
+      (int)RR_WATERFALL_PALETTE_COUNT)%(unsigned)RR_WATERFALL_PALETTE_COUNT;
+   gchar *value=g_strdup_printf("%u",decoder_palette);
+   rrclient_database_setting_set("waterfall.af.palette",value);
+   g_free(value);
+   tui_redraw_request();
+}
+
 
 static unsigned decoder_active(void) {
    tui_window_t *w = tui_active_window();
@@ -3615,15 +3636,11 @@ static void decoder_message(const rr_local_modem_decode_t *r) {
       tui_redraw_request();
    }
 }
+static double decoder_normalize(float db) {
+   return isfinite(db)?CLAMP(((double)db+100.)/80.,0.,1.):0.;
+}
 static uint32_t decoder_color(float db) {
-   if (!isfinite(db)) {
-      return 0x101020;
-   }
-   float x = CLAMP((db + 100.f) / 80.f, 0.f, 1.f);
-   unsigned r = (unsigned)(255.f * CLAMP(x * 3.f - 1.f, 0.f, 1.f));
-   unsigned g = (unsigned)(255.f * CLAMP(x * 3.f - 0.7f, 0.f, 1.f));
-   unsigned b = (unsigned)(60.f + 195.f * CLAMP(x * 3.f, 0.f, 1.f) * (1.f - x));
-   return (r << 16) | (g << 8) | b;
+   return rr_waterfall_palette_rgb(decoder_normalize(db),decoder_palette);
 }
 /* The AF waterfall is a frequency viewport; its zoom is independent of
  * the terminal's text scrollback and of each modem's persisted height. */
@@ -3742,7 +3759,8 @@ static void decoder_draw(tui_window_t *w, int rows, int cols, void *data) {
          g_string_append_printf(tabs, "%s%u:%s%s ", i + 1 == slot ? "[" : "", i + 1, modem_snapshot.entries[i].engine, i + 1 == slot ? "]" : "");
       }
    }
-   g_string_append(tabs, " Ctrl+N/P switch | Ctrl+W waterfall");
+   g_string_append_printf(tabs, " Ctrl+N/P tabs | Ctrl+W waterfall | P palette: %s",
+      palettes[decoder_palette].name);
    rrui_canvas_text(c, 0, height - 1, width, tabs->str, 0xbad8e8);
    g_string_free(tabs, TRUE);
    rrui_canvas_draw(c, 2, 1);
@@ -3802,6 +3820,10 @@ static bool decoder_key(tui_window_t *w, unsigned key, unsigned mods, void *data
    }
    if (mods & TERMKEY_KEYMOD_ALT) {
       return false;
+   }
+   if (!d->editing && !d->stream_owned && (key == 'p' || key == 'P')) {
+      decoder_palette_change(key == 'P' ? -1 : 1);
+      return true;
    }
    if (key == TERMKEY_SYM_ESCAPE) {
       decoder_abort(slot);
@@ -3898,6 +3920,7 @@ static void decoder_open(unsigned slot) {
       const char *raw = modem_snapshot.entries[slot - 1].text;
       decoder_append(d, raw, strnlen(raw, RR_LOCAL_MODEM_TEXT));
    }
+   decoder_palette_load();
    w->view_data = d;
    w->view_draw = decoder_draw;
    w->view_key = decoder_key;
