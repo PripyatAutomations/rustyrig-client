@@ -2885,6 +2885,10 @@ gboolean gtk_resources_focus_block(const char *profile,const char *block_id) {
             "This graph block is not in the cached Explorer inventory.");
       return FALSE;
    }
+   /* An existing Find query may hide the target. Set the exact ID as the
+    * new local query (the matching resource and its ancestors remain visible). */
+   if(GTK_IS_ENTRY(browser->search))
+      gtk_entry_set_text(GTK_ENTRY(browser->search),block_id);
    GtkTreePath *raw=gtk_tree_model_get_path(model,&found);
    GtkTreePath *visible=resource_view_path(raw);
    gtk_tree_path_free(raw);
