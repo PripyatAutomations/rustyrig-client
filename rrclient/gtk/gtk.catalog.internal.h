@@ -83,6 +83,7 @@ void resource_present(void);
 void resource_initial_split(GtkWidget *, GtkAllocation *, gpointer);
 gboolean resource_search_equal(GtkTreeModel *, gint, const gchar *, GtkTreeIter *, gpointer);
 void resource_search_changed(GtkEditable *, gpointer);
+void resource_search_apply_now(void);
 void resource_filter_invalidate(GtkTreeModel *, gpointer);
 gboolean resource_type_visible(GtkTreeModel *, GtkTreeIter *, gpointer);
 void resource_type_sync_all(void);
