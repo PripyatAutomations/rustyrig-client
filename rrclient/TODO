@@ -43,3 +43,12 @@
 * Pending: graph navigation, Copy Splice, catalog integrity/diffs, server-side
   plugin descriptors, worker diagnostics, generic properties and security.
 * Changes await host compile/runtime validation.
+
+[TUI spectrum / waterfall parity]
+* Decoder AF: shared GTK palette names/indices and two-part spectrum + textured
+  waterfall renderer implemented; verify terminal colors and redraw on host.
+* Extend the same reusable spectrum renderer to a proper RF TUI waterfall tab
+  for native local/remote SDR spectrum rows, keeping actual RF Hz tuning and
+  existing access controls distinct from the decoder's audio-frequency view.
+* Add an explicit palette chooser (in addition to P/Shift-P cycling),
+  user-adjustable dB gain/contrast, trace grid and peak-hold options.
