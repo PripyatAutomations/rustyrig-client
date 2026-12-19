@@ -1986,6 +1986,20 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
 static void resource_local_plugins_project(void) {
    if(!browser) return;
    GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GHashTable *expanded=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   gchar *selected_key=NULL;
+   GtkTreeModel *selection_model=NULL;
+   GtkTreeIter selection;
+   if(gtk_tree_selection_get_selected(
+         gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)),
+         &selection_model,&selection)) {
+      GtkTreeIter raw;
+      gtk_tree_model_filter_convert_iter_to_child_iter(browser->filter,&raw,&selection);
+      gchar *key=resource_inspector_row_key(model,&raw);
+      if(g_str_has_prefix(key,"/5:local:This Client/15:catalog-plugins:Enumerated Plugins"))
+         selected_key=key;
+      else g_free(key);
+   }
    GtkTreeIter old;
    for(gboolean ok=gtk_tree_model_iter_children(model,&old,&browser->local_root);
        ok;ok=gtk_tree_model_iter_next(model,&old)) {
@@ -1993,7 +2007,17 @@ static void resource_local_plugins_project(void) {
       gtk_tree_model_get(model,&old,KIND,&kind,-1);
       gboolean found=!g_strcmp0(kind,"catalog-plugins");
       g_free(kind);
-      if(found) {gtk_tree_store_remove(browser->store,&old);break;}
+      if(found) {
+         GtkTreePath *raw=gtk_tree_model_get_path(model,&old);
+         GtkTreePath *visible=resource_view_path(raw);
+         if(visible && gtk_tree_view_row_expanded(GTK_TREE_VIEW(browser->tree),visible))
+            g_hash_table_add(expanded,resource_inspector_row_key(model,&old));
+         if(visible) gtk_tree_path_free(visible);
+         gtk_tree_path_free(raw);
+         resource_inspector_save_tree(model,&old,expanded);
+         gtk_tree_store_remove(browser->store,&old);
+         break;
+      }
    }
    GtkTreeIter root,core;
    gtk_tree_store_append(browser->store,&root,&browser->local_root);
@@ -2042,6 +2066,20 @@ static void resource_local_plugins_project(void) {
    gtk_tree_store_set(browser->store,&root,STATE,count,-1);
    g_free(count);
    resource_local_gst_factories(&root);
+   GtkTreePath *raw=gtk_tree_model_get_path(model,&root);
+   GtkTreePath *visible=resource_view_path(raw);
+   gchar *key=resource_inspector_row_key(model,&root);
+   if(visible && g_hash_table_contains(expanded,key))
+      gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree),visible,FALSE);
+   if(visible && selected_key && !strcmp(selected_key,key))
+      gtk_tree_selection_select_path(
+         gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)),visible);
+   resource_inspector_restore_tree(model,&root,expanded,selected_key);
+   g_free(key);
+   if(visible) gtk_tree_path_free(visible);
+   gtk_tree_path_free(raw);
+   g_hash_table_destroy(expanded);
+   g_free(selected_key);
 }
 
 /* Local compound catalog lives in the client's own database, not in
