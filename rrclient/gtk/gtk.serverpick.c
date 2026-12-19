@@ -1200,11 +1200,7 @@ void gtk_show_server_chooser(void) {
    /* The picker has seven columns plus its action row; a fixed small body
     * forced clipping, and the panel previously had no resize grip. Keep
     * persisted user geometry while giving first-open a useful size. */
-   rr_floating_panel_set_resizable(picker_panel, TRUE);
-   rr_floating_panel_set_default_dimensions(picker_panel, 1050, 550);
-   /* Earlier startup allocations could persist a nearly collapsed picker.
-    * Keep reasonable user sizes, but recover from squished saved geometry. */
-   rr_floating_panel_set_minimum_restored_dimensions(picker_panel, 680, 380);
+   rr_floating_panel_require_shrinkwrap(picker_panel);
    rr_floating_panel_cap_restored_size(picker_panel, 90);
    rr_floating_panel_set_initial_centered(picker_panel, TRUE);
    rr_floating_panel_center_on_next_show(picker_panel);
@@ -1353,6 +1349,23 @@ void gtk_show_server_chooser(void) {
    gtk_widget_set_tooltip_text(tree, "Click Online to connect, disconnect, or cancel a pending connection and its retries.");
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   /* The tree has seven visible columns. Measure their actual requisition,
+    * rather than letting GtkScrolledWindow advertise only its tiny default
+    * minimum; the shared panel can then shrinkwrap to the complete table. */
+   gint columns_width = 0;
+   GList *columns = gtk_tree_view_get_columns(GTK_TREE_VIEW(tree));
+   for (GList *it = columns; it; it = it->next) {
+      GtkTreeViewColumn *column = GTK_TREE_VIEW_COLUMN(it->data);
+      gint col_width = gtk_tree_view_column_get_fixed_width(column);
+      columns_width += MAX(gtk_tree_view_column_get_min_width(column),
+                           col_width > 0 ? col_width : 65);
+   }
+   g_list_free(columns);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), columns_width + 24);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 110);
+   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 520);
+   gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
    gtk_widget_set_hexpand(scroll, TRUE);
    gtk_widget_set_vexpand(scroll, TRUE);
    gtk_container_add(GTK_CONTAINER(scroll), tree);
