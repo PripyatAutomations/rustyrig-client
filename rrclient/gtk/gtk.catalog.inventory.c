@@ -48,7 +48,7 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
       if(raw) bytes+=strlen(raw);
    }
    const guint records=end-begin;
-   GtkTreeIter root,stats,graph,server_stats;
+   GtkTreeIter root,stats,graph,server_stats,plugins;
    gtk_tree_store_append(browser->store,&root,node);
    gchar *label=g_strdup_printf("%u records · %" G_GUINT64_FORMAT " bytes",
                                 records,bytes);
@@ -78,9 +78,15 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
    gtk_tree_store_append(browser->store,&graph,&root);
    gtk_tree_store_set(browser->store,&graph,NAME,"Graph inventory",
       KIND,"catalog",PROFILE,branch->profile,-1);
-   guint graph_records=0,gst_elements=0,server_stat_count=0;
-   GtkTreeIter gst_group;
-   gboolean has_gst_group=FALSE;
+   gtk_tree_store_append(browser->store,&plugins,&root);
+   gtk_tree_store_set(browser->store,&plugins,NAME,"Enumerated Plugins",
+      KIND,"catalog-plugins",PROFILE,branch->profile,
+      STATE,"Cached advertised factories",DETAILS,
+      "Only elements included in this server's retained inventory are shown; absence does not imply a plugin is unavailable.",-1);
+   guint graph_records=0,gst_elements=0,server_stat_count=0,plugin_records=0;
+   GtkTreeIter gst_group,lv2_group,gr_group,core_group,other_group;
+   gboolean has_gst_group=FALSE,has_lv2_group=FALSE,has_gr_group=FALSE;
+   gboolean has_core_group=FALSE,has_other_group=FALSE;
    for(guint i=begin;i<end;i++) {
       const char *raw=g_ptr_array_index(branch->inventory,i);
       dict *entry=raw?json2dict(raw):NULL;
@@ -104,7 +110,7 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          g_str_has_prefix(kind,"gr-");
       if(!strcmp(kind,"gst-element-page")) {
          if(!has_gst_group) {
-            gtk_tree_store_append(browser->store,&gst_group,&graph);
+            gtk_tree_store_append(browser->store,&gst_group,&plugins);
             gtk_tree_store_set(browser->store,&gst_group,NAME,"GStreamer elements",
                KIND,"catalog",PROFILE,branch->profile,-1);
             has_gst_group=TRUE;
@@ -128,6 +134,62 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          gtk_tree_store_set(browser->store,&placeholder,
             NAME,"Expand to load factory names",KIND,"catalog-placeholder",
             PROFILE,branch->profile,-1);
+      }
+      /* Project advertised plugin/factory metadata without probing the server.
+       * Original inventory JSON is retained to expose any future fields. */
+      gboolean plugin_record =
+         g_str_has_prefix(kind,"lv2-") ||
+         g_str_has_prefix(kind,"gr-") ||
+         g_str_has_prefix(kind,"gst-") ||
+         g_str_has_prefix(kind,"plugin-") ||
+         g_str_has_prefix(kind,"core-") ||
+         !strcmp(kind,"block-factory") ||
+         !strcmp(kind,"graph-factory") ||
+         !strcmp(kind,"audio-block-factory");
+      if(plugin_record && strcmp(kind,"gst-element-page")) {
+         const char *provider = g_str_has_prefix(kind,"lv2-") ? "lv2" :
+                                g_str_has_prefix(kind,"gr-") ? "gr" :
+                                g_str_has_prefix(kind,"gst-") ? "gst" :
+                                g_str_has_prefix(kind,"core-") ? "core" :
+                                dict_get(entry,"inventory.provider","");
+         const char *plugin_id = dict_get(entry,"inventory.plugin","");
+         if(!*provider && g_str_has_prefix(plugin_id,"rr-core:")) provider="core";
+         if(!*provider && g_str_has_prefix(plugin_id,"lv2:")) provider="lv2";
+         if(!*provider && g_str_has_prefix(plugin_id,"gr:")) provider="gr";
+         GtkTreeIter *parent=&other_group;
+         gboolean *created=&has_other_group;
+         const char *heading="Other";
+         if(!strcmp(provider,"lv2")) {
+            parent=&lv2_group;created=&has_lv2_group;heading="LV2";
+         } else if(!strcmp(provider,"gr") || !strcmp(provider,"gnuradio")) {
+            parent=&gr_group;created=&has_gr_group;heading="GNU Radio";
+         } else if(!strcmp(provider,"gst") || !strcmp(provider,"gstreamer")) {
+            parent=&gst_group;created=&has_gst_group;heading="GStreamer";
+         } else if(!strcmp(provider,"core") || !strcmp(provider,"rr-core")) {
+            parent=&core_group;created=&has_core_group;heading="Core";
+         }
+         if(!*created) {
+            gtk_tree_store_append(browser->store,parent,&plugins);
+            gtk_tree_store_set(browser->store,parent,NAME,heading,
+               KIND,"catalog-plugins",PROFILE,branch->profile,-1);
+            *created=TRUE;
+         }
+         const char *version=dict_get(entry,"inventory.version","");
+         const char *description=dict_get(entry,"inventory.description","");
+         const char *state=dict_get(entry,"inventory.state","");
+         GtkTreeIter plugin;
+         gtk_tree_store_append(browser->store,&plugin,parent);
+         gchar *summary=g_strdup_printf("type=%s%s%s%s%s%s%s",
+            kind,*plugin_id?" · plugin=":"",plugin_id,
+            *version?" · version=":"",version,
+            *description?" · ":"",description);
+         gtk_tree_store_set(browser->store,&plugin,
+            NAME,*name?name:(*plugin_id?plugin_id:kind),
+            KIND,"catalog-plugin",PROFILE,branch->profile,
+            STATE,*state?state:"Advertised",DETAILS,summary,
+            CLIENT_SNAPSHOT,raw,-1);
+         g_free(summary);
+         plugin_records++;
       }
       if(is_graph && strcmp(kind,"audio-graph-summary") &&
          strcmp(kind,"audio-graph-page") && strcmp(kind,"audio-graph-ic")) {
@@ -217,6 +279,9 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          dict_free(entry);
       }
    g_hash_table_destroy(pages);
+   label=g_strdup_printf("%u records · %u GStreamer factories in batches",plugin_records,gst_elements);
+   gtk_tree_store_set(browser->store,&plugins,STATE,label,-1);
+   g_free(label);
    if(has_gst_group) {
       gchar *count=g_strdup_printf("%u factories in lazy batches",gst_elements);
       gtk_tree_store_set(browser->store,&gst_group,STATE,count,-1);
