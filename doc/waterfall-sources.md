@@ -87,6 +87,20 @@ Consumers reject malformed/mismatched epochs. When the panel is hidden or
 has no subscribers, producers should avoid FFT computation or upstream WF
 connections. If several viewers share a stream, rrserver fans it out once.
 
+## AF graph pin semantics (December 2026)
+
+An AF Waterfall block has **two independently wired mono PCM inputs**, `L`
+and `R`. Wiring `L` alone produces a mono waterfall. Wiring both enables
+the existing stereo AF visualization with independent left/right FFT bins.
+No channel is silently connected, averaged, or duplicated by the graph.
+
+Each input may receive a separate mono producer at its native supported PCM
+clock. An interleaved two-channel producer is unpacked at the AF input
+boundary: its first channel feeds a connected L pin and its second feeds a
+connected R pin. The analyzer itself only accepts mono PCM. Both channels
+must have matching sample rates before a combined stereo display is shown.
+Disconnecting R leaves the L waterfall running unchanged.
+
 ## AF client pipeline
 
 Decoded mono PCM -> bounded single-producer queue -> local spectrum worker ->
