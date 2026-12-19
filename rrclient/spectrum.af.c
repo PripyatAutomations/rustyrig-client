@@ -12,7 +12,7 @@
 
 typedef struct {
    int16_t pcm[RR_AF_FFT_N];
-   unsigned head, count, rate, channels;
+   unsigned head, count, rate;
    guint64 generation;
    float spectrum[RR_AF_BINS];
    bool ready;
@@ -193,8 +193,9 @@ void rr_af_spectrum_push(const char *name, const int16_t *pcm, size_t frames) {
    rr_af_spectrum_push_rate(name, pcm, frames, RR_AF_SAMPLE_RATE, 1);
 }
 void rr_af_spectrum_push_rate(const char *name, const int16_t *pcm, size_t frames, unsigned rate, unsigned channels) {
-   if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2) ||
-       frames > SIZE_MAX / channels) {
+   /* Each AF analyzer consumes exactly one mono PCM signal.  A source that
+    * owns interleaved samples must publish an explicit L or R graph lane. */
+   if (rate < 8000 || rate > 192000 || channels != 1) {
       return;
    }
    if (g_atomic_int_get(&af_listeners) <= 0 || g_atomic_int_get(&af_stopping) || !name || !*name || !pcm || !frames) {
@@ -216,20 +217,19 @@ void rr_af_spectrum_push_rate(const char *name, const int16_t *pcm, size_t frame
       g_hash_table_insert(af_streams, g_strdup(name), stream);
    }
 
-   if (stream->rate != rate || stream->channels != channels) {
+   if (stream->rate != rate) {
       stream->rate = rate;
-      stream->channels = channels;
       stream->head = stream->count = 0;
       stream->ready = false;
       stream->generation = ++af_generation;
    }
    if (frames > RR_AF_FFT_N) {
-      pcm += (frames - RR_AF_FFT_N) * channels;
+      pcm += frames - RR_AF_FFT_N;
       frames = RR_AF_FFT_N;
    }
 
    for (size_t i = 0; i < frames; i++) {
-      stream->pcm[stream->head] = channels == 2 ? (int16_t)(((int32_t)pcm[2*i] + pcm[2*i+1])/2) : pcm[i];
+      stream->pcm[stream->head] = pcm[i];
       stream->head = (stream->head + 1) % RR_AF_FFT_N;
 
       if (stream->count < RR_AF_FFT_N) {
