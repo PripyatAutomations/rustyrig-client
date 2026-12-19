@@ -7740,6 +7740,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_device);
    rr_audio_graph_add_node(graph, "local.dsp0.mic.lq",
       native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+   if (native_mic_configured)
+      rr_audio_graph_set_input_policy(graph, "local.dsp0.mic.lq", RR_AG_INPUT_PER_CHANNEL);
    rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.lq",
       native_mic_configured ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
@@ -7763,6 +7765,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
        * capture worker is idle: operators must be able to restore wires. */
       const char *converter = "local.dsp0.mic.resample.lq";
       if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
+         rr_audio_graph_set_input_policy(graph, converter, RR_AG_INPUT_PER_CHANNEL);
          rr_audio_graph_set_pcm_rates(graph, converter,
             primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
@@ -7771,20 +7774,30 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
          const unsigned mic_in = (unsigned)g_atomic_int_get(&primary_mic_rate_input_connected) & width_mask;
          const unsigned mic_out = (unsigned)g_atomic_int_get(&primary_mic_rate_output_connected) & width_mask;
-         if (mic_in)
-            rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.hq", converter,
-                                            RR_AG_NORMAL, mic_in);
-         if (mic_out)
-            rr_audio_graph_add_channel_link(graph, converter, "local.dsp0.mic.lq",
-                                            RR_AG_NORMAL, mic_out);
+         for (unsigned ch = 0; ch < audio_primary_mic_width(); ch++) {
+            const unsigned pin = ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+            if (mic_in & pin)
+               rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.hq", converter,
+                                               RR_AG_NORMAL, pin);
+            if (mic_out & pin)
+               rr_audio_graph_add_channel_link(graph, converter, "local.dsp0.mic.lq",
+                                               RR_AG_NORMAL, pin);
+         }
       }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
    rr_audio_graph_set_route(graph, "local.dsp0.mic.lq", mic_route_from_mask(mic_channels));
 
    if (mic_channels) {
-      /* One physical mono output fans out to either or both TX mixer legs. */
-      rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.lq", "local.mix.tx.lq", RR_AG_NORMAL, mic_channels);
+      /* Each visible L/R pin owns its own patch cord. In mono mode both
+       * selected mixer ears may consume the same physical mono source;
+       * stereo mode never silently duplicates one channel into the other. */
+      for (unsigned ch = 0; ch < 2; ch++) {
+         const unsigned pin = ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+         if (mic_channels & pin)
+            rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.lq",
+                                            "local.mix.tx.lq", RR_AG_NORMAL, pin);
+      }
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       const rr_client_extra_audio_t *ep = &extra_audio[i];
