@@ -122,6 +122,7 @@ defconfig_t defcfg[] = {
    {"audio.playback-device", "default", "Audio Device Setup: primary playback endpoint for fwdsp/PulseAudio/PipeWire"},
 #endif
    {"audio.capture-rate", "auto", "Audio Device Setup: capture rate; auto prefers 48000, codec PCM remains 16000"},
+   {"audio.capture-channels", "1", "Primary native microphone capture width: 1 mono or 2 independent L/R channels", DEFCONFIG_UINT, NULL},
    {"audio.playback-rate", "auto", "Audio Device Setup: playback rate; auto prefers 48000, codec PCM remains 16000"},
    {"audio.volume.rx", "30", "Default RX volume", DEFCONFIG_UINT, NULL},
    {"audio.volume.tx", "40", "Default TX out vol", DEFCONFIG_UINT, NULL},
