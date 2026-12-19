@@ -876,6 +876,28 @@ static void resource_find_in_local_routing(GtkMenuItem *item, gpointer unused) {
          "Local Routing opened, but this block is not in its current graph snapshot.");
 }
 
+typedef struct {
+   char *profile, *owner, *label, *id;
+} resource_remote_jump_t;
+static void resource_remote_jump_free(gpointer data) {
+   resource_remote_jump_t *jump=data;
+   if(!jump) return;
+   g_free(jump->profile);
+   g_free(jump->owner);
+   g_free(jump->label);
+   g_free(jump->id);
+   g_free(jump);
+}
+static void resource_find_in_remote_routing(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   resource_remote_jump_t *jump=g_object_get_data(G_OBJECT(item),"resource-remote-jump");
+   if(!jump || !jump->profile || !jump->id) return;
+   if(!gtk_server_routing_focus_block(jump->profile,jump->owner,jump->label,jump->id)
+      && browser && GTK_IS_LABEL(browser->status))
+      gtk_label_set_text(GTK_LABEL(browser->status),
+         "Remote Routing opened or requested; block not yet available in its cached graph.");
+}
+
 /* Context actions operate on the clicked subtree only, not other sites. */
 static void resource_subtree_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
@@ -1032,14 +1054,43 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       gchar *stable_id=NULL;
       gtk_tree_model_get(model,&iter,BINDING,&stable_id,-1);
       resource_copy_action(menu, "Copy ID / name", stable_id&&*stable_id?stable_id:alias);
-      if(!g_strcmp0(kind,"catalog-block") && (!profile || !*profile)) {
-         const char *id=stable_id&&*stable_id?stable_id:alias;
-         if(id && *id) {
-            GtkWidget *jump=gtk_menu_item_new_with_label("Find in Routing");
-            g_object_set_data_full(G_OBJECT(jump),"resource-block-id",g_strdup(id),g_free);
+      if(!g_strcmp0(kind,"catalog-block") && stable_id && *stable_id) {
+         GtkWidget *jump=gtk_menu_item_new_with_label("Find in Routing");
+         if(!profile || !*profile) {
+            g_object_set_data_full(G_OBJECT(jump),"resource-block-id",
+               g_strdup(stable_id),g_free);
             g_signal_connect(jump,"activate",G_CALLBACK(resource_find_in_local_routing),NULL);
-            gtk_menu_shell_append(GTK_MENU_SHELL(menu),jump);
+         } else {
+            resource_remote_jump_t *target=g_new0(resource_remote_jump_t,1);
+            target->profile=g_strdup(profile);
+            target->id=g_strdup(stable_id);
+            target->label=g_strdup(profile);
+            /* The nearest site ancestor identifies the *owning* node,
+             * not the relay profile that transported this catalog. */
+            GtkTreeIter ancestor=iter;
+            GtkTreeIter parent;
+            while(gtk_tree_model_iter_parent(model,&parent,&ancestor)) {
+               char *parent_kind=NULL,*parent_uuid=NULL,*parent_name=NULL;
+               gtk_tree_model_get(model,&parent,KIND,&parent_kind,
+                  UUID,&parent_uuid,NAME,&parent_name,-1);
+               if(!g_strcmp0(parent_kind,"site") && parent_uuid &&
+                  g_uuid_string_is_valid(parent_uuid)) {
+                  resource_branch *source=g_hash_table_lookup(browser->branches,profile);
+                  if(!source || g_strcmp0(source->direct_uuid,parent_uuid))
+                     target->owner=g_strdup(parent_uuid);
+                  g_free(target->label);
+                  target->label=g_strdup(parent_name&&*parent_name?parent_name:profile);
+                  g_free(parent_kind);g_free(parent_uuid);g_free(parent_name);
+                  break;
+               }
+               g_free(parent_kind);g_free(parent_uuid);g_free(parent_name);
+               ancestor=parent;
+            }
+            g_object_set_data_full(G_OBJECT(jump),"resource-remote-jump",
+               target,resource_remote_jump_free);
+            g_signal_connect(jump,"activate",G_CALLBACK(resource_find_in_remote_routing),NULL);
          }
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),jump);
       }
       g_free(stable_id);
       gchar *path_text = NULL;
