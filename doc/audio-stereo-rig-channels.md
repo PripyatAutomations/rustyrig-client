@@ -89,6 +89,29 @@ Routing tab's mono source with separate `L OUT`/`R OUT` controls
 instead represents the *listener's ear routing*. They are different
 levels of the audio graph.
 
+## Client TX transport boundary (December 2026)
+
+Local TX routing now exposes independently patchable PCM input pins `L IN`
+and `R IN` on `local.transport.tx.lq` and `local.transport.tx.hq`.
+The low-rate and HQ transport paths are mutually exclusive. Each pin is
+stored separately, and disconnecting R does not disconnect L. Existing
+saved single-cable transport settings migrate to the L input.
+
+The mixer reports which lanes actually carried PCM on each tick; that
+mask is intersected with the explicitly patched transport pins. TX
+samples remain in separate L/R lanes through the local 16 kHz queue
+and the native-rate resampler. There is no implicit stereo averaging,
+including on the HQ-to-16 kHz conversion.
+
+**Current network codec limitation:** fwdsp's existing TX codecs are
+mono. With only L patched, the encoder receives full-level L PCM.
+With only R patched, it receives full-level R PCM. With both patched,
+the current mono codec sends L only and logs a warning: R is **not**
+silently folded into L. True two-channel encoded TX still requires
+a jointly negotiated stereo codec, decoder, and receiver-side TX graph
+with matching sample rate and channel count. Do not advertise LPFM stereo
+TX as supported by these mono codec changes alone.
+
 ## Client Routing aliases (selected rig)
 
 The client's Routing view also exposes the selected radio as two stable
