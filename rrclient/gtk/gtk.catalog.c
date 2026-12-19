@@ -29,6 +29,7 @@
 #include "gtk.control-panel.h"
 #include "gtk.serial.h"
 #include "gtk.server-routing.h"
+#include "gtk.audio-routing.h"
 #include <rrclient/database.h>
 #include <librustyrig/compound.graph.h>
 #include "gtk.admin.command.h"
