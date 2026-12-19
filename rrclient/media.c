@@ -1126,7 +1126,21 @@ void rrclient_media_available(dict *d, rrconn_t *cptr) {
          const char *room = dict_get(d, "media.room", "");
          snprintf(kp->room, sizeof(kp->room), "%s", room);
          snprintf(kp->control_room, sizeof(kp->control_room), "%s", dict_get(d, "media.control-room", room));
-         kp->joined = dict_get_bool(d, "media.joined", false);
+         /* media.available is a channel catalog announcement, not a
+          * room-leave notification. Older/current servers may omit
+          * media.joined: resetting it to false on every refresh silently
+          * drops RX subscriptions and removes their graph source blocks.
+          * Preserve confirmed JOIN state unless the field is explicit. */
+         if (dict_get(d, "media.joined", NULL))
+            kp->joined = dict_get_bool(d, "media.joined", false);
+         else if (kp->room[0] && rrclient_room_is_joined(kp->room)) {
+            const uint32_t joined_mask = rrclient_room_vfo_mask(kp->room);
+            const gboolean matches = ws_room_same_rig(kp->room, kp->control_room);
+            if (kp->direction == RR_BINFRAME_DIR_RX && matches &&
+                (kp->vfo == RR_BINFRAME_VFO_NA ? joined_mask != 0 :
+                 kp->vfo < 32 && (joined_mask & (UINT32_C(1) << kp->vfo))))
+               kp->joined = true;
+         }
 
          if (kp->joined && kp->direction == RR_BINFRAME_DIR_RX && (kp->vfo < 32 || kp->vfo == RR_BINFRAME_VFO_NA) &&
              ws_room_same_rig(media_room, kp->control_room) && rrclient_room_is_joined(media_room) &&
