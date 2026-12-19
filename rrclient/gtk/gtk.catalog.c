@@ -2296,6 +2296,7 @@ static void resource_refresh_all(GtkButton *button, gpointer data) {
    }
 
    event_emit("client.resources.status-request", NULL, NULL);
+   browser->controls_revision=0; /* Refresh dynamic provider descriptors too. */
    resource_local_plugins_project();
    resource_catalog_local_project(); /* Refresh locally saved IC definitions too. */
    resource_local_graph_project();
@@ -3157,8 +3158,10 @@ gboolean gtk_resources_focus_block(const char *profile,const char *block_id) {
    }
    /* An existing Find query may hide the target. Set the exact ID as the
     * new local query (the matching resource and its ancestors remain visible). */
-   if(GTK_IS_ENTRY(browser->search))
+   if(GTK_IS_ENTRY(browser->search)) {
       gtk_entry_set_text(GTK_ENTRY(browser->search),block_id);
+      resource_search_apply_now();
+   }
    GtkTreePath *raw=gtk_tree_model_get_path(model,&found);
    GtkTreePath *visible=resource_view_path(raw);
    gtk_tree_path_free(raw);
