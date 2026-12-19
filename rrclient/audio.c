@@ -919,6 +919,9 @@ static volatile gint tx_transport_generation;
 /* 0: none, 1: 16k TX mixer, 2: native-rate TX mixer.
  * The encoder always consumes 16k after the selected path's final SRC. */
 static volatile gint tx_transport_mode;
+/* Updated by the core timer; mixer callbacks only read this atomic gate.
+ * Audio is not queued or resampled while PTT is released. */
+static volatile gint tx_ptt_gate_open;
 static volatile gint tx_hq_mic_connected;
 static rr_pcm_resampler_t *tx_hq_resampler;
 static guint tx_hq_rate;
@@ -1036,7 +1039,8 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    (void)unused;
 
    const gint generation = g_atomic_int_get(&tx_transport_generation);
-   if (!tx_pcm_queue || g_atomic_int_get(&tx_transport_mode) != 1 ||
+   if (!tx_pcm_queue || !g_atomic_int_get(&tx_ptt_gate_open) ||
+       g_atomic_int_get(&tx_transport_mode) != 1 ||
        frames != TX_MIX_FRAME_COUNT ||
        g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT)
       return;
@@ -1084,6 +1088,7 @@ static gint tx_hq_pending_generation;
 static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused) {
    (void)unused;
    if (!tx_pcm_queue || !tx_hq_resampler ||
+       !g_atomic_int_get(&tx_ptt_gate_open) ||
        g_atomic_int_get(&tx_transport_mode) != 2 ||
        g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT) return;
    const gint generation = g_atomic_int_get(&tx_transport_generation);
@@ -1119,6 +1124,23 @@ static gboolean tx_mix_drain(gpointer unused) {
    (void)unused;
 
    if (!tx_pcm_queue) {
+      return G_SOURCE_CONTINUE;
+   }
+   /* PTT is sampled on the core domain, never from the mixer worker.
+    * Bump the generation on each transition to invalidate any queued audio
+    * from the previous keyed interval and reset HQ SRC accumulation. */
+   char active_vfo[2] = {vfo_state_get_active(), 0};
+   gboolean keyed = ptt_active || vfo_state_get_bool(active_vfo, "cat.state.ptt", false);
+   if (keyed != !!g_atomic_int_get(&tx_ptt_gate_open)) {
+      g_atomic_int_set(&tx_ptt_gate_open, keyed);
+      g_atomic_int_inc(&tx_transport_generation);
+   }
+   if (!keyed) {
+      tx_mix_packet_t *stale;
+      while ((stale = g_async_queue_try_pop(tx_pcm_queue))) {
+         g_atomic_int_add(&tx_pcm_queued, -1);
+         g_free(stale);
+      }
       return G_SOURCE_CONTINUE;
    }
 
