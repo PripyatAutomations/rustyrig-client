@@ -51,6 +51,7 @@
 #include <rrclient/hotkeys.h>
 #include "gtk.hotkey.h"
 #include "gtk.audio-routing.h"
+#include "gtk.catalog.h"
 #include "gtk.profile.h"
 #include "gtk.soundboard.h"
 #include "gtk.file-editor.h"
@@ -11451,6 +11452,11 @@ static void routing_context_add_view_actions(GtkWidget *menu) {
         G_CALLBACK(routing_context_select_filter),
         G_CALLBACK(routing_context_page_properties), NULL);
 }
+static void routing_inspect_in_explorer(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"routing-inspect-id");
+   if(id && *id) (void)gtk_resources_focus_block("",id);
+}
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    if (target && *target) {
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
@@ -11463,6 +11469,10 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       g_object_set_data_full(G_OBJECT(label),"routing-property-id",g_strdup(target),g_free);
       g_signal_connect(label,"activate",G_CALLBACK(routing_context_block_label),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),label);
+      GtkWidget *inspect=gtk_menu_item_new_with_label("Inspect in Explorer");
+      g_object_set_data_full(G_OBJECT(inspect),"routing-inspect-id",g_strdup(target),g_free);
+      g_signal_connect(inspect,"activate",G_CALLBACK(routing_inspect_in_explorer),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),inspect);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    }
    routing_context_add_view_actions(menu);
