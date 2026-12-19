@@ -69,6 +69,7 @@ void audio_request_tx_transport_binding(bool connected);
 #define RRCLIENT_AUDIO_TX_HQ_MIC_BIND "client.audio.tx.mic.hq.bind"
 void audio_request_tx_transport_binding_rate(bool connected, bool hq);
 void audio_request_tx_hq_mic_binding(bool connected);
+void audio_request_tx_hq_mic_binding_channel(unsigned channel, bool connected);
 /* Secondary microphone rate conversion likewise has two distinct
  * operator-owned PCM cables. No old single switch implies both. */
 #define RRCLIENT_AUDIO_DEVICE_RATE_BIND "client.audio.device.rate.bind"
