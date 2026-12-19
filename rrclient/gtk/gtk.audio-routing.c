@@ -7510,6 +7510,31 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          continue;
       }
       rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
+      /* A/B is an implicit bridge, not a signal generator. Only an
+       * assigned pin with a live cable on BOTH trunk faces can carry PCM.
+       * Mark dangling paths red even when their local end looks wired. */
+      const char *peer = rrs_patch_trunk_peer(routing_trunk_graph,n->id);
+      unsigned dangling = 0;
+      for (unsigned pi=0;pi<shapes[shown].count;pi++) {
+         const rrui_trunk_pin_t *pin=&shapes[shown].pins[pi];
+         if (pin->spare) continue;
+         gboolean on_this = FALSE, on_peer = FALSE;
+         for (guint wi=0;routing_trunk_wires &&
+                         wi<routing_trunk_wires->len;wi++) {
+            const routing_trunk_wire_t *wire =
+               g_ptr_array_index(routing_trunk_wires,wi);
+            if (strcmp(wire->pin,pin->id) ||
+                !routing_trunk_wire_exists(wire)) continue;
+            if (!strcmp(wire->trunk,n->id)) on_this=TRUE;
+            if (peer && !strcmp(wire->trunk,peer)) on_peer=TRUE;
+         }
+         if (!on_this || !on_peer) dangling++;
+      }
+      if (dangling) {
+         visual->failed=TRUE;
+         visual->runtime_led=3;
+         visual->subtitle="Incomplete trunk: wire both faces";
+      }
       for(guint ci=0;ci<visual->face_control_count;ci++) {
          double fraction=0.;
          visual->face_bound[ci]=routing_compound_control_value(
