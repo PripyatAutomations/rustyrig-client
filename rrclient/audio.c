@@ -7507,6 +7507,13 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
       const rr_pcm_stream_format_t pcm_format = {
          codec_format.pcm_rate_hz, codec_format.pcm_channels, RR_PCM_S16LE
       };
+      if (rr_audio_codec_is_hq(route->codec) &&
+          (!hq_engine || rr_audio_engine_sample_rate(hq_engine) != pcm_format.sample_rate_hz)) {
+         Log(LOG_WARN, "audio.codec",
+             "Cannot attach %s: decoded %u Hz PCM requires an explicit %u Hz HQ bus; no hidden SRC",
+             route->codec, pcm_format.sample_rate_hz, pcm_format.sample_rate_hz);
+         continue;
+      }
       if (!audio_local_rx_start_format(route->identity, &pcm_format)) {
          Log(LOG_WARN, "audio.codec", "Cannot register %s PCM %u Hz/%u ch for %s",
              route->codec, pcm_format.sample_rate_hz, pcm_format.channels,
@@ -10819,6 +10826,12 @@ bool audio_init(void) {
 
 bool audio_switch_codec(const char *codec, bool is_tx) {
    if (!codec || strlen(codec) != 4) {
+      return true;
+   }
+   if (rr_audio_codec_is_hq(codec) && is_tx && tx_hq_rate != 48000) {
+      Log(LOG_WARN, "audio.codec",
+          "HQ codec %.4s requires a 48 kHz TX mixer; this host is %u Hz. Add an explicit rate converter.",
+          codec, tx_hq_rate);
       return true;
    }
 
