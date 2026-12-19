@@ -63,7 +63,7 @@ typedef struct {
    bool irc_root_valid;
    GHashTable *branches, *domains, *local_rows, *health_events, *health_last, *property_snapshots;
    guint timer;
-   guint64 local_graph_revision;
+   guint64 local_graph_revision, controls_revision;
    gulong initial_split_handler;
    double scroll_y;
    bool scroll_saved;
