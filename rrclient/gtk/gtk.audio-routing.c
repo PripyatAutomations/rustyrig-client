@@ -5620,6 +5620,7 @@ static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/o
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
 static gboolean routing_tx_transport_hq;
 static gint routing_tx_hq_mic_target = -1;
+static unsigned routing_tx_hq_mic_channel;
 static gboolean routing_mic_rate_input_edge;
 static unsigned routing_mic_rate_channel;
 static char routing_device_rate_target[64]; /* Secondary device SRC endpoint */
@@ -5849,6 +5850,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                 (!input && !strcmp(graph_snapshot->nodes[peer].id, "local.dsp0.mic.hq")) :
                 (input && !strcmp(graph_snapshot->nodes[peer].id, "local.mix.tx.hq")))) {
             routing_tx_hq_mic_target = origin;
+            routing_tx_hq_mic_channel = (unsigned)(graph_drag_mixer ? pin : graph_drag_channel);
             *source_index = graph_drag_mixer ? peer : origin;
             *snap_x = x;
             *snap_y = y;
@@ -15302,7 +15304,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    if (!strcmp(src, "local.dsp0.mic.hq") &&
        !strcmp(dst, "local.mix.tx.hq")) {
-      audio_request_tx_hq_mic_binding(false);
+      audio_request_tx_hq_mic_binding_channel((unsigned)channel, false);
       routing_queue();
       return TRUE;
    }
@@ -18944,7 +18946,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
    }
    if (routing_tx_hq_mic_target >= 0) {
       routing_tx_hq_mic_target = -1;
-      audio_request_tx_hq_mic_binding(true);
+      audio_request_tx_hq_mic_binding_channel(routing_tx_hq_mic_channel, true);
       routing_queue();
       return;
    }
