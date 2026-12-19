@@ -1168,7 +1168,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
        * PCM (including during restore). */
    } else if (!u->info.active ||
               (rr_audio_utility_radio_view(u->info.kind) && r->action != 'D' &&
-               !(u->info.kind == RR_UTILITY_AF_VIEW && r->action == 'I'))) {
+               !(u->info.kind == RR_UTILITY_AF_VIEW && (r->action == 'I' || r->action == 'J')))) {
       return;
    } else if (r->action == 'D') {
       unsigned incoming = 0;
