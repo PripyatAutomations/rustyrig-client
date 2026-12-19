@@ -307,10 +307,13 @@ int main(void) {
    assert(rr_audio_graph_add_channel_link(board_graph, "soundboard.1", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
    rr_audio_graph_snapshot_t *board_view = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(board_graph, board_view));
-   assert(board_view->node_count == 4 && board_view->link_count == 2);
+   assert(board_view->node_count == 4 && board_view->link_count == 3);
    assert(board_view->links[0].kind == RR_AG_NUMBER);
    assert(board_view->links[0].control_pin == 0);
    assert(board_view->links[1].kind == RR_AG_NORMAL);
+   assert(board_view->links[1].dst_channels == RR_AG_CHANNEL_LEFT);
+   assert(board_view->links[2].kind == RR_AG_NORMAL);
+   assert(board_view->links[2].dst_channels == RR_AG_CHANNEL_RIGHT);
    g_free(board_view);
    rr_audio_graph_free(board_graph);
 
@@ -384,18 +387,21 @@ int main(void) {
    assert(!rr_audio_graph_add_channel_link(g, "tx.transport", "rig.sink", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    assert(rr_audio_graph_link_count(g) == 3);
    rr_audio_graph_free(g);
-   /* A single mono source can fan out to *both* independent mixer ears;
-    * adding the second channel coalesces the same logical source edge. */
+   /* A single mono source can fan out to both independent mixer ears,
+    * without combining the two patch cables into one link. */
    g = rr_audio_graph_new();
    assert(g);
    assert(rr_audio_graph_add_node(g, "local.dsp0.mic.lq", RR_AG_SOURCE));
    assert(rr_audio_graph_add_node(g, "local.mix.tx.lq", RR_AG_MIXER));
    assert(rr_audio_graph_add_channel_link(g, "local.dsp0.mic.lq", "local.mix.tx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    assert(rr_audio_graph_add_channel_link(g, "local.dsp0.mic.lq", "local.mix.tx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_RIGHT));
-   assert(rr_audio_graph_link_count(g) == 1);
+   assert(rr_audio_graph_link_count(g) == 2);
    rr_audio_graph_snapshot_t *fanout = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, fanout));
-   assert(fanout->links[0].channels == RR_AG_CHANNEL_STEREO);
+   assert(fanout->links[0].src_channels == RR_AG_CHANNEL_LEFT);
+   assert(fanout->links[0].dst_channels == RR_AG_CHANNEL_LEFT);
+   assert(fanout->links[1].src_channels == RR_AG_CHANNEL_RIGHT);
+   assert(fanout->links[1].dst_channels == RR_AG_CHANNEL_RIGHT);
    g_free(fanout);
    rr_audio_graph_free(g);
    /* LV2 slot IDs are not an execution order. The graph must accept
@@ -435,7 +441,7 @@ int main(void) {
    assert(rr_audio_graph_add_channel_link(g, "test.rx16", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
    assert(rr_audio_graph_add_link(g, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 3);
+   assert(rr_audio_graph_link_count(g) == 4);
    rr_audio_graph_free(g);
    /* Cross-port links must preserve I/Q source identity independently of
     * the LV2 destination channel; two sources cannot occupy one input. */
@@ -524,7 +530,7 @@ int main(void) {
    assert(!rr_audio_graph_add_channel_link(g, "proc.utility.1", "decoder.a", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT));
    rr_audio_graph_snapshot_t *utility_view = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, utility_view));
-   assert(utility_view->node_count == 5 && utility_view->link_count == 4);
+   assert(utility_view->node_count == 5 && utility_view->link_count == 5);
    assert(utility_view->links[0].dst_channels == RR_AG_CHANNEL_LEFT);
    assert(utility_view->links[1].dst_channels == RR_AG_CHANNEL_RIGHT);
    assert(utility_view->links[2].kind == RR_AG_NUMBER);
