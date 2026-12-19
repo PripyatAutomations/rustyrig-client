@@ -3686,7 +3686,12 @@ static void decoder_draw(tui_window_t *w, int rows, int cols, void *data) {
       return;
    }
    d->rows = rows;
-   int waterfall = d->collapsed ? 0 : CLAMP(d->height ? d->height : height / 4, 1, MAX(1, height - 6));
+   int waterfall = d->collapsed ? 0 : CLAMP(d->height ? d->height : height / 2, 1, MAX(1, height - 6));
+   /* A scope-like spectrum occupies the upper part of the waterfall
+    * viewport, while decoded text keeps its own independent scrollback. */
+   int spectrum_rows=waterfall>=8?MIN(8,MAX(3,waterfall/3)):0;
+   int history_top=spectrum_rows?spectrum_rows+2:1;
+   int history_rows=MAX(0,waterfall-history_top+1);
    d->divider = waterfall + 2;
    char header[180];
    g_snprintf(header, sizeof(header), "%s AF | %s | %s | %s", d->collapsed ? "[+]" : "[-]", e->engine, e->source,
@@ -3700,20 +3705,58 @@ static void decoder_draw(tui_window_t *w, int rows, int cols, void *data) {
    unsigned lowbin = MIN(RR_AF_BINS - 1, (unsigned)((uint64_t)low * RR_AF_FFT_N / RR_AF_SAMPLE_RATE));
    unsigned highbin = MIN(RR_AF_BINS - 1, (unsigned)((uint64_t)high * RR_AF_FFT_N / RR_AF_SAMPLE_RATE));
    unsigned range = highbin - lowbin;
-   for (int y = 0; y < waterfall; y++) {
-      for (int x = 0; x < width; x++) {
-         if ((unsigned)y >= decoder_count || decoder_listening != slot) {
-            rrui_canvas_put(c, x, y + 1, 0x2588, 0x101020);
+   /* The latest FFT row drives both the spectrum graph and waterfall:
+    * no extra subscription or DSP work for the terminal frontend. */
+   if(spectrum_rows) {
+      unsigned recent=(decoder_head+DECODER_HISTORY-1u)%DECODER_HISTORY;
+      for(int x=0;x<width;x++) {
+         unsigned lo=lowbin+(unsigned)((uint64_t)x*range/width);
+         unsigned hi=lowbin+(unsigned)((uint64_t)(x+1)*range/width);
+         float peak=-140.f;
+         if(decoder_count && decoder_listening==slot)
+            for(unsigned k=lo;k<=hi;k++)
+               peak=MAX(peak,decoder_waterfall[recent][k]);
+         double value=decoder_normalize(peak);
+         int bar=(int)(value*spectrum_rows+.5);
+         for(int y=0;y<spectrum_rows;y++) {
+            int level=spectrum_rows-y;
+            uint32_t fg=level==bar?0x70eff2:0x12505a;
+            gunichar glyph=bar>=level?(level==bar?0x2588:0x2591):' ';
+            rrui_canvas_put_pair(c,x,y+1,glyph,fg,0x020609);
+         }
+      }
+      /* Frequency tick labels refer to the actual zoomed AF viewport. */
+      for(int x=0;x<width;x++)
+         rrui_canvas_put_pair(c,x,spectrum_rows+1,
+            x==width/2?0x253c:0x2500,0x537783,0x020609);
+      char hz_label[40];
+      g_snprintf(hz_label,sizeof(hz_label),"%u Hz",low);
+      rrui_canvas_text(c,0,spectrum_rows+1,width,hz_label,0x8ebcc6);
+      g_snprintf(hz_label,sizeof(hz_label),"%u Hz",high);
+      int right=MAX(0,width-(int)strlen(hz_label));
+      if(right>(int)strlen(hz_label)+1)
+         rrui_canvas_text(c,right,spectrum_rows+1,width-right,hz_label,0x8ebcc6);
+   }
+   for(int y=0;y<history_rows;y++) {
+      for(int x=0;x<width;x++) {
+         if((unsigned)y>=decoder_count || decoder_listening!=slot) {
+            rrui_canvas_put_pair(c,x,history_top+y,' ',0x0d1621,0x020609);
             continue;
          }
-         unsigned row = (decoder_head + DECODER_HISTORY - 1 - (unsigned)y) % DECODER_HISTORY;
-         unsigned lo = lowbin + (unsigned)((uint64_t)x * range / width);
-         unsigned hi = lowbin + (unsigned)((uint64_t)(x + 1) * range / width);
-         float peak = -140.f;
-         for (unsigned k = lo; k <= hi; k++) {
-            peak = MAX(peak, decoder_waterfall[row][k]);
-         }
-         rrui_canvas_put(c, x, y + 1, 0x2588, decoder_color(peak));
+         unsigned row=(decoder_head+DECODER_HISTORY-1u-(unsigned)y)%DECODER_HISTORY;
+         unsigned lo=lowbin+(unsigned)((uint64_t)x*range/width);
+         unsigned hi=lowbin+(unsigned)((uint64_t)(x+1)*range/width);
+         float peak=-140.f;
+         for(unsigned k=lo;k<=hi;k++)
+            peak=MAX(peak,decoder_waterfall[row][k]);
+         double value=decoder_normalize(peak);
+         /* A sparse phosphor texture retains weak stations and tonal trails
+          * against black without painting a wall of solid color blocks. */
+         gunichar glyph=value<.08?' ':value<.24?0x00b7:
+            value<.44?0x2591:value<.68?0x2592:
+            value<.85?0x2593:0x2588;
+         rrui_canvas_put_pair(c,x,history_top+y,glyph,
+            decoder_color(peak),0x020609);
       }
    }
    if (!d->collapsed) {
