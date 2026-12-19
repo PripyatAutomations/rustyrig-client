@@ -460,6 +460,7 @@ void resource_expansion_restore(resource_branch *branch) {
    if (!branch->expanded) {
       gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), path, FALSE);
       resource_expand_default_tree(&branch->domain_root,0);
+      resource_collapse_settings(&branch->domain_root);
    } else if (g_hash_table_contains(branch->expanded, "@root")) {
       gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), path, FALSE);
       resource_expansion_walk(&branch->domain_root, branch->profile, branch->expanded, true);
