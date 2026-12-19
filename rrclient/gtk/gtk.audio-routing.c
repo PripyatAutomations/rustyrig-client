@@ -17221,6 +17221,11 @@ gboolean gtk_audio_graph_focus_block(const char *id) {
    if(GTK_IS_WIDGET(graph_canvas)) gtk_widget_queue_draw(graph_canvas);
    return TRUE;
 }
+gboolean gtk_audio_graph_edit_block_properties(const char *id) {
+   if(!gtk_audio_graph_focus_block(id)) return FALSE;
+   gtk_block_properties_dialog(id,graph_canvas);
+   return TRUE;
+}
 static void routing_toolbar_add_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    routing_create_at_cursor = FALSE;
