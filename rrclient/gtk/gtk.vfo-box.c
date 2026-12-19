@@ -461,7 +461,7 @@ static void vfo_dock_style(void) {
                                    ".rr-vfo-group.rr-vfo-before { border-left: 4px solid #48c5ff; }"
                                    ".rr-vfo-group.rr-vfo-after { border-right: 4px solid #48c5ff; }"
                                    ".rr-vfo-grip { background-color: alpha(currentColor, .09); border-radius: 2px; min-height: 5px; }"
-                                   ".rr-vfo-sdr-settings { padding: 0 3px; min-height: 22px; min-width: 22px; }",
+                                   ".rr-vfo-sdr-settings { padding: 0 2px; min-height: 20px; min-width: 20px; }"\n                                   ".rr-vfo-controls flowboxchild { padding: 0; margin: 0; }"\n                                   ".rr-vfo-compact-group button, .rr-vfo-compact-group combobox { min-height: 20px; }"\n                                   ".rr-vfo-compact-group scale { min-height: 20px; }",
                                    -1, NULL);
 }
 
@@ -619,7 +619,7 @@ static void vfo_control_add(GtkWidget *control, const char *name) {
    /* Do not stretch a lone docked group across the entire FlowBox row. */
    gtk_widget_set_halign(group, GTK_ALIGN_START);
    GtkWidget *handle = gtk_event_box_new();
-   gtk_widget_set_size_request(handle, -1, !strcmp(name, "⋮⋮ Frequency") ? 8 : 5);
+   gtk_widget_set_size_request(handle, -1, !strcmp(name, "⋮⋮ Frequency") ? 4 : 2);
    gtk_widget_set_tooltip_text(handle, "Drag to rearrange VFO controls");
    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
    gtk_box_pack_start(GTK_BOX(header), handle, TRUE, TRUE, 0);
@@ -650,13 +650,13 @@ static void vfo_control_add(GtkWidget *control, const char *name) {
       gtk_widget_set_tooltip_text(toggle, !strcmp(id, "mode") ?
                                   "Expand or collapse Mode / Width" :
                                   "Expand or collapse TX / RX Codecs");
-      gtk_widget_set_size_request(toggle, 22, 14);
+      gtk_widget_set_size_request(toggle, 16, 16);
       g_object_set_data(G_OBJECT(toggle), "rr-vfo-collapse-id", (gpointer)id);
       GtkWidget *collapse = g_object_get_data(G_OBJECT(control), "rr-vfo-collapse-target");
       if (!GTK_IS_REVEALER(collapse)) collapse = revealer;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), expanded);
       gtk_revealer_set_reveal_child(GTK_REVEALER(collapse), expanded);
-      gtk_box_pack_end(GTK_BOX(header), toggle, FALSE, FALSE, 0);
+      /* Put collapse into the actual control row: the former dedicated\n       * toggle header consumed an entire blank band of VFO height. */\n      if (GTK_IS_BOX(control) &&\n          gtk_orientable_get_orientation(GTK_ORIENTABLE(control)) == GTK_ORIENTATION_HORIZONTAL)\n         gtk_box_pack_end(GTK_BOX(control), toggle, FALSE, FALSE, 0);\n      else\n         gtk_box_pack_end(GTK_BOX(header), toggle, FALSE, FALSE, 0);
       g_signal_connect(toggle, "toggled", G_CALLBACK(vfo_group_collapse), collapse);
    }
    g_object_set_data(G_OBJECT(handle), "rr-vfo-child", child);
@@ -755,7 +755,7 @@ GtkWidget *create_vfo_box(void) {
    vfo_tx_power_box = tx_power_vbox;
    g_object_add_weak_pointer(G_OBJECT(tx_power_vbox), (gpointer *)&vfo_tx_power_box);
    gtk_widget_show(tx_power_vbox);
-   GtkWidget *mode_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+   GtkWidget *mode_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    GtkWidget *mode_revealer = gtk_revealer_new();
    gtk_revealer_set_transition_type(GTK_REVEALER(mode_revealer), GTK_REVEALER_TRANSITION_TYPE_NONE);
    gtk_revealer_set_reveal_child(GTK_REVEALER(mode_revealer), TRUE);
@@ -775,7 +775,7 @@ GtkWidget *create_vfo_box(void) {
    }
    /* Codecs and PTT occupy the same second row; TX power sits directly
     * above PTT in the right-hand column. Codec visibility stays independent. */
-   GtkWidget *codec_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+   GtkWidget *codec_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    vfo_codec_row = codec_row;
    g_object_add_weak_pointer(G_OBJECT(codec_row), (gpointer *)&vfo_codec_row);
    GtkWidget *codec_revealer = gtk_revealer_new();
