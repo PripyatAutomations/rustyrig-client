@@ -208,7 +208,10 @@ static void gtk_chat_select_tab(GtkNotebook *notebook, GtkWidget *page, guint pa
       }
       /* The shared user list follows the selected room, including when it is detached in its own window. */
       userlist_redraw_gtk();
-      rrclient_media_room_selected(tab->room);
+      /* IRC chat selection is strictly UI navigation. It must not mutate
+       * rrprotocol media-room/VFO selection or restart a rig audio chain. */
+      if (!tab->is_irc)
+         rrclient_media_room_selected(tab->room);
       /* IRC and ordinary chat tabs must not steal the last rig's CAT/GPS focus. */
       rrconn_t *rig_connection = rrclient_connection_find(tab->server);
 
