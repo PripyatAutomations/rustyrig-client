@@ -1757,6 +1757,27 @@ static bool resource_graph_control_collect(const rr_property_descriptor_t *p,voi
    g_ptr_array_add(items,entry);
    return TRUE;
 }
+typedef struct {
+   GtkTreeIter root;
+   guint count;
+   gboolean created;
+} resource_compact_projection_t;
+static void resource_compact_control_visit(const char *uuid,const char *label,
+   const char *kind,const char *source,uint32_t page,void *userdata) {
+   resource_compact_projection_t *ctx=userdata;
+   if(!ctx->created) return;
+   GtkTreeIter row;
+   gtk_tree_store_append(browser->store,&row,&ctx->root);
+   gchar *details=g_strdup_printf("Widget UUID=%s · kind=%s · source=%s · page=%u",
+      uuid,kind?kind:"",source&&*source?source:"unbound",page);
+   gchar *name=g_strdup_printf("%s (%s)",label&&*label?label:uuid,
+      kind&&*kind?kind:"control");
+   gtk_tree_store_set(browser->store,&row,NAME,name,KIND,"catalog-widget",
+      BINDING,uuid,PROFILE,"",STATE,source&&*source?"Bound":"Unbound",
+      DETAILS,details,-1);
+   g_free(name);g_free(details);
+   ctx->count++;
+}
 static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_t *graph) {
    GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
    GtkTreeIter control_root,child;
@@ -1790,6 +1811,8 @@ static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_
          hash=(hash^graph->typed_ports[i].signal_type)*G_GUINT64_CONSTANT(1099511628211);
       }
    } else hash=0;
+   hash=(hash^gtk_audio_graph_compact_revision())*
+      G_GUINT64_CONSTANT(1099511628211);
    if(browser->controls_revision==hash) return;
    browser->controls_revision=hash;
    while(gtk_tree_model_iter_children(model,&child,&control_root))
@@ -1850,7 +1873,16 @@ static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_
          g_ptr_array_free(items,TRUE);
       }
    }
-   gchar *summary=g_strdup_printf("%u blocks · %u control entries",blocks,count);
+   resource_compact_projection_t compact={0};
+   gtk_tree_store_append(browser->store,&compact.root,&control_root);
+   compact.created=TRUE;
+   gtk_tree_store_set(browser->store,&compact.root,NAME,"Routing Widgets",
+      KIND,"group",PROFILE,"",
+      DETAILS,"Local Routing knobs, sliders, toggles and selectors by stable widget UUID.",-1);
+   gtk_audio_graph_compact_foreach(resource_compact_control_visit,&compact);
+   if(!compact.count) gtk_tree_store_remove(browser->store,&compact.root);
+   gchar *summary=g_strdup_printf("%u graph blocks · %u typed/property entries · %u widgets",
+      blocks,count,compact.count);
    gtk_tree_store_set(browser->store,&control_root,STATE,summary,-1);
    g_free(summary);
 }
