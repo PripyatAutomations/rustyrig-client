@@ -1116,6 +1116,13 @@ static void resource_selection(GtkTreeSelection *selection, gpointer data) {
    gtk_tree_model_get(model, &iter, PROFILE, &profile, KIND, &kind, ROOM, &room, UUID, &uuid, SERVICE, &service, BINDING, &binding, STATE, &state, OURS, &ours,
                       DETAILS, &details, -1);
    resource_branch *selected_branch = profile ? g_hash_table_lookup(browser->branches, profile) : NULL;
+   /* Only a genuine tree selection, not the two-second UI tick, may
+    * demand-load a remote inventory. Cached rows remain visible meanwhile. */
+   if (GPOINTER_TO_INT(data) && selected_branch && selected_branch->online &&
+       !selected_branch->loading && !selected_branch->loaded &&
+       !selected_branch->irc && !selected_branch->inventory_push) {
+      resource_refresh(selected_branch);
+   }
    bool online = selected_branch && selected_branch->online;
    gboolean joined = FALSE;
    gtk_tree_model_get(model, &iter, JOINED, &joined, -1);
@@ -2059,7 +2066,7 @@ static void resource_create(void) {
    gtk_label_set_xalign(GTK_LABEL(browser->status), 0);
    gtk_label_set_line_wrap(GTK_LABEL(browser->status), TRUE);
    gtk_box_pack_start(GTK_BOX(box), browser->status, FALSE, FALSE, 0);
-   g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)), "changed", G_CALLBACK(resource_selection), NULL);
+   g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)), "changed", G_CALLBACK(resource_selection), GINT_TO_POINTER(1));
    g_signal_connect(browser->tree, "row-activated", G_CALLBACK(resource_row_activated), NULL);
    g_signal_connect(browser->tree, "row-expanded", G_CALLBACK(resource_catalog_expanded), NULL);
    g_signal_connect(browser->tree, "button-press-event", G_CALLBACK(resource_uuid_context), NULL);
