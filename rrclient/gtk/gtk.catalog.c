@@ -1874,6 +1874,8 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
       LOCAL_FACTORY_FIELD("Version",version);
       LOCAL_FACTORY_FIELD("Class",klass);
       LOCAL_FACTORY_FIELD("Description",description);
+      LOCAL_FACTORY_FIELD("Author",gst_element_factory_get_metadata(factory,GST_ELEMENT_METADATA_AUTHOR));
+      LOCAL_FACTORY_FIELD("Documentation",gst_element_factory_get_metadata(factory,GST_ELEMENT_METADATA_DOC_URI));
       if(owner) {
          LOCAL_FACTORY_FIELD("License",gst_plugin_get_license(owner));
          LOCAL_FACTORY_FIELD("Package",gst_plugin_get_package(owner));
