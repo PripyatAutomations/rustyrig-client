@@ -32,3 +32,11 @@
 * S-meter/dBm telemetry and routing graph control output.
 * Waterfall scaling/speed/averaging, frequency annotations.
 * Receiver occupants and status telemetry; investigate extensions.
+
+[Resource Explorer / Catalog Inspector]
+* Master pending checklist: https://github.com/PripyatAutomations/rrpk/blob/main/doc/resource-explorer-roadmap.md
+* First slices committed: upper-left Find (Ctrl+F), expanded stable-ID search,
+  per-block upstream/downstream wiring, read-only Unresolved Resources checks.
+* Pending: graph navigation, Copy Splice, catalog integrity/diffs, server-side
+  plugin descriptors, worker diagnostics, generic properties and security.
+* Changes await host compile/runtime validation.
