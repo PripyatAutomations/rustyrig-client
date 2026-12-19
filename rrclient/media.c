@@ -1136,7 +1136,10 @@ void rrclient_media_available(dict *d, rrconn_t *cptr) {
          else if (kp->room[0] && rrclient_room_is_joined(kp->room)) {
             const uint32_t joined_mask = rrclient_room_vfo_mask(kp->room);
             const gboolean matches = ws_room_same_rig(kp->room, kp->control_room);
-            if (kp->direction == RR_BINFRAME_DIR_RX && matches &&
+            /* Room membership applies to both advertised RX and TX audio.
+             * The old RX-only condition left TX marked unjoined, preventing
+             * its automatic subscription and leaving PTT without an encoder. */
+            if (kp->subsystem == RR_BINFRAME_SUBSYS_AUDIO && matches &&
                 (kp->vfo == RR_BINFRAME_VFO_NA ? joined_mask != 0 :
                  kp->vfo < 32 && (joined_mask & (UINT32_C(1) << kp->vfo))))
                kp->joined = true;
@@ -1398,8 +1401,12 @@ void rrclient_media_room_joined(const char *room) {
    for (int i = 0; i < RR_MEDIA_MAX_CHANS; i++) {
       struct rr_client_media_chan *channel = &known_chans[i];
 
-      if (channel->direction == RR_BINFRAME_DIR_RX && (channel->vfo < 32 || channel->vfo == RR_BINFRAME_VFO_NA) &&
-          (ws_room_same_rig(room, channel->control_room) || (channel->sdr_name[0] && !strcasecmp(room, channel->control_room))) &&
+      if ((channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO ||
+           (channel->subsystem == RR_BINFRAME_SUBSYS_WATERFALL &&
+            channel->direction == RR_BINFRAME_DIR_RX)) &&
+          (channel->vfo < 32 || channel->vfo == RR_BINFRAME_VFO_NA) &&
+          (ws_room_same_rig(room, channel->control_room) ||
+           (channel->sdr_name[0] && !strcasecmp(room, channel->control_room))) &&
           rrclient_room_is_joined(room)) {
          snprintf(channel->room, sizeof(channel->room), "%s", room);
          channel->joined = channel->sdr_name[0]                 ? rrclient_room_is_joined(room)
