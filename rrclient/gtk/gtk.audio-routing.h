@@ -15,6 +15,8 @@ const rr_block_property_provider_t *gtk_audio_routing_property_provider(const ch
 void gtk_audio_routing_init(void);
 void gtk_audio_routing_shutdown(void);
 void gtk_audio_graph_present(void);
+/* Locate a stable local block ID, switch to its page, select and center it. */
+gboolean gtk_audio_graph_focus_block(const char *id);
 void gtk_audio_graph_hide(void);
 void gtk_audio_graph_toggle(void);
 void gtk_audio_graph_present_pipeline(const char *pipeline_id);
