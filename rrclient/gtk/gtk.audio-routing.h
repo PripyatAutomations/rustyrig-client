@@ -6,6 +6,9 @@
 #define RRCLIENT_GTK_AUDIO_ROUTING_H
 #include <gtk/gtk.h>
 #include <librustyrig/block.registry.h>
+#include <librustyrig/audio.graph.h>
+/* GTK-owner-thread only, borrowed until the next routing graph refresh. */
+const rr_audio_graph_snapshot_t *gtk_audio_routing_snapshot_view(void);
 const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id);
 void gtk_audio_routing_init(void);
 void gtk_audio_routing_shutdown(void);
