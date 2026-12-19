@@ -3555,6 +3555,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                        .io = spec->io,
                                        .shape = RR_GTK_GRAPH_SHAPE_RECT,
                                        .fwdsp = slot == SB_NET_RX || slot == SB_NET_TX,
+                                       .network_transport = slot == SB_NET_RX || slot == SB_NET_TX,
                                        /* Rig, generator and transport worker states need
                                         * their own authoritative readback. Never infer they
                                         * are running from physical sound-card readiness. */
@@ -3853,6 +3854,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                              .shape = RR_GTK_GRAPH_SHAPE_RECT,
                                              .io = j == 2 ? RR_GTK_GRAPH_IO_SINK : RR_GTK_GRAPH_IO_BOTH,
                                              .fwdsp = j >= 1,
+                                             .network_transport = j == 2,
                                              .stale = !receiver->online,
                                              .runtime_led = receiver->online ? 1 : 4,
                                              .ports = pins,
