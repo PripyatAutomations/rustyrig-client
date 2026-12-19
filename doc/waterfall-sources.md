@@ -136,6 +136,13 @@ existing divider drag, zoom keys and mouse-wheel zoom. The
 named palettes as GTK AF/RF, including Classic, Viridis, Inferno, SDR++,
 Amber phosphor and Ice. The selected name is shown in the footer. TUI
 and GTK AF share the existing `waterfall.af.palette` SQLite preference.
+In the Terminal waterfall, unmodified `+`/`-` adjust the display gain by
+2 dB (−40 to +40 dB), while `<`/`>` decrease/increase contrast by
+widening/narrowing the visible dB range in 5 dB steps (120 to 20 dB).
+The help line lists both key pairs, and the footer shows current gain,
+contrast range and palette. These display-only settings persist separately
+as `waterfall.tui.af.gain` and `waterfall.tui.af.range`; the underlying
+FFT bins and PCM are unaffected. `Ctrl++`/`Ctrl+-` remain zoom controls.
 The RF receiver waterfall remains a separate viewport with its own
 `waterfall.rf.palette` preference.
 
