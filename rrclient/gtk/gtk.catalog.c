@@ -1841,6 +1841,23 @@ static void resource_local_plugins_project(void) {
          CLIENT_SNAPSHOT,descriptor->plugin_id,BINDING,descriptor->plugin_id,
          PROFILE,"",-1);
       g_free(details);
+      GtkTreeIter field;
+      gtk_tree_store_append(browser->store,&field,&item);
+      gtk_tree_store_set(browser->store,&field,NAME,"Plugin ID",
+         KIND,"catalog-plugin-detail",DETAILS,descriptor->plugin_id,
+         STATE,descriptor->plugin_id,PROFILE,"",-1);
+      if(category) {
+         gtk_tree_store_append(browser->store,&field,&item);
+         gtk_tree_store_set(browser->store,&field,NAME,"Category",
+            KIND,"catalog-plugin-detail",DETAILS,category->label,
+            STATE,category->label,PROFILE,"",-1);
+      }
+      if(descriptor->description && *descriptor->description) {
+         gtk_tree_store_append(browser->store,&field,&item);
+         gtk_tree_store_set(browser->store,&field,NAME,"Description",
+            KIND,"catalog-plugin-detail",DETAILS,descriptor->description,
+            PROFILE,"",-1);
+      }
    }
    gchar *count=g_strdup_printf("%zu core descriptors",rr_block_builtin_count());
    gtk_tree_store_set(browser->store,&core,STATE,count,-1);
@@ -2049,8 +2066,18 @@ static void resource_catalog_expanded(GtkTreeView *view,GtkTreeIter *selected,
       gtk_tree_store_append(browser->store,&factory,&iter);
       gtk_tree_store_set(browser->store,&factory,
          NAME,names[i],KIND,"catalog-plugin",STATE,"Advertised factory",
-         PROFILE,profile?profile:"",
+         BINDING,names[i],PROFILE,profile?profile:"",
          DETAILS,"GStreamer factory advertised in the retained server catalog. Version and metadata not provided in this batch; not a live executable endpoint.",-1);
+      GtkTreeIter field;
+      gtk_tree_store_append(browser->store,&field,&factory);
+      gtk_tree_store_set(browser->store,&field,NAME,"Factory ID",
+         KIND,"catalog-plugin-detail",STATE,names[i],DETAILS,names[i],
+         PROFILE,profile?profile:"",-1);
+      gtk_tree_store_append(browser->store,&field,&factory);
+      gtk_tree_store_set(browser->store,&field,NAME,"Version",
+         KIND,"catalog-plugin-detail",STATE,"Not advertised",
+         DETAILS,"This batch contains factory names, not per-factory versions.",
+         PROFILE,profile?profile:"",-1);
       count++;
    }
    gchar *state=g_strdup_printf("%u factories",count);
