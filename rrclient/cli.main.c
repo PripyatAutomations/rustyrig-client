@@ -314,7 +314,7 @@ static void ws_rx_diag_frame(rrconn_t *client, const struct rr_binframe *frame, 
    guint64 now = mono_us();
    if (!d->since_us) d->since_us = now;
    if (now - d->since_us >= G_GUINT64_CONSTANT(10000000)) {
-      Log(LOG_INFO, "ws.media",
+      Log(LOG_DEBUG, "ws.media",
           "RX binary ingress/10s profile=%s frames=%u matched=%u unmatched=%u bytes=%zu",
           rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
           d->frames, d->matched, d->unmatched, d->bytes);
