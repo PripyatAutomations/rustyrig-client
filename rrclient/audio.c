@@ -7758,8 +7758,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          (primary_capture_running && primary_mic_native_capture) || primary_modem_hq_running
             ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
-   if (!no_microphone && g_atomic_int_get(&tx_hq_mic_connected))
-      rr_audio_graph_add_link(graph, "local.dsp0.mic.hq", "local.mix.tx.hq", RR_AG_NORMAL);
+   if (!no_microphone && g_atomic_int_get(&tx_hq_mic_connected)) {
+      const unsigned mask = audio_primary_mic_width() == 2 ? RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
+      for (unsigned ch = 0; ch < audio_primary_mic_width(); ch++) {
+         const unsigned pin = ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+         if (((unsigned)g_atomic_int_get(&tx_hq_mic_connected) & mask) & pin)
+            rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.hq",
+                                            "local.mix.tx.hq", RR_AG_NORMAL, pin);
+      }
+   }
    if (!no_microphone && native_mic_configured) {
       /* The converter is in the device's declared topology even while the
        * capture worker is idle: operators must be able to restore wires. */
