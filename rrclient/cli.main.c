@@ -288,6 +288,41 @@ bool rrclient_native_text_receive(rrconn_t *cptr, const uint8_t *data, size_t le
    return ok;
 }
 
+/* Inbound WebSocket RX counters, scoped to the authenticated connection.
+ * These run before decoder dispatch; the media graph has separate Q/D/U
+ * counters. No packet contents, keys or user data are logged. */
+static struct {
+   rrconn_t *client;
+   guint64 since_us;
+   unsigned frames, matched, unmatched;
+   size_t bytes;
+} ws_rx_diag[32];
+static void ws_rx_diag_frame(rrconn_t *client, const struct rr_binframe *frame, size_t len) {
+   if (!client || !frame || frame->hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       frame->hdr.direction != RR_BINFRAME_DIR_RX) return;
+   unsigned i = 0;
+   for (; i < G_N_ELEMENTS(ws_rx_diag); ++i)
+      if (ws_rx_diag[i].client == client || !ws_rx_diag[i].client) break;
+   if (i == G_N_ELEMENTS(ws_rx_diag)) return;
+   __typeof__(ws_rx_diag[0]) *d = &ws_rx_diag[i];
+   d->client = client;
+   d->frames++; d->bytes += len;
+   if (rrclient_media_rx_codec_for_stream(frame->hdr.stream, frame->hdr.codec))
+      d->matched++;
+   else
+      d->unmatched++;
+   guint64 now = mono_us();
+   if (!d->since_us) d->since_us = now;
+   if (now - d->since_us >= G_GUINT64_CONSTANT(10000000)) {
+      Log(LOG_INFO, "ws.media",
+          "RX binary ingress/10s profile=%s frames=%u matched=%u unmatched=%u bytes=%zu",
+          rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
+          d->frames, d->matched, d->unmatched, d->bytes);
+      d->frames = d->matched = d->unmatched = 0;
+      d->bytes = 0; d->since_us = now;
+   }
+}
+
 // Deal with the binary frames we receive from the server
 // (audio, waterfall, modem data, etc). See doc/media-frames.md.
 bool ws_binframe_process_client(rrconn_t *client, const char *data, size_t len) {
@@ -304,6 +339,7 @@ bool ws_binframe_process_client(rrconn_t *client, const char *data, size_t len) 
       // invalid/unrecognized frame; parse already logged the reason
       return false;
    }
+   ws_rx_diag_frame(client, &f, len);
    /* Catalog binary chunks are reliable CONTROL frames, not media.
     * Deliver the entire validated frame to the provider reassembler so it
     * retains the sequence number and never enters audio/PCM paths. */
