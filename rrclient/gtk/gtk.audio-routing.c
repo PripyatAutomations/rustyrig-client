@@ -11470,6 +11470,12 @@ static void routing_context_block_label(GtkMenuItem *item,gpointer unused) {
       const char *value=gtk_entry_get_text(GTK_ENTRY(entry));
       if(strlen(value)<RRS_PATCH_TRUNK_LABEL_MAX && !strpbrk(value,"\r\n")) {
          rrclient_database_setting_set(key,value);
+         unsigned slot = 0; char suffix = 0;
+         rr_audio_utility_info_t utility = {0};
+         if (sscanf(id, "proc.utility.%u%c", &slot, &suffix) == 1 &&
+             rr_audio_utility_get(slot, &utility) &&
+             (utility.kind == RR_UTILITY_AF_VIEW || utility.kind == RR_UTILITY_RF_VIEW))
+            gtk_radio_widget_set_label(slot, utility.kind);
          graph_canvas_update_size();
       }
    }
