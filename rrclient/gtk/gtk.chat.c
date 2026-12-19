@@ -122,6 +122,7 @@ typedef struct {
    char room[128];
    char server[512];
    bool is_query;
+   bool is_irc; /* This chat tab belongs to IRC, never rrprotocol voice. */
    GtkWidget *page;
    GtkWidget *view;
    GtkWidget *entry;
@@ -3032,6 +3033,9 @@ static void gtk_roomvoice_released(GtkButton *button, gpointer unused) {
    g_free(off);
 }
 static bool gtk_roomvoice_room_eligible(const char *room, bool is_rig, bool is_query) {
+   /* A channel prefix is not a transport capability. IRC channels must
+    * never acquire rrprotocol room-voice mic/PTT controls. */
+   if (gtk_chat_context_irc()) return false;
    (void)is_rig; /* The station lobby can be an ordinary non-VFO room. */
    if (!room || !*room || is_query || (*room != '#' && *room != '&') ||
        !g_ascii_strncasecmp(room, "#sdr-", 5) ||
@@ -3056,6 +3060,9 @@ bool gtk_chat_roomvoice_hotkey_press(void) {
    GtkWidget *page = gtk_notebook_get_nth_page(GTK_NOTEBOOK(main_notebook),
       gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)));
    GtkRoomTab *tab = page ? g_object_get_data(G_OBJECT(page), "rr-room-tab") : NULL;
+   /* Consume the room-voice shortcut on IRC chat tabs. Falling through to
+    * global radio PTT could key the previously selected rig unexpectedly. */
+   if (tab && tab->is_irc) return true;
    if (!tab || !gtk_roomvoice_room_eligible(tab->room, false, tab->is_query))
       return false;
    if (!tab->voice_mute ||
@@ -3360,6 +3367,7 @@ static void gtk_chat_tab_add(const char *room, bool is_query, bool select) {
    GtkTextBuffer *active_buffer = text_buffer;
    GtkRoomTab *tab = g_new0(GtkRoomTab, 1);
    tab->is_query = is_query;
+   tab->is_irc = gtk_chat_context_irc();
    snprintf(tab->room, sizeof(tab->room), "%s", room);
    snprintf(tab->server, sizeof(tab->server), "%s", gtk_chat_profile() ? gtk_chat_profile() : "");
    tab->page = rr_bounded_chat_page_new();
