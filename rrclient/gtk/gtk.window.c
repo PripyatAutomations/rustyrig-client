@@ -274,6 +274,10 @@ static gboolean auto_toolbar_hide_poll(gpointer unused) {
 }
 static void auto_toolbar_show(void) {
    if (!auto_toolbar_enabled || rr_focus.page || !GTK_IS_WIDGET(auto_toolbar_shell)) return;
+   /* A hidden toolbar can retain the previous connection label until the
+    * 500ms polling fallback runs. Refresh from connman synchronously before
+    * its first visible frame, including after tab/fullscreen transitions. */
+   rr_connect_button_update_all(0);
    auto_toolbar_last_hover_us = g_get_monotonic_time();
    gtk_widget_show(auto_toolbar_shell);
    if (!auto_toolbar_hide_id)
@@ -323,7 +327,10 @@ static void auto_toolbar_apply(gboolean enabled) {
    }
    gtk_widget_set_no_show_all(auto_toolbar_shell, enabled);
    if (enabled) gtk_widget_hide(auto_toolbar_shell);
-   else gtk_widget_show_all(auto_toolbar_shell);
+   else {
+      rr_connect_button_update_all(0);
+      gtk_widget_show_all(auto_toolbar_shell);
+   }
 }
 static GtkWidget *panels_button;
 static GtkWidget *rooms_toolbar_button, *admin_toolbar_button;
