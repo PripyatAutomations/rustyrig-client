@@ -2770,6 +2770,33 @@ static void panel_shrinkwrap_changed(GtkToggleButton *button, gpointer data) {
    g_free(key);
 }
 
+/* A one-shot raise never changes dock membership or panel properties. */
+static void panel_bring_front_activate(GtkMenuItem *item, gpointer data) {
+   (void)item;
+   panel_raise_later(data);
+}
+static gboolean panel_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+   RRFloatPanel *p = data;
+   if (!p || p->modal || !p->frame || event->type != GDK_BUTTON_PRESS ||
+       event->button != GDK_BUTTON_SECONDARY)
+      return FALSE;
+   /* Leave context menus on real content controls alone. This menu is for
+    * the empty panel face and title/drag chrome. */
+   GtkWidget *target = gtk_get_event_widget((GdkEvent *)event);
+   if (target && target != widget && target != p->frame &&
+       target != p->header && target != p->title_hit &&
+       target != p->panel_layout_box && target != p->body &&
+       target != p->panel_scale_wrapper && target != p->content_scroller)
+      return FALSE;
+   GtkWidget *menu = gtk_menu_new();
+   GtkWidget *bring = gtk_menu_item_new_with_label("Bring to Front");
+   g_signal_connect(bring, "activate", G_CALLBACK(panel_bring_front_activate), p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), bring);
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
+}
 static void panel_stack_menu_activate(GtkMenuItem *item,gpointer data) {
    RRFloatPanel *p=data;
    const char *action=g_object_get_data(G_OBJECT(item),"rr-stack-action");
@@ -3210,6 +3237,8 @@ static gboolean drag_press(GtkWidget *widget, GdkEventButton *event, gpointer da
       return FALSE; /* Let GTK's actual button handle the press. */
    }
 
+   if (event->button == GDK_BUTTON_SECONDARY)
+      return panel_context_menu(widget, event, p);
    if (event->button != GDK_BUTTON_PRIMARY) {
       return FALSE;
    }
@@ -3891,6 +3920,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(raise_gesture, "pressed", G_CALLBACK(panel_raise_gesture), p);
    g_object_set_data_full(G_OBJECT(p->frame), "rr-panel-raise-gesture", raise_gesture, g_object_unref);
    g_signal_connect(p->frame, "key-press-event", G_CALLBACK(panel_modal_key), p);
+   gtk_widget_add_events(p->frame, GDK_BUTTON_PRESS_MASK);
+   g_signal_connect(p->frame, "button-press-event", G_CALLBACK(panel_context_menu), p);
    /* The resize grip floats over the content instead of reserving a dedicated row below it. Keep the overlay inside the panel frame. */
    GtkWidget *panel_overlay = gtk_overlay_new();
    GtkCssProvider *face_css = gtk_css_provider_new();
@@ -4018,6 +4049,10 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
       gtk_menu_button_set_popup(GTK_MENU_BUTTON(stack),panel_stack_menu(p));
       gtk_box_pack_start(GTK_BOX(settings),stack,FALSE,FALSE,0);
    }
+   GtkWidget *bring_front = gtk_button_new_with_label("Bring to Front");
+   gtk_button_set_relief(GTK_BUTTON(bring_front), GTK_RELIEF_NONE);
+   g_signal_connect(bring_front, "clicked", G_CALLBACK(panel_bring_front_activate), p);
+   gtk_box_pack_start(GTK_BOX(settings), bring_front, FALSE, FALSE, 0);
    panel_menu_add_action(p, settings, "Roll up / expand", "roll");
    panel_menu_add_action(p, settings, "Reset panel size", "reset-size");
    p->menu_maximize = gtk_button_new_with_label("Maximize");
