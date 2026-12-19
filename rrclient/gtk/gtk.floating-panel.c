@@ -2420,7 +2420,24 @@ static void panel_drag_position(RRFloatPanel *p, double x_root, double y_root) {
  * raise above one another on activation; modal scrims/dialogs always win. */
 static void panel_raise(RRFloatPanel *p) {
    if (!p || !p->overlay || !p->frame) return;
-   if (!p->modal && gtk_widget_get_parent(p->frame) == GTK_WIDGET(p->overlay))
+   /* Docked panels are GtkFixed children, not GtkOverlay overlays.
+    * Reinsert the same widget at its saved dock coordinates so GTK paints
+    * it last (on top) within that dock section. Keep a reference across
+    * removal, exactly as the dock attach/detach paths already do. This is
+    * called from idle after the press event, never during dispatch. */
+   GtkWidget *parent = gtk_widget_get_parent(p->frame);
+   if (!p->modal && p->dock_edge >= 0 && GTK_IS_FIXED(parent)) {
+      gint x = p->dock_x, y = p->dock_y;
+      gboolean visible = gtk_widget_get_visible(p->frame);
+      g_object_ref(p->frame);
+      gtk_container_remove(GTK_CONTAINER(parent), p->frame);
+      gtk_fixed_put(GTK_FIXED(parent), p->frame, x, y);
+      if (visible) gtk_widget_show(p->frame);
+      g_object_unref(p->frame);
+      gtk_widget_queue_draw(parent);
+      return;
+   }
+   if (!p->modal && parent == GTK_WIDGET(p->overlay))
       gtk_overlay_reorder_overlay(p->overlay, p->frame, -1);
 
    for (GList *it = floating_panels; it; it = it->next) {
