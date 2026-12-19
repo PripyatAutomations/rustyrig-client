@@ -2854,6 +2854,49 @@ static void resource_show(const char *event, const void *data, size_t length, rr
 }
 
 /* Resolve explicit inventory ownership independent of contributor emission order. This also handles linked sites whose rows share one connection. */
+/* Read-only reverse navigation: graph editor -> cached Explorer instance.
+ * Neither projection nor selection manufactures a remote catalog snapshot. */
+static gboolean resource_find_cached_block(GtkTreeModel *model,GtkTreeIter *parent,
+                                           const char *profile,const char *id,
+                                           GtkTreeIter *found) {
+   GtkTreeIter row;
+   for(gboolean ok=gtk_tree_model_iter_children(model,&row,parent);ok;
+       ok=gtk_tree_model_iter_next(model,&row)) {
+      gchar *kind=NULL,*binding=NULL,*owner=NULL;
+      gtk_tree_model_get(model,&row,KIND,&kind,BINDING,&binding,PROFILE,&owner,-1);
+      gboolean match=!g_strcmp0(kind,"catalog-block") &&
+         !g_strcmp0(binding,id) && !g_strcmp0(owner,profile);
+      g_free(kind);g_free(binding);g_free(owner);
+      if(match) {*found=row;return TRUE;}
+      if(resource_find_cached_block(model,&row,profile,id,found)) return TRUE;
+   }
+   return FALSE;
+}
+gboolean gtk_resources_focus_block(const char *profile,const char *block_id) {
+   if(!block_id || !*block_id) return FALSE;
+   resource_create();
+   if(!browser || !browser->store || !browser->filter) return FALSE;
+   resource_present();
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GtkTreeIter found;
+   if(!resource_find_cached_block(model,NULL,profile?profile:"",block_id,&found)) {
+      if(GTK_IS_LABEL(browser->status))
+         gtk_label_set_text(GTK_LABEL(browser->status),
+            "This graph block is not in the cached Explorer inventory.");
+      return FALSE;
+   }
+   GtkTreePath *raw=gtk_tree_model_get_path(model,&found);
+   GtkTreePath *visible=resource_view_path(raw);
+   gtk_tree_path_free(raw);
+   if(!visible) return FALSE;
+   gtk_tree_view_expand_to_path(GTK_TREE_VIEW(browser->tree),visible);
+   gtk_tree_selection_select_path(
+      gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)),visible);
+   gtk_tree_view_scroll_to_cell(GTK_TREE_VIEW(browser->tree),visible,NULL,TRUE,.5,0.);
+   gtk_tree_path_free(visible);
+   return TRUE;
+}
+
 static void resource_open(const char *event, const char *text, rrconn_t *connection, void *unused) {
    (void)event;
    (void)text;
