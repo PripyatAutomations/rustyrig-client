@@ -641,6 +641,9 @@ typedef struct {
    char id[64], alias[64];
    bool has_rx, has_tx;
    unsigned hq_rate;
+   unsigned transport_rx_rate, transport_tx_rate;
+   unsigned transport_rx_channels, transport_tx_channels;
+   char transport_rx_codec[8], transport_tx_codec[8];
    bool pulse;
    char backend_type[64], backend_connection[24];
    char backend_version[80], backend_last_error[192], backend_last_reply[32];
@@ -1148,6 +1151,14 @@ static void audio_rig_update(dict *row) {
                    sizeof(existing->backend_last_reply));
          existing->backend_enabled = dict_get_bool(row, "backend_enabled", existing->backend_enabled);
          existing->backend_tx_enabled = dict_get_bool(row, "backend_tx_enabled", existing->backend_tx_enabled);
+         existing->transport_rx_rate = (unsigned)dict_get_ulong(row, "transport_rx_rate_hz", existing->transport_rx_rate);
+         existing->transport_tx_rate = (unsigned)dict_get_ulong(row, "transport_tx_rate_hz", existing->transport_tx_rate);
+         existing->transport_rx_channels = (unsigned)dict_get_ulong(row, "transport_rx_channels", existing->transport_rx_channels);
+         existing->transport_tx_channels = (unsigned)dict_get_ulong(row, "transport_tx_channels", existing->transport_tx_channels);
+         g_strlcpy(existing->transport_rx_codec, dict_get(row, "transport_rx_codec", existing->transport_rx_codec),
+                   sizeof(existing->transport_rx_codec));
+         g_strlcpy(existing->transport_tx_codec, dict_get(row, "transport_tx_codec", existing->transport_tx_codec),
+                   sizeof(existing->transport_tx_codec));
          if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
          return;
       }
@@ -1202,6 +1213,14 @@ static void audio_rig_update(dict *row) {
    if (view->hq_rate != 44100 && view->hq_rate != 48000) {
       view->hq_rate = 0;
    }
+   view->transport_rx_rate = (unsigned)dict_get_ulong(row, "transport_rx_rate_hz", 0);
+   view->transport_tx_rate = (unsigned)dict_get_ulong(row, "transport_tx_rate_hz", 0);
+   view->transport_rx_channels = (unsigned)dict_get_ulong(row, "transport_rx_channels", 0);
+   view->transport_tx_channels = (unsigned)dict_get_ulong(row, "transport_tx_channels", 0);
+   g_strlcpy(view->transport_rx_codec, dict_get(row, "transport_rx_codec", ""),
+             sizeof(view->transport_rx_codec));
+   g_strlcpy(view->transport_tx_codec, dict_get(row, "transport_tx_codec", ""),
+             sizeof(view->transport_tx_codec));
    view->pulse = !strcmp(dict_get(row, "device_backend", ""), "pulse");
    g_ptr_array_add(audio_rigs, view);
    Log(LOG_INFO, "gtk.server-routing",
