@@ -1202,6 +1202,9 @@ void gtk_show_server_chooser(void) {
     * persisted user geometry while giving first-open a useful size. */
    rr_floating_panel_set_resizable(picker_panel, TRUE);
    rr_floating_panel_set_default_dimensions(picker_panel, 1050, 550);
+   /* Earlier startup allocations could persist a nearly collapsed picker.
+    * Keep reasonable user sizes, but recover from squished saved geometry. */
+   rr_floating_panel_set_minimum_restored_dimensions(picker_panel, 680, 380);
    rr_floating_panel_cap_restored_size(picker_panel, 90);
    rr_floating_panel_set_initial_centered(picker_panel, TRUE);
    rr_floating_panel_center_on_next_show(picker_panel);
