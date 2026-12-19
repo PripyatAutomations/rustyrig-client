@@ -11108,8 +11108,27 @@ bool audio_process_frame(const char *data, size_t len) {
 // frame header instead of the table keeps old-codec frames out of the new
 // decoder (corruption) and stops frames being fed to a torn-down decoder
 // (post-NONE silence).
+typedef struct {
+   const void *data;
+   size_t len;
+} audio_frame_dispatch_t;
+
+static void audio_full_frame_in_connection(void *userdata) {
+   const audio_frame_dispatch_t *frame = userdata;
+   audio_full_frame_payload(frame->data, frame->len);
+}
+
 static void audio_full_frame_cb(const char *event, const void *data, size_t len, rrconn_t *cptr, void *user) {
-   audio_full_frame_payload(data, len);
+   (void)event;
+   (void)user;
+   /* An RX packet belongs to the connection that delivered it, not the
+    * selected tab. The media channel table is swapped per connection;
+    * resolve stream/codec and decoder only inside the sender's context. */
+   audio_frame_dispatch_t frame = {.data = data, .len = len};
+   if (cptr)
+      rrclient_connection_dispatch(cptr, audio_full_frame_in_connection, &frame);
+   else
+      audio_full_frame_in_connection(&frame);
 }
 
 static void audio_full_frame_payload(const void *data, size_t len) {
