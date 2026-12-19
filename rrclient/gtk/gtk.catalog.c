@@ -1816,6 +1816,81 @@ static void resource_local_graph_project(void) {
                          STATE, "Connected", DETAILS, info, PROFILE, "", -1);
       g_free(info); g_free(detail);
    }
+   /* Diagnose only structural inconsistencies proven by this snapshot.
+    * Missing registry metadata is unknown, not evidence of a broken wire. */
+   GtkTreeIter issues;
+   gtk_tree_store_append(browser->store,&issues,&root);
+   gtk_tree_store_set(browser->store,&issues,NAME,"Unresolved Resources",
+      KIND,"catalog-graph",PROFILE,"",
+      DETAILS,"Read-only structural validation of the cached local snapshot.",-1);
+   guint invalid_endpoints=0,missing_sockets=0,invalid_pages=0;
+   for(guint l=0;l<links;l++) {
+      const rr_ag_view_link_t *wire=&g->links[l];
+      if(wire->src<nodes && wire->dst<nodes) continue;
+      GtkTreeIter row;
+      gtk_tree_store_append(browser->store,&row,&issues);
+      gchar *label=g_strdup_printf("PCM link %u",l);
+      gchar *message=g_strdup_printf("Invalid node index: source=%u destination=%u (node count=%u)",
+         wire->src,wire->dst,nodes);
+      gtk_tree_store_set(browser->store,&row,NAME,label,KIND,"catalog-wire",
+         STATE,"Invalid endpoint",DETAILS,message,PROFILE,"",-1);
+      g_free(label);g_free(message);
+      invalid_endpoints++;
+   }
+   for(guint w=0;w<wires;w++) {
+      const rr_ag_view_typed_wire_t *wire=&g->typed_wires[w];
+      if(wire->src>=nodes || wire->dst>=nodes) {
+         GtkTreeIter row;
+         gtk_tree_store_append(browser->store,&row,&issues);
+         gchar *label=g_strdup_printf("Typed wire %" G_GUINT64_FORMAT,wire->wire_id);
+         gchar *message=g_strdup_printf("Invalid node index: source=%u destination=%u (node count=%u)",
+            wire->src,wire->dst,nodes);
+         gtk_tree_store_set(browser->store,&row,NAME,label,KIND,"catalog-wire",
+            STATE,"Invalid endpoint",DETAILS,message,PROFILE,"",-1);
+         g_free(label);g_free(message);
+         invalid_endpoints++;
+         continue;
+      }
+      gboolean source_found=FALSE,target_found=FALSE;
+      for(guint p=0;p<ports;p++) {
+         const rr_ag_view_port_t *port=&g->typed_ports[p];
+         if(port->node==wire->src && port->output && port->socket_id==wire->source_socket)
+            source_found=TRUE;
+         if(port->node==wire->dst && !port->output && port->socket_id==wire->destination_socket)
+            target_found=TRUE;
+      }
+      if(source_found && target_found) continue;
+      GtkTreeIter row;
+      gtk_tree_store_append(browser->store,&row,&issues);
+      gchar *label=g_strdup_printf("Typed wire %" G_GUINT64_FORMAT,wire->wire_id);
+      gchar *message=g_strdup_printf("%s/socket.%u → %s/socket.%u · %s%s",
+         g->nodes[wire->src].id,wire->source_socket,
+         g->nodes[wire->dst].id,wire->destination_socket,
+         !source_found?"source socket not registered":" ",
+         !target_found?" · target socket not registered":"");
+      gtk_tree_store_set(browser->store,&row,NAME,label,KIND,"catalog-wire",
+         STATE,"Missing typed socket",DETAILS,message,PROFILE,"",-1);
+      g_free(label);g_free(message);
+      missing_sockets++;
+   }
+   for(guint n=0;n<nodes;n++) {
+      const rr_ag_view_node_t *node=&g->nodes[n];
+      guint page_id=rr_logic_page_of(node->id);
+      if(!page_id || g_hash_table_contains(page_owners,GUINT_TO_POINTER(page_id)))
+         continue;
+      GtkTreeIter row;
+      gtk_tree_store_append(browser->store,&row,&issues);
+      gchar *message=g_strdup_printf("Block ID=%s references page=%u, which is absent from local page metadata.",
+         node->id,page_id);
+      gtk_tree_store_set(browser->store,&row,NAME,node->id,KIND,"catalog-block",
+         STATE,"Unknown page",DETAILS,message,PROFILE,"",-1);
+      g_free(message);
+      invalid_pages++;
+   }
+   gchar *issue_count=g_strdup_printf("%u invalid endpoints · %u missing sockets · %u missing pages",
+      invalid_endpoints,missing_sockets,invalid_pages);
+   gtk_tree_store_set(browser->store,&issues,STATE,issue_count,-1);
+   g_free(issue_count);
    GtkTreePath *root_raw = gtk_tree_model_get_path(model, &root);
    GtkTreePath *root_visible = resource_view_path(root_raw);
    gchar *root_key = resource_inspector_row_key(model, &root);
