@@ -84,7 +84,7 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
 unsigned rr_audio_utility_port_mask(char kind) {
    switch (kind) {
       case RR_UTILITY_AF_VIEW:
-         return RR_UTILITY_IN_A;
+         return RR_UTILITY_IN_A | RR_UTILITY_IN_B;
       case RR_UTILITY_VFO_VIEW:
       case RR_UTILITY_RF_VIEW:
          return 0;
@@ -1377,7 +1377,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!memchr(r->source, 0, sizeof(r->source))) {
          return;
       }
-      if (r->action == 'J' && u->info.kind != 'W' && u->info.kind != 'M') {
+      if (r->action == 'J' && u->info.kind != 'W' && u->info.kind != 'M' &&
+          u->info.kind != RR_UTILITY_AF_VIEW) {
          return;
       }
       /* Source identity is validated against a registered upstream PCM
@@ -1413,7 +1414,13 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       /* Reset DSP history only after staging succeeds. A failed rate
        * change must preserve the previous effect configuration. */
       if (u->info.kind == RR_UTILITY_AF_VIEW && strcmp(dest, r->source)) {
-         rr_af_spectrum_forget(id);
+         if (r->action == 'J') {
+            char right_id[80];
+            g_snprintf(right_id, sizeof(right_id), "%s:right", id);
+            rr_af_spectrum_forget(right_id);
+         } else {
+            rr_af_spectrum_forget(id);
+         }
       }
       if (rr_audio_utility_filter(u->info.kind) && strcmp(dest, r->source)) {
          rr_audio_filter_reset(&u->filter);
@@ -2077,20 +2084,31 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
 /* Passive AF tap: preserve the producer clock; no decimation. */
 static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t frames,
                              const rr_pcm_stream_format_t *format) {
-   if (format->format != RR_PCM_S16LE) {
+   /* AF inputs are independent mono pins; no implicit L+R downmix.
+    * Existing waterfall IDs remain the left input. Right is a distinct
+    * analyzer stream, created only when the second pin is connected. */
+   if (format->format != RR_PCM_S16LE || format->channels != 1)
       return 0;
-   }
    unsigned count = 0;
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       utility_t *u = &utilities[slot - 1];
-      if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW ||
-          strcmp(u->info.source_a, source)) {
+      if (!u->info.active || u->info.kind != RR_UTILITY_AF_VIEW)
          continue;
-      }
+      const gboolean left = !strcmp(u->info.source_a, source);
+      const gboolean right = !strcmp(u->info.source_b, source);
+      if (!left && !right) continue;
       char id[64];
       util_id(slot, id, sizeof(id));
-      rr_af_spectrum_push_rate(id, pcm, frames, format->sample_rate_hz, format->channels);
-      count++;
+      if (left) {
+         rr_af_spectrum_push_rate(id, pcm, frames, format->sample_rate_hz, 1);
+         count++;
+      }
+      if (right) {
+         char right_id[80];
+         g_snprintf(right_id, sizeof(right_id), "%s:right", id);
+         rr_af_spectrum_push_rate(right_id, pcm, frames, format->sample_rate_hz, 1);
+         count++;
+      }
    }
    return count;
 }
@@ -2348,7 +2366,7 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       if (!rr_audio_graph_add_node(graph, id, rr_audio_utility_radio_view(u->info.kind) ? RR_AG_SINK : RR_AG_PROCESSOR)) {
          continue;
       }
-      rr_audio_graph_set_input_policy(graph, id, u->info.kind == 'R' || rr_audio_utility_radio_view(u->info.kind) ?
+      rr_audio_graph_set_input_policy(graph, id, u->info.kind == 'R' || (rr_audio_utility_radio_view(u->info.kind) && u->info.kind != RR_UTILITY_AF_VIEW) ?
                                       RR_AG_INPUT_SINGLE : u->mixer ? RR_AG_INPUT_MIX : RR_AG_INPUT_PER_CHANNEL);
       /* Mixers and the explicit resampler accept source-native PCM;
        * only their outputs are fixed to the block clock. Inline DSP has
