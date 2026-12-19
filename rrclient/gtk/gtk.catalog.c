@@ -1921,7 +1921,8 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
          gtk_tree_store_set(browser->store,&pad_group,NAME,"Pad templates",
             KIND,"catalog-plugin-detail",PROFILE,"",-1);
          for(const GList *p=pads;p;p=p->next) {
-            const GstStaticPadTemplate *pad=p->data;
+            /* gst_static_caps_get caches parsed caps in this registry-owned template. */
+            GstStaticPadTemplate *pad=p->data;
             GtkTreeIter row;
             gtk_tree_store_append(browser->store,&row,&pad_group);
             const char *direction=pad->direction==GST_PAD_SRC?"Output":"Input";
