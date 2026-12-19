@@ -875,6 +875,14 @@ static void resource_copy_action(GtkWidget *menu, const char *label, const char 
 
 /* Context navigation deliberately uses a stable block ID, not labels or
  * the current filter path (which may change before the menu is activated). */
+static void resource_edit_in_local_routing(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"resource-block-id");
+   if(id && *id && !gtk_audio_graph_edit_block_properties(id) &&
+      browser && GTK_IS_LABEL(browser->status))
+      gtk_label_set_text(GTK_LABEL(browser->status),
+         "Local block properties are unavailable in the current routing snapshot.");
+}
 static void resource_find_in_local_routing(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"resource-block-id");
@@ -1073,7 +1081,7 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
           * descriptor validation, ownership and persistence. */
          GtkWidget *edit=gtk_menu_item_new_with_label("Edit in Routing Properties");
          g_object_set_data_full(G_OBJECT(edit),"resource-block-id",g_strdup(stable_id),g_free);
-         g_signal_connect(edit,"activate",G_CALLBACK(resource_find_in_local_routing),NULL);
+         g_signal_connect(edit,"activate",G_CALLBACK(resource_edit_in_local_routing),NULL);
          gtk_menu_shell_append(GTK_MENU_SHELL(menu),edit);
       }
       if((!g_strcmp0(kind,"catalog-block") || !g_strcmp0(kind,"catalog-control"))
