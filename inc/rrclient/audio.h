@@ -135,6 +135,9 @@ extern bool audio_enabled;
 /* Actual non-setup encoded audio frames accepted for network TX, counted
  * since client start (not PCM sample frames or confirmed remote delivery). */
 guint64 audio_tx_network_frames_sent(void);
+/* Valid encoded network RX frames delivered to decoder ingress per local
+ * receiver block; FALSE means the stream identity is not tracked. */
+gboolean audio_rx_network_frames_received(const char *identity, guint64 *frames);
 /* Playback requests must cross the GTK -> core event boundary. */
 #define RR_AUDIO_RECORDING_CONTROL_REQUEST "client.audio.recording.control"
 typedef struct {
