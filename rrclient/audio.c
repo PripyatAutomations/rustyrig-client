@@ -4720,6 +4720,35 @@ typedef struct rx_route {
    bool seen;
 } rx_route_t;
 static rx_route_t *rx_routes;
+/* RX inventory lives on the core domain; the GTK renderer reads counters
+ * under this small lock without traversing mutable rx_routes pointers. */
+G_LOCK_DEFINE_STATIC(rx_frame_stats);
+static GHashTable *rx_frame_totals;
+gboolean audio_rx_network_frames_received(const char *identity, guint64 *frames) {
+   if (!identity || !frames) return FALSE;
+   gboolean known = FALSE;
+   G_LOCK(rx_frame_stats);
+   guint64 *value = rx_frame_totals ? g_hash_table_lookup(rx_frame_totals, identity) : NULL;
+   if (value) {
+      *frames = *value;
+      known = TRUE;
+   }
+   G_UNLOCK(rx_frame_stats);
+   return known;
+}
+static void audio_rx_network_frame_count(const char *identity) {
+   if (!identity || !*identity) return;
+   G_LOCK(rx_frame_stats);
+   if (!rx_frame_totals)
+      rx_frame_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   guint64 *value = g_hash_table_lookup(rx_frame_totals, identity);
+   if (!value) {
+      value = g_new0(guint64, 1);
+      g_hash_table_insert(rx_frame_totals, g_strdup(identity), value);
+   }
+   ++*value;
+   G_UNLOCK(rx_frame_stats);
+}
 /* Drop queued executor PCM when a room is unpatched or changes source.
  * The old per-room software mixer and duplicate PCM ring are gone. */
 static void rx_pcm_clear(rx_route_t *route) {
@@ -7217,6 +7246,12 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          changed = true;
          static unsigned next_identity;
          snprintf(route->identity, sizeof(route->identity), "client-rx-%u", ++next_identity);
+         /* Publish a zero-valued counter before the first packet arrives. */
+         G_LOCK(rx_frame_stats);
+         if (!rx_frame_totals)
+            rx_frame_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+         g_hash_table_insert(rx_frame_totals, g_strdup(route->identity), g_new0(guint64, 1));
+         G_UNLOCK(rx_frame_stats);
          route->connection = rrclient_connection_context();
          snprintf(route->uuid, sizeof(route->uuid), "%s", channel->uuid);
          route->next = rx_routes;
@@ -10771,9 +10806,12 @@ static void audio_full_frame_payload(const void *data, size_t len) {
       dict_free(feedback);
    }
 
+   /* Count a wire frame only when it actually reaches decoder ingress. */
    if (!fwdsp_write_audio_samples(codec, route->identity, frame.data, frame.len, discontinuity)) {
       rx_decoder_write_fail++;
       Log(LOG_WARN, "audio", "Unable to write RX frame to fwdsp %s.rx", codec);
+   } else {
+      audio_rx_network_frame_count(route->identity);
    }
 }
 
