@@ -28,7 +28,7 @@ extern GtkWidget *main_notebook;
 /* Native PulseAudio/PipeWire-Pulse device discovery; the lists contain
  * stable PA names, never card indexes which change when devices hotplug. */
 typedef struct {
-   GtkWidget *capture, *playback, *capture_rate, *playback_rate, *status;
+   GtkWidget *capture, *playback, *capture_rate, *capture_channels, *playback_rate, *status;
    rr_event_token_t result_token;
    guint inventory_timer;
    uint64_t inventory_revision;
@@ -509,6 +509,8 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    cfg_set_value("audio.playback-device", primary_playback);
    cfg_set_value("audio.pipeline-mode", "generated");
    cfg_set_value("audio.capture-rate", client_audio_rate_value(ui->capture_rate));
+   cfg_set_value("audio.capture-channels",
+                 gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->capture_channels)));
    cfg_set_value("audio.playback-rate", client_audio_rate_value(ui->playback_rate));
    client_audio_store_modes(ui->capture);
    client_audio_store_modes(ui->playback);
@@ -567,6 +569,17 @@ GtkWidget *rrclient_audio_setup_panel(void) {
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate_widgets[i]), rate && !strcmp(rate, "44100") ? "44100" : rate && !strcmp(rate, "48000") ? "48000" : "auto");
       gtk_box_pack_start(GTK_BOX(rates), rate_widgets[i], FALSE, FALSE, 0);
    }
+   gtk_box_pack_start(GTK_BOX(rates), gtk_label_new("Microphone channels"), FALSE, FALSE, 0);
+   ui->capture_channels = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui->capture_channels), "1", "Mono · one source");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui->capture_channels), "2", "Stereo · independent L/R");
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui->capture_channels),
+                               cfg_get_int("audio.capture-channels", 1) == 2 ? "2" : "1");
+   gtk_widget_set_tooltip_text(ui->capture_channels,
+      "Native microphone capture width. Stereo preserves both hardware "
+      "channels as independent L/R pins through the 16 kHz resampler; "
+      "mixing only occurs through explicitly selected graph paths.");
+   gtk_box_pack_start(GTK_BOX(rates), ui->capture_channels, FALSE, FALSE, 0);
    ui->status = gtk_label_new("");
    rr_gtk_status_watch(ui->status,"gtk.audio-devices",LOG_INFO);
    ui->result_token = event_on_message_domain_token(RRCLIENT_AUDIO_DEVICES_RESULT, client_audio_applied, ui, "gtk");
