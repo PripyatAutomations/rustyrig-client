@@ -24,6 +24,7 @@
 #include <librustyui/tui.h>
 #include <rrclient/media.direct.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/codecneg.h>
 #include <librrprotocol/ws.serial.h>
 #include <librustyaxe/io.serial.h>
 #include <librrprotocol/ws.mediachan.h>
@@ -1078,6 +1079,26 @@ void rrclient_media_available(dict *d, rrconn_t *cptr) {
    uint32_t dir = dict_get_ulong(d, "media.dir", RR_BINFRAME_DIR_NA);
    uint32_t vfo = dict_get_ulong(d, "media.vfo", RR_BINFRAME_VFO_NA);
    uint32_t rig = dict_get_ulong(d, "media.rig", RR_BINFRAME_RIG_NA);
+   /* The codec ID owns the PCM contract. Treat mismatched advertised
+    * rate/channels as a malformed media catalog, not a reason to guess
+    * the decoder shape or silently resample. */
+   if (subsys == RR_BINFRAME_SUBSYS_AUDIO) {
+      const char *announced_codec = dict_get(d, "media.codec", "");
+      rr_audio_codec_format_t pcm = {0};
+      if (rr_audio_codec_format(announced_codec, &pcm)) {
+         const uint32_t rate = dict_get_ulong(d, "media.pcm-rate", 0);
+         const uint32_t channels = dict_get_ulong(d, "media.pcm-channels", 0);
+         if ((rate && rate != pcm.pcm_rate_hz) ||
+             (channels && channels != pcm.pcm_channels) ||
+             (rr_audio_codec_is_hq(announced_codec) && (!rate || !channels))) {
+            Log(LOG_WARN, "media.codec",
+                "Ignoring channel %s: codec %.4s requires %u Hz/%u ch, advertised %u Hz/%u ch",
+                uuid ? uuid : "(unknown)", announced_codec,
+                pcm.pcm_rate_hz, pcm.pcm_channels, rate, channels);
+            return;
+         }
+      }
+   }
 
    if (uuid && uuid[0] != '\0') {
       struct rr_client_media_chan *kp = media_known_add(uuid);
