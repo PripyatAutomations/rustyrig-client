@@ -977,7 +977,7 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       path_text = g_string_free(full, FALSE);
       resource_copy_action(menu, "Copy Explorer path", path_text);
       GString *info = g_string_new(row_details ? row_details : "");
-      if (row_state && *row_state) g_string_append_printf(info, "\\nStatus: %s", row_state);
+      if (row_state && *row_state) g_string_append_printf(info, "\nStatus: %s", row_state);
       resource_copy_action(menu, "Copy details", info->str);
       g_string_free(info, TRUE);
       g_ptr_array_free(parts, TRUE);
@@ -1471,6 +1471,48 @@ static void resource_inspector_restore_tree(GtkTreeModel *model, GtkTreeIter *pa
    }
 }
 
+typedef struct {
+   GPtrArray *entries;
+} resource_property_collect_t;
+static gboolean resource_property_collect(const rr_property_descriptor_t *property, void *user) {
+   resource_property_collect_t *ctx = user;
+   if (!property || !property->name) return TRUE;
+   gchar *description = g_strdup_printf("type=%u · %s%s%s%s%s",
+      (unsigned)property->type, property->readable ? "readable" : "not readable",
+      property->writable ? " · writable" : " · read-only",
+      property->unit && *property->unit ? " · unit=" : "",
+      property->unit && *property->unit ? property->unit : "",
+      property->description && *property->description ? "" : "");
+   g_ptr_array_add(ctx->entries, g_strdup(property->name));
+   g_ptr_array_add(ctx->entries, description);
+   return TRUE;
+}
+/* Collect descriptor metadata under the provider lease, then release it
+ * before touching GTK. No read() calls or remote property requests. */
+static void resource_local_graph_properties(GtkTreeIter *block, const char *id) {
+   rr_block_property_binding_t binding = {0};
+   if (!rr_block_property_access_begin(id, &binding)) return;
+   GPtrArray *fields = g_ptr_array_new_with_free_func(g_free);
+   resource_property_collect_t ctx = {fields};
+   if (binding.provider && binding.provider->foreach)
+      binding.provider->foreach(binding.owner, id, resource_property_collect, &ctx);
+   rr_block_property_access_end();
+   if (fields->len) {
+      GtkTreeIter root;
+      gtk_tree_store_append(browser->store, &root, block);
+      gtk_tree_store_set(browser->store, &root, NAME, "Properties", KIND, "catalog",
+                         PROFILE, "", -1);
+      for (guint i = 0; i + 1 < fields->len; i += 2) {
+         GtkTreeIter child;
+         gtk_tree_store_append(browser->store, &child, &root);
+         gtk_tree_store_set(browser->store, &child, NAME, g_ptr_array_index(fields, i),
+                            KIND, "catalog-stat", PROFILE, "",
+                            DETAILS, g_ptr_array_index(fields, i + 1), -1);
+      }
+   }
+   g_ptr_array_free(fields, TRUE);
+}
+
 /* Live local graph inspector. GTK owner thread, borrowed routing snapshot. */
 static void resource_local_graph_project(void) {
    if (!browser) return;
@@ -1551,6 +1593,7 @@ static void resource_local_graph_project(void) {
                          STATE, node->read_only ? "Read-only" : "Local", DETAILS, detail,
                          PROFILE, "", -1);
       g_free(detail);
+      resource_local_graph_properties(&block, node->id);
       for (guint p = 0; p < ports; p++) {
          const rr_ag_view_port_t *pin = &g->typed_ports[p];
          if (pin->node != n) continue;
@@ -2063,6 +2106,7 @@ static void resource_create(void) {
    gtk_tree_store_set(browser->store, &browser->network_root, NAME, "Network Services", KIND, "group", STATE, "Local network services", -1);
    resource_catalog_local_project();
    resource_local_graph_project();
+   browser->local_graph_revision = gtk_audio_routing_snapshot_revision();
    GtkTreePath *local_path = gtk_tree_model_get_path(GTK_TREE_MODEL(browser->store), &browser->local_root);
    GtkTreePath *local_visible = resource_view_path(local_path);
 
