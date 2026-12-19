@@ -2789,6 +2789,24 @@ static void resource_catalog_expanded(GtkTreeView *view,GtkTreeIter *selected,
    g_free(state);g_strfreev(names);
    g_free(kind);g_free(batch);g_free(profile);
 }
+/* Exact GtkTreeModel signal signatures, rather than mismatched callbacks
+ * through swapped invocations. Model changes invalidate cached search paths. */
+static void resource_filter_row_changed(GtkTreeModel *model,GtkTreePath *path,
+                                        GtkTreeIter *iter,gpointer unused) {
+   (void)path;(void)iter;(void)unused;
+   resource_filter_invalidate(model,NULL);
+}
+static void resource_filter_row_deleted(GtkTreeModel *model,GtkTreePath *path,
+                                        gpointer unused) {
+   (void)path;(void)unused;
+   resource_filter_invalidate(model,NULL);
+}
+static void resource_filter_rows_reordered(GtkTreeModel *model,GtkTreePath *path,
+                                           GtkTreeIter *iter,gint *order,
+                                           gpointer unused) {
+   (void)path;(void)iter;(void)order;(void)unused;
+   resource_filter_invalidate(model,NULL);
+}
 static void resource_create(void) {
    if (browser) {
       return;
@@ -2919,14 +2937,14 @@ static void resource_create(void) {
 
    /* Invalidate memo on any structural or data change in the source model.
     * Source-row signals are emitted before the filter asks visibility again. */
-   g_signal_connect_swapped(browser->store,"row-inserted",
-      G_CALLBACK(resource_filter_invalidate),NULL);
-   g_signal_connect_swapped(browser->store,"row-deleted",
-      G_CALLBACK(resource_filter_invalidate),NULL);
-   g_signal_connect_swapped(browser->store,"row-changed",
-      G_CALLBACK(resource_filter_invalidate),NULL);
-   g_signal_connect_swapped(browser->store,"rows-reordered",
-      G_CALLBACK(resource_filter_invalidate),NULL);
+   g_signal_connect(browser->store,"row-inserted",
+      G_CALLBACK(resource_filter_row_changed),NULL);
+   g_signal_connect(browser->store,"row-deleted",
+      G_CALLBACK(resource_filter_row_deleted),NULL);
+   g_signal_connect(browser->store,"row-changed",
+      G_CALLBACK(resource_filter_row_changed),NULL);
+   g_signal_connect(browser->store,"rows-reordered",
+      G_CALLBACK(resource_filter_rows_reordered),NULL);
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(browser->store), NAME, GTK_SORT_ASCENDING);
    browser->filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(GTK_TREE_MODEL(browser->store), NULL));
    gtk_tree_model_filter_set_visible_func(browser->filter, resource_type_visible, NULL, NULL);
