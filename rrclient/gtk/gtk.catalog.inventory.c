@@ -179,15 +179,15 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          const char *state=dict_get(entry,"inventory.state","");
          GtkTreeIter plugin;
          gtk_tree_store_append(browser->store,&plugin,parent);
-         gchar *summary=g_strdup_printf("type=%s%s%s%s%s%s%s",
+         gchar *summary=g_strdup_printf("type=%s%s%s%s%s%s%s\nCatalog record: %s",
             kind,*plugin_id?" · plugin=":"",plugin_id,
             *version?" · version=":"",version,
-            *description?" · ":"",description);
+            *description?" · ":"",description,raw);
          gtk_tree_store_set(browser->store,&plugin,
             NAME,*name?name:(*plugin_id?plugin_id:kind),
             KIND,"catalog-plugin",PROFILE,branch->profile,
             STATE,*state?state:"Advertised",DETAILS,summary,
-            CLIENT_SNAPSHOT,raw,-1);
+            BINDING,*plugin_id?plugin_id:name,CLIENT_SNAPSHOT,raw,-1);
          g_free(summary);
          plugin_records++;
       }
