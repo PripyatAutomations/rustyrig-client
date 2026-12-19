@@ -13985,7 +13985,12 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             dict_get(row,"result","status"),
             dict_get_bool(row,"lock.mine",FALSE),
             dict_get_bool(row,"lock.held",FALSE));
-         const char *reply_owner=dict_get(row,"mesh.reply.owner","");
+         const gboolean relayed=dict_get_bool(row,"mesh.reply.relayed",FALSE);
+         /* Direct results belong to their authenticated transport, even
+          * when a new server includes its own node UUID as metadata.
+          * Only signed relayed responses use a mesh owner as a tab key. */
+         const char *reply_owner=relayed ?
+            dict_get(row,"mesh.reply.owner","") : "";
          if (remote_host_tabs) {
             for (guint i=0;i<remote_host_tabs->len;i++) {
                remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
@@ -14017,6 +14022,11 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
          }
          if (!strcmp(profile,audio_profile) && !strcmp(reply_owner,audio_owner))
             audio_lock_result(row,profile);
+         else
+            Log(LOG_WARN,"gtk.srvrouting",
+                "Unmatched graph lease response: profile=%s owner=%s relayed=%d active-profile=%s active-owner=%s",
+                profile,*reply_owner?reply_owner:"(direct)",relayed,
+                audio_profile,*audio_owner?audio_owner:"(direct)");
       }
       return TRUE;
    }
