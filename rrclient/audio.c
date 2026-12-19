@@ -4965,6 +4965,8 @@ typedef struct rx_route {
    char uuid[64], identity[64], codec[5], room[128];
    char output;
    uint32_t source_rate_hz;
+   uint64_t diag_encoded_frames, diag_decoded_callbacks, diag_decoded_samples;
+   bool diag_muted_warned;
    bool seen;
 } rx_route_t;
 static rx_route_t *rx_routes;
@@ -5286,6 +5288,7 @@ bool audio_set_rx_stream_route(const char *id, char output) {
                Log(LOG_WARN, "audio.routing", "Unable to persist RX room route for %s", r->room);
             g_free(key);
             r->output = output;
+            r->diag_muted_warned = false;
             rx_pcm_clear(r);
 
             if (rx_engine) {
@@ -7464,6 +7467,8 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
       g_atomic_int_inc(&rx_legacy_pcm_blocks);
    /* PCM format was published during channel subscription. Feed the
     * original interleaved samples at their actual clock without downmix. */
+   route->diag_decoded_callbacks++;
+   route->diag_decoded_samples += frames;
    (void)audio_local_rx_push_pcm(route->identity, samples, frames);
 }
 
@@ -7528,6 +7533,11 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          char output = audio_room_route(rrclient_connection_name(rrclient_connection_context()), room);
          snprintf(route->room, sizeof(route->room), "%s", room);
          route->output = output;
+         route->diag_muted_warned = false;
+         Log(LOG_DEBUG, "audio.rx.path",
+             "RX source bound profile=%s room=%s id=%s codec=%s route=%c (M means muted)",
+             rrclient_connection_name(route->connection), route->room,
+             route->identity, channel->codec, output);
 
          rr_audio_engine_t *owner = audio_stream_engine(route->identity);
          if (owner) rr_audio_engine_route(owner, route->identity, output);
@@ -11232,6 +11242,22 @@ static void audio_full_frame_payload(const void *data, size_t len) {
       Log(LOG_WARN, "audio", "Unable to write RX frame to fwdsp %s.rx", codec);
    } else {
       audio_rx_network_frame_count(route->identity);
+      route->diag_encoded_frames++;
+      if (route->output == 'M' && !route->diag_muted_warned) {
+         route->diag_muted_warned = true;
+         Log(LOG_WARN, "audio.rx.path",
+             "RX audio from profile=%s room=%s reaches decoder but output is MUTED; "
+             "connect %s to local.mix.rx.lq or use Rebind Source on the saved RX block",
+             rrclient_connection_name(route->connection), route->room, route->identity);
+      }
+      if (route->diag_encoded_frames == 1 || route->diag_encoded_frames % 500 == 0) {
+         Log(LOG_DEBUG, "audio.rx.path",
+             "RX profile=%s room=%s id=%s codec=%s route=%c encoded=%" G_GUINT64_FORMAT
+             " decoded-callbacks=%" G_GUINT64_FORMAT " decoded-frames=%" G_GUINT64_FORMAT,
+             rrclient_connection_name(route->connection), route->room, route->identity,
+             route->codec, route->output, (guint64)route->diag_encoded_frames,
+             (guint64)route->diag_decoded_callbacks, (guint64)route->diag_decoded_samples);
+      }
    }
 }
 
