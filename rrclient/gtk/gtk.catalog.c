@@ -865,6 +865,17 @@ static void resource_copy_action(GtkWidget *menu, const char *label, const char 
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 }
 
+/* Context navigation deliberately uses a stable block ID, not labels or
+ * the current filter path (which may change before the menu is activated). */
+static void resource_find_in_local_routing(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *id=g_object_get_data(G_OBJECT(item),"resource-block-id");
+   if(!id || !*id) return;
+   if(!gtk_audio_graph_focus_block(id) && browser && GTK_IS_LABEL(browser->status))
+      gtk_label_set_text(GTK_LABEL(browser->status),
+         "Local Routing opened, but this block is not in its current graph snapshot.");
+}
+
 /* Context actions operate on the clicked subtree only, not other sites. */
 static void resource_subtree_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
@@ -1021,6 +1032,15 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       gchar *stable_id=NULL;
       gtk_tree_model_get(model,&iter,BINDING,&stable_id,-1);
       resource_copy_action(menu, "Copy ID / name", stable_id&&*stable_id?stable_id:alias);
+      if(!g_strcmp0(kind,"catalog-block") && (!profile || !*profile)) {
+         const char *id=stable_id&&*stable_id?stable_id:alias;
+         if(id && *id) {
+            GtkWidget *jump=gtk_menu_item_new_with_label("Find in Routing");
+            g_object_set_data_full(G_OBJECT(jump),"resource-block-id",g_strdup(id),g_free);
+            g_signal_connect(jump,"activate",G_CALLBACK(resource_find_in_local_routing),NULL);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu),jump);
+         }
+      }
       g_free(stable_id);
       gchar *path_text = NULL;
       GtkTreeIter raw;
@@ -1745,7 +1765,7 @@ static void resource_local_graph_project(void) {
       g_free(queue_range);
       gtk_tree_store_set(browser->store, &block, NAME, node->id, KIND, "catalog-block",
                          STATE, node->read_only ? "Read-only" : "Local", DETAILS, detail,
-                         PROFILE, "", -1);
+                         BINDING, node->id, PROFILE, "", -1);
       g_free(detail);
       resource_local_graph_properties(&block, node->id);
       GtkTreeIter neighbors;
