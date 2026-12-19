@@ -32,6 +32,7 @@
 #include "gtk.scripts.h"
 #include "gtk.audio-routing.h"
 #include <rrclient/logic.model.h>
+#include <rrclient/signal.gate.h>
 #include <librustyrig/block.registry.h>
 #include <gst/gst.h>
 #include <rrclient/database.h>
@@ -1690,6 +1691,143 @@ static void resource_local_graph_properties(GtkTreeIter *block, const char *id) 
    g_ptr_array_free(fields, TRUE);
 }
 
+/* This Client -> Controls is a *projection* of the same live local graph.
+ * No duplicated values or writable state live in Explorer; edits route to the
+ * generic provider-backed Routing Properties dialog. */
+typedef struct {
+   char *name, *label, *details, *state;
+} resource_graph_control_t;
+static void resource_graph_control_free(gpointer value) {
+   resource_graph_control_t *p=value;
+   if(!p) return;
+   g_free(p->name); g_free(p->label); g_free(p->details);
+   g_free(p->state); g_free(p);
+}
+static bool resource_graph_control_collect(const rr_property_descriptor_t *p,void *userdata) {
+   GPtrArray *items=userdata;
+   if(!p || !p->name || !*p->name || (!p->readable && !p->writable))
+      return TRUE;
+   /* Mirror all scalar, boolean and enum controls, not individual block IDs
+    * or a static list of known audio effects. */
+   gboolean scalar=p->type==VAL_BOOL || p->type==VAL_INT || p->type==VAL_UINT ||
+      p->type==VAL_LONG || p->type==VAL_ULONG ||
+      p->type==VAL_LLONG || p->type==VAL_ULLONG ||
+      p->type==VAL_FLOAT || p->type==VAL_DOUBLE ||
+      (p->type==VAL_STR && p->enum_values && *p->enum_values);
+   if(!scalar) return TRUE;
+   resource_graph_control_t *entry=g_new0(resource_graph_control_t,1);
+   entry->name=g_strdup(p->name);
+   entry->label=g_strdup(p->label&&*p->label?p->label:p->name);
+   entry->state=g_strdup(p->writable?"Editable":"Read-only");
+   entry->details=g_strdup_printf("Property=%s · type=%u · %s%s%s%s%s%s",
+      p->name,(unsigned)p->type,
+      p->writable?"writable":"read-only",
+      p->unit&&*p->unit?" · unit=":"",
+      p->unit&&*p->unit?p->unit:"",
+      p->enum_values&&*p->enum_values?" · choices=":"",
+      p->enum_values&&*p->enum_values?p->enum_values:"",
+      p->description&&*p->description?p->description:"");
+   g_ptr_array_add(items,entry);
+   return TRUE;
+}
+static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_t *graph) {
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GtkTreeIter control_root,child;
+   gboolean found=FALSE;
+   for(gboolean valid=gtk_tree_model_iter_children(model,&child,&browser->local_root);
+       valid;valid=gtk_tree_model_iter_next(model,&child)) {
+      gchar *kind=NULL,*name=NULL;
+      gtk_tree_model_get(model,&child,KIND,&kind,NAME,&name,-1);
+      found=!g_strcmp0(kind,"group")&&!g_strcmp0(name,"Controls");
+      g_free(kind);g_free(name);
+      if(found) {control_root=child;break;}
+   }
+   if(!found) {
+      gtk_tree_store_append(browser->store,&control_root,&browser->local_root);
+      gtk_tree_store_set(browser->store,&control_root,NAME,"Controls",
+         KIND,"group",DETAILS,"Cached local graph controls. Double-click to edit in Local Routing.",
+         PROFILE,"",-1);
+   }
+   /* A graph revision is not a control-value revision. Refresh only when
+    * source identities/port topology change; never rebuild for PCM counters. */
+   guint64 hash=G_GUINT64_CONSTANT(14695981039346656037);
+   if(graph) {
+      guint nodes=MIN(graph->node_count,RR_AUDIO_GRAPH_MAX_NODES);
+      guint ports=MIN(graph->typed_port_count,RR_AUDIO_GRAPH_MAX_TYPED_PORTS);
+      for(guint i=0;i<nodes;i++)
+         for(const unsigned char *p=(const unsigned char*)graph->nodes[i].id;*p;p++)
+            hash=(hash^*p)*G_GUINT64_CONSTANT(1099511628211);
+      for(guint i=0;i<ports;i++) {
+         hash=(hash^graph->typed_ports[i].node)*G_GUINT64_CONSTANT(1099511628211);
+         hash=(hash^graph->typed_ports[i].socket_id)*G_GUINT64_CONSTANT(1099511628211);
+         hash=(hash^graph->typed_ports[i].signal_type)*G_GUINT64_CONSTANT(1099511628211);
+      }
+   } else hash=0;
+   if(browser->controls_revision==hash) return;
+   browser->controls_revision=hash;
+   while(gtk_tree_model_iter_children(model,&child,&control_root))
+      gtk_tree_store_remove(browser->store,&child);
+   guint count=0, blocks=0;
+   if(graph) {
+      guint nodes=MIN(graph->node_count,RR_AUDIO_GRAPH_MAX_NODES);
+      guint ports=MIN(graph->typed_port_count,RR_AUDIO_GRAPH_MAX_TYPED_PORTS);
+      for(guint n=0;n<nodes;n++) {
+         const char *id=graph->nodes[n].id;
+         GPtrArray *items=g_ptr_array_new_with_free_func(resource_graph_control_free);
+         rr_block_property_binding_t binding={0};
+         if(rr_block_property_access_begin(id,&binding)) {
+            if(binding.provider && binding.provider->foreach)
+               binding.provider->foreach(binding.owner,id,resource_graph_control_collect,items);
+            rr_block_property_access_end();
+         }
+         guint outputs=0;
+         for(guint p=0;p<ports;p++)
+            if(graph->typed_ports[p].node==n && graph->typed_ports[p].output &&
+               (graph->typed_ports[p].signal_type==RR_SIGNAL_NUMBER ||
+                graph->typed_ports[p].signal_type==RR_SIGNAL_BOOL))
+               outputs++;
+         if(!items->len && !outputs && !g_str_has_prefix(id,"control.")) {
+            g_ptr_array_free(items,TRUE);
+            continue;
+         }
+         GtkTreeIter block;
+         gtk_tree_store_append(browser->store,&block,&control_root);
+         gtk_tree_store_set(browser->store,&block,NAME,id,KIND,"catalog-control",
+            BINDING,id,PROFILE,"",STATE,"Local graph",
+            DETAILS,"Stable graph control instance. Double-click for its generic Properties.",-1);
+         blocks++;
+         for(guint i=0;i<items->len;i++) {
+            resource_graph_control_t *entry=g_ptr_array_index(items,i);
+            GtkTreeIter row;
+            gtk_tree_store_append(browser->store,&row,&block);
+            gtk_tree_store_set(browser->store,&row,NAME,entry->label,
+               KIND,"catalog-control",BINDING,id,ACTION,entry->name,
+               PROFILE,"",STATE,entry->state,DETAILS,entry->details,-1);
+            count++;
+         }
+         for(guint p=0;p<ports;p++) {
+            const rr_ag_view_port_t *port=&graph->typed_ports[p];
+            if(port->node!=n || !port->output ||
+               (port->signal_type!=RR_SIGNAL_NUMBER &&
+                port->signal_type!=RR_SIGNAL_BOOL)) continue;
+            GtkTreeIter row;
+            gtk_tree_store_append(browser->store,&row,&block);
+            gchar *name=g_strdup_printf("Output: %s (socket %u)",
+               *port->label?port->label:"Control",port->socket_id);
+            gtk_tree_store_set(browser->store,&row,NAME,name,KIND,"catalog-control",
+               BINDING,id,PROFILE,"",STATE,
+               port->signal_type==RR_SIGNAL_BOOL?"Boolean":"Numeric",
+               DETAILS,"Live graph output port (not an editable property).",-1);
+            g_free(name);count++;
+         }
+         g_ptr_array_free(items,TRUE);
+      }
+   }
+   gchar *summary=g_strdup_printf("%u blocks · %u control entries",blocks,count);
+   gtk_tree_store_set(browser->store,&control_root,STATE,summary,-1);
+   g_free(summary);
+}
+
 /* Explicit local page metadata; never infer ownership from a display label. */
 static guint64 resource_local_page_revision(void) {
    guint64 hash = G_GUINT64_CONSTANT(14695981039346656037);
@@ -1795,6 +1933,7 @@ static void resource_local_graph_project(void) {
                       PROFILE, "", STATE, "Local graph", -1);
    GHashTable *page_owners=resource_local_page_project(&root);
    const rr_audio_graph_snapshot_t *g = gtk_audio_routing_snapshot_view();
+   resource_local_graph_controls_project(g);
    if (!g) {
       gtk_tree_store_set(browser->store, &root, STATE, "No snapshot",
          DETAILS, "Open Local Routing, then refresh Explorer.", -1);
