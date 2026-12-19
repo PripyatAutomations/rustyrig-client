@@ -11253,12 +11253,15 @@ static gboolean audio_result(dict *row, const char *profile) {
    gchar *end = NULL;
    gint64 number = g_ascii_strtoll(rev, &end, 10);
    if (!end || *end || number < 0) {
+      g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
+      audio_status_set("Graph response has an invalid revision; navigation cancelled.");
       return TRUE;
    }
    rr_audio_route_document_t *document = g_new0(rr_audio_route_document_t, 1);
    char error[256] = {0};
    if (!rr_audio_route_document_parse(value, document, error, sizeof(error))) {
       g_free(document);
+      g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
       audio_status_set( error[0] ? error : "Server returned an unsupported routing graph");
       return TRUE;
    }
@@ -11437,6 +11440,9 @@ static gboolean audio_result(dict *row, const char *profile) {
     * RustyAxe device inventory. Add → Sound Card must not require opening
     * a separate admin dialog first, and disconnected profiles must not leak
     * previously discovered device names into the picker. */
+   if (!audio_devices_pending && !audio_devices_ready) {
+      audio_devices_fetch(NULL, NULL);
+   }
    if(graph_editor_active->focus_block_id) {
       gchar *requested=g_strdup(graph_editor_active->focus_block_id);
       if(server_focus_loaded_block(requested)) {
@@ -11450,9 +11456,6 @@ static gboolean audio_result(dict *row, const char *profile) {
          g_free(message);
       }
       g_free(requested);
-   }
-   if (!audio_devices_pending && !audio_devices_ready) {
-      audio_devices_fetch(NULL, NULL);
    }
    return TRUE;
 }
