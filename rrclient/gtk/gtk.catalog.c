@@ -1882,6 +1882,7 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
       }
    }
    GList *features=gst_registry_get_feature_list(gst_registry_get(),GST_TYPE_ELEMENT_FACTORY);
+   GHashTable *packages=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
    guint count=0;
    for(GList *iter=features;iter;iter=iter->next) {
       GstElementFactory *factory=GST_ELEMENT_FACTORY(iter->data);
@@ -1892,15 +1893,36 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
       if(is_lv2!=want_lv2) continue;
       count++;
       GtkTreeIter plugin;
-      gtk_tree_store_append(browser->store,&plugin,parent);
+      GtkTreeIter plugin;
+      /* Package groups are assigned after resolving the owning feature. */
       const char *klass=gst_element_factory_get_klass(factory);
       const char *description=gst_element_factory_get_description(factory);
       const char *longname=gst_element_factory_get_longname(factory);
       GstPlugin *owner=provider?gst_registry_find_plugin(gst_registry_get(),provider):NULL;
       const char *version=owner?gst_plugin_get_version(owner):NULL;
+      GtkTreeIter *factory_parent=parent;
+      if(!want_lv2) {
+         const char *package_id=provider&&*provider?provider:"(unknown package)";
+         GtkTreeIter *package=g_hash_table_lookup(packages,package_id);
+         if(!package) {
+            package=g_new(GtkTreeIter,1);
+            gtk_tree_store_append(browser->store,package,parent);
+            gchar *info=g_strdup_printf("GStreamer plugin: %s · version: %s%s%s",
+               package_id,version&&*version?version:"unknown",
+               owner&&gst_plugin_get_license(owner)?" · license: ":"",
+               owner&&gst_plugin_get_license(owner)?gst_plugin_get_license(owner):"");
+            gtk_tree_store_set(browser->store,package,NAME,package_id,
+               KIND,"catalog-plugins",STATE,version&&*version?version:"Version unknown",
+               DETAILS,info,PROFILE,"",-1);
+            g_free(info);
+            g_hash_table_insert(packages,g_strdup(package_id),package);
+         }
+         factory_parent=package;
+      }
       gchar *details=g_strdup_printf("Factory ID: %s · provider: %s · version: %s · class: %s · %s",
          name?name:"",provider?provider:"unknown",version&&*version?version:"not advertised",
          klass?klass:"",description?description:"");
+      gtk_tree_store_append(browser->store,&plugin,factory_parent);
       gtk_tree_store_set(browser->store,&plugin,NAME,longname&&*longname?longname:name,
          KIND,"catalog-plugin",STATE,"Installed locally",DETAILS,details,
          BINDING,name?name:"",PROFILE,"",-1);
@@ -1956,6 +1978,7 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
       if(owner) gst_object_unref(owner);
    }
    gst_plugin_feature_list_free(features);
+   g_hash_table_destroy(packages);
    gchar *summary=g_strdup_printf("%u local factories",count);
    gtk_tree_store_set(browser->store,parent,STATE,summary,-1);
    g_free(summary);
