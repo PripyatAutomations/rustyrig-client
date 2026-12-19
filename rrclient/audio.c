@@ -9386,9 +9386,47 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       if (changed || failed) {
          Log(failed ? LOG_WARN : LOG_INFO, "audio.device", "Pulse card profiles on Apply: %u changed, %u failed", changed, failed);
       }
+      /* Device format is immutable per mixer stream. Replace the primary
+       * mic registrations before restarting capture, otherwise an Apply
+       * from mono to stereo would send interleaved PCM into a mono stream.
+       * Wires/routes are independent of the registered buffer format. */
+      const unsigned width = audio_primary_mic_width();
+      const rr_pcm_stream_format_t primary_lq_format = {16000, width, RR_PCM_S16LE};
+      const rr_pcm_stream_format_t primary_hq_format = {audio_hq_capture_rate(), width, RR_PCM_S16LE};
+      bool mic_registered = true;
+      if (tx_engine) {
+         rr_audio_engine_route(tx_engine, "local.dsp0.mic.lq", 'M');
+         rr_audio_engine_remove_stream(tx_engine, "local.dsp0.mic.lq");
+         mic_registered = rr_audio_engine_add_stream_format(tx_engine,
+            "local.dsp0.mic.lq", &primary_lq_format) && mic_registered;
+         if (mic_registered)
+            rr_audio_engine_route(tx_engine, "local.dsp0.mic.lq", mic_tx_channels);
+      }
+      if (hq_engine) {
+         rr_audio_engine_route(hq_engine, "local.dsp0.mic.hq", 'M');
+         rr_audio_engine_remove_stream(hq_engine, "local.dsp0.mic.hq");
+         mic_registered = rr_audio_engine_add_stream_format(hq_engine,
+            "local.dsp0.mic.hq", &primary_hq_format) && mic_registered;
+         if (mic_registered)
+            rr_audio_engine_route(hq_engine, "local.dsp0.mic.hq",
+                                   (char)g_atomic_int_get(&primary_mic_hq_route));
+      }
+      if (tx_hq_engine) {
+         rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq", 'M');
+         rr_audio_engine_remove_stream(tx_hq_engine, "local.dsp0.mic.hq");
+         /* The HQ TX mixer clock is fixed during an audio session. */
+         const rr_pcm_stream_format_t tx_format = {tx_hq_rate, width, RR_PCM_S16LE};
+         mic_registered = rr_audio_engine_add_stream_format(tx_hq_engine,
+            "local.dsp0.mic.hq", &tx_format) && mic_registered;
+         if (mic_registered)
+            rr_audio_engine_route(tx_hq_engine, "local.dsp0.mic.hq",
+                                  g_atomic_int_get(&tx_hq_mic_connected) ? 'S' : 'M');
+      }
+      if (!mic_registered)
+         Log(LOG_WARN, "audio.device", "Mic channel-width reconfiguration failed; capture stays disconnected");
       /* Primary capture only starts when an explicit TX mixer wire needs
        * it. No auto-PTT or automatic microphone-to-rig connection. */
-      bool capture_ok = audio_client_capture_start();
+      bool capture_ok = mic_registered && audio_client_capture_start();
       bool playback_ok = audio_client_playback_start();
       if (playback_ok) {
          if (!primary_native_playback) {
