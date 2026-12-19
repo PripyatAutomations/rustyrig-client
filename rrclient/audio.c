@@ -176,15 +176,21 @@ static rr_pcm_resampler_t *primary_mic_src16;
 static volatile gint primary_mic_rate_input_connected;
 static volatile gint primary_mic_rate_output_connected;
 static bool audio_mic_rate_graph_connected(void) {
-   return g_atomic_int_get(&primary_mic_rate_input_connected) &&
-          g_atomic_int_get(&primary_mic_rate_output_connected);
+   return (g_atomic_int_get(&primary_mic_rate_input_connected) &
+           g_atomic_int_get(&primary_mic_rate_output_connected)) != 0;
 }
-void audio_request_mic_rate_edge(bool input_edge, bool connected) {
-   const rr_audio_mic_rate_edge_request_t req = {input_edge, connected};
+void audio_request_mic_rate_edge_channel(bool input_edge, unsigned channel, bool connected) {
+   if (channel > 1) return;
+   const rr_audio_mic_rate_edge_request_t req = {
+      .input_edge = input_edge, .connected = connected, .channel = (uint8_t)channel
+   };
    rr_event_message_t event = {
       .name = RRCLIENT_AUDIO_MIC_RATE_BIND, .payload = &req, .length = sizeof(req)
    };
    event_emit_message(&event);
+}
+void audio_request_mic_rate_edge(bool input_edge, bool connected) {
+   audio_request_mic_rate_edge_channel(input_edge, 0, connected);
 }
 static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
@@ -192,8 +198,12 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
        event->length != sizeof(rr_audio_mic_rate_edge_request_t))
       return;
    const rr_audio_mic_rate_edge_request_t *req = event->payload;
+   if (req->channel > 1) return;
    const char *key = req->input_edge ?
-      "audio.graph.mic.rate16.input" : "audio.graph.mic.rate16.output";
+      (req->channel ? "audio.graph.mic.rate16.input.right" :
+                      "audio.graph.mic.rate16.input") :
+      (req->channel ? "audio.graph.mic.rate16.output.right" :
+                      "audio.graph.mic.rate16.output");
    if (!rrclient_database_setting_set(key, req->connected ? "true" : "false"))
       return;
    /* A new cable cannot replay FIR samples from a previous generation. */
@@ -201,8 +211,11 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
    if (primary_mic_src16)
       rr_pcm_resampler_reset(primary_mic_src16);
    G_UNLOCK(primary_mic_src);
-   g_atomic_int_set(req->input_edge ? &primary_mic_rate_input_connected :
-                    &primary_mic_rate_output_connected, req->connected);
+   volatile gint *mask = req->input_edge ? &primary_mic_rate_input_connected :
+                                             &primary_mic_rate_output_connected;
+   const gint bit = 1 << req->channel;
+   gint old = g_atomic_int_get(mask);
+   g_atomic_int_set(mask, req->connected ? old | bit : old & ~bit);
    if (audio_enabled)
       audio_primary_capture_reconcile();
    event_emit("client.audio.route.changed", NULL, NULL);
@@ -210,13 +223,22 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
 static void audio_mic_rate_binding_restore(void) {
    char *input = rrclient_database_setting_get("audio.graph.mic.rate16.input");
    char *output = rrclient_database_setting_get("audio.graph.mic.rate16.output");
-   /* Old one-bit bindings do not prove both physical graph cables exist. */
-   g_atomic_int_set(&primary_mic_rate_input_connected,
-      input && (!g_ascii_strcasecmp(input, "true") || !strcmp(input, "1")));
-   g_atomic_int_set(&primary_mic_rate_output_connected,
-      output && (!g_ascii_strcasecmp(output, "true") || !strcmp(output, "1")));
+   char *input_r = rrclient_database_setting_get("audio.graph.mic.rate16.input.right");
+   char *output_r = rrclient_database_setting_get("audio.graph.mic.rate16.output.right");
+   /* Existing persisted mono cables migrate exclusively to LEFT; the
+    * RIGHT channel must always be patched intentionally. */
+   gint input_mask = input && (!g_ascii_strcasecmp(input, "true") || !strcmp(input, "1")) ? 1 : 0;
+   gint output_mask = output && (!g_ascii_strcasecmp(output, "true") || !strcmp(output, "1")) ? 1 : 0;
+   if (input_r && (!g_ascii_strcasecmp(input_r, "true") || !strcmp(input_r, "1")))
+      input_mask |= 2;
+   if (output_r && (!g_ascii_strcasecmp(output_r, "true") || !strcmp(output_r, "1")))
+      output_mask |= 2;
+   g_atomic_int_set(&primary_mic_rate_input_connected, input_mask);
+   g_atomic_int_set(&primary_mic_rate_output_connected, output_mask);
    g_free(input);
    g_free(output);
+   g_free(input_r);
+   g_free(output_r);
 }
 static unsigned primary_mic_native_rate;
 static bool primary_mic_native_capture;
@@ -7731,12 +7753,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
             primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
-         if (g_atomic_int_get(&primary_mic_rate_input_connected))
+         const unsigned width_mask = audio_primary_mic_width() == 2 ?
+            RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
+         const unsigned mic_in = (unsigned)g_atomic_int_get(&primary_mic_rate_input_connected) & width_mask;
+         const unsigned mic_out = (unsigned)g_atomic_int_get(&primary_mic_rate_output_connected) & width_mask;
+         if (mic_in)
             rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.hq", converter,
-                                            RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
-         if (g_atomic_int_get(&primary_mic_rate_output_connected))
+                                            RR_AG_NORMAL, mic_in);
+         if (mic_out)
             rr_audio_graph_add_channel_link(graph, converter, "local.dsp0.mic.lq",
-                                            RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+                                            RR_AG_NORMAL, mic_out);
       }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
@@ -8869,7 +8895,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             /* The SRC's explicit input/output descriptors are MONO. Match
              * the observed channel count to them so drag hit-testing uses
              * the actual mono output, not synthetic left/right sockets. */
-            node->channels = 1;
+            node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             node->pcm_output = TRUE;
             node->read_only = TRUE;
@@ -8887,7 +8913,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->pcm_output = TRUE;
             node->rate_hz = audio_hq_capture_rate();
             node->downstream_rate_hz = node->rate_hz;
-            node->channels = 1;
+            node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             g_snprintf(node->rig, sizeof(node->rig), "Primary microphone HQ capture (%.48s, %u Hz)",
                        cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "", node->rate_hz);
@@ -8903,7 +8929,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->downstream_rate_hz = 16000;
             node->rate_requested = node->rate_hz != 0;
             node->resampling = node->rate_requested && node->rate_hz != 16000;
-            node->channels = 1;
+            node->channels = audio_primary_mic_width();
             node->sample_format = RR_PCM_S16LE;
             const char *rate = cfg_get("audio.capture-rate");
             const char *primary = cfg_get("audio.capture-device");
