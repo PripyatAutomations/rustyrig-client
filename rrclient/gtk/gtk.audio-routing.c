@@ -14676,6 +14676,23 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
       unsigned modem_slot = 0;
       gboolean modem_input = routing_modem_slot(node, &modem_slot);
 
+      /* Primary and secondary microphone SRC stages are explicitly
+       * patchable even though their graph node types are PROCESSOR and
+       * SOURCE respectively. Their left-hand mono sockets are rendered
+       * by the canvas and must be hit-testable as inputs as well.
+       * Actual permitted edges remain checked by routing_drag_target(). */
+      if (g_str_has_prefix(node->id, "local.dsp") &&
+          (g_str_has_suffix(node->id, ".mic.resample.lq") ||
+           g_str_has_suffix(node->id, ".mic.lq"))) {
+         if (hypot(x - routing_node_x(node),
+                   y - routing_node_y(node) - RR_GTK_GRAPH_PIN_MONO_Y) <= radius) {
+            *source = -(gint)i - 1;
+            *channel = 0;
+            *mixer = TRUE;
+            return TRUE;
+         }
+         continue;
+      }
       /* The TX transport is a PCM processor with an operator-patchable
        * input, not a mixer. Its only executable ingress is 16 kHz mono. */
       if (!strcmp(node->id, "local.transport.tx.lq") ||
