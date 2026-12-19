@@ -587,8 +587,6 @@ static gboolean resource_type_match(GtkTreeModel *model, GtkTreeIter *iter) {
    if (resource_hidden_source_performance(model, iter)) {
       goto done;
    }
-      return FALSE;
-   }
    char *kind = NULL;
    gtk_tree_model_get(model, iter, KIND, &kind, -1);
    gboolean structural = !g_strcmp0(kind, "domain") || !g_strcmp0(kind, "irc-servers") ||
