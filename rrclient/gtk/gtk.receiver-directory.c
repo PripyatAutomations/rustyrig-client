@@ -319,6 +319,7 @@ static gboolean refresh_request_pending;
 static void directory_download_wait(void);
 static void directory_download_finished(void);
 static guint snapshot_timeout_source;
+static guint snapshot_change_timer;
 static gboolean snapshot_pending, snapshot_dirty;
 static gboolean directory_initial_loading;
 static GtkWidget *directory_initial_content;
@@ -2257,12 +2258,24 @@ static void directory_refresh_with_wait(gboolean force) {
    g_idle_add(directory_start_refresh, GINT_TO_POINTER(force));
 }
 
-static void directory_changed(const char *event, const char *data, rrconn_t *connection, void *unused) {
-   (void)event;
-   (void)data;
-   (void)connection;
+/* Public and mesh directory deltas often arrive in bursts. Keep the
+ * first-open/explicit-refresh path immediate, but combine passive changes
+ * into one immutable GUI snapshot instead of rebuilding thousands of GTK
+ * rows once per provider notification. */
+static gboolean directory_change_flush(gpointer unused) {
    (void)unused;
-   snapshot_request();
+   snapshot_change_timer=0;
+   if(directory_page) snapshot_request();
+   return G_SOURCE_REMOVE;
+}
+static void directory_change_schedule(void) {
+   if(!directory_page) return;
+   if(snapshot_change_timer) g_source_remove(snapshot_change_timer);
+   snapshot_change_timer=g_timeout_add(350,directory_change_flush,NULL);
+}
+static void directory_changed(const char *event, const char *data, rrconn_t *connection, void *unused) {
+   (void)event;(void)data;(void)connection;(void)unused;
+   directory_change_schedule();
 }
 /* Unlike receiver metadata changes, resource catalog changes alter the
  * Cluster SDRs topology even if the public receiver snapshot is identical. */
@@ -2275,7 +2288,7 @@ static void directory_catalog_changed(const char *event, const char *data, rrcon
       return;
    }
    directory_connection_layout_count = 0;
-   snapshot_request();
+   directory_change_schedule();
 }
 
 static void refresh_clicked(GtkButton *button, gpointer unused) {
@@ -4822,6 +4835,10 @@ void gtk_receiver_directory_shutdown(void) {
       memset(&fmdx_rds_panels[i],0,sizeof(fmdx_rds_panels[i]));
    }
    directory_failover_cancel();
+   if(snapshot_change_timer) {
+      g_source_remove(snapshot_change_timer);
+      snapshot_change_timer=0;
+   }
    if (unreachable_expiry_source) {
       g_source_remove(unreachable_expiry_source);
       unreachable_expiry_source=0;
