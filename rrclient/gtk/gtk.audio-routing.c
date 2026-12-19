@@ -5621,6 +5621,7 @@ static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cab
 static gboolean routing_tx_transport_hq;
 static gint routing_tx_hq_mic_target = -1;
 static gboolean routing_mic_rate_input_edge;
+static unsigned routing_mic_rate_channel;
 static char routing_device_rate_target[64]; /* Secondary device SRC endpoint */
 static gboolean routing_device_rate_input_edge;
 static gint routing_offline_target = -1;
@@ -5857,13 +5858,13 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    }
    /* The microphone converter has independently patchable input and
     * output PCM cables. No stage may auto-create the other cable. */
-   if (graph_drag_channel == 0 &&
+   if (graph_drag_channel <= 1 &&
        (!strcmp(origin_node->id, "local.dsp0.mic.hq") ||
         !strcmp(origin_node->id, "local.dsp0.mic.resample.lq") ||
         !strcmp(origin_node->id, "local.dsp0.mic.lq"))) {
       gint hit = -1, pin = -1;
       gboolean input = FALSE;
-      if (graph_port_at(x, y, &hit, &pin, &input) && pin == 0) {
+      if (graph_port_at(x, y, &hit, &pin, &input) && pin == graph_drag_channel) {
          gint peer = hit < 0 ? -hit - 1 : hit;
          if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
             const char *other = graph_snapshot->nodes[peer].id;
@@ -5876,6 +5877,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                   !strcmp(dest, "local.dsp0.mic.lq")))) {
                routing_mic_rate_target = origin;
                routing_mic_rate_input_edge = !strcmp(source, "local.dsp0.mic.hq");
+               routing_mic_rate_channel = (unsigned)pin;
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = x;
                *snap_y = y;
@@ -7018,11 +7020,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
 
       if (!strcmp(n->id, "local.dsp0.mic.hq"))
-         g_strlcpy(format_details[i], "Native mono microphone capture", sizeof(format_details[i]));
+         g_snprintf(format_details[i], sizeof(format_details[i]),
+                    "Native %s microphone capture", n->channels == 2 ? "stereo" : "mono");
       else if (!strcmp(n->id, "local.dsp0.mic.resample.lq"))
-         g_strlcpy(format_details[i], "Mono SRC: native rate -> 16 kHz", sizeof(format_details[i]));
+         g_snprintf(format_details[i], sizeof(format_details[i]),
+                    "%s SRC: native -> 16 kHz", n->channels == 2 ? "Stereo" : "Mono");
       else if (!strcmp(n->id, "local.dsp0.mic.lq"))
-         g_strlcpy(format_details[i], "16 kHz mono mic output (from SRC)", sizeof(format_details[i]));
+         g_snprintf(format_details[i], sizeof(format_details[i]),
+                    "16 kHz %s mic output (from SRC)", n->channels == 2 ? "stereo" : "mono");
 
       if (source && !n->read_only && !g_str_has_prefix(n->id, "control.") && !g_str_has_prefix(n->id, "osc.") &&
           strcmp(n->id, "local.dsp0.mic.hq")) {
@@ -7086,8 +7091,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : !strcmp(n->id, RR_AUDIO_MIC_CALL_CAPTURE) ? "Private-call TX · AUDIO IN"
                                            : !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE) ? "Local room PTT control"
                                            : g_str_has_prefix(n->id, "control.")       ? "Numeric control"
-                                           : !strcmp(n->id, "local.dsp0.mic.resample.lq") ? "Native -> 16 kHz mono resampler"
-                                           : !strcmp(n->id, "local.dsp0.mic.lq") ? "16 kHz mono microphone output"
+                                           : !strcmp(n->id, "local.dsp0.mic.resample.lq") ? "Native -> 16 kHz PCM resampler"
+                                           : !strcmp(n->id, "local.dsp0.mic.lq") ? "16 kHz microphone output"
                                            : n->type == RR_AG_PROCESSOR                ? "Audio processor"
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
@@ -14738,10 +14743,15 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
       if (g_str_has_prefix(node->id, "local.dsp") &&
           (g_str_has_suffix(node->id, ".mic.resample.lq") ||
            g_str_has_suffix(node->id, ".mic.lq"))) {
-         if (hypot(x - routing_node_x(node),
-                   y - routing_node_y(node) - RR_GTK_GRAPH_PIN_MONO_Y) <= radius) {
+         for (unsigned ch = 0; ch < (node->channels == 2 ? 2u : 1u); ch++) {
+            const double pin_y = node->channels == 2 ?
+               (ch ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) :
+               RR_GTK_GRAPH_PIN_MONO_Y;
+            if (hypot(x - routing_node_x(node),
+                      y - routing_node_y(node) - pin_y) > radius)
+               continue;
             *source = -(gint)i - 1;
-            *channel = 0;
+            *channel = (gint)ch;
             *mixer = TRUE;
             return TRUE;
          }
@@ -15300,7 +15310,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
         !strcmp(dst, "local.dsp0.mic.resample.lq")) ||
        (!strcmp(src, "local.dsp0.mic.resample.lq") &&
         !strcmp(dst, "local.dsp0.mic.lq"))) {
-      audio_request_mic_rate_edge(!strcmp(src, "local.dsp0.mic.hq"), false);
+      audio_request_mic_rate_edge_channel(!strcmp(src, "local.dsp0.mic.hq"),
+                                          (unsigned)channel, false);
       routing_queue();
       return TRUE;
    }
@@ -18939,7 +18950,8 @@ static void routing_graph_commit_connected_target(gint source_index) {
    }
    if (routing_mic_rate_target >= 0) {
       routing_mic_rate_target = -1;
-      audio_request_mic_rate_edge(routing_mic_rate_input_edge, true);
+      audio_request_mic_rate_edge_channel(routing_mic_rate_input_edge,
+                                          routing_mic_rate_channel, true);
       routing_queue();
       return;
    }
