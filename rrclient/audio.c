@@ -7757,8 +7757,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.transport.tx.lq", RR_AG_PROCESSOR);
+   rr_audio_graph_set_input_policy(graph, "local.transport.tx.lq", RR_AG_INPUT_PER_CHANNEL);
    rr_audio_graph_add_node(graph, "local.mix.tx.hq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.transport.tx.hq", RR_AG_PROCESSOR);
+   rr_audio_graph_set_input_policy(graph, "local.transport.tx.hq", RR_AG_INPUT_PER_CHANNEL);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.hq", tx_hq_rate, tx_hq_rate);
    rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.hq", tx_hq_rate, 16000);
    rr_audio_graph_set_health(graph, "local.mix.tx.hq",
@@ -7788,20 +7790,28 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       tx_channel->direction == RR_BINFRAME_DIR_TX &&
       tx_channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
       !strncmp(tx_channel->codec, tx_codec, 4) ? RR_AG_HEALTHY : RR_AG_STARTING);
-   if (g_atomic_int_get(&tx_transport_mode) == 2)
-      rr_audio_graph_add_link(graph, "local.mix.tx.hq",
-                              "local.transport.tx.hq", RR_AG_NORMAL);
-   if (g_atomic_int_get(&tx_transport_connected))
-      rr_audio_graph_add_link(graph, "local.mix.tx.lq",
-                              "local.transport.tx.lq", RR_AG_NORMAL);
+   const unsigned tx_mask = (unsigned)g_atomic_int_get(&tx_transport_channel_mask);
+   const unsigned tx_mode = (unsigned)g_atomic_int_get(&tx_transport_mode);
+   for (unsigned lane = 0; lane < 2; lane++) {
+      const unsigned bit = 1u << lane;
+      if (!(tx_mask & bit) || !tx_mode) continue;
+      rr_audio_graph_add_port_link(graph,
+         tx_mode == 2 ? "local.mix.tx.hq" : "local.mix.tx.lq",
+         tx_mode == 2 ? "local.transport.tx.hq" : "local.transport.tx.lq",
+         RR_AG_NORMAL, bit, bit);
+   }
    /* The transport has actual IN/OUT PCM sockets. Its input is safe to
     * reconnect independently of any microphone or selected rig. */
    rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
-      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "MONO IN");
+      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "L IN");
+   rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
+      RR_AUDIO_TX_TRANSPORT_IN_RIGHT_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "R IN");
    rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
       RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
    rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
-      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, tx_hq_rate, FALSE, "STEREO IN");
+      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, tx_hq_rate, FALSE, "L IN");
+   rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
+      RR_AUDIO_TX_TRANSPORT_IN_RIGHT_SOCKET, RR_SIGNAL_PCM, FALSE, tx_hq_rate, FALSE, "R IN");
    rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
       RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
    rr_audio_graph_add_node(graph, "local.mix.rx.lq", RR_AG_MIXER);
