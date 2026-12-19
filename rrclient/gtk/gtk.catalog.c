@@ -32,6 +32,7 @@
 #include "gtk.audio-routing.h"
 #include <rrclient/logic.model.h>
 #include <librustyrig/block.registry.h>
+#include <gst/gst.h>
 #include <rrclient/database.h>
 #include <librustyrig/compound.graph.h>
 #include "gtk.admin.command.h"
@@ -1806,6 +1807,97 @@ static void resource_expand(GtkButton *button, gpointer data) {
 /* Builtin factory descriptors are compile-time catalog metadata, not
  * instantiated graph blocks. Never claim local/remote addon availability
  * from an unloaded module. */
+/* GStreamer registry enumeration is local to this process. We never
+ * construct plugin elements, inspect live objects, or contact the cluster. */
+static void resource_local_gst_factories(GtkTreeIter *plugins) {
+   GtkTreeIter gst_group,lv2_group;
+   gtk_tree_store_append(browser->store,&gst_group,plugins);
+   gtk_tree_store_set(browser->store,&gst_group,NAME,"GStreamer",
+      KIND,"catalog-plugins",PROFILE,"",-1);
+   gtk_tree_store_append(browser->store,&lv2_group,plugins);
+   gtk_tree_store_set(browser->store,&lv2_group,NAME,"LV2 (GStreamer provider)",
+      KIND,"catalog-plugins",PROFILE,"",-1);
+   if(!gst_is_initialized()) {
+      GError *error=NULL;
+      gboolean ready=gst_init_check(NULL,NULL,&error);
+      if(!ready) {
+         gtk_tree_store_set(browser->store,&gst_group,STATE,"Unavailable",
+            DETAILS,error?error->message:"GStreamer initialization failed",-1);
+         gtk_tree_store_set(browser->store,&lv2_group,STATE,"Unavailable",-1);
+         g_clear_error(&error);
+         return;
+      }
+   }
+   GList *features=gst_registry_get_feature_list(gst_registry_get(),GST_TYPE_ELEMENT_FACTORY);
+   guint gstreamer_count=0,lv2_count=0;
+   for(GList *iter=features;iter;iter=iter->next) {
+      GstElementFactory *factory=GST_ELEMENT_FACTORY(iter->data);
+      GstPluginFeature *feature=GST_PLUGIN_FEATURE(factory);
+      const char *name=gst_plugin_feature_get_name(feature);
+      const char *provider=gst_plugin_feature_get_plugin_name(feature);
+      gboolean is_lv2=!g_strcmp0(provider,"lv2");
+      GtkTreeIter *parent=is_lv2?&lv2_group:&gst_group;
+      if(is_lv2) lv2_count++; else gstreamer_count++;
+      GtkTreeIter plugin;
+      gtk_tree_store_append(browser->store,&plugin,parent);
+      const char *klass=gst_element_factory_get_klass(factory);
+      const char *description=gst_element_factory_get_description(factory);
+      const char *longname=gst_element_factory_get_longname(factory);
+      GstPlugin *owner=provider?gst_registry_find_plugin(gst_registry_get(),provider):NULL;
+      const char *version=owner?gst_plugin_get_version(owner):NULL;
+      gchar *details=g_strdup_printf("Factory ID: %s · provider: %s · version: %s · class: %s · %s",
+         name?name:"",provider?provider:"unknown",version&&*version?version:"not advertised",
+         klass?klass:"",description?description:"");
+      gtk_tree_store_set(browser->store,&plugin,NAME,longname&&*longname?longname:name,
+         KIND,"catalog-plugin",STATE,"Installed locally",DETAILS,details,
+         BINDING,name?name:"",PROFILE,"",-1);
+      g_free(details);
+      GtkTreeIter field;
+#define LOCAL_FACTORY_FIELD(field_name, field_value) do { \
+         const char *v=(field_value); \
+         if(v&&*v) { \
+            gtk_tree_store_append(browser->store,&field,&plugin); \
+            gtk_tree_store_set(browser->store,&field,NAME,(field_name), \
+               KIND,"catalog-plugin-detail",STATE,v,DETAILS,v,PROFILE,"",-1); \
+         } \
+      } while(0)
+      LOCAL_FACTORY_FIELD("Factory ID",name);
+      LOCAL_FACTORY_FIELD("Provider",provider);
+      LOCAL_FACTORY_FIELD("Version",version);
+      LOCAL_FACTORY_FIELD("Class",klass);
+      LOCAL_FACTORY_FIELD("Description",description);
+#undef LOCAL_FACTORY_FIELD
+      const GList *pads=gst_element_factory_get_static_pad_templates(factory);
+      if(pads) {
+         GtkTreeIter pad_group;
+         gtk_tree_store_append(browser->store,&pad_group,&plugin);
+         gtk_tree_store_set(browser->store,&pad_group,NAME,"Pad templates",
+            KIND,"catalog-plugin-detail",PROFILE,"",-1);
+         for(const GList *p=pads;p;p=p->next) {
+            const GstStaticPadTemplate *pad=p->data;
+            GtkTreeIter row;
+            gtk_tree_store_append(browser->store,&row,&pad_group);
+            const char *direction=pad->direction==GST_PAD_SRC?"Output":"Input";
+            const char *presence=pad->presence==GST_PAD_ALWAYS?"Always":
+               pad->presence==GST_PAD_REQUEST?"Request":"Sometimes";
+            gchar *summary=g_strdup_printf("%s · %s",direction,presence);
+            gtk_tree_store_set(browser->store,&row,NAME,pad->name_template,
+               KIND,"catalog-plugin-detail",STATE,summary,
+               DETAILS,summary,PROFILE,"",-1);
+            g_free(summary);
+         }
+      }
+      if(owner) gst_object_unref(owner);
+   }
+   gst_plugin_feature_list_free(features);
+   gchar *count=g_strdup_printf("%u installed factories",gstreamer_count);
+   gtk_tree_store_set(browser->store,&gst_group,STATE,count,-1);
+   g_free(count);
+   count=g_strdup_printf("%u installed factories",lv2_count);
+   gtk_tree_store_set(browser->store,&lv2_group,STATE,count,-1);
+   g_free(count);
+}
+
 static void resource_local_plugins_project(void) {
    if(!browser) return;
    GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
@@ -1864,6 +1956,7 @@ static void resource_local_plugins_project(void) {
    gtk_tree_store_set(browser->store,&core,STATE,count,-1);
    gtk_tree_store_set(browser->store,&root,STATE,count,-1);
    g_free(count);
+   resource_local_gst_factories(&root);
 }
 
 /* Local compound catalog lives in the client's own database, not in
