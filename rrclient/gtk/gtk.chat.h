@@ -34,6 +34,7 @@ void gtk_vfo_instance_add(void);
 void gtk_rf_instance_add(void);
 void gtk_af_instance_add(void);
 void gtk_radio_widget_present(unsigned slot, char kind);
+void gtk_radio_widget_set_label(unsigned slot, char kind);
 void gtk_vfo_instances_shutdown(void);
 bool gtk_vfo_instance_hotkey(const char *action, GtkWidget *focus);
 extern bool gtk_chat_status_active(void);
