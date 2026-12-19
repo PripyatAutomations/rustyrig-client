@@ -3846,6 +3846,16 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_object_add_weak_pointer(G_OBJECT(p->frame), (gpointer *)&p->frame);
    gtk_widget_set_opacity(p->frame, p->opacity / 100.0);
    gtk_frame_set_shadow_type(GTK_FRAME(p->frame), GTK_SHADOW_NONE);
+   /* The scaler paints the content into an offscreen surface. Give its
+    * native enclosing frame a real visible outline too, independent of
+    * the offscreen face/theme border color. */
+   GtkCssProvider *outer_css = gtk_css_provider_new();
+   gtk_css_provider_load_from_data(outer_css,
+      ".rr-floating-panel { border: 1px solid alpha(@theme_fg_color, 0.65); border-radius: 4px; background-color: @theme_bg_color; }",
+      -1, NULL);
+   gtk_style_context_add_provider(gtk_widget_get_style_context(p->frame),
+      GTK_STYLE_PROVIDER(outer_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(outer_css);
    /* The visible panel face is INSIDE RRScaleBin, including its border
     * and padding. The positioning frame itself contributes no chrome. */
    gtk_style_context_add_class(gtk_widget_get_style_context(p->frame), "rr-floating-panel");
@@ -3872,7 +3882,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
     * controlled exclusively by the per-panel opacity setting, not by
     * an additional alpha factor on the background. */
    gtk_css_provider_load_from_data(face_css,
-      "#rr-scaled-panel-face { background-color: @theme_bg_color; border: 1px solid @borders; border-radius: 4px; padding: 3px; }"
+      "#rr-scaled-panel-face { background-color: @theme_bg_color; border: 1px solid alpha(@theme_fg_color, 0.45); border-radius: 3px; padding: 2px; }"
       "#rr-scaled-panel-face.rr-panel-solid-face { background-color: @theme_bg_color; }",
       -1, NULL);
    if (!strcmp(id, "rig-vfo"))
@@ -3880,7 +3890,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_style_context_add_provider(gtk_widget_get_style_context(panel_overlay),
       GTK_STYLE_PROVIDER(face_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
    g_object_unref(face_css);
-   GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+   GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
    p->panel_layout_box = panel;
    gtk_container_add(GTK_CONTAINER(panel_overlay), panel);
    /* One native offscreen subtree, including chrome and resize grips.
@@ -3890,7 +3900,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_widget_set_vexpand(p->panel_scale_wrapper, TRUE);
    gtk_container_add(GTK_CONTAINER(p->frame), p->panel_scale_wrapper);
    GtkWidget *handle = gtk_event_box_new();
-   GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+   GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
    p->header = handle;
    gtk_container_add(GTK_CONTAINER(handle), header);
    p->header_scale_wrapper = handle; /* unscaled child of the single panel transform */
@@ -3916,7 +3926,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_button_set_relief(GTK_BUTTON(menu_button), GTK_RELIEF_NONE);
    /* Compact chrome: 12px glyphs and minimal button padding keep the floating header close to the title's natural text height. */
    GtkCssProvider *chrome_css = gtk_css_provider_new();
-   gtk_css_provider_load_from_data(chrome_css, ".rr-panel-chrome-button { padding: 1px 3px; min-height: 0; min-width: 0; }", -1, NULL);
+   gtk_css_provider_load_from_data(chrome_css, ".rr-panel-chrome-button { padding: 0 2px; min-height: 0; min-width: 0; }", -1, NULL);
    GtkWidget *chrome_buttons[] = {p->close_button, p->minimize, p->roll, menu_button};
 
    for (size_t i = 0; i < G_N_ELEMENTS(chrome_buttons); i++) {
@@ -3928,7 +3938,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
           * comparable visual weight. */
          gtk_image_set_pixel_size(GTK_IMAGE(glyph), button == p->close_button ? 15 : 12);
       }
-      gtk_widget_set_size_request(button, 22, 22);
+      gtk_widget_set_size_request(button, 18, 18);
       GtkStyleContext *style = gtk_widget_get_style_context(button);
       gtk_style_context_add_class(style, "rr-panel-chrome-button");
       gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(chrome_css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -4034,7 +4044,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    p->title_hit = gtk_event_box_new();
    gtk_container_add(GTK_CONTAINER(p->title_hit), p->title);
    gtk_box_pack_start(GTK_BOX(header), p->title_hit, TRUE, TRUE, 0);
-   p->body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+   p->body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
    p->scale_wrapper = p->body; /* native children are scaled as a complete subtree */
    /* A manually resized panel gives its content the additional space;
     * GTK controls capable of expanding or wrapping can reflow naturally. */
