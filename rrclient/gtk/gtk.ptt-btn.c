@@ -478,14 +478,11 @@ static void on_ptt_toggled(GtkToggleButton *button, gpointer user_data) {
       if (!tx_codec) {
          const struct rr_client_media_chan *candidate = rrclient_media_codec_target_channel(true);
          Log(LOG_WARN, "ui.gtk",
-             "PTT refused: no active subscribed TX codec (room=%s, target=%s, candidate=%s, codec=%s, subscribed=%s, joined=%s, disabled=%s)",
+             "PTT refused: no subscribed TX codec (room=%s, active-media-room=%s, advertised-TX-candidate=%s). "
+             "Check whether the server confirmed an ashtwv01.rig1.tx subscription.",
              target_room ? target_room : "(none)",
              rrclient_media_active_room() ? rrclient_media_active_room() : "(none)",
-             candidate ? candidate->uuid : "(none)",
-             candidate ? candidate->codec : "(none)",
-             candidate && candidate->subscribed ? "yes" : "no",
-             candidate && candidate->joined ? "yes" : "no",
-             candidate && candidate->disabled ? "yes" : "no");
+             candidate ? "yes" : "no");
       }
       if (!tx_codec || audio_switch_codec(tx_codec, true)) {
          if (tx_codec)
