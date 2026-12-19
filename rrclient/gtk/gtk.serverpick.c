@@ -83,6 +83,7 @@ extern GtkWidget *main_window;
 static RRFloatPanel *picker_panel;
 static GtkWidget *picker_tree;
 static unsigned picker_child_dialogs;
+static gboolean picker_refresh(gpointer data);
 extern gboolean gtk_server_editor_is_open(void);
 extern void gtk_server_editor_set_default_network(const char *network);
 /* Columns 0..6 are retained for server rows; 7 identifies a network row. */
