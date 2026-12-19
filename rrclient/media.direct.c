@@ -194,7 +194,7 @@ static bool try_candidate(struct direct_channel *channel) {
          Log(LOG_WARN, "profile.media.rtp", "RTP candidate attach blocked core for %lluus endpoint=%s", (unsigned long long)attach_elapsed, endpoint);
       }
 
-      Log(channel->attachment ? LOG_INFO : LOG_WARN, "media.rtp",
+      Log(channel->attachment ? LOG_DEBUG : LOG_WARN, "media.rtp",
           "Candidate attach channel=%.64s endpoint=%s index=%u/%u result=%s duration-us=%llu",
           channel->uuid, endpoint, channel->candidate_index, channel->candidate_count,
           channel->attachment ? "attached" : "failed", (unsigned long long)attach_elapsed);
@@ -309,7 +309,7 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
                              encrypted == channel->grant_encrypted && hex_key(dict_get(d, "media.direct-key", ""), key) &&
                              memcmp(key, channel->grant_key, sizeof(key)) == 0 && (!*endpoint || !strcmp(endpoint, channel->endpoint));
       load_candidates(channel, dict_get(d, "media.direct-candidates", ""), endpoint);
-      Log(LOG_INFO, "media.rtp",
+      Log(LOG_DEBUG, "media.rtp",
           "Subscription channel=%.64s profile=%s dir=%u stream=%u owner-stream=%u mode=%u preferred=%d route=%u security=%s candidates=%u grant=%s reuse=%d",
           channel->uuid, rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
           channel->direction, channel->stream, channel->owner_stream,
@@ -477,7 +477,7 @@ void rrclient_direct_poll(void) {
       if (!c->client || !c->requested) continue;
       if (!c->diag_at) c->diag_at = now;
       if (now - c->diag_at < UINT64_C(10000000)) continue;
-      Log(LOG_INFO, "media.rtp",
+      Log(LOG_DEBUG, "media.rtp",
           "10s channel=%.64s profile=%s dir=%u mode=%u route=%u attached=%d active=%d rx-frames=%u tx-frames=%u rejected=%u rx-bytes=%llu tx-bytes=%llu",
           c->uuid, rrclient_connection_name(c->client) ? rrclient_connection_name(c->client) : "?",
           c->direction, (unsigned)c->mode, c->route, c->attachment != NULL,
@@ -627,7 +627,7 @@ static void request(const char *event, const void *data, size_t length, rrconn_t
          dict_add(d, "media.transport", preferred(client) && rr_rtp_supported(false) && c->route < 2 ? (c->route == 1 ? "rtp-home" : "rtp") : "ws");
       }
       const char *transport = dict_get(d, "media.transport", "ws");
-      Log(LOG_INFO, "media.rtp",
+      Log(LOG_DEBUG, "media.rtp",
           "Subscribe request channel=%.64s profile=%s dir=%u requested=%s mode=%u preferred=%d route=%u remote=%d",
           c->uuid, rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
           c->direction, transport, (unsigned)c->mode, preferred(client), c->route, c->remote);
