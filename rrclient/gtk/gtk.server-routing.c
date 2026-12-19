@@ -11724,6 +11724,68 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
    }
    return TRUE;
 }
+/* Cross-navigation from Explorer. Keep the source host and instance ID
+ * authoritative; never select a same-named block on a different host.
+ * A missing/uncached graph is not silently substituted by another editor. */
+gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
+                                        const char *label, const char *block_id) {
+   if(!profile || !*profile || !block_id || !*block_id ||
+      !gtk_server_routing_open_target(profile,owner,label))
+      return FALSE;
+   if(!audio_document || !audio_loaded || g_strcmp0(audio_profile,selected())) {
+      audio_status_set("Remote editor opened; block navigation awaits this host's graph snapshot.");
+      return FALSE;
+   }
+   guint target_page=0, target_index=G_MAXUINT;
+   guint saved_page=audio_active_page;
+   for(size_t p=0;p<audio_document->page_count && target_index==G_MAXUINT;p++) {
+      audio_active_page=audio_document->pages[p].id;
+      server_audio_view_t view={0};
+      server_audio_view_build(&view);
+      for(guint i=0;i<view.count;i++) {
+         if(!view.nodes[i].hidden && view.ids[i] && !strcmp(view.ids[i],block_id)) {
+            target_page=audio_active_page;
+            target_index=i;
+            break;
+         }
+      }
+      server_audio_view_clear(&view);
+   }
+   audio_active_page=saved_page;
+   if(target_index==G_MAXUINT) {
+      audio_status_set("Block ID absent from this host's cached routing graph.");
+      return FALSE;
+   }
+   if(target_page!=audio_active_page && GTK_IS_COMBO_BOX_TEXT(audio_pages_combo)) {
+      char page[24];
+      g_snprintf(page,sizeof(page),"%u",target_page);
+      if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo),page))
+         return FALSE;
+   }
+   server_audio_view_t view={0};
+   server_audio_view_build(&view);
+   if(target_index>=view.count || view.nodes[target_index].hidden ||
+      !view.ids[target_index] || strcmp(view.ids[target_index],block_id)) {
+      server_audio_view_clear(&view);
+      return FALSE;
+   }
+   memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+   if(target_index<G_N_ELEMENTS(audio_selected_nodes))
+      audio_selected_nodes[target_index]=TRUE;
+   audio_size_canvas();
+   if(GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+      GtkAdjustment *h=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      GtkAdjustment *v=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      const rr_gtk_graph_node_t *node=&view.nodes[target_index];
+      gtk_adjustment_set_value(h,(node->x+RR_GTK_GRAPH_NODE_W*.5)*audio_zoom-
+         gtk_adjustment_get_page_size(h)*.5);
+      gtk_adjustment_set_value(v,(node->y+rr_gtk_graph_node_height(node)*.5)*audio_zoom-
+         gtk_adjustment_get_page_size(v)*.5);
+   }
+   if(GTK_IS_WIDGET(audio_canvas)) gtk_widget_queue_draw(audio_canvas);
+   server_audio_view_clear(&view);
+   return TRUE;
+}
 static void server_selector_mapped(GtkWidget *widget, gpointer unused) {
    (void)unused;
    server_selector_refresh(GTK_COMBO_BOX_TEXT(widget));
