@@ -62,12 +62,14 @@ void audio_request_mic_rate_edge_channel(bool input_edge, unsigned channel, bool
 #define RRCLIENT_AUDIO_TX_TRANSPORT_BIND "client.audio.tx.transport.bind"
 #define RR_AUDIO_TX_TRANSPORT_IN_SOCKET 0x7020u
 #define RR_AUDIO_TX_TRANSPORT_OUT_SOCKET 0x7021u
+#define RR_AUDIO_TX_TRANSPORT_IN_RIGHT_SOCKET 0x7022u
 void audio_request_tx_transport_binding(bool connected);
 /* HQ and LQ TX transports select one executable encoder ingress. HQ samples
  * remain 44.1/48 kHz until the final resampler into the negotiated codec. */
 #define RRCLIENT_AUDIO_TX_HQ_TRANSPORT_BIND "client.audio.tx.transport.hq.bind"
 #define RRCLIENT_AUDIO_TX_HQ_MIC_BIND "client.audio.tx.mic.hq.bind"
 void audio_request_tx_transport_binding_rate(bool connected, bool hq);
+void audio_request_tx_transport_binding_channel_rate(bool connected, bool hq, unsigned channel);
 void audio_request_tx_hq_mic_binding(bool connected);
 void audio_request_tx_hq_mic_binding_channel(unsigned channel, bool connected);
 /* Secondary microphone rate conversion likewise has two distinct
