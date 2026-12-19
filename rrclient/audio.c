@@ -9285,18 +9285,31 @@ static void audio_af_spectrum_request(const rr_event_message_t *message, void *u
    }
 
    if (req.source == 'G') {
-      /* A graph-owned AF window is an actual sink, not a fallback to the
-       * active rig or heard mix. The only input is its saved PCM cable. */
+      /* L alone is mono. An independently wired R activates stereo
+       * display, with one FFT per channel and no forced fold-down. */
       unsigned slot = 0;
       char tail = 0;
       rr_audio_utility_info_t view;
       if (memchr(req.stream, 0, sizeof(req.stream)) &&
           sscanf(req.stream, "proc.utility.%u%c", &slot, &tail) == 1 &&
-          rr_audio_utility_get(slot, &view) && view.kind == RR_UTILITY_AF_VIEW && view.source_a[0])
+          rr_audio_utility_get(slot, &view) && view.kind == RR_UTILITY_AF_VIEW &&
+          view.source_a[0]) {
          result.ready = rr_af_spectrum_read_rate(req.stream, result.bins, &result.fft_rate_hz);
-      if (result.fft_rate_hz) {
-         result.max_hz = result.fft_rate_hz / 2;
+         if (result.ready && view.source_b[0]) {
+            char right_id[80];
+            unsigned right_rate = 0;
+            g_snprintf(right_id, sizeof(right_id), "%s:right", req.stream);
+            if (rr_af_spectrum_read_rate(right_id, result.right, &right_rate) &&
+                right_rate == result.fft_rate_hz) {
+               memcpy(result.left, result.bins, sizeof(result.left));
+               result.stereo = true;
+               for (unsigned i = 0; i < RR_AF_BINS; i++)
+                  result.bins[i] = MAX(result.left[i], result.right[i]);
+            }
+         }
       }
+      if (result.fft_rate_hz)
+         result.max_hz = result.fft_rate_hz / 2;
    } else if (req.source == 'L' || req.source == 'R' || req.source == 'M' || req.source == 'A') {
       if (req.source == 'A') {
          bool l = rr_af_spectrum_read("output:left", result.left);
