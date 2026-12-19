@@ -7190,6 +7190,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
       nodes[i].pcm_stats_known=n->pcm_telemetry_valid;
+      if (!strcmp(n->id, "local.transport.tx.lq") ||
+          !strcmp(n->id, "local.transport.tx.hq")) {
+         nodes[i].network_frames_sent_known = TRUE;
+         nodes[i].network_frames_sent = audio_tx_network_frames_sent();
+      }
       nodes[i].pcm_queue_ms=n->queued_ms;
       nodes[i].pcm_dropped_frames=n->dropped_frames;
       nodes[i].pcm_underruns=n->starvation_events;
@@ -14457,6 +14462,15 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
                          : n->read_only                       ? "\nRead-only topology"
                                                               : "");
       g_free(pcm_status);
+      if (!strcmp(n->id, "local.transport.tx.lq") ||
+          !strcmp(n->id, "local.transport.tx.hq")) {
+         gchar *with_frames = g_strdup_printf(
+            "%s\nEncoded audio frames sent (accepted by transport): %" G_GUINT64_FORMAT
+            "\nExcludes codec setup frames; remote delivery not acknowledged.",
+            details, audio_tx_network_frames_sent());
+         g_free(details);
+         details = with_frames;
+      }
       if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0]) {
          gchar *with_name = g_strdup_printf("LV2 plugin: %s\n%s", n->rig, details);
          gtk_tooltip_set_text(tooltip, with_name);
