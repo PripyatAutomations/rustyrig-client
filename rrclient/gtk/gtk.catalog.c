@@ -1778,6 +1778,7 @@ static void resource_refresh_all(GtkButton *button, gpointer data) {
    }
 
    event_emit("client.resources.status-request", NULL, NULL);
+   resource_local_plugins_project();
    resource_catalog_local_project(); /* Refresh locally saved IC definitions too. */
    resource_local_graph_project();
    GHashTableIter iter;
@@ -1796,6 +1797,51 @@ static void resource_expand(GtkButton *button, gpointer data) {
    } else {
       gtk_tree_view_expand_all(GTK_TREE_VIEW(browser->tree));
    }
+}
+
+/* Builtin factory descriptors are compile-time catalog metadata, not
+ * instantiated graph blocks. Never claim local/remote addon availability
+ * from an unloaded module. */
+static void resource_local_plugins_project(void) {
+   if(!browser) return;
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GtkTreeIter old;
+   for(gboolean ok=gtk_tree_model_iter_children(model,&old,&browser->local_root);
+       ok;ok=gtk_tree_model_iter_next(model,&old)) {
+      char *kind=NULL;
+      gtk_tree_model_get(model,&old,KIND,&kind,-1);
+      gboolean found=!g_strcmp0(kind,"catalog-plugins");
+      g_free(kind);
+      if(found) {gtk_tree_store_remove(browser->store,&old);break;}
+   }
+   GtkTreeIter root,core;
+   gtk_tree_store_append(browser->store,&root,&browser->local_root);
+   gtk_tree_store_set(browser->store,&root,NAME,"Enumerated Plugins",
+      KIND,"catalog-plugins",PROFILE,"",STATE,"Local registry",
+      DETAILS,"Built-in factory descriptors from the shared core registry. Optional runtime factories appear only when advertised by their owning host.",-1);
+   gtk_tree_store_append(browser->store,&core,&root);
+   gtk_tree_store_set(browser->store,&core,NAME,"Core",
+      KIND,"catalog-plugins",PROFILE,"",-1);
+   for(size_t i=0;i<rr_block_builtin_count();i++) {
+      const rr_block_descriptor_t *descriptor=rr_block_builtin_at(i);
+      if(!descriptor) continue;
+      GtkTreeIter item;
+      gtk_tree_store_append(browser->store,&item,&core);
+      const rr_block_category_info_t *category=rr_block_category_get(descriptor->category);
+      gchar *details=g_strdup_printf("Plugin ID: %s · category: %s%s%s · version: not advertised",
+         descriptor->plugin_id,
+         category?category->label:"Other",
+         descriptor->description&&*descriptor->description?" · ":"",
+         descriptor->description?descriptor->description:"");
+      gtk_tree_store_set(browser->store,&item,NAME,descriptor->label,
+         KIND,"catalog-plugin",STATE,"Built-in descriptor",DETAILS,details,
+         CLIENT_SNAPSHOT,descriptor->plugin_id,PROFILE,"",-1);
+      g_free(details);
+   }
+   gchar *count=g_strdup_printf("%zu core descriptors",rr_block_builtin_count());
+   gtk_tree_store_set(browser->store,&core,STATE,count,-1);
+   gtk_tree_store_set(browser->store,&root,STATE,count,-1);
+   g_free(count);
 }
 
 /* Local compound catalog lives in the client's own database, not in
@@ -2196,6 +2242,7 @@ static void resource_create(void) {
    gtk_tree_store_set(browser->store, &browser->serial_root, NAME, "Serial Ports", KIND, "serial-folder", STATE, "Local serial endpoints", -1);
    gtk_tree_store_append(browser->store, &browser->network_root, &browser->local_root);
    gtk_tree_store_set(browser->store, &browser->network_root, NAME, "Network Services", KIND, "group", STATE, "Local network services", -1);
+   resource_local_plugins_project();
    resource_catalog_local_project();
    resource_local_graph_project();
    browser->local_graph_revision = gtk_audio_routing_snapshot_revision() ^ resource_local_page_revision();
