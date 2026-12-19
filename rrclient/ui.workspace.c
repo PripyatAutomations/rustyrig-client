@@ -3448,6 +3448,35 @@ static unsigned decoder_head, decoder_count;
 static uint32_t decoder_max_hz;
 static char decoder_af_source[64];
 static unsigned decoder_palette;
+/* AF display controls affect presentation only, never the PCM/FFT source.
+ * Higher contrast means a narrower visible dB window. */
+static int decoder_gain_db, decoder_range_db=80;
+static void decoder_display_load(void) {
+   char *gain=rrclient_database_setting_get("waterfall.tui.af.gain");
+   char *contrast=rrclient_database_setting_get("waterfall.tui.af.range");
+   if(gain) {
+      char *end=NULL;
+      long value=strtol(gain,&end,10);
+      if(end && !*end && value>=-40 && value<=40) decoder_gain_db=(int)value;
+   }
+   if(contrast) {
+      char *end=NULL;
+      long value=strtol(contrast,&end,10);
+      if(end && !*end && value>=20 && value<=120) decoder_range_db=(int)value;
+   }
+   g_free(gain);g_free(contrast);
+}
+static void decoder_display_adjust(bool gain,int direction) {
+   if(gain)
+      decoder_gain_db=CLAMP(decoder_gain_db+direction*2,-40,40);
+   else
+      decoder_range_db=CLAMP(decoder_range_db-direction*5,20,120);
+   gchar *value=g_strdup_printf("%d",gain?decoder_gain_db:decoder_range_db);
+   rrclient_database_setting_set(gain?"waterfall.tui.af.gain":
+      "waterfall.tui.af.range",value);
+   g_free(value);
+   tui_redraw_request();
+}
 static void decoder_palette_load(void) {
    char *value=rrclient_database_setting_get("waterfall.af.palette");
    if(value && *value) {
@@ -3637,7 +3666,8 @@ static void decoder_message(const rr_local_modem_decode_t *r) {
    }
 }
 static double decoder_normalize(float db) {
-   return isfinite(db)?CLAMP(((double)db+100.)/80.,0.,1.):0.;
+   return isfinite(db)?
+      CLAMP(((double)db+100.+decoder_gain_db)/(double)decoder_range_db,0.,1.):0.;
 }
 static uint32_t decoder_color(float db) {
    return rr_waterfall_palette_rgb(decoder_normalize(db),decoder_palette);
@@ -3795,15 +3825,17 @@ static void decoder_draw(tui_window_t *w, int rows, int cols, void *data) {
    g_strfreev(lines);
    g_snprintf(header, sizeof(header), "%s %s", d->editing ? "TX >" : "TX :", d->input);
    rrui_canvas_text(c, 0, height - 3, width, header, d->editing ? 0xffff70 : 0x92a6b3);
-   rrui_canvas_text(c, 0, height - 2, width, "Ctrl+T edit / send with Enter | Ctrl+G PSK live | Esc abort", 0xbad8e8);
+   rrui_canvas_text(c, 0, height - 2, width,
+      "+/- gain | </> contrast | P/Shift+P palette | Ctrl+/- zoom | Ctrl+T edit | Ctrl+G PSK", 0xbad8e8);
    GString *tabs = g_string_new("[Ctrl+M Manage] ");
    for (unsigned i = 0; i < RR_LOCAL_MODEM_MAX; i++) {
       if (modem_snapshot.entries[i].running || i + 1 == slot) {
          g_string_append_printf(tabs, "%s%u:%s%s ", i + 1 == slot ? "[" : "", i + 1, modem_snapshot.entries[i].engine, i + 1 == slot ? "]" : "");
       }
    }
-   g_string_append_printf(tabs, " Ctrl+N/P tabs | Ctrl+W waterfall | P palette: %s",
-      palettes[decoder_palette].name);
+   g_string_append_printf(tabs,
+      " Gain %+d dB | Contrast %d dB | Palette %s | Ctrl+W waterfall",
+      decoder_gain_db,decoder_range_db,palettes[decoder_palette].name);
    rrui_canvas_text(c, 0, height - 1, width, tabs->str, 0xbad8e8);
    g_string_free(tabs, TRUE);
    rrui_canvas_draw(c, 2, 1);
@@ -3863,6 +3895,15 @@ static bool decoder_key(tui_window_t *w, unsigned key, unsigned mods, void *data
    }
    if (mods & TERMKEY_KEYMOD_ALT) {
       return false;
+   }
+   if(!d->editing && !d->stream_owned &&
+      (key=='+' || key=='=' || key=='-' || key=='<' || key=='>'
+       || key==',' || key=='.')) {
+      if(key=='+' || key=='=' || key=='-')
+         decoder_display_adjust(true,key=='-'?-1:1);
+      else
+         decoder_display_adjust(false,(key=='>' || key=='.')?1:-1);
+      return true;
    }
    if (!d->editing && !d->stream_owned && (key == 'p' || key == 'P')) {
       decoder_palette_change(key == 'P' ? -1 : 1);
@@ -3964,6 +4005,7 @@ static void decoder_open(unsigned slot) {
       decoder_append(d, raw, strnlen(raw, RR_LOCAL_MODEM_TEXT));
    }
    decoder_palette_load();
+   decoder_display_load();
    w->view_data = d;
    w->view_draw = decoder_draw;
    w->view_key = decoder_key;
