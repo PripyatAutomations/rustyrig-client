@@ -139,6 +139,16 @@ static void panel_stack_restore(RRFloatPanel *p) {
          RRFloatPanel *q = it->data;
          gtk_overlay_reorder_overlay(GTK_OVERLAY(parent), q->frame, -1);
       }
+      /* Modal scrims and faces must remain above ordinary overlays. */
+      for (GList *it = floating_panels; it; it = it->next) {
+         RRFloatPanel *q = it->data;
+         if (q->modal && q->frame && gtk_widget_get_parent(q->frame) == parent &&
+             gtk_widget_get_visible(q->frame)) {
+            if (q->scrim && gtk_widget_get_visible(q->scrim))
+               gtk_overlay_reorder_overlay(GTK_OVERLAY(parent), q->scrim, -1);
+            gtk_overlay_reorder_overlay(GTK_OVERLAY(parent), q->frame, -1);
+         }
+      }
    } else if (g_list_length(sorted) > 1) {
       GList *actual = gtk_container_get_children(GTK_CONTAINER(parent));
       GList *ordered = sorted;
@@ -3933,10 +3943,10 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    floating_panels = g_list_prepend(floating_panels, p);
    char *stack_key = g_strdup_printf("ui.panel.stack.%s", id);
    char *stack_value = rrclient_database_setting_get(stack_key);
-   if (stack_value && *stack_value)
-      p->stack_rank = g_ascii_strtoll(stack_value, NULL, 10);
-   else
-      p->stack_rank = MAX(latest_stack_rank + 1, g_get_real_time());
+   /* A legacy panel has no z-order yet. Preserve stable construction
+    * order beneath panels explicitly raised by the operator. */
+   p->stack_rank = stack_value && *stack_value ?
+                   g_ascii_strtoll(stack_value, NULL, 10) : 0;
    latest_stack_rank = MAX(latest_stack_rank, p->stack_rank);
    g_free(stack_value);
    g_free(stack_key);
