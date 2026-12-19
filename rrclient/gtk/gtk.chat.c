@@ -1673,6 +1673,34 @@ static void extra_vfo_member(unsigned slot, char member[64]) {
 static char *extra_vfo_id(const rrclient_vfo_panel_target_t *t) {
    return g_strdup_printf("%s\n%s\n%c\n%s", t->profile, t->room, t->vfo, t->uuid);
 }
+/* Keep the complete server/room/VFO name in the open popup. The closed
+ * selector shows only the rig number and VFO so the floating face fits. */
+static void extra_vfo_selector_cell(GtkCellLayout *layout, GtkCellRenderer *cell,
+                                    GtkTreeModel *model, GtkTreeIter *iter,
+                                    gpointer userdata) {
+   (void)layout;
+   GtkWidget *combo = GTK_WIDGET(userdata);
+   char *full = NULL;
+   gtk_tree_model_get(model, iter, 0, &full, -1);
+   gboolean popup = FALSE;
+   g_object_get(combo, "popup-shown", &popup, NULL);
+   if (!popup && full) {
+      const char *rig = strstr(full, "-rig");
+      const char *vfo = strstr(full, "VFO ");
+      if (rig && g_ascii_isdigit(rig[4])) {
+         const char *end = rig + 4;
+         while (g_ascii_isdigit(*end)) ++end;
+         gchar *short_label = vfo ? g_strdup_printf("%.*s / %s", (int)(end - rig - 1), rig + 1, vfo)
+                                 : g_strndup(rig + 1, end - rig - 1);
+         g_object_set(cell, "text", short_label, NULL);
+         g_free(short_label);
+         g_free(full);
+         return;
+      }
+   }
+   g_object_set(cell, "text", full ? full : "", NULL);
+   g_free(full);
+}
 static char *extra_vfo_label(const rrclient_vfo_panel_target_t *t) {
    return g_strdup_printf("%s / %s — VFO %c", t->profile[0] ? t->profile : "Local", t->room, t->vfo);
 }
@@ -2241,6 +2269,13 @@ static bool extra_vfo_create(unsigned slot, const char *assignment) {
    gtk_widget_add_events(frame, GDK_BUTTON_PRESS_MASK);
    g_signal_connect(frame, "button-press-event", G_CALLBACK(extra_vfo_group_menu), p);
    p->selector = gtk_combo_box_text_new();
+   GList *selector_cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(p->selector));
+   for (GList *it = selector_cells; it; it = it->next)
+      if (GTK_IS_CELL_RENDERER_TEXT(it->data))
+         gtk_cell_layout_set_cell_data_func(GTK_CELL_LAYOUT(p->selector),
+                                            GTK_CELL_RENDERER(it->data),
+                                            extra_vfo_selector_cell, p->selector, NULL);
+   g_list_free(selector_cells);
    gtk_widget_set_tooltip_text(p->selector, "Choose an independent server / rig / VFO, or follow the active rig");
    gtk_box_pack_start(GTK_BOX(p->body), p->selector, FALSE, FALSE, 0);
    p->frequency = gtk_freq_entry_new(-1);
