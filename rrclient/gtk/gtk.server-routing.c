@@ -952,6 +952,8 @@ static gboolean audio_sdr_inventory(const char *action, dict *row, const char *p
 typedef struct {
    char id[128], name[96], rig_uuid[64];
    gboolean online, pcm_output, is_sdr;
+   gboolean network_frames_valid;
+   guint64 network_rx_deliveries;
    guint32 center_hz, tune_hz;
    unsigned modem_hq_rate, script_pcm_rate;
    gboolean modem_aprs;
@@ -3861,6 +3863,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                              .io = j == 2 ? RR_GTK_GRAPH_IO_SINK : RR_GTK_GRAPH_IO_BOTH,
                                              .fwdsp = j >= 1,
                                              .network_transport = j == 2,
+                                             .network_frames_sent_known = j == 2 && receiver->network_frames_valid,
+                                             .network_frames_sent = j == 2 ? receiver->network_rx_deliveries : 0,
                                              .stale = !receiver->online,
                                              .runtime_led = receiver->online ? 1 : 4,
                                              .ports = pins,
@@ -10654,6 +10658,32 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
          }
       }
       g_strfreev(entries);
+      /* Independent SDR slices are matched by their registered transport
+       * names, not by rig UUIDs or arbitrary graph indices. */
+      const char *sdr_frames = dict_get(row, "sdr_frames", "");
+      if (strlen(sdr_frames) <= 8192 && audio_modems) {
+         gchar **slices = g_strsplit(sdr_frames, ";", -1);
+         guint count_sdr = 0;
+         for (guint i = 0; slices[i] && *slices[i] && count_sdr++ < 64; i++) {
+            char *eq = strchr(slices[i], '=');
+            if (!eq || eq == slices[i] || eq - slices[i] >= 96) continue;
+            *eq++ = 0;
+            char *end = NULL;
+            guint64 frames = g_ascii_strtoull(eq, &end, 10);
+            if (end == eq || *end) continue;
+            for (guint j = 0; j < audio_modems->len; j++) {
+               rr_server_audio_modem_view_t *receiver = g_ptr_array_index(audio_modems, j);
+               if (!receiver->is_sdr || strcmp(receiver->name, slices[i])) continue;
+               if (!receiver->network_frames_valid || receiver->network_rx_deliveries != frames) {
+                  receiver->network_frames_valid = TRUE;
+                  receiver->network_rx_deliveries = frames;
+                  changed = TRUE;
+               }
+               break;
+            }
+         }
+         g_strfreev(slices);
+      }
       if (changed) gtk_widget_queue_draw(audio_canvas);
       return TRUE;
    }
