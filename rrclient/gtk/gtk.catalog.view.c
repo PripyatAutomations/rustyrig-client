@@ -583,47 +583,52 @@ static gboolean resource_advanced_category(const char *category) {
 }
 
 static gboolean resource_type_match(GtkTreeModel *model, GtkTreeIter *iter) {
-   GtkTreePath *path=gtk_tree_model_get_path(model,iter);
-   gchar *key=path?gtk_tree_path_to_string(path):NULL;
-   if(path) gtk_tree_path_free(path);
-   if(key && browser->filter_cache) {
-      gpointer cached=g_hash_table_lookup(browser->filter_cache,key);
-      if(cached) {
+   GtkTreePath *path = gtk_tree_model_get_path(model, iter);
+   gchar *key = path ? gtk_tree_path_to_string(path) : NULL;
+   if (path) gtk_tree_path_free(path);
+   if (key && browser->filter_cache) {
+      gpointer cached = g_hash_table_lookup(browser->filter_cache, key);
+      if (cached) {
          g_free(key);
-         return GPOINTER_TO_INT(cached)==2;
+         return GPOINTER_TO_INT(cached) == 2;
       }
    }
-   gboolean result=FALSE;
-   if (resource_hidden_source_performance(model, iter)) {
-      goto done;
-   }
-   char *kind = NULL;
-   gtk_tree_model_get(model, iter, KIND, &kind, -1);
-   gboolean structural = !g_strcmp0(kind, "domain") || !g_strcmp0(kind, "irc-servers") ||
-      !g_strcmp0(kind, "cluster-health") || !g_strcmp0(kind, "cluster-node");
-   const char *category = structural ? NULL : resource_kind_category(kind);
-   gboolean enabled = category && g_hash_table_contains(browser->enabled_kinds, category);
-   /* Advanced roots own their whole subtree. A media/control child in a
-    * hidden audio graph must not accidentally reveal the graph. */
-   gboolean blocked = category && resource_advanced_category(category) && !enabled;
-   g_free(kind);
-   if (blocked) goto done;
-   if ((structural || enabled) && resource_self_matches(model, iter)) {
-      result=TRUE;
-      goto done;
-   }
-   GtkTreeIter child;
-   for (gboolean more = gtk_tree_model_iter_children(model, &child, iter); more;
-        more = gtk_tree_model_iter_next(model, &child)) {
-      if (resource_type_match(model, &child)) {
-         result=TRUE;
-         break;
+
+   gboolean result = FALSE;
+   if (!resource_hidden_source_performance(model, iter)) {
+      gchar *kind = NULL;
+      gtk_tree_model_get(model, iter, KIND, &kind, -1);
+      gboolean structural = !g_strcmp0(kind, "domain") ||
+         !g_strcmp0(kind, "irc-servers") ||
+         !g_strcmp0(kind, "cluster-health") ||
+         !g_strcmp0(kind, "cluster-node");
+      const char *category = structural ? NULL : resource_kind_category(kind);
+      gboolean enabled = category &&
+         g_hash_table_contains(browser->enabled_kinds, category);
+      gboolean blocked = category &&
+         resource_advanced_category(category) && !enabled;
+      g_free(kind);
+
+      if (!blocked) {
+         result = (structural || enabled) && resource_self_matches(model, iter);
+         if (!result) {
+            GtkTreeIter child;
+            for (gboolean more = gtk_tree_model_iter_children(model, &child, iter);
+                 more; more = gtk_tree_model_iter_next(model, &child)) {
+               if (resource_type_match(model, &child)) {
+                  result = TRUE;
+                  break;
+               }
+            }
+         }
       }
    }
-done:
-   if(key && browser->filter_cache)
-      g_hash_table_replace(browser->filter_cache,key,GINT_TO_POINTER(result?2:1));
-   else g_free(key);
+
+   if (key && browser->filter_cache)
+      g_hash_table_replace(browser->filter_cache, key,
+                           GINT_TO_POINTER(result ? 2 : 1));
+   else
+      g_free(key);
    return result;
 }
 
