@@ -22,7 +22,7 @@
  * Kinds: G noise gate, S squelch, L limiter, V speech analyzer,
  * N comfort noise generator, C inline silence replacement, W A/B input switch, D A/B output switch.
  * Q: output B mixer route. M: mono mixer, T: stereo mixer.
- * F: mono Beep Buster Auto-notch/CW filter (REDUCTION_DB 0..120; at 120, detector-held tones hard-mute the entire PCM sample).
+ * F: mono Beep Buster Auto-notch/CW filter (REDUCTION_DB 0..120; at 120, the tracked narrow notch is fully wet with zero dry contribution; broadband PCM is preserved).
  * E: listener mixer, 64 named stereo RX sources, L/R input pairs and L/R outputs.
  * K: checkbox source (source ID, value 0/1); Z: solo source (long press).
 
