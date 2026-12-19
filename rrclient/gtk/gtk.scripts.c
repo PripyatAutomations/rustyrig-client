@@ -954,6 +954,24 @@ void gtk_scripts_debug_open(void) {
    gtk_widget_show_all(body);
    rr_floating_panel_present(debug_panel);
 }
+/* A navigation hint is a comment, never a command. Do not replace a
+ * developer's console buffer or automatically evaluate resource identifiers. */
+void gtk_scripts_debug_open_context(const char *owner,const char *resource_id) {
+   gtk_scripts_debug_open();
+   if(!GTK_IS_TEXT_VIEW(debug_input) || !resource_id || !*resource_id) return;
+   gchar *escaped_id=g_strescape(resource_id,NULL);
+   gchar *escaped_owner=g_strescape(owner&&*owner?owner:"This Client",NULL);
+   gchar *hint=g_strdup_printf("// Explorer resource (%s): %s\n",
+      escaped_owner,escaped_id);
+   GtkTextBuffer *buffer=gtk_text_view_get_buffer(GTK_TEXT_VIEW(debug_input));
+   GtkTextIter start;
+   gtk_text_buffer_get_start_iter(buffer,&start);
+   gtk_text_buffer_insert(buffer,&start,hint,-1);
+   gtk_widget_grab_focus(debug_input);
+   g_free(hint);
+   g_free(escaped_owner);
+   g_free(escaped_id);
+}
 static void debug_open_event(const rr_event_message_t *event, void *unused) {
    (void)event;
    (void)unused;
