@@ -1810,34 +1810,42 @@ static void resource_expand(GtkButton *button, gpointer data) {
 /* GStreamer registry enumeration is local to this process. We never
  * construct plugin elements, inspect live objects, or contact the cluster. */
 static void resource_local_gst_factories(GtkTreeIter *plugins) {
-   GtkTreeIter gst_group,lv2_group;
-   gtk_tree_store_append(browser->store,&gst_group,plugins);
-   gtk_tree_store_set(browser->store,&gst_group,NAME,"GStreamer",
-      KIND,"catalog-plugins",PROFILE,"",-1);
-   gtk_tree_store_append(browser->store,&lv2_group,plugins);
-   gtk_tree_store_set(browser->store,&lv2_group,NAME,"LV2 (GStreamer provider)",
-      KIND,"catalog-plugins",PROFILE,"",-1);
+   /* Only create collapsible shells. The plugin registry is touched on
+    * explicit expansion, never when Explorer opens or the catalog refreshes. */
+   const char *names[]={"GStreamer","LV2 (GStreamer provider)"};
+   const char *tokens[]={"gst","lv2"};
+   for(guint i=0;i<G_N_ELEMENTS(names);i++) {
+      GtkTreeIter group,placeholder;
+      gtk_tree_store_append(browser->store,&group,plugins);
+      gtk_tree_store_set(browser->store,&group,NAME,names[i],
+         KIND,"catalog-local-gst-group",STATE,"Expand to enumerate",
+         CLIENT_SNAPSHOT,tokens[i],PROFILE,"",-1);
+      gtk_tree_store_append(browser->store,&placeholder,&group);
+      gtk_tree_store_set(browser->store,&placeholder,NAME,"Expand to inspect local factories",
+         KIND,"catalog-placeholder",PROFILE,"",-1);
+   }
+}
+static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
    if(!gst_is_initialized()) {
       GError *error=NULL;
       gboolean ready=gst_init_check(NULL,NULL,&error);
       if(!ready) {
-         gtk_tree_store_set(browser->store,&gst_group,STATE,"Unavailable",
+         gtk_tree_store_set(browser->store,parent,STATE,"Unavailable",
             DETAILS,error?error->message:"GStreamer initialization failed",-1);
-         gtk_tree_store_set(browser->store,&lv2_group,STATE,"Unavailable",-1);
          g_clear_error(&error);
          return;
       }
    }
    GList *features=gst_registry_get_feature_list(gst_registry_get(),GST_TYPE_ELEMENT_FACTORY);
-   guint gstreamer_count=0,lv2_count=0;
+   guint count=0;
    for(GList *iter=features;iter;iter=iter->next) {
       GstElementFactory *factory=GST_ELEMENT_FACTORY(iter->data);
       GstPluginFeature *feature=GST_PLUGIN_FEATURE(factory);
       const char *name=gst_plugin_feature_get_name(feature);
       const char *provider=gst_plugin_feature_get_plugin_name(feature);
       gboolean is_lv2=!g_strcmp0(provider,"lv2");
-      GtkTreeIter *parent=is_lv2?&lv2_group:&gst_group;
-      if(is_lv2) lv2_count++; else gstreamer_count++;
+      if(is_lv2!=want_lv2) continue;
+      count++;
       GtkTreeIter plugin;
       gtk_tree_store_append(browser->store,&plugin,parent);
       const char *klass=gst_element_factory_get_klass(factory);
@@ -1890,12 +1898,9 @@ static void resource_local_gst_factories(GtkTreeIter *plugins) {
       if(owner) gst_object_unref(owner);
    }
    gst_plugin_feature_list_free(features);
-   gchar *count=g_strdup_printf("%u installed factories",gstreamer_count);
-   gtk_tree_store_set(browser->store,&gst_group,STATE,count,-1);
-   g_free(count);
-   count=g_strdup_printf("%u installed factories",lv2_count);
-   gtk_tree_store_set(browser->store,&lv2_group,STATE,count,-1);
-   g_free(count);
+   gchar *summary=g_strdup_printf("%u local factories",count);
+   gtk_tree_store_set(browser->store,parent,STATE,summary,-1);
+   g_free(summary);
 }
 
 static void resource_local_plugins_project(void) {
@@ -2136,6 +2141,21 @@ static void resource_catalog_expanded(GtkTreeView *view,GtkTreeIter *selected,
    char *kind=NULL,*batch=NULL,*profile=NULL;
    gtk_tree_model_get(model,&iter,KIND,&kind,CLIENT_SNAPSHOT,&batch,
                       PROFILE,&profile,-1);
+   if(!g_strcmp0(kind,"catalog-local-gst-group")) {
+      GtkTreeIter placeholder;
+      if(gtk_tree_model_iter_children(model,&placeholder,&iter)) {
+         char *first_kind=NULL;
+         gtk_tree_model_get(model,&placeholder,KIND,&first_kind,-1);
+         gboolean pending=!g_strcmp0(first_kind,"catalog-placeholder");
+         g_free(first_kind);
+         if(pending) {
+            gtk_tree_store_remove(browser->store,&placeholder);
+            resource_local_gst_fill(&iter,!g_strcmp0(batch,"lv2"));
+         }
+      }
+      g_free(kind);g_free(batch);g_free(profile);
+      return;
+   }
    if(g_strcmp0(kind,"catalog-gst-batch") || !batch || !*batch) {
       g_free(kind);g_free(batch);g_free(profile);
       return;
