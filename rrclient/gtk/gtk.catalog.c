@@ -1138,6 +1138,13 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       GString *info = g_string_new(row_details ? row_details : "");
       if (row_state && *row_state) g_string_append_printf(info, "\nStatus: %s", row_state);
       resource_copy_action(menu, "Copy details", info->str);
+      if(!g_strcmp0(kind,"catalog-wire") && row_details &&
+         (g_str_has_prefix(row_details,"wire audio ") ||
+          g_str_has_prefix(row_details,"wire typed "))) {
+         gchar **parts=g_strsplit(row_details," · ",2);
+         resource_copy_action(menu,"Copy Splice / Wire Reference",parts[0]);
+         g_strfreev(parts);
+      }
       g_string_free(info, TRUE);
       g_ptr_array_free(parts, TRUE);
       g_free(path_text);
@@ -1940,7 +1947,8 @@ static void resource_local_graph_project(void) {
       GtkTreeIter row;
       gtk_tree_store_append(browser->store, &row, &connections);
       detail = g_strdup_printf("%s → %s", g->nodes[wire->src].id, g->nodes[wire->dst].id);
-      gchar *info = g_strdup_printf("kind=%u · source channels=%u · target channels=%u",
+      gchar *info = g_strdup_printf("wire audio %s > %s · kind=%u · source channels=%u · target channels=%u",
+                                    g->nodes[wire->src].id,g->nodes[wire->dst].id,
                                     (unsigned)wire->kind, wire->src_channels, wire->dst_channels);
       gtk_tree_store_set(browser->store, &row, NAME, detail, KIND, "catalog-wire",
                          STATE, wire->inactive ? "Inactive" : "Connected",
@@ -1955,7 +1963,9 @@ static void resource_local_graph_project(void) {
       detail = g_strdup_printf("%s/socket.%u → %s/socket.%u",
                                g->nodes[wire->src].id, wire->source_socket,
                                g->nodes[wire->dst].id, wire->destination_socket);
-      gchar *info = g_strdup_printf("wire ID=%" G_GUINT64_FORMAT " · signal=%u",
+      gchar *info = g_strdup_printf("wire typed %s/socket.%u > %s/socket.%u · wire ID=%" G_GUINT64_FORMAT " · signal=%u",
+                                    g->nodes[wire->src].id,wire->source_socket,
+                                    g->nodes[wire->dst].id,wire->destination_socket,
                                     wire->wire_id, wire->signal_type);
       gtk_tree_store_set(browser->store, &row, NAME, detail, KIND, "catalog-wire",
                          STATE, "Connected", DETAILS, info, PROFILE, "", -1);
