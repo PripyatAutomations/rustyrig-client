@@ -1893,7 +1893,6 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
       if(is_lv2!=want_lv2) continue;
       count++;
       GtkTreeIter plugin;
-      GtkTreeIter plugin;
       /* Package groups are assigned after resolving the owning feature. */
       const char *klass=gst_element_factory_get_klass(factory);
       const char *description=gst_element_factory_get_description(factory);
