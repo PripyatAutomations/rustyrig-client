@@ -1477,12 +1477,17 @@ typedef struct {
 static gboolean resource_property_collect(const rr_property_descriptor_t *property, void *user) {
    resource_property_collect_t *ctx = user;
    if (!property || !property->name) return TRUE;
-   gchar *description = g_strdup_printf("type=%u · %s%s%s%s%s",
+   gchar *description = g_strdup_printf("type=%u · %s · %s%s%s%s%s%s%s%s",
       (unsigned)property->type, property->readable ? "readable" : "not readable",
-      property->writable ? " · writable" : " · read-only",
+      property->writable ? "writable" : "read-only",
       property->unit && *property->unit ? " · unit=" : "",
       property->unit && *property->unit ? property->unit : "",
-      property->description && *property->description ? "" : "");
+      property->group && *property->group ? " · group=" : "",
+      property->group && *property->group ? property->group : "",
+      property->enum_values && *property->enum_values ? " · choices=" : "",
+      property->enum_values && *property->enum_values ? property->enum_values : "",
+      property->description && *property->description ? " · " : "",
+      property->description && *property->description ? property->description : "");
    g_ptr_array_add(ctx->entries, g_strdup(property->name));
    g_ptr_array_add(ctx->entries, description);
    return TRUE;
@@ -1584,11 +1589,21 @@ static void resource_local_graph_project(void) {
       const rr_ag_view_node_t *node = &g->nodes[n];
       GtkTreeIter block;
       gtk_tree_store_append(browser->store, &block, &blocks);
-      detail = g_strdup_printf("ID=%s · type=%u · health=%u · rate=%u Hz · channels=%u · queue=%u ms · dropped=%" G_GUINT64_FORMAT " · underruns=%" G_GUINT64_FORMAT "%s",
+      gchar *pcm = node->pcm_telemetry_valid ?
+         g_strdup_printf("queue=%u ms · dropped=%" G_GUINT64_FORMAT
+                         " · starvation=%" G_GUINT64_FORMAT,
+                         node->queued_ms, node->dropped_frames, node->starvation_events) :
+         g_strdup("PCM telemetry unavailable");
+      gchar *queue_range = node->queue_range_valid ?
+         g_strdup_printf(" · queue range=%u–%u ms", node->queue_min_ms, node->queue_max_ms) :
+         g_strdup(" · queue range unavailable");
+      detail = g_strdup_printf("ID=%s · type=%u · health=%u · rate=%u Hz%s · channels=%u · %s%s%s",
                                 node->id, (unsigned)node->type, (unsigned)node->health,
-                                node->rate_hz, node->channels, node->queued_ms,
-                                node->dropped_frames, node->starvation_events,
-                                node->pcm_telemetry_valid ? "" : " · telemetry unavailable");
+                                node->rate_hz, node->rate_requested ? " (requested)" : "",
+                                node->channels, pcm, queue_range,
+                                node->resampling ? " · resampling" : "");
+      g_free(pcm);
+      g_free(queue_range);
       gtk_tree_store_set(browser->store, &block, NAME, node->id, KIND, "catalog-block",
                          STATE, node->read_only ? "Read-only" : "Local", DETAILS, detail,
                          PROFILE, "", -1);
