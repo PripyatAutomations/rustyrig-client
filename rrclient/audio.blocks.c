@@ -2087,12 +2087,26 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
    return count;
 }
 /* Passive AF tap: preserve the producer clock; no decimation. */
+/* Feed a mono view of one explicitly chosen source lane. A dual-channel
+ * hardware/transport buffer is a storage format, not a stereo graph wire. */
+static void util_af_push_lane(const char *id, const int16_t *pcm, size_t frames,
+                              unsigned rate, unsigned channels, unsigned lane) {
+   if (channels == 1) {
+      rr_af_spectrum_push_rate(id, pcm, frames, rate, 1);
+      return;
+   }
+   int16_t mono[512];
+   for (size_t offset = 0; offset < frames; offset += G_N_ELEMENTS(mono)) {
+      const size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
+      for (size_t i = 0; i < n; i++)
+         mono[i] = pcm[(offset + i) * 2 + lane];
+      rr_af_spectrum_push_rate(id, mono, n, rate, 1);
+   }
+}
 static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t frames,
                              const rr_pcm_stream_format_t *format) {
-   /* AF inputs are independent mono pins; no implicit L+R downmix.
-    * Existing waterfall IDs remain the left input. Right is a distinct
-    * analyzer stream, created only when the second pin is connected. */
-   if (format->format != RR_PCM_S16LE || format->channels != 1)
+   if (format->format != RR_PCM_S16LE ||
+       (format->channels != 1 && format->channels != 2))
       return 0;
    unsigned count = 0;
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
@@ -2104,14 +2118,18 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       if (!left && !right) continue;
       char id[64];
       util_id(slot, id, sizeof(id));
+      /* L-only is mono. An interleaved producer contributes L and R only
+       * to the independently connected destination pins. */
       if (left) {
-         rr_af_spectrum_push_rate(id, pcm, frames, format->sample_rate_hz, 1);
+         util_af_push_lane(id, pcm, frames, format->sample_rate_hz,
+                           format->channels, 0);
          count++;
       }
       if (right) {
          char right_id[80];
          g_snprintf(right_id, sizeof(right_id), "%s:right", id);
-         rr_af_spectrum_push_rate(right_id, pcm, frames, format->sample_rate_hz, 1);
+         util_af_push_lane(right_id, pcm, frames, format->sample_rate_hz,
+                           format->channels, format->channels == 2 ? 1 : 0);
          count++;
       }
    }
