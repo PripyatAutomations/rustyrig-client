@@ -280,6 +280,8 @@ static void auto_toolbar_show(void) {
    rr_connect_button_update_all(0);
    auto_toolbar_last_hover_us = g_get_monotonic_time();
    gtk_widget_show(auto_toolbar_shell);
+   gtk_overlay_reorder_overlay(GTK_OVERLAY(auto_toolbar_overlay),
+                               auto_toolbar_shell, -1);
    if (!auto_toolbar_hide_id)
       auto_toolbar_hide_id = g_timeout_add(160, auto_toolbar_hide_poll, NULL);
 }
@@ -326,8 +328,11 @@ static void auto_toolbar_apply(gboolean enabled) {
       gtk_widget_set_visible(auto_toolbar_edge, enabled && !rr_focus.page);
    }
    gtk_widget_set_no_show_all(auto_toolbar_shell, enabled);
-   if (enabled) gtk_widget_hide(auto_toolbar_shell);
-   else {
+   if (enabled) {
+      gtk_overlay_reorder_overlay(GTK_OVERLAY(auto_toolbar_overlay),
+                                  auto_toolbar_shell, -1);
+      gtk_widget_hide(auto_toolbar_shell);
+   } else {
       rr_connect_button_update_all(0);
       gtk_widget_show_all(auto_toolbar_shell);
    }
@@ -2205,6 +2210,9 @@ bool gui_init(void) {
    auto_toolbar_shell = toolbar_shell;
    auto_toolbar_host = viewport_host;
    auto_toolbar_overlay = rr_client_overlay;
+   /* Shared with the floating-panel stack manager: app chrome outranks
+    * pinned and manually raised panels, regardless of their stack rank. */
+   g_object_set_data(G_OBJECT(rr_client_overlay), "rr-app-toolbar-shell", toolbar_shell);
    gtk_widget_add_events(toolbar_shell, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
    g_signal_connect(toolbar_shell, "enter-notify-event", G_CALLBACK(auto_toolbar_shell_enter), NULL);
    g_signal_connect(toolbar_shell, "leave-notify-event", G_CALLBACK(auto_toolbar_shell_leave), NULL);
