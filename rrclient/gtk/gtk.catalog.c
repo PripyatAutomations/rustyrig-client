@@ -413,6 +413,37 @@ static void resource_collapse_settings(GtkTreeIter *parent) {
    }
 }
 
+/* First opening a site may reveal its ordinary topology, but must not
+ * recursively enumerate hundreds of factory records or initialize local
+ * plugin registries. Saved user expansion still takes precedence. */
+static void resource_expand_default_tree(GtkTreeIter *parent, guint depth) {
+   if(depth>8) return;
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   GtkTreeIter child;
+   for(gboolean more=gtk_tree_model_iter_children(model,&child,parent);more;
+       more=gtk_tree_model_iter_next(model,&child)) {
+      gchar *kind=NULL,*name=NULL;
+      gtk_tree_model_get(model,&child,KIND,&kind,NAME,&name,-1);
+      gboolean close_group=!g_strcmp0(kind,"catalog-plugins") ||
+         !g_strcmp0(kind,"catalog-local-gst-group") ||
+         !g_strcmp0(kind,"catalog-plugin") ||
+         !g_strcmp0(kind,"catalog-gst-batch") ||
+         !g_strcmp0(kind,"rig-menu") ||
+         !g_strcmp0(kind,"rig-menu-group") ||
+         (!g_strcmp0(kind,"group") && !g_strcmp0(name,"Controls"));
+      if(!close_group && gtk_tree_model_iter_has_child(model,&child)) {
+         GtkTreePath *raw=gtk_tree_model_get_path(model,&child);
+         GtkTreePath *visible=resource_view_path(raw);
+         if(visible) {
+            gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree),visible,FALSE);
+            gtk_tree_path_free(visible);
+         }
+         gtk_tree_path_free(raw);
+         resource_expand_default_tree(&child,depth+1);
+      }
+      g_free(kind);g_free(name);
+   }
+}
 void resource_expansion_restore(resource_branch *branch) {
    GtkTreePath *child_path = gtk_tree_model_get_path(GTK_TREE_MODEL(browser->store), &branch->domain_root);
    GtkTreePath *path = resource_view_path(child_path);
@@ -427,8 +458,8 @@ void resource_expansion_restore(resource_branch *branch) {
    gtk_tree_view_collapse_row(GTK_TREE_VIEW(browser->tree), path);
 
    if (!branch->expanded) {
-      gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), path, TRUE);
-      resource_collapse_settings(&branch->domain_root);
+      gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), path, FALSE);
+      resource_expand_default_tree(&branch->domain_root,0);
    } else if (g_hash_table_contains(branch->expanded, "@root")) {
       gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), path, FALSE);
       resource_expansion_walk(&branch->domain_root, branch->profile, branch->expanded, true);
