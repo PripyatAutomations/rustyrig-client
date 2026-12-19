@@ -172,7 +172,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          g_strlcpy(p->unit, u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "dB" : pins[i].unit, sizeof(p->unit));
          p->has_range = pins[i].range;
          p->minimum = pins[i].low;
-         p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 60. : pins[i].high;
+         p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 120. : pins[i].high;
          p->step = (pins[i].bit == RR_UTILITY_CONTROL && u->info.kind != 'F') ||
                    pins[i].bit == RR_UTILITY_THRESHOLD ? .05 : 1.;
          /* A mixer or explicit resampler accepts producer-native PCM and
@@ -221,7 +221,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             double number = 0.;
             if (u->info.control[0] && audio_numeric_source_value(u->info.control, &number) && isfinite(number)) {
                p->valid = true;
-               p->current = CLAMP(number, 0., u->info.kind == 'F' ? 60. : 1.);
+               p->current = CLAMP(number, 0., u->info.kind == 'F' ? 120. : 1.);
             } else if (u->info.kind == 'F' && !u->info.control[0]) {
                p->valid = true;
                p->current = u->info.reduction_db;
@@ -265,7 +265,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
          PROP("tone_detected", "DETECT", "", info.tone_detected, 0, 1, 1, false, true);
          break;
       case 'F':
-         PROP("reduction_db", "Tone suppression", "dB", info.reduction_db, 0, 60, 1, true, false);
+         PROP("reduction_db", "Tone suppression", "dB", info.reduction_db, 0, 120, 1, true, false);
          PROP("sensitivity", "Detection sensitivity", "", info.sensitivity, 0, 10, 1, true, false);
          PROP("notch_cw_enabled", "Suppress CW", "", info.notch_cw_enabled, 0, 1, 1, true, true);
          PROP("notch_carrier_enabled", "Suppress steady carriers", "", info.notch_carrier_enabled, 0, 1, 1, true, true);
@@ -1544,7 +1544,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->info.sensitivity = constrain(r->value, 0.f, 10.f);
          util_save_num(slot, "sensitivity", u->info.sensitivity);
       } else if (!strcmp(r->property, "reduction_db") && u->info.kind == 'F') {
-         u->info.reduction_db = constrain(r->value, 0.f, 60.f);
+         u->info.reduction_db = constrain(r->value, 0.f, 120.f);
          util_save_num(slot, "reduction_db", u->info.reduction_db);
       } else if ((!strcmp(r->property, "notch_cw_tail_ms") || !strcmp(r->property, "notch_hold_ms")) && u->info.kind == 'F') {
          u->info.notch_cw_tail_ms = constrain(r->value, 100.f, 30000.f);
@@ -1785,7 +1785,7 @@ static float util_control(utility_t *u) {
    if (u->info.control[0]) {
       if (audio_numeric_source_value(u->info.control, &value) && isfinite(value)) {
          u->control_missing_reported = false;
-         return constrain((float)value, 0.f, u->info.kind == 'F' ? 60.f : 1.f);
+         return constrain((float)value, 0.f, u->info.kind == 'F' ? 120.f : 1.f);
       }
       /* A wired squelch must never silently fall back to audio-level
        * detection when its COS source stops publishing valid data. */
