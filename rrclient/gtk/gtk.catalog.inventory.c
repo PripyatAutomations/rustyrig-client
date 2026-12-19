@@ -22,6 +22,18 @@
 #include <stdio.h>
 #include <string.h>
 
+/* One plugin is itself an expandable tree, populated solely from retained
+ * metadata. No property read or remote inventory request is performed. */
+static void resource_plugin_field(GtkTreeIter *parent, const char *profile,
+                                  const char *label, const char *value) {
+   if(!value || !*value) return;
+   GtkTreeIter field;
+   gtk_tree_store_append(browser->store,&field,parent);
+   gtk_tree_store_set(browser->store,&field,NAME,label,
+      KIND,"catalog-plugin-detail",STATE,value,DETAILS,value,
+      PROFILE,profile?profile:"",-1);
+}
+
 /* Catalog projections are scoped to actual inventory site boundaries.
  * A relayed snapshot never makes the relay appear to own another site's
  * factory list. Direct inventory replaces relayed details for that site. */
@@ -111,8 +123,8 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
       if(!strcmp(kind,"gst-element-page")) {
          if(!has_gst_group) {
             gtk_tree_store_append(browser->store,&gst_group,&plugins);
-            gtk_tree_store_set(browser->store,&gst_group,NAME,"GStreamer elements",
-               KIND,"catalog",PROFILE,branch->profile,-1);
+            gtk_tree_store_set(browser->store,&gst_group,NAME,"GStreamer",
+               KIND,"catalog-plugins",PROFILE,branch->profile,-1);
             has_gst_group=TRUE;
          }
          const char *batch=dict_get(entry,"inventory.description","");
@@ -189,6 +201,12 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
             STATE,*state?state:"Advertised",DETAILS,summary,
             BINDING,*plugin_id?plugin_id:name,CLIENT_SNAPSHOT,raw,-1);
          g_free(summary);
+         resource_plugin_field(&plugin,branch->profile,"Factory / plugin ID",plugin_id);
+         resource_plugin_field(&plugin,branch->profile,"Version",version);
+         resource_plugin_field(&plugin,branch->profile,"Provider",provider);
+         resource_plugin_field(&plugin,branch->profile,"Catalog type",kind);
+         resource_plugin_field(&plugin,branch->profile,"Description",description);
+         resource_plugin_field(&plugin,branch->profile,"Original catalog record",raw);
          plugin_records++;
       }
       if(is_graph && strcmp(kind,"audio-graph-summary") &&
