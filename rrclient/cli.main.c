@@ -27,6 +27,8 @@
 #include <librrprotocol/wire-version.h>
 #include <librrprotocol/latency.h>
 #include <librrprotocol/media.health.h>
+#include <rrclient/media.h>
+#include <rrclient/connman.h>
 #include <rrclient/remote.spectrum.h>
 #include <rrbridge/spectrum.wire.h>
 
