@@ -6,6 +6,7 @@
 #include "gtk.serial.h"
 #include <rrclient/wsjtx.h>
 #include <rrclient/sercom.h>
+#include <rrclient/vrig.audio.h>
 #include <librustyaxe/core.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -218,7 +219,105 @@ static void wsjtx_tree_field(const char *id, const char *group, const char *key,
    resource_set_string(&field, STATE, value);
 }
 
+/* Local VRig and virtual sound device inventory is read directly from the
+ * public core registries, never inferred from saved graph labels or a remote
+ * catalog. Preserve rows across ticks so expansion/selection survives. */
+static GtkTreeIter resource_virtual_group(const char *name) {
+   return wsjtx_tree_child(&browser->local_root,name,"group");
+}
+static void resource_virtual_prune(GtkTreeIter *group, const gboolean *present) {
+   GtkTreeIter row;
+   GtkTreeModel *model=GTK_TREE_MODEL(browser->store);
+   for(gboolean more=gtk_tree_model_iter_children(model,&row,group);more;) {
+      gchar *binding=NULL;
+      gtk_tree_model_get(model,&row,BINDING,&binding,-1);
+      gchar *end=NULL;
+      guint64 slot=binding && *binding?g_ascii_strtoull(binding,&end,10):G_MAXUINT;
+      gboolean keep=end && !*end && slot<RR_SERCOM_VRIG_MAX && present[slot];
+      g_free(binding);
+      if(keep) more=gtk_tree_model_iter_next(model,&row);
+      else more=gtk_tree_store_remove(browser->store,&row);
+   }
+}
+static void resource_local_virtual_update(void) {
+   GtkTreeIter rigs=resource_virtual_group("Virtual Rigs");
+   GtkTreeIter cards=resource_virtual_group("Virtual Sound Cards");
+   gboolean present[RR_SERCOM_VRIG_MAX]={0};
+   guint rig_count=0,export_count=0,ready_count=0;
+   for(unsigned slot=0;slot<RR_SERCOM_VRIG_MAX;slot++) {
+      if(!rr_vrig_present(slot)) continue;
+      present[slot]=TRUE;
+      rig_count++;
+      gboolean enabled=rr_vrig_audio_enabled(slot);
+      gboolean ready=rr_vrig_audio_ready(slot);
+      guint channels=rr_vrig_audio_channels(slot);
+      if(enabled) export_count++;
+      if(ready) ready_count++;
+      const char *export_state=!enabled?"Export disabled":
+         ready?"Audio ready":"Audio starting / unavailable";
+      gchar *rig_name=g_strdup_printf("vrig%u",slot);
+      gchar *slot_key=g_strdup_printf("%u",slot);
+      GtkTreeIter rig=wsjtx_tree_child(&rigs,rig_name,"local");
+      gchar *rig_details=g_strdup_printf(
+         "Virtual rig slot %u · local CAT/GPS/PCM block · %s · %u channel%s · "
+         "virtual sound export: rrclient-vrig%u",
+         slot,export_state,channels,channels==1?"":"s",slot);
+      resource_set_string(&rig,STATE,export_state);
+      resource_set_string(&rig,DETAILS,rig_details);
+      resource_set_string(&rig,BINDING,slot_key);
+      resource_set_string(&rig,PROFILE,"");
+      g_free(rig_details);
+      /* These are actual configured source references; do not invent wires. */
+      char sources[RR_VRIG_PCM_INPUT_MAX][64];
+      size_t rx=rr_vrig_rx_sources(slot,sources,RR_VRIG_PCM_INPUT_MAX);
+      size_t tx=rr_vrig_tx_sources(slot,NULL,0);
+      gchar *routing=g_strdup_printf("RX sources: %zu · TX sources: %zu",rx,tx);
+      GtkTreeIter inputs=wsjtx_tree_child(&rig,"Audio routing","group");
+      resource_set_string(&inputs,STATE,routing);
+      resource_set_string(&inputs,DETAILS,
+         "Counts of configured local VRig source references, including offline endpoints.");
+      g_free(routing);
+      GtkTreeIter card=wsjtx_tree_child(&cards,rig_name,"device");
+      gchar *card_details=g_strdup_printf(
+         "Pulse/PipeWire virtual full-duplex device · 48 kHz · %u channel%s · "
+         "application playback: rrclient-vrig%u-tx · "
+         "application recording: rrclient-vrig%u-rx · "
+         "internal monitor sink: rrclient-vrig%u-rx-internal",
+         channels,channels==1?"":"s",slot,slot,slot);
+      resource_set_string(&card,STATE,export_state);
+      resource_set_string(&card,DETAILS,card_details);
+      resource_set_string(&card,BINDING,slot_key);
+      resource_set_string(&card,SERVICE,"pulse");
+      resource_set_string(&card,PROFILE,"");
+      g_free(card_details);
+      GtkTreeIter playback=wsjtx_tree_child(&card,"rrclient-vrig%u-tx","group");
+      (void)playback;
+      /* Endpoint rows use literal device names so Find can match them.
+       * Their state follows the owner export; no host probe is performed. */
+      const char *suffixes[]={"tx","rx","rx-internal"};
+      const char *roles[]={"Playback (application TX)","Recording (application RX)",
+                           "Internal monitor sink"};
+      for(guint i=0;i<G_N_ELEMENTS(suffixes);i++) {
+         gchar *name=g_strdup_printf("rrclient-vrig%u-%s",slot,suffixes[i]);
+         GtkTreeIter endpoint=wsjtx_tree_child(&card,name,"device");
+         resource_set_string(&endpoint,STATE,export_state);
+         resource_set_string(&endpoint,DETAILS,roles[i]);
+         resource_set_string(&endpoint,BINDING,name);
+         resource_set_string(&endpoint,PROFILE,"");
+         g_free(name);
+      }
+      g_free(rig_name);g_free(slot_key);
+   }
+   resource_virtual_prune(&rigs,present);
+   resource_virtual_prune(&cards,present);
+   gchar *summary=g_strdup_printf("%u configured virtual rigs",rig_count);
+   resource_set_string(&rigs,STATE,summary);g_free(summary);
+   summary=g_strdup_printf("%u enabled exports · %u ready",export_count,ready_count);
+   resource_set_string(&cards,STATE,summary);g_free(summary);
+}
+
 void resource_local_update(void) {
+   resource_local_virtual_update();
    struct local_scan scan = {g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL)};
    rr_serial_foreach(resource_local_port, &scan);
    GList *configured = gtk_serial_configured_names();
