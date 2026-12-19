@@ -475,8 +475,22 @@ static void on_ptt_toggled(GtkToggleButton *button, gpointer user_data) {
       // the first spoken samples have a live path when the button turns red.
       const char *tx_codec = rrclient_media_current_codec(true);
 
+      if (!tx_codec) {
+         const struct rr_client_media_chan *candidate = rrclient_media_codec_target_channel(true);
+         Log(LOG_WARN, "ui.gtk",
+             "PTT refused: no active subscribed TX codec (room=%s, target=%s, candidate=%s, codec=%s, subscribed=%s, joined=%s, disabled=%s)",
+             target_room ? target_room : "(none)",
+             rrclient_media_active_room() ? rrclient_media_active_room() : "(none)",
+             candidate ? candidate->uuid : "(none)",
+             candidate ? candidate->codec : "(none)",
+             candidate && candidate->subscribed ? "yes" : "no",
+             candidate && candidate->joined ? "yes" : "no",
+             candidate && candidate->disabled ? "yes" : "no");
+      }
       if (!tx_codec || audio_switch_codec(tx_codec, true)) {
-         Log(LOG_WARN, "ui.gtk", "PTT refused: TX audio encoder is not ready");
+         if (tx_codec)
+            Log(LOG_WARN, "ui.gtk", "PTT refused: TX encoder startup failed (codec=%.4s, room=%s)",
+                tx_codec, target_room ? target_room : "(none)");
          ui_print(NULL, "\00308*** TX audio is not ready; select a TX codec first\017");
          ptt_active = false;
 
