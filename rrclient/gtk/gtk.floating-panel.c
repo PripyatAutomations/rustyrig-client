@@ -38,6 +38,7 @@ struct rr_floating_panel {
    gboolean temporary_override; /* explicit user request while panels are masked */
    gboolean explicitly_hidden;  /* close/hide must not be undone by show_all */
    gint saved_width, saved_height, opacity;
+   gint64 stack_rank; /* persisted presentation order */
    guint max_restored_percent; /* 0 means no extra cap */
    gint dock_edge;             /* -1 floating, 0 left, 1 right, 2 top, 3 bottom */
    gint float_x, float_y, dock_x, dock_y;
@@ -93,7 +94,79 @@ static int panel_config_pixels(const char *key, int fallback) {
 #define SNAP_RELEASE (MAX(SNAP_DISTANCE, panel_config_pixels("ui.gtk.panel.snap-release", 26)))
 #define PANEL_GAP 12
 static GList *floating_panels;
+static gint64 latest_stack_rank;
 static guint panel_hide_reasons;
+
+static void panel_stack_rank_save(RRFloatPanel *p) {
+   if (!p || !p->id || p->modal) return;
+   char *key = g_strdup_printf("ui.panel.stack.%s", p->id);
+   char value[32];
+   g_snprintf(value, sizeof(value), "%" G_GINT64_FORMAT, p->stack_rank);
+   rrclient_database_setting_set(key, value);
+   g_free(key);
+}
+static void panel_stack_rank_raise(RRFloatPanel *p) {
+   if (!p || p->modal) return;
+   latest_stack_rank = MAX(latest_stack_rank + 1, g_get_real_time());
+   p->stack_rank = latest_stack_rank;
+   panel_stack_rank_save(p);
+}
+static gint panel_stack_compare(gconstpointer lhs, gconstpointer rhs) {
+   const RRFloatPanel *a = lhs, *b = rhs;
+   if (a->pinned != b->pinned) return a->pinned ? 1 : -1;
+   return (a->stack_rank > b->stack_rank) - (a->stack_rank < b->stack_rank);
+}
+/* Restore within the current overlay or dock section only. Modal and
+ * pinned layers retain their own stacking policy. */
+static void panel_stack_restore(RRFloatPanel *p) {
+   if (!p || !p->frame || p->modal) return;
+   GtkWidget *parent = gtk_widget_get_parent(p->frame);
+   if (!GTK_IS_OVERLAY(parent) && !GTK_IS_FIXED(parent)) return;
+   GList *children = gtk_container_get_children(GTK_CONTAINER(parent));
+   GList *sorted = NULL;
+   for (GList *it = children; it; it = it->next)
+      for (GList *q = floating_panels; q; q = q->next) {
+         RRFloatPanel *candidate = q->data;
+         if (candidate->frame == it->data && !candidate->modal) {
+            sorted = g_list_append(sorted, candidate);
+            break;
+         }
+      }
+   g_list_free(children);
+   sorted = g_list_sort(sorted, panel_stack_compare);
+   if (GTK_IS_OVERLAY(parent)) {
+      for (GList *it = sorted; it; it = it->next) {
+         RRFloatPanel *q = it->data;
+         gtk_overlay_reorder_overlay(GTK_OVERLAY(parent), q->frame, -1);
+      }
+   } else if (g_list_length(sorted) > 1) {
+      GList *actual = gtk_container_get_children(GTK_CONTAINER(parent));
+      GList *ordered = sorted;
+      gboolean reordered = FALSE;
+      for (GList *it = actual; it && ordered; it = it->next) {
+         RRFloatPanel *candidate = NULL;
+         for (GList *q = sorted; q; q = q->next)
+            if (((RRFloatPanel *)q->data)->frame == it->data) {
+               candidate = q->data;
+               break;
+            }
+         if (candidate && candidate != ordered->data) { reordered = TRUE; break; }
+         if (candidate) ordered = ordered->next;
+      }
+      g_list_free(actual);
+      if (reordered)
+         for (GList *it = sorted; it; it = it->next) {
+            RRFloatPanel *q = it->data;
+            gboolean visible = gtk_widget_get_visible(q->frame);
+            g_object_ref(q->frame);
+            gtk_container_remove(GTK_CONTAINER(parent), q->frame);
+            gtk_fixed_put(GTK_FIXED(parent), q->frame, q->dock_x, q->dock_y);
+            if (visible) gtk_widget_show(q->frame);
+            g_object_unref(q->frame);
+         }
+   }
+   g_list_free(sorted);
+}
 static char *panel_active_view;
 /* Include the room identity where applicable so a panel can be enabled
  * for one chat room but not every room on the same server. */
@@ -1412,6 +1485,7 @@ static void panel_dock_attach_slot(RRFloatPanel *p, RRChatDocks *d, gint edge, G
    }
    dock_edge_refresh(d, edge);
    panel_dock_save(p);
+   panel_stack_restore(p);
 }
 
 static void panel_dock_detach(RRFloatPanel *p, gint root_x, gint root_y) {
@@ -2420,6 +2494,7 @@ static void panel_drag_position(RRFloatPanel *p, double x_root, double y_root) {
  * raise above one another on activation; modal scrims/dialogs always win. */
 static void panel_raise(RRFloatPanel *p) {
    if (!p || !p->overlay || !p->frame) return;
+   panel_stack_rank_raise(p);
    /* Docked panels are GtkFixed children, not GtkOverlay overlays.
     * Reinsert the same widget at its saved dock coordinates so GTK paints
     * it last (on top) within that dock section. Keep a reference across
@@ -2523,6 +2598,20 @@ static gboolean panel_stack(RRFloatPanel *p, const char *action) {
          gtk_overlay_reorder_overlay(p->overlay,q->frame,-1);
       }
    }
+   /* Preserve the operator's explicit relative stacking changes. */
+   GList *new_order = gtk_container_get_children(GTK_CONTAINER(p->overlay));
+   gint64 rank = MAX(latest_stack_rank + 1, g_get_real_time());
+   for (GList *it = new_order; it; it = it->next)
+      for (GList *q = floating_panels; q; q = q->next) {
+         RRFloatPanel *candidate = q->data;
+         if (candidate->frame == it->data && !candidate->modal) {
+            candidate->stack_rank = rank++;
+            panel_stack_rank_save(candidate);
+            break;
+         }
+      }
+   latest_stack_rank = rank;
+   g_list_free(new_order);
    panel_state_save(p);
    return TRUE;
 }
@@ -3842,6 +3931,15 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_free(position);
    g_free(position_key);
    floating_panels = g_list_prepend(floating_panels, p);
+   char *stack_key = g_strdup_printf("ui.panel.stack.%s", id);
+   char *stack_value = rrclient_database_setting_get(stack_key);
+   if (stack_value && *stack_value)
+      p->stack_rank = g_ascii_strtoll(stack_value, NULL, 10);
+   else
+      p->stack_rank = MAX(latest_stack_rank + 1, g_get_real_time());
+   latest_stack_rank = MAX(latest_stack_rank, p->stack_rank);
+   g_free(stack_value);
+   g_free(stack_key);
    p->closable = TRUE;
    p->minimizable = TRUE;
    p->opacity = 100;
@@ -4121,8 +4219,9 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    panel_resize_targets_create(p, GTK_OVERLAY(panel_overlay));
    gtk_widget_show_all(p->frame);
    gtk_widget_hide(p->frame);
-   /* A newly added overlay must not cover already visible pinned utilities. */
-   panel_raise(p);
+   /* Restore saved stacking without treating construction as an operator
+    * request to raise this panel above its previously frontmost peers. */
+   panel_stack_restore(p);
 
    return p;
 }
@@ -4677,7 +4776,8 @@ void rr_floating_panel_show(RRFloatPanel *p) {
    p->explicitly_hidden = FALSE;
    gtk_widget_set_no_show_all(p->frame, FALSE);
 
-   if (!p->ever_shown) {
+   gboolean first_show = !p->ever_shown;
+   if (first_show) {
       /* On first show choose the saved layout for this approximate width. */
       panel_layout_sync(p);
       p->restoring_state = TRUE;
@@ -4722,7 +4822,10 @@ void rr_floating_panel_show(RRFloatPanel *p) {
    if (p->rolled && !p->content_sized) {
       gtk_widget_set_size_request(p->frame, p->dock_edge >= 0 ? (p->dock_width > 0 ? p->dock_width : -1) : (p->saved_width > 1 ? p->saved_width : -1), -1);
    }
-   panel_raise(p);
+   if (first_show && !p->modal)
+      panel_stack_restore(p);
+   else
+      panel_raise(p);
    if (p->modal) {
       gtk_widget_set_can_focus(p->frame, TRUE);
       gtk_widget_grab_focus(p->frame);
