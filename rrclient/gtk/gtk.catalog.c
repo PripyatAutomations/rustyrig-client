@@ -2044,9 +2044,9 @@ static void resource_catalog_expanded(GtkTreeView *view,GtkTreeIter *selected,
       GtkTreeIter factory;
       gtk_tree_store_append(browser->store,&factory,&iter);
       gtk_tree_store_set(browser->store,&factory,
-         NAME,names[i],KIND,"catalog",STATE,"Installed factory",
+         NAME,names[i],KIND,"catalog-plugin",STATE,"Advertised factory",
          PROFILE,profile?profile:"",
-         DETAILS,"From downloaded server GStreamer catalog; not a live executable endpoint",-1);
+         DETAILS,"GStreamer factory advertised in the retained server catalog. Version and metadata not provided in this batch; not a live executable endpoint.",-1);
       count++;
    }
    gchar *state=g_strdup_printf("%u factories",count);
