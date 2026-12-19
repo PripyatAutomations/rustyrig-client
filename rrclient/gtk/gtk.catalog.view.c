@@ -532,7 +532,8 @@ static const char *resource_kind_category(const char *kind) {
    if (!kind || !*kind || !strcmp(kind, "group") || !strcmp(kind, "rig-menu-group")) {
       return NULL;
    }
-   if (!strcmp(kind, "rig-control")) return "control";
+   if (!strcmp(kind, "rig-control") || !strcmp(kind, "catalog-control") ||
+       !strcmp(kind, "catalog-widget")) return "control";
    if (!strcmp(kind, "cat") || !strcmp(kind, "serial-folder")) return "serial";
    if (!strcmp(kind, "share")) return "file";
    if (!strcmp(kind, "rig-menu-item")) return "rig-menu";
