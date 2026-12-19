@@ -958,7 +958,10 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
    if (kind && (g_str_has_prefix(kind, "catalog-") || !strcmp(kind, "catalog"))) {
       gchar *row_details = NULL, *row_state = NULL;
       gtk_tree_model_get(model, &iter, DETAILS, &row_details, STATE, &row_state, -1);
-      resource_copy_action(menu, "Copy ID / name", alias);
+      gchar *stable_id=NULL;
+      gtk_tree_model_get(model,&iter,BINDING,&stable_id,-1);
+      resource_copy_action(menu, "Copy ID / name", stable_id&&*stable_id?stable_id:alias);
+      g_free(stable_id);
       gchar *path_text = NULL;
       GtkTreeIter raw;
       gtk_tree_model_filter_convert_iter_to_child_iter(browser->filter, &raw, &iter);
@@ -1835,7 +1838,8 @@ static void resource_local_plugins_project(void) {
          descriptor->description?descriptor->description:"");
       gtk_tree_store_set(browser->store,&item,NAME,descriptor->label,
          KIND,"catalog-plugin",STATE,"Built-in descriptor",DETAILS,details,
-         CLIENT_SNAPSHOT,descriptor->plugin_id,PROFILE,"",-1);
+         CLIENT_SNAPSHOT,descriptor->plugin_id,BINDING,descriptor->plugin_id,
+         PROFILE,"",-1);
       g_free(details);
    }
    gchar *count=g_strdup_printf("%zu core descriptors",rr_block_builtin_count());
