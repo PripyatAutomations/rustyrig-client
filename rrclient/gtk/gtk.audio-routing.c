@@ -15200,7 +15200,9 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
 
    return (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE ||
            !strcmp(from, "local.ui.sounds.hq")) &&
-           (!graph_snapshot->nodes[link->src].read_only || routing_offline_source(link->src)) &&
+           (!graph_snapshot->nodes[link->src].read_only ||
+            routing_offline_source(link->src) ||
+            !strcmp(from, "local.ui.sounds.hq")) &&
           (!strcmp(to, "local.mix.rx.lq") || !strcmp(to, "local.mix.rx.hq"));
 }
 
