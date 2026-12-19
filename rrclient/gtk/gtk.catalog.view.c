@@ -401,14 +401,17 @@ static gboolean resource_self_matches(GtkTreeModel *model, GtkTreeIter *iter) {
       return TRUE;
    }
    char *name = NULL, *details = NULL, *uuid = NULL, *service = NULL;
-   char *kind=NULL,*batch=NULL;
+   char *kind=NULL,*batch=NULL,*binding=NULL,*room=NULL,*state=NULL;
    gtk_tree_model_get(model, iter, NAME, &name, DETAILS, &details,
-      UUID, &uuid, SERVICE, &service, KIND, &kind, -1);
+      UUID, &uuid, SERVICE, &service, KIND, &kind, BINDING, &binding,
+      ROOM, &room, STATE, &state, -1);
    if(!g_strcmp0(kind,"catalog-gst-batch"))
       gtk_tree_model_get(model,iter,CLIENT_SNAPSHOT,&batch,-1);
-   gchar *combined = g_strdup_printf("%s %s %s %s %s",
+   gchar *combined = g_strdup_printf("%s %s %s %s %s %s %s %s %s",
       name ? name : "", details ? details : "",
-      uuid ? uuid : "", service ? service : "", batch ? batch : "");
+      uuid ? uuid : "", service ? service : "", batch ? batch : "",
+      binding ? binding : "", room ? room : "", state ? state : "",
+      kind ? kind : "");
    gchar *haystack = g_utf8_casefold(combined, -1);
    g_free(combined);
    gchar *needle = g_utf8_casefold(query, -1);
@@ -419,6 +422,9 @@ static gboolean resource_self_matches(GtkTreeModel *model, GtkTreeIter *iter) {
    g_free(service);
    g_free(kind);
    g_free(batch);
+   g_free(binding);
+   g_free(room);
+   g_free(state);
    g_free(haystack);
    g_free(needle);
 
