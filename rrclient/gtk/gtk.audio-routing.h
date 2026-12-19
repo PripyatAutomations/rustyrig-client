@@ -9,6 +9,8 @@
 #include <librustyrig/audio.graph.h>
 /* GTK-owner-thread only, borrowed until the next routing graph refresh. */
 const rr_audio_graph_snapshot_t *gtk_audio_routing_snapshot_view(void);
+/* 64-bit content fingerprint, including live counters and in-place edits. */
+guint64 gtk_audio_routing_snapshot_revision(void);
 const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id);
 void gtk_audio_routing_init(void);
 void gtk_audio_routing_shutdown(void);
