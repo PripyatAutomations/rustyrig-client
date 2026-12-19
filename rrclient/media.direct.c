@@ -10,7 +10,8 @@
 #include <rrclient/media.direct.h>
 #include <rrclient/connman.h>
 bool rrclient_direct_preferred(const char *profile) {
-   /* Prefer the authenticated WebSocket media path by default. Direct\n    * server connections must not silently select UDP/RTP when that path\n    * is unreachable; users can explicitly opt in with /media direct on. */\n   bool fallback = cfg_get_bool("media.direct.prefer", false);
+   /* Prefer authenticated WebSocket media by default. Explicit RTP remains available. */
+   bool fallback = cfg_get_bool("media.direct.prefer", false);
 
    if (!profile || !*profile) {
       return fallback;
