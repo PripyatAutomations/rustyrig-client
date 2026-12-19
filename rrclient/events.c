@@ -1452,6 +1452,12 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
             }
 
             accepted = ws_send_dict(NULL, connection, message, WEBSOCKET_OP_TEXT);
+            if (g_str_has_prefix(command, "audio-routing-")) {
+               Log(accepted ? LOG_INFO : LOG_WARN, "rrproto.admin",
+                   "Graph request send profile=%s action=%s owner=%s request=%.64s accepted=%d",
+                   profile, command, *mesh_owner ? "mesh" : "direct",
+                   request_id, accepted);
+            }
             result = accepted ? "" : "Unable to send administration request";
          }
          dict_free(message);
