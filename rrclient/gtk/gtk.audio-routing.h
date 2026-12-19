@@ -19,6 +19,14 @@ void gtk_audio_graph_present(void);
 gboolean gtk_audio_graph_focus_block(const char *id);
 /* Reuse the editor's generic descriptor-driven Properties dialog. */
 gboolean gtk_audio_graph_edit_block_properties(const char *id);
+/* GTK-owned compact widgets (knobs/sliders/toggles/selectors). Stable UUIDs
+ * and descriptive metadata are borrowed only for the callback duration. */
+typedef void (*rr_gtk_routing_compact_visit_fn)(const char *uuid,
+   const char *label,const char *kind,const char *source,
+   uint32_t page,void *user);
+void gtk_audio_graph_compact_foreach(rr_gtk_routing_compact_visit_fn visit,void *user);
+guint64 gtk_audio_graph_compact_revision(void);
+gboolean gtk_audio_graph_focus_compact(const char *uuid);
 void gtk_audio_graph_hide(void);
 void gtk_audio_graph_toggle(void);
 void gtk_audio_graph_present_pipeline(const char *pipeline_id);
