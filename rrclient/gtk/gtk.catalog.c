@@ -1874,6 +1874,11 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
       LOCAL_FACTORY_FIELD("Version",version);
       LOCAL_FACTORY_FIELD("Class",klass);
       LOCAL_FACTORY_FIELD("Description",description);
+      if(owner) {
+         LOCAL_FACTORY_FIELD("License",gst_plugin_get_license(owner));
+         LOCAL_FACTORY_FIELD("Package",gst_plugin_get_package(owner));
+         LOCAL_FACTORY_FIELD("Origin",gst_plugin_get_origin(owner));
+      }
 #undef LOCAL_FACTORY_FIELD
       const GList *pads=gst_element_factory_get_static_pad_templates(factory);
       if(pads) {
@@ -1888,11 +1893,16 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
             const char *direction=pad->direction==GST_PAD_SRC?"Output":"Input";
             const char *presence=pad->presence==GST_PAD_ALWAYS?"Always":
                pad->presence==GST_PAD_REQUEST?"Request":"Sometimes";
-            gchar *summary=g_strdup_printf("%s · %s",direction,presence);
+            GstCaps *caps=gst_static_caps_get(&pad->static_caps);
+            gchar *caps_text=caps?gst_caps_to_string(caps):NULL;
+            gchar *summary=g_strdup_printf("%s · %s%s%s",
+               direction,presence,caps_text?" · caps: ":"",caps_text?caps_text:"");
             gtk_tree_store_set(browser->store,&row,NAME,pad->name_template,
-               KIND,"catalog-plugin-detail",STATE,summary,
+               KIND,"catalog-plugin-detail",STATE,direction,
                DETAILS,summary,PROFILE,"",-1);
             g_free(summary);
+            g_free(caps_text);
+            if(caps) gst_caps_unref(caps);
          }
       }
       if(owner) gst_object_unref(owner);
