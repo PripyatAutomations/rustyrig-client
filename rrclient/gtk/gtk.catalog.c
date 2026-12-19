@@ -2883,9 +2883,10 @@ static void resource_create(void) {
    g_signal_connect_swapped(browser->filter, "row-deleted", G_CALLBACK(resource_zebra_structure_changed), NULL);
    g_signal_connect_swapped(browser->filter, "rows-reordered", G_CALLBACK(resource_zebra_structure_changed), NULL);
    gtk_tree_view_set_level_indentation(GTK_TREE_VIEW(browser->tree), 0);
-   gtk_tree_view_set_search_column(GTK_TREE_VIEW(browser->tree), NAME);
-   gtk_tree_view_set_search_equal_func(GTK_TREE_VIEW(browser->tree), resource_search_equal, NULL, NULL);
-   gtk_tree_view_set_search_entry(GTK_TREE_VIEW(browser->tree), GTK_ENTRY(search));
+   /* This field is our cached, debounced hierarchy filter. GTK's builtin
+    * incremental search would otherwise scan the same entire tree on every
+    * keystroke *in addition* to our filter and could freeze the UI. */
+   gtk_tree_view_set_enable_search(GTK_TREE_VIEW(browser->tree), FALSE);
    const char *titles[] = {"Resource", "Type", "Resource status", "Your connection / subscription", "Details"};
 
    for (unsigned i = 0; i < G_N_ELEMENTS(titles); i++) {
