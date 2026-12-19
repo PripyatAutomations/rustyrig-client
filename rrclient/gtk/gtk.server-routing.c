@@ -4231,6 +4231,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
                incomplete, incomplete == 1 ? "" : "s", v->details[n]);
             g_free(v->details[n]);
             v->details[n] = detail;
+            v->nodes[n].subtitle = v->details[n];
          }
          v->nodes[n].selected = n < AUDIO_SELECTION_CAPACITY ? audio_selected_nodes[n] : FALSE;
          v->nodes[n].hidden = t->page[end] != audio_active_page;
