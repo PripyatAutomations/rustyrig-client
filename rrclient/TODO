@@ -52,3 +52,20 @@
   existing access controls distinct from the decoder's audio-frequency view.
 * Add an explicit palette chooser (in addition to P/Shift-P cycling),
   user-adjustable dB gain/contrast, trace grid and peak-hold options.
+
+[Explorer controls + GTK responsiveness, Dec 2026]
+* Implemented: restore visible Log tab label without icon wrapper (native
+  notebook label can be used by the compact tab strip).
+* Implemented: This Client > Controls lists local graph scalar/boolean/enum
+  properties, numeric/boolean input/output sockets and persisted compact
+  knobs/sliders/selectors/toggles; navigate to Routing and reuse generic
+  provider-backed properties instead of duplicating write paths.
+* Implemented: Explorer Find search debounce and memoized subtree visibility,
+  with explicit immediate flush for Find-in-Explorer cross-navigation; disable
+  redundant GtkTreeView built-in typeahead on the same input.
+* Implemented: coalesce passive SDR directory change notifications to reduce
+  repetitive multi-thousand-row GTK rebuilds during provider imports.
+* TODO: host compile and test with a large catalog; measure Find latency and
+  verify controls refresh, Log label, and SDR Directory update responsiveness.
+* TODO: move large directory tree diff/projection into bounded incremental UI
+  updates rather than expensive wholesale rebuilds when metadata changes.
