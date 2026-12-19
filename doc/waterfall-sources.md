@@ -127,6 +127,19 @@ on click. The decoder viewport shows its low/high audio frequency bounds
 and retains its zoom independently of the RF waterfall.
 Tab remains available for ordinary widget navigation.
 
+The **TUI Terminal decoder AF view** now shows a compact cyan spectrum
+trace above a dark, textured scrolling waterfall, using the same FFT data
+as before (no additional network or audio subscription). Its viewport
+takes about half the available terminal height by default and retains the
+existing divider drag, zoom keys and mouse-wheel zoom. The
+`P` / `Shift+P` keys cycle forward/backward through the exact same 20
+named palettes as GTK AF/RF, including Classic, Viridis, Inferno, SDR++,
+Amber phosphor and Ice. The selected name is shown in the footer. TUI
+and GTK AF share the existing `waterfall.af.palette` SQLite preference.
+The RF receiver waterfall remains a separate viewport with its own
+`waterfall.rf.palette` preference.
+
+
 ## Backend responsibilities
 
 - `rrbridge-kiwi` may open a separate `W/F` connection when there is demand,
