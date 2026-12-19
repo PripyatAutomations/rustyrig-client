@@ -267,6 +267,25 @@ static void resource_local_virtual_update(void) {
       resource_set_string(&rig,BINDING,slot_key);
       resource_set_string(&rig,PROFILE,"");
       g_free(rig_details);
+      /* Numbered CAT/GPS endpoints belong to the VRig even when unbound.
+       * Reuse the existing serial registry rather than inventing PTY paths. */
+      for(unsigned p=0;p<2;p++) {
+         gchar *port_name=g_strdup_printf("tty%s%u",p?"GPS":"CAT",slot);
+         rr_sercom_info_t port={0};
+         gboolean available=rr_sercom_info(port_name,&port);
+         GtkTreeIter endpoint=wsjtx_tree_child(&rig,port_name,"local-port");
+         gchar *summary=available?
+            g_strdup_printf("%s · %s",port.path?port.path:"Path unavailable",
+               port.service?port.service:"") :
+            g_strdup("Serial endpoint not currently registered");
+         resource_set_string(&endpoint,STATE,available?port.state:"Unavailable");
+         resource_set_string(&endpoint,DETAILS,summary);
+         resource_set_string(&endpoint,BINDING,port_name);
+         resource_set_string(&endpoint,SERVICE,available?port.service:"");
+         resource_set_string(&endpoint,PROFILE,available?port.profile:"");
+         g_free(summary);
+         g_free(port_name);
+      }
       /* These are actual configured source references; do not invent wires. */
       size_t rx=rr_vrig_rx_sources(slot,NULL,0);
       size_t tx=rr_vrig_tx_sources(slot,NULL,0);
