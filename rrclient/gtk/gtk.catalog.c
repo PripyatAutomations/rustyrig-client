@@ -1851,13 +1851,13 @@ static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_
                binding.provider->foreach(binding.owner,id,resource_graph_control_collect,items);
             rr_block_property_access_end();
          }
-         guint outputs=0;
+         guint control_ports=0;
          for(guint p=0;p<ports;p++)
-            if(graph->typed_ports[p].node==n && graph->typed_ports[p].output &&
+            if(graph->typed_ports[p].node==n &&
                (graph->typed_ports[p].signal_type==RR_SIGNAL_NUMBER ||
                 graph->typed_ports[p].signal_type==RR_SIGNAL_BOOL))
-               outputs++;
-         if(!items->len && !outputs && !g_str_has_prefix(id,"control.")) {
+               control_ports++;
+         if(!items->len && !control_ports && !g_str_has_prefix(id,"control.")) {
             g_ptr_array_free(items,TRUE);
             continue;
          }
@@ -1878,17 +1878,20 @@ static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_
          }
          for(guint p=0;p<ports;p++) {
             const rr_ag_view_port_t *port=&graph->typed_ports[p];
-            if(port->node!=n || !port->output ||
+            if(port->node!=n ||
                (port->signal_type!=RR_SIGNAL_NUMBER &&
                 port->signal_type!=RR_SIGNAL_BOOL)) continue;
             GtkTreeIter row;
             gtk_tree_store_append(browser->store,&row,&block);
-            gchar *name=g_strdup_printf("Output: %s (socket %u)",
+            gchar *name=g_strdup_printf("%s: %s (socket %u)",
+               port->output?"Output":"Input",
                *port->label?port->label:"Control",port->socket_id);
             gtk_tree_store_set(browser->store,&row,NAME,name,KIND,"catalog-control",
                BINDING,id,PROFILE,"",STATE,
                port->signal_type==RR_SIGNAL_BOOL?"Boolean":"Numeric",
-               DETAILS,"Live graph output port (not an editable property).",-1);
+               DETAILS,port->output?
+                  "Graph output signal, not a writable property.":
+                  "Graph input control pin; connect a control source in Local Routing.",-1);
             g_free(name);count++;
          }
          g_ptr_array_free(items,TRUE);
