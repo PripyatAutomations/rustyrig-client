@@ -1407,8 +1407,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       if (!u->mixer && strcmp(dest, r->source)) {
-         const unsigned new_rate = r->source[0] ?
-            audio_modem_capture_source_rate(r->source) : 0;
+         /* A waterfall is a passive tap at the producer's real PCM rate,
+          * not an inline processor requesting a hidden SRC. Each mono
+          * input preserves its source clock independently. */
+         const unsigned new_rate = u->info.kind == RR_UTILITY_AF_VIEW ? 0u :
+            r->source[0] ? audio_modem_capture_source_rate(r->source) : 0u;
          if (!util_input_src_stage(u, r->action == 'J', new_rate)) {
             Log(LOG_WARN, "audio.graph.rate",
                 "Cannot prepare converter for %s input %c from %s (%u Hz)",
