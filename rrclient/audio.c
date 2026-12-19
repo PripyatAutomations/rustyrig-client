@@ -1280,6 +1280,13 @@ static gboolean tx_mix_drain(gpointer unused) {
    }
    if (!keyed) {
       last_tx_diag_us = 0;
+      g_atomic_int_set(&tx_diag_mic_seen, 0);
+      g_atomic_int_set(&tx_diag_mic_pushed, 0);
+      g_atomic_int_set(&tx_diag_mixed, 0);
+      g_atomic_int_set(&tx_diag_drained, 0);
+      g_atomic_int_set(&tx_diag_encoder_pcm, 0);
+      g_atomic_int_set(&tx_diag_encoded, 0);
+      g_atomic_int_set(&tx_diag_network, 0);
       tx_mix_packet_t *stale;
       while ((stale = g_async_queue_try_pop(tx_pcm_queue))) {
          g_atomic_int_add(&tx_pcm_queued, -1);
@@ -3765,7 +3772,7 @@ static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
 
    if (tx_engine && rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames)) {
       g_atomic_int_inc(&tx_diag_mic_pushed);
-   } else if (tx_pcm_warned == 0 || now < tx_pcm_warned || now - tx_pcm_warned >= 5)) {
+   } else if (tx_pcm_warned == 0 || now < tx_pcm_warned || now - tx_pcm_warned >= 5) {
       tx_pcm_warned = now;
       Log(LOG_WARN, "audio", "Unable to feed microphone PCM to local.mix.tx.lq");
    }
