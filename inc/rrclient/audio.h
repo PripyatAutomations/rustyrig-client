@@ -132,6 +132,9 @@ bool audio_oscillator_source_present(const char *source);
 unsigned audio_modem_capture_source_rate(const char *source);
 size_t audio_modem_capture_sources(char out[][64], size_t capacity);
 extern bool audio_enabled;
+/* Actual non-setup encoded audio frames accepted for network TX, counted
+ * since client start (not PCM sample frames or confirmed remote delivery). */
+guint64 audio_tx_network_frames_sent(void);
 /* Playback requests must cross the GTK -> core event boundary. */
 #define RR_AUDIO_RECORDING_CONTROL_REQUEST "client.audio.recording.control"
 typedef struct {
