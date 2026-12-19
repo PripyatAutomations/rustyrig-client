@@ -524,6 +524,12 @@ static void resource_destroy(GtkWidget *widget, gpointer data) {
    (void)widget;
    resource_browser *view = data;
 
+   if (view->search_timer) {
+      g_source_remove(view->search_timer);
+      view->search_timer=0;
+   }
+   g_free(view->search_folded);
+   if(view->filter_cache) g_hash_table_destroy(view->filter_cache);
    if (view->timer) {
       g_source_remove(view->timer);
       view->timer = 0;
@@ -2566,6 +2572,7 @@ static void resource_create(void) {
    }
    browser = g_new0(resource_browser, 1);
    browser->enabled_kinds = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   browser->filter_cache=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    browser->type_checks = g_ptr_array_new();
    browser->zebra_positions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    browser->zebra_dirty = TRUE;
@@ -2687,6 +2694,16 @@ static void resource_create(void) {
       gtk_tree_sortable_set_sort_func(GTK_TREE_SORTABLE(browser->store), field, resource_tree_compare, GINT_TO_POINTER(field), NULL);
    }
 
+   /* Invalidate memo on any structural or data change in the source model.
+    * Source-row signals are emitted before the filter asks visibility again. */
+   g_signal_connect_swapped(browser->store,"row-inserted",
+      G_CALLBACK(resource_filter_invalidate),NULL);
+   g_signal_connect_swapped(browser->store,"row-deleted",
+      G_CALLBACK(resource_filter_invalidate),NULL);
+   g_signal_connect_swapped(browser->store,"row-changed",
+      G_CALLBACK(resource_filter_invalidate),NULL);
+   g_signal_connect_swapped(browser->store,"rows-reordered",
+      G_CALLBACK(resource_filter_invalidate),NULL);
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(browser->store), NAME, GTK_SORT_ASCENDING);
    browser->filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(GTK_TREE_MODEL(browser->store), NULL));
    gtk_tree_model_filter_set_visible_func(browser->filter, resource_type_visible, NULL, NULL);
