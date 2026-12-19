@@ -1640,7 +1640,7 @@ static void resource_inspector_restore_tree(GtkTreeModel *model, GtkTreeIter *pa
 typedef struct {
    GPtrArray *entries;
 } resource_property_collect_t;
-static gboolean resource_property_collect(const rr_property_descriptor_t *property, void *user) {
+static bool resource_property_collect(const rr_property_descriptor_t *property, void *user) {
    resource_property_collect_t *ctx = user;
    if (!property || !property->name) return TRUE;
    gchar *description = g_strdup_printf("type=%u · %s · %s%s%s%s%s%s%s%s%s",
@@ -1693,7 +1693,7 @@ static guint64 resource_local_page_revision(void) {
       hash = (hash ^ page.id) * G_GUINT64_CONSTANT(1099511628211);
       const char *fields[]={page.name,page.description};
       for(guint f=0;f<G_N_ELEMENTS(fields);f++)
-         for(const unsigned char *p=(const unsigned char *)(fields[f]?fields[f]:"");*p;p++)
+         for(const unsigned char *p=(const unsigned char *)fields[f];*p;p++)
             hash=(hash ^ *p) * G_GUINT64_CONSTANT(1099511628211);
       gchar *key=g_strdup_printf("audio.graph.page.%u.type",page.id);
       gchar *value=rrclient_database_setting_get(key);
@@ -1728,10 +1728,10 @@ static GHashTable *resource_local_page_project(GtkTreeIter *routing) {
       GtkTreeIter row,*blocks=g_new0(GtkTreeIter,1);
       gtk_tree_store_append(browser->store,&row,&pages);
       gchar *details=g_strdup_printf("Page ID: %u · type: %s%s%s",
-         page.id,kind,page.description&&*page.description?" · ":"",
-         page.description?page.description:"");
+         page.id,kind,*page.description?" · ":"",
+         page.description);
       gtk_tree_store_set(browser->store,&row,NAME,
-         page.name&&*page.name?page.name:"(unnamed page)",
+         *page.name?page.name:"(unnamed page)",
          KIND,"catalog-graph",STATE,kind,DETAILS,details,PROFILE,"",-1);
       gtk_tree_store_append(browser->store,blocks,&row);
       gtk_tree_store_set(browser->store,blocks,NAME,"Blocks",
