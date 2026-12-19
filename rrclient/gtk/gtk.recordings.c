@@ -850,6 +850,126 @@ static gboolean move_recording_pair(const char *source, const char *destination)
    return valid;
 }
 
+/* Files move as recording pairs; folders move as complete subtrees. Check
+ * every destination before touching disk so a name collision cannot leave
+ * half a bulk operation completed. A running recording is not overwritten. */
+static void recording_bulk_action(gboolean moving) {
+   if (ui.readonly) return;
+   GPtrArray *items=recording_selected_targets();
+   if (!items->len) {
+      show_error("Select one or more recordings or folders first.");
+      g_ptr_array_free(items,TRUE);
+      return;
+   }
+   char *folder=moving?recording_choose_bulk_folder(items->len):NULL;
+   if (moving && !folder) {
+      g_ptr_array_free(items,TRUE);
+      return;
+   }
+   gboolean valid=TRUE;
+   guint operations=0;
+   GHashTable *destinations=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   for (guint i=0;i<items->len && valid;i++) {
+      recording_target_t *item=g_ptr_array_index(items,i);
+      if (!in_root(item->path) ||
+          g_file_test(item->path,G_FILE_TEST_IS_SYMLINK) ||
+          !g_file_test(item->path,item->directory?G_FILE_TEST_IS_DIR:G_FILE_TEST_IS_REGULAR)) {
+         valid=FALSE;break;
+      }
+      if (!moving) continue;
+      if (recording_move_covered(items,i)) continue;
+      if (item->directory &&
+          (!strcmp(item->path,folder) || recording_target_child(folder,item->path))) {
+         valid=FALSE;break;
+      }
+      char *base=g_path_get_basename(item->path);
+      char *dest=g_build_filename(folder,base,NULL);
+      g_free(base);
+      if (g_strcmp0(dest,item->path) &&
+          (g_file_test(dest,G_FILE_TEST_EXISTS) ||
+           g_hash_table_contains(destinations,dest))) valid=FALSE;
+      if (g_strcmp0(dest,item->path)) {
+         operations++;
+         g_hash_table_add(destinations,g_strdup(dest));
+      }
+      /* Check the implicitly moved .ogg/.flac partner too. */
+      const char *ext=strrchr(item->path,'.');
+      if (!item->directory && ext &&
+          (!strcmp(ext,".ogg") || !strcmp(ext,".flac"))) {
+         char *stem=g_strndup(item->path,ext-item->path);
+         char *partner=g_strconcat(stem,!strcmp(ext,".ogg")?".flac":".ogg",NULL);
+         g_free(stem);
+         if (g_file_test(partner,G_FILE_TEST_IS_REGULAR)) {
+            char *other_base=g_path_get_basename(partner);
+            char *other_dest=g_build_filename(folder,other_base,NULL);
+            if (g_strcmp0(partner,other_dest) &&
+                (g_file_test(other_dest,G_FILE_TEST_EXISTS) ||
+                 g_hash_table_contains(destinations,other_dest))) valid=FALSE;
+            if (g_strcmp0(partner,other_dest))
+               g_hash_table_add(destinations,g_strdup(other_dest));
+            g_free(other_dest);g_free(other_base);
+         }
+         g_free(partner);
+      }
+      g_free(dest);
+   }
+   g_hash_table_unref(destinations);
+   if (!valid) {
+      show_error("Cannot proceed: missing source, overlapping folder, or destination filename conflict. No files were changed.");
+      g_free(folder);g_ptr_array_free(items,TRUE);
+      return;
+   }
+   if (moving && !operations) {
+      show_error("All selected recordings are already in that folder.");
+      g_free(folder);g_ptr_array_free(items,TRUE);
+      return;
+   }
+   if (!recording_confirm_bulk(moving?"Move":"Delete",items->len,folder)) {
+      g_free(folder);g_ptr_array_free(items,TRUE);
+      return;
+   }
+   guint failures=0;
+   if (moving) {
+      for (guint i=0;i<items->len;i++) {
+         if (recording_move_covered(items,i)) continue;
+         recording_target_t *item=g_ptr_array_index(items,i);
+         char *base=g_path_get_basename(item->path);
+         char *dest=g_build_filename(folder,base,NULL);
+         if (g_strcmp0(dest,item->path) &&
+             (item->directory?g_rename(item->path,dest)!=0:
+                              !move_recording_pair(item->path,dest)))
+            failures++;
+         g_free(dest);g_free(base);
+      }
+   } else {
+      /* Delete files first, then empty folders, deepest first. */
+      for (guint i=0;i<items->len;i++) {
+         recording_target_t *item=g_ptr_array_index(items,i);
+         if (!item->directory && g_unlink(item->path)!=0) failures++;
+      }
+      for (guint remaining=items->len;remaining;remaining--) {
+         gint best=-1;size_t longest=0;
+         for (guint i=0;i<items->len;i++) {
+            recording_target_t *item=g_ptr_array_index(items,i);
+            if (item->directory && item->path &&
+                strlen(item->path)>=longest) {
+               longest=strlen(item->path);best=(gint)i;
+            }
+         }
+         if (best<0) break;
+         recording_target_t *item=g_ptr_array_index(items,best);
+         if (g_rmdir(item->path)!=0) failures++;
+         g_clear_pointer(&item->path,g_free);
+      }
+   }
+   refresh();
+   if (failures) {
+      char *error=g_strdup_printf("%u selected item%s could not be %s. Other operations may have completed; please review the refreshed list.",
+                                  failures,failures==1?"":"s",moving?"moved":"deleted");
+      show_error(error);g_free(error);
+   }
+   g_free(folder);g_ptr_array_free(items,TRUE);
+}
 /* Drag files from this browser onto directory rows. No external URI imports. Pair-aware move maintains Ogg/FLAC siblings together. */
 static void drag_file_get(GtkWidget *widget, GdkDragContext *context, GtkSelectionData *selection, guint info, guint time, gpointer unused) {
    (void)widget;
@@ -930,9 +1050,12 @@ static void action(GtkButton *button, gpointer data) {
    GtkTreeModel *sel_model = NULL;
    char *sel_name = NULL;
 
-   if (gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(ui.tree)), &sel_model, &sel_iter)) {
-      gtk_tree_model_get(sel_model, &sel_iter, COL_NAME, &sel_name, -1);
-   }
+   GList *selected_rows=gtk_tree_selection_get_selected_rows(
+      gtk_tree_view_get_selection(GTK_TREE_VIEW(ui.tree)),&sel_model);
+   const guint selected_count=g_list_length(selected_rows);
+   if (selected_rows && gtk_tree_model_get_iter(sel_model,&sel_iter,selected_rows->data))
+      gtk_tree_model_get(sel_model,&sel_iter,COL_NAME,&sel_name,-1);
+   g_list_free_full(selected_rows,(GDestroyNotify)gtk_tree_path_free);
 
    if (!g_strcmp0(sel_name, "..") && strcmp(op, "play") && strcmp(op, "up") && strcmp(op, "refresh") && strcmp(op, "home") && strcmp(op, "testdata")) {
       g_free(path);
@@ -942,6 +1065,17 @@ static void action(GtkButton *button, gpointer data) {
    }
    g_free(sel_name);
 
+   if (!strcmp(op,"move") || !strcmp(op,"delete")) {
+      recording_bulk_action(!strcmp(op,"move"));
+      g_free(path);
+      return;
+   }
+   if (selected_count>1 && (!strcmp(op,"rename") || !strcmp(op,"play") ||
+                            !strcmp(op,"download"))) {
+      show_error("Choose one item for this action, or use Move Selected / Delete for a batch.");
+      g_free(path);
+      return;
+   }
    if (ui.readonly && (!strcmp(op, "rename") || !strcmp(op, "mkdir") || !strcmp(op, "delete"))) {
       g_free(path);
       return;
