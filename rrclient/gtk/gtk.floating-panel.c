@@ -19,7 +19,7 @@ struct rr_floating_panel {
    GtkWidget *resize_targets[8];
    GtkWidget *min_width_widget;
    GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize;
-   gboolean fit_content, content_sized, floating_only, never_scroll, all_views;
+   gboolean fit_content, content_sized, require_shrinkwrap, floating_only, never_scroll, all_views;
    gboolean resize_from_content; /* opt-in natural sizing with resize grips */
    gboolean content_fill_width; /* Graphs fill width even in shrinkwrap mode. */
    gboolean maximize_enabled, maximized;
@@ -4618,6 +4618,10 @@ void rr_floating_panel_show(RRFloatPanel *p) {
       }
    }
    panel_property_overrides(p);
+   /* Some utility panels require content-driven geometry even when an old
+    * saved preference or capability override requests manual dimensions. */
+   if (p->require_shrinkwrap && !p->content_sized)
+      rr_floating_panel_set_content_sized(p);
    if (p->minimized) {
       return;
    }
@@ -5055,6 +5059,15 @@ void rr_floating_panel_set_content_fill_width(RRFloatPanel *p, gboolean enabled)
       gtk_widget_set_halign(p->body, enabled ? GTK_ALIGN_FILL : GTK_ALIGN_START);
    }
    gtk_widget_queue_resize(p->frame);
+}
+
+void rr_floating_panel_require_shrinkwrap(RRFloatPanel *p) {
+   if (!p) return;
+   p->require_shrinkwrap = TRUE;
+   p->resize_from_content = FALSE;
+   rr_floating_panel_set_content_sized(p);
+   if (p->menu_shrinkwrap)
+      gtk_widget_set_sensitive(p->menu_shrinkwrap, FALSE);
 }
 
 void rr_floating_panel_set_auto_fit(RRFloatPanel *p) {
