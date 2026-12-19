@@ -17164,6 +17164,43 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
    }
    gtk_widget_destroy(dlg);
 }
+/* Navigate by the instance's stable ID, never its display name.
+ * This is deliberately read-only and shares page/selection/pan state with Find. */
+gboolean gtk_audio_graph_focus_block(const char *id) {
+   if(!id || !*id) return FALSE;
+   gtk_audio_graph_present();
+   if(GTK_IS_NOTEBOOK(audio_tabs))
+      gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs),0); /* immutable LOCAL */
+   if(!graph_snapshot) return FALSE;
+   const rr_ag_view_node_t *found=NULL;
+   for(guint i=0;i<MIN(graph_snapshot->node_count,RR_AUDIO_GRAPH_MAX_NODES);i++) {
+      if(!strcmp(graph_snapshot->nodes[i].id,id)) {
+         found=&graph_snapshot->nodes[i];
+         break;
+      }
+   }
+   if(!found) return FALSE;
+   const uint32_t page=routing_block_page(id);
+   if(page != rr_logic_canvas_get_page() && GTK_IS_COMBO_BOX_TEXT(routing_logic_pages_combo)) {
+      gchar page_text[24];
+      g_snprintf(page_text,sizeof(page_text),"%u",page);
+      if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(routing_logic_pages_combo),page_text))
+         return FALSE;
+   }
+   routing_graph_clear_selection();
+   routing_graph_select(id,TRUE);
+   const routing_position_t *pos=routing_position(id);
+   if(pos && GTK_IS_WIDGET(graph_canvas)) {
+      const double w=MAX(1,gtk_widget_get_allocated_width(graph_canvas));
+      const double h=MAX(1,gtk_widget_get_allocated_height(graph_canvas));
+      graph_pan_x=MIN(0.,w*.5-(pos->x+RR_GTK_GRAPH_NODE_W*.5)*graph_scale);
+      graph_pan_y=MIN(0.,h*.5-(pos->y+routing_pcm_height(found)*.5)*graph_scale);
+      routing_page_view_save(rr_logic_canvas_get_page());
+   }
+   graph_canvas_update_size();
+   if(GTK_IS_WIDGET(graph_canvas)) gtk_widget_queue_draw(graph_canvas);
+   return TRUE;
+}
 static void routing_toolbar_add_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    routing_create_at_cursor = FALSE;
