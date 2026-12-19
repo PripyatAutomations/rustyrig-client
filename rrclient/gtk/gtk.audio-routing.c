@@ -5499,12 +5499,14 @@ static gint routing_mono_stereo_drop(double local_y) {
 #define RR_SELECTOR_VISIBLE 3u
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot, guint *count) {
    if (rr_audio_utility_radio_view(kind)) {
-      static const rr_gtk_graph_port_t input = {
-         .name = "AUDIO IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
-         .x = 0, .y = RR_GTK_GRAPH_PIN_MONO_Y
+      static const rr_gtk_graph_port_t input[] = {
+         {.name = "L", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
+          .x = 0, .y = RR_GTK_GRAPH_PIN_L_Y},
+         {.name = "R", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
+          .x = 0, .y = RR_GTK_GRAPH_PIN_R_Y}
       };
-      if (count) *count = kind == RR_UTILITY_AF_VIEW ? 1 : 0;
-      return &input;
+      if (count) *count = kind == RR_UTILITY_AF_VIEW ? G_N_ELEMENTS(input) : 0;
+      return input;
    }
    if (kind == 'F' && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
       static rr_gtk_graph_port_t live[RR_AUDIO_UTILITY_MAX][8];
