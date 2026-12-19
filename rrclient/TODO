@@ -34,6 +34,9 @@
 * Receiver occupants and status telemetry; investigate extensions.
 
 [Resource Explorer / Catalog Inspector]
+* This Client now enumerates actual configured VRig slots and VRig-owned Pulse/PipeWire
+  virtual sound devices, with endpoint paths, export/ready state and channels.
+  TODO: verify in host compile test, and assess standalone non-VRig virtual sound cards.
 * Master pending checklist: https://github.com/PripyatAutomations/rrpk/blob/main/doc/resource-explorer-roadmap.md
 * First slices committed: upper-left Find (Ctrl+F), expanded stable-ID search,
   per-block upstream/downstream wiring, read-only Unresolved Resources checks.
