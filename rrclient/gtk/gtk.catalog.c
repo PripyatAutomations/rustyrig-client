@@ -30,6 +30,8 @@
 #include "gtk.serial.h"
 #include "gtk.server-routing.h"
 #include "gtk.audio-routing.h"
+#include <rrclient/logic.model.h>
+#include <librustyrig/block.registry.h>
 #include <rrclient/database.h>
 #include <librustyrig/compound.graph.h>
 #include "gtk.admin.command.h"
@@ -1518,6 +1520,67 @@ static void resource_local_graph_properties(GtkTreeIter *block, const char *id) 
    g_ptr_array_free(fields, TRUE);
 }
 
+/* Explicit local page metadata; never infer ownership from a display label. */
+static guint64 resource_local_page_revision(void) {
+   guint64 hash = G_GUINT64_CONSTANT(14695981039346656037);
+   for(size_t i=0;i<rr_logic_page_count();i++) {
+      rr_page_info_t page={0};
+      if(!rr_logic_page_at(i,&page)) continue;
+      hash = (hash ^ page.id) * G_GUINT64_CONSTANT(1099511628211);
+      const char *fields[]={page.name,page.description};
+      for(guint f=0;f<G_N_ELEMENTS(fields);f++)
+         for(const unsigned char *p=(const unsigned char *)(fields[f]?fields[f]:"");*p;p++)
+            hash=(hash ^ *p) * G_GUINT64_CONSTANT(1099511628211);
+      gchar *key=g_strdup_printf("audio.graph.page.%u.type",page.id);
+      gchar *value=rrclient_database_setting_get(key);
+      if(value) for(const unsigned char *p=(const unsigned char *)value;*p;p++)
+         hash=(hash ^ *p) * G_GUINT64_CONSTANT(1099511628211);
+      g_free(key);g_free(value);
+   }
+   return hash;
+}
+static const char *resource_page_kind(const char *value) {
+   switch(value?g_ascii_strtoull(value,NULL,10):0) {
+      case 1:return "GStreamer";
+      case 2:return "GNU Radio";
+      case 3:return "LV2";
+      default:return "Routing";
+   }
+}
+static GHashTable *resource_local_page_project(GtkTreeIter *routing) {
+   GHashTable *owners=g_hash_table_new_full(g_direct_hash,g_direct_equal,NULL,g_free);
+   GtkTreeIter pages;
+   gtk_tree_store_append(browser->store,&pages,routing);
+   gtk_tree_store_set(browser->store,&pages,NAME,"Pages",KIND,"catalog-graph",
+      PROFILE,"",STATE,"Local graph pages",-1);
+   guint count=0;
+   for(size_t i=0;i<rr_logic_page_count();i++) {
+      rr_page_info_t page={0};
+      if(!rr_logic_page_at(i,&page)) continue;
+      count++;
+      gchar *key=g_strdup_printf("audio.graph.page.%u.type",page.id);
+      gchar *value=rrclient_database_setting_get(key);
+      const char *kind=resource_page_kind(value);
+      GtkTreeIter row,*blocks=g_new0(GtkTreeIter,1);
+      gtk_tree_store_append(browser->store,&row,&pages);
+      gchar *details=g_strdup_printf("Page ID: %u · type: %s%s%s",
+         page.id,kind,page.description&&*page.description?" · ":"",
+         page.description?page.description:"");
+      gtk_tree_store_set(browser->store,&row,NAME,
+         page.name&&*page.name?page.name:"(unnamed page)",
+         KIND,"catalog-graph",STATE,kind,DETAILS,details,PROFILE,"",-1);
+      gtk_tree_store_append(browser->store,blocks,&row);
+      gtk_tree_store_set(browser->store,blocks,NAME,"Blocks",
+         KIND,"catalog",PROFILE,"",-1);
+      g_hash_table_replace(owners,GUINT_TO_POINTER(page.id),blocks);
+      g_free(details);g_free(value);g_free(key);
+   }
+   gchar *summary=g_strdup_printf("%u pages",count);
+   gtk_tree_store_set(browser->store,&pages,STATE,summary,-1);
+   g_free(summary);
+   return owners;
+}
+
 /* Live local graph inspector. GTK owner thread, borrowed routing snapshot. */
 static void resource_local_graph_project(void) {
    if (!browser) return;
@@ -1560,10 +1623,12 @@ static void resource_local_graph_project(void) {
    gtk_tree_store_append(browser->store, &root, &browser->local_root);
    gtk_tree_store_set(browser->store, &root, NAME, "Routing", KIND, "catalog-graph",
                       PROFILE, "", STATE, "Local graph", -1);
+   GHashTable *page_owners=resource_local_page_project(&root);
    const rr_audio_graph_snapshot_t *g = gtk_audio_routing_snapshot_view();
    if (!g) {
       gtk_tree_store_set(browser->store, &root, STATE, "No snapshot",
          DETAILS, "Open Local Routing, then refresh Explorer.", -1);
+      g_hash_table_destroy(page_owners);
       g_hash_table_destroy(expanded);
       g_free(selected_key);
       return;
@@ -1576,19 +1641,30 @@ static void resource_local_graph_project(void) {
                                    nodes, links, ports, wires);
    gtk_tree_store_set(browser->store, &root, STATE, detail, -1);
    g_free(detail);
-   GtkTreeIter stats, blocks, connections;
+   GtkTreeIter stats, unassigned, connections;
+   gboolean have_unassigned=FALSE;
    gtk_tree_store_append(browser->store, &stats, &root);
    detail = g_strdup_printf("Snapshot capacity: %zu bytes; nodes=%u, PCM links=%u, typed ports=%u, typed wires=%u. Excludes runtime buffers and GTK rows.",
                             sizeof(*g), nodes, links, ports, wires);
    gtk_tree_store_set(browser->store, &stats, NAME, "Size and counts", KIND, "catalog-stat",
                       DETAILS, detail, PROFILE, "", -1);
    g_free(detail);
-   gtk_tree_store_append(browser->store, &blocks, &root);
-   gtk_tree_store_set(browser->store, &blocks, NAME, "Blocks", KIND, "catalog", PROFILE, "", -1);
    for (guint n = 0; n < nodes; n++) {
       const rr_ag_view_node_t *node = &g->nodes[n];
+      guint page_id=rr_logic_page_of(node->id);
+      GtkTreeIter *parent=g_hash_table_lookup(page_owners,GUINT_TO_POINTER(page_id));
+      if(!parent) {
+         if(!have_unassigned) {
+            gtk_tree_store_append(browser->store,&unassigned,&root);
+            gtk_tree_store_set(browser->store,&unassigned,
+               NAME,"Unassigned / runtime blocks",KIND,"catalog-graph",
+               STATE,"No page association",PROFILE,"",-1);
+            have_unassigned=TRUE;
+         }
+         parent=&unassigned;
+      }
       GtkTreeIter block;
-      gtk_tree_store_append(browser->store, &block, &blocks);
+      gtk_tree_store_append(browser->store, &block, parent);
       gchar *pcm = node->pcm_telemetry_valid ?
          g_strdup_printf("queue=%u ms · dropped=%" G_GUINT64_FORMAT
                          " · starvation=%" G_GUINT64_FORMAT,
@@ -1688,6 +1764,7 @@ static void resource_local_graph_project(void) {
    g_free(root_key);
    if (root_visible) gtk_tree_path_free(root_visible);
    gtk_tree_path_free(root_raw);
+   g_hash_table_destroy(page_owners);
    g_hash_table_destroy(expanded);
    g_free(selected_key);
 }
@@ -1874,7 +1951,7 @@ static gboolean resource_tick(gpointer data) {
 
       /* No periodic remote catalog refresh: use last-good cached inventory. */
    }
-   guint64 revision = gtk_audio_routing_snapshot_revision();
+   guint64 revision = gtk_audio_routing_snapshot_revision() ^ resource_local_page_revision();
    if (browser->local_graph_revision != revision) {
       resource_local_graph_project();
       browser->local_graph_revision = revision;
@@ -2121,7 +2198,7 @@ static void resource_create(void) {
    gtk_tree_store_set(browser->store, &browser->network_root, NAME, "Network Services", KIND, "group", STATE, "Local network services", -1);
    resource_catalog_local_project();
    resource_local_graph_project();
-   browser->local_graph_revision = gtk_audio_routing_snapshot_revision();
+   browser->local_graph_revision = gtk_audio_routing_snapshot_revision() ^ resource_local_page_revision();
    GtkTreePath *local_path = gtk_tree_model_get_path(GTK_TREE_MODEL(browser->store), &browser->local_root);
    GtkTreePath *local_visible = resource_view_path(local_path);
 
