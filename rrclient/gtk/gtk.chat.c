@@ -2289,6 +2289,7 @@ static void extra_vfo_add_menu(GtkMenuItem *item, gpointer unused) {
 #define EXTRA_RF_LIMIT RR_AUDIO_UTILITY_MAX
 typedef struct { RRFloatPanel *panel; GtkWidget *view; unsigned slot; } ExtraRf;
 static ExtraRf *extra_rf[EXTRA_RF_LIMIT];
+static void radio_waterfall_title(RRFloatPanel *panel, unsigned slot, const char *kind);
 static void extra_rf_id(unsigned slot, char id[64]) { g_snprintf(id, 64, "rf-spectrum-instance-%u", slot + 1); }
 static void extra_rf_destroy(ExtraRf *p, bool forget) {
    if (!p) return;
@@ -2317,6 +2318,7 @@ static bool extra_rf_create(unsigned slot) {
    p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "RF Spectrum");
    if (!p->panel) { g_free(p); return false; }
    extra_rf[slot] = p;
+   radio_waterfall_title(p->panel, slot, "RF");
    rr_floating_panel_set_default_dimensions(p->panel, 520, 250);
    rr_floating_panel_set_resizable(p->panel, TRUE);
    rr_floating_panel_set_closable(p->panel, TRUE);
@@ -2338,6 +2340,28 @@ void gtk_af_instance_add(void) {
 typedef struct { RRFloatPanel *panel; GtkWidget *view; unsigned slot; } ExtraAf;
 static ExtraAf *extra_af[RR_AUDIO_UTILITY_MAX];
 static void extra_af_id(unsigned slot, char id[64]) { g_snprintf(id, 64, "af-spectrum-instance-%u", slot + 1); }
+/* User-defined tape label belongs to the graph block, not the display.
+ * Renaming never changes the processor ID or its wiring. */
+static void radio_waterfall_title(RRFloatPanel *panel, unsigned slot, const char *kind) {
+   if (!panel) return;
+   char key[96];
+   g_snprintf(key, sizeof(key), "audio.graph.block-label.proc.utility.%u", slot + 1);
+   char *name = rrclient_database_setting_get(key);
+   gchar *title = name && *name ? g_strdup_printf("%s: %s", kind, name)
+                                : g_strdup_printf("%s Waterfall", kind);
+   rr_floating_panel_set_title(panel, title);
+   g_free(title);
+   g_free(name);
+}
+void gtk_radio_widget_set_label(unsigned slot, char kind) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX) return;
+   unsigned i = slot - 1;
+   if (kind == RR_UTILITY_AF_VIEW && extra_af[i])
+      radio_waterfall_title(extra_af[i]->panel, i, "AF");
+   if (kind == RR_UTILITY_RF_VIEW && extra_rf[i])
+      radio_waterfall_title(extra_rf[i]->panel, i, "RF");
+}
+
 static void extra_af_closed(gpointer user) {
    ExtraAf *p = user;
    if (p) rr_floating_panel_hide(p->panel);
@@ -2364,6 +2388,7 @@ static bool extra_af_create(unsigned slot) {
    p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "AF Waterfall");
    if (!p->panel) { g_free(p); return false; }
    extra_af[slot] = p;
+   radio_waterfall_title(p->panel, slot, "AF");
    rr_floating_panel_set_default_dimensions(p->panel, 520, 250);
    rr_floating_panel_set_resizable(p->panel, TRUE);
    rr_floating_panel_set_closable(p->panel, TRUE);
