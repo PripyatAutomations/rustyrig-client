@@ -42,6 +42,9 @@ gboolean rr_floating_panel_root_overlay(RRFloatPanel *panel, GtkOverlay *overlay
 void rr_floating_panel_set_resizable(RRFloatPanel *panel, gboolean resizable);
 /* Follow the controls' natural size; zoom only, never manual border resizing. */
 void rr_floating_panel_set_content_sized(RRFloatPanel *panel);
+/* Caller-owned natural sizing: ignore saved fixed geometry and disable the
+ * Shrinkwrap-off setting for this panel only. */
+void rr_floating_panel_require_shrinkwrap(RRFloatPanel *panel);
 /* Fit visible contents until the user drags a border. Reselect
  * Shrinkwrap to restore automatic sizing. */
 void rr_floating_panel_set_auto_fit(RRFloatPanel *panel);
