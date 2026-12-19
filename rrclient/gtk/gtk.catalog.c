@@ -29,6 +29,7 @@
 #include "gtk.control-panel.h"
 #include "gtk.serial.h"
 #include "gtk.server-routing.h"
+#include "gtk.scripts.h"
 #include "gtk.audio-routing.h"
 #include <rrclient/logic.model.h>
 #include <librustyrig/block.registry.h>
@@ -888,6 +889,12 @@ static void resource_remote_jump_free(gpointer data) {
    g_free(jump->id);
    g_free(jump);
 }
+static void resource_inspect_in_script_console(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   resource_remote_jump_t *target=g_object_get_data(G_OBJECT(item),"resource-script-target");
+   if(target && target->id && *target->id)
+      gtk_scripts_debug_open_context(target->profile,target->id);
+}
 static void resource_find_in_remote_routing(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    resource_remote_jump_t *jump=g_object_get_data(G_OBJECT(item),"resource-remote-jump");
@@ -1091,6 +1098,22 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
             g_signal_connect(jump,"activate",G_CALLBACK(resource_find_in_remote_routing),NULL);
          }
          gtk_menu_shell_append(GTK_MENU_SHELL(menu),jump);
+      }
+      if(!g_strcmp0(kind,"catalog-block") ||
+         !g_strcmp0(kind,"catalog-pin") ||
+         !g_strcmp0(kind,"catalog-plugin")) {
+         const char *id=stable_id&&*stable_id?stable_id:alias;
+         if(id && *id) {
+            GtkWidget *script=gtk_menu_item_new_with_label("Inspect in Script Console");
+            resource_remote_jump_t *target=g_new0(resource_remote_jump_t,1);
+            target->id=g_strdup(id);
+            target->profile=g_strdup(profile&&*profile?profile:"This Client");
+            g_object_set_data_full(G_OBJECT(script),"resource-script-target",
+               target,resource_remote_jump_free);
+            g_signal_connect(script,"activate",
+               G_CALLBACK(resource_inspect_in_script_console),NULL);
+            gtk_menu_shell_append(GTK_MENU_SHELL(menu),script);
+         }
       }
       g_free(stable_id);
       gchar *path_text = NULL;
