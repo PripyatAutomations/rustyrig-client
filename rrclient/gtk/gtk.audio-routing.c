@@ -6985,6 +6985,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
     * Display the checked physical devices as numbered local DSP blocks,
     * regardless of whether their sound card is currently available. */
    char local_dsp_titles[RR_AUDIO_GRAPH_MAX_NODES][64] = {{0}};
+   /* A local receiver's wire identity differs from its remote provenance. */
+   char remote_rx_titles[RR_AUDIO_GRAPH_MAX_NODES][128] = {{0}};
 
    for (guint i = 0; i < g->node_count; i++) {
       const rr_ag_view_node_t *n = &g->nodes[i];
@@ -7023,6 +7025,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_free(summary);
       }
 
+      /* Show the remote TX boundary for rig rooms, but leave ephemeral
+       * client-rx-N IDs untouched for routing, history and reconnection. */
+      if (g_str_has_prefix(n->id, "client-rx-") &&
+          n->stream_room[0] == '#' && n->rig[0]) {
+         const char *rig = strstr(n->rig, ".rig");
+         if (rig && rig[4] && g_ascii_isdigit(rig[4]))
+            g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
+                       "%s.transport.tx", n->rig);
+      }
       if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0]) {
          routing_lv2_short_name(n->rig, lv2_subtitles[i], sizeof(lv2_subtitles[i]));
       }
@@ -7041,13 +7052,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                .label_tape = block_user_labels[i][0] ? block_user_labels[i] : NULL,
                                /* Stable per-receiver graph ID stays authoritative
                                 * even as the focused RIG selector changes. */
-                               .title = local_dsp_titles[i][0] ? local_dsp_titles[i]
+                               .title = remote_rx_titles[i][0] ? remote_rx_titles[i]
+                                        : local_dsp_titles[i][0] ? local_dsp_titles[i]
                                         : g_str_has_prefix(n->id, "rig.") &&
                                           g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->rig
                                         : g_str_has_prefix(n->id, "proc.utility.") && n->rig[0] ? n->rig : n->id,
                                .hidden = !routing_pcm_node_visible(n),
                                .ports_only = routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"),
-                               .subtitle = g_str_has_prefix(n->id, "rig.") &&
+                               .subtitle = remote_rx_titles[i][0] ? n->id
+                                           : g_str_has_prefix(n->id, "rig.") &&
                                            g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->id
                                            : g_str_has_prefix(n->id, "proc.utility.")    ? n->id
                                            : lv2_subtitles[i][0]                       ? lv2_subtitles[i]
