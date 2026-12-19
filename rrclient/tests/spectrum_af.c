@@ -87,6 +87,18 @@ int main(void) {
    assert(await_spectrum("tone-1000", bins));
    assert(rr_af_spectrum_read_rate("tone-1000", bins, &rate) && rate == 48000);
    assert(strongest(bins) == 1024);
+   /* Interleaved stereo must never be silently averaged into an AF sink.
+    * L and R are independent source pins; choose one upstream. */
+   int16_t stereo[RR_AF_FFT_N * 2];
+   for (unsigned i = 0; i < RR_AF_FFT_N; i++) {
+      stereo[i * 2] = wide[i];
+      stereo[i * 2 + 1] = -wide[i];
+   }
+   rr_af_spectrum_push_rate("stereo-not-a-mono-pin", stereo, RR_AF_FFT_N, 48000, 2);
+   assert(!rr_af_spectrum_read("stereo-not-a-mono-pin", bins));
+   rr_af_spectrum_push_rate("explicit-left", wide, RR_AF_FFT_N, 48000, 1);
+   assert(await_spectrum("explicit-left", bins));
+   assert(strongest(bins) == 1024);
    rr_af_spectrum_forget("tone-1000");
    assert(!rr_af_spectrum_read("tone-1000", bins));
    rr_af_spectrum_listen(false);
