@@ -3303,6 +3303,16 @@ static void gtk_chat_tab_close(GtkWidget *page, gboolean force) {
       return;
    }
 
+   /* This synthetic room has no owning server to PART. Its close must
+    * shut down every local rrbridge receiver, even when offline. */
+   if (!g_ascii_strcasecmp(tab->room, "&local-sdr")) {
+      rrclient_local_bridge_disconnect();
+      rrclient_media_room_parted(tab->room);
+      rrclient_room_part(tab->room);
+      gtk_chat_room_remove(tab->room);
+      return;
+   }
+
    /* A disconnected server may no longer be selectable. Force-close must still remove the exact page, even if the room name is shared elsewhere. */
    if (!rrclient_connection_select(tab->server)) {
       if (!force) {
