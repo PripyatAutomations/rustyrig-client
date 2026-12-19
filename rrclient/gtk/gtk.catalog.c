@@ -875,6 +875,14 @@ static void resource_copy_action(GtkWidget *menu, const char *label, const char 
 
 /* Context navigation deliberately uses a stable block ID, not labels or
  * the current filter path (which may change before the menu is activated). */
+static void resource_find_compact_in_routing(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *uuid=g_object_get_data(G_OBJECT(item),"resource-widget-uuid");
+   if(uuid && *uuid && !gtk_audio_graph_focus_compact(uuid) &&
+      browser && GTK_IS_LABEL(browser->status))
+      gtk_label_set_text(GTK_LABEL(browser->status),
+         "This widget is not loaded in the current Local Routing editor.");
+}
 static void resource_edit_in_local_routing(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *id=g_object_get_data(G_OBJECT(item),"resource-block-id");
@@ -1076,6 +1084,13 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       gchar *stable_id=NULL;
       gtk_tree_model_get(model,&iter,BINDING,&stable_id,-1);
       resource_copy_action(menu, "Copy ID / name", stable_id&&*stable_id?stable_id:alias);
+      if(!g_strcmp0(kind,"catalog-widget") && stable_id && *stable_id) {
+         GtkWidget *jump=gtk_menu_item_new_with_label("Find Widget in Routing");
+         g_object_set_data_full(G_OBJECT(jump),"resource-widget-uuid",
+            g_strdup(stable_id),g_free);
+         g_signal_connect(jump,"activate",G_CALLBACK(resource_find_compact_in_routing),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),jump);
+      }
       if(!g_strcmp0(kind,"catalog-control") && stable_id && *stable_id) {
          /* Existing Local Routing Properties is the sole writer, retaining
           * descriptor validation, ownership and persistence. */
@@ -1303,7 +1318,13 @@ static void resource_row_activated(GtkTreeView *view, GtkTreePath *path, GtkTree
    char *kind = NULL, *control = NULL, *profile = NULL, *state = NULL;
    gtk_tree_model_get(model, &iter, KIND, &kind, ACTION, &control, PROFILE, &profile, SERVER_STATE, &state, -1);
 
-   if (!g_strcmp0(kind, "catalog-control")) {
+   if (!g_strcmp0(kind, "catalog-widget")) {
+      gchar *widget_uuid=NULL;
+      gtk_tree_model_get(model,&iter,BINDING,&widget_uuid,-1);
+      if(widget_uuid && *widget_uuid)
+         (void)gtk_audio_graph_focus_compact(widget_uuid);
+      g_free(widget_uuid);
+   } else if (!g_strcmp0(kind, "catalog-control")) {
       gchar *block_id=NULL;
       gtk_tree_model_get(model,&iter,BINDING,&block_id,-1);
       if(block_id && *block_id) {
