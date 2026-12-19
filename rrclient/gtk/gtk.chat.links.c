@@ -159,8 +159,35 @@ static gboolean chat_link_context(GtkWidget *view, GdkEventButton *event) {
    return TRUE;
 }
 
+/* A hidden chat must never process pointer actions while another notebook
+ * page (such as SDR Directory) is active. Check nested notebooks as well. */
+static gboolean chat_link_page_active(GtkWidget *view) {
+   GtkWidget *child = view;
+   GtkWidget *parent;
+   while ((parent = gtk_widget_get_parent(child))) {
+      if (GTK_IS_NOTEBOOK(parent) &&
+          gtk_notebook_get_nth_page(GTK_NOTEBOOK(parent),
+                                   gtk_notebook_get_current_page(GTK_NOTEBOOK(parent))) != child)
+         return FALSE;
+      child = parent;
+   }
+   return gtk_widget_get_mapped(view);
+}
+
 static gboolean chat_link_event(GtkWidget *view, GdkEvent *event, gpointer data) {
    (void)data;
+
+   if (!chat_link_page_active(view)) {
+      g_object_set_data_full(G_OBJECT(view), "rr-link-pressed", NULL, NULL);
+      return FALSE;
+   }
+
+   /* Only a full press/release on the same link may navigate. A release
+    * inherited from a tab switch or another widget is not a click. */
+   if (event->type == GDK_BUTTON_PRESS && event->button.button == 1) {
+      char *pressed = chat_link_at(view, event->button.x, event->button.y);
+      g_object_set_data_full(G_OBJECT(view), "rr-link-pressed", pressed, g_free);
+   }
 
    if (event->type == GDK_MOTION_NOTIFY) {
       char *link = chat_link_at(view, event->motion.x, event->motion.y);
@@ -203,8 +230,11 @@ static gboolean chat_link_event(GtkWidget *view, GdkEvent *event, gpointer data)
       return FALSE;
    }
    char *link = chat_link_at(view, event->button.x, event->button.y);
-
-   if (!link) {
+   const char *pressed = g_object_get_data(G_OBJECT(view), "rr-link-pressed");
+   gboolean same_link = link && pressed && g_strcmp0(link, pressed) == 0;
+   g_object_set_data_full(G_OBJECT(view), "rr-link-pressed", NULL, NULL);
+   if (!same_link) {
+      g_free(link);
       return FALSE;
    }
 
