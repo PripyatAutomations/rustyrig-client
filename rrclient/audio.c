@@ -7482,9 +7482,8 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          snprintf(route->room, sizeof(route->room), "%s", room);
          route->output = output;
 
-         if (rx_engine) {
-            rr_audio_engine_route(rx_engine, route->identity, output);
-         }
+         rr_audio_engine_t *owner = audio_stream_engine(route->identity);
+         if (owner) rr_audio_engine_route(owner, route->identity, output);
          audio_lv2_route_source(route->identity, output);
          changed = true;
       }
