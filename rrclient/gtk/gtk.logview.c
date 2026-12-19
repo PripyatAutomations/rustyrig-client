@@ -689,6 +689,27 @@ static const LogPreset log_presets[] = {
    {"Audio / underruns", "*:warn,audio.*:debug,profiling.audio:debug,core.scheduler:debug,fwdsp.*:debug,profile.media.rtp:debug"},
    {"Patchbay / DSP", "*:warn,audio.*:debug,profiling.audio:debug,routing.*:debug,gtk.routing:debug,core.scheduler:debug"},
    {"Modems / decoders", "*:warn,modem.*:debug,decoder.*:debug,audio.*:info"},
+   /* Setup recipes: only the subsystem groups needed to investigate the
+    * chosen task get DEBUG, while unrelated GTK, scheduler and directory
+    * activity remains WARN+. These also apply to a selected server. */
+   {"New rig troubleshooting",
+    "*:warn,rig.*:debug,backend.*:debug,cat.*:debug,flrig.*:debug,hamlib.*:debug,"
+    "serial.*:info,ptt.*:debug,media.*:debug,ws.media:debug,audio.*:info,"
+    "pcm.*:debug,fwdsp.*:info,routing.*:debug,gtk.routing:info,"
+    "gtk.server-routing:debug,gtk.srvrouting:debug,rrproto.admin:debug,"
+    "rrproto.wire:debug,rrproto.srv:warn"},
+   {"New Station T/S",
+    "*:warn,auth.*:info,rrproto.auth:debug,rrproto.wire:debug,rrproto.admin:debug,"
+    "connman.*:debug,connman:debug,mesh.identity:info,media.*:debug,ws.media:debug,"
+    "audio.device:debug,audio.capture:debug,audio.playback:debug,audio.tx:debug,"
+    "routing.*:debug,gtk.server-routing:debug,gtk.srvrouting:debug,"
+    "fwdsp.*:info,backend.*:info,ptt.*:info"},
+   {"New Cluster T/S",
+    "*:warn,mesh.*:debug,relay.*:debug,rrproto.*:debug,auth.*:info,"
+    "connman.*:debug,connman:debug,ws.cap:debug,ws.media:debug,"
+    "media.rtp:debug,media.direct:debug,media.*:info,"
+    "routing.*:info,gtk.server-routing:debug,gtk.srvrouting:debug,"
+    "core.scheduler:warn"},
    {"Network / cluster", "*:warn,connman.*:debug,media.*:debug,mesh.*:debug,ws.*:debug"},
    {"GTK UI / windows", "*:warn,gtk.*:debug,profiling.gtk:debug,core.scheduler:debug"},
    {"Everything (very verbose)", "*:debug"}};
