@@ -1260,7 +1260,20 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
    }
    gtk_widget_show_all(menu);
    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
-   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   /* A context event can outlive its originating GdkWindow when the
+    * resource tree is refreshed or a tab is switched while opening the
+    * menu. gtk_menu_popup_at_pointer() requires a valid event window. */
+   if (event->window && GDK_IS_WINDOW(event->window) &&
+       !gdk_window_is_destroyed(event->window)) {
+      gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   } else if (gtk_widget_get_realized(tree) && gtk_widget_get_window(tree)) {
+      gtk_menu_popup_at_widget(GTK_MENU(menu), tree,
+                               GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+                               NULL);
+   } else {
+      gtk_widget_destroy(menu);
+      return FALSE;
+   }
 
    return TRUE;
 }
