@@ -1092,17 +1092,25 @@ static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *
    (void)user;
    if (!event || !event->payload || event->length != sizeof(bool)) return;
    const bool enabled = *(const bool *)event->payload;
-   if (enabled) audio_tx_transport_select(1);
-   else if (g_atomic_int_get(&tx_transport_mode) == 1)
-      audio_tx_transport_select(0);
+   const rr_tx_transport_channel_request_t req = {
+      .channel = 0, .connected = enabled, .hq = FALSE
+   };
+   audio_tx_transport_channel_bind_core(&(rr_event_message_t){
+      .name = RRCLIENT_AUDIO_TX_TRANSPORT_CHANNEL_BIND,
+      .payload = &req, .length = sizeof(req)
+   }, NULL);
 }
 static void audio_tx_hq_transport_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
    if (!event || !event->payload || event->length != sizeof(bool)) return;
    const bool enabled = *(const bool *)event->payload;
-   if (enabled) audio_tx_transport_select(2);
-   else if (g_atomic_int_get(&tx_transport_mode) == 2)
-      audio_tx_transport_select(0);
+   const rr_tx_transport_channel_request_t req = {
+      .channel = 0, .connected = enabled, .hq = TRUE
+   };
+   audio_tx_transport_channel_bind_core(&(rr_event_message_t){
+      .name = RRCLIENT_AUDIO_TX_TRANSPORT_CHANNEL_BIND,
+      .payload = &req, .length = sizeof(req)
+   }, NULL);
 }
 static void audio_tx_transport_bind_restore(void) {
    char *mode = rrclient_database_setting_get(TX_TRANSPORT_MODE_SETTING);
