@@ -28,6 +28,7 @@
 #include "gtk.floating-panel.h"
 #include "gtk.directory-sources.h"
 #include "gtk.chat.h"
+#include "gtk.tabs.h"
 #include "gtk.catalog.h"
 #include "gtk.admin.command.h"
 #include <librustyaxe/event-bus.h>
@@ -4545,6 +4546,15 @@ static gboolean directory_finish_show(gpointer unused) {
    return G_SOURCE_REMOVE;
 }
 
+/* Closing the directory hides only its notebook view. Keep the widget,
+ * directory cache and subscriptions alive for a cheap, safe reopen. */
+static void directory_tab_close(GtkWidget *page, gboolean force) {
+   (void)force;
+   if (page != directory_page || !GTK_IS_NOTEBOOK(main_notebook)) return;
+   gint index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), page);
+   if (index >= 0) gtk_notebook_remove_page(GTK_NOTEBOOK(main_notebook), index);
+}
+
 static void show_directory(const char *event, const char *data, rrconn_t *connection, void *unused) {
    (void)event;
    (void)data;
@@ -4557,6 +4567,12 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
 
    if (directory_page) {
       int index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page);
+      if (index < 0) {
+         GtkWidget *label = gtk_label_new("SDR Directory");
+         gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, label);
+         index = gtk_notebook_page_num(GTK_NOTEBOOK(main_notebook), directory_page);
+         gtk_widget_show(directory_page);
+      }
       if (index >= 0 && gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)) != index)
          gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), index);
       /* Repeated toolbar/Alt-Z clicks only select the directory. Never
@@ -4570,7 +4586,11 @@ static void show_directory(const char *event, const char *data, rrconn_t *connec
     * Every toolbar/shortcut activation simply selects this same page. */
    g_object_set_data(G_OBJECT(directory_page), "rr-main-zoom", GINT_TO_POINTER(1));
    GtkWidget *directory_label = gtk_label_new("SDR Directory");
+   gtk_tabs_page_set_close_func(directory_page, directory_tab_close);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), directory_page, directory_label);
+   /* Retain one reference across notebook removal so Close does not destroy
+    * the populated directory or leave its async callbacks with stale widgets. */
+   g_object_ref(directory_page);
    /* Historically the first open selected an empty notebook page and
     * populated its tree in an idle callback. User interaction during that
     * partially initialized page could cause a return to the old Chat tab
@@ -4891,6 +4911,7 @@ void gtk_receiver_directory_shutdown(void) {
 
    if (directory_page) {
       gtk_widget_destroy(directory_page);
+      g_object_unref(directory_page);
    }
    directory_page = NULL;
    g_clear_object(&directory_filter);
