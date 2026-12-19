@@ -2304,9 +2304,25 @@ static void extra_rf_destroy(ExtraRf *p, bool forget) {
    rr_floating_panel_destroy(p->panel);
    g_free(p);
 }
+static void radio_waterfall_visibility(unsigned slot, const char *kind, bool shown) {
+   char key[96];
+   g_snprintf(key, sizeof(key), "ui.%s-spectrum-instance-%u.enabled", kind, slot + 1);
+   rrclient_database_setting_set(key, shown ? "true" : "false");
+}
+static bool radio_waterfall_was_closed(unsigned slot, const char *kind) {
+   char key[96];
+   g_snprintf(key, sizeof(key), "ui.%s-spectrum-instance-%u.enabled", kind, slot + 1);
+   char *saved = rrclient_database_setting_get(key);
+   bool closed = saved && !g_ascii_strcasecmp(saved, "false");
+   g_free(saved);
+   return closed;
+}
 static void extra_rf_closed(gpointer user) {
    ExtraRf *p = user;
-   if (p) rr_floating_panel_hide(p->panel);
+   if (p) {
+      radio_waterfall_visibility(p->slot, "rf", false);
+      rr_floating_panel_hide(p->panel);
+   }
 }
 static bool extra_rf_create(unsigned slot) {
    GtkWidget *root = GTK_IS_WINDOW(main_window) ? gtk_bin_get_child(GTK_BIN(main_window)) : NULL;
@@ -2328,7 +2344,7 @@ static bool extra_rf_create(unsigned slot) {
    g_object_set_data_full(G_OBJECT(p->view), "rr-title-member", g_strdup(id), g_free);
    rr_floating_panel_set_title_click(p->panel, G_CALLBACK(rf_title_clicked), p->view);
    gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(p->panel)), p->view, TRUE, TRUE, 0);
-   rr_floating_panel_show(p->panel);
+   if (!radio_waterfall_was_closed(slot, "rf")) rr_floating_panel_show(p->panel);
    return true;
 }
 void gtk_rf_instance_add(void) {
@@ -2364,7 +2380,10 @@ void gtk_radio_widget_set_label(unsigned slot, char kind) {
 
 static void extra_af_closed(gpointer user) {
    ExtraAf *p = user;
-   if (p) rr_floating_panel_hide(p->panel);
+   if (p) {
+      radio_waterfall_visibility(p->slot, "af", false);
+      rr_floating_panel_hide(p->panel);
+   }
 }
 static void extra_af_destroy(ExtraAf *p, bool forget) {
    if (!p) return;
@@ -2398,15 +2417,21 @@ static bool extra_af_create(unsigned slot) {
    rr_gtk_spectrum_set_member(p->view, id);
    rr_gtk_spectrum_bind_af_input(p->view, block);
    gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(p->panel)), p->view, TRUE, TRUE, 0);
-   rr_floating_panel_show(p->panel);
+   if (!radio_waterfall_was_closed(slot, "af")) rr_floating_panel_show(p->panel);
    return true;
 }
 void gtk_radio_widget_present(unsigned slot, char kind) {
    if (!slot || slot > RR_AUDIO_UTILITY_MAX) return;
    unsigned i = slot - 1;
    if (kind == RR_UTILITY_VFO_VIEW && extra_vfos[i]) rr_floating_panel_present(extra_vfos[i]->panel);
-   if (kind == RR_UTILITY_RF_VIEW && extra_rf[i]) rr_floating_panel_present(extra_rf[i]->panel);
-   if (kind == RR_UTILITY_AF_VIEW && extra_af[i]) rr_floating_panel_present(extra_af[i]->panel);
+   if (kind == RR_UTILITY_RF_VIEW && extra_rf[i]) {
+      radio_waterfall_visibility(i, "rf", true);
+      rr_floating_panel_present(extra_rf[i]->panel);
+   }
+   if (kind == RR_UTILITY_AF_VIEW && extra_af[i]) {
+      radio_waterfall_visibility(i, "af", true);
+      rr_floating_panel_present(extra_af[i]->panel);
+   }
 }
 /* Only authoritative core graph snapshots instantiate panels. A saved UI
  * geometry record cannot resurrect a deleted block or invent a signal path. */
