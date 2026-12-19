@@ -60,6 +60,8 @@ struct direct_channel {
    uint32_t grant_ssrc;
    bool grant_encrypted;
    uint64_t rtp_rx_bytes, rtp_tx_bytes;
+   uint64_t diag_at, diag_rx_bytes, diag_tx_bytes;
+   unsigned diag_rx_frames, diag_tx_frames, diag_rejected;
    rr_media_transport_t mode;
    bool failed, requested, preference, reported_active;
    unsigned route; /* 0: owner RTP, 1: connected-server RTP, 2: WebSocket. */
@@ -101,6 +103,9 @@ bool rrclient_direct_set_mode(rrconn_t *client, const char *uuid, rr_media_trans
    if (!channel) {
       return false;
    }
+   Log(LOG_INFO, "media.rtp", "Mode changed channel=%.64s profile=%s mode=%u preferred=%d",
+       channel->uuid, rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
+       (unsigned)mode, preferred(client));
    channel->mode = mode;
    channel->failed = false;
    channel->route = 0;
@@ -160,6 +165,11 @@ static void direct_failed(struct direct_channel *channel, const char *reason) {
 }
 
 static void next_route(struct direct_channel *channel) {
+   Log(LOG_INFO, "media.rtp",
+       "Fallback channel=%.64s profile=%s from-route=%u next=%s rx-bytes=%llu tx-bytes=%llu",
+       channel->uuid, rrclient_connection_name(channel->client) ? rrclient_connection_name(channel->client) : "?",
+       channel->route, (!channel->remote || channel->route == 1) ? "websocket" : "rtp-home",
+       (unsigned long long)channel->rtp_rx_bytes, (unsigned long long)channel->rtp_tx_bytes);
    rr_rtp_socket_detach(channel->attachment);
    channel->attachment = NULL;
    channel->renew_at = channel->connect_deadline = 0;
@@ -184,6 +194,10 @@ static bool try_candidate(struct direct_channel *channel) {
          Log(LOG_WARN, "profile.media.rtp", "RTP candidate attach blocked core for %lluus endpoint=%s", (unsigned long long)attach_elapsed, endpoint);
       }
 
+      Log(channel->attachment ? LOG_INFO : LOG_WARN, "media.rtp",
+          "Candidate attach channel=%.64s endpoint=%s index=%u/%u result=%s duration-us=%llu",
+          channel->uuid, endpoint, channel->candidate_index, channel->candidate_count,
+          channel->attachment ? "attached" : "failed", (unsigned long long)attach_elapsed);
       if (!channel->attachment) {
          continue;
       }
@@ -295,6 +309,13 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
                              encrypted == channel->grant_encrypted && hex_key(dict_get(d, "media.direct-key", ""), key) &&
                              memcmp(key, channel->grant_key, sizeof(key)) == 0 && (!*endpoint || !strcmp(endpoint, channel->endpoint));
       load_candidates(channel, dict_get(d, "media.direct-candidates", ""), endpoint);
+      Log(LOG_INFO, "media.rtp",
+          "Subscription channel=%.64s profile=%s dir=%u stream=%u owner-stream=%u mode=%u preferred=%d route=%u security=%s candidates=%u grant=%s reuse=%d",
+          channel->uuid, rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
+          channel->direction, channel->stream, channel->owner_stream,
+          (unsigned)channel->mode, preferred(client), channel->route,
+          *security ? security : "none", channel->candidate_count,
+          ssrc && *dict_get(d, "media.direct-key", "") ? "present" : "absent", unchanged_grant); 
 
       if (unchanged_grant) {
          memset(key, 0, sizeof(key));
@@ -381,6 +402,7 @@ static bool received(void *user, const uint8_t *data, size_t length) {
 
    if (!channel->client || channel->direction != RR_BINFRAME_DIR_RX || rr_binframe_parse(data, length, &frame) || frame.hdr.stream != channel->owner_stream ||
        frame.hdr.direction != RR_BINFRAME_DIR_RX || frame.hdr.subsystem != RR_BINFRAME_SUBSYS_AUDIO) {
+      channel->diag_rejected++;
       return false;
    }
    uint8_t *copy = malloc(length);
@@ -391,6 +413,7 @@ static bool received(void *user, const uint8_t *data, size_t length) {
    memcpy(copy, data, length);
    copy[11] = channel->stream;
    channel->rtp_rx_bytes += length;
+   channel->diag_rx_frames++;
    rr_traffic_count(channel->client, false, true, length);
    struct received_frame received = {channel->client, (const char *)copy, length, false};
    uint64_t dispatch_started = mono_us();
@@ -449,6 +472,23 @@ void rrclient_direct_poll(void) {
       diag_at = now;
    }
    rr_rtp_socket_poll(media_socket, now, NULL, received);
+   for (unsigned i = 0; i < MAX_DIRECT_CHANNELS; ++i) {
+      struct direct_channel *c = &channels[i];
+      if (!c->client || !c->requested) continue;
+      if (!c->diag_at) c->diag_at = now;
+      if (now - c->diag_at < UINT64_C(10000000)) continue;
+      Log(LOG_INFO, "media.rtp",
+          "10s channel=%.64s profile=%s dir=%u mode=%u route=%u attached=%d active=%d rx-frames=%u tx-frames=%u rejected=%u rx-bytes=%llu tx-bytes=%llu",
+          c->uuid, rrclient_connection_name(c->client) ? rrclient_connection_name(c->client) : "?",
+          c->direction, (unsigned)c->mode, c->route, c->attachment != NULL,
+          rr_rtp_socket_active(c->attachment, now), c->diag_rx_frames,
+          c->diag_tx_frames, c->diag_rejected,
+          (unsigned long long)(c->rtp_rx_bytes - c->diag_rx_bytes),
+          (unsigned long long)(c->rtp_tx_bytes - c->diag_tx_bytes));
+      c->diag_at = now;
+      c->diag_rx_bytes = c->rtp_rx_bytes; c->diag_tx_bytes = c->rtp_tx_bytes;
+      c->diag_rx_frames = c->diag_tx_frames = c->diag_rejected = 0;
+   }
 
    for (unsigned i = 0; i < MAX_DIRECT_CHANNELS; i++) {
       struct direct_channel *c = &channels[i];
@@ -587,6 +627,10 @@ static void request(const char *event, const void *data, size_t length, rrconn_t
          dict_add(d, "media.transport", preferred(client) && rr_rtp_supported(false) && c->route < 2 ? (c->route == 1 ? "rtp-home" : "rtp") : "ws");
       }
       const char *transport = dict_get(d, "media.transport", "ws");
+      Log(LOG_INFO, "media.rtp",
+          "Subscribe request channel=%.64s profile=%s dir=%u requested=%s mode=%u preferred=%d route=%u remote=%d",
+          c->uuid, rrclient_connection_name(client) ? rrclient_connection_name(client) : "?",
+          c->direction, transport, (unsigned)c->mode, preferred(client), c->route, c->remote);
       report_route(c, "requesting", strcmp(transport, "ws") != 0);
    }
 }
@@ -638,6 +682,8 @@ static void binary(const char *event, const void *data, size_t length, rrconn_t 
       copy[11] = c->owner_stream;
       io->handled = true;
       io->result = rr_rtp_socket_send(c->attachment, copy, io->length, mono_us());
+      if (io->result) { c->rtp_tx_bytes += io->length; c->diag_tx_frames++; }
+      else c->diag_rejected++;
       free(copy);
 
       return;
