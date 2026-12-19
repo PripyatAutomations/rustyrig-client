@@ -1664,9 +1664,12 @@ static gboolean resource_tick(gpointer data) {
          gtk_label_set_text(GTK_LABEL(browser->status), "Resource refresh timed out. Use Refresh all to try again.");
       }
 
-      if (!branch->loading && branch->online && (!branch->loaded || (!branch->inventory_push && (uint64_t)mono_us() - branch->requested_at >= UINT64_C(30000000)))) {
-         resource_refresh(branch);
-      }
+      /* No periodic remote catalog refresh: use last-good cached inventory. */
+   }
+   guint64 revision = gtk_audio_routing_snapshot_revision();
+   if (browser->local_graph_revision != revision) {
+      resource_local_graph_project();
+      browser->local_graph_revision = revision;
    }
    resource_local_update();
    resource_health_update();
@@ -2144,9 +2147,7 @@ static void resource_status(const char *event, const char *payload, rrconn_t *co
       branch->inventory_push = connected && dict_get_bool(d, "inventory-push", false);
 
       if (branch->online && !was_online) {
-         branch->loaded = false;
-         branch->loading = false;
-         resource_refresh(branch);
+         branch->loading = false; /* retain cached rows until explicit demand */
       }
 
       if (was_online && !branch->online && branch->domain) {
@@ -2209,8 +2210,7 @@ static void resource_changed(const char *event, const char *text, rrconn_t *conn
          if (!branch || !branch->online || branch->irc || branch->inventory_push) {
             continue;
          }
-         branch->loaded = false;
-         resource_refresh(branch);
+         branch->loaded = false; /* invalidate without automatically refetching */
       }
       event_emit("client.resources.inventory-updated", NULL, NULL);
       return;
