@@ -65,6 +65,19 @@ static void resource_selection(GtkTreeSelection *selection, gpointer data);
 static gboolean resource_tick(gpointer data);
 static void resource_refresh(resource_branch *branch);
 static void resource_local_plugins_project(void);
+/* Keep Explorer controls visually consistent with the other compact toolbars.
+ * Apply CSS only to these buttons, never to the application-wide GTK theme. */
+static void resource_compact_button(GtkWidget *button) {
+   static GtkCssProvider *css=NULL;
+   if(!css) {
+      css=gtk_css_provider_new();
+      gtk_css_provider_load_from_data(css,
+         "button { padding: 2px 6px; min-height: 22px; min-width: 0px; }", -1, NULL);
+   }
+   gtk_style_context_add_provider(gtk_widget_get_style_context(button),
+      GTK_STYLE_PROVIDER(css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 
 GtkTreePath *resource_view_path(GtkTreePath *child_path) {
    if (!child_path || !browser) {
@@ -2267,8 +2280,8 @@ static void resource_create(void) {
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), browser->page, label);
    gtk_widget_set_no_show_all(label, TRUE);
    gtk_widget_hide(label);
-   browser->panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-   gtk_container_set_border_width(GTK_CONTAINER(browser->panel), 10);
+   browser->panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+   gtk_container_set_border_width(GTK_CONTAINER(browser->panel), 6);
    gtk_box_pack_start(GTK_BOX(browser->page), browser->panel, TRUE, TRUE, 0);
    GtkWidget *box = browser->panel;
    /* Explorer remains in the main notebook while hidden. A fixed horizontal toolbar here imposes its full width on every other notebook page. */
@@ -2276,15 +2289,15 @@ static void resource_create(void) {
    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(toolbar), GTK_SELECTION_NONE);
    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(toolbar), 1);
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(toolbar), 20);
-   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(toolbar), 6);
-   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(toolbar), 4);
+   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(toolbar), 3);
+   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(toolbar), 2);
    gtk_widget_set_halign(toolbar, GTK_ALIGN_FILL);
    gtk_box_pack_start(GTK_BOX(box), toolbar, FALSE, FALSE, 0);
    gtk_container_add(GTK_CONTAINER(toolbar), gtk_label_new("Search:"));
    GtkWidget *search = gtk_search_entry_new();
    browser->search = search;
    g_signal_connect(search, "changed", G_CALLBACK(resource_search_changed), NULL);
-   gtk_entry_set_width_chars(GTK_ENTRY(search), 24);
+   gtk_entry_set_width_chars(GTK_ENTRY(search), 20);
    gtk_entry_set_max_width_chars(GTK_ENTRY(search), 24);
    gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Find path, name, description");
    gtk_container_add(GTK_CONTAINER(toolbar), search);
@@ -2292,6 +2305,7 @@ static void resource_create(void) {
 
    for (unsigned i = 0; i < G_N_ELEMENTS(tools); i++) {
       GtkWidget *button = gtk_button_new_with_label(tools[i]);
+      resource_compact_button(button);
       gtk_container_add(GTK_CONTAINER(toolbar), button);
 
       if (!i) {
@@ -2303,6 +2317,7 @@ static void resource_create(void) {
    }
 
    GtkWidget *types = gtk_menu_button_new();
+   resource_compact_button(types);
    gtk_button_set_label(GTK_BUTTON(types), "Explorer Settings");
    gtk_menu_button_set_direction(GTK_MENU_BUTTON(types), GTK_ARROW_DOWN);
    GtkWidget *arrow = rr_icon_new("chevron-down");
@@ -2348,9 +2363,11 @@ static void resource_create(void) {
    /* Search, then type filters, before actions, even as the row wraps. */
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar), types, 2);
    GtkWidget *ports = gtk_button_new_with_label("Local ports");
+   resource_compact_button(ports);
    gtk_container_add(GTK_CONTAINER(toolbar), ports);
    g_signal_connect(ports, "clicked", G_CALLBACK(resource_local_configure), NULL);
    GtkWidget *files = gtk_button_new_with_label("Files");
+   resource_compact_button(files);
    gtk_container_add(GTK_CONTAINER(toolbar), files);
    g_signal_connect(files, "clicked", G_CALLBACK(resource_files), NULL);
    GtkWidget *hint = gtk_label_new("Select a resource to manage your connection");
@@ -2471,12 +2488,13 @@ static void resource_create(void) {
    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(actions), GTK_SELECTION_NONE);
    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(actions), 1);
    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(actions), 20);
-   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(actions), 6);
-   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(actions), 4);
+   gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(actions), 3);
+   gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(actions), 2);
    const char *labels[] = {"Join room", "Subscribe", "Connect serial", "Connect server", "Open Terminal"};
 
    for (unsigned i = 0; i < BUTTONS; i++) {
       browser->buttons[i] = gtk_button_new_with_label(labels[i]);
+      resource_compact_button(browser->buttons[i]);
       gtk_widget_set_sensitive(browser->buttons[i], FALSE);
       g_object_set_data(G_OBJECT(browser->buttons[i]), "resource-action", GINT_TO_POINTER(i));
       g_signal_connect(browser->buttons[i], "clicked", G_CALLBACK(resource_clicked), NULL);
