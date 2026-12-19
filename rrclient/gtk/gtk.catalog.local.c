@@ -268,8 +268,7 @@ static void resource_local_virtual_update(void) {
       resource_set_string(&rig,PROFILE,"");
       g_free(rig_details);
       /* These are actual configured source references; do not invent wires. */
-      char sources[RR_VRIG_PCM_INPUT_MAX][64];
-      size_t rx=rr_vrig_rx_sources(slot,sources,RR_VRIG_PCM_INPUT_MAX);
+      size_t rx=rr_vrig_rx_sources(slot,NULL,0);
       size_t tx=rr_vrig_tx_sources(slot,NULL,0);
       gchar *routing=g_strdup_printf("RX sources: %zu · TX sources: %zu",rx,tx);
       GtkTreeIter inputs=wsjtx_tree_child(&rig,"Audio routing","group");
@@ -290,8 +289,6 @@ static void resource_local_virtual_update(void) {
       resource_set_string(&card,SERVICE,"pulse");
       resource_set_string(&card,PROFILE,"");
       g_free(card_details);
-      GtkTreeIter playback=wsjtx_tree_child(&card,"rrclient-vrig%u-tx","group");
-      (void)playback;
       /* Endpoint rows use literal device names so Find can match them.
        * Their state follows the owner export; no host probe is performed. */
       const char *suffixes[]={"tx","rx","rx-internal"};
