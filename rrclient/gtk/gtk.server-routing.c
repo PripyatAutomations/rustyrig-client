@@ -12502,8 +12502,8 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
                             host->selector_id))
       remote_host_editor_activate(host);
 }
-/* The Remote... launcher is a notebook tab. Its chooser belongs to the
- * main window as a popover, never an independent transient GtkDialog. */
+/* The Remote… notebook action button anchors an in-window host chooser.
+ * Do not create a separate launcher tab or detached GtkDialog. */
 static GtkWidget *remote_host_open_popover;
 static void remote_host_open_closed(GtkWidget *widget, gpointer unused) {
    (void)widget; (void)unused;
@@ -12546,7 +12546,11 @@ static void remote_host_add_clicked(GtkButton *button,gpointer user) {
    }
    if (!GTK_IS_NOTEBOOK(remote_host_notebook) || !GTK_IS_WIDGET(remote_host_launcher))
       return;
-   GtkWidget *anchor=gtk_notebook_get_tab_label(remote_host_notebook,remote_host_launcher);
+   /* The launcher is the notebook's Remote… action button. Older layouts
+    * used a dedicated launcher page; support either without floating dialogs. */
+   GtkWidget *anchor=GTK_IS_BUTTON(remote_host_launcher) ?
+      remote_host_launcher :
+      gtk_notebook_get_tab_label(remote_host_notebook,remote_host_launcher);
    if (!GTK_IS_WIDGET(anchor)) anchor=remote_host_launcher;
    GtkWidget *popover=gtk_popover_new(anchor);
    remote_host_open_popover=popover;
