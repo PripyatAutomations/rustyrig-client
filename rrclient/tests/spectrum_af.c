@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <glib.h>
 #include <rrclient/spectrum.af.h>
+#include <rrclient/waterfall.palette.h>
 
 static void inject(const char *name, double frequency) {
    int16_t pcm[RR_AF_FFT_N];
@@ -42,7 +43,22 @@ static bool await_spectrum(const char *name, float bins[RR_AF_BINS]) {
    return false;
 }
 
+static void shared_palette_test(void) {
+   /* GTK and TUI must agree on the persisted indexes and RGB mapping. */
+   assert(RR_WATERFALL_PALETTE_COUNT == 20);
+   assert(!strcmp(palettes[0].name,"Classic"));
+   assert(!strcmp(palettes[8].name,"Amber phosphor"));
+   assert(!strcmp(palettes[19].name,"Classic black-blue"));
+   assert(rr_waterfall_palette_rgb(-1.,0) ==
+          rr_waterfall_palette_rgb(0.,0));
+   assert(rr_waterfall_palette_rgb(2.,0) ==
+          rr_waterfall_palette_rgb(1.,0));
+   assert(rr_waterfall_palette_rgb(.5,RR_WATERFALL_PALETTE_COUNT) ==
+          rr_waterfall_palette_rgb(.5,0));
+   assert(rr_waterfall_palette_rgb(0.,8) != rr_waterfall_palette_rgb(1.,8));
+}
 int main(void) {
+   shared_palette_test();
    /* A resampled 12 kHz Kiwi only contains 0..6 kHz of real audio. The AF FFT still processes 16 kHz without inventing extra range. */
    assert(rr_af_source_nyquist(0) == 8000);
    assert(rr_af_source_nyquist(8000) == 4000);
