@@ -80,13 +80,13 @@ static void freqentry_compact_css_init(void) {
    gtk_css_provider_load_from_data(freq_compact_css,
       ".rr-freq-group { background-color: alpha(@theme_fg_color, 0.085);"
       " border: 1px solid alpha(@theme_fg_color, 0.13); border-radius: 4px;"
-      " padding: 2px 3px; }"
+      " padding: 1px 2px; }"
       ".rr-freq-group.rr-freq-group-alternate {"
       " background-color: alpha(@theme_fg_color, 0.13); }"
       "#freq-digit { min-width: 0; min-height: 0; padding: 1px 0;"
       " margin: 0; border-radius: 2px; }"
       "#freq-digit-button { min-width: 0; min-height: 0;"
-      " padding: 0 1px; margin: 0; border-radius: 2px; }",
+      " padding: 0; margin: 0; border-radius: 2px; }",
       -1, NULL);
 }
 static void freqentry_rejection_style(GtkFreqEntry *fe, gboolean visible) {
@@ -822,7 +822,7 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
             gtk_style_context_add_class(group_style,"rr-freq-group-alternate");
          gtk_style_context_add_provider(group_style,GTK_STYLE_PROVIDER(freq_compact_css),
                                         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-         gtk_box_pack_start(GTK_BOX(fe),digit_group,FALSE,FALSE,2);
+         gtk_box_pack_start(GTK_BOX(fe),digit_group,FALSE,FALSE,1);
       }
 
       GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -839,7 +839,7 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
       gtk_entry_set_width_chars(GTK_ENTRY(entry), 1);
       gtk_entry_set_alignment(GTK_ENTRY(entry), 0.5);
       gtk_entry_set_max_width_chars(GTK_ENTRY(entry), 1);
-      gtk_widget_set_size_request(entry, 17, 24);
+      gtk_widget_set_size_request(entry, 15, 20);
       // Font (monospace) comes from the .freq-digit CSS class in [gtk-css]
       gtk_widget_set_name(entry, "freq-digit");
       gtk_entry_set_text(GTK_ENTRY(entry), "0"); // start zeroed
@@ -855,8 +855,8 @@ void gtk_freq_entry_init(GtkFreqEntry *fe) {
       // widget name selector in [gtk-css]
       gtk_widget_set_name(up_button, "freq-digit-button");
       gtk_widget_set_name(down_button, "freq-digit-button");
-      gtk_widget_set_size_request(up_button, 17, 18);
-      gtk_widget_set_size_request(down_button, 17, 18);
+      gtk_widget_set_size_request(up_button, 15, 15);
+      gtk_widget_set_size_request(down_button, 15, 15);
       GtkWidget *compact_widgets[]={entry,up_button,down_button};
       for (guint w=0;w<G_N_ELEMENTS(compact_widgets);w++)
          gtk_style_context_add_provider(gtk_widget_get_style_context(compact_widgets[w]),
