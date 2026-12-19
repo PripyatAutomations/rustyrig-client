@@ -46,6 +46,11 @@ typedef struct {
 typedef struct {
    GtkWidget *page, *panel, *tree, *status, *details, *search, *buttons[BUTTONS];
    GtkTreeModelFilter *filter;
+   /* Memoized search visibility; invalidate on inventory mutation/filter edits.
+    * Otherwise a recursive visible_func re-traverses descendants O(N^2). */
+   GHashTable *filter_cache;
+   char *search_folded;
+   guint search_timer;
    GHashTable *enabled_kinds;
    GPtrArray *type_checks;
    GtkWidget *type_toggle_all;
@@ -78,6 +83,7 @@ void resource_present(void);
 void resource_initial_split(GtkWidget *, GtkAllocation *, gpointer);
 gboolean resource_search_equal(GtkTreeModel *, gint, const gchar *, GtkTreeIter *, gpointer);
 void resource_search_changed(GtkEditable *, gpointer);
+void resource_filter_invalidate(GtkTreeModel *, gpointer);
 gboolean resource_type_visible(GtkTreeModel *, GtkTreeIter *, gpointer);
 void resource_type_sync_all(void);
 void resource_type_toggle_all(GtkToggleButton *, gpointer);
