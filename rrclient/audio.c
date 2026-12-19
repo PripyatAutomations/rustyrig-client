@@ -1297,30 +1297,39 @@ static gboolean tx_mix_drain(gpointer unused) {
           tx_codec[0] && selected &&
           !strncmp(selected, tx_codec, 4) &&
           (ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false))) {
-         /* All current fwdsp encoder inputs advertise one PCM channel.
-          * Select the connected mono lane at full level. Stereo codec
-          * negotiation must be explicit; never feed it double-width PCM. */
-         static gboolean stereo_codec_warning_emitted;
-         if (packet->channel_mask == RR_AG_CHANNEL_STEREO &&
-             !stereo_codec_warning_emitted) {
-            Log(LOG_WARN, "audio.tx",
-                "TX has both L/R lanes connected but codec %.4s accepts mono PCM; "
-                "encoding L only at full level (no hidden L+R downmix). "
-                "Stereo transmission requires a negotiated stereo codec.",
-                tx_codec);
-            stereo_codec_warning_emitted = TRUE;
-         }
-         if (packet->channel_mask != RR_AG_CHANNEL_STEREO)
-            stereo_codec_warning_emitted = FALSE;
-         const unsigned chosen = packet->channel_mask & RR_AG_CHANNEL_LEFT ?
-                                 RR_AG_CHANNEL_LEFT :
-                                 packet->channel_mask & RR_AG_CHANNEL_RIGHT ?
-                                 RR_AG_CHANNEL_RIGHT : 0u;
-         if (chosen) {
-            int16_t mono[TX_MIX_FRAME_COUNT];
-            if (rr_pcm_pack_transport_s16(mono, packet->interleaved,
-                                          TX_MIX_FRAME_COUNT, chosen))
-               fwdsp_write_samples(tx_codec, true, mono, sizeof(mono));
+         rr_audio_codec_format_t format = {0};
+         if (!rr_audio_codec_format(tx_codec, &format))
+            format = (rr_audio_codec_format_t){16000, 1, 0};
+         const unsigned mask = packet->channel_mask;
+         const unsigned expected_frames = format.pcm_rate_hz / 50u;
+         if (packet->frames == expected_frames &&
+             (format.pcm_channels == 1 || format.pcm_channels == 2)) {
+            /* The codec identity dictates both the number of frames and
+             * the channel layout. Never average two unrelated graph
+             * sources into mono or send a double-width packet to a
+             * mono encoder. Stereo requires both explicitly wired pins. */
+            static gboolean mono_stereo_warning;
+            if (format.pcm_channels == 1 && mask == RR_AG_CHANNEL_STEREO &&
+                !mono_stereo_warning) {
+               Log(LOG_WARN, "audio.tx",
+                   "Both TX L/R lanes are wired but %.4s is mono; sending L without downmix",
+                   tx_codec);
+               mono_stereo_warning = TRUE;
+            } else if (mask != RR_AG_CHANNEL_STEREO) {
+               mono_stereo_warning = FALSE;
+            }
+            const unsigned selected_mask = format.pcm_channels == 2 ?
+               (mask == RR_AG_CHANNEL_STEREO ? RR_AG_CHANNEL_STEREO : 0u) :
+               (mask & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT :
+                mask & RR_AG_CHANNEL_RIGHT ? RR_AG_CHANNEL_RIGHT : 0u);
+            if (selected_mask) {
+               int16_t samples[TX_HQ_FRAME_COUNT * 2];
+               if (rr_pcm_pack_transport_s16(samples, packet->interleaved,
+                                             packet->frames, selected_mask)) {
+                  const size_t bytes = packet->frames * format.pcm_channels * sizeof(int16_t);
+                  fwdsp_write_samples(tx_codec, true, samples, bytes);
+               }
+            }
          }
       }
       g_free(packet);
@@ -10847,6 +10856,9 @@ bool audio_switch_codec(const char *codec, bool is_tx) {
    if (is_tx) {
       tx_frame_channel[0] = 0;
       tx_frame_sequence = 0;
+      /* A queued block from the previous PCM shape must never be fed
+       * into a newly selected codec with a different sample rate. */
+      g_atomic_int_inc(&tx_transport_generation);
    }
 
    if (cfg_get_bool(is_tx ? "fwdsp:recording.tx" : "fwdsp:recording.rx", false)) {
