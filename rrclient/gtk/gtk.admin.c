@@ -1479,7 +1479,7 @@ void gtk_admin_result_profile(const char *data, const char *profile) {
    const char *action = dict_get(reply, sdr_result ? "sdr.action" : "talk.action", "");
    if (!sdr_result &&
        (!strcmp(name, "server-audio-routing") || !strcmp(name, "audio-routing-lock"))) {
-      Log(LOG_INFO, "rrproto.admin",
+      Log(LOG_DEBUG, "rrproto.admin",
           "Graph reply received profile=%s table=%s action=%s bytes=%zu",
           profile ? profile : "(none)", name, action,
           strlen(dict_get(reply, "talk.data", "")));
