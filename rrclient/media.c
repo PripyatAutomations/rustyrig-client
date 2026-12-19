@@ -1171,16 +1171,25 @@ void rrclient_media_subscribed(dict *d, rrconn_t *cptr, bool unsub) {
 
          return;
       }
+      const char *codec = dict_get(d, "media.codec", NULL);
+      const bool stream_present = dict_get_type(d, "media.stream") != VAL_END;
+      const uint8_t new_stream = stream_present ? (uint8_t)dict_get_ulong(d, "media.stream", 0) : 0;
+      /* A successful RTP grant renewal repeats "subscribed" for an
+       * already-live channel. Keep the initial confirmation (including
+       * reconnects and changed streams/codecs) at INFO, but leave routine
+       * renewals in DEBUG instead of flooding the chat/status notices. */
+      const bool renewal = !unsub && kp->subscribed && kp->stream_valid &&
+                           stream_present && kp->stream == new_stream &&
+                           (!codec || strlen(codec) != 4 || !strcmp(kp->codec, codec));
       kp->subscribed = !unsub;
 
       if (unsub) {
          kp->stream = 0;
          kp->stream_valid = false;
       }
-      const char *codec = dict_get(d, "media.codec", NULL);
 
-      if (!unsub && dict_get_type(d, "media.stream") != VAL_END) {
-         kp->stream = (uint8_t)dict_get_ulong(d, "media.stream", 0);
+      if (!unsub && stream_present) {
+         kp->stream = new_stream;
          kp->stream_valid = true;
       }
 
@@ -1192,7 +1201,11 @@ void rrclient_media_subscribed(dict *d, rrconn_t *cptr, bool unsub) {
 
       char description[512];
       rrclient_media_description(kp->uuid, description, sizeof(description));
-      Log(LOG_INFO, "ws.media", "Media subscription %s: %s", unsub ? "removed" : "confirmed", description);
+      if (renewal) {
+         Log(LOG_DEBUG, "ws.media", "Media subscription renewed: %s", description);
+      } else {
+         Log(LOG_INFO, "ws.media", "Media subscription %s: %s", unsub ? "removed" : "confirmed", description);
+      }
    }
 }
 
