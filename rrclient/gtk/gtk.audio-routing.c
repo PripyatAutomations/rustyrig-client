@@ -14723,7 +14723,9 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
        * a control permission, not an indication of a missing jack. */
       if (n->type != RR_AG_SOURCE &&
           !(n->type == RR_AG_MIXER && rr_audio_graph_pcm_output(n)) &&
-          !(n->type == RR_AG_PROCESSOR && rr_audio_graph_pcm_output(n)))
+          !(n->type == RR_AG_PROCESSOR &&
+            (rr_audio_graph_pcm_output(n) ||
+             !strcmp(n->id, "local.ui.sounds.hq"))))
          continue;
       double px = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
       double py = routing_node_y(n);
