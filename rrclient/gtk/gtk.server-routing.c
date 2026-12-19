@@ -4220,14 +4220,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
             if (!source_ok || !destination_ok) incomplete++;
          }
          if (incomplete) {
-            /* failed activates the standard red error border/shadow used
-             * by executable graph nodes. This is an editor diagnostic,
-             * never a mutation of live wiring or server edit leases. */
-            v->nodes[n].failed = TRUE;
-            v->nodes[n].runtime_led = 3;
+            /* Trunk circuits are independent. An unused or half-wired pin
+             * cannot deactivate the other circuits or the trunk block.
+             * Keep a diagnostic for those particular pins, not a failed
+             * state on the entire paired trunk. */
             gchar *detail = g_strdup_printf(
-               "%u incomplete trunk circuit%s: connect both endpoints "
-               "on the paired pages. No PCM will cross an unbound circuit. %s",
+               "%u unconnected trunk circuit%s (no audio on those pins); "
+               "other connected circuits remain usable. %s",
                incomplete, incomplete == 1 ? "" : "s", v->details[n]);
             g_free(v->details[n]);
             v->details[n] = detail;
