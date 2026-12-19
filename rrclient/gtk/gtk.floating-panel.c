@@ -4988,6 +4988,19 @@ void rr_floating_panel_cap_restored_size(RRFloatPanel *p, guint percent) {
    p->max_restored_percent = CLAMP(percent, 50u, 95u);
 }
 
+/* Reject unusably small persisted geometry for complex panels without
+ * discarding sensible user-resized dimensions. The viewport cap is still
+ * applied at presentation time on smaller displays. */
+void rr_floating_panel_set_minimum_restored_dimensions(RRFloatPanel *p, gint width, gint height) {
+   if (!p || p->ever_shown || width < 60 || height < 60)
+      return;
+   if (p->loaded_state && p->saved_width >= width && p->saved_height >= height)
+      return;
+   gint target_w = MAX(width, p->saved_width);
+   gint target_h = MAX(height, p->saved_height);
+   rr_floating_panel_set_dimensions(p, target_w, target_h);
+}
+
 void rr_floating_panel_set_default_dimensions(RRFloatPanel *p, gint width, gint height) {
    if (!p || p->content_sized || (p->loaded_state && p->saved_width > 1 && p->saved_height > 1)) {
       return;
