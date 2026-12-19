@@ -105,6 +105,15 @@ static void panel_stack_rank_save(RRFloatPanel *p) {
    rrclient_database_setting_set(key, value);
    g_free(key);
 }
+/* App chrome has priority over every floating/pinned panel in the
+ * main overlay. Do not reorder modal faces in other workspaces. */
+static void panel_keep_app_toolbar_above(GtkOverlay *overlay) {
+   if (!GTK_IS_OVERLAY(overlay)) return;
+   GtkWidget *toolbar = g_object_get_data(G_OBJECT(overlay), "rr-app-toolbar-shell");
+   if (GTK_IS_WIDGET(toolbar) &&
+       gtk_widget_get_parent(toolbar) == GTK_WIDGET(overlay))
+      gtk_overlay_reorder_overlay(overlay, toolbar, -1);
+}
 static void panel_stack_rank_raise(RRFloatPanel *p) {
    if (!p || p->modal) return;
    latest_stack_rank = MAX(latest_stack_rank + 1, g_get_real_time());
@@ -149,6 +158,7 @@ static void panel_stack_restore(RRFloatPanel *p) {
             gtk_overlay_reorder_overlay(GTK_OVERLAY(parent), q->frame, -1);
          }
       }
+      panel_keep_app_toolbar_above(GTK_OVERLAY(parent));
    } else if (g_list_length(sorted) > 1) {
       GList *actual = gtk_container_get_children(GTK_CONTAINER(parent));
       GList *ordered = sorted;
@@ -2547,6 +2557,7 @@ static void panel_raise(RRFloatPanel *p) {
          gtk_overlay_reorder_overlay(q->overlay, q->frame, -1);
       }
    }
+   panel_keep_app_toolbar_above(p->overlay);
 }
 
 /* Ordered overlay stacking, with modal faces above every ordinary panel.
