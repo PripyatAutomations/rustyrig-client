@@ -6668,7 +6668,8 @@ static GtkWidget *routing_schematic_window;
 static GtkWidget *routing_schematic_inline;
 static GtkWidget *routing_view_stack;
 static gboolean routing_inline_selected;
-static GtkWidget *routing_schematic_copy_button,*routing_schematic_export_button;
+static GtkWidget *routing_schematic_copy_button,*routing_schematic_export_button,
+                 *routing_schematic_arrange_button;
 static rrui_schematic_viewer_t *routing_active_schematic(void) {
    if (!routing_view_stack || !routing_schematic_inline ||
        gtk_stack_get_visible_child(GTK_STACK(routing_view_stack))!=routing_schematic_inline)
@@ -6700,8 +6701,14 @@ static void routing_schematic_export_inline(GtkButton *button,gpointer unused) {
    rrui_schematic_viewer_t *v=routing_active_schematic();
    if (v) rrui_schematic_viewer_export(button,v);
 }
+static void routing_schematic_arrange_inline(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   rrui_schematic_viewer_t *v=routing_active_schematic();
+   if (v) rrui_schematic_viewer_arrange_activate(item,v);
+}
 static void routing_schematic_toolbar_visible(gboolean visible) {
-   GtkWidget *buttons[]={routing_schematic_copy_button,routing_schematic_export_button};
+   GtkWidget *buttons[]={routing_schematic_copy_button,routing_schematic_export_button,
+                         routing_schematic_arrange_button};
    for (unsigned i=0;i<G_N_ELEMENTS(buttons);i++) {
       if (!buttons[i]) continue;
       GtkWidget *item=gtk_widget_get_parent(buttons[i]);
@@ -21282,6 +21289,10 @@ void gtk_audio_graph_present(void) {
       
       routing_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
       routing_schematic_export_button=gtk_button_new_with_label("Export SVG");
+      routing_schematic_arrange_button=rrui_schematic_viewer_arrange_menu(
+         G_CALLBACK(routing_schematic_arrange_inline),NULL);
+      gtk_widget_set_tooltip_text(routing_schematic_arrange_button,
+         "Align and distribute selected schematic blocks");
       g_signal_connect(routing_schematic_copy_button,"clicked",
          G_CALLBACK(routing_schematic_copy_inline),NULL);
       g_signal_connect(routing_schematic_export_button,"clicked",
@@ -21292,7 +21303,15 @@ void gtk_audio_graph_present(void) {
          "Export the current schematic as SVG");
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_copy_button,-1);
       gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_export_button,-1);
+      gtk_flow_box_insert(GTK_FLOW_BOX(tools),routing_schematic_arrange_button,-1);
       gtk_widget_set_no_show_all(routing_schematic_copy_button,TRUE);
+      gtk_widget_set_no_show_all(routing_schematic_arrange_button,TRUE);
+      GtkWidget *routing_schematic_arrange_item=
+         gtk_widget_get_parent(routing_schematic_arrange_button);
+      if (routing_schematic_arrange_item) {
+         gtk_widget_set_no_show_all(routing_schematic_arrange_item,TRUE);
+         gtk_widget_hide(routing_schematic_arrange_item);
+      }
    GtkWidget *routing_schematic_copy_item=gtk_widget_get_parent(routing_schematic_copy_button);
    GtkWidget *routing_schematic_export_item=gtk_widget_get_parent(routing_schematic_export_button);
    if (routing_schematic_copy_item) {
@@ -21306,6 +21325,9 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_no_show_all(routing_schematic_export_button,TRUE);
       gtk_widget_hide(routing_schematic_copy_button);
       gtk_widget_hide(routing_schematic_export_button);
+      gtk_widget_hide(routing_schematic_arrange_button);
+      g_object_add_weak_pointer(G_OBJECT(routing_schematic_arrange_button),
+         (gpointer *)&routing_schematic_arrange_button);
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_copy_button),
          (gpointer *)&routing_schematic_copy_button);
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_export_button),
