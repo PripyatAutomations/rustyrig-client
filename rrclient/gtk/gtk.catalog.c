@@ -1361,10 +1361,78 @@ static void resource_refresh(resource_branch *branch) {
 }
 
 
+/* Stable hierarchical row identity survives model recreation and sibling sorts. */
+static gchar *resource_inspector_row_key(GtkTreeModel *model, GtkTreeIter *iter) {
+   GString *key = g_string_new(NULL);
+   GtkTreeIter at = *iter;
+   do {
+      gchar *name = NULL, *kind = NULL;
+      gtk_tree_model_get(model, &at, NAME, &name, KIND, &kind, -1);
+      gchar *segment = g_strdup_printf("/%u:%s:%s", (guint)strlen(kind ? kind : ""),
+                                      kind ? kind : "", name ? name : "");
+      g_string_prepend(key, segment);
+      g_free(segment);
+      g_free(name); g_free(kind);
+      GtkTreeIter parent;
+      if (!gtk_tree_model_iter_parent(model, &parent, &at)) break;
+      at = parent;
+   } while (TRUE);
+   return g_string_free(key, FALSE);
+}
+
+static void resource_inspector_save_tree(GtkTreeModel *model, GtkTreeIter *parent,
+                                         GHashTable *expanded) {
+   GtkTreeIter child;
+   for (gboolean ok = gtk_tree_model_iter_children(model, &child, parent); ok;
+        ok = gtk_tree_model_iter_next(model, &child)) {
+      GtkTreePath *raw = gtk_tree_model_get_path(model, &child);
+      GtkTreePath *visible = resource_view_path(raw);
+      if (visible && gtk_tree_view_row_expanded(GTK_TREE_VIEW(browser->tree), visible))
+         g_hash_table_add(expanded, resource_inspector_row_key(model, &child));
+      if (visible) gtk_tree_path_free(visible);
+      gtk_tree_path_free(raw);
+      resource_inspector_save_tree(model, &child, expanded);
+   }
+}
+
+static void resource_inspector_restore_tree(GtkTreeModel *model, GtkTreeIter *parent,
+                                            GHashTable *expanded, const char *selected) {
+   GtkTreeIter child;
+   for (gboolean ok = gtk_tree_model_iter_children(model, &child, parent); ok;
+        ok = gtk_tree_model_iter_next(model, &child)) {
+      gchar *key = resource_inspector_row_key(model, &child);
+      GtkTreePath *raw = gtk_tree_model_get_path(model, &child);
+      GtkTreePath *visible = resource_view_path(raw);
+      if (visible && g_hash_table_contains(expanded, key))
+         gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), visible, FALSE);
+      if (visible && selected && !strcmp(selected, key))
+         gtk_tree_selection_select_path(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)), visible);
+      resource_inspector_restore_tree(model, &child, expanded, selected);
+      if (visible) gtk_tree_path_free(visible);
+      gtk_tree_path_free(raw);
+      g_free(key);
+   }
+}
+
 /* Live local graph inspector. GTK owner thread, borrowed routing snapshot. */
 static void resource_local_graph_project(void) {
    if (!browser) return;
    GtkTreeModel *model = GTK_TREE_MODEL(browser->store);
+   GHashTable *expanded = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   gchar *selected_key = NULL;
+   GtkTreeModel *selected_model = NULL;
+   GtkTreeIter selected_iter;
+   if (gtk_tree_selection_get_selected(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)),
+                                       &selected_model, &selected_iter)) {
+      GtkTreeIter raw_selected;
+      gtk_tree_model_filter_convert_iter_to_child_iter(browser->filter,
+                                                       &raw_selected, &selected_iter);
+      gchar *key = resource_inspector_row_key(model, &raw_selected);
+      if (g_str_has_prefix(key, "/5:local:This Client/13:catalog-graph:Routing"))
+         selected_key = key;
+      else
+         g_free(key);
+   }
    GtkTreeIter iter;
    for (gboolean ok = gtk_tree_model_iter_children(model, &iter, &browser->local_root);
         ok; ok = gtk_tree_model_iter_next(model, &iter)) {
@@ -1372,7 +1440,17 @@ static void resource_local_graph_project(void) {
       gtk_tree_model_get(model, &iter, KIND, &kind, NAME, &name, -1);
       gboolean match = !g_strcmp0(kind, "catalog-graph") && !g_strcmp0(name, "Routing");
       g_free(kind); g_free(name);
-      if (match) { gtk_tree_store_remove(browser->store, &iter); break; }
+      if (match) {
+         GtkTreePath *raw = gtk_tree_model_get_path(model, &iter);
+         GtkTreePath *visible = resource_view_path(raw);
+         if (visible && gtk_tree_view_row_expanded(GTK_TREE_VIEW(browser->tree), visible))
+            g_hash_table_add(expanded, resource_inspector_row_key(model, &iter));
+         if (visible) gtk_tree_path_free(visible);
+         gtk_tree_path_free(raw);
+         resource_inspector_save_tree(model, &iter, expanded);
+         gtk_tree_store_remove(browser->store, &iter);
+         break;
+      }
    }
    GtkTreeIter root;
    gtk_tree_store_append(browser->store, &root, &browser->local_root);
@@ -1382,6 +1460,8 @@ static void resource_local_graph_project(void) {
    if (!g) {
       gtk_tree_store_set(browser->store, &root, STATE, "No snapshot",
          DETAILS, "Open Local Routing, then refresh Explorer.", -1);
+      g_hash_table_destroy(expanded);
+      g_free(selected_key);
       return;
    }
    guint nodes = MIN(g->node_count, RR_AUDIO_GRAPH_MAX_NODES);
@@ -1482,6 +1562,19 @@ static void resource_local_graph_project(void) {
                          STATE, "Connected", DETAILS, info, PROFILE, "", -1);
       g_free(info); g_free(detail);
    }
+   GtkTreePath *root_raw = gtk_tree_model_get_path(model, &root);
+   GtkTreePath *root_visible = resource_view_path(root_raw);
+   gchar *root_key = resource_inspector_row_key(model, &root);
+   if (root_visible && g_hash_table_contains(expanded, root_key))
+      gtk_tree_view_expand_row(GTK_TREE_VIEW(browser->tree), root_visible, FALSE);
+   if (root_visible && selected_key && !strcmp(selected_key, root_key))
+      gtk_tree_selection_select_path(gtk_tree_view_get_selection(GTK_TREE_VIEW(browser->tree)), root_visible);
+   resource_inspector_restore_tree(model, &root, expanded, selected_key);
+   g_free(root_key);
+   if (root_visible) gtk_tree_path_free(root_visible);
+   gtk_tree_path_free(root_raw);
+   g_hash_table_destroy(expanded);
+   g_free(selected_key);
 }
 
 static void resource_refresh_all(GtkButton *button, gpointer data) {
