@@ -943,7 +943,10 @@ static volatile gint tx_pcm_queued;
 #define TX_MIX_FRAME_COUNT 320
 #define TX_MIX_QUEUE_LIMIT 8
 typedef struct {
-   int16_t mono[TX_MIX_FRAME_COUNT];
+   /* Preserve independent lanes until the selected codec boundary.
+    * The existing 16 kHz codec is mono; never average here. */
+   int16_t interleaved[TX_MIX_FRAME_COUNT * 2];
+   unsigned channel_mask;
    gint transport_generation;
 } tx_mix_packet_t;
 static volatile gint tx_transport_connected;
@@ -1085,7 +1088,7 @@ static void audio_tx_transport_bind_restore(void) {
 }
 
 /* Called on the dedicated mixer thread. Never write to fwdsp/transport here; a bounded queue hands the mixed PCM to the core context. */
-static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
+static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
 
    const gint generation = g_atomic_int_get(&tx_transport_generation);
@@ -1096,10 +1099,8 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, void *unused) {
       return;
    tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
    packet->transport_generation = generation;
-
-   for (size_t i = 0; i < frames; i++) {
-      packet->mono[i] = (int16_t)(((int32_t)stereo[2 * i] + stereo[2 * i + 1]) / 2);
-   }
+   packet->channel_mask = mask;
+   memcpy(packet->interleaved, stereo, sizeof(packet->interleaved));
 
    if (generation != g_atomic_int_get(&tx_transport_generation) ||
        g_atomic_int_get(&tx_transport_mode) != 1) {
@@ -1132,10 +1133,11 @@ bool audio_tx_source_push(const char *id, const void *pcm, size_t frames) {
 
 /* The separate HQ mixer retains native samples until this final converter.
  * There is precisely one selected encoded-media ingress at a time. */
-static int16_t tx_hq_pending[TX_MIX_FRAME_COUNT];
+static int16_t tx_hq_pending[TX_MIX_FRAME_COUNT * 2];
+static unsigned tx_hq_pending_mask;
 static size_t tx_hq_pending_count;
 static gint tx_hq_pending_generation;
-static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused) {
+static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
    if (!tx_pcm_queue || !tx_hq_resampler ||
        !g_atomic_int_get(&tx_ptt_gate_open) ||
@@ -1145,6 +1147,7 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused)
    if (tx_hq_pending_generation != generation) {
       tx_hq_pending_generation = generation;
       tx_hq_pending_count = 0;
+      tx_hq_pending_mask = 0;
       rr_pcm_resampler_reset(tx_hq_resampler);
    }
    int16_t converted[2048];
@@ -1155,16 +1158,19 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, void *unused)
    /* Streaming FIR output need not produce exactly 320 frames on every
     * invocation (notably 44.1 kHz). Accumulate complete codec blocks. */
    for (size_t i = 0; i < produced; i++) {
-      tx_hq_pending[tx_hq_pending_count++] =
-         (int16_t)(((int32_t)converted[2 * i] + converted[2 * i + 1]) / 2);
-      if (tx_hq_pending_count != TX_MIX_FRAME_COUNT) continue;
+      tx_hq_pending[2 * tx_hq_pending_count] = converted[2 * i];
+      tx_hq_pending[2 * tx_hq_pending_count + 1] = converted[2 * i + 1];
+      tx_hq_pending_mask |= mask;
+      if (++tx_hq_pending_count != TX_MIX_FRAME_COUNT) continue;
       tx_hq_pending_count = 0;
       if (g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT ||
           generation != g_atomic_int_get(&tx_transport_generation) ||
           g_atomic_int_get(&tx_transport_mode) != 2) return;
       tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
       packet->transport_generation = generation;
-      memcpy(packet->mono, tx_hq_pending, sizeof(packet->mono));
+      packet->channel_mask = tx_hq_pending_mask;
+      tx_hq_pending_mask = 0;
+      memcpy(packet->interleaved, tx_hq_pending, sizeof(packet->interleaved));
       g_atomic_int_inc(&tx_pcm_queued);
       g_async_queue_push(tx_pcm_queue, packet);
    }
@@ -1209,7 +1215,19 @@ static gboolean tx_mix_drain(gpointer unused) {
           tx_codec[0] && selected &&
           !strncmp(selected, tx_codec, 4) &&
           (ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false))) {
-         fwdsp_write_samples(tx_codec, true, packet->mono, sizeof(packet->mono));
+         /* All current fwdsp encoder inputs advertise one PCM channel.
+          * Select the connected mono lane at full level. Stereo codec
+          * negotiation must be explicit; never feed it double-width PCM. */
+         const unsigned chosen = packet->channel_mask & RR_AG_CHANNEL_LEFT ?
+                                 RR_AG_CHANNEL_LEFT :
+                                 packet->channel_mask & RR_AG_CHANNEL_RIGHT ?
+                                 RR_AG_CHANNEL_RIGHT : 0u;
+         if (chosen) {
+            int16_t mono[TX_MIX_FRAME_COUNT];
+            if (rr_pcm_pack_transport_s16(mono, packet->interleaved,
+                                          TX_MIX_FRAME_COUNT, chosen))
+               fwdsp_write_samples(tx_codec, true, mono, sizeof(mono));
+         }
       }
       g_free(packet);
    }
@@ -10407,7 +10425,7 @@ bool audio_init(void) {
    }
    if (!chat_engine)
       Log(LOG_WARN, "audio.chat", "Independent local.chat.mix PCM mixer unavailable");
-   tx_engine = rr_audio_engine_new(tx_mix_output, NULL);
+   tx_engine = rr_audio_engine_new_rate_channels(16000, tx_mix_output, NULL);
    const rr_pcm_stream_format_t mic_lq_format = {16000, audio_primary_mic_width(), RR_PCM_S16LE};
    gboolean tx_ok = tx_engine && rr_audio_engine_add_stream_format(tx_engine, "local.dsp0.mic.lq", &mic_lq_format);
    /* Modem workers produce 16 kHz mono S16LE; the mixer resamples when
@@ -10452,7 +10470,7 @@ bool audio_init(void) {
    if (tx_hq_rate != 44100 && tx_hq_rate != 48000)
       tx_hq_rate = 48000;
    tx_hq_resampler = rr_pcm_resampler_new(tx_hq_rate, 16000);
-   tx_hq_engine = rr_audio_engine_new_rate(tx_hq_rate, tx_hq_mix_output, NULL);
+   tx_hq_engine = rr_audio_engine_new_rate_channels(tx_hq_rate, tx_hq_mix_output, NULL);
    const rr_pcm_stream_format_t tx_hq_format = {tx_hq_rate, audio_primary_mic_width(), RR_PCM_S16LE};
    if (!tx_hq_resampler || !tx_hq_engine ||
        !rr_audio_engine_add_stream_format(tx_hq_engine, "local.dsp0.mic.hq", &tx_hq_format) ||
