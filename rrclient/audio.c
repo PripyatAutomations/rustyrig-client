@@ -4921,8 +4921,10 @@ static void audio_rx_network_frame_count(const char *identity) {
 /* Drop queued executor PCM when a room is unpatched or changes source.
  * The old per-room software mixer and duplicate PCM ring are gone. */
 static void rx_pcm_clear(rx_route_t *route) {
-   if (route && rx_engine)
-      rr_audio_engine_reset_stream(rx_engine, route->identity);
+   if (route) {
+      rr_audio_engine_t *engine = audio_stream_engine(route->identity);
+      if (engine) rr_audio_engine_reset_stream(engine, route->identity);
+   }
 }
 struct room_route {
    char *server, *room;
@@ -5288,9 +5290,8 @@ bool audio_set_room_route(const char *server, const char *room, char output) {
          route->output = output;
          rx_pcm_clear(route);
 
-         if (rx_engine) {
-            rr_audio_engine_route(rx_engine, route->identity, output);
-         }
+         rr_audio_engine_t *owner = audio_stream_engine(route->identity);
+         if (owner) rr_audio_engine_route(owner, route->identity, output);
          audio_lv2_route_source(route->identity, output);
       }
    }
@@ -7368,11 +7369,22 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
    if (!route || !samples || !len || (len % sizeof(int16_t)) ||
        audio_source_graph_muted(route->identity))
       return;
-   const size_t frames = len / sizeof(int16_t);
-   if (route->output == 'M' && rx_pcm_audible(samples, frames))
+   rr_audio_codec_format_t codec_format = {0};
+   if (!rr_audio_codec_format(route->codec, &codec_format)) {
+      /* Custom mono pipelines continue to use the established 16k
+       * decoder output. Unknown formats must never be guessed as stereo. */
+      codec_format = (rr_audio_codec_format_t){16000, 1, 0};
+   }
+   const unsigned channels = codec_format.pcm_channels;
+   const size_t sample_count = len / sizeof(int16_t);
+   if (!channels || (sample_count % channels)) return;
+   const size_t frames = sample_count / channels;
+   if (route->output == 'M' && rx_pcm_audible(samples, sample_count))
       g_atomic_int_inc(&rx_muted_pcm_blocks);
-   else if (route->output != 'M' && rx_pcm_audible(samples, frames))
+   else if (route->output != 'M' && rx_pcm_audible(samples, sample_count))
       g_atomic_int_inc(&rx_legacy_pcm_blocks);
+   /* PCM format was published during channel subscription. Feed the
+    * original interleaved samples at their actual clock without downmix. */
    (void)audio_local_rx_push_pcm(route->identity, samples, frames);
 }
 
@@ -7426,10 +7438,7 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          route->next = rx_routes;
          rx_routes = route;
 
-         if (rx_engine) {
-            rr_audio_engine_add_stream(rx_engine, route->identity);
-            audio_input_gain_load(rx_engine, route->identity);
-         }
+         /* Register with the mixer matching the negotiated PCM clock below. */
       }
       route->seen = true;
       route->source_rate_hz = channel->source_rate_hz;
@@ -7456,12 +7465,25 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          }
          rx_pcm_clear(route);
 
-         if (rx_engine) {
-            rr_audio_engine_route(rx_engine, route->identity, route->output);
-         }
+         rr_audio_engine_t *owner = audio_stream_engine(route->identity);
+         if (owner) rr_audio_engine_route(owner, route->identity, route->output);
          snprintf(route->codec, sizeof(route->codec), "%.4s", channel->codec);
       }
 
+      rr_audio_codec_format_t codec_format = {0};
+      if (!rr_audio_codec_format(route->codec, &codec_format))
+         codec_format = (rr_audio_codec_format_t){16000, 1, 0};
+      const rr_pcm_stream_format_t pcm_format = {
+         codec_format.pcm_rate_hz, codec_format.pcm_channels, RR_PCM_S16LE
+      };
+      if (!audio_local_rx_start_format(route->identity, &pcm_format)) {
+         Log(LOG_WARN, "audio.codec", "Cannot register %s PCM %u Hz/%u ch for %s",
+             route->codec, pcm_format.sample_rate_hz, pcm_format.channels,
+             route->identity);
+         continue;
+      }
+      rr_audio_engine_t *owner = audio_stream_engine(route->identity);
+      if (owner) rr_audio_engine_route(owner, route->identity, route->output);
       if (!fwdsp_find_channel_instance(route->codec, false, route->identity)) {
          if (fwdsp_codec_start_local(route->codec, false, route->identity) < 0) {
             continue;
@@ -7483,9 +7505,7 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          *link = route->next;
          rr_af_spectrum_forget(route->identity);
 
-         if (rx_engine) {
-            rr_audio_engine_remove_stream(rx_engine, route->identity);
-         }
+         audio_local_rx_stop(route->identity);
          free(route);
          changed = true;
       } else {
