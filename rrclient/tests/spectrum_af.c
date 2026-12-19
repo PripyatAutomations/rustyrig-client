@@ -99,6 +99,19 @@ int main(void) {
    rr_af_spectrum_push_rate("explicit-left", wide, RR_AF_FFT_N, 48000, 1);
    assert(await_spectrum("explicit-left", bins));
    assert(strongest(bins) == 1024);
+   /* Stereo waterfalls are two independent mono FFT subscriptions.
+    * Their opposing test tones must remain distinct, never averaged. */
+   int16_t right_lane[RR_AF_FFT_N];
+   for (unsigned i = 0; i < RR_AF_FFT_N; i++)
+      right_lane[i] = (int16_t)(14000.0 * sin(2.0 * G_PI * 3000.0 * i / 48000.0));
+   rr_af_spectrum_push_rate("af-stereo", wide, RR_AF_FFT_N, 48000, 1);
+   rr_af_spectrum_push_rate("af-stereo:right", right_lane, RR_AF_FFT_N, 48000, 1);
+   assert(await_spectrum("af-stereo", bins));
+   assert(strongest(bins) == 1024);
+   assert(await_spectrum("af-stereo:right", bins));
+   assert(strongest(bins) == 256);
+   rr_af_spectrum_forget("af-stereo");
+   rr_af_spectrum_forget("af-stereo:right");
    rr_af_spectrum_forget("tone-1000");
    assert(!rr_af_spectrum_read("tone-1000", bins));
    rr_af_spectrum_listen(false);
