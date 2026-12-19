@@ -686,7 +686,7 @@ static const LogPreset log_presets[] = {
                                "*:info,local.bridge:info,local.bridge.*:info,profile.media.rtp:debug"},
    {"Core stalls / freezes", "*:warn,core.scheduler:debug,core.thread:debug,core.event:debug,profiling.gtk:debug"},
    {"SDR connection / directory", "*:warn,receiver.*:debug,sdr.*:debug,local.bridge.*:debug,bridge:debug"},
-   {"Audio / underruns", "*:warn,audio.*:debug,profiling.audio:debug,core.scheduler:debug,fwdsp.*:debug,profile.media.rtp:debug"},
+   {"Audio / underruns", "*:warn,audio.*:debug,profiling.audio:debug,core.scheduler:debug,fwdsp.*:debug,profile.media.rtp:debug,media.rtp:debug,ws.media:debug"},
    {"Patchbay / DSP", "*:warn,audio.*:debug,profiling.audio:debug,routing.*:debug,gtk.routing:debug,core.scheduler:debug"},
    {"Modems / decoders", "*:warn,modem.*:debug,decoder.*:debug,audio.*:info"},
    /* Setup recipes: only the subsystem groups needed to investigate the
