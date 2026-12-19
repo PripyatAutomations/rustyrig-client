@@ -7706,9 +7706,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_set_health(graph, converter,
             primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
          if (g_atomic_int_get(&primary_mic_rate_input_connected))
-            rr_audio_graph_add_link(graph, "local.dsp0.mic.hq", converter, RR_AG_NORMAL);
+            rr_audio_graph_add_channel_link(graph, "local.dsp0.mic.hq", converter,
+                                            RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
          if (g_atomic_int_get(&primary_mic_rate_output_connected))
-            rr_audio_graph_add_link(graph, converter, "local.dsp0.mic.lq", RR_AG_NORMAL);
+            rr_audio_graph_add_channel_link(graph, converter, "local.dsp0.mic.lq",
+                                            RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
       }
    }
    unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
@@ -8836,6 +8838,21 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                g_snprintf(node->rig, sizeof(node->rig), "Microphone: %.76s", ep->device);
                break;
             }
+         }
+         if (!strcmp(node->id, "local.dsp0.mic.resample.lq")) {
+            /* The SRC's explicit input/output descriptors are MONO. Match
+             * the observed channel count to them so drag hit-testing uses
+             * the actual mono output, not synthetic left/right sockets. */
+            node->channels = 1;
+            node->sample_format = RR_PCM_S16LE;
+            node->pcm_output = TRUE;
+            node->read_only = TRUE;
+            node->resampling = TRUE;
+            node->rate_hz = audio_hq_capture_rate();
+            node->downstream_rate_hz = 16000;
+            g_strlcpy(node->rig, "Primary mic SRC: native rate -> 16 kHz mono",
+                      sizeof(node->rig));
+            continue;
          }
          if (!strcmp(node->id, "local.dsp0.mic.hq")) {
             /* Capture controls stay hardware-owned; the PCM output route
