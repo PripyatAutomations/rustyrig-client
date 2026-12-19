@@ -788,6 +788,21 @@ static void resource_uuid_copy(GtkMenuItem *item, gpointer unused) {
    }
 }
 
+/* Inspectors use the existing clipboard path, without executing scripts or edits. */
+static void resource_copy_text(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *value = g_object_get_data(G_OBJECT(item), "resource-copy-text");
+   if (value)
+      gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), value, -1);
+}
+static void resource_copy_action(GtkWidget *menu, const char *label, const char *value) {
+   if (!value || !*value) return;
+   GtkWidget *item = gtk_menu_item_new_with_label(label);
+   g_object_set_data_full(G_OBJECT(item), "resource-copy-text", g_strdup(value), g_free);
+   g_signal_connect(item, "activate", G_CALLBACK(resource_copy_text), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+}
+
 /* Context actions operate on the clicked subtree only, not other sites. */
 static void resource_subtree_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
@@ -938,6 +953,38 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
                       PROFILE, &profile, NAME, &alias, -1);
    const gboolean has_children = gtk_tree_model_iter_has_child(model, &iter);
    GtkWidget *menu = gtk_menu_new();
+   if (kind && (g_str_has_prefix(kind, "catalog-") || !strcmp(kind, "catalog"))) {
+      gchar *row_details = NULL, *row_state = NULL;
+      gtk_tree_model_get(model, &iter, DETAILS, &row_details, STATE, &row_state, -1);
+      resource_copy_action(menu, "Copy ID / name", alias);
+      gchar *path_text = NULL;
+      GtkTreeIter raw;
+      gtk_tree_model_filter_convert_iter_to_child_iter(browser->filter, &raw, &iter);
+      GPtrArray *parts = g_ptr_array_new_with_free_func(g_free);
+      do {
+         gchar *part = NULL;
+         gtk_tree_model_get(GTK_TREE_MODEL(browser->store), &raw, NAME, &part, -1);
+         g_ptr_array_add(parts, part);
+         GtkTreeIter parent;
+         if (!gtk_tree_model_iter_parent(GTK_TREE_MODEL(browser->store), &parent, &raw)) break;
+         raw = parent;
+      } while (TRUE);
+      GString *full = g_string_new(NULL);
+      for (gint i = (gint)parts->len - 1; i >= 0; i--) {
+         if (full->len) g_string_append(full, " > ");
+         g_string_append(full, g_ptr_array_index(parts, (guint)i));
+      }
+      path_text = g_string_free(full, FALSE);
+      resource_copy_action(menu, "Copy Explorer path", path_text);
+      GString *info = g_string_new(row_details ? row_details : "");
+      if (row_state && *row_state) g_string_append_printf(info, "\\nStatus: %s", row_state);
+      resource_copy_action(menu, "Copy details", info->str);
+      g_string_free(info, TRUE);
+      g_ptr_array_free(parts, TRUE);
+      g_free(path_text);
+      g_free(row_details);
+      g_free(row_state);
+   }
 
    if (has_children) {
       resource_subtree_menu_item(menu, model, path, "Expand this subtree", FALSE);
@@ -998,7 +1045,10 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       g_free(uuid);
    }
 
-   if (!has_children && !has_uuid) {
+   GList *menu_children = gtk_container_get_children(GTK_CONTAINER(menu));
+   gboolean menu_empty = menu_children == NULL;
+   g_list_free(menu_children);
+   if (!has_children && !has_uuid && menu_empty) {
       gtk_widget_destroy(menu);
 
       return FALSE;
