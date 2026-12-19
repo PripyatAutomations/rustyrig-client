@@ -997,34 +997,6 @@ extern GtkWidget *rr_gtk_routing_focus_zoom_button(GtkWidget *page);
 static GtkWidget *routing_focus_page;
 static GtkWidget *routing_focus_toolbar;
 static void routing_context_append_actions(GtkWidget *menu, const char *target);
-/* One persisted frontmost block per page, independent of graph snapshot
- * ordering (which is owned by the runtime and may change on refresh). */
-static uint32_t routing_front_page;
-static char *routing_front_id;
-static const char *routing_front_block(void) {
-   uint32_t page = rr_logic_canvas_get_page();
-   if (routing_front_page != page) {
-      g_free(routing_front_id);
-      char *key = g_strdup_printf("audio.graph.page.%u.front-block", page);
-      routing_front_id = rrclient_database_setting_get(key);
-      g_free(key);
-      routing_front_page = page;
-   }
-   return routing_front_id;
-}
-static void routing_context_bring_front(GtkMenuItem *item, gpointer unused) {
-   (void)unused;
-   const char *id = g_object_get_data(G_OBJECT(item), "routing-front-id");
-   if (!id || !*id) return;
-   uint32_t page = rr_logic_canvas_get_page();
-   char *key = g_strdup_printf("audio.graph.page.%u.front-block", page);
-   rrclient_database_setting_set(key, id);
-   g_free(key);
-   g_free(routing_front_id);
-   routing_front_id = g_strdup(id);
-   routing_front_page = page;
-   graph_canvas_update_size();
-}
 static gboolean routing_disconnect_link(guint index, gint channel);
 static void routing_refresh_menu(GtkMenuItem *item, gpointer unused);
 static gboolean routing_compact_drag_motion(double x, double y);
@@ -7801,21 +7773,6 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* Label-maker tape belongs in front of module faceplates and cables.
     * Only text labels are raised; section fills remain behind nodes. */
    rr_marks_draw_labels(routing_marks, cr);
-   /* Draw the operator-raised block after other graph surfaces and labels.
-    * The saved block ID is resolved against the live snapshot on every draw;
-    * no runtime graph indices or cable endpoints are reordered. */
-   const char *front_id = routing_front_block();
-   if (front_id && *front_id) {
-      for (guint i = 0; i < g->node_count; i++) {
-         if (strcmp(g->nodes[i].id, front_id) || nodes[i].hidden) continue;
-         rr_gtk_graph_edge_t no_links = {0};
-         rr_gtk_graph_set_rackbay_style(routing_rackbay_view);
-         rr_gtk_graph_draw_foreground(cr, &nodes[i], 1, &no_links, 0);
-         rr_gtk_graph_set_rackbay_style(FALSE);
-         break;
-      }
-   }
-
    /* The preview always ends in a filled arrowhead. As it approaches a valid receiving ring the endpoint snaps to that exact pin. */
    if (graph_drag_channel >= 0) {
       const gint idx = graph_drag_mixer ? -graph_drag_source - 1 : graph_drag_source;
@@ -11507,10 +11464,6 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
 }
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    if (target && *target) {
-      GtkWidget *bring = gtk_menu_item_new_with_label("Bring to Front");
-      g_object_set_data_full(G_OBJECT(bring), "routing-front-id", g_strdup(target), g_free);
-      g_signal_connect(bring, "activate", G_CALLBACK(routing_context_bring_front), NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), bring);
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(target), g_free);
       rr_block_property_binding_t binding={0};
