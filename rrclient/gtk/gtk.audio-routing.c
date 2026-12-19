@@ -90,6 +90,11 @@ static GtkWidget *volume_popover, *volume_grid;
 static GtkWidget *graph_page;
 static GtkWidget *graph_canvas;
 static rr_audio_graph_snapshot_t *graph_snapshot;
+/* Explorer consumes the same authoritative local snapshot as the editor.
+ * Borrowed on the GTK owner thread; never modify, free, or retain it. */
+const rr_audio_graph_snapshot_t *gtk_audio_routing_snapshot_view(void) {
+   return graph_snapshot;
+}
 /* Draw core-declared plugin sockets without interpreting plugin or pin names.
  * The buffers are partitioned by node to keep pointers stable for this frame. */
 #define ROUTING_PLUGIN_PORTS_PER_NODE RR_AUDIO_GRAPH_MAX_TYPED_PORTS_PER_NODE
