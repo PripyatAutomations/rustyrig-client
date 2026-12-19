@@ -30,5 +30,8 @@ GtkWidget *gtk_server_pipelines_page(void);
 GtkWidget *gtk_server_routing_server_selector(void);
 /* Open the graph editor for a direct profile or a signed mesh owner. */
 gboolean gtk_server_routing_open_target(const char *profile, const char *owner, const char *label);
+/* Open the owning host and focus an exact stable block ID if its graph is cached. */
+gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
+                                        const char *label, const char *block_id);
 gboolean gtk_server_routing_result(const char *table, const char *action, dict *row, const char *profile);
 #endif
