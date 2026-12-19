@@ -3603,7 +3603,7 @@ static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
       return;
    }
 
-   if ((!tx_engine || !rr_audio_engine_push(tx_engine, "local.dsp0.mic.lq", pcm, frames)) &&
+   if ((!tx_engine || !rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames)) &&
        (tx_pcm_warned == 0 || now < tx_pcm_warned || now - tx_pcm_warned >= 5)) {
       tx_pcm_warned = now;
       Log(LOG_WARN, "audio", "Unable to feed microphone PCM to local.mix.tx.lq");
