@@ -588,6 +588,19 @@ static void vfo_control_visibility_changed(GtkWidget *widget, GParamSpec *spec, 
    }
 }
 
+static void vfo_group_collapse(GtkToggleButton *toggle, gpointer user) {
+   GtkWidget *revealer = GTK_WIDGET(user);
+   gboolean expanded = gtk_toggle_button_get_active(toggle);
+   gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), expanded);
+   const char *id = g_object_get_data(G_OBJECT(toggle), "rr-vfo-collapse-id");
+   if (id) {
+      char key[96];
+      g_snprintf(key, sizeof(key), "ui.vfo.group.%s.expanded", id);
+      rrclient_database_setting_set(key, expanded ? "true" : "false");
+   }
+   gtk_button_set_label(GTK_BUTTON(toggle), expanded ? "▾" : "▸");
+}
+
 static void vfo_control_add(GtkWidget *control, const char *name) {
    gboolean wanted = gtk_widget_get_visible(control);
    gtk_widget_show_all(control);
@@ -597,10 +610,16 @@ static void vfo_control_add(GtkWidget *control, const char *name) {
    /* Do not stretch a lone docked group across the entire FlowBox row. */
    gtk_widget_set_halign(group, GTK_ALIGN_START);
    GtkWidget *handle = gtk_event_box_new();
-   gtk_widget_set_size_request(handle, -1, !strcmp(name, "⋮⋮ Frequency") ? 8 : 3);
+   gtk_widget_set_size_request(handle, -1, !strcmp(name, "⋮⋮ Frequency") ? 8 : 5);
    gtk_widget_set_tooltip_text(handle, "Drag to rearrange VFO controls");
-   gtk_box_pack_start(GTK_BOX(group), handle, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(group), control, FALSE, FALSE, 0);
+   GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+   gtk_box_pack_start(GTK_BOX(header), handle, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(group), header, FALSE, FALSE, 0);
+   GtkWidget *revealer = gtk_revealer_new();
+   gtk_revealer_set_transition_type(GTK_REVEALER(revealer), GTK_REVEALER_TRANSITION_TYPE_NONE);
+   gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), TRUE);
+   gtk_container_add(GTK_CONTAINER(revealer), control);
+   gtk_box_pack_start(GTK_BOX(group), revealer, FALSE, FALSE, 0);
    gtk_container_add(GTK_CONTAINER(vfo_controls_row), group);
    GtkWidget *child = gtk_widget_get_parent(group);
    g_object_set_data(G_OBJECT(child), "rr-vfo-content", control);
@@ -611,6 +630,24 @@ static void vfo_control_add(GtkWidget *control, const char *name) {
                     : !strcmp(name, "⋮⋮ SDR")      ? "sdr"
                                                    : "ptt";
    g_object_set_data(G_OBJECT(child), "rr-vfo-id", (gpointer)id);
+   if (!strcmp(id, "mode") || !strcmp(id, "codecs")) {
+      char key[96];
+      g_snprintf(key, sizeof(key), "ui.vfo.group.%s.expanded", id);
+      char *saved = rrclient_database_setting_get(key);
+      gboolean expanded = !saved || g_ascii_strcasecmp(saved, "false");
+      g_free(saved);
+      GtkWidget *toggle = gtk_toggle_button_new_with_label(expanded ? "▾" : "▸");
+      gtk_button_set_relief(GTK_BUTTON(toggle), GTK_RELIEF_NONE);
+      gtk_widget_set_tooltip_text(toggle, !strcmp(id, "mode") ?
+                                  "Expand or collapse Mode / Width" :
+                                  "Expand or collapse TX / RX Codecs");
+      gtk_widget_set_size_request(toggle, 22, 14);
+      g_object_set_data(G_OBJECT(toggle), "rr-vfo-collapse-id", (gpointer)id);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), expanded);
+      gtk_revealer_set_reveal_child(GTK_REVEALER(revealer), expanded);
+      gtk_box_pack_end(GTK_BOX(header), toggle, FALSE, FALSE, 0);
+      g_signal_connect(toggle, "toggled", G_CALLBACK(vfo_group_collapse), revealer);
+   }
    g_object_set_data(G_OBJECT(handle), "rr-vfo-child", child);
    gtk_style_context_add_class(gtk_widget_get_style_context(child), "rr-vfo-group");
    gtk_style_context_add_class(gtk_widget_get_style_context(child), "rr-vfo-control-child");
