@@ -1477,7 +1477,7 @@ typedef struct {
 static gboolean resource_property_collect(const rr_property_descriptor_t *property, void *user) {
    resource_property_collect_t *ctx = user;
    if (!property || !property->name) return TRUE;
-   gchar *description = g_strdup_printf("type=%u · %s · %s%s%s%s%s%s%s%s",
+   gchar *description = g_strdup_printf("type=%u · %s · %s%s%s%s%s%s%s%s%s",
       (unsigned)property->type, property->readable ? "readable" : "not readable",
       property->writable ? "writable" : "read-only",
       property->unit && *property->unit ? " · unit=" : "",
