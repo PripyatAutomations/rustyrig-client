@@ -11443,7 +11443,7 @@ static gboolean audio_result(dict *row, const char *profile) {
    if (!audio_devices_pending && !audio_devices_ready) {
       audio_devices_fetch(NULL, NULL);
    }
-   if(graph_editor_active->focus_block_id) {
+   if(graph_editor_active->focus_block_id && !saved_reply) {
       gchar *requested=g_strdup(graph_editor_active->focus_block_id);
       if(server_focus_loaded_block(requested)) {
          gchar *message=g_strdup_printf("Ready — %s",requested);
@@ -11865,6 +11865,7 @@ gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
    if(audio_loaded && audio_document && !g_strcmp0(audio_profile,profile) &&
       !g_strcmp0(audio_owner,owner?owner:"")) {
       gboolean found=server_focus_loaded_block(block_id);
+      g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
       if(found) audio_status_set("Ready");
       else audio_status_set("Graph ready; requested block was not found on this server.");
       return found;
@@ -11885,6 +11886,11 @@ gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
          audio_status_set(message);
          g_free(message);
       }
+   }
+   if(!audio_fetch_timer && !audio_loaded) {
+      g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
+      audio_status_set("Unable to fetch resources for the requested server.");
+      return FALSE;
    }
    return TRUE; /* Accepted navigation; selection completes on GET reply. */
 }
