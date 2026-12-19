@@ -1068,7 +1068,16 @@ static gboolean resource_uuid_context(GtkWidget *tree, GdkEventButton *event, gp
       gchar *stable_id=NULL;
       gtk_tree_model_get(model,&iter,BINDING,&stable_id,-1);
       resource_copy_action(menu, "Copy ID / name", stable_id&&*stable_id?stable_id:alias);
-      if(!g_strcmp0(kind,"catalog-block") && stable_id && *stable_id) {
+      if(!g_strcmp0(kind,"catalog-control") && stable_id && *stable_id) {
+         /* Existing Local Routing Properties is the sole writer, retaining
+          * descriptor validation, ownership and persistence. */
+         GtkWidget *edit=gtk_menu_item_new_with_label("Edit in Routing Properties");
+         g_object_set_data_full(G_OBJECT(edit),"resource-block-id",g_strdup(stable_id),g_free);
+         g_signal_connect(edit,"activate",G_CALLBACK(resource_find_in_local_routing),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),edit);
+      }
+      if((!g_strcmp0(kind,"catalog-block") || !g_strcmp0(kind,"catalog-control"))
+         && stable_id && *stable_id) {
          GtkWidget *jump=gtk_menu_item_new_with_label("Find in Routing");
          if(!profile || !*profile) {
             g_object_set_data_full(G_OBJECT(jump),"resource-block-id",
@@ -1286,7 +1295,17 @@ static void resource_row_activated(GtkTreeView *view, GtkTreePath *path, GtkTree
    char *kind = NULL, *control = NULL, *profile = NULL, *state = NULL;
    gtk_tree_model_get(model, &iter, KIND, &kind, ACTION, &control, PROFILE, &profile, SERVER_STATE, &state, -1);
 
-   if (!g_strcmp0(kind, "cluster-node")) {
+   if (!g_strcmp0(kind, "catalog-control")) {
+      gchar *block_id=NULL;
+      gtk_tree_model_get(model,&iter,BINDING,&block_id,-1);
+      if(block_id && *block_id) {
+         if(!gtk_audio_graph_edit_block_properties(block_id) && browser &&
+            GTK_IS_LABEL(browser->status))
+            gtk_label_set_text(GTK_LABEL(browser->status),
+               "Control owner is absent from the current Local Routing snapshot.");
+      }
+      g_free(block_id);
+   } else if (!g_strcmp0(kind, "cluster-node")) {
       resource_health_jump(model, &iter);
    } else if (!g_strcmp0(kind, "user") || !g_strcmp0(kind, "room")) {
       char *name = NULL;
