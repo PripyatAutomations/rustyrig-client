@@ -515,6 +515,7 @@ static const char *resource_kind_category(const char *kind) {
    if (!strcmp(kind, "share")) return "file";
    if (!strcmp(kind, "rig-menu-item")) return "rig-menu";
    if (!strcmp(kind,"catalog-plugin") || !strcmp(kind,"catalog-plugin-detail") ||
+       !strcmp(kind,"catalog-local-gst-group") ||
        !strcmp(kind,"catalog-plugins") ||
        !strcmp(kind,"catalog-gst-batch") || !strcmp(kind,"catalog-placeholder"))
       return "catalog-plugins";
