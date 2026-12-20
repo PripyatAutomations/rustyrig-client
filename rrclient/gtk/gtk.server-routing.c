@@ -665,13 +665,6 @@ static GPtrArray *audio_rigs;
 static GPtrArray *audio_factory_rows;
 static char audio_factory_profile[128],audio_factory_owner[64];
 static gboolean audio_factory_ready;
-static rr_audio_page_type_t audio_typed_domain(void) {
-   if(audio_document) for(unsigned i=0;i<audio_document->page_count;i++)
-      if(audio_document->pages[i].id==audio_active_page)
-         return audio_document->pages[i].type;
-   return RR_AUDIO_PAGE_ROUTING;
-}
-
 /* Live status is never written to the v5 graph or undo history. The server
  * pushes only changed runtime values while SrvRouting is mapped. */
 #define SERVER_STATUS_HZ_KEY "server.audio.runtime-status-hz"
@@ -1801,6 +1794,13 @@ static void audio_devices_dialog_open(GtkButton *button, gpointer unused) {
 /* The active document is resolved through its owning editor. No graph
  * document pointer is transferred to or from a global swap slot. */
 #define audio_document (graph_editor_active->document)
+static rr_audio_page_type_t audio_typed_domain(void) {
+   if(audio_document) for(unsigned i=0;i<audio_document->page_count;i++)
+      if(audio_document->pages[i].id==audio_active_page)
+         return audio_document->pages[i].type;
+   return RR_AUDIO_PAGE_ROUTING;
+}
+
 /* Lock state is needed by toolbar sensitivity before the lock UI callbacks. */
 static gboolean audio_lock_mine, audio_lock_writable, audio_lock_held;
 static void audio_add_controls_update(void) {
