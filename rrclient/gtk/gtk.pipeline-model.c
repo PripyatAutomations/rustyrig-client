@@ -74,13 +74,10 @@ static GstPad *rr_pipeline_pad_unwrap(GstPad *pad) {
 }
 
 static gchar *rr_pipeline_pad_spec(GstPad *pad) {
-   GstPadTemplate *pad_template = gst_pad_get_pad_template(pad);
-
-   if (pad_template && GST_PAD_TEMPLATE_PRESENCE(pad_template) == GST_PAD_REQUEST) {
-      return g_strdup(GST_PAD_TEMPLATE_NAME_TEMPLATE(pad_template));
-   }
-
-   return g_strdup(GST_PAD_NAME(pad));
+   /* A REQUEST template like tee.src_%u is not a connection identity.
+    * Preserve the concrete allocated pad (src_0, src_1, ...) so imported
+    * branches remain separate, editable and serializable as exact cables. */
+   return pad ? g_strdup(GST_PAD_NAME(pad)) : NULL;
 }
 
 static gchar *rr_pipeline_choose_pad(GstElement *element, GstPadDirection direction) {
