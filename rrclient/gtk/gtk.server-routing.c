@@ -9096,6 +9096,37 @@ static void audio_compound_open_action(GtkMenuItem *item,gpointer ignored) {
       GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-index")),
       GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-side")));
 }
+/* Disconnect the saved A/Z circuit directly from its trunk menu. A missing
+ * source has no visible wire to double-click, and an overlapping block can
+ * intercept canvas hit testing. This deliberately edits only the selected
+ * graph circuit; it does not touch file-backed rig/device configuration. */
+static void audio_trunk_disconnect_circuit_action(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   if (!audio_document || !audio_editable || *audio_pending_kind) {
+      audio_status_set("Acquire the server routing lock before disconnecting.");
+      return;
+   }
+   const guint index=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-index"));
+   const guint channel=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-circuit"));
+   if (index>=audio_document->trunk_count) return;
+   rr_audio_route_trunk_t *trunk=&audio_document->trunks[index];
+   if (trunk->compound_page || channel>=trunk->circuits) return;
+   server_audio_view_t view;
+   server_audio_view_build(&view);
+   const gboolean ok=audio_trunk_disable_route(&view,&trunk->channel[channel]);
+   server_audio_view_clear(&view);
+   if (!ok) {
+      audio_status_set("Circuit disconnect rejected; graph route preserved.");
+      return;
+   }
+   memmove(&trunk->channel[channel],&trunk->channel[channel+1],
+           (trunk->circuits-channel-1)*sizeof(trunk->channel[0]));
+   --trunk->circuits;
+   memset(&trunk->channel[trunk->circuits],0,sizeof(trunk->channel[0]));
+   audio_dirty=TRUE;
+   audio_size_canvas();
+   audio_status_set("Trunk circuit disconnected at both ends; Apply pending.");
+}
 static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    if (!audio_document || !audio_editable) {
@@ -9184,6 +9215,26 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
    }
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(pages), submenu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), pages);
+   if (!compound && audio_document->trunks[i].circuits) {
+      GtkWidget *circuits=gtk_menu_item_new_with_label("Disconnect circuit");
+      GtkWidget *circuit_menu=gtk_menu_new();
+      const rr_audio_route_trunk_t *trunk=&audio_document->trunks[i];
+      for (guint k=0;k<trunk->circuits;k++) {
+         const rr_audio_route_trunk_circuit_t *ch=&trunk->channel[k];
+         gchar *label=g_strdup_printf("Pin %u: %s → %s",k+1,
+            ch->source[0]?ch->source:"(unconnected)",
+            ch->destination[0]?ch->destination:"(unconnected)");
+         GtkWidget *entry=gtk_menu_item_new_with_label(label);
+         g_free(label);
+         g_object_set_data(G_OBJECT(entry),"trunk-index",GUINT_TO_POINTER(i));
+         g_object_set_data(G_OBJECT(entry),"trunk-circuit",GUINT_TO_POINTER(k));
+         g_signal_connect(entry,"activate",
+            G_CALLBACK(audio_trunk_disconnect_circuit_action),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(circuit_menu),entry);
+      }
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(circuits),circuit_menu);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),circuits);
+   }
    GtkWidget *remove = gtk_menu_item_new_with_label("Delete trunk pair");
    gtk_widget_set_sensitive(remove,!compound);
    g_object_set_data(G_OBJECT(remove), "trunk-index", GUINT_TO_POINTER(i));
