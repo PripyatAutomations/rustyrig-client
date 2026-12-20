@@ -2723,14 +2723,18 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
     * PTT-gated, never downsampled merely because a microphone exists. */
    if (!strcmp(id, "local.dsp0.mic.hq") && tx_hq_engine &&
        g_atomic_int_get(&tx_hq_mic_connected) &&
-       g_atomic_int_get(&tx_transport_mode) == 2 &&
        format->channels == audio_primary_mic_width() && format->format == RR_PCM_S16LE &&
        format->sample_rate_hz == tx_hq_rate &&
        !rr_local_modem_tx_in_progress()) {
-      char vfo[2] = {vfo_state_get_active(), 0};
-      const char *codec = rrclient_media_current_codec(true);
-      if ((ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false)) &&
-          tx_codec[0] && codec && !strncmp(codec, tx_codec, 4))
+      const bool room_granted = rr_roomtx_source_active("local.mix.tx.hq");
+      bool legacy_granted = false;
+      if (g_atomic_int_get(&tx_transport_mode) == 2) {
+         char vfo[2] = {vfo_state_get_active(), 0};
+         const char *codec = rrclient_media_current_codec(true);
+         legacy_granted = (ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false)) &&
+                          tx_codec[0] && codec && !strncmp(codec, tx_codec, 4);
+      }
+      if (room_granted || legacy_granted)
          rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
@@ -3806,10 +3810,18 @@ static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
    if (rr_local_modem_tx_in_progress()) {
       return;
    }
+   /* The per-room transport has its own explicit cable, PTT input and
+    * authenticated grant. Do not put the old global TX selector/codec in
+    * front of its already-authorized microphone mixer. */
+   if (rr_roomtx_source_active("local.mix.tx.lq")) {
+      if (rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames))
+         g_atomic_int_inc(&tx_diag_mic_pushed);
+      return;
+   }
    char target[64];
    audio_mic_tx_target_copy(target);
 
-   /* An explicit patch cannot bypass active TX media selection or PTT. */
+   /* Legacy global transport continues to enforce its own selection/PTT. */
    if (!strcmp(target, "none") || (strcmp(target, "auto") && !rrclient_media_rx_is_active_tx(target))) {
       return;
    }
