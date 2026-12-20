@@ -21543,7 +21543,7 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(find_button, "Search all Routing pages; center and select without moving blocks");
       g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
       
-      GtkWidget *refresh_button = gtk_button_new_with_label("Refresh");
+      GtkWidget *refresh_button = rr_icon_button("rotate-cw");
       gtk_widget_set_tooltip_text(refresh_button, "Reload routing from live core and immediately prune deleted or stale graph blocks");
       g_signal_connect(refresh_button, "clicked", G_CALLBACK(routing_refresh_clicked), NULL);
       
