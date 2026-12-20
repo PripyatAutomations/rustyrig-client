@@ -5705,6 +5705,7 @@ static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Obsolete shared chat input */
 static gint routing_room_tx_target = -1; /* Voice-room TX AUDIO IN */
 static gint routing_roomtx_target = -1; /* Rig/SDR-room TX transport IN */
+static gint routing_roomtx_ptt_target = -1; /* Per-room Boolean PTT input */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
@@ -5801,6 +5802,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_chat_capture_target = -1;
    routing_room_tx_target = -1;
    routing_roomtx_target = -1;
+   routing_roomtx_ptt_target = -1;
    routing_mic_call_capture_target = -1;
    routing_mic_rate_target = -1;
    routing_tx_transport_target = -1;
@@ -5837,6 +5839,31 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
    }
    routing_offline_target = -1;
+   /* A modem's dedicated PTT pin may explicitly gate a room TX sink;
+    * the server still authorizes RF and the graph cannot assert PTT. */
+   if (!graph_drag_mixer && graph_drag_channel == 1 &&
+       g_str_has_prefix(origin_node->id, "modem") &&
+       g_str_has_suffix(origin_node->id, ".tx")) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) && input) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const rr_ag_view_node_t *sink = &graph_snapshot->nodes[peer];
+            guint role = 0;
+            if (g_str_has_prefix(sink->id, "room.audio.") &&
+                g_str_has_suffix(sink->id, ".tx") &&
+                routing_trunk_port_signal(peer, pin, TRUE, &role) == RR_SIGNAL_BOOL &&
+                role == RR_SIGNAL_ROLE_PTT) {
+               routing_roomtx_ptt_target = peer;
+               *source_index = origin;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
    /* Room media TX transports have one real typed PCM input. Their IDs
     * come from the media catalog, not from the server's rigN slot or the
     * currently selected tab. Never auto-convert across sample clocks. */
@@ -19180,6 +19207,25 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if (routing_roomtx_ptt_target >= 0) {
+      gint sink = routing_roomtx_ptt_target;
+      routing_roomtx_ptt_target = -1;
+      if (graph_snapshot && source_index >= 0 && sink >= 0 &&
+          (guint)source_index < graph_snapshot->node_count &&
+          (guint)sink < graph_snapshot->node_count) {
+         unsigned slot = 0;
+         char tail = 0;
+         if (sscanf(graph_snapshot->nodes[source_index].id,
+                    "modem%u.tx%c", &slot, &tail) == 1 &&
+             slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
+            char ptt_source[64];
+            g_snprintf(ptt_source, sizeof(ptt_source), "modem%u.ptt", slot);
+            rr_roomtx_request_bind(graph_snapshot->nodes[sink].id, ptt_source);
+            routing_queue();
+         }
+      }
+      return;
+   }
    if (routing_roomtx_target >= 0) {
       gint sink = routing_roomtx_target;
       routing_roomtx_target = -1;
