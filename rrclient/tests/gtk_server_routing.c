@@ -1805,6 +1805,7 @@ int main(void) {
    assert(rr_audio_route_document_add_virtual_sound(audio_document, "rrserver",
                                                     &dsp_slot, &dsp_capture));
    const unsigned dsp_sink = audio_document->captures[dsp_capture].sink_ref - 1;
+   assert(audio_server_card_page(audio_document, dsp_capture) == 1);
    assert(audio_document->captures[dsp_capture].channels == 2);
    assert(audio_document->sinks[dsp_sink].channels == 2);
    audio_dirty = FALSE;
@@ -1860,6 +1861,7 @@ int main(void) {
    assert(rr_audio_route_page_add(audio_document, "Device page", "", &another_page));
    char *virtual_id = g_strdup_printf("virtual:rrserver-dsp%u", dsp_slot);
    assert(rr_audio_route_page_move(audio_document, virtual_id, another_page));
+   assert(audio_server_card_page(audio_document, dsp_capture) == another_page);
    g_free(virtual_id);
    audio_dirty = FALSE;
    audio_add_capture_choice = (gint)dsp_capture;
