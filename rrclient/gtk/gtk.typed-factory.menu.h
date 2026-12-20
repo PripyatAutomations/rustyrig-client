@@ -113,4 +113,72 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
    g_ptr_array_unref(scan.rows);
    return result;
 }
+
+/* Every typed GUI page is backed by a portable compound definition.
+ * Local and Remote serialize exactly the same catalog schema; the caller
+ * owns committing that text to its authoritative local DB or server graph.
+ * Adding a native element never invents ports, wires or execution. */
+static inline char *rr_gtk_typed_page_factory_insert(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   const char *factory,const char *provider,double x,double y,
+   char *error,size_t capacity) {
+   if(error && capacity) *error=0;
+   if(!page || !factory || !*factory || !provider ||
+      (type!=RR_AUDIO_PAGE_GSTREAMER && type!=RR_AUDIO_PAGE_LV2 &&
+       type!=RR_AUDIO_PAGE_GNURADIO) ||
+      (type==RR_AUDIO_PAGE_GSTREAMER && strcmp(provider,"gst")) ||
+      (type==RR_AUDIO_PAGE_LV2 && strcmp(provider,"lv2")) ||
+      (type==RR_AUDIO_PAGE_GNURADIO && strcmp(provider,"gr"))) {
+      if(error && capacity) g_strlcpy(error,"Factory/page domain mismatch",capacity);
+      return NULL;
+   }
+   for(const unsigned char *p=(const unsigned char *)factory;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='-') {
+         if(error && capacity) g_strlcpy(error,"Invalid factory identifier",capacity);
+         return NULL;
+      }
+   rr_compound_catalog_t *catalog=saved && *saved?
+      rr_compound_catalog_parse(saved,error,capacity):
+      rr_compound_catalog_new();
+   if(!catalog) return NULL;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *existing=rr_compound_catalog_graph(catalog,definition);
+   rr_compound_graph_t *graph=existing?
+      rr_compound_graph_clone(existing):rr_compound_graph_new();
+   if(!graph) {rr_compound_catalog_free(catalog);return NULL;}
+   gboolean ok=!existing?
+      rr_compound_graph_set_page_type(graph,(rr_compound_page_type_t)type):
+      rr_compound_graph_page_type(graph)==(rr_compound_page_type_t)type;
+   char plugin[192],instance[RR_COMPOUND_NAME_MAX];
+   g_snprintf(plugin,sizeof(plugin),"%s:%s",provider,factory);
+   if(strlen(factory)+strlen(provider)+2>sizeof(plugin)) ok=FALSE;
+   for(unsigned serial=1;ok && serial<100000;serial++) {
+      g_snprintf(instance,sizeof(instance),"element_%u",serial);
+      gboolean used=FALSE;
+      for(size_t i=0;i<rr_compound_graph_node_count(graph);i++) {
+         rr_compound_node_view_t row={0};
+         if(rr_compound_graph_node_at(graph,i,&row) &&
+            !strcmp(row.instance_id,instance)) used=TRUE;
+      }
+      if(used) continue;
+      ok=rr_compound_graph_add_native(graph,instance,plugin,provider) &&
+         rr_compound_graph_set_position(graph,instance,x,y);
+      break;
+   }
+   const uint64_t revision=rr_compound_catalog_revision(catalog,definition)+1;
+   if(ok) ok=rr_compound_catalog_publish(catalog,definition,revision,
+      graph,error,capacity);
+   if(!ok) {
+      rr_compound_graph_free(graph);
+      if(error && capacity && !*error)
+         g_strlcpy(error,"Cannot save factory on the typed page",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   char *result=rr_compound_catalog_format(catalog);
+   rr_compound_catalog_free(catalog);
+   return result;
+}
+
 #endif
