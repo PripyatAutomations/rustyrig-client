@@ -9610,8 +9610,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
 
          if (node->type == RR_AG_MIXER) {
             node->rate_hz = !strcmp(node->id, "local.mix.tx.lq")   ? rr_audio_engine_sample_rate(tx_engine)
+                            : !strcmp(node->id, "local.mix.tx.hq") ? tx_hq_rate
                             : !strcmp(node->id, "local.mix.rx.hq") ? rr_audio_engine_sample_rate(hq_engine)
                                                           : mix_rate;
+            /* Preserve the same native rate for both sides of the HQ TX
+             * mixer. The generic mixer clock is often 16 kHz and used to
+             * overwrite this node after its correct initial assignment. */
+            if (!strcmp(node->id, "local.mix.tx.hq")) {
+               node->downstream_rate_hz = tx_hq_rate;
+               node->rate_requested = FALSE;
+               node->resampling = FALSE;
+            }
             node->channels = 2;
             node->sample_format = RR_PCM_S16LE;
             /* The upstream converter has its own node and counters. Do not imply that the HQ mix bus itself resamples audio. */
