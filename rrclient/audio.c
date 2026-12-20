@@ -4704,6 +4704,13 @@ static void audio_extra_stop(void) {
    extra_audio_capacity = 0;
 }
 
+/* Room TX inputs activate capture through the same Config > Audio Devices
+ * lifecycle as ordinary mic patches; no hidden second microphone reader. */
+void audio_roomtx_capture_reconcile(void) {
+   if (!audio_enabled) return;
+   audio_primary_capture_reconcile();
+   audio_modem_hq_capture_reconcile();
+}
 static bool audio_primary_capture_connected(void) {
    /* Voice capture is independent of rig TX graph/PTT. A user-selected
     * disabled microphone is still respected. */
@@ -4714,6 +4721,8 @@ static bool audio_primary_capture_connected(void) {
            g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
            audio_lv2_wants("local.dsp0.mic.hq") ||
            rrclient_roomvoice_hq_capture_needed() ||
+           rr_roomtx_wants_source("local.dsp0.mic.lq") ||
+           rr_roomtx_wants_source("local.dsp0.mic.hq") ||
            g_atomic_int_get(&mic_call_capture_input) ||
            (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
            audio_mic_rate_graph_connected() ||
@@ -4843,6 +4852,7 @@ static void audio_modem_hq_capture_reconcile(void) {
                         g_atomic_int_get(&primary_mic_hq_route) != 'M' ||
                         audio_lv2_wants("local.dsp0.mic.hq") ||
                         rrclient_roomvoice_hq_capture_needed() ||
+                        rr_roomtx_wants_source("local.dsp0.mic.hq") ||
                         g_atomic_int_get(&tx_hq_mic_connected));
    const char *mic_backend = NULL, *mic_name = NULL;
    const bool primary_native_graph =
@@ -9037,6 +9047,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             rrclient_connection_name(attachment->connection) : streams[i].server;
          rr_roomtx_seen(streams[i].uuid, profile ? profile : "", streams[i].room);
          rr_roomtx_publish_graph(graph, streams[i].uuid);
+         audio_roomtx_capture_reconcile();
       }
       /* Transport readiness and RF keying are separate: a subscribed
        * active room is ready even while PTT is safely released. */
