@@ -274,6 +274,13 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          };
       }
    }
+   /* One layout policy for graph-owned typed sockets, independent of
+    * audio/Boolean/control types. These coordinates are the SAME inventory
+    * used for painting, drag hit tests, cable endpoints and node height.
+    * IC external ports can use this policy without changing socket IDs. */
+   if (*count >= 3 || (g_str_has_prefix(node->id, "room.audio.") && *count >= 2))
+      rr_gtk_graph_ports_space_evenly(routing_plugin_ports[index],
+                                       *count, 82., 48.);
    return *count ? routing_plugin_ports[index] : NULL;
 }
 
