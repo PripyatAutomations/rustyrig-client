@@ -43,8 +43,8 @@ static inline gint rr_gtk_typed_factory_order(gconstpointer ap,gconstpointer bp)
 }
 /* Callback reads rr-typed-provider / rr-typed-factory / rr-typed-class from
  * the activated GtkMenuItem. The discovered factory has no executable path. */
-static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
-   rr_audio_page_type_t type,GCallback activate) {
+static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
+   rr_audio_page_type_t type,GCallback activate,GPtrArray *rows) {
    if(!menu || !activate || type==RR_AUDIO_PAGE_ROUTING) return 0;
    const char *title=type==RR_AUDIO_PAGE_GSTREAMER?"GStreamer":
       type==RR_AUDIO_PAGE_LV2?"LV2":"GNU Radio";
@@ -56,14 +56,11 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
       gtk_menu_shell_append(GTK_MENU_SHELL(root),empty);
       return 0;
    }
-   rr_gtk_typed_factory_scan_t scan={
-      .rows=g_ptr_array_new_with_free_func(rr_gtk_typed_factory_row_free),
-      .type=type};
-   rr_audio_gst_factory_foreach(rr_gtk_typed_factory_collect,&scan);
-   g_ptr_array_sort(scan.rows,rr_gtk_typed_factory_order);
+   if(!rows) return 0;
+   g_ptr_array_sort(rows,rr_gtk_typed_factory_order);
    GHashTable *categories=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
-   for(guint i=0;i<scan.rows->len;i++) {
-      const rr_gtk_typed_factory_row_t *f=g_ptr_array_index(scan.rows,i);
+   for(guint i=0;i<rows->len;i++) {
+      const rr_gtk_typed_factory_row_t *f=g_ptr_array_index(rows,i);
       /* Gst klass can contain multiple slash-separated facets. Use the
        * first two as Type / Subtype rather than flattening thousands of
        * factories into one menu. */
@@ -94,15 +91,26 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
       g_free(path);
       g_strfreev(parts);
    }
-   if(!scan.rows->len) {
+   if(!rows->len) {
       GtkWidget *none=gtk_menu_item_new_with_label(
          "No installed factories discovered on this host");
       gtk_widget_set_sensitive(none,FALSE);
       gtk_menu_shell_append(GTK_MENU_SHELL(root),none);
    }
-   guint count=scan.rows->len;
+   guint count=rows->len;
    g_hash_table_unref(categories);
-   g_ptr_array_unref(scan.rows);
    return count;
+}
+static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
+   rr_audio_page_type_t type,GCallback activate) {
+   if(!menu || type==RR_AUDIO_PAGE_ROUTING) return 0;
+   rr_gtk_typed_factory_scan_t scan={
+      .rows=g_ptr_array_new_with_free_func(rr_gtk_typed_factory_row_free),
+      .type=type};
+   if(type!=RR_AUDIO_PAGE_GNURADIO)
+      rr_audio_gst_factory_foreach(rr_gtk_typed_factory_collect,&scan);
+   guint result=rr_gtk_typed_factory_menu_rows(menu,type,activate,scan.rows);
+   g_ptr_array_unref(scan.rows);
+   return result;
 }
 #endif
