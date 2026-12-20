@@ -1325,7 +1325,7 @@ static void rr_gtk_compound_builtin_codecs(GtkButton *button,gpointer user) {
       }
    }
    gchar *summary=g_strdup_printf(
-      "Added %u built-in codec IC page%s (Opus, Ogg/Vorbis, FLAC RX/TX). "
+      "Added %u built-in codec IC page%s (PC16, Opus, Ogg/Vorbis, FLAC RX/TX). "
       "Already existing definitions were preserved. "
       "These are editable, non-executing drafts; Save to persist. "
       "Static config pipelines remain usable.\\n\\n%s",
