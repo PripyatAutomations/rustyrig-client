@@ -199,6 +199,14 @@ bool audio_local_rx_push_pcm(const char *id, const void *interleaved, size_t fra
 bool audio_local_rx_push(const char *id, const int16_t *pcm, size_t frames);
 bool audio_local_rx_status(const char *id, rr_audio_stream_status_t *status);
 void audio_local_rx_stop(const char *id);
+/* A voice room has one stable RX source. Individual speaker decoders feed
+ * the room-private 48 kHz mixer, not the global chat speaker bus. */
+bool audio_roomvoice_room_open(const char *room);
+void audio_roomvoice_room_close(const char *room);
+bool audio_roomvoice_speaker_start(const char *room, unsigned speaker, unsigned rate);
+bool audio_roomvoice_speaker_push(const char *room, unsigned speaker,
+                                 const int16_t *pcm, size_t frames);
+void audio_roomvoice_speaker_stop(const char *room, unsigned speaker);
 /* Core-thread modem PCM TX ingress. Never keys PTT; requires active, authorized TX media and a confirmed PTT state before forwarding. */
 bool audio_modem_tx_pcm(unsigned slot, const char *ptt_target, const int16_t *pcm, size_t frames);
 bool audio_modem_tx_allowed(const char *target);
