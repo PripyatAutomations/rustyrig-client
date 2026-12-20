@@ -300,13 +300,14 @@ static void roomvoice_status(const char *event, const char *payload,
       dict_free(d);
       return;
    }
-   bool was_keyed, now_keyed = false;
+   bool was_keyed, now_keyed = false, changed_target = false;
    g_mutex_lock(&voice->mutex);
    was_keyed = voice->keyed;
    if (!strcmp(cmd, "joined")) {
       if (g_atomic_pointer_get(&active_voice) != voice) {
          g_atomic_int_inc(&roomvoice_generation);
          g_atomic_pointer_set(&active_voice, voice);
+         changed_target = true;
       }
       roomvoice_encoder_clear(voice);
       roomvoice_decoder_clear(voice);
@@ -372,7 +373,8 @@ static void roomvoice_status(const char *event, const char *payload,
    if (!strcmp(cmd, "joined")) audio_roomvoice_room_open(room);
    if (!strcmp(cmd, "left") && !roomvoice_room_has_session(room))
       audio_roomvoice_room_close(room);
-   if (was_keyed != now_keyed && g_atomic_pointer_get(&active_voice) == voice) {
+   if ((changed_target || was_keyed != now_keyed) &&
+       g_atomic_pointer_get(&active_voice) == voice) {
       roomvoice_microphone(now_keyed);
    }
    event_emit_message(&(rr_event_message_t){
