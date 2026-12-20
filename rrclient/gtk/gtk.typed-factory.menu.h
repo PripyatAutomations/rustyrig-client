@@ -229,7 +229,9 @@ static inline char *rr_gtk_typed_page_factory_insert(
       if(ok && (type==RR_AUDIO_PAGE_GSTREAMER ||
                 type==RR_AUDIO_PAGE_LV2 ||
                 type==RR_AUDIO_PAGE_GNURADIO)) {
-         char *discovered=local_registry && (!pads || !*pads)?
+         char *discovered=local_registry &&
+            (type==RR_AUDIO_PAGE_GSTREAMER || type==RR_AUDIO_PAGE_LV2) &&
+            (!pads || !*pads)?
             rr_gtk_typed_factory_pads(factory):NULL;
          rr_gtk_typed_install_pads(graph,instance,
             discovered?discovered:(pads?pads:""),2);
