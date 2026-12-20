@@ -3766,10 +3766,15 @@ static bool audio_client_playback_start(void) {
    if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
    g_strlcpy(primary_playback_device.device, device, sizeof(primary_playback_device.device));
    char *generated = audio_client_pipeline_recipe(false);
-   const char *pipeline = generated ? generated : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
+   char *custom = rrclient_database_setting_get(
+      "audio.graph.device.local.dsp0.speaker.hq.pipeline");
+   const char *pipeline = custom && *custom ? custom :
+                          generated ? generated : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
    const char *backend = NULL, *name = NULL;
-   if (audio_native_device(cfg_get("audio.playback-device"), &backend, &name)) {
+   if (!(custom && *custom) &&
+       audio_native_device(cfg_get("audio.playback-device"), &backend, &name)) {
       g_free(generated);
+      g_free(custom);
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.playback", "Native %s speaker backend unavailable for %s", backend, cfg_get("audio.playback-device"));
          return false;
@@ -3786,6 +3791,7 @@ static bool audio_client_playback_start(void) {
       audio_restore_effect_parameters("local.dsp0.speaker.hq");
    }
    g_free(generated);
+   g_free(custom);
 
    return ok;
 }
@@ -4354,6 +4360,9 @@ static bool audio_client_capture_start(void) {
    }
    const char *backend = NULL, *name = NULL;
    const bool native_backend = audio_native_device(device, &backend, &name);
+   char *custom = rrclient_database_setting_get(
+      "audio.graph.device.local.dsp0.mic.lq.pipeline");
+   const bool configured_pipeline = custom && *custom;
    const bool generated_capture = generated_mode || native_backend;
    const unsigned native_rate = audio_hq_capture_rate();
    /* Custom legacy pipelines remain 16k until imported as native graph
@@ -4362,7 +4371,8 @@ static bool audio_client_capture_start(void) {
       Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
       return false;
    }
-   if (native_backend) {
+   if (native_backend && !configured_pipeline) {
+      g_free(custom);
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.capture", "Native %s microphone backend not loaded for %s", backend, device);
          audio_mic_src16_release();
@@ -4395,12 +4405,14 @@ static bool audio_client_capture_start(void) {
    }
    /* A failed generated native recipe cannot fall back to an old 16k custom
     * pipeline: the callback would treat those samples as device-rate PCM. */
-   if (generated_capture && !generated) {
+   if (generated_capture && !generated && !configured_pipeline) {
+      g_free(custom);
       Log(LOG_WARN, "audio.capture", "Native capture recipe unavailable; refusing legacy 16k fallback");
       audio_mic_src16_release();
       return false;
    }
-   const char *pipeline = generated ? generated : cfg_get("pipeline:local.dsp0.mic.lq");
+   const char *pipeline = configured_pipeline ? custom :
+                          generated ? generated : cfg_get("pipeline:local.dsp0.mic.lq");
    bool ok = fwdsp_audio_capture_start_rate("local.dsp0.mic.lq", pipeline, audio_hq_capture_rate(),
                                             generated_capture ? rrclient_mic_capture_native : rrclient_mic_capture, NULL);
    if (!ok) {
@@ -4415,6 +4427,7 @@ static bool audio_client_capture_start(void) {
       audio_restore_effect_parameters("local.dsp0.mic.lq");
    }
    g_free(generated);
+   g_free(custom);
    if (!ok) audio_mic_src16_release();
    return ok;
 }
