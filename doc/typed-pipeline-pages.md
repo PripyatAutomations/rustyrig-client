@@ -74,6 +74,34 @@ Exported launch text can be used with future fwdsp worker integration or
 explicit static-configuration pipelines; no GUI is required for headless
 servers to continue supporting handwritten configuration.
 
+## Built-in codec pages
+
+A new writable **Local** Complex Block library presents draft GStreamer
+definitions using the exact familiar configuration names:
+`opus.rx`, `opus.tx`, `oggv.rx`, `oggv.tx`, `flac.rx`, and `flac.tx`.
+The shared codec-default inventory uses the **same** fwdsp built-in launch
+strings as the headless runtime, so the GUI does not maintain divergent
+encoding recipes. **Codec Defaults** is also available for existing libraries
+and Remote workbenches. Existing published definitions are never replaced.
+
+When the local GStreamer registry can resolve a built-in pipeline, the page
+contains discovered elements and actual concrete pad cables, including tee
+request pads. Dynamic links (such as the Ogg demuxer's stream-dependent pad)
+may be unresolved without flowing media: such pages remain explicitly
+*partial* source-backed graph drafts. Missing plugin dependencies yield an
+inert reference-only page with the complete original launch string. **Neither
+case activates a worker or claims to recreate an executable codec path.**
+The preview/export action displays the original configuration, not a lossy
+reconstructed launch string. All six names are available as catalog
+definitions on GStreamer-enabled builds, but the completeness of their
+rendered graphs depends on installed plugins and pads.
+
+Click **Save** to persist draft definitions. Import Saved Codecs… can
+separately read a hand-authored `[pipelines]` config, but only accepts
+representable complete links and never overwrites an existing definition.
+Static configuration and headless fwdsp codec pipelines remain supported
+until equivalent IC pin execution is built and validated.
+
 ## Saved codec pipeline import and reusable instances
 
 The operator-facing **Codec ID** (for example `opus` / a four-character
