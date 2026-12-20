@@ -3832,7 +3832,12 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
    /* Publish the true interleaved device channels once. The L/R pins
     * correspond to distinct hardware samples, not duplicated mono PCM. */
    audio_pcm_publish_subscribers("local.dsp0.mic.hq", samples, frames, &native);
-   if (!audio_mic_rate_graph_connected()) return;
+   /* A room-owned 16 kHz TX input is an explicit consumer of the local
+    * microphone SRC output. It must not depend on the retired global TX
+    * mixer or a separate user-created resampler cable to keep capture
+    * flowing. The conversion is the declared mic.lq boundary. */
+   if (!audio_mic_rate_graph_connected() &&
+       !rr_roomtx_wants_source("local.dsp0.mic.lq")) return;
    for (size_t offset = 0; offset < frames; offset += 1024) {
       const size_t take = MIN(frames - offset, (size_t)1024);
       int16_t stereo_in[2048], stereo_out[2048], mono[1024];
