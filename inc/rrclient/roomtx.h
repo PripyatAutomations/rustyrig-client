@@ -27,4 +27,6 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
 /* Negotiated encoder PCM clock; zero until a codec is known. */
 unsigned rr_roomtx_codec_pcm_rate(const char *rx_uuid);
 bool rr_roomtx_hq_wired(const char *rx_uuid);
+/* Presentation name: site.rigN.rx / site.rigN.tx.lq / .tx.hq / .tx. */
+bool rr_roomtx_display_title(const char *node_id, char *out, size_t capacity);
 #endif
