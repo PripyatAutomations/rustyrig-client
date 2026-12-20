@@ -17431,6 +17431,7 @@ static void routing_typed_factory_add(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *factory=g_object_get_data(G_OBJECT(item),"rr-typed-factory");
    const char *provider=g_object_get_data(G_OBJECT(item),"rr-typed-provider");
+   const char *pads=g_object_get_data(G_OBJECT(item),"rr-typed-pads");
    const uint32_t page=rr_logic_canvas_get_page();
    rr_audio_page_type_t type=routing_page_domain(page);
    if(!factory || !provider || type==RR_AUDIO_PAGE_ROUTING) return;
@@ -17439,7 +17440,7 @@ static void routing_typed_factory_add(GtkMenuItem *item,gpointer unused) {
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    char error[256]={0};
    char *updated=rr_gtk_typed_page_factory_insert(saved,page,type,
-      factory,provider,MAX(0.,x),MAX(0.,y),TRUE,error,sizeof(error));
+      factory,provider,pads,MAX(0.,x),MAX(0.,y),TRUE,error,sizeof(error));
    g_free(saved);
    if(!updated) {
       Log(LOG_WARN,"gtk.routing","Cannot add %s element %s: %s",
