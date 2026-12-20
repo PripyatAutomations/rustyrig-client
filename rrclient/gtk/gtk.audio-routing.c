@@ -73,6 +73,7 @@
 #include "gtk.editable-combo.h"
 #include "gtk.toolbar-icons.h"
 #include "gtk.graph-toolbar.shared.h"
+#include "gtk.mdi-dialog.h"
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
 #endif
@@ -721,7 +722,7 @@ static void routing_trunk_disconnect_menu(GtkMenuItem *item, gpointer unused) {
                                                  "Cannot disconnect this trunk cable");
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "The live route is still active or has not appeared in the "
                                                                            "routing snapshot. Refresh the graph and try again.");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
       gtk_widget_destroy(dialog);
    }
 }
@@ -765,7 +766,7 @@ static void routing_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
                                                  "Trunk still has an active route");
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "Disconnect the connected terminals first. The existing live "
                                                                            "route was not removed, so the paired trunk remains visible.");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
       gtk_widget_destroy(dialog);
    }
    if (ok) {
@@ -2032,7 +2033,7 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
             gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
                "Move or remove hardware/audio blocks and trunk ends first. "
                "Only local logic blocks can be deleted with the explicit checkbox.");
-            gtk_dialog_run(GTK_DIALOG(warning));
+            rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), graph_canvas);
             gtk_widget_destroy(warning);
          } else {
             id = 1;
@@ -2512,8 +2513,8 @@ static void routing_marks_edit_text(RRMark *mark) {
    gtk_box_pack_start(GTK_BOX(width_row), gtk_label_new("Wrap width (px)"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(width_row), width, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(body), width_row, FALSE, FALSE, 0);
-   gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       GtkTextIter start, end;
       GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
       gtk_text_buffer_get_bounds(buffer, &start, &end);
@@ -8432,11 +8433,11 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
    if (!available) {
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dlg), GTK_RESPONSE_ACCEPT, FALSE);
    }
-   gtk_widget_show_all(dlg);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
    /* Apply visibility after show_all and on each engine change. */
    routing_modem_engine_changed(GTK_COMBO_BOX(engine), NULL);
 
-   if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       const char *selected_engine = gtk_combo_box_get_active_id(GTK_COMBO_BOX(engine));
       const char *selected_source = gtk_combo_box_get_active_id(GTK_COMBO_BOX(source));
       const char *selected_mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
@@ -8447,7 +8448,7 @@ static void routing_new_modem(GtkButton *button, gpointer unused) {
             GtkWidget *warning = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
                GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE,
                "All modem slots are reserved, including inactive blocks. Delete a saved modem block to reuse its number.");
-            gtk_dialog_run(GTK_DIALOG(warning));
+            rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), graph_canvas);
             gtk_widget_destroy(warning);
             gtk_widget_destroy(dlg);
             return;
@@ -8521,9 +8522,9 @@ static void routing_modem_send_text(GtkMenuItem *item, gpointer unused) {
    gtk_entry_set_max_length(GTK_ENTRY(entry), 240);
    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Text to modulate and transmit");
    gtk_box_pack_start(GTK_BOX(content), entry, FALSE, FALSE, 8);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
 
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       const char *text = gtk_entry_get_text(GTK_ENTRY(entry));
 
       if (*text && !strchr(text, '\n') && !strchr(text, '\r')) {
@@ -8732,7 +8733,7 @@ static void routing_block_action(GtkMenuItem *item, gpointer unused) {
       GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                                  GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE, "%s", id);
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details ? details : "No additional properties available");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
       gtk_widget_destroy(dialog);
       g_free(details);
 
@@ -8996,10 +8997,10 @@ static gboolean routing_listener_dialog(unsigned slot) {
                                    "L and R are kept together; Auto follows the active rig tab.");
    gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_box_pack_start(GTK_BOX(outer), help, FALSE, FALSE, 0);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    routing_listener_refresh(form);
    guint refresh_id = g_timeout_add(250, routing_listener_refresh, form);
-   gtk_dialog_run(GTK_DIALOG(dialog));
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    g_source_remove(refresh_id);
    gtk_widget_destroy(dialog);
    return TRUE;
@@ -9085,8 +9086,8 @@ static gboolean routing_selector_dialog(unsigned slot) {
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
    gtk_label_set_xalign(GTK_LABEL(note), 0.);
    gtk_box_pack_start(GTK_BOX(body), note, FALSE, FALSE, 6);
-   gtk_widget_show_all(dialog);
-   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
    return TRUE;
 }
@@ -9356,8 +9357,8 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_label_set_max_width_chars(GTK_LABEL(tip),54);
    gtk_label_set_xalign(GTK_LABEL(tip),0.);
    gtk_box_pack_start(GTK_BOX(area),tip,FALSE,FALSE,0);
-   gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT) {
       const char *selected=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels));
       unsigned mode=selected && !strcmp(selected,"1") ? 1u : 2u;
       if (mode != rr_vrig_audio_channels(slot)) {
@@ -10054,11 +10055,11 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    gtk_label_set_max_width_chars(GTK_LABEL(hint), 60);
    gtk_grid_attach(GTK_GRID(grid), hint, 0, 4, 2, 1);
    gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, found != 0);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    lv2_search(GTK_EDITABLE(picker.search), &picker);
    gtk_widget_grab_focus(picker.search);
 
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       GtkTreeModel *model = NULL;
       GtkTreeIter chosen;
       gchar *factory = NULL;
@@ -10088,7 +10089,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    GtkWidget *parent = gtk_widget_get_toplevel(GTK_WIDGET(button));
    GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                               GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE, "LV2 effects require a build with GStreamer support.");
-   gtk_dialog_run(GTK_DIALOG(dialog));
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
 #endif
 }
@@ -11071,8 +11072,8 @@ static gboolean routing_confirm_delete(GtkWidget *parent,const char *title,
                       skip,FALSE,FALSE,6);
    gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
                           button,GTK_RESPONSE_ACCEPT,NULL);
-   gtk_widget_show_all(dialog);
-   const gboolean confirmed=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   const gboolean confirmed=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT;
    if(confirmed && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(skip)))
       rrclient_database_setting_set("ui.routing.confirm-deletes","false");
    gtk_widget_destroy(dialog);
@@ -11211,7 +11212,7 @@ static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
                                                "connected blocks and send the entire selection to the new page "
                                                "together.",
                                                problem);
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
       gtk_widget_destroy(dialog);
       g_hash_table_destroy(moving);
       return;
@@ -11240,7 +11241,7 @@ static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
                                                "together with the trunk endpoint and the other connected "
                                                "blocks.",
                                                missing_trunk ? missing_trunk : "(unknown)");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
       gtk_widget_destroy(dialog);
       rrs_patch_graph_free(trunk_candidate);
       g_ptr_array_unref(trunk_ids);
@@ -11273,7 +11274,7 @@ static void routing_send_to_page(GtkMenuItem *item, gpointer unused) {
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "Select every connected logic/control block, then use "
                                                                            "Send to Page on the complete selection. You can move them "
                                                                            "together without disconnecting their wires.");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
       gtk_widget_destroy(dialog);
    }
    if (success) {
@@ -11442,7 +11443,7 @@ static void routing_wire_disconnect_all_action(GtkMenuItem *item, gpointer unuse
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "This disconnects matching PCM, control, logic, and serial links, "
                                                                         "including links between selected blocks. Unrelated connections remain unchanged.");
    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Disconnect", GTK_RESPONSE_ACCEPT, NULL);
-   gint answer = gtk_dialog_run(GTK_DIALOG(dialog));
+   gint answer = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
    if (answer != GTK_RESPONSE_ACCEPT) {
       g_hash_table_destroy(set);
@@ -11715,8 +11716,8 @@ static void routing_context_block_label(GtkMenuItem *item,gpointer unused) {
       "Visual tape label only; block and pin IDs remain stable.");
    gtk_container_set_border_width(GTK_CONTAINER(body),12);
    gtk_box_pack_start(GTK_BOX(body),entry,TRUE,TRUE,0);
-   gtk_widget_show_all(dialog);
-   if(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT) {
       const char *value=gtk_entry_get_text(GTK_ENTRY(entry));
       if(strlen(value)<RRS_PATCH_TRUNK_LABEL_MAX && !strpbrk(value,"\r\n")) {
          rrclient_database_setting_set(key,value);
@@ -12943,8 +12944,8 @@ static gboolean routing_compound_properties(const char *id) {
    if(row==1)
       gtk_grid_attach(GTK_GRID(grid),
          gtk_label_new("No controls are on the internal page yet."),0,1,4,1);
-   gtk_widget_show_all(dialog);
-   const gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   const gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT;
    gboolean ok=TRUE;
    if(accepted) {
       rrs_patch_graph_t *candidate=rrs_patch_graph_copy(routing_trunk_graph);
@@ -12994,7 +12995,7 @@ static gboolean routing_compound_properties(const char *id) {
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
          "Check control limits (16 maximum) and each position. "
          "The previous shape and placements were preserved.");
-      gtk_dialog_run(GTK_DIALOG(warning));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), graph_canvas);
       gtk_widget_destroy(warning);
    }
    return TRUE;
@@ -14442,12 +14443,12 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
                           g_memdup2(channel_widgets, sizeof(channel_widgets)), g_free);
    g_signal_connect(target, "changed", G_CALLBACK(routing_control_channel_visibility),
                     g_object_get_data(G_OBJECT(target), "routing-channel-widgets"));
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    routing_control_channel_visibility(GTK_COMBO_BOX(target),
                                       g_object_get_data(G_OBJECT(target), "routing-channel-widgets"));
    gboolean create_gate_after_close = FALSE;
 
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       const char *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(target));
       const char *channel = gtk_combo_box_get_active_id(GTK_COMBO_BOX(ear));
       const char *kind = gtk_combo_box_get_active_id(GTK_COMBO_BOX(widget_kind));
@@ -16327,8 +16328,8 @@ static void routing_add_oscillator(GtkButton *button, gpointer unused) {
    gtk_grid_attach(GTK_GRID(grid), notice, 0, 7, 2, 1);
    g_signal_connect(slot, "value-changed", G_CALLBACK(routing_osc_load), &form);
    routing_osc_load(GTK_SPIN_BUTTON(slot), &form);
-   gtk_widget_show_all(dialog);
-   int response = gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    if (response == GTK_RESPONSE_ACCEPT || response == GTK_RESPONSE_REJECT) {
       rr_audio_osc_request_t req = {.action = response == GTK_RESPONSE_ACCEPT ? 'A' : 'D',
                                     .slot = (unsigned)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(slot))};
@@ -16416,8 +16417,8 @@ static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
    label = gtk_label_new("Attach the green VALUE output to an oscillator parameter input.");
    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
    gtk_grid_attach(GTK_GRID(grid), label, 0, 2, 2, 1);
-   gtk_widget_show_all(dlg);
-   int response = gtk_dialog_run(GTK_DIALOG(dlg));
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
+   int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg), graph_canvas);
    if (response == GTK_RESPONSE_ACCEPT || response == GTK_RESPONSE_REJECT) {
       const char *id = gtk_entry_get_text(GTK_ENTRY(name));
       if (g_str_has_prefix(id, "control.") && strlen(id) > 8 && strlen(id) < 64) {
@@ -16500,7 +16501,7 @@ static void routing_mixer_rate_dialog(void) {
       gtk_widget_show(note);
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, FALSE);
    }
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       const char *value = gtk_combo_box_get_active_id(GTK_COMBO_BOX(rates));
       const char *sink = gtk_combo_box_get_active_id(GTK_COMBO_BOX(speakers));
       if (value && sink) {
@@ -16817,7 +16818,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_label_new(clocked ? "PCM clock is selected at creation. No implicit TX or PTT." : "DSP input clock: 16 kHz mono. No implicit TX or PTT.");
    gtk_grid_attach(GTK_GRID(grid), note, 0, row, 2, 1);
    gtk_widget_show_all(body);
-   gboolean ok = gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT;
+   gboolean ok = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT;
    if (ok) {
       unsigned slot = existing;
       if (!slot) {
@@ -17108,7 +17109,7 @@ static void routing_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
    } else if (action == 8) {
       GtkWidget *dialog = gtk_color_chooser_dialog_new("Annotation Color", NULL);
       gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(dialog), &routing_marks->default_color);
-      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+      if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_OK) {
          rr_marks_checkpoint(routing_marks);
          gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(dialog), &routing_marks->default_color);
          for (guint i = 0; i < routing_marks->items->len; i++) {
@@ -17127,8 +17128,8 @@ static void routing_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
       GtkWidget *spin = gtk_spin_button_new_with_range(.5, 30., .5);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), routing_marks->default_width);
       gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), spin);
-      gtk_widget_show_all(dialog);
-      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+      gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_OK) {
          rr_marks_checkpoint(routing_marks);
          routing_marks->default_width = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spin));
          for (guint i = 0; i < routing_marks->items->len; i++) {
@@ -17204,8 +17205,8 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    gtk_box_pack_start(GTK_BOX(box),caption,FALSE,FALSE,4);
    gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,4);
    gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
-   gtk_widget_show_all(dialog);
-   const gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   const gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT;
    gchar *name=accepted?g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))):NULL;
    gtk_widget_destroy(dialog);
    if(!name) return;
@@ -17277,7 +17278,7 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
           "The page and routing edits were rolled back. Check graph capacity "
           "and any cross-page interfaces, then try again.");
-      gtk_dialog_run(GTK_DIALOG(warn));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warn), graph_canvas);
       gtk_widget_destroy(warn);
       g_free(logic_before);g_free(name);
       return;
@@ -17514,9 +17515,9 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
    GtkWidget *entry = gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Block ID, name or modem type");
    gtk_box_pack_start(GTK_BOX(area), entry, FALSE, FALSE, 8);
-   gtk_widget_show_all(dlg);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
    gtk_widget_grab_focus(entry);
-   if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT && graph_snapshot) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg), graph_canvas) == GTK_RESPONSE_ACCEPT && graph_snapshot) {
       const char *query = gtk_entry_get_text(GTK_ENTRY(entry));
       const rr_ag_view_node_t *found = NULL;
       if (*query) {
@@ -17584,7 +17585,7 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
          GtkWidget *notice = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
             GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
             "No matching Routing block found.");
-         gtk_dialog_run(GTK_DIALOG(notice));
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(notice), graph_canvas);
          gtk_widget_destroy(notice);
       }
    }
@@ -20504,7 +20505,7 @@ static gboolean graph_profile_confirm_replace(const char *name) {
                                               GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Replace audio preset \"%s\"?", name);
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "This will overwrite the saved routes. The preset name remains unique.");
    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Replace", GTK_RESPONSE_ACCEPT, NULL);
-   gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+   gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
 
    return response == GTK_RESPONSE_ACCEPT;
@@ -20774,8 +20775,8 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
    gtk_text_buffer_set_text(buffer, out->str, -1);
    g_string_free(out, TRUE);
-   gtk_widget_show_all(dialog);
-   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   while (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       GtkTextIter begin, finish;
       gtk_text_buffer_get_bounds(buffer, &begin, &finish);
       gchar *text = gtk_text_buffer_get_text(buffer, &begin, &finish, FALSE);
@@ -20917,9 +20918,9 @@ static GHashTable *routing_layout_choose_pages(const char *verb) {
       gtk_box_pack_start(GTK_BOX(pages_box), check, FALSE, FALSE, 0);
       g_ptr_array_add(checks, check);
    }
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    GHashTable *selected = NULL;
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) == GTK_RESPONSE_ACCEPT) {
       selected = g_hash_table_new(g_direct_hash, g_direct_equal);
       for (guint i=0;i<checks->len;i++) {
          GtkWidget *check = g_ptr_array_index(checks,i);
@@ -21010,7 +21011,7 @@ static void graph_profile_remove(GtkButton *button, gpointer unused) {
                                               GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Remove audio profile \"%s\"?", name);
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "The saved routing profile will be deleted. Active audio routing will not change.");
    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Remove", GTK_RESPONSE_ACCEPT, NULL);
-   gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+   gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
 
    if (response == GTK_RESPONSE_ACCEPT) {
@@ -21095,8 +21096,8 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    gtk_container_add(GTK_CONTAINER(file_actions),export_button);
    gtk_box_pack_start(GTK_BOX(content),file_actions,FALSE,FALSE,0);
 
-   gtk_widget_show_all(dialog);
-   (void)gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   (void)rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    graph_profiles=NULL;
    graph_profile_load_button=NULL;
    graph_profile_save_button=NULL;
@@ -21136,7 +21137,7 @@ static void routing_clear_graph_clicked(GtkButton *button, gpointer unused) {
       "Removes user-created blocks and their connections. Core hardware, built-in audio pipelines and annotations are retained.");
    gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
                           "_Clear",GTK_RESPONSE_ACCEPT,NULL);
-   gboolean confirmed=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gboolean confirmed=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT;
    gtk_widget_destroy(dialog);
    if (!confirmed) {
       return;
@@ -21189,7 +21190,7 @@ static void routing_auto_layout_clicked(GtkButton *button, gpointer unused) {
        "AUTO will replace the manually arranged positions. Cancel keeps the layout unchanged.");
    gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel", GTK_RESPONSE_CANCEL,
                           "_Rearrange", GTK_RESPONSE_ACCEPT, NULL);
-   const gint answer = gtk_dialog_run(GTK_DIALOG(confirm));
+   const gint answer = rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm), graph_canvas);
    gtk_widget_destroy(confirm);
    if (answer != GTK_RESPONSE_ACCEPT) return;
    g_clear_pointer(&routing_auto_before, g_ptr_array_unref);
@@ -21842,6 +21843,8 @@ void gtk_audio_graph_present(void) {
       /* Screen-space clock overlay: graph pan and zoom affect only the stack.
        * The clock remains immediately above the bottom-right zoom controls. */
       GtkWidget *routing_clock_overlay = gtk_overlay_new();
+      g_object_set_data(G_OBJECT(routing_clock_overlay),
+                        "rr-patchbay-mdi-overlay", GINT_TO_POINTER(1));
       gtk_widget_set_hexpand(routing_clock_overlay, TRUE);
       gtk_widget_set_vexpand(routing_clock_overlay, TRUE);
       gtk_container_add(GTK_CONTAINER(routing_clock_overlay), routing_view_stack);
