@@ -11,6 +11,8 @@
 void rr_roomtx_init(void);
 void rr_roomtx_shutdown(void);
 void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room);
+/* Let the configured sound-card reader clock only when a real room cable needs it. */
+bool rr_roomtx_wants_source(const char *source);
 void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid);
 void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format);
