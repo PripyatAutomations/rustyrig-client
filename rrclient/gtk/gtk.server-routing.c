@@ -7337,7 +7337,7 @@ static void audio_add_typed_factory(GtkMenuItem *item,gpointer unused) {
    char reason[256]={0};
    char *updated=rr_gtk_typed_page_factory_insert(
       audio_document->compound_catalog,audio_active_page,type,
-      factory,provider,x,y,reason,sizeof(reason));
+      factory,provider,x,y,FALSE,reason,sizeof(reason));
    if(!updated) {
       audio_status_set(*reason?reason:"Unable to add factory to this typed page.");
       return;
