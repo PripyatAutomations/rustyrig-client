@@ -17254,7 +17254,7 @@ static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    routing_compound_owner_t *owner=g_new0(routing_compound_owner_t,1);
    owner->original=g_strdup(saved?saved:"");
-   rr_gtk_compound_library_open(graph_canvas,saved,TRUE,
+   rr_gtk_compound_library_open(graph_canvas,saved,TRUE,FALSE,NULL,
       routing_compound_catalog_commit,owner,routing_compound_owner_free);
    g_free(saved);
 }
