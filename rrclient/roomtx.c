@@ -205,6 +205,13 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
               registered.format != format->format) return;
    rr_audio_engine_push_pcm(engine, source, pcm, frames);
 }
+bool rr_roomtx_has_any(void) {
+   bool any;
+   G_LOCK(roomtx_registry);
+   any = roomtx_rooms != NULL;
+   G_UNLOCK(roomtx_registry);
+   return any;
+}
 bool rr_roomtx_wants_source(const char *source) {
    if (!source || !*source || !g_atomic_int_get(&roomtx_running)) return false;
    bool found = false;
