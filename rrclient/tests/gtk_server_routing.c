@@ -1840,6 +1840,20 @@ int main(void) {
    audio_add_card_page = 1;
    assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
    assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
+   /* A server that reuses a connection profile must never receive a
+    * previous server's deferred mic/speaker selection. */
+   audio_add_capture_choice = (gint)dsp_capture;
+   audio_add_capture_slot = dsp_slot + 1;
+   g_strlcpy(audio_add_capture_name, audio_document->captures[dsp_capture].name,
+             sizeof(audio_add_capture_name));
+   g_strlcpy(audio_add_card_profile, "node-a", sizeof(audio_add_card_profile));
+   g_strlcpy(audio_add_card_owner, "other-server", sizeof(audio_add_card_owner));
+   g_strlcpy(audio_add_card_uuid, "b1234567-1234-1234-1234-123456789abc",
+             sizeof(audio_add_card_uuid));
+   audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   audio_add_card_page = 1;
+   assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
+   assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
    /* Don't stage an invisible cable if the shared DSP endpoint belongs
     * to a different Routing page from the newly provisioned rig. */
    unsigned another_page = 0;
