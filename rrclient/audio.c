@@ -5533,6 +5533,23 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       return true;
    }
 
+   /* The room's saved RX patch remains editable when nobody is speaking,
+    * or when the voice session is offline. Never recreate a removed edge. */
+   if (id && voice_room_mixers && strchr("LRSM", output)) {
+      GHashTableIter it;
+      gpointer value;
+      g_hash_table_iter_init(&it, voice_room_mixers);
+      while (g_hash_table_iter_next(&it, NULL, &value)) {
+         rr_voice_room_mix_t *room = value;
+         if (strcmp(room->id, id)) continue;
+         if (!audio_room_transport_set_route(room->token, output)) return false;
+         if (hq_engine && g_atomic_int_get(&room->active))
+            rr_audio_engine_route(hq_engine, room->id, output);
+         event_emit("client.audio.route.changed", NULL, NULL);
+         return true;
+      }
+   }
+
    /* Resolve one stable room RX transport to its current attachment.
     * The source has the same graph ID through direct or relayed connections. */
    for (rx_route_t *r = rx_routes; r; r = r->next) {
@@ -8623,6 +8640,29 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    g_rec_mutex_unlock(&rx_source_epoch_lock);
 
+   /* One real room PCM source per voice room. Individual Opus speaker
+    * streams live inside the room mixer and never appear as graph blocks. */
+   if (voice_room_mixers) {
+      GHashTableIter voice_iter;
+      gpointer room_value;
+      g_hash_table_iter_init(&voice_iter, voice_room_mixers);
+      while (g_hash_table_iter_next(&voice_iter, NULL, &room_value)) {
+         rr_voice_room_mix_t *room = room_value;
+         if (!rr_audio_graph_add_node(graph, room->id, RR_AG_SOURCE)) continue;
+         rr_audio_graph_set_pcm_rates(graph, room->id, 48000, 48000);
+         rr_audio_graph_set_health(graph, room->id,
+            g_atomic_int_get(&room->active) ? RR_AG_HEALTHY : RR_AG_STOPPED);
+         const char route = audio_room_transport_saved_route(room->token);
+         rr_audio_graph_set_route(graph, room->id, route);
+         const unsigned channels = route == 'L' ? RR_AG_CHANNEL_LEFT :
+                                   route == 'R' ? RR_AG_CHANNEL_RIGHT :
+                                   route == 'S' ? RR_AG_CHANNEL_STEREO : 0;
+         if (channels)
+            rr_audio_graph_add_channel_link(graph, room->id,
+                 "local.mix.rx.hq", RR_AG_NORMAL, channels);
+      }
+   }
+
    /* Locally attached RTL-SDR slices are physical RX sources, not network
     * media channels: show independent blocks and real PCM mixer links. */
    char local_sdr_sources[8][64] = {0};
@@ -9540,6 +9580,24 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             continue;
          }
 
+         if (voice_room_mixers && g_str_has_prefix(node->id, "room.audio.v")) {
+            GHashTableIter voice_iter;
+            gpointer voice_value;
+            g_hash_table_iter_init(&voice_iter, voice_room_mixers);
+            while (g_hash_table_iter_next(&voice_iter, NULL, &voice_value)) {
+               rr_voice_room_mix_t *room = voice_value;
+               if (strcmp(node->id, room->id)) continue;
+               g_strlcpy(node->stream_room, room->room, sizeof(node->stream_room));
+               g_snprintf(node->rig, sizeof(node->rig), "Voice room %s", room->room);
+               node->pcm_output = TRUE;
+               node->read_only = FALSE;
+               node->rate_hz = 48000;
+               node->downstream_rate_hz = 48000;
+               node->channels = 2;
+               node->sample_format = RR_PCM_S16LE;
+               break;
+            }
+         }
          if (g_str_has_prefix(node->id, "room.audio.")) {
             for (size_t k = 0; k < count; k++) {
                char stable[64];
