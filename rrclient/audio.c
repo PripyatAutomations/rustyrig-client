@@ -1534,15 +1534,8 @@ unsigned audio_tx_hq_rate_hz(void) {
    return tx_hq_rate == 44100 || tx_hq_rate == 48000 ?
           tx_hq_rate : audio_hq_capture_rate();
 }
-bool audio_graph_auto_plumb(void) {
-   /* No implicit PCM connections in the room-transport graph. Historical
-    * explicit source bindings remain untouched; this obsolete preference
-    * cannot silently rewire a new room, SDR, or microphone. */
-   return false;
-}
 /* Standalone USB SDR slices have independent persisted listening routes,
  * just like streamed receiver sources. Never affect the hardware RF center. */
-static char local_rx_routes[26]; /* zero means use saved route or disconnected */
 #define LOCAL_SDR_ROUTE_PREFIX "audio.graph.local-sdr."
 bool audio_local_sdr_source_id(const char *id) {
    if (!id || !g_str_has_prefix(id, "local.sdr.")) {
@@ -1833,9 +1826,6 @@ static bool audio_local_sdr_save_route(const char *id, char route) {
    const char value[2] = {route, 0};
    bool ok = rrclient_database_setting_set(key, value);
    g_free(key);
-   if (ok && !hq && id[10] >= 'A' && id[10] <= 'Z' && !id[11]) {
-      local_rx_routes[id[10] - 'A'] = route;
-   }
    return ok;
 }
 static void audio_local_sdr_publish_saved(const char *key, const char *value, void *user) {
@@ -1867,87 +1857,16 @@ static void audio_local_sdr_publish_saved(const char *key, const char *value, vo
       rr_audio_graph_add_channel_link(graph, id, "local.mix.rx.lq", RR_AG_NORMAL, mask);
    }
 }
-/* Older clients saved an offline SDR only in the view blueprint. Import
- * its last intended route once, without overwriting any core settings.
- * There is no worker or permission implied by this migration. */
-static void audio_local_sdr_import_blueprint(void) {
-   static bool done;
-   if (done) {
-      return;
-   }
-   done = true;
-   char *saved = rrclient_database_setting_get("audio.graph.saved-topology.v1");
-   if (!saved) {
-      return;
-   }
-   GKeyFile *file = g_key_file_new();
-   if (strlen(saved) <= 512 * 1024 &&
-       g_key_file_load_from_data(file, saved, -1, G_KEY_FILE_NONE, NULL)) {
-      int nodes = g_key_file_get_integer(file, "graph", "nodes", NULL);
-      for (int i = 0; i < nodes && i < RR_AUDIO_GRAPH_MAX_NODES; ++i) {
-         char section[32];
-         g_snprintf(section, sizeof(section), "node.%d", i);
-         char *id = g_key_file_get_string(file, section, "id", NULL);
-         int route = g_key_file_get_integer(file, section, "route", NULL);
-         if (audio_local_sdr_source_id(id) &&
-             g_key_file_get_integer(file, section, "type", NULL) == RR_AG_SOURCE &&
-             route > 0 && route <= 127 && strchr("LRSM", route)) {
-            char *key = g_strdup_printf(LOCAL_SDR_ROUTE_PREFIX "%s.route", id);
-            char *existing = rrclient_database_setting_get(key);
-            if (!existing) {
-               /* This is an old 16k blueprint, not the live HQ route.
-                * Migration must always write the LQ key, even if FM-DX
-                * is currently occupying the same local.sdr.* slot. */
-               const char text[2]={(char)route,0};
-               rrclient_database_setting_set(key,text);
-               if(id[10]>='A' && id[10]<='Z' && !id[11])
-                  local_rx_routes[id[10]-'A']=(char)route;
-            }
-            g_free(existing);
-            g_free(key);
-         }
-         g_free(id);
-      }
-   }
-   g_key_file_unref(file);
-   g_free(saved);
-}
+/* LQ and HQ are independent patch domains. Only a saved, explicit
+ * cable can subscribe a source to either mixer; no cross-rate inheritance. */
 static char audio_local_sdr_route_for_rate(const char *id, unsigned rate) {
-   if (!id || !g_str_has_prefix(id, "local.sdr.")) {
-      return 'M';
-   }
-   const gboolean hq=rate>16000;
-   char *key = g_strdup_printf("audio.graph.local-sdr.%s.%s", id,
-                               hq ? "route-hq" : "route");
+   if (!audio_local_sdr_source_id(id)) return 'M';
+   char *key = g_strdup_printf(LOCAL_SDR_ROUTE_PREFIX "%s.%s", id,
+                               rate > 16000 ? "route-hq" : "route");
    char *saved = rrclient_database_setting_get(key);
    g_free(key);
-   /* Auto-plumb creates the INITIAL source -> listening-mixer cable.
-    * Once a route is saved (including M), it is explicit and the setting
-    * must never reconnect or replace the operator's graph edit. */
-   bool has_saved = saved && strlen(saved) == 1 && strchr("LRSM", saved[0]);
-   const gboolean hq_route_saved=has_saved;
-   /* On the first HQ connection, reuse the operator's 16k listening
-    * preference. Thereafter HQ and LQ routes are independent. */
-   if(hq && !has_saved) {
-      g_free(saved);
-      key=g_strdup_printf("audio.graph.local-sdr.%s.route",id);
-      saved=rrclient_database_setting_get(key);
-      g_free(key);
-      has_saved=saved && strlen(saved)==1 && strchr("LRSM",saved[0]);
-   }
-   char route = has_saved ? saved[0] : 'M'; /* explicit cable only */
-   /* A source that was intentionally routed only through a 16k effect
-    * often has no direct LQ mixer subscription (route=M). When FM-DX
-    * occupies its slot, the effect wiring is preserved but dormant:
-    * bridge to the first native HQ listening bus rather than remaining
-    * silently disconnected. A separately saved HQ mute always wins. */
-   if(hq && !hq_route_saved && route=='M' && rr_audio_utility_wants(id))
-      route='S';
-   /* A live Kiwi A-Z route can precede registration/persistence. Never let
-    * a stale in-memory default override a saved explicit cable or mute. */
-   if (!has_saved && id[10] >= 'A' && id[10] <= 'Z' && !id[11] &&
-       local_rx_routes[id[10] - 'A'])
-      route = local_rx_routes[id[10] - 'A'];
+   const char route = saved && strlen(saved) == 1 &&
+                      strchr("LRSM", saved[0]) ? saved[0] : 'M';
    g_free(saved);
    return route;
 }
@@ -2007,7 +1926,7 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
       if (!audio_local_sdr_save_route(id, route)) {
          Log(LOG_WARN, "audio.routing", "Could not remember SDR source %s", id);
       }
-   } else if (!existing && !audio_graph_auto_plumb()) {
+   } else if (!existing) {
       rr_audio_engine_route(target, id, 'M');
    }
    if (!previously_registered)
@@ -8446,8 +8365,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
 
-   /* Retain SDR identity and desired wires while its worker is offline. */
-   audio_local_sdr_import_blueprint();
+   /* Retain only explicitly saved SDR wires while its worker is offline. */
    rrclient_database_setting_foreach_prefix(LOCAL_SDR_ROUTE_PREFIX, audio_local_sdr_publish_saved, graph);
 
    /* Every named script PCM output is an independent patchable source.
