@@ -3150,6 +3150,14 @@ static bool audio_client_playback_start(void);
 static uint64_t rx_diag_at, rx_late_ticks, rx_late_max_us, rx_skipped_blocks;
 static uint64_t rx_underrun_blocks, rx_underrun_samples, rx_overflow_samples;
 static uint64_t rx_decoder_write_fail, rx_speaker_write_fail, rx_mixed_blocks;
+/* Executor-side diagnostics use its own counters, independent of packet
+ * arrival timing. Stats are sampled/reset during maintenance, so accumulate
+ * the complete 60s window rather than logging only the last sample. */
+static uint64_t rx_health_engine_at_us;
+static uint64_t rx_health_engine_underruns, rx_health_engine_rebuffers;
+static uint64_t rx_health_engine_starves, rx_health_engine_late;
+static uint64_t rx_health_engine_overflow, rx_health_engine_max_late_us;
+static uint64_t rx_health_engine_peak_queue, rx_health_engine_max_queue;
 static void rx_diag_report(uint64_t current) {
    if (!rx_diag_at) {
       rx_diag_at = current;
@@ -3201,6 +3209,38 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    rx_bucket.values[AD_MAX_PUSH] = stats.max_push_samples;
    rx_bucket.values[AD_MAX_QUEUE] = stats.max_queued_samples;
    audio_diag_record(&audio_diag_rx, &rx_bucket);
+   const uint64_t health_now=mono_us();
+   if (!rx_health_engine_at_us) rx_health_engine_at_us=health_now;
+   rx_health_engine_underruns+=stats.underrun_blocks;
+   rx_health_engine_rebuffers+=stats.rebuffer_blocks;
+   rx_health_engine_starves+=stats.starvation_events;
+   rx_health_engine_late+=stats.late_ticks;
+   rx_health_engine_overflow+=stats.overflow_samples;
+   rx_health_engine_max_late_us=MAX(rx_health_engine_max_late_us,stats.max_late_us);
+   rx_health_engine_peak_queue=MAX(rx_health_engine_peak_queue,stats.max_queued_samples);
+   rx_health_engine_max_queue=MAX(rx_health_engine_max_queue,stats.max_push_samples);
+   if (health_now-rx_health_engine_at_us >= 60 * G_USEC_PER_SEC) {
+      Log((rx_health_engine_underruns || rx_health_engine_starves ||
+           rx_health_engine_overflow) ? LOG_WARN : LOG_INFO,
+          "audio.rx.health",
+          "RX executor/60s underrun-blocks=%" G_GUINT64_FORMAT
+          " rebuffer-blocks=%" G_GUINT64_FORMAT
+          " starvation-events=%" G_GUINT64_FORMAT
+          " late-ticks=%" G_GUINT64_FORMAT
+          " max-late-us=%" G_GUINT64_FORMAT
+          " overflow-samples=%" G_GUINT64_FORMAT
+          " peak-queued-samples=%" G_GUINT64_FORMAT
+          " max-push-samples=%" G_GUINT64_FORMAT,
+          (guint64)rx_health_engine_underruns,(guint64)rx_health_engine_rebuffers,
+          (guint64)rx_health_engine_starves,(guint64)rx_health_engine_late,
+          (guint64)rx_health_engine_max_late_us,(guint64)rx_health_engine_overflow,
+          (guint64)rx_health_engine_peak_queue,(guint64)rx_health_engine_max_queue);
+      rx_health_engine_at_us=health_now;
+      rx_health_engine_underruns=rx_health_engine_rebuffers=0;
+      rx_health_engine_starves=rx_health_engine_late=0;
+      rx_health_engine_overflow=rx_health_engine_max_late_us=0;
+      rx_health_engine_peak_queue=rx_health_engine_max_queue=0;
+   }
    if (hq_engine) {
       rr_audio_engine_stats_t hq_stats = {0};
       rr_audio_engine_stats(hq_engine, &hq_stats, true);
