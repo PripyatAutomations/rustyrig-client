@@ -60,40 +60,7 @@ static inline char *rr_gtk_typed_factory_pads(const char *factory) {
 }
 static inline guint rr_gtk_typed_install_pads(rr_compound_graph_t *graph,
    const char *instance,const char *serialized,guint requests) {
-   if(!graph || !instance || !serialized || strlen(serialized)>4096) return 0;
-   gchar **entries=g_strsplit(serialized,";",65);
-   guint added=0;
-   for(guint i=0;entries[i];i++) {
-      if(!*entries[i]) continue;
-      gchar **fields=g_strsplit(entries[i],",",5);
-      const guint field_count=g_strv_length(fields);
-      const gboolean has_type=field_count==4 && *fields[3];
-      const guint type=has_type?(guint)g_ascii_strtoull(fields[3],NULL,10):3u;
-      if((field_count==3 || field_count==4) &&
-         (!strcmp(fields[1],"0") || !strcmp(fields[1],"1")) &&
-         (!strcmp(fields[2],"0") || !strcmp(fields[2],"1")) &&
-         (!has_type || (!strcmp(fields[3],"7") || !strcmp(fields[3],"8"))) &&
-         *fields[0] && strlen(fields[0])<RR_COMPOUND_NAME_MAX) {
-         const gboolean output=!strcmp(fields[1],"1");
-         const gboolean request=!strcmp(fields[2],"1");
-         const char *marker=request?strstr(fields[0],"%u"):NULL;
-         if(request && !marker) marker=strstr(fields[0],"%d");
-         if(marker && !strchr(marker+2,'%')) {
-            for(guint n=0;n<MIN(requests,16u);n++) {
-               gchar *name=g_strdup_printf("%.*s%u%s",
-                  (int)(marker-fields[0]),fields[0],n,marker+2);
-               if(rr_compound_graph_add_port(graph,instance,name,type,0,
-                     output,FALSE)) added++;
-               g_free(name);
-            }
-         } else if(!strchr(fields[0],'%') &&
-                   rr_compound_graph_add_port(graph,instance,fields[0],type,0,
-                      output,FALSE)) added++;
-      }
-      g_strfreev(fields);
-   }
-   g_strfreev(entries);
-   return added;
+   return rr_gtk_compound_install_pad_descriptors(graph,instance,serialized,requests);
 }
 static inline bool rr_gtk_typed_factory_collect(
    const rr_audio_gst_factory_info_t *f,void *user) {
