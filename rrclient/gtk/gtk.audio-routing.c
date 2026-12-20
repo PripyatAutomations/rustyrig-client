@@ -7278,8 +7278,16 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
                        "%s.%s", n->stream_room, role);
          }
-      } else if (g_str_has_prefix(n->id, "client-rx-") &&
-                 n->stream_room[0] == '#' && n->rig[0]) {
+      }
+      /* UI snapshots can arrive before their per-stream room metadata, or
+       * retain a node while media inventory is being refreshed. Resolve
+       * room-owned labels from the independent room TX registry instead of
+       * falling back to the opaque UUID headline. */
+      if (g_str_has_prefix(n->id, "room.audio."))
+         (void)rr_roomtx_display_title(n->id, remote_rx_titles[i],
+                                       sizeof(remote_rx_titles[i]));
+      if (g_str_has_prefix(n->id, "client-rx-") &&
+          n->stream_room[0] == '#' && n->rig[0]) {
          const char *rig = strstr(n->rig, ".rig");
          if (rig && rig[4] && g_ascii_isdigit(rig[4]))
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
