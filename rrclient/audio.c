@@ -3413,7 +3413,6 @@ static void rrclient_mic_capture(const char *name, const void *samples, size_t l
 /* Native device workers own only PCM. Capture is drained on core, where
  * mixer routes, modem policy and PTT state are already serialized. */
 static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user);
-static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata);
 static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user);
 static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *user) {
    rr_client_audio_device_t *ep = user;
@@ -4476,11 +4475,6 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    (void)name;
    (void)unused;
    audio_device_capture_hq_publish(&primary_capture_device, pcm, bytes, 1);
-}
-static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
-   (void)name;
-   rr_client_audio_device_t *ep = userdata;
-   audio_device_capture_hq_publish(ep, pcm, bytes, 1);
 }
 static void audio_modem_hq_capture_reconcile(void) {
    if (!audio_enabled) {
