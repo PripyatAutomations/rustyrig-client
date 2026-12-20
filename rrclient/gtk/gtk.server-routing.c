@@ -24,6 +24,7 @@
 #include <librustyscript/signal.gate.h>
 #include "gtk.toolbar-icons.h"
 #include "gtk.graph-toolbar.shared.h"
+#include "gtk.mdi-dialog.h"
 #include "gtk.editable-combo.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
  * graph snapshot as the client and the existing admin request transport.
@@ -532,8 +533,8 @@ static void server_mark_edit_label(RRMark *mark) {
    gtk_entry_set_max_length(GTK_ENTRY(entry), 240);
    gtk_entry_set_text(GTK_ENTRY(entry), mark->text ? mark->text : "");
    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), entry);
-   gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT) {
       rr_marks_checkpoint(server_marks);
       g_free(mark->text);
       mark->text = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
@@ -792,8 +793,8 @@ static void audio_sdr_setup_dialog(void) {
    /* The server still validates every field and USB identity. An empty
     * inventory is not proof the hardware is absent. */
    gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, available > 0 && audio_editable);
-   gtk_widget_show_all(dialog);
-   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   while (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT) {
       const char *selected_serial = gtk_combo_box_get_active_id(GTK_COMBO_BOX(serial));
       if (!selected_serial || !*selected_serial) {
          gtk_label_set_text(GTK_LABEL(notice), "Select a discovered RTL-SDR.");
@@ -884,8 +885,8 @@ static gboolean audio_sdr_status_result(const char *action, dict *row, const cha
       gtk_label_set_line_wrap(GTK_LABEL(tip), TRUE);
       gtk_box_pack_start(GTK_BOX(box), tip, FALSE, FALSE, 8);
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT, n > 0 && audio_editable);
-      gtk_widget_show_all(dialog);
-      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+      gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT) {
          const char *name = gtk_combo_box_get_active_id(GTK_COMBO_BOX(list));
          if (name && routing_admin_command_event(audio_status, audio_profile, "sdr-remove", name, NULL, NULL) && audio_status) {
             audio_status_set( "SDR removal requested; graph updates after server confirmation.");
@@ -1753,12 +1754,12 @@ static void audio_devices_dialog_open(GtkButton *button, gpointer unused) {
    gtk_container_set_border_width(GTK_CONTAINER(audio_device_rows), 8);
    gtk_container_add(GTK_CONTAINER(scroll), audio_device_rows);
    audio_devices_show_rows();
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    if (!audio_devices_ready) {
       audio_devices_fetch(NULL, NULL);
    }
    int response;
-   while ((response = gtk_dialog_run(GTK_DIALOG(dialog))) == GTK_RESPONSE_APPLY) {
+   while ((response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas)) == GTK_RESPONSE_APPLY) {
       audio_devices_fetch(NULL, NULL);
    }
    if (response == GTK_RESPONSE_ACCEPT && audio_editable) {
@@ -4575,7 +4576,7 @@ static void rig_group_properties(guint index) {
             "Cannot save rig group properties");
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),"%s",
             *problem?problem:"Unknown error");
-      gtk_dialog_run(GTK_DIALOG(warning));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), audio_canvas);
       gtk_widget_destroy(warning);
       Log(LOG_WARN,"gtk.srvrouting.rig-group","Cannot save rig group: %s",problem);
    }
@@ -5228,8 +5229,8 @@ static void audio_gain_dialog(guint rig_index, guint slot) {
    gtk_widget_set_size_request(scale, 340, -1);
    gtk_range_set_value(GTK_RANGE(scale), value);
    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), scale);
-   gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT) {
       rr_audio_route_rig_t *rig = audio_edit_override(view->id);
       if (rig) {
          guint adjusted = (guint)gtk_range_get_value(GTK_RANGE(scale));
@@ -5710,7 +5711,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
    gtk_box_pack_start(GTK_BOX(body), layout_row, FALSE, FALSE, 2);
    gtk_grid_attach(GTK_GRID(advanced_grid), gtk_label_new("Speaker rate"), 0, 1, 1, 1);
    gtk_grid_attach(GTK_GRID(advanced_grid), out_rate, 1, 1, 1, 1);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    /* Manual URI fields are primary and never locked by remote enumeration.
     * Give keyboard focus to capture so a server with no enumerated cards
     * is still immediately usable. */
@@ -5725,7 +5726,7 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
    }
    gboolean skipped = FALSE;
    for (;;) {
-      const gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+      const gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
       if (rig_card && response != GTK_RESPONSE_ACCEPT && response != GTK_RESPONSE_APPLY) {
          skipped = TRUE;
          break;
@@ -6185,7 +6186,7 @@ static gboolean audio_page_move_group(const char *id, unsigned page) {
                                                "all other blocks connected to the moving selection, then use "
                                                "Send to Page again. Ordinary dragging is unaffected.",
                                                missing ? missing : "(unknown)");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
       gtk_widget_destroy(dialog);
       gchar *warning = g_strdup_printf(
          "Page move blocked (draft unchanged): connected block '%s' was not selected.",
@@ -6715,10 +6716,10 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    /* Preserve an existing flrig rig's explicit TX-off setting on opening.
     * Newly switching to flrig still enables the testing path by default. */
    g_object_set_data_full(G_OBJECT(form.type), "rr-previous-backend", g_strdup(current), g_free);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    backend_form_type_changed(GTK_COMBO_BOX(form.type), &form);
    for (;;) {
-      gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+      gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
       if (response == GTK_RESPONSE_APPLY) {
          if (existing && routing_admin_command_event(audio_status, audio_profile,
                        "rig-backend-probe", existing->alias, NULL, NULL))
@@ -6893,7 +6894,7 @@ static void server_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
    } else if (action == 8) {
       GtkWidget *dialog = gtk_color_chooser_dialog_new("Annotation Color", NULL);
       gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(dialog), &server_marks->default_color);
-      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+      if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_OK) {
          gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(dialog), &server_marks->default_color);
       }
       gtk_widget_destroy(dialog);
@@ -6903,8 +6904,8 @@ static void server_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
       GtkWidget *spin = gtk_spin_button_new_with_range(.5, 30., .5);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), server_marks->default_width);
       gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), spin);
-      gtk_widget_show_all(dialog);
-      if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+      gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_OK) {
          server_marks->default_width = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spin));
       }
       gtk_widget_destroy(dialog);
@@ -7114,8 +7115,8 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
    gtk_entry_set_activates_default(GTK_ENTRY(entry),TRUE);
    gtk_box_pack_start(GTK_BOX(box),entry,FALSE,FALSE,7);
    gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
-   gtk_widget_show_all(dialog);
-   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas)==GTK_RESPONSE_ACCEPT;
    gchar *name=accepted?g_strdup(gtk_entry_get_text(GTK_ENTRY(entry))):NULL;
    gtk_widget_destroy(dialog);
    if (!name) return;
@@ -7160,7 +7161,7 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
          "Could not convert server page to a compound");
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warn),
          "%s",*reason?reason:"Server document changed or graph limits were exceeded.");
-      gtk_dialog_run(GTK_DIALOG(warn));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warn), audio_canvas);
       gtk_widget_destroy(warn);
    }
    g_free(draft);
@@ -7991,7 +7992,7 @@ static void audio_wire_menu_disconnect_all(GtkMenuItem *item, gpointer unused) {
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "Only editable links will be disconnected in the current draft. "
                                                                         "Fixed internal links remain unchanged. Use APPLY to commit.");
    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Disconnect", GTK_RESPONSE_ACCEPT, NULL);
-   gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+   gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
    gtk_widget_destroy(dialog);
    if (response != GTK_RESPONSE_ACCEPT) {
       server_audio_view_clear(&graph);
@@ -8272,8 +8273,8 @@ static void audio_sdr_vfo_dialog(guint index) {
    g_free(range);
    gtk_box_pack_start(GTK_BOX(content), hint, FALSE, FALSE, 4);
    g_signal_connect(vfo->mode_combo, "changed", G_CALLBACK(audio_sdr_vfo_mode_changed), vfo);
-   gtk_widget_show_all(dialog);
-   gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
    gtk_widget_destroy(dialog);
    g_free(vfo);
 }
@@ -8759,8 +8760,8 @@ static void audio_compound_properties(guint index) {
       gtk_grid_attach(GTK_GRID(grid),row->x,4,i+1,1,1);
       gtk_grid_attach(GTK_GRID(grid),row->y,5,i+1,1,1);
    }
-   gtk_widget_show_all(dialog);
-   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas)==GTK_RESPONSE_ACCEPT;
    if (accepted) {
       char *now=audio_document?rr_audio_route_document_format(audio_document):NULL;
       const gboolean fresh=audio_loaded && audio_editable &&
@@ -8828,7 +8829,7 @@ static void audio_compound_properties(guint index) {
             "Compound properties were not staged");
          gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(warning),
             "%s",*reason?reason:"The graph changed, or a control reference is invalid.");
-         gtk_dialog_run(GTK_DIALOG(warning));
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), audio_canvas);
          gtk_widget_destroy(warning);
       }
       g_free(draft);
@@ -10328,9 +10329,9 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
    GtkWidget *entry = gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Block ID or name");
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), entry, FALSE, FALSE, 8);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    gtk_widget_grab_focus(entry);
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT && audio_document) {
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT && audio_document) {
       const char *query = gtk_entry_get_text(GTK_ENTRY(entry));
       guint target_page = 0, target_index = G_MAXUINT;
       if (*query) {
@@ -10400,7 +10401,7 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
          GtkWidget *notice = gtk_message_dialog_new(parent,
             GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
             "No matching SrvRouting block found.");
-         gtk_dialog_run(GTK_DIALOG(notice));
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(notice), audio_canvas);
          gtk_widget_destroy(notice);
       }
    }
@@ -10599,7 +10600,7 @@ static void audio_auto_layout(GtkButton *button, gpointer unused) {
        "AUTO changes the current layout. The existing positions will be saved in Undo history before arranging.");
    gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel", GTK_RESPONSE_CANCEL,
                           "_Rearrange", GTK_RESPONSE_ACCEPT, NULL);
-   const gint answer = gtk_dialog_run(GTK_DIALOG(confirm));
+   const gint answer = rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm), audio_canvas);
    gtk_widget_destroy(confirm);
    if (answer != GTK_RESPONSE_ACCEPT) return;
    /* Capture the exact staged layout before AUTO mutates any positions. */
@@ -11105,8 +11106,8 @@ static void audio_splices_clicked(GtkButton *button, gpointer unused) {
    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(edit));
    gtk_text_buffer_set_text(buffer, out->str, -1);
    g_string_free(out, TRUE);
-   gtk_widget_show_all(dialog);
-   while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   while (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT) {
       GtkTextIter a, b;
       gtk_text_buffer_get_bounds(buffer, &a, &b);
       gchar *text = gtk_text_buffer_get_text(buffer, &a, &b, FALSE);
@@ -12374,10 +12375,10 @@ static gboolean remote_host_recover_draft(remote_host_tab_t *host) {
    gtk_label_set_line_wrap(GTK_LABEL(info),TRUE);
    gtk_box_pack_start(GTK_BOX(area),info,FALSE,FALSE,12);
    g_free(description);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    gboolean discard=FALSE;
    gint answer;
-   while ((answer=gtk_dialog_run(GTK_DIALOG(dialog)))==GTK_RESPONSE_ACCEPT) {
+   while ((answer=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas))==GTK_RESPONSE_ACCEPT) {
       gchar *copy=g_strdup(host->draft);
       gboolean exported=rr_gtk_patchbay_file_dialog(TRUE,"server-audio",&copy);
       g_free(copy);
@@ -13140,6 +13141,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_vexpand(stack,TRUE);
    gtk_stack_add_named(GTK_STACK(stack),scroll,"graph");
    GtkWidget *overlay=gtk_overlay_new();
+   g_object_set_data(G_OBJECT(overlay), "rr-patchbay-mdi-overlay", GINT_TO_POINTER(1));
    gtk_widget_set_hexpand(overlay,TRUE);
    gtk_widget_set_vexpand(overlay,TRUE);
    gtk_container_add(GTK_CONTAINER(overlay),stack);
@@ -13556,9 +13558,9 @@ static void advanced_graph_open(GtkButton *button, gpointer user) {
    g_signal_connect(save_button, "clicked", G_CALLBACK(store), NULL);
    g_signal_connect(copy_button, "clicked", G_CALLBACK(copy_graph), NULL);
    g_signal_connect(apply_button, "clicked", G_CALLBACK(apply_client), NULL);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    fetch(NULL, NULL);
-   gtk_dialog_run(GTK_DIALOG(dialog));
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
    gtk_widget_destroy(dialog);
    editor = control_preview = save_button = revision_label = status = NULL;
    requested_profile[0] = 0;
@@ -13924,6 +13926,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_stack_add_named(GTK_STACK(server_view_stack),scroll,"graph");
    /* Fixed GTK overlay lives outside the zoomed and scrolled graph canvas. */
    GtkWidget *server_clock_overlay = gtk_overlay_new();
+   g_object_set_data(G_OBJECT(server_clock_overlay), "rr-patchbay-mdi-overlay", GINT_TO_POINTER(1));
    gtk_widget_set_hexpand(server_clock_overlay, TRUE);
    gtk_widget_set_vexpand(server_clock_overlay, TRUE);
    gtk_container_add(GTK_CONTAINER(server_clock_overlay), server_view_stack);
@@ -14711,9 +14714,9 @@ static gboolean gtk_block_properties_edit_binding(
    }
    if(binding.can_write && !binding.can_write(id,binding.userdata))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);
-   gtk_widget_show_all(dialog);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    gboolean accepted=FALSE;
-   while(gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_OK) {
+   while(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas)==GTK_RESPONSE_OK) {
       dict *changes=dict_new();
       rr_control_result_t result=RR_CONTROL_INVALID;
       gboolean has_changes=FALSE;
@@ -14735,7 +14738,7 @@ static gboolean gtk_block_properties_edit_binding(
       GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,
          GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
          "Server graph property changes were rejected (status %d)",(int)result);
-      gtk_dialog_run(GTK_DIALOG(error));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(error), audio_canvas);
       gtk_widget_destroy(error);
    }
    g_ptr_array_free(ctx.rows,TRUE);
