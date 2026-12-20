@@ -252,8 +252,13 @@ static void rrclient_ptt_request_event(const rr_event_message_t *message, void *
    rrconn_t *connection = rrclient_connection_find(request.profile);
    if (!connection || !connection->is_ws || !connection->authenticated ||
        rrclient_connection_state(request.profile) != 1) {
-      Log(LOG_WARN, "ptt", "PTT request rejected: server profile %s is not authenticated and connected",
-          request.profile);
+      /* A lost network link must never strand the locally asserted PCM/PTT
+       * gate. This is a local release only: it cannot key a different rig. */
+      if (!request.on)
+         rrclient_publish_routed_ptt(RRCLIENT_ROUTING_PTT_LOCAL, false);
+      else
+         Log(LOG_WARN, "ptt", "PTT ON rejected: server profile %s is not authenticated and connected",
+             request.profile);
       return;
    }
    rrclient_connection_dispatch(connection, rrclient_ptt_request_connection,
