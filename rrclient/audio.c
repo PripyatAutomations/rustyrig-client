@@ -93,6 +93,7 @@ typedef struct {
    rr_pcm_resampler_t *src16;
    unsigned modem_hq_rate_hz;
    unsigned native_rate_hz;
+   unsigned capture_channels;
    gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
    rr_audio_engine_t *mixer; /* created ONLY by an explicit operator patch */
    unsigned mixer_rate_hz;   /* selected clock, persisted per speaker */
@@ -165,9 +166,21 @@ static rr_audio_host_endpoint_t *audio_device_native_open(
    char worker[64];
    g_snprintf(worker, sizeof(worker), "rrclient-%.*s",
               (int)strcspn(root, "."), root);
+   if (ep->capture) ep->capture_channels = channels;
    return rr_audio_host_endpoint_new_named(backend, name,
       ep->capture ? RR_AUDIO_HOST_CAPTURE : RR_AUDIO_HOST_PLAYBACK,
       &format, worker);
+}
+/* Detach under the same lock used by playback submission; close outside
+ * the lock because the backend may join its worker thread. Capture is
+ * drained on the core context and does not require a sink lock. */
+static void audio_device_native_close(rr_client_audio_device_t *ep, GMutex *lock) {
+   if (!ep) return;
+   if (lock) g_mutex_lock(lock);
+   rr_audio_host_endpoint_t *endpoint = ep->native_endpoint;
+   ep->native_endpoint = NULL;
+   if (lock) g_mutex_unlock(lock);
+   if (endpoint) rr_audio_host_endpoint_close(endpoint);
 }
 static bool audio_native_device(const char *device, const char **backend, const char **name) {
 #ifdef __APPLE__
@@ -1231,11 +1244,7 @@ static void rx_sink_set_fd(int new_fd) {
 }
 
 static void audio_primary_native_playback_stop(void) {
-   g_mutex_lock(&rx_sink_lock);
-   rr_audio_host_endpoint_t *endpoint = primary_playback_device.native_endpoint;
-   primary_playback_device.native_endpoint = NULL;
-   g_mutex_unlock(&rx_sink_lock);
-   rr_audio_host_endpoint_close(endpoint);
+   audio_device_native_close(&primary_playback_device, &rx_sink_lock);
    rr_audio_engine_set_idle_output(hq_engine, rx_sink_fd >= 0);
 }
 /* Used by local SDR setup before its definition below. */
@@ -3462,10 +3471,11 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
       }
    }
 }
-static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *unused) {
-   (void)unused;
-   rrclient_mic_capture_native("local.dsp0.mic.hq", pcm,
-                               frames * audio_primary_mic_width() * sizeof(*pcm), NULL);
+static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *user) {
+   rr_client_audio_device_t *ep = user;
+   if (!ep || !ep->capture || !ep->capture_channels) return;
+   rrclient_mic_capture_native(ep->id, pcm,
+                               frames * ep->capture_channels * sizeof(*pcm), ep);
 }
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
@@ -3478,7 +3488,7 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
    if (primary_capture_device.native_endpoint) {
-      rr_audio_host_endpoint_drain(primary_capture_device.native_endpoint, audio_native_capture_feed, NULL, 8);
+      rr_audio_host_endpoint_drain(primary_capture_device.native_endpoint, audio_native_capture_feed, &primary_capture_device, 8);
    }
    if (primary_native_hq) {
       rr_audio_host_endpoint_drain(primary_native_hq, audio_native_hq_feed, NULL, 8);
@@ -3492,9 +3502,7 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 static void audio_primary_native_capture_stop(void) {
-   rr_audio_host_endpoint_t *endpoint = primary_capture_device.native_endpoint;
-   primary_capture_device.native_endpoint = NULL;
-   rr_audio_host_endpoint_close(endpoint);
+   audio_device_native_close(&primary_capture_device, NULL);
 }
 /* Native playback uses the selected device clock where possible:
  * 16k sources then need one SRC directly to 44.1 or 48k, not a redundant
@@ -3981,15 +3989,7 @@ static void audio_extra_deactivate(rr_client_audio_device_t *ep) {
       return;
    }
    if (ep->native_endpoint) {
-      rr_audio_host_endpoint_t *endpoint = ep->native_endpoint;
-      if (ep->sink_lock_ready) {
-         g_mutex_lock(&ep->sink_lock);
-      }
-      ep->native_endpoint = NULL;
-      if (ep->sink_lock_ready) {
-         g_mutex_unlock(&ep->sink_lock);
-      }
-      rr_audio_host_endpoint_close(endpoint);
+      audio_device_native_close(ep, ep->sink_lock_ready ? &ep->sink_lock : NULL);
       ep->started = false;
       rr_pcm_resampler_free(ep->src16);
       ep->src16 = NULL;
