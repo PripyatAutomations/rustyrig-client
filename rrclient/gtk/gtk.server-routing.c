@@ -7328,6 +7328,7 @@ static void audio_add_typed_factory(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *factory=g_object_get_data(G_OBJECT(item),"rr-typed-factory");
    const char *provider=g_object_get_data(G_OBJECT(item),"rr-typed-provider");
+   const char *pads=g_object_get_data(G_OBJECT(item),"rr-typed-pads");
    rr_audio_page_type_t type=audio_typed_domain();
    if(!factory || !provider || !audio_document || !audio_loaded ||
       !audio_editable || *audio_pending_kind || type==RR_AUDIO_PAGE_ROUTING)
@@ -7337,7 +7338,7 @@ static void audio_add_typed_factory(GtkMenuItem *item,gpointer unused) {
    char reason[256]={0};
    char *updated=rr_gtk_typed_page_factory_insert(
       audio_document->compound_catalog,audio_active_page,type,
-      factory,provider,x,y,FALSE,reason,sizeof(reason));
+      factory,provider,pads,x,y,FALSE,reason,sizeof(reason));
    if(!updated) {
       audio_status_set(*reason?reason:"Unable to add factory to this typed page.");
       return;
@@ -7405,6 +7406,7 @@ static gboolean audio_factory_catalog_result(const char *action,dict *row,
       entry->klass=g_strdup(klass);
       entry->description=g_strdup(dict_get(row,"description",""));
       entry->plugin=g_strdup(plugin);
+      entry->pads=g_strdup(dict_get(row,"pads",""));
       g_ptr_array_add(audio_factory_rows,entry);
    } else if(!strcmp(action,"end")) {
       audio_factory_ready=TRUE;
