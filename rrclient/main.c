@@ -218,42 +218,46 @@ typedef struct {
    char room[128];
    char vfo;
    char on;
+   char profile[256];
 } RrPttRequest;
+/* Always validate and send in the requested server's own context. A focused
+ * relay, status tab or unrelated connection must never redirect RF PTT. */
+static void rrclient_ptt_request_connection(void *user) {
+   const RrPttRequest *request = user;
+   rrconn_t *connection = rrclient_connection_context();
+   if (!connection || !connection->is_ws || !connection->authenticated) return;
+   if (request->on &&
+       (!rrclient_room_tx_control(request->room) ||
+        request->vfo != vfo_state_get_active())) {
+      Log(LOG_WARN, "ptt", "Rejecting PTT ON: no TX-control access or VFO changed (room=%s vfo=%c profile=%s)",
+          request->room, request->vfo, request->profile);
+      return;
+   }
+   char vfo[2] = {request->vfo, '\0'};
+   Log(LOG_DEBUG, "ptt", "Core PTT request: %s room=%s vfo=%c profile=%s",
+       request->on ? "ON" : "OFF", request->room, request->vfo, request->profile);
+   rrclient_send_ptt_command(connection, vfo, request->on != 0, request->room);
+}
 static void rrclient_ptt_request_event(const rr_event_message_t *message, void *unused) {
    (void)unused;
-
-   if (!message->payload || message->length != sizeof(RrPttRequest)) {
-      return;
-   }
+   if (!message || !message->payload ||
+       message->length != sizeof(RrPttRequest)) return;
    RrPttRequest request;
    memcpy(&request, message->payload, sizeof(request));
-
-   if (request.on != 0 && request.on != 1) {
+   if ((request.on != 0 && request.on != 1) ||
+       request.vfo < 'A' || request.vfo > 'D' ||
+       !memchr(request.room, '\0', sizeof(request.room)) ||
+       !memchr(request.profile, '\0', sizeof(request.profile)) ||
+       !request.profile[0]) return;
+   rrconn_t *connection = rrclient_connection_find(request.profile);
+   if (!connection || !connection->is_ws || !connection->authenticated ||
+       rrclient_connection_state(request.profile) != 1) {
+      Log(LOG_WARN, "ptt", "PTT request rejected: server profile %s is not authenticated and connected",
+          request.profile);
       return;
    }
-
-   if (request.vfo < 'A' || request.vfo > 'D') {
-      return;
-   }
-
-   if (!memchr(request.room, '\0', sizeof(request.room))) {
-      return;
-   }
-
-   if (!rrclient_connection_context() || ws_connected != 1) {
-      return;
-   }
-   char vfo[2] = {request.vfo, '\0'};
-
-   /* PTT targets the rig's TX-control room, not the currently selected chat tab. rrclient_current_room() can resolve to the authoritative chat room when this
-    * event runs on core, which is not necessarily the room the GTK rig controls. */
-   if (request.on && (!rrclient_room_tx_control(request.room) || request.vfo != vfo_state_get_active())) {
-      Log(LOG_WARN, "ptt", "Rejecting PTT ON: no TX-control access or VFO changed (room=%s vfo=%c)", request.room, request.vfo);
-
-      return;
-   }
-   Log(LOG_DEBUG, "ptt", "Core PTT request: %s room=%s vfo=%c", request.on ? "ON" : "OFF", request.room, request.vfo);
-   rrclient_send_ptt_command(rrclient_connection_context(), vfo, request.on != 0, request.room);
+   rrclient_connection_dispatch(connection, rrclient_ptt_request_connection,
+                                &request);
 }
 
 /* Supervision decisions arrive from GTK without an rrconn_t pointer. */
