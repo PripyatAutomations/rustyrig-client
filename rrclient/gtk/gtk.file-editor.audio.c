@@ -507,7 +507,9 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    cfg_set_value("audio.playback-devices", playbacks);
    cfg_set_value("audio.capture-device", primary_capture);
    cfg_set_value("audio.playback-device", primary_playback);
-   cfg_set_value("audio.pipeline-mode", "generated");
+   /* Selecting host devices must not silently replace an explicitly
+    * configured GStreamer/fwdsp pipeline. Explicit native URIs work
+    * independently of the global legacy pipeline preference. */
    cfg_set_value("audio.capture-rate", client_audio_rate_value(ui->capture_rate));
    cfg_set_value("audio.capture-channels",
                  gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->capture_channels)));
@@ -526,8 +528,9 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
 GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
    gtk_container_set_border_width(GTK_CONTAINER(page), 12);
-   GtkWidget *intro = gtk_label_new("Choose microphones and speakers to use. Select None to disable a device. "
-                                    "Click Apply to save your choices and update Routing.");
+   GtkWidget *intro = gtk_label_new("Checked devices automatically become DSP blocks in Local Routing after Apply. "
+                                    "Speaker mixers are created disconnected; audio cables remain manual. "
+                                    "Select None to disable a direction.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro), 0);
    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
