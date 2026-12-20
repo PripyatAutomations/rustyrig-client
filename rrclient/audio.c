@@ -8742,6 +8742,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          if (channels)
             rr_audio_graph_add_channel_link(graph, room->id,
                  "local.mix.rx.hq", RR_AG_NORMAL, channels);
+         if (rr_audio_graph_add_node(graph, room->tx_id, RR_AG_SINK)) {
+            const int tx_mode = audio_chat_capture_mode(room->tx_source);
+            const unsigned tx_rate = tx_mode == 2 ? 48000u : 16000u;
+            rr_audio_graph_set_pcm_rates(graph, room->tx_id, tx_rate, 0);
+            rr_audio_graph_set_health(graph, room->tx_id,
+                 g_atomic_int_get(&room->active) ? RR_AG_HEALTHY : RR_AG_STOPPED);
+            if (room->tx_source[0] && tx_mode > 0)
+               rr_audio_graph_add_channel_link(graph, room->tx_source,
+                       room->tx_id, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+         }
       }
    }
 
@@ -9670,12 +9680,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                rr_voice_room_mix_t *room = voice_value;
                if (strcmp(node->id, room->id)) continue;
                g_strlcpy(node->stream_room, room->room, sizeof(node->stream_room));
-               g_snprintf(node->rig, sizeof(node->rig), "Voice room %s", room->room);
-               node->pcm_output = TRUE;
+               g_snprintf(node->rig, sizeof(node->rig), "Voice room %s %s",
+                          room->room, node->type == RR_AG_SINK ? "TX" : "RX");
+               node->pcm_output = node->type == RR_AG_SOURCE;
                node->read_only = FALSE;
-               node->rate_hz = 48000;
-               node->downstream_rate_hz = 48000;
-               node->channels = 2;
+               node->rate_hz = node->type == RR_AG_SOURCE ? 48000 :
+                   audio_chat_capture_mode(room->tx_source) == 2 ? 48000 : 16000;
+               node->downstream_rate_hz = node->type == RR_AG_SOURCE ? 48000 : 0;
+               node->channels = node->type == RR_AG_SOURCE ? 2 : 1;
                node->sample_format = RR_PCM_S16LE;
                break;
             }
