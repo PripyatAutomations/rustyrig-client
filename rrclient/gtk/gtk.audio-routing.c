@@ -7183,9 +7183,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          for (const char *p = numbered_rig ? rig + 4 : NULL; p && *p; p++)
             if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
          if (numbered_rig) {
+            const char *suffix = g_str_has_suffix(n->id, ".transport.lq") ?
+                                    "transport.lq" :
+                                 g_str_has_suffix(n->id, ".transport.hq") ?
+                                    "transport.hq" :
+                                 g_str_has_suffix(n->id, ".tx") ? "tx" : "rx";
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
                        "%.*s.rig%s.%s", (int)(rig - base), base, rig + 4,
-                       g_str_has_suffix(n->id, ".tx") ? "tx" : "rx");
+                       suffix);
          } else {
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
                        "%s · %s", n->stream_room,
