@@ -388,6 +388,11 @@ static char audio_add_card_alias[64], audio_add_card_profile[128];
 static char audio_add_card_uuid[64];
 static guint audio_add_card_page, audio_add_card_timer;
 static gint64 audio_add_card_deadline;
+/* An Add Rig may select existing graph endpoints. Index + identity are
+ * checked again after the server acknowledges and publishes its new revision. */
+static gint audio_add_capture_choice = -1, audio_add_sink_choice = -1;
+static char audio_add_capture_name[256], audio_add_sink_name[256];
+static guint audio_add_capture_slot;
 static void audio_add_card_clear(void) {
    if (audio_add_card_timer) {
       g_source_remove(audio_add_card_timer);
@@ -396,6 +401,9 @@ static void audio_add_card_clear(void) {
    audio_add_card_alias[0] = audio_add_card_profile[0] = audio_add_card_uuid[0] = 0;
    audio_add_card_page = 0;
    audio_add_card_deadline = 0;
+   audio_add_capture_choice = audio_add_sink_choice = -1;
+   audio_add_capture_name[0] = audio_add_sink_name[0] = 0;
+   audio_add_capture_slot = 0;
 }
 static void audio_history_warn_submitted(const char *snapshot, const char *message);
 /* Ordinary graph edits are revisioned live by default. Device configuration
@@ -6074,16 +6082,58 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
    if (!audio_loaded || audio_card_rig_index(audio_add_card_uuid) < 0) {
       return G_SOURCE_CONTINUE;
    }
-   char uuid[64];
+   char uuid[64], capture_name[256], sink_name[256];
    g_strlcpy(uuid, audio_add_card_uuid, sizeof(uuid));
-   const guint page = audio_add_card_page;
+   const gint ci = audio_add_capture_choice, si = audio_add_sink_choice;
+   const guint slot = audio_add_capture_slot;
+   g_strlcpy(capture_name, audio_add_capture_name, sizeof(capture_name));
+   g_strlcpy(sink_name, audio_add_sink_name, sizeof(sink_name));
    audio_add_card_timer = 0;
    audio_add_card_clear();
-   if (!audio_dirty && audio_editable) {
-      audio_card_configure_for_rig(-1, uuid, page);
-   } else {
-      audio_status_set("Rig created; sound device chooser cancelled to preserve existing staged edits.");
+   if (audio_dirty || !audio_editable || !audio_document) {
+      audio_status_set("Rig saved without audio changes: the graph has pending edits.");
+      return G_SOURCE_REMOVE;
    }
+   /* Never assume an index still names the same device after a new server
+    * revision; a mismatch means leave the rig unwired rather than guessing. */
+   const gboolean valid =
+      (ci < 0 || ((guint)ci < audio_document->capture_count &&
+          audio_document->captures[ci].channels &&
+          audio_document->captures[ci].virtual_slot == slot &&
+          !strcmp(audio_document->captures[ci].name, capture_name))) &&
+      (si < 0 || ((guint)si < audio_document->sink_count &&
+          audio_document->sinks[si].channels &&
+          !strcmp(audio_document->sinks[si].name, sink_name)));
+   const gint ri = audio_card_rig_index(uuid);
+   if (!valid || ri < 0) {
+      audio_status_set("Rig created without audio cables: selected endpoints changed. Reselect them on the graph.");
+      return G_SOURCE_REMOVE;
+   }
+   rr_audio_route_document_t *backup = g_memdup2(audio_document, sizeof(*audio_document));
+   const gboolean was_dirty = audio_dirty;
+   gboolean ok = TRUE;
+   if (ci >= 0) {
+      const rr_audio_route_capture_node_t *cap = &audio_document->captures[ci];
+      ok = audio_physical_capture_link((guint)ci, 0, (guint)ri, 0, TRUE);
+      if (ok && cap->channels > 1)
+         ok = audio_physical_capture_link((guint)ci, 1, (guint)ri, 1, TRUE);
+   }
+   if (ok && si >= 0) {
+      const rr_audio_route_sink_node_t *sink = &audio_document->sinks[si];
+      ok = audio_physical_sink_link((guint)ri, 0, (guint)si, 0, TRUE);
+      if (ok && sink->channels > 1)
+         ok = audio_physical_sink_link((guint)ri, 1, (guint)si, 1, TRUE);
+   }
+   if (!ok) {
+      *audio_document = *backup;
+      audio_dirty = was_dirty;
+      audio_status_set("Rig created, but audio cable validation failed; no audio edits were staged.");
+   } else {
+      audio_status_set("Rig created. Selected existing RX/TX device cables staged; APPLY to activate.");
+      audio_size_canvas();
+      gtk_widget_queue_draw(audio_canvas);
+   }
+   g_free(backup);
    return G_SOURCE_REMOVE;
 }
 static void audio_card_edit_menu(GtkMenuItem *item, gpointer unused) {
@@ -6635,12 +6685,62 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       gtk_label_set_xalign(GTK_LABEL(health), 0);
       gtk_box_pack_start(GTK_BOX(area), health, FALSE, FALSE, 6);
    }
-   GtkWidget *add_card = NULL;
+   GtkWidget *reuse_mic = NULL, *reuse_speaker = NULL;
    if (!existing) {
-      add_card = gtk_check_button_new_with_label("Add sound device too?");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(add_card), TRUE);
-      gtk_widget_set_tooltip_text(add_card, "After the new rig is confirmed, choose its physical audio device and wire its RX and TX paths. APPLY is still required.");
-      gtk_box_pack_start(GTK_BOX(area), add_card, FALSE, FALSE, 6);
+      /* Select only endpoints already represented in the server graph.
+       * No hardware discovery, default device, or extra dspN is implied. */
+      GtkWidget *audio_grid = gtk_grid_new();
+      gtk_grid_set_row_spacing(GTK_GRID(audio_grid), 5);
+      gtk_grid_set_column_spacing(GTK_GRID(audio_grid), 8);
+      gtk_box_pack_start(GTK_BOX(area), audio_grid, FALSE, FALSE, 6);
+      reuse_mic = gtk_combo_box_text_new();
+      reuse_speaker = gtk_combo_box_text_new();
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_mic), "none", "Unconnected");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_speaker), "none", "Unconnected");
+      for (guint i = 0; audio_document && i < audio_document->capture_count; i++) {
+         const rr_audio_route_capture_node_t *cap = &audio_document->captures[i];
+         if (!cap->channels) continue;
+         gchar id[24], label[384], name[64];
+         g_snprintf(id, sizeof(id), "%u", i);
+         if (cap->virtual_slot)
+            g_snprintf(name, sizeof(name), "dsp%u", cap->virtual_slot - 1);
+         else
+            g_snprintf(name, sizeof(name), "Soundcard %u", i + 1);
+         g_snprintf(label, sizeof(label), "%s / %s (%u ch)",
+                    name, cap->name[0] ? cap->name : "virtual capture", cap->channels);
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_mic), id, label);
+      }
+      for (guint i = 0; audio_document && i < audio_document->sink_count; i++) {
+         const rr_audio_route_sink_node_t *sink = &audio_document->sinks[i];
+         if (!sink->channels || !sink->name[0]) continue;
+         gchar id[24], label[384], name[64];
+         g_snprintf(id, sizeof(id), "%u", i);
+         g_snprintf(name, sizeof(name), "Speaker %u", i + 1);
+         for (guint j = 0; j < audio_document->capture_count; j++) {
+            const rr_audio_route_capture_node_t *cap = &audio_document->captures[j];
+            if (cap->sink_ref == i + 1 && cap->virtual_slot) {
+               g_snprintf(name, sizeof(name), "dsp%u", cap->virtual_slot - 1);
+               break;
+            }
+         }
+         g_snprintf(label, sizeof(label), "%s / %s (%u ch)", name, sink->name, sink->channels);
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_speaker), id, label);
+      }
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(reuse_mic), "none");
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(reuse_speaker), "none");
+      gtk_grid_attach(GTK_GRID(audio_grid), gtk_label_new("Microphone / RX capture"), 0, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(audio_grid), reuse_mic, 1, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(audio_grid), gtk_label_new("Speaker / TX playback"), 0, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(audio_grid), reuse_speaker, 1, 1, 1, 1);
+      gtk_widget_set_hexpand(reuse_mic, TRUE);
+      gtk_widget_set_hexpand(reuse_speaker, TRUE);
+      GtkWidget *audio_help = gtk_label_new(
+         "Select existing dsp/soundcard blocks to create explicit RX/TX cables. "
+         "Neither direction is guessed. To add a new device first, use the Remote "
+         "graph's Add > Sound Device, then reopen Add Rig. APPLY activates new cables.");
+      gtk_label_set_line_wrap(GTK_LABEL(audio_help), TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(audio_help), 56);
+      gtk_box_pack_start(GTK_BOX(area), audio_help, FALSE, FALSE, 4);
    }
    GtkWidget *grid = gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
@@ -6787,12 +6887,30 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       if (sent) {
          audio_pending_start("backend");
          audio_add_card_clear();
-         if (add_card && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(add_card))) {
-            g_strlcpy(audio_add_card_alias, rig_alias, sizeof(audio_add_card_alias));
-            g_strlcpy(audio_add_card_profile, audio_profile, sizeof(audio_add_card_profile));
+         if (!existing && reuse_mic && reuse_speaker) {
+            const char *mic = gtk_combo_box_get_active_id(GTK_COMBO_BOX(reuse_mic));
+            const char *speaker = gtk_combo_box_get_active_id(GTK_COMBO_BOX(reuse_speaker));
+            const gint ci = mic && strcmp(mic, "none") ? (gint)g_ascii_strtoll(mic, NULL, 10) : -1;
+            const gint si = speaker && strcmp(speaker, "none") ? (gint)g_ascii_strtoll(speaker, NULL, 10) : -1;
+            if ((ci >= 0 && (guint)ci < audio_document->capture_count) ||
+                (si >= 0 && (guint)si < audio_document->sink_count)) {
+               g_strlcpy(audio_add_card_alias, rig_alias, sizeof(audio_add_card_alias));
+               g_strlcpy(audio_add_card_profile, audio_profile, sizeof(audio_add_card_profile));
+               if (ci >= 0 && (guint)ci < audio_document->capture_count) {
+                  audio_add_capture_choice = ci;
+                  const rr_audio_route_capture_node_t *cap = &audio_document->captures[ci];
+                  g_strlcpy(audio_add_capture_name, cap->name, sizeof(audio_add_capture_name));
+                  audio_add_capture_slot = cap->virtual_slot;
+               }
+               if (si >= 0 && (guint)si < audio_document->sink_count) {
+                  audio_add_sink_choice = si;
+                  g_strlcpy(audio_add_sink_name, audio_document->sinks[si].name,
+                            sizeof(audio_add_sink_name));
+               }
+            }
          }
          if (audio_status)
-            audio_status_set( "Backend configuration sent; awaiting rrserver confirmation…");
+            audio_status_set("Backend configuration sent; awaiting rrserver confirmation…");
       }
       if (!sent) {
          gtk_label_set_text(GTK_LABEL(notice), "Unable to send backend settings to the selected server.");
