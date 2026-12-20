@@ -147,6 +147,16 @@ static gboolean roomtx_valid_ptt_source(const char *source) {
    g_snprintf(canonical, sizeof(canonical), "modem%u.ptt", slot);
    return !strcmp(source, canonical);
 }
+/* Prevent stale FIR samples from an earlier keyed interval from entering
+ * the next room TX session. Runs on the serialized core control path. */
+static void roomtx_reset_pcm_accumulators(roomtx_t *r) {
+   r->hq_pending_count = 0;
+   r->hq_pending_lanes = 0;
+   r->hq_codec_pending_count = 0;
+   r->hq_codec_pending_lanes = 0;
+   if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
+   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
+}
 static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused) {
    (void)unused;
    if (!event || !event->payload ||
@@ -156,8 +166,12 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       if (r->ptt_source[0] && !strcmp(r->ptt_source, signal->source)) {
          /* A command signal can only gate PCM. Only the server grants RF PTT. */
-         g_atomic_int_set(&r->ptt_asserted, signal->raised);
-         if (!signal->raised) g_atomic_int_inc(&r->generation);
+         const gboolean was_raised = g_atomic_int_get(&r->ptt_asserted);
+         if (was_raised != !!signal->raised) {
+            g_atomic_int_set(&r->ptt_asserted, !!signal->raised);
+            g_atomic_int_inc(&r->generation);
+            roomtx_reset_pcm_accumulators(r);
+         }
       }
    }
 }
@@ -646,6 +660,7 @@ static void roomtx_refresh_grant(void *data) {
        * asserted intent if permissions change or the talker reconnects. */
       g_atomic_int_set(&r->ptt_asserted, 0);
       g_atomic_int_inc(&r->generation);
+      roomtx_reset_pcm_accumulators(r);
    }
 }
 static gboolean roomtx_poll(gpointer unused) {
