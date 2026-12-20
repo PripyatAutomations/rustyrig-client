@@ -14,6 +14,9 @@ typedef struct {
 void rrclient_roomvoice_init(void);
 void rrclient_roomvoice_capture(const void *pcm, size_t bytes);
 void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes, unsigned sample_rate);
+/* Only PCM delivered through the selected room's explicit TX graph sink. */
+void rrclient_roomvoice_capture_room(const char *room, const void *pcm,
+                                     size_t bytes, unsigned sample_rate);
 bool rrclient_roomvoice_hq_capture_needed(void);
 bool rrclient_roomvoice_hq_capable(void);
 bool rrclient_roomvoice_opus_available(void);
