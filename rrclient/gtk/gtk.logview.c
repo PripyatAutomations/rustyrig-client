@@ -1039,9 +1039,17 @@ void gtk_logview_settings_open(GtkLogView *view) {
       const char *profile = rrclient_connection_iter(i);
       if (!profile) break;
       const rrconn_t *connection = rrclient_connection_find(profile);
-      if (!rrclient_connection_is_connected(connection) ||
-          !connection->authenticated) continue;
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.target), profile, profile);
+      /* Use the same authenticated profile readiness test as the Remote
+       * graph chooser. A native WSS session may be usable for admin commands
+       * while the transport-wrapper's active flag is not synchronized. */
+      if (!connection || !connection->is_ws || !connection->authenticated ||
+          rrclient_connection_state(profile) <= 0) continue;
+      const char *name = get_server_property(profile, "server.node-name");
+      char *label = name && *name ?
+         g_strdup_printf("%s (via %s)", name, profile) :
+         g_strdup_printf("%s (connected)", profile);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.target), profile, label);
+      g_free(label);
    }
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Target"), 0, 0, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.target, 1, 0, 2, 1);
