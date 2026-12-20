@@ -33,7 +33,7 @@ typedef struct roomtx {
    struct roomtx *next;
    char rx_uuid[64], profile[256], room[128];
    char lq_id[64], hq_id[64], tx_id[64], identity[64];
-   char lq_source[64], hq_source[64];
+   char lq_source[64], hq_source[64], ptt_source[64];
    rr_audio_engine_t *lq, *hq;
    rr_pcm_resampler_t *hq_src;
    GAsyncQueue *queue;
@@ -43,7 +43,7 @@ typedef struct roomtx {
    uint32_t sequence;
    gint64 last_failure_log;
    uint64_t sent_frames;
-   volatile gint granted;
+   volatile gint granted, ptt_asserted;
    volatile gint pcm_seen, pcm_enqueued, pcm_encoded, frames_sent;
    volatile gint queue_dropped, encode_failed, send_failed;
    gint64 grant_since_us, last_diag_us;
@@ -126,6 +126,28 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
    r->hq_pending_lanes = 0;
    if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
 }
+static gboolean roomtx_valid_ptt_source(const char *source) {
+   if (!source || !*source) return TRUE; /* explicit disconnect */
+   if (!strcmp(source, RRCLIENT_ROUTING_PTT_LOCAL)) return TRUE;
+   unsigned slot = 0;
+   char tail = 0;
+   return (sscanf(source, "modem%u.ptt%c", &slot, &tail) == 1 &&
+           slot >= 1 && slot <= RR_LOCAL_MODEM_MAX);
+}
+static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused) {
+   (void)unused;
+   if (!event || !event->payload ||
+       event->length != sizeof(rrclient_routing_ptt_signal_t)) return;
+   const rrclient_routing_ptt_signal_t *signal = event->payload;
+   if (!memchr(signal->source, 0, sizeof(signal->source))) return;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (r->ptt_source[0] && !strcmp(r->ptt_source, signal->source)) {
+         /* A command signal can only gate PCM. Only the server grants RF PTT. */
+         g_atomic_int_set(&r->ptt_asserted, signal->raised);
+         if (!signal->raised) g_atomic_int_inc(&r->generation);
+      }
+   }
+}
 static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
    (void)unused;
    if (!event || !event->payload || event->length != sizeof(roomtx_bind_t)) return;
@@ -133,6 +155,18 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
    if (!memchr(req->transport, 0, sizeof(req->transport)) ||
        !memchr(req->source, 0, sizeof(req->source))) return;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (!strcmp(req->transport, r->tx_id)) {
+         if (!roomtx_valid_ptt_source(req->source)) return;
+         char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", r->rx_uuid);
+         const bool saved = rrclient_database_setting_set(key, req->source);
+         g_free(key);
+         if (!saved) return;
+         g_strlcpy(r->ptt_source, req->source, sizeof(r->ptt_source));
+         g_atomic_int_set(&r->ptt_asserted, 0); /* always await a fresh edge */
+         g_atomic_int_inc(&r->generation);
+         event_emit("client.audio.route.changed", NULL, NULL);
+         return;
+      }
       bool hq;
       if (!strcmp(req->transport, r->hq_id)) hq = true;
       else if (!strcmp(req->transport, r->lq_id)) hq = false;
@@ -180,6 +214,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
          r->hq_pending_lanes = 0;
          if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
          g_atomic_int_set(&r->ready, 0);
+         g_atomic_int_set(&r->ptt_asserted, 0);
          g_strlcpy(r->profile, profile, sizeof(r->profile));
          g_atomic_int_inc(&r->generation);
       }
@@ -217,6 +252,13 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
       g_free(saved);
       g_free(key);
    }
+   char *ptt_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", rx_uuid);
+   char *ptt_saved = rrclient_database_setting_get(ptt_key);
+   if (ptt_saved && strlen(ptt_saved) < sizeof(r->ptt_source) &&
+       roomtx_valid_ptt_source(ptt_saved))
+      g_strlcpy(r->ptt_source, ptt_saved, sizeof(r->ptt_source));
+   g_free(ptt_saved);
+   g_free(ptt_key);
    G_LOCK(roomtx_registry);
    r->next = roomtx_rooms;
    roomtx_rooms = r;
@@ -271,11 +313,11 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
    unsigned count = 0;
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r && count < G_N_ELEMENTS(destinations); r = r->next) {
-      if (g_atomic_int_get(&r->granted) &&
+      if (g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) &&
           r->lq && r->lq_source[0] && !strcmp(r->lq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, false};
       if (count < G_N_ELEMENTS(destinations) &&
-          g_atomic_int_get(&r->granted) && r->hq &&
+          g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) && r->hq &&
           r->hq_source[0] && !strcmp(r->hq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, true};
    }
@@ -296,7 +338,8 @@ static void roomtx_send_encoded_connection(void *user) {
        strcmp(tx->uuid, r->tx_uuid) || tx->stream != r->stream ||
        tx->direction != RR_BINFRAME_DIR_TX ||
        tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
-       (!w->setup && !rrclient_media_local_tx(tx->uuid))) return;
+       (!w->setup && (!rrclient_media_local_tx(tx->uuid) ||
+                      !g_atomic_int_get(&r->ptt_asserted)))) return;
    uint8_t *frame = NULL;
    int n = rr_binframe_frame(&frame, RR_BINFRAME_SUBSYS_AUDIO,
        w->codec, RR_BINFRAME_DIR_TX, tx->vfo, tx->rig, tx->stream,
@@ -353,6 +396,7 @@ static void roomtx_drain_connection(void *user) {
    if (!conn || !tx || !tx->stream_valid || !tx->subscribed ||
        tx->disabled || !tx->codec[0] ||
        !rrclient_media_local_tx(tx->uuid) ||
+       !g_atomic_int_get(&r->ptt_asserted) ||
        p->generation != g_atomic_int_get(&r->generation)) {
       g_atomic_int_set(&r->ready, 0);
       const gint64 at = g_get_monotonic_time();
@@ -480,6 +524,7 @@ static void roomtx_refresh_grant(void *data) {
           r->hq_source[0] ? r->hq_source : "(unwired)");
    }
    g_atomic_int_set(&r->granted, granted);
+   if (!granted) g_atomic_int_set(&r->ptt_asserted, 0);
 }
 static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
@@ -488,7 +533,10 @@ static gboolean roomtx_poll(gpointer unused) {
       rrconn_t *conn = NULL;
       if (roomtx_profile_connected(r->profile, &conn))
          rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
-      else g_atomic_int_set(&r->granted, 0);
+      else {
+         g_atomic_int_set(&r->granted, 0);
+         g_atomic_int_set(&r->ptt_asserted, 0);
+      }
       if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
    }
    g_atomic_int_set(&roomtx_any_granted, any_granted);
@@ -536,19 +584,23 @@ static gboolean roomtx_poll(gpointer unused) {
       const gint dropped = g_atomic_int_get(&r->queue_dropped);
       const gint encoder_failed = g_atomic_int_get(&r->encode_failed);
       const gint network_failed = g_atomic_int_get(&r->send_failed);
-      if (!seen || !queued || !encoded || !sent || dropped || encoder_failed || network_failed) {
+      const gboolean ptt_wired = r->ptt_source[0] != 0;
+      const gboolean ptt_high = g_atomic_int_get(&r->ptt_asserted) != 0;
+      if (!ptt_wired || !ptt_high || !seen || !queued || !encoded || !sent || dropped || encoder_failed || network_failed) {
          r->last_diag_us = at;
-         const char *stage = !r->lq_source[0] && !r->hq_source[0] ? "UNWIRED" :
+         const char *stage = !ptt_wired ? "PTT_UNWIRED" : !ptt_high ? "PTT_LOW" :
+            !r->lq_source[0] && !r->hq_source[0] ? "AUDIO_UNWIRED" :
             !seen ? "SOURCE_SILENT" : !queued ? "MIXER_SILENT" :
             encoder_failed ? "ENCODER_ERROR" : !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
             dropped ? "QUEUE_OVERFLOW" : "OK";
          Log(LOG_WARN, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
-             "counters=source:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
+             "ptt=%s/%d counters=source:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
              stage,r->room,r->profile,
              r->lq_source[0] ? r->lq_source : "(unwired)",
              r->hq_source[0] ? r->hq_source : "(unwired)",
+             ptt_wired ? r->ptt_source : "(unwired)",ptt_high,
              seen,queued,encoded,sent,dropped,encoder_failed,network_failed);
       }
    }
@@ -597,10 +649,15 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
       rr_audio_graph_add_channel_link(graph, nodes[i], r->tx_id,
                                       RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
    }
+   /* PTT is a typed, independently wired BOOL input on the room TX sink.
+    * Its upstream signal never grants RF authority by itself. */
+   rr_audio_graph_port_register_named(graph, r->tx_id, 0x7202u,
+                       RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
 }
 void rr_roomtx_init(void) {
    g_atomic_int_set(&roomtx_running, 1);
    event_on_message_domain_token(ROOMTX_BIND_EVENT, roomtx_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_ROUTING_PTT_SIGNAL, roomtx_ptt_signal_core, NULL, "core");
    if (!roomtx_source) {
       roomtx_source = g_timeout_source_new(20);
       g_source_set_callback(roomtx_source, roomtx_poll, NULL, NULL);
@@ -610,6 +667,8 @@ void rr_roomtx_init(void) {
 void rr_roomtx_shutdown(void) {
    g_atomic_int_set(&roomtx_running, 0);
    g_atomic_int_set(&roomtx_any_granted, 0);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next)
+      g_atomic_int_set(&r->ptt_asserted, 0);
    if (roomtx_source) {
       g_source_destroy(roomtx_source);
       g_source_unref(roomtx_source);
