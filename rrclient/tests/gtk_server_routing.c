@@ -701,6 +701,36 @@ static void drag_selected_blocks(void) {
    assert(!audio_panning);
 }
 int main(void) {
+   /* Portable plugin pad descriptors must expand REQUEST templates into
+    * individually addressable IC terminals, never into hidden tee wires. */
+   rr_compound_graph_t *tee_ports=rr_compound_graph_new();
+   assert(tee_ports && rr_compound_graph_set_page_type(
+      tee_ports,RR_COMPOUND_PAGE_GSTREAMER));
+   assert(rr_compound_graph_add_native(tee_ports,"split","gst:tee","gst"));
+   assert(rr_gtk_typed_install_pads(tee_ports,"split",
+      "sink,0,0;src_%u,1,1;",2)==3);
+   assert(rr_gtk_typed_install_pads(tee_ports,"split",
+      "sink,0,0;src_%u,1,1;",2)==0);
+   assert(rr_compound_graph_port_count(tee_ports)==3);
+   rr_compound_port_view_t discovered={0};
+   assert(rr_compound_graph_port_at(tee_ports,1,&discovered));
+   assert(discovered.output && !strcmp(discovered.port_id,"src_0"));
+   assert(rr_compound_graph_port_at(tee_ports,2,&discovered));
+   assert(discovered.output && !strcmp(discovered.port_id,"src_1"));
+   assert(rr_gtk_typed_install_pads(tee_ports,"split",
+      "invalid,0,0,7,EXTRA;",2)==0);
+   rr_compound_graph_free(tee_ports);
+   rr_compound_graph_t *gr_ports=rr_compound_graph_new();
+   assert(gr_ports && rr_compound_graph_set_page_type(
+      gr_ports,RR_COMPOUND_PAGE_GNURADIO));
+   assert(rr_compound_graph_add_native(gr_ports,"demod","gr:demod","gr"));
+   assert(rr_gtk_typed_install_pads(gr_ports,"demod",
+      "iq_in,0,0,7;audio_out,1,0,8;",2)==2);
+   assert(rr_compound_graph_port_at(gr_ports,0,&discovered));
+   assert(discovered.signal_type==7 && !discovered.output);
+   assert(rr_compound_graph_port_at(gr_ports,1,&discovered));
+   assert(discovered.signal_type==8 && discovered.output);
+   rr_compound_graph_free(gr_ports);
    /* Sound card channel tabs must never overlap. Stereo playback input
     * pitch is the same as stereo capture output pitch; an eight-channel
     * device grows vertically without affecting a standard stereo node. */
