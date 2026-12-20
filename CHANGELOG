@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Select only the graph-wired LQ or HQ room TX source suitable for the
+    negotiated codec; ignore the inactive lane rather than counting its
+    PCM as successfully delivered to the encoder. Report the selected
+    LQ/HQ source on TX grant, without hidden audio or PTT patching.
+
   * Make local paired-trunk cables directly disconnectable by context menu
     and double-click, including incomplete circuits with no live PCM link.
     Preserve active routes when backend disconnect is rejected.
