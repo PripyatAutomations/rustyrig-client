@@ -146,6 +146,20 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    roomtx_t *r = roomtx_find(rx_uuid);
    if (r) {
       if (strcmp(r->profile, profile)) {
+         /* A new direct/relay attachment has its own codec and signed
+          * stream subscription. Never replay a previous transport's setup
+          * headers or queued microphone PCM into the replacement. */
+         if (r->codec[0]) {
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            r->codec[0] = 0;
+         }
+         r->tx_uuid[0] = 0;
+         r->sequence = 0;
+         r->stream = 0;
+         r->hq_pending_count = 0;
+         r->hq_pending_lanes = 0;
+         if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
+         g_atomic_int_set(&r->ready, 0);
          g_strlcpy(r->profile, profile, sizeof(r->profile));
          g_atomic_int_inc(&r->generation);
       }
