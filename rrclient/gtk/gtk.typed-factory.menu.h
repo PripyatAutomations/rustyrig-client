@@ -390,8 +390,7 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
          .output=!port.output,.x=port.output?0.:RR_GTK_GRAPH_NODE_W};
    }
    for(guint i=0;i<total;i++)
-      rr_gtk_graph_ports_space_evenly((rr_gtk_graph_port_t *)nodes[i].ports,
-         nodes[i].port_count,49.,23.);
+      rr_gtk_compound_layout_ports(&nodes[i]);
    guint edges_used=0;
    for(guint i=0;i<wires;i++) {
       rr_compound_wire_view_t w={0};
