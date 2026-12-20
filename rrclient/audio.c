@@ -3844,7 +3844,9 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
       const int16_t *src = pcm + offset * channels;
       const unsigned wired_channels =
          (unsigned)(g_atomic_int_get(&primary_mic_rate_input_connected) &
-                    g_atomic_int_get(&primary_mic_rate_output_connected));
+                    g_atomic_int_get(&primary_mic_rate_output_connected)) |
+         (rr_roomtx_wants_source("local.dsp0.mic.lq") ?
+             RR_AG_CHANNEL_STEREO : 0u);
       if (channels == 1) {
          for (size_t i = 0; i < take; i++)
             stereo_in[2 * i] = stereo_in[2 * i + 1] = src[i];
