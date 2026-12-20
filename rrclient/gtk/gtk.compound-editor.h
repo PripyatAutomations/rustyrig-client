@@ -332,7 +332,7 @@ static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
    w->ports=g_new0(rr_gtk_graph_port_t,w->node_count*RR_GTK_COMPOUND_MAX_PINS);
    w->edges=g_new0(rr_gtk_graph_edge_t,1024);
    const char *special[]={RR_GTK_COMPOUND_GLUE_IN,RR_GTK_COMPOUND_GLUE_OUT};
-   const char *titles[]={"Compound Inputs","Compound Outputs"};
+   const char *titles[]={"Complex Inputs","Complex Outputs"};
    for(guint j=0;j<2;j++) {
       rr_gtk_graph_node_t *n=&w->nodes[j];
       n->title=titles[j];
@@ -778,9 +778,9 @@ static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
    if(!w->writable || !w->draft) return;
-   gchar *id=rr_gtk_compound_ask(w,"Insert Compound","Instance ID","child0");
+   gchar *id=rr_gtk_compound_ask(w,"Insert Complex Block","Instance ID","child0");
    if(!id) return;
-   gchar *definition=rr_gtk_compound_ask(w,"Insert Compound",
+   gchar *definition=rr_gtk_compound_ask(w,"Insert Complex Block",
                                          "Existing definition ID","user.radio.module");
    gboolean ok=definition && rr_compound_catalog_graph(w->catalog,definition) &&
       rr_compound_graph_add_instance(w->draft,id,definition);
@@ -980,7 +980,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
    w->writable=writable;w->commit=commit;w->user=user;
    w->user_destroy=user_destroy;
    w->window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
-   gtk_window_set_title(GTK_WINDOW(w->window),"Compound Schematics");
+   gtk_window_set_title(GTK_WINDOW(w->window),"Complex Block Schematics");
    gtk_window_set_default_size(GTK_WINDOW(w->window),1180,750);
    if(parent && GTK_IS_WINDOW(gtk_widget_get_toplevel(parent)))
       gtk_window_set_transient_for(GTK_WINDOW(w->window),
@@ -997,7 +997,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
 #ifdef RR_HAVE_GSTREAMER
       {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
 #endif
-      {"Insert Compound",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
+      {"Insert Complex Block",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
       {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
       {"Connect",G_CALLBACK(rr_gtk_compound_add_wire),TRUE},
       {"Expose Pin",G_CALLBACK(rr_gtk_compound_expose),TRUE},
@@ -1009,7 +1009,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       GtkWidget *b=gtk_button_new_with_label(controls[i].label);
       if(!strcmp(controls[i].label,"Add Primitive")) w->add_native_button=b;
       else if(!strcmp(controls[i].label,"GStreamer Element")) w->add_gst_button=b;
-      else if(!strcmp(controls[i].label,"Insert Compound")) w->insert_compound_button=b;
+      else if(!strcmp(controls[i].label,"Insert Complex Block")) w->insert_compound_button=b;
       else if(!strcmp(controls[i].label,"Expose Property")) w->expose_property_button=b;
       gtk_widget_set_sensitive(b,!controls[i].edit || writable);
       g_signal_connect(b,"clicked",controls[i].callback,w);
