@@ -39,6 +39,8 @@ typedef struct roomtx {
    char codec[5], tx_uuid[64];
    uint8_t stream;
    uint32_t sequence;
+   gint64 last_failure_log;
+   uint64_t sent_frames;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
@@ -262,7 +264,8 @@ static void roomtx_send_encoded_connection(void *user) {
    int n = rr_binframe_frame(&frame, RR_BINFRAME_SUBSYS_AUDIO,
        w->codec, RR_BINFRAME_DIR_TX, tx->vfo, tx->rig, tx->stream,
        ++r->sequence, mono_us(), w->data, w->bytes);
-   if (n > 0) rrclient_send_tx_audio_frame(conn, frame, (size_t)n, w->setup);
+   if (n > 0 && rrclient_send_tx_audio_frame(conn, frame, (size_t)n, w->setup) &&
+       !w->setup) r->sent_frames++;
    free(frame);
 }
 void rr_roomtx_encoded(const char *identity, const char codec[5],
@@ -290,6 +293,17 @@ static void roomtx_drain_connection(void *user) {
        !rrclient_media_local_tx(tx->uuid) ||
        p->generation != g_atomic_int_get(&r->generation)) {
       g_atomic_int_set(&r->ready, 0);
+      const gint64 at = g_get_monotonic_time();
+      if (ptt_active && (!r->last_failure_log ||
+          at < r->last_failure_log ||
+          at - r->last_failure_log >= 5 * G_USEC_PER_SEC)) {
+         r->last_failure_log = at;
+         Log(LOG_WARN, "audio.roomtx",
+             "TX blocked room=%s via=%s subscribed=%d stream=%d codec=%s grant=%d",
+             r->room, r->profile, tx && tx->subscribed,
+             tx && tx->stream_valid, tx && tx->codec[0] ? tx->codec : "-",
+             tx ? rrclient_media_local_tx(tx->uuid) : 0);
+      }
       return;
    }
    char vfo[2] = {vfo_state_get_active(), 0};
@@ -390,14 +404,17 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
       unsigned rate = i ? 48000 : 16000;
       if (!rr_audio_graph_add_node(graph, nodes[i], RR_AG_PROCESSOR)) continue;
       rr_audio_graph_set_input_policy(graph, nodes[i], RR_AG_INPUT_PER_CHANNEL);
-      rr_audio_graph_set_pcm_rates(graph, nodes[i], rate, 16000);
+      /* Codec negotiation is per room. The processor's output clock is
+       * unknown until that room's actual selected codec is validated. */
+      rr_audio_graph_set_pcm_rates(graph, nodes[i], rate, 0);
+      rr_audio_engine_t *engine = i ? r->hq : r->lq;
       rr_audio_graph_set_health(graph, nodes[i],
-          i ? (r->hq ? RR_AG_HEALTHY : RR_AG_STOPPED) :
-              (r->lq ? RR_AG_HEALTHY : RR_AG_STOPPED));
+          !engine ? RR_AG_FAILED : !sources[i][0] ? RR_AG_STOPPED :
+          g_atomic_int_get(&r->ready) ? RR_AG_HEALTHY : RR_AG_STARTING);
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
                  RR_SIGNAL_PCM, false, rate, false, "AUDIO IN");
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7201u,
-                 RR_SIGNAL_PCM, true, 16000, true, "ENCODED OUT");
+                 RR_SIGNAL_PCM, true, 0, true, "TO ROOM TX");
       if (sources[i][0])
          rr_audio_graph_add_channel_link(graph, sources[i], nodes[i],
                                          RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
