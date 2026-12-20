@@ -1453,7 +1453,13 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
 
             accepted = ws_send_dict(NULL, connection, message, WEBSOCKET_OP_TEXT);
             if (g_str_has_prefix(command, "audio-routing-")) {
-               Log(accepted ? LOG_DEBUG : LOG_WARN, "rrproto.admin",
+               /* Initial GET and lease controls are infrequent and essential
+                * for diagnosing a blank Remote editor. Record them at INFO
+                * even when the default logger hides DEBUG traffic. */
+               Log(!accepted ? LOG_WARN :
+                   (!strcmp(command, "audio-routing-get") ||
+                    !strcmp(command, "audio-routing-lock-acquire") ?
+                        LOG_INFO : LOG_DEBUG), "rrproto.admin",
                    "Graph request send profile=%s action=%s owner=%s request=%.64s accepted=%d",
                    profile, command, *mesh_owner ? "mesh" : "direct",
                    request_id, accepted);
