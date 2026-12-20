@@ -17,6 +17,9 @@ extern dict *cfg;
 #include <rrclient/database.h>
 #include <rrclient/log.presets.h>
 #include <rrclient/config.layers.h>
+#include <rrclient/connman.h>
+#include <rrclient/connection.state.h>
+#include <rrclient/gtk/gtk.admin.command.h>
 #include "log-subsystems.h"
 #include <rrclient/gtk/gtk.logview.h>
 
@@ -662,9 +665,10 @@ static gboolean context(GtkWidget *widget, GdkEventButton *event, gpointer data)
    return TRUE;
 }
 
-/* The server side is a template only. Never send a log.level command. */
+/* Remote server diagnostics are temporary, allowlisted runtime overrides.
+ * The owning server always validates privileges and protected namespaces. */
 typedef struct {
-   GtkWidget *dialog, *target, *spec, *subsys, *level, *apply;
+   GtkWidget *dialog, *target, *spec, *subsys, *level, *apply, *duration;
    GtkWidget *profile, *session_file, *runtime_file;
    GtkLogView *view;
    gchar *client_draft, *server_draft;
@@ -959,9 +963,8 @@ static void composer_subsys_search_changed(GtkEditable *entry, gpointer data) {
 static void composer_target_changed(GtkComboBox *combo, gpointer data) {
    LogComposer *c = data;
    int target = gtk_combo_box_get_active(combo);
-   gboolean server = target == 1;
-
-   if (c->current_target == 1) {
+   gboolean server = target > 0;
+   if (c->current_target > 0) {
       g_free(c->server_draft);
       c->server_draft = g_strdup(gtk_entry_get_text(GTK_ENTRY(c->spec)));
    } else if (c->current_target == 0) {
@@ -970,8 +973,10 @@ static void composer_target_changed(GtkComboBox *combo, gpointer data) {
    }
    c->current_target = target;
    gtk_entry_set_text(GTK_ENTRY(c->spec), server ? c->server_draft : c->client_draft);
-   gtk_widget_set_sensitive(c->apply, !server);
-   gtk_widget_set_tooltip_text(c->apply, server ? "Remote log.level cannot be changed over the network; copy it for the server administrator." : NULL);
+   gtk_button_set_label(GTK_BUTTON(c->apply), server ? "Apply temporarily" : "Apply to Client");
+   gtk_widget_set_sensitive(c->duration, server);
+   gtk_widget_set_tooltip_text(c->apply, server ?
+      "Send a temporary diagnostic-only override. Security and AUDIT logging are not configurable remotely." : NULL);
 }
 
 static void composer_add_rule(GtkButton *button, gpointer data) {
@@ -1029,8 +1034,15 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_container_add(GTK_CONTAINER(area), layout);
 
    c.target = gtk_combo_box_text_new();
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(c.target), "Client (local)");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(c.target), "Server (copy only)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.target), "client", "Client (local)");
+   for (unsigned i = 0;; ++i) {
+      const char *profile = rrclient_connection_iter(i);
+      if (!profile) break;
+      const rrconn_t *connection = rrclient_connection_find(profile);
+      if (!rrclient_connection_is_connected(connection) ||
+          !connection->authenticated) continue;
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.target), profile, profile);
+   }
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Target"), 0, 0, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.target, 1, 0, 2, 1);
 
@@ -1070,8 +1082,17 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(c.spec), "*:info,media.*:debug");
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("log.level"), 0, 3, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.spec, 1, 3, 2, 1);
-   GtkWidget *help = gtk_label_new("Client applies locally; server can only be copied. No network changes.");
+   GtkWidget *help = gtk_label_new("Remote: admin/owner only. Temporary INFO/DEBUG diagnostics; AUDIT, authentication, security and log destinations are protected.");
+   gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_grid_attach(GTK_GRID(layout), help, 0, 4, 3, 1);
+   c.duration = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "300", "5 minutes");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "900", "15 minutes");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "3600", "1 hour");
+   gtk_combo_box_set_active(GTK_COMBO_BOX(c.duration), 1);
+   gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Server diagnostic TTL"), 0, 11, 1, 1);
+   gtk_grid_attach(GTK_GRID(layout), c.duration, 1, 11, 2, 1);
 
    /* Reusable diagnostic profiles, saved in the client settings DB. */
    GtkWidget *profile_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
@@ -1152,7 +1173,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_grid_attach(GTK_GRID(layout), diagnostics, 1, 10, 2, 1);
 
    c.client_draft = g_strdup(cfg_get("log.level") ? cfg_get("log.level") : RRCLIENT_LOG_NORMAL_RULES);
-   c.server_draft = g_strdup("*:info");
+   c.server_draft = g_strdup("audio.*:debug,media.*:debug,routing.*:debug,fwdsp.*:info");
    gtk_combo_box_set_active(GTK_COMBO_BOX(c.target), 0);
    gtk_entry_set_text(GTK_ENTRY(c.spec), c.client_draft);
    g_signal_connect(c.target, "changed", G_CALLBACK(composer_target_changed), &c);
@@ -1164,6 +1185,25 @@ void gtk_logview_settings_open(GtkLogView *view) {
 
       if (response == GTK_RESPONSE_APPLY) {
          gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1);
+      } else if (response == GTK_RESPONSE_ACCEPT && gtk_combo_box_get_active(GTK_COMBO_BOX(c.target)) > 0) {
+         const char *profile = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c.target));
+         const char *duration = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c.duration));
+         /* Keep the wire payload typed JSON; the server validates all rules,
+          * role authorization and the bounded duration independently. */
+         dict *parameters = dict_new();
+         if (parameters) {
+            dict_add(parameters, "spec", text);
+            dict_add(parameters, "seconds", duration ? duration : "900");
+            char *payload = dict2json(parameters);
+            if (payload) {
+               if (!gtk_admin_command_event(NULL, profile, "log-diagnostics-set",
+                                           payload, NULL, NULL))
+                  logview_io_error(view, "Remote diagnostics unavailable",
+                                   "Could not queue the server diagnostic request.");
+               free(payload);
+            }
+            dict_free(parameters);
+         }
       } else if (response == GTK_RESPONSE_ACCEPT && gtk_combo_box_get_active(GTK_COMBO_BOX(c.target)) == 0) {
          if (strlen(text) >= sizeof(((rrclient_log_level_request_t *)0)->spec)) {
             GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(c.dialog), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, "log.level is too long");
