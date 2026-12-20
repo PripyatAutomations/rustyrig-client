@@ -1819,6 +1819,7 @@ int main(void) {
    g_strlcpy(audio_add_card_uuid, "b1234567-1234-1234-1234-123456789abc",
              sizeof(audio_add_card_uuid));
    audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   audio_add_card_page = 1;
    assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
    assert(audio_document->capture_edge_count == device_backup->capture_edge_count + 2);
    assert(audio_document->sink_edge_count == device_backup->sink_edge_count + 2);
@@ -1836,6 +1837,29 @@ int main(void) {
    g_strlcpy(audio_add_card_uuid, "b1234567-1234-1234-1234-123456789abc",
              sizeof(audio_add_card_uuid));
    audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   audio_add_card_page = 1;
+   assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
+   assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
+   /* Don't stage an invisible cable if the shared DSP endpoint belongs
+    * to a different Routing page from the newly provisioned rig. */
+   unsigned another_page = 0;
+   assert(rr_audio_route_page_add(audio_document, "Device page", "", &another_page));
+   char *virtual_id = g_strdup_printf("virtual:rrserver-dsp%u", dsp_slot);
+   assert(rr_audio_route_page_move(audio_document, virtual_id, another_page));
+   g_free(virtual_id);
+   audio_dirty = FALSE;
+   audio_add_capture_choice = (gint)dsp_capture;
+   audio_add_sink_choice = (gint)dsp_sink;
+   audio_add_capture_slot = dsp_slot + 1;
+   g_strlcpy(audio_add_capture_name, audio_document->captures[dsp_capture].name,
+             sizeof(audio_add_capture_name));
+   g_strlcpy(audio_add_sink_name, audio_document->sinks[dsp_sink].name,
+             sizeof(audio_add_sink_name));
+   g_strlcpy(audio_add_card_profile, "node-a", sizeof(audio_add_card_profile));
+   g_strlcpy(audio_add_card_uuid, "b1234567-1234-1234-1234-123456789abc",
+             sizeof(audio_add_card_uuid));
+   audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   audio_add_card_page = 1;
    assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
    assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
    *audio_document = *device_backup;
