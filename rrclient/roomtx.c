@@ -50,8 +50,8 @@ typedef struct roomtx {
    gint64 last_failure_log;
    uint64_t sent_frames;
    volatile gint granted, ptt_asserted, codec_pcm_rate;
-   volatile gint pcm_seen, pcm_enqueued, pcm_encoded, frames_sent;
-   volatile gint queue_dropped, encode_failed, send_failed;
+   volatile gint pcm_seen, pcm_nonzero, pcm_enqueued, pcm_encoded, frames_sent;
+   volatile gint queue_dropped, encode_failed, send_failed, pcm_format_rejected;
    gint64 grant_since_us, last_diag_us;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
@@ -382,14 +382,23 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
    rr_audio_engine_t *engine = hq ? r->hq : r->lq;
    if (!engine || format->sample_rate_hz != (hq ? r->hq_rate : 16000u) ||
        format->format != RR_PCM_S16LE ||
-       (format->channels != 1 && format->channels != 2)) return;
+       (format->channels != 1 && format->channels != 2)) {
+      g_atomic_int_inc(&r->pcm_format_rejected);
+      return;
+   }
    rr_pcm_stream_format_t registered = {0};
    if (!rr_audio_engine_stream_format(engine, source, &registered)) {
-      if (!rr_audio_engine_add_stream_format(engine, source, format)) return;
+      if (!rr_audio_engine_add_stream_format(engine, source, format)) {
+         g_atomic_int_inc(&r->pcm_format_rejected);
+         return;
+      }
       rr_audio_engine_route(engine, source, format->channels == 2 ? 'S' : 'L');
    } else if (registered.sample_rate_hz != format->sample_rate_hz ||
               registered.channels != format->channels ||
-              registered.format != format->format) return;
+              registered.format != format->format) {
+      g_atomic_int_inc(&r->pcm_format_rejected);
+      return;
+   }
    rr_audio_engine_push_pcm(engine, source, pcm, frames);
 }
 bool rr_roomtx_has_any(void) {
@@ -455,6 +464,16 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
    G_UNLOCK(roomtx_registry);
    for (unsigned i = 0; i < count; i++) {
       g_atomic_int_inc(&destinations[i].room->pcm_seen);
+      if (format->format == RR_PCM_S16LE &&
+          (format->channels == 1 || format->channels == 2)) {
+         const int16_t *data = pcm;
+         for (size_t j = 0; j < frames * format->channels; j++) {
+            if (data[j]) {
+               g_atomic_int_inc(&destinations[i].room->pcm_nonzero);
+               break;
+            }
+         }
+      }
       roomtx_feed_one(destinations[i].room, destinations[i].hq,
                       source, pcm, frames, format);
    }
@@ -680,6 +699,8 @@ static void roomtx_refresh_grant(void *data) {
    if (was_granted != granted) {
       if (granted) {
          g_atomic_int_set(&r->pcm_seen, 0);
+         g_atomic_int_set(&r->pcm_nonzero, 0);
+         g_atomic_int_set(&r->pcm_format_rejected, 0);
          g_atomic_int_set(&r->pcm_enqueued, 0);
          g_atomic_int_set(&r->pcm_encoded, 0);
          g_atomic_int_set(&r->frames_sent, 0);
@@ -762,6 +783,8 @@ static gboolean roomtx_poll(gpointer unused) {
          continue;
       const gint seen = g_atomic_int_get(&r->pcm_seen);
       const gint queued = g_atomic_int_get(&r->pcm_enqueued);
+      const gint nonzero = g_atomic_int_get(&r->pcm_nonzero);
+      const gint rejected = g_atomic_int_get(&r->pcm_format_rejected);
       const gint encoded = g_atomic_int_get(&r->pcm_encoded);
       const gint sent = g_atomic_int_get(&r->frames_sent);
       const gint dropped = g_atomic_int_get(&r->queue_dropped);
@@ -769,22 +792,23 @@ static gboolean roomtx_poll(gpointer unused) {
       const gint network_failed = g_atomic_int_get(&r->send_failed);
       const gboolean ptt_wired = r->ptt_source[0] != 0;
       const gboolean ptt_high = g_atomic_int_get(&r->ptt_asserted) != 0;
-      if (!ptt_wired || !ptt_high || !seen || !queued || !encoded || !sent || dropped || encoder_failed || network_failed) {
+      if (!ptt_wired || !ptt_high || !seen || !nonzero || rejected || !queued || !encoded || !sent || dropped || encoder_failed || network_failed) {
          r->last_diag_us = at;
          const char *stage = !ptt_wired ? "PTT_UNWIRED" : !ptt_high ? "PTT_LOW" :
             !r->lq_source[0] && !r->hq_source[0] ? "AUDIO_UNWIRED" :
-            !seen ? "SOURCE_SILENT" : !queued ? "MIXER_SILENT" :
+            !seen ? "SOURCE_MISSING" : !nonzero ? "PCM_ZERO" :
+            rejected ? "PCM_FORMAT_REJECTED" : !queued ? "MIXER_SILENT" :
             encoder_failed ? "ENCODER_ERROR" : !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
             dropped ? "QUEUE_OVERFLOW" : "OK";
          Log(LOG_WARN, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
-             "ptt=%s/%d counters=source:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
+             "ptt=%s/%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
              stage,r->room,r->profile,
              r->lq_source[0] ? r->lq_source : "(unwired)",
              r->hq_source[0] ? r->hq_source : "(unwired)",
              ptt_wired ? r->ptt_source : "(unwired)",ptt_high,
-             seen,queued,encoded,sent,dropped,encoder_failed,network_failed);
+             seen,nonzero,rejected,queued,encoded,sent,dropped,encoder_failed,network_failed);
       }
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
