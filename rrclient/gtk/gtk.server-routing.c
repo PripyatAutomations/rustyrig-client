@@ -4248,7 +4248,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
             }
             if (!source_ok || !destination_ok) incomplete++;
          }
-         if (incomplete) {
+         if (incomplete && !shape.compound) {
+            /* ICs must retain "See pg N" on printed schematics.
+             * Other trunk circuits still report their unconnected state. */
             /* Trunk circuits are independent. An unused or half-wired pin
              * cannot deactivate the other circuits or the trunk block.
              * Keep a diagnostic for those particular pins, not a failed
