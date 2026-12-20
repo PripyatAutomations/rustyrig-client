@@ -45,7 +45,6 @@ static gboolean rr_gtk_mdi_key_pressed(GtkWidget *widget, GdkEventKey *event,
    }
    return FALSE;
 }
-extern GtkWidget *main_notebook;
 static GtkWidget *rr_gtk_mdi_find_in_page(GtkWidget *w) {
    if (!w) return NULL;
    if (GTK_IS_OVERLAY(w) &&
@@ -69,16 +68,17 @@ static GtkWidget *rr_gtk_mdi_find_in_page(GtkWidget *w) {
    return found;
 }
 static GtkWidget *rr_gtk_mdi_find_overlay(GtkWidget *anchor) {
-   /* Remote callbacks can still receive a legacy canvas while a distinct
-    * host tab owns the live editor: the visible notebook page wins. */
-   if (GTK_IS_NOTEBOOK(main_notebook)) {
-      gint index = gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook));
-      if (index >= 0) {
-         GtkWidget *active = rr_gtk_mdi_find_in_page(gtk_notebook_get_nth_page(
-            GTK_NOTEBOOK(main_notebook), index));
-         if (active) return active;
-      }
+   /* Prefer the active application window's selected Local/Remote tab.
+    * Avoid linking against rrclient globals from shared GTK test fixtures. */
+   GList *windows = gtk_window_list_toplevels();
+   GtkWidget *found = NULL;
+   for (GList *it = windows; it && !found; it = it->next) {
+      GtkWidget *win = GTK_WIDGET(it->data);
+      if (GTK_IS_WINDOW(win) && gtk_window_is_active(GTK_WINDOW(win)))
+         found = rr_gtk_mdi_find_in_page(win);
    }
+   g_list_free(windows);
+   if (found) return found;
    for (GtkWidget *w = anchor; w; w = gtk_widget_get_parent(w))
       if (GTK_IS_OVERLAY(w) && g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay"))
          return w;
