@@ -3389,13 +3389,6 @@ static void rrclient_mic_capture(const char *name, const void *samples, size_t l
  * mixer routes, modem policy and PTT state are already serialized. */
 static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user);
 static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user);
-static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *user) {
-   rr_client_audio_device_t *ep = user;
-   if (ep && ep->native_capture)
-      audio_extra_capture_native_pcm(NULL, pcm, frames * sizeof(*pcm), user);
-   else
-      audio_extra_capture_pcm(NULL, pcm, frames * sizeof(*pcm), user);
-}
 /* Shared HQ publication for every physical microphone. A muted HQ pin
  * does not disable the independent LQ resampler branch. */
 static void audio_device_capture_hq_publish(rr_client_audio_device_t *ep,
@@ -3464,8 +3457,11 @@ static void rrclient_mic_capture_native(const char *name, const void *samples,
                                         size_t length, void *user) {
    (void)name;
    rr_client_audio_device_t *ep = user ? user : &primary_capture_device;
-   audio_device_capture_native_pcm(ep, samples, length,
-      ep == &primary_capture_device ? audio_primary_mic_width() : 1);
+   /* Width belongs to the opened endpoint, never to a global mic
+    * selection. The same native callback serves dsp0 and every dspN. */
+   unsigned width = ep->capture_channels;
+   if (!width) width = ep == &primary_capture_device ? audio_primary_mic_width() : 1u;
+   audio_device_capture_native_pcm(ep, samples, length, width);
 }
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *user) {
    rr_client_audio_device_t *ep = user;
@@ -3488,7 +3484,7 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->capture && ep->native_endpoint) {
-         rr_audio_host_endpoint_drain(ep->native_endpoint, audio_native_extra_feed, ep, 8);
+         rr_audio_host_endpoint_drain(ep->native_endpoint, audio_native_capture_feed, ep, 8);
       }
    }
    return G_SOURCE_CONTINUE;
