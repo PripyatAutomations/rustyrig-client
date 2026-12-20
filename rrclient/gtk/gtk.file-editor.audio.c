@@ -536,7 +536,9 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    gchar **cap = g_strsplit(captures, ";", -1);
    gchar **play = g_strsplit(playbacks, ";", -1);
    const char *primary_capture = cap[0] && *cap[0] ? cap[0] : "none";
-   const char *primary_playback = play[0] && *play[0] ? play[0] : "default";
+   /* An empty selection is a deliberate disconnected device choice, not
+    * permission to resurrect the legacy default Pulse/ALSA speaker. */
+   const char *primary_playback = play[0] && *play[0] ? play[0] : "none";
    cfg_set_value("audio.capture-devices", captures);
    cfg_set_value("audio.playback-devices", playbacks);
    cfg_set_value("audio.capture-device", primary_capture);
@@ -552,7 +554,10 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
    client_audio_store_modes(ui->playback);
    rrclient_config_mark_dirty();
    (void)button;
-   gtk_label_set_text(GTK_LABEL(ui->status), "Applying and saving audio device selections…");
+   Log(LOG_INFO, "gtk.audio-devices",
+       "Applying host choices: capture=%s playback=%s; capture-list=%s playback-list=%s",
+       primary_capture, primary_playback, captures, playbacks);
+   gtk_label_set_text(GTK_LABEL(ui->status), "Applying selected audio endpoints…");
    audio_request_devices_apply();
    g_strfreev(cap);
    g_strfreev(play);
