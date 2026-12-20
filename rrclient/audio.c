@@ -9663,9 +9663,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             }
          }
          if (node->type == RR_AG_MIXER || node->type == RR_AG_SINK) {
-            rr_audio_engine_t *owner = !strcmp(node->id, "local.mix.tx.lq")                                ? tx_engine
+            rr_audio_engine_t *owner = !strcmp(node->id, "local.mix.tx.lq") ? tx_engine
+                                       : !strcmp(node->id, "local.mix.tx.hq") ? tx_hq_engine
                                        : node->type == RR_AG_MIXER && !strcmp(node->id, "local.mix.rx.lq") ? rx_engine
-                                                                                                  : hq_engine;
+                                       : hq_engine;
             if (rr_client_is_speaker_mixer(node->id)) {
                for (unsigned j = 0; j < extra_audio_count; j++) {
                   rr_client_extra_audio_t *ep = &extra_audio[j];
