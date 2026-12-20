@@ -220,6 +220,45 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       return;
    }
 }
+/* Display only: turn the room's stable UUID-backed graph node into its
+ * operator-facing backend identity. Never rewrite graph IDs or bindings. */
+bool rr_roomtx_display_title(const char *node_id, char *out, size_t capacity) {
+   if (!out || !capacity) return false;
+   out[0] = 0;
+   const char *prefix = "room.audio.";
+   if (!node_id || !g_str_has_prefix(node_id, prefix)) return false;
+   const char *uuid = node_id + strlen(prefix);
+   const roomtx_t *matched = NULL;
+   char room[128] = {0};
+   G_LOCK(roomtx_registry);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      size_t len = strlen(r->rx_uuid);
+      if (len && !strncmp(uuid, r->rx_uuid, len) && uuid[len] == '.') {
+         g_strlcpy(room, r->room, sizeof(room));
+         matched = r;
+         break;
+      }
+   }
+   G_UNLOCK(roomtx_registry);
+   if (!matched || !room[0]) return false;
+   const char *base = (room[0] == '#' || room[0] == '&') ? room + 1 : room;
+   const char *rig = g_strrstr(base, "-rig");
+   bool numbered = rig && rig > base && g_ascii_isdigit(rig[4]);
+   for (const char *p = numbered ? rig + 4 : NULL; p && *p; p++)
+      if (!g_ascii_isdigit(*p)) { numbered = false; break; }
+   char owner[128];
+   if (numbered)
+      g_snprintf(owner, sizeof(owner), "%.*s.rig%s", (int)(rig - base), base, rig + 4);
+   else
+      g_strlcpy(owner, room, sizeof(owner));
+   const char *suffix = g_str_has_suffix(node_id, ".transport.lq") ? "tx.lq" :
+                        g_str_has_suffix(node_id, ".transport.hq") ? "tx.hq" :
+                        g_str_has_suffix(node_id, ".tx") ? "tx" :
+                        g_str_has_suffix(node_id, ".rx") ? "rx" : NULL;
+   if (!suffix) return false;
+   g_snprintf(out, capacity, "%s.%s", owner, suffix);
+   return true;
+}
 unsigned rr_roomtx_codec_pcm_rate(const char *rx_uuid) {
    roomtx_t *r = roomtx_find(rx_uuid);
    return r ? (unsigned)g_atomic_int_get(&r->codec_pcm_rate) : 0;
