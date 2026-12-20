@@ -110,13 +110,25 @@ static gboolean client_audio_name_present(GtkWidget *list, const char *name) {
    gboolean found = FALSE;
    for (GList *it = rows; it; it = it->next) {
       GtkWidget *check = client_audio_row_check(GTK_WIDGET(it->data));
-      if (!g_strcmp0(g_object_get_data(G_OBJECT(check), "pa-name"), name)) {
+      if (client_audio_same_device(g_object_get_data(G_OBJECT(check), "pa-name"), name)) {
          found = TRUE;
          break;
       }
    }
    g_list_free(rows);
    return found;
+}
+/* Existing ALSA picker selections were alsa:<name>; retain those in the UI
+ * while new choices use an explicit native endpoint URI regardless of
+ * the legacy GStreamer pipeline-mode preference. */
+static gboolean client_audio_same_device(const char *a, const char *b) {
+   if (!a || !b) return FALSE;
+   if (!strcmp(a, b)) return TRUE;
+   if (g_str_has_prefix(a, "alsa://") && g_str_has_prefix(b, "alsa:"))
+      return !strcmp(a + 7, b + 5);
+   if (g_str_has_prefix(b, "alsa://") && g_str_has_prefix(a, "alsa:"))
+      return !strcmp(b + 7, a + 5);
+   return FALSE;
 }
 static gboolean client_audio_saved_has(const char *saved, const char *name) {
    if (!saved || !*saved || !name) {
@@ -125,7 +137,7 @@ static gboolean client_audio_saved_has(const char *saved, const char *name) {
    gchar **names = g_strsplit(saved, ";", -1);
    gboolean found = FALSE;
    for (unsigned i = 0; names[i]; i++) {
-      if (!strcmp(names[i], name)) {
+      if (client_audio_same_device(names[i], name)) {
          found = TRUE;
          break;
       }
@@ -198,7 +210,7 @@ static void client_audio_set_checked(GtkWidget *list, const char *name) {
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
    for (GList *it = rows; it; it = it->next) {
       GtkWidget *check = client_audio_row_check(GTK_WIDGET(it->data));
-      if (!g_strcmp0(g_object_get_data(G_OBJECT(check), "pa-name"), name)) {
+      if (client_audio_same_device(g_object_get_data(G_OBJECT(check), "pa-name"), name)) {
          gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), TRUE);
          break;
       }
@@ -359,13 +371,13 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
    }
    /* Existing Pulse names remain unchanged in saved profiles. ALSA devices
     * carry a prefix to prevent clashing with Pulse device names. */
-   char *id = !strcmp(device->backend, "alsa") ? g_strdup_printf("alsa:%s", device->name) :
+   char *id = !strcmp(device->backend, "alsa") ? g_strdup_printf("alsa://%s", device->name) :
               !strcmp(device->backend, "wasapi") ? g_strdup_printf("wasapi:%s", device->name) : g_strdup(device->name);
    GtkWidget *list = capture ? scan->capture : scan->playback;
    const char *saved = cfg_get(capture ? "audio.capture-devices" : "audio.playback-devices");
    const char *selected = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
    char *label = g_strdup_printf("%s [%s: %s]", device->description[0] ? device->description : device->name, device->backend, device->name);
-   client_audio_add(list, id, label, saved, !g_strcmp0(id, selected));
+   client_audio_add(list, id, label, saved, client_audio_same_device(id, selected));
    if (device->card[0] && !strcmp(device->backend, "pulse")) {
       client_audio_set_card(list, id, device->card);
    }
