@@ -4212,10 +4212,19 @@ static void audio_extra_start(void) {
                                       .device = audio_fwdsp_device(device)};
          recipe = rr_pipeline_recipe_compile(&spec);
       }
-      ep->pipeline = recipe ? g_strdup(recipe) : NULL;
-      if (!ep->pipeline) {
+      /* The selected physical endpoint owns its pipeline, independent of
+       * dsp0 or any other capture/playback device. A custom recipe never
+       * changes physical graph cables or generates TX connections. */
+      char *pipeline_key = g_strdup_printf("audio.graph.device.%s.pipeline", ep->id);
+      char *custom = rrclient_database_setting_get(pipeline_key);
+      ep->pipeline = custom && *custom ? g_strdup(custom) :
+                     recipe ? g_strdup(recipe) : NULL;
+      if (custom && *custom)
+         Log(LOG_INFO, "audio.device", "Using device-scoped pipeline for %s", ep->id);
+      if (!ep->pipeline)
          Log(LOG_WARN, "audio.device", "Unable to construct pipeline for %s", ep->device);
-      }
+      g_free(custom);
+      g_free(pipeline_key);
       if (!ep->capture) {
          char *prefix = g_strdup_printf("audio.graph.device.%s.source.", ep->id);
          rrclient_database_setting_foreach_prefix(prefix, audio_extra_route_restore, ep);
