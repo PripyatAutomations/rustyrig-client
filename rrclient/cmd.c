@@ -608,7 +608,13 @@ static bool parse_chat_input(const char *msg, bool commands) {
 #else
    bool local_script_binding = false;
 #endif
-   if (!bridge_command && !script_command && !local_script_binding && rrclient_chat_input_blocked(commands ? msg : "text")) {
+   /* Client-owned rooms have no server session or join state. Route their
+    * commands locally, even when the previously selected server is offline. */
+   const char *input_room = rrclient_active_room();
+   const bool local_sdr_room = input_room &&
+      !g_ascii_strcasecmp(input_room, "&local-sdr");
+   if (!local_sdr_room && !bridge_command && !script_command &&
+       !local_script_binding && rrclient_chat_input_blocked(commands ? msg : "text")) {
       ui_print(ui_active_window_name(), "Room is OFFLINE; message not sent");
 
       return true;
