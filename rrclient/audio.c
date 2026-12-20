@@ -4970,6 +4970,72 @@ typedef struct rx_route {
    bool seen;
 } rx_route_t;
 static rx_route_t *rx_routes;
+static void rx_pcm_clear(rx_route_t *route);
+
+/* Room transport identities are owned by the media catalog, not the server
+ * profile through which the user happens to reach the room. The same media
+ * UUID is advertised on direct and relayed paths. The audio decoder remains
+ * connection-private; exactly one attached decoder is patched into a room's
+ * executable RX bus at a time. */
+static void audio_room_transport_id(const char *uuid, bool tx, char out[64]) {
+   g_snprintf(out, 64, "room.audio.%.36s.%s", uuid ? uuid : "", tx ? "tx" : "rx");
+}
+static char *audio_room_transport_route_key(const char *uuid) {
+   if (!uuid || !*uuid || strlen(uuid) > 36) return NULL;
+   return g_strdup_printf("audio.graph.room-transport.%s.rx.route", uuid);
+}
+static char audio_room_transport_saved_route(const char *uuid) {
+   char *key = audio_room_transport_route_key(uuid);
+   char *saved = key ? rrclient_database_setting_get(key) : NULL;
+   g_free(key);
+   /* A newly discovered audio room is deliberately unwired until the user
+    * patches its one stable RX port. Do not inherit an unrelated relay's
+    * per-profile setting or silently create a mixer connection. */
+   char route = saved && saved[0] && !saved[1] && strchr("LRSM", saved[0])
+      ? saved[0] : 'M';
+   g_free(saved);
+   return route;
+}
+static rx_route_t *audio_room_transport_selected(const char *uuid) {
+   rx_route_t *fallback = NULL;
+   for (rx_route_t *r = rx_routes; r; r = r->next) {
+      if (strcmp(r->uuid, uuid)) continue;
+      if (!fallback) fallback = r;
+      if (r->connection == rrclient_active_connection()) return r;
+   }
+   return fallback;
+}
+static void audio_room_transport_reconcile(void) {
+   /* A room has one audible attachment, even if several relays have the
+    * same UUID subscribed. This is a mixer route, not a hidden PCM bridge. */
+   for (rx_route_t *r = rx_routes; r; r = r->next) {
+      rx_route_t *selected = audio_room_transport_selected(r->uuid);
+      const char next = r == selected ? audio_room_transport_saved_route(r->uuid) : 'M';
+      if (r->output == next) continue;
+      r->output = next;
+      r->diag_muted_warned = false;
+      rr_audio_engine_t *engine = audio_stream_engine(r->identity);
+      if (engine) {
+         rr_audio_engine_route(engine, r->identity, next);
+         rx_pcm_clear(r);
+      }
+      Log(LOG_INFO, "audio.routing", "Room transport %.36s via %s: %s route=%c",
+          r->uuid, rrclient_connection_name(r->connection),
+          r == selected ? "selected" : "standby", next);
+   }
+}
+static bool audio_room_transport_set_route(const char *uuid, char output) {
+   if (!uuid || !strchr("LRSM", output) || !output) return false;
+   char *key = audio_room_transport_route_key(uuid);
+   char choice[2] = {output, 0};
+   bool ok = key && rrclient_database_setting_set(key, choice);
+   g_free(key);
+   if (!ok) return false;
+   audio_room_transport_reconcile();
+   event_emit("client.audio.route.changed", NULL, NULL);
+   return true;
+}
+
 /* RX inventory lives on the core domain; the GTK renderer reads counters
  * under this small lock without traversing mutable rx_routes pointers. */
 G_LOCK_DEFINE_STATIC(rx_frame_stats);
@@ -5276,6 +5342,14 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       return true;
    }
 
+   /* Resolve one stable room RX transport to its current attachment.
+    * The source has the same graph ID through direct or relayed connections. */
+   for (rx_route_t *r = rx_routes; r; r = r->next) {
+      char room_id[64];
+      audio_room_transport_id(r->uuid, false, room_id);
+      if (!strcmp(room_id, id))
+         return audio_room_transport_set_route(r->uuid, output);
+   }
    for (rx_route_t *r = rx_routes; r; r = r->next) {
       if (!strcmp(r->identity, id)) {
          audio_lv2_route_source(id, output);
@@ -5332,6 +5406,11 @@ char audio_room_route(const char *server, const char *room) {
 bool audio_set_room_route(const char *server, const char *room, char output) {
    if (!server || !room || !*room || !output || !strchr("LRSM", output)) {
       return false;
+   }
+   for (rx_route_t *r = rx_routes; r; r = r->next) {
+      if (!g_ascii_strcasecmp(r->room, room) &&
+          !strcmp(rrclient_connection_name(r->connection), server))
+         return audio_room_transport_set_route(r->uuid, output);
    }
    char *key = audio_room_route_key(server, room);
    const char value[2] = {output, 0};
@@ -7530,9 +7609,11 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
 
       if (!route->codec[0] || strcmp(route->room, room)) {
          /* Unchanged inventories/codec changes must retain per-stream routing. */
-         char output = audio_room_route(rrclient_connection_name(rrclient_connection_context()), room);
          snprintf(route->room, sizeof(route->room), "%s", room);
-         route->output = output;
+         /* The room transport, not the connection profile, owns routing.
+          * Reconcile after the whole inventory is updated below. */
+         route->output = 'M';
+         char output = 'M';
          route->diag_muted_warned = false;
          Log(LOG_DEBUG, "audio.rx.path",
              "RX source bound profile=%s room=%s id=%s codec=%s route=%c (M means muted)",
@@ -7608,6 +7689,7 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
       }
    }
 
+   audio_room_transport_reconcile();
    if (changed) {
       audio_lv2_restore();
       event_emit("client.audio.streams.changed", NULL, NULL);
