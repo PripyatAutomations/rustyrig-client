@@ -7,6 +7,15 @@
 
 #include <gtk/gtk.h>
 #include <librustyui/gtk.patchbay.history.h>
+#include <librustyui/gtk.patchbay.page.h>
+#include "gtk.mdi-dialog.h"
+
+static gint rr_gtk_graph_shared_dialog_runner(GtkDialog *dialog,
+                                               GtkWidget *owner,
+                                               gpointer unused) {
+   (void)unused;
+   return rr_gtk_mdi_dialog_run(dialog, owner);
+}
 
 typedef struct {
    GtkWidget *files, *splices, *auto_layout, *settings;
@@ -21,6 +30,9 @@ typedef struct {
  * position. No widget is ever reused or reparented between graph tabs. */
 static inline rrui_gtk_patch_history_controls_t rr_gtk_graph_toolbar_compose(
    GtkWidget *toolbar, const rr_gtk_graph_toolbar_items_t *items) {
+   /* Shared page/trunk property panels are constructed in librustyui;
+    * route them to whichever Local/Remote editor is currently active. */
+   rrui_gtk_patch_dialog_runner_set(rr_gtk_graph_shared_dialog_runner, NULL);
    GtkFlowBox *flow=GTK_FLOW_BOX(toolbar);
    GtkWidget *before[]={items->files,items->splices,items->auto_layout,
                         items->settings};
