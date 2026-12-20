@@ -4368,6 +4368,7 @@ static bool audio_client_capture_start(void) {
    /* Custom legacy pipelines remain 16k until imported as native graph
     * resources. The generated/native device path must prepare SRC first. */
    if (generated_capture && !audio_mic_src16_prepare(native_rate)) {
+      g_free(custom);
       Log(LOG_WARN, "audio.graph.rate", "Cannot prepare native microphone rate converter");
       return false;
    }
