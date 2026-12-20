@@ -849,9 +849,22 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
       /* This transport consumes local PCM and sends encoded media to the
        * room; it does NOT publish a patchable PCM output. Publishing one
        * generated a fake AUDIO -> PTT cable on the room TX control node. */
-      if (sources[i][0])
+      if (sources[i][0]) {
+         /* Mirror the negotiated source width, not an imaginary mono edge.
+          * TX mixers output stereo PCM; other live sources are queried from
+          * the room's input stream. Unknown formats start as mono until PCM
+          * establishes their real width. */
+         unsigned channels = RR_AG_CHANNEL_LEFT;
+         rr_pcm_stream_format_t input = {0};
+         if (engine && rr_audio_engine_stream_format(engine, sources[i], &input))
+            channels = input.channels == 2 ?
+               RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
+         else if (!strcmp(sources[i], "local.mix.tx.lq") ||
+                  !strcmp(sources[i], "local.mix.tx.hq"))
+            channels = RR_AG_CHANNEL_STEREO;
          rr_audio_graph_add_channel_link(graph, sources[i], nodes[i],
-                                         RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+                                         RR_AG_NORMAL, channels);
+      }
       /* The room codec/network connection is internal to this worker, not
        * an ordinary graph audio edge to the separate PTT control sink. */
    }
@@ -860,8 +873,11 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
    /* Room TX's audio has already entered via .transport.lq/.hq. It has
     * no second PCM input: only the explicit Boolean PTT request belongs
     * on the control node. */
-   rr_audio_graph_port_register_named(graph, r->tx_id, 0x7202u,
-                       RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
+   if (rr_audio_graph_add_node(graph, r->tx_id, RR_AG_SINK)) {
+      rr_audio_graph_set_health(graph, r->tx_id, RR_AG_HEALTHY);
+      rr_audio_graph_port_register_named(graph, r->tx_id, 0x7202u,
+                          RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
+   }
 }
 void rr_roomtx_init(void) {
    g_atomic_int_set(&roomtx_running, 1);
