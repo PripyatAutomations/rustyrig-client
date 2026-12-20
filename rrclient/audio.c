@@ -3422,21 +3422,34 @@ static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *use
    else
       audio_extra_capture_pcm(NULL, pcm, frames * sizeof(*pcm), user);
 }
+/* Shared HQ publication for every physical microphone. A muted HQ pin
+ * does not disable the independent LQ resampler branch. */
+static void audio_device_capture_hq_publish(rr_client_audio_device_t *ep,
+                                            const void *pcm, size_t bytes,
+                                            unsigned channels) {
+   if (!ep || !ep->capture || !pcm || !bytes ||
+       (channels != 1 && channels != 2) ||
+       bytes % (channels * sizeof(int16_t))) return;
+   char hq[64];
+   audio_extra_hq_name(ep->id, hq, sizeof(hq));
+   if (audio_source_graph_muted(hq)) return;
+   unsigned rate = ep->modem_hq_rate_hz;
+   if (!rate) rate = audio_hq_capture_rate();
+   const rr_pcm_stream_format_t format = {rate, channels, RR_PCM_S16LE};
+   audio_pcm_publish_subscribers(hq, pcm,
+                                 bytes / (channels * sizeof(int16_t)), &format);
+}
 /* One hardware capture feeds native-rate subscriptions and the graph's
  * prepared 16k conversion. Both are explicit, independently wired consumers. */
 static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user) {
    (void)name;
    (void)user;
-   if (!samples || !length || (length & 1) ||
-       audio_source_graph_muted("local.dsp0.mic.hq")) return;
+   if (!samples || !length || (length & 1)) return;
    const int16_t *pcm = samples;
    const unsigned channels = audio_primary_mic_width();
    if (length % (channels * sizeof(int16_t))) return;
    const size_t frames = length / (channels * sizeof(int16_t));
-   const rr_pcm_stream_format_t native = {audio_hq_capture_rate(), channels, RR_PCM_S16LE};
-   /* Publish the true interleaved device channels once. The L/R pins
-    * correspond to distinct hardware samples, not duplicated mono PCM. */
-   audio_pcm_publish_subscribers("local.dsp0.mic.hq", samples, frames, &native);
+   audio_device_capture_hq_publish(&primary_capture_device, samples, length, channels);
     /* Downstream demand must never bypass the explicit SRC cables. */
     if (!audio_mic_rate_graph_connected()) return;
    for (size_t offset = 0; offset < frames; offset += 1024) {
@@ -3490,11 +3503,7 @@ static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *u
 }
 static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused) {
    (void)unused;
-   if (audio_source_graph_muted("local.dsp0.mic.hq")) return;
-   if (frames) {
-      const rr_pcm_stream_format_t format = {primary_capture_device.modem_hq_rate_hz, 1, RR_PCM_S16LE};
-      audio_pcm_publish_subscribers("local.dsp0.mic.hq", pcm, frames, &format);
-   }
+   audio_device_capture_hq_publish(&primary_capture_device, pcm, frames * sizeof(*pcm), 1);
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
@@ -3822,10 +3831,7 @@ static void audio_extra_capture_native_pcm(const char *name, const void *pcm, si
    (void)name;
    rr_client_audio_device_t *ep = user;
    if (!ep || !ep->native_capture || !pcm || !bytes || (bytes & 1)) return;
-   char hq[64];
-   audio_extra_hq_name(ep->id, hq, sizeof(hq));
-   if (!audio_source_graph_muted(hq))
-      audio_extra_modem_hq_pcm(hq, pcm, bytes, ep);
+   audio_device_capture_hq_publish(ep, pcm, bytes, 1);
    if (audio_source_graph_muted(ep->id) || !ep->src16 ||
        !audio_extra_rate16_wired(ep)) return;
    const int16_t *samples = pcm;
@@ -4469,22 +4475,12 @@ static void audio_primary_capture_reconcile(void) {
 static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *unused) {
    (void)name;
    (void)unused;
-   if (audio_source_graph_muted("local.dsp0.mic.hq")) return;
-   if (pcm && bytes && !(bytes & 1)) {
-      const rr_pcm_stream_format_t format = {primary_capture_device.modem_hq_rate_hz, 1, RR_PCM_S16LE};
-      audio_pcm_publish_subscribers("local.dsp0.mic.hq", pcm, bytes / sizeof(int16_t), &format);
-   }
+   audio_device_capture_hq_publish(&primary_capture_device, pcm, bytes, 1);
 }
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
    (void)name;
    rr_client_audio_device_t *ep = userdata;
-   if (!ep || !pcm || !bytes || (bytes & 1)) {
-      return;
-   }
-   char id[64];
-   audio_extra_hq_name(ep->id, id, sizeof(id));
-   const rr_pcm_stream_format_t format = {ep->modem_hq_rate_hz, 1, RR_PCM_S16LE};
-   audio_pcm_publish_subscribers(id, pcm, bytes / sizeof(int16_t), &format);
+   audio_device_capture_hq_publish(ep, pcm, bytes, 1);
 }
 static void audio_modem_hq_capture_reconcile(void) {
    if (!audio_enabled) {
