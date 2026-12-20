@@ -9173,6 +9173,13 @@ static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
       if (!audio_editable || *audio_pending_kind ||
           i >= audio_document->trunk_count ||
           audio_document->trunks[i].compound_page) return;
+      /* Route disconnects can touch other graph fields. Preserve the
+       * complete staged document if any circuit refuses disconnection. */
+      rr_audio_route_document_t *before=g_memdup2(audio_document,sizeof(*audio_document));
+      if (!before) {
+         audio_status_set("Cannot snapshot routing draft for trunk deletion.");
+         return;
+      }
       server_audio_view_t view;
       server_audio_view_build(&view);
       t = &audio_document->trunks[i];
@@ -9190,6 +9197,8 @@ static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
          memset(editable->channel, 0, sizeof(editable->channel));
          ok = rr_audio_route_trunk_remove(audio_document, i);
       }
+      if (!ok) memcpy(audio_document,before,sizeof(*audio_document));
+      g_free(before);
    }
    if (ok) {
       audio_dirty = TRUE;
