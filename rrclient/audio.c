@@ -3739,8 +3739,24 @@ static bool audio_client_playback_start(void) {
       }
       primary_playback_device.native_endpoint = audio_device_native_open(
          &primary_playback_device, backend, name, audio_hq_output_rate(), rx_sink_channels);
-      Log(primary_playback_device.native_endpoint ? LOG_INFO : LOG_WARN, "audio.playback", "Native speaker %s: %s", cfg_get("audio.playback-device"),
-          primary_playback_device.native_endpoint ? "worker started" : "unavailable");
+      /* A genuinely connected but unavailable device still retries; do
+       * not flood the client's log every 10 seconds while ALSA/Pulse is
+       * absent. Report first failure and at most once per minute. */
+      static gint64 next_unavailable_log_us;
+      if (primary_playback_device.native_endpoint) {
+         next_unavailable_log_us = 0;
+         Log(LOG_INFO, "audio.playback", "Native speaker %s: worker started",
+             cfg_get("audio.playback-device"));
+      } else {
+         const gint64 now = g_get_monotonic_time();
+         if (!next_unavailable_log_us || now >= next_unavailable_log_us) {
+            Log(LOG_WARN, "audio.playback",
+                "Native speaker %s: unavailable; check Config > Audio Devices "
+                "and whether the selected ALSA/Pulse endpoint can open",
+                cfg_get("audio.playback-device"));
+            next_unavailable_log_us = now + 60 * G_USEC_PER_SEC;
+         }
+      }
       return primary_playback_device.native_endpoint != NULL;
    }
    bool ok = fwdsp_audio_playback_start_rate("local.dsp0.speaker.hq", pipeline, audio_hq_output_rate());
