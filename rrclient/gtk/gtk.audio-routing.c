@@ -808,7 +808,7 @@ static gboolean routing_trunk_context(GdkEventButton *event, double x, double y)
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),open);
    }
    GtkWidget *edit = gtk_menu_item_new_with_label(compound?
-      "Compound Properties…":"Properties");
+      "Complex Block Properties…":"Properties");
    g_object_set_data_full(G_OBJECT(edit), "trunk-id", g_strdup(id), g_free);
    g_signal_connect(edit, "activate", G_CALLBACK(routing_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), edit);
@@ -7776,6 +7776,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    rr_gtk_graph_port_t *ports = g_new0(rr_gtk_graph_port_t, RRS_PATCH_MAX_NODES * RRS_PATCH_MAX_PORTS + terminal_capacity);
    rrui_trunk_block_t *shapes = g_new0(rrui_trunk_block_t, RRS_PATCH_MAX_NODES);
    const char **names = g_new0(const char *, RRS_PATCH_MAX_NODES);
+   char **page_refs = g_new0(char *, RRS_PATCH_MAX_NODES);
    memcpy(all, nodes, g->node_count * sizeof(*all));
    guint shown = 0;
    for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph) && shown < RRS_PATCH_MAX_NODES; i++) {
@@ -7790,6 +7791,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          continue;
       }
       rr_gtk_graph_node_t *visual=&all[g->node_count + shown];
+      if (shapes[shown].compound) {
+         /* Printed schematics need the referenced page number, not a
+          * click-only navigation hint. The label is presentation-only. */
+         page_refs[shown]=g_strdup_printf("See pg %u",shapes[shown].peer_page_id);
+         visual->subtitle=page_refs[shown];
+      }
       /* A/B is an implicit bridge, not a signal generator. Only an
        * assigned pin with a live cable on BOTH trunk faces can carry PCM.
        * Mark dangling paths red even when their local end looks wired. */
@@ -7956,6 +7963,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    for (guint i=0;i<serial_nodes;i++)
       g_free((gpointer)serial_ids[i]);
    g_free(serial_ids);
+   for (guint i=0;i<shown;i++) g_free(page_refs[i]);
+   g_free(page_refs);
    g_free(names);
    g_free(shapes);
    g_free(ports);
@@ -12891,7 +12900,7 @@ static gboolean routing_compound_properties(const char *id) {
    if(!page) return FALSE;
    GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Compound Block Properties",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Complex Block (IC) Properties",
        owner,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
        "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
    gtk_window_set_default_size(GTK_WINDOW(dialog),640,510);
@@ -17261,7 +17270,7 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    const uint32_t parent=rr_logic_canvas_get_page();
    GtkWidget *top=graph_canvas?gtk_widget_get_toplevel(graph_canvas):NULL;
    GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Create Compound Block",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Create Complex Block (IC)",
       owner,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Create",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *box=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
@@ -17452,7 +17461,7 @@ static GtkWidget *routing_add_menu_items(void) {
        * control or routing primitives. Edit their typed definition in the
        * shared compound workbench instead. */
       GtkWidget *special=routing_add_category(menu,"Special");
-      GtkWidget *library=gtk_menu_item_new_with_label("Compound Library / Schematics…");
+      GtkWidget *library=gtk_menu_item_new_with_label("Complex Block Library / Schematics…");
       g_signal_connect(library,"activate",
          G_CALLBACK(routing_compound_library_action),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(special),library);
@@ -17509,7 +17518,7 @@ static GtkWidget *routing_add_menu_items(void) {
    g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
    GtkWidget *special=routing_add_category(menu,"Special");
-   GtkWidget *compound=gtk_menu_item_new_with_label("Compound Library / Schematics…");
+   GtkWidget *compound=gtk_menu_item_new_with_label("Complex Block Library / Schematics…");
    g_signal_connect(compound,"activate",
                     G_CALLBACK(routing_compound_library_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(special),compound);
