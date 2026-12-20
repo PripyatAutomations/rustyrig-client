@@ -3915,7 +3915,7 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
       }
       const rr_audio_host_pcm_format_t fmt = {.sample_rate = ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep), .channels = ep->capture ? 1 : 2};
       char dsp_name[32];
-      g_snprintf(dsp_name, sizeof(dsp_name), "rrclient-dsp%u", (unsigned)(ep - extra_audio) + 1u);
+      g_snprintf(dsp_name, sizeof(dsp_name), "rrclient-%.*s", (int)strcspn(ep->id + 6, "."), ep->id + 6);
       ep->native_endpoint = rr_audio_host_endpoint_new_named(backend, name, ep->capture ? RR_AUDIO_HOST_CAPTURE : RR_AUDIO_HOST_PLAYBACK, &fmt, dsp_name);
       ep->started = ep->native_endpoint != NULL;
       if (!ep->started) {
@@ -4097,6 +4097,55 @@ static void audio_extra_resampler_name(const char *id, char *out, size_t size) {
    else
       g_strlcat(out, ".resample.lq", size);
 }
+/* Reserve IDs by configured endpoint identity, not enumeration position.
+ * Never recycle a reservation: disconnected hardware may return later. */
+static unsigned audio_device_stable_slot(const char *device, bool capture,
+                                         unsigned preferred) {
+   char *identity = g_strdup_printf("%s:%s", capture ? "capture" : "playback", device);
+   char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
+   char *key = g_strdup_printf("audio.device.identity.%s.slot", hash);
+   char *saved = rrclient_database_setting_get(key);
+   unsigned slot = 0;
+   if (saved && *saved) {
+      char *end = NULL;
+      guint64 value = g_ascii_strtoull(saved, &end, 10);
+      if (end && !*end && value > 0 && value < G_MAXUINT)
+         slot = (unsigned)value;
+      /* Invalid or inconsistent persisted identity must fail closed. */
+      if (slot) {
+         char *owner_key = g_strdup_printf("audio.device.slot.%u.owner", slot);
+         char *owner = rrclient_database_setting_get(owner_key);
+         if (g_strcmp0(owner, identity)) slot = 0;
+         g_free(owner);
+         g_free(owner_key);
+      }
+   } else {
+      /* Preserve current numbering on first registration where possible.
+       * Existing reservations, including absent hardware, are untouchable. */
+      for (unsigned candidate = preferred; candidate && candidate < G_MAXUINT; candidate++) {
+         char *owner_key = g_strdup_printf("audio.device.slot.%u.owner", candidate);
+         char *owner = rrclient_database_setting_get(owner_key);
+         bool available = !owner || !*owner;
+         bool ours = owner && !strcmp(owner, identity);
+         g_free(owner);
+         if (available || ours) {
+            char number[32];
+            g_snprintf(number, sizeof(number), "%u", candidate);
+            if ((ours || rrclient_database_setting_set(owner_key, identity)) &&
+                rrclient_database_setting_set(key, number))
+               slot = candidate;
+            g_free(owner_key);
+            break;
+         }
+         g_free(owner_key);
+      }
+   }
+   g_free(saved);
+   g_free(key);
+   g_free(hash);
+   g_free(identity);
+   return slot;
+}
 static void audio_extra_start(void) {
    /* Shared with rrserver: exactly the same parsing, deduplication,
     * stable device ordering and primary/secondary rules. Only the runtime
@@ -4118,9 +4167,14 @@ static void audio_extra_start(void) {
       if (strlen(device) >= sizeof(extra_audio[0].device)) {
          continue;
       }
+      const unsigned slot = audio_device_stable_slot(device, capture, i + 1u);
+      if (!slot) {
+         Log(LOG_WARN, "audio.device", "Cannot reserve stable graph identity for %s", device);
+         continue;
+      }
       char id[64];
       g_snprintf(id, sizeof(id), "local.dsp%u.%s.%s",
-                 i + 1u, capture ? "mic" : "speaker", capture ? "lq" : "hq");
+                 slot, capture ? "mic" : "speaker", capture ? "lq" : "hq");
       bool duplicate = false;
       for (unsigned j = 0; j < extra_audio_count; j++) {
          if (!strcmp(extra_audio[j].id, id)) {
@@ -10510,7 +10564,6 @@ bool audio_init(void) {
    audio_osc_control_restore();
    audio_mic_rate_binding_restore();
    audio_tx_transport_bind_restore();
-   rrclient_database_setting_set(TX_TRANSPORT_CHANNELS_SETTING, "0");
    audio_iq_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
                                   audio_mic_rate_bind_core, NULL, "core");
