@@ -6068,6 +6068,23 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
 static void audio_card_configure(gint edit_index) {
    audio_card_configure_for_rig(edit_index, NULL, 0);
 }
+/* A soundcard's capture half owns its graph placement, including
+ * playback-only cards linked through sink_ref. A zero page is unusable. */
+static guint audio_server_card_page(const rr_audio_route_document_t *doc, guint index) {
+   if (!doc || index >= doc->capture_count) return 0;
+   const rr_audio_route_capture_node_t *cap = &doc->captures[index];
+   const char *physical_name = cap->name;
+   if (!*physical_name && cap->sink_ref &&
+       cap->sink_ref <= doc->sink_count)
+      physical_name = doc->sinks[cap->sink_ref - 1u].name;
+   if (!cap->virtual_slot && !*physical_name) return 0;
+   gchar *id = cap->virtual_slot ?
+      g_strdup_printf("virtual:rrserver-dsp%u", cap->virtual_slot - 1u) :
+      g_strdup_printf("soundcard:%s", physical_name);
+   guint page = rr_audio_route_page_of(doc, id);
+   g_free(id);
+   return page;
+}
 /* Snapshot precedes the rig catalog rows on the wire. Wait for both
  * rather than opening a modal chooser in the admin result callback. */
 static gboolean audio_add_card_after_rig(gpointer unused) {
@@ -6121,31 +6138,18 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
    for (guint direction = 0; direction < 2 && same_page; direction++) {
       const gint cap_index = direction == 0 ? ci : -1;
       const gint sink_index = direction == 1 ? si : -1;
-      const rr_audio_route_capture_node_t *cap = cap_index >= 0 ?
-         &audio_document->captures[cap_index] : NULL;
+      gint card_index = cap_index;
       if (sink_index >= 0) {
          for (guint i = 0; i < audio_document->capture_count; i++) {
             if (audio_document->captures[i].sink_ref == (unsigned)sink_index + 1u) {
-               cap = &audio_document->captures[i];
+               card_index = (gint)i;
                break;
             }
          }
       }
-      if (!cap && sink_index < 0) continue;
-      if (!cap) { same_page = FALSE; break; }
-      const char *physical_name = cap->name;
-      if (!*physical_name && cap->sink_ref &&
-          cap->sink_ref <= audio_document->sink_count)
-         physical_name = audio_document->sinks[cap->sink_ref - 1u].name;
-      if (!cap->virtual_slot && !*physical_name) {
-         same_page = FALSE;
-         break;
-      }
-      gchar *node_id = cap->virtual_slot ?
-         g_strdup_printf("virtual:rrserver-dsp%u", cap->virtual_slot - 1u) :
-         g_strdup_printf("soundcard:%s", physical_name);
-      same_page = rr_audio_route_page_of(audio_document, node_id) == rig_page;
-      g_free(node_id);
+      if (cap_index < 0 && sink_index < 0) continue;
+      same_page = card_index >= 0 &&
+         audio_server_card_page(audio_document, (guint)card_index) == rig_page;
    }
    if (!same_page) {
       audio_status_set("Rig created without audio cables: the selected DSP/soundcard is on another page. Use explicit trunks or move the blocks together.");
@@ -6748,7 +6752,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_speaker), "none", "Unconnected");
       for (guint i = 0; audio_document && i < audio_document->capture_count; i++) {
          const rr_audio_route_capture_node_t *cap = &audio_document->captures[i];
-         if (!cap->channels) continue;
+         if (!cap->channels ||
+             audio_server_card_page(audio_document, i) != audio_active_page) continue;
          gchar id[24], label[384], name[64];
          g_snprintf(id, sizeof(id), "%u", i);
          if (cap->virtual_slot)
@@ -6762,6 +6767,12 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       for (guint i = 0; audio_document && i < audio_document->sink_count; i++) {
          const rr_audio_route_sink_node_t *sink = &audio_document->sinks[i];
          if (!sink->channels || !sink->name[0]) continue;
+         gboolean card_on_page = FALSE;
+         for (guint j = 0; j < audio_document->capture_count; j++)
+            if (audio_document->captures[j].sink_ref == i + 1u &&
+                audio_server_card_page(audio_document, j) == audio_active_page)
+               card_on_page = TRUE;
+         if (!card_on_page) continue;
          gchar id[24], label[384], name[64];
          g_snprintf(id, sizeof(id), "%u", i);
          g_snprintf(name, sizeof(name), "Server speaker %u", i + 1);
@@ -6784,7 +6795,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       gtk_widget_set_hexpand(reuse_mic, TRUE);
       gtk_widget_set_hexpand(reuse_speaker, TRUE);
       GtkWidget *audio_help = gtk_label_new(
-         "Only audio blocks already present on this SERVER's Remote graph are offered. "
+         "Only audio blocks on this SERVER's current Routing page are offered. "
          "Local/client dsp and sound devices are never choices. "
          "For new server devices, use Remote > Add > Sound Device; "
          "then reopen Add Rig. APPLY activates explicit cables.");
