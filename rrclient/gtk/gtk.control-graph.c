@@ -4,6 +4,7 @@
  * No GTK gesture ever transmits PTT. The physical TX sink must separately
  * enforce authorization, interlocks and loss-of-signal release. */
 #include "gtk.control-graph.h"
+#include "gtk.mdi-dialog.h"
 #include <rrclient/logic.model.h>
 #include <rrclient/audio.h>
 #include <rrclient/local.modem.h>
@@ -995,8 +996,8 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(coordinates), gtk_label_new("Longitude"), FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(coordinates), longitude, FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(box), coordinates, FALSE, FALSE, 4);
-      gtk_widget_show_all(dialog);
-      gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+      gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
       if (response == GTK_RESPONSE_REJECT) {
          rr_logic_canvas_remove_block(b->id);
       } else if (response == GTK_RESPONSE_NO) {
@@ -1026,7 +1027,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          } else {
             GtkWidget *warning = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
                                                         GTK_BUTTONS_OK, "Timer interval must be between 0.1 seconds and 14 days.");
-            gtk_dialog_run(GTK_DIALOG(warning));
+            rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), NULL);
             gtk_widget_destroy(warning);
          }
       }
@@ -1060,8 +1061,8 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       GdkRGBA initial = {((b->off_bg >> 16) & 255) / 255., ((b->off_bg >> 8) & 255) / 255., (b->off_bg & 255) / 255., 1.};
       gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(tint), &initial);
       gtk_box_pack_start(GTK_BOX(box), tint, FALSE, FALSE, 4);
-      gtk_widget_show_all(dialog);
-      int response = gtk_dialog_run(GTK_DIALOG(dialog));
+      gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
       if (response == GTK_RESPONSE_REJECT) {
          char id[RR_CONTROL_NAME_LEN];
          g_strlcpy(id, b->id, sizeof(id));
@@ -1081,7 +1082,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
          } else {
             GtkWidget *warning = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
                                                         GTK_BUTTONS_OK, "Note text must be valid UTF-8 and no more than 1023 bytes.");
-            gtk_dialog_run(GTK_DIALOG(warning));
+            rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), NULL);
             gtk_widget_destroy(warning);
          }
          g_free(text);
@@ -1119,8 +1120,8 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       GtkWidget *border = gtk_check_button_new_with_label("Sign border");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(border), b->border);
       gtk_box_pack_start(GTK_BOX(box), border, FALSE, FALSE, 5);
-      gtk_widget_show_all(dialog);
-      int result = gtk_dialog_run(GTK_DIALOG(dialog));
+      gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+      int result = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
       if (result == GTK_RESPONSE_ACCEPT) {
          for (unsigned i = 0; i < G_N_ELEMENTS(buttons); i++) {
             GdkRGBA rgb;
@@ -1162,8 +1163,8 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
                                 : "Wires sharing one input are ORed.\nMissing/stale inputs force output low.\nChanging inputs cannot silently remove wires.");
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
    gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 6);
-   gtk_widget_show_all(dialog);
-   gint result = gtk_dialog_run(GTK_DIALOG(dialog));
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gint result = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
    if (result == GTK_RESPONSE_REJECT) {
       char id[RR_CONTROL_NAME_LEN];
       g_strlcpy(id, b->id, sizeof(id));
@@ -1176,7 +1177,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       } else {
          GtkWidget *error = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
                                                    "Invalid gate configuration or a connected input would be removed.");
-         gtk_dialog_run(GTK_DIALOG(error));
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(error), NULL);
          gtk_widget_destroy(error);
       }
    }
@@ -1277,7 +1278,7 @@ static void move_page_activate(GtkMenuItem *item, gpointer unused) {
       GtkWidget *dialog =
          gtk_message_dialog_new(GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING,
                                 GTK_BUTTONS_OK, "Cannot move connected block between pages. Disconnect its wires or connect via a trunk.");
-      gtk_dialog_run(GTK_DIALOG(dialog));
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
       gtk_widget_destroy(dialog);
    } else {
       changed();
@@ -1581,8 +1582,8 @@ void rr_logic_canvas_add(GtkWidget *parent) {
    gtk_container_set_border_width(GTK_CONTAINER(box), 12);
    gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Gate type"), FALSE, FALSE, 5);
    gtk_box_pack_start(GTK_BOX(box), combo, FALSE, FALSE, 5);
-   gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL) == GTK_RESPONSE_ACCEPT) {
       rr_logic_canvas_add_kind((unsigned)gtk_combo_box_get_active(GTK_COMBO_BOX(combo)));
    }
    gtk_widget_destroy(dialog);
@@ -1633,8 +1634,8 @@ void rr_logic_canvas_add_text(void) {
    gtk_box_pack_start(GTK_BOX(fields), gtk_label_new("Boolean LOW text"), FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(fields), off, FALSE, FALSE, 0);
    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), fields);
-   gtk_widget_show_all(dialog);
-   if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL) == GTK_RESPONSE_ACCEPT) {
       const char *label = gtk_entry_get_text(GTK_ENTRY(entry));
       if (label && *label) {
          gate_view_t *b = rr_logic_add_sign(label, 0x26784d);
