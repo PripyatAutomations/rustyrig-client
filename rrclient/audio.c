@@ -4997,6 +4997,12 @@ typedef struct rx_route {
    char output;
    uint32_t source_rate_hz;
    uint64_t diag_encoded_frames, diag_decoded_callbacks, diag_decoded_samples;
+   /* Per-attachment transport health. These timing gaps indicate delayed
+    * delivery, NOT necessarily packets lost or an audible underrun. */
+   uint64_t rx_health_since_us, rx_last_packet_us;
+   uint64_t rx_window_packets, rx_window_discontinuities;
+   uint64_t rx_window_gaps_40ms, rx_window_gaps_100ms, rx_window_max_gap_us;
+   uint64_t rx_last_decoded_callbacks;
    bool diag_muted_warned;
    bool seen;
 } rx_route_t;
@@ -11843,6 +11849,42 @@ static void audio_full_frame_payload(const void *data, size_t len) {
       dict_free(feedback);
    }
 
+   /* Use the monotonic ingress clock: an arrival gap may be batching,
+    * scheduling or network jitter. Decoder/PCM underruns are separate
+    * worker statistics and must not be inferred from this alone. */
+   const uint64_t rx_now=mono_us();
+   if (!route->rx_health_since_us) route->rx_health_since_us=rx_now;
+   if (route->rx_last_packet_us && rx_now>=route->rx_last_packet_us) {
+      const uint64_t delta=rx_now-route->rx_last_packet_us;
+      if (delta>=40000) route->rx_window_gaps_40ms++;
+      if (delta>=100000) route->rx_window_gaps_100ms++;
+      if (delta>route->rx_window_max_gap_us) route->rx_window_max_gap_us=delta;
+   }
+   route->rx_last_packet_us=rx_now;
+   route->rx_window_packets++;
+   if (discontinuity) route->rx_window_discontinuities++;
+   if (rx_now-route->rx_health_since_us>=60*G_USEC_PER_SEC) {
+      const uint64_t decoded=route->diag_decoded_callbacks-route->rx_last_decoded_callbacks;
+      Log((route->rx_window_discontinuities || route->rx_window_gaps_100ms) ?
+              LOG_WARN : LOG_INFO,"audio.rx.health",
+          "RX health/60s profile=%s room=%s codec=%s ingress=%" G_GUINT64_FORMAT
+          " decoded-callbacks=%" G_GUINT64_FORMAT
+          " sequence-discontinuities=%" G_GUINT64_FORMAT
+          " arrival-gaps>=40ms=%" G_GUINT64_FORMAT
+          " arrival-gaps>=100ms=%" G_GUINT64_FORMAT
+          " worst-arrival-gap-us=%" G_GUINT64_FORMAT,
+          rrclient_connection_name(route->connection),route->room,route->codec,
+          (guint64)route->rx_window_packets,(guint64)decoded,
+          (guint64)route->rx_window_discontinuities,
+          (guint64)route->rx_window_gaps_40ms,
+          (guint64)route->rx_window_gaps_100ms,
+          (guint64)route->rx_window_max_gap_us);
+      route->rx_health_since_us=rx_now;
+      route->rx_window_packets=route->rx_window_discontinuities=0;
+      route->rx_window_gaps_40ms=route->rx_window_gaps_100ms=0;
+      route->rx_window_max_gap_us=0;
+      route->rx_last_decoded_callbacks=route->diag_decoded_callbacks;
+   }
    /* Count a wire frame only when it actually reaches decoder ingress. */
    if (!fwdsp_write_audio_samples(codec, route->identity, frame.data, frame.len, discontinuity)) {
       rx_decoder_write_fail++;
