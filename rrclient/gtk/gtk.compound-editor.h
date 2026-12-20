@@ -730,6 +730,52 @@ static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
    g_object_unref(store);
    return chosen;
 }
+/* Discover actual static GStreamer pad templates without instantiating a
+ * processing element. REQUEST templates (notably tee.src_%u) are expanded
+ * into explicitly named pads so two branches are separately wireable.
+ * The destination fwdsp worker must revalidate pads against its registry.
+ * ANY caps are admitted for the page's PCM domain; no format conversion
+ * or connection is implied by the presence of these sockets. */
+static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
+   const char *instance,const char *factory,guint request_count) {
+   if(!graph || !instance || !factory) return 0;
+   GstElementFactory *f=gst_element_factory_find(factory);
+   if(!f) return 0;
+   guint added=0;
+   for(const GList *it=gst_element_factory_get_static_pad_templates(f);
+       it;it=it->next) {
+      const GstStaticPadTemplate *pad=it->data;
+      if(!pad || !pad->name_template ||
+         (pad->direction!=GST_PAD_SRC && pad->direction!=GST_PAD_SINK) ||
+         pad->presence==GST_PAD_SOMETIMES) continue;
+      GstCaps *caps=gst_static_caps_get(&pad->static_caps);
+      gboolean pcm=caps && gst_caps_is_any(caps);
+      for(guint i=0;caps && !pcm && i<gst_caps_get_size(caps);i++) {
+         const char *kind=gst_structure_get_name(gst_caps_get_structure(caps,i));
+         if(!strcmp(kind,"audio/x-raw")) pcm=TRUE;
+      }
+      if(caps) gst_caps_unref(caps);
+      if(!pcm) continue;
+      if(pad->presence==GST_PAD_ALWAYS) {
+         if(!strchr(pad->name_template,'%') &&
+            rr_compound_graph_add_port(graph,instance,pad->name_template,3,0,
+               pad->direction==GST_PAD_SRC,FALSE)) added++;
+      } else if(pad->presence==GST_PAD_REQUEST) {
+         const char *marker=strstr(pad->name_template,"%u");
+         if(!marker) marker=strstr(pad->name_template,"%d");
+         if(!marker || strchr(marker+2,'%')) continue;
+         for(guint n=0;n<MIN(request_count,16u);n++) {
+            gchar *name=g_strdup_printf("%.*s%u%s",
+               (int)(marker-pad->name_template),pad->name_template,n,marker+2);
+            if(rr_compound_graph_add_port(graph,instance,name,3,0,
+                  pad->direction==GST_PAD_SRC,FALSE)) added++;
+            g_free(name);
+         }
+      }
+   }
+   gst_object_unref(f);
+   return added;
+}
 static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -746,24 +792,9 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
       if(rr_compound_graph_add_native(w->draft,id,plugin,"gst")) {
          rr_compound_graph_set_position(w->draft,id,320.,
             80.+180.*rr_compound_graph_node_count(w->draft));
-         GstElementFactory *f=gst_element_factory_find(factory);
-         if(f) {
-            const GList *templates=gst_element_factory_get_static_pad_templates(f);
-            for(const GList *p=templates;p;p=p->next) {
-               GstStaticPadTemplate *pad=p->data;
-               if(pad->presence!=GST_PAD_ALWAYS) continue;
-               GstCaps *caps=gst_static_caps_get(&pad->static_caps);
-               gboolean raw=FALSE;
-               for(guint i=0;caps && i<gst_caps_get_size(caps);i++)
-                  if(!strcmp(gst_structure_get_name(gst_caps_get_structure(caps,i)),
-                             "audio/x-raw")) { raw=TRUE;break; }
-               if(raw)
-                  rr_compound_graph_add_port(w->draft,id,pad->name_template,
-                     3,0,pad->direction==GST_PAD_SRC,FALSE);
-               if(caps) gst_caps_unref(caps);
-            }
-            gst_object_unref(f);
-         }
+         /* tee creates two independent src_0/src_1 sockets initially.
+          * Further REQUEST pads can be discovered without replacing wires. */
+         rr_gtk_compound_gst_discover_ports(w->draft,id,factory,2);
          w->modified=TRUE;
          rr_gtk_compound_refresh(w);
       } else rr_gtk_compound_alert(w,"Could not add GStreamer element: duplicate or invalid instance");
@@ -774,6 +805,38 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
 }
 #endif
 
+#ifdef RR_HAVE_GSTREAMER
+static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w->writable || !w->draft ||
+      rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER) return;
+   gchar *instance=rr_gtk_compound_ask(w,"Discover GStreamer Pins",
+      "Existing block instance ID","element_1");
+   if(!instance) return;
+   gchar *requested=rr_gtk_compound_ask(w,"Discover GStreamer Pins",
+      "REQUEST pads per template (0-16; tee normally uses 2)","2");
+   char *end=NULL;
+   unsigned long count=requested?strtoul(requested,&end,10):17;
+   if(!requested || !end || *end || count>16) {
+      rr_gtk_compound_alert(w,"REQUEST pad count must be 0-16.");
+   } else {
+      for(size_t i=0;i<rr_compound_graph_node_count(w->draft);i++) {
+         rr_compound_node_view_t n={0};
+         if(!rr_compound_graph_node_at(w->draft,i,&n) ||
+            strcmp(n.instance_id,instance) || n.compound || !n.plugin_id ||
+            strncmp(n.plugin_id,"gst:",4)) continue;
+         guint added=rr_gtk_compound_gst_discover_ports(w->draft,instance,
+            n.plugin_id+4,(guint)count);
+         if(added) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+         else rr_gtk_compound_alert(w,
+            "No new supported PCM pins; inspect this factory's templates.");
+         break;
+      }
+   }
+   g_free(requested);g_free(instance);
+}
+#endif
 static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -996,6 +1059,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       {"Add Primitive",G_CALLBACK(rr_gtk_compound_add_native),TRUE},
 #ifdef RR_HAVE_GSTREAMER
       {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
+      {"Discover GStreamer Pins",G_CALLBACK(rr_gtk_compound_discover_pins),TRUE},
 #endif
       {"Insert Complex Block",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
       {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
