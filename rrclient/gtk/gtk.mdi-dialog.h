@@ -93,7 +93,10 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       return gtk_dialog_run(dialog);
    GtkWidget *content = gtk_dialog_get_content_area(dialog);
    GtkWidget *original = gtk_widget_get_parent(content);
-   if (!original || !GTK_IS_CONTAINER(original))
+   GtkWidget *actions = gtk_dialog_get_action_area(dialog);
+   GtkWidget *actions_parent = actions ? gtk_widget_get_parent(actions) : NULL;
+   if (!original || !GTK_IS_CONTAINER(original) ||
+       (actions && (!actions_parent || !GTK_IS_CONTAINER(actions_parent))))
       return gtk_dialog_run(dialog);
 
    /* Some legacy call sites show_all(dialog) before run. Hide the actual
@@ -102,7 +105,12 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    g_object_ref(content);
    g_object_ref(original);
    g_object_ref(dialog);
+   if (actions) {
+      g_object_ref(actions);
+      g_object_ref(actions_parent);
+   }
    gtk_container_remove(GTK_CONTAINER(original), content);
+   if (actions) gtk_container_remove(GTK_CONTAINER(actions_parent), actions);
 
    GtkWidget *shade = gtk_event_box_new();
    gtk_event_box_set_visible_window(GTK_EVENT_BOX(shade), TRUE);
@@ -153,7 +161,9 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    if (available_width < 300 || available_height < 220) {
       /* Unallocated/hidden overlay: preserve the existing dialog behavior. */
       gtk_container_add(GTK_CONTAINER(original), content);
+      if (actions) gtk_container_add(GTK_CONTAINER(actions_parent), actions);
       g_object_unref(content);
+      if (actions) { g_object_unref(actions); g_object_unref(actions_parent); }
       g_object_unref(original);
       g_object_unref(dialog);
       gtk_widget_destroy(shade);
@@ -171,6 +181,9 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
           MAX(140, available_height - 100)));
    gtk_container_add(GTK_CONTAINER(scroll), content);
    gtk_box_pack_start(GTK_BOX(card), scroll, TRUE, TRUE, 0);
+   /* GtkDialog action widgets emit their response signal through the
+    * dialog even after reparenting; show them in the MDI card. */
+   if (actions) gtk_box_pack_start(GTK_BOX(card), actions, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(center), card, FALSE, FALSE, 0);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), shade);
 
@@ -213,6 +226,14 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    if (!state.dialog_dead && !state.original_dead &&
        !gtk_widget_get_parent(content))
       gtk_container_add(GTK_CONTAINER(original), content);
+   if (actions) {
+      GtkWidget *current = gtk_widget_get_parent(actions);
+      if (GTK_IS_CONTAINER(current)) gtk_container_remove(GTK_CONTAINER(current), actions);
+      if (!state.dialog_dead && !gtk_widget_get_parent(actions))
+         gtk_container_add(GTK_CONTAINER(actions_parent), actions);
+      g_object_unref(actions);
+      g_object_unref(actions_parent);
+   }
    g_object_unref(content);
    if (!state.shade_dead) gtk_widget_destroy(shade);
    g_object_unref(shade);
