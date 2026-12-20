@@ -4483,9 +4483,12 @@ static void audio_modem_hq_capture_reconcile(void) {
                         rr_roomtx_wants_source("local.dsp0.mic.hq") ||
                         g_atomic_int_get(&tx_hq_mic_connected));
    const char *mic_backend = NULL, *mic_name = NULL;
-   const bool primary_native_graph =
-      !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
-      audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_name);
+   /* A custom 16 kHz LQ instance does not occupy the HQ instance.
+    * Only a running native-rate capture can publish both formats through
+    * its two explicitly patched output paths. */
+   const bool primary_native_graph = !primary_capture_device.custom_pipeline &&
+      (!g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
+       audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_name));
    if (primary_capture_device.modem_hq_started &&
        (!need_primary || primary_capture_device.modem_hq_rate_hz != rate ||
         (primary_native_graph && !primary_capture_device.modem_hq_shared) ||
@@ -4515,15 +4518,27 @@ static void audio_modem_hq_capture_reconcile(void) {
     * a second reader. Legacy custom 16k pipelines retain their HQ worker
     * until their capture topology is migrated. */
    if (need_primary && !primary_capture_device.modem_hq_started && !primary_native_graph) {
-      char *recipe = audio_modem_hq_capture_recipe(cfg_get("audio.capture-device"));
-      if (recipe) {
+      /* HQ is its own fwdsp instance with an independent 44.1/48 kHz
+       * contract. A 16 kHz LQ custom pipeline cannot override or resample
+       * this worker implicitly. */
+      char *key = g_strdup_printf("audio.graph.device.%s.pipeline",
+                                  "local.dsp0.mic.hq");
+      char *custom_hq = rrclient_database_setting_get(key);
+      char *generated_hq = NULL;
+      if (!custom_hq || !*custom_hq)
+         generated_hq = audio_modem_hq_capture_recipe(cfg_get("audio.capture-device"));
+      const char *pipeline = custom_hq && *custom_hq ? custom_hq : generated_hq;
+      if (pipeline && *pipeline) {
          primary_capture_device.modem_hq_rate_hz = rate;
-         primary_capture_device.modem_hq_started = fwdsp_audio_capture_start_rate("local.dsp0.mic.hq", recipe, rate, audio_primary_modem_hq_pcm, NULL);
-         if (!primary_capture_device.modem_hq_started) {
-            Log(LOG_WARN, "audio.modem", "Cannot open native-rate RX capture for primary soundcard");
-         }
+         primary_capture_device.modem_hq_started =
+            fwdsp_audio_capture_start_rate("local.dsp0.mic.hq", pipeline,
+                                           rate, audio_primary_modem_hq_pcm, NULL);
+         if (!primary_capture_device.modem_hq_started)
+            Log(LOG_WARN, "audio.modem", "Cannot start independent HQ capture for primary device");
       }
-      g_free(recipe);
+      g_free(generated_hq);
+      g_free(custom_hq);
+      g_free(key);
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_audio_device_t *ep = &extra_audio[i];
