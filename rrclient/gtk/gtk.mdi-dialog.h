@@ -12,6 +12,8 @@
 typedef struct {
    GMainLoop *loop;
    gint response;
+   GtkWidget *dialog, *shade, *original;
+   gboolean dialog_dead, shade_dead, original_dead;
 } rr_gtk_mdi_response_t;
 
 static void rr_gtk_mdi_dialog_respond(GtkDialog *dialog, gint response, gpointer user) {
@@ -21,9 +23,11 @@ static void rr_gtk_mdi_dialog_respond(GtkDialog *dialog, gint response, gpointer
    if (g_main_loop_is_running(state->loop))
       g_main_loop_quit(state->loop);
 }
-static void rr_gtk_mdi_dialog_destroyed(GtkWidget *dialog, gpointer user) {
-   (void)dialog;
+static void rr_gtk_mdi_dialog_destroyed(GtkWidget *widget, gpointer user) {
    rr_gtk_mdi_response_t *state = user;
+   if (widget == state->dialog) state->dialog_dead = TRUE;
+   if (widget == state->shade) state->shade_dead = TRUE;
+   if (widget == state->original) state->original_dead = TRUE;
    state->response = GTK_RESPONSE_DELETE_EVENT;
    if (g_main_loop_is_running(state->loop))
       g_main_loop_quit(state->loop);
@@ -172,7 +176,8 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
 
    rr_gtk_mdi_response_t state = {
       .loop = g_main_loop_new(NULL, FALSE),
-      .response = GTK_RESPONSE_DELETE_EVENT
+      .response = GTK_RESPONSE_DELETE_EVENT,
+      .dialog = GTK_WIDGET(dialog), .shade = shade, .original = original
    };
    g_object_ref(shade);
    gulong response_id = g_signal_connect(dialog, "response",
@@ -181,31 +186,35 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
    gulong shade_id = g_signal_connect(shade, "destroy",
       G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
+   gulong original_id = g_signal_connect(original, "destroy",
+      G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
    g_signal_connect(shade, "key-press-event",
       G_CALLBACK(rr_gtk_mdi_key_pressed), dialog);
    gtk_widget_show_all(shade);
    gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD);
    gtk_grab_add(shade);
    g_main_loop_run(state.loop);
-   if (gtk_widget_has_grab(shade)) gtk_grab_remove(shade);
-   if (g_signal_handler_is_connected(dialog, response_id))
+   if (!state.shade_dead && gtk_widget_has_grab(shade)) gtk_grab_remove(shade);
+   if (!state.dialog_dead) {
       g_signal_handler_disconnect(dialog, response_id);
-   if (g_signal_handler_is_connected(dialog, destroy_id))
       g_signal_handler_disconnect(dialog, destroy_id);
-   if (g_signal_handler_is_connected(shade, shade_id))
-      g_signal_handler_disconnect(shade, shade_id);
+   }
+   if (!state.shade_dead) g_signal_handler_disconnect(shade, shade_id);
+   if (!state.original_dead) g_signal_handler_disconnect(original, original_id);
    g_main_loop_unref(state.loop);
 
-   /* Restore reusable dialogs for Copy/Apply response loops. During a
-    * parent-window teardown, just release the held references instead. */
-   GtkWidget *viewport = gtk_widget_get_parent(content);
-   if (GTK_IS_CONTAINER(viewport) && !gtk_widget_in_destruction(viewport))
-      gtk_container_remove(GTK_CONTAINER(viewport), content);
-   if (!gtk_widget_in_destruction(GTK_WIDGET(dialog)) &&
-       !gtk_widget_in_destruction(original) && !gtk_widget_get_parent(content))
+   /* Restore reusable dialogs for Copy/Apply response loops. A destroyed
+    * owner is inert even when referenced, so never query or reparent it. */
+   if (!state.shade_dead) {
+      GtkWidget *viewport = gtk_widget_get_parent(content);
+      if (GTK_IS_CONTAINER(viewport))
+         gtk_container_remove(GTK_CONTAINER(viewport), content);
+   }
+   if (!state.dialog_dead && !state.original_dead &&
+       !gtk_widget_get_parent(content))
       gtk_container_add(GTK_CONTAINER(original), content);
    g_object_unref(content);
-   if (!gtk_widget_in_destruction(shade)) gtk_widget_destroy(shade);
+   if (!state.shade_dead) gtk_widget_destroy(shade);
    g_object_unref(shade);
    g_object_unref(original);
    g_object_unref(dialog);
