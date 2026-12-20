@@ -9743,7 +9743,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             g_hash_table_iter_init(&voice_iter, voice_room_mixers);
             while (g_hash_table_iter_next(&voice_iter, NULL, &voice_value)) {
                rr_voice_room_mix_t *room = voice_value;
-               if (strcmp(node->id, room->id)) continue;
+               if (strcmp(node->id, room->id) && strcmp(node->id, room->tx_id)) continue;
                g_strlcpy(node->stream_room, room->room, sizeof(node->stream_room));
                g_snprintf(node->rig, sizeof(node->rig), "Voice room %s %s",
                           room->room, node->type == RR_AG_SINK ? "TX" : "RX");
