@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Rename graphical Compound Block (IC) to Complex Block (IC), retain
+    stable graph IDs, and display See pg N on paired schematic interfaces.
+  * Discover GStreamer/LV2 PCM and GNU Radio IQ/real plugin ports through
+    the execution host, including individually wired tee request pads.
+  * Draw native pins and exposed Complex Block interface connectors on
+    typed Local/Remote pages with the same left/right geometry and colors.
+  * Bind Remote IC workbench factory lookups to signed server inventory
+    and refuse local fallback; preserve static fwdsp config pipelines.
+
   * Remove pre-release audio routing compatibility: discarded SDR blueprint
     import, implicit LQ-to-HQ source connections, auto-plumb API, and old
     speech-score alias. Keep all audio routing explicitly graph-wired.
