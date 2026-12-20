@@ -41,10 +41,31 @@ static gboolean rr_gtk_mdi_key_pressed(GtkWidget *widget, GdkEventKey *event,
    }
    return FALSE;
 }
+extern GtkWidget *main_notebook;
+static GtkWidget *rr_gtk_mdi_find_in_page(GtkWidget *w) {
+   if (!w) return NULL;
+   if (GTK_IS_OVERLAY(w) &&
+       g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay")) return w;
+   if (!GTK_IS_CONTAINER(w)) return NULL;
+   GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+   GtkWidget *found = NULL;
+   for (GList *it = children; it && !found; it = it->next)
+      found = rr_gtk_mdi_find_in_page(GTK_WIDGET(it->data));
+   g_list_free(children);
+   return found;
+}
 static GtkWidget *rr_gtk_mdi_find_overlay(GtkWidget *anchor) {
    for (GtkWidget *w = anchor; w; w = gtk_widget_get_parent(w))
       if (GTK_IS_OVERLAY(w) && g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay"))
          return w;
+   /* Per-host Remote tabs own their own canvas; legacy callbacks may still
+    * reference audio_canvas. Prefer the currently displayed editor tab. */
+   if (GTK_IS_NOTEBOOK(main_notebook)) {
+      gint index = gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook));
+      if (index >= 0)
+         return rr_gtk_mdi_find_in_page(gtk_notebook_get_nth_page(
+            GTK_NOTEBOOK(main_notebook), index));
+   }
    return NULL;
 }
 /* A synchronous response contract like gtk_dialog_run, but the content is
