@@ -385,6 +385,8 @@ static void audio_remote_error(const char *event, const char *payload,
 /* The second dialog belongs to one acknowledged Add Rig, never to the
  * first rig in the catalog or a subsequently selected server. */
 static char audio_add_card_alias[64], audio_add_card_profile[128];
+/* Defer a rig's selected endpoints only for the same rrserver identity. */
+static char audio_add_card_owner[37];
 static char audio_add_card_uuid[64];
 static guint audio_add_card_page, audio_add_card_timer;
 static gint64 audio_add_card_deadline;
@@ -399,6 +401,7 @@ static void audio_add_card_clear(void) {
       audio_add_card_timer = 0;
    }
    audio_add_card_alias[0] = audio_add_card_profile[0] = audio_add_card_uuid[0] = 0;
+   audio_add_card_owner[0] = 0;
    audio_add_card_page = 0;
    audio_add_card_deadline = 0;
    audio_add_capture_choice = audio_add_sink_choice = -1;
@@ -6071,6 +6074,7 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
    (void)unused;
    if (strcmp(audio_add_card_profile, audio_profile) ||
        strcmp(audio_add_card_profile, selected()) ||
+       (audio_add_card_owner[0] && strcmp(audio_add_card_owner, audio_owner)) ||
        g_get_monotonic_time() >= audio_add_card_deadline) {
       if (!strcmp(audio_add_card_profile, audio_profile)) {
          audio_status_set("Rig created; sound device chooser cancelled because the refreshed graph was unavailable.");
@@ -6680,7 +6684,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       return;
    }
    GtkWidget *dialog = gtk_dialog_new_with_buttons(existing ? "Rig Backend Properties" : "Add server rig backend", NULL, GTK_DIALOG_MODAL, "_Cancel",
-                                                   GTK_RESPONSE_CANCEL, "_Configure Audio Devices…", GTK_RESPONSE_HELP, "_Test Connection", GTK_RESPONSE_APPLY, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+                                                   GTK_RESPONSE_CANCEL, "_Configure Server Audio Devices…", GTK_RESPONSE_HELP, "_Test Connection", GTK_RESPONSE_APPLY, "_Save", GTK_RESPONSE_ACCEPT, NULL);
    if (existing)
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_HELP, FALSE);
    gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY, existing != NULL);
@@ -6725,8 +6729,15 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    }
    GtkWidget *reuse_mic = NULL, *reuse_speaker = NULL;
    if (!existing) {
-      /* Select only endpoints already represented in the server graph.
-       * No hardware discovery, default device, or extra dspN is implied. */
+      /* audio_document is the selected Remote editor's rrserver graph.
+       * The local client device inventory is never read for these choices.
+       * No new sound device or dspN is created by rig provisioning. */
+      gchar *server_caption = g_strdup_printf("Existing audio blocks on SERVER %s",
+         *audio_profile ? audio_profile : "(not connected)");
+      GtkWidget *server_title = gtk_label_new(server_caption);
+      gtk_widget_set_halign(server_title, GTK_ALIGN_START);
+      gtk_box_pack_start(GTK_BOX(area), server_title, FALSE, FALSE, 2);
+      g_free(server_caption);
       GtkWidget *audio_grid = gtk_grid_new();
       gtk_grid_set_row_spacing(GTK_GRID(audio_grid), 5);
       gtk_grid_set_column_spacing(GTK_GRID(audio_grid), 8);
@@ -6741,9 +6752,9 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
          gchar id[24], label[384], name[64];
          g_snprintf(id, sizeof(id), "%u", i);
          if (cap->virtual_slot)
-            g_snprintf(name, sizeof(name), "dsp%u", cap->virtual_slot - 1);
+            g_snprintf(name, sizeof(name), "rrserver.dsp%u", cap->virtual_slot - 1);
          else
-            g_snprintf(name, sizeof(name), "Soundcard %u", i + 1);
+            g_snprintf(name, sizeof(name), "Server soundcard %u", i + 1);
          g_snprintf(label, sizeof(label), "%s / %s (%u ch)",
                     name, cap->name[0] ? cap->name : "virtual capture", cap->channels);
          gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_mic), id, label);
@@ -6753,11 +6764,11 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
          if (!sink->channels || !sink->name[0]) continue;
          gchar id[24], label[384], name[64];
          g_snprintf(id, sizeof(id), "%u", i);
-         g_snprintf(name, sizeof(name), "Speaker %u", i + 1);
+         g_snprintf(name, sizeof(name), "Server speaker %u", i + 1);
          for (guint j = 0; j < audio_document->capture_count; j++) {
             const rr_audio_route_capture_node_t *cap = &audio_document->captures[j];
             if (cap->sink_ref == i + 1 && cap->virtual_slot) {
-               g_snprintf(name, sizeof(name), "dsp%u", cap->virtual_slot - 1);
+               g_snprintf(name, sizeof(name), "rrserver.dsp%u", cap->virtual_slot - 1);
                break;
             }
          }
@@ -6766,16 +6777,17 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       }
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(reuse_mic), "none");
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(reuse_speaker), "none");
-      gtk_grid_attach(GTK_GRID(audio_grid), gtk_label_new("Microphone / RX capture"), 0, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(audio_grid), gtk_label_new("SERVER mic / rig RX capture"), 0, 0, 1, 1);
       gtk_grid_attach(GTK_GRID(audio_grid), reuse_mic, 1, 0, 1, 1);
-      gtk_grid_attach(GTK_GRID(audio_grid), gtk_label_new("Speaker / TX playback"), 0, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(audio_grid), gtk_label_new("SERVER speaker / rig TX playback"), 0, 1, 1, 1);
       gtk_grid_attach(GTK_GRID(audio_grid), reuse_speaker, 1, 1, 1, 1);
       gtk_widget_set_hexpand(reuse_mic, TRUE);
       gtk_widget_set_hexpand(reuse_speaker, TRUE);
       GtkWidget *audio_help = gtk_label_new(
-         "Select existing dsp/soundcard blocks to create explicit RX/TX cables. "
-         "Neither direction is guessed. To add a new device first, use the Remote "
-         "graph's Add > Sound Device, then reopen Add Rig. APPLY activates new cables.");
+         "Only audio blocks already present on this SERVER's Remote graph are offered. "
+         "Local/client dsp and sound devices are never choices. "
+         "For new server devices, use Remote > Add > Sound Device; "
+         "then reopen Add Rig. APPLY activates explicit cables.");
       gtk_label_set_line_wrap(GTK_LABEL(audio_help), TRUE);
       gtk_label_set_max_width_chars(GTK_LABEL(audio_help), 56);
       gtk_box_pack_start(GTK_BOX(area), audio_help, FALSE, FALSE, 4);
@@ -6939,6 +6951,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
                 (si >= 0 && (guint)si < audio_document->sink_count)) {
                g_strlcpy(audio_add_card_alias, rig_alias, sizeof(audio_add_card_alias));
                g_strlcpy(audio_add_card_profile, audio_profile, sizeof(audio_add_card_profile));
+               g_strlcpy(audio_add_card_owner, audio_owner, sizeof(audio_add_card_owner));
                if (ci >= 0 && (guint)ci < audio_document->capture_count) {
                   audio_add_capture_choice = ci;
                   const rr_audio_route_capture_node_t *cap = &audio_document->captures[ci];
@@ -14743,6 +14756,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             const gboolean choose_card = new_rig && graph_ready && page && *uuid &&
                strlen(uuid) < sizeof(audio_add_card_uuid) &&
                audio_add_card_alias[0] && !strcmp(profile, audio_add_card_profile) &&
+               (!audio_add_card_owner[0] || !strcmp(audio_add_card_owner, audio_owner)) &&
                !strcmp(dict_get(row, "alias", ""), audio_add_card_alias);
             if (new_rig && graph_ready && *uuid && !choose_card)
                g_strlcpy(audio_place_rig_uuid, uuid, sizeof(audio_place_rig_uuid));
