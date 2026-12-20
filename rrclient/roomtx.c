@@ -54,6 +54,16 @@ typedef struct { char transport[64], source[64]; } roomtx_bind_t;
 typedef struct { roomtx_t *room; const char *codec; const void *data;
                  size_t bytes; bool setup; } roomtx_encoded_work_t;
 typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
+/* Use the same authenticated transport-profile readiness as Remote Routing.
+ * The connection-state wrapper additionally requires 'active', which can be
+ * false on a usable native WSS session and used to suppress all room TX
+ * grant checks, audio queues and encoded frames. */
+static bool roomtx_profile_connected(const char *profile, rrconn_t **out) {
+   rrconn_t *conn = profile ? rrclient_connection_find(profile) : NULL;
+   if (out) *out = conn;
+   return conn && conn->is_ws && conn->authenticated &&
+          rrclient_connection_state(profile) > 0;
+}
 static roomtx_t *roomtx_rooms;
 G_LOCK_DEFINE_STATIC(roomtx_registry);
 static volatile gint roomtx_running;
@@ -306,8 +316,8 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
    if (!data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD ||
        strcmp(codec, r->codec)) return;
    if (!setup) g_atomic_int_inc(&r->pcm_encoded);
-   rrconn_t *conn = rrclient_connection_find(r->profile);
-   if (!rrclient_connection_is_connected(conn)) return;
+   rrconn_t *conn = NULL;
+   if (!roomtx_profile_connected(r->profile, &conn)) return;
    roomtx_encoded_work_t work = {.room=r, .codec=codec,
        .data=data, .bytes=bytes, .setup=setup};
    rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
@@ -443,8 +453,8 @@ static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
    gboolean any_granted = FALSE;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      rrconn_t *conn = rrclient_connection_find(r->profile);
-      if (rrclient_connection_is_connected(conn))
+      rrconn_t *conn = NULL;
+      if (roomtx_profile_connected(r->profile, &conn))
          rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
       else g_atomic_int_set(&r->granted, 0);
       if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
@@ -475,8 +485,8 @@ static gboolean roomtx_poll(gpointer unused) {
          roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
          if (!p) break;
          g_atomic_int_add(&r->pending, -1);
-         rrconn_t *conn = rrclient_connection_find(r->profile);
-         if (rrclient_connection_is_connected(conn)) {
+         rrconn_t *conn = NULL;
+         if (roomtx_profile_connected(r->profile, &conn)) {
             roomtx_work_t work = {.room=r, .packet=p};
             rrclient_connection_dispatch(conn, roomtx_drain_connection, &work);
          } else g_atomic_int_set(&r->ready, 0);
