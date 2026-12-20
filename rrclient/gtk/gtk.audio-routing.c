@@ -7122,12 +7122,26 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_free(summary);
       }
 
-      /* Show the remote TX boundary for rig rooms, but leave ephemeral
-       * client-rx-N IDs untouched for routing, history and reconnection. */
+      /* Rig rooms use the matching server backend name as the operator-
+       * facing prefix: #ashtwv01-rig1 -> ashtwv01.rig1.rx / .tx.
+       * Keep the opaque media UUID as the graph key so relay changes,
+       * page layouts and saved cables remain attached to the same block. */
       if (g_str_has_prefix(n->id, "room.audio.") && n->stream_room[0]) {
-         g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
-                    "%s · %s", n->stream_room,
-                    g_str_has_suffix(n->id, ".tx") ? "TX AUDIO IN" : "RX AUDIO OUT");
+         const char *room = n->stream_room;
+         const char *base = (*room == '#' || *room == '&') ? room + 1 : room;
+         const char *rig = g_strrstr(base, "-rig");
+         gboolean numbered_rig = rig && rig > base && g_ascii_isdigit(rig[4]);
+         for (const char *p = numbered_rig ? rig + 4 : NULL; p && *p; p++)
+            if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
+         if (numbered_rig) {
+            g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
+                       "%.*s.rig%s.%s", (int)(rig - base), base, rig + 4,
+                       g_str_has_suffix(n->id, ".tx") ? "tx" : "rx");
+         } else {
+            g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
+                       "%s · %s", n->stream_room,
+                       g_str_has_suffix(n->id, ".tx") ? "TX AUDIO IN" : "RX AUDIO OUT");
+         }
       } else if (g_str_has_prefix(n->id, "client-rx-") &&
                  n->stream_room[0] == '#' && n->rig[0]) {
          const char *rig = strstr(n->rig, ".rig");
