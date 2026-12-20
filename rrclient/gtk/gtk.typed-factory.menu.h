@@ -49,18 +49,18 @@ static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
    const char *title=type==RR_AUDIO_PAGE_GSTREAMER?"GStreamer":
       type==RR_AUDIO_PAGE_LV2?"LV2":"GNU Radio";
    GtkWidget *root=rr_gtk_graph_menu_category(menu,title);
-   if(type==RR_AUDIO_PAGE_GNURADIO) {
-      GtkWidget *empty=gtk_menu_item_new_with_label(
-         "GNU Radio block registry not connected");
-      gtk_widget_set_sensitive(empty,FALSE);
-      gtk_menu_shell_append(GTK_MENU_SHELL(root),empty);
-      return 0;
-   }
    if(!rows) return 0;
    g_ptr_array_sort(rows,rr_gtk_typed_factory_order);
    GHashTable *categories=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   guint count=0;
    for(guint i=0;i<rows->len;i++) {
       const rr_gtk_typed_factory_row_t *f=g_ptr_array_index(rows,i);
+      const bool lv2=!strcmp(f->plugin,"lv2");
+      const bool gr=!strcmp(f->plugin,"grc");
+      if((type==RR_AUDIO_PAGE_LV2 && !lv2) ||
+         (type==RR_AUDIO_PAGE_GNURADIO && !gr) ||
+         (type==RR_AUDIO_PAGE_GSTREAMER && (lv2 || gr))) continue;
+      count++;
       /* Gst klass can contain multiple slash-separated facets. Use the
        * first two as Type / Subtype rather than flattening thousands of
        * factories into one menu. */
@@ -80,7 +80,8 @@ static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
       }
       GtkWidget *item=gtk_menu_item_new_with_label(f->factory);
       g_object_set_data_full(G_OBJECT(item),"rr-typed-provider",
-         g_strdup(type==RR_AUDIO_PAGE_LV2?"lv2":"gst"),g_free);
+         g_strdup(type==RR_AUDIO_PAGE_LV2?"lv2":
+            type==RR_AUDIO_PAGE_GNURADIO?"gr":"gst"),g_free);
       g_object_set_data_full(G_OBJECT(item),"rr-typed-factory",
          g_strdup(f->factory),g_free);
       g_object_set_data_full(G_OBJECT(item),"rr-typed-class",
@@ -91,13 +92,12 @@ static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
       g_free(path);
       g_strfreev(parts);
    }
-   if(!rows->len) {
+   if(!count) {
       GtkWidget *none=gtk_menu_item_new_with_label(
-         "No installed factories discovered on this host");
+         "No installed blocks discovered on this host");
       gtk_widget_set_sensitive(none,FALSE);
       gtk_menu_shell_append(GTK_MENU_SHELL(root),none);
    }
-   guint count=rows->len;
    g_hash_table_unref(categories);
    return count;
 }
