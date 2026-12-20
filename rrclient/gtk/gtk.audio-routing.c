@@ -17439,7 +17439,7 @@ static void routing_typed_factory_add(GtkMenuItem *item,gpointer unused) {
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    char error[256]={0};
    char *updated=rr_gtk_typed_page_factory_insert(saved,page,type,
-      factory,provider,MAX(0.,x),MAX(0.,y),error,sizeof(error));
+      factory,provider,MAX(0.,x),MAX(0.,y),TRUE,error,sizeof(error));
    g_free(saved);
    if(!updated) {
       Log(LOG_WARN,"gtk.routing","Cannot add %s element %s: %s",
