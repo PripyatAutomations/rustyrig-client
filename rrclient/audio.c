@@ -7558,10 +7558,18 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
    const size_t sample_count = len / sizeof(int16_t);
    if (!channels || (sample_count % channels)) return;
    const size_t frames = sample_count / channels;
-   if (route->output == 'M' && rx_pcm_audible(samples, sample_count))
-      g_atomic_int_inc(&rx_muted_pcm_blocks);
-   else if (route->output != 'M' && rx_pcm_audible(samples, sample_count))
-      g_atomic_int_inc(&rx_legacy_pcm_blocks);
+   /* Count the actual logical room route, not the intentionally muted
+    * private decoder. Standby relay PCM never enters the room graph. */
+   char logical[64];
+   audio_room_transport_id(route->uuid, false, logical);
+   rr_audio_engine_t *room_engine = audio_stream_engine(logical);
+   rr_audio_stream_status_t room_status = {0};
+   const bool selected = audio_room_transport_selected(route->uuid) == route;
+   const bool audible = selected && room_engine &&
+      rr_audio_engine_stream_status(room_engine, logical, &room_status) &&
+      room_status.route != 'M';
+   if (selected && rx_pcm_audible(samples, sample_count))
+      g_atomic_int_inc(audible ? &rx_legacy_pcm_blocks : &rx_muted_pcm_blocks);
    /* PCM format was published during channel subscription. Feed the
     * original interleaved samples at their actual clock without downmix. */
    route->diag_decoded_callbacks++;
@@ -7569,11 +7577,8 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
    /* The UUID-named room transport is the PCM producer visible to
     * all downstream graphs. Standby relays decode independently but NEVER
     * inject a duplicate audible signal or bypass the chosen attachment. */
-   if (audio_room_transport_selected(route->uuid) == route) {
-      char logical[64];
-      audio_room_transport_id(route->uuid, false, logical);
+   if (selected)
       (void)audio_local_rx_push_pcm(logical, samples, frames);
-   }
 }
 
 struct talkback_check {
@@ -11403,20 +11408,33 @@ static void audio_full_frame_payload(const void *data, size_t len) {
       Log(LOG_WARN, "audio", "Unable to write RX frame to fwdsp %s.rx", codec);
    } else {
       audio_rx_network_frame_count(route->identity);
+      if (audio_room_transport_selected(route->uuid) == route) {
+         char logical[64];
+         audio_room_transport_id(route->uuid, false, logical);
+         audio_rx_network_frame_count(logical);
+      }
       route->diag_encoded_frames++;
-      if (route->output == 'M' && !route->diag_muted_warned) {
+      char logical[64];
+      audio_room_transport_id(route->uuid, false, logical);
+      rr_audio_stream_status_t bound_status = {0};
+      rr_audio_engine_t *bound_engine = audio_stream_engine(logical);
+      const char bound_route = bound_engine &&
+         rr_audio_engine_stream_status(bound_engine, logical, &bound_status)
+         ? bound_status.route : 'M';
+      if (audio_room_transport_selected(route->uuid) == route &&
+          bound_route == 'M' && !route->diag_muted_warned) {
          route->diag_muted_warned = true;
          Log(LOG_WARN, "audio.rx.path",
              "RX audio from profile=%s room=%s reaches decoder but output is MUTED; "
-             "connect %s to local.mix.rx.lq or use Rebind Source on the saved RX block",
-             rrclient_connection_name(route->connection), route->room, route->identity);
+             "connect %s to the matching RX mixer in Local Routing",
+             rrclient_connection_name(route->connection), route->room, logical);
       }
       if (route->diag_encoded_frames == 1 || route->diag_encoded_frames % 500 == 0) {
          Log(LOG_DEBUG, "audio.rx.path",
              "RX profile=%s room=%s id=%s codec=%s route=%c encoded=%" G_GUINT64_FORMAT
              " decoded-callbacks=%" G_GUINT64_FORMAT " decoded-frames=%" G_GUINT64_FORMAT,
              rrclient_connection_name(route->connection), route->room, route->identity,
-             route->codec, route->output, (guint64)route->diag_encoded_frames,
+             route->codec, bound_route, (guint64)route->diag_encoded_frames,
              (guint64)route->diag_decoded_callbacks, (guint64)route->diag_decoded_samples);
       }
    }
