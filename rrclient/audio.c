@@ -9328,6 +9328,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (snapshot && rr_audio_graph_snapshot(graph, snapshot)) {
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
+         /* The HQ TX bus must publish its actual native clock. A generic
+          * 16 kHz fallback makes the editor reject its 48 kHz room TX
+          * transport socket despite a live matching mixer worker. */
+         if (!strcmp(node->id, "local.mix.tx.hq")) {
+            node->rate_hz = tx_hq_rate;
+            node->downstream_rate_hz = tx_hq_rate;
+            node->channels = 2;
+            node->sample_format = RR_PCM_S16LE;
+         }
          node->pcm_output = !strcmp(node->id,"local.dsp0.mic.lq") ||
                             !strcmp(node->id,"local.dsp0.mic.hq") ||
                             (node->type == RR_AG_PROCESSOR &&
