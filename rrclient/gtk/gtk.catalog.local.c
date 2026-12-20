@@ -7,6 +7,8 @@
 #include <rrclient/wsjtx.h>
 #include <rrclient/sercom.h>
 #include <rrclient/vrig.audio.h>
+#include <rrclient/audio.route.model.h>
+#include <rrclient/database.h>
 #include <librustyaxe/core.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -332,8 +334,100 @@ static void resource_local_virtual_update(void) {
    resource_set_string(&cards,STATE,summary);g_free(summary);
 }
 
+/* Device configuration creates graph identities, not audio cables.
+ * Show the selected physical hardware and its DSP children even while the
+ * workers are idle; the runtime graph remains authoritative for health. */
+static void resource_local_audio_update(void) {
+   GtkTreeIter group = wsjtx_tree_child(&browser->local_root,
+                                       "Physical Audio DSP", "group");
+   GPtrArray *choices = rr_audio_route_devices_collect(
+      cfg_get("audio.capture-devices"), cfg_get("audio.playback-devices"),
+      cfg_get("audio.capture-device"), cfg_get("audio.playback-device"));
+   GString *signature = g_string_new("");
+   if (choices) for (guint i = 0; i < choices->len; i++) {
+      const rr_audio_route_device_selection_t *choice = g_ptr_array_index(choices, i);
+      const char *device = choice->name;
+      unsigned slot = 0;
+      if (!choice->primary) {
+         char *identity = g_strdup_printf("%s:%s",
+            choice->capture ? "capture" : "playback", device);
+         char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
+         char *key = g_strdup_printf("audio.device.identity.%s.slot", hash);
+         char *saved = rrclient_database_setting_get(key);
+         char *end = NULL;
+         guint64 number = saved && *saved ? g_ascii_strtoull(saved, &end, 10) : 0;
+         if (end && !*end && number > 0 && number < G_MAXUINT)
+            slot = (unsigned)number;
+         g_free(saved); g_free(key); g_free(hash); g_free(identity);
+      }
+      g_string_append_printf(signature, "%s:%s:%u:%u;",
+         choice->capture ? "in" : "out", device, choice->primary, slot);
+   }
+   static char *previous;
+   if (g_strcmp0(previous, signature->str)) {
+      g_free(previous);
+      previous = g_string_free(signature, FALSE);
+      GtkTreeIter child;
+      while (gtk_tree_model_iter_children(GTK_TREE_MODEL(browser->store), &child, &group))
+         gtk_tree_store_remove(browser->store, &child);
+      if (choices) for (guint i = 0; i < choices->len; i++) {
+         const rr_audio_route_device_selection_t *choice = g_ptr_array_index(choices, i);
+         const char *device = choice->name;
+         unsigned slot = 0;
+         if (!choice->primary) {
+            char *identity = g_strdup_printf("%s:%s",
+               choice->capture ? "capture" : "playback", device);
+            char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
+            char *key = g_strdup_printf("audio.device.identity.%s.slot", hash);
+            char *saved = rrclient_database_setting_get(key);
+            char *end = NULL;
+            guint64 number = saved && *saved ? g_ascii_strtoull(saved, &end, 10) : 0;
+            if (end && !*end && number > 0 && number < G_MAXUINT)
+               slot = (unsigned)number;
+            g_free(saved); g_free(key); g_free(hash); g_free(identity);
+            if (!slot) continue; /* Register at Apply before advertising an ID. */
+         }
+         char id[64];
+         g_snprintf(id, sizeof(id), "local.dsp%u.%s.%s", slot,
+            choice->capture ? "mic" : "speaker",
+            choice->capture ? "lq" : "hq");
+         GtkTreeIter node = wsjtx_tree_child(&group, id, "device");
+         resource_set_string(&node, DETAILS, device);
+         resource_set_string(&node, STATE, "Selected; PCM requires explicit cables");
+         resource_set_string(&node, BINDING, id);
+         if (choice->capture) {
+            char hq[64], src[64];
+            g_snprintf(hq, sizeof(hq), "local.dsp%u.mic.hq", slot);
+            g_snprintf(src, sizeof(src), "local.dsp%u.mic.resample.lq", slot);
+            GtkTreeIter native = wsjtx_tree_child(&node, hq, "source");
+            resource_set_string(&native, STATE, "Native-rate capture");
+            GtkTreeIter converter = wsjtx_tree_child(&node, src, "processor");
+            resource_set_string(&converter, STATE, "HQ → 16 kHz; wiring manual");
+         } else if (choice->primary) {
+            GtkTreeIter mixer = wsjtx_tree_child(&node, "local.mix.rx.hq", "mixer");
+            resource_set_string(&mixer, STATE, "RX mix; sink cable is manual");
+         } else {
+            char *mix = rr_client_speaker_mixer_id(id);
+            if (mix) {
+               GtkTreeIter mixer = wsjtx_tree_child(&node, mix, "mixer");
+               resource_set_string(&mixer, STATE, "Disconnected until wired");
+               g_free(mix);
+            }
+         }
+      }
+   } else {
+      g_string_free(signature, TRUE);
+   }
+   char *status = g_strdup_printf("%u selected hardware endpoint%s; cables manual",
+                                 choices ? choices->len : 0,
+                                 choices && choices->len == 1 ? "" : "s");
+   resource_set_string(&group, STATE, status);
+   g_free(status);
+   if (choices) g_ptr_array_unref(choices);
+}
 void resource_local_update(void) {
    resource_local_virtual_update();
+   resource_local_audio_update();
    struct local_scan scan = {g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL)};
    rr_serial_foreach(resource_local_port, &scan);
    GList *configured = gtk_serial_configured_names();
