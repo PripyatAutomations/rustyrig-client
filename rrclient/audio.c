@@ -3362,7 +3362,7 @@ bool audio_modem_tx_pcm(unsigned slot, const char *target, const int16_t *pcm, s
 /* TX is a graph-connected PCM consumer; only the publisher may dispatch it.
  * PTT and codec checks are additional guards, never alternate connections. */
 static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
-   if (!pcm || !frames || !tx_engine || !mic_route_mask(mic_tx_channels)) return;
+   if (!pcm || !frames || !tx_engine) return;
    /* The UI's saved route is not enough: a disconnected or failed live
     * mixer stream must never receive TX PCM via a stale callback. */
    rr_audio_stream_status_t live = {0};
@@ -4351,7 +4351,7 @@ static bool audio_primary_capture_connected(void) {
            g_atomic_int_get(&mic_call_capture_input) ||
            (roomvoice_capture_active && audio_chat_capture_source_connected(16000)) ||
            audio_mic_rate_graph_connected() ||
-           (strcmp(mic_tx_target, "none") && mic_route_mask(mic_tx_channels)) ||
+           mic_route_mask(mic_tx_channels) ||
            g_atomic_int_get(&tx_hq_mic_connected));
 }
 static bool audio_client_capture_start(void) {
@@ -8066,7 +8066,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          }
       }
    }
-   unsigned mic_channels = no_microphone || !strcmp(mic_tx_target, "none") ? 0u : mic_route_mask(mic_tx_channels);
+   unsigned mic_channels = no_microphone ? 0u : mic_route_mask(mic_tx_channels);
    rr_audio_graph_set_route(graph, "local.dsp0.mic.lq", mic_route_from_mask(mic_channels));
 
    if (mic_channels) {
