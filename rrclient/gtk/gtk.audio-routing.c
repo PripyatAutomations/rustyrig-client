@@ -20321,6 +20321,14 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
       const char *reason = !target ? "No socket within pin snap tolerance" :
           target == src ? "Cannot connect a block to itself" :
           target_is_input == graph_drag_mixer ? "Connection requires one OUT and one IN" :
+          src && !strcmp(src->id, "local.mix.tx.hq") &&
+          !strcmp(target->id, "local.dsp0.mic.resample.lq") ?
+             "This resampler is an input stage for the microphone, not an output of the TX mixer. Wire local.mix.tx.hq to a room.audio.*.transport.hq input instead." :
+          src && !strcmp(src->id, "local.mix.tx.hq") &&
+          g_str_has_prefix(target->id, "room.audio.") &&
+          g_str_has_suffix(target->id, ".transport.hq") &&
+          src->rate_hz != 48000 ?
+             "Room TX HQ transport requires 48 kHz PCM. Choose 48 kHz capture or insert a visible 44.1-to-48 kHz converter." :
           src && !strcmp(src->id, "local.dsp0.mic.hq") &&
           target->rate_hz == 16000 ?
              "HQ microphone runs at 44.1/48 kHz; insert a visible rate converter before a 16 kHz destination" :
