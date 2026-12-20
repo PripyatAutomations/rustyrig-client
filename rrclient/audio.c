@@ -9821,6 +9821,14 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
    } else if (ptt_active || rr_local_modem_tx_in_progress()) {
       g_strlcpy(result.status, "Audio devices not changed: release PTT and stop modem TX first", sizeof(result.status));
    } else {
+      Log(LOG_INFO, "audio.device",
+          "Applying saved client audio choices: playback=%s capture=%s "
+          "playback-list=%s capture-list=%s primary-HQ-cable=%s",
+          cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
+          cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)",
+          cfg_get("audio.playback-devices") ? cfg_get("audio.playback-devices") : "",
+          cfg_get("audio.capture-devices") ? cfg_get("audio.capture-devices") : "",
+          g_atomic_int_get(&hq_primary_connected) ? "wired" : "unwired");
       /* Replacing playback endpoints interrupts a recording of those
        * endpoints; the independent 16 kHz RX mix is unaffected. */
       rr_recording_status recording = {0};
@@ -9953,11 +9961,19 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
          g_ptr_array_unref(choices);
       }
       g_snprintf(result.status, sizeof(result.status),
-                 "Audio devices applied: %u selected (%u primary, %u secondary); "
-                 "capture %s, playback %s",
+                 "Audio selection saved: %u selected (%u primary, %u secondary); "
+                 "speaker=%s (%s), microphone=%s (%s)",
                  selected_total, primary_total, extra_audio_count,
-                 capture_ok ? "ready" : "unavailable",
-                 !speaker_wired ? "unwired" : playback_ok ? "ready" : "unavailable");
+                 cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
+                 !speaker_wired ? "not connected in Routing" :
+                 playback_ok ? "opened" : "FAILED to open",
+                 cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)",
+                 capture_ok ? "ready" : "idle/unavailable");
+      if (speaker_wired && !playback_ok)
+         Log(LOG_WARN, "audio.playback",
+             "Config audio Apply could not open selected speaker '%s' "
+             "with a live HQ cable. Inspect ALSA permissions and device status.",
+             cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
       if (failed) {
          gsize length = strlen(result.status);
          g_snprintf(result.status + length, sizeof(result.status) - length, "; WARNING: %u saved card profile(s) could not be applied", failed);
