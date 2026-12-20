@@ -364,11 +364,6 @@ static char mic_route_from_mask(unsigned mask) {
    return (mask & 3u) == 3u ? 'S' : (mask & 3u) == 1u ? 'L' : (mask & 3u) == 2u ? 'R' : 'M';
 }
 
-static void audio_mic_tx_target_copy(char out[64]) {
-   G_LOCK(mic_tx_target);
-   g_strlcpy(out, mic_tx_target, 64);
-   G_UNLOCK(mic_tx_target);
-}
 
 static GSource *rx_maintenance_source;
 static rr_audio_engine_t *rx_engine;  /* 16 kHz graph-owned radio/AF mixer */
@@ -3896,16 +3891,8 @@ static void audio_extra_capture_pcm(const char *name, const void *samples, size_
    if (!g_atomic_int_get(&ep->route_mask) || !tx_engine || rr_local_modem_tx_in_progress()) {
       return;
    }
-   char target[64];
-   audio_mic_tx_target_copy(target);
-   if (!strcmp(target, "none") || (strcmp(target, "auto") && !rrclient_media_rx_is_active_tx(target))) {
-      return;
-   }
-   char vfo[2] = {vfo_state_get_active(), 0};
-   const char *selected = rrclient_media_current_codec(true);
-   if (!(ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false)) || !tx_codec[0] || !selected || strncmp(selected, tx_codec, 4)) {
-      return;
-   }
+   /* The saved mixer cable controls delivery; room transports own TX
+    * authorization. Capture must not depend on the focused rig. */
    rr_audio_engine_push(tx_engine, ep->id, samples, length / sizeof(int16_t));
 }
 /* One native clock feeds an HQ branch and one explicit 16k SRC.
@@ -5767,20 +5754,10 @@ static void audio_lv2_push_output(const char *id, char route,
    if (audio_lv2_tx_route(route) &&
        audio_local_rx_status(id, &output_status) &&
        output_status.source.sample_rate_hz == 16000) {
-      /* TX effects are explicitly restricted to 16 kHz encoder PCM, and
-       * never authorize PTT or transmit on their own. */
-      if (!rr_local_modem_tx_in_progress() && tx_engine && tx_codec[0]) {
-         char vfo[2] = {vfo_state_get_active(), 0};
-         const char *selected = rrclient_media_current_codec(true);
-         char target[64];
-         audio_mic_tx_target_copy(target);
-         if (selected && !strncmp(selected, tx_codec, 4) &&
-             vfo_state_get_bool(vfo, "cat.state.ptt", false) &&
-             strcmp(target, "none") &&
-             (!strcmp(target, "auto") || rrclient_media_rx_is_active_tx(target))) {
-            rr_audio_engine_push(tx_engine, id, pcm, frames);
-         }
-      }
+      /* The explicit mixer route determines PCM delivery. The room
+       * transport independently enforces PTT and authenticated grants. */
+      if (!rr_local_modem_tx_in_progress() && tx_engine)
+         rr_audio_engine_push(tx_engine, id, pcm, frames);
    }
 }
 static void audio_lv2_result_active(const char *name, const void *samples, size_t bytes, void *user) {
