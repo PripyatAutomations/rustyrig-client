@@ -3532,6 +3532,10 @@ static gboolean audio_key_link(guint from, guint pin, guint to, guint target_pin
    gtk_widget_queue_draw(audio_canvas);
    return TRUE;
 }
+/* Running PCM connections are flat, but cross-page cables are drawn only
+ * through explicit trunk terminals, one physical lane at a time. */
+static gboolean audio_trunk_bridges_port(const rr_audio_route_document_t *doc,
+   const char *source, guint source_pin, const char *sink, guint sink_pin);
 static void server_audio_view_build(server_audio_view_t *v) {
    memset(v, 0, sizeof(*v));
    guint rigs = audio_rigs ? audio_rigs->len : 0;
@@ -4102,16 +4106,18 @@ static void server_audio_view_build(server_audio_view_t *v) {
          if (g_ascii_strcasecmp(rig->id, edge->rig_uuid)) {
             continue;
          }
-         v->edges[v->edge_count++] =
-            (rr_gtk_graph_edge_t){.from = base + sdrs * 3u + edge->capture_index,
-                                  .to = j * SB_COUNT + SB_RX_HQ,
-                                  .kind = RR_GTK_GRAPH_NORMAL,
-                                  .exact_ports = TRUE,
-                                  .from_port = (guint16)((audio_document->captures[edge->capture_index].sink_ref
-                                                             ? audio_document->sinks[audio_document->captures[edge->capture_index].sink_ref - 1].channels
-                                                             : 0) +
-                                                         edge->source_channel),
-                                  .to_port = (guint16)(edge->target_channel ? 2 : 0)};
+         const guint source = base + sdrs * 3u + edge->capture_index;
+         const guint destination = j * SB_COUNT + SB_RX_HQ;
+         const guint source_pin = audio_card_speaker_channels(edge->capture_index) +
+            edge->source_channel;
+         const guint destination_pin = edge->target_channel ? 2u : 0u;
+         if (!audio_trunk_bridges_port(audio_document, v->ids[source], source_pin,
+                                       v->ids[destination], destination_pin))
+            v->edges[v->edge_count++] =
+               (rr_gtk_graph_edge_t){.from = source, .to = destination,
+                                     .kind = RR_GTK_GRAPH_NORMAL, .exact_ports = TRUE,
+                                     .from_port = (guint16)source_pin,
+                                     .to_port = (guint16)destination_pin};
          break;
       }
    }
@@ -4124,12 +4130,16 @@ static void server_audio_view_build(server_audio_view_t *v) {
             if (card_index == G_MAXUINT) {
                break;
             }
-            v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){.from = rig_index * SB_COUNT + SB_TX_HQ,
-                                                              .to = base + sdrs * 3u + card_index,
-                                                              .kind = RR_GTK_GRAPH_NORMAL,
-                                                              .exact_ports = TRUE,
-                                                              .from_port = (guint16)(edge->source_channel + 1),
-                                                              .to_port = (guint16)edge->sink_channel};
+            const guint source = rig_index * SB_COUNT + SB_TX_HQ;
+            const guint destination = base + sdrs * 3u + card_index;
+            const guint source_pin = edge->source_channel + 1u;
+            if (!audio_trunk_bridges_port(audio_document, v->ids[source], source_pin,
+                                          v->ids[destination], edge->sink_channel))
+               v->edges[v->edge_count++] =
+                  (rr_gtk_graph_edge_t){.from = source, .to = destination,
+                                        .kind = RR_GTK_GRAPH_NORMAL, .exact_ports = TRUE,
+                                        .from_port = (guint16)source_pin,
+                                        .to_port = (guint16)edge->sink_channel};
             break;
          }
       }
@@ -5510,6 +5520,10 @@ static void audio_new_card_place(guint index) {
 }
 static gboolean audio_physical_capture_link(guint capture_index, guint source_channel, guint rig_index, guint target_channel, gboolean enabled);
 static gboolean audio_physical_sink_link(guint rig_index, guint source_channel, guint sink_index, guint sink_channel, gboolean enabled);
+/* Implemented beside audio_trunk_attach, which validates each real typed
+ * endpoint and stages the physical PCM cable only after both ends match. */
+static gboolean audio_server_rig_trunks_stage(guint rig_index, gint mic, gint speaker,
+                                              guint rig_page);
 static gint audio_card_rig_index(const char *uuid) {
    for (guint i = 0; uuid && audio_rigs && i < audio_rigs->len; i++) {
       const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
@@ -6131,51 +6145,61 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
       audio_status_set("Rig created without audio cables: selected endpoints changed. Reselect them on the graph.");
       return G_SOURCE_REMOVE;
    }
-   /* The normal remote patchbay only renders page-local cables. Never
-    * provision a cross-page capture/speaker edge that becomes invisible
-    * in the editor; an operator can use explicit trunks instead. */
-   gboolean same_page = TRUE;
-   for (guint direction = 0; direction < 2 && same_page; direction++) {
-      const gint cap_index = direction == 0 ? ci : -1;
-      const gint sink_index = direction == 1 ? si : -1;
-      gint card_index = cap_index;
-      if (sink_index >= 0) {
-         for (guint i = 0; i < audio_document->capture_count; i++) {
-            if (audio_document->captures[i].sink_ref == (unsigned)sink_index + 1u) {
-               card_index = (gint)i;
-               break;
-            }
-         }
-      }
-      if (cap_index < 0 && sink_index < 0) continue;
-      same_page = card_index >= 0 &&
-         audio_server_card_page(audio_document, (guint)card_index) == rig_page;
-   }
-   if (!same_page) {
-      audio_status_set("Rig created without audio cables: the selected DSP/soundcard is on another page. Use explicit trunks or move the blocks together.");
+   /* A soundcard on another server Routing page remains selectable. Its
+    * cables pass through a real paired A/B trunk, never an invisible
+    * page-crossing line. All selected cards must still exist in this graph. */
+   const guint mic_page = ci >= 0 ?
+      audio_server_card_page(audio_document, (guint)ci) : rig_page;
+   const guint speaker_card = si >= 0 ?
+      audio_card_index_for_sink((guint)si) : G_MAXUINT;
+   const guint speaker_page = si >= 0 && speaker_card < audio_document->capture_count ?
+      audio_server_card_page(audio_document, speaker_card) : rig_page;
+   if (!rr_audio_route_page_valid(audio_document, rig_page) ||
+       (ci >= 0 && !rr_audio_route_page_valid(audio_document, mic_page)) ||
+       (si >= 0 && (speaker_card >= audio_document->capture_count ||
+                    !rr_audio_route_page_valid(audio_document, speaker_page)))) {
+      audio_status_set("Rig created without audio cables: selected server device page is invalid.");
       return G_SOURCE_REMOVE;
    }
    rr_audio_route_document_t *backup = g_memdup2(audio_document, sizeof(*audio_document));
    const gboolean was_dirty = audio_dirty;
    gboolean ok = TRUE;
-   if (ci >= 0) {
+   if (ci >= 0 && mic_page == rig_page) {
       const rr_audio_route_capture_node_t *cap = &audio_document->captures[ci];
       ok = audio_physical_capture_link((guint)ci, 0, (guint)ri, 0, TRUE);
       if (ok && cap->channels > 1)
          ok = audio_physical_capture_link((guint)ci, 1, (guint)ri, 1, TRUE);
    }
-   if (ok && si >= 0) {
+   if (ok && si >= 0 && speaker_page == rig_page) {
       const rr_audio_route_sink_node_t *sink = &audio_document->sinks[si];
       ok = audio_physical_sink_link((guint)ri, 0, (guint)si, 0, TRUE);
       if (ok && sink->channels > 1)
          ok = audio_physical_sink_link((guint)ri, 1, (guint)si, 1, TRUE);
    }
+   if (ok && ((ci >= 0 && mic_page != rig_page) ||
+              (si >= 0 && speaker_page != rig_page)))
+      ok = audio_server_rig_trunks_stage((guint)ri,
+         mic_page != rig_page ? ci : -1,
+         speaker_page != rig_page ? si : -1, rig_page);
+   if (ok) {
+      char reason[256] = {0};
+      gchar *serialized = rr_audio_route_document_format(audio_document);
+      rr_audio_route_document_t *verified = serialized ?
+         g_new0(rr_audio_route_document_t, 1) : NULL;
+      ok = serialized && verified &&
+         rr_audio_route_document_parse(serialized, verified, reason, sizeof(reason));
+      g_free(verified);
+      g_free(serialized);
+      if (!ok && *reason)
+         Log(LOG_WARN, "gtk.server-routing", "Rig audio staging rejected: %s", reason);
+   }
    if (!ok) {
       *audio_document = *backup;
       audio_dirty = was_dirty;
-      audio_status_set("Rig created, but audio cable validation failed; no audio edits were staged.");
+      audio_status_set("Rig created, but audio/trunk validation failed; no audio edits were staged.");
+      audio_size_canvas();
    } else {
-      audio_status_set("Rig created. Selected existing RX/TX device cables staged; APPLY to activate.");
+      audio_status_set("Rig created. Explicit audio cables and any necessary A/B trunks staged; APPLY to activate.");
       audio_size_canvas();
       gtk_widget_queue_draw(audio_canvas);
    }
@@ -6212,6 +6236,20 @@ static void audio_remove_physical_capture(GtkMenuItem *item, gpointer unused) {
    audio_document->capture_count--;
    audio_dirty = TRUE;
    audio_size_canvas();
+}
+static gboolean audio_trunk_bridges_port(const rr_audio_route_document_t *doc,
+   const char *source, guint source_pin, const char *sink, guint sink_pin) {
+   if (!doc || !source || !sink) return FALSE;
+   for (guint i = 0; i < doc->trunk_count; i++) {
+      const rr_audio_route_trunk_t *t = &doc->trunks[i];
+      for (guint k = 0; k < t->circuits; k++) {
+         const rr_audio_route_trunk_circuit_t *ch = &t->channel[k];
+         if (!strcmp(ch->source, source) && !strcmp(ch->destination, sink) &&
+             ch->source_pin == source_pin && ch->destination_pin == sink_pin)
+            return TRUE;
+      }
+   }
+   return FALSE;
 }
 static gboolean audio_trunk_bridges(const rr_audio_route_document_t *doc, const char *source, const char *sink) {
    if (!doc || !source || !sink) {
@@ -6752,27 +6790,23 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_speaker), "none", "Unconnected");
       for (guint i = 0; audio_document && i < audio_document->capture_count; i++) {
          const rr_audio_route_capture_node_t *cap = &audio_document->captures[i];
-         if (!cap->channels ||
-             audio_server_card_page(audio_document, i) != audio_active_page) continue;
+         if (!cap->channels) continue;
          gchar id[24], label[384], name[64];
          g_snprintf(id, sizeof(id), "%u", i);
          if (cap->virtual_slot)
             g_snprintf(name, sizeof(name), "rrserver.dsp%u", cap->virtual_slot - 1);
          else
             g_snprintf(name, sizeof(name), "Server soundcard %u", i + 1);
-         g_snprintf(label, sizeof(label), "%s / %s (%u ch)",
-                    name, cap->name[0] ? cap->name : "virtual capture", cap->channels);
+         g_snprintf(label, sizeof(label), "%s / %s (%u ch, Page %u)",
+                    name, cap->name[0] ? cap->name : "virtual capture",
+                    cap->channels, audio_server_card_page(audio_document, i));
          gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_mic), id, label);
       }
       for (guint i = 0; audio_document && i < audio_document->sink_count; i++) {
          const rr_audio_route_sink_node_t *sink = &audio_document->sinks[i];
          if (!sink->channels || !sink->name[0]) continue;
-         gboolean card_on_page = FALSE;
-         for (guint j = 0; j < audio_document->capture_count; j++)
-            if (audio_document->captures[j].sink_ref == i + 1u &&
-                audio_server_card_page(audio_document, j) == audio_active_page)
-               card_on_page = TRUE;
-         if (!card_on_page) continue;
+         const guint speaker_card = audio_card_index_for_sink(i);
+         if (speaker_card >= audio_document->capture_count) continue;
          gchar id[24], label[384], name[64];
          g_snprintf(id, sizeof(id), "%u", i);
          g_snprintf(name, sizeof(name), "Server speaker %u", i + 1);
@@ -6783,7 +6817,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
                break;
             }
          }
-         g_snprintf(label, sizeof(label), "%s / %s (%u ch)", name, sink->name, sink->channels);
+         g_snprintf(label, sizeof(label), "%s / %s (%u ch, Page %u)", name, sink->name,
+                    sink->channels, audio_server_card_page(audio_document, speaker_card));
          gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(reuse_speaker), id, label);
       }
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(reuse_mic), "none");
@@ -6795,10 +6830,10 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       gtk_widget_set_hexpand(reuse_mic, TRUE);
       gtk_widget_set_hexpand(reuse_speaker, TRUE);
       GtkWidget *audio_help = gtk_label_new(
-         "Only audio blocks on this SERVER's current Routing page are offered. "
-         "Local/client dsp and sound devices are never choices. "
-         "For new server devices, use Remote > Add > Sound Device; "
-         "then reopen Add Rig. APPLY activates explicit cables.");
+         "Only existing audio blocks from this SERVER are offered, including other Routing pages. "
+         "Cross-page sound links use explicit A/B trunks; local/client devices are never choices. "
+         "For new server devices, use Remote > Add > Sound Device, then reopen Add Rig. "
+         "APPLY activates the staged graph.");
       gtk_label_set_line_wrap(GTK_LABEL(audio_help), TRUE);
       gtk_label_set_max_width_chars(GTK_LABEL(audio_help), 56);
       gtk_box_pack_start(GTK_BOX(area), audio_help, FALSE, FALSE, 4);
@@ -7042,7 +7077,9 @@ static void audio_add_virtual_sound_menu(GtkMenuItem *item, gpointer user) {
       g_free(before);
       return;
    }
-   char *page_id = g_strdup_printf("soundcard:%s", audio_document->captures[index].name);
+   /* The visual block ID is virtual:rrserver-dspN, NOT the Pulse URI of
+    * its capture half. Use the same identity for page moves and trunks. */
+   char *page_id = g_strdup_printf("virtual:rrserver-dsp%u", slot);
    const gboolean on_page = rr_audio_route_page_move(audio_document, page_id, audio_active_page);
    g_free(page_id);
    if (!on_page) {
@@ -8999,6 +9036,84 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    }
    audio_dirty = TRUE;
    audio_size_canvas();
+   return TRUE;
+}
+/* Rig setup may join a soundcard on any server Routing page. Create one
+ * visible A/B trunk per distinct device page and attach each real socket
+ * through the normal typed wire validator; it creates the underlying
+ * capture/sink edge only when both endpoints are bound.
+ *
+ * No new soundcard, implicit SRC, worker, or TX/PTT permission is created.
+ * The caller has a complete document snapshot for transactional rollback. */
+static gboolean audio_server_rig_trunks_stage(guint rig_index, gint mic, gint speaker,
+                                              guint rig_page) {
+   if (!audio_document || !audio_editable || !audio_rigs ||
+       rig_index >= audio_rigs->len) return FALSE;
+   guint pair_pages[2] = {0}, pair_indices[2] = {0}, pair_count = 0;
+   for (guint direction = 0; direction < 2; direction++) {
+      const gboolean capture = direction == 0;
+      if ((capture ? mic : speaker) < 0) continue;
+      const guint card_index = capture ? (guint)mic :
+         audio_card_index_for_sink((guint)speaker);
+      if (card_index >= audio_document->capture_count) return FALSE;
+      const guint card_page = audio_server_card_page(audio_document, card_index);
+      if (card_page == rig_page) continue;
+      guint pair = G_MAXUINT;
+      for (guint k = 0; k < pair_count; k++)
+         if (pair_pages[k] == card_page) {pair = pair_indices[k]; break;}
+      if (pair == G_MAXUINT) {
+         const rr_audio_route_capture_node_t *card =
+            &audio_document->captures[card_index];
+         if (!rr_audio_route_trunk_add(audio_document, card_page,
+               CLAMP(card->x + RR_GTK_GRAPH_NODE_W + 70., 0., 99000.),
+               CLAMP(card->y + 15., 0., 99000.), &pair) ||
+             !rr_audio_route_trunk_move(audio_document, pair, 1, rig_page))
+            return FALSE;
+         const rr_server_audio_rig_view_t *rig =
+            g_ptr_array_index(audio_rigs, rig_index);
+         gchar *label = g_strdup_printf("%s AUDIO", rig->alias);
+         const gboolean labelled =
+            rr_audio_route_trunk_set_label(audio_document, pair, label);
+         g_free(label);
+         if (!labelled) return FALSE;
+         double x = 0., y = 0.;
+         audio_block_position(rig_index, capture ? SB_RX_HQ : SB_TX_HQ, &x, &y);
+         rr_audio_route_trunk_t *t = &audio_document->trunks[pair];
+         t->x[1] = CLAMP(x + (capture ? -280. : 280.), 0., 99000.);
+         t->y[1] = CLAMP(y + 15., 0., 99000.);
+         pair_pages[pair_count] = card_page;
+         pair_indices[pair_count++] = pair;
+      }
+      server_audio_view_t view = {0};
+      server_audio_view_build(&view);
+      const guint card_node = audio_capture_base() + card_index;
+      const guint rig_node = rig_index * SB_COUNT +
+         (capture ? SB_RX_HQ : SB_TX_HQ);
+      const guint device_end = audio_trunk_base() + pair * 2u;
+      const guint rig_end = device_end + 1u;
+      const guint device_inputs = audio_card_speaker_channels(card_index);
+      const guint lanes = capture ?
+         MIN(2u, audio_document->captures[card_index].channels) :
+         MIN(2u, audio_document->sinks[speaker].channels);
+      gboolean ok = lanes && card_node < view.count && rig_node < view.count &&
+         rig_end < view.count;
+      for (guint lane = 0; ok && lane < lanes; lane++) {
+         const guint circuit = audio_document->trunks[pair].circuits;
+         if (circuit >= RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS) {ok = FALSE; break;}
+         if (capture)
+            ok = audio_trunk_attach(&view, device_end, circuit,
+                    card_node, device_inputs + lane) &&
+                 audio_trunk_attach(&view, rig_end, circuit,
+                    rig_node, lane ? 2u : 0u);
+         else
+            ok = audio_trunk_attach(&view, rig_end, circuit,
+                    rig_node, lane + 1u) &&
+                 audio_trunk_attach(&view, device_end, circuit,
+                    card_node, lane);
+      }
+      server_audio_view_clear(&view);
+      if (!ok) return FALSE;
+   }
    return TRUE;
 }
 static gboolean audio_trunk_disable_route(const server_audio_view_t *view, const rr_audio_route_trunk_circuit_t *ch) {
