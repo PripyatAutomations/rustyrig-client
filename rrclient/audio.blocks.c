@@ -1761,8 +1761,7 @@ bool rr_audio_utility_score(const char *id, double *out) {
    if (!id || !out) {
       return false;
    }
-   bool legacy = sscanf(id, "control.speech.%u%c", &slot, &extra) == 1;
-   if (!legacy && sscanf(id, "proc.utility.%u%c", &slot, &extra) != 1) {
+   if (sscanf(id, "proc.utility.%u%c", &slot, &extra) != 1) {
       return false;
    }
    if (!slot || slot > RR_AUDIO_UTILITY_MAX) {
@@ -1772,11 +1771,11 @@ bool rr_audio_utility_score(const char *id, double *out) {
    if (!u->info.active) {
       return false;
    }
-   if (u->info.kind == 'F' && !legacy) {
+   if (u->info.kind == 'F') {
       *out = u->info.notch_active ? 1.0 : 0.0;
       return true;
    }
-   if (u->info.kind == 'Y' && !legacy) {
+   if (u->info.kind == 'Y') {
       if (!u->info.tone_valid || !u->tone_updated_us ||
           g_get_monotonic_time() - u->tone_updated_us > 100000) {
          return false;
@@ -1790,9 +1789,8 @@ bool rr_audio_utility_score(const char *id, double *out) {
    if (!u->speech_updated_us || g_get_monotonic_time() - u->speech_updated_us > 200000) {
       return false;
    }
-   /* The block's output is the thresholded speech decision.
-    * Preserve the historical control.speech.N raw score for scripts. */
-   *out = legacy ? u->info.score : (u->info.speech_detected ? 1.0 : 0.0);
+   /* Expose only the current graph block's thresholded speech decision. */
+   *out = u->info.speech_detected ? 1.0 : 0.0;
    return true;
 }
 static float util_control(utility_t *u) {
