@@ -47,6 +47,7 @@
 #include <rrclient/audio.h>
 #include <rrclient/audio.ids.h>
 #include <rrclient/roomvoice.h>
+#include <rrclient/roomtx.h>
 #include <rrclient/voice.h>
 #include <librustyscript/signal.gate.h>
 #include <rrscript/audio.h>
@@ -1154,13 +1155,18 @@ static void audio_tx_transport_bind_restore(void) {
 /* Called on the dedicated mixer thread. Never write to fwdsp/transport here; a bounded queue hands the mixed PCM to the core context. */
 static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
-
+   if (stereo && frames && mask) {
+      const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
+      rr_roomtx_feed("local.mix.tx.lq", stereo, frames, &format);
+   }
    const gint generation = g_atomic_int_get(&tx_transport_generation);
    if (!tx_pcm_queue || !g_atomic_int_get(&tx_ptt_gate_open) ||
        g_atomic_int_get(&tx_transport_mode) != 1 ||
        frames != TX_MIX_FRAME_COUNT ||
        g_atomic_int_get(&tx_pcm_queued) >= TX_MIX_QUEUE_LIMIT)
       return;
+   /* Each room owns its encoder input. Publish the exact 16 kHz bus
+    * frame even when the old exclusive transport selector is disabled. */
    tx_mix_packet_t *packet = g_new(tx_mix_packet_t, 1);
    packet->transport_generation = generation;
    packet->frames = (unsigned)frames;
@@ -1205,6 +1211,10 @@ static size_t tx_hq_pending_count;
 static gint tx_hq_pending_generation;
 static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
+   if (stereo && frames && mask) {
+      const rr_pcm_stream_format_t format = {tx_hq_rate, 2, RR_PCM_S16LE};
+      rr_roomtx_feed("local.mix.tx.hq", stereo, frames, &format);
+   }
    if (!tx_pcm_queue || !tx_hq_resampler ||
        !g_atomic_int_get(&tx_ptt_gate_open) ||
        g_atomic_int_get(&tx_transport_mode) != 2 ||
@@ -2689,6 +2699,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    /* Only visible producer -> room.audio.*.tx cables feed voice encoders.
     * The old global chat.capture selector is not a second microphone tap. */
    audio_voice_tx_capture_publish(id, pcm, frames, format);
+   rr_roomtx_feed(id, pcm, frames, format);
    /* A private call can consume any explicitly wired 16k/mono producer,
     * not just the primary microphone. Stereo/HQ paths require a visible
     * converter before this sink. */
@@ -3578,6 +3589,9 @@ static void vrig_tx_encoded_connection(void *data) {
 }
 static void audio_vrig_encoded(const char *identity, const char codec[5], const void *data, size_t len, bool setup, void *unused) {
    (void)unused;
+   bool room_handled = false;
+   rr_roomtx_encoded(identity, codec, data, len, setup, &room_handled);
+   if (room_handled) return;
    if (!identity || !data || !len || len > RR_BINFRAME_MAX_PAYLOAD) {
       return;
    }
@@ -11057,8 +11071,11 @@ bool audio_init(void) {
     * correctly mixed and encoded TX audio then disappears silently. */
    fwdsp_set_reactor_context(rrclient_core_context());
    /* Register before starting the first encoder so early codec headers are not discarded by the shared fwdsp manager. */
+   /* The legacy callback is retained for older non-room code paths, but
+    * room TX uses the named, room-specific fwdsp callback below. */
    fwdsp_set_encoded_output_callback(audio_tx_encoded, NULL);
    fwdsp_set_named_encoded_output_callback(audio_vrig_encoded, NULL);
+   rr_roomtx_init();
 
    if (fwdsp_init()) {
       Log(LOG_CRIT, "audio", "Unable to initialize fwdsp manager for client audio");
@@ -11666,6 +11683,7 @@ void ws_audio_shutdown(void) {
    }
 
    audio_voice_mixers_shutdown();
+   rr_roomtx_shutdown();
    /* Stop the producer bus before the HQ consumer to prevent a callback attempting to enqueue into an already freed output engine. */
    g_atomic_int_set(&chat_mix_output_connected, 0);
    if (chat_engine) {
