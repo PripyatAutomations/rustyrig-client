@@ -2077,6 +2077,10 @@ static gboolean poll_local(gpointer unused) {
          if (bridge_audio_register(b, frame.rate, frame.channels)) {
             bridge_pcm_deliver(b, frame.samples, frame.count, frame.channels);
          }
+         const gint64 spent = g_get_monotonic_time() - media_at;
+         if (spent > 0)
+            b->pcm_wire_max_dispatch_us = MAX(b->pcm_wire_max_dispatch_us,
+                                               (uint64_t)spent);
          continue;
       }
       if (!bridge_audio_register(b, 16000, 1)) {
@@ -2119,6 +2123,12 @@ static gboolean poll_local(gpointer unused) {
             b->resampler_retry_at = g_get_monotonic_time() + 5000000;
          }
       }
+      /* Catch a blocked resampler write or costly core dispatch. This is
+       * measurement only; never skip PCM to make a late tick look healthy. */
+      const gint64 spent = g_get_monotonic_time() - media_at;
+      if (spent > 0)
+         b->pcm_wire_max_dispatch_us = MAX(b->pcm_wire_max_dispatch_us,
+                                            (uint64_t)spent);
    }
    const gint64 probe_now = g_get_monotonic_time();
    if (!b->pcm_wire_report_us) b->pcm_wire_report_us = probe_now;
