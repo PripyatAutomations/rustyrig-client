@@ -19870,6 +19870,33 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
 
          if (graph_pointer(event->x, event->y, &gx, &gy)) {
             const char *candidate = NULL;
+            /* Connect the existing local command PTT output to a real
+             * room-owned Boolean PTT input. The executor still requires
+             * the server's independent PTT grant before accepting PCM. */
+            if (!onair_drag_reverse && graph_snapshot) {
+               for (guint i = 0; i < graph_snapshot->node_count; i++) {
+                  const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+                  if (!g_str_has_prefix(n->id, "room.audio.") ||
+                      !g_str_has_suffix(n->id, ".tx") ||
+                      !routing_block_on_page(n->id)) continue;
+                  guint count = 0;
+                  const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
+                  for (guint k = 0; ports && k < count; k++) {
+                     const rr_gtk_graph_port_t *pin = &ports[k];
+                     if (pin->output || pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN ||
+                         !pin->name || strcmp(pin->name, "PTT IN")) continue;
+                     if (hypot(gx - routing_node_x(n) - pin->x,
+                               gy - routing_node_y(n) - pin->y) >
+                         routing_pin_radius() * 2.) continue;
+                     rr_roomtx_request_bind(n->id, onair_drag_source);
+                     onair_drag = 0;
+                     onair_drag_reverse = FALSE;
+                     onair_drag_source[0] = 0;
+                     graph_canvas_update_size();
+                     return TRUE;
+                  }
+               }
+            }
 
             if (!onair_drag_reverse && hypot(gx - onair_x, gy - onair_y - ONAIR_H / 2.) <= routing_pin_radius() * 2.) {
                candidate = onair_drag_source;
