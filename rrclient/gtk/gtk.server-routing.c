@@ -10956,6 +10956,10 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    srvgpio_refresh();
    /* The graph is always readable. Request a lease only after the
     * authoritative reply confirms that this account may write. */
+   Log(LOG_INFO,"gtk.srvrouting",
+       "Graph fetch request transport=%s owner=%s selected=%s mapped=%d",
+       profile,*audio_owner?audio_owner:"(direct)",selected(),
+       audio_canvas && gtk_widget_get_mapped(audio_canvas));
    if (routing_admin_command_event(audio_status, profile, "audio-routing-get", "", NULL, NULL)) {
       g_strlcpy(audio_fetch_profile, audio_profile, sizeof(audio_fetch_profile));
       g_strlcpy(audio_fetch_owner, audio_owner, sizeof(audio_fetch_owner));
@@ -12023,10 +12027,11 @@ gboolean gtk_server_routing_open_target(const char *profile, const char *owner, 
       }
       child = parent;
    }
-   if (audio_canvas && gtk_widget_get_mapped(audio_canvas) &&
-       (!audio_loaded || g_strcmp0(audio_profile, selected()))) {
+   /* The new tab can be selected before GTK maps its canvas. A graph GET
+    * is an authenticated admin command and does not require a mapped
+    * drawing widget. Do not depend on the map callback racing a tab switch. */
+   if (!audio_loaded && !audio_fetch_timer && selected()[0])
       audio_fetch(NULL, NULL);
-   }
    return TRUE;
 }
 /* Cross-navigation from Explorer. Keep the source host and instance ID
@@ -13320,16 +13325,18 @@ static void server_changed(GtkComboBox *combo, gpointer user) {
    /* Build/select the destination host's widget BEFORE sending its GET.
     * Otherwise the response or loading state targets the old tab. */
    remote_host_tabs_sync();
-   if (audio_canvas && gtk_widget_get_mapped(audio_canvas) &&
-       gtk_combo_box_get_active(combo) >= 0)
+   /* Fetch belongs to the selected authenticated destination, not to
+    * GTK visibility. On initial tab construction, map may have fired while
+    * audio_profile was still empty; it cannot be relied upon to send GET. */
+   if (selected()[0] && !audio_fetch_timer)
       audio_fetch(NULL,NULL);
 }
 static void audio_page_mapped(GtkWidget *widget, gpointer user) {
    remote_host_tab_t *host=user;
    /* The newly created page can map before server_changed finishes binding
     * its target. It must never fetch the outgoing host into the new canvas. */
-   if (host && (strcmp(host->profile,audio_profile) ||
-                strcmp(host->owner,audio_owner))) return;
+   if (host && (strcmp(host->profile,selected()) ||
+                strcmp(host->owner,routing_mesh_owner()))) return;
    if (GTK_IS_NOTEBOOK(remote_host_notebook) &&
        gtk_notebook_page_num(remote_host_notebook,widget)>=0 &&
        gtk_notebook_get_nth_page(remote_host_notebook,
@@ -13340,7 +13347,7 @@ static void audio_page_mapped(GtkWidget *widget, gpointer user) {
    }
    if (selected()[0])
       audio_view_subscription(selected());
-   if (!audio_loaded && !audio_dirty && selected()[0])
+   if (!audio_loaded && !audio_dirty && !audio_fetch_timer && selected()[0])
       audio_fetch(NULL, NULL);
 }
 static void audio_page_unmapped(GtkWidget *widget, gpointer user) {
