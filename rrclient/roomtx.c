@@ -133,8 +133,11 @@ static gboolean roomtx_valid_ptt_source(const char *source) {
    if (!strcmp(source, RRCLIENT_ROUTING_PTT_LOCAL)) return TRUE;
    unsigned slot = 0;
    char tail = 0;
-   return (sscanf(source, "modem%u.ptt%c", &slot, &tail) == 1 &&
-           slot >= 1 && slot <= RR_LOCAL_MODEM_MAX);
+   if (sscanf(source, "modem%u.ptt%c", &slot, &tail) != 1 ||
+       slot < 1 || slot > RR_LOCAL_MODEM_MAX) return FALSE;
+   char canonical[64];
+   g_snprintf(canonical, sizeof(canonical), "modem%u.ptt", slot);
+   return !strcmp(source, canonical);
 }
 static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused) {
    (void)unused;
@@ -163,7 +166,9 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          const bool saved = rrclient_database_setting_set(key, req->source);
          g_free(key);
          if (!saved) return;
+         G_LOCK(roomtx_registry);
          g_strlcpy(r->ptt_source, req->source, sizeof(r->ptt_source));
+         G_UNLOCK(roomtx_registry);
          g_atomic_int_set(&r->ptt_asserted, 0); /* always await a fresh edge */
          g_atomic_int_inc(&r->generation);
          event_emit("client.audio.route.changed", NULL, NULL);
@@ -543,6 +548,12 @@ static void roomtx_refresh_grant(void *data) {
     * A command may precede the server's acknowledged PTT state. The
     * disconnect path and explicit key-up still clear this fail-closed gate. */
    g_atomic_int_set(&r->granted, granted);
+   if (was_granted && !granted) {
+      /* A finished/denied PTT session cannot automatically reopen an old
+       * asserted intent if permissions change or the talker reconnects. */
+      g_atomic_int_set(&r->ptt_asserted, 0);
+      g_atomic_int_inc(&r->generation);
+   }
 }
 static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
