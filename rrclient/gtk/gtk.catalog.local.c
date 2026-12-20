@@ -337,6 +337,24 @@ static void resource_local_virtual_update(void) {
 /* Device configuration creates graph identities, not audio cables.
  * Show the selected physical hardware and its DSP children even while the
  * workers are idle; the runtime graph remains authoritative for health. */
+static unsigned resource_local_audio_slot(const char *device, bool capture) {
+   char *identity = g_strdup_printf("%s:%s", capture ? "capture" : "playback", device);
+   char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
+   char *key = g_strdup_printf("audio.device.identity.%s.slot", hash);
+   char *saved = rrclient_database_setting_get(key);
+   char *end = NULL;
+   guint64 number = saved && *saved ? g_ascii_strtoull(saved, &end, 10) : 0;
+   unsigned slot = end && !*end && number > 0 && number < G_MAXUINT ?
+                   (unsigned)number : 0;
+   if (slot) {
+      char *owner_key = g_strdup_printf("audio.device.slot.%u.owner", slot);
+      char *owner = rrclient_database_setting_get(owner_key);
+      if (g_strcmp0(owner, identity)) slot = 0;
+      g_free(owner); g_free(owner_key);
+   }
+   g_free(saved); g_free(key); g_free(hash); g_free(identity);
+   return slot;
+}
 static void resource_local_audio_update(void) {
    GtkTreeIter group = wsjtx_tree_child(&browser->local_root,
                                        "Physical Audio DSP", "group");
@@ -349,22 +367,17 @@ static void resource_local_audio_update(void) {
       const char *device = choice->name;
       unsigned slot = 0;
       if (!choice->primary) {
-         char *identity = g_strdup_printf("%s:%s",
-            choice->capture ? "capture" : "playback", device);
-         char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
-         char *key = g_strdup_printf("audio.device.identity.%s.slot", hash);
-         char *saved = rrclient_database_setting_get(key);
-         char *end = NULL;
-         guint64 number = saved && *saved ? g_ascii_strtoull(saved, &end, 10) : 0;
-         if (end && !*end && number > 0 && number < G_MAXUINT)
-            slot = (unsigned)number;
-         g_free(saved); g_free(key); g_free(hash); g_free(identity);
+         slot = resource_local_audio_slot(device, choice->capture);
       }
       g_string_append_printf(signature, "%s:%s:%u:%u;",
          choice->capture ? "in" : "out", device, choice->primary, slot);
    }
    static char *previous;
-   if (g_strcmp0(previous, signature->str)) {
+   GtkTreeIter first;
+   const gboolean children_missing =
+      !gtk_tree_model_iter_children(GTK_TREE_MODEL(browser->store), &first, &group);
+   if (g_strcmp0(previous, signature->str) ||
+       (choices && choices->len && children_missing)) {
       g_free(previous);
       previous = g_string_free(signature, FALSE);
       GtkTreeIter child;
@@ -375,16 +388,7 @@ static void resource_local_audio_update(void) {
          const char *device = choice->name;
          unsigned slot = 0;
          if (!choice->primary) {
-            char *identity = g_strdup_printf("%s:%s",
-               choice->capture ? "capture" : "playback", device);
-            char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
-            char *key = g_strdup_printf("audio.device.identity.%s.slot", hash);
-            char *saved = rrclient_database_setting_get(key);
-            char *end = NULL;
-            guint64 number = saved && *saved ? g_ascii_strtoull(saved, &end, 10) : 0;
-            if (end && !*end && number > 0 && number < G_MAXUINT)
-               slot = (unsigned)number;
-            g_free(saved); g_free(key); g_free(hash); g_free(identity);
+            slot = resource_local_audio_slot(device, choice->capture);
             if (!slot) continue; /* Register at Apply before advertising an ID. */
          }
          char id[64];
