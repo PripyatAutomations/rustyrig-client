@@ -2838,6 +2838,30 @@ static gboolean rx_engine_maintenance(gpointer unused) {
           (guint64)rx_health_engine_starves,(guint64)rx_health_engine_late,
           (guint64)rx_health_engine_max_late_us,(guint64)rx_health_engine_overflow,
           (guint64)rx_health_engine_peak_queue,(guint64)rx_health_engine_max_queue);
+      /* The aggregate counter alone cannot identify a stalled KiwiSDR,
+       * room decoder or local source. Sample individual queues over this
+       * SAME 60-second window, while leaving their PCM state untouched. */
+      rr_audio_source_health_t sources[4] = {{0}};
+      const size_t affected = rr_audio_engine_source_health(
+         rx_engine, sources, G_N_ELEMENTS(sources), TRUE);
+      if (rx_health_engine_underruns || rx_health_engine_starves ||
+          rx_health_engine_rebuffers) {
+         const size_t reported = MIN(affected, G_N_ELEMENTS(sources));
+         for (size_t source = 0; source < reported; source++)
+            Log(LOG_WARN, "audio.rx.source",
+                "RX input/60s source=%s route=%c underrun-blocks=%" G_GUINT64_FORMAT
+                " rebuffer-blocks=%" G_GUINT64_FORMAT
+                " starvation-events=%" G_GUINT64_FORMAT
+                " queued-frames=%zu",
+                sources[source].source, sources[source].route,
+                (guint64)sources[source].underrun_blocks,
+                (guint64)sources[source].rebuffer_blocks,
+                (guint64)sources[source].starvation_events,
+                sources[source].queued_frames);
+         if (!affected)
+            Log(LOG_INFO, "audio.rx.source",
+                "RX inputs that generated underruns are no longer registered");
+      }
       rx_health_engine_at_us=health_now;
       rx_health_engine_underruns=rx_health_engine_rebuffers=0;
       rx_health_engine_starves=rx_health_engine_late=0;
