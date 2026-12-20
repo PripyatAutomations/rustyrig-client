@@ -15993,7 +15993,28 @@ static gboolean routing_audio_pin_disconnect(gint hit_source, gint channel, gboo
    return TRUE;
 }
 
+/* Trunk cables are stored in the paired-trunk graph, not in the live PCM
+ * snapshot. Give them their own Disconnect gesture, even when the circuit
+ * is incomplete and no resolved PCM link exists yet. */
+static gboolean routing_trunk_wire_context_menu(GdkEventButton *event,
+                                                 double x, double y) {
+   const routing_trunk_wire_t *wire = routing_trunk_wire_hover(x, y);
+   if (!wire) return FALSE;
+   GtkWidget *menu = gtk_menu_new();
+   GtkWidget *disconnect = gtk_menu_item_new_with_label("Disconnect trunk cable");
+   g_object_set_data_full(G_OBJECT(disconnect), "trunk-wire",
+                          g_memdup2(wire, sizeof(*wire)), g_free);
+   g_signal_connect(disconnect, "activate",
+                    G_CALLBACK(routing_trunk_disconnect_menu), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), disconnect);
+   g_signal_connect_swapped(menu, "selection-done",
+                            G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
+}
 static gboolean routing_wire_context_menu(GdkEventButton *event, double x, double y) {
+   if (routing_trunk_wire_context_menu(event, x, y)) return TRUE;
    const routing_compact_control_t *control=routing_compact_wire_at(x,y);
    if(control) {
       const char *target=routing_compact_wire_destination(control);
@@ -18602,6 +18623,17 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          const char *destination=routing_compact_wire_destination(control);
          if(destination && routing_compact_wire_unbind(uuid,destination))
             return TRUE;
+      }
+   }
+   if (event->type == GDK_2BUTTON_PRESS) {
+      const routing_trunk_wire_t *wire = routing_trunk_wire_hover(gx, gy);
+      if (wire) {
+         routing_trunk_wire_t copy = *wire;
+         if (!routing_trunk_detach_wire(&copy))
+            Log(LOG_WARN, "gtk.routing",
+                "Trunk cable %s:%s -> %s cannot be detached while its resolved route is active",
+                copy.trunk, copy.pin, copy.terminal);
+         return TRUE; /* Never fall through to unrelated PCM cable removal. */
       }
    }
    if (event->type == GDK_2BUTTON_PRESS) {
