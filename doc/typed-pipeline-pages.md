@@ -93,7 +93,7 @@ may be unresolved without flowing media: such pages remain explicitly
 inert reference-only page with the complete original launch string. **Neither
 case activates a worker or claims to recreate an executable codec path.**
 The preview/export action displays the original configuration, not a lossy
-reconstructed launch string. All six names are available as catalog
+reconstructed launch string. All eight names are available as catalog
 definitions on GStreamer-enabled builds, but the completeness of their
 rendered graphs depends on installed plugins and pads.
 
