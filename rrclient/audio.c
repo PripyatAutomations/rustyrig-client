@@ -84,9 +84,34 @@ static char mic_tx_target[64] = "none";
  * negotiated TX encoder remains mono and downsamples only at its boundary.
  * This route is core-domain owned, not accessed by the microphone callback. */
 static char mic_tx_channels = 'M';
-static bool primary_capture_running;
-static rr_audio_host_endpoint_t *primary_native_capture;
-static rr_audio_host_endpoint_t *primary_native_playback;
+typedef struct {
+   char id[64];
+   char device[256];
+   bool capture, started, modem_hq_started, modem_hq_shared;
+   bool native_capture;
+   volatile gint rate16_input_connected, rate16_output_connected;
+   rr_pcm_resampler_t *src16;
+   unsigned modem_hq_rate_hz;
+   unsigned native_rate_hz;
+   gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
+   rr_audio_engine_t *mixer; /* created ONLY by an explicit operator patch */
+   unsigned mixer_rate_hz;   /* selected clock, persisted per speaker */
+   GHashTable *sources;      /* decoder stream ID -> 'L'/'R'/'S' */
+   int sink_fd;
+   GMutex sink_lock;
+   bool sink_lock_ready;
+   char *pipeline;
+   rr_audio_host_endpoint_t *native_endpoint;
+   gint64 retry_at;
+} rr_client_audio_device_t;
+/* Primary endpoints now use the same state layout as additional devices.
+ * Their existing callbacks remain until the worker lifecycle is unified. */
+static rr_client_audio_device_t primary_capture_device = {
+   .id = "local.dsp0.mic.lq", .capture = true, .sink_fd = -1
+};
+static rr_client_audio_device_t primary_playback_device = {
+   .id = "local.dsp0.speaker.hq", .sink_fd = -1
+};
 static volatile gint native_speaker_volume = 30;
 static rr_audio_host_endpoint_t *primary_native_hq;
 static GSource *native_pcm_source;
@@ -165,21 +190,15 @@ static void audio_primary_capture_reconcile(void);
 static void audio_modem_hq_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
 static void audio_primary_native_playback_stop(void);
-static bool primary_modem_hq_running;
-static bool primary_modem_hq_shared; /* HQ samples come from the primary mic capture */
-static unsigned primary_modem_hq_rate_hz;
 /* Native-rate primary mic capture owns one prepared, streaming FIR conversion
  * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
 G_LOCK_DEFINE_STATIC(primary_mic_src);
-static rr_pcm_resampler_t *primary_mic_src16;
 /* Independent PCM edges. No audio crosses the SRC without BOTH cables. */
-static volatile gint primary_mic_rate_input_connected;
-static volatile gint primary_mic_rate_output_connected;
 static unsigned audio_primary_mic_width(void);
 static bool audio_mic_rate_graph_connected(void) {
    const gint valid = audio_primary_mic_width() == 2 ? 3 : 1;
-   return (g_atomic_int_get(&primary_mic_rate_input_connected) &
-           g_atomic_int_get(&primary_mic_rate_output_connected) & valid) != 0;
+   return (g_atomic_int_get(&primary_capture_device.rate16_input_connected) &
+           g_atomic_int_get(&primary_capture_device.rate16_output_connected) & valid) != 0;
 }
 void audio_request_mic_rate_edge_channel(bool input_edge, unsigned channel, bool connected) {
    if (channel > 1) return;
@@ -210,11 +229,11 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
       return;
    /* A new cable cannot replay FIR samples from a previous generation. */
    G_LOCK(primary_mic_src);
-   if (primary_mic_src16)
-      rr_pcm_resampler_reset(primary_mic_src16);
+   if (primary_capture_device.src16)
+      rr_pcm_resampler_reset(primary_capture_device.src16);
    G_UNLOCK(primary_mic_src);
-   volatile gint *mask = req->input_edge ? &primary_mic_rate_input_connected :
-                                             &primary_mic_rate_output_connected;
+   volatile gint *mask = req->input_edge ? &primary_capture_device.rate16_input_connected :
+                                             &primary_capture_device.rate16_output_connected;
    const gint bit = 1 << req->channel;
    gint old = g_atomic_int_get(mask);
    g_atomic_int_set(mask, req->connected ? old | bit : old & ~bit);
@@ -235,15 +254,13 @@ static void audio_mic_rate_binding_restore(void) {
       input_mask |= 2;
    if (output_r && (!g_ascii_strcasecmp(output_r, "true") || !strcmp(output_r, "1")))
       output_mask |= 2;
-   g_atomic_int_set(&primary_mic_rate_input_connected, input_mask);
-   g_atomic_int_set(&primary_mic_rate_output_connected, output_mask);
+   g_atomic_int_set(&primary_capture_device.rate16_input_connected, input_mask);
+   g_atomic_int_set(&primary_capture_device.rate16_output_connected, output_mask);
    g_free(input);
    g_free(output);
    g_free(input_r);
    g_free(output_r);
 }
-static unsigned primary_mic_native_rate;
-static bool primary_mic_native_capture;
 static unsigned audio_hq_capture_rate(void);
 /* A real native capture opens in exactly the requested width; legacy
  * fwdsp/GStreamer pipelines remain mono until their own format negotiation
@@ -257,24 +274,24 @@ static bool audio_mic_src16_prepare(unsigned rate) {
    rr_pcm_resampler_t *fresh = rr_pcm_resampler_new(rate, 16000);
    if (!fresh) return false;
    G_LOCK(primary_mic_src);
-   rr_pcm_resampler_t *old = primary_mic_src16;
-   primary_mic_src16 = fresh;
-   primary_mic_native_rate = rate;
-   primary_mic_native_capture = true;
-   primary_modem_hq_rate_hz = rate;
+   rr_pcm_resampler_t *old = primary_capture_device.src16;
+   primary_capture_device.src16 = fresh;
+   primary_capture_device.native_rate_hz = rate;
+   primary_capture_device.native_capture = true;
+   primary_capture_device.modem_hq_rate_hz = rate;
    G_UNLOCK(primary_mic_src);
    rr_pcm_resampler_free(old);
    return true;
 }
 static void audio_mic_src16_release(void) {
    G_LOCK(primary_mic_src);
-   rr_pcm_resampler_t *old = primary_mic_src16;
-   primary_mic_src16 = NULL;
-   primary_mic_native_rate = 0;
-   primary_mic_native_capture = false;
-   if (primary_modem_hq_shared) {
-      primary_modem_hq_shared = false;
-      primary_modem_hq_running = false;
+   rr_pcm_resampler_t *old = primary_capture_device.src16;
+   primary_capture_device.src16 = NULL;
+   primary_capture_device.native_rate_hz = 0;
+   primary_capture_device.native_capture = false;
+   if (primary_capture_device.modem_hq_shared) {
+      primary_capture_device.modem_hq_shared = false;
+      primary_capture_device.modem_hq_started = false;
    }
    G_UNLOCK(primary_mic_src);
    rr_pcm_resampler_free(old);
@@ -288,33 +305,15 @@ static uint32_t active_hq_output_rate;
  * PulseAudio device name. A checklist reorder must not renumber graph wires.
  * Additional endpoints remain disconnected until an explicit audio patch
  * supplies a destination; merely selecting a sound card is not a TX grant. */
-typedef struct {
-   char id[64];
-   char device[256];
-   bool capture, started, modem_hq_started, modem_hq_shared;
-   bool native_capture;
-   volatile gint rate16_input_connected, rate16_output_connected;
-   rr_pcm_resampler_t *src16;
-   unsigned modem_hq_rate_hz;
-   gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
-   rr_audio_engine_t *mixer; /* created ONLY by an explicit operator patch */
-   unsigned mixer_rate_hz;   /* selected clock, persisted per speaker */
-   GHashTable *sources;      /* decoder stream ID -> 'L'/'R'/'S' */
-   int sink_fd;
-   GMutex sink_lock;
-   bool sink_lock_ready;
-   char *pipeline;
-   rr_audio_host_endpoint_t *native_endpoint;
-   gint64 retry_at;
-} rr_client_extra_audio_t;
+
 /* Allocate a new stable array on each device reconciliation. fwdsp callback
  * userdata points into it, so never relocate while endpoints are active. */
-static rr_client_extra_audio_t *extra_audio;
+static rr_client_audio_device_t *extra_audio;
 static unsigned extra_audio_count;
 static unsigned extra_audio_capacity;
 static void audio_extra_maintenance(void);
 /* Secondary SRCs are owned by two independent PCM cables. */
-static bool audio_extra_rate16_wired(const rr_client_extra_audio_t *ep) {
+static bool audio_extra_rate16_wired(const rr_client_audio_device_t *ep) {
    return ep && g_atomic_int_get(&ep->rate16_input_connected) &&
           g_atomic_int_get(&ep->rate16_output_connected);
 }
@@ -338,7 +337,7 @@ static void audio_device_rate_bind_core(const rr_event_message_t *event, void *u
    const rr_audio_device_rate_request_t *request = event->payload;
    if (!memchr(request->source, 0, sizeof(request->source))) return;
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture || strcmp(ep->id, request->source)) continue;
       char *key = g_strdup_printf("audio.graph.device.%s.rate16.%s",
          ep->id, request->input_edge ? "input" : "output");
@@ -1164,7 +1163,7 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    }
    /* Apply only dsp0's hardware trim, not the HQ bus master fader.
     * Factors are prepared on control changes, never in the audio callback. */
-   const double master = primary_native_playback ?
+   const double master = primary_playback_device.native_endpoint ?
       CLAMP(g_atomic_int_get(&native_speaker_volume), 0, 100) / 100. : 1.;
    const double gain_l = hq_primary_gain_linear[0] * master;
    const double gain_r = hq_primary_gain_linear[1] * master;
@@ -1181,8 +1180,8 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
          }
       device_pcm = interleaved;
    }
-   if (primary_native_playback) {
-      if (rr_audio_host_endpoint_submit(primary_native_playback, device_pcm, frames)) {
+   if (primary_playback_device.native_endpoint) {
+      if (rr_audio_host_endpoint_submit(primary_playback_device.native_endpoint, device_pcm, frames)) {
          g_atomic_int_inc(&rx_sink_written_blocks);
       } else {
          g_atomic_int_inc(&rx_sink_failed_blocks);
@@ -1210,13 +1209,13 @@ static void rx_sink_set_fd(int new_fd) {
    /* The fwdsp/Pulse/PipeWire playback appsrc needs a steady native HQ
     * clock only while an actual sink descriptor is attached. Keep the
     * 16 kHz radio/codec buses activity-driven. No PTT is implied. */
-   rr_audio_engine_set_idle_output(hq_engine, new_fd >= 0 || primary_native_playback != NULL);
+   rr_audio_engine_set_idle_output(hq_engine, new_fd >= 0 || primary_playback_device.native_endpoint != NULL);
 }
 
 static void audio_primary_native_playback_stop(void) {
    g_mutex_lock(&rx_sink_lock);
-   rr_audio_host_endpoint_t *endpoint = primary_native_playback;
-   primary_native_playback = NULL;
+   rr_audio_host_endpoint_t *endpoint = primary_playback_device.native_endpoint;
+   primary_playback_device.native_endpoint = NULL;
    g_mutex_unlock(&rx_sink_lock);
    rr_audio_host_endpoint_close(endpoint);
    rr_audio_engine_set_idle_output(hq_engine, rx_sink_fd >= 0);
@@ -2256,7 +2255,7 @@ void audio_soundboard_unregister(const char *id) {
       rr_audio_engine_remove_stream(hq_engine, key);
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->mixer) {
          rr_audio_engine_remove_stream(ep->mixer, id);
       }
@@ -2300,7 +2299,7 @@ static void audio_secondary_collect(const char *id, const void *interleaved, siz
    }
    const rr_pcm_stream_format_t source_format = *format;
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->capture || !ep->mixer || !ep->sources || !g_hash_table_contains(ep->sources, id)) {
          continue;
       }
@@ -2909,7 +2908,7 @@ static gboolean rx_engine_maintenance(gpointer unused) {
       audio_diag_record(&audio_diag_hq, &hq_bucket);
    }
    g_mutex_lock(&rx_sink_lock);
-   bool failed = rx_sink_fd < 0 && !primary_native_playback;
+   bool failed = rx_sink_fd < 0 && !primary_playback_device.native_endpoint;
    g_mutex_unlock(&rx_sink_lock);
    const gint decoded = g_atomic_int_get(&rx_legacy_pcm_blocks);
    const gint muted = g_atomic_int_get(&rx_muted_pcm_blocks);
@@ -2947,16 +2946,16 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    gint64 extra_us = g_get_monotonic_time() - phase_started;
    /* Endpoint creation is asynchronous; do not call a physical mic
     * "available" just because the worker thread was allocated. */
-   if (primary_native_capture && !rr_audio_host_endpoint_ready(primary_native_capture)) {
+   if (primary_capture_device.native_endpoint && !rr_audio_host_endpoint_ready(primary_capture_device.native_endpoint)) {
       Log(LOG_WARN, "audio.capture", "Selected microphone %s is not open; RustyAxe will retry without changing TX/PTT",
           cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)");
    }
-   if (primary_native_playback && !rr_audio_host_endpoint_ready(primary_native_playback)) {
+   if (primary_playback_device.native_endpoint && !rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint)) {
       Log(LOG_WARN, "audio.playback", "Selected speaker %s is not open; RustyAxe retrying independently of RX mixer",
           cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->native_endpoint && !rr_audio_host_endpoint_ready(ep->native_endpoint)) {
          Log(LOG_WARN, "audio.device", "%s %s not open; retrying", ep->capture ? "Microphone" : "Speaker", ep->device);
       }
@@ -2965,7 +2964,7 @@ static gboolean rx_engine_maintenance(gpointer unused) {
    if (failed && g_strcmp0(cfg_get("audio.playback-device"), "none")) {
       fwdsp_processor_stop("local.dsp0.speaker.hq");
       if (audio_client_playback_start()) {
-         if (!primary_native_playback) {
+         if (!primary_playback_device.native_endpoint) {
             fwdsp_processor_setvol("local.dsp0.speaker.hq", cfg_get_int("audio.volume.rx", 30));
             rx_sink_set_fd(fwdsp_processor_dup_input("local.dsp0.speaker.hq"));
          } else {
@@ -3379,7 +3378,7 @@ static void audio_extra_capture_pcm(const char *name, const void *samples, size_
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata);
 static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user);
 static void audio_native_extra_feed(const int16_t *pcm, size_t frames, void *user) {
-   rr_client_extra_audio_t *ep = user;
+   rr_client_audio_device_t *ep = user;
    if (ep && ep->native_capture)
       audio_extra_capture_native_pcm(NULL, pcm, frames * sizeof(*pcm), user);
    else
@@ -3407,8 +3406,8 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
       int16_t stereo_in[2048], stereo_out[2048], mono[1024];
       const int16_t *src = pcm + offset * channels;
        const unsigned wired_channels =
-          (unsigned)(g_atomic_int_get(&primary_mic_rate_input_connected) &
-                     g_atomic_int_get(&primary_mic_rate_output_connected));
+          (unsigned)(g_atomic_int_get(&primary_capture_device.rate16_input_connected) &
+                     g_atomic_int_get(&primary_capture_device.rate16_output_connected));
        if (!wired_channels) return;
       if (channels == 1) {
          for (size_t i = 0; i < take; i++)
@@ -3426,8 +3425,8 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
       }
       size_t produced = 0;
       G_LOCK(primary_mic_src);
-      const bool ok = primary_mic_src16 &&
-         rr_pcm_resampler_process(primary_mic_src16, src, take,
+      const bool ok = primary_capture_device.src16 &&
+         rr_pcm_resampler_process(primary_capture_device.src16, src, take,
                                   stereo_out, 1024, &produced);
       G_UNLOCK(primary_mic_src);
       if (!ok || produced > 1024) {
@@ -3454,20 +3453,20 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
    (void)unused;
    if (audio_source_graph_muted("local.dsp0.mic.hq")) return;
    if (frames) {
-      const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
+      const rr_pcm_stream_format_t format = {primary_capture_device.modem_hq_rate_hz, 1, RR_PCM_S16LE};
       audio_pcm_publish_subscribers("local.dsp0.mic.hq", pcm, frames, &format);
    }
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
-   if (primary_native_capture) {
-      rr_audio_host_endpoint_drain(primary_native_capture, audio_native_capture_feed, NULL, 8);
+   if (primary_capture_device.native_endpoint) {
+      rr_audio_host_endpoint_drain(primary_capture_device.native_endpoint, audio_native_capture_feed, NULL, 8);
    }
    if (primary_native_hq) {
       rr_audio_host_endpoint_drain(primary_native_hq, audio_native_hq_feed, NULL, 8);
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->capture && ep->native_endpoint) {
          rr_audio_host_endpoint_drain(ep->native_endpoint, audio_native_extra_feed, ep, 8);
       }
@@ -3475,8 +3474,8 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 static void audio_primary_native_capture_stop(void) {
-   rr_audio_host_endpoint_t *endpoint = primary_native_capture;
-   primary_native_capture = NULL;
+   rr_audio_host_endpoint_t *endpoint = primary_capture_device.native_endpoint;
+   primary_capture_device.native_endpoint = NULL;
    rr_audio_host_endpoint_close(endpoint);
 }
 /* Native playback uses the selected device clock where possible:
@@ -3669,7 +3668,7 @@ unsigned audio_modem_capture_source_rate(const char *source) {
       }
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      const rr_client_extra_audio_t *ep = &extra_audio[i];
+      const rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture) {
          continue;
       }
@@ -3705,7 +3704,7 @@ size_t audio_modem_capture_sources(char out[][64], size_t capacity) {
       }
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      const rr_client_extra_audio_t *ep = &extra_audio[i];
+      const rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture) {
          continue;
       }
@@ -3760,10 +3759,10 @@ static bool audio_client_playback_start(void) {
          return false;
       }
       const rr_audio_host_pcm_format_t format = {.sample_rate = audio_hq_output_rate(), .channels = rx_sink_channels};
-      primary_native_playback = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_PLAYBACK, &format, "rrclient-dsp0");
-      Log(primary_native_playback ? LOG_INFO : LOG_WARN, "audio.playback", "Native speaker %s: %s", cfg_get("audio.playback-device"),
-          primary_native_playback ? "worker started" : "unavailable");
-      return primary_native_playback != NULL;
+      primary_playback_device.native_endpoint = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_PLAYBACK, &format, "rrclient-dsp0");
+      Log(primary_playback_device.native_endpoint ? LOG_INFO : LOG_WARN, "audio.playback", "Native speaker %s: %s", cfg_get("audio.playback-device"),
+          primary_playback_device.native_endpoint ? "worker started" : "unavailable");
+      return primary_playback_device.native_endpoint != NULL;
    }
    bool ok = fwdsp_audio_playback_start_rate("local.dsp0.speaker.hq", pipeline, audio_hq_output_rate());
 
@@ -3777,7 +3776,7 @@ static bool audio_client_playback_start(void) {
 
 static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user) {
    (void)name;
-   rr_client_extra_audio_t *ep = user;
+   rr_client_audio_device_t *ep = user;
    if (ep && audio_source_graph_muted(ep->id)) return;
    if (!ep || !samples || !length || (length & 1)) {
       return;
@@ -3795,7 +3794,7 @@ static void audio_extra_capture_pcm(const char *name, const void *samples, size_
  * Execution is serialized on the core PCM/reactor context. */
 static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user) {
    (void)name;
-   rr_client_extra_audio_t *ep = user;
+   rr_client_audio_device_t *ep = user;
    if (!ep || !ep->native_capture || !pcm || !bytes || (bytes & 1)) return;
    char hq[64];
    audio_extra_hq_name(ep->id, hq, sizeof(hq));
@@ -3821,16 +3820,16 @@ static void audio_extra_capture_native_pcm(const char *name, const void *pcm, si
          audio_extra_capture_pcm(ep->id, mono, produced * sizeof(int16_t), ep);
    }
 }
-static char *audio_device_mixer_id(const rr_client_extra_audio_t *ep) {
+static char *audio_device_mixer_id(const rr_client_audio_device_t *ep) {
    return rr_client_speaker_mixer_id(ep->id);
 }
-static char *audio_device_mixer_key(const rr_client_extra_audio_t *ep) {
+static char *audio_device_mixer_key(const rr_client_audio_device_t *ep) {
    return g_strdup_printf("audio.graph.device.%s.mixer", ep->id);
 }
-static char *audio_device_mixer_rate_key(const rr_client_extra_audio_t *ep) {
+static char *audio_device_mixer_rate_key(const rr_client_audio_device_t *ep) {
    return g_strdup_printf("audio.graph.device.%s.mixer-rate", ep->id);
 }
-static unsigned audio_device_mixer_rate(rr_client_extra_audio_t *ep) {
+static unsigned audio_device_mixer_rate(rr_client_audio_device_t *ep) {
    if (ep->mixer_rate_hz == 16000 || ep->mixer_rate_hz == 44100 || ep->mixer_rate_hz == 48000) {
       return ep->mixer_rate_hz;
    }
@@ -3846,7 +3845,7 @@ static unsigned audio_device_mixer_rate(rr_client_extra_audio_t *ep) {
    return rate;
 }
 
-static char *audio_device_route_key(const rr_client_extra_audio_t *ep, const char *source) {
+static char *audio_device_route_key(const rr_client_audio_device_t *ep, const char *source) {
    char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, source, -1);
    char *key = g_strdup_printf("audio.graph.device.%s.source.%.24s", ep->id, hash);
    g_free(hash);
@@ -3854,7 +3853,7 @@ static char *audio_device_route_key(const rr_client_extra_audio_t *ep, const cha
 }
 static void audio_extra_route_restore(const char *key, const char *value, void *user) {
    (void)key;
-   rr_client_extra_audio_t *ep = user;
+   rr_client_audio_device_t *ep = user;
    if (!ep || !value || !value[0] || value[1] != ':' || !strchr("LRS", value[0]) || !value[2] || strlen(value + 2) >= 64) {
       return;
    }
@@ -3864,7 +3863,7 @@ static void audio_extra_route_restore(const char *key, const char *value, void *
    g_hash_table_replace(ep->sources, g_strdup(value + 2), GINT_TO_POINTER((gint)value[0]));
 }
 static void audio_extra_mixer_pcm(const int16_t *pcm, size_t frames, void *user) {
-   rr_client_extra_audio_t *ep = user;
+   rr_client_audio_device_t *ep = user;
    if (!ep || !ep->sink_lock_ready || !pcm || !frames) {
       return;
    }
@@ -3880,7 +3879,7 @@ static void audio_extra_mixer_pcm(const int16_t *pcm, size_t frames, void *user)
 }
 /* Every capture consumer contributes demand, but no consumer may bypass
  * the explicit native-to-LQ converter cables. */
-static bool audio_device_capture_wanted(const rr_client_extra_audio_t *ep) {
+static bool audio_device_capture_wanted(const rr_client_audio_device_t *ep) {
    if (!ep || !ep->capture) return false;
    char hq[64];
    audio_extra_hq_name(ep->id, hq, sizeof(hq));
@@ -3895,7 +3894,7 @@ static bool audio_device_capture_wanted(const rr_client_extra_audio_t *ep) {
           audio_lv2_wants(hq) ||
           rr_roomtx_wants_source(hq);
 }
-static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
+static bool audio_extra_activate(rr_client_audio_device_t *ep) {
    if (!ep) {
       return false;
    }
@@ -3959,7 +3958,7 @@ static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
    }
    return ep->started;
 }
-static void audio_extra_deactivate(rr_client_extra_audio_t *ep) {
+static void audio_extra_deactivate(rr_client_audio_device_t *ep) {
    if (!ep || !ep->started) {
       return;
    }
@@ -3997,7 +3996,7 @@ static void audio_extra_deactivate(rr_client_extra_audio_t *ep) {
    ep->modem_hq_shared = false;
    ep->modem_hq_started = false;
 }
-static bool audio_extra_mixer_enable(rr_client_extra_audio_t *ep) {
+static bool audio_extra_mixer_enable(rr_client_audio_device_t *ep) {
    if (!ep || ep->capture) {
       return false;
    }
@@ -4070,7 +4069,7 @@ static bool audio_extra_mixer_enable(rr_client_extra_audio_t *ep) {
    audio_extra_activate(ep);
    return true;
 }
-static void audio_extra_mixer_disable(rr_client_extra_audio_t *ep) {
+static void audio_extra_mixer_disable(rr_client_audio_device_t *ep) {
    if (!ep || !ep->mixer) {
       return;
    }
@@ -4165,7 +4164,7 @@ static void audio_extra_start(void) {
       return;
    }
    extra_audio_capacity = selected->len;
-   extra_audio = extra_audio_capacity ? g_new0(rr_client_extra_audio_t, extra_audio_capacity) : NULL;
+   extra_audio = extra_audio_capacity ? g_new0(rr_client_audio_device_t, extra_audio_capacity) : NULL;
    for (guint i = 0; i < selected->len; i++) {
       const rr_audio_route_device_selection_t *choice = g_ptr_array_index(selected, i);
       if (choice->primary) {
@@ -4197,7 +4196,7 @@ static void audio_extra_start(void) {
       if (extra_audio_count >= extra_audio_capacity) {
          continue;
       }
-      rr_client_extra_audio_t *ep = &extra_audio[extra_audio_count++];
+      rr_client_audio_device_t *ep = &extra_audio[extra_audio_count++];
       g_strlcpy(ep->id, id, sizeof(ep->id));
       g_strlcpy(ep->device, device, sizeof(ep->device));
       ep->capture = capture;
@@ -4275,7 +4274,7 @@ static void audio_extra_start(void) {
 static void audio_extra_maintenance(void) {
    gint64 now_us = g_get_monotonic_time();
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->capture || !ep->mixer || !ep->sink_lock_ready || !ep->sources || !g_hash_table_size(ep->sources)) {
          continue;
       }
@@ -4311,7 +4310,7 @@ static void audio_extra_maintenance(void) {
 }
 static void audio_extra_stop(void) {
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       audio_extra_mixer_disable(ep);
       if (ep->sink_lock_ready) {
          g_mutex_clear(&ep->sink_lock);
@@ -4363,7 +4362,7 @@ static bool audio_client_capture_start(void) {
       Log(LOG_INFO, "audio.capture", "Microphone idle (disabled or no TX mixer wire)");
       return true;
    }
-   if (primary_capture_running) {
+   if (primary_capture_device.started) {
       return true;
    }
    const char *backend = NULL, *name = NULL;
@@ -4384,12 +4383,12 @@ static bool audio_client_capture_start(void) {
       }
       const unsigned width = audio_primary_mic_width();
       const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = width};
-      primary_native_capture = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_CAPTURE, &format, "rrclient-dsp0");
-      primary_capture_running = primary_native_capture != NULL;
-      Log(primary_capture_running ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
-          primary_capture_running ? "worker started" : "unavailable");
-      if (!primary_capture_running) audio_mic_src16_release();
-      return primary_capture_running;
+      primary_capture_device.native_endpoint = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_CAPTURE, &format, "rrclient-dsp0");
+      primary_capture_device.started = primary_capture_device.native_endpoint != NULL;
+      Log(primary_capture_device.started ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
+          primary_capture_device.started ? "worker started" : "unavailable");
+      if (!primary_capture_device.started) audio_mic_src16_release();
+      return primary_capture_device.started;
    }
    char *generated = NULL;
    if (generated_mode && audio_synthetic_source(device)) {
@@ -4425,7 +4424,7 @@ static bool audio_client_capture_start(void) {
    }
 
    if (ok) {
-      primary_capture_running = true;
+      primary_capture_device.started = true;
       audio_restore_effect_parameters("local.dsp0.mic.lq");
    }
    g_free(generated);
@@ -4434,13 +4433,13 @@ static bool audio_client_capture_start(void) {
 }
 static void audio_primary_capture_reconcile(void) {
    if (!audio_primary_capture_connected()) {
-      if (primary_capture_running) {
+      if (primary_capture_device.started) {
          audio_primary_native_capture_stop();
          fwdsp_processor_stop("local.dsp0.mic.lq");
-         primary_capture_running = false;
+         primary_capture_device.started = false;
          audio_mic_src16_release();
       }
-   } else if (!primary_capture_running) {
+   } else if (!primary_capture_device.started) {
       if (!audio_client_capture_start()) {
          Log(LOG_WARN, "audio.capture", "Unable to activate connected microphone");
       }
@@ -4453,13 +4452,13 @@ static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t
    (void)unused;
    if (audio_source_graph_muted("local.dsp0.mic.hq")) return;
    if (pcm && bytes && !(bytes & 1)) {
-      const rr_pcm_stream_format_t format = {primary_modem_hq_rate_hz, 1, RR_PCM_S16LE};
+      const rr_pcm_stream_format_t format = {primary_capture_device.modem_hq_rate_hz, 1, RR_PCM_S16LE};
       audio_pcm_publish_subscribers("local.dsp0.mic.hq", pcm, bytes / sizeof(int16_t), &format);
    }
 }
 static void audio_extra_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *userdata) {
    (void)name;
-   rr_client_extra_audio_t *ep = userdata;
+   rr_client_audio_device_t *ep = userdata;
    if (!ep || !pcm || !bytes || (bytes & 1)) {
       return;
    }
@@ -4485,13 +4484,13 @@ static void audio_modem_hq_capture_reconcile(void) {
    const bool primary_native_graph =
       !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
       audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_name);
-   if (primary_modem_hq_running &&
-       (!need_primary || primary_modem_hq_rate_hz != rate ||
-        (primary_native_graph && !primary_modem_hq_shared) ||
-        (primary_modem_hq_shared && !primary_capture_running))) {
+   if (primary_capture_device.modem_hq_started &&
+       (!need_primary || primary_capture_device.modem_hq_rate_hz != rate ||
+        (primary_native_graph && !primary_capture_device.modem_hq_shared) ||
+        (primary_capture_device.modem_hq_shared && !primary_capture_device.started))) {
       /* Retire any old independent HQ device when the native primary takes
        * ownership. A shared HQ endpoint has no second worker to stop. */
-      if (!primary_modem_hq_shared) {
+      if (!primary_capture_device.modem_hq_shared) {
          if (primary_native_hq) {
             rr_audio_host_endpoint_close(primary_native_hq);
             primary_native_hq = NULL;
@@ -4499,33 +4498,33 @@ static void audio_modem_hq_capture_reconcile(void) {
             fwdsp_processor_stop("local.dsp0.mic.hq");
          }
       }
-      primary_modem_hq_shared = false;
-      primary_modem_hq_running = false;
+      primary_capture_device.modem_hq_shared = false;
+      primary_capture_device.modem_hq_started = false;
    }
    /* One physical microphone clock feeds both native and 16k subscribers. */
-   if (need_primary && primary_capture_running && primary_mic_native_capture &&
-       primary_mic_native_rate == rate) {
-      primary_modem_hq_rate_hz = rate;
-      primary_modem_hq_shared = true;
-      primary_modem_hq_running = true;
+   if (need_primary && primary_capture_device.started && primary_capture_device.native_capture &&
+       primary_capture_device.native_rate_hz == rate) {
+      primary_capture_device.modem_hq_rate_hz = rate;
+      primary_capture_device.modem_hq_shared = true;
+      primary_capture_device.modem_hq_started = true;
    }
    /* Generated/native capture is exclusively owned by the primary endpoint.
     * If it has not started, HQ consumers stay stopped instead of opening
     * a second reader. Legacy custom 16k pipelines retain their HQ worker
     * until their capture topology is migrated. */
-   if (need_primary && !primary_modem_hq_running && !primary_native_graph) {
+   if (need_primary && !primary_capture_device.modem_hq_started && !primary_native_graph) {
       char *recipe = audio_modem_hq_capture_recipe(cfg_get("audio.capture-device"));
       if (recipe) {
-         primary_modem_hq_rate_hz = rate;
-         primary_modem_hq_running = fwdsp_audio_capture_start_rate("local.dsp0.mic.hq", recipe, rate, audio_primary_modem_hq_pcm, NULL);
-         if (!primary_modem_hq_running) {
+         primary_capture_device.modem_hq_rate_hz = rate;
+         primary_capture_device.modem_hq_started = fwdsp_audio_capture_start_rate("local.dsp0.mic.hq", recipe, rate, audio_primary_modem_hq_pcm, NULL);
+         if (!primary_capture_device.modem_hq_started) {
             Log(LOG_WARN, "audio.modem", "Cannot open native-rate RX capture for primary soundcard");
          }
       }
       g_free(recipe);
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture) {
          continue;
       }
@@ -4553,7 +4552,7 @@ static void audio_modem_capture_changed(const rr_event_message_t *message, void 
    }
    audio_primary_capture_reconcile();
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture) {
          continue;
       }
@@ -5241,7 +5240,7 @@ bool audio_set_rx_stream_route(const char *id, char output) {
       return true;
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture || strcmp(id, ep->id)) {
          continue;
       }
@@ -5610,7 +5609,7 @@ static gboolean audio_lv2_source_present(const char *id) {
               (!strcmp(id, "local.dsp0.mic.hq") && audio_primary_capture_selected())))
       return TRUE;
    for (unsigned i = 0; id && i < extra_audio_count; i++) {
-      const rr_client_extra_audio_t *ep = &extra_audio[i];
+      const rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture) continue;
       char hq[64];
       audio_extra_hq_name(ep->id, hq, sizeof(hq));
@@ -7283,7 +7282,7 @@ bool audio_soundboard_has_consumer(const char *id) {
       }
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->mixer && ep->sources && g_hash_table_contains(ep->sources, id)) {
          return true;
       }
@@ -7293,7 +7292,7 @@ bool audio_soundboard_has_consumer(const char *id) {
 
 static gboolean audio_secondary_wants(const char *source) {
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->mixer && ep->sources && g_hash_table_contains(ep->sources, source)) {
          return TRUE;
       }
@@ -8035,7 +8034,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       native_mic_configured ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
    rr_audio_graph_set_health(graph, "local.dsp0.mic.lq",
-      no_microphone ? RR_AG_STOPPED : primary_capture_running ? RR_AG_HEALTHY :
+      no_microphone ? RR_AG_STOPPED : primary_capture_device.started ? RR_AG_HEALTHY :
       audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.dsp0.mic.hq", RR_AG_SOURCE)) {
       rr_audio_graph_set_route(graph, "local.dsp0.mic.hq", (char)g_atomic_int_get(&primary_mic_hq_route));
@@ -8044,7 +8043,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       const unsigned rate = audio_hq_capture_rate();
       rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.hq", 0, rate);
       rr_audio_graph_set_health(graph, "local.dsp0.mic.hq",
-         (primary_capture_running && primary_mic_native_capture) || primary_modem_hq_running
+         (primary_capture_device.started && primary_capture_device.native_capture) || primary_capture_device.modem_hq_started
             ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
    if (!no_microphone && g_atomic_int_get(&tx_hq_mic_connected)) {
@@ -8063,13 +8062,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       if (rr_audio_graph_add_node(graph, converter, RR_AG_PROCESSOR)) {
          rr_audio_graph_set_input_policy(graph, converter, RR_AG_INPUT_PER_CHANNEL);
          rr_audio_graph_set_pcm_rates(graph, converter,
-            primary_mic_native_rate ? primary_mic_native_rate : audio_hq_capture_rate(), 16000);
+            primary_capture_device.native_rate_hz ? primary_capture_device.native_rate_hz : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
-            primary_mic_src16 && primary_capture_running ? RR_AG_HEALTHY : RR_AG_STOPPED);
+            primary_capture_device.src16 && primary_capture_device.started ? RR_AG_HEALTHY : RR_AG_STOPPED);
          const unsigned width_mask = audio_primary_mic_width() == 2 ?
             RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
-         const unsigned mic_in = (unsigned)g_atomic_int_get(&primary_mic_rate_input_connected) & width_mask;
-         const unsigned mic_out = (unsigned)g_atomic_int_get(&primary_mic_rate_output_connected) & width_mask;
+         const unsigned mic_in = (unsigned)g_atomic_int_get(&primary_capture_device.rate16_input_connected) & width_mask;
+         const unsigned mic_out = (unsigned)g_atomic_int_get(&primary_capture_device.rate16_output_connected) & width_mask;
          for (unsigned ch = 0; ch < audio_primary_mic_width(); ch++) {
             const unsigned pin = ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
             if (mic_in & pin)
@@ -8096,7 +8095,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      const rr_client_extra_audio_t *ep = &extra_audio[i];
+      const rr_client_audio_device_t *ep = &extra_audio[i];
       /* An idle capture is still a routable processor output; health
        * describes execution, never whether its ports/cables exist. */
       if (!rr_audio_graph_add_node(graph, ep->id,
@@ -8717,7 +8716,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * endpoints currently exist. Unplugging a device never destroys its
     * connection record; it will be restored by its stable PA identity. */
    for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (ep->capture || !ep->mixer || !ep->sources) {
          continue;
       }
@@ -8913,14 +8912,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
           * inactive physical blocks consistently. No probing on GTK draw. */
          if (!strcmp(node->id, "local.dsp0.mic.lq") || !strcmp(node->id, "local.dsp0.mic.hq")) {
             const rr_audio_host_endpoint_t *ep = !strcmp(node->id, "local.dsp0.mic.hq") && primary_native_hq
-                                                ? primary_native_hq : primary_native_capture;
+                                                ? primary_native_hq : primary_capture_device.native_endpoint;
             if (ep) node->health = rr_audio_host_endpoint_ready(ep) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(ep) ? RR_AG_FAILED : RR_AG_STARTING;
             /* No native endpoint: preserve the fwdsp/legacy graph state. */
-         } else if (!strcmp(node->id, "local.dsp0.speaker.hq") && primary_native_playback) {
-            node->health = rr_audio_host_endpoint_ready(primary_native_playback) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(primary_native_playback) ? RR_AG_FAILED : RR_AG_STARTING;
+         } else if (!strcmp(node->id, "local.dsp0.speaker.hq") && primary_playback_device.native_endpoint) {
+            node->health = rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(primary_playback_device.native_endpoint) ? RR_AG_FAILED : RR_AG_STARTING;
          } else {
             for (unsigned e = 0; e < extra_audio_count; ++e) {
-               rr_client_extra_audio_t *ep = &extra_audio[e];
+               rr_client_audio_device_t *ep = &extra_audio[e];
                char hq_id[128];
                audio_extra_hq_name(ep->id, hq_id, sizeof(hq_id));
                if (strcmp(node->id, ep->id) && strcmp(node->id, hq_id)) continue;
@@ -9175,7 +9174,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                g_snprintf(node->rig, sizeof(node->rig), "Primary speaker: %.72s", primary && *primary ? primary : "default");
             }
             for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
-               const rr_client_extra_audio_t *ep = &extra_audio[device_slot];
+               const rr_client_audio_device_t *ep = &extra_audio[device_slot];
                if (!ep->capture && !strcmp(ep->id, node->id)) {
                   g_snprintf(node->rig, sizeof(node->rig), "Speaker: %.77s", ep->device);
                   node->read_only = FALSE;
@@ -9192,7 +9191,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
 
          if (rr_client_is_speaker_mixer(node->id)) {
             for (unsigned i = 0; i < extra_audio_count; i++) {
-               rr_client_extra_audio_t *ep = &extra_audio[i];
+               rr_client_audio_device_t *ep = &extra_audio[i];
                char *mixer = audio_device_mixer_id(ep);
                bool matched = mixer && !strcmp(node->id, mixer);
                g_free(mixer);
@@ -9213,7 +9212,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                        : hq_engine;
             if (rr_client_is_speaker_mixer(node->id)) {
                for (unsigned j = 0; j < extra_audio_count; j++) {
-                  rr_client_extra_audio_t *ep = &extra_audio[j];
+                  rr_client_audio_device_t *ep = &extra_audio[j];
                   char *id = audio_device_mixer_id(ep);
                   bool matched = id && !strcmp(id, node->id);
                   g_free(id);
@@ -9276,7 +9275,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          }
 
          for (unsigned device_slot = 0; device_slot < extra_audio_count; device_slot++) {
-            const rr_client_extra_audio_t *ep = &extra_audio[device_slot];
+            const rr_client_audio_device_t *ep = &extra_audio[device_slot];
             if (ep->capture) {
                char hq[64];
                audio_extra_hq_name(ep->id, hq, sizeof(hq));
@@ -9844,19 +9843,19 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
          }
       }
       audio_extra_stop();
-      if (primary_modem_hq_running) {
+      if (primary_capture_device.modem_hq_started) {
          if (primary_native_hq) {
             rr_audio_host_endpoint_close(primary_native_hq);
             primary_native_hq = NULL;
          } else {
             fwdsp_processor_stop("local.dsp0.mic.hq");
          }
-         primary_modem_hq_running = false;
+         primary_capture_device.modem_hq_started = false;
       }
-      if (primary_capture_running) {
+      if (primary_capture_device.started) {
          audio_primary_native_capture_stop();
          fwdsp_processor_stop("local.dsp0.mic.lq");
-         primary_capture_running = false;
+         primary_capture_device.started = false;
          audio_mic_src16_release();
       }
       audio_primary_native_playback_stop();
@@ -9913,7 +9912,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       bool capture_ok = mic_registered && audio_client_capture_start();
       bool playback_ok = audio_client_playback_start();
       if (playback_ok) {
-         if (!primary_native_playback) {
+         if (!primary_playback_device.native_endpoint) {
             fwdsp_processor_setvol("local.dsp0.speaker.hq", cfg_get_int("audio.volume.rx", 30));
             rx_sink_set_fd(fwdsp_processor_dup_input("local.dsp0.speaker.hq"));
          } else {
@@ -9925,7 +9924,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
       if (tx_engine) {
          for (unsigned i = 0; i < extra_audio_count; i++) {
-            rr_client_extra_audio_t *ep = &extra_audio[i];
+            rr_client_audio_device_t *ep = &extra_audio[i];
             if (!ep->capture) {
                continue;
             }
@@ -10071,7 +10070,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          rr_audio_engine_t *custom = NULL;
          if (rr_client_is_speaker_mixer(req->stream)) {
             for (unsigned i = 0; i < extra_audio_count; i++) {
-               rr_client_extra_audio_t *ep = &extra_audio[i];
+               rr_client_audio_device_t *ep = &extra_audio[i];
                char *id = audio_device_mixer_id(ep);
                bool match = id && !strcmp(id, req->stream);
                g_free(id);
@@ -10236,7 +10235,7 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             sink = sink_buf;
             g_free(speaker);
          }
-         rr_client_extra_audio_t *ep = NULL;
+         rr_client_audio_device_t *ep = NULL;
          for (unsigned i = 0; i < extra_audio_count; i++) {
             if (!extra_audio[i].capture && !strcmp(extra_audio[i].id, sink)) {
                ep = &extra_audio[i];
@@ -10737,13 +10736,13 @@ bool audio_init(void) {
       Log(LOG_WARN, "audio.playback", "Speaker fwdsp endpoint did not start; RX will retry independently");
    }
 
-   if (speaker_ok && !primary_native_playback) {
+   if (speaker_ok && !primary_playback_device.native_endpoint) {
       fwdsp_processor_setvol("local.dsp0.speaker.hq", cfg_get_int("audio.volume.rx", 30));
    }
    rx_channel_volume[0] = CLAMP(cfg_get_int("audio.volume.rx.left", 100), 0, 100);
    rx_channel_volume[1] = CLAMP(cfg_get_int("audio.volume.rx.right", 100), 0, 100);
    g_mutex_init(&rx_sink_lock);
-   rx_sink_set_fd(speaker_ok && !primary_native_playback ? fwdsp_processor_dup_input("local.dsp0.speaker.hq") : -1);
+   rx_sink_set_fd(speaker_ok && !primary_playback_device.native_endpoint ? fwdsp_processor_dup_input("local.dsp0.speaker.hq") : -1);
    /* Start the final sound-card bus first. The 16 kHz radio/AF bus feeds a single stereo 16->HQ converter at its input. HQ demodulators are admitted directly
     * to this bus without first losing bandwidth at 16k. */
    active_hq_output_rate = audio_hq_output_rate();
@@ -10798,18 +10797,18 @@ bool audio_init(void) {
       rx_sink_set_fd(-1);
       audio_extra_stop();
       g_mutex_clear(&rx_sink_lock);
-      if (primary_modem_hq_running) {
+      if (primary_capture_device.modem_hq_started) {
          if (primary_native_hq) {
             rr_audio_host_endpoint_close(primary_native_hq);
             primary_native_hq = NULL;
          } else {
             fwdsp_processor_stop("local.dsp0.mic.hq");
          }
-         primary_modem_hq_running = false;
+         primary_capture_device.modem_hq_started = false;
       }
       audio_primary_native_capture_stop();
       fwdsp_processor_stop("local.dsp0.mic.lq");
-      primary_capture_running = false;
+      primary_capture_device.started = false;
       audio_mic_src16_release();
       fwdsp_processor_stop("local.dsp0.speaker.hq");
 
@@ -10842,7 +10841,7 @@ bool audio_init(void) {
     * its output clock differs instead of requiring a manual converter. */
    const rr_pcm_stream_format_t modem_format = {16000, 1, RR_PCM_S16LE};
    for (unsigned i = 0; tx_ok && i < extra_audio_count; i++) {
-      rr_client_extra_audio_t *ep = &extra_audio[i];
+      rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture) {
          continue;
       }
@@ -10859,7 +10858,7 @@ bool audio_init(void) {
    if (tx_ok) {
       rr_audio_engine_route(tx_engine, "local.dsp0.mic.lq", mic_tx_channels);
       for (unsigned i = 0; i < extra_audio_count; i++) {
-         rr_client_extra_audio_t *ep = &extra_audio[i];
+         rr_client_audio_device_t *ep = &extra_audio[i];
          if (ep->capture) {
             rr_audio_engine_route(tx_engine, ep->id, mic_route_from_mask(g_atomic_int_get(&ep->route_mask)));
          }
@@ -11180,7 +11179,7 @@ bool audio_set_rx_volume(int percent) {
    /* DCC voice is a graph mixer source, not a private fwdsp sink.
     * The HQ speaker gain below controls its playback with other sources. */
 
-   return primary_native_playback ? false : fwdsp_processor_setvol("local.dsp0.speaker.hq", percent);
+   return primary_playback_device.native_endpoint ? false : fwdsp_processor_setvol("local.dsp0.speaker.hq", percent);
 }
 
 bool audio_set_tx_volume(int percent) {
@@ -11308,18 +11307,18 @@ void ws_audio_shutdown(void) {
    audio_stop_codec(false);
    audio_stop_codec(true);
    audio_extra_stop();
-   if (primary_modem_hq_running) {
+   if (primary_capture_device.modem_hq_started) {
       if (primary_native_hq) {
          rr_audio_host_endpoint_close(primary_native_hq);
          primary_native_hq = NULL;
       } else {
          fwdsp_processor_stop("local.dsp0.mic.hq");
       }
-      primary_modem_hq_running = false;
+      primary_capture_device.modem_hq_started = false;
    }
    audio_primary_native_capture_stop();
    fwdsp_processor_stop("local.dsp0.mic.lq");
-   primary_capture_running = false;
+   primary_capture_device.started = false;
    audio_mic_src16_release();
    fwdsp_processor_stop("local.dsp0.speaker.hq");
    audio_enabled = false;
