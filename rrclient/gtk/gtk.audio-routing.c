@@ -7223,6 +7223,16 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_strlcpy(format_details[i], "PCM format unknown", sizeof(format_details[i]));
       }
 
+      if (g_str_has_prefix(n->id, "room.audio.") &&
+          g_str_has_suffix(n->id, ".transport.hq") && n->resampling &&
+          (n->rate_hz == 44100 || n->rate_hz == 48000) &&
+          (n->downstream_rate_hz == 44100 || n->downstream_rate_hz == 48000) &&
+          n->rate_hz != n->downstream_rate_hz) {
+         g_snprintf(format_details[i], sizeof(format_details[i]),
+            "SRC %s -> %s: match capture and codec rate to reduce CPU",
+            input, output);
+      }
+
       if (!strcmp(n->id, "local.dsp0.mic.hq"))
          g_snprintf(format_details[i], sizeof(format_details[i]),
                     "Native %s microphone capture", n->channels == 2 ? "stereo" : "mono");
@@ -20325,6 +20335,12 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
       const char *reason = !target ? "No socket within pin snap tolerance" :
           target == src ? "Cannot connect a block to itself" :
           target_is_input == graph_drag_mixer ? "Connection requires one OUT and one IN" :
+          src && !strcmp(src->id, "local.dsp0.mic.resample.lq") &&
+          !strcmp(target->id, "local.mix.tx.hq") ?
+             "The mic resampler outputs 16 kHz, but TX HQ requires native 44.1/48 kHz. Connect mic.hq directly to mix.tx.hq, or mic.lq to mix.tx.lq." :
+          src && !strcmp(src->id, "local.mix.tx.hq") &&
+          !strcmp(target->id, "local.dsp0.mic.lq") ?
+             "mic.lq takes 16 kHz from mic.resample.lq. TX HQ mixer output instead connects to a room.audio.*.transport.hq input." :
           src && !strcmp(src->id, "local.mix.tx.hq") &&
           !strcmp(target->id, "local.dsp0.mic.resample.lq") ?
              "This resampler is an input stage for the microphone, not an output of the TX mixer. Wire local.mix.tx.hq to a room.audio.*.transport.hq input instead." :
