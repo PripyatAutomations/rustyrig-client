@@ -3382,17 +3382,37 @@ static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
    (void)rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames);
 }
 
+/* Common 16 kHz ingress for every configured microphone. The source ID,
+ * channel width, and TX mixer are properties of the device, not the active
+ * rig or focused chat room. */
+static void audio_device_capture_lq_publish(rr_client_audio_device_t *ep,
+                                            const void *samples, size_t bytes,
+                                            unsigned channels) {
+   if (!ep || !ep->capture || !samples || !bytes ||
+       (channels != 1 && channels != 2) ||
+       bytes % (channels * sizeof(int16_t)) ||
+       audio_source_graph_muted(ep->id)) return;
+   const size_t frames = bytes / (channels * sizeof(int16_t));
+   const rr_pcm_stream_format_t format = {16000, channels, RR_PCM_S16LE};
+   audio_pcm_publish_subscribers(ep->id, samples, frames, &format);
+   if (ep == &primary_capture_device) {
+      audio_mic_tx_deliver(samples, frames);
+      return;
+   }
+   /* Secondary device mixer admission also requires its live saved cable;
+    * never revive a stale or disconnected stream from the configuration. */
+   if (!tx_engine || !g_atomic_int_get(&ep->route_mask) ||
+       rr_local_modem_tx_in_progress()) return;
+   rr_audio_stream_status_t live = {0};
+   if (!rr_audio_engine_stream_status(tx_engine, ep->id, &live) ||
+       !mic_route_mask(live.route)) return;
+   (void)rr_audio_engine_push_pcm(tx_engine, ep->id, samples, frames);
+}
 static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
    (void)name;
    (void)user_data;
-   if (audio_source_graph_muted("local.dsp0.mic.lq")) return;
-   const unsigned channels = audio_primary_mic_width();
-   if (!samples || !len || len % (channels * sizeof(int16_t))) return;
-   const rr_pcm_stream_format_t format = {16000, channels, RR_PCM_S16LE};
-   /* Preserve each actual capture channel through the SRC and TX bus.
-    * Stereo is never synthesized by copying the left microphone input. */
-   audio_pcm_publish_subscribers("local.dsp0.mic.lq", samples,
-                                 len / (channels * sizeof(int16_t)), &format);
+   audio_device_capture_lq_publish(&primary_capture_device, samples, len,
+                                   audio_primary_mic_width());
 }
 
 /* Native device workers own only PCM. Capture is drained on core, where
@@ -3799,19 +3819,7 @@ static bool audio_client_playback_start(void) {
 
 static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user) {
    (void)name;
-   rr_client_audio_device_t *ep = user;
-   if (ep && audio_source_graph_muted(ep->id)) return;
-   if (!ep || !samples || !length || (length & 1)) {
-      return;
-   }
-   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
-   audio_pcm_publish_subscribers(ep->id, samples, length / sizeof(int16_t), &format);
-   if (!g_atomic_int_get(&ep->route_mask) || !tx_engine || rr_local_modem_tx_in_progress()) {
-      return;
-   }
-   /* The saved mixer cable controls delivery; room transports own TX
-    * authorization. Capture must not depend on the focused rig. */
-   rr_audio_engine_push(tx_engine, ep->id, samples, length / sizeof(int16_t));
+   audio_device_capture_lq_publish(user, samples, length, 1);
 }
 /* One native clock feeds an HQ branch and one explicit 16k SRC.
  * Execution is serialized on the core PCM/reactor context. */
