@@ -9160,7 +9160,7 @@ static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
          "Delete trunk pair %s?", t->id);
       gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
          "Remove both trunk blocks and all %u saved circuit%s, including "
-         "connections to other pages or missing endpoints?\\n\\n"
+         "connections to other pages or missing endpoints?\n\n"
          "This stages a graph edit; Apply is required to change the server. "
          "Rig configuration files will not be modified.",
          t->circuits, t->circuits == 1 ? "" : "s");
