@@ -3979,7 +3979,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
       const guint n = base + sdrs * 3u + i;
       rr_gtk_graph_port_t *pins = &v->ports[n * 32u];
       const gboolean is_virtual = card->virtual_slot > 0;
-      const gboolean catalog_missing = is_virtual ? (audio_devices_ready && !audio_server_pulse_loaded) :
+      rr_testgen_kind_t generator_kind = RR_TESTGEN_SINE;
+      const gboolean is_generator = rr_testgen_source_parse(card->name, &generator_kind);
+      const gboolean catalog_missing = is_generator ? FALSE : is_virtual ? (audio_devices_ready && !audio_server_pulse_loaded) :
          ((card->channels && !audio_card_endpoint_in_inventory(card->name, TRUE)) ||
           (speaker && !audio_card_endpoint_in_inventory(speaker->name, FALSE)));
       /* Inventory presence only means a device was discovered. The actual
@@ -4021,9 +4023,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
       const char *tx_state = !speaker ? "Off" : !tx_wired ? "Unwired" : tx_ready ? "Live" : tx_failed ? "Failed (retrying)" : "Opening";
       v->ids[n] = is_virtual ? g_strdup_printf("virtual:rrserver-dsp%u", card->virtual_slot - 1u) :
          g_strdup_printf("soundcard:%s", card->name[0] ? card->name : speaker ? speaker->name : "unavailable");
-      v->titles[n] = is_virtual ? g_strdup_printf("rrserver-dsp%u", card->virtual_slot - 1u) :
+      v->titles[n] = is_generator ? g_strdup(rr_testgen_kind_label(generator_kind)) :
+         is_virtual ? g_strdup_printf("rrserver-dsp%u", card->virtual_slot - 1u) :
          g_strdup_printf("Sound Card %u", i);
-      v->details[n] = is_virtual ?
+      v->details[n] = is_generator ?
+         g_strdup_printf("%s · %u Hz · %u channel(s); output only through explicit RX graph cables; no PTT",
+                         rr_testgen_kind_label(generator_kind), card->sample_rate_hz, card->channels) :
+         is_virtual ?
          g_strdup_printf("%sExternal apps play to rrserver-dsp%u-tx; record from rrserver-dsp%u-rx · 48 kHz stereo",
                          offline ? "Offline (Pulse provider unavailable) · " : "",
                          card->virtual_slot - 1u, card->virtual_slot - 1u) :
@@ -4049,7 +4055,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                           .y = card->y,
                                           .title = v->titles[n],
                                           .selected = audio_selected_nodes[n],
-                                          .subtitle = is_virtual ? (offline ? "Virtual Card · OFFLINE" : "Virtual Sound Card")
+                                          .subtitle = is_generator ? (rx_wired ? "Generator · PATCHED" : "Generator · UNWIRED") :
+                                                     is_virtual ? (offline ? "Virtual Card · OFFLINE" : "Virtual Sound Card")
                                                     : catalog_missing ? "Sound Card · MISSING"
                                                     : !rx_wired && !tx_wired ? "Sound Card · UNWIRED"
                                                     : rx_failed || tx_failed ? "Sound Card · FAILED"
@@ -4063,9 +4070,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
                                                 : ins                 ? RR_GTK_GRAPH_IO_SINK
                                                                       : RR_GTK_GRAPH_IO_SOURCE,
                                           .fwdsp = FALSE,
-                                          .stale = offline,
-                                          .failed = catalog_missing || (!is_virtual && (rx_failed || tx_failed)),
-                                          .runtime_led = catalog_missing || (!is_virtual && (rx_failed || tx_failed)) ? 3 :
+                                          .stale = is_generator ? !rx_wired : offline,
+                                          .failed = !is_generator && (catalog_missing || (!is_virtual && (rx_failed || tx_failed))),
+                                          .runtime_led = is_generator ? (rx_wired ? 1 : 4) :
+                                                         catalog_missing || (!is_virtual && (rx_failed || tx_failed)) ? 3 :
                                                          !rx_wired && !tx_wired ? 4 :
                                                          offline ? 2 : 1,
                                           .ports = pins,
@@ -9461,7 +9469,10 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       if (!hit.on_port && event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
          const rr_audio_route_capture_node_t *card = &audio_document->captures[index];
          server_audio_view_clear(&v);
-         if (!card->virtual_slot) {
+         rr_testgen_kind_t generator_kind;
+         if (rr_testgen_source_parse(card->name, &generator_kind)) {
+            audio_status_set("Generator is graph-owned; connect its PCM pin to an RX mixer. Change format by replacing this instance.");
+         } else if (!card->virtual_slot) {
             audio_card_configure((gint)index);
          } else if (audio_status) {
             audio_status_set(
