@@ -5133,6 +5133,11 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
+   /* Share Local's exact typed block faceplate, pins and page-tint outline.
+    * Remote definitions come from the revisioned server document. */
+   if(audio_document && audio_typed_domain()!=RR_AUDIO_PAGE_ROUTING)
+      rr_gtk_typed_page_draw(cr,audio_document->compound_catalog,
+         audio_active_page,audio_typed_domain(),TRUE);
    /* Shared CAT health badge on every rig backend (not just flrig).
     * Part of the graph face, not the wiring or stored layout. */
    if (audio_rigs) for (guint i = 0; i < audio_rigs->len; i++) {
