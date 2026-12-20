@@ -96,6 +96,8 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
     * GtkWindow before putting its content into the MDI overlay. */
    gtk_widget_hide(GTK_WIDGET(dialog));
    g_object_ref(content);
+   g_object_ref(original);
+   g_object_ref(dialog);
    gtk_container_remove(GTK_CONTAINER(original), content);
 
    GtkWidget *shade = gtk_event_box_new();
@@ -148,6 +150,8 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       /* Unallocated/hidden overlay: preserve the existing dialog behavior. */
       gtk_container_add(GTK_CONTAINER(original), content);
       g_object_unref(content);
+      g_object_unref(original);
+      g_object_unref(dialog);
       gtk_widget_destroy(shade);
       return gtk_dialog_run(dialog);
    }
@@ -170,9 +174,12 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       .loop = g_main_loop_new(NULL, FALSE),
       .response = GTK_RESPONSE_DELETE_EVENT
    };
+   g_object_ref(shade);
    gulong response_id = g_signal_connect(dialog, "response",
       G_CALLBACK(rr_gtk_mdi_dialog_respond), &state);
    gulong destroy_id = g_signal_connect(dialog, "destroy",
+      G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
+   gulong shade_id = g_signal_connect(shade, "destroy",
       G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
    g_signal_connect(shade, "key-press-event",
       G_CALLBACK(rr_gtk_mdi_key_pressed), dialog);
@@ -180,18 +187,28 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD);
    gtk_grab_add(shade);
    g_main_loop_run(state.loop);
-   gtk_grab_remove(shade);
-   g_signal_handler_disconnect(dialog, response_id);
-   g_signal_handler_disconnect(dialog, destroy_id);
+   if (gtk_widget_has_grab(shade)) gtk_grab_remove(shade);
+   if (g_signal_handler_is_connected(dialog, response_id))
+      g_signal_handler_disconnect(dialog, response_id);
+   if (g_signal_handler_is_connected(dialog, destroy_id))
+      g_signal_handler_disconnect(dialog, destroy_id);
+   if (g_signal_handler_is_connected(shade, shade_id))
+      g_signal_handler_disconnect(shade, shade_id);
    g_main_loop_unref(state.loop);
 
-   /* Keep reusable GtkDialog widgets alive for repeated response loops. */
+   /* Restore reusable dialogs for Copy/Apply response loops. During a
+    * parent-window teardown, just release the held references instead. */
    GtkWidget *viewport = gtk_widget_get_parent(content);
-   if (GTK_IS_CONTAINER(viewport))
+   if (GTK_IS_CONTAINER(viewport) && !gtk_widget_in_destruction(viewport))
       gtk_container_remove(GTK_CONTAINER(viewport), content);
-   gtk_container_add(GTK_CONTAINER(original), content);
+   if (!gtk_widget_in_destruction(GTK_WIDGET(dialog)) &&
+       !gtk_widget_in_destruction(original) && !gtk_widget_get_parent(content))
+      gtk_container_add(GTK_CONTAINER(original), content);
    g_object_unref(content);
-   gtk_widget_destroy(shade);
+   if (!gtk_widget_in_destruction(shade)) gtk_widget_destroy(shade);
+   g_object_unref(shade);
+   g_object_unref(original);
+   g_object_unref(dialog);
    return state.response;
 }
 #endif
