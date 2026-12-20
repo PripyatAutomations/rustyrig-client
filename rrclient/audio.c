@@ -296,6 +296,8 @@ static unsigned audio_hq_capture_rate(void);
  * fwdsp/GStreamer pipelines remain mono until their own format negotiation
  * is exposed. No implicit channel duplication or downmix is allowed. */
 static unsigned audio_primary_mic_width(void) {
+   /* Custom fwdsp capture feeds mono 16 kHz PCM, not native stereo. */
+   if (primary_capture_device.custom_pipeline) return 1u;
    const char *backend = NULL, *name = NULL;
    return audio_native_device(cfg_get("audio.capture-device"), &backend, &name) &&
           cfg_get_int("audio.capture-channels", 1) == 2 ? 2u : 1u;
@@ -4345,19 +4347,23 @@ static bool audio_client_capture_start(void) {
    const char *device = cfg_get("audio.capture-device");
    if (device && strlen(device) >= sizeof(primary_capture_device.device)) return false;
    g_strlcpy(primary_capture_device.device, device ? device : "", sizeof(primary_capture_device.device));
+   /* Capture format belongs to the configured worker, even while idle. */
+   char *custom = rrclient_database_setting_get(
+      "audio.graph.device.local.dsp0.mic.lq.pipeline");
+   primary_capture_device.custom_pipeline = custom && *custom;
    gboolean generated_mode = !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated");
    if (!audio_primary_capture_connected()) {
       Log(LOG_INFO, "audio.capture", "Microphone idle (disabled or no TX mixer wire)");
+      g_free(custom);
       return true;
    }
    if (primary_capture_device.started) {
+      g_free(custom);
       return true;
    }
    const char *backend = NULL, *name = NULL;
    const bool native_backend = audio_native_device(device, &backend, &name);
-   char *custom = rrclient_database_setting_get(
-      "audio.graph.device.local.dsp0.mic.lq.pipeline");
-   const bool configured_pipeline = custom && *custom;
+   const bool configured_pipeline = primary_capture_device.custom_pipeline;
    /* A device-scoped custom pipeline is an explicit 16 kHz fwdsp input,
     * not a native-rate hardware reader. Do not resample or reinterpret it
     * using the selected host-device URI's native clock. */
@@ -9862,6 +9868,12 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
        * mic registrations before restarting capture, otherwise an Apply
        * from mono to stereo would send interleaved PCM into a mono stream.
        * Wires/routes are independent of the registered buffer format. */
+      /* Apply rebuilds mixer streams before capture starts. Match the
+       * configured device pipeline's mono/stereo contract now. */
+      char *pipeline_setting = rrclient_database_setting_get(
+         "audio.graph.device.local.dsp0.mic.lq.pipeline");
+      primary_capture_device.custom_pipeline = pipeline_setting && *pipeline_setting;
+      g_free(pipeline_setting);
       const unsigned width = audio_primary_mic_width();
       const rr_pcm_stream_format_t primary_lq_format = {16000, width, RR_PCM_S16LE};
       const rr_pcm_stream_format_t primary_hq_format = {audio_hq_capture_rate(), width, RR_PCM_S16LE};
