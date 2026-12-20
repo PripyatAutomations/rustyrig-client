@@ -1079,11 +1079,12 @@ static void audio_tx_transport_channel_bind_core(const rr_event_message_t *event
    /* The obsolete global codec transport must never be re-enabled.
     * Every live TX path is now owned by its room and selected with an
     * explicit room.audio.<UUID>.transport.lq/.hq connection. */
-   if (req->connected)
+   if (req->connected) {
       Log(LOG_WARN, "audio.tx",
           "Obsolete global TX transport connection rejected; connect the room-specific TX LQ/HQ input");
-   return;
-#if 0 /* Legacy transport selector retained temporarily for source archaeology. */
+      return;
+   }
+   /* An old disconnect request is harmless and can clear saved legacy state. */
    const unsigned mode = req->hq ? 2u : 1u;
    const unsigned old_mode = (unsigned)g_atomic_int_get(&tx_transport_mode);
    const unsigned prior = old_mode == mode ?
@@ -1101,7 +1102,6 @@ static void audio_tx_transport_channel_bind_core(const rr_event_message_t *event
    g_atomic_int_set(&tx_transport_channel_mask, (gint)next);
    g_atomic_int_inc(&tx_transport_generation);
    event_emit("client.audio.route.changed", NULL, NULL);
-#endif
 }
 static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
