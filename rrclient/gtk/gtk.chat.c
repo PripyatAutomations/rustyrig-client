@@ -4534,8 +4534,12 @@ bool parse_chat_input_gtk(GtkButton *button, gpointer entry) {
    }
    const gchar *text = gtk_entry_get_text(GTK_ENTRY(entry));
    const char *entry_room = g_object_get_data(G_OBJECT(entry), "rr-room-name");
-   rrconn_t *connection = profile && *profile ? rrclient_connection_find(profile) : NULL;
-   if (profile && *profile && !connection && text && *text && *text != '/') {
+   /* Synthetic local rooms dispatch on the core without any server socket.
+    * A stale focused profile must not swallow their Send/Enter events. */
+   const bool local_room = entry_room && !g_ascii_strcasecmp(entry_room, "&local-sdr");
+   rrconn_t *connection = !local_room && profile && *profile ?
+      rrclient_connection_find(profile) : NULL;
+   if (!local_room && profile && *profile && !connection && text && *text && *text != '/') {
       ui_print("status", "Selected server is disconnected; draft retained");
       return true;
    }
@@ -4547,7 +4551,7 @@ bool parse_chat_input_gtk(GtkButton *button, gpointer entry) {
       rrclient_input_dispatch(connection, NULL, gtk_chat_check_origin, &check);
    }
 
-   if (check.blocked) {
+   if (!local_room && check.blocked) {
       ui_print(entry_room ? entry_room : gtk_chat_current_room(), "Room is OFFLINE; draft retained");
 
       return true;
