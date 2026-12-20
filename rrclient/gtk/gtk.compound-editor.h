@@ -808,7 +808,8 @@ static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
    guint added=0;
    for(const GList *it=gst_element_factory_get_static_pad_templates(f);
        it;it=it->next) {
-      const GstStaticPadTemplate *pad=it->data;
+      /* gst_static_caps_get() initializes/cache-manages static caps. */
+      GstStaticPadTemplate *pad=it->data;
       if(!pad || !pad->name_template ||
          (pad->direction!=GST_PAD_SRC && pad->direction!=GST_PAD_SINK) ||
          pad->presence==GST_PAD_SOMETIMES) continue;
