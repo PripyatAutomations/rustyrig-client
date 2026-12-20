@@ -49,6 +49,8 @@ static volatile gint roomvoice_hq_capture_armed;
 static volatile gint roomvoice_local_muted;
 static volatile gint roomvoice_talking;
 static volatile gint roomvoice_ptt_requested;
+/* Generation tags prevent queued capture from crossing room/codec/PTT lifetimes. */
+static volatile gint roomvoice_generation;
 
 static bool roomvoice_load_opus(void) {
 #ifdef __linux__
@@ -90,6 +92,7 @@ bool rrclient_roomvoice_hq_capable(void) {
 }
 
 static void roomvoice_encoder_clear(void) {
+   g_atomic_int_inc(&roomvoice_generation);
    if (voice.encoder && opus.destroy_encoder) {
       opus.destroy_encoder(voice.encoder);
    }
@@ -134,6 +137,7 @@ static void roomvoice_microphone(bool active) {
    g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
    g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
    bool changed = (g_atomic_int_get(&roomvoice_talking) != (capturing ? 1 : 0));
+   if (changed) g_atomic_int_inc(&roomvoice_generation);
    g_atomic_int_set(&roomvoice_talking, capturing ? 1 : 0);
    if (changed) event_emit("client.audio.roomvoice.talking", NULL, capturing ? "on" : "off");
    /* Keep HQ and narrow capture requests distinct from all rig TX/PTT. */
@@ -429,6 +433,7 @@ static void roomvoice_room_parted(const char *event, const char *room,
 typedef struct {
    size_t bytes;
    unsigned sample_rate;
+   gint generation;
    uint8_t pcm[1920]; /* 20ms at 48kHz mono S16. */
 } rr_roomvoice_pcm_t;
 static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
@@ -438,7 +443,8 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
       return;
    }
    const rr_roomvoice_pcm_t *chunk = msg->payload;
-   if (!rrclient_roomvoice_talking() || g_atomic_int_get(&roomvoice_local_muted)) return;
+   if (chunk->generation != g_atomic_int_get(&roomvoice_generation) ||
+       !rrclient_roomvoice_talking() || g_atomic_int_get(&roomvoice_local_muted)) return;
    if (!chunk->bytes || chunk->bytes > sizeof(chunk->pcm) || (chunk->bytes & 1u)) {
       return;
    }
@@ -451,7 +457,8 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
       rrconn_t *server;
       unsigned stream, seq = 0;
       g_mutex_lock(&voice.mutex);
-      if (!voice.joined || !voice.keyed ||
+      if (chunk->generation != g_atomic_int_get(&roomvoice_generation) ||
+          !voice.joined || !voice.keyed ||
           voice.sample_rate != chunk->sample_rate ||
           strcmp(voice.codec, "opus") || !roomvoice_load_opus()) {
          g_mutex_unlock(&voice.mutex);
@@ -494,7 +501,8 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
                                    RR_BINFRAME_DIR_TX, RR_BINFRAME_VFO_NA,
                                    RR_BINFRAME_RIG_NA, stream, seq, mono_us(),
                                    encoded, (size_t)encoded_bytes);
-      if (size > 0 && packet && !g_atomic_int_get(&roomvoice_local_muted)) {
+      if (size > 0 && packet && chunk->generation == g_atomic_int_get(&roomvoice_generation) &&
+          !g_atomic_int_get(&roomvoice_local_muted)) {
          rrclient_send_tx_audio_frame(server, packet, (size_t)size, false);
       }
       free(packet);
@@ -502,6 +510,7 @@ static void roomvoice_pcm_core(const rr_event_message_t *msg, void *unused) {
 }
 void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes,
                                       unsigned sample_rate) {
+   const gint generation = g_atomic_int_get(&roomvoice_generation);
    if (!voice.initialized || !pcm || !bytes || (bytes & 1u) ||
        g_atomic_int_get(&roomvoice_local_muted) ||
        (sample_rate == 16000 ?
@@ -511,7 +520,7 @@ void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes,
    const uint8_t *samples = pcm;
    size_t frame_bytes = sample_rate / 50u * sizeof(int16_t);
    for (size_t off = 0; off < bytes; off += frame_bytes) {
-      rr_roomvoice_pcm_t chunk = {.sample_rate = sample_rate};
+      rr_roomvoice_pcm_t chunk = {.sample_rate = sample_rate, .generation = generation};
       chunk.bytes = MIN(bytes - off, frame_bytes);
       memcpy(chunk.pcm, samples + off, chunk.bytes);
       /* Drop instead of allowing a stalled queue to produce late speech. */
