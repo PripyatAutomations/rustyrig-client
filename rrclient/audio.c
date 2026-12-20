@@ -87,6 +87,7 @@ typedef struct {
    char device[256];
    bool capture, started, modem_hq_started, modem_hq_shared;
    bool native_capture;
+   bool custom_pipeline;  /* explicit per-device fwdsp recipe bypasses native host worker */
    volatile gint rate16_input_connected, rate16_output_connected;
    rr_pcm_resampler_t *src16;
    unsigned modem_hq_rate_hz;
@@ -3892,7 +3893,7 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
       ep->modem_hq_rate_hz = audio_hq_capture_rate();
       ep->native_capture = true;
    }
-   if (audio_native_device(ep->device, &backend, &name)) {
+   if (!ep->custom_pipeline && audio_native_device(ep->device, &backend, &name)) {
       if (!rr_audio_host_available(backend)) {
          Log(LOG_WARN, "audio.device", "Missing %s device backend for %s", backend, ep->device);
          rr_pcm_resampler_free(ep->src16);
@@ -4217,7 +4218,8 @@ static void audio_extra_start(void) {
        * changes physical graph cables or generates TX connections. */
       char *pipeline_key = g_strdup_printf("audio.graph.device.%s.pipeline", ep->id);
       char *custom = rrclient_database_setting_get(pipeline_key);
-      ep->pipeline = custom && *custom ? g_strdup(custom) :
+      ep->custom_pipeline = custom && *custom;
+      ep->pipeline = ep->custom_pipeline ? g_strdup(custom) :
                      recipe ? g_strdup(recipe) : NULL;
       if (custom && *custom)
          Log(LOG_INFO, "audio.device", "Using device-scoped pipeline for %s", ep->id);
