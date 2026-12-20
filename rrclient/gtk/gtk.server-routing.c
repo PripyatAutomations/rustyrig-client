@@ -6129,10 +6129,17 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
       }
       if (!cap && sink_index < 0) continue;
       if (!cap) { same_page = FALSE; break; }
+      const char *physical_name = cap->name;
+      if (!*physical_name && cap->sink_ref &&
+          cap->sink_ref <= audio_document->sink_count)
+         physical_name = audio_document->sinks[cap->sink_ref - 1u].name;
+      if (!cap->virtual_slot && !*physical_name) {
+         same_page = FALSE;
+         break;
+      }
       gchar *node_id = cap->virtual_slot ?
          g_strdup_printf("virtual:rrserver-dsp%u", cap->virtual_slot - 1u) :
-         g_strdup_printf("soundcard:%s", cap->name[0] ? cap->name :
-            audio_document->sinks[cap->sink_ref - 1u].name);
+         g_strdup_printf("soundcard:%s", physical_name);
       same_page = rr_audio_route_page_of(audio_document, node_id) == rig_page;
       g_free(node_id);
    }
