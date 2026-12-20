@@ -1209,7 +1209,8 @@ static gboolean rr_gtk_import_has_port(const rr_compound_graph_t *g,
  * The source string is archived so unsupported property/caps translation
  * cannot quietly rewrite the user's working static configuration. */
 static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
-   GError **error) {
+   GError **error,gboolean allow_partial,gboolean *incomplete) {
+   if(incomplete) *incomplete=FALSE;
    rr_pipeline_graph_t *parsed=rr_pipeline_graph_parse(launch,error);
    if(!parsed) return NULL;
    rr_compound_graph_t *graph=rr_compound_graph_new();
@@ -1229,7 +1230,10 @@ static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
       g_free(provider);
    }
    const guint links=rr_pipeline_graph_link_count(parsed);
-   if(nodes>1 && links<nodes-1) ok=FALSE;
+   if(nodes>1 && links<nodes-1) {
+      if(incomplete) *incomplete=TRUE;
+      if(!allow_partial) ok=FALSE;
+   }
    for(guint i=0;ok && i<links;i++) {
       const rr_pipeline_link_t *link=rr_pipeline_graph_link(parsed,i);
       if(!link || link->src>=nodes || link->dst>=nodes) {ok=FALSE;break;}
@@ -1269,15 +1273,35 @@ static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
          continue;
       if(rr_compound_catalog_graph(catalog,entry.name)) continue;
       GError *parse_error=NULL;
+      gboolean incomplete=FALSE;
       rr_compound_graph_t *definition=rr_gtk_import_codec_graph(
-         entry.launch,&parse_error);
+         entry.launch,&parse_error,TRUE,&incomplete);
+      /* Missing host plugins must not make the builtin codec name
+       * disappear. Save an inert reference-only page rather than
+       * fabricate links the installed GStreamer cannot resolve. */
+      if(!definition) {
+         definition=rr_compound_graph_new();
+         if(!definition ||
+            !rr_compound_graph_set_page_type(definition,RR_COMPOUND_PAGE_GSTREAMER) ||
+            !rr_compound_graph_import_source_set(definition,entry.launch)) {
+            rr_compound_graph_free(definition);
+            definition=NULL;
+         }
+         incomplete=TRUE;
+      }
       char reason[256]={0};
       if(definition && !rr_compound_catalog_publish(catalog,
           entry.name,1,definition,reason,sizeof(reason))) {
          rr_compound_graph_free(definition);
          definition=NULL;
       }
-      if(definition) added++;
+      if(definition) {
+         added++;
+         if(incomplete && report)
+            g_string_append_printf(report,
+               "%s: reference-only/partial graph (unresolved dynamic pads or missing plugins); no worker activation\\n",
+               entry.name);
+      }
       else if(report) g_string_append_printf(report,"%s: %s\\n",entry.name,
          parse_error?parse_error->message:
          *reason?reason:"Unsupported GStreamer elements or dynamic links");
@@ -1362,7 +1386,7 @@ static void rr_gtk_compound_import_codecs(GtkButton *button,gpointer user) {
          skipped++;continue;
       }
       GError *problem=NULL;
-      rr_compound_graph_t *g=rr_gtk_import_codec_graph(entry->launch,&problem);
+      rr_compound_graph_t *g=rr_gtk_import_codec_graph(entry->launch,&problem,FALSE,NULL);
       char cause[256]={0};
       if(g && !rr_compound_catalog_publish(draft,entry->id,1,g,cause,sizeof(cause))) {
          rr_compound_graph_free(g);g=NULL;
