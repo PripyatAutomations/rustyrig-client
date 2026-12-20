@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Remove pre-release audio routing compatibility: discarded SDR blueprint
+    import, implicit LQ-to-HQ source connections, auto-plumb API, and old
+    speech-score alias. Keep all audio routing explicitly graph-wired.
+  * Retire Remote editor's rig-local audio backend/pipeline selectors and
+    align its inventory and fixtures with graph-owned rig capabilities.
+  * Require valid server-provided direct-RTP lease times rather than a
+    legacy renewal interval; retry outstanding renewals at a bounded rate.
+  * Use version-7 server PCM graph documents in Remote editor tests.
+
   * Select only the graph-wired LQ or HQ room TX source suitable for the
     negotiated codec; ignore the inactive lane rather than counting its
     PCM as successfully delivered to the encoder. Report the selected
@@ -162,7 +171,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 16:41:17 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 12:59:25 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
