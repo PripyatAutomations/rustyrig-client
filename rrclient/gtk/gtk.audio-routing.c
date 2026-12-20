@@ -20522,6 +20522,14 @@ static void routing_splice_room_label(const rr_ag_view_node_t *n,
 /* Splices is an editable text scratchpad, never a graph mutation.
  * The exported page always inventories blocks, including disconnected ones. */
 static const char *routing_splice_node_type(const rr_ag_view_node_t *n) {
+   /* The room's network boundary and its two PCM encoders are not generic
+    * source/sink/processors. Distinguish them in diagnostic exports. */
+   if (g_str_has_prefix(n->id, "room.audio.") && n->stream_room[0]) {
+      if (g_str_has_suffix(n->id, ".transport.lq")) return "tx.encoder.16k";
+      if (g_str_has_suffix(n->id, ".transport.hq")) return "tx.encoder.48k";
+      if (g_str_has_suffix(n->id, ".rx")) return "network.rx";
+      if (g_str_has_suffix(n->id, ".tx")) return "network.tx";
+   }
    if (n->resampling) return "resampler";
    switch (n->type) {
       case RR_AG_SOURCE: return "audio.source";
