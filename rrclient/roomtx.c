@@ -42,6 +42,8 @@ typedef struct roomtx {
    uint32_t sequence;
    gint64 last_failure_log;
    uint64_t sent_frames;
+   volatile gint granted;
+   volatile gint pcm_seen, pcm_enqueued, pcm_encoded, frames_sent;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
@@ -53,7 +55,7 @@ typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
 static roomtx_t *roomtx_rooms;
 G_LOCK_DEFINE_STATIC(roomtx_registry);
 static volatile gint roomtx_running;
-static volatile gint roomtx_ptt_gate;
+static volatile gint roomtx_any_granted;
 static GSource *roomtx_source;
 extern bool ptt_active;
 
@@ -80,6 +82,7 @@ static void roomtx_queue(const int16_t *pcm, size_t frames, unsigned mask,
    p->generation = g_atomic_int_get(&r->generation);
    memcpy(p->pcm, pcm, frames * 2 * sizeof(*pcm));
    g_atomic_int_inc(&r->pending);
+   g_atomic_int_inc(&r->pcm_enqueued);
    g_async_queue_push(r->queue, p);
 }
 static void roomtx_lq_output(const int16_t *pcm, size_t frames,
@@ -248,23 +251,27 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format) {
    if (!source || !pcm || !format || !frames ||
        !g_atomic_int_get(&roomtx_running) ||
-       !g_atomic_int_get(&roomtx_ptt_gate)) return;
+       !g_atomic_int_get(&roomtx_any_granted)) return;
    /* Capture and mixer callbacks run off-core. Snapshot persistent room
     * pointers while the core can add rooms or edit their patch cables. */
    struct { roomtx_t *room; bool hq; } destinations[128];
    unsigned count = 0;
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r && count < G_N_ELEMENTS(destinations); r = r->next) {
-      if (r->lq && r->lq_source[0] && !strcmp(r->lq_source, source))
+      if (g_atomic_int_get(&r->granted) &&
+          r->lq && r->lq_source[0] && !strcmp(r->lq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, false};
-      if (count < G_N_ELEMENTS(destinations) && r->hq &&
+      if (count < G_N_ELEMENTS(destinations) &&
+          g_atomic_int_get(&r->granted) && r->hq &&
           r->hq_source[0] && !strcmp(r->hq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, true};
    }
    G_UNLOCK(roomtx_registry);
-   for (unsigned i = 0; i < count; i++)
+   for (unsigned i = 0; i < count; i++) {
+      g_atomic_int_inc(&destinations[i].room->pcm_seen);
       roomtx_feed_one(destinations[i].room, destinations[i].hq,
                       source, pcm, frames, format);
+   }
 }
 static void roomtx_send_encoded_connection(void *user) {
    roomtx_encoded_work_t *w = user;
@@ -282,7 +289,10 @@ static void roomtx_send_encoded_connection(void *user) {
        w->codec, RR_BINFRAME_DIR_TX, tx->vfo, tx->rig, tx->stream,
        ++r->sequence, mono_us(), w->data, w->bytes);
    if (n > 0 && rrclient_send_tx_audio_frame(conn, frame, (size_t)n, w->setup) &&
-       !w->setup) r->sent_frames++;
+       !w->setup) {
+      r->sent_frames++;
+      g_atomic_int_inc(&r->frames_sent);
+   }
    free(frame);
 }
 void rr_roomtx_encoded(const char *identity, const char codec[5],
@@ -293,6 +303,7 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
    if (handled) *handled = true;
    if (!data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD ||
        strcmp(codec, r->codec)) return;
+   if (!setup) g_atomic_int_inc(&r->pcm_encoded);
    rrconn_t *conn = rrclient_connection_find(r->profile);
    if (!rrclient_connection_is_connected(conn)) return;
    roomtx_encoded_work_t work = {.room=r, .codec=codec,
@@ -341,9 +352,9 @@ static void roomtx_drain_connection(void *user) {
       }
       return;
    }
-   char vfo[2] = {vfo_state_get_active(), 0};
-   if (!ptt_active && !vfo_state_get_bool(vfo, "cat.state.ptt", false))
-      return;
+   /* A room's authoritative talk grant, not the globally selected VFO's
+    * local PTT flag, is its TX permission. The server enforces this again
+    * before it accepts media frames. */
    rr_audio_codec_format_t format = {0};
    if (!rr_audio_codec_format(tx->codec, &format) ||
        format.pcm_channels < 1 || format.pcm_channels > 2) return;
@@ -407,12 +418,24 @@ static void roomtx_drain_connection(void *user) {
       r->codec[0] = 0;
    }
 }
+static void roomtx_refresh_grant(void *data) {
+   roomtx_t *r = data;
+   const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
+   const gboolean granted = tx && tx->subscribed && tx->stream_valid &&
+      !tx->disabled && tx->codec[0] && rrclient_media_local_tx(tx->uuid);
+   g_atomic_int_set(&r->granted, granted);
+}
 static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
-   const char active_vfo[2] = {vfo_state_get_active(), 0};
-   const gboolean keyed = ptt_active ||
-      vfo_state_get_bool(active_vfo, "cat.state.ptt", false);
-   g_atomic_int_set(&roomtx_ptt_gate, keyed);
+   gboolean any_granted = FALSE;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      rrconn_t *conn = rrclient_connection_find(r->profile);
+      if (rrclient_connection_is_connected(conn))
+         rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
+      else g_atomic_int_set(&r->granted, 0);
+      if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
+   }
+   g_atomic_int_set(&roomtx_any_granted, any_granted);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       for (unsigned i = 0; i < ROOMTX_QUEUE_LIMIT; i++) {
          roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
@@ -470,7 +493,7 @@ void rr_roomtx_init(void) {
 }
 void rr_roomtx_shutdown(void) {
    g_atomic_int_set(&roomtx_running, 0);
-   g_atomic_int_set(&roomtx_ptt_gate, 0);
+   g_atomic_int_set(&roomtx_any_granted, 0);
    if (roomtx_source) {
       g_source_destroy(roomtx_source);
       g_source_unref(roomtx_source);
