@@ -3625,6 +3625,9 @@ static uint32_t tx_frame_sequence;
 static char tx_frame_channel[64];
 static void audio_tx_encoded(const char codec[5], const void *data, size_t len, bool setup, void *unused) {
    (void)unused;
+   /* Never allow the old focused-rig encoder to transmit in parallel with
+    * room-owned named encoder instances. */
+   if (rr_roomtx_has_any()) return;
    if (!setup) g_atomic_int_inc(&tx_diag_encoded);
 
    if (!data || !len || len > RR_BINFRAME_MAX_PAYLOAD || !audio_enabled) {
@@ -10924,6 +10927,10 @@ bool audio_init(void) {
    audio_osc_control_restore();
    audio_mic_rate_binding_restore();
    audio_tx_transport_bind_restore();
+   /* Room-owned TX ports supersede the persisted exclusive transport
+    * selector. Retire the legacy wire instead of letting an old setting
+    * duplicate microphone audio into the focused channel. */
+   audio_tx_transport_select(0);
    audio_iq_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
                                   audio_mic_rate_bind_core, NULL, "core");
