@@ -8341,8 +8341,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    for (size_t i = 0; i < count && i < RR_AUDIO_GRAPH_MAX_NODES - 11 - 4 * RR_LOCAL_MODEM_MAX; i++) {
       const struct rrclient_rx_stream *stream = &streams[i];
 
-      /* rig.src is the stable alias of this decoder, not extra PCM. */
+      /* Only one logical RX transport is published for each owner media
+       * UUID. Connection-private client-rx-N decoders never appear as
+       * additional routable graph blocks. */
+      char logical[64];
       const char *source_id = stream->id;
+      if (g_str_has_prefix(stream->id, "client-rx-")) {
+         rx_route_t *bound = audio_room_transport_selected(stream->uuid);
+         if (!bound || strcmp(bound->identity, stream->id)) continue;
+         audio_room_transport_id(stream->uuid, false, logical);
+         source_id = logical;
+      }
 
       if (!rr_audio_graph_add_node(graph, source_id, RR_AG_SOURCE)) {
          continue;
@@ -8624,11 +8633,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
 
    /* Only real transmit-capable receivers advertise a rig TX sink. RX-only remote SDRs must not gain a phantom TX block. */
    for (size_t i = 0; i < count; i++) {
-      if (!rrclient_media_rx_has_tx(streams[i].uuid)) {
-         continue;
+      if (!rrclient_media_rx_has_tx(streams[i].uuid)) continue;
+      if (g_str_has_prefix(streams[i].id, "client-rx-")) {
+         rx_route_t *selected = audio_room_transport_selected(streams[i].uuid);
+         if (!selected || strcmp(selected->identity, streams[i].id)) continue;
       }
       char tx[64];
-      g_snprintf(tx, sizeof(tx), "rig.%08x.tx", g_str_hash(streams[i].id));
+      if (g_str_has_prefix(streams[i].id, "client-rx-"))
+         audio_room_transport_id(streams[i].uuid, true, tx);
+      else
+         g_snprintf(tx, sizeof(tx), "rig.%08x.tx", g_str_hash(streams[i].id));
 
       /* Stable TX endpoint ownership follows this receiver attachment,
        * never the current focus or the transport's ordinal rig slot. */
@@ -9299,6 +9313,31 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                        : !strcmp(rate, "44100")       ? "44.1 kHz"
                        : !strcmp(rate, "48000")       ? "48 kHz"
                                                       : "device default");
+            continue;
+         }
+
+         if (g_str_has_prefix(node->id, "room.audio.")) {
+            for (size_t k = 0; k < count; k++) {
+               char stable[64];
+               audio_room_transport_id(streams[k].uuid,
+                  node->type == RR_AG_SINK, stable);
+               if (strcmp(node->id, stable)) continue;
+               /* Read capabilities from the selected live decoder, not
+                * the presentation-only stable identity. */
+               rr_audio_engine_t *engine = audio_stream_engine(streams[k].id);
+               rr_audio_stream_status_t status = {0};
+               if (engine && rr_audio_engine_stream_status(engine, streams[k].id, &status)) {
+                  node->rate_hz = status.source.sample_rate_hz;
+                  node->downstream_rate_hz = status.mixer_rate_hz;
+                  node->channels = status.source.channels;
+                  node->sample_format = status.source.format;
+               }
+               node->pcm_output = node->type == RR_AG_SOURCE;
+               node->read_only = FALSE;
+               audio_graph_rig_label(&streams[k], node->rig, sizeof(node->rig));
+               audio_graph_source_metadata(node, &streams[k]);
+               break;
+            }
             continue;
          }
 
