@@ -387,19 +387,33 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
       return;
    }
    rr_pcm_stream_format_t registered = {0};
-   if (!rr_audio_engine_stream_format(engine, source, &registered)) {
-      if (!rr_audio_engine_add_stream_format(engine, source, format)) {
+   const bool known = rr_audio_engine_stream_format(engine, source, &registered);
+   const bool changed = known &&
+      (registered.sample_rate_hz != format->sample_rate_hz ||
+       registered.channels != format->channels ||
+       registered.format != format->format);
+   /* A mono/stereo reconfiguration must not strand an otherwise connected
+    * transport behind a stale mixer registration. Replace the PCM stream
+    * format in place; preserve the explicit cable, never invent a new one. */
+   if (changed) {
+      (void)rr_audio_engine_route(engine, source, 'M');
+      rr_audio_engine_remove_stream(engine, source);
+   }
+   if (!known || changed) {
+      if (!rr_audio_engine_add_stream_format(engine, source, format) ||
+          !rr_audio_engine_route(engine, source,
+                                 format->channels == 2 ? 'S' : 'L')) {
          g_atomic_int_inc(&r->pcm_format_rejected);
          return;
       }
-      rr_audio_engine_route(engine, source, format->channels == 2 ? 'S' : 'L');
-   } else if (registered.sample_rate_hz != format->sample_rate_hz ||
-              registered.channels != format->channels ||
-              registered.format != format->format) {
-      g_atomic_int_inc(&r->pcm_format_rejected);
-      return;
+      if (changed)
+         Log(LOG_INFO, "audio.roomtx",
+             "Reconfigured %s PCM input %s from %u/%u to %u/%u",
+             r->room, source, registered.sample_rate_hz, registered.channels,
+             format->sample_rate_hz, format->channels);
    }
-   rr_audio_engine_push_pcm(engine, source, pcm, frames);
+   if (!rr_audio_engine_push_pcm(engine, source, pcm, frames))
+      g_atomic_int_inc(&r->pcm_format_rejected);
 }
 bool rr_roomtx_has_any(void) {
    bool any;
