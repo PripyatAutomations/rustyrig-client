@@ -5418,8 +5418,11 @@ char audio_room_route(const char *server, const char *room) {
    for (rx_route_t *r = rx_routes; r; r = r->next) {
       const char *profile = rrclient_connection_name(r->connection);
 
-      if (r->output && server && room && profile && !strcmp(server, profile) && !strcasecmp(room, r->room)) {
-         return r->output;
+      if (server && room && profile && !strcmp(server, profile) &&
+          !strcasecmp(room, r->room)) {
+         /* UI room controls query the logical transport, never the
+          * deliberately muted connection-private decoder input. */
+         return audio_room_transport_saved_route(r->uuid);
       }
    }
 
