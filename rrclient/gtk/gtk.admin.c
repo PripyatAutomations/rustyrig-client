@@ -1489,6 +1489,17 @@ void gtk_admin_result_profile(const char *data, const char *profile) {
     * checking the signed envelope. Direct replies have no mesh owner field:
     * their authenticated connection already identifies the server. */
    const char *reply_owner = row ? dict_get(row, "mesh.reply.owner", "") : "";
+   if (!sdr_result && !strcmp(name, "server-log-diagnostics")) {
+      const gboolean ok = row && dict_get_bool(row, "ok", false);
+      Log(ok ? LOG_INFO : LOG_WARN, "gtk.log",
+          "Server diagnostic logging %s (%s): %s%s",
+          ok ? "acknowledged" : "rejected", profile ? profile : "(unknown)",
+          row ? dict_get(row, "message", "") : "Invalid server response",
+          ok && row ? dict_get(row, "status", "") : "");
+      dict_free(row);
+      dict_free(reply);
+      return;
+   }
    if (!sdr_result && !strcmp(name, "server-audio-routing") && !strcmp(action, "snapshot")) {
       Log(LOG_INFO, "gtk.srvrouting",
           "PCM graph reply received: profile=%s owner=%s relayed=%d revision=%s bytes=%zu",
