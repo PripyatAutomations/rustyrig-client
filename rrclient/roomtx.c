@@ -5,6 +5,8 @@
  */
 #include <rrclient/roomtx.h>
 #include <rrclient/audio.h>
+#include <rrclient/local.modem.h>
+#include <stdio.h>
 #include <rrclient/media.h>
 #include <rrclient/cmd.h> /* struct rr_client_media_chan */
 #include <rrclient/rrclient.h>
@@ -183,6 +185,20 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
    }
+}
+bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity) {
+   if (!transport_id || !out || !capacity) return false;
+   out[0] = 0;
+   bool found = false;
+   G_LOCK(roomtx_registry);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next)
+      if (!strcmp(transport_id, r->tx_id)) {
+         g_strlcpy(out, r->ptt_source, capacity);
+         found = true;
+         break;
+      }
+   G_UNLOCK(roomtx_registry);
+   return found;
 }
 void rr_roomtx_request_bind(const char *transport_id, const char *source) {
    if (!transport_id || strlen(transport_id) >= 64 ||
@@ -523,8 +539,10 @@ static void roomtx_refresh_grant(void *data) {
           r->lq_source[0] ? r->lq_source : "(unwired)",
           r->hq_source[0] ? r->hq_source : "(unwired)");
    }
+   /* Preserve the asserted intent while the grant handshake completes.
+    * A command may precede the server's acknowledged PTT state. The
+    * disconnect path and explicit key-up still clear this fail-closed gate. */
    g_atomic_int_set(&r->granted, granted);
-   if (!granted) g_atomic_int_set(&r->ptt_asserted, 0);
 }
 static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
