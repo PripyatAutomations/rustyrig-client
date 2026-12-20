@@ -45,6 +45,8 @@ typedef struct { roomtx_t *room; const char *codec; const void *data;
                  size_t bytes; bool setup; } roomtx_encoded_work_t;
 typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
 static roomtx_t *roomtx_rooms;
+G_LOCK_DEFINE_STATIC(roomtx_registry);
+static volatile gint roomtx_running;
 static GSource *roomtx_source;
 extern bool ptt_active;
 
@@ -90,7 +92,9 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
    rr_audio_engine_t *engine = hq ? r->hq : r->lq;
    if (!strcmp(dest, source)) return;
    if (engine && *dest) rr_audio_engine_route(engine, dest, 'M');
+   G_LOCK(roomtx_registry);
    g_strlcpy(dest, source, 64);
+   G_UNLOCK(roomtx_registry);
    g_atomic_int_inc(&r->generation);
 }
 static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
@@ -172,8 +176,10 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
       g_free(saved);
       g_free(key);
    }
+   G_LOCK(roomtx_registry);
    r->next = roomtx_rooms;
    roomtx_rooms = r;
+   G_UNLOCK(roomtx_registry);
    Log(LOG_INFO, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
 }
 static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
@@ -192,15 +198,40 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
               registered.format != format->format) return;
    rr_audio_engine_push_pcm(engine, source, pcm, frames);
 }
+bool rr_roomtx_wants_source(const char *source) {
+   if (!source || !*source || !g_atomic_int_get(&roomtx_running)) return false;
+   bool found = false;
+   G_LOCK(roomtx_registry);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if ((r->lq && !strcmp(r->lq_source, source)) ||
+          (r->hq && !strcmp(r->hq_source, source))) {
+         found = true;
+         break;
+      }
+   }
+   G_UNLOCK(roomtx_registry);
+   return found;
+}
 void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format) {
-   if (!source || !pcm || !format || !frames) return;
-   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      if (r->lq_source[0] && !strcmp(r->lq_source, source))
-         roomtx_feed_one(r, false, source, pcm, frames, format);
-      if (r->hq_source[0] && !strcmp(r->hq_source, source))
-         roomtx_feed_one(r, true, source, pcm, frames, format);
+   if (!source || !pcm || !format || !frames ||
+       !g_atomic_int_get(&roomtx_running)) return;
+   /* Capture and mixer callbacks run off-core. Snapshot persistent room
+    * pointers while the core can add rooms or edit their patch cables. */
+   struct { roomtx_t *room; bool hq; } destinations[128];
+   unsigned count = 0;
+   G_LOCK(roomtx_registry);
+   for (roomtx_t *r = roomtx_rooms; r && count < G_N_ELEMENTS(destinations); r = r->next) {
+      if (r->lq && r->lq_source[0] && !strcmp(r->lq_source, source))
+         destinations[count++] = (typeof(destinations[0])){r, false};
+      if (count < G_N_ELEMENTS(destinations) && r->hq &&
+          r->hq_source[0] && !strcmp(r->hq_source, source))
+         destinations[count++] = (typeof(destinations[0])){r, true};
    }
+   G_UNLOCK(roomtx_registry);
+   for (unsigned i = 0; i < count; i++)
+      roomtx_feed_one(destinations[i].room, destinations[i].hq,
+                      source, pcm, frames, format);
 }
 static void roomtx_send_encoded_connection(void *user) {
    roomtx_encoded_work_t *w = user;
@@ -341,6 +372,7 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
    }
 }
 void rr_roomtx_init(void) {
+   g_atomic_int_set(&roomtx_running, 1);
    event_on_message_domain_token(ROOMTX_BIND_EVENT, roomtx_bind_core, NULL, "core");
    if (!roomtx_source) {
       roomtx_source = g_timeout_source_new(20);
@@ -349,6 +381,7 @@ void rr_roomtx_init(void) {
    }
 }
 void rr_roomtx_shutdown(void) {
+   g_atomic_int_set(&roomtx_running, 0);
    if (roomtx_source) {
       g_source_destroy(roomtx_source);
       g_source_unref(roomtx_source);
