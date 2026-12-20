@@ -7171,6 +7171,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_free(summary);
       }
 
+      /* Room nodes are four DIFFERENT stages, not four differently named
+       * transports. Describe their signal direction and encoding explicitly.
+       * The opaque UUID remains the stable machine identity, not a label. */
       /* Rig rooms use the matching server backend name as the operator-
        * facing prefix: #ashtwv01-rig1 -> ashtwv01.rig1.rx / .tx.
        * Keep the opaque media UUID as the graph key so relay changes,
@@ -7182,19 +7185,17 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          gboolean numbered_rig = rig && rig > base && g_ascii_isdigit(rig[4]);
          for (const char *p = numbered_rig ? rig + 4 : NULL; p && *p; p++)
             if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
+         const char *role =
+            g_str_has_suffix(n->id, ".transport.lq") ? "TX encoder · 16 kHz PCM" :
+            g_str_has_suffix(n->id, ".transport.hq") ? "TX encoder · 48 kHz PCM" :
+            g_str_has_suffix(n->id, ".tx") ? "TX → network" :
+            "RX ← network";
          if (numbered_rig) {
-            const char *suffix = g_str_has_suffix(n->id, ".transport.lq") ?
-                                    "transport.lq" :
-                                 g_str_has_suffix(n->id, ".transport.hq") ?
-                                    "transport.hq" :
-                                 g_str_has_suffix(n->id, ".tx") ? "tx" : "rx";
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
-                       "%.*s.rig%s.%s", (int)(rig - base), base, rig + 4,
-                       suffix);
+                       "%.*s.rig%s · %s", (int)(rig - base), base, rig + 4, role);
          } else {
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
-                       "%s · %s", n->stream_room,
-                       g_str_has_suffix(n->id, ".tx") ? "TX AUDIO IN" : "RX AUDIO OUT");
+                       "%s · %s", n->stream_room, role);
          }
       } else if (g_str_has_prefix(n->id, "client-rx-") &&
                  n->stream_room[0] == '#' && n->rig[0]) {
@@ -7236,7 +7237,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                     !strcmp(n->id, "local.transport.tx.lq") ||
                                                     !strcmp(n->id, "local.transport.tx.hq"),
                                .ports_only = routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"),
-                               .subtitle = remote_rx_titles[i][0] ? n->id
+                               .subtitle = remote_rx_titles[i][0] ?
+                                              (g_str_has_suffix(n->id, ".transport.lq") ? "PCM input → per-room codec → TX network" :
+                                               g_str_has_suffix(n->id, ".transport.hq") ? "HQ PCM input → per-room codec → TX network" :
+                                               g_str_has_suffix(n->id, ".tx") ? "Encoded TX frames · selected room only" :
+                                               "Decoded RX audio · selected room")
                                            : g_str_has_prefix(n->id, "rig.") &&
                                            g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->id
                                            : g_str_has_prefix(n->id, "proc.utility.")    ? n->id
@@ -20488,6 +20493,31 @@ static gboolean routing_layout_import(const gchar *snapshot, GHashTable *selecte
    g_ptr_array_unref(pending);
    return valid;
 }
+/* Human-readable room roles accompany every stable ID in Splices. A raw
+ * UUID alone makes RX network, TX network and the LQ/HQ TX encoders look
+ * like four interchangeable audio devices. Do not change the actual ID. */
+static void routing_splice_room_label(const rr_ag_view_node_t *n,
+                                      char *out, size_t capacity) {
+   if (!n || !out || !capacity) return;
+   out[0] = 0;
+   if (!g_str_has_prefix(n->id, "room.audio.") || !n->stream_room[0])
+      return;
+   const char *room = n->stream_room;
+   const char *base = (*room == '#' || *room == '&') ? room + 1 : room;
+   const char *rig = g_strrstr(base, "-rig");
+   gboolean number = rig && rig > base && g_ascii_isdigit(rig[4]);
+   for (const char *p = number ? rig + 4 : NULL; p && *p; ++p)
+      if (!g_ascii_isdigit(*p)) { number = FALSE; break; }
+   const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "TX PCM encoder (16 kHz)" :
+                      g_str_has_suffix(n->id, ".transport.hq") ? "TX PCM encoder (48 kHz)" :
+                      g_str_has_suffix(n->id, ".tx") ? "TX network sink" :
+                      g_str_has_suffix(n->id, ".rx") ? "RX network source" : "room audio";
+   if (number)
+      g_snprintf(out, capacity, "%.*s.rig%s: %s",
+                 (int)(rig - base), base, rig + 4, role);
+   else
+      g_snprintf(out, capacity, "%s: %s", room, role);
+}
 /* Splices is an editable text scratchpad, never a graph mutation.
  * The exported page always inventories blocks, including disconnected ones. */
 static const char *routing_splice_node_type(const rr_ag_view_node_t *n) {
@@ -20507,8 +20537,13 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
    GString *out = g_string_new("# Blocks\n");
    for (guint i = 0; i < graph_snapshot->node_count; ++i) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-      if (n->id[0] && routing_block_page(n->id) == page)
-         g_string_append_printf(out, "block %s type=%s\n", n->id, routing_splice_node_type(n));
+      if (n->id[0] && routing_block_page(n->id) == page) {
+         char room_label[256];
+         routing_splice_room_label(n, room_label, sizeof(room_label));
+         g_string_append_printf(out, "block %s type=%s%s%s\n",
+              n->id, routing_splice_node_type(n),
+              room_label[0] ? "  # " : "", room_label);
+      }
    }
    g_string_append(out, "\n# Connections\n");
    for (guint i = 0; i < graph_snapshot->link_count; ++i) {
