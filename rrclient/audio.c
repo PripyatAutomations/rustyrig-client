@@ -3878,20 +3878,29 @@ static void audio_extra_mixer_pcm(const int16_t *pcm, size_t frames, void *user)
    }
    g_mutex_unlock(&ep->sink_lock);
 }
+/* Every capture consumer contributes demand, but no consumer may bypass
+ * the explicit native-to-LQ converter cables. */
+static bool audio_device_capture_wanted(const rr_client_extra_audio_t *ep) {
+   if (!ep || !ep->capture) return false;
+   char hq[64];
+   audio_extra_hq_name(ep->id, hq, sizeof(hq));
+   return (audio_extra_rate16_wired(ep) &&
+           (g_atomic_int_get(&ep->route_mask) != 0 ||
+            rr_local_modem_source_wants(ep->id) ||
+            rr_audio_utility_wants(ep->id) ||
+            audio_lv2_wants(ep->id) ||
+            rr_roomtx_wants_source(ep->id))) ||
+          rr_local_modem_source_wants(hq) ||
+          rr_audio_utility_wants(hq) ||
+          audio_lv2_wants(hq) ||
+          rr_roomtx_wants_source(hq);
+}
 static bool audio_extra_activate(rr_client_extra_audio_t *ep) {
    if (!ep) {
       return false;
    }
-   char hq_source[64];
-   audio_extra_hq_name(ep->id, hq_source, sizeof(hq_source));
-   bool connected = ep->capture ? ((audio_extra_rate16_wired(ep) &&
-                                    (g_atomic_int_get(&ep->route_mask) != 0 ||
-                                     rr_local_modem_source_wants(ep->id) ||
-                                     rr_audio_utility_wants(ep->id))) ||
-                                   rr_local_modem_source_wants(hq_source) ||
-                                   rr_audio_utility_wants(hq_source) ||
-                                   audio_lv2_wants(hq_source))
-                                : (ep->mixer && ep->sources && g_hash_table_size(ep->sources) > 0);
+   bool connected = ep->capture ? audio_device_capture_wanted(ep)
+                                 : (ep->mixer && ep->sources && g_hash_table_size(ep->sources) > 0);
    if (!connected) {
       return false;
    }
@@ -4327,8 +4336,7 @@ static void audio_extra_stop(void) {
  * lifecycle as ordinary mic patches; no hidden second microphone reader. */
 void audio_roomtx_capture_reconcile(void) {
    if (!audio_enabled) return;
-   audio_primary_capture_reconcile();
-   audio_modem_hq_capture_reconcile();
+   audio_modem_capture_changed(NULL, NULL);
 }
 static bool audio_primary_capture_connected(void) {
    /* Voice capture is independent of rig TX graph/PTT. A user-selected
@@ -4524,7 +4532,8 @@ static void audio_modem_hq_capture_reconcile(void) {
       char name[64];
       audio_extra_hq_name(ep->id, name, sizeof(name));
       bool wanted = rr_local_modem_source_wants(name) ||
-                    rr_audio_utility_wants(name) || audio_lv2_wants(name);
+                    rr_audio_utility_wants(name) || audio_lv2_wants(name) ||
+                    rr_roomtx_wants_source(name);
       /* Primary and secondary physical sources must have identical owner
        * semantics: a single native-rate capture feeds all HQ subscribers. */
       if (wanted && !ep->started)
@@ -4548,14 +4557,7 @@ static void audio_modem_capture_changed(const rr_event_message_t *message, void 
       if (!ep->capture) {
          continue;
       }
-      char hq[64];
-      audio_extra_hq_name(ep->id, hq, sizeof(hq));
-      bool wanted = (audio_extra_rate16_wired(ep) &&
-                    (g_atomic_int_get(&ep->route_mask) != 0 ||
-                     rr_local_modem_source_wants(ep->id) ||
-                     rr_audio_utility_wants(ep->id))) ||
-                    rr_local_modem_source_wants(hq) ||
-                    rr_audio_utility_wants(hq) || audio_lv2_wants(hq);
+      bool wanted = audio_device_capture_wanted(ep);
       if (wanted) audio_extra_activate(ep);
       else audio_extra_deactivate(ep);
    }
