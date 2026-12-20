@@ -24,6 +24,7 @@
 #include <librustyscript/signal.gate.h>
 #include "gtk.toolbar-icons.h"
 #include "gtk.graph-toolbar.shared.h"
+#include "gtk.typed-factory.menu.h"
 #include "gtk.mdi-dialog.h"
 #include "gtk.editable-combo.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
@@ -66,7 +67,7 @@ static gboolean server_selector_manual, server_selector_refreshing;
 #define RR_SERVER_AUDIO_MODEMS_MAX 64u
 #define AUDIO_SELECTION_CAPACITY                                                                                                                               \
    (RR_AUDIO_ROUTE_MAX_RIGS * RR_AUDIO_ROUTE_RIG_BLOCKS + RR_SERVER_AUDIO_MODEMS_MAX * 4u + RR_AUDIO_ROUTE_MAX_SINKS + RR_AUDIO_ROUTE_MAX_CAPTURES +           \
-    RR_AUDIO_ROUTE_MAX_TRUNKS * 2u + RR_AUDIO_ROUTE_MAX_TONES)
+    RR_AUDIO_ROUTE_MAX_TRUNKS * 2u + RR_AUDIO_ROUTE_MAX_TONES + RR_AUDIO_ROUTE_MAX_ADDONS)
 /* Host tabs are keyed to the authenticated transport profile and signed
  * mesh owner, never to a mutable server label.
  *
@@ -661,6 +662,16 @@ typedef struct {
    guint64 network_rx_deliveries, network_tx_received;
 } rr_server_audio_rig_view_t;
 static GPtrArray *audio_rigs;
+static GPtrArray *audio_factory_rows;
+static char audio_factory_profile[128],audio_factory_owner[64];
+static gboolean audio_factory_ready;
+static rr_audio_page_type_t audio_typed_domain(void) {
+   if(audio_document) for(unsigned i=0;i<audio_document->page_count;i++)
+      if(audio_document->pages[i].id==audio_active_page)
+         return audio_document->pages[i].type;
+   return RR_AUDIO_PAGE_ROUTING;
+}
+
 /* Live status is never written to the v5 graph or undo history. The server
  * pushes only changed runtime values while SrvRouting is mapped. */
 #define SERVER_STATUS_HZ_KEY "server.audio.runtime-status-hz"
@@ -7307,25 +7318,85 @@ static void audio_generator_menu(GtkWidget *menu) {
       }
    }
 }
+/* Factory nodes are serialized descriptors only: no implicit worker,
+ * audio cable, device opening or TX authority. */
+static void audio_add_typed_factory(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *factory=g_object_get_data(G_OBJECT(item),"rr-typed-factory");
+   const char *provider=g_object_get_data(G_OBJECT(item),"rr-typed-provider");
+   const char *klass=g_object_get_data(G_OBJECT(item),"rr-typed-class");
+   rr_audio_page_type_t domain=audio_typed_domain();
+   if(!factory || !*factory || !provider || !audio_document ||
+      !audio_loaded || !audio_editable || *audio_pending_kind ||
+      audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS ||
+      (domain==RR_AUDIO_PAGE_GSTREAMER && strcmp(provider,"gst")) ||
+      (domain==RR_AUDIO_PAGE_LV2 && strcmp(provider,"lv2")) ||
+      (domain!=RR_AUDIO_PAGE_GSTREAMER && domain!=RR_AUDIO_PAGE_LV2)) return;
+   rr_audio_route_addon_t node={0};
+   if(strlen(factory)+strlen(provider)+2>sizeof(node.plugin_id)) return;
+   g_snprintf(node.plugin_id,sizeof(node.plugin_id),"%s:%s",provider,factory);
+   unsigned slot=1;
+   for(;slot<100000;slot++) {
+      g_snprintf(node.id,sizeof(node.id),"typed.%s.%u",provider,slot);
+      bool used=FALSE;
+      for(unsigned i=0;i<audio_document->addon_count;i++)
+         if(!strcmp(audio_document->addons[i].id,node.id)) used=TRUE;
+      if(!used) break;
+   }
+   if(slot==100000) return;
+   g_snprintf(node.state,sizeof(node.state),"klass=%s",klass?klass:"");
+   node.x=audio_add_at_cursor?MAX(0.,audio_add_x):120.+(slot%4u)*280.;
+   node.y=audio_add_at_cursor?MAX(0.,audio_add_y):100.+(slot/4u)*205.;
+   rr_audio_route_document_t *before=g_memdup2(audio_document,sizeof(*audio_document));
+   if(!before) return;
+   if(!rr_audio_route_document_addon_put(audio_document,&node) ||
+      !rr_audio_route_page_move(audio_document,node.id,audio_active_page)) {
+      *audio_document=*before;
+      g_free(before);
+      audio_status_set("Cannot place this factory on the selected page.");
+      return;
+   }
+   g_free(before);
+   audio_dirty=TRUE;
+   audio_history_capture();
+   audio_size_canvas();
+   gchar *message=g_strdup_printf("%s: %s staged (pipeline generator not yet active).",provider,factory);
+   audio_status_set(message);
+   g_free(message);
+}
+static gboolean audio_factory_catalog_matches(void) {
+   return audio_factory_ready && audio_factory_rows &&
+      !strcmp(audio_factory_profile,audio_profile) &&
+      !strcmp(audio_factory_owner,audio_owner);
+}
+static void audio_factory_menu(GtkWidget *menu,rr_audio_page_type_t type) {
+   if(audio_factory_catalog_matches()) {
+      rr_gtk_typed_factory_menu_rows(menu,type,G_CALLBACK(audio_add_typed_factory),audio_factory_rows);
+      return;
+   }
+   GtkWidget *notice=gtk_menu_item_new_with_label("Fetching server plugin catalog; reopen Add");
+   gtk_widget_set_sensitive(notice,FALSE);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),notice);
+   if(!*audio_profile) return;
+   g_strlcpy(audio_factory_profile,audio_profile,sizeof(audio_factory_profile));
+   g_strlcpy(audio_factory_owner,audio_owner,sizeof(audio_factory_owner));
+   audio_factory_ready=FALSE;
+   if(!audio_factory_rows)
+      audio_factory_rows=g_ptr_array_new_with_free_func(rr_gtk_typed_factory_row_free);
+   g_ptr_array_set_size(audio_factory_rows,0);
+   routing_admin_command_event(audio_status,audio_profile,"audio-plugin-catalog","",NULL,NULL);
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
-   rr_audio_page_type_t domain=RR_AUDIO_PAGE_ROUTING;
-   if (audio_document) for (guint i=0;i<audio_document->page_count;i++)
-      if (audio_document->pages[i].id==audio_active_page) {
-         domain=audio_document->pages[i].type;
-         break;
-      }
+   rr_audio_page_type_t domain=audio_typed_domain();
    if (domain!=RR_AUDIO_PAGE_ROUTING) {
+      audio_factory_menu(menu,domain);
       /* A specialized page is not an ordinary PCM patchbay. Its native
        * blocks must be created in the typed compound workbench, never
        * offered as executable rig/ALSA/trunk blocks on this canvas. */
       GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
       rr_gtk_graph_menu_item(special,"Compound Library / Schematics…",
          G_CALLBACK(audio_compound_library_action),NULL);
-      GtkWidget *notice=gtk_menu_item_new_with_label(
-         "Edit specialized blocks in the Compound Library");
-      gtk_widget_set_sensitive(notice,FALSE);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),notice);
       return menu;
    }
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
