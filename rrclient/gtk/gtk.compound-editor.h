@@ -322,6 +322,19 @@ static void rr_gtk_compound_edge(rr_gtk_compound_workbench_t *w,
       .from=a,.to=b,.kind=RR_GTK_GRAPH_NORMAL,
       .exact_ports=TRUE,.from_port=(guint16)ap,.to_port=(guint16)bp};
 }
+/* Left inputs and right outputs keep independent pin rows, matching
+ * ordinary routing blocks. Identical geometry is used in the library
+ * workbench and on Local/Remote typed pages, including printed views. */
+static inline void rr_gtk_compound_layout_ports(rr_gtk_graph_node_t *node) {
+   if(!node || !node->ports) return;
+   guint inputs=0,outputs=0;
+   for(guint i=0;i<node->port_count;i++) {
+      rr_gtk_graph_port_t *p=(rr_gtk_graph_port_t *)&node->ports[i];
+      guint slot=p->output?outputs++:inputs++;
+      p->x=p->output?RR_GTK_GRAPH_NODE_W:0.;
+      p->y=49.+23.*slot;
+   }
+}
 static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
    rr_gtk_compound_clear_view(w);
    if(!w->draft) return;
@@ -379,7 +392,7 @@ static void rr_gtk_compound_rebuild(rr_gtk_compound_workbench_t *w) {
    }
    for(guint i=0;i<w->node_count;i++) {
       rr_gtk_graph_node_t *n=&w->nodes[i];
-      rr_gtk_graph_ports_space_evenly((rr_gtk_graph_port_t *)n->ports,n->port_count,49.,23.);
+      rr_gtk_compound_layout_ports(n);
       w->blocks[i].height=rr_gtk_graph_node_height(n);
       rrui_gtk_patch_editor_t *editor=rrui_gtk_patch_editor_get(w->canvas);
       n->selected=editor && rrui_patch_selection_has(&editor->selection,w->blocks[i].id);
