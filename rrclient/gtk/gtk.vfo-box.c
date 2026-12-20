@@ -461,7 +461,10 @@ static void vfo_dock_style(void) {
                                    ".rr-vfo-group.rr-vfo-before { border-left: 4px solid #48c5ff; }"
                                    ".rr-vfo-group.rr-vfo-after { border-right: 4px solid #48c5ff; }"
                                    ".rr-vfo-grip { background-color: alpha(currentColor, .09); border-radius: 2px; min-height: 5px; }"
-                                   ".rr-vfo-sdr-settings { padding: 0 2px; min-height: 20px; min-width: 20px; }"\n                                   ".rr-vfo-controls flowboxchild { padding: 0; margin: 0; }"\n                                   ".rr-vfo-compact-group button, .rr-vfo-compact-group combobox { min-height: 20px; }"\n                                   ".rr-vfo-compact-group scale { min-height: 20px; }",
+                                   ".rr-vfo-sdr-settings { padding: 0 2px; min-height: 20px; min-width: 20px; }"
+                                   ".rr-vfo-controls flowboxchild { padding: 0; margin: 0; }"
+                                   ".rr-vfo-compact-group button, .rr-vfo-compact-group combobox { min-height: 20px; }"
+                                   ".rr-vfo-compact-group scale { min-height: 20px; }",
                                    -1, NULL);
 }
 
@@ -656,7 +659,13 @@ static void vfo_control_add(GtkWidget *control, const char *name) {
       if (!GTK_IS_REVEALER(collapse)) collapse = revealer;
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(toggle), expanded);
       gtk_revealer_set_reveal_child(GTK_REVEALER(collapse), expanded);
-      /* Put collapse into the actual control row: the former dedicated\n       * toggle header consumed an entire blank band of VFO height. */\n      if (GTK_IS_BOX(control) &&\n          gtk_orientable_get_orientation(GTK_ORIENTABLE(control)) == GTK_ORIENTATION_HORIZONTAL)\n         gtk_box_pack_end(GTK_BOX(control), toggle, FALSE, FALSE, 0);\n      else\n         gtk_box_pack_end(GTK_BOX(header), toggle, FALSE, FALSE, 0);
+      /* Put collapse into the actual control row: the former dedicated
+       * toggle header consumed an entire blank band of VFO height. */
+      if (GTK_IS_BOX(control) &&
+          gtk_orientable_get_orientation(GTK_ORIENTABLE(control)) == GTK_ORIENTATION_HORIZONTAL)
+         gtk_box_pack_end(GTK_BOX(control), toggle, FALSE, FALSE, 0);
+      else
+         gtk_box_pack_end(GTK_BOX(header), toggle, FALSE, FALSE, 0);
       g_signal_connect(toggle, "toggled", G_CALLBACK(vfo_group_collapse), collapse);
    }
    g_object_set_data(G_OBJECT(handle), "rr-vfo-child", child);
