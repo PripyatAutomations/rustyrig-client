@@ -16,6 +16,7 @@
 #include <float.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/roomvoice.h>
+#include <rrclient/roomtx.h>
 #include <rrclient/modem.capabilities.h>
 #include <rrclient/modem.ui.h>
 #include <rrclient/modem.wiring.h>
@@ -1317,6 +1318,17 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !wire->dst_channels || !src || !dst)
       return FALSE;
    const char *from = src->id, *to = dst->id;
+   if (g_str_has_prefix(to, "room.audio.") &&
+       (g_str_has_suffix(to, ".transport.lq") ||
+        g_str_has_suffix(to, ".transport.hq")) &&
+       rr_audio_graph_pcm_output(src) &&
+       src->channels >= 1 && src->channels <= 2 &&
+       !g_str_has_prefix(from, "room.audio.") &&
+       (src->downstream_rate_hz ? src->downstream_rate_hz : src->rate_hz) ==
+           (g_str_has_suffix(to, ".hq") ? 48000u : 16000u)) {
+      rr_roomtx_request_bind(to, from);
+      return TRUE;
+   }
    if (g_str_has_prefix(to, "room.audio.v") &&
        g_str_has_suffix(to, ".tx") &&
        src->channels == 1 && rr_audio_graph_pcm_output(src) &&
@@ -5647,7 +5659,8 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
 static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input. */
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Obsolete shared chat input */
-static gint routing_room_tx_target = -1; /* Stable per-room TX AUDIO IN */
+static gint routing_room_tx_target = -1; /* Voice-room TX AUDIO IN */
+static gint routing_roomtx_target = -1; /* Rig/SDR-room TX transport IN */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
@@ -5743,6 +5756,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
    routing_chat_capture_target = -1;
    routing_room_tx_target = -1;
+   routing_roomtx_target = -1;
    routing_mic_call_capture_target = -1;
    routing_mic_rate_target = -1;
    routing_tx_transport_target = -1;
@@ -5779,6 +5793,41 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
    }
    routing_offline_target = -1;
+   /* Room media TX transports have one real typed PCM input. Their IDs
+    * come from the media catalog, not from the server's rigN slot or the
+    * currently selected tab. Never auto-convert across sample clocks. */
+   if ((graph_drag_mixer &&
+        (g_str_has_suffix(origin_node->id, ".transport.lq") ||
+         g_str_has_suffix(origin_node->id, ".transport.hq")) &&
+        g_str_has_prefix(origin_node->id, "room.audio.")) ||
+       (!graph_drag_mixer && rr_audio_graph_pcm_output(origin_node))) {
+      gint hit = -1, pin = -1;
+      gboolean hit_input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &hit_input) && pin == 0) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+            const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
+            const rr_ag_view_node_t *producer = graph_drag_mixer ? other : origin_node;
+            const rr_ag_view_node_t *sink = graph_drag_mixer ? origin_node : other;
+            const gboolean hq = g_str_has_suffix(sink->id, ".transport.hq");
+            const gboolean room_transport = g_str_has_prefix(sink->id, "room.audio.") &&
+                (hq || g_str_has_suffix(sink->id, ".transport.lq"));
+            const guint32 rate = producer->downstream_rate_hz ?
+                                    producer->downstream_rate_hz : producer->rate_hz;
+            if (room_transport && rr_audio_graph_pcm_output(producer) &&
+                (producer->channels == 1 || producer->channels == 2) &&
+                rate == (hq ? 48000u : 16000u) &&
+                !g_str_has_prefix(producer->id, "room.audio.") &&
+                (graph_drag_mixer ? !hit_input : hit_input)) {
+               routing_roomtx_target = graph_drag_mixer ? origin : peer;
+               *source_index = graph_drag_mixer ? peer : origin;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
    /* Every voice room has its own mono TX destination, and its cable
     * resolves to the actual producer even when dragged backwards. */
    if (graph_drag_channel == 0 &&
@@ -15435,6 +15484,14 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (g_str_has_prefix(dst, "room.audio.") &&
+       (g_str_has_suffix(dst, ".transport.lq") ||
+        g_str_has_suffix(dst, ".transport.hq")) &&
+       link->kind == RR_AG_NORMAL) {
+      rr_roomtx_request_bind(dst, NULL);
+      routing_queue();
+      return TRUE;
+   }
    if (g_str_has_prefix(dst, "room.audio.v") &&
        g_str_has_suffix(dst, ".tx") && link->kind == RR_AG_NORMAL) {
       audio_request_roomvoice_tx_source(dst, NULL);
@@ -19066,6 +19123,18 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if (routing_roomtx_target >= 0) {
+      gint sink = routing_roomtx_target;
+      routing_roomtx_target = -1;
+      if (graph_snapshot && source_index >= 0 && sink >= 0 &&
+          (guint)source_index < graph_snapshot->node_count &&
+          (guint)sink < graph_snapshot->node_count) {
+         rr_roomtx_request_bind(graph_snapshot->nodes[sink].id,
+                                graph_snapshot->nodes[source_index].id);
+         routing_queue();
+      }
+      return;
+   }
    if (routing_room_tx_target >= 0) {
       gint sink = routing_room_tx_target;
       routing_room_tx_target = -1;
