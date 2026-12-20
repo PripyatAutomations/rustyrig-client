@@ -16,6 +16,7 @@
 #include <librrprotocol/codecneg.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/event-bus.h>
+#include <librustyscript/signal.gate.h>
 #include <glib.h>
 #include <string.h>
 #include <stdlib.h>
