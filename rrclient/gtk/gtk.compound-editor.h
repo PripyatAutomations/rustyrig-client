@@ -21,6 +21,10 @@
 #endif
 
 typedef gboolean (*rr_gtk_compound_commit_fn)(const char *serialized,void *user);
+/* Returned metadata is g_free-owned. Remote must query the signed owner,
+ * not the local GStreamer/LV2/GR registry. NULL means factory unknown. */
+typedef gchar *(*rr_gtk_compound_pad_lookup_fn)(
+   const char *factory,const char *provider,void *user);
 typedef struct {
    GtkWidget *window,*canvas,*breadcrumb;
    GtkWidget *add_native_button,*add_gst_button,*insert_compound_button,
@@ -29,7 +33,8 @@ typedef struct {
    rr_compound_graph_t *draft;
    GPtrArray *parents;
    char current[RR_COMPOUND_NAME_MAX];
-   gboolean modified,writable;
+   gboolean modified,writable,remote_host;
+   rr_gtk_compound_pad_lookup_fn pad_lookup;
    rr_gtk_compound_commit_fn commit;
    void *user;
    GDestroyNotify user_destroy;
@@ -695,6 +700,15 @@ static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    gboolean ok=plugin && provider && rr_compound_graph_add_native(w->draft,id,plugin,provider);
    if(ok) {
       rr_compound_graph_set_position(w->draft,id,320.,80.+180.*rr_compound_graph_node_count(w->draft));
+      if(w->remote_host && w->pad_lookup && type!=RR_COMPOUND_PAGE_GRAPH &&
+         plugin && g_str_has_prefix(plugin,provider_name) &&
+         plugin[strlen(provider_name)]==':') {
+         gchar *pads=w->pad_lookup(plugin+strlen(provider_name)+1,provider_name,w->user);
+         if(pads) {
+            rr_gtk_compound_install_pad_descriptors(w->draft,id,pads,2);
+            g_free(pads);
+         }
+      }
       w->modified=TRUE;rr_gtk_compound_refresh(w);
    } else rr_gtk_compound_alert(w,"Could not add primitive: invalid or duplicate instance ID");
    g_free(id);g_free(plugin);g_free(provider);
@@ -834,8 +848,18 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
       rr_gtk_compound_alert(w,"GStreamer elements may only be placed on GStreamer pages.");
       return;
    }
-   gchar *factory=rr_gtk_compound_gst_choose(w);
+   gchar *factory=w->remote_host?
+      rr_gtk_compound_ask(w,"Remote GStreamer Element",
+         "Factory from selected server plugin catalog","tee"):
+      rr_gtk_compound_gst_choose(w);
    if(!factory) return;
+   gchar *remote_pads=w->remote_host && w->pad_lookup?
+      w->pad_lookup(factory,"gst",w->user):NULL;
+   if(w->remote_host && !remote_pads) {
+      rr_gtk_compound_alert(w,"Factory not in selected server catalog. Refresh Remote Add and reopen workbench.");
+      g_free(factory);
+      return;
+   }
    gchar *id=rr_gtk_compound_ask(w,"Add GStreamer Element","Stable instance ID",factory);
    if(id) {
       gchar *plugin=g_strdup_printf("gst:%s",factory);
@@ -844,7 +868,10 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
             80.+180.*rr_compound_graph_node_count(w->draft));
          /* tee creates two independent src_0/src_1 sockets initially.
           * Further REQUEST pads can be discovered without replacing wires. */
-         rr_gtk_compound_gst_discover_ports(w->draft,id,factory,2);
+         if(w->remote_host)
+            rr_gtk_compound_install_pad_descriptors(w->draft,id,remote_pads,2);
+         else
+            rr_gtk_compound_gst_discover_ports(w->draft,id,factory,2);
          w->modified=TRUE;
          rr_gtk_compound_refresh(w);
       } else rr_gtk_compound_alert(w,"Could not add GStreamer element: duplicate or invalid instance");
@@ -852,6 +879,7 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    }
    g_free(id);
    g_free(factory);
+   g_free(remote_pads);
 }
 #endif
 
@@ -876,8 +904,19 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
          if(!rr_compound_graph_node_at(w->draft,i,&n) ||
             strcmp(n.instance_id,instance) || n.compound || !n.plugin_id ||
             strncmp(n.plugin_id,"gst:",4)) continue;
-         guint added=rr_gtk_compound_gst_discover_ports(w->draft,instance,
-            n.plugin_id+4,(guint)count);
+         guint added=0;
+         if(w->remote_host) {
+            gchar *pads=w->pad_lookup?
+               w->pad_lookup(n.plugin_id+4,"gst",w->user):NULL;
+            if(pads) {
+               added=rr_gtk_compound_install_pad_descriptors(w->draft,
+                  instance,pads,(guint)count);
+               g_free(pads);
+            }
+         } else {
+            added=rr_gtk_compound_gst_discover_ports(w->draft,instance,
+               n.plugin_id+4,(guint)count);
+         }
          if(added) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
          else rr_gtk_compound_alert(w,
             "No new supported PCM pins; inspect this factory's templates.");
@@ -1072,7 +1111,9 @@ static void rr_gtk_compound_destroy(GtkWidget *window,gpointer user) {
  * Supplying the SERVER document's catalog is safe only if the server's
  * existing revisioned APPLY path remains the sole activation authority. */
 static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialized,
-    gboolean writable,rr_gtk_compound_commit_fn commit,void *user,
+    gboolean writable,gboolean remote_host,
+    rr_gtk_compound_pad_lookup_fn pad_lookup,
+    rr_gtk_compound_commit_fn commit,void *user,
     GDestroyNotify user_destroy) {
    rr_gtk_compound_workbench_t *w=g_new0(rr_gtk_compound_workbench_t,1);
    char error[256]={0};
@@ -1090,7 +1131,8 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       return;
    }
    w->parents=g_ptr_array_new_with_free_func(g_free);
-   w->writable=writable;w->commit=commit;w->user=user;
+   w->writable=writable;w->remote_host=remote_host;
+   w->pad_lookup=pad_lookup;w->commit=commit;w->user=user;
    w->user_destroy=user_destroy;
    w->window=gtk_window_new(GTK_WINDOW_TOPLEVEL);
    gtk_window_set_title(GTK_WINDOW(w->window),"Complex Block Schematics");
