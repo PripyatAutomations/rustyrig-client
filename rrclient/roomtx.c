@@ -44,6 +44,7 @@ typedef struct roomtx {
    uint64_t sent_frames;
    volatile gint granted;
    volatile gint pcm_seen, pcm_enqueued, pcm_encoded, frames_sent;
+   gint64 grant_since_us, last_diag_us;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
@@ -423,6 +424,18 @@ static void roomtx_refresh_grant(void *data) {
    const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
    const gboolean granted = tx && tx->subscribed && tx->stream_valid &&
       !tx->disabled && tx->codec[0] && rrclient_media_local_tx(tx->uuid);
+   const gboolean was_granted = g_atomic_int_get(&r->granted);
+   if (was_granted != granted) {
+      r->grant_since_us = granted ? g_get_monotonic_time() : 0;
+      r->last_diag_us = 0;
+      Log(LOG_INFO, "audio.roomtx",
+          "Room TX %s: room=%s profile=%s codec=%s stream=%u lq=%s hq=%s",
+          granted ? "authorized" : "released", r->room, r->profile,
+          tx && tx->codec[0] ? tx->codec : "-",
+          tx ? (unsigned)tx->stream : 0,
+          r->lq_source[0] ? r->lq_source : "(unwired)",
+          r->hq_source[0] ? r->hq_source : "(unwired)");
+   }
    g_atomic_int_set(&r->granted, granted);
 }
 static gboolean roomtx_poll(gpointer unused) {
@@ -436,6 +449,26 @@ static gboolean roomtx_poll(gpointer unused) {
       if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
    }
    g_atomic_int_set(&roomtx_any_granted, any_granted);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (!g_atomic_int_get(&r->granted) || !r->grant_since_us) continue;
+      const gint64 at = g_get_monotonic_time();
+      if (at - r->grant_since_us < 3 * G_USEC_PER_SEC ||
+          (r->last_diag_us && at - r->last_diag_us < 5 * G_USEC_PER_SEC))
+         continue;
+      const gint seen = g_atomic_int_get(&r->pcm_seen);
+      const gint queued = g_atomic_int_get(&r->pcm_enqueued);
+      const gint encoded = g_atomic_int_get(&r->pcm_encoded);
+      const gint sent = g_atomic_int_get(&r->frames_sent);
+      if (!seen || !queued || !encoded || !sent) {
+         r->last_diag_us = at;
+         Log(LOG_WARN, "audio.roomtx",
+             "Room TX incomplete room=%s via=%s mic=%s/%s stage=source:%d mixer:%d encoded:%d sent:%d",
+             r->room, r->profile,
+             r->lq_source[0] ? r->lq_source : "(unwired)",
+             r->hq_source[0] ? r->hq_source : "(unwired)",
+             seen, queued, encoded, sent);
+      }
+   }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       for (unsigned i = 0; i < ROOMTX_QUEUE_LIMIT; i++) {
          roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
