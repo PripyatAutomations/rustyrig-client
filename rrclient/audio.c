@@ -5015,13 +5015,31 @@ static char audio_room_transport_saved_route(const char *uuid) {
    return initial;
 }
 static rx_route_t *audio_room_transport_selected(const char *uuid) {
+   if (!uuid || !*uuid || strlen(uuid) > 36) return NULL;
+   char *key = g_strdup_printf("audio.graph.room-transport.%s.attachment", uuid);
+   char *preferred = rrclient_database_setting_get(key);
    rx_route_t *fallback = NULL;
+   rx_route_t *selected = NULL;
    for (rx_route_t *r = rx_routes; r; r = r->next) {
       if (strcmp(r->uuid, uuid)) continue;
       if (!fallback) fallback = r;
-      if (r->connection == rrclient_active_connection()) return r;
+      const char *profile = rrclient_connection_name(r->connection);
+      if (preferred && *preferred && profile && !strcmp(profile, preferred)) {
+         selected = r;
+         break;
+      }
    }
-   return fallback;
+   if (!selected) selected = fallback;
+   /* Choose once on initial discovery. UI focus and server-tab changes may
+    * not steal a room's PCM attachment. If its route disappears, a live
+    * fallback can temporarily supply the same stable source ID. */
+   if (!preferred && selected) {
+      const char *profile = rrclient_connection_name(selected->connection);
+      if (profile && *profile) rrclient_database_setting_set(key, profile);
+   }
+   g_free(preferred);
+   g_free(key);
+   return selected;
 }
 static void audio_room_transport_reconcile(void) {
    /* Decoder workers remain private to each connection. Only the one
