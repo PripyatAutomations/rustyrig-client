@@ -421,9 +421,11 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
        * unknown until that room's actual selected codec is validated. */
       rr_audio_graph_set_pcm_rates(graph, nodes[i], rate, 0);
       rr_audio_engine_t *engine = i ? r->hq : r->lq;
+      /* The graph endpoint is patchable whenever its PCM worker exists.
+       * PTT, grant and codec subscription are run-time gates; hiding the
+       * block before it is keyed would make manual wiring impossible. */
       rr_audio_graph_set_health(graph, nodes[i],
-          !engine ? RR_AG_FAILED : !sources[i][0] ? RR_AG_STOPPED :
-          g_atomic_int_get(&r->ready) ? RR_AG_HEALTHY : RR_AG_STARTING);
+                                engine ? RR_AG_HEALTHY : RR_AG_FAILED);
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
                  RR_SIGNAL_PCM, false, rate, false, "AUDIO IN");
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7201u,
