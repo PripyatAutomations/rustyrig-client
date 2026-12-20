@@ -66,9 +66,10 @@ static inline guint rr_gtk_typed_install_pads(rr_compound_graph_t *graph,
    for(guint i=0;entries[i];i++) {
       if(!*entries[i]) continue;
       gchar **fields=g_strsplit(entries[i],",",5);
-      const gboolean has_type=fields[3] && *fields[3];
+      const guint field_count=g_strv_length(fields);
+      const gboolean has_type=field_count==4 && *fields[3];
       const guint type=has_type?(guint)g_ascii_strtoull(fields[3],NULL,10):3u;
-      if(fields[0] && fields[1] && fields[2] && !fields[4] &&
+      if((field_count==3 || field_count==4) &&
          (!strcmp(fields[1],"0") || !strcmp(fields[1],"1")) &&
          (!strcmp(fields[2],"0") || !strcmp(fields[2],"1")) &&
          (!has_type || (!strcmp(fields[3],"7") || !strcmp(fields[3],"8"))) &&
