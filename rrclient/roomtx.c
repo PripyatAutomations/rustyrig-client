@@ -39,6 +39,9 @@ typedef struct roomtx {
    char codec[5], tx_uuid[64];
    uint8_t stream;
    uint32_t sequence;
+   int16_t hq_pending[320 * 2];
+   size_t hq_pending_count;
+   unsigned hq_pending_lanes;
 } roomtx_t;
 typedef struct { char transport[64], source[64]; } roomtx_bind_t;
 typedef struct { roomtx_t *room; const char *codec; const void *data;
@@ -96,6 +99,9 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
    g_strlcpy(dest, source, 64);
    G_UNLOCK(roomtx_registry);
    g_atomic_int_inc(&r->generation);
+   r->hq_pending_count = 0;
+   r->hq_pending_lanes = 0;
+   if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
 }
 static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
    (void)unused;
@@ -293,37 +299,59 @@ static void roomtx_drain_connection(void *user) {
       g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
       r->stream = tx->stream;
       r->sequence = 0;
+      r->hq_pending_count = 0;
+      r->hq_pending_lanes = 0;
+      if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
       if (fwdsp_codec_start_local(r->codec, true, r->identity) < 0) {
          r->codec[0] = 0;
          g_atomic_int_set(&r->ready, 0);
          return;
       }
    }
-   unsigned frames = p->frames;
-   unsigned rate = p->rate;
-   int16_t converted[320 * 2];
-   const int16_t *source = p->pcm;
-   if (rate == 48000 && format.pcm_rate_hz == 16000 && r->hq_src) {
+   if (p->rate == 48000 && format.pcm_rate_hz == 16000) {
+      if (!r->hq_src) return;
+      int16_t converted[1024 * 2];
       size_t produced = 0;
-      if (!rr_pcm_resampler_process(r->hq_src, source, frames,
-                                    converted, 320, &produced) || produced != 320)
-         return;
-      source = converted;
-      frames = 320;
-      rate = 16000;
+      if (!rr_pcm_resampler_process(r->hq_src, p->pcm, p->frames,
+                                   converted, 1024, &produced)) return;
+      for (size_t i = 0; i < produced; i++) {
+         r->hq_pending[2 * r->hq_pending_count] = converted[2 * i];
+         r->hq_pending[2 * r->hq_pending_count + 1] = converted[2 * i + 1];
+         r->hq_pending_lanes |= p->lanes;
+         if (++r->hq_pending_count != 320) continue;
+         r->hq_pending_count = 0;
+         const unsigned lanes = r->hq_pending_lanes;
+         r->hq_pending_lanes = 0;
+         const unsigned mask = format.pcm_channels == 2 ?
+            (lanes == RR_AG_CHANNEL_STEREO ? RR_AG_CHANNEL_STEREO : 0u) :
+            (lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT :
+             lanes & RR_AG_CHANNEL_RIGHT ? RR_AG_CHANNEL_RIGHT : 0u);
+         int16_t packed[320 * 2];
+         if (!mask || !rr_pcm_pack_transport_s16(packed, r->hq_pending, 320, mask))
+            continue;
+         g_atomic_int_set(&r->ready, 1);
+         if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+                         packed, 320 * format.pcm_channels * sizeof(int16_t))) {
+            g_atomic_int_set(&r->ready, 0);
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            r->codec[0] = 0;
+            return;
+         }
+      }
+      return;
    }
-   if (rate != format.pcm_rate_hz ||
-       frames != format.pcm_rate_hz / 50u) return;
+   if (p->rate != format.pcm_rate_hz ||
+       p->frames != format.pcm_rate_hz / 50u) return;
    const unsigned mask = format.pcm_channels == 2 ?
       (p->lanes == RR_AG_CHANNEL_STEREO ? RR_AG_CHANNEL_STEREO : 0u) :
       (p->lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT :
        p->lanes & RR_AG_CHANNEL_RIGHT ? RR_AG_CHANNEL_RIGHT : 0u);
    if (!mask) return;
    int16_t encoded_pcm[960 * 2];
-   if (!rr_pcm_pack_transport_s16(encoded_pcm, source, frames, mask)) return;
+   if (!rr_pcm_pack_transport_s16(encoded_pcm, p->pcm, p->frames, mask)) return;
    g_atomic_int_set(&r->ready, 1);
    if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
-                 encoded_pcm, frames * format.pcm_channels * sizeof(int16_t))) {
+                 encoded_pcm, p->frames * format.pcm_channels * sizeof(int16_t))) {
       g_atomic_int_set(&r->ready, 0);
       fwdsp_codec_stop_channel(r->codec, true, r->identity);
       r->codec[0] = 0;
