@@ -10927,10 +10927,13 @@ bool audio_init(void) {
    audio_osc_control_restore();
    audio_mic_rate_binding_restore();
    audio_tx_transport_bind_restore();
-   /* Room-owned TX ports supersede the persisted exclusive transport
-    * selector. Retire the legacy wire instead of letting an old setting
-    * duplicate microphone audio into the focused channel. */
-   audio_tx_transport_select(0);
+   /* Room-owned TX ports supersede the exclusive encoder. Do not emit
+    * graph-change events before the client audio workers are initialized. */
+   g_atomic_int_set(&tx_transport_mode, 0);
+   g_atomic_int_set(&tx_transport_connected, 0);
+   g_atomic_int_set(&tx_transport_channel_mask, 0);
+   rrclient_database_setting_set(TX_TRANSPORT_MODE_SETTING, "off");
+   rrclient_database_setting_set(TX_TRANSPORT_CHANNELS_SETTING, "0");
    audio_iq_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_RATE_BIND,
                                   audio_mic_rate_bind_core, NULL, "core");
