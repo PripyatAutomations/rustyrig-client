@@ -116,6 +116,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       g_free(key);
       if (!saved) return;
       roomtx_set_binding(r, hq, req->source);
+      audio_roomtx_capture_reconcile();
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
    }
