@@ -17410,7 +17410,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(effects, "LV2 Effect", "effect");
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
-   routing_add_subitem(sources, "Physical Device (Pulse / ALSA / WASAPI)", "pulse-device");
+   routing_add_subitem(sources, "Add Physical Device… (Pulse / ALSA / WASAPI)", "pulse-device");
    routing_add_subitem(generators, "Oscillator (I/Q)", "oscillator");
    routing_add_subitem(generators, "CNG", "utility:N");
    GtkWidget *toys = routing_add_category(menu, "Toys");
