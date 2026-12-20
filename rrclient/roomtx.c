@@ -822,20 +822,20 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
                                 engine ? RR_AG_HEALTHY : RR_AG_FAILED);
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
                  RR_SIGNAL_PCM, false, rate, false, "AUDIO IN");
-      rr_audio_graph_port_register_named(graph, nodes[i], 0x7201u,
-                 RR_SIGNAL_PCM, true, 0, true, "TO ROOM TX");
+      /* This transport consumes local PCM and sends encoded media to the
+       * room; it does NOT publish a patchable PCM output. Publishing one
+       * generated a fake AUDIO -> PTT cable on the room TX control node. */
       if (sources[i][0])
          rr_audio_graph_add_channel_link(graph, sources[i], nodes[i],
                                          RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
-      /* Each room transport feeds only its own TX endpoint. These are
-       * visible route edges, not a connection to an active global rig. */
-      rr_audio_graph_add_channel_link(graph, nodes[i], r->tx_id,
-                                      RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+      /* The room codec/network connection is internal to this worker, not
+       * an ordinary graph audio edge to the separate PTT control sink. */
    }
    /* PTT is a typed, independently wired BOOL input on the room TX sink.
     * Its upstream signal never grants RF authority by itself. */
-   rr_audio_graph_port_register_named(graph, r->tx_id, 0x7203u,
-                       RR_SIGNAL_PCM, false, 0, false, "AUDIO IN");
+   /* Room TX's audio has already entered via .transport.lq/.hq. It has
+    * no second PCM input: only the explicit Boolean PTT request belongs
+    * on the control node. */
    rr_audio_graph_port_register_named(graph, r->tx_id, 0x7202u,
                        RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
 }
