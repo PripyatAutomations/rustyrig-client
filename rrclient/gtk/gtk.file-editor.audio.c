@@ -32,6 +32,7 @@ typedef struct {
    rr_event_token_t result_token;
    guint inventory_timer;
    uint64_t inventory_revision;
+   gboolean rendering, pending;
 } client_audio_setup_t;
 typedef struct {
    char *name, *active;
@@ -85,6 +86,7 @@ static void client_audio_applied(const rr_event_message_t *message, void *userda
    }
    const rr_audio_devices_result_t *result = message->payload;
    if (result->applied) {
+      ui->pending = FALSE;
       if (rrclient_config_save()) {
          char status[256];
          g_snprintf(status, sizeof(status), "%s. Saved to client.db.", result->status);
@@ -133,6 +135,13 @@ static gboolean client_audio_saved_has(const char *saved, const char *name) {
 }
 static void client_audio_choice_changed(GtkToggleButton *button, gpointer userdata) {
    GtkWidget *list = userdata;
+   client_audio_setup_t *ui = g_object_get_data(G_OBJECT(list), "rr-audio-setup");
+   if (ui && !ui->rendering) {
+      ui->pending = TRUE;
+      gtk_label_set_text(GTK_LABEL(ui->status),
+         "Audio selections pending — click Apply selections to activate and save. "
+         "Save Config alone does not apply devices.");
+   }
    GList *mode_rows = gtk_container_get_children(GTK_CONTAINER(list));
    for (GList *it = mode_rows; it; it = it->next) {
       GtkWidget *check = client_audio_row_check(GTK_WIDGET(it->data));
@@ -264,6 +273,11 @@ static void client_audio_set_card(GtkWidget *list, const char *device, const cha
 }
 static void client_audio_mode_changed(GtkComboBox *combo, gpointer userdata) {
    client_audio_setup_t *ui = userdata;
+   if (ui && !ui->rendering) {
+      ui->pending = TRUE;
+      gtk_label_set_text(GTK_LABEL(ui->status),
+         "Audio card profile pending — click Apply selections to activate and save.");
+   }
    const char *card = g_object_get_data(G_OBJECT(combo), "pa-card-name");
    const char *profile = gtk_combo_box_get_active_id(combo);
    if (!ui || !card || !profile) {
@@ -380,6 +394,7 @@ static void client_audio_keep_missing(GtkWidget *list, const char *saved) {
    g_strfreev(names);
 }
 static void client_audio_setup_render(client_audio_setup_t *ui) {
+   ui->rendering = TRUE;
    gchar *prior_capture = client_audio_collect(ui->capture);
    gchar *prior_playback = client_audio_collect(ui->playback);
    const char *saved_cap = *prior_capture ? prior_capture : cfg_get("audio.capture-devices");
@@ -419,7 +434,10 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
       } else if (!g_strcmp0(previous, "none")) {
          client_audio_set_checked(ui->playback, "none");
       } else {
-         client_audio_set_checked(ui->playback, scan.default_sink);
+         /* A discovered first ALSA output is not a saved selection.
+          * Otherwise the UI shows a checked device while the engine
+          * still uses its unavailable legacy "default" speaker. */
+         client_audio_set_checked(ui->playback, "none");
       }
    }
    g_free(scan.default_source);
@@ -440,6 +458,10 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    }
    g_free(prior_capture);
    g_free(prior_playback);
+   ui->rendering = FALSE;
+   if (ui->pending)
+      gtk_label_set_text(GTK_LABEL(ui->status),
+         "Audio selections pending — click Apply selections to activate and save.");
 }
 /* The UI only paints cached results. RustyAxe owns the blocking probes,
  * coalescing and worker lifetime, so device refresh never stalls GTK. */
@@ -528,9 +550,11 @@ static void client_audio_setup_apply(GtkButton *button, gpointer userdata) {
 GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
    gtk_container_set_border_width(GTK_CONTAINER(page), 12);
-   GtkWidget *intro = gtk_label_new("Checked devices automatically become DSP blocks in Local Routing after Apply. "
-                                    "Speaker mixers are created disconnected; audio cables remain manual. "
-                                    "Select None to disable a direction.");
+   GtkWidget *intro = gtk_label_new(
+      "Device checkboxes are staged choices, NOT active hardware until Apply selections. "
+      "Apply also saves them to client.db; Save Config alone does not open audio devices. "
+      "After Apply, chosen devices become DSP blocks in Local Routing. "
+      "Speaker connections remain manual; select None to disable a direction.");
    gtk_label_set_line_wrap(GTK_LABEL(intro), TRUE);
    gtk_label_set_xalign(GTK_LABEL(intro), 0);
    gtk_box_pack_start(GTK_BOX(page), intro, FALSE, FALSE, 0);
@@ -541,6 +565,8 @@ GtkWidget *rrclient_audio_setup_panel(void) {
    GtkWidget *lists[] = {gtk_list_box_new(), gtk_list_box_new()};
    ui->capture = lists[0];
    ui->playback = lists[1];
+   g_object_set_data(G_OBJECT(ui->capture), "rr-audio-setup", ui);
+   g_object_set_data(G_OBJECT(ui->playback), "rr-audio-setup", ui);
    for (int i = 0; i < 2; i++) {
       GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
       gtk_box_pack_start(GTK_BOX(columns), column, TRUE, TRUE, 0);
