@@ -237,13 +237,13 @@ static void load_candidates(struct direct_channel *channel, const char *list, co
    free(copy);
 }
 
-/* Refresh before the advertised lease expires; fall back to the legacy 240-second interval when talking to older servers. Bound untrusted values so malformed
- * grants cannot suppress refresh indefinitely. */
+/* Only current owner grants carry an explicit lifetime. Invalid leases
+ * cannot authorize RTP and must not trigger an unbounded renewal loop. */
 static uint64_t direct_renew_delay(dict *grant) {
    unsigned long lifetime = dict_get_ulong(grant, "media.direct-lease-seconds", 0);
 
    if (lifetime < 10 || lifetime > 86400) {
-      return UINT64_C(240000000);
+      return 0;
    }
    unsigned long margin = lifetime / 5;
 
@@ -304,8 +304,9 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
       uint8_t key[RR_RTP_KEY_LEN];
       unsigned long ssrc = dict_get_ulong(d, "media.direct-ssrc", 0);
       const char *endpoint = dict_get(d, "media.direct", "");
-      /* A periodic four-minute grant refresh is not a disconnect. Keep an already-active RTP attachment if the server renewed the same grant. */
-      bool unchanged_grant = channel->attachment && rr_rtp_socket_active(channel->attachment, mono_us()) && ssrc == channel->grant_ssrc &&
+      const uint64_t renew_delay = direct_renew_delay(d);
+      /* A periodic grant refresh is not a disconnect. Keep an already-active RTP attachment if the server renewed the same grant. */
+      bool unchanged_grant = renew_delay && channel->attachment && rr_rtp_socket_active(channel->attachment, mono_us()) && ssrc == channel->grant_ssrc &&
                              encrypted == channel->grant_encrypted && hex_key(dict_get(d, "media.direct-key", ""), key) &&
                              memcmp(key, channel->grant_key, sizeof(key)) == 0 && (!*endpoint || !strcmp(endpoint, channel->endpoint));
       load_candidates(channel, dict_get(d, "media.direct-candidates", ""), endpoint);
@@ -319,7 +320,7 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
 
       if (unchanged_grant) {
          memset(key, 0, sizeof(key));
-         channel->renew_at = mono_us() + direct_renew_delay(d);
+         channel->renew_at = mono_us() + renew_delay;
          channel->connect_deadline = mono_us() + UINT64_C(5000000);
 
          return;
@@ -343,13 +344,13 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
       }
 
       if ((channel->mode == RR_MEDIA_AUTO && !preferred(client)) || !rr_rtp_supported(encrypted) || (!encrypted && strcmp(security, "null-sha1-80")) || !ssrc ||
-          ssrc > UINT32_MAX || !channel->candidate_count || !hex_key(dict_get(d, "media.direct-key", ""), key)) {
+          ssrc > UINT32_MAX || !renew_delay || !channel->candidate_count || !hex_key(dict_get(d, "media.direct-key", ""), key)) {
          if (channel->mode == RR_MEDIA_DIRECT) {
             direct_failed(channel, "the owner did not provide a usable RTP referral");
          } else if (preferred(client)) {
             const char *reason = !*endpoint                     ? "unavailable: server supplied no RTP endpoint; falling back"
                                  : !rr_rtp_supported(encrypted) ? "unavailable: RTP security not supported by this build; falling back"
-                                                                : "unavailable: invalid RTP grant; falling back";
+                                                                : "unavailable: invalid or incomplete RTP grant; falling back";
             report_route(channel, reason, true);
             next_route(channel);
          } else {
@@ -366,7 +367,7 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
       memset(key, 0, sizeof(key));
       channel->grant_ssrc = (uint32_t)ssrc;
       channel->grant_encrypted = encrypted;
-      channel->renew_at = mono_us() + direct_renew_delay(d);
+      channel->renew_at = mono_us() + renew_delay;
 
       if (!try_candidate(channel)) {
          if (channel->mode == RR_MEDIA_DIRECT) {
@@ -517,7 +518,9 @@ void rrclient_direct_poll(void) {
       }
 
       if (c->attachment && c->renew_at && now >= c->renew_at) {
-         c->renew_at = now + UINT64_C(240000000);
+         /* A renewal reply supplies the new lease. Until then, retry at
+          * a bounded interval rather than assuming any old server timer. */
+         c->renew_at = now + UINT64_C(10000000);
          media_send_subscribe(c->client, c->uuid);
       }
    }
