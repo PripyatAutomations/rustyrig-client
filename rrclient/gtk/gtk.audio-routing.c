@@ -7231,7 +7231,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
           !strcmp(n->id, "local.transport.tx.hq")) {
          nodes[i].network_frames_sent_known = TRUE;
          nodes[i].network_frames_sent = audio_tx_network_frames_sent();
-      } else if (g_str_has_prefix(n->id, "client-rx-")) {
+      } else if (g_str_has_prefix(n->id, "client-rx-") ||
+                 (g_str_has_prefix(n->id, "room.audio.") && g_str_has_suffix(n->id, ".rx"))) {
          nodes[i].network_frames_received_known =
             audio_rx_network_frames_received(n->id, &nodes[i].network_frames_received);
       }
@@ -14652,7 +14653,8 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
             details, audio_tx_network_frames_sent());
          g_free(details);
          details = with_frames;
-      } else if (g_str_has_prefix(n->id, "client-rx-")) {
+      } else if (g_str_has_prefix(n->id, "client-rx-") ||
+                 (g_str_has_prefix(n->id, "room.audio.") && g_str_has_suffix(n->id, ".rx"))) {
          guint64 frames = 0;
          if (audio_rx_network_frames_received(n->id, &frames)) {
             gchar *with_frames = g_strdup_printf(
