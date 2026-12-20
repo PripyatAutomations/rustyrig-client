@@ -21709,7 +21709,7 @@ void gtk_audio_graph_present(void) {
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
       gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window");
+   /* Schematic is the third embedded view; no top-level window launcher. */
       gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
