@@ -5092,17 +5092,14 @@ static char audio_room_transport_saved_route(const char *uuid) {
    char *key = audio_room_transport_route_key(uuid);
    char *saved = key ? rrclient_database_setting_get(key) : NULL;
    g_free(key);
-   /* First discovery creates a *visible* RX-to-playback-mixer patch.
-    * The mixer already leads to Config > Audio Devices' selected playback
-    * endpoints. Save even the muted default so later preference changes,
-    * reconnects and direct/relay swaps cannot undo a deliberate unlink. */
+   /* New room RX is disconnected until explicitly wired. Persist even
+    * that muted state so reconnects and direct/relay swaps never unmute it. */
    if (saved && saved[0] && !saved[1] && strchr("LRSM", saved[0])) {
       char route = saved[0];
       g_free(saved);
       return route;
    }
    g_free(saved);
-   const char *playback = cfg_get("audio.playback-device");
    const char initial = 'M'; /* new room RX starts disconnected */
    /* The stored route is the operator's single source of truth from now on. */
    key = audio_room_transport_route_key(uuid);
