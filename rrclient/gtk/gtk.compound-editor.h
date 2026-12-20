@@ -892,7 +892,8 @@ static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
    GtkWidget *dlg=gtk_dialog_new_with_buttons(
       "Generated GStreamer Pipeline",GTK_WINDOW(w->window),
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Close",GTK_RESPONSE_CLOSE,"_Copy",GTK_RESPONSE_APPLY,NULL);
+      "_Close",GTK_RESPONSE_CLOSE,"_Copy",GTK_RESPONSE_APPLY,
+      "_Export…",GTK_RESPONSE_YES,NULL);
    gtk_window_set_default_size(GTK_WINDOW(dlg),740,240);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
    GtkWidget *label=gtk_label_new(
@@ -910,9 +911,28 @@ static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
    gtk_container_add(GTK_CONTAINER(scroll),view);
    gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,5);
    gtk_widget_show_all(area);
-   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_APPLY)
+   const gint action=gtk_dialog_run(GTK_DIALOG(dlg));
+   if(action==GTK_RESPONSE_APPLY)
       gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
          pipeline,-1);
+   else if(action==GTK_RESPONSE_YES) {
+      GtkWidget *save=gtk_file_chooser_dialog_new("Export GStreamer Pipeline",
+         GTK_WINDOW(dlg),GTK_FILE_CHOOSER_ACTION_SAVE,
+         "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+      gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(save),TRUE);
+      gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(save),"pipeline.gst");
+      if(gtk_dialog_run(GTK_DIALOG(save))==GTK_RESPONSE_ACCEPT) {
+         char *filename=gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(save));
+         GError *write_error=NULL;
+         if(!filename || !g_file_set_contents(filename,pipeline,-1,&write_error)) {
+            rr_gtk_compound_alert(w,write_error?
+               write_error->message:"Unable to export pipeline.");
+            g_clear_error(&write_error);
+         }
+         g_free(filename);
+      }
+      gtk_widget_destroy(save);
+   }
    gtk_widget_destroy(dlg);
    g_free(pipeline);
 }
