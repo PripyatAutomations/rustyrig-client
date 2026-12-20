@@ -4358,7 +4358,11 @@ static bool audio_client_capture_start(void) {
    char *custom = rrclient_database_setting_get(
       "audio.graph.device.local.dsp0.mic.lq.pipeline");
    const bool configured_pipeline = custom && *custom;
-   const bool generated_capture = generated_mode || native_backend;
+   /* A device-scoped custom pipeline is an explicit 16 kHz fwdsp input,
+    * not a native-rate hardware reader. Do not resample or reinterpret it
+    * using the selected host-device URI's native clock. */
+   const bool generated_capture = !configured_pipeline &&
+                                  (generated_mode || native_backend);
    const unsigned native_rate = audio_hq_capture_rate();
    /* Custom legacy pipelines remain 16k until imported as native graph
     * resources. The generated/native device path must prepare SRC first. */
@@ -4388,7 +4392,7 @@ static bool audio_client_capture_start(void) {
     * after the user switches pipelines in Config > Audio Devices. */
    primary_capture_device.capture_channels = 1;
    char *generated = NULL;
-   if (generated_mode && audio_synthetic_source(device)) {
+   if (generated_capture && audio_synthetic_source(device)) {
       generated = g_strdup_printf("audiotestsrc is-live=true do-timestamp=true wave=%s %s ! "
                                   "audioconvert ! capsfilter name=processor-device-caps caps=audio/x-raw ! "
                                   "audioresample ! "
