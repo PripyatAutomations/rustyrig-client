@@ -467,12 +467,20 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
    unsigned count = 0;
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r && count < G_N_ELEMENTS(destinations); r = r->next) {
-      if (g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) &&
-          r->lq && r->lq_source[0] && !strcmp(r->lq_source, source))
+      if (!g_atomic_int_get(&r->granted) || !g_atomic_int_get(&r->ptt_asserted))
+         continue;
+      const unsigned codec_rate = (unsigned)g_atomic_int_get(&r->codec_pcm_rate);
+      /* One room, one input for the negotiated codec. For 16 kHz choose
+       * a wired LQ source, otherwise permit the explicit HQ source to
+       * downsample at the codec boundary. HQ codecs require an HQ cable.
+       * Never count packets from the inactive source as usable TX PCM. */
+      const bool use_lq = codec_rate == 16000 && r->lq && r->lq_source[0];
+      const bool use_hq = (codec_rate == 16000 && !use_lq) ||
+                          codec_rate == 44100 || codec_rate == 48000;
+      if (use_lq && !strcmp(r->lq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, false};
-      if (count < G_N_ELEMENTS(destinations) &&
-          g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) && r->hq &&
-          r->hq_source[0] && !strcmp(r->hq_source, source))
+      else if (use_hq && r->hq && r->hq_source[0] &&
+               !strcmp(r->hq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, true};
    }
    G_UNLOCK(roomtx_registry);
@@ -724,10 +732,15 @@ static void roomtx_refresh_grant(void *data) {
       }
       r->grant_since_us = granted ? g_get_monotonic_time() : 0;
       r->last_diag_us = 0;
+      const char *selected = codec_rate == 16000 ?
+         (r->lq && r->lq_source[0] ? "LQ" :
+          r->hq && r->hq_source[0] ? "HQ->16k at codec" : "UNWIRED") :
+         (codec_rate == 44100 || codec_rate == 48000) ?
+         (r->hq && r->hq_source[0] ? "HQ" : "HQ_UNWIRED") : "UNKNOWN";
       Log(LOG_INFO, "audio.roomtx",
-          "Room TX %s: room=%s profile=%s codec=%s stream=%u lq=%s hq=%s",
+          "Room TX %s: room=%s profile=%s codec=%s rate=%u selected=%s stream=%u lq=%s hq=%s",
           granted ? "grant acquired" : "grant released", r->room, r->profile,
-          tx && tx->codec[0] ? tx->codec : "-",
+          tx && tx->codec[0] ? tx->codec : "-", codec_rate, selected,
           tx ? (unsigned)tx->stream : 0,
           r->lq_source[0] ? r->lq_source : "(unwired)",
           r->hq_source[0] ? r->hq_source : "(unwired)");
