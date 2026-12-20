@@ -5102,50 +5102,62 @@ static bool audio_room_transport_set_route(const char *uuid, char output) {
 typedef struct {
    char room[128], token[37], id[64], tx_id[64], tx_source[64];
    rr_audio_engine_t *mixer;
+   GMutex mutex; /* Protects mixer lifetime and current TX binding. */
    volatile gint active;
 } rr_voice_room_mix_t;
 static GHashTable *voice_room_mixers;
+G_LOCK_DEFINE_STATIC(voice_room_registry);
 static rr_voice_room_mix_t *audio_voice_room_lookup(const char *room, bool create) {
    if (!room || !*room || strlen(room) >= sizeof(((rr_voice_room_mix_t *)0)->room))
       return NULL;
    char *folded = g_ascii_strdown(room, -1);
-   if (!voice_room_mixers && create)
-      voice_room_mixers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   G_LOCK(voice_room_registry);
    rr_voice_room_mix_t *m = voice_room_mixers ?
       g_hash_table_lookup(voice_room_mixers, folded) : NULL;
-   if (!m && create && voice_room_mixers) {
-      m = g_new0(rr_voice_room_mix_t, 1);
-      char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, folded, -1);
-      g_strlcpy(m->room, room, sizeof(m->room));
-      /* The v-prefix distinguishes a deterministic voice-room key from a
-       * server-advertised rig/SDR UUID. The key never includes the relay. */
-      g_snprintf(m->token, sizeof(m->token), "v%.32s", digest);
-      g_snprintf(m->id, sizeof(m->id), "room.audio.%s.rx", m->token);
-      g_snprintf(m->tx_id, sizeof(m->tx_id), "room.audio.%s.tx", m->token);
-      char *tx_key = g_strdup_printf("audio.graph.room-transport.%s.tx.source", m->token);
-      char *saved_tx = rrclient_database_setting_get(tx_key);
-      if (!saved_tx) {
-         /* Initial voice TX cable follows Config > Audio Devices' primary
-          * microphone, but is never an implicit capture path. Persist it
-          * so removing the wire stays removed after reconnect. */
-         const char *capture = cfg_get("audio.capture-device");
-         const char *source = audio_graph_auto_plumb() &&
-                              g_strcmp0(capture, "none") &&
-                              audio_primary_mic_width() == 1 ?
-                              "local.dsp0.mic.lq" : "";
-         if (audio_chat_capture_mode(source) <= 0) source = "";
-         rrclient_database_setting_set(tx_key, source);
-         saved_tx = g_strdup(source);
-      }
-      if (saved_tx && strlen(saved_tx) < sizeof(m->tx_source) &&
-          (!*saved_tx || audio_chat_capture_mode(saved_tx) > 0))
-         g_strlcpy(m->tx_source, saved_tx, sizeof(m->tx_source));
-      g_free(saved_tx);
-      g_free(tx_key);
-      g_hash_table_insert(voice_room_mixers, folded, m);
-      folded = NULL;
-      g_free(digest);
+   G_UNLOCK(voice_room_registry);
+   if (m || !create) { g_free(folded); return m; }
+
+   /* Slow DB/default setup occurs outside the PCM callback's registry lock. */
+   rr_voice_room_mix_t *fresh = g_new0(rr_voice_room_mix_t, 1);
+   g_mutex_init(&fresh->mutex);
+   char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, folded, -1);
+   g_strlcpy(fresh->room, room, sizeof(fresh->room));
+   g_snprintf(fresh->token, sizeof(fresh->token), "v%.32s", digest);
+   g_snprintf(fresh->id, sizeof(fresh->id), "room.audio.%s.rx", fresh->token);
+   g_snprintf(fresh->tx_id, sizeof(fresh->tx_id), "room.audio.%s.tx", fresh->token);
+   char *tx_key = g_strdup_printf("audio.graph.room-transport.%s.tx.source", fresh->token);
+   char *saved_tx = rrclient_database_setting_get(tx_key);
+   if (!saved_tx) {
+      /* Only the first discovery can auto-plumb a microphone. Explicit
+       * manual disconnection persists as an empty source binding. */
+      const char *capture = cfg_get("audio.capture-device");
+      const char *source = audio_graph_auto_plumb() &&
+                           g_strcmp0(capture, "none") &&
+                           audio_primary_mic_width() == 1 ?
+                           "local.dsp0.mic.lq" : "";
+      if (audio_chat_capture_mode(source) <= 0) source = "";
+      rrclient_database_setting_set(tx_key, source);
+      saved_tx = g_strdup(source);
    }
+   if (saved_tx && strlen(saved_tx) < sizeof(fresh->tx_source) &&
+       (!*saved_tx || audio_chat_capture_mode(saved_tx) > 0))
+      g_strlcpy(fresh->tx_source, saved_tx, sizeof(fresh->tx_source));
+   g_free(saved_tx);
+   g_free(tx_key);
+   g_free(digest);
+
+   G_LOCK(voice_room_registry);
+   if (!voice_room_mixers)
+      voice_room_mixers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   m = g_hash_table_lookup(voice_room_mixers, folded);
+   if (!m) {
+      g_hash_table_insert(voice_room_mixers, folded, fresh);
+      folded = NULL;
+      m = fresh;
+      fresh = NULL;
+   }
+   G_UNLOCK(voice_room_registry);
+   if (fresh) { g_mutex_clear(&fresh->mutex); g_free(fresh); }
    g_free(folded);
    return m;
 }
@@ -5257,7 +5269,13 @@ static void audio_voice_tx_bind_core(const rr_event_message_t *msg, void *unused
       const bool stored = rrclient_database_setting_set(key, binding->source);
       g_free(key);
       if (!stored) return;
+      g_mutex_lock(&m->mutex);
+      if (!strcmp(binding->source, m->id)) {
+         g_mutex_unlock(&m->mutex);
+         return; /* Never feed a room's RX straight back to its TX. */
+      }
       g_strlcpy(m->tx_source, binding->source, sizeof(m->tx_source));
+      g_mutex_unlock(&m->mutex);
       rrclient_roomvoice_capture_routing_changed();
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
@@ -5265,25 +5283,47 @@ static void audio_voice_tx_bind_core(const rr_event_message_t *msg, void *unused
 }
 bool audio_roomvoice_tx_source_connected(const char *room, unsigned sample_rate) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
-   const int mode = m ? audio_chat_capture_mode(m->tx_source) : 0;
-   return m && m->tx_source[0] &&
+   if (!m) return false;
+   char source[64];
+   g_mutex_lock(&m->mutex);
+   g_strlcpy(source, m->tx_source, sizeof(source));
+   g_mutex_unlock(&m->mutex);
+   const int mode = audio_chat_capture_mode(source);
+   return source[0] &&
           ((mode == 1 && sample_rate == 16000) ||
            (mode == 2 && sample_rate == 48000));
 }
 static void audio_voice_tx_capture_publish(const char *id, const void *pcm,
                                            size_t frames,
                                            const rr_pcm_stream_format_t *format) {
-   if (!voice_room_mixers || !id || !pcm || !frames || !format ||
+   if (!id || !pcm || !frames || !format ||
        format->channels != 1 || format->format != RR_PCM_S16LE ||
        (format->sample_rate_hz != 16000 && format->sample_rate_hz != 48000))
       return;
-   GHashTableIter it;
-   gpointer value;
-   g_hash_table_iter_init(&it, voice_room_mixers);
-   while (g_hash_table_iter_next(&it, NULL, &value)) {
-      const rr_voice_room_mix_t *m = value;
+   /* Never traverse a mutable GLib hash table from the PCM callback.
+    * Copy stable pointers under the registry lock, release it before any
+    * core-domain event dispatch, then examine each binding briefly. */
+   rr_voice_room_mix_t *rooms[128];
+   unsigned count = 0;
+   G_LOCK(voice_room_registry);
+   if (voice_room_mixers) {
+      GHashTableIter it;
+      gpointer value;
+      g_hash_table_iter_init(&it, voice_room_mixers);
+      while (g_hash_table_iter_next(&it, NULL, &value) &&
+             count < G_N_ELEMENTS(rooms))
+         rooms[count++] = value;
+   }
+   G_UNLOCK(voice_room_registry);
+   for (unsigned i = 0; i < count; i++) {
+      rr_voice_room_mix_t *m = rooms[i];
+      char name[128] = "";
+      g_mutex_lock(&m->mutex);
       if (m->tx_source[0] && !strcmp(m->tx_source, id))
-         rrclient_roomvoice_capture_room(m->room, pcm,
+         g_strlcpy(name, m->room, sizeof(name));
+      g_mutex_unlock(&m->mutex);
+      if (name[0])
+         rrclient_roomvoice_capture_room(name, pcm,
                      frames * sizeof(int16_t), format->sample_rate_hz);
    }
 }
