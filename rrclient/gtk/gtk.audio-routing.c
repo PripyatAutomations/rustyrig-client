@@ -7362,8 +7362,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                               n->dropped_frames || n->starvation_events ||
                                               n->queued_ms >= 100 ||
                                               (n->resampling && n->rate_hz > 16000 &&
-                                               n->downstream_rate_hz && n->downstream_rate_hz <= 16000 &&
-                                               !g_str_has_prefix(n->id, "auto.resample.modem")) ? 2
+                                               n->downstream_rate_hz &&
+                                               ((n->downstream_rate_hz <= 16000 &&
+                                                 !g_str_has_prefix(n->id, "auto.resample.modem")) ||
+                                                (g_str_has_prefix(n->id, "room.audio.") &&
+                                                 g_str_has_suffix(n->id, ".transport.hq") &&
+                                                 n->downstream_rate_hz != n->rate_hz))) ? 2
                                             : n->health == RR_AG_HEALTHY ? 1 : 0,
                                .selected = routing_graph_is_selected(n->id) || !g_strcmp0(graph_focus_id, n->id),
                                .bypass_pins = FALSE,
