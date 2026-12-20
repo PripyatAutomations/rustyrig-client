@@ -380,8 +380,8 @@ In GTK, use **Routing → Add → Audio** for:
   numeric source with the same five selections. Connect either
   numeric source to the Speech Detector THRESHOLD pin; no autoload
   RustyScript is required.
-  Legacy `control.speech.N` bindings retain the raw 0..1 heuristic score
-  for compatibility but do not create standalone graph nodes.
+  The current `proc.utility.N` control output reports only the
+  thresholded 0/1 decision. There is no compatibility score alias.
   The detector is **not** a calibrated probability estimator or neural VAD. It defaults to a muted audio output, so tapping
   an SDR does not create a second listening path; patch its OUT explicitly
   only when audio pass-through is wanted. Its status is polled more frequently
@@ -416,9 +416,9 @@ audio, route/mute the dry input accordingly and route `proc.utility.N`
 to `local.mix.rx.lq`. No utility can implicitly transmit or key PTT.
 
 ```text
-[decoded receiver] --AUDIO--> [Speech Gate] --score control.speech.N---+
-      |                                                              |
-      +----AUDIO----> [Squelch + optional adaptive CNG] <----CTRL-----+
+[decoded receiver] --AUDIO--> [Speech Gate] --CTRL proc.utility.N--+
+      |                                                           |
+      +----AUDIO----> [Squelch + optional adaptive CNG] <----------+
                              |
                         processed PCM
                              |
@@ -849,7 +849,7 @@ soundboards, utility DSP blocks, numeric control sources, and independent
 speaker mixers. LV2, modem, virtual rig, logic gates, notes, compact controls,
 and graphical ON AIR/PTT indicators keep their dedicated Remove actions.
 Physical devices, receiver streams, server-owned resources, and VAD-derived
-`control.speech.N` outputs cannot be removed independently through the
+speech-detector control outputs cannot be removed independently through the
 generic block menu. Removing a block requests deletion through its existing
 core owner rather than merely hiding the graphic.
 
