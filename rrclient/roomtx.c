@@ -506,6 +506,42 @@ static void roomtx_drain_connection(void *user) {
       }
       return;
    }
+   /* HQ follows the user's 44.1/48 kHz mixer clock. Some codecs demand
+    * their own PCM rate (e.g. 48 kHz Opus); the only rate change here is
+    * at that explicit codec boundary, never in the room graph bus. */
+   if (p->rate == r->hq_rate && p->rate != format.pcm_rate_hz &&
+       format.pcm_rate_hz == 48000 && r->hq_codec_src) {
+      int16_t converted[1024 * 2];
+      size_t produced = 0;
+      if (!rr_pcm_resampler_process(r->hq_codec_src, p->pcm, p->frames,
+                                    converted, 1024, &produced)) {
+         g_atomic_int_inc(&r->encode_failed);
+         return;
+      }
+      for (size_t i = 0; i < produced; i++) {
+         const size_t n = r->hq_codec_pending_count++;
+         r->hq_codec_pending[2*n] = converted[2*i];
+         r->hq_codec_pending[2*n+1] = converted[2*i+1];
+         r->hq_codec_pending_lanes |= p->lanes;
+         if (r->hq_codec_pending_count != 960) continue;
+         r->hq_codec_pending_count = 0;
+         const unsigned lanes = r->hq_codec_pending_lanes;
+         r->hq_codec_pending_lanes = 0;
+         int16_t packed[960 * 2];
+         if (!roomtx_pack_pcm(packed, r->hq_codec_pending, 960, lanes,
+                              format.pcm_channels)) continue;
+         g_atomic_int_set(&r->ready, 1);
+         if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+                             packed, 960 * format.pcm_channels * sizeof(int16_t))) {
+            g_atomic_int_inc(&r->encode_failed);
+            g_atomic_int_set(&r->ready, 0);
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            r->codec[0] = 0;
+            return;
+         }
+      }
+      return;
+   }
    if (p->rate != format.pcm_rate_hz ||
        p->frames != format.pcm_rate_hz / 50u) return;
    int16_t encoded_pcm[960 * 2];
