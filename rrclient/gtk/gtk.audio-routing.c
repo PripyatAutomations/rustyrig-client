@@ -4955,6 +4955,36 @@ static void routing_logic_attach_onair(const char *source, gpointer user) {
    }
 }
 static void onair_draw(cairo_t *cr) {
+   /* The drawn cable is the actual persisted per-room PTT input binding.
+    * Never infer a wire from a server's physical keyed status. */
+   if (graph_snapshot) for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (!g_str_has_prefix(n->id, "room.audio.") ||
+          !g_str_has_suffix(n->id, ".tx") ||
+          !routing_block_on_page(n->id)) continue;
+      char source[64];
+      if (!rr_roomtx_ptt_binding(n->id, source, sizeof(source)) || !source[0] ||
+          !routing_onair_source_on_page(source)) continue;
+      double sx, sy;
+      if (!onair_source_position(source, &sx, &sy)) continue;
+      guint count = 0;
+      const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
+      for (guint k = 0; ports && k < count; k++) {
+         const rr_gtk_graph_port_t *pin = &ports[k];
+         if (pin->output || pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN ||
+             !pin->name || strcmp(pin->name, "PTT IN")) continue;
+         const double dx = routing_node_x(n) + pin->x;
+         const double dy = routing_node_y(n) + pin->y;
+         cairo_save(cr);
+         cairo_set_source_rgb(cr, .96, .20, .20);
+         cairo_set_line_width(cr, 2.);
+         cairo_move_to(cr, sx, sy);
+         cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+         cairo_stroke(cr);
+         cairo_restore(cr);
+         break;
+      }
+   }
    if ((!onair_visible || !routing_block_on_page("local.ui.onair")) && (!ptt_visible || !routing_block_on_page("local.ui.ptt"))) {
       return;
    }
