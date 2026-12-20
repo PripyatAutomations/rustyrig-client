@@ -5020,6 +5020,24 @@ static void audio_room_transport_reconcile(void) {
       char logical[64];
       audio_room_transport_id(r->uuid, false, logical);
       rr_audio_engine_t *owner = audio_stream_engine(logical);
+      rr_pcm_stream_format_t native = {0}, actual = {0};
+      rr_audio_engine_t *decoder = audio_stream_engine(r->identity);
+      if (!decoder || !rr_audio_engine_stream_format(decoder, r->identity, &native))
+         continue;
+      if (!owner || !rr_audio_engine_stream_format(owner, logical, &actual) ||
+          actual.sample_rate_hz != native.sample_rate_hz ||
+          actual.channels != native.channels || actual.format != native.format) {
+         /* A different path may have negotiated a different PCM clock.
+          * Change the room stream at a registered rate boundary instead of
+          * interpreting the replacement decoder's samples at the old rate. */
+         if (!audio_local_rx_start_format(logical, &native)) {
+            Log(LOG_WARN, "audio.routing",
+                "Room transport %.36s cannot switch to %u Hz/%u channels",
+                r->uuid, native.sample_rate_hz, native.channels);
+            continue;
+         }
+         owner = audio_stream_engine(logical);
+      }
       rr_audio_stream_status_t status = {0};
       if (!owner || !rr_audio_engine_stream_status(owner, logical, &status))
          continue;
@@ -5153,16 +5171,15 @@ size_t audio_rx_streams(struct rrclient_rx_stream *streams, size_t capacity) {
 }
 
 static const char *audio_resolve_rig_source(const char *id) {
-   if (!id || strcmp(id, "rig.src")) {
-      return id;
-   }
-
+   if (!id || strcmp(id, "rig.src")) return id;
+   static char logical[64];
    for (rx_route_t *r = rx_routes; r; r = r->next) {
-      if (r->connection == rrclient_active_connection() && rrclient_media_rx_is_active_rx(r->uuid)) {
-         return r->identity;
+      if (r->connection == rrclient_active_connection() &&
+          rrclient_media_rx_is_active_rx(r->uuid)) {
+         audio_room_transport_id(r->uuid, false, logical);
+         return logical;
       }
    }
-
    return NULL;
 }
 
