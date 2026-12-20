@@ -9961,7 +9961,7 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
          g_ptr_array_unref(choices);
       }
       g_snprintf(result.status, sizeof(result.status),
-                 "Audio selection saved: %u selected (%u primary, %u secondary); "
+                 "Audio choices applied: %u selected (%u primary, %u secondary); "
                  "speaker=%s (%s), microphone=%s (%s)",
                  selected_total, primary_total, extra_audio_count,
                  cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
