@@ -4388,6 +4388,10 @@ static bool audio_client_capture_start(void) {
       if (!primary_capture_device.started) audio_mic_src16_release();
       return primary_capture_device.started;
    }
+   /* The fwdsp capture recipe currently negotiates mono S16LE.
+    * Never inherit the channel width of an earlier native stereo endpoint
+    * after the user switches pipelines in Config > Audio Devices. */
+   primary_capture_device.capture_channels = 1;
    char *generated = NULL;
    if (generated_mode && audio_synthetic_source(device)) {
       generated = g_strdup_printf("audiotestsrc is-live=true do-timestamp=true wave=%s %s ! "
