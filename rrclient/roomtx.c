@@ -353,6 +353,26 @@ bool rr_roomtx_wants_source(const char *source) {
    G_UNLOCK(roomtx_registry);
    return found;
 }
+/* A shared TX mixer is clocked for a room only after that room has
+ * explicitly connected the mixer AND received its authenticated TX grant
+ * AND asserted its independently wired PTT intent. Legacy global TX mode
+ * is not involved in this room-owned graph. */
+bool rr_roomtx_source_active(const char *source) {
+   if (!source || !*source || !g_atomic_int_get(&roomtx_running) ||
+       !g_atomic_int_get(&roomtx_any_granted)) return false;
+   bool active = false;
+   G_LOCK(roomtx_registry);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) &&
+          ((!strcmp(r->lq_source, source) && r->lq) ||
+           (!strcmp(r->hq_source, source) && r->hq))) {
+         active = true;
+         break;
+      }
+   }
+   G_UNLOCK(roomtx_registry);
+   return active;
+}
 void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format) {
    if (!source || !pcm || !format || !frames ||
