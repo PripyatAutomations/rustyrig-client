@@ -7290,9 +7290,19 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * retain a node while media inventory is being refreshed. Resolve
        * room-owned labels from the independent room TX registry instead of
        * falling back to the opaque UUID headline. */
-      if (g_str_has_prefix(n->id, "room.audio."))
-         (void)rr_roomtx_display_title(n->id, remote_rx_titles[i],
-                                       sizeof(remote_rx_titles[i]));
+      if (g_str_has_prefix(n->id, "room.audio.")) {
+         if (!rr_roomtx_display_title(n->id, remote_rx_titles[i],
+                                      sizeof(remote_rx_titles[i])) &&
+             !remote_rx_titles[i][0]) {
+            /* A room whose media metadata has not arrived yet still gets
+             * a short, meaningful title rather than room.audio.<UUID>. */
+            const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "TX LQ" :
+                               g_str_has_suffix(n->id, ".transport.hq") ? "TX HQ" :
+                               g_str_has_suffix(n->id, ".tx") ? "TX" : "RX";
+            g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
+                       "Room %s (%.8s)", role, n->id + strlen("room.audio."));
+         }
+      }
       if (g_str_has_prefix(n->id, "client-rx-") &&
           n->stream_room[0] == '#' && n->rig[0]) {
          const char *rig = strstr(n->rig, ".rig");
