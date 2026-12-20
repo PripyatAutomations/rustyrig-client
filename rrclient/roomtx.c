@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* One codec, queue, mixer pair and transport destination per remote TX room.
+ * The media UUID is the key, never the selected GTK tab or server rig ordinal.
+ * Physical/server-side rigN graph routing is deliberately untouched.
+ */
+#include <rrclient/roomtx.h>
+#include <rrclient/audio.h>
+#include <rrclient/media.h>
+#include <rrclient/rrclient.h>
+#include <rrclient/connman.h>
+#include <rrclient/connection.state.h>
+#include <rrclient/database.h>
+#include <rrclient/vfo.h>
+#include <libfwdspmgr/fwdsp-mgr.h>
+#include <librrprotocol/rrprotocol.h>
+#include <librustyaxe/core.h>
+#include <librustyaxe/event-bus.h>
+#include <glib.h>
+#include <string.h>
+#include <stdlib.h>
+
+#define ROOMTX_QUEUE_LIMIT 8
+#define ROOMTX_BIND_EVENT "client.audio.roomtx.bind"
+typedef struct {
+   gint generation;
+   unsigned frames, rate, lanes;
+   int16_t pcm[960 * 2];
+} roomtx_packet_t;
+typedef struct roomtx {
+   struct roomtx *next;
+   char rx_uuid[64], profile[256], room[128];
+   char lq_id[64], hq_id[64], tx_id[64], identity[64];
+   char lq_source[64], hq_source[64];
+   rr_audio_engine_t *lq, *hq;
+   rr_pcm_resampler_t *hq_src;
+   GAsyncQueue *queue;
+   volatile gint pending, generation, ready;
+   char codec[5], tx_uuid[64];
+   uint8_t stream;
+   uint32_t sequence;
+} roomtx_t;
+typedef struct { char transport[64], source[64]; } roomtx_bind_t;
+typedef struct { roomtx_t *room; const char *codec; const void *data;
+                 size_t bytes; bool setup; } roomtx_encoded_work_t;
+typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
+static roomtx_t *roomtx_rooms;
+static GSource *roomtx_source;
+extern bool ptt_active;
+
+static roomtx_t *roomtx_find(const char *rx_uuid) {
+   if (!rx_uuid) return NULL;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next)
+      if (!strcmp(r->rx_uuid, rx_uuid)) return r;
+   return NULL;
+}
+static roomtx_t *roomtx_from_identity(const char *identity) {
+   if (!identity) return NULL;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next)
+      if (!strcmp(r->identity, identity)) return r;
+   return NULL;
+}
+static void roomtx_queue(const int16_t *pcm, size_t frames, unsigned mask,
+                         unsigned rate, roomtx_t *r) {
+   if (!r || !r->queue || !pcm || !frames || frames > 960 ||
+       g_atomic_int_get(&r->pending) >= ROOMTX_QUEUE_LIMIT) return;
+   roomtx_packet_t *p = g_new(roomtx_packet_t, 1);
+   p->frames = (unsigned)frames;
+   p->rate = rate;
+   p->lanes = mask;
+   p->generation = g_atomic_int_get(&r->generation);
+   memcpy(p->pcm, pcm, frames * 2 * sizeof(*pcm));
+   g_atomic_int_inc(&r->pending);
+   g_async_queue_push(r->queue, p);
+}
+static void roomtx_lq_output(const int16_t *pcm, size_t frames,
+                             unsigned mask, void *user) {
+   roomtx_queue(pcm, frames, mask, 16000, user);
+}
+static void roomtx_hq_output(const int16_t *pcm, size_t frames,
+                             unsigned mask, void *user) {
+   roomtx_queue(pcm, frames, mask, 48000, user);
+}
+static char *roomtx_source_key(roomtx_t *r, bool hq) {
+   return g_strdup_printf("audio.graph.room-transport.%s.tx.%s.source",
+                          r->rx_uuid, hq ? "hq" : "lq");
+}
+static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
+   char *dest = hq ? r->hq_source : r->lq_source;
+   rr_audio_engine_t *engine = hq ? r->hq : r->lq;
+   if (!strcmp(dest, source)) return;
+   if (engine && *dest) rr_audio_engine_route(engine, dest, 'M');
+   g_strlcpy(dest, source, 64);
+   g_atomic_int_inc(&r->generation);
+}
+static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
+   (void)unused;
+   if (!event || !event->payload || event->length != sizeof(roomtx_bind_t)) return;
+   const roomtx_bind_t *req = event->payload;
+   if (!memchr(req->transport, 0, sizeof(req->transport)) ||
+       !memchr(req->source, 0, sizeof(req->source))) return;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      bool hq;
+      if (!strcmp(req->transport, r->hq_id)) hq = true;
+      else if (!strcmp(req->transport, r->lq_id)) hq = false;
+      else continue;
+      /* Never allow a radio's TX input to loop back from its own RX/TX. */
+      if (g_str_has_prefix(req->source, "room.audio.") ||
+          g_str_has_prefix(req->source, "roomvoice.")) return;
+      char *key = roomtx_source_key(r, hq);
+      const bool saved = rrclient_database_setting_set(key, req->source);
+      g_free(key);
+      if (!saved) return;
+      roomtx_set_binding(r, hq, req->source);
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return;
+   }
+}
+void rr_roomtx_request_bind(const char *transport_id, const char *source) {
+   if (!transport_id || strlen(transport_id) >= 64 ||
+       (source && strlen(source) >= 64)) return;
+   roomtx_bind_t req = {0};
+   g_strlcpy(req.transport, transport_id, sizeof(req.transport));
+   if (source) g_strlcpy(req.source, source, sizeof(req.source));
+   rr_event_message_t message = {.name=ROOMTX_BIND_EVENT, .sender="routing",
+                                   .payload=&req, .length=sizeof(req)};
+   event_emit_message(&message);
+}
+void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) {
+   if (!rx_uuid || !*rx_uuid || strlen(rx_uuid) > 36 || !profile ||
+       strlen(profile) >= 256 || !room || strlen(room) >= 128) return;
+   roomtx_t *r = roomtx_find(rx_uuid);
+   if (r) {
+      if (strcmp(r->profile, profile)) {
+         g_strlcpy(r->profile, profile, sizeof(r->profile));
+         g_atomic_int_inc(&r->generation);
+      }
+      return;
+   }
+   r = g_new0(roomtx_t, 1);
+   g_strlcpy(r->rx_uuid, rx_uuid, sizeof(r->rx_uuid));
+   g_strlcpy(r->profile, profile, sizeof(r->profile));
+   g_strlcpy(r->room, room, sizeof(r->room));
+   g_snprintf(r->lq_id, sizeof(r->lq_id), "room.audio.%s.transport.lq", rx_uuid);
+   g_snprintf(r->hq_id, sizeof(r->hq_id), "room.audio.%s.transport.hq", rx_uuid);
+   g_snprintf(r->tx_id, sizeof(r->tx_id), "room.audio.%s.tx", rx_uuid);
+   g_snprintf(r->identity, sizeof(r->identity), "roomtx.%s", rx_uuid);
+   r->queue = g_async_queue_new();
+   r->lq = rr_audio_engine_new_rate_channels(16000, roomtx_lq_output, r);
+   r->hq = rr_audio_engine_new_rate_channels(48000, roomtx_hq_output, r);
+   if (r->lq && !rr_audio_engine_start(r->lq)) {
+      rr_audio_engine_free(r->lq); r->lq = NULL;
+   }
+   if (r->hq && !rr_audio_engine_start(r->hq)) {
+      rr_audio_engine_free(r->hq); r->hq = NULL;
+   }
+   r->hq_src = rr_pcm_resampler_new(48000, 16000);
+   for (unsigned i = 0; i < 2; i++) {
+      const bool hq = i != 0;
+      char *key = roomtx_source_key(r, hq);
+      char *saved = rrclient_database_setting_get(key);
+      if (!saved) {
+         const char *capture = cfg_get("audio.capture-device");
+         const char *default_source = audio_graph_auto_plumb() &&
+           capture && strcmp(capture, "none") ?
+           (hq ? "local.dsp0.mic.hq" : "local.dsp0.mic.lq") : "";
+         rrclient_database_setting_set(key, default_source);
+         saved = g_strdup(default_source);
+      }
+      if (saved && strlen(saved) < 64)
+         g_strlcpy(hq ? r->hq_source : r->lq_source, saved, 64);
+      g_free(saved);
+      g_free(key);
+   }
+   r->next = roomtx_rooms;
+   roomtx_rooms = r;
+   Log(LOG_INFO, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
+}
+static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
+                            const void *pcm, size_t frames,
+                            const rr_pcm_stream_format_t *format) {
+   rr_audio_engine_t *engine = hq ? r->hq : r->lq;
+   if (!engine || format->sample_rate_hz != (hq ? 48000u : 16000u) ||
+       format->format != RR_PCM_S16LE ||
+       (format->channels != 1 && format->channels != 2)) return;
+   rr_pcm_stream_format_t registered = {0};
+   if (!rr_audio_engine_stream_format(engine, source, &registered)) {
+      if (!rr_audio_engine_add_stream_format(engine, source, format)) return;
+      rr_audio_engine_route(engine, source, format->channels == 2 ? 'S' : 'L');
+   } else if (registered.sample_rate_hz != format->sample_rate_hz ||
+              registered.channels != format->channels ||
+              registered.format != format->format) return;
+   rr_audio_engine_push_pcm(engine, source, pcm, frames);
+}
+void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
+                    const rr_pcm_stream_format_t *format) {
+   if (!source || !pcm || !format || !frames) return;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (r->lq_source[0] && !strcmp(r->lq_source, source))
+         roomtx_feed_one(r, false, source, pcm, frames, format);
+      if (r->hq_source[0] && !strcmp(r->hq_source, source))
+         roomtx_feed_one(r, true, source, pcm, frames, format);
+   }
+}
+static void roomtx_send_encoded_connection(void *user) {
+   roomtx_encoded_work_t *w = user;
+   roomtx_t *r = w->room;
+   const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
+   rrconn_t *conn = rrclient_connection_context();
+   if (!conn || !tx || !tx->stream_valid || !tx->subscribed ||
+       tx->disabled || strcmp(tx->codec, w->codec) ||
+       strcmp(tx->uuid, r->tx_uuid) || tx->stream != r->stream ||
+       tx->direction != RR_BINFRAME_DIR_TX ||
+       tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       (!w->setup && !rrclient_media_local_tx(tx->uuid))) return;
+   uint8_t *frame = NULL;
+   int n = rr_binframe_frame(&frame, RR_BINFRAME_SUBSYS_AUDIO,
+       w->codec, RR_BINFRAME_DIR_TX, tx->vfo, tx->rig, tx->stream,
+       ++r->sequence, mono_us(), w->data, w->bytes);
+   if (n > 0) rrclient_send_tx_audio_frame(conn, frame, (size_t)n, w->setup);
+   free(frame);
+}
+void rr_roomtx_encoded(const char *identity, const char codec[5],
+                       const void *data, size_t bytes, bool setup, bool *handled) {
+   if (handled) *handled = false;
+   roomtx_t *r = roomtx_from_identity(identity);
+   if (!r) return;
+   if (handled) *handled = true;
+   if (!data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD ||
+       strcmp(codec, r->codec)) return;
+   rrconn_t *conn = rrclient_connection_find(r->profile);
+   if (!rrclient_connection_is_connected(conn)) return;
+   roomtx_encoded_work_t work = {.room=r, .codec=codec,
+       .data=data, .bytes=bytes, .setup=setup};
+   rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
+}
+static void roomtx_drain_connection(void *user) {
+   roomtx_work_t *w = user;
+   roomtx_t *r = w->room;
+   roomtx_packet_t *p = w->packet;
+   rrconn_t *conn = rrclient_connection_context();
+   const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
+   if (!conn || !tx || !tx->stream_valid || !tx->subscribed ||
+       tx->disabled || !tx->codec[0] ||
+       !rrclient_media_local_tx(tx->uuid) ||
+       p->generation != g_atomic_int_get(&r->generation)) {
+      g_atomic_int_set(&r->ready, 0);
+      return;
+   }
+   char vfo[2] = {vfo_state_get_active(), 0};
+   if (!ptt_active && !vfo_state_get_bool(vfo, "cat.state.ptt", false))
+      return;
+   rr_audio_codec_format_t format = {0};
+   if (!rr_audio_codec_format(tx->codec, &format) ||
+       format.pcm_channels < 1 || format.pcm_channels > 2) return;
+   if (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
+       r->stream != tx->stream) {
+      if (r->codec[0])
+         fwdsp_codec_stop_channel(r->codec, true, r->identity);
+      g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
+      g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
+      r->stream = tx->stream;
+      r->sequence = 0;
+      if (fwdsp_codec_start_local(r->codec, true, r->identity) < 0) {
+         r->codec[0] = 0;
+         g_atomic_int_set(&r->ready, 0);
+         return;
+      }
+   }
+   unsigned frames = p->frames;
+   unsigned rate = p->rate;
+   int16_t converted[320 * 2];
+   const int16_t *source = p->pcm;
+   if (rate == 48000 && format.pcm_rate_hz == 16000 && r->hq_src) {
+      size_t produced = 0;
+      if (!rr_pcm_resampler_process(r->hq_src, source, frames,
+                                    converted, 320, &produced) || produced != 320)
+         return;
+      source = converted;
+      frames = 320;
+      rate = 16000;
+   }
+   if (rate != format.pcm_rate_hz ||
+       frames != format.pcm_rate_hz / 50u) return;
+   const unsigned mask = format.pcm_channels == 2 ?
+      (p->lanes == RR_AG_CHANNEL_STEREO ? RR_AG_CHANNEL_STEREO : 0u) :
+      (p->lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT :
+       p->lanes & RR_AG_CHANNEL_RIGHT ? RR_AG_CHANNEL_RIGHT : 0u);
+   if (!mask) return;
+   int16_t encoded_pcm[960 * 2];
+   if (!rr_pcm_pack_transport_s16(encoded_pcm, source, frames, mask)) return;
+   g_atomic_int_set(&r->ready, 1);
+   if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+                 encoded_pcm, frames * format.pcm_channels * sizeof(int16_t))) {
+      g_atomic_int_set(&r->ready, 0);
+      fwdsp_codec_stop_channel(r->codec, true, r->identity);
+      r->codec[0] = 0;
+   }
+}
+static gboolean roomtx_poll(gpointer unused) {
+   (void)unused;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      for (unsigned i = 0; i < ROOMTX_QUEUE_LIMIT; i++) {
+         roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
+         if (!p) break;
+         g_atomic_int_add(&r->pending, -1);
+         rrconn_t *conn = rrclient_connection_find(r->profile);
+         if (rrclient_connection_is_connected(conn)) {
+            roomtx_work_t work = {.room=r, .packet=p};
+            rrclient_connection_dispatch(conn, roomtx_drain_connection, &work);
+         } else g_atomic_int_set(&r->ready, 0);
+         g_free(p);
+      }
+   }
+   return G_SOURCE_CONTINUE;
+}
+void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
+   roomtx_t *r = roomtx_find(rx_uuid);
+   if (!graph || !r) return;
+   const char *nodes[2] = {r->lq_id, r->hq_id};
+   const char *sources[2] = {r->lq_source, r->hq_source};
+   for (unsigned i = 0; i < 2; i++) {
+      unsigned rate = i ? 48000 : 16000;
+      if (!rr_audio_graph_add_node(graph, nodes[i], RR_AG_PROCESSOR)) continue;
+      rr_audio_graph_set_input_policy(graph, nodes[i], RR_AG_INPUT_PER_CHANNEL);
+      rr_audio_graph_set_pcm_rates(graph, nodes[i], rate, 16000);
+      rr_audio_graph_set_health(graph, nodes[i],
+          i ? (r->hq ? RR_AG_HEALTHY : RR_AG_STOPPED) :
+              (r->lq ? RR_AG_HEALTHY : RR_AG_STOPPED));
+      rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
+                 RR_SIGNAL_PCM, false, rate, false, "AUDIO IN");
+      rr_audio_graph_port_register_named(graph, nodes[i], 0x7201u,
+                 RR_SIGNAL_PCM, true, 16000, true, "ENCODED OUT");
+      if (sources[i][0])
+         rr_audio_graph_add_channel_link(graph, sources[i], nodes[i],
+                                         RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+      /* Each room transport feeds only its own TX endpoint. These are
+       * visible route edges, not a connection to an active global rig. */
+      rr_audio_graph_add_channel_link(graph, nodes[i], r->tx_id,
+                                      RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
+   }
+}
+void rr_roomtx_init(void) {
+   event_on_message_domain_token(ROOMTX_BIND_EVENT, roomtx_bind_core, NULL, "core");
+   if (!roomtx_source) {
+      roomtx_source = g_timeout_source_new(20);
+      g_source_set_callback(roomtx_source, roomtx_poll, NULL, NULL);
+      g_source_attach(roomtx_source, rrclient_core_context());
+   }
+}
+void rr_roomtx_shutdown(void) {
+   if (roomtx_source) {
+      g_source_destroy(roomtx_source);
+      g_source_unref(roomtx_source);
+      roomtx_source = NULL;
+   }
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      g_atomic_int_inc(&r->generation);
+      if (r->lq) { rr_audio_engine_free(r->lq); r->lq = NULL; }
+      if (r->hq) { rr_audio_engine_free(r->hq); r->hq = NULL; }
+      if (r->codec[0]) {
+         fwdsp_codec_stop_channel(r->codec, true, r->identity);
+         r->codec[0] = 0;
+      }
+      if (r->hq_src) { rr_pcm_resampler_free(r->hq_src); r->hq_src = NULL; }
+      if (r->queue) {
+         roomtx_packet_t *p;
+         while ((p = g_async_queue_try_pop(r->queue))) g_free(p);
+         g_async_queue_unref(r->queue);
+         r->queue = NULL;
+      }
+   }
+}
