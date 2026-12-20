@@ -67,6 +67,17 @@ static void test_existing_tee_branches(void) {
    }
 
    assert(tee);
+   /* Distinct REQUEST pads are separate explicit wires, not two edges
+    * both ambiguously referencing the src_%u template. */
+   const gchar *first_pad=NULL, *second_pad=NULL;
+   for(guint i=0;i<rr_pipeline_graph_link_count(graph);i++) {
+      const rr_pipeline_link_t *link=rr_pipeline_graph_link(graph,i);
+      if(link->src!=tee) continue;
+      if(!first_pad) first_pad=link->src_pad;
+      else second_pad=link->src_pad;
+   }
+   assert(first_pad && second_pad && strcmp(first_pad,second_pad));
+   assert(!strchr(first_pad,'%') && !strchr(second_pad,'%'));
    assert(rr_pipeline_graph_add_branch(graph, tee, "fakesink", &error));
    gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
    assert(serialized && !error);
