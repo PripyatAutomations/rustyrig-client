@@ -7820,7 +7820,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (dangling) {
          visual->failed=TRUE;
          visual->runtime_led=3;
-         visual->subtitle="Incomplete trunk: wire both faces";
+         if(!shapes[shown].compound)
+            visual->subtitle="Incomplete trunk: wire both faces";
+         /* On an IC, keep "See pg N" visible even when a pin is unwired. */
       }
       for(guint ci=0;ci<visual->face_control_count;ci++) {
          double fraction=0.;
