@@ -37,7 +37,11 @@ typedef struct roomtx {
    char lq_id[64], hq_id[64], tx_id[64], identity[64];
    char lq_source[64], hq_source[64], ptt_source[64];
    rr_audio_engine_t *lq, *hq;
-   rr_pcm_resampler_t *hq_src;
+   rr_pcm_resampler_t *hq_src, *hq_codec_src;
+   unsigned hq_rate;
+   int16_t hq_codec_pending[960 * 2];
+   size_t hq_codec_pending_count;
+   unsigned hq_codec_pending_lanes;
    GAsyncQueue *queue;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
@@ -109,7 +113,8 @@ static void roomtx_lq_output(const int16_t *pcm, size_t frames,
 }
 static void roomtx_hq_output(const int16_t *pcm, size_t frames,
                              unsigned mask, void *user) {
-   roomtx_queue(pcm, frames, mask, 48000, user);
+   roomtx_t *r = user;
+   roomtx_queue(pcm, frames, mask, r ? r->hq_rate : 0, r);
 }
 static char *roomtx_source_key(roomtx_t *r, bool hq) {
    return g_strdup_printf("audio.graph.room-transport.%s.tx.%s.source",
@@ -127,6 +132,9 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
    r->hq_pending_count = 0;
    r->hq_pending_lanes = 0;
    if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
+   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
+   r->hq_codec_pending_count = 0;
+   r->hq_codec_pending_lanes = 0;
 }
 static gboolean roomtx_valid_ptt_source(const char *source) {
    if (!source || !*source) return TRUE; /* explicit disconnect */
@@ -234,6 +242,9 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
          r->hq_pending_count = 0;
          r->hq_pending_lanes = 0;
          if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
+   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
+   r->hq_codec_pending_count = 0;
+   r->hq_codec_pending_lanes = 0;
          g_atomic_int_set(&r->ready, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
          g_strlcpy(r->profile, profile, sizeof(r->profile));
@@ -251,14 +262,18 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    g_snprintf(r->identity, sizeof(r->identity), "roomtx.%s", rx_uuid);
    r->queue = g_async_queue_new();
    r->lq = rr_audio_engine_new_rate_channels(16000, roomtx_lq_output, r);
-   r->hq = rr_audio_engine_new_rate_channels(48000, roomtx_hq_output, r);
+   r->hq_rate = audio_tx_hq_rate_hz();
+   r->hq = rr_audio_engine_new_rate_channels(r->hq_rate, roomtx_hq_output, r);
    if (r->lq && !rr_audio_engine_start(r->lq)) {
       rr_audio_engine_free(r->lq); r->lq = NULL;
    }
    if (r->hq && !rr_audio_engine_start(r->hq)) {
       rr_audio_engine_free(r->hq); r->hq = NULL;
    }
-   r->hq_src = rr_pcm_resampler_new(48000, 16000);
+   r->hq_src = rr_pcm_resampler_new(r->hq_rate, 16000);
+   /* Codec sample-rate conversion is independent of the configured HQ bus. */
+   if (r->hq_rate != 48000)
+      r->hq_codec_src = rr_pcm_resampler_new(r->hq_rate, 48000);
    for (unsigned i = 0; i < 2; i++) {
       const bool hq = i != 0;
       char *key = roomtx_source_key(r, hq);
@@ -290,7 +305,7 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
                             const void *pcm, size_t frames,
                             const rr_pcm_stream_format_t *format) {
    rr_audio_engine_t *engine = hq ? r->hq : r->lq;
-   if (!engine || format->sample_rate_hz != (hq ? 48000u : 16000u) ||
+   if (!engine || format->sample_rate_hz != (hq ? r->hq_rate : 16000u) ||
        format->format != RR_PCM_S16LE ||
        (format->channels != 1 && format->channels != 2)) return;
    rr_pcm_stream_format_t registered = {0};
@@ -450,6 +465,9 @@ static void roomtx_drain_connection(void *user) {
       r->hq_pending_count = 0;
       r->hq_pending_lanes = 0;
       if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
+   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
+   r->hq_codec_pending_count = 0;
+   r->hq_codec_pending_lanes = 0;
       if (fwdsp_codec_start_local(r->codec, true, r->identity) < 0) {
          g_atomic_int_inc(&r->encode_failed);
          r->codec[0] = 0;
@@ -457,7 +475,7 @@ static void roomtx_drain_connection(void *user) {
          return;
       }
    }
-   if (p->rate == 48000 && format.pcm_rate_hz == 16000) {
+   if (p->rate == r->hq_rate && format.pcm_rate_hz == 16000) {
       /* One room never emits the same microphone twice. Prefer its native
        * LQ graph cable; use HQ SRC only when that cable was removed. */
       if (r->lq_source[0] || !r->hq_src) return;
@@ -654,7 +672,7 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
    const char *nodes[2] = {r->lq_id, r->hq_id};
    const char *sources[2] = {r->lq_source, r->hq_source};
    for (unsigned i = 0; i < 2; i++) {
-      unsigned rate = i ? 48000 : 16000;
+      unsigned rate = i ? r->hq_rate : 16000;
       if (!rr_audio_graph_add_node(graph, nodes[i], RR_AG_PROCESSOR)) continue;
       rr_audio_graph_set_input_policy(graph, nodes[i], RR_AG_INPUT_PER_CHANNEL);
       /* Codec negotiation is per room. The processor's output clock is
@@ -714,6 +732,7 @@ void rr_roomtx_shutdown(void) {
          r->codec[0] = 0;
       }
       if (r->hq_src) { rr_pcm_resampler_free(r->hq_src); r->hq_src = NULL; }
+   if (r->hq_codec_src) { rr_pcm_resampler_free(r->hq_codec_src); r->hq_codec_src = NULL; }
       if (r->queue) {
          roomtx_packet_t *p;
          while ((p = g_async_queue_try_pop(r->queue))) g_free(p);
