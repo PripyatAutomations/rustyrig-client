@@ -7051,7 +7051,7 @@ static void audio_tone_menu(GdkEventButton *event, guint index) {
  * audio_document. Save from this workbench does NOT activate graph edges;
  * only the existing authenticated Apply/Save operation does that. */
 typedef struct {
-   gchar *server, *initial_catalog;
+   gchar *server, *node_owner, *initial_catalog;
    gint64 revision;
    const rr_audio_route_document_t *document;
 } audio_compound_owner_t;
@@ -7059,6 +7059,7 @@ static void audio_compound_owner_free(gpointer user) {
    audio_compound_owner_t *owner=user;
    if(!owner) return;
    g_free(owner->server);
+   g_free(owner->node_owner);
    g_free(owner->initial_catalog);
    g_free(owner);
 }
@@ -7070,6 +7071,7 @@ static gboolean audio_compound_catalog_commit(const char *serialized,void *user)
    if(!owner || !audio_loaded || !audio_editable || !audio_document ||
       owner->document!=audio_document || owner->revision!=audio_revision ||
       g_strcmp0(owner->server,audio_profile) ||
+      g_strcmp0(owner->node_owner,audio_owner) ||
       g_strcmp0(owner->initial_catalog,
                 rr_audio_route_document_compounds(audio_document))) {
       audio_status_set("Compound edit rejected: server graph or definitions changed; reopen workbench.");
@@ -7088,16 +7090,41 @@ static gboolean audio_compound_catalog_commit(const char *serialized,void *user)
    if(audio_canvas) gtk_widget_queue_draw(audio_canvas);
    return TRUE;
 }
+/* Resolve exactly the server inventory captured for this signed owner.
+ * A host-tab switch must not import another server's factory descriptors. */
+static gchar *audio_compound_pad_lookup(const char *factory,
+   const char *provider,void *userdata) {
+   const audio_compound_owner_t *owner=userdata;
+   if(!factory || !provider || !owner || !audio_factory_rows ||
+      !audio_factory_ready || g_strcmp0(owner->server,audio_profile) ||
+      g_strcmp0(owner->node_owner,audio_owner) ||
+      g_strcmp0(audio_factory_profile,owner->server) ||
+      g_strcmp0(audio_factory_owner,owner->node_owner)) return NULL;
+   for(guint i=0;i<audio_factory_rows->len;i++) {
+      const rr_gtk_typed_factory_row_t *row=g_ptr_array_index(audio_factory_rows,i);
+      if(strcmp(row->factory,factory)) continue;
+      const gboolean match=!strcmp(provider,"gr")?
+         !strcmp(row->plugin,"grc"):
+         !strcmp(provider,"lv2")?
+         !strcmp(row->plugin,"lv2"):
+         !strcmp(provider,"gst")?
+         strcmp(row->plugin,"grc") && strcmp(row->plugin,"lv2"):FALSE;
+      if(match) return g_strdup(row->pads?row->pads:"");
+   }
+   return NULL;
+}
 static void audio_compound_library_action(GtkMenuItem *item,gpointer user) {
    (void)item;(void)user;
    if(!audio_loaded || !audio_document) return;
    audio_compound_owner_t *owner=g_new0(audio_compound_owner_t,1);
    owner->server=g_strdup(audio_profile);
+   owner->node_owner=g_strdup(audio_owner);
    owner->revision=audio_revision;
    owner->document=audio_document;
    owner->initial_catalog=g_strdup(rr_audio_route_document_compounds(audio_document));
    rr_gtk_compound_library_open(audio_canvas,
-      owner->initial_catalog,audio_editable,
+      owner->initial_catalog,audio_editable,TRUE,
+      audio_compound_pad_lookup,
       audio_compound_catalog_commit,owner,audio_compound_owner_free);
 }
 
