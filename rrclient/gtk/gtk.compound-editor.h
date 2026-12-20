@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
+#include "gtk.pipeline-model.h"
 #endif
 
 typedef gboolean (*rr_gtk_compound_commit_fn)(const char *serialized,void *user);
@@ -1089,6 +1090,237 @@ static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
    gtk_widget_destroy(dlg);
    g_free(pipeline);
 }
+
+#ifdef RR_HAVE_GSTREAMER
+typedef struct { gchar *id,*launch; } rr_gtk_saved_codec_t;
+static void rr_gtk_saved_codec_free(gpointer ptr) {
+   rr_gtk_saved_codec_t *entry=ptr;
+   if(entry) { g_free(entry->id);g_free(entry->launch);g_free(entry); }
+}
+static gboolean rr_gtk_saved_codec_id(const char *name) {
+   if(!name || strlen(name)>90 ||
+      !(g_str_has_suffix(name,".rx") || g_str_has_suffix(name,".tx")))
+      return FALSE;
+   const gsize length=strlen(name)-3;
+   if(!length) return FALSE;
+   for(gsize i=0;i<length;i++)
+      if(!g_ascii_isalnum(name[i]) && name[i]!='_' && name[i]!='-')
+         return FALSE;
+   return TRUE;
+}
+/* The supplied cfg uses escaped physical line continuations, which are
+ * NOT a GKeyFile multiline value. Preserve the complete GST value and
+ * never infer implicit sinks, routes or codec defaults. */
+static GPtrArray *rr_gtk_saved_codec_scan(const char *text,GError **error) {
+   GPtrArray *found=g_ptr_array_new_with_free_func(rr_gtk_saved_codec_free);
+   if(!text || strlen(text)>1024*1024) {
+      g_set_error_literal(error,G_FILE_ERROR,G_FILE_ERROR_INVAL,
+         "Codec configuration exceeds the 1 MiB import limit");
+      g_ptr_array_unref(found);return NULL;
+   }
+   gchar **lines=g_strsplit(text,"\n",-1);
+   gchar *current=NULL;
+   GString *value=NULL;
+   gboolean section=FALSE,continued=FALSE,ok=TRUE;
+   for(guint i=0;lines[i] && ok;i++) {
+      gchar *line=g_strstrip(lines[i]);
+      if(!continued) {
+         if(!*line || *line==';' || *line=='#') continue;
+         if(*line=='[') { section=!strcmp(line,"[pipelines]");continue; }
+         if(!section) continue;
+         char *eq=strchr(line,'=');
+         if(!eq) continue;
+         *eq++=0;
+         if(!rr_gtk_saved_codec_id(g_strstrip(line))) continue;
+         current=g_strdup(line);
+         value=g_string_new("");
+         line=g_strstrip(eq);
+      }
+      const gsize len=strlen(line);
+      continued=len && line[len-1]=='\\';
+      if(continued) line[len-1]=0;
+      line=g_strstrip(line);
+      if(*line) {
+         if(value->len) g_string_append_c(value,' ');
+         g_string_append(value,line);
+      }
+      if(!continued) {
+         if(!value->len || value->len>=8192) {
+            g_set_error(error,G_FILE_ERROR,G_FILE_ERROR_INVAL,
+               "%s: empty or oversized launch string",current);
+            ok=FALSE;
+         } else {
+            for(guint k=0;k<found->len;k++) {
+               const rr_gtk_saved_codec_t *e=g_ptr_array_index(found,k);
+               if(!strcmp(e->id,current)) {
+                  g_set_error(error,G_FILE_ERROR,G_FILE_ERROR_INVAL,
+                     "%s: duplicate pipeline key",current);
+                  ok=FALSE;break;
+               }
+            }
+         }
+         if(ok) {
+            rr_gtk_saved_codec_t *e=g_new0(rr_gtk_saved_codec_t,1);
+            e->id=g_steal_pointer(&current);
+            e->launch=g_strdup(value->str);
+            g_ptr_array_add(found,e);
+         }
+         g_clear_pointer(&current,g_free);
+         g_string_free(value,TRUE);value=NULL;
+      }
+   }
+   if(continued && ok) {
+      g_set_error_literal(error,G_FILE_ERROR,G_FILE_ERROR_INVAL,
+         "Unterminated codec pipeline continuation");
+      ok=FALSE;
+   }
+   g_clear_pointer(&current,g_free);
+   if(value) g_string_free(value,TRUE);
+   g_strfreev(lines);
+   if(!ok) { g_ptr_array_unref(found);return NULL; }
+   return found;
+}
+static gboolean rr_gtk_import_has_port(const rr_compound_graph_t *g,
+   const char *node,const char *port,gboolean output) {
+   for(size_t k=0;k<rr_compound_graph_port_count(g);k++) {
+      rr_compound_port_view_t p={0};
+      if(rr_compound_graph_port_at(g,k,&p) &&
+         !strcmp(p.node_id,node) && !strcmp(p.port_id,port))
+         return p.output==!!output;
+   }
+   return rr_compound_graph_add_port((rr_compound_graph_t *)g,node,port,
+      RR_COMPOUND_GST_STREAM,0,output,FALSE);
+}
+/* Import the real Gst pad graph as an inert IC draft, not a worker recipe.
+ * GST_STREAM is an opaque stream; it cannot silently become PCM signal 3.
+ * The source string is archived so unsupported property/caps translation
+ * cannot quietly rewrite the user's working static configuration. */
+static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
+   GError **error) {
+   rr_pipeline_graph_t *parsed=rr_pipeline_graph_parse(launch,error);
+   if(!parsed) return NULL;
+   rr_compound_graph_t *graph=rr_compound_graph_new();
+   gboolean ok=graph &&
+      rr_compound_graph_set_page_type(graph,RR_COMPOUND_PAGE_GSTREAMER) &&
+      rr_compound_graph_import_source_set(graph,launch);
+   const guint nodes=rr_pipeline_graph_node_count(parsed);
+   if(!nodes || nodes>128) ok=FALSE;
+   for(guint i=0;ok && i<nodes;i++) {
+      const rr_pipeline_node_t *node=rr_pipeline_graph_node(parsed,i);
+      const gchar *name=rr_pipeline_node_name(node);
+      const gchar *factory=rr_pipeline_node_factory(node);
+      gchar *provider=factory?g_strdup_printf("gst:%s",factory):NULL;
+      ok=name && factory && provider &&
+         rr_compound_graph_add_native(graph,name,provider,"gst") &&
+         rr_compound_graph_set_position(graph,name,node->x,node->y);
+      g_free(provider);
+   }
+   const guint links=rr_pipeline_graph_link_count(parsed);
+   if(nodes>1 && links<nodes-1) ok=FALSE;
+   for(guint i=0;ok && i<links;i++) {
+      const rr_pipeline_link_t *link=rr_pipeline_graph_link(parsed,i);
+      if(!link || link->src>=nodes || link->dst>=nodes) {ok=FALSE;break;}
+      const char *src=rr_pipeline_node_name(rr_pipeline_graph_node(parsed,link->src));
+      const char *dst=rr_pipeline_node_name(rr_pipeline_graph_node(parsed,link->dst));
+      ok=src && dst && link->src_pad && link->dst_pad &&
+         rr_gtk_import_has_port(graph,src,link->src_pad,TRUE) &&
+         rr_gtk_import_has_port(graph,dst,link->dst_pad,FALSE) &&
+         rr_compound_graph_connect(graph,NULL,src,link->src_pad,dst,link->dst_pad);
+   }
+   rr_pipeline_graph_free(parsed);
+   if(!ok) {
+      rr_compound_graph_free(graph);
+      g_set_error_literal(error,G_FILE_ERROR,G_FILE_ERROR_INVAL,
+         "Cannot represent all GStreamer elements and concrete pad wires; original configuration unchanged");
+      return NULL;
+   }
+   return graph;
+}
+static void rr_gtk_compound_import_codecs(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w || !w->writable || !rr_gtk_compound_publish_draft(w)) return;
+   if(w->remote_host) {
+      rr_gtk_compound_alert(w,
+         "Remote import requires server-side plugin/caps validation. Import locally, then transfer the definition to its target host.");
+      return;
+   }
+   GtkWidget *chooser=gtk_file_chooser_dialog_new("Import Saved Codec Pipelines",
+      GTK_WINDOW(w->window),GTK_FILE_CHOOSER_ACTION_OPEN,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Import",GTK_RESPONSE_ACCEPT,NULL);
+   if(gtk_dialog_run(GTK_DIALOG(chooser))!=GTK_RESPONSE_ACCEPT) {
+      gtk_widget_destroy(chooser);return;
+   }
+   gchar *filename=gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
+   gtk_widget_destroy(chooser);
+   GError *error=NULL;
+   gchar *source=NULL;
+   if(!filename || !g_file_get_contents(filename,&source,NULL,&error)) {
+      rr_gtk_compound_alert(w,error?error->message:"Cannot read configuration");
+      g_clear_error(&error);g_free(filename);return;
+   }
+   g_free(filename);
+   GPtrArray *entries=rr_gtk_saved_codec_scan(source,&error);
+   g_free(source);
+   if(!entries) {
+      rr_gtk_compound_alert(w,error?error->message:"Cannot parse pipeline configuration");
+      g_clear_error(&error);return;
+   }
+   if(!entries->len) {
+      rr_gtk_compound_alert(w,"No codec.rx or codec.tx entries found in [pipelines].");
+      g_ptr_array_unref(entries);return;
+   }
+   char *serialized=rr_compound_catalog_format(w->catalog);
+   rr_compound_catalog_t *draft=serialized?
+      rr_compound_catalog_parse(serialized,NULL,0):NULL;
+   rr_compound_catalog_text_free(serialized);
+   if(!draft) {
+      rr_gtk_compound_alert(w,"Cannot create a safe import snapshot.");
+      g_ptr_array_unref(entries);return;
+   }
+   guint imported=0,skipped=0;
+   GString *report=g_string_new("");
+   gchar *first=NULL;
+   for(guint i=0;i<entries->len;i++) {
+      const rr_gtk_saved_codec_t *entry=g_ptr_array_index(entries,i);
+      if(rr_compound_catalog_graph(draft,entry->id)) {
+         g_string_append_printf(report,"%s: definition already exists\n",entry->id);
+         skipped++;continue;
+      }
+      GError *problem=NULL;
+      rr_compound_graph_t *g=rr_gtk_import_codec_graph(entry->launch,&problem);
+      char cause[256]={0};
+      if(g && !rr_compound_catalog_publish(draft,entry->id,1,g,cause,sizeof(cause))) {
+         rr_compound_graph_free(g);g=NULL;
+      }
+      if(g) {
+         if(!first) first=g_strdup(entry->id);
+         imported++;
+      } else {
+         g_string_append_printf(report,"%s: %s\n",entry->id,
+            problem?problem->message:*cause?cause:"Graph exceeds catalog or is invalid");
+         skipped++;
+      }
+      g_clear_error(&problem);
+   }
+   if(imported) {
+      rr_compound_catalog_free(w->catalog);
+      w->catalog=draft;draft=NULL;
+      if(first) (void)rr_gtk_compound_open_definition(w,first,FALSE);
+   }
+   rr_compound_catalog_free(draft);
+   gchar *summary=g_strdup_printf(
+      "Imported %u reusable GStreamer IC definition%s, skipped %u.\n"
+      "Definitions use exact codec names (pc16.rx, opus.tx). "
+      "Imported graphs retain original launch text as a reference, not "
+      "an executable replacement. Save to commit the catalog.\n\n%s",
+      imported,imported==1?"":"s",skipped,report->str);
+   rr_gtk_compound_alert(w,summary);
+   g_free(summary);g_free(first);g_string_free(report,TRUE);
+   g_ptr_array_unref(entries);
+}
+#endif
+
 static void rr_gtk_compound_save(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -1153,6 +1385,9 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
 #ifdef RR_HAVE_GSTREAMER
       {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
       {"Discover GStreamer Pins",G_CALLBACK(rr_gtk_compound_discover_pins),TRUE},
+#endif
+#ifdef RR_HAVE_GSTREAMER
+      {"Import Saved Codecs…",G_CALLBACK(rr_gtk_compound_import_codecs),TRUE},
 #endif
       {"Insert Complex Block",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
       {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
