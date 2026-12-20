@@ -3702,6 +3702,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   (rr_gtk_graph_port_t){.name = "PCM OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 98.};
             }
          }
+         if (slot == SB_RIG && node->port_count >= 3)
+            rr_gtk_graph_ports_space_evenly(pins,node->port_count,82.,44.);
          /* These monitoring buses still have independent monitor exports.
           * TX HQ is different: its existing L/R outputs can be fanned out
           * to an external detector, without adding a detector-specific pin. */
@@ -4437,6 +4439,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
                .y=65.+30.*(pin.output?outputs++:inputs++)
             };
          }
+         /* Shared typed-pin layout: each side gets one stable row per
+          * external IC socket, with the generic block-height calculation
+          * expanding around the final row and status/footer content. */
+         rr_gtk_graph_ports_space_evenly(pins,port_count,82.,48.);
          v->nodes[n]=(rr_gtk_graph_node_t){
             .x=addon->x,.y=addon->y,
             .title=v->titles[n],.subtitle=v->details[n],
