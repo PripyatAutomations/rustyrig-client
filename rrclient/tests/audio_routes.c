@@ -274,6 +274,19 @@ static void decode_all(void) {
 }
 
 int main(void) {
+   /* A device selection is never a physical PCM wire. First boot with no
+    * graph route must not start dsp0 or repeatedly retry a default sink. */
+   assert(!audio_primary_speaker_saved_wire(NULL));
+   assert(!audio_primary_speaker_saved_wire(""));
+   assert(!audio_primary_speaker_saved_wire("0"));
+   assert(!audio_primary_speaker_saved_wire("false"));
+   assert(!audio_primary_speaker_saved_wire("unexpected"));
+   assert(audio_primary_speaker_saved_wire("1"));
+   assert(audio_primary_speaker_saved_wire("true"));
+   assert(audio_primary_speaker_saved_wire("TRUE"));
+   g_atomic_int_set(&hq_primary_connected, FALSE);
+   assert(!audio_client_playback_start());
+   assert(speaker_starts == 0 && speaker_stops == 0);
    event_init();
    event_on("client.audio.streams.changed", inventory_changed, NULL);
    /* The named decoder publishes into the real headless PCM executor.
