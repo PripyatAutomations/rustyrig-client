@@ -1076,6 +1076,14 @@ static void audio_tx_transport_channel_bind_core(const rr_event_message_t *event
        event->length != sizeof(rr_tx_transport_channel_request_t)) return;
    const rr_tx_transport_channel_request_t *req = event->payload;
    if (req->channel > 1) return;
+   /* The obsolete global codec transport must never be re-enabled.
+    * Every live TX path is now owned by its room and selected with an
+    * explicit room.audio.<UUID>.transport.lq/.hq connection. */
+   if (req->connected)
+      Log(LOG_WARN, "audio.tx",
+          "Obsolete global TX transport connection rejected; connect the room-specific TX LQ/HQ input");
+   return;
+#if 0 /* Legacy transport selector retained temporarily for source archaeology. */
    const unsigned mode = req->hq ? 2u : 1u;
    const unsigned old_mode = (unsigned)g_atomic_int_get(&tx_transport_mode);
    const unsigned prior = old_mode == mode ?
@@ -1093,6 +1101,7 @@ static void audio_tx_transport_channel_bind_core(const rr_event_message_t *event
    g_atomic_int_set(&tx_transport_channel_mask, (gint)next);
    g_atomic_int_inc(&tx_transport_generation);
    event_emit("client.audio.route.changed", NULL, NULL);
+#endif
 }
 static void audio_tx_transport_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
@@ -1855,10 +1864,10 @@ unsigned audio_tx_hq_rate_hz(void) {
           tx_hq_rate : audio_hq_capture_rate();
 }
 bool audio_graph_auto_plumb(void) {
-   char *value = rrclient_database_setting_get("audio.graph.auto-plumb");
-   bool enabled = !value || g_ascii_strcasecmp(value, "false");
-   g_free(value);
-   return enabled;
+   /* No implicit PCM connections in the room-transport graph. Historical
+    * explicit source bindings remain untouched; this obsolete preference
+    * cannot silently rewire a new room, SDR, or microphone. */
+   return false;
 }
 /* Standalone USB SDR slices have independent persisted listening routes,
  * just like streamed receiver sources. Never affect the hardware RF center. */
