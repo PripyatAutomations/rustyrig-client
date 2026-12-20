@@ -6,6 +6,7 @@
 #include <rrclient/roomtx.h>
 #include <rrclient/audio.h>
 #include <rrclient/media.h>
+#include <rrclient/cmd.h> /* struct rr_client_media_chan */
 #include <rrclient/rrclient.h>
 #include <rrclient/connman.h>
 #include <rrclient/connection.state.h>
