@@ -1325,7 +1325,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        src->channels >= 1 && src->channels <= 2 &&
        !g_str_has_prefix(from, "room.audio.") &&
        (src->downstream_rate_hz ? src->downstream_rate_hz : src->rate_hz) ==
-           (g_str_has_suffix(to, ".hq") ? 48000u : 16000u)) {
+           (g_str_has_suffix(to, ".hq") ? dst->rate_hz : 16000u)) {
       rr_roomtx_request_bind(to, from);
       return TRUE;
    }
@@ -5887,7 +5887,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                                     producer->downstream_rate_hz : producer->rate_hz;
             if (room_transport && rr_audio_graph_pcm_output(producer) &&
                 (producer->channels == 1 || producer->channels == 2) &&
-                rate == (hq ? 48000u : 16000u) &&
+                rate == (hq ? sink->rate_hz : 16000u) &&
                 !g_str_has_prefix(producer->id, "room.audio.") &&
                 (graph_drag_mixer ? !hit_input : hit_input)) {
                routing_roomtx_target = graph_drag_mixer ? origin : peer;
@@ -7258,7 +7258,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
          const char *role =
             g_str_has_suffix(n->id, ".transport.lq") ? "tx.16k" :
-            g_str_has_suffix(n->id, ".transport.hq") ? "tx.48k" :
+            g_str_has_suffix(n->id, ".transport.hq") ? "tx.hq" :
             g_str_has_suffix(n->id, ".tx") ? "tx" : "rx";
          if (numbered_rig) {
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
@@ -20327,8 +20327,8 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
           src && !strcmp(src->id, "local.mix.tx.hq") &&
           g_str_has_prefix(target->id, "room.audio.") &&
           g_str_has_suffix(target->id, ".transport.hq") &&
-          src->rate_hz != 48000 ?
-             "Room TX HQ transport requires 48 kHz PCM. Choose 48 kHz capture or insert a visible 44.1-to-48 kHz converter." :
+          src->rate_hz != target->rate_hz ?
+             "Room TX HQ transport requires the configured native HQ mixer rate (44.1 or 48 kHz), not a different sample clock." :
           src && !strcmp(src->id, "local.dsp0.mic.hq") &&
           target->rate_hz == 16000 ?
              "HQ microphone runs at 44.1/48 kHz; insert a visible rate converter before a 16 kHz destination" :
@@ -20656,7 +20656,7 @@ static void routing_splice_room_label(const rr_ag_view_node_t *n,
    for (const char *p = number ? rig + 4 : NULL; p && *p; ++p)
       if (!g_ascii_isdigit(*p)) { number = FALSE; break; }
    const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "TX PCM encoder (16 kHz)" :
-                      g_str_has_suffix(n->id, ".transport.hq") ? "TX PCM encoder (48 kHz)" :
+                      g_str_has_suffix(n->id, ".transport.hq") ? "TX PCM encoder (HQ)" :
                       g_str_has_suffix(n->id, ".tx") ? "TX network sink" :
                       g_str_has_suffix(n->id, ".rx") ? "RX network source" : "room audio";
    if (number)
@@ -20672,7 +20672,7 @@ static const char *routing_splice_node_type(const rr_ag_view_node_t *n) {
     * source/sink/processors. Distinguish them in diagnostic exports. */
    if (g_str_has_prefix(n->id, "room.audio.") && n->stream_room[0]) {
       if (g_str_has_suffix(n->id, ".transport.lq")) return "tx.encoder.16k";
-      if (g_str_has_suffix(n->id, ".transport.hq")) return "tx.encoder.48k";
+      if (g_str_has_suffix(n->id, ".transport.hq")) return "tx.encoder.hq";
       if (g_str_has_suffix(n->id, ".rx")) return "network.rx";
       if (g_str_has_suffix(n->id, ".tx")) return "network.tx";
    }
