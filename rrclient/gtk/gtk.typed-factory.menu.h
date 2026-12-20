@@ -135,7 +135,7 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
 static inline char *rr_gtk_typed_page_factory_insert(
    const char *saved,unsigned page,rr_audio_page_type_t type,
    const char *factory,const char *provider,double x,double y,
-   char *error,size_t capacity) {
+   gboolean local_registry,char *error,size_t capacity) {
    if(error && capacity) *error=0;
    if(!page || !factory || !*factory || !provider ||
       (type!=RR_AUDIO_PAGE_GSTREAMER && type!=RR_AUDIO_PAGE_LV2 &&
@@ -178,6 +178,14 @@ static inline char *rr_gtk_typed_page_factory_insert(
       if(used) continue;
       ok=rr_compound_graph_add_native(graph,instance,plugin,provider) &&
          rr_compound_graph_set_position(graph,instance,x,y);
+#ifdef RR_HAVE_GSTREAMER
+      /* Discover only from the actual execution host. Remote factories
+       * must use the owning server's inventory, never local GST guesses. */
+      if(ok && local_registry && type==RR_AUDIO_PAGE_GSTREAMER)
+         rr_gtk_compound_gst_discover_ports(graph,instance,factory,2);
+#else
+      (void)local_registry;
+#endif
       break;
    }
    const uint64_t revision=rr_compound_catalog_revision(catalog,definition)+1;
