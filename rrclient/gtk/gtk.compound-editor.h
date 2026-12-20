@@ -1249,6 +1249,67 @@ static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
    }
    return graph;
 }
+/* Populate the IC library from the *same* built-in recipes used by
+ * headless fwdsp. No duplicated codec launch syntax or live activation.
+ * Existing named definitions always take precedence. */
+static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
+   GString *report) {
+   if(!catalog) return 0;
+   GError *init_error=NULL;
+   if(!gst_init_check(NULL,NULL,&init_error)) {
+      if(report) g_string_append_printf(report,"GStreamer unavailable: %s\\n",
+         init_error?init_error->message:"unknown initialization failure");
+      g_clear_error(&init_error);
+      return 0;
+   }
+   guint added=0;
+   for(size_t i=0;i<rr_audio_codec_default_count();i++) {
+      rr_audio_codec_template_t entry={0};
+      if(!rr_audio_codec_default_at(i,&entry) || !entry.name || !entry.launch)
+         continue;
+      if(rr_compound_catalog_graph(catalog,entry.name)) continue;
+      GError *parse_error=NULL;
+      rr_compound_graph_t *definition=rr_gtk_import_codec_graph(
+         entry.launch,&parse_error);
+      char reason[256]={0};
+      if(definition && !rr_compound_catalog_publish(catalog,
+          entry.name,1,definition,reason,sizeof(reason))) {
+         rr_compound_graph_free(definition);
+         definition=NULL;
+      }
+      if(definition) added++;
+      else if(report) g_string_append_printf(report,"%s: %s\\n",entry.name,
+         parse_error?parse_error->message:
+         *reason?reason:"Unsupported GStreamer elements or dynamic links");
+      g_clear_error(&parse_error);
+   }
+   return added;
+}
+static void rr_gtk_compound_builtin_codecs(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w || !w->writable || !rr_gtk_compound_publish_draft(w)) return;
+   GString *report=g_string_new("");
+   const guint added=rr_gtk_compound_add_builtin_codecs(w->catalog,report);
+   if(added && (!w->draft || !*w->current)) {
+      for(size_t i=0;i<rr_compound_catalog_definition_count(w->catalog);i++) {
+         const char *id=rr_compound_catalog_definition_at(w->catalog,i);
+         if(id && (g_str_has_suffix(id,".rx") || g_str_has_suffix(id,".tx"))) {
+            (void)rr_gtk_compound_open_definition(w,id,FALSE);
+            break;
+         }
+      }
+   }
+   gchar *summary=g_strdup_printf(
+      "Added %u built-in codec IC page%s (Opus, Ogg/Vorbis, FLAC RX/TX). "
+      "Already existing definitions were preserved. "
+      "These are editable, non-executing drafts; Save to persist. "
+      "Static config pipelines remain usable.\\n\\n%s",
+      added,added==1?"":"s",report->str);
+   rr_gtk_compound_alert(w,summary);
+   g_free(summary);
+   g_string_free(report,TRUE);
+}
 static void rr_gtk_compound_import_codecs(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -1376,6 +1437,14 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       g_free(w);
       return;
    }
+   /* A new LOCAL library opens with the six familiar codec pages
+    * as drafts; they become persistent only when the user chooses Save.
+    * Existing libraries and remote documents are never auto-overwritten. */
+#ifdef RR_HAVE_GSTREAMER
+   if(writable && !remote_host &&
+      !rr_compound_catalog_definition_count(w->catalog))
+      (void)rr_gtk_compound_add_builtin_codecs(w->catalog,NULL);
+#endif
    w->parents=g_ptr_array_new_with_free_func(g_free);
    w->writable=writable;w->remote_host=remote_host;
    w->pad_lookup=pad_lookup;w->commit=commit;w->user=user;
@@ -1400,6 +1469,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       {"Discover GStreamer Pins",G_CALLBACK(rr_gtk_compound_discover_pins),TRUE},
 #endif
 #ifdef RR_HAVE_GSTREAMER
+      {"Codec Defaults",G_CALLBACK(rr_gtk_compound_builtin_codecs),TRUE},
       {"Import Saved Codecs…",G_CALLBACK(rr_gtk_compound_import_codecs),TRUE},
 #endif
       {"Insert Complex Block",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
