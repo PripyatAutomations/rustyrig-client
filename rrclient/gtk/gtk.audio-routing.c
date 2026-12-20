@@ -4,6 +4,7 @@
 #include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
 #include "gtk.compound-editor.h"
+#include "gtk.typed-factory.menu.h"
 #include <rrclient/modem.serial.pins.h>
 // RustyRig GTK RX routing window. Licensed under the project's MIT/GPL terms.
 #include <gtk/gtk.h>
@@ -17406,9 +17407,38 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    Log(LOG_INFO,"gtk.routing","Created compound '%s' on internal page %u",name,child);
    g_free(logic_before);g_free(name);
 }
+/* Local and Remote typed pages publish the same portable compound-catalog
+ * definitions. Only the storage owner differs, not factory semantics. */
+static void routing_typed_factory_add(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *factory=g_object_get_data(G_OBJECT(item),"rr-typed-factory");
+   const char *provider=g_object_get_data(G_OBJECT(item),"rr-typed-provider");
+   const uint32_t page=rr_logic_canvas_get_page();
+   rr_audio_page_type_t type=routing_page_domain(page);
+   if(!factory || !provider || type==RR_AUDIO_PAGE_ROUTING) return;
+   double x=100.,y=100.;
+   routing_creation_point(&x,&y);
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   char error[256]={0};
+   char *updated=rr_gtk_typed_page_factory_insert(saved,page,type,
+      factory,provider,MAX(0.,x),MAX(0.,y),error,sizeof(error));
+   g_free(saved);
+   if(!updated) {
+      Log(LOG_WARN,"gtk.routing","Cannot add %s element %s: %s",
+         provider,factory,*error?error:"invalid typed graph");
+      return;
+   }
+   rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+   rr_compound_catalog_text_free(updated);
+   graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    if (routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
+      rr_gtk_typed_factory_menu(menu,routing_page_domain(rr_logic_canvas_get_page()),
+         G_CALLBACK(routing_typed_factory_add));
       /* Specialized subprocess pages cannot offer normal audio, radio,
        * control or routing primitives. Edit their typed definition in the
        * shared compound workbench instead. */
@@ -17417,10 +17447,6 @@ static GtkWidget *routing_add_menu_items(void) {
       g_signal_connect(library,"activate",
          G_CALLBACK(routing_compound_library_action),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(special),library);
-      GtkWidget *notice=gtk_menu_item_new_with_label(
-         "Edit specialized blocks in the Compound Library");
-      gtk_widget_set_sensitive(notice,FALSE);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),notice);
       return menu;
    }
    /* Frequently used routing choices should not require navigating
