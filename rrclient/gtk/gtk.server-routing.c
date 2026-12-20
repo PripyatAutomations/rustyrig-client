@@ -7384,7 +7384,45 @@ static void audio_factory_menu(GtkWidget *menu,rr_audio_page_type_t type) {
    if(!audio_factory_rows)
       audio_factory_rows=g_ptr_array_new_with_free_func(rr_gtk_typed_factory_row_free);
    g_ptr_array_set_size(audio_factory_rows,0);
-   routing_admin_command_event(audio_status,audio_profile,"audio-plugin-catalog","",NULL,NULL);
+   routing_admin_command_event_owner(audio_status,audio_profile,audio_owner,
+      "audio-plugin-catalog","",NULL,NULL);
+}
+/* Server factory rows must carry the authenticated origin, even when
+ * several mesh servers share one WebSocket. Never substitute local factories
+ * into a remote menu. */
+static gboolean audio_factory_catalog_result(const char *action,dict *row,
+   const char *profile) {
+   if(!profile || strcmp(profile,audio_factory_profile) ||
+      !audio_factory_rows || !row) return TRUE;
+   const gboolean relayed=dict_get_bool(row,"mesh.reply.relayed",FALSE);
+   const char *owner=relayed?dict_get(row,"mesh.reply.owner",""):"";
+   if((relayed && !*owner) || strcmp(owner,audio_factory_owner)) return TRUE;
+   if(!strcmp(action,"begin")) {
+      g_ptr_array_set_size(audio_factory_rows,0);
+      audio_factory_ready=FALSE;
+   } else if(!strcmp(action,"row") && audio_factory_rows->len<4096) {
+      const char *factory=dict_get(row,"factory","");
+      const char *klass=dict_get(row,"klass","");
+      const char *plugin=dict_get(row,"plugin","");
+      if(!*factory || strlen(factory)>160 || strlen(klass)>256 ||
+         strlen(plugin)>160) return TRUE;
+      rr_gtk_typed_factory_row_t *entry=g_new0(rr_gtk_typed_factory_row_t,1);
+      entry->factory=g_strdup(factory);
+      entry->klass=g_strdup(klass);
+      entry->description=g_strdup(dict_get(row,"description",""));
+      entry->plugin=g_strdup(plugin);
+      g_ptr_array_add(audio_factory_rows,entry);
+   } else if(!strcmp(action,"end")) {
+      audio_factory_ready=TRUE;
+      char *msg=g_strdup_printf("Server plugin catalog: %u factories. Open Add on a GStreamer/LV2 page.",
+         audio_factory_rows->len);
+      audio_status_set(msg);
+      g_free(msg);
+   } else if(!strcmp(action,"error")) {
+      audio_factory_ready=FALSE;
+      audio_status_set(dict_get(row,"message","Server plugin inventory unavailable"));
+   }
+   return TRUE;
 }
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
@@ -14289,6 +14327,9 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
    if (!g_strcmp0(table, "server-gpio")) return srvgpio_result(action,row,profile);
    if (!g_strcmp0(table, "audio-devices")) {
       return audio_devices_result(action, row, profile);
+   }
+   if (!g_strcmp0(table, "server-audio-plugins")) {
+      return audio_factory_catalog_result(action,row,profile);
    }
    if (!g_strcmp0(table, "server-pipelines")) {
       return pipeline_result(action, row, profile);
