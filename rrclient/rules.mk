@@ -72,7 +72,7 @@ rrclient_directory_libs := $(shell pkg-config --libs sqlite3)
 ${BUILD_DIR}/rrclient/receiver.directory.o: extra_cflags += ${rrclient_directory_cflags}
 
 rrclient_objs += audio.o soundboard.o vrig.audio.o vrig.mix.o
-rrclient_objs += roomvoice.o # Compressed room-only voice; independent of RF PTT
+rrclient_objs += roomvoice.o roomtx.o # Independent room voice and RF TX codec/PCM endpoints
 rrclient_objs += recordings.o # Local Ogg/FLAC recording and playback
 # Linux recording codecs are an optional module, not a core dependency.
 # Windows retains the existing builtin codec path until DLL staging is updated.
