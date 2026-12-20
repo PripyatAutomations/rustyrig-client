@@ -282,6 +282,24 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
        .data=data, .bytes=bytes, .setup=setup};
    rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
 }
+/* A mono route feeding a stereo codec is intentionally duplicated at
+ * the visible codec boundary, not mixed into a hidden secondary source. */
+static bool roomtx_pack_pcm(int16_t *output, const int16_t *stereo,
+                            size_t frames, unsigned lanes, unsigned channels) {
+   if (!output || !stereo || !frames || !lanes) return false;
+   if (channels == 2 && lanes != RR_AG_CHANNEL_STEREO) {
+      const unsigned lane = (lanes & RR_AG_CHANNEL_LEFT) ? 0u : 1u;
+      for (size_t i = 0; i < frames; i++) {
+         const int16_t sample = stereo[2 * i + lane];
+         output[2 * i] = sample;
+         output[2 * i + 1] = sample;
+      }
+      return true;
+   }
+   const unsigned mask = channels == 2 ? RR_AG_CHANNEL_STEREO :
+      (lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_RIGHT);
+   return rr_pcm_pack_transport_s16(output, stereo, frames, mask);
+}
 static void roomtx_drain_connection(void *user) {
    roomtx_work_t *w = user;
    roomtx_t *r = w->room;
@@ -330,7 +348,9 @@ static void roomtx_drain_connection(void *user) {
       }
    }
    if (p->rate == 48000 && format.pcm_rate_hz == 16000) {
-      if (!r->hq_src) return;
+      /* One room never emits the same microphone twice. Prefer its native
+       * LQ graph cable; use HQ SRC only when that cable was removed. */
+      if (r->lq_source[0] || !r->hq_src) return;
       int16_t converted[1024 * 2];
       size_t produced = 0;
       if (!rr_pcm_resampler_process(r->hq_src, p->pcm, p->frames,
@@ -343,13 +363,9 @@ static void roomtx_drain_connection(void *user) {
          r->hq_pending_count = 0;
          const unsigned lanes = r->hq_pending_lanes;
          r->hq_pending_lanes = 0;
-         const unsigned mask = format.pcm_channels == 2 ?
-            (lanes == RR_AG_CHANNEL_STEREO ? RR_AG_CHANNEL_STEREO : 0u) :
-            (lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT :
-             lanes & RR_AG_CHANNEL_RIGHT ? RR_AG_CHANNEL_RIGHT : 0u);
          int16_t packed[320 * 2];
-         if (!mask || !rr_pcm_pack_transport_s16(packed, r->hq_pending, 320, mask))
-            continue;
+         if (!roomtx_pack_pcm(packed, r->hq_pending, 320, lanes,
+                              format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
          if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
                          packed, 320 * format.pcm_channels * sizeof(int16_t))) {
@@ -363,13 +379,9 @@ static void roomtx_drain_connection(void *user) {
    }
    if (p->rate != format.pcm_rate_hz ||
        p->frames != format.pcm_rate_hz / 50u) return;
-   const unsigned mask = format.pcm_channels == 2 ?
-      (p->lanes == RR_AG_CHANNEL_STEREO ? RR_AG_CHANNEL_STEREO : 0u) :
-      (p->lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT :
-       p->lanes & RR_AG_CHANNEL_RIGHT ? RR_AG_CHANNEL_RIGHT : 0u);
-   if (!mask) return;
    int16_t encoded_pcm[960 * 2];
-   if (!rr_pcm_pack_transport_s16(encoded_pcm, p->pcm, p->frames, mask)) return;
+   if (!roomtx_pack_pcm(encoded_pcm, p->pcm, p->frames, p->lanes,
+                        format.pcm_channels)) return;
    g_atomic_int_set(&r->ready, 1);
    if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
                  encoded_pcm, p->frames * format.pcm_channels * sizeof(int16_t))) {
