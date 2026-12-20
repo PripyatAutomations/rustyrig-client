@@ -203,6 +203,17 @@ unsigned rr_roomtx_codec_pcm_rate(const char *rx_uuid) {
    roomtx_t *r = roomtx_find(rx_uuid);
    return r ? (unsigned)g_atomic_int_get(&r->codec_pcm_rate) : 0;
 }
+bool rr_roomtx_hq_wired(const char *rx_uuid) {
+   bool wired = false;
+   G_LOCK(roomtx_registry);
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next)
+      if (rx_uuid && !strcmp(rx_uuid, r->rx_uuid)) {
+         wired = r->hq_source[0] != '\0';
+         break;
+      }
+   G_UNLOCK(roomtx_registry);
+   return wired;
+}
 bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity) {
    if (!transport_id || !out || !capacity) return false;
    out[0] = 0;
