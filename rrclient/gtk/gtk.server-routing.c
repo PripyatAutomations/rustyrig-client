@@ -8629,7 +8629,12 @@ static gboolean audio_trunk_disable_route(const server_audio_view_t *view, const
          dst = n;
       }
    }
-   return src < audio_trunk_base() && dst < audio_trunk_base() && audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, FALSE);
+   /* A vanished source (e.g. rig0.src.pink) leaves a dangling saved
+    * trunk circuit. Its live route cannot exist in this document, so
+    * permit removing the orphaned endpoint without trying to resolve it. */
+   if (src >= audio_trunk_base() || dst >= audio_trunk_base())
+      return TRUE;
+   return audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, FALSE);
 }
 static gboolean audio_trunk_disconnect(const server_audio_view_t *view, guint edge) {
    if (!audio_document || !view || edge >= view->edge_count) {
