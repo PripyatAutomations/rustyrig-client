@@ -53,6 +53,13 @@ typedef struct {
    gint64 notch_pcm_status_us;
    gint64 notch_input_us;
    bool notch_input_stalled;
+   /* PCM producer cadence diagnostics; atomic so core's watchdog can
+    * sample a live SDR/fwdsp producer without locking the audio callback. */
+   gint notch_last_input_ms;
+   gint notch_gap_events;
+   gint notch_slow_calls;
+   gint notch_max_work_us;
+   gint64 notch_diag_report_us;
    /* AF monitor SRC state: source-native 16/44.1/48 kHz PCM -> 16 kHz FFT. */
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
@@ -1816,6 +1823,17 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
    if (!frames) {
       return;
    }
+   const bool beep = u->info.kind == 'F';
+   const gint64 started_us = beep ? g_get_monotonic_time() : 0;
+   if (beep) {
+      /* Count gaps between actual producer callbacks, not the downstream
+       * mixer starvation time. A >60ms pause in a 20ms PCM stream indicates
+       * ingress jitter, even if the DSP itself is inexpensive. */
+      const gint now_ms = (gint)(started_us / 1000);
+      const gint previous = g_atomic_int_exchange(&u->notch_last_input_ms, now_ms);
+      if (previous && (guint32)(now_ms - previous) > 60u)
+         g_atomic_int_inc(&u->notch_gap_events);
+   }
    if (u->info.kind == RR_UTILITY_AF_VIEW) {
       rr_af_spectrum_push(id, in, frames);
       return;
@@ -2002,6 +2020,17 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          if (!audio_local_rx_push_pcm(id, pcm, n) && u->info.kind == 'F')
             Log(LOG_WARN, "audio.autonotch", "%s PCM output rejected by graph engine", id);
       }
+   }
+   if (beep) {
+      const gint64 elapsed_us = g_get_monotonic_time() - started_us;
+      if (elapsed_us > 20000)
+         g_atomic_int_inc(&u->notch_slow_calls);
+      gint old_max = g_atomic_int_get(&u->notch_max_work_us);
+      const gint work_us = (gint)MIN(elapsed_us, (gint64)G_MAXINT);
+      while (work_us > old_max &&
+             !g_atomic_int_compare_and_exchange(&u->notch_max_work_us,
+                                                old_max, work_us))
+         old_max = g_atomic_int_get(&u->notch_max_work_us);
    }
 }
 bool rr_audio_utility_wants(const char *source) {
@@ -2289,6 +2318,25 @@ static gboolean noise_tick(gpointer unused) {
       utility_t *u = &utilities[s - 1];
       if (!u->info.active) {
          continue;
+      }
+      /* Report upstream cadence separately from DSP processing cost.
+       * A starving proc.utility output can otherwise be misdiagnosed as
+       * excessive CPU when Kiwi/fwdsp simply stopped delivering frames. */
+      if (u->info.kind == 'F' &&
+          (!u->notch_diag_report_us ||
+           g_get_monotonic_time() - u->notch_diag_report_us >= 60 * G_USEC_PER_SEC)) {
+         const gint gaps = g_atomic_int_exchange(&u->notch_gap_events, 0);
+         const gint slow = g_atomic_int_exchange(&u->notch_slow_calls, 0);
+         const gint max_us = g_atomic_int_exchange(&u->notch_max_work_us, 0);
+         u->notch_diag_report_us = g_get_monotonic_time();
+         if (gaps || slow) {
+            char name[64];
+            util_id(s, name, sizeof(name));
+            Log(LOG_WARN, "audio.autonotch",
+                "%s upstream/60s source=%s gaps-over-60ms=%d "
+                "DSP-calls-over-20ms=%d max-DSP-us=%d",
+                name, u->info.source_a, gaps, slow, max_us);
+         }
       }
       /* The PCM-driven diagnostics cannot log if PCM stops arriving.
        * Watch for a stall in the core timer instead, including at 0 dB. */
