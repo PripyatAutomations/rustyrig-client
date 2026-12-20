@@ -161,10 +161,13 @@ static rr_audio_host_endpoint_t *audio_device_native_open(
    const rr_audio_host_pcm_format_t format = {
       .sample_rate = rate, .channels = channels
    };
-   const char *root = ep->id + 6; /* local. */
-   char worker[64];
-   g_snprintf(worker, sizeof(worker), "rrclient-%.*s",
-              (int)strcspn(root, "."), root);
+   /* Include the direction and format in the worker identity.
+    * "rrclient-dsp0" collides between dsp0.mic and dsp0.speaker. */
+   const char *root = ep->id + strlen("local.");
+   char worker[96];
+   g_snprintf(worker, sizeof(worker), "rrclient-%s", root);
+   for (char *p = worker; *p; p++)
+      if (*p == '.') *p = '-';
    if (ep->capture) ep->capture_channels = channels;
    return rr_audio_host_endpoint_new_named(backend, name,
       ep->capture ? RR_AUDIO_HOST_CAPTURE : RR_AUDIO_HOST_PLAYBACK,
