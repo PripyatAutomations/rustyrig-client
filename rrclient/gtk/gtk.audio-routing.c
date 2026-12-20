@@ -147,10 +147,10 @@ static gint routing_plugin_socket_position(guint node, guint32 socket) {
  * stereo AUDIO strips if the authoritative socket inventory is absent. */
 static const rr_gtk_graph_port_t routing_no_ports_sentinel[1] = {{0}};
 static gboolean routing_requires_typed_ports(const char *id) {
-   return id && (g_str_has_prefix(id, "room.audio.") &&
-                 (g_str_has_suffix(id, ".tx") ||
-                  g_str_has_suffix(id, ".transport.lq") ||
-                  g_str_has_suffix(id, ".transport.hq")) ||
+   return id && ((g_str_has_prefix(id, "room.audio.") &&
+                  (g_str_has_suffix(id, ".tx") ||
+                   g_str_has_suffix(id, ".transport.lq") ||
+                   g_str_has_suffix(id, ".transport.hq"))) ||
                  !strcmp(id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
                  !strcmp(id, RR_AUDIO_CHAT_PTT_SOURCE) ||
                  !strcmp(id, RR_AUDIO_MIC_CALL_CAPTURE) ||
