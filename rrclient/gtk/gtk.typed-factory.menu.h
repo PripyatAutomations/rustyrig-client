@@ -8,18 +8,72 @@
 #include <librustyui/gtk.patchbay.editor.h>
 
 typedef struct {
-   char *factory, *klass, *description, *plugin;
+   char *factory, *klass, *description, *plugin, *pads;
 } rr_gtk_typed_factory_row_t;
 static inline void rr_gtk_typed_factory_row_free(gpointer p) {
    rr_gtk_typed_factory_row_t *r=p;
    if(!r) return;
    g_free(r->factory);g_free(r->klass);
-   g_free(r->description);g_free(r->plugin);g_free(r);
+   g_free(r->description);g_free(r->plugin);g_free(r->pads);g_free(r);
 }
 typedef struct {
    GPtrArray *rows;
    rr_audio_page_type_t type;
 } rr_gtk_typed_factory_scan_t;
+/* Compact, bounded, host-authored PCM pad-template metadata. A row only
+ * describes sockets; adding an element never connects or starts it. */
+typedef struct {GString *text;} rr_gtk_typed_pad_buffer_t;
+static inline bool rr_gtk_typed_pad_collect(
+   const rr_audio_gst_pad_info_t *pad,void *user) {
+   rr_gtk_typed_pad_buffer_t *data=user;
+   if(!pad || !pad->name_template || strlen(pad->name_template)>80 ||
+      data->text->len>3000) return false;
+   for(const unsigned char *p=(const unsigned char *)pad->name_template;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='-' && *p!='%')
+         return true;
+   g_string_append_printf(data->text,"%s,%u,%u;",
+      pad->name_template,(unsigned)pad->output,(unsigned)pad->request);
+   return data->text->len<=3000;
+}
+static inline char *rr_gtk_typed_factory_pads(const char *factory) {
+   GString *data=g_string_new(NULL);
+   rr_gtk_typed_pad_buffer_t buffer={.text=data};
+   rr_audio_gst_pad_foreach(factory,rr_gtk_typed_pad_collect,&buffer);
+   return g_string_free(data,FALSE);
+}
+static inline guint rr_gtk_typed_install_pads(rr_compound_graph_t *graph,
+   const char *instance,const char *serialized,guint requests) {
+   if(!graph || !instance || !serialized || strlen(serialized)>4096) return 0;
+   gchar **entries=g_strsplit(serialized,";",65);
+   guint added=0;
+   for(guint i=0;entries[i];i++) {
+      if(!*entries[i]) continue;
+      gchar **fields=g_strsplit(entries[i],",",4);
+      if(fields[0] && fields[1] && fields[2] && !fields[3] &&
+         (!strcmp(fields[1],"0") || !strcmp(fields[1],"1")) &&
+         (!strcmp(fields[2],"0") || !strcmp(fields[2],"1")) &&
+         *fields[0] && strlen(fields[0])<RR_COMPOUND_NAME_MAX) {
+         const gboolean output=!strcmp(fields[1],"1");
+         const gboolean request=!strcmp(fields[2],"1");
+         const char *marker=request?strstr(fields[0],"%u"):NULL;
+         if(request && !marker) marker=strstr(fields[0],"%d");
+         if(marker && !strchr(marker+2,'%')) {
+            for(guint n=0;n<MIN(requests,16u);n++) {
+               gchar *name=g_strdup_printf("%.*s%u%s",
+                  (int)(marker-fields[0]),fields[0],n,marker+2);
+               if(rr_compound_graph_add_port(graph,instance,name,3,0,
+                     output,FALSE)) added++;
+               g_free(name);
+            }
+         } else if(!strchr(fields[0],'%') &&
+                   rr_compound_graph_add_port(graph,instance,fields[0],3,0,
+                      output,FALSE)) added++;
+      }
+      g_strfreev(fields);
+   }
+   g_strfreev(entries);
+   return added;
+}
 static inline bool rr_gtk_typed_factory_collect(
    const rr_audio_gst_factory_info_t *f,void *user) {
    rr_gtk_typed_factory_scan_t *scan=user;
@@ -32,6 +86,7 @@ static inline bool rr_gtk_typed_factory_collect(
    r->klass=g_strdup(f->klass);
    r->description=g_strdup(f->description);
    r->plugin=g_strdup(f->plugin);
+   r->pads=rr_gtk_typed_factory_pads(f->factory);
    g_ptr_array_add(scan->rows,r);
    return true;
 }
@@ -98,6 +153,8 @@ static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
          g_strdup(f->factory),g_free);
       g_object_set_data_full(G_OBJECT(item),"rr-typed-class",
          g_strdup(f->klass),g_free);
+      g_object_set_data_full(G_OBJECT(item),"rr-typed-pads",
+         g_strdup(f->pads?f->pads:""),g_free);
       gtk_widget_set_tooltip_text(item,f->description);
       g_signal_connect(item,"activate",activate,NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(group),item);
@@ -134,8 +191,8 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
  * Adding a native element never invents ports, wires or execution. */
 static inline char *rr_gtk_typed_page_factory_insert(
    const char *saved,unsigned page,rr_audio_page_type_t type,
-   const char *factory,const char *provider,double x,double y,
-   gboolean local_registry,char *error,size_t capacity) {
+   const char *factory,const char *provider,const char *pads,
+   double x,double y,gboolean local_registry,char *error,size_t capacity) {
    if(error && capacity) *error=0;
    if(!page || !factory || !*factory || !provider ||
       (type!=RR_AUDIO_PAGE_GSTREAMER && type!=RR_AUDIO_PAGE_LV2 &&
@@ -178,14 +235,16 @@ static inline char *rr_gtk_typed_page_factory_insert(
       if(used) continue;
       ok=rr_compound_graph_add_native(graph,instance,plugin,provider) &&
          rr_compound_graph_set_position(graph,instance,x,y);
-#ifdef RR_HAVE_GSTREAMER
-      /* Discover only from the actual execution host. Remote factories
-       * must use the owning server's inventory, never local GST guesses. */
-      if(ok && local_registry && type==RR_AUDIO_PAGE_GSTREAMER)
-         rr_gtk_compound_gst_discover_ports(graph,instance,factory,2);
-#else
-      (void)local_registry;
-#endif
+      /* The row comes from either the selected server or the local
+       * plugin registry. Never substitute local plugin pads on Remote. */
+      if(ok && (type==RR_AUDIO_PAGE_GSTREAMER ||
+                type==RR_AUDIO_PAGE_LV2)) {
+         char *discovered=local_registry && (!pads || !*pads)?
+            rr_gtk_typed_factory_pads(factory):NULL;
+         rr_gtk_typed_install_pads(graph,instance,
+            discovered?discovered:(pads?pads:""),2);
+         g_free(discovered);
+      }
       break;
    }
    const uint64_t revision=rr_compound_catalog_revision(catalog,definition)+1;
