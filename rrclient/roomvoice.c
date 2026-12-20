@@ -198,7 +198,7 @@ static void roomvoice_microphone(bool active) {
     * must ALSO be present: PTT never directly writes radio TX. */
    capturing = capturing && g_atomic_int_get(&roomvoice_ptt_requested) &&
                audio_chat_room_ptt_connected() &&
-               audio_chat_capture_source_connected(rate);
+               audio_roomvoice_tx_source_connected(voice->room, rate);
    bool hq = capturing && rate == 48000;
    g_atomic_int_set(&roomvoice_capture_armed, capturing && !hq ? 1 : 0);
    g_atomic_int_set(&roomvoice_hq_capture_armed, hq ? 1 : 0);
@@ -624,6 +624,13 @@ void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes,
          .payload = &chunk, .length = sizeof(chunk)
       });
    }
+}
+void rrclient_roomvoice_capture_room(const char *room, const void *pcm,
+                                     size_t bytes, unsigned sample_rate) {
+   rr_client_roomvoice *selected = g_atomic_pointer_get(&active_voice);
+   if (!selected || !selected->joined || !room ||
+       g_ascii_strcasecmp(selected->room, room)) return;
+   rrclient_roomvoice_capture_rate(pcm, bytes, sample_rate);
 }
 void rrclient_roomvoice_capture(const void *pcm, size_t bytes) {
    rrclient_roomvoice_capture_rate(pcm, bytes, 16000);
