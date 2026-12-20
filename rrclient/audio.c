@@ -4988,13 +4988,31 @@ static char audio_room_transport_saved_route(const char *uuid) {
    char *key = audio_room_transport_route_key(uuid);
    char *saved = key ? rrclient_database_setting_get(key) : NULL;
    g_free(key);
-   /* A newly discovered audio room is deliberately unwired until the user
-    * patches its one stable RX port. Do not inherit an unrelated relay's
-    * per-profile setting or silently create a mixer connection. */
-   char route = saved && saved[0] && !saved[1] && strchr("LRSM", saved[0])
-      ? saved[0] : 'M';
+   /* First discovery creates a *visible* RX-to-playback-mixer patch.
+    * The mixer already leads to Config > Audio Devices' selected playback
+    * endpoints. Save even the muted default so later preference changes,
+    * reconnects and direct/relay swaps cannot undo a deliberate unlink. */
+   if (saved && saved[0] && !saved[1] && strchr("LRSM", saved[0])) {
+      char route = saved[0];
+      g_free(saved);
+      return route;
+   }
    g_free(saved);
-   return route;
+   const char *playback = cfg_get("audio.playback-device");
+   const char initial = audio_graph_auto_plumb() &&
+                        g_strcmp0(playback, "none") ? 'S' : 'M';
+   /* The stored route is the operator's single source of truth from now on. */
+   key = audio_room_transport_route_key(uuid);
+   if (!key) return 'M';
+   const char value[2] = {initial, 0};
+   bool stored = rrclient_database_setting_set(key, value);
+   g_free(key);
+   if (!stored) {
+      Log(LOG_WARN, "audio.routing",
+          "Unable to save initial room RX patch for %.36s", uuid);
+      return 'M';
+   }
+   return initial;
 }
 static rx_route_t *audio_room_transport_selected(const char *uuid) {
    rx_route_t *fallback = NULL;
