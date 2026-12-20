@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Keep dsp0's custom 16 kHz capture pipelines out of the native-rate
+    resampler path, and register the matching mono mixer format on Apply.
+    Give native capture and speaker workers distinct device-scoped names.
+
   * Replace the Local graph's always-visible preset selector row with a
     Load/Save Profiles dialog; retain Load, Save, Remove and overwrite
     confirmation, and move layout export/import and Splices into the
@@ -144,7 +148,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Fri, 18 Dec 2026 11:20:00 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 16:41:17 +0000
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
