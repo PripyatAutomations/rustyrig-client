@@ -2168,7 +2168,6 @@ static void audio_voice_tx_capture_publish(const char *id, const void *pcm,
                                            const rr_pcm_stream_format_t *format);
 static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                           size_t frames, const rr_pcm_stream_format_t *format);
-static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames);
 static void script_pcm_sample_event(const rr_event_message_t *message, void *user) {
    (void)user;
    if (!message || !message->payload || message->length != sizeof(rrscript_audio_pcm_message_t)) {
@@ -2391,13 +2390,14 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    /* HQ microphone -> independent HQ TX mixer: explicitly patched and
     * PTT-gated, never downsampled merely because a microphone exists. */
    if (!strcmp(id, "local.dsp0.mic.hq") && tx_hq_engine &&
-       g_atomic_int_get(&tx_hq_mic_connected) &&
-       format->channels == audio_primary_mic_width() && format->format == RR_PCM_S16LE &&
+       format->channels == audio_primary_mic_width() &&
+       format->format == RR_PCM_S16LE &&
        format->sample_rate_hz == tx_hq_rate &&
        !rr_local_modem_tx_in_progress()) {
-      /* The visible cable feeds the mixer; downstream TX authority is
-       * enforced by the room transport, never by an upstream side gate. */
-      rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
+      rr_audio_stream_status_t live = {0};
+      if (rr_audio_engine_stream_status(tx_hq_engine, id, &live) &&
+          mic_route_mask(live.route))
+         (void)rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
@@ -3357,24 +3357,6 @@ bool audio_modem_tx_pcm(unsigned slot, const char *target, const int16_t *pcm, s
    return tx_engine && rr_audio_engine_push(tx_engine, id, pcm, frames);
 }
 
-/* TX is a graph-connected PCM consumer; only the publisher may dispatch it.
- * PTT and codec checks are additional guards, never alternate connections. */
-static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
-   if (!pcm || !frames || !tx_engine) return;
-   /* The UI's saved route is not enough: a disconnected or failed live
-    * mixer stream must never receive TX PCM via a stale callback. */
-   rr_audio_stream_status_t live = {0};
-   if (!rr_audio_engine_stream_status(tx_engine, "local.dsp0.mic.lq", &live) ||
-       !mic_route_mask(live.route)) return;
-   /* A modem owns the encoder while its waveform is being transmitted. Do not mix live microphone speech into digital-mode samples. */
-   if (rr_local_modem_tx_in_progress()) {
-      return;
-   }
-   /* Only the live mixer cable admits PCM. A room transport's current PTT
-    * or grant state must not secretly disable an upstream graph edge. */
-   (void)rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames);
-}
-
 /* Common 16 kHz ingress for every configured microphone. The source ID,
  * channel width, and TX mixer are properties of the device, not the active
  * rig or focused chat room. */
@@ -3388,14 +3370,9 @@ static void audio_device_capture_lq_publish(rr_client_audio_device_t *ep,
    const size_t frames = bytes / (channels * sizeof(int16_t));
    const rr_pcm_stream_format_t format = {16000, channels, RR_PCM_S16LE};
    audio_pcm_publish_subscribers(ep->id, samples, frames, &format);
-   if (ep == &primary_capture_device) {
-      audio_mic_tx_deliver(samples, frames);
-      return;
-   }
-   /* Secondary device mixer admission also requires its live saved cable;
-    * never revive a stale or disconnected stream from the configuration. */
-   if (!tx_engine || !g_atomic_int_get(&ep->route_mask) ||
-       rr_local_modem_tx_in_progress()) return;
+   /* A live mixer cable is the sole PCM admission gate for every device.
+    * Modem exclusivity is independent of physical PTT authorization. */
+   if (!tx_engine || rr_local_modem_tx_in_progress()) return;
    rr_audio_stream_status_t live = {0};
    if (!rr_audio_engine_stream_status(tx_engine, ep->id, &live) ||
        !mic_route_mask(live.route)) return;
