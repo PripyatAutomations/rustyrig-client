@@ -53,6 +53,7 @@ typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
 static roomtx_t *roomtx_rooms;
 G_LOCK_DEFINE_STATIC(roomtx_registry);
 static volatile gint roomtx_running;
+static volatile gint roomtx_ptt_gate;
 static GSource *roomtx_source;
 extern bool ptt_active;
 
@@ -246,7 +247,8 @@ bool rr_roomtx_wants_source(const char *source) {
 void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format) {
    if (!source || !pcm || !format || !frames ||
-       !g_atomic_int_get(&roomtx_running)) return;
+       !g_atomic_int_get(&roomtx_running) ||
+       !g_atomic_int_get(&roomtx_ptt_gate)) return;
    /* Capture and mixer callbacks run off-core. Snapshot persistent room
     * pointers while the core can add rooms or edit their patch cables. */
    struct { roomtx_t *room; bool hq; } destinations[128];
@@ -407,6 +409,10 @@ static void roomtx_drain_connection(void *user) {
 }
 static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
+   const char active_vfo[2] = {vfo_state_get_active(), 0};
+   const gboolean keyed = ptt_active ||
+      vfo_state_get_bool(active_vfo, "cat.state.ptt", false);
+   g_atomic_int_set(&roomtx_ptt_gate, keyed);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       for (unsigned i = 0; i < ROOMTX_QUEUE_LIMIT; i++) {
          roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
@@ -464,6 +470,7 @@ void rr_roomtx_init(void) {
 }
 void rr_roomtx_shutdown(void) {
    g_atomic_int_set(&roomtx_running, 0);
+   g_atomic_int_set(&roomtx_ptt_gate, 0);
    if (roomtx_source) {
       g_source_destroy(roomtx_source);
       g_source_unref(roomtx_source);
