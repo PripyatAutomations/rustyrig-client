@@ -7060,8 +7060,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
 
       /* Show the remote TX boundary for rig rooms, but leave ephemeral
        * client-rx-N IDs untouched for routing, history and reconnection. */
-      if (g_str_has_prefix(n->id, "client-rx-") &&
-          n->stream_room[0] == '#' && n->rig[0]) {
+      if (g_str_has_prefix(n->id, "room.audio.") && n->stream_room[0]) {
+         g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
+                    "%s · %s", n->stream_room,
+                    g_str_has_suffix(n->id, ".tx") ? "TX AUDIO IN" : "RX AUDIO OUT");
+      } else if (g_str_has_prefix(n->id, "client-rx-") &&
+                 n->stream_room[0] == '#' && n->rig[0]) {
          const char *rig = strstr(n->rig, ".rig");
          if (rig && rig[4] && g_ascii_isdigit(rig[4]))
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
