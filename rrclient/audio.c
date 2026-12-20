@@ -2264,7 +2264,7 @@ static char audio_local_sdr_route_for_rate(const char *id, unsigned rate) {
       g_free(key);
       has_saved=saved && strlen(saved)==1 && strchr("LRSM",saved[0]);
    }
-   char route = has_saved ? saved[0] : (audio_graph_auto_plumb() ? 'S' : 'M');
+   char route = has_saved ? saved[0] : 'M'; /* explicit cable only */
    /* A source that was intentionally routed only through a 16k effect
     * often has no direct LQ mixer subscription (route=M). When FM-DX
     * occupies its slot, the effect wiring is preserved but dormant:
@@ -5103,8 +5103,7 @@ static char audio_room_transport_saved_route(const char *uuid) {
    }
    g_free(saved);
    const char *playback = cfg_get("audio.playback-device");
-   const char initial = audio_graph_auto_plumb() &&
-                        g_strcmp0(playback, "none") ? 'S' : 'M';
+   const char initial = 'M'; /* new room RX starts disconnected */
    /* The stored route is the operator's single source of truth from now on. */
    key = audio_room_transport_route_key(uuid);
    if (!key) return 'M';
@@ -5235,16 +5234,9 @@ static rr_voice_room_mix_t *audio_voice_room_lookup(const char *room, bool creat
    char *tx_key = g_strdup_printf("audio.graph.room-transport.%s.tx.source", fresh->token);
    char *saved_tx = rrclient_database_setting_get(tx_key);
    if (!saved_tx) {
-      /* Only the first discovery can auto-plumb a microphone. Explicit
-       * manual disconnection persists as an empty source binding. */
-      const char *capture = cfg_get("audio.capture-device");
-      const char *source = audio_graph_auto_plumb() &&
-                           g_strcmp0(capture, "none") &&
-                           audio_primary_mic_width() == 1 ?
-                           "local.dsp0.mic.lq" : "";
-      if (audio_chat_capture_mode(source) <= 0) source = "";
-      rrclient_database_setting_set(tx_key, source);
-      saved_tx = g_strdup(source);
+      /* No voice-room microphone is selected until an explicit wire exists. */
+      rrclient_database_setting_set(tx_key, "");
+      saved_tx = g_strdup("");
    }
    if (saved_tx && strlen(saved_tx) < sizeof(fresh->tx_source) &&
        (!*saved_tx || audio_chat_capture_mode(saved_tx) > 0))
@@ -5863,7 +5855,7 @@ char audio_room_route(const char *server, const char *room) {
    char *saved = key ? rrclient_database_setting_get(key) : NULL;
    g_free(key);
    char output = saved && strlen(saved) == 1 && strchr("LRSM", saved[0])
-                 ? saved[0] : (audio_graph_auto_plumb() ? 'S' : 'M');
+                 ? saved[0] : 'M';
    g_free(saved);
    return output;
 }
