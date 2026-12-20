@@ -646,15 +646,14 @@ typedef struct {
    unsigned transport_rx_rate, transport_tx_rate;
    unsigned transport_rx_channels, transport_tx_channels;
    char transport_rx_codec[8], transport_tx_codec[8];
-   bool pulse;
    char backend_type[64], backend_connection[24];
    char backend_version[80], backend_last_error[192], backend_last_reply[32];
-   char capture_device[256], playback_device[256], audio_source[256], audio_sink[256];
+   char capture_device[256], playback_device[256];
    char capture_runtime[16], playback_runtime[16];
    char backend_device[256], backend_model[64], backend_baud[24];
    char backend_vfos[64];
    char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16];
-   char audio_rate[16], audio_backend[16], audio_mode[24];
+   char audio_rate[16];
    gboolean rx_independent, audio_per_vfo;
    gboolean backend_tx_enabled;
    gboolean backend_enabled, room_key_set;
@@ -1192,14 +1191,10 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->flrig_timeout, dict_get(row, "flrig_timeout", "2000"), sizeof(view->flrig_timeout));
    g_strlcpy(view->flrig_ptt_max, dict_get(row, "flrig_ptt_max", "30000"), sizeof(view->flrig_ptt_max));
    g_strlcpy(view->audio_rate, dict_get(row, "audio_rate", "48000"), sizeof(view->audio_rate));
-   g_strlcpy(view->audio_backend, dict_get(row, "audio_backend", "pulse"), sizeof(view->audio_backend));
-   g_strlcpy(view->audio_mode, dict_get(row, "audio_mode", "generated"), sizeof(view->audio_mode));
    view->rx_independent = !strcmp(dict_get(row, "rx_independent", "false"), "true");
    view->audio_per_vfo = !strcmp(dict_get(row, "audio_per_vfo", "false"), "true");
-   g_strlcpy(view->capture_device, dict_get(row, "capture_device", "default"), sizeof(view->capture_device));
-   g_strlcpy(view->audio_source, dict_get(row, "audio_source", ""), sizeof(view->audio_source));
-   g_strlcpy(view->audio_sink, dict_get(row, "audio_sink", ""), sizeof(view->audio_sink));
-   g_strlcpy(view->playback_device, dict_get(row, "playback_device", "default"), sizeof(view->playback_device));
+   g_strlcpy(view->capture_device, dict_get(row, "capture_device", ""), sizeof(view->capture_device));
+   g_strlcpy(view->playback_device, dict_get(row, "playback_device", ""), sizeof(view->playback_device));
    g_strlcpy(view->capture_runtime, dict_get(row, "capture_runtime", "unknown"), sizeof(view->capture_runtime));
    g_strlcpy(view->playback_runtime, dict_get(row, "playback_runtime", "unknown"), sizeof(view->playback_runtime));
    const audio_live_rig_state_t *latest = audio_live_rig_state_get(id);
@@ -1208,8 +1203,8 @@ static void audio_rig_update(dict *row) {
       g_strlcpy(view->playback_runtime, latest->playback, sizeof(view->playback_runtime));
       g_strlcpy(view->backend_connection, latest->backend, sizeof(view->backend_connection));
    }
-   view->has_rx = !strcmp(dict_get(row, "rx_configured", "false"), "true");
-   view->has_tx = !strcmp(dict_get(row, "tx_configured", "false"), "true");
+   view->has_rx = !strcmp(dict_get(row, "rx_capable", "false"), "true");
+   view->has_tx = !strcmp(dict_get(row, "tx_capable", "false"), "true");
    const char *rate = dict_get(row, "device_rate_hz", "0");
    view->hq_rate = (unsigned)g_ascii_strtoull(rate, NULL, 10);
    if (view->hq_rate != 44100 && view->hq_rate != 48000) {
@@ -1223,7 +1218,6 @@ static void audio_rig_update(dict *row) {
              sizeof(view->transport_rx_codec));
    g_strlcpy(view->transport_tx_codec, dict_get(row, "transport_tx_codec", ""),
              sizeof(view->transport_tx_codec));
-   view->pulse = !strcmp(dict_get(row, "device_backend", ""), "pulse");
    g_ptr_array_add(audio_rigs, view);
    Log(LOG_INFO, "gtk.server-routing",
        "SrvRouting [%s] rig %s inventory: backend=%s CAT=%s%s",
@@ -6502,7 +6496,7 @@ static gboolean audio_physical_sink_link(guint rig_index, guint source_channel, 
 typedef struct {
    GtkWidget *type, *device, *model, *baud, *tx, *vfos;
    GtkWidget *name, *reconnect, *state_interval, *hamlib_timeout, *flrig_timeout, *flrig_ptt_max;
-   GtkWidget *audio_rate, *audio_backend, *audio_mode, *rx_independent, *audio_per_vfo;
+   GtkWidget *audio_rate, *rx_independent, *audio_per_vfo;
    GtkWidget *room_key, *room_key_clear;
 } server_backend_form_t;
 static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
@@ -6693,40 +6687,26 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    form.flrig_timeout = backend_form_row(grid, 11, "flrig XML-RPC timeout (ms)", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.flrig_timeout), existing ? existing->flrig_timeout : "2000");
    gtk_widget_set_tooltip_text(form.flrig_timeout, "Connection/read timeout; 100–30000 milliseconds.");
-   form.flrig_ptt_max = backend_form_row(grid, 19, "flrig max PTT duration (ms)", gtk_entry_new());
+   form.flrig_ptt_max = backend_form_row(grid, 17, "flrig max PTT duration (ms)", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ? existing->flrig_ptt_max : "30000");
    gtk_widget_set_tooltip_text(form.flrig_ptt_max, "Fail-safe CAT release after 1000–180000 ms. A physical watchdog is still recommended.");
    form.rx_independent = backend_form_row(grid, 12, "Independent RX tuning", gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.rx_independent), existing && existing->rx_independent);
    form.audio_per_vfo = backend_form_row(grid, 13, "Separate media channels per VFO", gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.audio_per_vfo), existing && existing->audio_per_vfo);
-   form.audio_backend = backend_form_row(grid, 14, "Rig audio backend", gtk_combo_box_text_new());
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_backend), "alsa", "ALSA");
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_backend), "pulse", "Pulse / PipeWire");
-   if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_backend), existing ? existing->audio_backend : "pulse"))
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_backend), "pulse");
-   form.audio_rate = backend_form_row(grid, 15, "Rig audio rate", gtk_combo_box_text_new());
+   form.audio_rate = backend_form_row(grid, 14, "Rig audio rate", gtk_combo_box_text_new());
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_rate), "44100", "44100 Hz");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_rate), "48000", "48000 Hz");
    if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_rate), existing ? existing->audio_rate : "48000"))
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_rate), "48000");
-   form.audio_mode = backend_form_row(grid, 16, "Audio pipeline mode", gtk_combo_box_text_new());
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_mode), "generated", "Generated / SrvRouting");
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.audio_mode), "configured", "Configured legacy pipeline");
-   if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_mode), existing ? existing->audio_mode : "generated"))
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.audio_mode), "generated");
-   /* Secret remains a write-only owner/superadmin backend setting.
-    * Blank preserves current value; explicit Clear removes +k. */
-   form.room_key = backend_form_row(grid, 17, "Room join key (+k)", gtk_entry_new());
+   form.room_key = backend_form_row(grid, 15, "Room join key (+k)", gtk_entry_new());
    gtk_entry_set_visibility(GTK_ENTRY(form.room_key), FALSE);
    gtk_entry_set_max_length(GTK_ENTRY(form.room_key), 128);
    gtk_entry_set_placeholder_text(GTK_ENTRY(form.room_key),
        existing && existing->room_key_set ? "Key configured (leave blank to retain)" : "Optional room join key");
-   form.room_key_clear = backend_form_row(grid, 18, "Remove configured key", gtk_check_button_new());
+   form.room_key_clear = backend_form_row(grid, 16, "Remove configured key", gtk_check_button_new());
    gtk_widget_set_tooltip_text(form.room_key, "Configured on the owning rig backend. Never sent in room or client catalog snapshots.");
    gtk_widget_set_tooltip_text(form.room_key_clear, "Clearing this setting disables +k for the rig and its VFO rooms.");
-   gtk_widget_set_tooltip_text(form.audio_backend, "This selects the server rig's physical audio provider; it does not create a client vRig.");
-   gtk_widget_set_tooltip_text(form.audio_mode, "Sound cards are connected separately as SrvRouting blocks; configured mode uses legacy custom pipelines.");
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
    /* Preserve an existing flrig rig's explicit TX-off setting on opening.
     * Newly switching to flrig still enables the testing path by default. */
@@ -6776,9 +6756,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
          g_key_file_set_string(kf, "backend", "flrig_ptt_max", gtk_entry_get_text(GTK_ENTRY(form.flrig_ptt_max)));
       g_key_file_set_string(kf, "backend", "rx_independent", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.rx_independent)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_per_vfo", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.audio_per_vfo)) ? "true" : "false");
-      g_key_file_set_string(kf, "backend", "audio_backend", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_backend)));
       g_key_file_set_string(kf, "backend", "audio_rate", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_rate)));
-      g_key_file_set_string(kf, "backend", "audio_mode", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_mode)));
       const char *new_key = gtk_entry_get_text(GTK_ENTRY(form.room_key));
       if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.room_key_clear))) {
          g_key_file_set_string(kf, "backend", "room_key", "");
