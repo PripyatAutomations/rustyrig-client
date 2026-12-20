@@ -13087,7 +13087,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Patchbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Rackbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Schematic");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view),"Open Schematic Window");
+   /* Per-host Schematic already runs inside the active remote tab. */
    gtk_combo_box_set_active(GTK_COMBO_BOX(view),server_rackbay_view?1:0);
    gtk_widget_set_tooltip_text(view,"Three views of the same remote graph");
    remote_host_action_connect(view,"changed",h,REMOTE_ACTION_VIEW_CHANGE);
@@ -13840,7 +13840,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Patchbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Rackbay");
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Schematic");
-   gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(view_selector),"Open Schematic Window");
+   /* Schematic is the third embedded view; no top-level window launcher. */
    gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),server_rackbay_view?1:0);
    gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
