@@ -1047,7 +1047,14 @@ static void audio_tx_hq_mic_bind_core(const rr_event_message_t *event, void *use
  * concurrently, including after a crash during a route change. */
 #define TX_TRANSPORT_MODE_SETTING "audio.graph.tx.transport.mode"
 static void audio_tx_transport_select(unsigned mode) {
-   if (mode > 2 || mode == (unsigned)g_atomic_int_get(&tx_transport_mode))
+   /* Defense in depth: even an old API caller or saved selector may only
+    * turn this obsolete process-wide TX transport OFF. */
+   if (mode != 0) {
+      Log(LOG_WARN, "audio.tx",
+          "Legacy global TX mode %u refused; use explicit room-owned TX transports", mode);
+      return;
+   }
+   if (mode == (unsigned)g_atomic_int_get(&tx_transport_mode))
       return;
    const char *name = mode == 2 ? "hq" : mode == 1 ? "lq" : "off";
    if (!rrclient_database_setting_set(TX_TRANSPORT_MODE_SETTING, name)) {
