@@ -1,1 +1,15 @@
 See RRPK's TODO for current needs.
+
+
+Optional DSP add-ons (deferred until graph-only audio is stable)
+--------------------------------------------------------------
+* FFTW: optional installable provider for spectrum, FFT analysis,
+  frequency-domain filters and convolution. Not a core dependency.
+* OpenHPSDR WDSP: optional isolated worker provider for AGC, noise
+  reduction, blankers, notches and SDR processing. Not core.
+* Audit licenses and CPU/precision requirements; FFT planning must not
+  block real-time audio. Publish versions and capabilities in Explorer.
+* Keep client/server Add menu categories aligned, sharing typed pins and
+  isolated LQ 16 kHz or HQ 44.1/48 kHz block contracts.
+* Expose sine, two-tone, sweep, pink/white noise and silence as real graph
+  PCM source blocks, not invisible compatibility routes. No automatic PTT.
