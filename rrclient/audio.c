@@ -151,6 +151,24 @@ static const char *audio_fwdsp_device(const char *device) {
    }
    return device;
 }
+/* Device-owned native worker factory. The graph identity, direction,
+ * and negotiated boundary format belong to the instance, not the UI. */
+static rr_audio_host_endpoint_t *audio_device_native_open(
+      rr_client_audio_device_t *ep, const char *backend, const char *name,
+      unsigned rate, unsigned channels) {
+   if (!ep || !backend || !name || !rate || !channels ||
+       !rr_audio_host_available(backend)) return NULL;
+   const rr_audio_host_pcm_format_t format = {
+      .sample_rate = rate, .channels = channels
+   };
+   const char *root = ep->id + 6; /* local. */
+   char worker[64];
+   g_snprintf(worker, sizeof(worker), "rrclient-%.*s",
+              (int)strcspn(root, "."), root);
+   return rr_audio_host_endpoint_new_named(backend, name,
+      ep->capture ? RR_AUDIO_HOST_CAPTURE : RR_AUDIO_HOST_PLAYBACK,
+      &format, worker);
+}
 static bool audio_native_device(const char *device, const char **backend, const char **name) {
 #ifdef __APPLE__
    /* Until a native CoreAudio module exists, hardware I/O stays with fwdsp.
@@ -3746,9 +3764,10 @@ static char *audio_modem_hq_capture_recipe(const char *device) {
 }
 
 static bool audio_client_playback_start(void) {
-   if (!g_strcmp0(cfg_get("audio.playback-device"), "none")) {
-      return false;
-   }
+   const char *device = cfg_get("audio.playback-device");
+   if (!device || !*device || !strcmp(device, "none")) return false;
+   if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
+   g_strlcpy(primary_playback_device.device, device, sizeof(primary_playback_device.device));
    char *generated = audio_client_pipeline_recipe(false);
    const char *pipeline = generated ? generated : cfg_get("pipeline:local.dsp0.mix.speaker.hq");
    const char *backend = NULL, *name = NULL;
@@ -3758,8 +3777,8 @@ static bool audio_client_playback_start(void) {
          Log(LOG_WARN, "audio.playback", "Native %s speaker backend unavailable for %s", backend, cfg_get("audio.playback-device"));
          return false;
       }
-      const rr_audio_host_pcm_format_t format = {.sample_rate = audio_hq_output_rate(), .channels = rx_sink_channels};
-      primary_playback_device.native_endpoint = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_PLAYBACK, &format, "rrclient-dsp0");
+      primary_playback_device.native_endpoint = audio_device_native_open(
+         &primary_playback_device, backend, name, audio_hq_output_rate(), rx_sink_channels);
       Log(primary_playback_device.native_endpoint ? LOG_INFO : LOG_WARN, "audio.playback", "Native speaker %s: %s", cfg_get("audio.playback-device"),
           primary_playback_device.native_endpoint ? "worker started" : "unavailable");
       return primary_playback_device.native_endpoint != NULL;
@@ -3921,10 +3940,9 @@ static bool audio_extra_activate(rr_client_audio_device_t *ep) {
          ep->native_capture = false;
          return false;
       }
-      const rr_audio_host_pcm_format_t fmt = {.sample_rate = ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep), .channels = ep->capture ? 1 : 2};
-      char dsp_name[32];
-      g_snprintf(dsp_name, sizeof(dsp_name), "rrclient-%.*s", (int)strcspn(ep->id + 6, "."), ep->id + 6);
-      ep->native_endpoint = rr_audio_host_endpoint_new_named(backend, name, ep->capture ? RR_AUDIO_HOST_CAPTURE : RR_AUDIO_HOST_PLAYBACK, &fmt, dsp_name);
+      ep->native_endpoint = audio_device_native_open(ep, backend, name,
+         ep->capture ? audio_hq_capture_rate() : audio_device_mixer_rate(ep),
+         ep->capture ? 1u : 2u);
       ep->started = ep->native_endpoint != NULL;
       if (!ep->started) {
          rr_pcm_resampler_free(ep->src16);
@@ -4357,6 +4375,8 @@ static bool audio_primary_capture_connected(void) {
 }
 static bool audio_client_capture_start(void) {
    const char *device = cfg_get("audio.capture-device");
+   if (device && strlen(device) >= sizeof(primary_capture_device.device)) return false;
+   g_strlcpy(primary_capture_device.device, device ? device : "", sizeof(primary_capture_device.device));
    gboolean generated_mode = !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated");
    if (!audio_primary_capture_connected()) {
       Log(LOG_INFO, "audio.capture", "Microphone idle (disabled or no TX mixer wire)");
@@ -4382,8 +4402,8 @@ static bool audio_client_capture_start(void) {
          return false;
       }
       const unsigned width = audio_primary_mic_width();
-      const rr_audio_host_pcm_format_t format = {.sample_rate = native_rate, .channels = width};
-      primary_capture_device.native_endpoint = rr_audio_host_endpoint_new_named(backend, name, RR_AUDIO_HOST_CAPTURE, &format, "rrclient-dsp0");
+      primary_capture_device.native_endpoint = audio_device_native_open(
+         &primary_capture_device, backend, name, native_rate, width);
       primary_capture_device.started = primary_capture_device.native_endpoint != NULL;
       Log(primary_capture_device.started ? LOG_INFO : LOG_WARN, "audio.capture", "Native microphone %s (%s): %s; waiting for PCM readiness", device, backend,
           primary_capture_device.started ? "worker started" : "unavailable");
