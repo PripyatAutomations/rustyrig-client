@@ -55,17 +55,19 @@ static GtkWidget *rr_gtk_mdi_find_in_page(GtkWidget *w) {
    return found;
 }
 static GtkWidget *rr_gtk_mdi_find_overlay(GtkWidget *anchor) {
+   /* Remote callbacks can still receive a legacy canvas while a distinct
+    * host tab owns the live editor: the visible notebook page wins. */
+   if (GTK_IS_NOTEBOOK(main_notebook)) {
+      gint index = gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook));
+      if (index >= 0) {
+         GtkWidget *active = rr_gtk_mdi_find_in_page(gtk_notebook_get_nth_page(
+            GTK_NOTEBOOK(main_notebook), index));
+         if (active) return active;
+      }
+   }
    for (GtkWidget *w = anchor; w; w = gtk_widget_get_parent(w))
       if (GTK_IS_OVERLAY(w) && g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay"))
          return w;
-   /* Per-host Remote tabs own their own canvas; legacy callbacks may still
-    * reference audio_canvas. Prefer the currently displayed editor tab. */
-   if (GTK_IS_NOTEBOOK(main_notebook)) {
-      gint index = gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook));
-      if (index >= 0)
-         return rr_gtk_mdi_find_in_page(gtk_notebook_get_nth_page(
-            GTK_NOTEBOOK(main_notebook), index));
-   }
    return NULL;
 }
 /* A synchronous response contract like gtk_dialog_run, but the content is
@@ -101,8 +103,6 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    gtk_style_context_add_class(style, "rr-mdi-shade");
    gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(css),
                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-   g_object_unref(css);
-
    GtkWidget *center = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
    gtk_widget_set_halign(center, GTK_ALIGN_CENTER);
    gtk_widget_set_valign(center, GTK_ALIGN_CENTER);
@@ -111,7 +111,11 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    gtk_container_add(GTK_CONTAINER(shade), center);
 
    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-   gtk_style_context_add_class(gtk_widget_get_style_context(card), "rr-mdi-card");
+   GtkStyleContext *card_style = gtk_widget_get_style_context(card);
+   gtk_style_context_add_class(card_style, "rr-mdi-card");
+   gtk_style_context_add_provider(card_style, GTK_STYLE_PROVIDER(css),
+                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(css);
    GtkWidget *titlebar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
    GtkWidget *title = gtk_label_new(gtk_window_get_title(GTK_WINDOW(dialog)));
    gtk_widget_set_halign(title, GTK_ALIGN_START);
@@ -142,8 +146,11 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
       GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   gint natural_height = 0, minimum_height = 0;
+   gtk_widget_get_preferred_height(content, &minimum_height, &natural_height);
    gtk_widget_set_size_request(scroll, -1,
-      MIN(height > 0 ? height : 360, MAX(140, available_height - 100)));
+      MIN(height > 0 ? height : CLAMP(natural_height, 140, 420),
+          MAX(140, available_height - 100)));
    gtk_container_add(GTK_CONTAINER(scroll), content);
    gtk_box_pack_start(GTK_BOX(card), scroll, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(center), card, FALSE, FALSE, 0);
