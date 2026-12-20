@@ -5394,9 +5394,17 @@ static const char *routing_real_source(const char *source) {
    }
 
    for (guint i = 0; i < routing_rx_snapshot->count; i++) {
-      if (routing_rx_snapshot->streams[i].active_rx) {
-         return routing_rx_snapshot->streams[i].id;
+      const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[i];
+      if (!rx->active_rx) continue;
+      /* Decoders are connection-private. Graph consumers must subscribe to
+       * the persistent room source, not whichever client-rx-N is selected. */
+      if (g_str_has_prefix(rx->id, "client-rx-") &&
+          rx->uuid[0] && strlen(rx->uuid) <= 36) {
+         static char stable[64];
+         g_snprintf(stable, sizeof(stable), "room.audio.%s.rx", rx->uuid);
+         return stable;
       }
+      return rx->id;
    }
 
    return NULL;
