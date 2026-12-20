@@ -2402,9 +2402,9 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
        format->channels == audio_primary_mic_width() && format->format == RR_PCM_S16LE &&
        format->sample_rate_hz == tx_hq_rate &&
        !rr_local_modem_tx_in_progress()) {
-      const bool room_granted = rr_roomtx_source_active("local.mix.tx.hq");
-      if (room_granted)
-         rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
+      /* The visible cable feeds the mixer; downstream TX authority is
+       * enforced by the room transport, never by an upstream side gate. */
+      rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
@@ -3377,13 +3377,9 @@ static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames) {
    if (rr_local_modem_tx_in_progress()) {
       return;
    }
-   /* The per-room transport has its own explicit cable, PTT input and
-    * authenticated grant. Do not put the old global TX selector/codec in
-    * front of its already-authorized microphone mixer. */
-   if (rr_roomtx_source_active("local.mix.tx.lq")) {
-      (void)rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames);
-      return;
-   }
+   /* Only the live mixer cable admits PCM. A room transport's current PTT
+    * or grant state must not secretly disable an upstream graph edge. */
+   (void)rr_audio_engine_push_pcm(tx_engine, "local.dsp0.mic.lq", pcm, frames);
 }
 
 static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
