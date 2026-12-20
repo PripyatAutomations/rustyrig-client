@@ -4210,8 +4210,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
          }
          v->ids[n] = g_strdup_printf("%s.%c", t->id, end ? 'B' : 'A');
          v->details[n] = g_strdup_printf(shape.compound ?
-            (shape.outside?"Open schematic (Page %u)":"Compound interface (Page %u)") :
-            "Paired trunk to Page %u",t->page[1-end]);
+            "See pg %u" : "Paired trunk to Page %u",t->page[1-end]);
          rr_gtk_graph_trunk_node(&shape,&v->nodes[n],&v->ports[n*32u],32u);
          v->titles[n]=g_strdup(shape.compound ?
             (shape.compound_title[0]?shape.compound_title:"Compound") : shape.label);
@@ -7226,7 +7225,7 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
    g_free(message);
 }
 static void audio_compound_insert_menu(GtkWidget *special) {
-   GtkWidget *choices=rr_gtk_graph_menu_category(special,"Compound Block (IC)");
+   GtkWidget *choices=rr_gtk_graph_menu_category(special,"Complex Block (IC)");
    rr_compound_catalog_t *catalog=audio_document &&
       audio_document->compound_catalog[0] ?
       rr_compound_catalog_parse(audio_document->compound_catalog,NULL,0):NULL;
@@ -7428,7 +7427,7 @@ static GtkWidget *audio_add_menu_items(void) {
        * blocks must be created in the typed compound workbench, never
        * offered as executable rig/ALSA/trunk blocks on this canvas. */
       GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
-      rr_gtk_graph_menu_item(special,"Compound Library / Schematics…",
+      rr_gtk_graph_menu_item(special,"Complex Block Library / Schematics…",
          G_CALLBACK(audio_compound_library_action),NULL);
       return menu;
    }
@@ -7459,7 +7458,7 @@ static GtkWidget *audio_add_menu_items(void) {
        G_CALLBACK(audio_compound_convert_page),NULL);
    GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
    audio_compound_insert_menu(special);
-   rr_gtk_graph_menu_item(special,"Compound Library / Schematics…",
+   rr_gtk_graph_menu_item(special,"Complex Block Library / Schematics…",
       G_CALLBACK(audio_compound_library_action),NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
    rr_gtk_block_menu_sort(menu);
@@ -8886,7 +8885,7 @@ static void audio_compound_properties(guint index) {
    gchar *baseline=rr_audio_route_document_format(audio_document);
    if (!baseline) return;
    GtkWidget *dialog=gtk_dialog_new_with_buttons(
-      "Compound Block Properties",parent,
+      "Complex Block (IC) Properties",parent,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
    gtk_window_set_default_size(GTK_WINDOW(dialog),780,520);
@@ -8908,7 +8907,7 @@ static void audio_compound_properties(guint index) {
    gtk_box_pack_start(GTK_BOX(area),shape_row,FALSE,FALSE,6);
    GtkWidget *hint=gtk_label_new(
       "Mount existing property/control IDs on the A face. The original "
-      "provider handles edits; X/Y are relative to the compound block. "
+      "provider handles edits; X/Y are relative to the complex block. "
       "Clear an ID to unmount it.");
    gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
    gtk_box_pack_start(GTK_BOX(area),hint,FALSE,FALSE,5);
@@ -9125,7 +9124,7 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
    GtkWidget *menu = gtk_menu_new();
    const gboolean compound=audio_document->trunks[i].compound_page!=0;
    GtkWidget *edit=gtk_menu_item_new_with_label(
-      compound?"Compound Properties…":"Properties");
+      compound?"Complex Block Properties…":"Properties");
    g_object_set_data(G_OBJECT(edit), "trunk-index", GUINT_TO_POINTER(i));
    g_signal_connect(edit, "activate", G_CALLBACK(audio_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),edit);
