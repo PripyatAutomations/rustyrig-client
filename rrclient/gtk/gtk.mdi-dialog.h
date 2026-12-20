@@ -123,7 +123,7 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
    gtk_widget_set_size_request(scroll, -1,
       MIN(height > 0 ? height : 360, MAX(140, available_height - 100)));
-   gtk_box_pack_start(GTK_BOX(scroll), content, TRUE, TRUE, 0);
+   gtk_container_add(GTK_CONTAINER(scroll), content);
    gtk_box_pack_start(GTK_BOX(card), scroll, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(center), card, FALSE, FALSE, 0);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), shade);
@@ -148,7 +148,9 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    g_main_loop_unref(state.loop);
 
    /* Keep reusable GtkDialog widgets alive for repeated response loops. */
-   gtk_container_remove(GTK_CONTAINER(scroll), content);
+   GtkWidget *viewport = gtk_widget_get_parent(content);
+   if (GTK_IS_CONTAINER(viewport))
+      gtk_container_remove(GTK_CONTAINER(viewport), content);
    gtk_container_add(GTK_CONTAINER(original), content);
    g_object_unref(content);
    gtk_widget_destroy(shade);
