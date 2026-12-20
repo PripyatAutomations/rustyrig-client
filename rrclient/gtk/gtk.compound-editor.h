@@ -1376,19 +1376,45 @@ static void rr_gtk_compound_import_codecs(GtkButton *button,gpointer user) {
       rr_gtk_compound_alert(w,"Cannot create a safe import snapshot.");
       g_ptr_array_unref(entries);return;
    }
+   guint overlaps=0;
+   for(guint i=0;i<entries->len;i++) {
+      const rr_gtk_saved_codec_t *entry=g_ptr_array_index(entries,i);
+      if(rr_compound_catalog_graph(draft,entry->id)) overlaps++;
+   }
+   gboolean overwrite=FALSE;
+   if(overlaps) {
+      GtkWidget *dlg=gtk_message_dialog_new(GTK_WINDOW(w->window),
+         GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,
+         "Replace %u existing codec IC definition%s?",overlaps,
+         overlaps==1?"":"s");
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dlg),
+         "The configuration uses names already present in the IC library. "
+         "Replacing them advances their definition revisions and affects "
+         "every instance referencing those definitions. Unsupported "
+         "imports preserve their previous version. "
+         "Cancel leaves the existing definitions untouched while importing "
+         "new names.");
+      gtk_dialog_add_buttons(GTK_DIALOG(dlg),"_Keep existing",
+         GTK_RESPONSE_CANCEL,"_Replace definitions",GTK_RESPONSE_ACCEPT,NULL);
+      overwrite=rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg),w->window)==GTK_RESPONSE_ACCEPT;
+      gtk_widget_destroy(dlg);
+   }
    guint imported=0,skipped=0;
    GString *report=g_string_new("");
    gchar *first=NULL;
    for(guint i=0;i<entries->len;i++) {
       const rr_gtk_saved_codec_t *entry=g_ptr_array_index(entries,i);
-      if(rr_compound_catalog_graph(draft,entry->id)) {
-         g_string_append_printf(report,"%s: definition already exists\n",entry->id);
+      const uint64_t old_revision=rr_compound_catalog_revision(draft,entry->id);
+      if(old_revision && !overwrite) {
+         g_string_append_printf(report,"%s: retained existing definition\n",entry->id);
          skipped++;continue;
       }
       GError *problem=NULL;
       rr_compound_graph_t *g=rr_gtk_import_codec_graph(entry->launch,&problem,FALSE,NULL);
       char cause[256]={0};
-      if(g && !rr_compound_catalog_publish(draft,entry->id,1,g,cause,sizeof(cause))) {
+      if(g && !rr_compound_catalog_publish(draft,entry->id,
+            old_revision+1,g,cause,sizeof(cause))) {
          rr_compound_graph_free(g);g=NULL;
       }
       if(g) {
