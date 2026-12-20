@@ -1848,6 +1848,12 @@ static void audio_mic_call_capture_restore(void) {
 unsigned audio_hq_rate_hz(void) {
    return hq_engine ? rr_audio_engine_sample_rate(hq_engine) : 0;
 }
+/* Room TX uses the actual configured native capture/TX mixer clock.
+ * Codec PCM rates are independent and handled at the encoder boundary. */
+unsigned audio_tx_hq_rate_hz(void) {
+   return tx_hq_rate == 44100 || tx_hq_rate == 48000 ?
+          tx_hq_rate : audio_hq_capture_rate();
+}
 bool audio_graph_auto_plumb(void) {
    char *value = rrclient_database_setting_get("audio.graph.auto-plumb");
    bool enabled = !value || g_ascii_strcasecmp(value, "false");
@@ -9826,7 +9832,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->read_only = FALSE;
                node->pcm_output = TRUE;
                node->channels = 2;
-               node->rate_hz = g_str_has_suffix(node->id, ".hq") ? 48000 : 16000;
+               node->rate_hz = g_str_has_suffix(node->id, ".hq") ? audio_tx_hq_rate_hz() : 16000;
                node->downstream_rate_hz = 16000;
                node->sample_format = RR_PCM_S16LE;
                break;
