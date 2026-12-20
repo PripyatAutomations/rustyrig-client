@@ -11779,6 +11779,7 @@ static gboolean routing_admin_command_event(GtkWidget *label, const char *profil
 }
 static gboolean server_selector_online(const char *profile);
 static void server_selector_refresh(GtkComboBoxText *combo);
+static void server_selector_request_mesh(void);
 static gboolean routing_mesh_nodes_result(const char *action, dict *row, const char *profile);
 static void routing_mesh_nodes_request(const char *profile) {
    if (!profile || !*profile || !server_selector_online(profile)) {
@@ -12128,6 +12129,14 @@ gboolean gtk_server_routing_focus_block(const char *profile, const char *owner,
       return FALSE;
    }
    return TRUE; /* Accepted navigation; selection completes on GET reply. */
+}
+/* Prime the signed host inventory when the Remote view becomes visible,
+ * not only after opening its chooser. The 30s per-profile request guard
+ * avoids repeated catalog traffic on tab/map transitions. */
+static void remote_routing_discovery_mapped(GtkWidget *widget, gpointer unused) {
+   (void)widget;
+   (void)unused;
+   server_selector_request_mesh();
 }
 static void server_selector_mapped(GtkWidget *widget, gpointer unused) {
    (void)unused;
@@ -13569,6 +13578,7 @@ GtkWidget *gtk_server_routing_page(void) {
    g_free(annotation_saved);
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
    routing_page_widget = page;
+   g_signal_connect(page, "map", G_CALLBACK(remote_routing_discovery_mapped), NULL);
    gtk_style_context_add_class(gtk_widget_get_style_context(page), "rr-routing-page");
    remote_host_tabs_attach(page);
    /* Local and Remote use the same patch toolbar layout. The host chooser
