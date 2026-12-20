@@ -5094,6 +5094,9 @@ static char *audio_room_route_key(const char *server, const char *room) {
    return key;
 }
 size_t audio_rx_streams(struct rrclient_rx_stream *streams, size_t capacity) {
+   /* Re-evaluate selection when the focused connection changes. A room's
+    * cables remain anchored to its UUID while its chosen decoder changes. */
+   audio_room_transport_reconcile();
    size_t count = 0;
 
    for (rx_route_t *r = rx_routes; r; r = r->next) {
