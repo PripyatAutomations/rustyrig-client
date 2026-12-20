@@ -22,4 +22,6 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
 void rr_roomtx_request_bind(const char *transport_id, const char *source);
 /* Current explicitly wired Boolean PTT source for this room TX sink. */
 bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity);
+/* Negotiated encoder PCM clock; zero until a codec is known. */
+unsigned rr_roomtx_codec_pcm_rate(const char *rx_uuid);
 #endif
