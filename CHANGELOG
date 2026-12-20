@@ -2,7 +2,8 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Keep dsp0's custom 16 kHz capture pipelines out of the native-rate
     resampler path, and register the matching mono mixer format on Apply.
-    Give native capture and speaker workers distinct device-scoped names.
+    Give native capture and speaker workers distinct device-scoped names,
+    and declare the matching 16 kHz worker rate for legacy PCM callbacks.
 
   * Replace the Local graph's always-visible preset selector row with a
     Load/Save Profiles dialog; retain Load, Save, Remove and overwrite
