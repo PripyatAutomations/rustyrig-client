@@ -4226,8 +4226,12 @@ static void audio_extra_start(void) {
          g_free(prefix);
          char *key = audio_device_mixer_key(ep);
          char *saved = rrclient_database_setting_get(key);
-         if (saved && !strcmp(saved, "true") && !audio_extra_mixer_enable(ep)) {
-            Log(LOG_WARN, "audio.device", "Unable to restore speaker mixer for %s", ep->device);
+         /* Selected speakers own their DSP mixer even when idle. No PCM
+          * source is connected automatically, and a persisted explicit
+          * disabled setting remains authoritative. */
+         if ((!saved || !strcmp(saved, "true")) &&
+             !audio_extra_mixer_enable(ep)) {
+            Log(LOG_WARN, "audio.device", "Unable to prepare disconnected speaker mixer for %s", ep->device);
          }
          g_free(saved);
          g_free(key);
