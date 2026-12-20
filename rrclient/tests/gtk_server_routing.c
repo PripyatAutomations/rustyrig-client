@@ -1797,6 +1797,50 @@ int main(void) {
    rig_reply("node-a", "a1234567-1234-1234-1234-123456789abc", "rig0");
    rig_reply("node-a", "b1234567-1234-1234-1234-123456789abc", "rig1");
    assert(audio_rigs && audio_rigs->len == 2);
+   /* Adding a rig may reuse one dspN endpoint for mic and speaker: no new
+    * audio device is spawned, and all four stereo cables are explicit. */
+   rr_audio_route_document_t *device_backup = g_memdup2(audio_document, sizeof(*audio_document));
+   const gboolean dirty_backup = audio_dirty;
+   unsigned dsp_slot = 0, dsp_capture = 0;
+   assert(rr_audio_route_document_add_virtual_sound(audio_document, "rrserver",
+                                                    &dsp_slot, &dsp_capture));
+   const unsigned dsp_sink = audio_document->captures[dsp_capture].sink_ref - 1;
+   assert(audio_document->captures[dsp_capture].channels == 2);
+   assert(audio_document->sinks[dsp_sink].channels == 2);
+   audio_dirty = FALSE;
+   audio_add_capture_choice = (gint)dsp_capture;
+   audio_add_sink_choice = (gint)dsp_sink;
+   audio_add_capture_slot = dsp_slot + 1;
+   g_strlcpy(audio_add_capture_name, audio_document->captures[dsp_capture].name,
+             sizeof(audio_add_capture_name));
+   g_strlcpy(audio_add_sink_name, audio_document->sinks[dsp_sink].name,
+             sizeof(audio_add_sink_name));
+   g_strlcpy(audio_add_card_profile, "node-a", sizeof(audio_add_card_profile));
+   g_strlcpy(audio_add_card_uuid, "b1234567-1234-1234-1234-123456789abc",
+             sizeof(audio_add_card_uuid));
+   audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
+   assert(audio_document->capture_edge_count == device_backup->capture_edge_count + 2);
+   assert(audio_document->sink_edge_count == device_backup->sink_edge_count + 2);
+   assert(audio_document->capture_count == device_backup->capture_count + 1);
+   assert(audio_document->sink_count == device_backup->sink_count + 1);
+   assert(audio_dirty);
+   /* A changed device identity after the server revision must not wire a
+    * different soundcard at a reused array index. */
+   const guint safe_cables = audio_document->capture_edge_count;
+   audio_dirty = FALSE;
+   audio_add_capture_choice = (gint)dsp_capture;
+   audio_add_capture_slot = dsp_slot + 1;
+   g_strlcpy(audio_add_capture_name, "unrelated endpoint", sizeof(audio_add_capture_name));
+   g_strlcpy(audio_add_card_profile, "node-a", sizeof(audio_add_card_profile));
+   g_strlcpy(audio_add_card_uuid, "b1234567-1234-1234-1234-123456789abc",
+             sizeof(audio_add_card_uuid));
+   audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
+   assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
+   *audio_document = *device_backup;
+   audio_dirty = dirty_backup;
+   g_free(device_backup);
    const guint target_rig = SB_COUNT + SB_RIG;
    /* Exercise the actual GTK wire-drag path, not only the editing helper.
     * This previously refused every backend VFO pin before mouse release. */
