@@ -4426,7 +4426,11 @@ static bool audio_client_capture_start(void) {
    }
    const char *pipeline = configured_pipeline ? custom :
                           generated ? generated : cfg_get("pipeline:local.dsp0.mic.lq");
-   bool ok = fwdsp_audio_capture_start_rate("local.dsp0.mic.lq", pipeline, audio_hq_capture_rate(),
+   /* The callback's PCM contract and worker clock must agree. Native
+    * capture feeds the explicit HQ->16k SRC; custom legacy capture is
+    * already 16 kHz and enters its LQ graph endpoint directly. */
+   bool ok = fwdsp_audio_capture_start_rate("local.dsp0.mic.lq", pipeline,
+                                            generated_capture ? native_rate : 16000u,
                                             generated_capture ? rrclient_mic_capture_native : rrclient_mic_capture, NULL);
    if (!ok) {
       Log(LOG_WARN, "audio.capture",
