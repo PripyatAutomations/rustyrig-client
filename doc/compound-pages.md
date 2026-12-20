@@ -7,6 +7,23 @@ audio-routing document; only authenticated APPLY activates and persists
 that document. The separate Compound Library workbench does not execute
 live server graph nodes.
 
+The GUI labels the enhanced trunk interface **Complex Block (IC)**.
+The internal C identifiers and persisted `compound` schema remain stable.
+Each paired IC symbol carries **See pg N** in the schematic, including
+print/export, regardless of whether its exposed terminals are wired.
+The page number comes from its actual paired page ID.
+
+GStreamer `tee` REQUEST pads are explicit named outputs (`src_0`,
+`src_1`, etc.), never hidden fan-out. Local and Remote GStreamer/LV2
+pages can discover host-native PCM pad templates, and GNU Radio pages
+discover statically typed IQ/real stream ports from GRC YAML. All
+three providers use the same Complex Block external binding model,
+`rr_compound_graph_expose()`. The typed-page renderer now shows virtual
+**Complex Inputs** and **Complex Outputs** connectors and their explicit
+wires. This is editable schematic metadata; native provider workers
+must validate and attach every boundary before data can flow.
+Hand-written fwdsp configuration-file pipelines remain supported.
+
 ## User workflow
 
 In **Routing → Add → Routing**, choose **Convert Current Page to
@@ -26,12 +43,12 @@ internal page title; it is not permanently set to "Trunk A".
 Double-click the **body** of the outside block to enter its page.
 Double-click the inside B body to return to its parent. Pins remain
 connectable, not navigation targets. Right-click the compound for
-**Compound Properties** and **Open Internal Schematic**. Normal trunks
+**Complex Block Properties** and **Open Internal Schematic**. Normal trunks
 retain their old Properties/Send to Page/Delete actions.
 
 ### Faceplate shape and controls
 
-**Compound Properties…** lets you pick one of the shared schematic
+**Complex Block Properties…** lets you pick one of the shared schematic
 silhouettes (rectangle/IC, logic-gate shapes, utility, capsule, modem)
 and mount existing child-page controls: knobs, sliders, toggles,
 meters, LEDs, numeric text. Each mounted control is a **reference to
@@ -61,7 +78,7 @@ symbol remains on the parent page; its title follows the internal page
 name. The B interface lives on the child and has the SPARE connector.
 
 Double-click A to enter the new schematic, or B to return; the context
-menu also provides navigation and **Compound Properties…**. The server
+menu also provides navigation and **Complex Block Properties…**. The server
 faceplate supports the same shapes and up to 16 named, typed mounted
 control references with saved X/Y positions. Double-click a mounted
 control to open the **original** provider's typed Properties dialog,
