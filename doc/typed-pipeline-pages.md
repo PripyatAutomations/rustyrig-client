@@ -78,7 +78,8 @@ servers to continue supporting handwritten configuration.
 
 A new writable **Local** Complex Block library presents draft GStreamer
 definitions using the exact familiar configuration names:
-`opus.rx`, `opus.tx`, `oggv.rx`, `oggv.tx`, `flac.rx`, and `flac.tx`.
+`pc16.rx`, `pc16.tx`, `opus.rx`, `opus.tx`, `oggv.rx`, `oggv.tx`,
+`flac.rx`, and `flac.tx`.
 The shared codec-default inventory uses the **same** fwdsp built-in launch
 strings as the headless runtime, so the GUI does not maintain divergent
 encoding recipes. **Codec Defaults** is also available for existing libraries
