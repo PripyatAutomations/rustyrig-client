@@ -9832,8 +9832,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->read_only = FALSE;
                node->pcm_output = TRUE;
                node->channels = 2;
-               node->rate_hz = g_str_has_suffix(node->id, ".hq") ? audio_tx_hq_rate_hz() : 16000;
-               node->downstream_rate_hz = 16000;
+               const bool hq = g_str_has_suffix(node->id, ".hq");
+               node->rate_hz = hq ? audio_tx_hq_rate_hz() : 16000;
+               /* A yellow SRC warning is meaningful only for an actually
+                * wired HQ path with a negotiated codec at a different rate.
+                * Never label every room encoder as a 16 kHz converter. */
+               const unsigned codec_rate = rr_roomtx_codec_pcm_rate(streams[k].uuid);
+               const bool converting = hq && rr_roomtx_hq_wired(streams[k].uuid) &&
+                  codec_rate && codec_rate != node->rate_hz;
+               node->downstream_rate_hz = converting ? codec_rate : 0;
+               node->resampling = converting;
                node->sample_format = RR_PCM_S16LE;
                break;
             }
