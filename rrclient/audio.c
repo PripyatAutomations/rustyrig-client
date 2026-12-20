@@ -5006,22 +5006,31 @@ static rx_route_t *audio_room_transport_selected(const char *uuid) {
    return fallback;
 }
 static void audio_room_transport_reconcile(void) {
-   /* A room has one audible attachment, even if several relays have the
-    * same UUID subscribed. This is a mixer route, not a hidden PCM bridge. */
+   /* Decoder workers remain private to each connection. Only the one
+    * stable, mixer-registered room transport receives PCM. A competing
+    * relay is never mixed into that room or allowed a second speaker path. */
    for (rx_route_t *r = rx_routes; r; r = r->next) {
-      rx_route_t *selected = audio_room_transport_selected(r->uuid);
-      const char next = r == selected ? audio_room_transport_saved_route(r->uuid) : 'M';
-      if (r->output == next) continue;
-      r->output = next;
-      r->diag_muted_warned = false;
-      rr_audio_engine_t *engine = audio_stream_engine(r->identity);
-      if (engine) {
-         rr_audio_engine_route(engine, r->identity, next);
+      rr_audio_engine_t *private_engine = audio_stream_engine(r->identity);
+      if (r->output != 'M') {
+         r->output = 'M';
+         if (private_engine) rr_audio_engine_route(private_engine, r->identity, 'M');
          rx_pcm_clear(r);
       }
-      Log(LOG_INFO, "audio.routing", "Room transport %.36s via %s: %s route=%c",
-          r->uuid, rrclient_connection_name(r->connection),
-          r == selected ? "selected" : "standby", next);
+      if (audio_room_transport_selected(r->uuid) != r) continue;
+      char logical[64];
+      audio_room_transport_id(r->uuid, false, logical);
+      rr_audio_engine_t *owner = audio_stream_engine(logical);
+      rr_audio_stream_status_t status = {0};
+      if (!owner || !rr_audio_engine_stream_status(owner, logical, &status))
+         continue;
+      const char next = audio_room_transport_saved_route(r->uuid);
+      if (status.route != next) {
+         rr_audio_engine_route(owner, logical, next);
+         if (next == 'M') rr_audio_engine_reset_stream(owner, logical);
+         Log(LOG_INFO, "audio.routing",
+             "Room RX transport %.36s source=%s profile=%s route=%c",
+             r->uuid, r->identity, rrclient_connection_name(r->connection), next);
+      }
    }
 }
 static bool audio_room_transport_set_route(const char *uuid, char output) {
@@ -5108,7 +5117,13 @@ size_t audio_rx_streams(struct rrclient_rx_stream *streams, size_t capacity) {
          snprintf(stream->room, sizeof(stream->room), "%s", r->room);
          snprintf(stream->uuid, sizeof(stream->uuid), "%s", r->uuid);
          snprintf(stream->codec, sizeof(stream->codec), "%s", r->codec);
-         stream->output = r->output;
+         char logical[64];
+         audio_room_transport_id(r->uuid, false, logical);
+         rr_audio_engine_t *room_engine = audio_stream_engine(logical);
+         rr_audio_stream_status_t room_status = {0};
+         stream->output = room_engine &&
+            rr_audio_engine_stream_status(room_engine, logical, &room_status)
+            ? room_status.route : 'M';
          stream->source_rate_hz = r->source_rate_hz;
          stream->active_rx = r->connection == rrclient_active_connection() && rrclient_media_rx_is_active_rx(r->uuid);
          stream->active_tx = rrclient_media_rx_has_tx(r->uuid);
@@ -7551,7 +7566,14 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
     * original interleaved samples at their actual clock without downmix. */
    route->diag_decoded_callbacks++;
    route->diag_decoded_samples += frames;
-   (void)audio_local_rx_push_pcm(route->identity, samples, frames);
+   /* The UUID-named room transport is the PCM producer visible to
+    * all downstream graphs. Standby relays decode independently but NEVER
+    * inject a duplicate audible signal or bypass the chosen attachment. */
+   if (audio_room_transport_selected(route->uuid) == route) {
+      char logical[64];
+      audio_room_transport_id(route->uuid, false, logical);
+      (void)audio_local_rx_push_pcm(logical, samples, frames);
+   }
 }
 
 struct talkback_check {
@@ -7661,6 +7683,17 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
              route->identity);
          continue;
       }
+      /* PCM for all the room's possible network paths converges on one
+       * registered source at the correct clock. The chosen input stays
+       * explicit and other decoders never become audible. */
+      char logical[64];
+      audio_room_transport_id(route->uuid, false, logical);
+      if (audio_room_transport_selected(route->uuid) == route &&
+          !audio_local_rx_start_format(logical, &pcm_format)) {
+         Log(LOG_WARN, "audio.codec", "Cannot register room RX transport %s at %u Hz",
+             logical, pcm_format.sample_rate_hz);
+         continue;
+      }
       rr_audio_engine_t *owner = audio_stream_engine(route->identity);
       if (owner) rr_audio_engine_route(owner, route->identity, route->output);
       if (!fwdsp_find_channel_instance(route->codec, false, route->identity)) {
@@ -7684,7 +7717,11 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          *link = route->next;
          rr_af_spectrum_forget(route->identity);
 
+         char logical[64];
+         audio_room_transport_id(route->uuid, false, logical);
+         bool last_attachment = audio_room_transport_selected(route->uuid) == NULL;
          audio_local_rx_stop(route->identity);
+         if (last_attachment) audio_local_rx_stop(logical);
          free(route);
          changed = true;
       } else {
