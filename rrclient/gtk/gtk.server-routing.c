@@ -6086,6 +6086,7 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
    g_strlcpy(uuid, audio_add_card_uuid, sizeof(uuid));
    const gint ci = audio_add_capture_choice, si = audio_add_sink_choice;
    const guint slot = audio_add_capture_slot;
+   const guint rig_page = audio_add_card_page;
    g_strlcpy(capture_name, audio_add_capture_name, sizeof(capture_name));
    g_strlcpy(sink_name, audio_add_sink_name, sizeof(sink_name));
    audio_add_card_timer = 0;
@@ -6107,6 +6108,36 @@ static gboolean audio_add_card_after_rig(gpointer unused) {
    const gint ri = audio_card_rig_index(uuid);
    if (!valid || ri < 0) {
       audio_status_set("Rig created without audio cables: selected endpoints changed. Reselect them on the graph.");
+      return G_SOURCE_REMOVE;
+   }
+   /* The normal remote patchbay only renders page-local cables. Never
+    * provision a cross-page capture/speaker edge that becomes invisible
+    * in the editor; an operator can use explicit trunks instead. */
+   gboolean same_page = TRUE;
+   for (guint direction = 0; direction < 2 && same_page; direction++) {
+      const gint cap_index = direction == 0 ? ci : -1;
+      const gint sink_index = direction == 1 ? si : -1;
+      const rr_audio_route_capture_node_t *cap = cap_index >= 0 ?
+         &audio_document->captures[cap_index] : NULL;
+      if (sink_index >= 0) {
+         for (guint i = 0; i < audio_document->capture_count; i++) {
+            if (audio_document->captures[i].sink_ref == (unsigned)sink_index + 1u) {
+               cap = &audio_document->captures[i];
+               break;
+            }
+         }
+      }
+      if (!cap && sink_index < 0) continue;
+      if (!cap) { same_page = FALSE; break; }
+      gchar *node_id = cap->virtual_slot ?
+         g_strdup_printf("virtual:rrserver-dsp%u", cap->virtual_slot - 1u) :
+         g_strdup_printf("soundcard:%s", cap->name[0] ? cap->name :
+            audio_document->sinks[cap->sink_ref - 1u].name);
+      same_page = rr_audio_route_page_of(audio_document, node_id) == rig_page;
+      g_free(node_id);
+   }
+   if (!same_page) {
+      audio_status_set("Rig created without audio cables: the selected DSP/soundcard is on another page. Use explicit trunks or move the blocks together.");
       return G_SOURCE_REMOVE;
    }
    rr_audio_route_document_t *backup = g_memdup2(audio_document, sizeof(*audio_document));
