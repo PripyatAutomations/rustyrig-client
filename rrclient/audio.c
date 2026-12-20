@@ -1106,7 +1106,9 @@ static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_ch
 /* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
  * have separate connection and gain state. */
 #define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
-static gint hq_primary_connected = TRUE;
+/* No implicit primary speaker connection: only a persisted graph cable may
+ * activate dsp0. Device selection alone cannot attach an RX bus. */
+static gint hq_primary_connected = FALSE;
 static double hq_primary_gain_db[2] = {0., 0.};
 static double hq_primary_gain_linear[2] = {1., 1.};
 /* Counters incremented on audio threads, inspected/reset on the core timer. No logging or formatting is allowed in a real-time PCM callback. */
@@ -2906,7 +2908,9 @@ static gboolean rx_engine_maintenance(gpointer unused) {
       }
    }
 
-   if (failed && g_strcmp0(cfg_get("audio.playback-device"), "none")) {
+   if (failed && g_atomic_int_get(&hq_primary_connected) &&
+       cfg_get("audio.playback-device") &&
+       strcmp(cfg_get("audio.playback-device"), "none")) {
       fwdsp_processor_stop("local.dsp0.speaker.hq");
       if (audio_client_playback_start()) {
          if (!primary_playback_device.native_endpoint) {
@@ -3684,6 +3688,9 @@ static char *audio_modem_hq_capture_recipe(const char *device) {
 }
 
 static bool audio_client_playback_start(void) {
+   /* This is a hardware sink, not a harmless mixer tap. Never open it for
+    * an unwired route, including at startup or during retry/reconfigure. */
+   if (!g_atomic_int_get(&hq_primary_connected)) return false;
    const char *device = cfg_get("audio.playback-device");
    if (!device || !*device || !strcmp(device, "none")) return false;
    if (strlen(device) >= sizeof(primary_playback_device.device)) return false;
@@ -7943,15 +7950,23 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_health(graph, "local.mix.rx.lq", rx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.resample.rx.hq", rx_engine && hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_health(graph, "local.mix.rx.hq", hq_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   bool no_speaker = !g_strcmp0(cfg_get("audio.playback-device"), "none");
-   rr_audio_graph_set_health(graph, "local.dsp0.speaker.hq", no_speaker ? RR_AG_STOPPED : (audio_enabled ? RR_AG_HEALTHY : RR_AG_FAILED));
+   const char *speaker_device = cfg_get("audio.playback-device");
+   const bool no_speaker = !speaker_device || !*speaker_device ||
+      !strcmp(speaker_device, "none");
+   const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
+   const bool speaker_ready = primary_playback_device.native_endpoint ?
+      rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) :
+      rx_sink_fd >= 0;
+   rr_audio_graph_set_health(graph, "local.dsp0.speaker.hq",
+      !speaker_wired || no_speaker ? RR_AG_STOPPED :
+      speaker_ready ? RR_AG_HEALTHY : RR_AG_FAILED);
    /* One executable SRC connection is represented by both visible edges.
     * Never display a converter-to-HQ link when its PCM input is disabled. */
    if (g_atomic_int_get(&rx16_hq_edge_connected)) {
       rr_audio_graph_add_link(graph, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL);
       rr_audio_graph_add_link(graph, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL);
    }
-   if (!no_speaker && g_atomic_int_get(&hq_primary_connected))
+   if (speaker_wired)
       rr_audio_graph_add_channel_link(graph, "local.mix.rx.hq",
          "local.dsp0.speaker.hq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO);
    /* The capture endpoint is a local TX source. LV2 taps are explicit
@@ -9851,7 +9866,8 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       /* Primary capture only starts when an explicit TX mixer wire needs
        * it. No auto-PTT or automatic microphone-to-rig connection. */
       bool capture_ok = mic_registered && audio_client_capture_start();
-      bool playback_ok = audio_client_playback_start();
+      const bool speaker_wired = g_atomic_int_get(&hq_primary_connected);
+      bool playback_ok = speaker_wired && audio_client_playback_start();
       if (playback_ok) {
          if (!primary_playback_device.native_endpoint) {
             fwdsp_processor_setvol("local.dsp0.speaker.hq", cfg_get_int("audio.volume.rx", 30));
@@ -9893,7 +9909,9 @@ static void audio_devices_apply_core(const rr_event_message_t *message, void *un
       g_snprintf(result.status, sizeof(result.status),
                  "Audio devices applied: %u selected (%u primary, %u secondary); "
                  "capture %s, playback %s",
-                 selected_total, primary_total, extra_audio_count, capture_ok ? "ready" : "unavailable", playback_ok ? "ready" : "unavailable");
+                 selected_total, primary_total, extra_audio_count,
+                 capture_ok ? "ready" : "unavailable",
+                 !speaker_wired ? "unwired" : playback_ok ? "ready" : "unavailable");
       if (failed) {
          gsize length = strlen(result.status);
          g_snprintf(result.status + length, sizeof(result.status) - length, "; WARNING: %u saved card profile(s) could not be applied", failed);
@@ -10161,6 +10179,27 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
             if (!strcmp(sink,"local.dsp0.speaker.hq")) {
                g_atomic_int_set(&hq_primary_connected, TRUE);
                rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"1");
+               /* The wire is now explicit. Start the selected endpoint
+                * on the core thread; reconnecting never enables TX/PTT. */
+               if (!primary_playback_device.native_endpoint) {
+                  bool missing_fd;
+                  g_mutex_lock(&rx_sink_lock);
+                  missing_fd = rx_sink_fd < 0;
+                  g_mutex_unlock(&rx_sink_lock);
+                  if (missing_fd && audio_client_playback_start()) {
+                     if (!primary_playback_device.native_endpoint) {
+                        fwdsp_processor_setvol("local.dsp0.speaker.hq",
+                                              cfg_get_int("audio.volume.rx", 30));
+                        rx_sink_set_fd(fwdsp_processor_dup_input("local.dsp0.speaker.hq"));
+                     } else {
+                        rx_sink_set_fd(-1);
+                     }
+                  } else if (missing_fd) {
+                     Log(LOG_WARN,"audio.playback",
+                         "HQ speaker cable connected, but selected playback device is unavailable. "
+                         "Choose an output in Config > Audio Devices.");
+                  }
+               }
                event_emit("client.audio.route.changed",NULL,NULL);
                break;
             }
@@ -10199,8 +10238,13 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          if (req->output == 'M' &&
              !strcmp(sink,"local.dsp0.speaker.hq") &&
              !strcmp(req->element,"local.mix.rx.hq")) {
+            /* Disconnect the graph before releasing the hardware endpoint.
+             * The HQ mixer and other speaker outputs remain untouched. */
             g_atomic_int_set(&hq_primary_connected,FALSE);
             rrclient_database_setting_set(HQ_PRIMARY_ROUTE_KEY,"0");
+            audio_primary_native_playback_stop();
+            rx_sink_set_fd(-1);
+            fwdsp_processor_stop("local.dsp0.speaker.hq");
             event_emit("client.audio.route.changed",NULL,NULL);
             break;
          }
@@ -10606,15 +10650,18 @@ bool audio_init(void) {
       Log(profiles_failed ? LOG_WARN : LOG_INFO, "audio.device", "Pulse card profiles on startup: %u changed, %u failed", profiles_changed, profiles_failed);
    }
    g_atomic_int_set(&native_speaker_volume, CLAMP(cfg_get_int("audio.volume.rx", 30), 0, 100));
-   bool mic_ok = audio_client_capture_start();
-   bool speaker_ok = audio_client_playback_start();
-   audio_extra_start();
-   /* Restore independent primary speaker wire. Secondary speaker sources
-    * are restored per-device by audio_extra_start(). */
+   /* Restore graph authority BEFORE opening any physical playback endpoint.
+    * A missing saved cable is DISCONNECTED, never implicit permission to
+    * open "default". Existing explicit saved links remain active. */
    char *primary_route = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
-   g_atomic_int_set(&hq_primary_connected,
-                    !primary_route || strcmp(primary_route, "0"));
+   const bool speaker_wired = primary_route &&
+      (!strcmp(primary_route, "1") || !g_ascii_strcasecmp(primary_route, "true"));
+   g_atomic_int_set(&hq_primary_connected, speaker_wired);
    g_free(primary_route);
+   g_mutex_init(&rx_sink_lock);
+   bool mic_ok = audio_client_capture_start();
+   bool speaker_ok = speaker_wired && audio_client_playback_start();
+   audio_extra_start();
 
    /* TX capture and RX playback are independent. Failure to open a microphone must never disable received audio or its sound card. A failed speaker endpoint
     * starts with fd=-1 and is retried by the core maintenance timer while the mixing engines keep running. */
@@ -10622,8 +10669,15 @@ bool audio_init(void) {
       Log(LOG_WARN, "audio.tx", "Microphone capture unavailable; RX playback remains enabled");
    }
 
-   if (!speaker_ok && g_strcmp0(cfg_get("audio.playback-device"), "none")) {
-      Log(LOG_WARN, "audio.playback", "Speaker fwdsp endpoint did not start; RX will retry independently");
+   if (!speaker_wired) {
+      Log(LOG_INFO, "audio.playback",
+          "Primary speaker dsp0 is disconnected in Local Routing; selected device is not opened. "
+          "Wire local.mix.rx.hq -> local.dsp0.speaker.hq to enable playback.");
+   } else if (!speaker_ok) {
+      Log(LOG_WARN, "audio.playback",
+          "Primary speaker has an explicit HQ wire but the selected device '%s' could not open. "
+          "Check Config > Audio Devices, Pulse/ALSA availability and device permissions; RX engine continues.",
+          cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)");
    }
 
    if (speaker_ok && !primary_playback_device.native_endpoint) {
@@ -10631,7 +10685,6 @@ bool audio_init(void) {
    }
    rx_channel_volume[0] = CLAMP(cfg_get_int("audio.volume.rx.left", 100), 0, 100);
    rx_channel_volume[1] = CLAMP(cfg_get_int("audio.volume.rx.right", 100), 0, 100);
-   g_mutex_init(&rx_sink_lock);
    rx_sink_set_fd(speaker_ok && !primary_playback_device.native_endpoint ? fwdsp_processor_dup_input("local.dsp0.speaker.hq") : -1);
    /* Start the final sound-card bus first. The 16 kHz radio/AF bus feeds a single stereo 16->HQ converter at its input. HQ demodulators are admitted directly
     * to this bus without first losing bandwidth at 16k. */
@@ -10963,7 +11016,8 @@ bool audio_init(void) {
          g_ptr_array_unref(choices);
       }
       Log(LOG_INFO, "audio.device", "Configured audio endpoints: capture=%u playback=%u primary=%u secondary=%u; primary playback=%s; primary capture=%s; secondary registered=%u",
-          cap, play, primary, cap + play - primary, speaker_ok ? "ready" : "unavailable",
+          cap, play, primary, cap + play - primary,
+          !speaker_wired ? "unwired" : speaker_ok ? "ready" : "unavailable",
           mic_ok ? "ready" : "unavailable", extra_audio_count);
    }
 
