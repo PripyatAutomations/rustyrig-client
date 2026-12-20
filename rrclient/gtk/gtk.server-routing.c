@@ -12766,7 +12766,14 @@ static void remote_host_open_action(GtkButton *button,gpointer user) {
       server_selector_refresh(GTK_COMBO_BOX_TEXT(server_entry));
       remote_host_opening=TRUE;
       gboolean ok=gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),id);
-      if (ok) remote_host_tabs_sync();
+      if (ok) {
+         remote_host_tabs_sync();
+         /* Selecting the same profile/owner does not emit changed. A new
+          * Remote tab still needs an authenticated GET, independent of its
+          * canvas map timing. */
+         if (!audio_loaded && !audio_fetch_timer && selected()[0])
+            audio_fetch(NULL,NULL);
+      }
       remote_host_opening=FALSE;
       if (!ok)
          audio_status_set("Remote host unavailable; connect and authenticate before opening its routing graph.");
