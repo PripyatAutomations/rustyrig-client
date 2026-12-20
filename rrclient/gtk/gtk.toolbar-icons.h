@@ -23,6 +23,8 @@ static const rr_icon_asset rr_icon_assets[] = {
    {"journal", "<path d=\"M6 3h13a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 3v18M11 8h7M11 12h7M11 16h5\"/>"},
    {"save", "<path d=\"M4 3h14l3 3v15H3V3zM7 3v7h10V3M7 21v-8h10v8M14 3v5\"/>"},
    {"refresh", "<path d=\"M20 8a8 8 0 1 0 1 6M20 3v6h-6\"/>"},
+   /* Browser-style clockwise reload (Lucide rotate-cw). */
+   {"rotate-cw", "<path d=\"M21 11a9 9 0 1 1-2.7-6.4M21 3v8h-8\"/>"},
    {"database", "<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 5v14c0 4 18 4 18 0V5M3 12c0 4 18 4 18 0\"/>"},
    {"backup", "<rect x=\"3\" y=\"4\" width=\"18\" height=\"17\" rx=\"2\"/><path d=\"M12 7v9m-4-4 4 4 4-4M7 19h10\"/>"},
    {"open", "<path d=\"M3 7V4h7l2 3h9v12H3zM3 19l4-9h15l-4 9z\"/>"},
