@@ -5099,6 +5099,126 @@ static bool audio_room_transport_set_route(const char *uuid, char output) {
    return true;
 }
 
+/* Ordinary voice rooms are independent PCM producers. Each room has its own
+ * speaker mixer and a stable graph-facing RX source, so voices from different
+ * rooms cannot be summed before they reach explicit user wiring. */
+typedef struct {
+   char room[128], token[37], id[64];
+   rr_audio_engine_t *mixer;
+   volatile gint active;
+} rr_voice_room_mix_t;
+static GHashTable *voice_room_mixers;
+static rr_voice_room_mix_t *audio_voice_room_lookup(const char *room, bool create) {
+   if (!room || !*room || strlen(room) >= sizeof(((rr_voice_room_mix_t *)0)->room))
+      return NULL;
+   char *folded = g_ascii_strdown(room, -1);
+   if (!voice_room_mixers && create)
+      voice_room_mixers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   rr_voice_room_mix_t *m = voice_room_mixers ?
+      g_hash_table_lookup(voice_room_mixers, folded) : NULL;
+   if (!m && create && voice_room_mixers) {
+      m = g_new0(rr_voice_room_mix_t, 1);
+      char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, folded, -1);
+      g_strlcpy(m->room, room, sizeof(m->room));
+      /* The v-prefix distinguishes a deterministic voice-room key from a
+       * server-advertised rig/SDR UUID. The key never includes the relay. */
+      g_snprintf(m->token, sizeof(m->token), "v%.32s", digest);
+      g_snprintf(m->id, sizeof(m->id), "room.audio.%s.rx", m->token);
+      g_hash_table_insert(voice_room_mixers, folded, m);
+      folded = NULL;
+      g_free(digest);
+   }
+   g_free(folded);
+   return m;
+}
+static void audio_voice_room_output(const int16_t *pcm, size_t frames, void *user) {
+   rr_voice_room_mix_t *m = user;
+   if (!m || !g_atomic_int_get(&m->active) || !pcm || !frames) return;
+   /* The ordinary subscriber publisher and saved room route own playback.
+    * No voice packet goes directly to a hardware speaker or radio mixer. */
+   (void)audio_local_rx_push_pcm(m->id, pcm, frames);
+}
+bool audio_roomvoice_room_open(const char *room) {
+   rr_voice_room_mix_t *m = audio_voice_room_lookup(room, true);
+   if (!m) return false;
+   if (m->mixer) return true;
+   if (!hq_engine) return false;
+   const rr_pcm_stream_format_t output = {48000, 2, RR_PCM_S16LE};
+   if (!audio_local_rx_start_format(m->id, &output)) return false;
+   char route = audio_room_transport_saved_route(m->token);
+   rr_audio_engine_route(hq_engine, m->id, route);
+   rr_audio_engine_t *mixer = rr_audio_engine_new_rate(48000, audio_voice_room_output, m);
+   if (!mixer) {
+      audio_local_rx_stop(m->id);
+      return false;
+   }
+   if (!rr_audio_engine_start(mixer)) {
+      rr_audio_engine_free(mixer);
+      audio_local_rx_stop(m->id);
+      return false;
+   }
+   m->mixer = mixer;
+   g_atomic_int_set(&m->active, 1);
+   event_emit("client.audio.route.changed", NULL, NULL);
+   return true;
+}
+void audio_roomvoice_room_close(const char *room) {
+   rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
+   if (!m || !m->mixer) return;
+   g_atomic_int_set(&m->active, 0);
+   rr_audio_engine_free(m->mixer);
+   m->mixer = NULL;
+   audio_local_rx_stop(m->id);
+   /* Keep the stable room block and its saved cables visible but inactive. */
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+static void audio_voice_track_id(unsigned speaker, char out[24]) {
+   g_snprintf(out, 24, "speaker.%u", speaker);
+}
+bool audio_roomvoice_speaker_start(const char *room, unsigned speaker, unsigned rate) {
+   if (!speaker || speaker > 128 || (rate != 16000 && rate != 48000) ||
+       !audio_roomvoice_room_open(room)) return false;
+   rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
+   if (!m || !m->mixer) return false;
+   char track[24];
+   audio_voice_track_id(speaker, track);
+   const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
+   if (!rr_audio_engine_add_stream_format(m->mixer, track, &format)) return false;
+   if (!rr_audio_engine_route(m->mixer, track, 'S')) {
+      rr_audio_engine_remove_stream(m->mixer, track);
+      return false;
+   }
+   return true;
+}
+bool audio_roomvoice_speaker_push(const char *room, unsigned speaker,
+                                 const int16_t *pcm, size_t frames) {
+   rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
+   if (!m || !m->mixer || !speaker || speaker > 128 || !pcm || !frames) return false;
+   char track[24];
+   audio_voice_track_id(speaker, track);
+   return rr_audio_engine_push_pcm(m->mixer, track, pcm, frames);
+}
+void audio_roomvoice_speaker_stop(const char *room, unsigned speaker) {
+   rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
+   if (!m || !m->mixer || !speaker || speaker > 128) return;
+   char track[24];
+   audio_voice_track_id(speaker, track);
+   rr_audio_engine_remove_stream(m->mixer, track);
+}
+static void audio_voice_mixers_shutdown(void) {
+   if (!voice_room_mixers) return;
+   GHashTableIter it;
+   gpointer value;
+   g_hash_table_iter_init(&it, voice_room_mixers);
+   while (g_hash_table_iter_next(&it, NULL, &value)) {
+      rr_voice_room_mix_t *m = value;
+      g_atomic_int_set(&m->active, 0);
+      if (m->mixer) rr_audio_engine_free(m->mixer);
+      m->mixer = NULL;
+   }
+   g_clear_pointer(&voice_room_mixers, g_hash_table_destroy);
+}
+
 /* RX inventory lives on the core domain; the GTK renderer reads counters
  * under this small lock without traversing mutable rx_routes pointers. */
 G_LOCK_DEFINE_STATIC(rx_frame_stats);
@@ -11316,6 +11436,7 @@ void ws_audio_shutdown(void) {
       native_pcm_source = NULL;
    }
 
+   audio_voice_mixers_shutdown();
    /* Stop the producer bus before the HQ consumer to prevent a callback attempting to enqueue into an already freed output engine. */
    g_atomic_int_set(&chat_mix_output_connected, 0);
    if (chat_engine) {
