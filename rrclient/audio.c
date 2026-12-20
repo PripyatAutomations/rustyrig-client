@@ -1109,6 +1109,10 @@ static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_ch
 /* No implicit primary speaker connection: only a persisted graph cable may
  * activate dsp0. Device selection alone cannot attach an RX bus. */
 static gint hq_primary_connected = FALSE;
+/* Explicit graph persistence only. A missing key is not an implicit cable. */
+static bool audio_primary_speaker_saved_wire(const char *value) {
+   return value && (!strcmp(value, "1") || !g_ascii_strcasecmp(value, "true"));
+}
 static double hq_primary_gain_db[2] = {0., 0.};
 static double hq_primary_gain_linear[2] = {1., 1.};
 /* Counters incremented on audio threads, inspected/reset on the core timer. No logging or formatting is allowed in a real-time PCM callback. */
@@ -10654,8 +10658,7 @@ bool audio_init(void) {
     * A missing saved cable is DISCONNECTED, never implicit permission to
     * open "default". Existing explicit saved links remain active. */
    char *primary_route = rrclient_database_setting_get(HQ_PRIMARY_ROUTE_KEY);
-   const bool speaker_wired = primary_route &&
-      (!strcmp(primary_route, "1") || !g_ascii_strcasecmp(primary_route, "true"));
+   const bool speaker_wired = audio_primary_speaker_saved_wire(primary_route);
    g_atomic_int_set(&hq_primary_connected, speaker_wired);
    g_free(primary_route);
    g_mutex_init(&rx_sink_lock);
