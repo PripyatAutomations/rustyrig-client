@@ -207,6 +207,9 @@ bool audio_roomvoice_speaker_start(const char *room, unsigned speaker, unsigned 
 bool audio_roomvoice_speaker_push(const char *room, unsigned speaker,
                                  const int16_t *pcm, size_t frames);
 void audio_roomvoice_speaker_stop(const char *room, unsigned speaker);
+/* Explicit graph source -> room TX sink. A missing PCM wire never transmits. */
+void audio_request_roomvoice_tx_source(const char *room_tx_id, const char *source);
+bool audio_roomvoice_tx_source_connected(const char *room, unsigned sample_rate);
 /* Core-thread modem PCM TX ingress. Never keys PTT; requires active, authorized TX media and a confirmed PTT state before forwarding. */
 bool audio_modem_tx_pcm(unsigned slot, const char *ptt_target, const int16_t *pcm, size_t frames);
 bool audio_modem_tx_allowed(const char *target);
