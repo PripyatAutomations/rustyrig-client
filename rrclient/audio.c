@@ -2845,18 +2845,20 @@ static gboolean rx_engine_maintenance(gpointer unused) {
       const size_t affected = rr_audio_engine_source_health(
          rx_engine, sources, G_N_ELEMENTS(sources), TRUE);
       if (rx_health_engine_underruns || rx_health_engine_starves ||
-          rx_health_engine_rebuffers) {
+          rx_health_engine_rebuffers || rx_health_engine_overflow) {
          const size_t reported = MIN(affected, G_N_ELEMENTS(sources));
          for (size_t source = 0; source < reported; source++)
             Log(LOG_WARN, "audio.rx.source",
                 "RX input/60s source=%s route=%c underrun-blocks=%" G_GUINT64_FORMAT
                 " rebuffer-blocks=%" G_GUINT64_FORMAT
                 " starvation-events=%" G_GUINT64_FORMAT
+                " overflow-frames=%" G_GUINT64_FORMAT
                 " queued-frames=%zu",
                 sources[source].source, sources[source].route,
                 (guint64)sources[source].underrun_blocks,
                 (guint64)sources[source].rebuffer_blocks,
                 (guint64)sources[source].starvation_events,
+                (guint64)sources[source].overflow_frames,
                 sources[source].queued_frames);
          if (!affected)
             Log(LOG_INFO, "audio.rx.source",
