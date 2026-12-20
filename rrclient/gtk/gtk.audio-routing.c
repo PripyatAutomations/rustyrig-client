@@ -1834,6 +1834,8 @@ static void routing_page_domain_save(uint32_t page,rr_audio_page_type_t type) {
    g_free(key);
 }
 static gboolean routing_logic_pages_filling;
+static void routing_logic_page_edit(GtkButton *button, gpointer user);
+static void routing_logic_pages_manage(GtkMenuItem *item, gpointer user);
 static void routing_logic_page_fill(uint32_t select_id) {
    if (!GTK_IS_COMBO_BOX_TEXT(routing_logic_pages_combo)) return;
    routing_logic_pages_filling = TRUE;
@@ -1852,6 +1854,10 @@ static void routing_logic_page_fill(uint32_t select_id) {
    }
    rrui_gtk_patch_pages_fill(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              items, used, select_id);
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
+                             "__edit_page__", "Edit Current Page…");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
+                             "__manage_pages__", "Manage Pages…");
    g_free(items);
    g_free(pages);
    routing_logic_pages_filling = FALSE;
@@ -1864,6 +1870,14 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    }
    const gchar *selected_id = gtk_combo_box_get_active_id(combo);
    if (!selected_id) return;
+   if (!strcmp(selected_id, "__edit_page__") ||
+       !strcmp(selected_id, "__manage_pages__")) {
+      const gboolean manage = !strcmp(selected_id, "__manage_pages__");
+      routing_logic_page_fill(rr_logic_canvas_get_page());
+      if (manage) routing_logic_pages_manage(NULL, NULL);
+      else routing_logic_page_edit(NULL, NULL);
+      return;
+   }
    const uint32_t wanted = (uint32_t)g_ascii_strtoull(selected_id, NULL, 10);
    rr_page_info_t page;
    gboolean found = FALSE;
@@ -21593,8 +21607,11 @@ void gtk_audio_graph_present(void) {
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_export_button),
          (gpointer *)&routing_schematic_export_button);
       
-      GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
-         G_CALLBACK(routing_logic_page_edit), G_CALLBACK(routing_logic_pages_manage), NULL);
+      GtkWidget *pages_button = gtk_button_new_from_icon_name(
+         "list-add-symbolic", GTK_ICON_SIZE_BUTTON);
+      gtk_widget_set_tooltip_text(pages_button, "Add a routing page");
+      g_signal_connect(pages_button, "clicked",
+                       G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(1));
       
       /* Both editors use precisely this composition, with separate widget
        * instances and callbacks. Only Remote provides a lock. */
