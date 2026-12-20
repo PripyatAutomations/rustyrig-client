@@ -1020,9 +1020,18 @@ static void media_try_autosubscribe(rrconn_t *cptr, struct rr_client_media_chan 
    }
 
    // PARITY: rustyrig-www/js/webui.media.js mediaTryAutosubscribe.
-   // Auto audio follows the selected joined rig room; site chat has no media.
-   if (kp->subsystem != RR_BINFRAME_SUBSYS_AUDIO || (!kp->sdr_name[0] && kp->vfo != RR_BINFRAME_VFO_NA && kp->vfo != (uint8_t)(vfo_state_get_active() - 'A')) ||
-       (kp->room[0] && (!kp->joined || strcasecmp(kp->room, media_room)))) {
+   /* Listening still follows the selected rig/VFO. A TX codec belongs
+    * to its own joined room and must remain subscribed independently of the
+    * highlighted tab, otherwise per-room transmit transports never receive
+    * a stream ID until the user focuses each room manually. A subscription
+    * alone never grants PTT or produces audio. */
+   if (kp->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       (kp->direction == RR_BINFRAME_DIR_RX &&
+        (!kp->sdr_name[0] && kp->vfo != RR_BINFRAME_VFO_NA &&
+         kp->vfo != (uint8_t)(vfo_state_get_active() - 'A'))) ||
+       (kp->room[0] && (!kp->joined ||
+        (kp->direction == RR_BINFRAME_DIR_RX &&
+         strcasecmp(kp->room, media_room))))) {
       return;
    }
 
