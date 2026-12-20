@@ -9149,9 +9149,33 @@ static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
       g_free(id);
       return;
    } else {
+      /* Deletion is deliberate and destructive: drop both ends and every
+       * associated circuit only after the operator confirms the impact. */
+      const rr_audio_route_trunk_t *t = &audio_document->trunks[i];
+      GtkWidget *top = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
+      GtkWidget *confirm = gtk_message_dialog_new(
+         GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+         GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+         "Delete trunk pair %s?", t->id);
+      gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(confirm),
+         "Remove both trunk blocks and all %u saved circuit%s, including "
+         "connections to other pages or missing endpoints?\\n\\n"
+         "This stages a graph edit; Apply is required to change the server. "
+         "Rig configuration files will not be modified.",
+         t->circuits, t->circuits == 1 ? "" : "s");
+      gtk_dialog_add_buttons(GTK_DIALOG(confirm), "_Cancel",
+                             GTK_RESPONSE_CANCEL, "_Delete trunk pair",
+                             GTK_RESPONSE_ACCEPT, NULL);
+      const gint answer = rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm), audio_canvas);
+      gtk_widget_destroy(confirm);
+      if (answer != GTK_RESPONSE_ACCEPT) return;
+      if (!audio_editable || *audio_pending_kind ||
+          i >= audio_document->trunk_count ||
+          audio_document->trunks[i].compound_page) return;
       server_audio_view_t view;
       server_audio_view_build(&view);
-      rr_audio_route_trunk_t *t = &audio_document->trunks[i];
+      t = &audio_document->trunks[i];
       ok = TRUE;
       for (unsigned k = 0; k < t->circuits; k++) {
          if (!audio_trunk_disable_route(&view, &t->channel[k])) {
@@ -9161,16 +9185,19 @@ static void audio_trunk_menu_action(GtkMenuItem *item, gpointer unused) {
       }
       server_audio_view_clear(&view);
       if (ok) {
-         t->circuits = 0;
-         memset(t->channel, 0, sizeof(t->channel));
+         rr_audio_route_trunk_t *editable=&audio_document->trunks[i];
+         editable->circuits = 0;
+         memset(editable->channel, 0, sizeof(editable->channel));
          ok = rr_audio_route_trunk_remove(audio_document, i);
       }
    }
    if (ok) {
       audio_dirty = TRUE;
+      audio_history_capture_named("Delete trunk pair");
       audio_size_canvas();
+      audio_status_set("Trunk pair and its circuits removed from draft; Apply pending.");
    } else if (audio_status) {
-      audio_status_set( "Trunk has active wires on this page, or a live route. Disconnect first.");
+      audio_status_set("Trunk deletion rejected; review the route before applying.");
    }
 }
 static void audio_trunk_menu(GdkEventButton *event, guint node) {
@@ -9235,7 +9262,7 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(circuits),circuit_menu);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),circuits);
    }
-   GtkWidget *remove = gtk_menu_item_new_with_label("Delete trunk pair");
+   GtkWidget *remove = gtk_menu_item_new_with_label("Delete trunk pair…");
    gtk_widget_set_sensitive(remove,!compound);
    g_object_set_data(G_OBJECT(remove), "trunk-index", GUINT_TO_POINTER(i));
    g_object_set_data(G_OBJECT(remove), "trunk-side", GUINT_TO_POINTER(side));
