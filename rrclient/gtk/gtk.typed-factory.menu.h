@@ -181,4 +181,109 @@ static inline char *rr_gtk_typed_page_factory_insert(
    return result;
 }
 
+
+/* Shared presentation for native plugin nodes on either host. It derives
+ * all geometry, pins and explicit wires from the portable compound graph.
+ * The underlying editor retains ownership of its document and gestures. */
+static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
+   unsigned page,rr_audio_page_type_t type,gboolean remote) {
+   if(!cr || !saved || !*saved || !page ||
+      type==RR_AUDIO_PAGE_ROUTING) return;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   if(!catalog) return;
+   char name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(name,sizeof(name),"page.%u",page);
+   const rr_compound_graph_t *g=rr_compound_catalog_graph(catalog,name);
+   if(!g || rr_compound_graph_page_type(g)!=(rr_compound_page_type_t)type) {
+      rr_compound_catalog_free(catalog);return;
+   }
+   const guint count=(guint)MIN(rr_compound_graph_node_count(g),256u);
+   const guint wires=(guint)MIN(rr_compound_graph_wire_count(g),1024u);
+   if(!count) {rr_compound_catalog_free(catalog);return;}
+   const guint pins_per_node=32;
+   rr_gtk_graph_node_t *nodes=g_new0(rr_gtk_graph_node_t,count);
+   rr_gtk_graph_port_t *pins=g_new0(rr_gtk_graph_port_t,count*pins_per_node);
+   rr_gtk_graph_edge_t *edges=g_new0(rr_gtk_graph_edge_t,MAX(wires,1u));
+   rr_compound_node_view_t *identity=g_new0(rr_compound_node_view_t,count);
+   guint edge_count=0;
+   for(guint i=0;i<count;i++) {
+      if(!rr_compound_graph_node_at(g,i,&identity[i])) continue;
+      rr_gtk_graph_node_t *n=&nodes[i];
+      n->x=identity[i].x;
+      n->y=identity[i].y;
+      n->title=identity[i].instance_id;
+      n->subtitle=identity[i].plugin_id;
+      n->shape=RR_GTK_GRAPH_SHAPE_RECT;
+      n->ports=&pins[i*pins_per_node];
+   }
+   const guint ports=(guint)rr_compound_graph_port_count(g);
+   for(guint i=0;i<ports;i++) {
+      rr_compound_port_view_t p={0};
+      if(!rr_compound_graph_port_at(g,i,&p)) continue;
+      for(guint n=0;n<count;n++) {
+         if(strcmp(identity[n].instance_id,p.node_id) ||
+            nodes[n].port_count>=pins_per_node) continue;
+         const guint index=nodes[n].port_count++;
+         rr_gtk_graph_port_t *socket=&pins[n*pins_per_node+index];
+         *socket=(rr_gtk_graph_port_t){
+            .name=p.port_id,
+            .signal=rr_gtk_compound_signal(p.signal_type),
+            .output=p.output,
+            .x=p.output?RR_GTK_GRAPH_NODE_W:0.,
+            .y=64.+23.*index
+         };
+         break;
+      }
+   }
+   for(guint i=0;i<wires;i++) {
+      rr_compound_wire_view_t w={0};
+      if(!rr_compound_graph_wire_at(g,i,&w)) continue;
+      gint src=-1,dst=-1,from=-1,to=-1;
+      for(guint n=0;n<count;n++) {
+         if(!strcmp(identity[n].instance_id,w.source)) src=(gint)n;
+         if(!strcmp(identity[n].instance_id,w.target)) dst=(gint)n;
+      }
+      if(src<0 || dst<0) continue;
+      for(guint p=0;p<nodes[src].port_count;p++) {
+         const rr_gtk_graph_port_t *pin=&nodes[src].ports[p];
+         if(pin->output && pin->name && !strcmp(pin->name,w.output)) from=(gint)p;
+      }
+      for(guint p=0;p<nodes[dst].port_count;p++) {
+         const rr_gtk_graph_port_t *pin=&nodes[dst].ports[p];
+         if(!pin->output && pin->name && !strcmp(pin->name,w.input)) to=(gint)p;
+      }
+      if(from>=0 && to>=0)
+         edges[edge_count++]=(rr_gtk_graph_edge_t){
+            .from=(guint)src,.to=(guint)dst,
+            .kind=RR_GTK_GRAPH_NORMAL,.exact_ports=TRUE,
+            .from_port=(guint16)from,.to_port=(guint16)to};
+   }
+   GdkRGBA tint={.red=.36,.green=.7,.blue=.9,.alpha=1.};
+   rr_gtk_page_color_read(rr_gtk_page_color_index(type,remote),&tint);
+   cairo_save(cr);
+   for(guint i=0;i<count;i++) {
+      const rr_gtk_graph_node_t *n=&nodes[i];
+      const double height=rr_gtk_graph_node_height(n);
+      /* Colored shadow follows the page's configured tint, not a hardcoded
+       * provider palette. The faceplate itself stays in the shared style. */
+      cairo_set_source_rgba(cr,tint.red,tint.green,tint.blue,.27);
+      cairo_set_line_width(cr,9.);
+      cairo_rectangle(cr,n->x-2.,n->y-2.,
+         RR_GTK_GRAPH_NODE_W+4.,height+4.);
+      cairo_stroke(cr);
+   }
+   rr_gtk_graph_draw_foreground(cr,nodes,count,edges,edge_count);
+   for(guint i=0;i<count;i++) {
+      const rr_gtk_graph_node_t *n=&nodes[i];
+      cairo_set_source_rgba(cr,tint.red,tint.green,tint.blue,.95);
+      cairo_set_line_width(cr,2.);
+      cairo_rectangle(cr,n->x-1.,n->y-1.,
+         RR_GTK_GRAPH_NODE_W+2.,rr_gtk_graph_node_height(n)+2.);
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+   g_free(identity);g_free(edges);g_free(pins);g_free(nodes);
+   rr_compound_catalog_free(catalog);
+}
+
 #endif
