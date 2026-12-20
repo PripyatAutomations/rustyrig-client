@@ -6584,10 +6584,8 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gtk_widget_set_visible(f->flrig_ptt_max, flrig);
    GtkWidget *watchdog_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_ptt_max)), 0, 19);
    if (GTK_IS_LABEL(watchdog_label)) gtk_widget_set_visible(watchdog_label, flrig);
-   const char *previous = g_object_get_data(G_OBJECT(combo), "rr-previous-backend");
-   if (flrig && (!previous || strcmp(previous, "flrig")))
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(f->tx), TRUE);
-   g_object_set_data_full(G_OBJECT(combo), "rr-previous-backend", g_strdup(type ? type : ""), g_free);
+   /* Switching CAT providers must never silently opt into TX.
+    * The operator may enable it explicitly after validating the rig. */
    gtk_entry_set_placeholder_text(GTK_ENTRY(f->device), flrig ? "127.0.0.1 (flrig host)" : "/dev/ttyUSB0");
    gtk_entry_set_placeholder_text(GTK_ENTRY(f->model), hamlib                           ? "Hamlib model number (FT-891: 1036)"
                                                        : type && !strcmp(type, "yaesu") ? "FT-891 or FT-991A"
@@ -6652,7 +6650,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    GtkWidget *notice = gtk_label_new(existing ? "This server reloads only the selected rig's backend worker, type, and VFOs. "
                                           "Existing audio connections and other rigs keep running; TX stays disabled until the replacement is ready."
                                         : "A new rig is created on the selected server immediately, including its backend, VFOs, "
-                                          "room, and an editable RX/TX/PTT chain on the existing routing page. Optionally add and wire a physical sound device next. Existing rigs keep running.");
+                                          "room, and an editable RX/TX/PTT chain on the existing routing page. Select existing DSP input/output endpoints below or leave them disconnected. Existing rigs keep running.");
    gtk_label_set_line_wrap(GTK_LABEL(notice), TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(notice), 56);
    rr_gtk_status_watch(notice,"gtk.srvrouting.backend",LOG_INFO);
@@ -6789,7 +6787,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    form.vfos = backend_form_row(grid, 5, "VFOs", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.vfos), existing ? existing->backend_vfos : "A B");
    form.tx = backend_form_row(grid, 6, "Enable CAT TX (opt-in)", gtk_check_button_new());
-   gtk_widget_set_tooltip_text(form.tx, "New flrig blocks start with CAT TX enabled for testing. Existing rig choices are retained. Every TX still requires authorization and verified PTT OFF.");
+   gtk_widget_set_tooltip_text(form.tx, "TX remains OFF for new rigs until explicitly enabled. Every transmission still requires authorization and verified PTT OFF before operation.");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tx), existing && existing->backend_tx_enabled);
    /* Use the exact [rig] keys on the server, not a separate SrvRouting
     * configuration vocabulary. Settings not shown here remain untouched. */
@@ -6825,9 +6823,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_widget_set_tooltip_text(form.room_key, "Configured on the owning rig backend. Never sent in room or client catalog snapshots.");
    gtk_widget_set_tooltip_text(form.room_key_clear, "Clearing this setting disables +k for the rig and its VFO rooms.");
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
-   /* Preserve an existing flrig rig's explicit TX-off setting on opening.
-    * Newly switching to flrig still enables the testing path by default. */
-   g_object_set_data_full(G_OBJECT(form.type), "rr-previous-backend", g_strdup(current), g_free);
+   /* Preserve the explicit TX checkbox state when changing providers. */
    gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    backend_form_type_changed(GTK_COMBO_BOX(form.type), &form);
    for (;;) {
