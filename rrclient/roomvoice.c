@@ -147,9 +147,7 @@ static void roomvoice_speaker_clear(rr_client_roomvoice *voice, unsigned speaker
    }
    rx->decoder = NULL;
    if (rx->started) {
-      char name[48];
-      g_snprintf(name, sizeof(name), "roomvoice.%08x.%u", g_str_hash(voice->room), speaker);
-      audio_local_rx_stop(name);
+      audio_roomvoice_speaker_stop(voice->room, speaker);
       rx->started = false;
    }
 }
@@ -351,6 +349,8 @@ static void roomvoice_status(const char *event, const char *payload,
    status.speakers = voice->speakers;
    status.sample_rate = voice->sample_rate;
    g_mutex_unlock(&voice->mutex);
+   if (!strcmp(cmd, "joined")) audio_roomvoice_room_open(room);
+   if (!strcmp(cmd, "left")) audio_roomvoice_room_close(room);
    if (was_keyed != now_keyed && g_atomic_pointer_get(&active_voice) == voice) {
       roomvoice_microphone(now_keyed);
    }
@@ -386,7 +386,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
    int frames = -1;
    bool started = false;
    unsigned decoded_rate = 16000;
-   char source[48] = "";
+   /* Decoded tracks belong exclusively to their room mixer. */
    g_mutex_lock(&voice->mutex);
    if (voice->joined && voice->server == sender && voice->stream == frame.hdr.stream &&
        !strcmp(voice->codec, "opus") && !memcmp(frame.hdr.codec, "opus", 4) &&
@@ -405,17 +405,13 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
          decoded_rate = voice->sample_rate ? voice->sample_rate : 16000;
          frames = opus.decode(rx->decoder, opus_packet,
                               (int)opus_length, decoded, 960, 0);
-         g_snprintf(source, sizeof(source), "roomvoice.%08x.%u", g_str_hash(voice->room), speaker);
          started = rx->started;
       }
    }
    g_mutex_unlock(&voice->mutex);
-   if (frames > 0 && source[0]) {
+   if (frames > 0) {
       if (!started) {
-         const rr_pcm_stream_format_t format = {
-            decoded_rate, 1, RR_PCM_S16LE
-         };
-         started = audio_local_rx_start_format(source, &format);
+         started = audio_roomvoice_speaker_start(voice->room, speaker, decoded_rate);
          if (started) {
             g_mutex_lock(&voice->mutex);
             if (voice->joined && voice->server == sender &&
@@ -426,7 +422,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
          }
       }
       if (started) {
-         audio_local_rx_push(source, decoded, (size_t)frames);
+         audio_roomvoice_speaker_push(voice->room, speaker, decoded, (size_t)frames);
       }
    }
 }
@@ -448,7 +444,9 @@ static void roomvoice_closed_one(rr_client_roomvoice *voice, rrconn_t *sender) {
    voice->speakers = 0;
    voice->server = NULL;
    g_mutex_unlock(&voice->mutex);
-   g_atomic_int_set(&roomvoice_ptt_requested, 0);
+   audio_roomvoice_room_close(status.room);
+   if (g_atomic_pointer_get(&active_voice) == voice)
+      g_atomic_int_set(&roomvoice_ptt_requested, 0);
    if (was_keyed && g_atomic_pointer_get(&active_voice) == voice)
       roomvoice_microphone(false);
    event_emit_message(&(rr_event_message_t){
