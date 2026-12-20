@@ -866,6 +866,56 @@ static void rr_gtk_compound_back(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_command(RRUI_GTK_PATCH_COMPOUND_EXIT,NULL,0.,0.,user);
 }
+/* Pure compile of the saved page's native blocks and explicit pin wires.
+ * No DSP worker is launched and the config pipeline interface stays valid. */
+static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
+   (void)button;
+   rr_gtk_compound_workbench_t *w=user;
+   if(!w || !w->draft) return;
+   if(rr_compound_graph_page_type(w->draft)!=RR_COMPOUND_PAGE_GSTREAMER) {
+      rr_gtk_compound_alert(w,"Open a GStreamer definition to generate a pipeline.");
+      return;
+   }
+   char error[256]={0};
+   rr_compound_plan_t *plan=rr_compound_plan_build(w->catalog,w->draft,
+      error,sizeof(error));
+   if(!plan) {
+      rr_gtk_compound_alert(w,*error?error:"Graph compilation failed.");
+      return;
+   }
+   char *pipeline=rr_gst_pipeline_generate(plan,error,sizeof(error));
+   rr_compound_plan_free(plan);
+   if(!pipeline) {
+      rr_gtk_compound_alert(w,*error?error:"Cannot generate a GStreamer pipeline.");
+      return;
+   }
+   GtkWidget *dlg=gtk_dialog_new_with_buttons(
+      "Generated GStreamer Pipeline",GTK_WINDOW(w->window),
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close",GTK_RESPONSE_CLOSE,"_Copy",GTK_RESPONSE_APPLY,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dlg),740,240);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+   GtkWidget *label=gtk_label_new(
+      "From explicit graph wires. Preview only; no DSP worker is started.");
+   gtk_label_set_xalign(GTK_LABEL(label),0.);
+   gtk_box_pack_start(GTK_BOX(area),label,FALSE,FALSE,8);
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_widget_set_vexpand(scroll,TRUE);
+   GtkWidget *view=gtk_text_view_new();
+   gtk_text_view_set_editable(GTK_TEXT_VIEW(view),FALSE);
+   gtk_text_view_set_monospace(GTK_TEXT_VIEW(view),TRUE);
+   gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view),GTK_WRAP_WORD_CHAR);
+   gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
+      pipeline,-1);
+   gtk_container_add(GTK_CONTAINER(scroll),view);
+   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,5);
+   gtk_widget_show_all(area);
+   if(gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_APPLY)
+      gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+         pipeline,-1);
+   gtk_widget_destroy(dlg);
+   g_free(pipeline);
+}
 static void rr_gtk_compound_save(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -932,6 +982,7 @@ static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialize
       {"Connect",G_CALLBACK(rr_gtk_compound_add_wire),TRUE},
       {"Expose Pin",G_CALLBACK(rr_gtk_compound_expose),TRUE},
       {"Expose Property",G_CALLBACK(rr_gtk_compound_expose_property),TRUE},
+      {"Preview Pipeline",G_CALLBACK(rr_gtk_compound_preview_pipeline),FALSE},
       {"Save",G_CALLBACK(rr_gtk_compound_save),TRUE}
    };
    for(guint i=0;i<G_N_ELEMENTS(controls);i++) {
