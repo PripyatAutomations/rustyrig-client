@@ -1,5 +1,35 @@
 # Ordinary-room voice transport
 
+## Room-owned graph endpoints (December 2026)
+
+Each joined ordinary voice room creates one stable pair in Local Routing:
+`room.audio.v<32-hex-room-hash>.rx` and
+`room.audio.v<32-hex-room-hash>.tx`. The hash is derived from the
+case-insensitive room name and **not** a server-advertised catalog UUID.
+It deliberately excludes the connection profile, relay and ephemeral stream
+number. Radio/SDR rooms retain their owner-issued media UUID identities.
+
+The RX endpoint is an actual 48-kHz stereo PCM producer. Individual 16/48-kHz
+Opus speaker tracks are decoded and mixed in an isolated per-room engine,
+then published only through that room's one saved RX graph route. A second
+direct/relay subscription to the same room remains standby and does not
+double the audio. Disconnect leaves a stopped block and its saved cables.
+
+The TX endpoint is an independent, mono PCM sink. Its saved producer cable is
+the only source of encoder samples, subject also to the selected room's
+local mute, requested PTT, Boolean PTT wire and authoritative voice grant.
+Changing or removing TX wiring cannot assert radio PTT. On first discovery
+with patchbay Auto-plumb enabled, RX is wired to the selected playback
+device's mixer and TX to the primary mono microphone when compatible.
+Those are visible, persisted cables: disconnecting one saves an explicit
+empty route and automatic discovery will not restore it.
+
+Multiple rooms may receive simultaneously. The current GTK microphone/PTT
+controls still select **one active room for transmission**; simultaneous
+multi-room TX and a per-room Boolean PTT pin are not yet implemented.
+The former shared chat.capture PCM selector no longer feeds the voice
+encoder. PTT/TALKING controls remain separate from the PCM transport.
+
 ## Runtime state
 
 The voice path is separate from rig CAT/PTT, private calls and SDR receivers.
