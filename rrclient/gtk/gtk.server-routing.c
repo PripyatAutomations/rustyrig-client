@@ -7324,43 +7324,33 @@ static void audio_add_typed_factory(GtkMenuItem *item,gpointer unused) {
    (void)unused;
    const char *factory=g_object_get_data(G_OBJECT(item),"rr-typed-factory");
    const char *provider=g_object_get_data(G_OBJECT(item),"rr-typed-provider");
-   const char *klass=g_object_get_data(G_OBJECT(item),"rr-typed-class");
-   rr_audio_page_type_t domain=audio_typed_domain();
-   if(!factory || !*factory || !provider || !audio_document ||
-      !audio_loaded || !audio_editable || *audio_pending_kind ||
-      audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS ||
-      (domain==RR_AUDIO_PAGE_GSTREAMER && strcmp(provider,"gst")) ||
-      (domain==RR_AUDIO_PAGE_LV2 && strcmp(provider,"lv2")) ||
-      (domain!=RR_AUDIO_PAGE_GSTREAMER && domain!=RR_AUDIO_PAGE_LV2)) return;
-   rr_audio_route_addon_t node={0};
-   if(strlen(factory)+strlen(provider)+2>sizeof(node.plugin_id)) return;
-   g_snprintf(node.plugin_id,sizeof(node.plugin_id),"%s:%s",provider,factory);
-   unsigned slot=1;
-   for(;slot<100000;slot++) {
-      g_snprintf(node.id,sizeof(node.id),"typed.%s.%u",provider,slot);
-      bool used=FALSE;
-      for(unsigned i=0;i<audio_document->addon_count;i++)
-         if(!strcmp(audio_document->addons[i].id,node.id)) used=TRUE;
-      if(!used) break;
-   }
-   if(slot==100000) return;
-   g_snprintf(node.state,sizeof(node.state),"klass=%s",klass?klass:"");
-   node.x=audio_add_at_cursor?MAX(0.,audio_add_x):120.+(slot%4u)*280.;
-   node.y=audio_add_at_cursor?MAX(0.,audio_add_y):100.+(slot/4u)*205.;
-   rr_audio_route_document_t *before=g_memdup2(audio_document,sizeof(*audio_document));
-   if(!before) return;
-   if(!rr_audio_route_document_addon_put(audio_document,&node) ||
-      !rr_audio_route_page_move(audio_document,node.id,audio_active_page)) {
-      *audio_document=*before;
-      g_free(before);
-      audio_status_set("Cannot place this factory on the selected page.");
+   rr_audio_page_type_t type=audio_typed_domain();
+   if(!factory || !provider || !audio_document || !audio_loaded ||
+      !audio_editable || *audio_pending_kind || type==RR_AUDIO_PAGE_ROUTING)
+      return;
+   const double x=audio_add_at_cursor?MAX(0.,audio_add_x):120.;
+   const double y=audio_add_at_cursor?MAX(0.,audio_add_y):100.;
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_factory_insert(
+      audio_document->compound_catalog,audio_active_page,type,
+      factory,provider,x,y,reason,sizeof(reason));
+   if(!updated) {
+      audio_status_set(*reason?reason:"Unable to add factory to this typed page.");
       return;
    }
-   g_free(before);
+   gboolean ok=rr_audio_route_document_compounds_put(
+      audio_document,updated,reason,sizeof(reason));
+   rr_compound_catalog_text_free(updated);
+   if(!ok) {
+      audio_status_set(*reason?reason:"Cannot save typed graph definition.");
+      return;
+   }
    audio_dirty=TRUE;
    audio_history_capture();
    audio_size_canvas();
-   gchar *message=g_strdup_printf("%s: %s staged (pipeline generator not yet active).",provider,factory);
+   gchar *message=g_strdup_printf(
+      "%s: %s saved as typed graph element; no DSP worker started.",
+      provider,factory);
    audio_status_set(message);
    g_free(message);
 }
