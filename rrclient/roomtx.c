@@ -484,7 +484,7 @@ static gboolean roomtx_poll(gpointer unused) {
       for (roomtx_t *r=roomtx_rooms; r; r=r->next) {
          if (g_atomic_int_get(&r->granted) ||
              (r->last_failure_log && at >= r->last_failure_log &&
-              at-r->last_failure_log < 5*G_USEC_PER_SEC)) continue;
+              at-r->last_failure_log < 2*G_USEC_PER_SEC)) continue;
          rrconn_t *conn=NULL;
          const gboolean connected=roomtx_profile_connected(r->profile,&conn);
          roomtx_grant_probe_t probe={.room=r};
@@ -502,7 +502,10 @@ static gboolean roomtx_poll(gpointer unused) {
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       if (!g_atomic_int_get(&r->granted) || !r->grant_since_us) continue;
       const gint64 at = g_get_monotonic_time();
-      if (at - r->grant_since_us < 3 * G_USEC_PER_SEC ||
+      /* Relay PTT audio-liveness expires after 3 seconds. Waiting three
+       * seconds to log the missing TX stage produces diagnostics only after
+       * the server has already released the user's PTT. */
+      if (at - r->grant_since_us < 500 * 1000 ||
           (r->last_diag_us && at - r->last_diag_us < 5 * G_USEC_PER_SEC))
          continue;
       const gint seen = g_atomic_int_get(&r->pcm_seen);
