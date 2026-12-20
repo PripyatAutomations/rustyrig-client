@@ -6642,7 +6642,9 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       return;
    }
    GtkWidget *dialog = gtk_dialog_new_with_buttons(existing ? "Rig Backend Properties" : "Add server rig backend", NULL, GTK_DIALOG_MODAL, "_Cancel",
-                                                   GTK_RESPONSE_CANCEL, "_Test Connection", GTK_RESPONSE_APPLY, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+                                                   GTK_RESPONSE_CANCEL, "_Configure Audio Devices…", GTK_RESPONSE_HELP, "_Test Connection", GTK_RESPONSE_APPLY, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+   if (existing)
+      gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_HELP, FALSE);
    gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY, existing != NULL);
    gtk_widget_set_tooltip_text(gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_APPLY),
       "Probe the currently saved backend endpoint without changing PTT or unsaved properties.");
@@ -6826,8 +6828,15 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    /* Preserve the explicit TX checkbox state when changing providers. */
    gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    backend_form_type_changed(GTK_COMBO_BOX(form.type), &form);
+   gboolean configure_devices = FALSE;
    for (;;) {
       gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas);
+      if (response == GTK_RESPONSE_HELP && !existing) {
+         /* Return to the existing server hardware/profile picker, not an
+          * Add Sound Device flow that would duplicate a graph endpoint. */
+         configure_devices = TRUE;
+         break;
+      }
       if (response == GTK_RESPONSE_APPLY) {
          if (existing && routing_admin_command_event(audio_status, audio_profile,
                        "rig-backend-probe", existing->alias, NULL, NULL))
@@ -6915,6 +6924,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       break;
    }
    gtk_widget_destroy(dialog);
+   if (configure_devices)
+      audio_devices_dialog_open(NULL, NULL);
 }
 static void audio_menu_rig_enabled(GtkMenuItem *item, gpointer unused) {
    (void)unused;
