@@ -7186,16 +7186,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          for (const char *p = numbered_rig ? rig + 4 : NULL; p && *p; p++)
             if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
          const char *role =
-            g_str_has_suffix(n->id, ".transport.lq") ? "TX encoder · 16 kHz PCM" :
-            g_str_has_suffix(n->id, ".transport.hq") ? "TX encoder · 48 kHz PCM" :
-            g_str_has_suffix(n->id, ".tx") ? "TX → network" :
-            "RX ← network";
+            g_str_has_suffix(n->id, ".transport.lq") ? "tx.16k" :
+            g_str_has_suffix(n->id, ".transport.hq") ? "tx.48k" :
+            g_str_has_suffix(n->id, ".tx") ? "tx" : "rx";
          if (numbered_rig) {
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
-                       "%.*s.rig%s · %s", (int)(rig - base), base, rig + 4, role);
+                       "%.*s.rig%s.%s", (int)(rig - base), base, rig + 4, role);
          } else {
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
-                       "%s · %s", n->stream_room, role);
+                       "%s.%s", n->stream_room, role);
          }
       } else if (g_str_has_prefix(n->id, "client-rx-") &&
                  n->stream_room[0] == '#' && n->rig[0]) {
@@ -7232,7 +7231,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                /* Stream origin is a cluster transport even when
                                 * the actual decoder has a local client-rx ID. */
                                .network_transport = g_str_has_prefix(n->id, "client-rx-") ||
-                                                    g_str_has_prefix(n->id, "room.audio.") ||
+                                                    (g_str_has_prefix(n->id, "room.audio.") &&
+                                                     !g_str_has_suffix(n->id, ".transport.lq") &&
+                                                     !g_str_has_suffix(n->id, ".transport.hq")) ||
                                                     g_str_has_prefix(n->id, "saved.rx.") ||
                                                     !strcmp(n->id, "local.transport.tx.lq") ||
                                                     !strcmp(n->id, "local.transport.tx.hq"),
