@@ -1439,6 +1439,17 @@ static void routing_saved_utility_set(const char *id, char kind) {
 }
 /* client-rx-N is process-local. The saved presentation identity instead
  * follows its server profile and room, independent of connect order. */
+/* Server rig0/rig1 are physical backends. Client TX is instead the
+ * media channel's stable room UUID; never derive its identity from the
+ * ephemeral client-rx-N decoder or assume the rig ordinals agree. */
+static void routing_receiver_tx_id(const struct rrclient_rx_stream *rx,
+                                   char out[64]) {
+   if (rx && g_str_has_prefix(rx->id, "client-rx-") &&
+       rx->uuid[0] && strlen(rx->uuid) <= 36)
+      g_snprintf(out, 64, "room.audio.%s.tx", rx->uuid);
+   else
+      g_snprintf(out, 64, "rig.%08x.tx", g_str_hash(rx ? rx->id : ""));
+}
 static gboolean routing_saved_room_identity(const char *profile, const char *room, char out[64]) {
    if (!profile || !*profile || !room || !*room)
       return FALSE;
@@ -4395,7 +4406,7 @@ static void routing_serial_draw(cairo_t *cr) {
                   continue;
                }
                char id[64];
-               g_snprintf(id, sizeof(id), "rig.%08x.tx", g_str_hash(rx->id));
+               routing_receiver_tx_id(rx, id);
                for (guint k = 0; k < graph_snapshot->node_count; k++) {
                   const rr_ag_view_node_t *node = &graph_snapshot->nodes[k];
                   if (strcmp(node->id, id)) {
@@ -19294,7 +19305,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
          for (guint j = 0; j < routing_rx_snapshot->count; j++) {
             const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[j];
             char sink_id[64];
-            g_snprintf(sink_id, sizeof(sink_id), "rig.%08x.tx", g_str_hash(rx->id));
+            routing_receiver_tx_id(rx, sink_id);
 
             if (strcmp(dst->id, sink_id)) continue;
             audio_request_mic_tx_route(rx->uuid);
@@ -19312,7 +19323,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
             for (guint k = 0; k < routing_rx_snapshot->count; k++) {
                const struct rrclient_rx_stream *rx=&routing_rx_snapshot->streams[k];
                char sink_id[64];
-               g_snprintf(sink_id,sizeof(sink_id),"rig.%08x.tx",g_str_hash(rx->id));
+               routing_receiver_tx_id(rx, sink_id);
                if (strcmp(dst->id,sink_id)) continue;
                rr_local_modem_request_t req={
                   .action=graph_drag_channel ? RR_LOCAL_MODEM_PTT_ROUTE : RR_LOCAL_MODEM_TX_ROUTE,
@@ -19842,7 +19853,7 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
                for (guint k = 0; k < routing_rx_snapshot->count; k++) {
                   const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[k];
                   char id[64];
-                  g_snprintf(id, sizeof(id), "rig.%08x.tx", g_str_hash(rx->id));
+                  routing_receiver_tx_id(rx, id);
                   if (!rx->active_tx || strcmp(node->id, id)) {
                      continue;
                   }
