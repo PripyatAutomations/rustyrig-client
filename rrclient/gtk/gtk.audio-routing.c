@@ -7275,7 +7275,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          for (const char *p = numbered_rig ? rig + 4 : NULL; p && *p; p++)
             if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
          const char *role =
-            g_str_has_suffix(n->id, ".transport.lq") ? "tx.16k" :
+            g_str_has_suffix(n->id, ".transport.lq") ? "tx.lq" :
             g_str_has_suffix(n->id, ".transport.hq") ? "tx.hq" :
             g_str_has_suffix(n->id, ".tx") ? "tx" : "rx";
          if (numbered_rig) {
