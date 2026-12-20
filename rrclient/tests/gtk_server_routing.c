@@ -739,6 +739,9 @@ int main(void) {
    audio_applied_devices = g_new0(rr_audio_route_document_t, 1);
    rr_audio_route_document_init(audio_applied_devices);
    audio_applied_devices->sink_count = 1;
+   /* A v7 playback endpoint must belong to a real sound-card block. */
+   audio_applied_devices->capture_count = 1;
+   audio_applied_devices->captures[0].sink_ref = 1;
    g_strlcpy(audio_applied_devices->sinks[0].name, "pulse:confirmed",
              sizeof(audio_applied_devices->sinks[0].name));
    audio_applied_devices->sinks[0].channels = 2;
