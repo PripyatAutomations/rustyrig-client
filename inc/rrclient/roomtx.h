@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef RRCLIENT_ROOMTX_H
+#define RRCLIENT_ROOMTX_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <rrclient/audio.graph.h>
+#include <rrclient/audio.engine.h>
+
+/* Per-media-room TX executor, independent from UI focus and from rigN. */
+void rr_roomtx_init(void);
+void rr_roomtx_shutdown(void);
+void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room);
+void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid);
+void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
+                    const rr_pcm_stream_format_t *format);
+void rr_roomtx_encoded(const char *identity, const char codec[5],
+                       const void *data, size_t bytes, bool setup, bool *handled);
+void rr_roomtx_request_bind(const char *transport_id, const char *source);
+#endif
