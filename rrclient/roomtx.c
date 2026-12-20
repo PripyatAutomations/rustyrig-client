@@ -49,7 +49,7 @@ typedef struct roomtx {
    uint32_t sequence;
    gint64 last_failure_log;
    uint64_t sent_frames;
-   volatile gint granted, ptt_asserted;
+   volatile gint granted, ptt_asserted, codec_pcm_rate;
    volatile gint pcm_seen, pcm_enqueued, pcm_encoded, frames_sent;
    volatile gint queue_dropped, encode_failed, send_failed;
    gint64 grant_since_us, last_diag_us;
@@ -198,6 +198,10 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
    }
+}
+unsigned rr_roomtx_codec_pcm_rate(const char *rx_uuid) {
+   roomtx_t *r = roomtx_find(rx_uuid);
+   return r ? (unsigned)g_atomic_int_get(&r->codec_pcm_rate) : 0;
 }
 bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity) {
    if (!transport_id || !out || !capacity) return false;
@@ -577,6 +581,10 @@ static void roomtx_refresh_grant(void *data) {
    const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
    const gboolean granted = tx && tx->subscribed && tx->stream_valid &&
       !tx->disabled && tx->codec[0] && rrclient_media_local_tx(tx->uuid);
+   rr_audio_codec_format_t pcm = {0};
+   const unsigned codec_rate = tx && tx->codec[0] &&
+      rr_audio_codec_format(tx->codec, &pcm) ? pcm.pcm_rate_hz : 0;
+   g_atomic_int_set(&r->codec_pcm_rate, codec_rate);
    const gboolean was_granted = g_atomic_int_get(&r->granted);
    if (was_granted != granted) {
       if (granted) {
