@@ -1,0 +1,157 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Run ordinary GtkDialog content in the patchbay's GtkOverlay, without
+ * creating another desktop top-level. Native file chooser dialogs remain
+ * separate because they are supplied by the OS/portal.
+ */
+#ifndef RRCLIENT_GTK_MDI_DIALOG_H
+#define RRCLIENT_GTK_MDI_DIALOG_H
+
+#include <gtk/gtk.h>
+#include <gdk/gdkkeysyms.h>
+
+typedef struct {
+   GMainLoop *loop;
+   gint response;
+} rr_gtk_mdi_response_t;
+
+static void rr_gtk_mdi_dialog_respond(GtkDialog *dialog, gint response, gpointer user) {
+   (void)dialog;
+   rr_gtk_mdi_response_t *state = user;
+   state->response = response;
+   if (g_main_loop_is_running(state->loop))
+      g_main_loop_quit(state->loop);
+}
+static void rr_gtk_mdi_dialog_destroyed(GtkWidget *dialog, gpointer user) {
+   (void)dialog;
+   rr_gtk_mdi_response_t *state = user;
+   state->response = GTK_RESPONSE_DELETE_EVENT;
+   if (g_main_loop_is_running(state->loop))
+      g_main_loop_quit(state->loop);
+}
+static void rr_gtk_mdi_close_clicked(GtkButton *button, gpointer user) {
+   (void)button;
+   gtk_dialog_response(GTK_DIALOG(user), GTK_RESPONSE_DELETE_EVENT);
+}
+static gboolean rr_gtk_mdi_key_pressed(GtkWidget *widget, GdkEventKey *event,
+                                        gpointer user) {
+   (void)widget;
+   if (event->keyval == GDK_KEY_Escape) {
+      gtk_dialog_response(GTK_DIALOG(user), GTK_RESPONSE_DELETE_EVENT);
+      return TRUE;
+   }
+   return FALSE;
+}
+static GtkWidget *rr_gtk_mdi_find_overlay(GtkWidget *anchor) {
+   for (GtkWidget *w = anchor; w; w = gtk_widget_get_parent(w))
+      if (GTK_IS_OVERLAY(w) && g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay"))
+         return w;
+   return NULL;
+}
+/* A synchronous response contract like gtk_dialog_run, but the content is
+ * reparented into a centered card in the editor's own graph viewport.
+ * Restore the content afterwards: Copy/Apply loops reuse a GtkDialog. */
+static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
+   GtkWidget *overlay = rr_gtk_mdi_find_overlay(anchor);
+   if (!overlay || !GTK_IS_DIALOG(dialog))
+      return gtk_dialog_run(dialog);
+   GtkWidget *content = gtk_dialog_get_content_area(dialog);
+   GtkWidget *original = gtk_widget_get_parent(content);
+   if (!original || !GTK_IS_CONTAINER(original))
+      return gtk_dialog_run(dialog);
+
+   /* Some legacy call sites show_all(dialog) before run. Hide the actual
+    * GtkWindow before putting its content into the MDI overlay. */
+   gtk_widget_hide(GTK_WIDGET(dialog));
+   g_object_ref(content);
+   gtk_container_remove(GTK_CONTAINER(original), content);
+
+   GtkWidget *shade = gtk_event_box_new();
+   gtk_event_box_set_visible_window(GTK_EVENT_BOX(shade), TRUE);
+   gtk_widget_set_halign(shade, GTK_ALIGN_FILL);
+   gtk_widget_set_valign(shade, GTK_ALIGN_FILL);
+   gtk_widget_set_hexpand(shade, TRUE);
+   gtk_widget_set_vexpand(shade, TRUE);
+   GtkCssProvider *css = gtk_css_provider_new();
+   gtk_css_provider_load_from_data(css,
+      ".rr-mdi-shade { background-color: rgba(0,0,0,0.52); }"
+      ".rr-mdi-card { background-color: @theme_bg_color; border-radius: 7px;"
+      " border: 1px solid @borders; padding: 8px; }", -1, NULL);
+   GtkStyleContext *style = gtk_widget_get_style_context(shade);
+   gtk_style_context_add_class(style, "rr-mdi-shade");
+   gtk_style_context_add_provider(style, GTK_STYLE_PROVIDER(css),
+                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+   g_object_unref(css);
+
+   GtkWidget *center = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   gtk_widget_set_halign(center, GTK_ALIGN_CENTER);
+   gtk_widget_set_valign(center, GTK_ALIGN_CENTER);
+   gtk_widget_set_hexpand(center, TRUE);
+   gtk_widget_set_vexpand(center, TRUE);
+   gtk_container_add(GTK_CONTAINER(shade), center);
+
+   GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+   gtk_style_context_add_class(gtk_widget_get_style_context(card), "rr-mdi-card");
+   GtkWidget *titlebar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+   GtkWidget *title = gtk_label_new(gtk_window_get_title(GTK_WINDOW(dialog)));
+   gtk_widget_set_halign(title, GTK_ALIGN_START);
+   gtk_widget_set_hexpand(title, TRUE);
+   gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+   GtkWidget *close = gtk_button_new_from_icon_name("window-close-symbolic",
+                                                     GTK_ICON_SIZE_MENU);
+   gtk_button_set_relief(GTK_BUTTON(close), GTK_RELIEF_NONE);
+   gtk_widget_set_tooltip_text(close, "Close this panel");
+   g_signal_connect(close, "clicked", G_CALLBACK(rr_gtk_mdi_close_clicked), dialog);
+   gtk_box_pack_start(GTK_BOX(titlebar), title, TRUE, TRUE, 3);
+   gtk_box_pack_end(GTK_BOX(titlebar), close, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(card), titlebar, FALSE, FALSE, 0);
+
+   gint width = -1, height = -1;
+   gtk_window_get_default_size(GTK_WINDOW(dialog), &width, &height);
+   gint available_width = gtk_widget_get_allocated_width(overlay);
+   gint available_height = gtk_widget_get_allocated_height(overlay);
+   if (available_width < 300 || available_height < 220) {
+      /* Unallocated/hidden overlay: preserve the existing dialog behavior. */
+      gtk_container_add(GTK_CONTAINER(original), content);
+      g_object_unref(content);
+      gtk_widget_destroy(shade);
+      return gtk_dialog_run(dialog);
+   }
+   gtk_widget_set_size_request(card, MIN(width > 0 ? width : 440,
+                                    MAX(220, available_width - 28)), -1);
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+      GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   gtk_widget_set_size_request(scroll, -1,
+      MIN(height > 0 ? height : 360, MAX(140, available_height - 100)));
+   gtk_box_pack_start(GTK_BOX(scroll), content, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(card), scroll, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(center), card, FALSE, FALSE, 0);
+   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), shade);
+
+   rr_gtk_mdi_response_t state = {
+      .loop = g_main_loop_new(NULL, FALSE),
+      .response = GTK_RESPONSE_DELETE_EVENT
+   };
+   gulong response_id = g_signal_connect(dialog, "response",
+      G_CALLBACK(rr_gtk_mdi_dialog_respond), &state);
+   gulong destroy_id = g_signal_connect(dialog, "destroy",
+      G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
+   g_signal_connect(shade, "key-press-event",
+      G_CALLBACK(rr_gtk_mdi_key_pressed), dialog);
+   gtk_widget_show_all(shade);
+   gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD);
+   gtk_grab_add(shade);
+   g_main_loop_run(state.loop);
+   gtk_grab_remove(shade);
+   g_signal_handler_disconnect(dialog, response_id);
+   g_signal_handler_disconnect(dialog, destroy_id);
+   g_main_loop_unref(state.loop);
+
+   /* Keep reusable GtkDialog widgets alive for repeated response loops. */
+   gtk_container_remove(GTK_CONTAINER(scroll), content);
+   gtk_container_add(GTK_CONTAINER(original), content);
+   g_object_unref(content);
+   gtk_widget_destroy(shade);
+   return state.response;
+}
+#endif
