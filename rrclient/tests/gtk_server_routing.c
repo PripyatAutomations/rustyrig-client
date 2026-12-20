@@ -383,10 +383,9 @@ static void rig_reply(const char *profile, const char *id, const char *alias) {
    dict_add(row, "backend_type", "hamlib");
    dict_add(row, "capture_device", "alsa_input.rig0");
    dict_add(row, "playback_device", "alsa_output.rig0");
-   dict_add(row, "rx_configured", "true");
-   dict_add(row, "tx_configured", "true");
+   dict_add(row, "rx_capable", "true");
+   dict_add(row, "tx_capable", "true");
    dict_add(row, "device_rate_hz", "48000");
-   dict_add(row, "device_backend", "pulse");
    assert(gtk_server_routing_result("server-audio-routing", "rig", row, profile));
    dict_free(row);
 }
