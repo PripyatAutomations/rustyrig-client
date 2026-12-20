@@ -8360,64 +8360,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       return;
    }
    rr_audio_graph_add_node(graph, "local.mix.tx.lq", RR_AG_MIXER);
-   rr_audio_graph_add_node(graph, "local.transport.tx.lq", RR_AG_PROCESSOR);
-   rr_audio_graph_set_input_policy(graph, "local.transport.tx.lq", RR_AG_INPUT_PER_CHANNEL);
+   /* The common TX mixers remain useful, but encode/transport state now
+    * lives under each room-owned room.audio.<UUID>.transport.{lq,hq}.
+    * Do not expose a global selector: it silently targets the focused rig. */
    rr_audio_graph_add_node(graph, "local.mix.tx.hq", RR_AG_MIXER);
-   rr_audio_graph_add_node(graph, "local.transport.tx.hq", RR_AG_PROCESSOR);
-   rr_audio_graph_set_input_policy(graph, "local.transport.tx.hq", RR_AG_INPUT_PER_CHANNEL);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.hq", tx_hq_rate, tx_hq_rate);
-   rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.hq", tx_hq_rate, 16000);
    rr_audio_graph_set_health(graph, "local.mix.tx.hq",
-                             tx_hq_engine && tx_pcm_queue ? RR_AG_HEALTHY : RR_AG_FAILED);
+                            tx_hq_engine && tx_pcm_queue ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_set_pcm_rates(graph, "local.mix.tx.lq", 16000, 16000);
-   rr_audio_graph_set_pcm_rates(graph, "local.transport.tx.lq", 16000, 16000);
-   rr_audio_graph_set_health(graph, "local.mix.tx.lq", tx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
-   /* TX transport is persistent, not a PTT-gated PCM source. A configured
-    * transport with a valid TX channel is READY even while PTT is released.
-    * Distinguish waiting for media negotiation from an intentionally removed
-    * transport cable, rather than marking both as a failed-looking STOPPED. */
-   const gboolean tx_bound = g_atomic_int_get(&tx_transport_connected) != 0;
-   const struct rr_client_media_chan *tx_channel = rrclient_media_current_channel(true);
-   const gboolean tx_ready = tx_engine && tx_bound && tx_codec[0] && tx_channel &&
-      tx_channel->stream_valid && tx_channel->subscribed && !tx_channel->disabled &&
-      tx_channel->direction == RR_BINFRAME_DIR_TX &&
-      tx_channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
-      !strncmp(tx_channel->codec, tx_codec, 4);
-   rr_audio_graph_set_health(graph, "local.transport.tx.lq",
-      !tx_engine ? RR_AG_FAILED : !tx_bound ? RR_AG_STOPPED :
-      tx_ready ? RR_AG_HEALTHY : RR_AG_STARTING);
-   rr_audio_graph_set_health(graph, "local.transport.tx.hq",
-      !tx_hq_engine || !tx_pcm_queue ? RR_AG_FAILED :
-      g_atomic_int_get(&tx_transport_mode) != 2 ? RR_AG_STOPPED :
-      tx_codec[0] && tx_channel && tx_channel->subscribed &&
-      tx_channel->stream_valid && !tx_channel->disabled &&
-      tx_channel->direction == RR_BINFRAME_DIR_TX &&
-      tx_channel->subsystem == RR_BINFRAME_SUBSYS_AUDIO &&
-      !strncmp(tx_channel->codec, tx_codec, 4) ? RR_AG_HEALTHY : RR_AG_STARTING);
-   const unsigned tx_mask = (unsigned)g_atomic_int_get(&tx_transport_channel_mask);
-   const unsigned tx_mode = (unsigned)g_atomic_int_get(&tx_transport_mode);
-   for (unsigned lane = 0; lane < 2; lane++) {
-      const unsigned bit = 1u << lane;
-      if (!(tx_mask & bit) || !tx_mode) continue;
-      rr_audio_graph_add_port_link(graph,
-         tx_mode == 2 ? "local.mix.tx.hq" : "local.mix.tx.lq",
-         tx_mode == 2 ? "local.transport.tx.hq" : "local.transport.tx.lq",
-         RR_AG_NORMAL, bit, bit);
-   }
-   /* The transport has actual IN/OUT PCM sockets. Its input is safe to
-    * reconnect independently of any microphone or selected rig. */
-   rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
-      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "L IN");
-   rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
-      RR_AUDIO_TX_TRANSPORT_IN_RIGHT_SOCKET, RR_SIGNAL_PCM, FALSE, 16000, FALSE, "R IN");
-   rr_audio_graph_port_register_named(graph, "local.transport.tx.lq",
-      RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
-   rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
-      RR_AUDIO_TX_TRANSPORT_IN_SOCKET, RR_SIGNAL_PCM, FALSE, tx_hq_rate, FALSE, "L IN");
-   rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
-      RR_AUDIO_TX_TRANSPORT_IN_RIGHT_SOCKET, RR_SIGNAL_PCM, FALSE, tx_hq_rate, FALSE, "R IN");
-   rr_audio_graph_port_register_named(graph, "local.transport.tx.hq",
-      RR_AUDIO_TX_TRANSPORT_OUT_SOCKET, RR_SIGNAL_PCM, TRUE, 16000, TRUE, "MONO OUT");
+   rr_audio_graph_set_health(graph, "local.mix.tx.lq",
+                            tx_engine ? RR_AG_HEALTHY : RR_AG_FAILED);
    rr_audio_graph_add_node(graph, "local.mix.rx.lq", RR_AG_MIXER);
    rr_audio_graph_add_node(graph, "local.resample.rx.hq", RR_AG_PROCESSOR);
    rr_audio_graph_add_node(graph, "local.mix.rx.hq", RR_AG_MIXER);
@@ -9076,20 +9028,20 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       else
          g_snprintf(tx, sizeof(tx), "rig.%08x.tx", g_str_hash(streams[i].id));
 
-      /* Stable TX endpoint ownership follows this receiver attachment,
-       * never the current focus or the transport's ordinal rig slot. */
+      /* Stable TX endpoint ownership follows the remote room, not the
+       * physical server rigN block or the focused GTK connection. */
       rr_audio_graph_add_node(graph, tx, RR_AG_SINK);
+      const rx_route_t *attachment = audio_room_transport_selected(streams[i].uuid);
+      const char *profile = attachment && attachment->connection ?
+         rrclient_connection_name(attachment->connection) : streams[i].server;
+      rr_roomtx_seen(streams[i].uuid, profile ? profile : "", streams[i].room);
+      rr_roomtx_publish_graph(graph, streams[i].uuid);
       /* Transport readiness and RF keying are separate: a subscribed
        * active room is ready even while PTT is safely released. */
       rr_audio_graph_set_health(graph, tx,
          streams[i].active_tx ? RR_AG_HEALTHY : RR_AG_STOPPED);
 
       if (rrclient_media_rx_is_active_tx(streams[i].uuid)) {
-         if (g_atomic_int_get(&tx_transport_mode))
-            rr_audio_graph_add_channel_link(graph,
-               g_atomic_int_get(&tx_transport_mode) == 2 ?
-                  "local.transport.tx.hq" : "local.transport.tx.lq",
-               tx, RR_AG_NORMAL, RR_AG_CHANNEL_LEFT);
          /* A direct modem wire is bound to this receiver's immutable
           * stream-derived endpoint. It cannot silently move on focus change. */
          for (size_t j = 0; j < modem_count; j++) {
