@@ -1686,15 +1686,16 @@ static gboolean routing_same_snapshot_node(const rr_ag_view_node_t *old, const r
 static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
    if (!node || !routing_block_on_page(node->id))
       return FALSE;
-   /* Explicitly disabled implicit legacy devices aren't physical blocks. */
-   if (!strcmp(node->id, "local.dsp0.mic.lq") &&
+   /* The whole disabled dsp0 family is absent from the drawing, including
+    * its HQ output and converter. Preserve saved wires for future re-enable. */
+   if (g_str_has_prefix(node->id, "local.dsp0.mic.") &&
        (!g_strcmp0(cfg_get("audio.capture-device"), "none") ||
-        (!g_strcmp0(cfg_get("audio.capture-device"), "default") && (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices"))))) {
+        (!g_strcmp0(cfg_get("audio.capture-device"), "default") &&
+         (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices")))))
       return FALSE;
-   }
-   if (!strcmp(node->id, "local.dsp0.speaker.hq") && !g_strcmp0(cfg_get("audio.playback-device"), "none")) {
+   if (g_str_has_prefix(node->id, "local.dsp0.speaker.") &&
+       !g_strcmp0(cfg_get("audio.playback-device"), "none"))
       return FALSE;
-   }
    return TRUE;
 }
 static gboolean routing_compact_source_is_widget(const char *source);
