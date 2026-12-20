@@ -6,6 +6,7 @@
  * cannot activate PCM, run code, or grant PTT. All geometry and gestures
  * belong to the shared RustyUI patchbay editor and renderer. */
 #include <gtk/gtk.h>
+#include "gtk.mdi-dialog.h"
 #include <librustyrig/compound.graph.h>
 #include <librustyrig/audio.route.model.h>
 #include <librustyaxe/config.h>
@@ -215,8 +216,8 @@ static inline gboolean rr_gtk_typed_page_create(GtkWidget *owner,
    gtk_box_pack_start(GTK_BOX(area),grid,FALSE,FALSE,0);
    gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT);
    gtk_entry_set_activates_default(GTK_ENTRY(n),TRUE);
-   gtk_widget_show_all(dialog);
-   gboolean accepted=gtk_dialog_run(GTK_DIALOG(dialog))==GTK_RESPONSE_ACCEPT;
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),owner)==GTK_RESPONSE_ACCEPT;
    if (accepted) {
       const char *text=gtk_entry_get_text(GTK_ENTRY(n));
       if (!*text || !g_utf8_validate(text,-1,NULL)) accepted=FALSE;
