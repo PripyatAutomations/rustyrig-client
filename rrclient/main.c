@@ -109,13 +109,16 @@ void rrclient_send_ptt_command(rrconn_t *connection, const char *vfo, bool on, c
       return;
    }
 
-   /* A routing control signal is the outgoing command on this exact pin, not the radio's reported TX state. Never publish when send fails. */
-   if (ws_send_ptt_cmd_in_room(connection, vfo, on, room)) {
+   /* Assertion is a sent command, not proof of a server grant. Local
+    * key-up always drops the room-audio gate, even if the network send
+    * failed; server PTT liveness still releases a stranded transmitter. */
+   const bool sent = ws_send_ptt_cmd_in_room(connection, vfo, on, room);
+   if (sent || !on) {
       rrclient_routing_ptt_signal_t signal = {.source = RRCLIENT_ROUTING_PTT_LOCAL, .raised = on};
       rr_event_message_t message = {.name = RRCLIENT_ROUTING_PTT_SIGNAL, .sender = "core", .payload = &signal, .length = sizeof(signal)};
       event_emit_message(&message);
-      rr_sercom_vrig_ptt_command(connection, room, on);
    }
+   if (sent) rr_sercom_vrig_ptt_command(connection, room, on);
 }
 
 /* A modem PTT wire owns its specific keying session. Releasing PTT must go back to the same server/room/VFO even if the selected VFO changes. Core context
