@@ -13078,7 +13078,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *find=gtk_button_new_with_label("Find Block");
    gtk_widget_set_tooltip_text(find,"Locate and center a block without changing the graph");
    remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
-   GtkWidget *refresh=gtk_button_new_with_label("Refresh");
+   GtkWidget *refresh=rr_icon_button("rotate-cw");
    gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
    remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
 
