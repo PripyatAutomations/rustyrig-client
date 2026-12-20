@@ -7910,6 +7910,7 @@ static void audio_lv2_restore(void) {
       g_free(source);
    }
    audio_lv2_reconcile_chains();
+   audio_roomtx_capture_reconcile();
    audio_modem_hq_capture_reconcile();
 }
 
@@ -8010,6 +8011,13 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
       route->seen = true;
       route->source_rate_hz = channel->source_rate_hz;
       const char *room = channel->room ? channel->room : "";
+      /* Initialize the per-room TX worker when negotiated media is seen,
+       * NOT as a side effect of rendering Local Routing. Without this,
+       * voice/rig TX never starts until the user opens the graph editor. */
+      if (rrclient_media_rx_has_tx(route->uuid)) {
+         const char *profile=rrclient_connection_name(route->connection);
+         rr_roomtx_seen(route->uuid,profile ? profile : "",room);
+      }
 
       if (!route->codec[0] || strcmp(route->room, room)) {
          /* Unchanged inventories/codec changes must retain per-stream routing. */
@@ -9055,9 +9063,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          const rx_route_t *attachment = audio_room_transport_selected(streams[i].uuid);
          const char *profile = attachment && attachment->connection ?
             rrclient_connection_name(attachment->connection) : streams[i].server;
-         rr_roomtx_seen(streams[i].uuid, profile ? profile : "", streams[i].room);
+         /* Graph enumeration only projects existing room media state;
+          * subscription synchronization owns TX worker creation. */
+         (void)profile;
          rr_roomtx_publish_graph(graph, streams[i].uuid);
-         audio_roomtx_capture_reconcile();
       }
       /* Transport readiness and RF keying are separate: a subscribed
        * active room is ready even while PTT is safely released. */
