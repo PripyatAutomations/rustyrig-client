@@ -2607,9 +2607,15 @@ static void audio_page_fill(unsigned wanted) {
    }
    audio_active_page = rrui_gtk_patch_pages_fill(
       GTK_COMBO_BOX_TEXT(audio_pages_combo), items, count, wanted);
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
+                             "__edit_page__", "Edit Current Page…");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
+                             "__manage_pages__", "Manage Pages…");
    g_free(items);
    audio_page_refilling = FALSE;
 }
+static void audio_page_edit(GtkButton *button, gpointer user);
+static void audio_pages_manage(GtkMenuItem *item, gpointer user);
 static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
    if (audio_page_refilling || !audio_document) {
@@ -2617,6 +2623,13 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    }
    const gchar *id = gtk_combo_box_get_active_id(combo);
    if (!id) {
+      return;
+   }
+   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__manage_pages__")) {
+      gboolean manage = !strcmp(id, "__manage_pages__");
+      audio_page_fill(audio_active_page);
+      if (manage) audio_pages_manage(NULL, NULL);
+      else audio_page_edit(NULL, NULL);
       return;
    }
    unsigned page = (unsigned)g_ascii_strtoull(id, NULL, 10);
@@ -12895,6 +12908,7 @@ typedef enum {
    REMOTE_ACTION_SDR_STATUS,
    REMOTE_ACTION_VIEW_CHANGE,
    REMOTE_ACTION_PAGE_CHANGE,
+   REMOTE_ACTION_PAGE_ADD,
    REMOTE_ACTION_HISTORY_SHOW
 } remote_action_t;
 
@@ -12928,6 +12942,7 @@ static void remote_host_action(GtkWidget *widget, gpointer data) {
    case REMOTE_ACTION_SDR_STATUS: audio_sdr_status_request(GTK_BUTTON(widget),NULL); break;
    case REMOTE_ACTION_VIEW_CHANGE: server_view_changed(GTK_COMBO_BOX(widget),NULL); break;
    case REMOTE_ACTION_PAGE_CHANGE: audio_page_changed(GTK_COMBO_BOX(widget),NULL); break;
+   case REMOTE_ACTION_PAGE_ADD: audio_page_edit(GTK_BUTTON(widget),GINT_TO_POINTER(1)); break;
    case REMOTE_ACTION_HISTORY_SHOW: audio_history_show(GTK_BUTTON(widget),NULL); break;
    }
 }
@@ -13080,8 +13095,10 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(pages),0);
    gtk_widget_set_tooltip_text(pages,"Remote graph page");
    remote_host_action_connect(pages,"changed",h,REMOTE_ACTION_PAGE_CHANGE);
-   GtkWidget *pages_button=rrui_gtk_patch_pages_menu(
-      G_CALLBACK(audio_page_edit),G_CALLBACK(audio_pages_manage),NULL);
+   GtkWidget *pages_button=gtk_button_new_from_icon_name(
+      "list-add-symbolic",GTK_ICON_SIZE_BUTTON);
+   gtk_widget_set_tooltip_text(pages_button,"Add a remote routing page");
+   remote_host_action_connect(pages_button,"clicked",h,REMOTE_ACTION_PAGE_ADD);
    gtk_widget_set_sensitive(pages_button,FALSE);
 
    /* Match Local: files, splices, AUTO, settings, history, Add, Find,
