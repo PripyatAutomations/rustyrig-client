@@ -8758,6 +8758,26 @@ static gboolean audio_trunk_disconnect(const server_audio_view_t *view, guint ed
    } else {
       ch->destination[0] = 0;
    }
+   /* If the opposite terminal belonged to a deleted source block,
+    * discard that orphaned reference as part of the same user action.
+    * Otherwise the invisible A-side of the trunk retains a ghost wire. */
+   const char *names[2] = {ch->source, ch->destination};
+   unsigned pins[2] = {ch->source_pin, ch->destination_pin};
+   for (unsigned side = 0; side < 2; side++) {
+      if (!names[side][0]) continue;
+      gboolean found = FALSE;
+      for (guint n = 0; n < audio_trunk_base(); n++)
+         if (view->ids[n] && !strcmp(view->ids[n], names[side]) &&
+             pins[side] < view->nodes[n].port_count) {
+            found = TRUE;
+            break;
+         }
+      if (!found) {
+         Log(LOG_INFO, "gtk.routing", "Pruning dangling trunk endpoint %s", names[side]);
+         if (side == 0) ch->source[0] = 0;
+         else ch->destination[0] = 0;
+      }
+   }
    if (!ch->source[0] && !ch->destination[0]) {
       memmove(ch, ch + 1, (t->circuits - channel - 1) * sizeof(*ch));
       t->circuits--;
