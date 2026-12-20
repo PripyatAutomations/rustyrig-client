@@ -1334,6 +1334,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
    char route = wire->dst_channels == 3 ? 'S' :
                 wire->dst_channels == 2 ? 'R' : 'L';
    if ((g_str_has_prefix(from, "client-rx-") ||
+        (g_str_has_prefix(from, "room.audio.") && g_str_has_suffix(from, ".rx")) ||
         !strcmp(from, "decoder.rx") || !strcmp(from, "local.ui.sounds") ||
         !strcmp(from, "local.ui.sounds.hq")) &&
        (!strcmp(to, "local.mix.rx.lq") || !strcmp(to, "local.mix.rx.hq"))) {
@@ -7085,6 +7086,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                /* Stable per-receiver graph ID stays authoritative
                                 * even as the focused RIG selector changes. */
                                .title = remote_rx_titles[i][0] ? remote_rx_titles[i]
+                                        : g_str_has_prefix(n->id, "room.audio.") && n->stream_room[0] ? n->stream_room
                                         : local_dsp_titles[i][0] ? local_dsp_titles[i]
                                         : g_str_has_prefix(n->id, "rig.") &&
                                           g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->rig
@@ -7093,6 +7095,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                /* Stream origin is a cluster transport even when
                                 * the actual decoder has a local client-rx ID. */
                                .network_transport = g_str_has_prefix(n->id, "client-rx-") ||
+                                                    g_str_has_prefix(n->id, "room.audio.") ||
                                                     g_str_has_prefix(n->id, "saved.rx.") ||
                                                     !strcmp(n->id, "local.transport.tx.lq") ||
                                                     !strcmp(n->id, "local.transport.tx.hq"),
