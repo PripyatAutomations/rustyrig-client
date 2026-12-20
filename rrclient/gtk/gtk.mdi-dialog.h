@@ -47,6 +47,16 @@ static GtkWidget *rr_gtk_mdi_find_in_page(GtkWidget *w) {
    if (GTK_IS_OVERLAY(w) &&
        g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay")) return w;
    if (!GTK_IS_CONTAINER(w)) return NULL;
+   /* A Routing workspace can itself contain Local and multiple Remote
+    * notebook pages. Choose the visible editor, not its first child. */
+   if (GTK_IS_NOTEBOOK(w)) {
+      gint active_index = gtk_notebook_get_current_page(GTK_NOTEBOOK(w));
+      if (active_index >= 0) {
+         GtkWidget *active = rr_gtk_mdi_find_in_page(
+            gtk_notebook_get_nth_page(GTK_NOTEBOOK(w), active_index));
+         if (active) return active;
+      }
+   }
    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
    GtkWidget *found = NULL;
    for (GList *it = children; it && !found; it = it->next)
