@@ -74,6 +74,40 @@ Exported launch text can be used with future fwdsp worker integration or
 explicit static-configuration pipelines; no GUI is required for headless
 servers to continue supporting handwritten configuration.
 
+## Saved codec pipeline import and reusable instances
+
+The operator-facing **Codec ID** (for example `opus` / a four-character
+on-wire identifier) belongs to a *codec binding*, not to the GStreamer
+element's factory or the IC definition's runtime name. A saved GStreamer
+RX/TX launch string can be imported into a typed page definition, then
+assigned an explicit codec identity and direction by the codec catalog.
+Do not confuse codec identity with page number, display title or worker
+identity.
+
+**Import contract:** parse existing config-file pipelines into explicit
+factory blocks, properties, caps, requested tee pads and cables; preserve
+existing appsrc/appsink identities and record/transport output branches.
+Never silently flatten a tee into a linear chain or infer a resampler,
+queue, sink, source or hardware endpoint. If a syntax feature, dynamic
+pad or caps constraint cannot be faithfully represented, show an import
+error and retain the original source text unchanged. A preview/round-trip
+comparison must precede activation. Static, headless pipelines remain
+valid indefinitely.
+
+A published IC definition is a reusable, versioned template. Dropping it
+twice creates **two independent instance paths**, with separate fwdsp
+worker identities, codec state, buffers, failure/retry accounting and
+lifecycle. A definition change may update both *after* each instance
+passes its own validation; editing one instance's parameters must not
+mutate the other. Worker keys use the full instance path, never just the
+shared definition ID or the codec identifier.
+
+The user should be able to begin with **Import Saved Codec…** rather than
+editing GStreamer launch strings. The resulting page is ordinary editable
+graph data with per-element Add menus and discovered pins. The source
+configuration remains inspectable, exportable and usable on systems that
+never run the graphical editor.
+
 ## Current limits (do not report these as working runtime features)
 
 - The typed Add menu and page rendering persist **descriptors**, not
