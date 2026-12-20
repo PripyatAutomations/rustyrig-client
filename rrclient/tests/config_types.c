@@ -8,6 +8,7 @@
 #include <time.h>
 #include <librustyaxe/config.h>
 #include <librustyaxe/dict.h>
+#include <rustyrig/audio-device-uri.h>
 
 extern dict *cfg;
 extern defconfig_t defcfg[];
@@ -16,6 +17,20 @@ time_t now;
 int main(void) {
    cfg = dict_new();
    assert(cfg);
+   /* The device picker now emits explicit native ALSA selectors. The
+    * exact hardware name must survive URL parsing without reinterpretation
+    * as a Pulse/GStreamer default or an added hidden route. */
+   const char *hw = NULL;
+   assert(!strcmp(rr_audio_device_uri_backend(
+      "alsa://sysdefault:CARD=AudioPCI", &hw), "alsa"));
+   assert(hw && !strcmp(hw, "sysdefault:CARD=AudioPCI"));
+   assert(!strcmp(rr_audio_device_uri_backend(
+      "alsa:sysdefault:CARD=AudioPCI", &hw), "alsa"));
+   assert(hw && !strcmp(hw, "sysdefault:CARD=AudioPCI"));
+   char endpoint[256];
+   assert(rr_audio_device_uri_normalize(
+      "alsa://sysdefault:CARD=AudioPCI", endpoint, sizeof(endpoint)));
+   assert(!strcmp(endpoint, "alsa:sysdefault:CARD=AudioPCI"));
 
    for (size_t i = 0; defcfg[i].key; i++) {
       assert(defcfg[i].help && defcfg[i].help[0]);
