@@ -3388,7 +3388,6 @@ static void rrclient_mic_capture(const char *name, const void *samples, size_t l
 
 /* Native device workers own only PCM. Capture is drained on core, where
  * mixer routes, modem policy and PTT state are already serialized. */
-static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user);
 static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user);
 /* Shared HQ publication for every physical microphone. A muted HQ pin
  * does not disable the independent LQ resampler branch. */
@@ -3796,10 +3795,6 @@ static bool audio_client_playback_start(void) {
    return ok;
 }
 
-static void audio_extra_capture_pcm(const char *name, const void *samples, size_t length, void *user) {
-   (void)name;
-   audio_device_capture_lq_publish(user, samples, length, 1);
-}
 /* Additional microphones use the same device-owned native PCM executor. */
 static void audio_extra_capture_native_pcm(const char *name, const void *pcm,
                                            size_t bytes, void *user) {
