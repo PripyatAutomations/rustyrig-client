@@ -1030,27 +1030,40 @@ static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
       rr_gtk_compound_alert(w,"Open a GStreamer definition to generate a pipeline.");
       return;
    }
-   char error[256]={0};
-   rr_compound_plan_t *plan=rr_compound_plan_build(w->catalog,w->draft,
-      error,sizeof(error));
-   if(!plan) {
-      rr_gtk_compound_alert(w,*error?error:"Graph compilation failed.");
-      return;
-   }
-   char *pipeline=rr_gst_pipeline_generate(plan,error,sizeof(error));
-   rr_compound_plan_free(plan);
-   if(!pipeline) {
-      rr_gtk_compound_alert(w,*error?error:"Cannot generate a GStreamer pipeline.");
-      return;
+   const char *imported=rr_compound_graph_import_source(w->draft);
+   char *pipeline=NULL;
+   if(imported) {
+      /* The imported graph displays real factory/pad wiring, but the
+       * current model cannot yet reserialize every property and caps.
+       * Never present a lossy reconstruction as an executable pipeline. */
+      pipeline=g_strdup(imported);
+   } else {
+      char error[256]={0};
+      rr_compound_plan_t *plan=rr_compound_plan_build(w->catalog,w->draft,
+         error,sizeof(error));
+      if(!plan) {
+         rr_gtk_compound_alert(w,*error?error:"Graph compilation failed.");
+         return;
+      }
+      pipeline=rr_gst_pipeline_generate(plan,error,sizeof(error));
+      rr_compound_plan_free(plan);
+      if(!pipeline) {
+         rr_gtk_compound_alert(w,*error?error:"Cannot generate a GStreamer pipeline.");
+         return;
+      }
    }
    GtkWidget *dlg=gtk_dialog_new_with_buttons(
-      "Generated GStreamer Pipeline",GTK_WINDOW(w->window),
+      imported?"Original Codec Configuration (reference)":"Generated GStreamer Pipeline",
+      GTK_WINDOW(w->window),
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Close",GTK_RESPONSE_CLOSE,"_Copy",GTK_RESPONSE_APPLY,
       "_Export…",GTK_RESPONSE_YES,NULL);
    gtk_window_set_default_size(GTK_WINDOW(dlg),740,240);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dlg));
-   GtkWidget *label=gtk_label_new(
+   GtkWidget *label=gtk_label_new(imported?
+      "Exact imported launch text; the displayed graph is a non-executing draft. "
+      "Element properties/caps are not yet round-trip editable. "
+      "Edits to the graph do not modify this archived source.":
       "From explicit graph wires. Preview only; no DSP worker is started.");
    gtk_label_set_xalign(GTK_LABEL(label),0.);
    gtk_box_pack_start(GTK_BOX(area),label,FALSE,FALSE,8);
