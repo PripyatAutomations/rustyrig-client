@@ -2473,6 +2473,9 @@ static void script_pcm_port_event(const rr_event_message_t *message, void *user)
 }
 /* Common source-native PCM publisher: consumer selection comes from saved
  * graph subscriptions, never from the producer callback. */
+static void audio_voice_tx_capture_publish(const char *id, const void *pcm,
+                                           size_t frames,
+                                           const rr_pcm_stream_format_t *format);
 static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                           size_t frames, const rr_pcm_stream_format_t *format);
 static void audio_mic_tx_deliver(const int16_t *pcm, size_t frames);
@@ -2683,15 +2686,9 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
     * buried in native/fwdsp hardware callbacks. */
    /* The selected graph edge, not a particular microphone ID, governs
     * the encoder. Format checks prevent stereo or 44.1k misdelivery. */
-   const char *room_source = g_atomic_pointer_get(&chat_capture_source);
-   const int room_mode = g_atomic_int_get(&chat_capture_input);
-   if (room_source && !strcmp(room_source, id) && format->channels == 1 &&
-       format->format == RR_PCM_S16LE) {
-      if (room_mode == 2 && format->sample_rate_hz == 48000)
-         rrclient_roomvoice_capture_rate(pcm, frames * sizeof(int16_t), 48000);
-      else if (room_mode == 1 && format->sample_rate_hz == 16000)
-         rrclient_roomvoice_capture(pcm, frames * sizeof(int16_t));
-   }
+   /* Only visible producer -> room.audio.*.tx cables feed voice encoders.
+    * The old global chat.capture selector is not a second microphone tap. */
+   audio_voice_tx_capture_publish(id, pcm, frames, format);
    /* A private call can consume any explicitly wired 16k/mono producer,
     * not just the primary microphone. Stereo/HQ paths require a visible
     * converter before this sink. */
@@ -5103,7 +5100,7 @@ static bool audio_room_transport_set_route(const char *uuid, char output) {
  * speaker mixer and a stable graph-facing RX source, so voices from different
  * rooms cannot be summed before they reach explicit user wiring. */
 typedef struct {
-   char room[128], token[37], id[64];
+   char room[128], token[37], id[64], tx_id[64], tx_source[64];
    rr_audio_engine_t *mixer;
    volatile gint active;
 } rr_voice_room_mix_t;
@@ -5124,6 +5121,27 @@ static rr_voice_room_mix_t *audio_voice_room_lookup(const char *room, bool creat
        * server-advertised rig/SDR UUID. The key never includes the relay. */
       g_snprintf(m->token, sizeof(m->token), "v%.32s", digest);
       g_snprintf(m->id, sizeof(m->id), "room.audio.%s.rx", m->token);
+      g_snprintf(m->tx_id, sizeof(m->tx_id), "room.audio.%s.tx", m->token);
+      char *tx_key = g_strdup_printf("audio.graph.room-transport.%s.tx.source", m->token);
+      char *saved_tx = rrclient_database_setting_get(tx_key);
+      if (!saved_tx) {
+         /* Initial voice TX cable follows Config > Audio Devices' primary
+          * microphone, but is never an implicit capture path. Persist it
+          * so removing the wire stays removed after reconnect. */
+         const char *capture = cfg_get("audio.capture-device");
+         const char *source = audio_graph_auto_plumb() &&
+                              g_strcmp0(capture, "none") &&
+                              audio_primary_mic_width() == 1 ?
+                              "local.dsp0.mic.lq" : "";
+         if (audio_chat_capture_mode(source) <= 0) source = "";
+         rrclient_database_setting_set(tx_key, source);
+         saved_tx = g_strdup(source);
+      }
+      if (saved_tx && strlen(saved_tx) < sizeof(m->tx_source) &&
+          (!*saved_tx || audio_chat_capture_mode(saved_tx) > 0))
+         g_strlcpy(m->tx_source, saved_tx, sizeof(m->tx_source));
+      g_free(saved_tx);
+      g_free(tx_key);
       g_hash_table_insert(voice_room_mixers, folded, m);
       folded = NULL;
       g_free(digest);
@@ -5204,6 +5222,70 @@ void audio_roomvoice_speaker_stop(const char *room, unsigned speaker) {
    char track[24];
    audio_voice_track_id(speaker, track);
    rr_audio_engine_remove_stream(m->mixer, track);
+}
+#define RR_ROOMVOICE_TX_BIND_EVENT "client.audio.roomvoice.tx.bind"
+typedef struct {
+   char sink[64], source[64];
+} rr_voice_tx_bind_t;
+void audio_request_roomvoice_tx_source(const char *room_tx_id, const char *source) {
+   if (!room_tx_id || strlen(room_tx_id) >= 64 ||
+       (source && strlen(source) >= 64)) return;
+   rr_voice_tx_bind_t binding = {0};
+   g_strlcpy(binding.sink, room_tx_id, sizeof(binding.sink));
+   if (source) g_strlcpy(binding.source, source, sizeof(binding.source));
+   event_emit_message(&(rr_event_message_t){
+      .name = RR_ROOMVOICE_TX_BIND_EVENT, .sender = "routing",
+      .payload = &binding, .length = sizeof(binding)
+   });
+}
+static void audio_voice_tx_bind_core(const rr_event_message_t *msg, void *unused) {
+   (void)unused;
+   if (!msg || msg->length != sizeof(rr_voice_tx_bind_t) || !msg->payload) return;
+   const rr_voice_tx_bind_t *binding = msg->payload;
+   if (!memchr(binding->sink, 0, sizeof(binding->sink)) ||
+       !memchr(binding->source, 0, sizeof(binding->source)) ||
+       (binding->source[0] && audio_chat_capture_mode(binding->source) <= 0))
+      return;
+   if (!voice_room_mixers) return;
+   GHashTableIter it;
+   gpointer value;
+   g_hash_table_iter_init(&it, voice_room_mixers);
+   while (g_hash_table_iter_next(&it, NULL, &value)) {
+      rr_voice_room_mix_t *m = value;
+      if (strcmp(m->tx_id, binding->sink)) continue;
+      char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.source", m->token);
+      const bool stored = rrclient_database_setting_set(key, binding->source);
+      g_free(key);
+      if (!stored) return;
+      g_strlcpy(m->tx_source, binding->source, sizeof(m->tx_source));
+      rrclient_roomvoice_capture_routing_changed();
+      event_emit("client.audio.route.changed", NULL, NULL);
+      return;
+   }
+}
+bool audio_roomvoice_tx_source_connected(const char *room, unsigned sample_rate) {
+   rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
+   const int mode = m ? audio_chat_capture_mode(m->tx_source) : 0;
+   return m && m->tx_source[0] &&
+          ((mode == 1 && sample_rate == 16000) ||
+           (mode == 2 && sample_rate == 48000));
+}
+static void audio_voice_tx_capture_publish(const char *id, const void *pcm,
+                                           size_t frames,
+                                           const rr_pcm_stream_format_t *format) {
+   if (!voice_room_mixers || !id || !pcm || !frames || !format ||
+       format->channels != 1 || format->format != RR_PCM_S16LE ||
+       (format->sample_rate_hz != 16000 && format->sample_rate_hz != 48000))
+      return;
+   GHashTableIter it;
+   gpointer value;
+   g_hash_table_iter_init(&it, voice_room_mixers);
+   while (g_hash_table_iter_next(&it, NULL, &value)) {
+      const rr_voice_room_mix_t *m = value;
+      if (m->tx_source[0] && !strcmp(m->tx_source, id))
+         rrclient_roomvoice_capture_room(m->room, pcm,
+                     frames * sizeof(int16_t), format->sample_rate_hz);
+   }
 }
 static void audio_voice_mixers_shutdown(void) {
    if (!voice_room_mixers) return;
@@ -10861,6 +10943,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
+   event_on_message_domain_token(RR_ROOMVOICE_TX_BIND_EVENT, audio_voice_tx_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND, audio_mic_call_capture_source_bind_core, NULL, "core");
    audio_mic_call_capture_restore();
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_PTT_BIND, audio_chat_ptt_bind_core, NULL, "core");
