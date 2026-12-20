@@ -35,6 +35,18 @@ static inline bool rr_gtk_typed_factory_collect(
    g_ptr_array_add(scan->rows,r);
    return true;
 }
+static inline bool rr_gtk_typed_gr_collect(
+   const rr_audio_gr_block_info_t *info,void *user) {
+   rr_gtk_typed_factory_scan_t *scan=user;
+   if(!info || !info->id || !*info->id || scan->rows->len>=4096) return false;
+   rr_gtk_typed_factory_row_t *row=g_new0(rr_gtk_typed_factory_row_t,1);
+   row->factory=g_strdup(info->id);
+   row->klass=g_strdup(info->category?info->category:"Other");
+   row->description=g_strdup(info->label?info->label:"");
+   row->plugin=g_strdup("grc");
+   g_ptr_array_add(scan->rows,row);
+   return true;
+}
 static inline gint rr_gtk_typed_factory_order(gconstpointer ap,gconstpointer bp) {
    const rr_gtk_typed_factory_row_t *a=*(rr_gtk_typed_factory_row_t *const *)ap;
    const rr_gtk_typed_factory_row_t *b=*(rr_gtk_typed_factory_row_t *const *)bp;
@@ -107,7 +119,9 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
    rr_gtk_typed_factory_scan_t scan={
       .rows=g_ptr_array_new_with_free_func(rr_gtk_typed_factory_row_free),
       .type=type};
-   if(type!=RR_AUDIO_PAGE_GNURADIO)
+   if(type==RR_AUDIO_PAGE_GNURADIO)
+      rr_audio_gr_block_foreach(rr_gtk_typed_gr_collect,&scan);
+   else
       rr_audio_gst_factory_foreach(rr_gtk_typed_factory_collect,&scan);
    guint result=rr_gtk_typed_factory_menu_rows(menu,type,activate,scan.rows);
    g_ptr_array_unref(scan.rows);
