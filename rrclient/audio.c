@@ -9031,11 +9031,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       /* Stable TX endpoint ownership follows the remote room, not the
        * physical server rigN block or the focused GTK connection. */
       rr_audio_graph_add_node(graph, tx, RR_AG_SINK);
-      const rx_route_t *attachment = audio_room_transport_selected(streams[i].uuid);
-      const char *profile = attachment && attachment->connection ?
-         rrclient_connection_name(attachment->connection) : streams[i].server;
-      rr_roomtx_seen(streams[i].uuid, profile ? profile : "", streams[i].room);
-      rr_roomtx_publish_graph(graph, streams[i].uuid);
+      if (g_str_has_prefix(streams[i].id, "client-rx-")) {
+         const rx_route_t *attachment = audio_room_transport_selected(streams[i].uuid);
+         const char *profile = attachment && attachment->connection ?
+            rrclient_connection_name(attachment->connection) : streams[i].server;
+         rr_roomtx_seen(streams[i].uuid, profile ? profile : "", streams[i].room);
+         rr_roomtx_publish_graph(graph, streams[i].uuid);
+      }
       /* Transport readiness and RF keying are separate: a subscribed
        * active room is ready even while PTT is safely released. */
       rr_audio_graph_set_health(graph, tx,
@@ -9722,6 +9724,29 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->sample_format = RR_PCM_S16LE;
                break;
             }
+         }
+         /* Per-room TX processors are independent of remote rigN backend
+          * blocks. Attach the owner room identity for display and playback
+          * history; keep the media UUID in the actual graph node key. */
+         if (g_str_has_prefix(node->id, "room.audio.") &&
+             (g_str_has_suffix(node->id, ".transport.lq") ||
+              g_str_has_suffix(node->id, ".transport.hq"))) {
+            for (size_t k = 0; k < count; k++) {
+               char prefix[64];
+               g_snprintf(prefix, sizeof(prefix), "room.audio.%s.transport.",
+                          streams[k].uuid);
+               if (!g_str_has_prefix(node->id, prefix)) continue;
+               audio_graph_rig_label(&streams[k], node->rig, sizeof(node->rig));
+               audio_graph_source_metadata(node, &streams[k]);
+               node->read_only = FALSE;
+               node->pcm_output = TRUE;
+               node->channels = 2;
+               node->rate_hz = g_str_has_suffix(node->id, ".hq") ? 48000 : 16000;
+               node->downstream_rate_hz = 16000;
+               node->sample_format = RR_PCM_S16LE;
+               break;
+            }
+            continue;
          }
          if (g_str_has_prefix(node->id, "room.audio.")) {
             for (size_t k = 0; k < count; k++) {
