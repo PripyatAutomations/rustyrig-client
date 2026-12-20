@@ -21071,7 +21071,8 @@ void gtk_audio_graph_present(void) {
       gtk_box_pack_start(GTK_BOX(settings_box), autoplace, FALSE, FALSE, 0);
       GtkWidget *autoplumb = gtk_check_button_new_with_label("Auto-plumb");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoplumb), routing_auto_plumb());
-      gtk_widget_set_tooltip_text(autoplumb, "Automatically connect new sources; existing and manual patches are unaffected");
+      gtk_widget_set_tooltip_text(autoplumb,
+         "On first discovery, connect each room RX transport to the playback mixer for the devices in Config > Audio Devices. The cable is saved and never recreated after manual removal.");
       g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
       GtkWidget *wire_button = gtk_menu_button_new();
