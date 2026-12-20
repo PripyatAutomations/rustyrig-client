@@ -7755,6 +7755,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
    rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
+   /* Native factory nodes are rendered from the same portable page
+    * definitions saved by the Local/Remote typed Add palettes. */
+   if(!projection_only &&
+      routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
+      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+      rr_gtk_typed_page_draw(cr,saved,rr_logic_canvas_get_page(),
+         routing_page_domain(rr_logic_canvas_get_page()),FALSE);
+      g_free(saved);
+   }
    }
    routing_trunks_ensure();
    /* The trunk circuit is drawn with the same cable compositor as the
