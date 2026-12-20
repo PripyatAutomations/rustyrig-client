@@ -87,6 +87,15 @@ typedef struct bridge_instance {
    uint64_t rx_pcm_frames, rx_pcm_delivered, rx_pcm_rejected;
    uint64_t rx_pcm_samples, rx_pcm_lost_samples;
    gint64 rx_pcm_report_at;
+   /* Narrowband Kiwi PCM crosses a separate fwdsp 12->16 kHz worker.
+    * Track input IPC and delivered PCM independently to distinguish
+    * network/bridge gaps from resampler or DSP backpressure. */
+   gint64 pcm_wire_last_us, pcm_wire_report_us;
+   uint64_t pcm_wire_frames, pcm_wire_samples;
+   uint64_t pcm_wire_gap40, pcm_wire_gap100, pcm_wire_max_gap_us;
+   uint64_t pcm_wire_max_dispatch_us;
+   gint64 pcm_output_last_us;
+   uint64_t pcm_output_gap40, pcm_output_gap100, pcm_output_max_gap_us;
    uint64_t speaker_dropped_previous, speaker_starvation_previous;
    uint64_t speaker_dropped_recent, speaker_starvation_recent;
    gint64 speaker_last_loss_at;
@@ -1454,6 +1463,16 @@ static bool bridge_audio_register(bridge_instance *b, unsigned rate, unsigned ch
 
 static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frames, unsigned channels) {
    if (b && b->online && pcm && frames && channels == b->audio_channels) {
+      /* The fwdsp callback is a producer thread. Accumulate timing here
+       * instead of logging in its 20ms PCM path. */
+      const gint64 at_us = g_get_monotonic_time();
+      if (b->pcm_output_last_us && at_us > b->pcm_output_last_us) {
+         const uint64_t gap = (uint64_t)(at_us - b->pcm_output_last_us);
+         b->pcm_output_max_gap_us = MAX(b->pcm_output_max_gap_us, gap);
+         b->pcm_output_gap40 += gap >= 40 * 1000;
+         b->pcm_output_gap100 += gap >= 100 * 1000;
+      }
+      b->pcm_output_last_us = at_us;
       b->rx_pcm_frames++;
       b->rx_pcm_samples += frames * channels;
       if (b->audio_ready && audio_local_rx_push_pcm(b->stream, pcm, frames)) {
@@ -1497,10 +1516,11 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
          /* Periodic PCM counters are opt-in profiling, not ordinary info
           * messages. Actual packet loss/queue faults remain visible as
           * actionable bridge warnings. */
-         const gboolean pcm_fault = b->rx_pcm_rejected || new_drops || new_starvations;
+         const gboolean pcm_fault = b->rx_pcm_rejected || new_drops ||
+                                    new_starvations || b->pcm_output_gap100;
          Log(pcm_fault ? LOG_WARN : LOG_DEBUG,
              pcm_fault ? "local.bridge.audio" : "profile.bridge",
-             "%s [%s] PCM ingress: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s rx_mix_route=%c input_rate=%u Hz mixer_queue=%zu speaker_dropped_recent=%llu speaker_starvation_recent=%llu",
+             "%s [%s] PCM resampler output: interval_ms=%lld callbacks=%llu accepted=%llu rejected=%llu samples=%llu rejected_samples=%llu source=%s rx_mix_route=%c input_rate=%u Hz mixer_queue=%zu speaker_dropped_recent=%llu speaker_starvation_recent=%llu output_gaps_40ms=%llu output_gaps_100ms=%llu max_output_gap_ms=%.1f",
              b->stream, b->driver, (long long)((now_us - b->rx_pcm_report_at) / 1000),
              (unsigned long long)b->rx_pcm_frames, (unsigned long long)b->rx_pcm_delivered,
              (unsigned long long)b->rx_pcm_rejected, (unsigned long long)b->rx_pcm_samples,
@@ -1508,9 +1528,13 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
              registered && strchr("LRSM", status.route) ? status.route : '?',
              b->rate, status.queued_frames,
              (unsigned long long)b->speaker_dropped_recent,
-             (unsigned long long)b->speaker_starvation_recent);
+             (unsigned long long)b->speaker_starvation_recent,
+             (unsigned long long)b->pcm_output_gap40,
+             (unsigned long long)b->pcm_output_gap100,
+             (double)b->pcm_output_max_gap_us / 1000.);
          b->rx_pcm_frames = b->rx_pcm_delivered = b->rx_pcm_rejected = 0;
          b->rx_pcm_samples = b->rx_pcm_lost_samples = 0;
+         b->pcm_output_gap40 = b->pcm_output_gap100 = b->pcm_output_max_gap_us = 0;
          b->rx_pcm_report_at = now_us;
       }
    }
@@ -2026,6 +2050,20 @@ static gboolean poll_local(gpointer unused) {
       if (!b->online || !frame.count) {
          continue;
       }
+      /* IPC raw media arrives on the core context, independently of the
+       * fwdsp resampler output callback. A raw gap explains downstream
+       * Beep Buster starvation; continuous raw frames with missing output
+       * instead implicate resampling or callback scheduling. */
+      const gint64 media_at = g_get_monotonic_time();
+      if (b->pcm_wire_last_us && media_at > b->pcm_wire_last_us) {
+         const uint64_t gap = (uint64_t)(media_at - b->pcm_wire_last_us);
+         b->pcm_wire_max_gap_us = MAX(b->pcm_wire_max_gap_us, gap);
+         b->pcm_wire_gap40 += gap >= 40 * 1000;
+         b->pcm_wire_gap100 += gap >= 100 * 1000;
+      }
+      b->pcm_wire_last_us = media_at;
+      b->pcm_wire_frames++;
+      b->pcm_wire_samples += frame.count;
 
       /* HQ PCM stays native until the common mixer converts it directly
        * to the speaker clock. Keep the existing 16 kHz narrowband modem
@@ -2081,6 +2119,30 @@ static gboolean poll_local(gpointer unused) {
             b->resampler_retry_at = g_get_monotonic_time() + 5000000;
          }
       }
+   }
+   const gint64 probe_now = g_get_monotonic_time();
+   if (!b->pcm_wire_report_us) b->pcm_wire_report_us = probe_now;
+   if (b->online && probe_now - b->pcm_wire_report_us >= 60 * G_USEC_PER_SEC) {
+      if (b->pcm_wire_gap100 || b->pcm_wire_max_dispatch_us >= 50000)
+         Log(LOG_WARN, "local.bridge.rx",
+             "%s raw media IPC/60s frames=%llu samples=%llu gaps_40ms=%llu gaps_100ms=%llu max_gap_ms=%.1f max_poll_dispatch_ms=%.1f (compare audio.rx.source and PCM resampler output)",
+             b->stream, (unsigned long long)b->pcm_wire_frames,
+             (unsigned long long)b->pcm_wire_samples,
+             (unsigned long long)b->pcm_wire_gap40,
+             (unsigned long long)b->pcm_wire_gap100,
+             (double)b->pcm_wire_max_gap_us / 1000.,
+             (double)b->pcm_wire_max_dispatch_us / 1000.);
+      else
+         Log(LOG_DEBUG, "profile.bridge",
+             "%s raw media IPC/60s frames=%llu samples=%llu max_gap_ms=%.1f max_poll_dispatch_ms=%.1f",
+             b->stream, (unsigned long long)b->pcm_wire_frames,
+             (unsigned long long)b->pcm_wire_samples,
+             (double)b->pcm_wire_max_gap_us / 1000.,
+             (double)b->pcm_wire_max_dispatch_us / 1000.);
+      b->pcm_wire_frames = b->pcm_wire_samples = 0;
+      b->pcm_wire_gap40 = b->pcm_wire_gap100 = 0;
+      b->pcm_wire_max_gap_us = b->pcm_wire_max_dispatch_us = 0;
+      b->pcm_wire_report_us = probe_now;
    }
 
    /* The same per-receiver host-side IQ slice used by rrserver. IQ
