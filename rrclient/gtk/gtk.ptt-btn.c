@@ -25,6 +25,7 @@
 #include <rrclient/rooms.h>
 #include <rrclient/audio.h>
 #include <rrclient/media.h>
+#include <rrclient/connman.h>
 
 extern bool parse_chat_input(GtkButton *button, gpointer entry); // chat.cmd.c
 extern dict *cfg;
@@ -41,9 +42,17 @@ typedef struct {
    char room[128];
    char vfo;
    char on;
+   char profile[256];
 } RrPttRequest;
 static void gtk_ptt_request(const char *room, char vfo, bool on) {
    RrPttRequest request = {0};
+   rrconn_t *connection = rrclient_active_connection();
+   const char *profile = connection ? rrclient_connection_name(connection) : NULL;
+   if (!profile || !*profile || strlen(profile) >= sizeof(request.profile)) {
+      Log(LOG_WARN, "ptt", "PTT request has no owning server profile; refusing to key");
+      return;
+   }
+   g_strlcpy(request.profile, profile, sizeof(request.profile));
    snprintf(request.room, sizeof(request.room), "%s", room ? room : "");
    request.vfo = vfo;
    request.on = on ? 1 : 0;
