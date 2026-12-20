@@ -430,6 +430,22 @@ static void roomtx_drain_connection(void *user) {
       r->codec[0] = 0;
    }
 }
+typedef struct {
+   roomtx_t *room;
+   gboolean known_tx, subscribed, stream, local_ptt;
+   char codec[5];
+} roomtx_grant_probe_t;
+static void roomtx_grant_probe_connection(void *data) {
+   roomtx_grant_probe_t *p=data;
+   const struct rr_client_media_chan *tx =
+       rrclient_media_tx_for_rx(p->room->rx_uuid);
+   p->known_tx=tx!=NULL;
+   if (!tx) return;
+   p->subscribed=tx->subscribed && !tx->disabled;
+   p->stream=tx->stream_valid;
+   g_strlcpy(p->codec,tx->codec,sizeof(p->codec));
+   p->local_ptt=rrclient_media_local_tx(tx->uuid);
+}
 static void roomtx_refresh_grant(void *data) {
    roomtx_t *r = data;
    const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
@@ -460,6 +476,29 @@ static gboolean roomtx_poll(gpointer unused) {
       if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
    }
    g_atomic_int_set(&roomtx_any_granted, any_granted);
+   /* No grant means the usual source/mixer/encoder counters never start.
+    * Emit a limited diagnostic during PTT instead of leaving the relay
+    * watchdog as the sole explanation for missing TX audio. */
+   if (ptt_active) {
+      const gint64 at=g_get_monotonic_time();
+      for (roomtx_t *r=roomtx_rooms; r; r=r->next) {
+         if (g_atomic_int_get(&r->granted) ||
+             (r->last_failure_log && at >= r->last_failure_log &&
+              at-r->last_failure_log < 5*G_USEC_PER_SEC)) continue;
+         rrconn_t *conn=NULL;
+         const gboolean connected=roomtx_profile_connected(r->profile,&conn);
+         roomtx_grant_probe_t probe={.room=r};
+         if (connected)
+            rrclient_connection_dispatch(conn,roomtx_grant_probe_connection,&probe);
+         r->last_failure_log=at;
+         Log(LOG_WARN,"audio.roomtx",
+             "Room TX not authorized room=%s via=%s connected=%d tx=%d subscribed=%d stream=%d codec=%s local-ptt=%d lq=%s hq=%s",
+             r->room,r->profile,connected,probe.known_tx,probe.subscribed,
+             probe.stream,probe.codec[0]?probe.codec:"-",probe.local_ptt,
+             r->lq_source[0]?r->lq_source:"(unwired)",
+             r->hq_source[0]?r->hq_source:"(unwired)");
+      }
+   }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       if (!g_atomic_int_get(&r->granted) || !r->grant_since_us) continue;
       const gint64 at = g_get_monotonic_time();
