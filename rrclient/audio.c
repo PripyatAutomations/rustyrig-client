@@ -5171,34 +5171,44 @@ static void audio_voice_room_output(const int16_t *pcm, size_t frames, void *use
 bool audio_roomvoice_room_open(const char *room) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, true);
    if (!m) return false;
-   if (m->mixer) return true;
-   if (!hq_engine) return false;
+   g_mutex_lock(&m->mutex);
+   if (m->mixer) { g_mutex_unlock(&m->mutex); return true; }
+   if (!hq_engine) { g_mutex_unlock(&m->mutex); return false; }
    const rr_pcm_stream_format_t output = {48000, 2, RR_PCM_S16LE};
-   if (!audio_local_rx_start_format(m->id, &output)) return false;
-   char route = audio_room_transport_saved_route(m->token);
+   if (!audio_local_rx_start_format(m->id, &output)) {
+      g_mutex_unlock(&m->mutex);
+      return false;
+   }
+   const char route = audio_room_transport_saved_route(m->token);
    rr_audio_engine_route(hq_engine, m->id, route);
    rr_audio_engine_t *mixer = rr_audio_engine_new_rate(48000, audio_voice_room_output, m);
    if (!mixer) {
       audio_local_rx_stop(m->id);
+      g_mutex_unlock(&m->mutex);
       return false;
    }
    if (!rr_audio_engine_start(mixer)) {
       rr_audio_engine_free(mixer);
       audio_local_rx_stop(m->id);
+      g_mutex_unlock(&m->mutex);
       return false;
    }
    m->mixer = mixer;
    g_atomic_int_set(&m->active, 1);
+   g_mutex_unlock(&m->mutex);
    event_emit("client.audio.route.changed", NULL, NULL);
    return true;
 }
 void audio_roomvoice_room_close(const char *room) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
-   if (!m || !m->mixer) return;
+   if (!m) return;
+   g_mutex_lock(&m->mutex);
+   if (!m->mixer) { g_mutex_unlock(&m->mutex); return; }
    g_atomic_int_set(&m->active, 0);
    rr_audio_engine_free(m->mixer);
    m->mixer = NULL;
    audio_local_rx_stop(m->id);
+   g_mutex_unlock(&m->mutex);
    /* Keep the stable room block and its saved cables visible but inactive. */
    event_emit("client.audio.route.changed", NULL, NULL);
 }
@@ -5209,31 +5219,38 @@ bool audio_roomvoice_speaker_start(const char *room, unsigned speaker, unsigned 
    if (!speaker || speaker > 128 || (rate != 16000 && rate != 48000) ||
        !audio_roomvoice_room_open(room)) return false;
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
-   if (!m || !m->mixer) return false;
+   if (!m) return false;
    char track[24];
    audio_voice_track_id(speaker, track);
    const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
-   if (!rr_audio_engine_add_stream_format(m->mixer, track, &format)) return false;
-   if (!rr_audio_engine_route(m->mixer, track, 'S')) {
+   g_mutex_lock(&m->mutex);
+   bool ok = m->mixer && rr_audio_engine_add_stream_format(m->mixer, track, &format);
+   if (ok && !rr_audio_engine_route(m->mixer, track, 'S')) {
       rr_audio_engine_remove_stream(m->mixer, track);
-      return false;
+      ok = false;
    }
-   return true;
+   g_mutex_unlock(&m->mutex);
+   return ok;
 }
 bool audio_roomvoice_speaker_push(const char *room, unsigned speaker,
                                  const int16_t *pcm, size_t frames) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
-   if (!m || !m->mixer || !speaker || speaker > 128 || !pcm || !frames) return false;
+   if (!m || !speaker || speaker > 128 || !pcm || !frames) return false;
    char track[24];
    audio_voice_track_id(speaker, track);
-   return rr_audio_engine_push_pcm(m->mixer, track, pcm, frames);
+   g_mutex_lock(&m->mutex);
+   const bool ok = m->mixer && rr_audio_engine_push_pcm(m->mixer, track, pcm, frames);
+   g_mutex_unlock(&m->mutex);
+   return ok;
 }
 void audio_roomvoice_speaker_stop(const char *room, unsigned speaker) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
-   if (!m || !m->mixer || !speaker || speaker > 128) return;
+   if (!m || !speaker || speaker > 128) return;
    char track[24];
    audio_voice_track_id(speaker, track);
-   rr_audio_engine_remove_stream(m->mixer, track);
+   g_mutex_lock(&m->mutex);
+   if (m->mixer) rr_audio_engine_remove_stream(m->mixer, track);
+   g_mutex_unlock(&m->mutex);
 }
 #define RR_ROOMVOICE_TX_BIND_EVENT "client.audio.roomvoice.tx.bind"
 typedef struct {
@@ -5334,11 +5351,14 @@ static void audio_voice_mixers_shutdown(void) {
    g_hash_table_iter_init(&it, voice_room_mixers);
    while (g_hash_table_iter_next(&it, NULL, &value)) {
       rr_voice_room_mix_t *m = value;
+      g_mutex_lock(&m->mutex);
       g_atomic_int_set(&m->active, 0);
       if (m->mixer) rr_audio_engine_free(m->mixer);
       m->mixer = NULL;
+      g_mutex_unlock(&m->mutex);
    }
-   g_clear_pointer(&voice_room_mixers, g_hash_table_destroy);
+   /* Keep registry objects alive until process exit: an in-flight PCM
+    * callback can still hold a stable room pointer during audio teardown. */
 }
 
 /* RX inventory lives on the core domain; the GTK renderer reads counters
