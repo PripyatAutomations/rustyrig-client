@@ -7264,17 +7264,11 @@ static void audio_add_generator(GtkMenuItem *item, gpointer unused) {
    if (!selected || selected > rr_testgen_kind_count()) return;
    const rr_testgen_kind_t kind = (rr_testgen_kind_t)(selected - 1u);
    const char *kind_id = rr_testgen_kind_id(kind);
-   const gboolean hq = GPOINTER_TO_UINT(
-       g_object_get_data(G_OBJECT(item), "rr-generator-hq")) != 0;
-   unsigned rate = 16000;
-   if (hq) {
-      rate = 48000;
-      if (audio_rigs && audio_rigs->len) {
-         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, 0);
-         if (rig && (rig->hq_rate == 44100 || rig->hq_rate == 48000))
-            rate = rig->hq_rate;
-      }
-   }
+   /* Sample rate is a property of this instance, never inherited from
+    * the first enumerated rig (which may be unrelated to its destination). */
+   const unsigned rate = GPOINTER_TO_UINT(
+       g_object_get_data(G_OBJECT(item), "rr-generator-rate"));
+   if (rate != 16000 && rate != 44100 && rate != 48000) return;
    char source[256] = {0};
    for (unsigned serial = 1; serial < 100000; serial++) {
       g_snprintf(source, sizeof(source), "testgen:%s:%u", kind_id, serial);
@@ -7317,16 +7311,21 @@ static void audio_add_generator(GtkMenuItem *item, gpointer unused) {
 }
 static void audio_generator_menu(GtkWidget *menu) {
    GtkWidget *generators = rr_gtk_graph_menu_category(menu, "Signal Generators");
-   GtkWidget *lq = rr_gtk_graph_menu_category(generators, "LQ (16 kHz)");
-   GtkWidget *hq = rr_gtk_graph_menu_category(generators, "HQ (44.1 / 48 kHz)");
+   static const unsigned sample_rates[] = {16000u, 44100u, 48000u};
+   static const char *const labels[] = {
+      "LQ (16 kHz)", "HQ (44.1 kHz)", "HQ (48 kHz)"
+   };
+   GtkWidget *groups[G_N_ELEMENTS(sample_rates)];
+   for (guint i = 0; i < G_N_ELEMENTS(sample_rates); i++)
+      groups[i] = rr_gtk_graph_menu_category(generators, labels[i]);
    for (unsigned kind = 0; kind < rr_testgen_kind_count(); kind++) {
-      for (unsigned rate = 0; rate < 2; rate++) {
+      for (guint i = 0; i < G_N_ELEMENTS(sample_rates); i++) {
          GtkWidget *item = gtk_menu_item_new_with_label(
             rr_testgen_kind_label((rr_testgen_kind_t)kind));
          g_object_set_data(G_OBJECT(item), "rr-generator-kind", GUINT_TO_POINTER(kind + 1));
-         g_object_set_data(G_OBJECT(item), "rr-generator-hq", GUINT_TO_POINTER(rate));
+         g_object_set_data(G_OBJECT(item), "rr-generator-rate", GUINT_TO_POINTER(sample_rates[i]));
          g_signal_connect(item, "activate", G_CALLBACK(audio_add_generator), NULL);
-         gtk_menu_shell_append(GTK_MENU_SHELL(rate ? hq : lq), item);
+         gtk_menu_shell_append(GTK_MENU_SHELL(groups[i]), item);
       }
    }
 }
