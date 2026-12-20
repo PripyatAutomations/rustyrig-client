@@ -561,13 +561,18 @@ const struct rr_client_media_chan *rrclient_media_tx_for_rx(const char *rx_uuid)
       return NULL;
    }
    const struct rr_client_media_chan *rx = media_known_find(rx_uuid), *match = NULL;
-   if (!rx || rx->subsystem != RR_BINFRAME_SUBSYS_AUDIO || rx->direction != RR_BINFRAME_DIR_RX || rx->vfo == RR_BINFRAME_VFO_NA) {
+   if (!rx || rx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+       rx->direction != RR_BINFRAME_DIR_RX) {
       return NULL;
    }
    for (unsigned i = 0; i < RR_MEDIA_MAX_CHANS; i++) {
       const struct rr_client_media_chan *tx = &known_chans[i];
-      if (!tx->uuid[0] || tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO || tx->direction != RR_BINFRAME_DIR_TX || !tx->subscribed || !tx->stream_valid ||
-          tx->disabled || !tx->codec[0] || (tx->room[0] && !tx->joined) || tx->vfo != rx->vfo) {
+      if (!tx->uuid[0] || tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+          tx->direction != RR_BINFRAME_DIR_TX || !tx->subscribed ||
+          !tx->stream_valid || tx->disabled || !tx->codec[0] ||
+          (tx->room[0] && !tx->joined) ||
+          (rx->vfo != RR_BINFRAME_VFO_NA &&
+           tx->vfo != RR_BINFRAME_VFO_NA && tx->vfo != rx->vfo)) {
          continue;
       }
       const char *rc = rx->control_room[0] ? rx->control_room : rx->room;
