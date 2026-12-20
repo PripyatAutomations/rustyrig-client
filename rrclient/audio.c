@@ -3438,61 +3438,59 @@ static void audio_device_capture_hq_publish(rr_client_audio_device_t *ep,
    audio_pcm_publish_subscribers(hq, pcm,
                                  bytes / (channels * sizeof(int16_t)), &format);
 }
-/* One hardware capture feeds native-rate subscriptions and the graph's
- * prepared 16k conversion. Both are explicit, independently wired consumers. */
-static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user) {
-   (void)name;
-   (void)user;
-   if (!samples || !length || (length & 1)) return;
+/* One device-owned converter for native-rate capture -> 16 kHz PCM.
+ * Both SRC edges must be present. The mono hardware channel maps to L only;
+ * stereo hardware preserves distinct L/R channels and unwired channels are
+ * zeroed before conversion, never borrowed from their sibling. */
+static void audio_device_capture_native_pcm(rr_client_audio_device_t *ep,
+                                            const void *samples, size_t bytes,
+                                            unsigned channels) {
+   if (!ep || !ep->capture || !samples || !bytes ||
+       (channels != 1 && channels != 2) ||
+       bytes % (channels * sizeof(int16_t))) return;
+   audio_device_capture_hq_publish(ep, samples, bytes, channels);
+   const unsigned mask = (unsigned)(
+      g_atomic_int_get(&ep->rate16_input_connected) &
+      g_atomic_int_get(&ep->rate16_output_connected)) &
+      (channels == 2 ? 3u : 1u);
+   if (!mask || audio_source_graph_muted(ep->id)) return;
    const int16_t *pcm = samples;
-   const unsigned channels = audio_primary_mic_width();
-   if (length % (channels * sizeof(int16_t))) return;
-   const size_t frames = length / (channels * sizeof(int16_t));
-   audio_device_capture_hq_publish(&primary_capture_device, samples, length, channels);
-    /* Downstream demand must never bypass the explicit SRC cables. */
-    if (!audio_mic_rate_graph_connected()) return;
+   const size_t frames = bytes / (channels * sizeof(int16_t));
    for (size_t offset = 0; offset < frames; offset += 1024) {
       const size_t take = MIN(frames - offset, (size_t)1024);
-      int16_t stereo_in[2048], stereo_out[2048], mono[1024];
-      const int16_t *src = pcm + offset * channels;
-       const unsigned wired_channels =
-          (unsigned)(g_atomic_int_get(&primary_capture_device.rate16_input_connected) &
-                     g_atomic_int_get(&primary_capture_device.rate16_output_connected));
-       if (!wired_channels) return;
-      if (channels == 1) {
-         for (size_t i = 0; i < take; i++)
-            stereo_in[2 * i] = stereo_in[2 * i + 1] = src[i];
-         src = stereo_in;
-      } else {
-         /* An unwired channel cannot sneak through the SRC just because
-          * the other channel is connected. Both are processed on one
-          * clock, but the signal paths remain independent. */
-         for (size_t i = 0; i < take; i++) {
-            stereo_in[2 * i] = (wired_channels & 1u) ? src[2 * i] : 0;
-            stereo_in[2 * i + 1] = (wired_channels & 2u) ? src[2 * i + 1] : 0;
-         }
-         src = stereo_in;
+      int16_t input[2048], output[2048], mono[1024];
+      for (size_t i = 0; i < take; i++) {
+         input[2 * i] = (mask & 1u) ? pcm[(offset + i) * channels] : 0;
+         input[2 * i + 1] = (channels == 2 && (mask & 2u)) ?
+                            pcm[(offset + i) * channels + 1] : 0;
       }
       size_t produced = 0;
-      G_LOCK(primary_mic_src);
-      const bool ok = primary_capture_device.src16 &&
-         rr_pcm_resampler_process(primary_capture_device.src16, src, take,
-                                  stereo_out, 1024, &produced);
-      G_UNLOCK(primary_mic_src);
-      if (!ok || produced > 1024) {
-         Log(LOG_WARN, "audio.graph.rate", "Microphone native->16k graph conversion failed; dropping PCM");
+      if (ep == &primary_capture_device) G_LOCK(primary_mic_src);
+      const bool ok = ep->src16 &&
+         rr_pcm_resampler_process(ep->src16, input, take, output, 1024,
+                                  &produced);
+      if (ep == &primary_capture_device) G_UNLOCK(primary_mic_src);
+      if (!ok || produced > G_N_ELEMENTS(mono)) {
+         Log(LOG_WARN, "audio.graph.rate", "Capture SRC failed for %s", ep->id);
          return;
       }
       if (!produced) continue;
-      if (channels == 2)
-         rrclient_mic_capture("local.dsp0.mic.lq", stereo_out,
-                              produced * 2 * sizeof(int16_t), NULL);
-      else {
-         for (size_t i = 0; i < produced; i++) mono[i] = stereo_out[2 * i];
-         rrclient_mic_capture("local.dsp0.mic.lq", mono,
-                              produced * sizeof(int16_t), NULL);
+      if (channels == 2) {
+         audio_device_capture_lq_publish(ep, output,
+                                         produced * 2 * sizeof(int16_t), 2);
+      } else {
+         for (size_t i = 0; i < produced; i++) mono[i] = output[2 * i];
+         audio_device_capture_lq_publish(ep, mono,
+                                         produced * sizeof(int16_t), 1);
       }
    }
+}
+static void rrclient_mic_capture_native(const char *name, const void *samples,
+                                        size_t length, void *user) {
+   (void)name;
+   rr_client_audio_device_t *ep = user ? user : &primary_capture_device;
+   audio_device_capture_native_pcm(ep, samples, length,
+      ep == &primary_capture_device ? audio_primary_mic_width() : 1);
 }
 static void audio_native_capture_feed(const int16_t *pcm, size_t frames, void *user) {
    rr_client_audio_device_t *ep = user;
@@ -3824,32 +3822,11 @@ static void audio_extra_capture_pcm(const char *name, const void *samples, size_
    (void)name;
    audio_device_capture_lq_publish(user, samples, length, 1);
 }
-/* One native clock feeds an HQ branch and one explicit 16k SRC.
- * Execution is serialized on the core PCM/reactor context. */
-static void audio_extra_capture_native_pcm(const char *name, const void *pcm, size_t bytes, void *user) {
+/* Additional microphones use the same device-owned native PCM executor. */
+static void audio_extra_capture_native_pcm(const char *name, const void *pcm,
+                                           size_t bytes, void *user) {
    (void)name;
-   rr_client_audio_device_t *ep = user;
-   if (!ep || !ep->native_capture || !pcm || !bytes || (bytes & 1)) return;
-   audio_device_capture_hq_publish(ep, pcm, bytes, 1);
-   if (audio_source_graph_muted(ep->id) || !ep->src16 ||
-       !audio_extra_rate16_wired(ep)) return;
-   const int16_t *samples = pcm;
-   const size_t frames = bytes / sizeof(int16_t);
-   for (size_t offset = 0; offset < frames; offset += 1024) {
-      const size_t take = MIN(frames - offset, (size_t)1024);
-      int16_t input[2048], output[2048], mono[1024];
-      for (size_t i = 0; i < take; i++)
-         input[2 * i] = input[2 * i + 1] = samples[offset + i];
-      size_t produced = 0;
-      if (!rr_pcm_resampler_process(ep->src16, input, take, output,
-                                    1024, &produced) || produced > G_N_ELEMENTS(mono)) {
-         Log(LOG_WARN, "audio.graph.rate", "Secondary microphone conversion failed for %s", ep->id);
-         return;
-      }
-      for (size_t i = 0; i < produced; i++) mono[i] = output[2 * i];
-      if (produced)
-         audio_extra_capture_pcm(ep->id, mono, produced * sizeof(int16_t), ep);
-   }
+   audio_device_capture_native_pcm(user, pcm, bytes, 1);
 }
 static char *audio_device_mixer_id(const rr_client_audio_device_t *ep) {
    return rr_client_speaker_mixer_id(ep->id);
