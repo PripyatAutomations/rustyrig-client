@@ -81,6 +81,26 @@ static rr_client_roomvoice *roomvoice_stream_context(rrconn_t *server, unsigned 
    }
    return NULL;
 }
+/* Exactly one joined attachment supplies the room's RX graph source.
+ * Secondary direct/relay subscriptions are standby and never double audio. */
+static bool roomvoice_selected_receiver(const rr_client_roomvoice *session) {
+   if (!roomvoice_sessions || !session || !session->joined) return false;
+   for (guint i = 0; i < roomvoice_sessions->len; i++) {
+      const rr_client_roomvoice *candidate = g_ptr_array_index(roomvoice_sessions, i);
+      if (candidate->joined && !g_ascii_strcasecmp(candidate->room, session->room))
+         return candidate == session;
+   }
+   return false;
+}
+static bool roomvoice_room_has_session(const char *room) {
+   if (!roomvoice_sessions || !room) return false;
+   for (guint i = 0; i < roomvoice_sessions->len; i++) {
+      const rr_client_roomvoice *candidate = g_ptr_array_index(roomvoice_sessions, i);
+      if (candidate->joined && !g_ascii_strcasecmp(candidate->room, room))
+         return true;
+   }
+   return false;
+}
 static volatile gint roomvoice_capture_armed, roomvoice_pending;
 static volatile gint roomvoice_hq_capture_armed;
 static volatile gint roomvoice_local_muted;
@@ -350,7 +370,8 @@ static void roomvoice_status(const char *event, const char *payload,
    status.sample_rate = voice->sample_rate;
    g_mutex_unlock(&voice->mutex);
    if (!strcmp(cmd, "joined")) audio_roomvoice_room_open(room);
-   if (!strcmp(cmd, "left")) audio_roomvoice_room_close(room);
+   if (!strcmp(cmd, "left") && !roomvoice_room_has_session(room))
+      audio_roomvoice_room_close(room);
    if (was_keyed != now_keyed && g_atomic_pointer_get(&active_voice) == voice) {
       roomvoice_microphone(now_keyed);
    }
@@ -381,7 +402,7 @@ static void roomvoice_frame(const char *event, const void *payload, size_t lengt
       return;
    }
    rr_client_roomvoice *voice = roomvoice_stream_context(sender, frame.hdr.stream);
-   if (!voice) return;
+   if (!voice || !roomvoice_selected_receiver(voice)) return;
    int16_t decoded[960];
    int frames = -1;
    bool started = false;
@@ -444,7 +465,8 @@ static void roomvoice_closed_one(rr_client_roomvoice *voice, rrconn_t *sender) {
    voice->speakers = 0;
    voice->server = NULL;
    g_mutex_unlock(&voice->mutex);
-   audio_roomvoice_room_close(status.room);
+   if (!roomvoice_room_has_session(status.room))
+      audio_roomvoice_room_close(status.room);
    if (g_atomic_pointer_get(&active_voice) == voice)
       g_atomic_int_set(&roomvoice_ptt_requested, 0);
    if (was_keyed && g_atomic_pointer_get(&active_voice) == voice)
