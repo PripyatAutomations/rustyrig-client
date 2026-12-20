@@ -371,6 +371,15 @@ static void roomvoice_status(const char *event, const char *payload,
       }
    }
    now_keyed = voice->keyed;
+   /* A voice tab can request TALK in an earlier joined room. The owner's
+    * positive grant selects that room's independent TX graph sink, rather
+    * than silently sending microphone samples to the last joined room. */
+   if (now_keyed && g_atomic_int_get(&roomvoice_ptt_requested) &&
+       g_atomic_pointer_get(&active_voice) != voice) {
+      g_atomic_int_inc(&roomvoice_generation);
+      g_atomic_pointer_set(&active_voice, voice);
+      changed_target = true;
+   }
    rr_roomvoice_status_ui_t status = {0};
    const char *profile = sender ? rrclient_connection_name(sender) : NULL;
    g_strlcpy(status.profile, profile ? profile : "", sizeof(status.profile));
