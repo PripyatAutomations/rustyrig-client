@@ -37,6 +37,24 @@ static inline rrui_gtk_patch_history_controls_t rr_gtk_graph_toolbar_compose(
                        items->apply,items->lock};
    for(guint i=0;i<G_N_ELEMENTS(after);i++)
       if(after[i]) gtk_flow_box_insert(flow,after[i],-1);
+   /* GtkFlowBox wraps when narrow, but its allocated row width must not
+    * turn small actions into full-width buttons. The child wrapper needs
+    * START alignment too: setting it on the contained button alone does
+    * not constrain a stretched flow-box cell. */
+   GList *children = gtk_container_get_children(GTK_CONTAINER(flow));
+   for (GList *it = children; it; it = it->next) {
+      GtkWidget *child = GTK_WIDGET(it->data);
+      gtk_widget_set_hexpand(child, FALSE);
+      gtk_widget_set_halign(child, GTK_ALIGN_START);
+      if (GTK_IS_BIN(child)) {
+         GtkWidget *content = gtk_bin_get_child(GTK_BIN(child));
+         if (content) {
+            gtk_widget_set_hexpand(content, FALSE);
+            gtk_widget_set_halign(content, GTK_ALIGN_START);
+         }
+      }
+   }
+   g_list_free(children);
    return history;
 }
 #endif
