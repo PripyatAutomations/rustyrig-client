@@ -128,6 +128,13 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
    G_LOCK(roomtx_registry);
    g_strlcpy(dest, source, 64);
    G_UNLOCK(roomtx_registry);
+   /* An input can already be registered from an earlier cable. Switching
+    * A -> B -> A must restore A's route instead of leaving it muted. */
+   if (engine && *source) {
+      rr_pcm_stream_format_t previous = {0};
+      if (rr_audio_engine_stream_format(engine, source, &previous))
+         rr_audio_engine_route(engine, source, previous.channels == 2 ? 'S' : 'L');
+   }
    g_atomic_int_inc(&r->generation);
    r->hq_pending_count = 0;
    r->hq_pending_lanes = 0;
