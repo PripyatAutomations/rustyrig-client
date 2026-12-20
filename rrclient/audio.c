@@ -78,8 +78,6 @@ static char rx_codec[5] = {0};
 static char tx_codec[5] = {0};
 
 /* Capture and core can access the TX patch concurrently. */
-G_LOCK_DEFINE_STATIC(mic_tx_target);
-static char mic_tx_target[64] = "none";
 /* Mono mic may independently feed either or both legs of local.mix.tx.lq. The final
  * negotiated TX encoder remains mono and downsamples only at its boundary.
  * This route is core-domain owned, not accessed by the microphone callback. */
@@ -10133,26 +10131,9 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          break;
       }
       case RR_AUDIO_CONTROL_MIC_TX_ROUTE: {
-         if (!memchr(req->stream, 0, sizeof(req->stream))) {
-            break;
-         }
-
-         if (strcmp(req->stream, "auto") && strcmp(req->stream, "none") && !rrclient_media_rx_has_tx(req->stream)) {
-            Log(LOG_WARN, "audio.tx", "TX route rejected: no matching transmit media channel");
-            break;
-         }
-         G_LOCK(mic_tx_target);
-         g_strlcpy(mic_tx_target, req->stream, sizeof(mic_tx_target));
-         G_UNLOCK(mic_tx_target);
-         rrclient_database_setting_set("audio.tx.mic.target", req->stream);
-
-         mic_tx_channels = !strcmp(req->stream, "none") ? 'M' : 'S';
-         rrclient_database_setting_set("audio.tx.mic.channels", mic_tx_channels == 'M' ? "M" : "S");
-         if (tx_engine) {
-            rr_audio_engine_route(tx_engine, "local.dsp0.mic.lq", mic_tx_channels);
-         }
-         audio_primary_capture_reconcile();
-         event_emit("client.audio.route.changed", NULL, NULL);
+         /* Old rig-target selector cannot create invisible graph cables. */
+         Log(LOG_WARN, "audio.tx",
+             "Legacy TX target ignored; wire the microphone to its TX mixer in Routing");
          break;
       }
       case RR_AUDIO_CONTROL_MIC_TX_CHANNEL: {
@@ -10163,20 +10144,11 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
          unsigned mask = mic_route_mask(mic_tx_channels);
          mask = req->percent ? (mask | bit) : (mask & ~bit);
          char route = mic_route_from_mask(mask);
-         if (route == mic_tx_channels && (!!mask == !!strcmp(mic_tx_target, "none"))) {
+         if (route == mic_tx_channels) {
             break;
          }
          mic_tx_channels = route;
-         /* Routing to a mixer leg re-enables the already selected TX media
-          * path, but does not assert PTT or change the selected rig. */
-         if (mask && !strcmp(mic_tx_target, "none")) {
-            g_strlcpy(mic_tx_target, "auto", sizeof(mic_tx_target));
-         }
-         if (!mask) {
-            g_strlcpy(mic_tx_target, "none", sizeof(mic_tx_target));
-         }
          rrclient_database_setting_set("audio.tx.mic.channels", route == 'S' ? "S" : route == 'L' ? "L" : route == 'R' ? "R" : "M");
-         rrclient_database_setting_set("audio.tx.mic.target", mic_tx_target);
          if (tx_engine) {
             rr_audio_engine_route(tx_engine, "local.dsp0.mic.lq", route);
          }
@@ -10591,36 +10563,11 @@ bool audio_init(void) {
          audio_osc_apply_controls(slot);
       }
    }
-   char *saved_mic = rrclient_database_setting_get("audio.tx.mic.target");
-
-   /* Older versions stored the selected rig UUID in the mic's patch. With a real TX bus the rig belongs to the transport selection, not the microphone input.
-    * Preserve only connected vs disconnected. */
-   if (saved_mic && strcmp(saved_mic, "none") && strcmp(saved_mic, "auto")) {
-      rrclient_database_setting_set("audio.tx.mic.target", "auto");
-      g_free(saved_mic);
-      saved_mic = g_strdup("auto");
-   }
-
-   if (saved_mic && *saved_mic && strlen(saved_mic) < sizeof(mic_tx_target)) {
-      G_LOCK(mic_tx_target);
-      g_strlcpy(mic_tx_target, saved_mic, sizeof(mic_tx_target));
-      G_UNLOCK(mic_tx_target);
-   }
-   g_free(saved_mic);
+   /* Restore only the explicitly patched mixer channels. Old rig-specific
+    * target selectors never manufacture routing edges on startup. */
    char *saved_channels = rrclient_database_setting_get("audio.tx.mic.channels");
-   if (saved_channels && saved_channels[0] && !saved_channels[1] && strchr("MLRS", saved_channels[0])) {
-      mic_tx_channels = saved_channels[0];
-   } else {
-       /* Missing saved channel edges never imply a TX microphone route. */
-       mic_tx_channels = 'M';
-   }
-   /* Reconcile configurations saved before per-channel TX routing. */
-   if (!strcmp(mic_tx_target, "none")) {
-      mic_tx_channels = 'M';
-   }
-   if (mic_tx_channels == 'M') {
-      g_strlcpy(mic_tx_target, "none", sizeof(mic_tx_target));
-   }
+   mic_tx_channels = saved_channels && saved_channels[0] && !saved_channels[1] &&
+                     strchr("MLRS", saved_channels[0]) ? saved_channels[0] : 'M';
    g_free(saved_channels);
    // RX audio is routed by the frame header (stream id + codec) via the
    // full-frame event; see audio_full_frame_cb. The legacy payload-only
