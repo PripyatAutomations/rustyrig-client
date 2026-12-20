@@ -1855,8 +1855,9 @@ int main(void) {
    audio_add_card_page = 1;
    assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
    assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
-   /* Don't stage an invisible cable if the shared DSP endpoint belongs
-    * to a different Routing page from the newly provisioned rig. */
+   /* A selected SERVER dspN on another page is never refused: build a
+    * visible A/B bridge for each PCM lane, sharing one trunk for RX+TX.
+    * The flat executor edges remain exactly the four original links. */
    unsigned another_page = 0;
    assert(rr_audio_route_page_add(audio_document, "Device page", "", &another_page));
    char *virtual_id = g_strdup_printf("virtual:rrserver-dsp%u", dsp_slot);
@@ -1876,8 +1877,53 @@ int main(void) {
              sizeof(audio_add_card_uuid));
    audio_add_card_deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
    audio_add_card_page = 1;
+   const guint previous_trunks = audio_document->trunk_count;
+   const guint previous_sinks = audio_document->sink_edge_count;
    assert(audio_add_card_after_rig(NULL) == G_SOURCE_REMOVE);
-   assert(audio_document->capture_edge_count == safe_cables && !audio_dirty);
+   assert(audio_dirty);
+   assert(audio_document->trunk_count == previous_trunks + 1);
+   assert(audio_document->capture_edge_count == safe_cables);
+   assert(audio_document->sink_edge_count == previous_sinks);
+   const rr_audio_route_trunk_t *bridge = &audio_document->trunks[previous_trunks];
+   assert(bridge->page[0] == another_page && bridge->page[1] == 1);
+   assert(bridge->circuits == 4);
+   for (guint lane = 0; lane < 2; lane++) {
+      assert(bridge->channel[lane].direction == 1);
+      assert(bridge->channel[lane].type == RR_SIGNAL_PCM);
+      assert(bridge->channel[lane].source_pin == 2 + lane);
+      assert(bridge->channel[lane].destination_pin == (lane ? 2u : 0u));
+      assert(bridge->channel[lane + 2].direction == 2);
+      assert(bridge->channel[lane + 2].type == RR_SIGNAL_PCM);
+      assert(bridge->channel[lane + 2].source_pin == lane + 1);
+      assert(bridge->channel[lane + 2].destination_pin == lane);
+   }
+   char wire_error[256] = {0};
+   char *wire_snapshot = rr_audio_route_document_format(audio_document);
+   rr_audio_route_document_t *wire_restored = g_new0(rr_audio_route_document_t, 1);
+   assert(wire_snapshot && wire_restored &&
+          rr_audio_route_document_parse(wire_snapshot, wire_restored,
+                                        wire_error, sizeof(wire_error)));
+   assert(wire_restored->trunk_count == audio_document->trunk_count);
+   g_free(wire_restored);
+   g_free(wire_snapshot);
+   /* The two short visible cables replace every otherwise invisible
+    * cross-page direct line; the PCM executor still uses original edges. */
+   server_audio_view_t bridged_view = {0};
+   server_audio_view_build(&bridged_view);
+   const guint dev_node = audio_capture_base() + dsp_capture;
+   const guint rx_node = SB_COUNT + SB_RX_HQ;
+   const guint tx_node = SB_COUNT + SB_TX_HQ;
+   guint trunk_short_wires = 0;
+   for (guint e = 0; e < bridged_view.edge_count; e++) {
+      const rr_gtk_graph_edge_t *wire = &bridged_view.edges[e];
+      assert(!(wire->from == dev_node && wire->to == rx_node));
+      assert(!(wire->from == tx_node && wire->to == dev_node));
+      if (wire->from == dev_node || wire->to == dev_node)
+         if (wire->from >= audio_trunk_base() || wire->to >= audio_trunk_base())
+            trunk_short_wires++;
+   }
+   assert(trunk_short_wires == 4);
+   server_audio_view_clear(&bridged_view);
    *audio_document = *device_backup;
    audio_dirty = dirty_backup;
    g_free(device_backup);
