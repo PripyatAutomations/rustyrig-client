@@ -60,6 +60,16 @@ static rr_client_roomvoice *roomvoice_join_context(rrconn_t *server, const char 
    rr_client_roomvoice *session = roomvoice_find(server, room);
    if (session) return session;
    if (!roomvoice_sessions || !room || !*room) return NULL;
+   /* Reuse inactive contexts across disconnect/reconnect. Their addresses
+    * remain valid for any already queued core-domain capture messages. */
+   for (guint i = 0; i < roomvoice_sessions->len; i++) {
+      rr_client_roomvoice *idle = g_ptr_array_index(roomvoice_sessions, i);
+      if (!idle->joined && !idle->server && !g_ascii_strcasecmp(idle->room, room)) {
+         idle->server = server;
+         return idle;
+      }
+   }
+   if (roomvoice_sessions->len >= 128) return NULL;
    if (!primary_voice.room[0]) session = &primary_voice;
    else {
       session = g_new0(rr_client_roomvoice, 1);
@@ -307,6 +317,7 @@ static void roomvoice_status(const char *event, const char *payload,
       if (g_atomic_pointer_get(&active_voice) != voice) {
          g_atomic_int_inc(&roomvoice_generation);
          g_atomic_pointer_set(&active_voice, voice);
+         g_atomic_int_set(&roomvoice_ptt_requested, 0);
          changed_target = true;
       }
       roomvoice_encoder_clear(voice);
