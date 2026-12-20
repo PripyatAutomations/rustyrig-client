@@ -5282,15 +5282,13 @@ static void audio_voice_tx_bind_core(const rr_event_message_t *msg, void *unused
    while (g_hash_table_iter_next(&it, NULL, &value)) {
       rr_voice_room_mix_t *m = value;
       if (strcmp(m->tx_id, binding->sink)) continue;
+      if (!strcmp(binding->source, m->id) ||
+          !strcmp(binding->source, m->tx_id)) return;
       char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.source", m->token);
       const bool stored = rrclient_database_setting_set(key, binding->source);
       g_free(key);
       if (!stored) return;
       g_mutex_lock(&m->mutex);
-      if (!strcmp(binding->source, m->id)) {
-         g_mutex_unlock(&m->mutex);
-         return; /* Never feed a room's RX straight back to its TX. */
-      }
       g_strlcpy(m->tx_source, binding->source, sizeof(m->tx_source));
       g_mutex_unlock(&m->mutex);
       rrclient_roomvoice_capture_routing_changed();
@@ -5345,18 +5343,25 @@ static void audio_voice_tx_capture_publish(const char *id, const void *pcm,
    }
 }
 static void audio_voice_mixers_shutdown(void) {
-   if (!voice_room_mixers) return;
-   GHashTableIter it;
-   gpointer value;
-   g_hash_table_iter_init(&it, voice_room_mixers);
-   while (g_hash_table_iter_next(&it, NULL, &value)) {
-      rr_voice_room_mix_t *m = value;
+   GPtrArray *rooms = g_ptr_array_new();
+   G_LOCK(voice_room_registry);
+   if (voice_room_mixers) {
+      GHashTableIter it;
+      gpointer value;
+      g_hash_table_iter_init(&it, voice_room_mixers);
+      while (g_hash_table_iter_next(&it, NULL, &value))
+         g_ptr_array_add(rooms, value);
+   }
+   G_UNLOCK(voice_room_registry);
+   for (guint i = 0; i < rooms->len; i++) {
+      rr_voice_room_mix_t *m = g_ptr_array_index(rooms, i);
       g_mutex_lock(&m->mutex);
       g_atomic_int_set(&m->active, 0);
       if (m->mixer) rr_audio_engine_free(m->mixer);
       m->mixer = NULL;
       g_mutex_unlock(&m->mutex);
    }
+   g_ptr_array_free(rooms, TRUE);
    /* Keep registry objects alive until process exit: an in-flight PCM
     * callback can still hold a stable room pointer during audio teardown. */
 }
