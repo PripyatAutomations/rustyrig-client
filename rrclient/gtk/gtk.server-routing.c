@@ -49,6 +49,7 @@
 #include <rrclient/rooms.h>
 #include <rrclient/control.graph.h>
 #include <librustyrig/audio.route.model.h>
+#include <librustyrig/audio.test-generators.h>
 #include <rustyrig/audio-device-uri.h>
 #include <glib.h>
 #include <string.h>
@@ -7244,6 +7245,83 @@ static void audio_compound_insert_menu(GtkWidget *special) {
    }
    rr_compound_catalog_free(catalog);
 }
+/* Graph test sources use the same persisted capture/edge model as
+ * soundcards, but never open hardware or create implicit RX/PTT cables. */
+static void audio_add_generator(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   if (!audio_loaded || !audio_editable || !audio_document ||
+       audio_document->capture_count >= RR_AUDIO_ROUTE_MAX_CAPTURES) return;
+   const guint selected = GPOINTER_TO_UINT(
+       g_object_get_data(G_OBJECT(item), "rr-generator-kind"));
+   if (!selected || selected > rr_testgen_kind_count()) return;
+   const rr_testgen_kind_t kind = (rr_testgen_kind_t)(selected - 1u);
+   const char *kind_id = rr_testgen_kind_id(kind);
+   const gboolean hq = GPOINTER_TO_UINT(
+       g_object_get_data(G_OBJECT(item), "rr-generator-hq")) != 0;
+   unsigned rate = 16000;
+   if (hq) {
+      rate = 48000;
+      if (audio_rigs && audio_rigs->len) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, 0);
+         if (rig && (rig->hq_rate == 44100 || rig->hq_rate == 48000))
+            rate = rig->hq_rate;
+      }
+   }
+   char source[256] = {0};
+   for (unsigned serial = 1; serial < 100000; serial++) {
+      g_snprintf(source, sizeof(source), "testgen:%s:%u", kind_id, serial);
+      gboolean taken = FALSE;
+      for (unsigned i = 0; i < audio_document->capture_count; i++)
+         if (!strcmp(audio_document->captures[i].name, source)) {
+            taken = TRUE;
+            break;
+         }
+      if (!taken) break;
+      source[0] = 0;
+   }
+   if (!source[0]) return;
+   rr_audio_route_document_t *before = g_memdup2(audio_document, sizeof(*audio_document));
+   const gboolean was_dirty = audio_dirty;
+   const guint index = audio_document->capture_count++;
+   rr_audio_route_capture_node_t *node = &audio_document->captures[index];
+   memset(node, 0, sizeof(*node));
+   g_strlcpy(node->name, source, sizeof(node->name));
+   node->sample_rate_hz = rate;
+   node->channels = 1;
+   node->x = audio_add_at_cursor ? audio_add_x : 120.;
+   node->y = audio_add_at_cursor ? audio_add_y : 110.;
+   char id[320];
+   g_snprintf(id, sizeof(id), "soundcard:%s", source);
+   if (!rr_audio_route_page_move(audio_document, id, audio_active_page)) {
+      *audio_document = *before;
+      g_free(before);
+      audio_status_set("Cannot place generator on this page.");
+      return;
+   }
+   audio_dirty = TRUE;
+   audio_size_canvas();
+   memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+   const guint n = audio_capture_base() + index;
+   if (n < G_N_ELEMENTS(audio_selected_nodes)) audio_selected_nodes[n] = TRUE;
+   audio_place_begin(n, before, was_dirty);
+   g_free(before);
+   audio_status_set("Test PCM source staged: wire OUT to a rig RX mixer and Apply. No automatic PTT.");
+}
+static void audio_generator_menu(GtkWidget *menu) {
+   GtkWidget *generators = rr_gtk_graph_menu_category(menu, "Signal Generators");
+   GtkWidget *lq = rr_gtk_graph_menu_category(generators, "LQ (16 kHz)");
+   GtkWidget *hq = rr_gtk_graph_menu_category(generators, "HQ (44.1 / 48 kHz)");
+   for (unsigned kind = 0; kind < rr_testgen_kind_count(); kind++) {
+      for (unsigned rate = 0; rate < 2; rate++) {
+         GtkWidget *item = gtk_menu_item_new_with_label(
+            rr_testgen_kind_label((rr_testgen_kind_t)kind));
+         g_object_set_data(G_OBJECT(item), "rr-generator-kind", GUINT_TO_POINTER(kind + 1));
+         g_object_set_data(G_OBJECT(item), "rr-generator-hq", GUINT_TO_POINTER(rate));
+         g_signal_connect(item, "activate", G_CALLBACK(audio_add_generator), NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(rate ? hq : lq), item);
+      }
+   }
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    rr_audio_page_type_t domain=RR_AUDIO_PAGE_ROUTING;
@@ -7270,6 +7348,7 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(devices, "Remote RTL-SDR", G_CALLBACK(audio_add_sdr_menu), NULL);
    GtkWidget *audio = rr_gtk_graph_menu_category(menu, "Audio Devices");
    GtkWidget *dsp = rr_gtk_graph_menu_category(menu, "DSP");
+   audio_generator_menu(menu);
    rr_gtk_graph_menu_item(audio, rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_PHYSICAL), G_CALLBACK(audio_add_soundcard_menu), NULL);
    rr_gtk_graph_menu_item(audio, rrui_patch_audio_device_label(RRUI_PATCH_AUDIO_VIRTUAL), G_CALLBACK(audio_add_virtual_sound_menu), NULL);
    rr_gtk_graph_menu_item(audio, "Manage Sound Devices", G_CALLBACK(audio_add_devices_menu), NULL);
