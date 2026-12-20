@@ -11608,6 +11608,13 @@ static void routing_duplicate_action(GtkMenuItem *item, gpointer unused) {
       graph_canvas_update_size();
    }
 }
+static void routing_roomtx_ptt_unbind(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *id = g_object_get_data(G_OBJECT(item), "routing-roomtx-ptt-target");
+   if (!id) return;
+   rr_roomtx_request_bind(id, NULL);
+   routing_queue();
+}
 static void routing_wires_menu(GtkWidget *menu, const char *target) {
    GPtrArray *ids = routing_wire_action_targets(target);
    GHashTable *selected = routing_wire_action_set(ids);
@@ -11642,6 +11649,18 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
     * Keep every wire operation under one shared Wires submenu without
     * replacing the original callbacks or adding a second Disconnect All. */
    GtkWidget *wires = gtk_widget_get_parent(ui.disconnect);
+   if (target && g_str_has_prefix(target, "room.audio.") &&
+       g_str_has_suffix(target, ".tx")) {
+      char source[64];
+      if (rr_roomtx_ptt_binding(target, source, sizeof(source)) && source[0]) {
+         GtkWidget *unwire = gtk_menu_item_new_with_label("Disconnect PTT Input");
+         g_object_set_data_full(G_OBJECT(unwire), "routing-roomtx-ptt-target",
+                                g_strdup(target), g_free);
+         g_signal_connect(unwire, "activate",
+                          G_CALLBACK(routing_roomtx_ptt_unbind), NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(wires), unwire);
+      }
+   }
    GList *children = gtk_container_get_children(GTK_CONTAINER(menu));
    for (GList *it = children; it; it = it->next) {
       GtkWidget *entry = it->data;
