@@ -2390,11 +2390,6 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
        format->sample_rate_hz == 16000 && format->channels == 1 &&
        format->format == RR_PCM_S16LE)
       rrclient_private_call_capture(pcm, frames * sizeof(int16_t));
-   if (format->sample_rate_hz == 16000 &&
-       format->channels == audio_primary_mic_width() &&
-       format->format == RR_PCM_S16LE && !strcmp(id, "local.dsp0.mic.lq")) {
-      audio_mic_tx_deliver(pcm, frames);
-   }
    /* HQ microphone -> independent HQ TX mixer: explicitly patched and
     * PTT-gated, never downsampled merely because a microphone exists. */
    if (!strcmp(id, "local.dsp0.mic.hq") && tx_hq_engine &&
