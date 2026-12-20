@@ -3168,24 +3168,6 @@ void audio_vrig_tx_reset(unsigned slot) {
    }
    memset(e, 0, sizeof(*e));
 }
-static bool vrig_owns_channel(const struct rr_client_media_chan *channel) {
-   rrconn_t *conn = rrclient_connection_context();
-   const char *profile = conn ? rrclient_connection_name(conn) : NULL;
-   if (!profile || !channel) {
-      return false;
-   }
-   for (unsigned i = 0; i < RR_SERCOM_VRIG_MAX; i++) {
-      rr_vrig_tx_destination_t dest;
-      if (!rr_vrig_tx_destination(i, &dest) || strcmp(dest.profile, profile)) {
-         continue;
-      }
-      const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(dest.rx_uuid);
-      if (tx && !strcmp(tx->uuid, channel->uuid)) {
-         return true;
-      }
-   }
-   return false;
-}
 typedef struct {
    unsigned slot;
    rr_vrig_tx_destination_t dest;
@@ -3314,87 +3296,6 @@ guint64 audio_tx_network_frames_sent(void) {
    G_UNLOCK(tx_network_frame_stats);
    return frames;
 }
-static uint32_t tx_frame_sequence;
-static char tx_frame_channel[64];
-static void audio_tx_encoded(const char codec[5], const void *data, size_t len, bool setup, void *unused) {
-   (void)unused;
-   /* Never allow the old focused-rig encoder to transmit in parallel with
-    * room-owned named encoder instances. */
-   if (rr_roomtx_has_any()) return;
-
-   if (!data || !len || len > RR_BINFRAME_MAX_PAYLOAD || !audio_enabled) {
-      return;
-   }
-   rrconn_t *conn = rrclient_connection_context();
-   const struct rr_client_media_chan *channel = rrclient_media_current_channel(true);
-
-   if (!conn || !conn->authenticated || !conn->is_ws || !channel || !channel->stream_valid || !channel->subscribed || channel->disabled ||
-       channel->direction != RR_BINFRAME_DIR_TX || channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO || strncmp(channel->codec, codec, 4) ||
-       strncmp(tx_codec, codec, 4)) {
-      /* A live encoder producing packets without a usable media endpoint is
-       * a real TX fault, not silence or normal PTT idle. Throttle diagnostics
-       * so one broken connection does not flood the client log. */
-      static gint64 last_unavailable_us;
-      gint64 now_us = g_get_monotonic_time();
-      if (now_us < last_unavailable_us || now_us - last_unavailable_us >= 5000000) {
-         last_unavailable_us = now_us;
-         Log(LOG_WARN, "audio.tx",
-             "Encoded %4.4s TX frame cannot reach media: conn=%s ws=%s channel=%s subscribed=%s stream=%s enabled=%s codec=%s encoder=%s",
-             codec, conn && conn->authenticated ? "authenticated" : "unavailable",
-             conn && conn->is_ws ? "yes" : "no", channel ? "selected" : "none",
-             channel && channel->subscribed ? "yes" : "no",
-             channel && channel->stream_valid ? "valid" : "missing",
-             channel && !channel->disabled ? "yes" : "no",
-             channel && channel->codec[0] ? channel->codec : "(none)",
-             tx_codec[0] ? tx_codec : "(none)");
-      }
-      return;
-   }
-   if (vrig_owns_channel(channel)) {
-      return;
-   }
-   /* Setup packets must travel even before PTT so the remote decoder can initialize. Media packets require an asserted radio PTT. */
-   char vfo[2] = {vfo_state_get_active(), 0};
-
-   if (!setup && !(ptt_active || vfo_state_get_bool(vfo, "cat.state.ptt", false))) {
-      return;
-   }
-
-   if (strcmp(tx_frame_channel, channel->uuid)) {
-      g_strlcpy(tx_frame_channel, channel->uuid, sizeof(tx_frame_channel));
-      tx_frame_sequence = 0;
-
-      /* The encoder may have generated Ogg/Opus setup before the media subscription received its stream ID. Re-send that bounded header cache before the first
-       * data frame on this channel. */
-      if (!setup) {
-         fwdsp_replay_client_tx_headers(codec);
-      }
-   }
-   uint8_t *frame = NULL;
-   int n = rr_binframe_frame(&frame, RR_BINFRAME_SUBSYS_AUDIO, codec, RR_BINFRAME_DIR_TX, channel->vfo, channel->rig, channel->stream, ++tx_frame_sequence,
-                             mono_us(), data, len);
-
-   if (n <= 0) {
-      return;
-   }
-   bool sent = rrclient_send_tx_audio_frame(conn, frame, (size_t)n, setup);
-   free(frame);
-   if (sent && !setup) {
-      G_LOCK(tx_network_frame_stats);
-      ++tx_network_frames_sent;
-      G_UNLOCK(tx_network_frame_stats);
-   }
-
-   if (!sent && !setup) {
-      static gint64 last_warn_us;
-      gint64 ts = g_get_monotonic_time();
-
-      if (ts - last_warn_us >= 5000000 || ts < last_warn_us) {
-         last_warn_us = ts;
-         Log(LOG_WARN, "audio.tx", "Dropping outgoing %s TX frame: transport unavailable or congested", codec);
-      }
-   }
-}
 
 /* Modems share the existing encoder but not the microphone selection. TX audio is accepted only for the real selected TX radio while PTT is already asserted;
  * this function never requests or raises PTT. */
@@ -3499,21 +3400,16 @@ static void rrclient_mic_capture_native(const char *name, const void *samples, s
    /* Publish the true interleaved device channels once. The L/R pins
     * correspond to distinct hardware samples, not duplicated mono PCM. */
    audio_pcm_publish_subscribers("local.dsp0.mic.hq", samples, frames, &native);
-   /* A room-owned 16 kHz TX input is an explicit consumer of the local
-    * microphone SRC output. It must not depend on the retired global TX
-    * mixer or a separate user-created resampler cable to keep capture
-    * flowing. The conversion is the declared mic.lq boundary. */
-   if (!audio_mic_rate_graph_connected() &&
-       !rr_roomtx_wants_source("local.dsp0.mic.lq")) return;
+    /* Downstream demand must never bypass the explicit SRC cables. */
+    if (!audio_mic_rate_graph_connected()) return;
    for (size_t offset = 0; offset < frames; offset += 1024) {
       const size_t take = MIN(frames - offset, (size_t)1024);
       int16_t stereo_in[2048], stereo_out[2048], mono[1024];
       const int16_t *src = pcm + offset * channels;
-      const unsigned wired_channels =
-         (unsigned)(g_atomic_int_get(&primary_mic_rate_input_connected) &
-                    g_atomic_int_get(&primary_mic_rate_output_connected)) |
-         (rr_roomtx_wants_source("local.dsp0.mic.lq") ?
-             RR_AG_CHANNEL_STEREO : 0u);
+       const unsigned wired_channels =
+          (unsigned)(g_atomic_int_get(&primary_mic_rate_input_connected) &
+                     g_atomic_int_get(&primary_mic_rate_output_connected));
+       if (!wired_channels) return;
       if (channels == 1) {
          for (size_t i = 0; i < take; i++)
             stereo_in[2 * i] = stereo_in[2 * i + 1] = src[i];
@@ -10743,10 +10639,8 @@ bool audio_init(void) {
     * off-core, where rrclient_connection_context() has no active connection:
     * correctly mixed and encoded TX audio then disappears silently. */
    fwdsp_set_reactor_context(rrclient_core_context());
-   /* Register before starting the first encoder so early codec headers are not discarded by the shared fwdsp manager. */
-   /* The legacy callback is retained for older non-room code paths, but
-    * room TX uses the named, room-specific fwdsp callback below. */
-   fwdsp_set_encoded_output_callback(audio_tx_encoded, NULL);
+    /* Only named encoders can publish to an explicit transport. */
+    fwdsp_set_encoded_output_callback(NULL, NULL);
    fwdsp_set_named_encoded_output_callback(audio_vrig_encoded, NULL);
    rr_roomtx_init();
 
@@ -11173,10 +11067,6 @@ bool audio_switch_codec(const char *codec, bool is_tx) {
    memcpy(active, codec, 4);
    active[4] = '\0';
 
-   if (is_tx) {
-      tx_frame_channel[0] = 0;
-      tx_frame_sequence = 0;
-   }
 
    if (cfg_get_bool(is_tx ? "fwdsp:recording.tx" : "fwdsp:recording.rx", false)) {
       const char *who = "radio";
@@ -11306,8 +11196,6 @@ void ws_audio_shutdown(void) {
    }
    fwdsp_set_encoded_output_callback(NULL, NULL);
    fwdsp_set_named_encoded_output_callback(NULL, NULL);
-   tx_frame_sequence = 0;
-   tx_frame_channel[0] = 0;
    rrclient_local_bridge_disconnect();
    rr_af_spectrum_shutdown();
 
