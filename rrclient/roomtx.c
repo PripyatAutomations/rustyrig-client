@@ -13,6 +13,7 @@
 #include <rrclient/vfo.h>
 #include <libfwdspmgr/fwdsp-mgr.h>
 #include <librrprotocol/rrprotocol.h>
+#include <librrprotocol/codecneg.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/event-bus.h>
 #include <glib.h>
