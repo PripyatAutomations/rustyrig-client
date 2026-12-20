@@ -9159,25 +9159,32 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    if (event->type == GDK_2BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY) {
       rr_gtk_graph_hit_t block_hit;
       if (!rr_gtk_graph_hit(v.nodes, v.count, x, y, 13., &block_hit)) {
-         /* Treat the green outline as the group's editable surface, even
-          * if a signal cable happens to cross it. */
-         const gint group_index=audio_rig_group_at(&v,x,y,NULL,2);
-         if (group_index>=0) {
-            server_audio_view_clear(&v);
-            rig_group_properties((guint)group_index);
-            return TRUE;
-         }
+         /* Paintable wires take priority over a surrounding rig group:
+          * the old order opened Properties instead of disconnecting. */
          const gint cable = audio_wire_hit(&v, x, y);
          if (cable >= 0) {
-            gboolean removed = audio_trunk_disconnect(&v, (guint)cable);
-            if (!removed) {
-               removed = audio_wire_disconnect(&v, (guint)cable);
-            }
-            if (audio_status) {
-               audio_status_set( removed ? "PCM cable disconnected; automatic Apply pending."
-                                                                   : "Fixed internal PCM connection cannot be disconnected.");
-            }
+            const rr_gtk_graph_edge_t *edge = &v.edges[cable];
+            const guint base = audio_trunk_base();
+            const guint limit = base +
+               (audio_document ? audio_document->trunk_count * 2u : 0u);
+            const gboolean trunk_wire =
+               (edge->from >= base && edge->from < limit) ||
+               (edge->to >= base && edge->to < limit);
+            const gboolean removed = trunk_wire ?
+               audio_trunk_disconnect(&v, (guint)cable) :
+               audio_wire_disconnect(&v, (guint)cable);
+            if (audio_status)
+               audio_status_set(removed ?
+                  "Cable disconnected in draft; Apply pending." :
+                  !audio_editable ? "Acquire the routing lock before disconnecting." :
+                  "Cable disconnect rejected; existing route preserved.");
             server_audio_view_clear(&v);
+            return TRUE;
+         }
+         const gint group_index = audio_rig_group_at(&v, x, y, NULL, 2);
+         if (group_index >= 0) {
+            server_audio_view_clear(&v);
+            rig_group_properties((guint)group_index);
             return TRUE;
          }
       }
