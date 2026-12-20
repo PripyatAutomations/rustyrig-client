@@ -189,7 +189,6 @@ bool audio_voltage_meter_bind(unsigned slot, const char *source);
 bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts);
 
 void audio_soundboard_unregister(const char *id);
-bool audio_graph_auto_plumb(void);
 void audio_roomtx_capture_reconcile(void);
 /* Current physical HQ playback clock; 0 if the HQ mixer is unavailable. */
 unsigned audio_hq_rate_hz(void);
