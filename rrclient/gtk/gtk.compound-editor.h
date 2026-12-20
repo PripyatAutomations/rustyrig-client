@@ -1193,7 +1193,7 @@ static GPtrArray *rr_gtk_saved_codec_scan(const char *text,GError **error) {
    if(!ok) { g_ptr_array_unref(found);return NULL; }
    return found;
 }
-static gboolean rr_gtk_import_has_port(const rr_compound_graph_t *g,
+static gboolean rr_gtk_import_has_port(rr_compound_graph_t *g,
    const char *node,const char *port,gboolean output) {
    for(size_t k=0;k<rr_compound_graph_port_count(g);k++) {
       rr_compound_port_view_t p={0};
@@ -1201,7 +1201,7 @@ static gboolean rr_gtk_import_has_port(const rr_compound_graph_t *g,
          !strcmp(p.node_id,node) && !strcmp(p.port_id,port))
          return p.output==!!output;
    }
-   return rr_compound_graph_add_port((rr_compound_graph_t *)g,node,port,
+   return rr_compound_graph_add_port(g,node,port,
       RR_COMPOUND_GST_STREAM,0,output,FALSE);
 }
 /* Import the real Gst pad graph as an inert IC draft, not a worker recipe.
