@@ -9765,13 +9765,24 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                if (strcmp(node->id, stable)) continue;
                /* Read capabilities from the selected live decoder, not
                 * the presentation-only stable identity. */
-               rr_audio_engine_t *engine = audio_stream_engine(streams[k].id);
-               rr_audio_stream_status_t status = {0};
-               if (engine && rr_audio_engine_stream_status(engine, streams[k].id, &status)) {
-                  node->rate_hz = status.source.sample_rate_hz;
-                  node->downstream_rate_hz = status.mixer_rate_hz;
-                  node->channels = status.source.channels;
-                  node->sample_format = status.source.format;
+               if (node->type == RR_AG_SOURCE) {
+                  rr_audio_engine_t *engine = audio_stream_engine(streams[k].id);
+                  rr_audio_stream_status_t status = {0};
+                  if (engine && rr_audio_engine_stream_status(engine, streams[k].id, &status)) {
+                     node->rate_hz = status.source.sample_rate_hz;
+                     node->downstream_rate_hz = status.mixer_rate_hz;
+                     node->channels = status.source.channels;
+                     node->sample_format = status.source.format;
+                  }
+               } else {
+                  /* A room's RX codec/clock says nothing about its TX input.
+                   * The input is the explicit local transport encoder path,
+                   * not the server's physical rigN audio interface. */
+                  const bool hq_tx = g_atomic_int_get(&tx_transport_mode) == 2;
+                  node->rate_hz = hq_tx ? tx_hq_rate : 16000;
+                  node->downstream_rate_hz = 0;
+                  node->channels = hq_tx ? 2 : 1;
+                  node->sample_format = RR_PCM_S16LE;
                }
                node->pcm_output = node->type == RR_AG_SOURCE;
                node->read_only = FALSE;
