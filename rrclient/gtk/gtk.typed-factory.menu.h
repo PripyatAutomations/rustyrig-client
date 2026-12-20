@@ -35,6 +35,23 @@ static inline bool rr_gtk_typed_pad_collect(
       pad->name_template,(unsigned)pad->output,(unsigned)pad->request);
    return data->text->len<=3000;
 }
+static inline bool rr_gtk_typed_gr_pad_collect(
+   const rr_audio_gr_port_info_t *port,void *user) {
+   rr_gtk_typed_pad_buffer_t *data=user;
+   if(!port || !port->id || strlen(port->id)>80 ||
+      data->text->len>3000) return false;
+   for(const unsigned char *p=(const unsigned char *)port->id;*p;p++)
+      if(!g_ascii_isalnum(*p) && *p!='_' && *p!='-') return true;
+   g_string_append_printf(data->text,"%s,%u,0,%u;",
+      port->id,(unsigned)port->output,(unsigned)port->signal_type);
+   return data->text->len<=3000;
+}
+static inline char *rr_gtk_typed_gr_pads(const char *filename) {
+   GString *data=g_string_new(NULL);
+   rr_gtk_typed_pad_buffer_t buffer={.text=data};
+   rr_audio_gr_port_foreach(filename,rr_gtk_typed_gr_pad_collect,&buffer);
+   return g_string_free(data,FALSE);
+}
 static inline char *rr_gtk_typed_factory_pads(const char *factory) {
    GString *data=g_string_new(NULL);
    rr_gtk_typed_pad_buffer_t buffer={.text=data};
@@ -48,10 +65,13 @@ static inline guint rr_gtk_typed_install_pads(rr_compound_graph_t *graph,
    guint added=0;
    for(guint i=0;entries[i];i++) {
       if(!*entries[i]) continue;
-      gchar **fields=g_strsplit(entries[i],",",4);
-      if(fields[0] && fields[1] && fields[2] && !fields[3] &&
+      gchar **fields=g_strsplit(entries[i],",",5);
+      const gboolean has_type=fields[3] && *fields[3];
+      const guint type=has_type?(guint)g_ascii_strtoull(fields[3],NULL,10):3u;
+      if(fields[0] && fields[1] && fields[2] && !fields[4] &&
          (!strcmp(fields[1],"0") || !strcmp(fields[1],"1")) &&
          (!strcmp(fields[2],"0") || !strcmp(fields[2],"1")) &&
+         (!has_type || (!strcmp(fields[3],"7") || !strcmp(fields[3],"8"))) &&
          *fields[0] && strlen(fields[0])<RR_COMPOUND_NAME_MAX) {
          const gboolean output=!strcmp(fields[1],"1");
          const gboolean request=!strcmp(fields[2],"1");
@@ -61,12 +81,12 @@ static inline guint rr_gtk_typed_install_pads(rr_compound_graph_t *graph,
             for(guint n=0;n<MIN(requests,16u);n++) {
                gchar *name=g_strdup_printf("%.*s%u%s",
                   (int)(marker-fields[0]),fields[0],n,marker+2);
-               if(rr_compound_graph_add_port(graph,instance,name,3,0,
+               if(rr_compound_graph_add_port(graph,instance,name,type,0,
                      output,FALSE)) added++;
                g_free(name);
             }
          } else if(!strchr(fields[0],'%') &&
-                   rr_compound_graph_add_port(graph,instance,fields[0],3,0,
+                   rr_compound_graph_add_port(graph,instance,fields[0],type,0,
                       output,FALSE)) added++;
       }
       g_strfreev(fields);
@@ -99,6 +119,7 @@ static inline bool rr_gtk_typed_gr_collect(
    row->klass=g_strdup(info->category?info->category:"Other");
    row->description=g_strdup(info->label?info->label:"");
    row->plugin=g_strdup("grc");
+   row->pads=rr_gtk_typed_gr_pads(info->filename);
    g_ptr_array_add(scan->rows,row);
    return true;
 }
@@ -238,7 +259,8 @@ static inline char *rr_gtk_typed_page_factory_insert(
       /* The row comes from either the selected server or the local
        * plugin registry. Never substitute local plugin pads on Remote. */
       if(ok && (type==RR_AUDIO_PAGE_GSTREAMER ||
-                type==RR_AUDIO_PAGE_LV2)) {
+                type==RR_AUDIO_PAGE_LV2 ||
+                type==RR_AUDIO_PAGE_GNURADIO)) {
          char *discovered=local_registry && (!pads || !*pads)?
             rr_gtk_typed_factory_pads(factory):NULL;
          rr_gtk_typed_install_pads(graph,instance,
