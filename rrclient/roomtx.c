@@ -669,6 +669,8 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
    }
    /* PTT is a typed, independently wired BOOL input on the room TX sink.
     * Its upstream signal never grants RF authority by itself. */
+   rr_audio_graph_port_register_named(graph, r->tx_id, 0x7203u,
+                       RR_SIGNAL_PCM, false, 0, false, "AUDIO IN");
    rr_audio_graph_port_register_named(graph, r->tx_id, 0x7202u,
                        RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
 }
