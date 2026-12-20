@@ -8,6 +8,7 @@
 #include <rrclient/sercom.h>
 #include <rrclient/vrig.audio.h>
 #include <rrclient/audio.route.model.h>
+#include <rrclient/audio.ids.h>
 #include <rrclient/database.h>
 #include <librustyaxe/core.h>
 #include <sys/stat.h>
