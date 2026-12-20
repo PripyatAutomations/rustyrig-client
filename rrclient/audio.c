@@ -8712,7 +8712,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       /* Stable TX endpoint ownership follows this receiver attachment,
        * never the current focus or the transport's ordinal rig slot. */
       rr_audio_graph_add_node(graph, tx, RR_AG_SINK);
-      rr_audio_graph_set_health(graph, tx, RR_AG_STOPPED);
+      /* Transport readiness and RF keying are separate: a subscribed
+       * active room is ready even while PTT is safely released. */
+      rr_audio_graph_set_health(graph, tx,
+         streams[i].active_tx ? RR_AG_HEALTHY : RR_AG_STOPPED);
 
       if (rrclient_media_rx_is_active_tx(streams[i].uuid)) {
          if (g_atomic_int_get(&tx_transport_mode))
