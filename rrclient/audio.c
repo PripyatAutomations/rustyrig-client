@@ -48,6 +48,7 @@
 #include <rrclient/audio.ids.h>
 #include <rrclient/roomvoice.h>
 #include <rrclient/roomtx.h>
+#include <rrclient/ic.runtime.h>
 #include <rrclient/voice.h>
 #include <librustyscript/signal.gate.h>
 #include <rrscript/audio.h>
@@ -1039,6 +1040,33 @@ static void audio_tx_transport_bind_restore(void) {
    g_free(right);
 }
 
+/* Explicit IC outputs are producers on the existing local RX mixer.
+ * The IC host invokes this only for an actual saved public-pin cable.
+ * No connection to a speaker, codec or PTT is manufactured here; the
+ * RX mixer still requires its own ordinary visible output cable. */
+bool rrclient_ic_pcm_mixer_sink(const char *instance, const char *sink,
+                               const void *samples, size_t frames,
+                               unsigned rate_hz) {
+   if(!audio_enabled || !instance || !*instance || !samples || !frames)
+      return false;
+   rr_audio_engine_t *engine=NULL;
+   if(rate_hz==16000 && !strcmp(sink,"local.mix.rx.lq"))
+      engine=rx_engine;
+   else if((rate_hz==44100 || rate_hz==48000) &&
+           !strcmp(sink,"local.mix.rx.hq") && hq_engine &&
+           rr_audio_engine_sample_rate(hq_engine)==rate_hz)
+      engine=hq_engine;
+   if(!engine) return false;
+   rr_pcm_stream_format_t current={0};
+   if(!rr_audio_engine_stream_format(engine,instance,&current)) {
+      const rr_pcm_stream_format_t format={rate_hz,1,RR_PCM_S16LE};
+      if(!rr_audio_engine_add_stream_format(engine,instance,&format) ||
+         !rr_audio_engine_route(engine,instance,'S'))
+         return false;
+   } else if(current.sample_rate_hz!=rate_hz || current.channels!=1 ||
+             current.format!=RR_PCM_S16LE) return false;
+   return rr_audio_engine_push_pcm(engine,instance,samples,frames);
+}
 static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
    if (stereo && frames && mask) {
@@ -2302,6 +2330,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
                                    destinations->len, id, pcm, frames);
    g_ptr_array_free(destinations, TRUE);
    rr_vrig_rx_feed(id, pcm, frames, format);
+   rrclient_ic_pcm_publish(id, pcm, frames, format);
    /* Graph-selected HQ room capture is a subscriber, not a second tap
     * buried in native/fwdsp hardware callbacks. */
    /* The selected graph edge, not a particular microphone ID, governs
@@ -11021,6 +11050,7 @@ bool audio_init(void) {
    rx_maintenance_source = maintenance;
    audio_enabled = true;
    gst_active = true;
+   rrclient_ic_runtime_start();
    if (!native_pcm_source) {
       native_pcm_source = g_timeout_source_new(10);
       g_source_set_callback(native_pcm_source, audio_native_pcm_tick, NULL, NULL);
@@ -11220,6 +11250,7 @@ void audio_stop_codec(bool is_tx) {
 }
 
 void ws_audio_shutdown(void) {
+   rrclient_ic_runtime_stop();
    rr_vrig_audio_shutdown();
    rr_vrig_mix_shutdown();
    audio_gain_flush(NULL);
