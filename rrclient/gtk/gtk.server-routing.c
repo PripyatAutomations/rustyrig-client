@@ -9643,6 +9643,25 @@ static gboolean audio_place_trunk_avoid_overlap(void) {
 static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
    if (!audio_canvas_is_active(widget)) return FALSE;
+   /* The single inside IC Interface has two SPARE affordances. It is
+    * inert until a valid, explicitly selected native pin is published.
+    * Remote edits still require the exclusive graph lock and Apply. */
+   if(event->type==GDK_BUTTON_PRESS && event->button==GDK_BUTTON_PRIMARY &&
+      audio_loaded && audio_editable && audio_document &&
+      !*audio_pending_kind && audio_typed_domain()!=RR_AUDIO_PAGE_ROUTING &&
+      audio_lock_mine) {
+      gboolean output=FALSE;
+      const rr_audio_page_type_t domain=audio_typed_domain();
+      if(rr_gtk_typed_page_spare_hit(audio_document->compound_catalog,
+            audio_active_page,domain,
+            event->x / MAX(.01,audio_zoom),
+            event->y / MAX(.01,audio_zoom),&output)) {
+         (void)rr_gtk_typed_page_spare_popup(
+            audio_document->compound_catalog,audio_active_page,domain,
+            output,G_CALLBACK(audio_typed_expose_pin),event);
+         return TRUE;
+      }
+   }
    /* Only an editing gesture asks for the lease. Middle/Alt-drag pan,
     * right-click inspection, scrolling and zoom remain lock-free. */
    if (!audio_lock_mine && audio_loaded && event->button == GDK_BUTTON_PRIMARY &&
