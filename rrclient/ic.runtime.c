@@ -36,6 +36,7 @@ typedef struct {
    int16_t data[960];
 } ic_frame_t;
 static GHashTable *ic_workers; /* id -> independent process */
+static GHashTable *ic_ready_status; /* GTK-safe published PLAYING snapshot */
 static ic_route_t ic_routes[IC_MAX_ROUTES];
 static unsigned ic_route_count;
 static GMutex ic_lock;
@@ -210,6 +211,17 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
    g_mutex_lock(&ic_lock);
    if(count) memcpy(ic_routes,next,count*sizeof(next[0]));
    ic_route_count=count;
+   if(!ic_ready_status)
+      ic_ready_status=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   g_hash_table_remove_all(ic_ready_status);
+   GHashTableIter status_iter;
+   gpointer status_key,status_value;
+   g_hash_table_iter_init(&status_iter,ic_workers);
+   while(g_hash_table_iter_next(&status_iter,&status_key,&status_value)) {
+      const ic_worker_t *w=status_value;
+      g_hash_table_insert(ic_ready_status,g_strdup(w->id),
+                          GINT_TO_POINTER(w->ready?1:2));
+   }
    g_atomic_int_inc(&ic_generation);
    g_mutex_unlock(&ic_lock);
 }
@@ -251,6 +263,20 @@ void rrclient_ic_runtime_stop(void) {
       g_hash_table_destroy(ic_workers);
       ic_workers=NULL;
    }
+   g_mutex_lock(&ic_lock);
+   if(ic_ready_status) {
+      g_hash_table_destroy(ic_ready_status);
+      ic_ready_status=NULL;
+   }
+   g_mutex_unlock(&ic_lock);
+}
+bool rrclient_ic_runtime_ready(const char *instance) {
+   if(!instance || g_atomic_int_get(&ic_stopping)) return false;
+   g_mutex_lock(&ic_lock);
+   const gboolean ready=ic_ready_status &&
+      GPOINTER_TO_INT(g_hash_table_lookup(ic_ready_status,instance))==1;
+   g_mutex_unlock(&ic_lock);
+   return ready;
 }
 void rrclient_ic_pcm_publish(const char *source,const void *samples,
                              size_t frames,const rr_pcm_stream_format_t *format) {
