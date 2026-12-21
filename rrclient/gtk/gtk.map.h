@@ -12,5 +12,7 @@ void rr_gtk_map_station_settings_show(void);
 void rr_gtk_map_show(void);
 /* Apply live Theme-tab palette changes to the existing map. */
 void rr_gtk_map_theme_refresh(void);
+/* Invalidate the map's cached watchlist and redraw located spots. */
+void rr_gtk_map_watch_refresh_request(void);
 void rr_gtk_map_shutdown(void);
 #endif
