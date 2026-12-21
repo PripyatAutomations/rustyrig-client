@@ -105,6 +105,7 @@ static const char *client_audio_rate_value(GtkWidget *combo) {
 static GtkWidget *client_audio_row_check(GtkWidget *row) {
    return g_object_get_data(G_OBJECT(row), "pa-check");
 }
+static gboolean client_audio_same_device(const char *a, const char *b);
 static gboolean client_audio_name_present(GtkWidget *list, const char *name) {
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
    gboolean found = FALSE;
@@ -443,8 +444,6 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
       const char *previous = cfg_get("audio.playback-device");
       if (previous && *previous && strcmp(previous, "default") && strcmp(previous, "none")) {
          client_audio_set_checked(ui->playback, previous);
-      } else if (!g_strcmp0(previous, "none")) {
-         client_audio_set_checked(ui->playback, "none");
       } else {
          /* A discovered first ALSA output is not a saved selection.
           * Otherwise the UI shows a checked device while the engine
