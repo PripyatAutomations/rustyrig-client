@@ -1898,6 +1898,7 @@ static gboolean valid_call(const char *call) {
 /* All successful text decodes appear in the map's compact recent feed.
  * Only explicitly located spots get geographical markers. Neither callsign
  * prefixes nor the receiving rig's grid are a transmitter's position. */
+typedef struct {gint start,end;guint rank;} MapWatchRange;
 static void map_decodes_refresh(MapView *v) {
    if (!v->decodes_view || !v->store.spots) {
       return;
@@ -1912,6 +1913,7 @@ static void map_decodes_refresh(MapView *v) {
    sqlite3_bind_int(q, 1, v->cq_only ? 1 : 0);
    sqlite3_bind_int(q, 2, v->hide_unlocated ? 1 : 0);
    GString *lines = g_string_new("");
+   GArray *watch_ranges=g_array_new(FALSE,FALSE,sizeof(MapWatchRange));
    int64_t now = (int64_t)time(NULL);
    unsigned count = 0;
    while (sqlite3_step(q) == SQLITE_ROW) {
@@ -1919,11 +1921,34 @@ static void map_decodes_refresh(MapView *v) {
       const char *engine = (const char *)sqlite3_column_text(q, 1);
       int64_t age = MAX((int64_t)0, now - sqlite3_column_int64(q, 2)) / 60;
       gboolean located = sqlite3_column_int(q, 3) != 0;
+      const gint line_start=(gint)lines->len;
+      guint watch_rank=0;
+      if(message && rr_modem_callsign_in_text(message,v->own_call))
+         watch_rank=2;
+      if(message && v->watch_spots && watch_rank!=2) {
+         GHashTableIter it;
+         gpointer key,value;
+         g_hash_table_iter_init(&it,v->watch_spots);
+         while(g_hash_table_iter_next(&it,&key,&value)) {
+            const MapWatchMark *spot=value;
+            if(g_get_monotonic_time()-spot->seen_us>12*G_TIME_SPAN_HOUR)
+               continue;
+            if(rr_modem_callsign_in_text(message,key)) {
+               watch_rank=spot->own?2:1;
+               if(watch_rank==2) break;
+            }
+         }
+      }
+      if(watch_rank) g_string_append(lines,watch_rank==2?"★ YOU  ":"★ WATCH  ");
       if (sqlite3_column_type(q, 4) != SQLITE_NULL) {
          g_string_append_printf(lines, "%3" G_GINT64_FORMAT "m %+3.0f dB %s%s  %s\n", age, sqlite3_column_double(q, 4), located ? "● " : "○ ",
                                 engine ? engine : "", message ? message : "");
       } else {
          g_string_append_printf(lines, "%3" G_GINT64_FORMAT "m   -- dB %s%s  %s\n", age, located ? "● " : "○ ", engine ? engine : "", message ? message : "");
+      }
+      if(watch_rank) {
+         const MapWatchRange mark={line_start,(gint)lines->len,watch_rank};
+         g_array_append_val(watch_ranges,mark);
       }
       count++;
    }
@@ -1932,6 +1957,21 @@ static void map_decodes_refresh(MapView *v) {
    }
    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(v->decodes_view));
    gtk_text_buffer_set_text(buffer, lines->str, -1);
+   for(guint i=0;i<watch_ranges->len;i++) {
+      const MapWatchRange *mark=&g_array_index(watch_ranges,MapWatchRange,i);
+      const char *tag_name=mark->rank==2?"map-own-call":"map-watched-call";
+      GtkTextTag *tag=gtk_text_tag_table_lookup(
+         gtk_text_buffer_get_tag_table(buffer),tag_name);
+      if(!tag)
+         tag=gtk_text_buffer_create_tag(buffer,tag_name,
+            "foreground",mark->rank==2?"#e4c134":"#ef874c",
+            "weight",PANGO_WEIGHT_BOLD,NULL);
+      GtkTextIter from,to;
+      gtk_text_buffer_get_iter_at_offset(buffer,&from,mark->start);
+      gtk_text_buffer_get_iter_at_offset(buffer,&to,mark->end);
+      gtk_text_buffer_apply_tag(buffer,tag,&from,&to);
+   }
+   g_array_unref(watch_ranges);
    g_string_free(lines, TRUE);
    sqlite3_finalize(q);
 }
