@@ -2768,6 +2768,24 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
                audio_document->pages[i].type=new_type;
                break;
             }
+         if(create && new_type!=RR_AUDIO_PAGE_ROUTING) {
+            char error[256]={0};
+            char *initialized=rr_gtk_typed_page_ensure(
+               audio_document->compound_catalog,id,new_type,
+               error,sizeof(error));
+            if(initialized) {
+               const gboolean saved=rr_audio_route_document_compounds_put(
+                  audio_document,initialized,error,sizeof(error));
+               rr_compound_catalog_text_free(initialized);
+               if(!saved)
+                  Log(LOG_WARN,"gtk.server-routing",
+                     "Cannot stage page %u IC Interface: %s",
+                     id,*error?error:"catalog rejected");
+            } else
+               Log(LOG_WARN,"gtk.server-routing",
+                  "Cannot initialize page %u IC Interface: %s",
+                  id,*error?error:"catalog rejected");
+         }
          if (!deleting && !create) {
             char *key = audio_page_background_key(id);
             rrclient_database_setting_set(key,result.background);
