@@ -178,6 +178,126 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
    return result;
 }
 
+/* The typed graph page IS the IC editor. Exposing an existing native
+ * pin publishes a stable external interface binding in this definition.
+ * There is no separate workbench, implicit cable or worker activation. */
+static inline char *rr_gtk_typed_page_expose_pin(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   const char *node,const char *port,bool output,
+   char *error,size_t capacity) {
+   if(error && capacity) *error=0;
+   if(!saved || !*saved || !page || !node || !*node ||
+      !port || !*port || type==RR_AUDIO_PAGE_ROUTING) return NULL;
+   rr_compound_catalog_t *catalog=
+      rr_compound_catalog_parse(saved,error,capacity);
+   if(!catalog) return NULL;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *old=
+      rr_compound_catalog_graph(catalog,definition);
+   if(!old || rr_compound_graph_page_type(old)!=(rr_compound_page_type_t)type) {
+      if(error && capacity) g_strlcpy(error,"Typed page definition unavailable",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   rr_compound_graph_t *draft=rr_compound_graph_clone(old);
+   if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
+   bool added=false;
+   for(unsigned n=0;n<100 && !added;n++) {
+      char external[RR_COMPOUND_NAME_MAX];
+      /* Stable, readable port name; suffix only when names collide. */
+      if(n) g_snprintf(external,sizeof(external),"%s_%s_%u",node,port,n);
+      else g_snprintf(external,sizeof(external),"%s_%s",node,port);
+      bool used=false;
+      for(size_t i=0;i<rr_compound_graph_interface_count(draft);i++) {
+         rr_compound_interface_view_t pin={0};
+         if(rr_compound_graph_interface_at(draft,i,&pin) &&
+            !strcmp(pin.id,external)) { used=true;break; }
+      }
+      if(!used) added=rr_compound_graph_expose(
+         draft,catalog,external,output,node,port);
+      if(!used && !added) break; /* Invalid pin/type, not a collision. */
+   }
+   if(added) added=rr_compound_catalog_publish(
+      catalog,definition,rr_compound_catalog_revision(catalog,definition)+1,
+      draft,error,capacity);
+   if(!added) {
+      rr_compound_graph_free(draft);
+      if(error && capacity && !*error)
+         g_strlcpy(error,"Unable to expose internal pin",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   char *updated=rr_compound_catalog_format(catalog);
+   rr_compound_catalog_free(catalog);
+   return updated;
+}
+/* Build Add > Interface from the actual page, not installed plugins:
+ * each entry binds a selected internal pad to the public A/B connector. */
+static inline guint rr_gtk_typed_page_interface_menu(
+   GtkWidget *menu,const char *saved,unsigned page,
+   rr_audio_page_type_t type,GCallback activate) {
+   if(!menu || !activate || !saved || !*saved ||
+      !page || type==RR_AUDIO_PAGE_ROUTING) return 0;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   if(!catalog) return 0;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *graph=
+      rr_compound_catalog_graph(catalog,definition);
+   if(!graph || rr_compound_graph_page_type(graph)!=(rr_compound_page_type_t)type) {
+      rr_compound_catalog_free(catalog);
+      return 0;
+   }
+   GtkWidget *interface=rr_gtk_graph_menu_category(menu,"Interface");
+   GtkWidget *inputs=rr_gtk_graph_menu_category(interface,"Expose Input");
+   GtkWidget *outputs=rr_gtk_graph_menu_category(interface,"Expose Output");
+   GHashTable *groups[2]={
+      g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL),
+      g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL)};
+   guint count[2]={0};
+   for(size_t i=0;i<rr_compound_graph_port_count(graph);i++) {
+      rr_compound_port_view_t pin={0};
+      if(!rr_compound_graph_port_at(graph,i,&pin) ||
+         !pin.node_id || !pin.port_id) continue;
+      gboolean existing=FALSE;
+      for(size_t k=0;k<rr_compound_graph_binding_count(graph);k++) {
+         rr_compound_binding_view_t bound={0};
+         if(rr_compound_graph_binding_at(graph,k,&bound) &&
+            bound.output==pin.output &&
+            !strcmp(bound.node_id,pin.node_id) &&
+            !strcmp(bound.port_id,pin.port_id)) {existing=TRUE;break;}
+      }
+      if(existing) continue;
+      const unsigned side=pin.output?1:0;
+      GtkWidget *group=g_hash_table_lookup(groups[side],pin.node_id);
+      if(!group) {
+         group=rr_gtk_graph_menu_category(side?outputs:inputs,pin.node_id);
+         g_hash_table_insert(groups[side],g_strdup(pin.node_id),group);
+      }
+      GtkWidget *item=gtk_menu_item_new_with_label(pin.port_id);
+      g_object_set_data_full(G_OBJECT(item),"rr-ic-expose-node",
+         g_strdup(pin.node_id),g_free);
+      g_object_set_data_full(G_OBJECT(item),"rr-ic-expose-port",
+         g_strdup(pin.port_id),g_free);
+      g_object_set_data(G_OBJECT(item),"rr-ic-expose-output",
+         GUINT_TO_POINTER(pin.output));
+      g_signal_connect(item,"activate",activate,NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(group),item);
+      count[side]++;
+   }
+   for(unsigned side=0;side<2;side++) {
+      if(count[side]) continue;
+      GtkWidget *empty=gtk_menu_item_new_with_label(
+         "No unexposed internal pins");
+      gtk_widget_set_sensitive(empty,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(side?outputs:inputs),empty);
+   }
+   g_hash_table_unref(groups[0]);
+   g_hash_table_unref(groups[1]);
+   rr_compound_catalog_free(catalog);
+   return count[0]+count[1];
+}
 /* Every typed GUI page is backed by a portable compound definition.
  * Local and Remote serialize exactly the same catalog schema; the caller
  * owns committing that text to its authoritative local DB or server graph.
