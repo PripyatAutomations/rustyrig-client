@@ -1071,6 +1071,13 @@ bool rrclient_ic_pcm_mixer_sink(const char *instance, const char *sink,
          return false;
    } else if(current.sample_rate_hz!=rate_hz || current.channels!=1 ||
              current.format!=RR_PCM_S16LE) return false;
+   /* After removing and later restoring a visible IC cable, the stream
+    * still exists but is intentionally muted. Re-arm only when the live
+    * graph again invokes this explicit sink adapter. */
+   rr_audio_stream_status_t status={0};
+   if(!rr_audio_engine_stream_status(engine,instance,&status)) return false;
+   if(status.route!='S' && !rr_audio_engine_route(engine,instance,'S'))
+      return false;
    return rr_audio_engine_push_pcm(engine,instance,samples,frames);
 }
 void rrclient_ic_pcm_mixer_disconnect(const char *instance,
