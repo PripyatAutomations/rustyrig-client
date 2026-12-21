@@ -8,7 +8,7 @@
 void rrclient_ic_runtime_start(void);
 void rrclient_ic_runtime_stop(void);
 /* Thread-safe worker PLAYING state, not proof of external cable activity. */
-bool rrclient_ic_runtime_ready(const char *instance);
+bool rrclient_ic_runtime_ready(const char *instance, unsigned page);
 void rrclient_ic_pcm_publish(const char *source, const void *samples,
                              size_t frames, const rr_pcm_stream_format_t *format);
 /* Implemented by the local audio owner; invoked only for validated,
