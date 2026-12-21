@@ -5870,6 +5870,26 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
    }
    routing_offline_target = -1;
+   /* Input-first gesture from a room TX PTT socket back to the local
+    * operator PTT output. Use the identical room-level binding as the
+    * output-first gesture; never generate a generic AUDIO/CONTROL edge. */
+   if (graph_drag_mixer && ptt_visible &&
+       routing_block_on_page("local.ui.ptt") &&
+       g_str_has_prefix(origin_node->id,"room.audio.") &&
+       (g_str_has_suffix(origin_node->id,".tx") ||
+        g_str_has_suffix(origin_node->id,".transport.lq") ||
+        g_str_has_suffix(origin_node->id,".transport.hq"))) {
+      guint role=0;
+      if (routing_trunk_port_signal(origin,graph_drag_channel,TRUE,&role)==RR_SIGNAL_BOOL &&
+          role==RR_SIGNAL_ROLE_PTT &&
+          hypot(x-ptt_x-150.,y-ptt_y-35.)<=routing_pin_radius()*2.) {
+         routing_roomtx_ptt_target=origin;
+         *source_index=origin; /* distinguished by source == sink at commit */
+         *snap_x=ptt_x+150.;
+         *snap_y=ptt_y+35.;
+         return TRUE;
+      }
+   }
    /* A modem's dedicated PTT pin may explicitly gate a room TX sink;
     * the server still authorizes RF and the graph cannot assert PTT. */
    if (!graph_drag_mixer && graph_drag_channel == 1 &&
@@ -19553,6 +19573,12 @@ static void routing_graph_commit_connected_target(gint source_index) {
       if (graph_snapshot && source_index >= 0 && sink >= 0 &&
           (guint)source_index < graph_snapshot->node_count &&
           (guint)sink < graph_snapshot->node_count) {
+         if (source_index == sink) {
+            rr_roomtx_request_bind(graph_snapshot->nodes[sink].id,
+                                   RRCLIENT_ROUTING_PTT_LOCAL);
+            routing_queue();
+            return;
+         }
          unsigned slot = 0;
          char tail = 0;
          if (sscanf(graph_snapshot->nodes[source_index].id,
