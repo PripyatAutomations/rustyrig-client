@@ -44,11 +44,13 @@ static unsigned ic_route_count;
 static GMutex ic_lock;
 static GSource *ic_tick;
 static volatile gint ic_generation, ic_queued, ic_stopping;
-/* Per-interval diagnostics are kept outside ic_route_t: route snapshots and
- * memcmp must only reflect graph topology, never changing PCM counters. */
+/* Per-interval diagnostics live outside ic_route_t: route snapshots and
+ * memcmp describe topology only. fwdsp invokes the output callback from
+ * its serialized manager reactor, not from the hardware audio clock. */
 static guint64 ic_pcm_mixer_offered, ic_pcm_mixer_accepted, ic_pcm_mixer_rejected;
 static guint64 ic_pcm_worker_offered, ic_pcm_worker_accepted, ic_pcm_worker_rejected;
 static gint64 ic_pcm_diag_last_us;
+static gboolean ic_pcm_failure_reported;
 static void ic_pcm_diagnostics(const char *processor,const char *target,
                                unsigned rate,gboolean accepted,gboolean mixer) {
    if(mixer) {
@@ -61,27 +63,36 @@ static void ic_pcm_diagnostics(const char *processor,const char *target,
       else ic_pcm_worker_rejected++;
    }
    const gint64 now=g_get_monotonic_time();
-   if(!ic_pcm_diag_last_us) ic_pcm_diag_last_us=now;
-   /* Capture the first failure immediately, then aggregate at most once
-    * every five seconds to avoid flooding the fwdsp reactor thread. */
-   if(!accepted || now-ic_pcm_diag_last_us>=5*G_USEC_PER_SEC) {
-      if(now-ic_pcm_diag_last_us<5*G_USEC_PER_SEC &&
-         ic_pcm_mixer_rejected+ic_pcm_worker_rejected>1) return;
-      Log(ic_pcm_mixer_rejected || ic_pcm_worker_rejected ? LOG_WARN : LOG_INFO,
-          "ic.local.tx",
-          "IC PCM producer=%s destination=%s rate=%u result=%s "
-          "mixer offered=%llu accepted=%llu rejected=%llu "
-          "worker offered=%llu accepted=%llu rejected=%llu",
-          processor,target,rate,accepted?"accepted":"REJECTED",
+   if(!ic_pcm_diag_last_us || now<ic_pcm_diag_last_us)
+      ic_pcm_diag_last_us=now;
+   const gboolean failed=ic_pcm_mixer_rejected || ic_pcm_worker_rejected;
+   const gboolean elapsed=now-ic_pcm_diag_last_us>=5*G_USEC_PER_SEC;
+   if(!elapsed && (!failed || ic_pcm_failure_reported)) return;
+   /* Only the first bad buffer produces an immediate warning. Subsequent
+    * failures accumulate and are reported once per five-second window. */
+   if(!accepted || elapsed) {
+      Log(failed ? LOG_WARN : LOG_DEBUG,"ic.pcm",
+          "IC PCM %s: last-source=%s last-destination=%s rate=%u Hz "
+          "last-write=%s mixer buffers=%llu accepted=%llu rejected=%llu "
+          "worker buffers=%llu accepted=%llu rejected=%llu; "
+          "counters cover all IC routes in this %s window. "
+          "If rejected, verify the saved typed cable, worker readiness "
+          "and destination mixer format.",
+          elapsed?"5s summary":"first delivery failure",
+          processor,target,rate,accepted?"accepted":"rejected",
           (unsigned long long)ic_pcm_mixer_offered,
           (unsigned long long)ic_pcm_mixer_accepted,
           (unsigned long long)ic_pcm_mixer_rejected,
           (unsigned long long)ic_pcm_worker_offered,
           (unsigned long long)ic_pcm_worker_accepted,
-          (unsigned long long)ic_pcm_worker_rejected);
-      ic_pcm_diag_last_us=now;
-      ic_pcm_mixer_offered=ic_pcm_mixer_accepted=ic_pcm_mixer_rejected=0;
-      ic_pcm_worker_offered=ic_pcm_worker_accepted=ic_pcm_worker_rejected=0;
+          (unsigned long long)ic_pcm_worker_rejected,
+          elapsed?"completed":"active");
+      if(elapsed) {
+         ic_pcm_mixer_offered=ic_pcm_mixer_accepted=ic_pcm_mixer_rejected=0;
+         ic_pcm_worker_offered=ic_pcm_worker_accepted=ic_pcm_worker_rejected=0;
+         ic_pcm_diag_last_us=now;
+         ic_pcm_failure_reported=FALSE;
+      } else ic_pcm_failure_reported=TRUE;
    }
 }
 static void ic_routes_clear(void) {
