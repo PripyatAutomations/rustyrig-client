@@ -600,17 +600,19 @@ static inline char *rr_gtk_typed_page_factory_insert(
 }
 
 
-/* Resolve and draw a named, typed wire between native element pins or
- * the two virtual IC connector blocks. No implicit connections are created. */
+/* Resolve and draw a named, typed wire between native element pins and
+ * the ONE trunk-like IC Interface block. Both logical glue endpoints land
+ * on that same visual block; its public pins are inverted for the inside
+ * schematic. No SPARE endpoint or implicit connection is created. */
 static inline gboolean rr_gtk_typed_page_wire(rr_gtk_graph_node_t *nodes,
    const rr_compound_node_view_t *identity,guint count,
    const char *src,const char *out,const char *dst,const char *in,
    rr_gtk_graph_edge_t *edge) {
    gint from=!strcmp(src,"@IC_INPUT")?0:-1;
-   gint to=!strcmp(dst,"@IC_OUTPUT")?1:-1;
+   gint to=!strcmp(dst,"@IC_OUTPUT")?0:-1;
    for(guint n=0;n<count;n++) {
-      if(!strcmp(identity[n].instance_id,src)) from=(gint)n+2;
-      if(!strcmp(identity[n].instance_id,dst)) to=(gint)n+2;
+      if(!strcmp(identity[n].instance_id,src)) from=(gint)n+1;
+      if(!strcmp(identity[n].instance_id,dst)) to=(gint)n+1;
    }
    if(from<0 || to<0) return FALSE;
    gint src_pin=-1,dst_pin=-1;
@@ -627,10 +629,11 @@ static inline gboolean rr_gtk_typed_page_wire(rr_gtk_graph_node_t *nodes,
       .from_port=(guint16)src_pin,.to_port=(guint16)dst_pin};
    return TRUE;
 }
-/* The typed page and the Complex Block workbench show the same two
- * explicit public interface connectors. They are NOT active subprocesses:
- * only connected/exposed bindings appear as wires. Every type uses this
- * same rendering and pin-placement code on client and server pages. */
+/* The typed page uses one trunk-like IC Interface face. Inside input
+ * terminals are outputs on its right, and inside output terminals are
+ * inputs on its left. The outside instance presents the opposite directions
+ * and never includes a SPARE pin. This is metadata visualization only:
+ * each placed IC will require its own host-owned backend process. */
 static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    unsigned page,rr_audio_page_type_t type,gboolean remote) {
    if(!cr || !saved || !*saved || !page ||
@@ -647,45 +650,43 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    const guint wires=(guint)MIN(rr_compound_graph_wire_count(g),1024u);
    const guint bindings=(guint)MIN(rr_compound_graph_binding_count(g),128u);
    if(!count && !bindings) {rr_compound_catalog_free(catalog);return;}
-   const guint total=count+2,pins_per_node=64;
+   const guint total=count+1,pins_per_node=64;
    rr_gtk_graph_node_t *nodes=g_new0(rr_gtk_graph_node_t,total);
    rr_gtk_graph_port_t *pins=g_new0(rr_gtk_graph_port_t,total*pins_per_node);
    rr_gtk_graph_edge_t *edges=g_new0(rr_gtk_graph_edge_t,MAX(wires+bindings,1u));
    rr_compound_node_view_t *identity=g_new0(rr_compound_node_view_t,MAX(count,1u));
-   double min_x=G_MAXDOUBLE,max_x=0.;
+   double min_x=G_MAXDOUBLE;
    for(guint i=0;i<count;i++) {
       if(!rr_compound_graph_node_at(g,i,&identity[i])) continue;
       min_x=MIN(min_x,identity[i].x);
-      max_x=MAX(max_x,identity[i].x);
    }
    if(min_x==G_MAXDOUBLE) min_x=320.;
    const double shift=MAX(0.,290.-min_x);
-   for(guint side=0;side<2;side++) {
-      rr_gtk_graph_node_t *n=&nodes[side];
-      n->title=side?"Complex Outputs":"Complex Inputs";
-      n->subtitle=side?"Public IC outputs":"Public IC inputs";
-      n->shape=RR_GTK_GRAPH_SHAPE_UTILITY;
-      n->x=side?max_x+shift+300.:MAX(0.,min_x+shift-275.);
-      n->y=80.;
-      n->ports=&pins[side*pins_per_node];
-   }
+   rr_gtk_graph_node_t *interface=&nodes[0];
+   *interface=(rr_gtk_graph_node_t){
+      .title="IC Interface",
+      .subtitle="Public sockets / internal side",
+      .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
+      .compound_symbol=TRUE,
+      .x=MAX(0.,min_x+shift-275.),.y=80.,
+      .ports=&pins[0]};
    for(guint i=0;i<count;i++) {
-      rr_gtk_graph_node_t *n=&nodes[i+2];
+      rr_gtk_graph_node_t *n=&nodes[i+1];
       n->x=identity[i].x+shift;
       n->y=identity[i].y;
       n->title=identity[i].instance_id;
       n->subtitle=identity[i].plugin_id;
       n->shape=RR_GTK_GRAPH_SHAPE_RECT;
-      n->ports=&pins[(i+2)*pins_per_node];
+      n->ports=&pins[(i+1)*pins_per_node];
    }
    for(size_t i=0;i<rr_compound_graph_port_count(g);i++) {
       rr_compound_port_view_t p={0};
       if(!rr_compound_graph_port_at(g,i,&p)) continue;
       for(guint n=0;n<count;n++) {
          if(strcmp(identity[n].instance_id,p.node_id) ||
-            nodes[n+2].port_count>=pins_per_node) continue;
-         rr_gtk_graph_node_t *block=&nodes[n+2];
-         rr_gtk_graph_port_t *socket=&pins[(n+2)*pins_per_node+block->port_count++];
+            nodes[n+1].port_count>=pins_per_node) continue;
+         rr_gtk_graph_node_t *block=&nodes[n+1];
+         rr_gtk_graph_port_t *socket=&pins[(n+1)*pins_per_node+block->port_count++];
          *socket=(rr_gtk_graph_port_t){
             .name=p.port_id,.signal=rr_gtk_compound_signal(p.signal_type),
             .output=p.output,.x=p.output?RR_GTK_GRAPH_NODE_W:0.};
@@ -695,14 +696,14 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    for(size_t i=0;i<rr_compound_graph_interface_count(g);i++) {
       rr_compound_interface_view_t port={0};
       if(!rr_compound_graph_interface_at(g,i,&port)) continue;
-      const guint side=port.output?1u:0u;
-      rr_gtk_graph_node_t *n=&nodes[side];
-      if(n->port_count>=pins_per_node) continue;
-      rr_gtk_graph_port_t *socket=&pins[side*pins_per_node+n->port_count++];
+      if(interface->port_count>=pins_per_node) continue;
+      rr_gtk_graph_port_t *socket=&pins[interface->port_count++];
       *socket=(rr_gtk_graph_port_t){
          .name=port.id,.signal=rr_gtk_compound_signal(port.signal_type),
-         .output=!port.output,.x=port.output?0.:RR_GTK_GRAPH_NODE_W};
+         .output=!port.output,.x=port.output?0.:RR_GTK_GRAPH_NODE_W,
+         .unbound=FALSE}; /* No public or internal SPARE pin. */
    }
+   interface->trunk_rows=interface->port_count;
    for(guint i=0;i<total;i++)
       rr_gtk_compound_layout_ports(&nodes[i]);
    guint edges_used=0;
