@@ -18944,7 +18944,7 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
          const rr_ag_view_node_t *candidate=&graph_snapshot->nodes[n];
          if(!routing_block_on_page(candidate->id) ||
             !routing_local_ic_name_valid(candidate->id) ||
-            candidate->sample_format && candidate->sample_format!=RR_PCM_S16LE)
+            (candidate->sample_format && candidate->sample_format!=RR_PCM_S16LE))
             continue;
          guint64 rate=candidate->rate_hz;
          if(rate!=16000 && rate!=44100 && rate!=48000) continue;
