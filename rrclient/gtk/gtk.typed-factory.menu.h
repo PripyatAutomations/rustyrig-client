@@ -430,9 +430,9 @@ static inline char *rr_gtk_typed_local_ic_place(
    rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,error,capacity);
    if(!catalog) return NULL;
    const rr_compound_graph_t *child=rr_compound_catalog_graph(catalog,definition);
-   if(!child || rr_compound_graph_page_type(child)==RR_COMPOUND_PAGE_GRAPH) {
+   if(!child) {
       if(error && capacity) g_strlcpy(error,
-         "Choose a published GStreamer, GNU Radio or LV2 IC page",capacity);
+         "Choose a published IC page or definition",capacity);
       rr_compound_catalog_free(catalog);
       return NULL;
    }
