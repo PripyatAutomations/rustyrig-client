@@ -778,6 +778,34 @@ int main(void) {
       rr_compound_graph_interface_count(public_ic)==2 &&
       rr_compound_graph_wire_count(public_ic)==1);
    rr_compound_catalog_free(reloaded);
+   /* Two placements of the same IC must be two distinct root instances;
+    * editing either runtime's state cannot key off the shared definition. */
+   char first_ic[RR_COMPOUND_NAME_MAX]={0};
+   char second_ic[RR_COMPOUND_NAME_MAX]={0};
+   changed=rr_gtk_typed_local_ic_place(ictext,1,"page.7",
+      120.,100.,first_ic,sizeof(first_ic),ic_error,sizeof(ic_error));
+   assert(changed && first_ic[0]);
+   rr_compound_catalog_text_free(ictext);
+   ictext=changed;
+   changed=rr_gtk_typed_local_ic_place(ictext,1,"page.7",
+      340.,100.,second_ic,sizeof(second_ic),ic_error,sizeof(ic_error));
+   assert(changed && second_ic[0] && strcmp(first_ic,second_ic));
+   rr_compound_catalog_text_free(ictext);
+   ictext=changed;
+   reloaded=rr_compound_catalog_parse(ictext,ic_error,sizeof(ic_error));
+   assert(reloaded);
+   const rr_compound_graph_t *outer=rr_compound_catalog_graph(
+      reloaded,"page.1");
+   assert(outer && rr_compound_graph_node_count(outer)==2);
+   rr_compound_node_view_t one={0},two={0};
+   assert(rr_compound_graph_node_at(outer,0,&one));
+   assert(rr_compound_graph_node_at(outer,1,&two));
+   assert(one.compound && two.compound &&
+      !strcmp(one.definition_id,"page.7") &&
+      !strcmp(two.definition_id,"page.7") &&
+      strcmp(one.instance_id,two.instance_id) &&
+      one.x==120. && two.x==340.);
+   rr_compound_catalog_free(reloaded);
    rr_compound_catalog_free(icdefs);
    rr_compound_catalog_text_free(ictext);
    /* Sound card channel tabs must never overlap. Stereo playback input
