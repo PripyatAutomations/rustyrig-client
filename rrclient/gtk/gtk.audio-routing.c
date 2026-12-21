@@ -18725,6 +18725,27 @@ static gboolean routing_local_ic_open_at(double x,double y) {
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
    if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
+   /* The SPARE exists on the inside IC Interface only. Clicking it
+    * offers compatible internal pins to publish on the external package;
+    * it never creates a runtime PCM route by itself. */
+   if(event->type==GDK_BUTTON_PRESS && event->button==GDK_BUTTON_PRIMARY) {
+      const guint page=rr_logic_canvas_get_page();
+      const rr_audio_page_type_t domain=routing_page_domain(page);
+      if(domain!=RR_AUDIO_PAGE_ROUTING) {
+         double x=0.,y=0.;
+         if(graph_pointer(event->x,event->y,&x,&y)) {
+            char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+            gboolean output=FALSE;
+            if(rr_gtk_typed_page_spare_hit(saved,page,domain,x,y,&output)) {
+               (void)rr_gtk_typed_page_spare_popup(saved,page,domain,
+                  output,G_CALLBACK(routing_typed_expose_pin),event);
+               g_free(saved);
+               return TRUE;
+            }
+            g_free(saved);
+         }
+      }
+   }
    /* Route keyboard shortcuts to the actual canvas after an ordinary
     * click, not only after engaging the annotation/mark tools. */
    if (event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
