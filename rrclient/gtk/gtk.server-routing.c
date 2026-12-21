@@ -8291,6 +8291,8 @@ static gint audio_wire_hit_mode(const server_audio_view_t *v, double x, double y
    }
    return result;
 }
+static gboolean audio_server_link_edit(const server_audio_view_t *v,
+   guint from,guint source_pin,guint to,guint target_pin,gboolean enable);
 static gint audio_wire_hit(const server_audio_view_t *v, double x, double y) {
    return audio_wire_hit_mode(v,x,y,FALSE);
 }
@@ -8299,6 +8301,12 @@ static gboolean audio_wire_disconnect(const server_audio_view_t *v, guint index)
       return FALSE;
    }
    const rr_gtk_graph_edge_t *edge = &v->edges[index];
+   if(audio_document && edge->exact_ports && edge->from<v->count &&
+      edge->to<v->count && v->ids[edge->from] && v->ids[edge->to] &&
+      g_str_has_prefix(v->ids[edge->from],"ic.") &&
+      g_str_has_prefix(v->ids[edge->to],"ic."))
+      return audio_server_link_edit(v,edge->from,edge->from_port,
+                                    edge->to,edge->to_port,FALSE);
    if (edge->exact_ports && audio_tone_index(edge->from, NULL)) {
       return audio_key_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
    }
@@ -8876,12 +8884,38 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
    const guint ic_base=gpio_base+
       (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+
       (audio_document ? audio_document->tone_count : 0u);
-   /* Never turn a currently unbound IC pin into a GPIO/physical audio
-    * command. Typed IC wiring becomes executable only after the worker
-    * host owns explicit public endpoints. */
+   /* Graph-only public IC cables can be staged with inactive pins.
+    * Native-to-IC adapters are a separate capability: never pretend that
+    * saving an arbitrary physical endpoint makes it executable. */
    if(audio_document && (from>=ic_base || to>=ic_base)) {
-      audio_status_set("IC port wiring is unavailable until its backend host is active.");
-      return FALSE;
+      if(from<ic_base || to<ic_base ||
+         from>=ic_base+audio_document->addon_count ||
+         to>=ic_base+audio_document->addon_count ||
+         !v->ids[from] || !v->ids[to] ||
+         !v->nodes[from].ports[source_pin].name ||
+         !v->nodes[to].ports[target_pin].name) {
+         audio_status_set("IC-to-physical PCM requires an activated host endpoint adapter.");
+         return FALSE;
+      }
+      rr_audio_route_ic_link_t link={0};
+      g_strlcpy(link.source,v->ids[from],sizeof(link.source));
+      g_strlcpy(link.source_pin,v->nodes[from].ports[source_pin].name,
+                sizeof(link.source_pin));
+      g_strlcpy(link.target,v->ids[to],sizeof(link.target));
+      g_strlcpy(link.target_pin,v->nodes[to].ports[target_pin].name,
+                sizeof(link.target_pin));
+      char reason[256]={0};
+      const gboolean ok=enable?
+         rr_audio_route_document_ic_link_put(audio_document,&link,reason,sizeof(reason)):
+         rr_audio_route_document_ic_link_remove(audio_document,&link);
+      if(ok) {
+         audio_dirty=TRUE;
+         audio_history_capture();
+         audio_size_canvas();
+         audio_status_set("IC cable staged; audio remains inactive until worker endpoints are ready.");
+      } else if(*reason)
+         audio_status_set(reason);
+      return ok;
    }
    if (audio_tone_index(to, NULL)) {
       if (rr_audio_route_page_of(audio_document, v->ids[from]) !=
