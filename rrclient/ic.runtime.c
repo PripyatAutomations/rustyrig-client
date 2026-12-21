@@ -111,13 +111,18 @@ static gboolean ic_feedback_cycle(const rr_compound_graph_t *root,
       if(g_snprintf(from,sizeof(from),"%s/%s",page,wire.source)>=
            (int)sizeof(from) ||
          g_snprintf(to,sizeof(to),"%s/%s",page,wire.target)>=
-           (int)sizeof(to) ||
-         !g_hash_table_lookup(workers,from) ||
-         !g_hash_table_lookup(workers,to)) continue;
+           (int)sizeof(to)) continue;
+      /* Include registered native PCM sources/sinks as intermediate
+       * vertices. mixer -> IC -> mixer is feedback too, even though
+       * neither native socket owns a GStreamer subprocess. */
       g_strlcpy(edges[count].source,wire.source,sizeof(edges[count].source));
       g_strlcpy(edges[count++].target,wire.target,sizeof(edges[0].target));
    }
    for(guint start=0;start<count;start++) {
+      char key[128];
+      if(g_snprintf(key,sizeof(key),"%s/%s",page,edges[start].source)>=
+           (int)sizeof(key) || !g_hash_table_lookup(workers,key))
+         continue; /* Only cycles involving an executing IC matter. */
       char reachable[IC_MAX_ROUTES][96]={{0}};
       guint used=1;
       g_strlcpy(reachable[0],edges[start].target,sizeof(reachable[0]));
