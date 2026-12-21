@@ -48,6 +48,8 @@ typedef struct roomtx {
    uint8_t stream;
    uint32_t sequence;
    gint64 last_failure_log;
+   gint64 ptt_since_us, last_grant_probe_us;
+   const char *last_grant_problem, *last_signal_problem;
    uint64_t sent_frames;
    volatile gint granted, ptt_asserted, codec_pcm_rate;
    volatile gint pcm_seen, pcm_nonzero, pcm_enqueued, pcm_encoded, frames_sent;
@@ -187,9 +189,13 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
          const gboolean was_raised = g_atomic_int_get(&r->ptt_asserted);
          if (was_raised != !!signal->raised) {
             g_atomic_int_set(&r->ptt_asserted, !!signal->raised);
+            r->ptt_since_us = signal->raised ? g_get_monotonic_time() : 0;
+            r->last_grant_probe_us = 0;
+            r->last_grant_problem = NULL;
+            r->last_signal_problem = NULL;
             g_atomic_int_inc(&r->generation);
             roomtx_reset_pcm_accumulators(r);
-            Log(LOG_INFO, "audio.roomtx",
+            Log(LOG_DEBUG, "audio.roomtx",
                 "Room TX PTT IN %s: room=%s source=%s "
                 "audio-lq=%s audio-hq=%s grant=%s",
                 signal->raised ? "HIGH" : "LOW", r->room, signal->source,
@@ -264,7 +270,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          return;
       }
       roomtx_set_binding(r, hq, req->source);
-      Log(LOG_INFO,"audio.roomtx",
+      Log(LOG_DEBUG,"audio.roomtx",
           "PCM cable %s: room=%s lane=%s input=%s source=%s rate=%u Hz",
           req->source[0]?"connected":"disconnected",r->room,
           hq?"HQ":"LQ",req->transport,
@@ -459,7 +465,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    r->next = roomtx_rooms;
    roomtx_rooms = r;
    G_UNLOCK(roomtx_registry);
-   Log(LOG_INFO, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
+   Log(LOG_DEBUG, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
 }
 static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
                             const void *pcm, size_t frames,
@@ -492,7 +498,7 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
          return;
       }
       if (changed)
-         Log(LOG_INFO, "audio.roomtx",
+         Log(LOG_DEBUG, "audio.roomtx",
              "Reconfigured %s PCM input %s from %u/%u to %u/%u",
              r->room, source, registered.sample_rate_hz, registered.channels,
              format->sample_rate_hz, format->channels);
@@ -625,7 +631,7 @@ static void roomtx_send_encoded_connection(void *user) {
          r->sent_frames++;
          const gint first=g_atomic_int_add(&r->frames_sent,1);
          if(!first)
-            Log(LOG_INFO,"audio.roomtx",
+            Log(LOG_DEBUG,"audio.roomtx",
                 "First room TX encoded audio frame sent: room=%s "
                 "profile=%s channel=%s codec=%s stream=%u "
                 "encoded-bytes=%zu. This confirms client network send, "
@@ -679,7 +685,7 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
     * dropping them is correct, not a fresh TX network failure. */
    if (strcmp(codec,r->codec)) return;
    if (!setup && !g_atomic_int_add(&r->pcm_encoded,1))
-      Log(LOG_INFO,"audio.roomtx",
+      Log(LOG_DEBUG,"audio.roomtx",
           "First room TX encoder output: room=%s codec=%s "
           "identity=%s compressed-bytes=%zu; "
           "network authorization and send are checked separately",
@@ -732,8 +738,8 @@ static void roomtx_drain_connection(void *user) {
           at < r->last_failure_log ||
           at - r->last_failure_log >= 5 * G_USEC_PER_SEC) {
          r->last_failure_log = at;
-         Log(LOG_WARN, "audio.roomtx",
-             "Room TX PCM blocked after local PTT HIGH: room=%s "
+         Log(LOG_DEBUG, "audio.roomtx",
+             "Room TX PCM held during grant or subscription change: room=%s "
              "profile=%s channel=%s subscribed=%d valid-stream=%d "
              "codec=%s server-grant=%d; check channel subscription and "
              "authenticated PTT grant. No PCM sent.",
@@ -804,7 +810,7 @@ static void roomtx_drain_connection(void *user) {
        * then accept only fresh 20 ms frames from the current graph clock. */
       g_atomic_int_inc(&r->generation);
       g_atomic_int_set(&r->ready, 0);
-      Log(LOG_INFO, "audio.roomtx",
+      Log(LOG_DEBUG, "audio.roomtx",
           "Room TX codec handoff: room=%s profile=%s channel=%s "
           "old-codec=%s new-codec=%s old-stream=%u new-stream=%u "
           "pcm=%u Hz/%u channel(s) graph-hq=%u Hz; "
@@ -956,6 +962,8 @@ static void roomtx_refresh_grant(void *data) {
       }
       r->grant_since_us = granted ? g_get_monotonic_time() : 0;
       r->last_diag_us = 0;
+      r->last_grant_problem = NULL;
+      r->last_signal_problem = NULL;
       /* A stored audio cable without a matching PTT IN is not a
        * selected TX lane; describing it as LQ/HQ was misleading. */
       const bool lq_wired=r->lq && r->lq_source[0] &&
@@ -968,7 +976,7 @@ static void roomtx_refresh_grant(void *data) {
          (codec_rate == 44100 || codec_rate == 48000) ?
          (hq_wired ? "HQ" : "HQ_AUDIO_OR_PTT_UNWIRED") :
          "UNKNOWN_CODEC_PCM_CONTRACT";
-      Log(LOG_INFO, "audio.roomtx",
+      Log(LOG_DEBUG, "audio.roomtx",
           "Room TX %s: room=%s profile=%s channel=%s codec=%s "
           "pcm-rate=%u Hz selected=%s stream=%u ptt-intent=%d "
           "ptt-input=%s ptt-source=%s lq=%s hq=%s; "
@@ -1021,14 +1029,14 @@ static gboolean roomtx_poll(gpointer unused) {
           * roomtx_ptt_signal_core for manual PTT. */
          if (!r->ptt_source[0] || !g_atomic_int_get(&r->ptt_asserted) ||
              g_atomic_int_get(&r->granted) ||
-             (r->last_failure_log && at >= r->last_failure_log &&
-              at-r->last_failure_log < 2*G_USEC_PER_SEC)) continue;
+             (r->ptt_since_us && at-r->ptt_since_us < 750 * 1000) ||
+             (r->last_grant_probe_us && at-r->last_grant_probe_us < G_USEC_PER_SEC)) continue;
          rrconn_t *conn=NULL;
          const gboolean connected=roomtx_profile_connected(r->profile,&conn);
          roomtx_grant_probe_t probe={.room=r};
          if (connected)
             rrclient_connection_dispatch(conn,roomtx_grant_probe_connection,&probe);
-         r->last_failure_log=at;
+         r->last_grant_probe_us=at;
          const gboolean wired = r->lq_source[0] || r->hq_source[0];
          const char *state = !wired ? "UNWIRED" : !connected ? "DISCONNECTED" :
             !probe.known_tx ? "NO_TX_CHANNEL" :
@@ -1041,13 +1049,16 @@ static gboolean roomtx_poll(gpointer unused) {
             !probe.subscribed || !probe.stream || !probe.codec[0] ?
                "Subscribe to the room TX channel and select a supported codec." :
             !probe.local_ptt ? "Request PTT and check server authorization." :
-            "Await the authoritative room TX grant.";
-         Log(LOG_WARN,"audio.roomtx",
-             "Room TX unavailable state=%s room=%s via=%s connected=%d tx=%d subscribed=%d stream=%d codec=%s local-ptt=%d lq=%s hq=%s; next=%s",
-             state,r->room,r->profile,connected,probe.known_tx,probe.subscribed,
-             probe.stream,probe.codec[0]?probe.codec:"-",probe.local_ptt,
-             r->lq_source[0]?r->lq_source:"(unwired)",
-             r->hq_source[0]?r->hq_source:"(unwired)",next);
+            "Check the server PTT result in the PTT and relay logs.";
+         if (g_strcmp0(r->last_grant_problem, state)) {
+            r->last_grant_problem = state;
+            Log(LOG_WARN, "audio.roomtx", "TX not ready for %s via %s [%s]. %s",
+                r->room, r->profile, state, next);
+         }
+         Log(LOG_DEBUG, "audio.roomtx",
+             "TX grant probe: room=%s profile=%s state=%s tx=%d subscribed=%d stream=%d codec=%s local-ptt=%d",
+             r->room,r->profile,state,probe.known_tx,probe.subscribed,
+             probe.stream,probe.codec[0]?probe.codec:"-",probe.local_ptt);
       }
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
@@ -1095,7 +1106,8 @@ static gboolean roomtx_poll(gpointer unused) {
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
             dropped ? "QUEUE_OVERFLOW" : "OK";
          const char *next = !ptt_wired ? "Wire a Boolean source to room PTT IN." :
-            !ptt_high ? "Raise the wired PTT input; a server grant alone does not open audio." :
+            !ptt_high ? "Check that the wired PTT input stays high while keyed." :
+            !r->lq_source[0] && !r->hq_source[0] ? "Connect the TX mixer to the room's AUDIO IN." :
             !selected_rate ? "Codec PCM format unknown; check librrprotocol profile and matching fwdsp pipeline." :
             !selected_gate ? "Wire PTT IN to the codec-selected LQ/HQ lane." :
             !seen ? "Inspect the upstream PCM source and TX mixer cable." :
@@ -1107,7 +1119,15 @@ static gboolean roomtx_poll(gpointer unused) {
             network_failed || !sent ? "Inspect WSS transport and media subscription." :
             dropped ? "TX queue is saturated; inspect encoder/core latency." :
             "Inspect stage counters.";
-         Log(LOG_WARN, "audio.roomtx",
+         /* Silence and a low PTT input can be intentional. Put them with
+          * counters in the TX profile, not in the normal warning stream. */
+         if (g_strcmp0(r->last_signal_problem, stage)) {
+            r->last_signal_problem = stage;
+            if (strcmp(stage, "PCM_ZERO") && strcmp(stage, "PTT_LOW"))
+               Log(LOG_WARN, "audio.roomtx", "TX audio incomplete for %s via %s [%s, codec %s]. %s",
+                   r->room, r->profile, stage, r->codec[0] ? r->codec : "not started", next);
+         }
+         Log(LOG_DEBUG, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
              "ptt=%s/%d codec=%s channel=%s codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d setup-sent:%d setup-failed:%d queue-drops:%d encoder-errors:%d send-errors:%d; next=%s",
              stage,r->room,r->profile,
@@ -1120,6 +1140,8 @@ static gboolean roomtx_poll(gpointer unused) {
              seen,nonzero,rejected,queued,encoded,sent,setup_sent,setup_failed,
              dropped,encoder_failed,network_failed,
              next);
+      } else {
+         r->last_signal_problem = NULL;
       }
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {

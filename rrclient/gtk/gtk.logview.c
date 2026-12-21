@@ -3,6 +3,7 @@
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 #include "gtk.tree-style.h"
 #include "gtk.profile.h"
+#include "gtk.log-profiles.h"
 /* Reusable, bounded, structured GTK3 log view. TUI keeps its own tabs. */
 #include <gtk/gtk.h>
 #include <glib/gstdio.h>
@@ -671,54 +672,12 @@ static gboolean context(GtkWidget *widget, GdkEventButton *event, gpointer data)
  * The owning server always validates privileges and protected namespaces. */
 typedef struct {
    GtkWidget *dialog, *target, *spec, *subsys, *level, *apply, *duration;
-   GtkWidget *profile, *session_file, *runtime_file;
+   GtkWidget *profile, *profile_hint, *save_profile, *session_file, *runtime_file, *reply;
+   guint reply_timer;
    GtkLogView *view;
    gchar *client_draft, *server_draft;
    int current_target;
 } LogComposer;
-/* Read the same startup/default profile as the core, including TUI. */
-/* Debugging recipes are intentionally narrow: keep the default noise low
- * and opt into the subsystem implicated by a user's bug report. */
-typedef struct {
-   const char *name, *rules;
-} LogPreset;
-static const LogPreset log_presets[] = {
-   /* Keep normal operational INFO, but only WARN+ from the two
-    * profiling namespaces. Users can opt into the profiling preset. */
-   {"Normal", RRCLIENT_LOG_NORMAL_RULES},
-   /* A cross-subsystem report with latency, audio quality and stall context.
-    * Keep unrelated network, chat and hardware traffic at WARN. */
-   {"Profiling / performance", "*:warn,profiling.*:debug,profile.*:debug,core.scheduler:debug,core.thread:debug,core.event:debug,audio.*:info,fwdsp.*:info,gtk."
-                               "*:info,local.bridge:info,local.bridge.*:info,profile.media.rtp:debug"},
-   {"Core stalls / freezes", "*:warn,core.scheduler:debug,core.thread:debug,core.event:debug,profiling.gtk:debug"},
-   {"SDR connection / directory", "*:warn,receiver.*:debug,sdr.*:debug,local.bridge.*:debug,bridge:debug"},
-   {"Audio / underruns", "*:warn,audio.*:debug,profiling.audio:debug,core.scheduler:debug,fwdsp.*:debug,profile.media.rtp:debug,media.rtp:debug,ws.media:debug"},
-   {"Patchbay / DSP", "*:warn,audio.*:debug,profiling.audio:debug,routing.*:debug,gtk.routing:debug,core.scheduler:debug"},
-   {"Modems / decoders", "*:warn,modem.*:debug,decoder.*:debug,audio.*:info"},
-   /* Setup recipes: only the subsystem groups needed to investigate the
-    * chosen task get DEBUG, while unrelated GTK, scheduler and directory
-    * activity remains WARN+. These also apply to a selected server. */
-   {"New rig troubleshooting",
-    "*:warn,rig.*:debug,backend.*:debug,cat.*:debug,flrig.*:debug,hamlib.*:debug,"
-    "serial.*:info,ptt.*:debug,media.*:debug,ws.media:debug,audio.*:info,audio.tx.graph:debug,audio.rx.path:debug,"
-    "pcm.*:debug,fwdsp.*:info,routing.*:debug,gtk.routing:info,"
-    "gtk.server-routing:debug,gtk.srvrouting:debug,rrproto.admin:debug,"
-    "rrproto.wire:debug,rrproto.srv:warn"},
-   {"New Station T/S",
-    "*:warn,auth.*:info,rrproto.auth:debug,rrproto.wire:debug,rrproto.admin:debug,"
-    "connman.*:debug,connman:debug,mesh.identity:info,media.*:debug,ws.media:debug,"
-    "audio.device:debug,audio.capture:debug,audio.playback:debug,audio.tx:debug,audio.tx.graph:debug,audio.rx.path:debug,"
-    "routing.*:debug,gtk.server-routing:debug,gtk.srvrouting:debug,"
-    "fwdsp.*:info,backend.*:info,ptt.*:info"},
-   {"New Cluster T/S",
-    "*:warn,mesh.*:debug,relay.*:debug,rrproto.*:debug,auth.*:info,"
-    "connman.*:debug,connman:debug,ws.cap:debug,ws.media:debug,"
-    "media.rtp:debug,media.direct:debug,media.*:info,"
-    "routing.*:info,gtk.server-routing:debug,gtk.srvrouting:debug,"
-    "core.scheduler:warn"},
-   {"Network / cluster", "*:warn,connman.*:debug,media.*:debug,mesh.*:debug,ws.*:debug"},
-   {"GTK UI / windows", "*:warn,gtk.*:debug,profiling.gtk:debug,core.scheduler:debug"},
-   {"Everything (very verbose)", "*:debug"}};
 /* Built-in recipes are reserved regardless of capitalization. They are
  * never persisted under their names, even if older user settings collide. */
 static gboolean composer_profile_builtin(const char *name) {
@@ -755,9 +714,10 @@ static gchar *composer_profile_key(const char *name) {
 static void composer_profiles_refresh(LogComposer *c, const char *selected) {
    gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(c->profile));
    for (unsigned i = 0; i < G_N_ELEMENTS(log_presets); i++) {
-      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c->profile), log_presets[i].name, log_presets[i].name);
+      if (c->current_target <= 0 || log_presets[i].server_rules)
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c->profile), log_presets[i].name, log_presets[i].name);
    }
-   char *list = rrclient_database_setting_get("ui.gtk.log.profile.names");
+   char *list = c->current_target > 0 ? NULL : rrclient_database_setting_get("ui.gtk.log.profile.names");
    if (list && *list) {
       gchar **names = g_strsplit(list, "\n", -1);
       for (unsigned i = 0; names[i]; i++) {
@@ -783,17 +743,17 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
    gchar *saved = NULL;
    /* Normal is a user-editable startup recipe. A saved override takes
     * precedence over the bundled fallback, unlike the other built-ins. */
-   if (!g_ascii_strcasecmp(name, "Normal"))
+   if (c->current_target <= 0 && !g_ascii_strcasecmp(name, "Normal"))
       saved = rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY);
    if (saved && *saved) spec = saved;
    if (!spec) {
       for (unsigned i = 0; i < G_N_ELEMENTS(log_presets); i++)
          if (!strcmp(name, log_presets[i].name)) {
-            spec = log_presets[i].rules;
+            spec = c->current_target > 0 ? log_presets[i].server_rules : log_presets[i].rules;
             break;
          }
    }
-   if (!spec) {
+   if (!spec && c->current_target <= 0) {
       gchar *key = composer_profile_key(name);
       g_free(saved);
       saved = rrclient_database_setting_get(key);
@@ -804,6 +764,18 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
       gtk_entry_set_text(GTK_ENTRY(c->spec), spec);
    }
    g_free(saved);
+}
+static void composer_profile_hint(GtkComboBox *combo, gpointer data) {
+   LogComposer *c = data;
+   const char *name = gtk_combo_box_get_active_id(combo);
+   const char *hint = NULL;
+   for (unsigned i = 0; name && i < G_N_ELEMENTS(log_presets); i++)
+      if (!strcmp(name, log_presets[i].name)) {
+         hint = log_presets[i].hint;
+         break;
+      }
+   gtk_label_set_text(GTK_LABEL(c->profile_hint), hint ? hint :
+      "Load the profile, apply it, reproduce the problem once, then return to Normal.");
 }
 static void composer_profile_save(GtkButton *button, gpointer data) {
    (void)button;
@@ -974,11 +946,55 @@ static void composer_target_changed(GtkComboBox *combo, gpointer data) {
       c->client_draft = g_strdup(gtk_entry_get_text(GTK_ENTRY(c->spec)));
    }
    c->current_target = target;
+   if (c->reply_timer) {
+      g_source_remove(c->reply_timer);
+      c->reply_timer = 0;
+   }
+   gtk_label_set_text(GTK_LABEL(c->reply), "");
+   gtk_widget_set_sensitive(c->apply, TRUE);
+   const char *selected = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->profile));
+   char *profile = g_strdup(selected);
+   composer_profiles_refresh(c, profile);
+   g_free(profile);
    gtk_entry_set_text(GTK_ENTRY(c->spec), server ? c->server_draft : c->client_draft);
    gtk_button_set_label(GTK_BUTTON(c->apply), server ? "Apply temporarily" : "Apply to Client");
    gtk_widget_set_sensitive(c->duration, server);
+   gtk_widget_set_sensitive(c->save_profile, !server);
    gtk_widget_set_tooltip_text(c->apply, server ?
       "Send a temporary diagnostic-only override. Security and AUDIT logging are not configurable remotely." : NULL);
+}
+
+static gboolean composer_reply_timeout(gpointer data) {
+   LogComposer *c = data;
+   c->reply_timer = 0;
+   gtk_widget_set_sensitive(c->apply, TRUE);
+   gtk_label_set_text(GTK_LABEL(c->reply),
+      "No reply from the server. Check the connection and Log warnings before retrying.");
+   return G_SOURCE_REMOVE;
+}
+static void composer_server_reply(const char *event, const char *payload,
+                                  rrconn_t *connection, void *data) {
+   (void)event;
+   (void)connection;
+   LogComposer *c = data;
+   if (c->current_target <= 0 || !payload) return;
+   dict *reply = json2dict(payload);
+   if (!reply) return;
+   if (!g_strcmp0(dict_get(reply, "profile", NULL),
+                   gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->target)))) {
+      if (c->reply_timer) {
+         g_source_remove(c->reply_timer);
+         c->reply_timer = 0;
+      }
+      gtk_widget_set_sensitive(c->apply, TRUE);
+      const char *message = dict_get(reply, "message", "Server did not explain its response.");
+      unsigned remaining = dict_get_uint(reply, "remaining", 0);
+      gchar *status = remaining ? g_strdup_printf("%s (%u seconds remaining)", message, remaining) :
+                                 g_strdup(message);
+      gtk_label_set_text(GTK_LABEL(c->reply), status);
+      g_free(status);
+   }
+   dict_free(reply);
 }
 
 static void composer_add_rule(GtkButton *button, gpointer data) {
@@ -1092,7 +1108,8 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(c.spec), "*:info,media.*:debug");
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("log.level"), 0, 3, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.spec, 1, 3, 2, 1);
-   GtkWidget *help = gtk_label_new("Remote: admin/owner only. Temporary INFO/DEBUG diagnostics; AUDIT, authentication, security and log destinations are protected.");
+   GtkWidget *help = gtk_label_new("Remote profiles are temporary and require server admin or owner access. "
+                                  "They never change security, audit or log destinations. To stop them early, load Normal and apply.");
    gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
    gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_grid_attach(GTK_GRID(layout), help, 0, 4, 3, 1);
@@ -1103,19 +1120,28 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(c.duration), 1);
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Server diagnostic TTL"), 0, 11, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.duration, 1, 11, 2, 1);
+   c.profile_hint = gtk_label_new("");
+   gtk_label_set_line_wrap(GTK_LABEL(c.profile_hint), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(c.profile_hint), 0.);
+   gtk_grid_attach(GTK_GRID(layout), c.profile_hint, 0, 12, 3, 1);
+   c.reply = gtk_label_new("");
+   gtk_label_set_line_wrap(GTK_LABEL(c.reply), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(c.reply), 0.);
+   gtk_grid_attach(GTK_GRID(layout), c.reply, 0, 13, 3, 1);
 
    /* Reusable diagnostic profiles, saved in the client settings DB. */
    GtkWidget *profile_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    c.profile = gtk_combo_box_text_new();
    gtk_widget_set_hexpand(c.profile, TRUE);
    GtkWidget *load = gtk_button_new_with_label("Load");
-   GtkWidget *save = gtk_button_new_with_label("Save");
+   GtkWidget *save = c.save_profile = gtk_button_new_with_label("Save");
    gtk_box_pack_start(GTK_BOX(profile_row), c.profile, TRUE, TRUE, 0);
    gtk_box_pack_start(GTK_BOX(profile_row), load, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(profile_row), save, FALSE, FALSE, 0);
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Debug profile"), 0, 5, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), profile_row, 1, 5, 2, 1);
    c.view = view;
+   g_signal_connect(c.profile, "changed", G_CALLBACK(composer_profile_hint), &c);
    composer_profiles_refresh(&c, "Normal");
    g_signal_connect(load, "clicked", G_CALLBACK(composer_profile_load), &c);
    g_signal_connect(save, "clicked", G_CALLBACK(composer_profile_save), &c);
@@ -1183,10 +1209,14 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_grid_attach(GTK_GRID(layout), diagnostics, 1, 10, 2, 1);
 
    c.client_draft = g_strdup(cfg_get("log.level") ? cfg_get("log.level") : RRCLIENT_LOG_NORMAL_RULES);
-   c.server_draft = g_strdup("audio.*:debug,media.*:debug,routing.*:debug,fwdsp.*:info");
+   c.server_draft = g_strdup("");
    gtk_combo_box_set_active(GTK_COMBO_BOX(c.target), 0);
+   c.current_target = 0;
+   gtk_widget_set_sensitive(c.duration, FALSE);
    gtk_entry_set_text(GTK_ENTRY(c.spec), c.client_draft);
    g_signal_connect(c.target, "changed", G_CALLBACK(composer_target_changed), &c);
+   rr_event_token_t reply_token = event_on_domain_token("client.ui.log.server-result",
+      composer_server_reply, &c, "gtk");
    gtk_widget_show_all(area);
 
    int response;
@@ -1203,13 +1233,19 @@ void gtk_logview_settings_open(GtkLogView *view) {
          dict *parameters = dict_new();
          if (parameters) {
             dict_add(parameters, "spec", text);
-            dict_add(parameters, "seconds", duration ? duration : "900");
+            dict_add(parameters, "seconds", !*text ? "0" : duration ? duration : "900");
             char *payload = dict2json(parameters);
             if (payload) {
-               if (!gtk_admin_command_event(NULL, profile, "log-diagnostics-set",
-                                           payload, NULL, NULL))
-                  logview_io_error(view, "Remote diagnostics unavailable",
-                                   "Could not queue the server diagnostic request.");
+               gtk_label_set_text(GTK_LABEL(c.reply), "Waiting for the server to confirm…");
+               if (gtk_admin_command_event(c.reply, profile, "log-diagnostics-set",
+                                           payload, NULL, NULL)) {
+                  gtk_widget_set_sensitive(c.apply, FALSE);
+                  if (c.reply_timer) g_source_remove(c.reply_timer);
+                  c.reply_timer = g_timeout_add_seconds(12, composer_reply_timeout, &c);
+               } else {
+                  gtk_label_set_text(GTK_LABEL(c.reply),
+                     "Could not queue the diagnostic request. Check the connection and retry.");
+               }
                free(payload);
             }
             dict_free(parameters);
@@ -1227,6 +1263,8 @@ void gtk_logview_settings_open(GtkLogView *view) {
          }
       }
    }
+   if (reply_token) event_off_token(reply_token);
+   if (c.reply_timer) g_source_remove(c.reply_timer);
    gtk_widget_destroy(c.dialog);
    g_free(c.client_draft);
    g_free(c.server_draft);

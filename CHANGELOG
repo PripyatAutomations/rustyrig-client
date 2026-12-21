@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Default to warning, critical and audit logs; keep routine status and
+    per-PTT counters in DEBUG. Add focused client and server diagnostic
+    profiles with in-dialog server replies and temporary reset.
+
   * Explain missing local input/output endpoints without treating a default
     device placeholder as detected hardware. Report incomplete remote scans,
     direct/relayed graph timeouts and client-side administration send failures.
@@ -184,7 +188,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:01:12 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:07:49 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

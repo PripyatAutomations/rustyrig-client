@@ -52,13 +52,14 @@ bool rrclient_config_ignore_db(void) {
 /* The last session may have saved a temporary debug filter into the generic
  * settings snapshot. Start from Logger Settings > Normal instead. A real
  * hand-edited log.level in rrclient.cfg is still authoritative; the old
- * shipped *:info and info,event:debug defaults are migrated. The DB escape
+ * shipped INFO defaults are migrated. The DB escape
  * hatch (--ignore-db-config) also bypasses the saved Normal recipe. */
 void rrclient_config_apply_startup_normal_profile(void) {
    if (!cfg) return;
    if (file_log_level_value &&
        strcmp(file_log_level_value, "*:info") &&
        strcmp(file_log_level_value, "info,event:debug") &&
+       strcmp(file_log_level_value, RRCLIENT_LOG_PREVIOUS_NORMAL_RULES) &&
        strcmp(file_log_level_value, RRCLIENT_LOG_NORMAL_RULES))
       return;
    char *saved = ignore_db_config ? NULL :

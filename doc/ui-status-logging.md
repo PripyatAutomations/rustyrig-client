@@ -8,12 +8,12 @@ GTK labels: include `<rrclient/gtk.status-log.h>`, then call
 
 ```c
 status = gtk_label_new("");
-rr_gtk_status_watch(status, "gtk.feature", LOG_INFO);
+rr_gtk_status_watch(status, "gtk.feature", LOG_DEBUG);
 ```
 
 before any asynchronous update. The watch handles all subsequent
 `gtk_label_set_text()` calls, deduplicates unchanged text, and
-automatically elevates failure messages to `LOG_WARN`. For high-rate
+keeps ordinary progress at `LOG_DEBUG` and elevates failure messages to `LOG_WARN`. For high-rate
 state/measurement fields choose `LOG_CRAZY`, and for clock/throughput
 or other per-frame/per-second telemetry choose `LOG_BLITZKREIG`.
 These levels prevent normal log floods while retaining detailed
@@ -33,3 +33,32 @@ status replies, including whether the server has a valid cache,
 upstream HTTP result and refresh schedule. Reading the Directory
 does not force an upstream download. A standalone client still owns
 its private manual/User SDR entries and provider cache.
+
+## Troubleshoot one problem at a time
+
+The bundled Normal profile keeps warnings, critical errors and audit entries. Routine
+progress and successful transitions are still available at DEBUG. A warning
+should name the failed operation, the affected room/device/server, and
+what to check next. Repeated counters belong in DEBUG; warn again when the
+failure changes or recurs after recovery. Silence while keyed, retries
+during startup, and old packets discarded on key-up are not automatically
+faults.
+
+In **Log → Logger Settings**, select the **Target**, choose a **Debug
+profile**, click **Load**, then **Apply**. Reproduce once and start with
+the first failed step, not the last symptom. Useful starting points:
+
+| Symptom | Profile |
+| --- | --- |
+| PTT works but no transmit audio | Transmit audio / PTT |
+| The wrong sound device opens, or none opens | Audio devices / no sound |
+| A remote graph will not load or save | Remote Routing / Apply |
+| Audio breaks when switching codec or transport | Codec / media transport |
+| The radio stops responding to CAT | Radio control / CAT |
+| The client cannot sign in | Connection / sign-in (client only) |
+
+Client profiles affect this running client; load Normal and apply to
+restore the usual filter. Server profiles require admin or owner access,
+only add temporary diagnostics, and expire after the selected time.
+Load Normal and apply to stop a server capture early. Logger Settings
+shows the server's response. Neither mode removes audit records.

@@ -761,7 +761,7 @@ static bool media_select_codec(rrconn_t *cptr, bool is_tx, const char *codec, co
       }
       char description[512];
       rrclient_media_description(kp->uuid, description, sizeof(description));
-      Log(LOG_INFO, "ws.media", "Requested %s codec %s for %s", is_tx ? "TX" : "RX", normalized, description);
+      Log(LOG_DEBUG, "ws.media", "Requested %s codec %s for %s", is_tx ? "TX" : "RX", normalized, description);
       sent = true;
    }
 
@@ -1256,7 +1256,7 @@ void rrclient_media_subscribed(dict *d, rrconn_t *cptr, bool unsub) {
       if (renewal) {
          Log(LOG_DEBUG, "ws.media", "Media subscription renewed: %s", description);
       } else {
-         Log(LOG_INFO, "ws.media", "Media subscription %s: %s", unsub ? "removed" : "confirmed", description);
+         Log(LOG_DEBUG, "ws.media", "Media subscription %s: %s", unsub ? "removed" : "confirmed", description);
       }
    }
 }
@@ -1272,7 +1272,7 @@ void rrclient_media_chan_removed(dict *d) {
    if (kp) {
       char description[512];
       rrclient_media_description(kp->uuid, description, sizeof(description));
-      Log(LOG_INFO, "ws.media", "Media channel removed: %s", description);
+      Log(LOG_DEBUG, "ws.media", "Media channel removed: %s", description);
       remote_rf_forget(kp->uuid);
       memset(kp, 0, sizeof(*kp));
       rrclient_media_sync_audio();
@@ -1952,22 +1952,22 @@ bool rrclient_media_unsubscribe(const char *uuid) {
    return !sent;
 }
 
-// Ask the server for a fresh media.available batch
-void rrclient_media_refresh(rrconn_t *cptr) {
+/* Ask for a fresh media.available batch. Background callers only get
+ * DEBUG; the explicit /media caller can explain failure in its own window. */
+static bool media_refresh_send(rrconn_t *connection) {
+   if (!rrclient_connection_is_connected(connection) ||
+       !connection->authenticated || !connection->is_ws)
+      return false;
+   if (media_send_list(connection)) return true;
+   const char *profile = rrclient_connection_name(connection);
+   Log(LOG_DEBUG, "ws.media",
+       "Media refresh [%s]: WebSocket did not accept the list request.",
+       profile && *profile ? profile : "(unnamed server)");
+   return false;
+}
 
-   /* Background refresh requests must not generate warnings after a profile disconnect. A closed WebSocket is not a failed refresh. */
-   /* Native connections must be OPEN; legacy client connections without a transport handle still use their session state until migrated. */
-   bool writable = rrclient_connection_is_connected(cptr);
-
-   if (writable && cptr->authenticated && cptr->is_ws) {
-      if (!media_send_list(cptr)) {
-         Log(LOG_WARN, "ws.media", "Media list refresh failed: websocket send rejected (connection=%p, connected=%d); check protocol send-validation logs",
-             (void *)cptr, cptr->connected);
-         media_print("Unable to refresh media channels; connection is not writable");
-      }
-   } else {
-      Log(LOG_DEBUG, "ws.media", "Unable to refresh media channel list: not connected");
-   }
+void rrclient_media_refresh(rrconn_t *connection) {
+   (void)media_refresh_send(connection);
 }
 
 // /media [LIST | SUBSCRIBE <name|uuid|#number> | UNSUBSCRIBE <name|uuid|#number>] - the
@@ -2025,12 +2025,13 @@ bool cmd_media(int argc, char **args) {
       }
 
       media_print("End of list (%d channels). Use names, #numbers, or UUIDs.", visible);
-      Log(LOG_INFO, "ws.media", "/media LIST: %d stored channels", n);
+      Log(LOG_DEBUG, "ws.media", "/media LIST: %d stored channels", n);
 
       if (sub) {
          return false; // explicit LIST: no refresh
       }
-      rrclient_media_refresh(rrclient_connection_context());
+      if (!media_refresh_send(rrclient_connection_context()))
+         media_print("Showing cached media channels. Reconnect to an authenticated RustyRig server and run /media to refresh.");
 
       return false;
    }

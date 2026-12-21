@@ -5,6 +5,7 @@ import re
 
 root = Path(__file__).resolve().parents[2]
 ui = (root / "rrclient/gtk/gtk.logview.c").read_text()
+presets = (root / "rrclient/gtk/gtk.log-profiles.h").read_text()
 core = (root / "rrclient/config.layers.c").read_text()
 main = (root / "rrclient/main.c").read_text()
 defaults = (root / "rrclient/defconfig.c").read_text()
@@ -15,11 +16,11 @@ match = re.search(r'#define RRCLIENT_LOG_NORMAL_RULES "([^"]+)"', header)
 assert match, "Missing single source of truth for Normal"
 normal_expr = match.group(1)
 normal = dict(rule.split(":", 1) for rule in normal_expr.split(","))
-assert normal == {"*": "info", "profiling.*": "warn", "profile.*": "warn"}
+assert normal == {"*": "warn"}
 
 # The profiling recipe intentionally opts back in (it spans C string lines).
-assert '"Profiling / performance"' in ui
-assert 'profiling.*:debug,profile.*:debug' in ui
+assert '"Profiling / performance"' in presets
+assert 'profiling.*:debug,profile.*:debug' in presets
 
 def threshold(rules, subsystem):
     matches = []
@@ -32,9 +33,9 @@ def threshold(rules, subsystem):
 
 for subsystem in ("profiling.audio", "profiling.gtk", "profile.media.rtp", "profile.bridge", "profile"):
     assert threshold(normal, subsystem) == "warn"
-assert threshold(normal, "audio.engine") == "info"
+assert threshold(normal, "audio.engine") == "warn"
 
-assert '{"Normal", RRCLIENT_LOG_NORMAL_RULES}' in ui
+assert '{"Normal", RRCLIENT_LOG_NORMAL_RULES, ""' in presets
 assert 'RRCLIENT_LOG_NORMAL_PROFILE_KEY' in ui
 assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in ui
 assert 'const gboolean normal = !g_ascii_strcasecmp(name, "Normal");' in ui
@@ -45,13 +46,14 @@ assert 'rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY)' in core
 assert 'dict_add(cfg, "log.level", valid ? saved : RRCLIENT_LOG_NORMAL_RULES);' in core
 assert 'ignore_db_config ? NULL :' in core
 assert 'file_log_level_value' in core
+assert 'RRCLIENT_LOG_PREVIOUS_NORMAL_RULES' in core
 
 # PCM ingress counters are diagnostics; healthy activity must never
 # escape Normal as INFO, while loss remains an operational warning.
 bridge = (root / "rrclient/local.bridge.c").read_text()
 assert 'pcm_fault ? LOG_WARN : LOG_DEBUG' in bridge
 assert 'pcm_fault ? "local.bridge.audio" : "profile.bridge"' in bridge
-assert '"%s [%s] PCM ingress:' in bridge
+assert '"%s [%s] PCM resampler output:' in bridge
 notch = (root / "rrclient/audio.blocks.c").read_text()
 assert 'pcm_fault ? "audio.autonotch" : "profile.autonotch"' in notch
 assert threshold(normal, "profile.autonotch") == "warn"

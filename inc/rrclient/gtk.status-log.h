@@ -17,8 +17,10 @@ static void rr_gtk_status_label_changed(GObject *object, GParamSpec *property, g
    g_object_set_data_full(object,"rr-status-last",g_strdup(message),g_free);
    const char *domain=g_object_get_data(object,"rr-status-domain");
    int priority=GPOINTER_TO_INT(g_object_get_data(object,"rr-status-priority"));
-   /* Errors remain visible at WARN even when emitted from a high-rate
-    * status widget. Normal telemetry retains its configured verbosity. */
+   /* Ordinary label changes are DEBUG even for legacy INFO callers.
+    * Preserve the caller's explicit TRACE level for high-rate telemetry. */
+   if (!priority || priority == LOG_INFO) priority = LOG_DEBUG;
+   /* Failures remain visible without requiring a debug profile. */
    if (g_strrstr(message,"failed") || g_strrstr(message,"Failed") ||
        g_strrstr(message,"error") || g_strrstr(message,"Error") ||
        g_strrstr(message,"Unable") || g_strrstr(message,"Invalid") ||
@@ -27,7 +29,7 @@ static void rr_gtk_status_label_changed(GObject *object, GParamSpec *property, g
        g_strrstr(message,"timed out") || g_strrstr(message,"Cannot") ||
        g_strrstr(message,"Could not"))
       priority=LOG_WARN;
-   Log((logpriority_t)(priority?priority:LOG_INFO),domain?domain:"gtk.status","%s",message);
+   Log((logpriority_t)priority,domain?domain:"gtk.status","%s",message);
 }
 static inline void rr_gtk_status_watch(GtkWidget *label,const char *domain,logpriority_t priority) {
    if (!label || !GTK_IS_LABEL(label)) return;

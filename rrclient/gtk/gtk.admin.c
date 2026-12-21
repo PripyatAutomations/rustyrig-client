@@ -1491,17 +1491,20 @@ void gtk_admin_result_profile(const char *data, const char *profile) {
    const char *reply_owner = row ? dict_get(row, "mesh.reply.owner", "") : "";
    if (!sdr_result && !strcmp(name, "server-log-diagnostics")) {
       const gboolean ok = row && dict_get_bool(row, "ok", false);
-      Log(ok ? LOG_INFO : LOG_WARN, "gtk.log",
-          "Server diagnostic logging %s (%s): %s%s",
-          ok ? "acknowledged" : "rejected", profile ? profile : "(unknown)",
-          row ? dict_get(row, "message", "") : "Invalid server response",
-          ok && row ? dict_get(row, "status", "") : "");
+      Log(ok ? LOG_DEBUG : LOG_WARN, "gtk.log",
+          "Server diagnostics [%s]: %s",
+          profile ? profile : "(unknown)",
+          row ? dict_get(row, "message", "") : "Invalid server response");
+      if (row && profile) {
+         dict_add(row, "profile", profile);
+         event_emit_dict("client.ui.log.server-result", NULL, row);
+      }
       dict_free(row);
       dict_free(reply);
       return;
    }
    if (!sdr_result && !strcmp(name, "server-audio-routing") && !strcmp(action, "snapshot")) {
-      Log(LOG_INFO, "gtk.srvrouting",
+      Log(LOG_DEBUG, "gtk.srvrouting",
           "PCM graph reply received: profile=%s owner=%s relayed=%d revision=%s bytes=%zu",
           profile ? profile : "", reply_owner,
           row && dict_get_bool(row, "mesh.reply.relayed", false),
