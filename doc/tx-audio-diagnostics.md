@@ -46,7 +46,8 @@ container and emits fresh setup. Unrecognized codecs fail closed.
 | `fwdsp` | Pipeline spawn, IPC writes, cached setup or header replay | Exact `<codec>.tx` / `<codec>.rx` recipe, worker pid, GStreamer stderr |
 | `media.decoder` | Server received a TX packet for the subscribed codec and attempted decoder IPC | Stream/codec mismatch, missing decoder, discontinuity or setup headers |
 | `media.talker` | Decoder produced PCM, rig transport accepted it, mixer queued frames and output-device state | Server graph route, rate match, physical playback edge |
-| `ic.worker` (server) | Server IC subprocess readiness, PCM push and mixer acceptance | Instance, defined clock, execution graph generation, device cable |
+| `audio.graph.playback` (server) | Physical sink queued PCM; distinguishes silence from device readiness | Server playback device and explicit transport-to-playback cable |
+| `audio.ic` (server) | Server IC subprocess readiness, PCM push and mixer acceptance | Instance, defined clock, execution graph generation, device cable |
 
 A setup packet alone is **not audio**. Likewise, PTT HIGH / server grant
 does not imply nonzero PCM, and a successfully sent network frame does not

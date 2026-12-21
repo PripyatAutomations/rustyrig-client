@@ -1,5 +1,7 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Include physical playback in the TX and sound-device diagnostics presets.
+
   * Keep blank server diagnostic drafts from clearing active overrides,
     and report local send failures immediately in Logger Settings.
 
@@ -194,7 +196,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:16:08 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 14:37:38 +0000
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

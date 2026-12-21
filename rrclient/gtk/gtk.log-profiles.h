@@ -19,12 +19,14 @@ static const LogPreset log_presets[] = {
    {"Transmit audio / PTT",
     "*:warn,audio.roomtx:debug,audio.tx.graph:debug,ic.pcm:debug,ic.worker:debug,ptt.*:debug,"
     "media.codec:debug,media.direct:debug,media.talker:debug,media.decoder:debug,ws.media:debug,fwdsp.*:debug",
-    "audio.graph:debug,audio.ic:debug,media.talker:debug,media.decoder:debug,media.direct:debug,ws.media:debug,fwdsp.*:debug",
+    "audio.graph:debug,audio.graph.playback:debug,audio.device:debug,audio.ic:debug,media.talker:debug,"
+    "media.decoder:debug,media.direct:debug,ws.media:debug,fwdsp.*:debug",
     "Key once and follow the first missing step: audio input, PTT grant, codec, network, or server playback."},
    {"Audio devices / no sound",
     "*:warn,gtk.audio-devices:debug,gtk.srvrouting.devices:debug,audio.device:debug,audio.capture:debug,"
     "audio.playback:debug,audio.rx.path:debug,media.encoder:debug,fwdsp.*:info",
-    "audio.device:debug,audio.graph.capture:debug,audio.virtual:debug,routing:debug,media.encoder:debug,fwdsp.*:info",
+    "audio.device:debug,audio.graph.capture:debug,audio.graph.playback:debug,audio.virtual:debug,"
+    "routing:debug,media.encoder:debug,fwdsp.*:info",
     "Refresh devices or try one playback/capture operation. Check the machine where the device is plugged in."},
    {"Remote Routing / Apply",
     "*:warn,gtk.srvrouting.*:debug,gtk.server-routing:debug,rrproto.admin:debug,relay.admin:debug",

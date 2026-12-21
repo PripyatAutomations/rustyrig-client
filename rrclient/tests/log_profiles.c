@@ -35,6 +35,11 @@ int main(void) {
       if (!strcmp(preset->name, "Transmit audio / PTT")) {
          assert(!debug_filter("media.decoder", LOG_DEBUG));
          assert(!debug_filter("audio.ic", LOG_DEBUG));
+         assert(!debug_filter("audio.graph.playback", LOG_DEBUG));
+      }
+      if (!strcmp(preset->name, "Audio devices / no sound")) {
+         assert(!debug_filter("audio.graph.capture", LOG_DEBUG));
+         assert(!debug_filter("audio.graph.playback", LOG_DEBUG));
       }
       if (!strcmp(preset->name, "Remote Routing / Apply"))
          assert(!debug_filter("routing", LOG_DEBUG));
