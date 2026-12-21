@@ -77,7 +77,7 @@ static void ic_output(const char *processor,const void *samples,
    for(unsigned i=0;i<ic_route_count;i++) {
       const ic_route_t *route=&ic_routes[i];
       /* The processor callback receives its unqualified fwdsp name. */
-      if(g_str_has_prefix(route->source,"ic.") &&
+      if(g_str_has_prefix(route->source,"ic_") &&
          !strcmp(route->source,processor))
          targets[count++]=*route;
    }
@@ -123,7 +123,7 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          rr_compound_node_view_t node={0};
          if(!rr_compound_graph_node_at(root,i,&node) ||
             !node.compound || !node.definition_id ||
-            !node.instance_id || !g_str_has_prefix(node.instance_id,"ic."))
+            !node.instance_id || !g_str_has_prefix(node.instance_id,"ic_"))
             continue;
          const rr_compound_graph_t *definition=
             rr_compound_catalog_graph(cat,node.definition_id);
