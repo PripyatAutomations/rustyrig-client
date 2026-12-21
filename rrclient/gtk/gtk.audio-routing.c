@@ -2006,7 +2006,24 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
       if (!deleting) {
          ok = create ? rr_logic_page_add(new_name,new_description,&id) :
                        rr_logic_page_update(id,result.name,result.description);
-         if (ok && create) routing_page_domain_save(id,new_type);
+         if(ok && create) {
+            routing_page_domain_save(id,new_type);
+            if(new_type!=RR_AUDIO_PAGE_ROUTING) {
+               char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+               char error[256]={0};
+               char *initialized=rr_gtk_typed_page_ensure(
+                  saved,id,new_type,error,sizeof(error));
+               g_free(saved);
+               if(initialized) {
+                  rrclient_database_setting_set(
+                     "audio.graph.compounds.v1",initialized);
+                  rr_compound_catalog_text_free(initialized);
+               } else
+                  Log(LOG_WARN,"gtk.routing",
+                     "Cannot initialize typed page %u IC Interface: %s",
+                     id,*error?error:"catalog rejected");
+            }
+         }
       } else {
          /* A page is NOT permission to delete its attached hardware,
           * virtual devices or cross-page trunks. Deleting logic gates is
