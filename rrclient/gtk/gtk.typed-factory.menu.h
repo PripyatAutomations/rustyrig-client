@@ -4,6 +4,7 @@
 #ifndef RRCLIENT_GTK_TYPED_FACTORY_MENU_H
 #define RRCLIENT_GTK_TYPED_FACTORY_MENU_H
 #include <gtk/gtk.h>
+#include <math.h>
 #include "gtk.mdi-dialog.h"
 #include <librustyrig/audio.route.model.h>
 #include <librustyui/gtk.patchbay.editor.h>
@@ -179,6 +180,38 @@ static inline guint rr_gtk_typed_factory_menu(GtkWidget *menu,
    return result;
 }
 
+/* Materialize the empty typed definition as soon as its graph page is
+ * created. Without this, the otherwise empty page cannot draw its inside
+ * IC Interface/SPARE block until an unrelated element is first inserted. */
+static inline char *rr_gtk_typed_page_ensure(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   char *error,size_t capacity) {
+   if(error && capacity) *error=0;
+   if(!page || type==RR_AUDIO_PAGE_ROUTING) return NULL;
+   rr_compound_catalog_t *cat=saved && *saved?
+      rr_compound_catalog_parse(saved,error,capacity):
+      rr_compound_catalog_new();
+   if(!cat) return NULL;
+   char id[RR_COMPOUND_NAME_MAX];
+   g_snprintf(id,sizeof(id),"page.%u",page);
+   const rr_compound_graph_t *existing=rr_compound_catalog_graph(cat,id);
+   gboolean ok=TRUE;
+   if(existing) ok=rr_compound_graph_page_type(existing)==
+      (rr_compound_page_type_t)type;
+   else {
+      rr_compound_graph_t *new_page=rr_compound_graph_new();
+      ok=new_page && rr_compound_graph_set_page_type(
+         new_page,(rr_compound_page_type_t)type);
+      if(ok) ok=rr_compound_catalog_publish(cat,id,1,
+         new_page,error,capacity);
+      if(!ok) rr_compound_graph_free(new_page);
+   }
+   if(!ok && error && capacity && !*error)
+      g_strlcpy(error,"IC page type conflicts with its saved graph",capacity);
+   char *text=ok?rr_compound_catalog_format(cat):NULL;
+   rr_compound_catalog_free(cat);
+   return text;
+}
 /* The typed graph page IS the IC editor. Exposing an existing native
  * pin publishes a stable external interface binding in this definition.
  * There is no separate workbench, implicit cable or worker activation. */
