@@ -531,9 +531,13 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
        * a wired LQ source, otherwise permit the explicit HQ source to
        * downsample at the codec boundary. HQ codecs require an HQ cable.
        * Never count packets from the inactive source as usable TX PCM. */
-      const bool use_lq = codec_rate == 16000 && r->lq && r->lq_source[0];
-      const bool use_hq = (codec_rate == 16000 && !use_lq) ||
-                          codec_rate == 44100 || codec_rate == 48000;
+      /* An LQ audio cable without its PTT gate is NOT an eligible lane:
+       * it must not suppress an explicitly wired HQ/PTT route. */
+      const bool use_lq = codec_rate == 16000 && r->lq &&
+                          r->lq_source[0] && roomtx_ptt_lane_wired(r,false);
+      const bool use_hq = ((codec_rate == 16000 && !use_lq) ||
+                           codec_rate == 44100 || codec_rate == 48000) &&
+                          roomtx_ptt_lane_wired(r,true);
       if (use_lq && roomtx_ptt_lane_wired(r,false) &&
           !strcmp(r->lq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, false};
@@ -673,7 +677,10 @@ static void roomtx_drain_connection(void *user) {
    if (p->rate == r->hq_rate && format.pcm_rate_hz == 16000) {
       /* One room never emits the same microphone twice. Prefer its native
        * LQ graph cable; use HQ SRC only when that cable was removed. */
-      if (r->lq_source[0] || !r->hq_src) return;
+      /* A stored but unkeyed LQ source cannot block the explicitly
+       * PTT-wired HQ fallback. Never downsample unless HQ was selected. */
+      if ((r->lq_source[0] && r->lq &&
+           roomtx_ptt_lane_wired(r,false)) || !r->hq_src) return;
       int16_t converted[1024 * 2];
       size_t produced = 0;
       if (!rr_pcm_resampler_process(r->hq_src, p->pcm, p->frames,
