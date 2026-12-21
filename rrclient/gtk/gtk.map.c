@@ -2114,6 +2114,9 @@ static gboolean map_decode_flush(gpointer user) {
 }
 static void map_decode_schedule(MapView *v);
 void rr_gtk_map_watch_refresh_request(void) {
+   /* A saved rule might have changed or been deleted. Drop the cached
+    * matcher before the next canvas draw, even if the map is hidden. */
+   map_view.watch_rules_checked_us=0;
    map_decode_schedule(&map_view);
 }
 static void map_decode_schedule(MapView *v) {
