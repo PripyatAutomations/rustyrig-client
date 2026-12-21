@@ -9379,7 +9379,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                audio_graph_rig_label(&streams[k], node->rig, sizeof(node->rig));
                audio_graph_source_metadata(node, &streams[k]);
                node->read_only = FALSE;
-               node->pcm_output = TRUE;
+               /* The room TX processor is strictly a PCM consumer.
+                * Its encoded network output is not another patchbay audio
+                * socket: advertising pcm_output created a phantom MONO OUT
+                * that could never deliver PCM. PTT is a separate BOOL IN. */
+               node->pcm_output = FALSE;
                node->channels = 2;
                const bool hq = g_str_has_suffix(node->id, ".hq");
                node->rate_hz = hq ? audio_tx_hq_rate_hz() : 16000;
