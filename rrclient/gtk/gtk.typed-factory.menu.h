@@ -649,7 +649,8 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    const guint count=(guint)MIN(rr_compound_graph_node_count(g),256u);
    const guint wires=(guint)MIN(rr_compound_graph_wire_count(g),1024u);
    const guint bindings=(guint)MIN(rr_compound_graph_binding_count(g),128u);
-   if(!count && !bindings) {rr_compound_catalog_free(catalog);return;}
+   /* Show the interface shell even before its first pin is exposed.
+    * It is a visible graph editing surface, not an instantiated worker. */
    const guint total=count+1,pins_per_node=64;
    rr_gtk_graph_node_t *nodes=g_new0(rr_gtk_graph_node_t,total);
    rr_gtk_graph_port_t *pins=g_new0(rr_gtk_graph_port_t,total*pins_per_node);
