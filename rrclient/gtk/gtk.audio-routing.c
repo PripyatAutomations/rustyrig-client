@@ -5883,7 +5883,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             const rr_ag_view_node_t *sink = &graph_snapshot->nodes[peer];
             guint role = 0;
             if (g_str_has_prefix(sink->id, "room.audio.") &&
-                g_str_has_suffix(sink->id, ".tx") &&
+                (g_str_has_suffix(sink->id, ".tx") ||
+                 g_str_has_suffix(sink->id, ".transport.lq") ||
+                 g_str_has_suffix(sink->id, ".transport.hq")) &&
                 routing_trunk_port_signal(peer, pin, TRUE, &role) == RR_SIGNAL_BOOL &&
                 role == RR_SIGNAL_ROLE_PTT) {
                routing_roomtx_ptt_target = peer;
@@ -11747,7 +11749,9 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
     * replacing the original callbacks or adding a second Disconnect All. */
    GtkWidget *wires = gtk_widget_get_parent(ui.disconnect);
    if (target && g_str_has_prefix(target, "room.audio.") &&
-       g_str_has_suffix(target, ".tx")) {
+       (g_str_has_suffix(target, ".tx") ||
+        g_str_has_suffix(target, ".transport.lq") ||
+        g_str_has_suffix(target, ".transport.hq"))) {
       char source[64];
       if (rr_roomtx_ptt_binding(target, source, sizeof(source)) && source[0]) {
          GtkWidget *unwire = gtk_menu_item_new_with_label("Disconnect PTT Input");
@@ -20289,7 +20293,9 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
                for (guint i = 0; i < graph_snapshot->node_count; i++) {
                   const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
                   if (!g_str_has_prefix(n->id, "room.audio.") ||
-                      !g_str_has_suffix(n->id, ".tx") ||
+                      !(g_str_has_suffix(n->id, ".tx") ||
+                        g_str_has_suffix(n->id, ".transport.lq") ||
+                        g_str_has_suffix(n->id, ".transport.hq")) ||
                       !routing_block_on_page(n->id)) continue;
                   guint count = 0;
                   const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
