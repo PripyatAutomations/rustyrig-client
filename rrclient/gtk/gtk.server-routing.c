@@ -4532,6 +4532,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
             if(!strcmp(link->target,endpoint)) dst=(gint)(r*SB_COUNT+SB_NET_RX);
             g_snprintf(endpoint,sizeof(endpoint),"%s.transport.pcm.in.hq",rig->id);
             if(!strcmp(link->target,endpoint)) dst=(gint)(r*SB_COUNT+SB_NET_RX);
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.tx.hq",rig->id);
+            if(!strcmp(link->target,endpoint)) dst=(gint)(r*SB_COUNT+SB_TX_HQ);
          }
          if(src<0 || dst<0) continue;
          for(guint p=0;p<v->nodes[src].port_count;p++) {
@@ -8944,16 +8946,25 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
          g_strlcpy(link.target,v->ids[to],sizeof(link.target));
          g_strlcpy(link.target_pin,name,sizeof(link.target_pin));
       } else {
-         /* Network RX encoder is the only exposed native IC destination.
-          * Its codec adapter is the same as ordinary explicit RX PCM. */
+         /* Only registered graph PCM sinks are executable. The TX HQ
+          * mixer remains distinct from the network RX encoder; feeding
+          * either is not an RF PTT request. */
          const guint rig_index=to/SB_COUNT,slot=to%SB_COUNT;
          if(!audio_rigs || rig_index>=audio_rigs->len ||
-            slot!=SB_NET_RX || target_pin!=0) return FALSE;
+            (slot!=SB_NET_RX && slot!=SB_TX_HQ) || target_pin!=0)
+            return FALSE;
          const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,rig_index);
-         const gboolean hq=rig->transport_rx_rate==44100 ||
-                           rig->transport_rx_rate==48000;
-         g_snprintf(link.target,sizeof(link.target),"%s.%s",rig->id,
-                    hq?"transport.pcm.in.hq":"transport.pcm.in");
+         if(slot==SB_TX_HQ) {
+            if(rig->hq_rate!=44100 && rig->hq_rate!=48000) return FALSE;
+            g_snprintf(link.target,sizeof(link.target),"%s.mix.tx.hq",rig->id);
+         } else {
+            if(rig->transport_rx_rate!=16000 &&
+               rig->transport_rx_rate!=44100 &&
+               rig->transport_rx_rate!=48000) return FALSE;
+            const gboolean hq=rig->transport_rx_rate!=16000;
+            g_snprintf(link.target,sizeof(link.target),"%s.%s",rig->id,
+                       hq?"transport.pcm.in.hq":"transport.pcm.in");
+         }
          g_strlcpy(link.target_pin,"PCM IN",sizeof(link.target_pin));
       }
       if(rr_audio_route_page_of(audio_document,v->ids[from])!=
