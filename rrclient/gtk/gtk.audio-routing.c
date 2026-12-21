@@ -7755,6 +7755,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
    rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
+   if(!projection_only &&
+      routing_page_domain(rr_logic_canvas_get_page())==RR_AUDIO_PAGE_ROUTING) {
+      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+      rr_gtk_typed_local_ic_draw(cr,saved,rr_logic_canvas_get_page());
+      g_free(saved);
+   }
    /* Native factory nodes are rendered from the same portable page
     * definitions saved by the Local/Remote typed Add palettes. */
    if(!projection_only &&
@@ -17476,6 +17482,65 @@ static void routing_typed_connect_pins(GtkMenuItem *item,gpointer unused) {
    graph_canvas_update_size();
    if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
+/* An IC choice places one instance referencing the current published
+ * definition. Its worker and outside PCM endpoints remain inactive until
+ * the local host executor explicitly binds and validates them. */
+static void routing_local_ic_insert(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *definition=g_object_get_data(G_OBJECT(item),"rr-ic-definition");
+   const guint page=rr_logic_canvas_get_page();
+   if(!definition || routing_page_domain(page)!=RR_AUDIO_PAGE_ROUTING) return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   double x=120.,y=100.;
+   routing_creation_point(&x,&y);
+   char instance[RR_COMPOUND_NAME_MAX]={0},error[256]={0};
+   char *updated=rr_gtk_typed_local_ic_place(
+      saved,page,definition,x,y,instance,sizeof(instance),error,sizeof(error));
+   g_free(saved);
+   if(!updated) {
+      Log(LOG_WARN,"gtk.routing","Cannot add IC %s on page %u: %s",
+         definition,page,*error?error:"invalid definition");
+      return;
+   }
+   rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+   rr_compound_catalog_text_free(updated);
+   Log(LOG_INFO,"gtk.routing",
+       "Placed independent IC %s definition=%s page=%u; "
+       "local runtime worker not yet bound; no audio connection activated",
+       instance,definition,page);
+   routing_schematic_refresh_schedule();
+   graph_canvas_update_size();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+static void routing_local_ic_insert_menu(GtkWidget *special) {
+   GtkWidget *ics=routing_add_category(special,"Complex Block (IC)");
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *catalog=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   const guint page=rr_logic_canvas_get_page();
+   char this_page[RR_COMPOUND_NAME_MAX];
+   g_snprintf(this_page,sizeof(this_page),"page.%u",page);
+   guint count=0;
+   for(size_t i=0;catalog && i<rr_compound_catalog_definition_count(catalog);i++) {
+      const char *name=rr_compound_catalog_definition_at(catalog,i);
+      if(!name || !strcmp(name,this_page)) continue;
+      GtkWidget *choice=gtk_menu_item_new_with_label(name);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-definition",
+         g_strdup(name),g_free);
+      g_signal_connect(choice,"activate",
+         G_CALLBACK(routing_local_ic_insert),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(ics),choice);
+      count++;
+   }
+   if(!count) {
+      GtkWidget *empty=gtk_menu_item_new_with_label(
+         "No saved IC definitions - build one on a graph page");
+      gtk_widget_set_sensitive(empty,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(ics),empty);
+   }
+   rr_compound_catalog_free(catalog);
+   g_free(saved);
+}
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    if (routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
@@ -17544,9 +17609,8 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to Compound…");
    g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
-   /* Local runtime IC instance placement requires an independent
-    * graph-owned worker, not the old shared-page trunk. Do not claim a
-    * reusable IC can be placed until that host executor is integrated. */
+   GtkWidget *special=routing_add_category(menu,"Special");
+   routing_local_ic_insert_menu(special);
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
