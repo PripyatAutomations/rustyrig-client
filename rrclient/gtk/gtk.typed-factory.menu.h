@@ -4,6 +4,7 @@
 #ifndef RRCLIENT_GTK_TYPED_FACTORY_MENU_H
 #define RRCLIENT_GTK_TYPED_FACTORY_MENU_H
 #include <gtk/gtk.h>
+#include "gtk.mdi-dialog.h"
 #include <librustyrig/audio.route.model.h>
 #include <librustyui/gtk.patchbay.editor.h>
 
