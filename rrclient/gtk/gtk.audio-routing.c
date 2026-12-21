@@ -18865,14 +18865,15 @@ static void routing_local_ic_pcm_action(GtkMenuItem *item,gpointer unused) {
    const char *instance=g_object_get_data(G_OBJECT(item),"ic-instance");
    const char *native=g_object_get_data(G_OBJECT(item),"ic-native");
    const char *pin=g_object_get_data(G_OBJECT(item),"ic-port");
+   const char *public_pin=g_object_get_data(G_OBJECT(item),"ic-public-pin");
    const guint page=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"ic-page"));
    const guint action=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"ic-action"));
    const guint rate=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"ic-rate"));
-   if(!instance || !native || !pin || !page || !action || !rate) return;
+   if(!instance || !native || !pin || !public_pin || !page || !action || !rate) return;
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
    char error[256]={0};
    char *updated=rr_gtk_typed_local_ic_pcm_patch(
-      saved,page,instance,action==2 || action==4,native,pin,rate,
+      saved,page,instance,public_pin,action==2 || action==4,native,pin,rate,
       action<=2,error,sizeof(error));
    g_free(saved);
    if(!updated) {
@@ -18887,12 +18888,13 @@ static void routing_local_ic_pcm_action(GtkMenuItem *item,gpointer unused) {
    if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
 static void routing_local_ic_choice(GtkWidget *menu,const char *label,
-   const char *instance,guint page,guint action,const char *native,
-   const char *pin,guint rate) {
+   const char *instance,const char *public_pin,guint page,guint action,
+   const char *native,const char *pin,guint rate) {
    GtkWidget *entry=gtk_menu_item_new_with_label(label);
    g_object_set_data_full(G_OBJECT(entry),"ic-instance",g_strdup(instance),g_free);
    g_object_set_data_full(G_OBJECT(entry),"ic-native",g_strdup(native),g_free);
    g_object_set_data_full(G_OBJECT(entry),"ic-port",g_strdup(pin),g_free);
+   g_object_set_data_full(G_OBJECT(entry),"ic-public-pin",g_strdup(public_pin),g_free);
    g_object_set_data(G_OBJECT(entry),"ic-page",GUINT_TO_POINTER(page));
    g_object_set_data(G_OBJECT(entry),"ic-action",GUINT_TO_POINTER(action));
    g_object_set_data(G_OBJECT(entry),"ic-rate",GUINT_TO_POINTER(rate));
@@ -18982,55 +18984,61 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
       GtkWidget *peer_inputs=routing_local_ic_submenu(menu,"IC IN from another IC…");
       GtkWidget *peer_outputs=routing_local_ic_submenu(menu,"IC OUT to another IC…");
       guint input_count=0,output_count=0;
-      /* The live graph's declared AUDIO OUT ports determine eligible
-       * producers. Callback-side rate/channel checks are authoritative. */
-      for(guint n=0;graph_snapshot && n<graph_snapshot->node_count &&
-                    input_count<160;n++) {
-         const rr_ag_view_node_t *candidate=&graph_snapshot->nodes[n];
-         if(!routing_block_on_page(candidate->id) ||
-            !routing_local_ic_name_valid(candidate->id) ||
-            (candidate->sample_format && candidate->sample_format!=RR_PCM_S16LE))
-            continue;
-         guint64 rate=candidate->rate_hz;
-         if(rate!=16000 && rate!=44100 && rate!=48000) continue;
-         guint count=0;
-         const rr_gtk_graph_port_t *ports=
-            routing_plugin_descriptors(candidate,&count);
-         gboolean audio_out=FALSE;
-         for(guint k=0;ports && k<count;k++)
-            if(ports[k].signal==RR_GTK_GRAPH_SIGNAL_AUDIO && ports[k].output)
-               audio_out=TRUE;
-         if(!audio_out) continue;
-         const unsigned lanes=candidate->channels==2?2:1;
-         for(unsigned lane=0;lane<lanes;lane++) {
-            const char *pin=lanes==2?(lane?"pcm.R":"pcm.L"):"pcm";
-            gchar *label=g_strdup_printf("%s (%u Hz %s)",
-               candidate->id,(unsigned)rate,
-               lanes==2?(lane?"R":"L"):"mono");
-            routing_local_ic_choice(inputs,label,node.instance_id,page,1,
-                                    candidate->id,pin,(guint)rate);
-            g_free(label);
-            input_count++;
-         }
-      }
-      /* All four existing PCM bus mixers are valid destinations. TX mixer
-       * output still needs its ordinary explicit transport/PTT graph wires. */
-      const char *sinks[]={"local.mix.rx.lq","local.mix.rx.hq",
-                           "local.mix.tx.lq","local.mix.tx.hq"};
-      for(guint n=0;n<G_N_ELEMENTS(sinks);n++) {
-         const rr_ag_view_node_t *target=NULL;
-         for(guint j=0;graph_snapshot && j<graph_snapshot->node_count;j++)
-            if(!strcmp(graph_snapshot->nodes[j].id,sinks[n])) {
-               target=&graph_snapshot->nodes[j];break;
+      /* Read exact public IC sockets, not an assumed single default
+       * AUDIO pin. The graph publisher and worker validate the rates. */
+      for(size_t pub=0;def && pub<rr_compound_graph_interface_count(def);pub++) {
+         rr_compound_interface_view_t socket={0};
+         if(!rr_compound_graph_interface_at(def,pub,&socket) ||
+            socket.signal_type!=3u || !socket.id) continue;
+         const gboolean ic_output=socket.output;
+         for(guint n=0;graph_snapshot && n<graph_snapshot->node_count;n++) {
+            const rr_ag_view_node_t *candidate=&graph_snapshot->nodes[n];
+            if(!routing_block_on_page(candidate->id) ||
+               !routing_local_ic_name_valid(candidate->id) ||
+               (candidate->sample_format && candidate->sample_format!=RR_PCM_S16LE))
+               continue;
+            const guint rate=candidate->rate_hz;
+            if(rate!=16000 && rate!=44100 && rate!=48000) continue;
+            if(socket.rate_hz && socket.rate_hz!=rate) continue;
+            /* The native executor currently consumes published audio
+             * sources and delivers only into the registered RX/TX mixers.
+             * Other blocks can be described but must not appear executable
+             * merely because the GUI can paint an AUDIO stripe. */
+            if(ic_output && strcmp(candidate->id,"local.mix.rx.lq") &&
+               strcmp(candidate->id,"local.mix.rx.hq") &&
+               strcmp(candidate->id,"local.mix.tx.lq") &&
+               strcmp(candidate->id,"local.mix.tx.hq")) continue;
+            guint count=0;
+            const rr_gtk_graph_port_t *ports=
+               routing_plugin_descriptors(candidate,&count);
+            gboolean available=FALSE;
+            for(guint k=0;ports && k<count;k++)
+               if(ports[k].signal==RR_GTK_GRAPH_SIGNAL_AUDIO &&
+                  ports[k].output!=ic_output) {
+                  available=TRUE;break;
+               }
+            if(!available) continue;
+            if(ic_output) {
+               gchar *label=g_strdup_printf("%s -> %s (%u Hz)",
+                    socket.id,candidate->id,rate);
+               routing_local_ic_choice(outputs,label,node.instance_id,
+                    socket.id,page,2,candidate->id,"pcm",rate);
+               g_free(label);
+               output_count++;
+            } else {
+               const guint lanes=candidate->channels==2?2:1;
+               for(guint lane=0;lane<lanes;lane++) {
+                  const char *pin=lanes==2?(lane?"pcm.R":"pcm.L"):"pcm";
+                  gchar *label=g_strdup_printf("%s -> %s (%u Hz %s)",
+                       candidate->id,socket.id,rate,
+                       lanes==2?(lane?"R":"L"):"mono");
+                  routing_local_ic_choice(inputs,label,node.instance_id,
+                       socket.id,page,1,candidate->id,pin,rate);
+                  g_free(label);
+                  input_count++;
+               }
             }
-         if(!target || !routing_block_on_page(sinks[n])) continue;
-         const unsigned rate=target->rate_hz;
-         if(rate!=16000 && rate!=44100 && rate!=48000) continue;
-         gchar *label=g_strdup_printf("%s (%u Hz)",sinks[n],rate);
-         routing_local_ic_choice(outputs,label,node.instance_id,page,2,
-                                 sinks[n],"pcm",rate);
-         g_free(label);
-         output_count++;
+         }
       }
       /* Public IC sockets are backend-neutral, and each placement can
        * have distinct pins. Only type/rate-compatible candidate pairs
@@ -19104,7 +19112,8 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
          }
          gchar *label=g_strdup_printf("%s / %s",native,pin);
          routing_local_ic_choice(into?remove_input:remove_output,label,
-                                 node.instance_id,page,into?3:4,native,pin,rate);
+                                 node.instance_id,into?wire.input:wire.output,
+                                 page,into?3:4,native,pin,rate);
          g_free(label);
       }
       if(!input_count || !output_count)
