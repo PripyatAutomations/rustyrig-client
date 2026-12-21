@@ -95,6 +95,49 @@ static gboolean ic_native_port(const rr_compound_graph_t *root,
    }
    return FALSE;
 }
+/* A serialized graph may bypass the editor's cycle check. Never let a
+ * processor's asynchronous stdout feed back into its own stdin without
+ * an explicit delay worker. Validate the *active* worker graph as well. */
+static gboolean ic_feedback_cycle(const rr_compound_graph_t *root,
+                                  const char *page,GHashTable *workers) {
+   typedef struct {char source[96],target[96];} pair_t;
+   pair_t edges[IC_MAX_ROUTES]={0};
+   guint count=0;
+   for(size_t i=0;root && i<rr_compound_graph_wire_count(root) &&
+                   count<G_N_ELEMENTS(edges);i++) {
+      rr_compound_wire_view_t wire={0};
+      if(!rr_compound_graph_wire_at(root,i,&wire)) continue;
+      char from[128],to[128];
+      if(g_snprintf(from,sizeof(from),"%s/%s",page,wire.source)>=
+           (int)sizeof(from) ||
+         g_snprintf(to,sizeof(to),"%s/%s",page,wire.target)>=
+           (int)sizeof(to) ||
+         !g_hash_table_lookup(workers,from) ||
+         !g_hash_table_lookup(workers,to)) continue;
+      g_strlcpy(edges[count].source,wire.source,sizeof(edges[count].source));
+      g_strlcpy(edges[count++].target,wire.target,sizeof(edges[0].target));
+   }
+   for(guint start=0;start<count;start++) {
+      char reachable[IC_MAX_ROUTES][96]={{0}};
+      guint used=1;
+      g_strlcpy(reachable[0],edges[start].target,sizeof(reachable[0]));
+      for(guint at=0;at<used;at++) {
+         if(!strcmp(reachable[at],edges[start].source)) return TRUE;
+         for(guint i=0;i<count;i++) {
+            if(strcmp(edges[i].source,reachable[at])) continue;
+            gboolean known=FALSE;
+            for(guint j=0;j<used;j++)
+               if(!strcmp(reachable[j],edges[i].target)) {
+                  known=TRUE;break;
+               }
+            if(!known && used<G_N_ELEMENTS(reachable))
+               g_strlcpy(reachable[used++],edges[i].target,
+                         sizeof(reachable[0]));
+         }
+      }
+   }
+   return FALSE;
+}
 static gboolean ic_sink_allowed(const char *sink,unsigned rate) {
    if(rate==16000)
       return !strcmp(sink,"local.mix.rx.lq") ||
@@ -234,6 +277,11 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
       const rr_compound_graph_t *root=rr_compound_catalog_graph(cat,page);
       if(!root || rr_compound_graph_page_type(root)!=RR_COMPOUND_PAGE_GRAPH)
          continue;
+      if(ic_feedback_cycle(root,page,ic_workers)) {
+         /* Reject the page as one transaction: no partial routing through
+          * a malicious or stale serialized feedback cycle. */
+         continue;
+      }
       for(size_t i=0;i<rr_compound_graph_wire_count(root) &&
                          count<IC_MAX_ROUTES;i++) {
          rr_compound_wire_view_t wire={0};
