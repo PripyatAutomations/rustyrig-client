@@ -170,17 +170,33 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
        event->length != sizeof(rrclient_routing_ptt_signal_t)) return;
    const rrclient_routing_ptt_signal_t *signal = event->payload;
    if (!memchr(signal->source, 0, sizeof(signal->source))) return;
+   unsigned matched = 0;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       if (r->ptt_source[0] && !strcmp(r->ptt_source, signal->source)) {
-         /* A command signal can only gate PCM. Only the server grants RF PTT. */
+         matched++;
+         /* The control cable gates PCM; it does not grant rig PTT. */
          const gboolean was_raised = g_atomic_int_get(&r->ptt_asserted);
          if (was_raised != !!signal->raised) {
             g_atomic_int_set(&r->ptt_asserted, !!signal->raised);
             g_atomic_int_inc(&r->generation);
             roomtx_reset_pcm_accumulators(r);
+            Log(LOG_INFO, "audio.roomtx",
+                "Room TX PTT IN %s: room=%s source=%s "
+                "audio-lq=%s audio-hq=%s grant=%s",
+                signal->raised ? "HIGH" : "LOW", r->room, signal->source,
+                r->lq_source[0] ? r->lq_source : "(unwired)",
+                r->hq_source[0] ? r->hq_source : "(unwired)",
+                g_atomic_int_get(&r->granted) ? "yes" : "not-yet");
          }
       }
    }
+   if (signal->raised && !matched && roomtx_rooms &&
+       !strcmp(signal->source, RRCLIENT_ROUTING_PTT_LOCAL))
+      Log(LOG_WARN, "audio.roomtx",
+          "Manual PTT HIGH but no room TX PTT IN uses %s. "
+          "The server may key, but no room TX audio gate will open. "
+          "Wire this Boolean output to the chosen room's .tx block.",
+          signal->source);
 }
 static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
    (void)unused;
