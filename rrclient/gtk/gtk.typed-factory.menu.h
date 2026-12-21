@@ -603,6 +603,8 @@ static inline char *rr_gtk_typed_local_ic_place(
 /* Release-beta native patch adapter. Root graph wires remain the sole
  * authority: selecting a menu action changes a visible typed cable,
  * never installs a parallel microphone/speaker route. */
+static inline gboolean rr_gtk_typed_ic_reaches(
+   const rr_compound_graph_t *root,const char *start,const char *goal);
 static inline char *rr_gtk_typed_local_ic_pcm_patch(
    const char *saved,unsigned page,const char *instance,const char *ic_pin,
    bool output,const char *native,const char *native_pin,unsigned native_rate,
@@ -687,7 +689,8 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
       }
       if(native_exists && (!port_exists ?
          rr_compound_graph_add_port(root,native,native_pin,3u,
-                                    rate,!output,false):TRUE))
+                                    rate,!output,false):TRUE) &&
+         !rr_gtk_typed_ic_reaches(root,sink,source))
          ok=rr_compound_graph_connect(root,cat,source,source_port,sink,sink_port);
    } else
       ok=rr_compound_graph_disconnect(root,source,source_port,sink,sink_port);
