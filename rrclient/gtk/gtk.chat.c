@@ -194,6 +194,7 @@ static void gtk_watch_spotted(const char *event,const char *data,
    const char *source=dict_get(record,"source","");
    const char *rig=dict_get(record,"rig","");
    const char *server=dict_get(record,"server","");
+   const char *rx_room=dict_get(record,"rx_room","");
    const char *model=dict_get(record,"model","");
    const char *modem=dict_get(record,"modem","");
    const char *heard_grid=dict_get(record,"heard_grid","");
@@ -209,6 +210,7 @@ static void gtk_watch_spotted(const char *event,const char *data,
    if(*rig) g_string_append_printf(summary," | rig %s",rig);
    else if(*model) g_string_append_printf(summary," | %s",model);
    if(*server) g_string_append_printf(summary," @ %s",server);
+   if(*rx_room) g_string_append_printf(summary," | room %s",rx_room);
    if(*source) g_string_append_printf(summary," | RX %s",source);
    if(*modem) g_string_append_printf(summary," (%s)",modem);
    if(*heard_grid) g_string_append_printf(summary," | heard station grid %s",heard_grid);
