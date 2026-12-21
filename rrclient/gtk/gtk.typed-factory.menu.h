@@ -704,6 +704,62 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
    rr_compound_catalog_free(cat);
    return result;
 }
+/* The same root-graph connection API works for any compatible public
+ * PCM pins on two placed ICs. This rejects zero-delay feedback before
+ * committing the edited graph (the worker fanout has no delay buffer). */
+static inline gboolean rr_gtk_typed_ic_reaches(
+   const rr_compound_graph_t *root,const char *start,const char *goal) {
+   char seen[128][RR_COMPOUND_NAME_MAX]={{0}};
+   guint used=0;
+   if(!root || !start || !goal) return FALSE;
+   g_strlcpy(seen[used++],start,sizeof(seen[0]));
+   for(guint i=0;i<used;i++) {
+      if(!strcmp(seen[i],goal)) return TRUE;
+      for(size_t j=0;j<rr_compound_graph_wire_count(root);j++) {
+         rr_compound_wire_view_t wire={0};
+         if(!rr_compound_graph_wire_at(root,j,&wire) ||
+            strcmp(wire.source,seen[i])) continue;
+         gboolean known=FALSE;
+         for(guint k=0;k<used;k++)
+            if(!strcmp(seen[k],wire.target)) {known=TRUE;break;}
+         if(!known && used<G_N_ELEMENTS(seen))
+            g_strlcpy(seen[used++],wire.target,sizeof(seen[0]));
+      }
+   }
+   return FALSE;
+}
+static inline char *rr_gtk_typed_local_ic_link_patch(
+   const char *saved,unsigned page,const char *source,const char *source_pin,
+   const char *target,const char *target_pin,gboolean connect,
+   char *error,size_t capacity) {
+   if(error && capacity) *error=0;
+   if(!saved || !source || !source_pin || !target || !target_pin ||
+      !page || !strcmp(source,target)) return NULL;
+   rr_compound_catalog_t *cat=rr_compound_catalog_parse(saved,error,capacity);
+   if(!cat) return NULL;
+   char page_id[RR_COMPOUND_NAME_MAX];
+   g_snprintf(page_id,sizeof(page_id),"page.%u",page);
+   const rr_compound_graph_t *original=rr_compound_catalog_graph(cat,page_id);
+   rr_compound_graph_t *root=original?rr_compound_graph_clone(original):NULL;
+   if(!root) {rr_compound_catalog_free(cat);return NULL;}
+   const gboolean cycle=connect && rr_gtk_typed_ic_reaches(root,target,source);
+   gboolean ok=!cycle && (connect ?
+      rr_compound_graph_connect(root,cat,source,source_pin,target,target_pin) :
+      rr_compound_graph_disconnect(root,source,source_pin,target,target_pin));
+   if(ok) ok=rr_compound_catalog_publish(cat,page_id,
+      rr_compound_catalog_revision(cat,page_id)+1,root,error,capacity);
+   if(!ok) {
+      if(error && capacity && !*error)
+         g_strlcpy(error,cycle?"IC feedback requires an explicit delay block":
+           "Incompatible, duplicate or missing public PCM cable",capacity);
+      rr_compound_graph_free(root);
+      rr_compound_catalog_free(cat);
+      return NULL;
+   }
+   char *result=rr_compound_catalog_format(cat);
+   rr_compound_catalog_free(cat);
+   return result;
+}
 typedef gboolean (*rr_gtk_local_ic_native_pin_fn)(const char *id,
    gboolean output,double *x,double *y);
 static inline void rr_gtk_typed_local_ic_draw(
