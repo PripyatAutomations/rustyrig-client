@@ -2841,7 +2841,7 @@ static gboolean rx_engine_maintenance(gpointer unused) {
       /* The aggregate counter alone cannot identify a stalled KiwiSDR,
        * room decoder or local source. Sample individual queues over this
        * SAME 60-second window, while leaving their PCM state untouched. */
-      rr_audio_source_health_t sources[4] = {{0}};
+      rr_audio_source_health_t sources[4] = {0};
       const size_t affected = rr_audio_engine_source_health(
          rx_engine, sources, G_N_ELEMENTS(sources), TRUE);
       if (rx_health_engine_underruns || rx_health_engine_starves ||
