@@ -880,12 +880,20 @@ static gboolean roomtx_poll(gpointer unused) {
             !probe.known_tx ? "NO_TX_CHANNEL" :
             !probe.subscribed || !probe.stream || !probe.codec[0] ? "NOT_SUBSCRIBED" :
             !probe.local_ptt ? "PTT_IDLE_OR_GRANT_MISSING" : "WAITING_FOR_GRANT";
+         const char *next = !wired ?
+            "Connect a local TX mixer to this room's AUDIO IN in Local Routing." :
+            !connected ? "Reconnect the authenticated server WSS profile." :
+            !probe.known_tx ? "Refresh media channels and join the rig room." :
+            !probe.subscribed || !probe.stream || !probe.codec[0] ?
+               "Subscribe to the room TX channel and select a supported codec." :
+            !probe.local_ptt ? "Request PTT and check server authorization." :
+            "Await the authoritative room TX grant.";
          Log(LOG_WARN,"audio.roomtx",
-             "Room TX unavailable state=%s room=%s via=%s connected=%d tx=%d subscribed=%d stream=%d codec=%s local-ptt=%d lq=%s hq=%s",
+             "Room TX unavailable state=%s room=%s via=%s connected=%d tx=%d subscribed=%d stream=%d codec=%s local-ptt=%d lq=%s hq=%s; next=%s",
              state,r->room,r->profile,connected,probe.known_tx,probe.subscribed,
              probe.stream,probe.codec[0]?probe.codec:"-",probe.local_ptt,
              r->lq_source[0]?r->lq_source:"(unwired)",
-             r->hq_source[0]?r->hq_source:"(unwired)");
+             r->hq_source[0]?r->hq_source:"(unwired)",next);
       }
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
@@ -928,15 +936,27 @@ static gboolean roomtx_poll(gpointer unused) {
             encoder_failed ? "ENCODER_ERROR" : !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
             dropped ? "QUEUE_OVERFLOW" : "OK";
+         const char *next = !ptt_wired ? "Wire a Boolean source to room PTT IN." :
+            !ptt_high ? "Raise the wired PTT input; a server grant alone does not open audio." :
+            !selected_gate ? "Wire PTT IN to the codec-selected LQ/HQ lane." :
+            !seen ? "Inspect the upstream PCM source and TX mixer cable." :
+            !nonzero ? "Inspect source mute, IC output and mixer gain." :
+            rejected ? "Check PCM rate and mono/stereo width at the input." :
+            !queued ? "Inspect the room transport mixer clock." :
+            encoder_failed || !encoded ? "Inspect the fwdsp encoder pipeline and startup log." :
+            network_failed || !sent ? "Inspect WSS transport and media subscription." :
+            dropped ? "TX queue is saturated; inspect encoder/core latency." :
+            "Inspect stage counters.";
          Log(LOG_WARN, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
-             "ptt=%s/%d codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
+             "ptt=%s/%d codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d; next=%s",
              stage,r->room,r->profile,
              r->lq_source[0] ? r->lq_source : "(unwired)",
              r->hq_source[0] ? r->hq_source : "(unwired)",
              ptt_wired ? r->ptt_source : "(unwired)",ptt_high,
              selected_rate,lq_ptt,hq_ptt,
-             seen,nonzero,rejected,queued,encoded,sent,dropped,encoder_failed,network_failed);
+             seen,nonzero,rejected,queued,encoded,sent,dropped,encoder_failed,network_failed,
+             next);
       }
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {

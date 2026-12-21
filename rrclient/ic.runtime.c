@@ -103,10 +103,26 @@ static void ic_routes_clear(void) {
 }
 static gboolean ic_frame_deliver(gpointer data) {
    ic_frame_t *frame=data;
-   if(!g_atomic_int_get(&ic_stopping) &&
-      frame->generation==g_atomic_int_get(&ic_generation) &&
-      fwdsp_audio_native_processor_ready(frame->worker))
-      (void)fwdsp_processor_write(frame->worker,frame->data,frame->bytes);
+   const gboolean running=!g_atomic_int_get(&ic_stopping);
+   const gboolean current=frame->generation==g_atomic_int_get(&ic_generation);
+   const gboolean ready=running && current &&
+      fwdsp_audio_native_processor_ready(frame->worker);
+   const gboolean delivered=ready &&
+      fwdsp_processor_write(frame->worker,frame->data,frame->bytes);
+   if(running && current && !delivered) {
+      static gint64 last_failure_us;
+      static guint dropped;
+      const gint64 now=g_get_monotonic_time();
+      dropped++;
+      if(!last_failure_us || now-last_failure_us>=5*G_USEC_PER_SEC) {
+         Log(LOG_WARN,"ic.local",
+             "IC PCM input rejected: worker=%s ready=%d bytes=%u "
+             "dropped=%u; check worker stderr and the typed PCM input cable",
+             frame->worker,ready,frame->bytes,dropped);
+         dropped=0;
+         last_failure_us=now;
+      }
+   }
    g_atomic_int_add(&ic_queued,-1);
    return G_SOURCE_REMOVE;
 }
@@ -307,6 +323,10 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                   if(fwdsp_audio_native_processor_start(w->process,pipeline,
                                                         ic_output,NULL))
                      w->launched=now;
+                  else Log(LOG_WARN,"ic.local",
+                           "IC worker start failed: instance=%s definition=%s rate=%u Hz; "
+                           "check GStreamer stderr and plugin availability (retry after 15s)",
+                           qualified,node.definition_id,rate);
                }
             }
          }

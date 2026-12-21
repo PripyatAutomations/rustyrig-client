@@ -9,6 +9,7 @@
 // Licensed under MIT license, if built without mongoose or GPL if built with.
 
 #include <stddef.h>
+#include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -23,22 +24,26 @@ extern time_t now;
 
 bool ws_handle_error_msg(rrconn_t *cptr, dict *d) {
    if (!cptr || !d) {
-      Log(LOG_WARN, "http.ws", "error_msg: got cptr:<%p> d:<%p>", cptr, d);
-
+      Log(LOG_WARN, "remote.error",
+          "Cannot process remote error: connection or message missing");
       return false;
    }
-   bool rv = true;
-
-   char *ip = cptr->user_ip;
-   int port = cptr->user_port;
-   const char *error_msg = dict_get(d, "error.msg", NULL);
-   const char *error_from = dict_get(d, "error.from", NULL);
-   time_t ts = dict_get_time_t(d, "error.ts", now);
-
-   if (!error_from) {
+   if (!dict_get(d, "error.from", NULL))
       dict_add(d, "error.from", "***SERVER***");
-   }
-   event_emit_dict("error", cptr, d);
 
+   /* Include remote error details in tester logs, not just UI events.
+    * Remote text is untrusted: bound it and flatten control characters. */
+   const char *origin = dict_get(d, "error.from", "***SERVER***");
+   const char *message = dict_get(d, "error.msg", NULL);
+   char from[81], detail[321];
+   snprintf(from, sizeof(from), "%.80s", origin ? origin : "***SERVER***");
+   snprintf(detail, sizeof(detail), "%.320s",
+            message && *message ? message : "Remote error has no description");
+   for (char *p = from; *p; p++)
+      if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = ' ';
+   for (char *p = detail; *p; p++)
+      if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = ' ';
+   Log(LOG_WARN, "remote.error", "Remote error from %s: %s", from, detail);
+   event_emit_dict("error", cptr, d);
    return true;
 }

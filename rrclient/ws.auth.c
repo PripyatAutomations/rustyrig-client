@@ -190,8 +190,13 @@ static bool ws_mark_identity_enrolled(const char *user, const char *key_id) {
    bool written = path && ws_ensure_private_directory(path);
    if (written) {
       int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
-      if (fd >= 0) close(fd);
-      else if (errno != EEXIST) written = false;
+      if (fd >= 0) {
+         if (close(fd) != 0) { unlink(path); written = false; }
+      } else if (errno == EEXIST) {
+         struct stat st;
+         written = lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+                   st.st_uid == geteuid() && !(st.st_mode & 0077);
+      } else written = false;
    }
    g_free(path); g_free(expected);
    rr_crypto_key_free(key);
@@ -246,13 +251,9 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
       return false;
    }
 
-   char *ip = cptr->user_ip;
-   int port = cptr->user_port;
-
    const char *cmd = dict_get(d, "auth.cmd", NULL);
    const char *nonce = dict_get(d, "auth.nonce", NULL);
    const char *user = dict_get(d, "auth.user", NULL);
-   time_t ts = dict_get_time_t(d, "auth.ts", now);
 
    // An auth error (e.g. kicked: invalid login/password) is fatal for this
    // session. Emit an event for the program/UI and don't process further.
@@ -274,8 +275,12 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
    }
    if (cmd && !strcasecmp(cmd, "key-enrolled")) {
       const char *enrolled_user = dict_get(d, "auth.user", "");
-      if (ws_mark_identity_enrolled(enrolled_user, dict_get(d, "auth.key-id", "")))
-         ws_confirm_native_identity(cptr, enrolled_user);
+      if (ws_mark_identity_enrolled(enrolled_user, dict_get(d, "auth.key-id", ""))) {
+         if (!ws_confirm_native_identity(cptr, enrolled_user))
+            Log(LOG_WARN, "auth.ws", "Device key enrolled for %s, but confirmation could not be sent; check TLS and local key permissions", enrolled_user);
+      } else {
+         Log(LOG_WARN, "auth.ws", "Device key enrollment acknowledged for %s, but a secure local marker could not be saved; check RustyRig key-directory permissions", enrolled_user);
+      }
       goto cleanup;
    }
    if (cmd && !strcasecmp(cmd, "key-confirmed")) {
@@ -304,16 +309,21 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
 
    if (cmd && strcasecmp(cmd, "challenge") == 0) {
       const char *token = dict_get(d, "auth.token", NULL);
-      time_t ts = dict_get_time_t(d, "auth.ts", now);
-
-      if (token) {
-         snprintf(cptr->token, sizeof(cptr->token), "%s", token);
-         memset(session_token, 0, HTTP_TOKEN_LEN + 1);
-         snprintf(session_token, HTTP_TOKEN_LEN + 1, "%s", token);
-      } else {
-         Log(LOG_CRIT, "rrproto.auth", "CHALLENGE with invalid token from %s", server_name);
+      if (!token || !*token || strlen(token) >= sizeof(cptr->token) ||
+          strlen(token) > HTTP_TOKEN_LEN) {
+         Log(LOG_WARN, "auth.ws",
+             "Rejected malformed authentication challenge from %s: missing or oversized token (max %zu bytes)",
+             server_name ? server_name : "(server)",
+             MIN(sizeof(cptr->token)-1, (size_t)HTTP_TOKEN_LEN));
+         dict_add(d, "auth.error",
+                  "Server sent an invalid authentication challenge token. Check client/server protocol versions.");
+         event_emit_dict("auth.error", cptr, d);
+         rv = false;
          goto cleanup;
       }
+      snprintf(cptr->token, sizeof(cptr->token), "%s", token);
+      memset(session_token, 0, HTTP_TOKEN_LEN + 1);
+      snprintf(session_token, HTTP_TOKEN_LEN + 1, "%s", token);
       const char *login_pass = cptr->server ? cptr->server->pass : get_server_property(server_name, "server.pass");
       Log(LOG_AUDIT, "auth.ws", "Got login challenge from server %s", server_name);
 
@@ -322,7 +332,23 @@ bool ws_handle_client_auth_msg(rrconn_t *cptr, dict *d) {
                   ? ws_send_key_proof(cptr, user, nonce)
                   : !strcmp(method, "tls-password-v1") && ws_send_passwd(cptr, user, login_pass, nonce);
       if (!sent) {
-         Log(LOG_WARN, "auth.ws", "Server authentication method is unsupported or TLS is unverified");
+         const bool verified_tls = cptr->native_transport &&
+            (rr_transport_capabilities(cptr->native_transport) &
+             RR_TRANSPORT_TLS_AUTHENTICATED);
+         const char *reason = !verified_tls ?
+            "Authentication requires verified TLS. Check the server certificate or SPKI pin." :
+            !nonce || !*nonce ?
+            "Server challenge has no nonce; cannot safely authenticate." :
+            !strcmp(method, "ed25519-v1") && !ws_identity_enrolled(user) ?
+            "Server requested a device key not enrolled here. Restore the enrolled key or contact the server administrator." :
+            !strcmp(method, "tls-password-v1") && (!login_pass || !*login_pass) ?
+            "Server requested password login, but this profile has no password configured." :
+            strcmp(method, "ed25519-v1") && strcmp(method, "tls-password-v1") ?
+            "Unsupported server authentication method. Update client/server." :
+            "Could not send authentication proof. Check key permissions and connection logs.";
+         Log(LOG_WARN, "auth.ws", "Cannot authenticate with %s: %s",
+             server_name ? server_name : "(server)", reason);
+         dict_add(d, "auth.error", reason);
          event_emit_dict("auth.error", cptr, d);
          rv = false;
          goto cleanup;
@@ -346,9 +372,10 @@ cleanup:
 }
 
 bool ws_send_login(rrconn_t *cptr, const char *login_user) {
-   if (!cptr || !login_user) {
-      Log(LOG_DEBUG, "auth.ws", "send_login cptr:<%p> login_user:<%p> |%s|", cptr, login_user, login_user);
-
+   if (!cptr || !login_user || !*login_user) {
+      Log(LOG_WARN, "auth.ws", "Cannot send LOGIN: %s",
+          !cptr ? "server connection unavailable" :
+                  "empty username; set the profile login name");
       return false;
    }
    Log(LOG_INFO, "rrproto.auth", "Sending initial LOGIN!");
