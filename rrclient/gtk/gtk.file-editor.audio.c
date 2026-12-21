@@ -65,7 +65,7 @@ static void client_audio_profile_free(gpointer value) {
 typedef struct {
    GtkWidget *capture, *playback;
    GHashTable *cards; /* stable physical card name -> profile metadata */
-   char *default_source, *default_sink;
+   gboolean has_input, has_output;
    unsigned pulse_inputs, pulse_outputs, alsa_inputs, alsa_outputs, wasapi_inputs, wasapi_outputs;
 } client_audio_scan_t;
 static void client_audio_setup_free(gpointer data) {
@@ -382,12 +382,8 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
    if (device->card[0] && !strcmp(device->backend, "pulse")) {
       client_audio_set_card(list, id, device->card);
    }
-   if (capture && !scan->default_source) {
-      scan->default_source = g_strdup(id);
-   }
-   if (playback && !scan->default_sink) {
-      scan->default_sink = g_strdup(id);
-   }
+   scan->has_input |= capture;
+   scan->has_output |= playback;
    g_free(label);
    g_free(id);
 }
@@ -419,7 +415,10 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", saved_cap, FALSE);
    client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", saved_cap, FALSE);
    client_audio_add(ui->playback, "none", "None (no speaker opened)", saved_play, FALSE);
-   if (rr_audio_host_available("wasapi")) {
+   const bool pulse = rr_audio_host_available("pulse");
+   const bool alsa = rr_audio_host_available("alsa");
+   const bool wasapi = rr_audio_host_available("wasapi");
+   if (wasapi) {
       client_audio_add(ui->capture, "wasapi:default", "Windows default microphone (WASAPI)", saved_cap,
                        !g_strcmp0(cfg_get("audio.capture-device"), "wasapi:default"));
       client_audio_add(ui->playback, "wasapi:default", "Windows default speaker (WASAPI)", saved_play,
@@ -427,7 +426,6 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    }
    client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback};
    scan.cards = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, client_audio_card_free);
-   bool ready = rr_audio_host_available("pulse") || rr_audio_host_available("alsa") || rr_audio_host_available("wasapi");
    rr_audio_host_inventory_profiles(client_audio_profile_info, &scan);
    rr_audio_host_inventory_foreach(client_audio_device_info, &scan);
    client_audio_keep_missing(ui->capture, saved_cap);
@@ -451,20 +449,26 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
          client_audio_set_checked(ui->playback, "none");
       }
    }
-   g_free(scan.default_source);
-   g_free(scan.default_sink);
-   if (!ready) {
-      gtk_label_set_text(GTK_LABEL(ui->status), "No sound backend loaded (Pulse / ALSA / WASAPI). Check the installed audio modules.");
+   if (!pulse && !alsa && !wasapi) {
+      gtk_label_set_text(GTK_LABEL(ui->status),
+         "This client has no audio backend loaded. Check the installed PulseAudio/PipeWire-Pulse, ALSA, or WASAPI module.");
    } else {
-      char status[320];
+      const char *hint = scan.has_input && scan.has_output ?
+         "Select devices and click Apply selections." :
+         wasapi ?
+         "Some devices were not listed. Check Windows Sound settings or try the Windows default device." :
+         !scan.has_input && !scan.has_output ?
+         "No input or output endpoints listed. Check the sound device and audio service, then refresh." :
+         !scan.has_input ?
+         "No input endpoints listed. Check the microphone and card input profile, then refresh." :
+         "No output endpoints listed. Check the speakers and card output profile, then refresh.";
+      char status[512];
       g_snprintf(status, sizeof(status),
-                 "Discovery: Pulse %u/%u, ALSA %u/%u, WASAPI %u/%u (inputs/outputs). "
-                 "%s%s",
-                 scan.pulse_inputs, scan.pulse_outputs, scan.alsa_inputs, scan.alsa_outputs, scan.wasapi_inputs, scan.wasapi_outputs,
-                 !scan.default_source ? "No microphone detected. " : "Select microphone and Apply. ",
-                 rr_audio_host_available("pulse") && !scan.pulse_inputs && !scan.pulse_outputs
-                    ? "Pulse backend loaded but returned no endpoints; check pactl info/list sources."
-                    : "");
+                 "Local audio discovery (inputs/outputs): Pulse %u/%u, ALSA %u/%u, WASAPI %u/%u. %s%s",
+                 scan.pulse_inputs, scan.pulse_outputs, scan.alsa_inputs, scan.alsa_outputs,
+                 scan.wasapi_inputs, scan.wasapi_outputs, hint,
+                 pulse && !scan.pulse_inputs && !scan.pulse_outputs ?
+                    " Pulse listed no devices; check the audio service with pactl info." : "");
       gtk_label_set_text(GTK_LABEL(ui->status), status);
    }
    g_free(prior_capture);
@@ -501,7 +505,7 @@ static void client_audio_setup_refresh(GtkButton *button, gpointer userdata) {
    if (!ui->inventory_timer) {
       ui->inventory_timer = g_timeout_add(100, client_audio_inventory_tick, ui);
    }
-   gtk_label_set_text(GTK_LABEL(ui->status), "Refreshing host audio devices in RustyAxe (nonblocking)…");
+   gtk_label_set_text(GTK_LABEL(ui->status), "Scanning this computer for audio input and output devices…");
 }
 static void client_audio_store_modes(GtkWidget *list) {
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));

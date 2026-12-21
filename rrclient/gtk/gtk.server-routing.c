@@ -306,7 +306,7 @@ static void audio_status_set(const char *message) {
          g_strrstr(value,"refused") || g_strrstr(value,"Unsupported") ||
          g_strrstr(value,"not staged") || g_strrstr(value,"matching signal");
       Log(problem?LOG_WARN:LOG_INFO,"gtk.server-routing",
-          "SrvRouting [%s]: %s",audio_profile[0]?audio_profile:"no server",value);
+          "SrvRouting [%s]: %s",*audio_view_identity()?audio_view_identity():"no server",value);
       g_free(audio_last_status);
       audio_last_status=g_strdup(value);
    }
@@ -344,16 +344,21 @@ static gboolean audio_fetch_timed_out(gpointer user) {
    graph_editor_state_t *state=user;
    state->fetch_timer=0;
    if (!state->loaded && GTK_IS_LABEL(state->fetch_status)) {
-      if(state->focus_block_id) {
-         gchar *message=g_strdup_printf(
-            "Fetching resources timed out for %s. Refresh this host to retry.",
-            state->focus_block_id);
-         gtk_label_set_text(GTK_LABEL(state->fetch_status),message);
-         g_free(message);
-         g_clear_pointer(&state->focus_block_id,g_free);
-      } else
-         gtk_label_set_text(GTK_LABEL(state->fetch_status),
-            "Server PCM graph request timed out. Check mesh node and server logs; click Refresh to retry.");
+      const gboolean relayed = *state->fetch_owner != '\0';
+      gchar *target = relayed ? g_strdup_printf("%s via %s", state->fetch_owner,
+                                               state->fetch_profile) :
+                               g_strdup(state->fetch_profile);
+      gchar *message = g_strdup_printf(
+         "PCM graph request to %s timed out after 15 seconds%s%s. %s Then click Refresh.",
+         target, state->focus_block_id ? " while looking for " : "",
+         state->focus_block_id ? state->focus_block_id : "",
+         relayed ? "Check that the relay and destination server are reachable."
+                 : "Check that the server is connected and responding.");
+      gtk_label_set_text(GTK_LABEL(state->fetch_status), message);
+      Log(LOG_WARN, "gtk.server-routing", "%s", message);
+      g_free(message);
+      g_free(target);
+      g_clear_pointer(&state->focus_block_id, g_free);
    }
    return G_SOURCE_REMOVE;
 }
@@ -1438,10 +1443,11 @@ static void audio_devices_fetch(GtkButton *button, gpointer user) {
    if (!routing_admin_command_event(audio_status, profile, rescan ? "audio-devices-rescan" : "audio-devices-list", "", NULL, NULL)) {
       audio_devices_pending = FALSE;
       if (audio_status) {
-         audio_status_set( "Unable to request the server's ALSA/Pulse/PipeWire devices.");
+         audio_status_set("Could not queue the server audio device request. Reopen Remote Routing and retry.");
       }
       if (audio_picker_notice) {
-         gtk_label_set_text(GTK_LABEL(audio_picker_notice), "Device request failed. Check your server connection and permissions.");
+         gtk_label_set_text(GTK_LABEL(audio_picker_notice),
+            "Could not queue the server audio device request. Reopen Remote Routing and retry.");
       }
    } else {
       if (audio_status) {
@@ -1599,26 +1605,20 @@ static gboolean audio_devices_result(const char *action, dict *row, const char *
          if (!g_ascii_strcasecmp(d->backend, "alsa")) alsa_devices++;
          else if (!g_ascii_strcasecmp(d->backend, "pulse")) pulse_devices++;
       }
-      gchar *status = NULL;
-      if (!inputs && !outputs) {
-         status = g_strdup_printf("%s%sServer audio backends: ALSA %s, Pulse/PipeWire %s. "
-                                  "Default device entries are placeholders, not detected hardware. "
-                                  "ALSA enumeration does not require a desktop Pulse session. "
-                                  "Install matching librustyaxe audio packages on the server and "
-                                  "Refresh: current rrserver builds retry missing providers on demand. "
-                                  "If loading still fails, inspect the server audio.device/module logs.",
-                                  *message ? message : "No server endpoints reported.", " ", alsa_state, pulse_state);
-      } else if (*message) {
-         status = g_strdup_printf("%s (%u cached capture, %u cached playback; "
-                                  "ALSA %u listed/provider %s, Pulse/PipeWire %u listed/provider %s)",
-                                  message, inputs, outputs, alsa_devices, alsa_state,
-                                  pulse_devices, pulse_state);
-      } else {
-         status = g_strdup_printf("%u cached server capture, %u cached playback; "
-                                  "ALSA: %u listed, provider %s; Pulse/PipeWire: %u listed, provider %s.",
-                                  inputs, outputs, alsa_devices, alsa_state,
-                                  pulse_devices, pulse_state);
-      }
+      const char *hint = !audio_devices_ready ?
+         (audio_devices_retry_source ? "Scan not complete; retrying automatically." :
+                                       "Scan not complete. Click Refresh to retry.") :
+         !inputs && !outputs ?
+         ((!*alsa_field || alsa || !*pulse_field || pulse) ?
+            "No endpoints listed. Check the sound devices and service on the server, not on this client." :
+            "Neither server backend loaded. Check the server's ALSA and PulseAudio/PipeWire audio modules.") :
+         !inputs ? "No capture inputs listed. Check the server's input device and card profile." :
+         !outputs ? "No playback outputs listed. Check the server's output device and card profile." : "";
+      gchar *status = g_strdup_printf("%s%sServer audio%s: %u capture, %u playback; "
+                                      "ALSA %u (%s), Pulse/PipeWire %u (%s).%s%s",
+         message, *message ? " " : "", audio_devices_ready ? "" : " (partial inventory)",
+         inputs, outputs, alsa_devices, alsa_state, pulse_devices, pulse_state,
+         *hint ? " " : "", hint);
       audio_devices_picker_refresh(status);
       if (audio_status) {
          audio_status_set( status);
@@ -11743,10 +11743,8 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
    srvgpio_refresh();
    /* The graph is always readable. Request a lease only after the
     * authoritative reply confirms that this account may write. */
-   Log(LOG_INFO,"gtk.srvrouting",
-       "Graph fetch request transport=%s owner=%s selected=%s mapped=%d",
-       profile,*audio_owner?audio_owner:"(direct)",selected(),
-       audio_canvas && gtk_widget_get_mapped(audio_canvas));
+   Log(LOG_DEBUG, "gtk.srvrouting", "Requesting PCM graph: transport=%s owner=%s",
+       profile, *audio_owner ? audio_owner : "(direct)");
    if (routing_admin_command_event(audio_status, profile, "audio-routing-get", "", NULL, NULL)) {
       g_strlcpy(audio_fetch_profile, audio_profile, sizeof(audio_fetch_profile));
       g_strlcpy(audio_fetch_owner, audio_owner, sizeof(audio_fetch_owner));
@@ -11755,9 +11753,9 @@ static void audio_fetch(GtkButton *button, gpointer unused) {
                                                  graph_editor_active);
       audio_status_set("Loading live server PCM graph…");
    } else {
-      audio_profile[0] = 0;
       g_clear_pointer(&graph_editor_active->focus_block_id,g_free);
-      audio_status_set( "Unable to request server routing");
+      audio_status_set("Could not queue the PCM graph request. Click Refresh to retry.");
+      audio_profile[0] = 0;
    }
 }
 

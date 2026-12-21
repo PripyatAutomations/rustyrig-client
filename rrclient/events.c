@@ -1393,7 +1393,11 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
    const char *command = dict_get(request, "command", "");
    rrconn_t *connection = rrclient_connection_find(profile);
    bool accepted = false;
-   const char *result = "Select a connected RustyRig server and Refresh";
+   const char *result = !connection ?
+      "Server connection is no longer available. Reconnect and retry." :
+      !connection->is_ws ?
+      "Administration requires a native RustyRig WebSocket connection. Select a native server profile." :
+      "Server sign-in is incomplete. Check the connection status and retry.";
 
    if (connection && connection->is_ws && connection->authenticated) {
       dict *message = dict_new();
@@ -1490,7 +1494,8 @@ static void rrclient_handle_admin_command_request(const char *event, const char 
                    profile, command, *mesh_owner ? "mesh" : "direct",
                    request_id, accepted);
             }
-            result = accepted ? "" : "Unable to send administration request";
+            result = accepted ? "" :
+               "Administration request was not sent. Check the connection and rrproto.wire log, then retry.";
          }
          dict_free(message);
       } else {

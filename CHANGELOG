@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Explain missing local input/output endpoints without treating a default
+    device placeholder as detected hardware. Report incomplete remote scans,
+    direct/relayed graph timeouts and client-side administration send failures.
+
   * Rename graphical Compound Block (IC) to Complex Block (IC), retain
     stable graph IDs, and display See pg N on paired schematic interfaces.
   * Discover GStreamer/LV2 PCM and GNU Radio IQ/real plugin ports through
@@ -180,7 +184,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sun, 20 Dec 2026 12:59:25 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 05:01:12 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

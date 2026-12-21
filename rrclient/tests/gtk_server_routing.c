@@ -896,6 +896,22 @@ int main(void) {
       puts("SKIP: GTK display unavailable");
       return 0;
    }
+   /* An inactive tab must name its own target when its fetch expires. */
+   graph_editor_state_t *timed_out = g_new0(graph_editor_state_t, 1);
+   timed_out->fetch_status = gtk_label_new(NULL);
+   g_object_ref_sink(timed_out->fetch_status);
+   g_strlcpy(timed_out->fetch_profile, "node-a", sizeof(timed_out->fetch_profile));
+   g_strlcpy(timed_out->fetch_owner, "00000000-0000-4000-8000-000000000001",
+             sizeof(timed_out->fetch_owner));
+   timed_out->focus_block_id = g_strdup("rig.alpha.mix.rx.hq");
+   assert(audio_fetch_timed_out(timed_out) == G_SOURCE_REMOVE);
+   const char *timeout_text = gtk_label_get_text(GTK_LABEL(timed_out->fetch_status));
+   assert(strstr(timeout_text, "00000000-0000-4000-8000-000000000001 via node-a"));
+   assert(strstr(timeout_text, "15 seconds") && strstr(timeout_text, "rig.alpha.mix.rx.hq"));
+   assert(strstr(timeout_text, "relay") && strstr(timeout_text, "Refresh"));
+   assert(!timed_out->focus_block_id);
+   g_object_unref(timed_out->fetch_status);
+   g_free(timed_out);
    /* Automatic SrvRouting keeps non-device page, wire and geometry
     * changes live without activating staged sound-card configuration. */
    audio_applied_devices = g_new0(rr_audio_route_document_t, 1);
