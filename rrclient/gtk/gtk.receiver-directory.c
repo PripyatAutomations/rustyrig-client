@@ -646,7 +646,12 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
             same_layout = FALSE;
          }
          if (snapshot_entries[i].favorite != entries[i].favorite) {
-            needs_refilter = TRUE;
+            /* Favorites are physical children of a separate GTK subtree.
+             * An in-place metadata walk cannot add/remove those rows.
+             * Worse, changing row cells while GtkTreeModelFilter hides a
+             * now-unfavorited selected row can invalidate the walk's iter.
+             * Rebuild safely from the new snapshot instead. */
+            same_layout = FALSE;
          }
          if (snapshot_entries[i].last_connected != entries[i].last_connected) {
             same_layout = FALSE;
@@ -1306,6 +1311,11 @@ static char *observation_time(long long stamp) {
 static void selection_changed(GtkTreeSelection *selection, gpointer unused) {
    (void)selection;
    (void)unused;
+   /* gtk_tree_store_clear/append emits nested selection-changed callbacks.
+    * During a favorite removal the selected row can disappear while the
+    * sorted/filtered model is still being rebuilt. Refresh controls only
+    * after populate() finishes and restores the selection by stable URL. */
+   if (directory_restoring_expansion) return;
    const receiver_directory_entry_t *r = selected_receiver();
 
    if (favorite_button) {
