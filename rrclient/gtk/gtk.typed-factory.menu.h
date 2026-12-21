@@ -419,13 +419,14 @@ static inline gboolean rr_gtk_typed_page_wire_choose(
 /* Local Routing stages each IC under its own instance ID in the same
  * portable compound catalog. The parent is metadata-only until the local
  * executor explicitly binds its public pins to the live PCM graph. */
-#define RR_GTK_LOCAL_IC_ROOT "local.routing"
 static inline char *rr_gtk_typed_local_ic_place(
-   const char *saved,const char *definition,double x,double y,
+   const char *saved,unsigned page,const char *definition,double x,double y,
    char *instance,size_t instance_size,char *error,size_t capacity) {
    if(error && capacity) *error=0;
-   if(!saved || !*saved || !definition || !*definition ||
-      !strcmp(definition,RR_GTK_LOCAL_IC_ROOT)) return NULL;
+   if(!saved || !*saved || !page || !definition || !*definition) return NULL;
+   char root_name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(root_name,sizeof(root_name),"page.%u",page);
+   if(!strcmp(definition,root_name)) return NULL;
    rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,error,capacity);
    if(!catalog) return NULL;
    const rr_compound_graph_t *child=rr_compound_catalog_graph(catalog,definition);
@@ -436,7 +437,7 @@ static inline char *rr_gtk_typed_local_ic_place(
       return NULL;
    }
    const rr_compound_graph_t *root=
-      rr_compound_catalog_graph(catalog,RR_GTK_LOCAL_IC_ROOT);
+      rr_compound_catalog_graph(catalog,root_name);
    rr_compound_graph_t *draft=root?rr_compound_graph_clone(root):
       rr_compound_graph_new();
    if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
@@ -449,8 +450,8 @@ static inline char *rr_gtk_typed_local_ic_place(
       break;
    }
    if(added) added=rr_compound_catalog_publish(catalog,
-      RR_GTK_LOCAL_IC_ROOT,
-      rr_compound_catalog_revision(catalog,RR_GTK_LOCAL_IC_ROOT)+1,
+      root_name,
+      rr_compound_catalog_revision(catalog,root_name)+1,
       draft,error,capacity);
    if(!added) {
       rr_compound_graph_free(draft);
@@ -464,12 +465,17 @@ static inline char *rr_gtk_typed_local_ic_place(
    rr_compound_catalog_free(catalog);
    return result;
 }
-static inline void rr_gtk_typed_local_ic_draw(cairo_t *cr,const char *saved) {
-   if(!cr || !saved || !*saved) return;
+static inline void rr_gtk_typed_local_ic_draw(
+   cairo_t *cr,const char *saved,unsigned page) {
+   if(!cr || !saved || !*saved || !page) return;
+   char root_name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(root_name,sizeof(root_name),"page.%u",page);
    rr_compound_catalog_t *cat=rr_compound_catalog_parse(saved,NULL,0);
    if(!cat) return;
    const rr_compound_graph_t *root=
-      rr_compound_catalog_graph(cat,RR_GTK_LOCAL_IC_ROOT);
+      rr_compound_catalog_graph(cat,root_name);
+   if(root && rr_compound_graph_page_type(root)!=RR_COMPOUND_PAGE_GRAPH)
+      root=NULL;
    const guint count=root?
       MIN((guint)rr_compound_graph_node_count(root),256u):0;
    if(!count) {rr_compound_catalog_free(cat);return;}
