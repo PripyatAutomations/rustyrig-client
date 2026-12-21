@@ -303,7 +303,12 @@ void rrclient_ic_pcm_publish(const char *source,const void *samples,
       g_strlcpy(frame->worker,targets[i].worker,sizeof(frame->worker));
       memcpy(frame->data,samples,frame->bytes);
       g_atomic_int_inc(&ic_queued);
-      g_main_context_invoke_full(rrclient_core_context(),G_PRIORITY_DEFAULT,
-                                ic_frame_deliver,frame,g_free);
+      /* Always defer: g_main_context_invoke_full() is allowed to run
+       * inline when the producer already owns core, which would put
+       * subprocess writes on a real-time capture/mixer callback. */
+      GSource *idle=g_idle_source_new();
+      g_source_set_callback(idle,ic_frame_deliver,frame,g_free);
+      g_source_attach(idle,rrclient_core_context());
+      g_source_unref(idle);
    }
 }
