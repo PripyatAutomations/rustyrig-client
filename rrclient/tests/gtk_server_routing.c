@@ -10,6 +10,7 @@
 #include <librustyui/confirm.h>
 #include <rrclient/gtk/gtk.graph.h>
 static unsigned graph_draw_calls, graph_draw_nodes, graph_draw_edges;
+static double ic_inside_spare_x[2],ic_inside_spare_y[2];
 static double graph_wire_sag;
 static gboolean auto_highlight;
 gboolean rr_gtk_routing_auto_highlight_get(void) {
@@ -97,17 +98,28 @@ void rr_gtk_graph_draw(cairo_t *cr, const rr_gtk_graph_node_t *nodes, guint node
    graph_draw_calls++;
    graph_draw_nodes = node_count;
    graph_draw_edges = edge_count;
-   /* Typed pages have a single trunk-like interface on the inside.
-    * One public IN and one public OUT are both on that one block; the
-    * outside IC has no visible SPARE connection. */
+   /* Inside the typed IC is one trunk-shaped interface with a SPARE on
+    * each side. The outside package gets exactly its two exposed sockets. */
    if(node_count && nodes[0].title &&
       !strcmp(nodes[0].title,"IC Interface")) {
       assert(nodes[0].compound_symbol);
-      assert(nodes[0].port_count==2);
-      assert(nodes[0].trunk_rows==2);
-      for(guint i=0;i<nodes[0].port_count;i++)
-         assert(!nodes[0].ports[i].unbound &&
-            g_strcmp0(nodes[0].ports[i].name,"SPARE"));
+      assert(nodes[0].port_count==4);
+      assert(nodes[0].trunk_rows==4);
+      guint named=0,spare_left=0,spare_right=0;
+      for(guint i=0;i<nodes[0].port_count;i++) {
+         const rr_gtk_graph_port_t *pin=&nodes[0].ports[i];
+         if(!strcmp(pin->name,"SPARE")) {
+            assert(pin->unbound);
+            const guint side=pin->output?1:0;
+            ic_inside_spare_x[side]=nodes[0].x+pin->x;
+            ic_inside_spare_y[side]=nodes[0].y+pin->y;
+            if(side) spare_right++;else spare_left++;
+         } else {
+            assert(!pin->unbound);
+            named++;
+         }
+      }
+      assert(named==2 && spare_left==1 && spare_right==1);
    }
 }
 /* This UI-only fixture stubs the graph library. Layout geometry is
@@ -786,6 +798,13 @@ int main(void) {
    cairo_t *ic_cr=cairo_create(ic_surface);
    rr_gtk_typed_page_draw(ic_cr,ictext,7,RR_AUDIO_PAGE_GSTREAMER,FALSE);
    assert(graph_draw_nodes==3 && graph_draw_edges==3);
+   gboolean output=FALSE;
+   assert(rr_gtk_typed_page_spare_hit(ictext,7,RR_AUDIO_PAGE_GSTREAMER,
+      ic_inside_spare_x[0],ic_inside_spare_y[0],&output) && output);
+   assert(rr_gtk_typed_page_spare_hit(ictext,7,RR_AUDIO_PAGE_GSTREAMER,
+      ic_inside_spare_x[1],ic_inside_spare_y[1],&output) && !output);
+   assert(!rr_gtk_typed_page_spare_hit(ictext,7,RR_AUDIO_PAGE_GSTREAMER,
+      ic_inside_spare_x[0]+120.,ic_inside_spare_y[0],&output));
    cairo_destroy(ic_cr);
    cairo_surface_destroy(ic_surface);
    rr_compound_catalog_t *reloaded=rr_compound_catalog_parse(
