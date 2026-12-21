@@ -299,6 +299,107 @@ static inline guint rr_gtk_typed_page_interface_menu(
    rr_compound_catalog_free(catalog);
    return count[0]+count[1];
 }
+/* Hit-testing the two *inside-only* SPAREs uses the exact geometry of
+ * rr_gtk_compound_layout_ports(): 49 + 23 per side. A SPARE click opens
+ * the pin exposure palette; it is never an executable graph socket. */
+static inline gboolean rr_gtk_typed_page_spare_hit(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   double x,double y,gboolean *public_output) {
+   if(!saved || !*saved || !page || type==RR_AUDIO_PAGE_ROUTING)
+      return FALSE;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   if(!catalog) return FALSE;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *graph=rr_compound_catalog_graph(catalog,definition);
+   if(!graph || rr_compound_graph_page_type(graph)!=(rr_compound_page_type_t)type) {
+      rr_compound_catalog_free(catalog);return FALSE;
+   }
+   double min_x=G_MAXDOUBLE;
+   for(size_t i=0;i<rr_compound_graph_node_count(graph);i++) {
+      rr_compound_node_view_t n={0};
+      if(rr_compound_graph_node_at(graph,i,&n)) min_x=MIN(min_x,n.x);
+   }
+   if(min_x==G_MAXDOUBLE) min_x=320.;
+   const double shift=MAX(0.,290.-min_x);
+   const double face_x=MAX(0.,min_x+shift-275.);
+   guint left=0,right=0;
+   for(size_t i=0;i<rr_compound_graph_interface_count(graph);i++) {
+      rr_compound_interface_view_t pin={0};
+      if(!rr_compound_graph_interface_at(graph,i,&pin)) continue;
+      if(left+right>=62) break; /* Preserve the two SPARE slots. */
+      if(pin.output) left++;else right++;
+   }
+   const double left_y=80.+49.+23.*left;
+   const double right_y=80.+49.+23.*right;
+   const gboolean hit_left=hypot(x-face_x,y-left_y)<=14.;
+   const gboolean hit_right=hypot(x-(face_x+RR_GTK_GRAPH_NODE_W),
+                                    y-right_y)<=14.;
+   rr_compound_catalog_free(catalog);
+   if(!hit_left && !hit_right) return FALSE;
+   if(public_output) *public_output=hit_left;
+   return TRUE;
+}
+static inline gboolean rr_gtk_typed_page_spare_popup(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   gboolean public_output,GCallback activate,GdkEventButton *event) {
+   if(!saved || !*saved || !page || !activate ||
+      type==RR_AUDIO_PAGE_ROUTING) return FALSE;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   if(!catalog) return FALSE;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *g=rr_compound_catalog_graph(catalog,definition);
+   if(!g || rr_compound_graph_page_type(g)!=(rr_compound_page_type_t)type) {
+      rr_compound_catalog_free(catalog);return FALSE;
+   }
+   GtkWidget *menu=gtk_menu_new();
+   GHashTable *group=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
+   guint choices=0;
+   for(size_t i=0;i<rr_compound_graph_port_count(g);i++) {
+      rr_compound_port_view_t pin={0};
+      if(!rr_compound_graph_port_at(g,i,&pin) ||
+         pin.output!=public_output || !pin.node_id || !pin.port_id) continue;
+      gboolean already_exposed=FALSE;
+      for(size_t b=0;b<rr_compound_graph_binding_count(g);b++) {
+         rr_compound_binding_view_t bind={0};
+         if(rr_compound_graph_binding_at(g,b,&bind) &&
+            bind.output==pin.output && !strcmp(bind.node_id,pin.node_id) &&
+            !strcmp(bind.port_id,pin.port_id)) {
+            already_exposed=TRUE;break;
+         }
+      }
+      if(already_exposed) continue;
+      GtkWidget *section=g_hash_table_lookup(group,pin.node_id);
+      if(!section) {
+         section=rr_gtk_graph_menu_category(menu,pin.node_id);
+         g_hash_table_insert(group,g_strdup(pin.node_id),section);
+      }
+      GtkWidget *choice=gtk_menu_item_new_with_label(pin.port_id);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-expose-node",
+         g_strdup(pin.node_id),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-ic-expose-port",
+         g_strdup(pin.port_id),g_free);
+      g_object_set_data(G_OBJECT(choice),"rr-ic-expose-output",
+         GUINT_TO_POINTER(public_output));
+      g_signal_connect(choice,"activate",activate,NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(section),choice);
+      choices++;
+   }
+   if(!choices) {
+      GtkWidget *none=gtk_menu_item_new_with_label(
+         "No unexposed compatible internal pins");
+      gtk_widget_set_sensitive(none,FALSE);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),none);
+   }
+   g_hash_table_unref(group);
+   rr_compound_catalog_free(catalog);
+   g_signal_connect_swapped(menu,"selection-done",
+      G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+   return TRUE;
+}
 /* Internal connections stay on the typed page; the outer IC sees only
  * the pins explicitly exposed above. A failed validation never changes the
  * saved graph, and a successful edit doesn't start a subprocess. */
