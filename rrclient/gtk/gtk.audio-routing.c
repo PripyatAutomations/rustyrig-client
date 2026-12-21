@@ -3486,6 +3486,29 @@ static double routing_node_y(const rr_ag_view_node_t *node) {
    return pos ? pos->y : GRAPH_LAYOUT_MARGIN;
 }
 
+/* Resolve a local IC cable against the *existing* rendered soundcard
+ * or mixer socket. Do not draw a second synthetic hardware block. */
+static gboolean routing_local_ic_native_pin(const char *id,gboolean output,
+                                            double *x,double *y) {
+   if(!id || !x || !y || !graph_snapshot) return FALSE;
+   for(guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      if(strcmp(node->id,id) || !routing_block_on_page(node->id))
+         continue;
+      guint count=0;
+      const rr_gtk_graph_port_t *ports=routing_plugin_descriptors(node,&count);
+      for(guint k=0;ports && k<count;k++) {
+         const rr_gtk_graph_port_t *pin=&ports[k];
+         if(pin->output!=output ||
+            pin->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO) continue;
+         *x=routing_node_x(node)+pin->x;
+         *y=routing_node_y(node)+pin->y;
+         return TRUE;
+      }
+      return FALSE;
+   }
+   return FALSE;
+}
 /* The live typed socket inventory determines block height. Use the same
  * renderer geometry for placement, selection, dragging and hit testing. */
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind,unsigned slot,guint *count);
@@ -7844,7 +7867,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    if(!projection_only &&
       routing_page_domain(rr_logic_canvas_get_page())==RR_AUDIO_PAGE_ROUTING) {
       char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-      rr_gtk_typed_local_ic_draw(cr,saved,rr_logic_canvas_get_page());
+      rr_gtk_typed_local_ic_draw(cr,saved,rr_logic_canvas_get_page(),
+                                routing_local_ic_native_pin);
       g_free(saved);
    }
    /* Native factory nodes are rendered from the same portable page
