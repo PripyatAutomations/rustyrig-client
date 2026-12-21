@@ -493,6 +493,20 @@ bool rr_roomtx_wants_source(const char *source) {
    G_UNLOCK(roomtx_registry);
    return found;
 }
+/* Exactly one PCM lane is eligible for an authorized room: the codec
+ * rate, existing audio cable and matching explicit PTT pin all matter.
+ * Keep mixer clock gating and encoder delivery on this same decision. */
+static gboolean roomtx_lane_selected(const roomtx_t *r,bool hq) {
+   if(!r || !g_atomic_int_get(&r->granted) ||
+      !g_atomic_int_get(&r->ptt_asserted)) return FALSE;
+   const unsigned rate=(unsigned)g_atomic_int_get(&r->codec_pcm_rate);
+   const gboolean lq_ok=(rate==16000 && r->lq &&
+      r->lq_source[0] && roomtx_ptt_lane_wired(r,FALSE));
+   if(!hq) return lq_ok;
+   return r->hq && r->hq_source[0] &&
+      roomtx_ptt_lane_wired(r,TRUE) &&
+      ((rate==16000 && !lq_ok) || rate==44100 || rate==48000);
+}
 /* A shared TX mixer is clocked for a room only after that room has
  * explicitly connected the mixer AND received its authenticated TX grant
  * AND asserted its independently wired PTT intent. Legacy global TX mode
@@ -503,9 +517,8 @@ bool rr_roomtx_source_active(const char *source) {
    bool active = false;
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      if (g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) &&
-          ((!strcmp(r->lq_source, source) && r->lq && roomtx_ptt_lane_wired(r,false)) ||
-           (!strcmp(r->hq_source, source) && r->hq && roomtx_ptt_lane_wired(r,true)))) {
+      if ((roomtx_lane_selected(r,FALSE) && !strcmp(r->lq_source,source)) ||
+          (roomtx_lane_selected(r,TRUE) && !strcmp(r->hq_source,source))) {
          active = true;
          break;
       }
@@ -526,25 +539,15 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
    for (roomtx_t *r = roomtx_rooms; r && count < G_N_ELEMENTS(destinations); r = r->next) {
       if (!g_atomic_int_get(&r->granted) || !g_atomic_int_get(&r->ptt_asserted))
          continue;
-      const unsigned codec_rate = (unsigned)g_atomic_int_get(&r->codec_pcm_rate);
-      /* One room, one input for the negotiated codec. For 16 kHz choose
-       * a wired LQ source, otherwise permit the explicit HQ source to
-       * downsample at the codec boundary. HQ codecs require an HQ cable.
-       * Never count packets from the inactive source as usable TX PCM. */
-      /* An LQ audio cable without its PTT gate is NOT an eligible lane:
-       * it must not suppress an explicitly wired HQ/PTT route. */
-      const bool use_lq = codec_rate == 16000 && r->lq &&
-                          r->lq_source[0] && roomtx_ptt_lane_wired(r,false);
-      const bool use_hq = ((codec_rate == 16000 && !use_lq) ||
-                           codec_rate == 44100 || codec_rate == 48000) &&
-                          roomtx_ptt_lane_wired(r,true);
-      if (use_lq && roomtx_ptt_lane_wired(r,false) &&
-          !strcmp(r->lq_source, source))
-         destinations[count++] = (typeof(destinations[0])){r, false};
-      else if (use_hq && roomtx_ptt_lane_wired(r,true) &&
-               r->hq && r->hq_source[0] &&
-               !strcmp(r->hq_source, source))
-         destinations[count++] = (typeof(destinations[0])){r, true};
+      /* Only the selected, explicitly keyed PCM cable can reach an
+       * encoder. Same decision as roomtx_source_active() so the other
+       * TX mixer is not needlessly clocked on slow client hardware. */
+      if (roomtx_lane_selected(r,FALSE) &&
+          !strcmp(r->lq_source,source))
+         destinations[count++] = (typeof(destinations[0])){r,false};
+      else if (roomtx_lane_selected(r,TRUE) &&
+               !strcmp(r->hq_source,source))
+         destinations[count++] = (typeof(destinations[0])){r,true};
    }
    G_UNLOCK(roomtx_registry);
    for (unsigned i = 0; i < count; i++) {
