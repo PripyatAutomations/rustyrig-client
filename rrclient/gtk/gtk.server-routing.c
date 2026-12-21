@@ -3577,7 +3577,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
    v->titles = g_new0(gchar *, MAX(v->count, 1u));
    v->edges = g_new0(rr_gtk_graph_edge_t, MAX(rigs * 20u + modems * 5u + sdrs * 3u + (audio_document ? audio_document->sink_edge_count : 0) +
                                                  (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 1u) +
-                                                 (srvgpio_model.links ? srvgpio_model.links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES + rigs,
+                                                 (srvgpio_model.links ? srvgpio_model.links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES +
+                                                 (audio_document ? audio_document->ic_link_count : 0) + rigs,
                                               1u));
    static const guint topology[][2] = {{SB_RX_HQ, SB_RX_SRC},       {SB_RX_SRC, SB_RX_16},       {SB_RX_16, SB_GAIN_CODEC},
                                        {SB_SERIAL, SB_GAIN_CODEC},  {SB_SERIAL, SB_TX_16},        {SB_GAIN_CODEC, SB_NET_RX},
@@ -4488,7 +4489,8 @@ static void server_audio_view_build(server_audio_view_t *v) {
                .name=v->port_labels[offset],
                .signal=rr_gtk_compound_signal(pin.signal_type),
                .output=pin.output,
-               .disabled=TRUE, /* No host stream endpoint yet. */
+               .disabled=TRUE, /* Inactive until host binds, but still editable. */
+               .allow_inactive_patch=TRUE,
                .x=pin.output?RR_GTK_GRAPH_NODE_W:0.,
                .y=65.+30.*(pin.output?outputs++:inputs++)
             };
@@ -4505,6 +4507,34 @@ static void server_audio_view_build(server_audio_view_t *v) {
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
          };
+      }
+      /* An IC cable is a saved graph object, not evidence that either
+       * worker is currently supplying PCM. Paint it between the actual
+       * public interface pins, including on an inactive host. */
+      for(guint i=0;i<audio_document->ic_link_count;i++) {
+         const rr_audio_route_ic_link_t *link=&audio_document->ic_links[i];
+         gint src=-1,dst=-1,src_port=-1,dst_port=-1;
+         for(guint n=0;n<v->count;n++) {
+            if(!v->ids[n]) continue;
+            if(!strcmp(v->ids[n],link->source)) src=(gint)n;
+            if(!strcmp(v->ids[n],link->target)) dst=(gint)n;
+         }
+         if(src<0 || dst<0) continue;
+         for(guint p=0;p<v->nodes[src].port_count;p++) {
+            const rr_gtk_graph_port_t *port=&v->nodes[src].ports[p];
+            if(port->output && port->name && !strcmp(port->name,link->source_pin))
+               src_port=(gint)p;
+         }
+         for(guint p=0;p<v->nodes[dst].port_count;p++) {
+            const rr_gtk_graph_port_t *port=&v->nodes[dst].ports[p];
+            if(!port->output && port->name && !strcmp(port->name,link->target_pin))
+               dst_port=(gint)p;
+         }
+         if(src_port<0 || dst_port<0) continue;
+         v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
+            .from=(guint)src,.to=(guint)dst,.kind=RR_GTK_GRAPH_NORMAL,
+            .exact_ports=TRUE,.from_port=(guint16)src_port,
+            .to_port=(guint16)dst_port};
       }
       rr_compound_catalog_free(catalog);
    }
