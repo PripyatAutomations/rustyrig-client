@@ -11802,7 +11802,7 @@ static void routing_roomtx_ptt_unbind(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "routing-roomtx-ptt-target");
    if (!id) return;
-   rr_roomtx_request_bind(id, NULL);
+   rr_roomtx_request_ptt_bind(id, NULL);
    routing_queue();
 }
 static void routing_wires_menu(GtkWidget *menu, const char *target) {
@@ -19923,8 +19923,8 @@ static void routing_graph_commit_connected_target(gint source_index) {
           (guint)source_index < graph_snapshot->node_count &&
           (guint)sink < graph_snapshot->node_count) {
          if (source_index == sink) {
-            rr_roomtx_request_bind(graph_snapshot->nodes[sink].id,
-                                   RRCLIENT_ROUTING_PTT_LOCAL);
+            rr_roomtx_request_ptt_bind(graph_snapshot->nodes[sink].id,
+                                       RRCLIENT_ROUTING_PTT_LOCAL);
             routing_queue();
             return;
          }
@@ -19935,7 +19935,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
              slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
             char ptt_source[64];
             g_snprintf(ptt_source, sizeof(ptt_source), "modem%u.ptt", slot);
-            rr_roomtx_request_bind(graph_snapshot->nodes[sink].id, ptt_source);
+            rr_roomtx_request_ptt_bind(graph_snapshot->nodes[sink].id, ptt_source);
             routing_queue();
          }
       }
@@ -20681,7 +20681,7 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
                      if (hypot(gx - routing_node_x(n) - pin->x,
                                gy - routing_node_y(n) - pin->y) >
                          routing_pin_radius() * 2.) continue;
-                     rr_roomtx_request_bind(n->id, onair_drag_source);
+                     rr_roomtx_request_ptt_bind(n->id, onair_drag_source);
                      onair_drag = 0;
                      onair_drag_reverse = FALSE;
                      onair_drag_source[0] = 0;
