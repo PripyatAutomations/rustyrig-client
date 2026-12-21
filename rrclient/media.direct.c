@@ -327,6 +327,11 @@ void rrclient_direct_message(rrconn_t *client, dict *d) {
       }
       rr_rtp_socket_detach(channel->attachment);
       channel->attachment = NULL;
+      /* "available" can advertise an endpoint without issuing a private
+       * RTP grant. A later "subscribed" with no endpoint must not display
+       * that stale offer as if it were the rejected TX grant. Successful
+       * candidates populate endpoint in try_candidate() below. */
+      channel->endpoint[0] = '\0';
       channel->failed = false;
       channel->reported_active = false;
       channel->connect_deadline = mono_us() + UINT64_C(5000000);
