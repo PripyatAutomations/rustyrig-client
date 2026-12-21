@@ -130,7 +130,10 @@ static bool roomvoice_load_opus(void) {
    }
 #define OPUS_SYMBOL(field, name) do { \
    void *symbol = dlsym(module, name); \
-   if (!symbol) { dlclose(module); return false; } \
+   if (!symbol) { \
+      dlclose(module); \
+      return false; \
+   } \
    memcpy(&opus.field, &symbol, sizeof(symbol)); \
 } while (0)
    OPUS_SYMBOL(create_encoder, "opus_encoder_create");
