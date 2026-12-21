@@ -635,15 +635,18 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
       }
    }
    if(!root || found!=1 ||
-      (match.rate_hz!=16000 && match.rate_hz!=44100 &&
-       match.rate_hz!=48000)) {
+      (match.rate_hz!=0 && match.rate_hz!=16000 &&
+       match.rate_hz!=44100 && match.rate_hz!=48000)) {
       if(error && capacity)
          g_strlcpy(error,"IC must expose exactly one mono PCM pin with an explicit 16/44.1/48 kHz clock",capacity);
       rr_compound_graph_free(root);
       rr_compound_catalog_free(cat);
       return NULL;
    }
-   const bool hq=match.rate_hz!=16000;
+   /* A standard unconstrained Gst pad uses the worker compiler's
+    * 16 kHz default; no hidden conversion is introduced. */
+   const unsigned rate=match.rate_hz?match.rate_hz:16000u;
+   const bool hq=rate!=16000;
    const char *native=output ?
       (hq?"local.mix.rx.hq":"local.mix.rx.lq") :
       (hq?"local.dsp0.mic.hq":"local.dsp0.mic.lq");
@@ -668,12 +671,12 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
          if(rr_compound_graph_port_at(root,i,&pin) &&
             !strcmp(pin.node_id,native) && !strcmp(pin.port_id,"pcm") &&
             pin.output==!output && pin.signal_type==3u &&
-            pin.rate_hz==match.rate_hz)
+            pin.rate_hz==rate)
             port_exists=TRUE;
       }
       if(native_exists && (!port_exists ?
          rr_compound_graph_add_port(root,native,"pcm",3u,
-                                    match.rate_hz,!output,false):TRUE))
+                                    rate,!output,false):TRUE))
          ok=rr_compound_graph_connect(root,cat,source,source_port,sink,sink_port);
    } else
       ok=rr_compound_graph_disconnect(root,source,source_port,sink,sink_port);
