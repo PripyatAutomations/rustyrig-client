@@ -728,12 +728,12 @@ static inline void rr_gtk_typed_local_ic_draw(
       *face=(rr_gtk_graph_node_t){
          .x=instance.x,.y=instance.y,
          .title=instance.definition_id,
-         .subtitle=rrclient_ic_runtime_ready(instance.instance_id) ?
+         .subtitle=rrclient_ic_runtime_ready(instance.instance_id,page) ?
             "GStreamer IC READY - public PCM pins" :
             "IC OFFLINE / STARTING - saved pins inactive",
          .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
          .compound_symbol=TRUE,
-         .runtime_led=rrclient_ic_runtime_ready(instance.instance_id)?1:4,
+         .runtime_led=rrclient_ic_runtime_ready(instance.instance_id,page)?1:4,
          .ports=pins};
       guint ins=0,outs=0;
       for(size_t k=0;k<rr_compound_graph_interface_count(child) &&
@@ -744,7 +744,7 @@ static inline void rr_gtk_typed_local_ic_draw(
             .name=port.id,
             .signal=rr_gtk_compound_signal(port.signal_type),
             .output=port.output,
-            .disabled=!rrclient_ic_runtime_ready(instance.instance_id),
+            .disabled=!rrclient_ic_runtime_ready(instance.instance_id,page),
             .x=port.output?RR_GTK_GRAPH_NODE_W:0.,
             .y=65.+30.*(port.output?outs++:ins++)};
       }
