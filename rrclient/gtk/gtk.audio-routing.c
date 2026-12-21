@@ -4730,7 +4730,11 @@ static void onair_restore(void) {
       ptt_y = py;
       onair_scale = z;
       onair_visible = !!visible;
-      ptt_visible = !!ptt_shown;
+      /* Old layouts could hide this built-in source indefinitely. */
+      if (!ptt_shown) {
+         routing_block_assign_page("local.ui.ptt", 1);
+      }
+      ptt_visible = TRUE;
       onair_connected = FALSE; /* Old bindings watched rig TX, not the pin */
    }
    g_free(v);
@@ -5170,8 +5174,6 @@ static void onair_menu_action(GtkMenuItem *item, gpointer unused) {
       onair_scale = CLAMP(onair_scale * 1.25, .5, 4.);
    } else if (action == 3) {
       onair_scale = CLAMP(onair_scale / 1.25, .5, 4.);
-   } else if (action == 5) {
-      ptt_visible = FALSE; /* GUI source only; never toggles transmitter PTT */
    } else if (action == 4) {
       onair_visible = FALSE;
       onair_connected = FALSE;
@@ -5197,14 +5199,8 @@ static gboolean onair_context_menu(GdkEventButton *event, double x, double y) {
    }
    GtkWidget *menu = gtk_menu_new();
    if (which == 2) {
-      GtkWidget *remove = gtk_menu_item_new_with_label("Remove local PTT display");
-      g_object_set_data(G_OBJECT(remove), "onair-action", GUINT_TO_POINTER(5));
-      g_signal_connect(remove, "activate", G_CALLBACK(onair_menu_action), NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
-      g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
-      gtk_widget_show_all(menu);
-      gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
-      return TRUE;
+      gtk_widget_destroy(menu);
+      return FALSE;
    }
    const char *labels[] = {"Disconnect boolean wire", "Make larger", "Make smaller", "Remove ON AIR"};
 
@@ -11114,6 +11110,9 @@ static gboolean routing_delete_selected(void) {
    GList *ids = g_hash_table_get_keys(graph_selection);
    for (GList *it = ids; it; it = it->next) {
       const char *id = it->data;
+      if (!strcmp(id, "local.ui.ptt")) {
+         continue; /* Built-in manual PTT source. */
+      }
       if (routing_forget_inactive_block(id) || rr_logic_canvas_remove_block(id)) {
          removed = TRUE;
       } else if (!strcmp(id, "local.ui.onair")) {
@@ -11122,11 +11121,6 @@ static gboolean routing_delete_selected(void) {
          if (onair_panel) {
             rr_floating_panel_hide(onair_panel);
          }
-         onair_save();
-         removed = TRUE;
-      } else if (!strcmp(id, "local.ui.ptt")) {
-         /* This is a graphical source block, not a hardware PTT device. */
-         ptt_visible = FALSE;
          onair_save();
          removed = TRUE;
       } else if (routing_compact_controls) {
@@ -11183,7 +11177,7 @@ static gboolean routing_context_can_delete(const char *id) {
       for (guint i = 0; i < graph_snapshot->node_count; i++)
          if (graph_missing_since[i] && !strcmp(graph_snapshot->nodes[i].id, id))
             return TRUE;
-   if (routing_block_removable(id) || !strcmp(id, "local.ui.onair") || !strcmp(id, "local.ui.ptt") || g_str_has_prefix(id, "proc.lv2.") || g_str_has_prefix(id, "modem") ||
+   if (routing_block_removable(id) || !strcmp(id, "local.ui.onair") || g_str_has_prefix(id, "proc.lv2.") || g_str_has_prefix(id, "modem") ||
        g_str_has_prefix(id, "control.")) {
       return TRUE;
    }
@@ -14696,6 +14690,7 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
          ptt_x = MAX(0., x - 75.);
          ptt_y = MAX(0., y - 35.);
          ptt_visible = TRUE;
+         routing_block_assign_page("local.ui.ptt", rr_logic_canvas_get_page());
          onair_save();
          routing_graph_select("local.ui.ptt", TRUE);
          graph_canvas_update_size();
@@ -17301,6 +17296,7 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       ptt_x = MAX(0., x - 75.);
       ptt_y = MAX(0., y - 35.);
       ptt_visible = TRUE;
+      routing_block_assign_page("local.ui.ptt", rr_logic_canvas_get_page());
       onair_save();
       routing_graph_select("local.ui.ptt", TRUE);
    } else if (g_str_has_prefix(kind, "timer:")) {
@@ -17832,7 +17828,7 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *indicator = routing_add_category(menu, "Indicators");
    routing_add_subitem(indicator, "ON AIR", "onair");
    routing_add_subitem(indicator, "Text Indicator", "text-indicator");
-   routing_add_subitem(indicator, "PTT", "ptt");
+   routing_add_subitem(controls, "Manual PTT Output (Place / Move)", "ptt");
    GtkWidget *misc = routing_add_category(menu, "Utilities");
    routing_add_subitem(misc, "Note", "note");
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(routing_annotation_menu_action), NULL);
@@ -19405,7 +19401,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          return TRUE;
       }
 
-      if (ptt_visible && hypot(gx - ptt_x - 150., gy - ptt_y - 35.) <= routing_pin_radius()) {
+      if (ptt_visible && routing_block_on_page("local.ui.ptt") &&
+          hypot(gx - ptt_x - 150., gy - ptt_y - 35.) <= routing_pin_radius()) {
          onair_drag = 3;
          onair_drag_reverse = FALSE;
          g_strlcpy(onair_drag_source, RRCLIENT_ROUTING_PTT_LOCAL, sizeof(onair_drag_source));
@@ -20744,7 +20741,8 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
             }
 
             if (onair_drag_reverse) {
-               if (hypot(gx - ptt_x - 150., gy - ptt_y - 35.) <= routing_pin_radius() * 2.) {
+               if (ptt_visible && routing_block_on_page("local.ui.ptt") &&
+                   hypot(gx - ptt_x - 150., gy - ptt_y - 35.) <= routing_pin_radius() * 2.) {
                   candidate = RRCLIENT_ROUTING_PTT_LOCAL;
                }
 
@@ -21924,9 +21922,6 @@ static void routing_clear_graph_clicked(GtkButton *button, gpointer unused) {
    if (onair_visible) {
       g_hash_table_add(ids, g_strdup("local.ui.onair"));
    }
-   if (ptt_visible) {
-      g_hash_table_add(ids, g_strdup("local.ui.ptt"));
-   }
    GHashTableIter it;
    gpointer id;
    g_hash_table_iter_init(&it, ids);
@@ -22665,6 +22660,18 @@ void gtk_audio_graph_present(void) {
 
    if (!onair_restored) {
       onair_restore();
+      const uint32_t ptt_page = routing_block_page("local.ui.ptt");
+      gboolean ptt_page_exists = ptt_page == 1;
+      rr_page_info_t page;
+      for (size_t i = 0; !ptt_page_exists && i < rr_logic_page_count(); i++) {
+         if (rr_logic_page_at(i, &page) && page.id == ptt_page) {
+            ptt_page_exists = TRUE;
+         }
+      }
+      if (!ptt_page_exists || routing_page_domain(ptt_page) != RR_AUDIO_PAGE_ROUTING) {
+         routing_block_assign_page("local.ui.ptt", 1);
+      }
+      onair_save();
       onair_restored = TRUE;
    }
 
