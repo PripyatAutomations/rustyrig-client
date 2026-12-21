@@ -16,4 +16,6 @@ void rrclient_ic_pcm_publish(const char *source, const void *samples,
 bool rrclient_ic_pcm_mixer_sink(const char *instance, const char *sink,
                                const void *samples, size_t frames,
                                unsigned rate_hz);
+void rrclient_ic_pcm_mixer_disconnect(const char *instance,
+                                      const char *sink,unsigned rate_hz);
 #endif
