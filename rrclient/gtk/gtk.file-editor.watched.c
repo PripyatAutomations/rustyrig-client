@@ -2,6 +2,7 @@
  * Database-backed watched callsign editor, independent of file editing. */
 #define __RRCLI 1
 #include "gtk.file-editor.watched.h"
+#include "gtk.map.h"
 #include <rrclient/database.h>
 #include <librustyaxe/core.h>
 #include <gtk/gtk.h>
@@ -166,6 +167,7 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
                                                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cq)), gtk_entry_get_text(GTK_ENTRY(comment)))) {
          g_free(normalized);
          watched_calls_reload(tree);
+         rr_gtk_map_watch_refresh_request();
          break;
       } else {
          watched_calls_error(GTK_WIDGET(dialog), "Unable to save the watch. Check for a duplicate callsign/mode/band combination or an SQLite error.");
@@ -200,6 +202,7 @@ static void watched_calls_remove(GtkButton *button, gpointer user) {
    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
       if (rrclient_database_watched_call_delete(id)) {
          watched_calls_reload(tree);
+         rr_gtk_map_watch_refresh_request();
       } else {
          watched_calls_error(parent, "Unable to remove watched call.");
       }
