@@ -443,7 +443,7 @@ void rrclient_ic_pcm_publish(const char *source,const void *samples,
    if(!source || !samples || !frames || !format ||
       format->format!=RR_PCM_S16LE ||
       (format->channels!=1 && format->channels!=2) ||
-      frames>960 || g_atomic_int_get(&ic_stopping)) return;
+      g_atomic_int_get(&ic_stopping)) return;
    ic_route_t targets[IC_MAX_ROUTES];
    unsigned count=0;
    gint epoch=0;
@@ -457,26 +457,33 @@ void rrclient_ic_pcm_publish(const char *source,const void *samples,
          targets[count++]=*r;
    }
    g_mutex_unlock(&ic_lock);
+   /* PCM producers are not guaranteed to deliver 20 ms frames:
+    * hardware, decoders and resamplers routinely publish 1024+ samples.
+    * Chunk rather than dropping an entire valid buffer on the floor.
+    * Each queued chunk is mono S16LE; stereo never gets implicitly mixed. */
    for(unsigned i=0;i<count;i++) {
-      if(g_atomic_int_get(&ic_queued)>=IC_MAX_QUEUE) break;
-      ic_frame_t *frame=g_new0(ic_frame_t,1);
-      frame->bytes=frames*sizeof(int16_t);
-      frame->generation=epoch;
-      g_strlcpy(frame->worker,targets[i].worker,sizeof(frame->worker));
-      if(format->channels==1)
-         memcpy(frame->data,samples,frame->bytes);
-      else {
-         const int16_t *interleaved=samples;
-         for(size_t s=0;s<frames;s++)
-            frame->data[s]=interleaved[s*2+targets[i].input_channel];
+      for(size_t offset=0;offset<frames;offset+=G_N_ELEMENTS(((ic_frame_t *)0)->data)) {
+         if(g_atomic_int_get(&ic_queued)>=IC_MAX_QUEUE) break;
+         const size_t n=MIN(frames-offset,
+                           G_N_ELEMENTS(((ic_frame_t *)0)->data));
+         ic_frame_t *frame=g_new0(ic_frame_t,1);
+         frame->bytes=(unsigned)(n*sizeof(int16_t));
+         frame->generation=epoch;
+         g_strlcpy(frame->worker,targets[i].worker,sizeof(frame->worker));
+         if(format->channels==1)
+            memcpy(frame->data,(const int16_t *)samples+offset,frame->bytes);
+         else {
+            const int16_t *interleaved=samples;
+            for(size_t s=0;s<n;s++)
+               frame->data[s]=interleaved[(offset+s)*2+targets[i].input_channel];
+         }
+         g_atomic_int_inc(&ic_queued);
+         /* g_main_context_invoke_full may execute inline on the producer.
+          * A dedicated idle source always defers subprocess I/O. */
+         GSource *idle=g_idle_source_new();
+         g_source_set_callback(idle,ic_frame_deliver,frame,g_free);
+         g_source_attach(idle,rrclient_core_context());
+         g_source_unref(idle);
       }
-      g_atomic_int_inc(&ic_queued);
-      /* Always defer: g_main_context_invoke_full() is allowed to run
-       * inline when the producer already owns core, which would put
-       * subprocess writes on a real-time capture/mixer callback. */
-      GSource *idle=g_idle_source_new();
-      g_source_set_callback(idle,ic_frame_deliver,frame,g_free);
-      g_source_attach(idle,rrclient_core_context());
-      g_source_unref(idle);
    }
 }
