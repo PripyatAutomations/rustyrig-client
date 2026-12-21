@@ -85,8 +85,12 @@ static gboolean map_watch_is_own(const MapView *v,const char *call) {
 }
 static guint map_watch_rank(const MapView *v,const char *call) {
    if(map_watch_is_own(v,call)) return 2;
-   const MapWatchMark *mark=v->watch_spots && call?
-      g_hash_table_lookup(v->watch_spots,call):NULL;
+   /* The event cache is keyed in canonical uppercase. SQLite callsigns
+    * retain their original spelling; compare both without case surprises. */
+   gchar *key=call?g_ascii_strup(call,-1):NULL;
+   const MapWatchMark *mark=v->watch_spots && key?
+      g_hash_table_lookup(v->watch_spots,key):NULL;
+   g_free(key);
    return mark && g_get_monotonic_time()-mark->seen_us <
       12*G_TIME_SPAN_HOUR ? (mark->own?2:1):0;
 }
@@ -400,6 +404,8 @@ static MapShape map_mode_shape(const char *mode) {
    }
    return MAP_SHAPE_HEXAGON;
 }
+/* Geometry is Cairo-native rather than a font glyph. The same drawing
+ * routine is used for both map spots and the legend on every platform. */
 static void map_marker(cairo_t *cr, MapShape shape, double x, double y, double radius) {
    if (shape == MAP_SHAPE_CIRCLE) {
       cairo_arc(cr, x, y, radius, 0, 2 * M_PI);
@@ -859,10 +865,24 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             const guint rank=map_watch_rank(v,call);
             GdkRGBA marker_color = rank==2?map_rgb(1.,.87,.13):
                 rank==1?map_rgb(1.,.43,.12):map_band_color(v,frequency);
-            MapShape marker_shape = rank?MAP_SHAPE_STAR:map_mode_shape(mode);
-            map_source(cr, marker_color, opacity);
-            /* Keep the star visibly distinct at normal map scale. */
-            map_marker(cr, marker_shape, x, y, marker_shape == MAP_SHAPE_STAR ? 5.5 : 4.0);
+            /* Preserve MODE geometry on watched stations. A contrasting
+             * outer ring and a larger center let them stand out among many
+             * ordinary decodes without hiding whether this was FT8/APRS/etc.
+             * Own calls are yellow; watchlist spots are orange. */
+            MapShape marker_shape=map_mode_shape(mode);
+            if(rank) {
+               cairo_save(cr);
+               map_source(cr,map_rgb(.05,.08,.11),opacity);
+               cairo_arc(cr,x,y,10.0,0.,2.*M_PI);
+               cairo_fill(cr);
+               map_source(cr,marker_color,opacity);
+               cairo_set_line_width(cr,2.4);
+               cairo_arc(cr,x,y,8.2,0.,2.*M_PI);
+               cairo_stroke(cr);
+               cairo_restore(cr);
+            }
+            map_source(cr,rank?marker_color:map_band_color(v,frequency),opacity);
+            map_marker(cr,marker_shape,x,y,rank?5.4:4.0);
             /* Small PSKReporter-style badges only at useful zoom, bounded
              * by both viewport area and collision checks. Decoder sync_score
              * is deliberately NOT used as SNR. */
@@ -1289,7 +1309,7 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
    if (!v->legend_visible || w < 260 || h < 280) {
       return;
    }
-   const double width = 244., height = 258., margin = 12.;
+   const double width = 244., height = 286., margin = 12.;
    const double x = (v->legend_corner & 1) ? w - width - margin : margin;
    const double y = (v->legend_corner & 2) ? h - height - margin : margin;
    cairo_save(cr);
@@ -1315,11 +1335,36 @@ static void map_draw_legend(MapView *v, cairo_t *cr, int w, int h) {
       cairo_move_to(cr, px + 14., py);
       cairo_show_text(cr, map_band_colors[i].band);
    }
-   static const char *symbols[] = {"● FT8/FT4", "■ PSK", "★ APRS", "▲ Olivia", "◆ WEFAX/SSTV", "⬢ Other"};
-   cairo_set_font_size(cr, 10.);
-   for (unsigned i = 0; i < G_N_ELEMENTS(symbols); i++) {
-      cairo_move_to(cr, x + 12. + (i / 3) * 119., y + 204. + (i % 3) * 16.);
-      cairo_show_text(cr, symbols[i]);
+   /* cairo_show_text has no font fallback for Unicode symbol glyphs on
+    * minimal Linux/Win64 installations. Draw the REAL mode shapes here. */
+   static const char *const mode_labels[] = {
+      "FT8/FT4","PSK","APRS","Olivia","WEFAX/SSTV","Other"
+   };
+   static const MapShape mode_shapes[] = {
+      MAP_SHAPE_CIRCLE,MAP_SHAPE_SQUARE,MAP_SHAPE_STAR,
+      MAP_SHAPE_TRIANGLE,MAP_SHAPE_DIAMOND,MAP_SHAPE_HEXAGON
+   };
+   cairo_set_font_size(cr,10.);
+   for(unsigned i=0;i<G_N_ELEMENTS(mode_shapes);i++) {
+      const double px=x+17.+(i/3)*119., py=y+199.+(i%3)*16.;
+      cairo_set_source_rgb(cr,.90,.92,.96);
+      map_marker(cr,mode_shapes[i],px,py-3.,4.);
+      cairo_move_to(cr,px+10.,py);
+      cairo_show_text(cr,mode_labels[i]);
+   }
+   cairo_set_font_size(cr,10.);
+   const double marks_y=y+257.;
+   GdkRGBA watch=map_rgb(1.,.43,.12),own=map_rgb(1.,.87,.13);
+   for(unsigned i=0;i<2;i++) {
+      const double px=x+17.+i*119.;
+      GdkRGBA col=i?own:watch;
+      cairo_set_source_rgb(cr,col.red,col.green,col.blue);
+      cairo_set_line_width(cr,2.);
+      cairo_arc(cr,px,marks_y-3.,7.,0.,2.*M_PI);
+      cairo_stroke(cr);
+      cairo_move_to(cr,px+11.,marks_y);
+      cairo_set_source_rgb(cr,1.,1.,1.);
+      cairo_show_text(cr,i?"Your call":"Watchlist");
    }
    cairo_restore(cr);
 }
