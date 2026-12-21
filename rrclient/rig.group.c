@@ -49,7 +49,10 @@ static char *section_key(const char *uuid) {
 static GKeyFile *load_file(const char *profile) {
    GKeyFile *file=g_key_file_new();
    char *key=store_key(profile);
-   if (!key) {g_key_file_unref(file);return NULL;}
+   if (!key) {
+      g_key_file_unref(file);
+      return NULL;
+   }
    char *saved=rrclient_database_setting_get(key);
    if (saved && *saved && !g_key_file_load_from_data(file,saved,strlen(saved),G_KEY_FILE_NONE,NULL)) {
       g_free(saved);g_free(key);g_key_file_unref(file);

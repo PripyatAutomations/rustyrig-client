@@ -36,7 +36,10 @@ static gboolean rackbay_registry_save(GKeyFile *key) {
    return ok;
 }
 static void rackbay_put(rrs_value_t *object,const char *key,rrs_value_t *value) {
-   if(value) {rrs_dict_put(object,key,value);rrs_value_free(value);}
+   if (value) {
+      rrs_dict_put(object,key,value);
+      rrs_value_free(value);
+   }
 }
 rrs_value_t *native_rackbay(rrs_vm_t *vm,int argc,
    const rrs_value_t *const argv[],void *userdata) {
@@ -104,7 +107,10 @@ rrs_value_t *native_rackbay(rrs_vm_t *vm,int argc,
       gchar **keys=g_key_file_get_string_list(key,group,"controls",&count,NULL);
       gboolean found=FALSE;
       for(gsize i=0;i<count;i++)
-         if(!strcmp(property,keys[i])){found=TRUE;break;}
+         if (!strcmp(property,keys[i])) {
+            found=TRUE;
+            break;
+         }
       if(!found && count>=24) {
          g_strfreev(keys);g_free(group);g_key_file_unref(key);
          rrs_vm_raise(vm,"Rackbay module maximum 24 controls");
@@ -144,7 +150,10 @@ rrs_value_t *native_rackbay(rrs_vm_t *vm,int argc,
          for(gsize i=0;i<count;i++)
             if(g_str_has_prefix(groups[i],"module.")) {
                rrs_value_t *value=rrs_string(groups[i]+7);
-               if(value) {rrs_array_append(out,value);rrs_value_free(value);}
+               if (value) {
+                  rrs_array_append(out,value);
+                  rrs_value_free(value);
+               }
             }
          g_strfreev(groups);
       } else {

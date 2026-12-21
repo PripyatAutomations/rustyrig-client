@@ -30,7 +30,10 @@ bool rrclient_local_bridge_ui_state(rr_local_bridge_ui_state_t *out) {
    return false;
 }
 bool rrclient_local_bridge_ui_state_vfo(char vfo, rr_local_bridge_ui_state_t *out) {
-   if (out) { memset(out, 0, sizeof(*out)); out->vfo = vfo; }
+   if (out) {
+      memset(out, 0, sizeof(*out));
+      out->vfo = vfo;
+   }
    return false;
 }
 bool rrclient_local_bridge_ui_connected(const char *url) { (void)url; return false; }

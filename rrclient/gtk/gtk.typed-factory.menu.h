@@ -236,7 +236,10 @@ static inline char *rr_gtk_typed_page_expose_pin(
       return NULL;
    }
    rr_compound_graph_t *draft=rr_compound_graph_clone(old);
-   if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
+   if (!draft) {
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
    bool added=false;
    for(unsigned n=0;n<100 && !added;n++) {
       char external[RR_COMPOUND_NAME_MAX];
@@ -247,7 +250,10 @@ static inline char *rr_gtk_typed_page_expose_pin(
       for(size_t i=0;i<rr_compound_graph_interface_count(draft);i++) {
          rr_compound_interface_view_t pin={0};
          if(rr_compound_graph_interface_at(draft,i,&pin) &&
-            !strcmp(pin.id,external)) { used=true;break; }
+            !strcmp(pin.id,external)) {
+               used=true;
+               break;
+            }
       }
       if(!used) added=rr_compound_graph_expose(
          draft,catalog,external,output,node,port);
@@ -301,7 +307,10 @@ static inline guint rr_gtk_typed_page_interface_menu(
          if(rr_compound_graph_binding_at(graph,k,&bound) &&
             bound.output==pin.output &&
             !strcmp(bound.node_id,pin.node_id) &&
-            !strcmp(bound.port_id,pin.port_id)) {existing=TRUE;break;}
+            !strcmp(bound.port_id,pin.port_id)) {
+               existing=TRUE;
+               break;
+            }
       }
       if(existing) continue;
       const unsigned side=pin.output?1:0;
@@ -459,7 +468,10 @@ static inline char *rr_gtk_typed_page_connect(
       return NULL;
    }
    rr_compound_graph_t *draft=rr_compound_graph_clone(old);
-   if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
+   if (!draft) {
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
    gboolean ok=rr_compound_graph_connect(draft,catalog,
       wire->src,wire->out,wire->dst,wire->in);
    if(ok) ok=rr_compound_catalog_publish(catalog,definition,
@@ -575,7 +587,10 @@ static inline char *rr_gtk_typed_local_ic_place(
       rr_compound_catalog_graph(catalog,root_name);
    rr_compound_graph_t *draft=root?rr_compound_graph_clone(root):
       rr_compound_graph_new();
-   if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
+   if (!draft) {
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
    bool added=false;
    char id[RR_COMPOUND_NAME_MAX]={0};
    for(unsigned serial=1;serial<10000;serial++) {
@@ -725,7 +740,10 @@ static inline gboolean rr_gtk_typed_ic_reaches(
             strcmp(wire.source,seen[i])) continue;
          gboolean known=FALSE;
          for(guint k=0;k<used;k++)
-            if(!strcmp(seen[k],wire.target)) {known=TRUE;break;}
+            if (!strcmp(seen[k],wire.target)) {
+               known=TRUE;
+               break;
+            }
          if(!known && used<G_N_ELEMENTS(seen))
             g_strlcpy(seen[used++],wire.target,sizeof(seen[0]));
       }
@@ -745,7 +763,10 @@ static inline char *rr_gtk_typed_local_ic_link_patch(
    g_snprintf(page_id,sizeof(page_id),"page.%u",page);
    const rr_compound_graph_t *original=rr_compound_catalog_graph(cat,page_id);
    rr_compound_graph_t *root=original?rr_compound_graph_clone(original):NULL;
-   if(!root) {rr_compound_catalog_free(cat);return NULL;}
+   if (!root) {
+      rr_compound_catalog_free(cat);
+      return NULL;
+   }
    const gboolean cycle=connect && rr_gtk_typed_ic_reaches(root,target,source);
    gboolean ok=!cycle && (connect ?
       rr_compound_graph_connect(root,cat,source,source_pin,target,target_pin) :
@@ -780,7 +801,10 @@ static inline void rr_gtk_typed_local_ic_draw(
       root=NULL;
    const guint count=root?
       MIN((guint)rr_compound_graph_node_count(root),256u):0;
-   if(!count) {rr_compound_catalog_free(cat);return;}
+   if (!count) {
+      rr_compound_catalog_free(cat);
+      return;
+   }
    rr_gtk_graph_node_t *nodes=g_new0(rr_gtk_graph_node_t,count);
    rr_gtk_graph_port_t *ports=g_new0(rr_gtk_graph_port_t,count*32u);
    const char **instance_ids=g_new0(const char *,count);
@@ -899,7 +923,10 @@ static inline char *rr_gtk_typed_page_factory_insert(
    const rr_compound_graph_t *existing=rr_compound_catalog_graph(catalog,definition);
    rr_compound_graph_t *graph=existing?
       rr_compound_graph_clone(existing):rr_compound_graph_new();
-   if(!graph) {rr_compound_catalog_free(catalog);return NULL;}
+   if (!graph) {
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
    gboolean ok=!existing?
       rr_compound_graph_set_page_type(graph,(rr_compound_page_type_t)type):
       rr_compound_graph_page_type(graph)==(rr_compound_page_type_t)type;

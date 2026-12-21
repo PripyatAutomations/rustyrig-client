@@ -61,19 +61,45 @@ static gboolean editor_validate_delimiters(const char *s,unsigned *line,
          }
          row++;col=1;line_comment=FALSE;continue;
       }
-      if(line_comment){col++;continue;}
+      if (line_comment) {
+         col++;
+         continue;
+      }
       if(block) {
-         if(c=='*' && next=='/'){block=FALSE;i++;col+=2;continue;}
+         if (c=='*' && next=='/') {
+            block=FALSE;
+            i++;
+            col+=2;
+            continue;
+         }
          col++;continue;
       }
       if(quote) {
-         if(c=='\\' && next){i++;col+=2;continue;}
+         if (c=='\\' && next) {
+            i++;
+            col+=2;
+            continue;
+         }
          if(c==quote)quote=0;
          col++;continue;
       }
-      if(c=='/' && next=='/') {line_comment=TRUE;i++;col+=2;continue;}
-      if(c=='/' && next=='*') {block=TRUE;i++;col+=2;continue;}
-      if(c=='"' || c=='\''){quote=c;col++;continue;}
+      if (c=='/' && next=='/') {
+         line_comment=TRUE;
+         i++;
+         col+=2;
+         continue;
+      }
+      if (c=='/' && next=='*') {
+         block=TRUE;
+         i++;
+         col+=2;
+         continue;
+      }
+      if (c=='"' || c=='\'') {
+         quote=c;
+         col++;
+         continue;
+      }
       if(c=='('||c=='['||c=='{') {
          g_array_append_val(stack,c);
       } else if(c==')'||c==']'||c=='}') {
@@ -187,17 +213,33 @@ static gchar *editor_indent_rrs(const gchar *source) {
       for(const char *c=line;*c;c++) {
          if(comment)break;
          if(block) {
-            if(c[0]=='*' && c[1]=='/'){block=FALSE;c++;}
+            if (c[0]=='*' && c[1]=='/') {
+               block=FALSE;
+               c++;
+            }
             continue;
          }
          if(quote) {
-            if(*c=='\\' && c[1]){c++;continue;}
+            if (*c=='\\' && c[1]) {
+               c++;
+               continue;
+            }
             if(*c==quote)quote=0;
             continue;
          }
-         if(c[0]=='/' && c[1]=='/'){comment=TRUE;break;}
-         if(c[0]=='/' && c[1]=='*'){block=TRUE;c++;continue;}
-         if(*c=='"'||*c=='\''){quote=*c;continue;}
+         if (c[0]=='/' && c[1]=='/') {
+            comment=TRUE;
+            break;
+         }
+         if (c[0]=='/' && c[1]=='*') {
+            block=TRUE;
+            c++;
+            continue;
+         }
+         if (*c=='"'||*c=='\'') {
+            quote=*c;
+            continue;
+         }
          if(*c=='{')depth=MIN(64,depth+1);
          else if(*c=='}')depth=MAX(0,depth-1);
       }

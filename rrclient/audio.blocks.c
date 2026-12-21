@@ -366,7 +366,10 @@ static bool utility_property_foreach(void *owner,const char *id,rr_property_iter
 static bool utility_property_lookup(const char *id,const char *name,rr_audio_utility_property_t *out) {
    size_t count=0;
    g_autofree rr_audio_utility_property_t *props=rr_audio_utility_properties_alloc(utility_property_slot(id),&count);
-   for(size_t i=0;name && i<count;i++) if(!strcmp(name,props[i].name)) {*out=props[i];return true;}
+   for(size_t i=0;name && i<count;i++) if (!strcmp(name,props[i].name)) {
+      *out=props[i];
+      return true;
+   }
    return false;
 }
 static bool utility_property_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
@@ -407,7 +410,10 @@ bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) 
    rr_property_descriptor_t d;
    if(!utility_property_describe(NULL,id,name,&d) || !isfinite(value)) return false;
    dict_value_t v={0};
-   if(d.type==VAL_BOOL) {if(value!=0. && value!=1.) return false;v.i=value!=0.;}
+   if (d.type==VAL_BOOL) {
+      if(value!=0. && value!=1.) return false;
+      v.i=value!=0.;
+   }
    else v.d=value;
    rr_control_result_t result=rr_block_property_set(&rr_audio_utility_property_provider,NULL,id,name,d.type,&v,NULL,NULL);
    return result==RR_CONTROL_OK || result==RR_CONTROL_PENDING;

@@ -3959,7 +3959,10 @@ static void receiver_backend_changed(GtkComboBox *combo, gpointer data) {
    const char *selected=gtk_combo_box_get_active_id(combo);
    const RRManualBackend *backend=NULL;
    for (unsigned i=0;i<G_N_ELEMENTS(receiver_backends);++i)
-      if (!g_strcmp0(receiver_backends[i].id,selected)) { backend=&receiver_backends[i];break; }
+      if (!g_strcmp0(receiver_backends[i].id,selected)) {
+         backend=&receiver_backends[i];
+         break;
+      }
    if (!backend) return;
    gtk_entry_set_placeholder_text(GTK_ENTRY(form->url),backend->sample);
    gtk_widget_set_sensitive(form->profile,backend->has_profile);

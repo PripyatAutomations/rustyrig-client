@@ -183,7 +183,10 @@ static unsigned zoom_widget_percent(GtkWidget *widget) {
    for (GtkWidget *w = widget; w; w = gtk_widget_get_parent(w)) {
       if (g_object_get_data(G_OBJECT(w), "rr-scale-exempt")) break;
       const double *scale = g_object_get_data(G_OBJECT(w), "rr-local-geometry-scale");
-      if (scale) { local = *scale; break; }
+      if (scale) {
+         local = *scale;
+         break;
+      }
    }
    return (unsigned)CLAMP(round(geometry_percent * local), 1., 1800.);
 }

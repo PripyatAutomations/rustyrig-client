@@ -2200,7 +2200,10 @@ bool rrclient_connect_url_proxy(const char *profile, const char *url, const char
          snprintf(copy,sizeof(copy),"%s",t->server.autojoin);
          for (char *entry=strtok_r(copy,", ",&save);entry;
               entry=strtok_r(NULL,", ",&save)) {
-            if (!strcasecmp(entry,w->room)) {present=true;break;}
+            if (!strcasecmp(entry,w->room)) {
+               present=true;
+               break;
+            }
          }
          if (present) continue;
          size_t used=strlen(t->server.autojoin),len=strlen(w->room);

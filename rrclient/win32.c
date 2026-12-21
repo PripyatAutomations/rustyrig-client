@@ -30,7 +30,10 @@ void rrclient_windows_gui_startup(void) {
    char *bin = _strdup(exe);
    if (!bin) return;
    slash = strrchr(exe, '\\');
-   if (!slash) { free(bin); return; }
+   if (!slash) {
+      free(bin);
+      return;
+   }
    *slash = '\0'; /* installation root */
    SetCurrentDirectoryA(exe);
 

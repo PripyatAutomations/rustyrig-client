@@ -397,7 +397,10 @@ bool rr_channel_preset_seed_defaults(void) {
    char *previous = rrclient_database_setting_get("channel.presets.template.sha256");
    bool unchanged = previous && !strcmp(previous, checksum);
    g_free(previous);
-   if (unchanged) { g_free(checksum); return true; }
+   if (unchanged) {
+      g_free(checksum);
+      return true;
+   }
    char *error = NULL;
    bool ok = import_json(path, false, true, &error);
    if (!ok) g_warning("Unable to update channel template %s: %s",

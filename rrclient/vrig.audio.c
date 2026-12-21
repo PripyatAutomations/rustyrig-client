@@ -699,7 +699,10 @@ void rr_vrig_audio_shutdown(void) {
       event_off_token(token);
       token = 0;
    }
-   if (channels_token) {event_off_token(channels_token); channels_token=0;}
+   if (channels_token) {
+      event_off_token(channels_token);
+      channels_token=0;
+   }
    if (rx_token) {
       event_off_token(rx_token);
       rx_token = 0;

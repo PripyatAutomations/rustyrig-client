@@ -163,7 +163,10 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       gtk_container_add(GTK_CONTAINER(original), content);
       if (actions) gtk_container_add(GTK_CONTAINER(actions_parent), actions);
       g_object_unref(content);
-      if (actions) { g_object_unref(actions); g_object_unref(actions_parent); }
+      if (actions) {
+         g_object_unref(actions);
+         g_object_unref(actions_parent);
+      }
       g_object_unref(original);
       g_object_unref(dialog);
       gtk_widget_destroy(shade);

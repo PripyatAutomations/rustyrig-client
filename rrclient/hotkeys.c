@@ -34,7 +34,10 @@ static char *key_name(const char *key) {
       else if (!g_ascii_strcasecmp(key, "Subtract")) key = "minus";
    }
    for (unsigned i=0; i<G_N_ELEMENTS(aliases); i++)
-      if (!g_ascii_strcasecmp(key, aliases[i].from)) { key=aliases[i].to; break; }
+      if (!g_ascii_strcasecmp(key, aliases[i].from)) {
+         key=aliases[i].to;
+         break;
+      }
    if (!*key || strpbrk(key, " \t\r\n;")) return NULL;
    return g_utf8_strup(key, -1);
 }
@@ -52,7 +55,10 @@ static gchar **parse_keys(const char *keys, char **canonical) {
    bool ok=true;
    for (unsigned i=0; parts[i]; i++) {
       const char *p=g_strstrip(parts[i]);
-      if (!*p) { if (*keys) ok=false; continue; }
+      if (!*p) {
+         if (*keys) ok=false;
+         continue;
+      }
       bool shift=false,alt=false,ctrl=false,super=false;
       while (*p=='_' || *p=='&' || *p=='^' || *p=='@') {
          if (*p=='_') shift=true;
@@ -62,12 +68,18 @@ static gchar **parse_keys(const char *keys, char **canonical) {
          p++;
       }
       char *seq=rr_hotkey_sequence(p,shift,alt,ctrl,super);
-      if (!seq) { ok=false; break; }
+      if (!seq) {
+         ok=false;
+         break;
+      }
       if (!g_ptr_array_find_with_equal_func(list,seq,g_str_equal,NULL)) g_ptr_array_add(list,seq);
       else g_free(seq);
    }
    g_strfreev(parts);
-   if (!ok) { g_ptr_array_unref(list); return NULL; }
+   if (!ok) {
+      g_ptr_array_unref(list);
+      return NULL;
+   }
    g_ptr_array_add(list,NULL);
    gchar **out=(gchar **)g_ptr_array_free(list,FALSE);
    *canonical=g_strjoinv(";",out);
@@ -78,7 +90,11 @@ static bool compile(const char *keys,const char *windows,gchar ***bindings,char 
    *bindings=parse_keys(keys,normalized);
    if (!*bindings) return false;
    *regex=*windows?g_regex_new(windows,G_REGEX_OPTIMIZE,0,NULL):NULL;
-   if (*windows && !*regex) { g_strfreev(*bindings); g_free(*normalized); return false; }
+   if (*windows && !*regex) {
+      g_strfreev(*bindings);
+      g_free(*normalized);
+      return false;
+   }
    return true;
 }
 static void info_clear(rr_hotkey_info_t *i) {
@@ -108,7 +124,12 @@ static bool apply(binding_t *b,const char *keys,const char *windows,bool persist
       char *value=g_strdup_printf("%s\n%s",normalized,windows);
       bool ok=reset?rrclient_database_setting_delete(key):rrclient_database_setting_set(key,value);
       g_free(key); g_free(value);
-      if (!ok) { g_strfreev(bindings); g_free(normalized); if(regex)g_regex_unref(regex); return false; }
+      if (!ok) {
+         g_strfreev(bindings);
+         g_free(normalized);
+         if(regex)g_regex_unref(regex);
+         return false;
+      }
    }
    char *scope=g_strdup(windows);
    g_free(b->info.keys); g_free(b->info.windows); g_strfreev(b->bindings);
@@ -120,16 +141,26 @@ bool rr_hotkey_register(const char *id,const char *label,const char *keys,const 
                         rr_hotkey_handler_t handler,void *data) {
    if (!valid_id(id)||!label||!*label||(!handler&&(!owner||!*owner))) return false;
    g_mutex_lock(&mutex);
-   if (find(id)) { g_mutex_unlock(&mutex); return false; }
+   if (find(id)) {
+      g_mutex_unlock(&mutex);
+      return false;
+   }
    binding_t *b=g_new0(binding_t,1);
    b->info.id=g_strdup(id); b->info.label=g_strdup(label); b->info.owner=g_strdup(owner);
    b->handler=handler; b->data=data;
-   if (!apply(b,keys,windows,false,false)) { binding_free(b);g_mutex_unlock(&mutex);return false; }
+   if (!apply(b,keys,windows,false,false)) {
+      binding_free(b);
+      g_mutex_unlock(&mutex);
+      return false;
+   }
    b->info.default_keys=g_strdup(b->info.keys); b->info.default_windows=g_strdup(windows);
    char *key=db_key(id), *saved=rrclient_database_setting_get(key);
    if (saved) {
       char *nl=strchr(saved,'\n');
-      if (nl) { *nl=0; (void)apply(b,saved,nl+1,false,false); }
+      if (nl) {
+         *nl=0;
+         (void)apply(b,saved,nl+1,false,false);
+      }
    }
    g_free(saved);g_free(key);
    if (!registry) registry=g_ptr_array_new_with_free_func(binding_free);
@@ -169,8 +200,14 @@ static bool has_key(binding_t *b,const char *seq) {
 }
 void rr_hotkey_context(const char *context,const char *alternate) {
    g_mutex_lock(&mutex);
-   if (g_strcmp0(active_context,context)) {g_free(active_context);active_context=g_strdup(context);}
-   if (g_strcmp0(active_alternate,alternate)) {g_free(active_alternate);active_alternate=g_strdup(alternate);}
+   if (g_strcmp0(active_context,context)) {
+      g_free(active_context);
+      active_context=g_strdup(context);
+   }
+   if (g_strcmp0(active_alternate,alternate)) {
+      g_free(active_alternate);
+      active_alternate=g_strdup(alternate);
+   }
    g_mutex_unlock(&mutex);
 }
 char *rr_hotkey_active_context(void) {
@@ -189,7 +226,10 @@ bool rr_hotkey_dispatch(const char *seq,const char *context,const char *alternat
          selected=b;break;
       }
    }
-   if (!selected) {g_mutex_unlock(&mutex);return false;}
+   if (!selected) {
+      g_mutex_unlock(&mutex);
+      return false;
+   }
    rr_hotkey_handler_t handler=selected->handler;void *data=selected->data;
    char *id=g_strdup(selected->info.id),*owner=g_strdup(selected->info.owner);
    g_mutex_unlock(&mutex);
@@ -219,7 +259,10 @@ GPtrArray *rr_hotkey_list(const char *context,const char *alternate) {
       for(unsigned j=0;j<registry->len&&!v->conflict;j++) {
          binding_t *other=g_ptr_array_index(registry,j);
          if(other==b|| (b->regex&&other->regex&&strcmp(b->info.windows,other->info.windows)))continue;
-         for(unsigned k=0;b->bindings[k];k++)if(has_key(other,b->bindings[k])){v->conflict=true;break;}
+         for(unsigned k=0;b->bindings[k];k++)if (has_key(other,b->bindings[k])) {
+            v->conflict=true;
+            break;
+         }
       }
       g_ptr_array_add(out,v);
    }

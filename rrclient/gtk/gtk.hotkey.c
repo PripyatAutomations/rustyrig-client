@@ -256,7 +256,10 @@ static bool gtk_action(const char *id, void *input, void *data) {
    case HK_DIRECTORY: event_emit("client.receiver-directory.show", NULL, NULL); return true;
    case HK_CHAT: if (chat_entry) gtk_widget_grab_focus(GTK_WIDGET(chat_entry)); return true;
    case HK_MODE:
-      if (mode_combo) { gtk_widget_grab_focus(GTK_WIDGET(mode_combo)); gtk_combo_box_popup(GTK_COMBO_BOX(mode_combo)); }
+      if (mode_combo) {
+         gtk_widget_grab_focus(GTK_WIDGET(mode_combo));
+         gtk_combo_box_popup(GTK_COMBO_BOX(mode_combo));
+      }
       return true;
    case HK_FREQUENCY:
       if (freq_entry) {
@@ -269,15 +272,24 @@ static bool gtk_action(const char *id, void *input, void *data) {
    case HK_COMMAND_HELP: cmd_help(0, NULL); return true;
    case HK_POWER: if (tx_power_slider) gtk_widget_grab_focus(GTK_WIDGET(tx_power_slider)); return true;
    case HK_RX_CODEC:
-      if (rx_combo) { gtk_widget_grab_focus(GTK_WIDGET(rx_combo)); gtk_combo_box_popup(GTK_COMBO_BOX(rx_combo)); }
+      if (rx_combo) {
+         gtk_widget_grab_focus(GTK_WIDGET(rx_combo));
+         gtk_combo_box_popup(GTK_COMBO_BOX(rx_combo));
+      }
       return true;
    case HK_TX_CODEC:
-      if (tx_combo) { gtk_widget_grab_focus(GTK_WIDGET(tx_combo)); gtk_combo_box_popup(GTK_COMBO_BOX(tx_combo)); }
+      if (tx_combo) {
+         gtk_widget_grab_focus(GTK_WIDGET(tx_combo));
+         gtk_combo_box_popup(GTK_COMBO_BOX(tx_combo));
+      }
       return true;
    case HK_USERS: on_toggle_userlist_clicked(NULL, NULL); return true;
    case HK_VOLUME: if (rx_vol_slider) gtk_widget_grab_focus(GTK_WIDGET(rx_vol_slider)); return true;
    case HK_WIDTH:
-      if (width_combo) { gtk_widget_grab_focus(GTK_WIDGET(width_combo)); gtk_combo_box_popup(GTK_COMBO_BOX(width_combo)); }
+      if (width_combo) {
+         gtk_widget_grab_focus(GTK_WIDGET(width_combo));
+         gtk_combo_box_popup(GTK_COMBO_BOX(width_combo));
+      }
       return true;
    case HK_ZOOM_IN: case HK_ZOOM_OUT: case HK_WIDGET_IN: case HK_WIDGET_OUT: case HK_ZOOM_RESET: {
       GdkEventKey e = *in->event;
@@ -304,7 +316,10 @@ static bool gtk_action(const char *id, void *input, void *data) {
       }
       return gtk_switch_tab_digit(b->argument, main_win);
    case HK_PREFIX:
-      if (gtk_help_is_open()) { gtk_help_hide(); return true; }
+      if (gtk_help_is_open()) {
+         gtk_help_hide();
+         return true;
+      }
       gtk_escape_prefix = TRUE;
       return false;
    }

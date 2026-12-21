@@ -60,10 +60,16 @@ static inline bool rr_win_private_acl(const gunichar2 *path) {
    safe = true;
    for (DWORD i = 0; i < dacl->AceCount; ++i) {
       void *raw = NULL;
-      if (!GetAce(dacl, i, &raw)) { safe = false; break; }
+      if (!GetAce(dacl, i, &raw)) {
+         safe = false;
+         break;
+      }
       ACE_HEADER *header = raw;
       if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
-      if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { safe = false; break; }
+      if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+         safe = false;
+         break;
+      }
       ACCESS_ALLOWED_ACE *ace = raw;
       PSID sid = (PSID)&ace->SidStart;
       if (!rr_win_approved_sid(sid, user->User.Sid) &&
@@ -83,9 +89,15 @@ done:
    return safe;
 }
 static inline bool rr_win_private_path(const char *path, bool directory) {
-   if (!path) { errno = EINVAL; return false; }
+   if (!path) {
+      errno = EINVAL;
+      return false;
+   }
    gunichar2 *wide = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
-   if (!wide) { errno = EINVAL; return false; }
+   if (!wide) {
+      errno = EINVAL;
+      return false;
+   }
    DWORD attr = GetFileAttributesW((LPCWSTR)wide);
    if (attr == INVALID_FILE_ATTRIBUTES) {
       DWORD error = GetLastError();
@@ -131,9 +143,15 @@ static inline PSECURITY_DESCRIPTOR rr_win_new_file_security(void) {
  * Refuse it even if the caller would otherwise have write permission. */
 static inline int rr_secure_open(const char *path, int flags, int mode) {
    (void)mode;
-   if (!path) { errno = EINVAL; return -1; }
+   if (!path) {
+      errno = EINVAL;
+      return -1;
+   }
    gunichar2 *wide = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
-   if (!wide) { errno = EINVAL; return -1; }
+   if (!wide) {
+      errno = EINVAL;
+      return -1;
+   }
    DWORD access = (flags & O_RDWR) ? (GENERIC_READ | GENERIC_WRITE) :
                   (flags & O_WRONLY) ? GENERIC_WRITE : GENERIC_READ;
    DWORD creation = (flags & O_CREAT) ?
@@ -174,7 +192,10 @@ static inline int rr_secure_open(const char *path, int flags, int mode) {
 #include <unistd.h>
 static inline bool rr_secure_file_private(const char *path) {
    struct stat st;
-   if (!path) { errno = EINVAL; return false; }
+   if (!path) {
+      errno = EINVAL;
+      return false;
+   }
    if (lstat(path, &st) < 0) return false;
    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
       errno = EACCES;
@@ -184,7 +205,10 @@ static inline bool rr_secure_file_private(const char *path) {
 }
 static inline bool rr_secure_dir_private(const char *path) {
    struct stat st;
-   if (!path) { errno = EINVAL; return false; }
+   if (!path) {
+      errno = EINVAL;
+      return false;
+   }
    if (lstat(path, &st) < 0) return false;
    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) {
       errno = EACCES;

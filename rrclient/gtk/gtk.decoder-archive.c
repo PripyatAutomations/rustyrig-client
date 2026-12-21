@@ -258,7 +258,10 @@ void decoder_archive_text_event(const rr_local_modem_decode_t *d,
       g_free(type);return;
    }
    GDateTime *now=g_date_time_new_now_utc();
-   if(!now){g_free(type);return;}
+   if (!now) {
+      g_free(type);
+      return;
+   }
    gchar *month=g_date_time_format(now,"%Y-%m");
    gchar *day=g_date_time_format(now,"%Y-%m-%d");
    gchar *clock=g_date_time_format(now,"%Y-%m-%dT%H:%M:%SZ");

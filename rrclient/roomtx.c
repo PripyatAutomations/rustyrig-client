@@ -305,7 +305,10 @@ bool rr_roomtx_display_title(const char *node_id, char *out, size_t capacity) {
    const char *rig = g_strrstr(base, "-rig");
    bool numbered = rig && rig > base && g_ascii_isdigit(rig[4]);
    for (const char *p = numbered ? rig + 4 : NULL; p && *p; p++)
-      if (!g_ascii_isdigit(*p)) { numbered = false; break; }
+      if (!g_ascii_isdigit(*p)) {
+         numbered = false;
+         break;
+      }
    char owner[128];
    if (numbered)
       g_snprintf(owner, sizeof(owner), "%.*s.rig%s", (int)(rig - base), base, rig + 4);
@@ -1239,14 +1242,26 @@ void rr_roomtx_shutdown(void) {
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       g_atomic_int_inc(&r->generation);
-      if (r->lq) { rr_audio_engine_free(r->lq); r->lq = NULL; }
-      if (r->hq) { rr_audio_engine_free(r->hq); r->hq = NULL; }
+      if (r->lq) {
+         rr_audio_engine_free(r->lq);
+         r->lq = NULL;
+      }
+      if (r->hq) {
+         rr_audio_engine_free(r->hq);
+         r->hq = NULL;
+      }
       if (r->codec[0]) {
          fwdsp_codec_stop_channel(r->codec, true, r->identity);
          r->codec[0] = 0;
       }
-      if (r->hq_src) { rr_pcm_resampler_free(r->hq_src); r->hq_src = NULL; }
-   if (r->hq_codec_src) { rr_pcm_resampler_free(r->hq_codec_src); r->hq_codec_src = NULL; }
+      if (r->hq_src) {
+         rr_pcm_resampler_free(r->hq_src);
+         r->hq_src = NULL;
+      }
+   if (r->hq_codec_src) {
+      rr_pcm_resampler_free(r->hq_codec_src);
+      r->hq_codec_src = NULL;
+   }
       if (r->queue) {
          roomtx_packet_t *p;
          while ((p = g_async_queue_try_pop(r->queue))) g_free(p);

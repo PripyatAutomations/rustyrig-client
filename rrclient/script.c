@@ -2073,7 +2073,10 @@ static bool native_property_row(const rr_property_descriptor_t *p,void *user) {
 static rrs_value_t *native_block_provider_properties(const rr_block_property_provider_t *p,void *owner,const char *id) {
    native_property_context_t c={.provider=p,.owner=owner,.id=id,.list=rrs_array()};
    if(!c.list) return NULL;
-   if(!p->foreach(owner,id,native_property_row,&c)) {rrs_value_free(c.list);return rrs_null();}
+   if (!p->foreach(owner,id,native_property_row,&c)) {
+      rrs_value_free(c.list);
+      return rrs_null();
+   }
    return c.list;
 }
 static rrs_value_t *native_routing_utility(rrs_vm_t *vm, int argc, const rrs_value_t *const args[], void *userdata) {
@@ -3440,7 +3443,10 @@ static rrs_value_t *native_hotkeys(rrs_vm_t *vm,int argc,const rrs_value_t *cons
       for(unsigned i=0;index>=0&&i<list->len;i++) {
          rr_hotkey_info_t *v=g_ptr_array_index(list,i);
          if(*filter&&!g_strrstr(v->id,filter)&&!g_strrstr(v->label,filter)) continue;
-         if(index--==0) {out=hotkey_value(v);break;}
+         if (index--==0) {
+            out=hotkey_value(v);
+            break;
+         }
       }
       g_ptr_array_unref(list);return out?out:rrs_null();
    }
@@ -3493,7 +3499,10 @@ static rrs_value_t *native_hotkeys(rrs_vm_t *vm,int argc,const rrs_value_t *cons
       rrs_value_t *out=NULL;
       for(unsigned i=0;i<list->len;i++) {
          rr_hotkey_info_t *v=g_ptr_array_index(list,i);
-         if(!strcmp(v->id,a)) {out=hotkey_value(v);break;}
+         if (!strcmp(v->id,a)) {
+            out=hotkey_value(v);
+            break;
+         }
       }
       g_ptr_array_unref(list);return out?out:rrs_null();
    }

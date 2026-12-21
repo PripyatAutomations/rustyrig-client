@@ -1822,7 +1822,10 @@ static void resource_local_graph_controls_project(const rr_audio_graph_snapshot_
       gtk_tree_model_get(model,&child,KIND,&kind,NAME,&name,-1);
       found=!g_strcmp0(kind,"group")&&!g_strcmp0(name,"Controls");
       g_free(kind);g_free(name);
-      if(found) {control_root=child;break;}
+      if (found) {
+         control_root=child;
+         break;
+      }
    }
    if(!found) {
       gtk_tree_store_append(browser->store,&control_root,&browser->local_root);
@@ -3172,7 +3175,10 @@ static gboolean resource_find_cached_block(GtkTreeModel *model,GtkTreeIter *pare
       gboolean match=!g_strcmp0(kind,"catalog-block") &&
          !g_strcmp0(binding,id) && !g_strcmp0(owner,profile);
       g_free(kind);g_free(binding);g_free(owner);
-      if(match) {*found=row;return TRUE;}
+      if (match) {
+         *found=row;
+         return TRUE;
+      }
       if(resource_find_cached_block(model,&row,profile,id,found)) return TRUE;
    }
    return FALSE;

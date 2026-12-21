@@ -52,7 +52,10 @@ static void bin_get_width_for_height(GtkWidget *widget, gint height, gint *min, 
 }
 static void bin_add(GtkContainer *container, GtkWidget *child) {
    RRScaleBin *b = (RRScaleBin *)container;
-   if (b->child) { g_warning("RRScaleBin already contains a widget"); return; }
+   if (b->child) {
+      g_warning("RRScaleBin already contains a widget");
+      return;
+   }
    b->child = child;
    if (b->offscreen) gtk_widget_set_parent_window(child, b->offscreen);
    gtk_widget_set_parent(child, GTK_WIDGET(b));

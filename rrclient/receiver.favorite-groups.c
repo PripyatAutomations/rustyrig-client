@@ -279,7 +279,10 @@ bool rr_receiver_user_group_create(const char *name) {
 bool rr_receiver_user_group_delete(const char *name) {
    if (!valid_name(name)) return false;
    GPtrArray *groups = rr_receiver_user_groups();
-   if (!contains(groups, name)) { g_ptr_array_unref(groups); return false; }
+   if (!contains(groups, name)) {
+      g_ptr_array_unref(groups);
+      return false;
+   }
    GPtrArray *keep = g_ptr_array_new_with_free_func(g_free);
    for (guint i = 0; i < groups->len; ++i) {
       const char *item = g_ptr_array_index(groups, i);

@@ -35,7 +35,10 @@ static ssize_t modem_send_nowait(int fd, const void *data, size_t bytes) {
 static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
 #ifdef _WIN32
    intptr_t native = _get_osfhandle(fd);
-   if (native == -1 || native == -2) { errno = EBADF; return -1; }
+   if (native == -1 || native == -2) {
+      errno = EBADF;
+      return -1;
+   }
    DWORD available = 0;
    if (!PeekNamedPipe((HANDLE)native, NULL, 0, NULL, &available, NULL)) {
       DWORD error = GetLastError();
@@ -43,7 +46,10 @@ static ssize_t modem_recv_nowait(int fd, void *data, size_t bytes) {
       errno = EIO;
       return -1;
    }
-   if (!available) { errno = EAGAIN; return -1; }
+   if (!available) {
+      errno = EAGAIN;
+      return -1;
+   }
    return _read(fd, data, (unsigned)MIN(bytes, (size_t)available));
 #else
    return recv(fd, data, bytes, MSG_DONTWAIT);
@@ -1954,7 +1960,10 @@ static bool modem_property_foreach(void *owner,const char *id,rr_property_iter_f
 typedef struct {const char *name;rr_property_descriptor_t *out;bool found;} modem_property_lookup_t;
 static bool modem_property_match(const rr_property_descriptor_t *d,void *user) {
    modem_property_lookup_t *c=user;
-   if(!strcmp(c->name,d->name)) {*c->out=*d;c->found=true;}
+   if (!strcmp(c->name,d->name)) {
+      *c->out=*d;
+      c->found=true;
+   }
    return true;
 }
 static bool modem_property_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
@@ -1989,7 +1998,10 @@ static rr_control_result_t modem_property_configure(void *owner,const char *id,c
    while((rank=dict_enumerate_typed((dict *)changes,rank,&key,&v,&type))>=0) {
       if(!strcmp(key,"type")&&type==VAL_STR&&v.s) engine=v.s;
       else if(!strcmp(key,"mode")&&type==VAL_STR&&v.s) mode=v.s;
-      else if(!strcmp(key,"value")&&type==VAL_UINT) {value=v.ui;has_value=true;}
+      else if (!strcmp(key,"value")&&type==VAL_UINT) {
+         value=v.ui;
+         has_value=true;
+      }
       else return RR_CONTROL_INVALID;
    }
    const rr_modem_ui_descriptor_t *d=rr_modem_ui_find(engine);

@@ -566,7 +566,10 @@ static bool rr_gtk_compound_command(rrui_gtk_patch_command_t command,
          bool ok=copy && rr_compound_catalog_publish(w->catalog,name,1,copy,error,sizeof(error));
          if(!ok) rr_compound_graph_free(copy);
          if(ok) ok=rr_compound_graph_retarget_instance(w->draft,id,name);
-         if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+         if (ok) {
+            w->modified=TRUE;
+            rr_gtk_compound_refresh(w);
+         }
          else rr_gtk_compound_alert(w,*error?error:"Unable to copy compound definition");
          g_free(name);
          return ok;
@@ -586,7 +589,10 @@ static bool rr_gtk_compound_collapse(const char *const *ids,size_t count,void *u
    char error[256]={0};
    bool ok=instance && rr_compound_graph_collapse_selection(w->catalog,&w->draft,
        ids,count,definition,instance,1,error,sizeof(error));
-   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   if (ok) {
+      w->modified=TRUE;
+      rr_gtk_compound_refresh(w);
+   }
    else rr_gtk_compound_alert(w,*error?error:"Selection cannot be collapsed");
    g_free(instance);g_free(definition);
    return ok;
@@ -612,7 +618,10 @@ static void rr_gtk_compound_new(GtkButton *button,gpointer user) {
    gint selected=gtk_dialog_run(GTK_DIALOG(dlg))==GTK_RESPONSE_ACCEPT ?
       gtk_combo_box_get_active(GTK_COMBO_BOX(type_combo)) : -1;
    gtk_widget_destroy(dlg);
-   if(selected<0) {g_free(name);return;}
+   if (selected<0) {
+      g_free(name);
+      return;
+   }
    rr_compound_graph_t *g=rr_compound_graph_new();
    char error[256]={0};
    bool ok=g && rr_compound_graph_set_page_type(g,
@@ -919,7 +928,10 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
             added=rr_gtk_compound_gst_discover_ports(w->draft,instance,
                n.plugin_id+4,(guint)count);
          }
-         if(added) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+         if (added) {
+            w->modified=TRUE;
+            rr_gtk_compound_refresh(w);
+         }
          else rr_gtk_compound_alert(w,
             "No new supported PCM pins; inspect this factory's templates.");
          break;
@@ -938,7 +950,10 @@ static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
                                          "Existing definition ID","user.radio.module");
    gboolean ok=definition && rr_compound_catalog_graph(w->catalog,definition) &&
       rr_compound_graph_add_instance(w->draft,id,definition);
-   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   if (ok) {
+      w->modified=TRUE;
+      rr_gtk_compound_refresh(w);
+   }
    else rr_gtk_compound_alert(w,"Cannot insert compound: check definition and instance IDs");
    g_free(id);g_free(definition);
 }
@@ -963,7 +978,10 @@ static void rr_gtk_compound_add_port(GtkButton *button,gpointer user) {
    if(ok) ok=direction && (!strcmp(direction,"input")||!strcmp(direction,"output")) &&
       rr_compound_graph_add_port(w->draft,node,port,(guint32)t,(guint32)hz,
                                  !strcmp(direction,"output"),FALSE);
-   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   if (ok) {
+      w->modified=TRUE;
+      rr_gtk_compound_refresh(w);
+   }
    else rr_gtk_compound_alert(w,"Invalid or duplicate typed port");
    g_free(node);g_free(port);g_free(type);g_free(rate);g_free(direction);
 }
@@ -978,7 +996,10 @@ static void rr_gtk_compound_add_wire(GtkButton *button,gpointer user) {
    gchar *in=rr_gtk_compound_ask(w,"Wire","Destination input pin","in");
    gboolean ok=out && target && in &&
       rr_compound_graph_connect(w->draft,w->catalog,source,out,target,in);
-   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   if (ok) {
+      w->modified=TRUE;
+      rr_gtk_compound_refresh(w);
+   }
    else rr_gtk_compound_alert(w,"Wire rejected: incompatible types/rates or occupied input");
    g_free(source);g_free(out);g_free(target);g_free(in);
 }
@@ -995,7 +1016,10 @@ static void rr_gtk_compound_expose(GtkButton *button,gpointer user) {
       (!strcmp(direction,"input")||!strcmp(direction,"output")) &&
       rr_compound_graph_expose(w->draft,w->catalog,public_id,
                                !strcmp(direction,"output"),node,pin);
-   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   if (ok) {
+      w->modified=TRUE;
+      rr_gtk_compound_refresh(w);
+   }
    else rr_gtk_compound_alert(w,"Cannot expose pin: unknown internal pin or conflicting interface");
    g_free(node);g_free(pin);g_free(public_id);g_free(direction);
 }
@@ -1011,7 +1035,10 @@ static void rr_gtk_compound_expose_property(GtkButton *button,gpointer user) {
       "Public property name","bandwidth");
    gboolean ok=property && public_id &&
        rr_compound_graph_expose_property(w->draft,public_id,node,property);
-   if(ok) {w->modified=TRUE;rr_gtk_compound_refresh(w);}
+   if (ok) {
+      w->modified=TRUE;
+      rr_gtk_compound_refresh(w);
+   }
    else rr_gtk_compound_alert(w,
       "Property alias rejected. The provider remains the sole owner of its typed descriptor.");
    g_free(node);g_free(property);g_free(public_id);
@@ -1108,7 +1135,11 @@ static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
 typedef struct { gchar *id,*launch; } rr_gtk_saved_codec_t;
 static void rr_gtk_saved_codec_free(gpointer ptr) {
    rr_gtk_saved_codec_t *entry=ptr;
-   if(entry) { g_free(entry->id);g_free(entry->launch);g_free(entry); }
+   if (entry) {
+      g_free(entry->id);
+      g_free(entry->launch);
+      g_free(entry);
+   }
 }
 static gboolean rr_gtk_saved_codec_id(const char *name) {
    if(!name || strlen(name)>90 ||
@@ -1139,7 +1170,10 @@ static GPtrArray *rr_gtk_saved_codec_scan(const char *text,GError **error) {
       gchar *line=g_strstrip(lines[i]);
       if(!continued) {
          if(!*line || *line==';' || *line=='#') continue;
-         if(*line=='[') { section=!strcmp(line,"[pipelines]");continue; }
+         if (*line=='[') {
+            section=!strcmp(line,"[pipelines]");
+            continue;
+         }
          if(!section) continue;
          char *eq=strchr(line,'=');
          if(!eq) continue;
@@ -1190,7 +1224,10 @@ static GPtrArray *rr_gtk_saved_codec_scan(const char *text,GError **error) {
    g_clear_pointer(&current,g_free);
    if(value) g_string_free(value,TRUE);
    g_strfreev(lines);
-   if(!ok) { g_ptr_array_unref(found);return NULL; }
+   if (!ok) {
+      g_ptr_array_unref(found);
+      return NULL;
+   }
    return found;
 }
 static gboolean rr_gtk_import_has_port(rr_compound_graph_t *g,
@@ -1236,7 +1273,10 @@ static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
    }
    for(guint i=0;ok && i<links;i++) {
       const rr_pipeline_link_t *link=rr_pipeline_graph_link(parsed,i);
-      if(!link || link->src>=nodes || link->dst>=nodes) {ok=FALSE;break;}
+      if (!link || link->src>=nodes || link->dst>=nodes) {
+         ok=FALSE;
+         break;
+      }
       const char *src=rr_pipeline_node_name(rr_pipeline_graph_node(parsed,link->src));
       const char *dst=rr_pipeline_node_name(rr_pipeline_graph_node(parsed,link->dst));
       ok=src && dst && link->src_pad && link->dst_pad &&

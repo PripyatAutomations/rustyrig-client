@@ -1623,7 +1623,10 @@ bool receiver_directory_add_manual(const rr_receiver_manual_add_t *request) {
       GPtrArray *groups = rr_receiver_user_groups();
       gboolean found = FALSE;
       for (guint i = 0; i < groups->len; ++i)
-         if (!strcmp(g_ptr_array_index(groups, i), request->user_group)) { found = TRUE; break; }
+         if (!strcmp(g_ptr_array_index(groups, i), request->user_group)) {
+            found = TRUE;
+            break;
+         }
       g_ptr_array_unref(groups);
       if (found || rr_receiver_user_group_create(request->user_group))
          ok = rr_receiver_user_group_assign(url, request->user_group);
@@ -2051,7 +2054,10 @@ static gpointer fetch(gpointer user) {
    if (j->result == 0 && j->status == 200) {
       if (!strcmp(j->provider, "sdrx")) {
          GString *normalized=public_normalize(j->body->str, "sdrx");
-         if (normalized) {g_string_free(j->body,TRUE);j->body=normalized;}
+         if (normalized) {
+            g_string_free(j->body,TRUE);
+            j->body=normalized;
+         }
       }
       if (!strcmp(j->provider, "sdrlist")) {
          GString *normalized = public_normalize(j->body->str, "sdrlist");

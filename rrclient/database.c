@@ -2365,7 +2365,10 @@ bool rr_channel_preset_seed_many(const rr_channel_preset_t *items, size_t count)
       sqlite3_bind_text(match, 7, p->notes, -1, SQLITE_TRANSIENT);
       int result = sqlite3_step(match);
       if (result == SQLITE_ROW) continue;
-      if (result != SQLITE_DONE) { ok = false; break; }
+      if (result != SQLITE_DONE) {
+         ok = false;
+         break;
+      }
 
       /* Preserve the template slot if available; otherwise find an unused
        * slot in the same group, never overwriting a user's existing row. */
@@ -2377,7 +2380,10 @@ bool rr_channel_preset_seed_many(const rr_channel_preset_t *items, size_t count)
          sqlite3_bind_int(occupied, 2, (int)slot);
          result = sqlite3_step(occupied);
          if (result == SQLITE_DONE) break;
-         if (result != SQLITE_ROW) { ok = false; break; }
+         if (result != SQLITE_ROW) {
+            ok = false;
+            break;
+         }
          slot = (slot + 1) % 100000;
       }
       if (!ok) break;
@@ -2385,7 +2391,10 @@ bool rr_channel_preset_seed_many(const rr_channel_preset_t *items, size_t count)
       sqlite3_clear_bindings(occupied);
       sqlite3_bind_text(occupied, 1, p->group, -1, SQLITE_TRANSIENT);
       sqlite3_bind_int(occupied, 2, (int)slot);
-      if (sqlite3_step(occupied) != SQLITE_DONE) { ok = false; break; }
+      if (sqlite3_step(occupied) != SQLITE_DONE) {
+         ok = false;
+         break;
+      }
       rr_channel_preset_t copy = *p;
       copy.slot = slot;
       sqlite3_reset(insert);
@@ -2532,7 +2541,10 @@ bool rr_channel_group_delete(const char *name) {
       int dest = old_slot;
       if (dest < 0 || dest >= 100000 || used[dest]) {
          while (next < 100000 && used[next]) next++;
-         if (next == 100000) { ok = false; break; }
+         if (next == 100000) {
+            ok = false;
+            break;
+         }
          dest = (int)next;
       }
       used[dest] = TRUE;

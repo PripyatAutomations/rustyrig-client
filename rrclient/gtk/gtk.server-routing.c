@@ -2264,7 +2264,10 @@ static char *audio_history_move_label(const char *before, const char *descriptio
       const char *alias = uuid;
       for (guint i = 0; audio_rigs && i < audio_rigs->len; ++i) {
          const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
-         if (!strcmp(rig->id, uuid)) { alias = rig->alias; break; }
+         if (!strcmp(rig->id, uuid)) {
+            alias = rig->alias;
+            break;
+         }
       }
       GString *names = g_string_new("");
       unsigned changed = 0;
@@ -4867,7 +4870,10 @@ static void rig_visual_assign(GtkMenuItem *item,gpointer unused) {
    server_audio_view_build(&view);
    guint target=view.count;
    for (guint i=0;i<view.count;i++)
-      if (view.ids[i] && !strcmp(view.ids[i],node)) {target=i;break;}
+      if (view.ids[i] && !strcmp(view.ids[i],node)) {
+         target=i;
+         break;
+      }
    const gboolean selected=target<G_N_ELEMENTS(audio_selected_nodes) &&
                               audio_selected_nodes[target];
    guint changed=0;
@@ -6922,7 +6928,10 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
          gboolean used = FALSE;
          for (guint i = 0; audio_rigs && i < audio_rigs->len; i++) {
             const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
-            if (!g_strcmp0(rig->alias, new_alias)) { used = TRUE; break; }
+            if (!g_strcmp0(rig->alias, new_alias)) {
+               used = TRUE;
+               break;
+            }
          }
          if (!used) break;
       }
@@ -7372,7 +7381,10 @@ static void audio_compound_convert_page(GtkMenuItem *item,gpointer user) {
    if (!name) return;
    g_strstrip(name);
    if (!*name || !audio_loaded || !audio_editable || !audio_document ||
-       *audio_pending_kind) {g_free(name);return;}
+       *audio_pending_kind) {
+          g_free(name);
+          return;
+       }
    server_audio_view_t view;
    server_audio_view_build(&view);
    GPtrArray *ids=g_ptr_array_new();
@@ -9186,7 +9198,10 @@ static gboolean audio_server_rig_trunks_stage(guint rig_index, gint mic, gint sp
       if (card_page == rig_page) continue;
       guint pair = G_MAXUINT;
       for (guint k = 0; k < pair_count; k++)
-         if (pair_pages[k] == card_page) {pair = pair_indices[k]; break;}
+         if (pair_pages[k] == card_page) {
+            pair = pair_indices[k];
+            break;
+         }
       if (pair == G_MAXUINT) {
          const rr_audio_route_capture_node_t *card =
             &audio_document->captures[card_index];
@@ -9225,7 +9240,10 @@ static gboolean audio_server_rig_trunks_stage(guint rig_index, gint mic, gint sp
          rig_end < view.count;
       for (guint lane = 0; ok && lane < lanes; lane++) {
          const guint circuit = audio_document->trunks[pair].circuits;
-         if (circuit >= RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS) {ok = FALSE; break;}
+         if (circuit >= RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS) {
+            ok = FALSE;
+            break;
+         }
          if (capture)
             ok = audio_trunk_attach(&view, device_end, circuit,
                     card_node, device_inputs + lane) &&
@@ -9453,7 +9471,10 @@ static void audio_compound_properties(guint index) {
              * Previously saved orphan references may be edited/removed. */
             gboolean old=FALSE;
             for (guint k=0;k<trunk->face_control_count;k++)
-               if (!strcmp(trunk->face_controls[k].id,id)) {old=TRUE;break;}
+               if (!strcmp(trunk->face_controls[k].id,id)) {
+                  old=TRUE;
+                  break;
+               }
             rr_block_property_binding_t binding={0};
             if (!old && !rr_block_property_resolve(id,&binding)) {
                g_snprintf(reason,sizeof(reason),
@@ -9751,7 +9772,10 @@ static gboolean audio_place_trunk_avoid_overlap(void) {
    server_audio_motion_clear();
    server_audio_view_t view = {0};
    server_audio_view_build(&view);
-   if (n >= view.count) { server_audio_view_clear(&view); return FALSE; }
+   if (n >= view.count) {
+      server_audio_view_clear(&view);
+      return FALSE;
+   }
    const double ox = view.nodes[n].x, oy = view.nodes[n].y;
    const double w = RR_GTK_GRAPH_NODE_W;
    const double h = rr_gtk_graph_node_height(&view.nodes[n]);
@@ -13203,7 +13227,10 @@ static void remote_host_tab_close_clicked(GtkButton *button,gpointer user) {
          GtkWidget *next=NULL;
          for (guint j=0;j<remote_host_tabs->len;j++) {
             remote_host_tab_t *candidate=g_ptr_array_index(remote_host_tabs,j);
-            if (candidate!=host) { next=candidate->page; break; }
+            if (candidate!=host) {
+               next=candidate->page;
+               break;
+            }
          }
          if (next) {
             gint next_page=gtk_notebook_page_num(remote_host_notebook,next);
@@ -13498,7 +13525,10 @@ static void remote_host_tab_switched(GtkNotebook *notebook,GtkWidget *page,
    remote_host_tab_t *host=NULL;
    for(guint i=0;i<remote_host_tabs->len;i++) {
       remote_host_tab_t *entry=g_ptr_array_index(remote_host_tabs,i);
-      if(entry->page==page) {host=entry;break;}
+      if (entry->page==page) {
+         host=entry;
+         break;
+      }
    }
    if(!host) return;
    const char *current=gtk_combo_box_get_active_id(GTK_COMBO_BOX(server_entry));
@@ -14929,14 +14959,20 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
             server_audio_motion_clear();
             for(guint i=0;i<audio_rigs->len;) {
                const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,i);
-               if(g_ascii_strcasecmp(rig->id,uuid)) {i++;continue;}
+               if (g_ascii_strcasecmp(rig->id,uuid)) {
+                  i++;
+                  continue;
+               }
                g_ptr_array_remove_index(audio_rigs,i);
             }
             if(audio_modems) {
                for(guint i=0;i<audio_modems->len;) {
                   const rr_server_audio_modem_view_t *modem=
                      g_ptr_array_index(audio_modems,i);
-                  if(g_ascii_strcasecmp(modem->rig_uuid,uuid)) {i++;continue;}
+                  if (g_ascii_strcasecmp(modem->rig_uuid,uuid)) {
+                     i++;
+                     continue;
+                  }
                   g_ptr_array_remove_index(audio_modems,i);
                }
             }

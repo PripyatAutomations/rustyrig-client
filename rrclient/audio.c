@@ -4813,7 +4813,10 @@ static rr_voice_room_mix_t *audio_voice_room_lookup(const char *room, bool creat
    rr_voice_room_mix_t *m = voice_room_mixers ?
       g_hash_table_lookup(voice_room_mixers, folded) : NULL;
    G_UNLOCK(voice_room_registry);
-   if (m || !create) { g_free(folded); return m; }
+   if (m || !create) {
+      g_free(folded);
+      return m;
+   }
 
    /* Slow DB/default setup occurs outside the PCM callback's registry lock. */
    rr_voice_room_mix_t *fresh = g_new0(rr_voice_room_mix_t, 1);
@@ -4848,7 +4851,10 @@ static rr_voice_room_mix_t *audio_voice_room_lookup(const char *room, bool creat
       fresh = NULL;
    }
    G_UNLOCK(voice_room_registry);
-   if (fresh) { g_mutex_clear(&fresh->mutex); g_free(fresh); }
+   if (fresh) {
+      g_mutex_clear(&fresh->mutex);
+      g_free(fresh);
+   }
    g_free(folded);
    return m;
 }
@@ -4863,8 +4869,14 @@ bool audio_roomvoice_room_open(const char *room) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, true);
    if (!m) return false;
    g_mutex_lock(&m->mutex);
-   if (m->mixer) { g_mutex_unlock(&m->mutex); return true; }
-   if (!hq_engine) { g_mutex_unlock(&m->mutex); return false; }
+   if (m->mixer) {
+      g_mutex_unlock(&m->mutex);
+      return true;
+   }
+   if (!hq_engine) {
+      g_mutex_unlock(&m->mutex);
+      return false;
+   }
    const rr_pcm_stream_format_t output = {48000, 2, RR_PCM_S16LE};
    if (!audio_local_rx_start_format(m->id, &output)) {
       g_mutex_unlock(&m->mutex);
@@ -4894,7 +4906,10 @@ void audio_roomvoice_room_close(const char *room) {
    rr_voice_room_mix_t *m = audio_voice_room_lookup(room, false);
    if (!m) return;
    g_mutex_lock(&m->mutex);
-   if (!m->mixer) { g_mutex_unlock(&m->mutex); return; }
+   if (!m->mixer) {
+      g_mutex_unlock(&m->mutex);
+      return;
+   }
    g_atomic_int_set(&m->active, 0);
    rr_audio_engine_free(m->mixer);
    m->mixer = NULL;
@@ -6844,7 +6859,10 @@ static gboolean audio_lv2_retune_chain(rr_lv2_effect_t *root,
       new_rate, root->channels);
    gboolean valid = TRUE;
    for (guint j = 0; j < count; j++) {
-      if (!slots[j] || slots[j] > RR_AUDIO_EFFECT_MAX) {valid = FALSE; break;}
+      if (!slots[j] || slots[j] > RR_AUDIO_EFFECT_MAX) {
+         valid = FALSE;
+         break;
+      }
       rr_lv2_effect_t *fx = &lv2_effects[slots[j] - 1];
       if (!g_atomic_int_get(&fx->active) || fx->chain_host != root_slot ||
           fx->channels != root->channels ||
@@ -7852,7 +7870,10 @@ static void dcc_pcm(const char *event, const void *data, size_t len, rrconn_t *c
    }
    if (slot == IRC_AUDIO_MAX_SESSIONS) {
       for (unsigned i=0; i<IRC_AUDIO_MAX_SESSIONS; ++i) {
-         if (!dcc_sinks[i].attachment[0]) {slot=i;break;}
+         if (!dcc_sinks[i].attachment[0]) {
+            slot=i;
+            break;
+         }
       }
       if (slot == IRC_AUDIO_MAX_SESSIONS) return;
       char id[32];
@@ -9651,7 +9672,10 @@ static void audio_graph_deferred_sdr_snapshot(rr_audio_graph_snapshot_t *graph) 
    if(!graph) return;
    guint lq=G_MAXUINT;
    for(guint i=0;i<graph->node_count;i++)
-      if(!strcmp(graph->nodes[i].id,"local.mix.rx.lq")) { lq=i;break; }
+      if (!strcmp(graph->nodes[i].id,"local.mix.rx.lq")) {
+         lq=i;
+         break;
+      }
    for(guint i=0;i<graph->node_count;i++) {
       const rr_ag_view_node_t *source=&graph->nodes[i];
       if(!audio_local_sdr_source_id(source->id) ||

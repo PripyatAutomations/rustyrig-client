@@ -110,7 +110,10 @@ static rrs_value_t *script_graph_audio_port(const rr_ag_view_node_t *n,
    rrs_value_t *item=rrs_dictionary();
    if (!item) return NULL;
    char *address=script_graph_audio_address(n,output,channel);
-   if (!address) {rrs_value_free(item);return NULL;}
+   if (!address) {
+      rrs_value_free(item);
+      return NULL;
+   }
    script_graph_put(item,"address",rrs_string(address));
    script_graph_put(item,"node",rrs_string(n->id));
    script_graph_put(item,"pin",rrs_string(address+strlen(n->id)+1));
@@ -171,7 +174,10 @@ rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
       const rrs_value_t *const args[],void *userdata) {
    unsigned op=GPOINTER_TO_UINT(userdata);
    if(op==1) {
-      if(argc) {rrs_vm_raise(vm,"routing.graph.ready()");return NULL;}
+      if (argc) {
+         rrs_vm_raise(vm,"routing.graph.ready()");
+         return NULL;
+      }
       g_mutex_lock(&script_pcm_graph_lock);
       gboolean ready=script_pcm_graph_ready;
       g_mutex_unlock(&script_pcm_graph_lock);
@@ -219,7 +225,10 @@ rrs_value_t *native_routing_graph(rrs_vm_t *vm,int argc,
       return NULL;
    }
    rrs_value_t *list=rrs_array();
-   if(!list){g_free(snap);return NULL;}
+   if (!list) {
+      g_free(snap);
+      return NULL;
+   }
    if(op==8) {
       for(guint i=0;i<snap->node_count;i++) {
          const rr_ag_view_node_t *n=&snap->nodes[i];
@@ -575,7 +584,10 @@ rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
       return NULL;
    }
    rrs_value_t *result=(op==2 || op==4)?NULL:rrs_array();
-   if((op==1 || op==3) && !result){g_free(snap);return NULL;}
+   if ((op==1 || op==3) && !result) {
+      g_free(snap);
+      return NULL;
+   }
    const rrs_value_t *block_selector=argc?args[0]:NULL;
    const rrs_value_t *pin_selector=(op==3 && argc==2)?args[1]:NULL;
    for(guint i=0;i<snap->node_count;i++) {
@@ -588,7 +600,10 @@ rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
       if(op<=2) {
          rrs_value_t *item=script_graph_node(n,0);
          if(!item)goto failure;
-         if(op==2) {result=item;break;}
+         if (op==2) {
+            result=item;
+            break;
+         }
          gboolean ok=rrs_array_append(result,item);
          rrs_value_free(item);
          if(!ok)goto failure;
@@ -607,7 +622,10 @@ rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
                if(!matched)continue;
                rrs_value_t *item=script_graph_audio_port(n,dir!=0,ch);
                if(!item)goto failure;
-               if(op==4) {result=item;goto finished;}
+               if (op==4) {
+                  result=item;
+                  goto finished;
+               }
                gboolean ok=rrs_array_append(result,item);
                rrs_value_free(item);
                if(!ok)goto failure;
@@ -627,7 +645,10 @@ rrs_value_t *native_routing_graph_select(rrs_vm_t *vm,int argc,
             if(!matched)continue;
             rrs_value_t *item=script_graph_typed_port(n,port);
             if(!item)goto failure;
-            if(op==4) {result=item;goto finished;}
+            if (op==4) {
+               result=item;
+               goto finished;
+            }
             gboolean ok=rrs_array_append(result,item);
             rrs_value_free(item);
             if(!ok)goto failure;
@@ -659,7 +680,10 @@ static const char *script_trace_kind(rr_ag_link_type_t kind) {
 }
 static void script_trace_append_str(rrs_value_t *array,const char *str) {
    rrs_value_t *v=rrs_string(str);
-   if(v) {rrs_array_append(array,v);rrs_value_free(v);}
+   if (v) {
+      rrs_array_append(array,v);
+      rrs_value_free(v);
+   }
 }
 typedef struct {
    const rr_audio_graph_snapshot_t *graph;
@@ -709,7 +733,10 @@ static void script_trace_pcm_walk(script_trace_pcm_t *t,unsigned at,
                                    unsigned depth) {
    if(t->count>=RR_SCRIPT_TRACE_LIMIT)return;
    t->nodes[depth]=at;
-   if(at==t->destination) {script_trace_pcm_record(t,depth);return;}
+   if (at==t->destination) {
+      script_trace_pcm_record(t,depth);
+      return;
+   }
    if(depth>=RR_SCRIPT_TRACE_HOPS)return;
    for(unsigned i=0;i<t->graph->link_count && t->count<RR_SCRIPT_TRACE_LIMIT;i++) {
       const rr_ag_view_link_t *link=&t->graph->links[i];
@@ -785,7 +812,10 @@ static void script_trace_logic_walk(script_trace_logic_t *t,unsigned at,
                                      unsigned depth) {
    if(t->count>=RR_SCRIPT_TRACE_LIMIT)return;
    t->nodes[depth]=at;
-   if(at==t->target) {script_trace_logic_record(t,depth);return;}
+   if (at==t->target) {
+      script_trace_logic_record(t,depth);
+      return;
+   }
    if(depth>=RR_SCRIPT_TRACE_HOPS)return;
    for(unsigned i=0;i<rr_logic_wire_count && t->count<RR_SCRIPT_TRACE_LIMIT;i++) {
       const wire_view_t *wire=&rr_logic_wires[i];

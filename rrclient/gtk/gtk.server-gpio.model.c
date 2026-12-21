@@ -47,7 +47,10 @@ void srvgpio_model_apply(const char *action, dict *row) {
       item->offset=(unsigned)g_ascii_strtoull(dict_get(row,"offset","0"),NULL,10);
       item->x=g_ascii_strtod(dict_get(row,"x","120"),NULL);
       item->y=g_ascii_strtod(dict_get(row,"y","200"),NULL);
-      if (!isfinite(item->x) || !isfinite(item->y)) {item->x=120.;item->y=200.;}
+      if (!isfinite(item->x) || !isfinite(item->y)) {
+         item->x=120.;
+         item->y=200.;
+      }
       item->output=dict_get_bool(row,"output",FALSE);
       item->active_low=dict_get_bool(row,"active_low",FALSE);
       item->safe=dict_get_bool(row,"safe",FALSE);

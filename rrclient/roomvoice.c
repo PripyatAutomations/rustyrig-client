@@ -265,7 +265,10 @@ static void roomvoice_status(const char *event, const char *payload,
    const char *cmd = dict_get(d, "roomvoice.cmd", "");
    rr_client_roomvoice *voice = !strcmp(cmd, "joined") ?
       roomvoice_join_context(sender, room) : roomvoice_find(sender, room);
-   if (!voice) { dict_free(d); return; }
+   if (!voice) {
+      dict_free(d);
+      return;
+   }
    if (!strcmp(cmd, "frame")) {
       /* The active room and server must still match; stream numbers are
        * scoped to an owner and may be reused after leaving a room. */

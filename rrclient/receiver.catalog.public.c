@@ -76,7 +76,10 @@ static gpointer verify(gpointer data) {
       GBytes *part=g_ptr_array_index(job->chunks,i);
       gsize count=0;
       const void *bytes=part?g_bytes_get_data(part,&count):NULL;
-      if (!bytes || count>MAX_BYTES-data_str->len) {okay=false;break;}
+      if (!bytes || count>MAX_BYTES-data_str->len) {
+         okay=false;
+         break;
+      }
       g_string_append_len(data_str,bytes,count);
    }
    char *hash=okay?g_compute_checksum_for_string(G_CHECKSUM_SHA256,data_str->str,data_str->len):NULL;
@@ -108,7 +111,10 @@ static bool catalog_send_request(Catalog *c,rrconn_t *conn,const char *cmd,guint
    dict_add(d,"directory.cmd",cmd);
    dict_add(d,"directory.provider",c->id);
    dict_add(d,"directory.request",c->token);
-   if (!strcmp(cmd,"list")) { dict_add_uint(d,"directory.page",page); dict_add(d,"directory.encoding","binframe"); }
+   if (!strcmp(cmd,"list")) {
+      dict_add_uint(d,"directory.page",page);
+      dict_add(d,"directory.encoding","binframe");
+   }
    bool sent=ws_send_dict(NULL,conn,d,WEBSOCKET_OP_TEXT);
    Log(sent ? LOG_INFO : LOG_WARN,"receiver.catalog","Directory request: provider=%s command=%s page=%u result=%s",c->id,cmd,page,sent?"sent":"send failed");
    dict_free(d);
@@ -191,7 +197,10 @@ static void received(const char *event,const char *data,rrconn_t *conn,void *unu
    const char *provider=dict_get(d,"directory.provider","");
    Catalog *c=NULL;
    for (guint i=0;i<G_N_ELEMENTS(catalogs);++i)
-      if (!strcmp(catalogs[i].id,provider)) {c=&catalogs[i];break;}
+      if (!strcmp(catalogs[i].id,provider)) {
+         c=&catalogs[i];
+         break;
+      }
    if (!c || c->connection!=conn || strcmp(c->token,dict_get(d,"directory.request",""))) goto done;
    const char *cmd=dict_get(d,"directory.cmd","");
    if (!strcmp(cmd,"denied")) {
@@ -210,7 +219,10 @@ static void received(const char *event,const char *data,rrconn_t *conn,void *unu
           (long long)dict_get_llong(d,"directory.next-refresh",0));
       if (c->awaiting_status) {
          if (fetching) goto done;
-         if (!cached) {reset(c);goto done;}
+         if (!cached) {
+            reset(c);
+            goto done;
+         }
          c->awaiting_status=false;
          c->retries=0;
          if (catalog_send_request(c,conn,"list",0)) arm(c);
@@ -277,7 +289,10 @@ static void binary_chunk(const char *event, const void *data, size_t length,
        !rr_catalog_wire_unpack(&frame, &chunk)) return;
    Catalog *c = NULL;
    for (guint i = 0; i < G_N_ELEMENTS(catalogs); ++i)
-      if (!strcmp(catalogs[i].id, chunk.provider)) { c = &catalogs[i]; break; }
+      if (!strcmp(catalogs[i].id, chunk.provider)) {
+         c = &catalogs[i];
+         break;
+      }
    if (!c || c->connection != conn || c->awaiting_status ||
        strcmp(c->token, chunk.request) ||
        (c->total && (c->total != chunk.total || c->generation != chunk.generation)) ||
@@ -330,6 +345,12 @@ void rrclient_public_catalog_init(void) {
 }
 void rrclient_public_catalog_shutdown(void) {
    for (guint i=0;i<G_N_ELEMENTS(catalogs);++i) reset(&catalogs[i]);
-   if (token) {event_off_token(token);token=0;}
-   if (binary_token) {event_off_token(binary_token);binary_token=0;}
+   if (token) {
+      event_off_token(token);
+      token=0;
+   }
+   if (binary_token) {
+      event_off_token(binary_token);
+      binary_token=0;
+   }
 }

@@ -289,7 +289,10 @@ static void resource_catalog_site(resource_branch *branch,GtkTreeIter *node,
          gboolean match=pass==0?!strcmp(kind,"audio-graph-summary"):
             pass==1?!strcmp(kind,"audio-graph-page"):
                     !strcmp(kind,"audio-graph-ic");
-         if(!match) {dict_free(entry);continue;}
+         if (!match) {
+            dict_free(entry);
+            continue;
+         }
          if(!has_routing) {
             gtk_tree_store_append(browser->store,&routing_root,&graph);
             gtk_tree_store_set(browser->store,&routing_root,

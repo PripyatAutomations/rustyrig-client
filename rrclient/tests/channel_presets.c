@@ -80,7 +80,10 @@ bool rr_channel_preset_seed_many(const rr_channel_preset_t *items, size_t count)
          if (!g_ascii_strcasecmp(p->group,e->group) && !strcmp(p->name,e->name) &&
              p->frequency_hz == e->frequency_hz && !strcmp(p->mode,e->mode) &&
              p->bandwidth_hz == e->bandwidth_hz && p->tx_power == e->tx_power &&
-             !strcmp(p->notes,e->notes)) { duplicate = true; break; }
+             !strcmp(p->notes,e->notes)) {
+                duplicate = true;
+                break;
+             }
       }
       if (duplicate) continue;
       rr_channel_preset_t item = *p;

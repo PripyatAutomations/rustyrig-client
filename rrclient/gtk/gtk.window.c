@@ -131,8 +131,14 @@ static void rr_focus_enter(GtkWidget *page) {
       .toolbar_no_show=gtk_widget_get_no_show_all(toolbar),
       .was_fullscreen=window && (gdk_window_get_state(window)&GDK_WINDOW_STATE_FULLSCREEN)
    };
-   if (GTK_IS_WIDGET(shell)) { gtk_widget_set_no_show_all(shell,TRUE); gtk_widget_hide(shell); }
-   if (GTK_IS_WIDGET(strip)) { gtk_widget_set_no_show_all(strip,TRUE); gtk_widget_hide(strip); }
+   if (GTK_IS_WIDGET(shell)) {
+      gtk_widget_set_no_show_all(shell,TRUE);
+      gtk_widget_hide(shell);
+   }
+   if (GTK_IS_WIDGET(strip)) {
+      gtk_widget_set_no_show_all(strip,TRUE);
+      gtk_widget_hide(strip);
+   }
    if (GTK_IS_NOTEBOOK(owner)) gtk_notebook_set_show_tabs(GTK_NOTEBOOK(owner),FALSE);
    gtk_widget_set_no_show_all(toolbar,TRUE);
    gtk_widget_show(toolbar);

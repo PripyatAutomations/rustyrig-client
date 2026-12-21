@@ -314,7 +314,11 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
             g_strlcpy(w->id,qualified,sizeof(w->id));
             gchar *digest=g_compute_checksum_for_string(
                G_CHECKSUM_SHA256,qualified,-1);
-            if(!digest) {g_free(w);g_free(pipeline);continue;}
+            if (!digest) {
+               g_free(w);
+               g_free(pipeline);
+               continue;
+            }
             g_snprintf(w->process,sizeof(w->process),"proc.ic_%.32s",digest);
             g_free(digest);
             w->revision=rev;

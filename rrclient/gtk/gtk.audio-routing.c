@@ -162,7 +162,10 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    if (!graph_snapshot || !node || !count) return NULL;
    guint index = graph_snapshot->node_count;
    for (guint i = 0; i < graph_snapshot->node_count; i++)
-      if (&graph_snapshot->nodes[i] == node) { index = i; break; }
+      if (&graph_snapshot->nodes[i] == node) {
+         index = i;
+         break;
+      }
    if (index == graph_snapshot->node_count) return NULL;
    guint inputs = 0, outputs = 0;
    gboolean has_pcm_output = FALSE;
@@ -2037,7 +2040,10 @@ static void routing_logic_page_edit(GtkButton *button, gpointer user) {
          for (size_t i = 0; routing_trunk_graph &&
                  i < rrs_patch_node_count(routing_trunk_graph); i++) {
             const rrs_patch_node_t *n = rrs_patch_node_at(routing_trunk_graph, i);
-            if (n && n->page_id == id) { protected_blocks = TRUE; break; }
+            if (n && n->page_id == id) {
+               protected_blocks = TRUE;
+               break;
+            }
          }
          for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
             const char *block_id = graph_snapshot->nodes[i].id;
@@ -2218,7 +2224,10 @@ static gboolean routing_logic_history_restore(guint index, guint64 revision, gpo
       gboolean exists = FALSE;
       rr_page_info_t entry;
       for (size_t i = 0; i < rr_logic_page_count(); i++)
-         if (rr_logic_page_at(i, &entry) && entry.id == page) { exists = TRUE; break; }
+         if (rr_logic_page_at(i, &entry) && entry.id == page) {
+            exists = TRUE;
+            break;
+         }
       if (!exists) {
          routing_marks_switch_page(1);
          rr_logic_canvas_set_page(1);
@@ -7396,7 +7405,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          const char *rig = g_strrstr(base, "-rig");
          gboolean numbered_rig = rig && rig > base && g_ascii_isdigit(rig[4]);
          for (const char *p = numbered_rig ? rig + 4 : NULL; p && *p; p++)
-            if (!g_ascii_isdigit(*p)) { numbered_rig = FALSE; break; }
+            if (!g_ascii_isdigit(*p)) {
+               numbered_rig = FALSE;
+               break;
+            }
          const char *role =
             g_str_has_suffix(n->id, ".transport.lq") ? "tx.lq" :
             g_str_has_suffix(n->id, ".transport.hq") ? "tx.hq" :
@@ -10576,7 +10588,13 @@ static gboolean routing_switch_draw(GtkWidget *widget, cairo_t *cr, gpointer use
    } else if (!strcmp(style,"checkbox")) {
       cairo_rectangle(cr,12,13,23,23); cairo_fill_preserve(cr);
       cairo_set_source_rgb(cr,.75,.78,.81); cairo_stroke(cr);
-      if(on) { cairo_set_line_width(cr,3); cairo_move_to(cr,16,24); cairo_line_to(cr,22,30); cairo_line_to(cr,31,18); cairo_stroke(cr); }
+      if (on) {
+         cairo_set_line_width(cr,3);
+         cairo_move_to(cr,16,24);
+         cairo_line_to(cr,22,30);
+         cairo_line_to(cr,31,18);
+         cairo_stroke(cr);
+      }
       switch_text(cr,"Enable",66,28,11);
    } else if (!strcmp(style,"led")) {
       cairo_arc(cr,50,24,18,0,2*G_PI); cairo_fill_preserve(cr);
@@ -11924,7 +11942,10 @@ static void routing_arrange_action(GtkMenuItem *item, gpointer unused) {
       if (routing_pcm_node_visible(node) && g_hash_table_contains(graph_selection, node->id))
          g_ptr_array_add(nodes, (gpointer)node);
    }
-   if (nodes->len < 2) { g_ptr_array_free(nodes, TRUE); return; }
+   if (nodes->len < 2) {
+      g_ptr_array_free(nodes, TRUE);
+      return;
+   }
    rrui_patch_arrange_box_t *boxes = g_new0(rrui_patch_arrange_box_t, nodes->len);
    for (guint i=0; i<nodes->len; ++i) {
       const rr_ag_view_node_t *node=g_ptr_array_index(nodes,i);
@@ -13178,7 +13199,10 @@ static gboolean routing_compound_properties(const char *id) {
          }
       }
       if(ok) ok=rrs_patch_graph_restore(routing_trunk_graph,candidate);
-      if(ok) {routing_trunks_save();graph_canvas_update_size();}
+      if (ok) {
+         routing_trunks_save();
+         graph_canvas_update_size();
+      }
       rrs_patch_graph_free(candidate);
    }
    g_ptr_array_free(rows,TRUE);
@@ -13270,10 +13294,16 @@ static gboolean routing_compound_face_motion(double x,double y) {
    if(compound_face_gesture.moving) {
       const rrs_patch_page_t *page=rrs_patch_page_find(routing_trunk_graph,
                                       compound_face_gesture.page);
-      if(!page) {routing_compound_face_finish();return TRUE;}
+      if (!page) {
+         routing_compound_face_finish();
+         return TRUE;
+      }
       const rrs_patch_node_t *trunk=rrs_patch_node_find(routing_trunk_graph,
                                                     page->compound_trunk_a);
-      if(!trunk) {routing_compound_face_finish();return TRUE;}
+      if (!trunk) {
+         routing_compound_face_finish();
+         return TRUE;
+      }
       for(unsigned i=0;i<page->compound_control_count;i++) {
          const rrs_patch_compound_face_control_t *saved=&page->compound_controls[i];
          if(strcmp(saved->id,compound_face_gesture.id)) continue;
@@ -13315,7 +13345,10 @@ static bool switch_foreach(void *owner,const char *id,rr_property_iter_fn visit,
 static bool switch_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
    (void)owner;
    if(!switch_find(id)||!name||!out) return false;
-   for(guint i=0;i<G_N_ELEMENTS(switch_properties);i++) if(!strcmp(name,switch_properties[i].name)) {*out=switch_properties[i];return true;}
+   for(guint i=0;i<G_N_ELEMENTS(switch_properties);i++) if (!strcmp(name,switch_properties[i].name)) {
+      *out=switch_properties[i];
+      return true;
+   }
    return false;
 }
 static bool switch_read(void *owner,const char *id,const char *name,rr_property_snapshot_t *out) {
@@ -14783,7 +14816,10 @@ static const routing_trunk_wire_t *routing_trunk_wire_hover(double x,double y) {
          double sx,sy;
          rr_patchbay_wire_point(x0,y0,x1,y1,rr_gtk_graph_wire_sag(),(double)j/64.,&sx,&sy);
          double d=hypot(x-sx,y-sy);
-         if (d<best) {best=d;best_wire=w;}
+         if (d<best) {
+            best=d;
+            best_wire=w;
+         }
       }
    }
    return best_wire;
@@ -17396,7 +17432,10 @@ static void routing_compound_page_action(GtkMenuItem *item,gpointer unused) {
    gtk_widget_destroy(dialog);
    if(!name) return;
    g_strstrip(name);
-   if(!*name) {g_free(name);return;}
+   if (!*name) {
+      g_free(name);
+      return;
+   }
 
    /* The logic model is the authority for page IDs. Save a complete
     * snapshot, stage a matching trunk-page in a copy, then commit once. */
@@ -17595,7 +17634,10 @@ static void routing_typed_connect_pins(GtkMenuItem *item,gpointer unused) {
    rr_gtk_typed_wire_choice_t wire={0};
    const gboolean chosen=rr_gtk_typed_page_wire_choose(
       graph_canvas,saved,page,type,&wire);
-   if(!chosen) {g_free(saved);return;}
+   if (!chosen) {
+      g_free(saved);
+      return;
+   }
    char reason[256]={0};
    char *updated=rr_gtk_typed_page_connect(
       saved,page,type,&wire,reason,sizeof(reason));
@@ -18816,7 +18858,10 @@ static gboolean routing_iq_wire_drop(double x,double y) {
  * Double-click opens that page rather than a second modal workbench. */
 static gboolean routing_local_ic_open_at(double x,double y) {
    char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-   if(!saved || !*saved) {g_free(saved);return FALSE;}
+   if (!saved || !*saved) {
+      g_free(saved);
+      return FALSE;
+   }
    rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
    g_free(saved);
    if(!catalog) return FALSE;
@@ -19099,7 +19144,10 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
             for(size_t n=0;n<rr_compound_graph_node_count(root);n++) {
                rr_compound_node_view_t placed={0};
                if(rr_compound_graph_node_at(root,n,&placed) && placed.compound &&
-                  !strcmp(placed.instance_id,native)) {peer=TRUE;break;}
+                  !strcmp(placed.instance_id,native)) {
+                     peer=TRUE;
+                     break;
+                  }
             }
             if(peer) {
                gchar *label=g_strdup_printf("%s.%s -> %s.%s",
@@ -21358,7 +21406,10 @@ static void routing_splice_room_label(const rr_ag_view_node_t *n,
    const char *rig = g_strrstr(base, "-rig");
    gboolean number = rig && rig > base && g_ascii_isdigit(rig[4]);
    for (const char *p = number ? rig + 4 : NULL; p && *p; ++p)
-      if (!g_ascii_isdigit(*p)) { number = FALSE; break; }
+      if (!g_ascii_isdigit(*p)) {
+         number = FALSE;
+         break;
+      }
    const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "TX PCM encoder (16 kHz)" :
                       g_str_has_suffix(n->id, ".transport.hq") ? "TX PCM encoder (HQ)" :
                       g_str_has_suffix(n->id, ".tx") ? "TX network sink" :
@@ -21486,7 +21537,10 @@ static gchar *routing_layout_readable_export(GHashTable *selected_pages) {
       /* IDs are internal, but validate them before embedding in syntax. */
       gboolean safe = TRUE;
       for (const char *q=n->id; *q; q++)
-         if (!g_ascii_isalnum(*q) && !strchr("._:-", *q)) { safe=FALSE; break; }
+         if (!g_ascii_isalnum(*q) && !strchr("._:-", *q)) {
+            safe=FALSE;
+            break;
+         }
       if (!safe) continue;
       gchar x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
       g_ascii_dtostr(x, sizeof(x), pos->x);
@@ -21529,19 +21583,36 @@ static gchar *routing_layout_readable_parse(const char *source) {
    for (guint i=0; lines[i] && valid; i++) {
       char *line = g_strstrip(lines[i]);
       if (!*line || g_str_has_prefix(line, "//")) continue;
-      if (!g_str_has_prefix(line, "patchbay.node(\"")) { valid=FALSE; break; }
+      if (!g_str_has_prefix(line, "patchbay.node(\"")) {
+         valid=FALSE;
+         break;
+      }
       const char *start = line + strlen("patchbay.node(\"");
       const char *end = strchr(start, '"');
-      if (!end || end == start || end-start >= 128) { valid=FALSE; break; }
+      if (!end || end == start || end-start >= 128) {
+         valid=FALSE;
+         break;
+      }
       gchar *id = g_strndup(start, end-start);
       for (const char *q=id; *q; q++)
-         if (!g_ascii_isalnum(*q) && !strchr("._:-", *q)) { valid=FALSE; break; }
+         if (!g_ascii_isalnum(*q) && !strchr("._:-", *q)) {
+            valid=FALSE;
+            break;
+         }
       const char *p = end+1;
-      if (!valid || *p++ != ',') { g_free(id); valid=FALSE; break; }
+      if (!valid || *p++ != ',') {
+         g_free(id);
+         valid=FALSE;
+         break;
+      }
       while (g_ascii_isspace(*p)) p++;
       gchar *after=NULL;
       double x=g_ascii_strtod(p,&after);
-      if (after == p || *after++ != ',') { g_free(id); valid=FALSE; break; }
+      if (after == p || *after++ != ',') {
+         g_free(id);
+         valid=FALSE;
+         break;
+      }
       while (g_ascii_isspace(*after)) after++;
       gchar *end_y=NULL;
       double y=g_ascii_strtod(after,&end_y);
@@ -21559,7 +21630,11 @@ static gchar *routing_layout_readable_parse(const char *source) {
       }
       if (end_y == after || strcmp(end_y, ");") ||
           !isfinite(x) || !isfinite(y) || x<0 || y<0 || x>100000 || y>100000 ||
-          count >= RR_AUDIO_GRAPH_MAX_NODES) { g_free(id); valid=FALSE; break; }
+          count >= RR_AUDIO_GRAPH_MAX_NODES) {
+             g_free(id);
+             valid=FALSE;
+             break;
+          }
       gchar *group=g_strdup_printf("node.%u",count++);
       g_key_file_set_string(file,group,"id",id);
       g_key_file_set_double(file,group,"x",x);

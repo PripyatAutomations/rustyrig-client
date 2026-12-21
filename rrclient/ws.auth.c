@@ -191,7 +191,10 @@ static bool ws_mark_identity_enrolled(const char *user, const char *key_id) {
    if (written) {
       int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
       if (fd >= 0) {
-         if (close(fd) != 0) { unlink(path); written = false; }
+         if (close(fd) != 0) {
+            unlink(path);
+            written = false;
+         }
       } else if (errno == EEXIST) {
          struct stat st;
          written = lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&

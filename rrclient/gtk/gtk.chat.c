@@ -1970,7 +1970,10 @@ static char *tuning_group_name_dialog(const char *title, const char *name, const
          g_free(a); g_free(b); g_free(existing);
       }
       g_strfreev(ids);
-      if (valid) { result = value; break; }
+      if (valid) {
+         result = value;
+         break;
+      }
       g_free(value);
       GtkWidget *error = gtk_message_dialog_new(GTK_WINDOW(dialog), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
                                                "Enter a nonempty, unique tuning group name.");
@@ -2502,7 +2505,10 @@ static bool extra_rf_create(unsigned slot) {
    ExtraRf *p = g_new0(ExtraRf, 1);
    p->slot = slot;
    p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "RF Spectrum");
-   if (!p->panel) { g_free(p); return false; }
+   if (!p->panel) {
+      g_free(p);
+      return false;
+   }
    extra_rf[slot] = p;
    radio_waterfall_title(p->panel, slot, "RF");
    rr_floating_panel_set_default_dimensions(p->panel, 520, 250);
@@ -2575,7 +2581,10 @@ static bool extra_af_create(unsigned slot) {
    ExtraAf *p = g_new0(ExtraAf, 1);
    p->slot = slot;
    p->panel = rr_floating_panel_new(GTK_OVERLAY(root), GTK_NOTEBOOK(main_notebook), id, "AF Waterfall");
-   if (!p->panel) { g_free(p); return false; }
+   if (!p->panel) {
+      g_free(p);
+      return false;
+   }
    extra_af[slot] = p;
    radio_waterfall_title(p->panel, slot, "AF");
    rr_floating_panel_set_default_dimensions(p->panel, 520, 250);

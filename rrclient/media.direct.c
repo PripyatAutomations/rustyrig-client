@@ -690,7 +690,10 @@ static void binary(const char *event, const void *data, size_t length, rrconn_t 
       copy[11] = c->owner_stream;
       io->handled = true;
       io->result = rr_rtp_socket_send(c->attachment, copy, io->length, mono_us());
-      if (io->result) { c->rtp_tx_bytes += io->length; c->diag_tx_frames++; }
+      if (io->result) {
+         c->rtp_tx_bytes += io->length;
+         c->diag_tx_frames++;
+      }
       else c->diag_rejected++;
       free(copy);
 

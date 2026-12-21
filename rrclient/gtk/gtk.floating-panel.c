@@ -170,7 +170,10 @@ static void panel_stack_restore(RRFloatPanel *p) {
                candidate = q->data;
                break;
             }
-         if (candidate && candidate != ordered->data) { reordered = TRUE; break; }
+         if (candidate && candidate != ordered->data) {
+            reordered = TRUE;
+            break;
+         }
          if (candidate) ordered = ordered->next;
       }
       g_list_free(actual);
@@ -2583,8 +2586,14 @@ static gboolean panel_stack(RRFloatPanel *p, const char *action) {
    }
    g_list_free(children);
    guint pos=peers->len;
-   for(guint i=0;i<peers->len;i++) if(g_ptr_array_index(peers,i)==p){pos=i;break;}
-   if(pos==peers->len){g_ptr_array_unref(peers);return FALSE;}
+   for(guint i=0;i<peers->len;i++) if (g_ptr_array_index(peers,i)==p) {
+      pos=i;
+      break;
+   }
+   if (pos==peers->len) {
+      g_ptr_array_unref(peers);
+      return FALSE;
+   }
    gint target=(gint)pos;
    if(!strcmp(action,"front")) target=(gint)peers->len-1;
    else if(!strcmp(action,"back")) target=0;

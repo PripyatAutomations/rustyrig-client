@@ -1153,7 +1153,10 @@ static void decode_rsid_offer(decode_tab_t *tab,GtkWidget *row,
    if (!tab || !row || !d || d->slot>RR_LOCAL_MODEM_MAX ||
        g_ascii_strcasecmp(d->engine,"rsid") || !d->source[0]) return;
    gchar *type=decode_field(d->line,"type");
-   if (!type || strcmp(type,"rsid.detect")) {g_free(type);return;}
+   if (!type || strcmp(type,"rsid.detect")) {
+      g_free(type);
+      return;
+   }
    g_free(type);
    gchar *mode=decode_field(d->line,"mode");
    gchar *center=decode_field(d->line,"center_hz");

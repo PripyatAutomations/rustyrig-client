@@ -1398,7 +1398,10 @@ static void rf_update_rtl_interest(void) {
    bool wanted = false;
    for (GList *it = rf_viewers; it; it = it->next) {
       rf_strip_t *p = it->data;
-      if (p->rf_enabled && !strcmp(p->remote_id, "local:rrsdr")) { wanted = true; break; }
+      if (p->rf_enabled && !strcmp(p->remote_id, "local:rrsdr")) {
+         wanted = true;
+         break;
+      }
    }
    rrclient_sdr_local_waterfall_enable(wanted);
 }

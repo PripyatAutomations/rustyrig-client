@@ -49,7 +49,10 @@ gboolean editor_syntax_refresh(gpointer data) {
    gsize depth=0;
    for(gsize p=0;p<n;) {
       gsize start=p;
-      if(s[p]=='\n' || g_ascii_isspace(s[p])) {p++;continue;}
+      if (s[p]=='\n' || g_ascii_isspace(s[p])) {
+         p++;
+         continue;
+      }
       if((s[p]=='/' && p+1<n && s[p+1]=='/') ||
          (ctx->syntax_cfg && (s[p]=='#' || s[p]==';'))) {
          while(p<n && s[p]!='\n')p++;
@@ -60,8 +63,14 @@ gboolean editor_syntax_refresh(gpointer data) {
          char quote=s[p++];
          gboolean closed=FALSE;
          while(p<n && s[p]!='\n') {
-            if(s[p]=='\\' && p+1<n) {p+=2;continue;}
-            if(s[p++]==quote) {closed=TRUE;break;}
+            if (s[p]=='\\' && p+1<n) {
+               p+=2;
+               continue;
+            }
+            if (s[p++]==quote) {
+               closed=TRUE;
+               break;
+            }
          }
          editor_syntax_range(ctx,"rr-string",s,start,p);
          if(!closed && ctx->syntax_rrs)editor_syntax_error(ctx,s,start,p);

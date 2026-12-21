@@ -14,11 +14,36 @@ static inline void rrclient_gtk_graph_backend_state(cairo_t *cr, double x, doubl
    if (!cr || !state || !*state) return;
    const char *caption = state;
    double r = .24, g = .52, b = .95;
-   if (!strcmp(state, "connected")) { caption = "CONNECTED"; r = .12; g = .76; b = .33; }
-   else if (!strcmp(state, "connecting")) { caption = "CONNECTING"; r = .25; g = .65; b = .98; }
-   else if (!strcmp(state, "reconnecting")) { caption = "RECONNECTING"; r = 1.; g = .64; b = .12; }
-   else if (!strcmp(state, "tx-inhibited")) { caption = "TX INHIBITED"; r = 1.; g = .31; b = .26; }
-   else { caption = "DISCONNECTED"; r = .95; g = .26; b = .27; }
+   if (!strcmp(state, "connected")) {
+      caption = "CONNECTED";
+      r = .12;
+      g = .76;
+      b = .33;
+   }
+   else if (!strcmp(state, "connecting")) {
+      caption = "CONNECTING";
+      r = .25;
+      g = .65;
+      b = .98;
+   }
+   else if (!strcmp(state, "reconnecting")) {
+      caption = "RECONNECTING";
+      r = 1.;
+      g = .64;
+      b = .12;
+   }
+   else if (!strcmp(state, "tx-inhibited")) {
+      caption = "TX INHIBITED";
+      r = 1.;
+      g = .31;
+      b = .26;
+   }
+   else {
+      caption = "DISCONNECTED";
+      r = .95;
+      g = .26;
+      b = .27;
+   }
    cairo_save(cr);
    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
    cairo_set_font_size(cr, 10.);

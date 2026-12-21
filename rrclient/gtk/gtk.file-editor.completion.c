@@ -45,10 +45,27 @@ static gchar *editor_completion_code_mask(const gchar *source) {
    for(gsize i=0;mask[i];i++) {
       char c=source[i],next=source[i+1];
       if(state==NORMAL) {
-         if(c=='/' && next=='/') { mask[i]=' ';state=LINE_COMMENT;continue; }
-         if(c=='/' && next=='*') { mask[i]=' ';state=BLOCK_COMMENT;continue; }
-         if(c=='#') {mask[i]=' ';state=LINE_COMMENT;continue;}
-         if(c=='"' || c=='\'') {mask[i]=' ';quote=c;state=STRING;continue;}
+         if (c=='/' && next=='/') {
+            mask[i]=' ';
+            state=LINE_COMMENT;
+            continue;
+         }
+         if (c=='/' && next=='*') {
+            mask[i]=' ';
+            state=BLOCK_COMMENT;
+            continue;
+         }
+         if (c=='#') {
+            mask[i]=' ';
+            state=LINE_COMMENT;
+            continue;
+         }
+         if (c=='"' || c=='\'') {
+            mask[i]=' ';
+            quote=c;
+            state=STRING;
+            continue;
+         }
          continue;
       }
       if(c!='\n')mask[i]=' ';
@@ -57,7 +74,10 @@ static gchar *editor_completion_code_mask(const gchar *source) {
          if(next)mask[++i]=' ';
          state=NORMAL;
       } else if(state==STRING) {
-         if(c=='\\' && next) {if(next!='\n')mask[++i]=' ';continue;}
+         if (c=='\\' && next) {
+            if(next!='\n')mask[++i]=' ';
+            continue;
+         }
          if(c==quote)state=NORMAL;
       }
    }
@@ -96,7 +116,10 @@ static void editor_completion_source_symbols(EditorContext *ctx,
    for(guint pass=0;pass<2;pass++) {
       GError *error=NULL;
       GRegex *re=g_regex_new(patterns[pass],G_REGEX_MULTILINE,0,&error);
-      if(!re) {g_clear_error(&error);continue;}
+      if (!re) {
+         g_clear_error(&error);
+         continue;
+      }
       GMatchInfo *info=NULL;
       g_regex_match(re,mask,0,&info);
       while(g_match_info_matches(info) && *count<40) {
@@ -159,7 +182,9 @@ static void editor_completion_insert(EditorContext *ctx,const char *choice) {
    if(!choice)return;
    GtkTextIter start,end;
    gchar *prefix=editor_completion_prefix(ctx,&start);
-   if(!prefix){return;}
+   if (!prefix) {
+      return;
+   }
    gtk_text_buffer_get_iter_at_mark(ctx->buffer,&end,
       gtk_text_buffer_get_insert(ctx->buffer));
    editor_completion_close(ctx);
@@ -209,7 +234,10 @@ void editor_completion_show(EditorContext *ctx,gboolean explicit) {
    GtkTextIter start,at;
    gchar *prefix=editor_completion_prefix(ctx,&start);
    if(!prefix)return;
-   if(!explicit && strlen(prefix)<2){g_free(prefix);return;}
+   if (!explicit && strlen(prefix)<2) {
+      g_free(prefix);
+      return;
+   }
    if(ctx->syntax_rrs) {
       GtkTextIter start_file,end_file,caret;
       gtk_text_buffer_get_bounds(ctx->buffer,&start_file,&end_file);
@@ -222,7 +250,11 @@ void editor_completion_show(EditorContext *ctx,gboolean explicit) {
             gtk_text_iter_get_offset(&caret))-source);
          gboolean code=editor_completion_in_code(source,bytes);
          g_free(source);
-         if(!code){editor_completion_close(ctx);g_free(prefix);return;}
+         if (!code) {
+            editor_completion_close(ctx);
+            g_free(prefix);
+            return;
+         }
       }
    }
    if(!ctx->completion_popover) {
@@ -292,7 +324,10 @@ static void editor_completion_signature(EditorContext *ctx) {
    for(gssize i=(gssize)pos-1;i>=0;i--) {
       if(masked[i]==')')depth++;
       else if(masked[i]=='(') {
-         if(depth==0){opening=i;break;}
+         if (depth==0) {
+            opening=i;
+            break;
+         }
          depth--;
       }
    }
