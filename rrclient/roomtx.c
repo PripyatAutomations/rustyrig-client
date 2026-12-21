@@ -217,14 +217,14 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
           !strcmp(req->transport, r->lq_id) ||
           !strcmp(req->transport, r->hq_id)) {
          if (!roomtx_valid_ptt_source(req->source)) return;
-         char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", r->rx_uuid);
-         char *endpoint_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.input", r->rx_uuid);
+         char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.binding", r->rx_uuid);
          const char *endpoint = req->source[0] ? req->transport : "";
-         /* Both fields are persisted before changing the active gate. A
-          * failed write cannot open a previously disconnected TX route. */
-         const bool saved = rrclient_database_setting_set(endpoint_key, endpoint) &&
-                            rrclient_database_setting_set(key, req->source);
-         g_free(endpoint_key);
+         /* One atomic preference value carries both sides of this cable.
+          * A partial database failure cannot accidentally redirect PTT. */
+         char *binding = req->source[0] ?
+            g_strdup_printf("%s|%s", endpoint, req->source) : g_strdup("");
+         const bool saved = rrclient_database_setting_set(key, binding);
+         g_free(binding);
          g_free(key);
          if (!saved) return;
          G_LOCK(roomtx_registry);
@@ -396,27 +396,37 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
       g_free(saved);
       g_free(key);
    }
-   char *ptt_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", rx_uuid);
-   char *ptt_saved = rrclient_database_setting_get(ptt_key);
-   if (ptt_saved && strlen(ptt_saved) < sizeof(r->ptt_source) &&
-       roomtx_valid_ptt_source(ptt_saved))
-      g_strlcpy(r->ptt_source, ptt_saved, sizeof(r->ptt_source));
-   g_free(ptt_saved);
-   g_free(ptt_key);
-   char *input_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.input", rx_uuid);
-   char *input_saved = rrclient_database_setting_get(input_key);
-   if (r->ptt_source[0]) {
-      /* Pre-upgrade layouts explicitly wired the single .tx control
-       * socket. Do not silently promote it to either PCM transport. */
-      if (!input_saved)
-         g_strlcpy(r->ptt_input_id, r->tx_id, sizeof(r->ptt_input_id));
-      else if (!strcmp(input_saved, r->tx_id) ||
-               !strcmp(input_saved, r->lq_id) ||
-               !strcmp(input_saved, r->hq_id))
-         g_strlcpy(r->ptt_input_id, input_saved, sizeof(r->ptt_input_id));
+   char *binding_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.binding", rx_uuid);
+   char *binding_saved = rrclient_database_setting_get(binding_key);
+   if (binding_saved) {
+      /* An empty explicit binding overrides any legacy saved PTT cable. */
+      char *separator = strchr(binding_saved, '|');
+      if (separator && !strchr(separator+1, '|') &&
+          strlen(separator+1)<sizeof(r->ptt_source) &&
+          roomtx_valid_ptt_source(separator+1)) {
+         *separator=0;
+         if (!strcmp(binding_saved,r->tx_id) ||
+             !strcmp(binding_saved,r->lq_id) ||
+             !strcmp(binding_saved,r->hq_id)) {
+            g_strlcpy(r->ptt_input_id,binding_saved,sizeof(r->ptt_input_id));
+            g_strlcpy(r->ptt_source,separator+1,sizeof(r->ptt_source));
+         }
+      }
+   } else {
+      /* Pre-upgrade layouts wired the .tx control socket, never either
+       * transport PCM input. Preserve exactly that legacy topology. */
+      char *ptt_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", rx_uuid);
+      char *ptt_saved = rrclient_database_setting_get(ptt_key);
+      if (ptt_saved && strlen(ptt_saved)<sizeof(r->ptt_source) &&
+          roomtx_valid_ptt_source(ptt_saved) && ptt_saved[0]) {
+         g_strlcpy(r->ptt_source,ptt_saved,sizeof(r->ptt_source));
+         g_strlcpy(r->ptt_input_id,r->tx_id,sizeof(r->ptt_input_id));
+      }
+      g_free(ptt_saved);
+      g_free(ptt_key);
    }
-   g_free(input_saved);
-   g_free(input_key);
+   g_free(binding_saved);
+   g_free(binding_key);
    G_LOCK(roomtx_registry);
    r->next = roomtx_rooms;
    roomtx_rooms = r;
