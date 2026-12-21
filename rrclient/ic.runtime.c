@@ -44,6 +44,46 @@ static unsigned ic_route_count;
 static GMutex ic_lock;
 static GSource *ic_tick;
 static volatile gint ic_generation, ic_queued, ic_stopping;
+/* Per-interval diagnostics are kept outside ic_route_t: route snapshots and
+ * memcmp must only reflect graph topology, never changing PCM counters. */
+static guint64 ic_pcm_mixer_offered, ic_pcm_mixer_accepted, ic_pcm_mixer_rejected;
+static guint64 ic_pcm_worker_offered, ic_pcm_worker_accepted, ic_pcm_worker_rejected;
+static gint64 ic_pcm_diag_last_us;
+static void ic_pcm_diagnostics(const char *processor,const char *target,
+                               unsigned rate,gboolean accepted,gboolean mixer) {
+   if(mixer) {
+      ic_pcm_mixer_offered++;
+      if(accepted) ic_pcm_mixer_accepted++;
+      else ic_pcm_mixer_rejected++;
+   } else {
+      ic_pcm_worker_offered++;
+      if(accepted) ic_pcm_worker_accepted++;
+      else ic_pcm_worker_rejected++;
+   }
+   const gint64 now=g_get_monotonic_time();
+   if(!ic_pcm_diag_last_us) ic_pcm_diag_last_us=now;
+   /* Capture the first failure immediately, then aggregate at most once
+    * every five seconds to avoid flooding the fwdsp reactor thread. */
+   if(!accepted || now-ic_pcm_diag_last_us>=5*G_USEC_PER_SEC) {
+      if(now-ic_pcm_diag_last_us<5*G_USEC_PER_SEC &&
+         ic_pcm_mixer_rejected+ic_pcm_worker_rejected>1) return;
+      Log(ic_pcm_mixer_rejected || ic_pcm_worker_rejected ? LOG_WARN : LOG_INFO,
+          "ic.local.tx",
+          "IC PCM producer=%s destination=%s rate=%u result=%s "
+          "mixer offered=%llu accepted=%llu rejected=%llu "
+          "worker offered=%llu accepted=%llu rejected=%llu",
+          processor,target,rate,accepted?"accepted":"REJECTED",
+          (unsigned long long)ic_pcm_mixer_offered,
+          (unsigned long long)ic_pcm_mixer_accepted,
+          (unsigned long long)ic_pcm_mixer_rejected,
+          (unsigned long long)ic_pcm_worker_offered,
+          (unsigned long long)ic_pcm_worker_accepted,
+          (unsigned long long)ic_pcm_worker_rejected);
+      ic_pcm_diag_last_us=now;
+      ic_pcm_mixer_offered=ic_pcm_mixer_accepted=ic_pcm_mixer_rejected=0;
+      ic_pcm_worker_offered=ic_pcm_worker_accepted=ic_pcm_worker_rejected=0;
+   }
+}
 static void ic_routes_clear(void) {
    ic_route_t previous[IC_MAX_ROUTES];
    unsigned count;
@@ -169,14 +209,19 @@ static void ic_output(const char *processor,const void *samples,
    g_mutex_unlock(&ic_lock);
    for(unsigned i=0;i<count;i++) {
       if(targets[i].to_worker) {
-         if(fwdsp_audio_native_processor_ready(targets[i].worker))
-            (void)fwdsp_processor_write(targets[i].worker,samples,bytes);
+         const gboolean accepted=
+            fwdsp_audio_native_processor_ready(targets[i].worker) &&
+            fwdsp_processor_write(targets[i].worker,samples,bytes);
+         ic_pcm_diagnostics(processor,targets[i].worker,targets[i].rate,
+                            accepted,FALSE);
       } else if(ic_sink_allowed(targets[i].target,targets[i].rate)) {
          const int16_t *pcm=samples;
          for(size_t offset=0;offset<bytes/sizeof(*pcm);) {
             size_t n=MIN((size_t)960,bytes/sizeof(*pcm)-offset);
-            (void)rrclient_ic_pcm_mixer_sink(processor,targets[i].target,
-                                            pcm+offset,n,targets[i].rate);
+            const gboolean accepted=rrclient_ic_pcm_mixer_sink(
+               processor,targets[i].target,pcm+offset,n,targets[i].rate);
+            ic_pcm_diagnostics(processor,targets[i].target,targets[i].rate,
+                               accepted,TRUE);
             offset+=n;
          }
       }
