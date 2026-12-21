@@ -1,4 +1,5 @@
 #include <rrclient/gtk.status-log.h>
+#include <rrclient/watch.h>
 #include "gtk.toolbar-icons.h"
 #include <rrclient/gtk/gtk.audio-routing.h>
 #include "gtk.chat-context.h"
@@ -137,6 +138,78 @@ static GtkWidget *status_send_button;
 static gboolean status_network_tick(gpointer unused);
 static gboolean typing_shutting_down;
 
+/* Watched calls are local observations, never outbound room messages.
+ * Announce to every existing chat view, including Status, without changing
+ * the selected tab, transmitting, or stealing the chat composer focus. */
+static GHashTable *gtk_watch_recent;
+static void gtk_watch_insert(GtkRoomTab *tab,const char *message,gboolean own) {
+   if(!tab || !tab->view || !GTK_IS_TEXT_VIEW(tab->view)) return;
+   GtkTextBuffer *buffer=gtk_text_view_get_buffer(GTK_TEXT_VIEW(tab->view));
+   GtkTextTagTable *tags=gtk_text_buffer_get_tag_table(buffer);
+   const char *tagname=own?"rr-watch-own":"rr-watch-match";
+   GtkTextTag *tag=gtk_text_tag_table_lookup(tags,tagname);
+   if(!tag) {
+      tag=gtk_text_buffer_create_tag(buffer,tagname,
+         "foreground",own?"#e9c44b":"#ff9757",
+         "weight",PANGO_WEIGHT_BOLD,NULL);
+   }
+   GtkTextIter end;
+   gtk_text_buffer_get_end_iter(buffer,&end);
+   gtk_text_buffer_insert_with_tags(buffer,&end,message,-1,tag,NULL);
+   gtk_text_buffer_insert(buffer,&end,"\n",-1);
+   gtk_chat_view_schedule_follow(tab->view);
+   if(main_notebook && tab->page)
+      gtk_tabs_page_activity(GTK_NOTEBOOK(main_notebook),tab->page,TRUE);
+}
+static void gtk_watch_spotted(const char *event,const char *data,
+                              rrconn_t *client,void *unused) {
+   (void)event;(void)client;(void)unused;
+   if(!data || !*data) return;
+   dict *record=json2dict(data);
+   if(!record) return;
+   const char *call=dict_get(record,"callsign","");
+   const char *kind=dict_get(record,"kind","");
+   if(!*call || (strcmp(kind,"own") && strcmp(kind,"watchlist"))) {
+      dict_free(record);
+      return;
+   }
+   if(!gtk_watch_recent)
+      gtk_watch_recent=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   gchar *key=g_strdup_printf("%s:%s",kind,call);
+   gint64 now=g_get_monotonic_time();
+   gint64 *previous=g_hash_table_lookup(gtk_watch_recent,key);
+   /* Repeated FT8 decodes must not flood all joined rooms. The user/script
+    * watch subsystem remains independently configurable. */
+   if(previous && now-*previous<5*G_TIME_SPAN_MINUTE) {
+      g_free(key);
+      dict_free(record);
+      return;
+   }
+   gint64 *stamp=g_new(gint64,1);
+   *stamp=now;
+   g_hash_table_replace(gtk_watch_recent,key,stamp);
+   const gboolean own=!strcmp(kind,"own");
+   const char *band=dict_get(record,"band","");
+   const char *mode=dict_get(record,"mode","");
+   const char *source=dict_get(record,"source","");
+   char *notice=g_strdup_printf("%s %s spotted%s%s%s%s%s%s",
+      own?"[YOUR CALL]":"[WATCH]",call,
+      *band?" on ":"",band,
+      *mode?" ":"",mode,
+      *source?" via ":"",source);
+   gtk_watch_insert(status_room_tab,notice,own);
+   if(room_tabs) {
+      GHashTableIter it;
+      gpointer name,value;
+      g_hash_table_iter_init(&it,room_tabs);
+      while(g_hash_table_iter_next(&it,&name,&value))
+         if(value!=status_room_tab)
+            gtk_watch_insert(value,notice,own);
+   }
+   Log(LOG_INFO,"watch.callsign","%s",notice);
+   g_free(notice);
+   dict_free(record);
+}
 bool gtk_chat_status_active(void) {
    if (!main_notebook || !status_tab) {
       return false;
@@ -4457,6 +4530,7 @@ bool chat_init(void) {
    rrclient_roomvoice_set_local_mute(true);
    extern bool rr_module_token_add(rr_event_token_t token);
    rr_module_token_add(event_on_domain_token("client.server.selected", gtk_chat_server_selected, NULL, "gtk"));
+   rr_module_token_add(event_on_domain_token(RR_WATCH_CALLSIGN_EVENT, gtk_watch_spotted, NULL, "gtk"));
    rr_module_token_add(event_on_message_domain_token(RR_VOICE_OFFER_UI_EVENT, voice_offer_gtk, NULL, "gtk"));
    rr_module_token_add(event_on_message_domain_token(RR_ROOMVOICE_STATUS_UI_EVENT, gtk_roomvoice_status, NULL, "gtk"));
    rr_module_token_add(event_on_domain_token("client.vfo.changed", room_vfo_selection_event, NULL, "gtk"));
