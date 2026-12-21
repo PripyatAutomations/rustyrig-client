@@ -52,7 +52,8 @@ typedef struct roomtx {
    volatile gint granted, ptt_asserted, codec_pcm_rate;
    volatile gint pcm_seen, pcm_nonzero, pcm_enqueued, pcm_encoded, frames_sent;
    volatile gint queue_dropped, encode_failed, send_failed, pcm_format_rejected;
-   gint64 grant_since_us, last_diag_us;
+   volatile gint setup_sent, setup_failed;
+   gint64 grant_since_us, last_diag_us, last_encoder_warn_us, last_setup_warn_us;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
@@ -227,7 +228,13 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          const bool saved = rrclient_database_setting_set(key, binding);
          g_free(binding);
          g_free(key);
-         if (!saved) return;
+         if (!saved) {
+            Log(LOG_WARN,"audio.roomtx",
+                "PTT cable not saved: room=%s input=%s control=%s; "
+                "local settings database write failed; previous binding retained",
+                r->room,req->transport,req->source[0]?req->source:"(disconnect)");
+            return;
+         }
          G_LOCK(roomtx_registry);
          g_strlcpy(r->ptt_source, req->source, sizeof(r->ptt_source));
          g_strlcpy(r->ptt_input_id, endpoint, sizeof(r->ptt_input_id));
@@ -248,8 +255,20 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       char *key = roomtx_source_key(r, hq);
       const bool saved = rrclient_database_setting_set(key, req->source);
       g_free(key);
-      if (!saved) return;
+      if (!saved) {
+         Log(LOG_WARN,"audio.roomtx",
+             "PCM cable not saved: room=%s lane=%s input=%s source=%s; "
+             "local settings database write failed; previous cable retained",
+             r->room,hq?"HQ":"LQ",req->transport,
+             req->source[0]?req->source:"(disconnect)");
+         return;
+      }
       roomtx_set_binding(r, hq, req->source);
+      Log(LOG_INFO,"audio.roomtx",
+          "PCM cable %s: room=%s lane=%s input=%s source=%s rate=%u Hz",
+          req->source[0]?"connected":"disconnected",r->room,
+          hq?"HQ":"LQ",req->transport,
+          req->source[0]?req->source:"(none)",hq?r->hq_rate:16000u);
       audio_roomtx_capture_reconcile();
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
@@ -586,18 +605,42 @@ static void roomtx_send_encoded_connection(void *user) {
        tx->direction != RR_BINFRAME_DIR_TX ||
        tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
        (!w->setup && (!rrclient_media_local_tx(tx->uuid) ||
-                      !g_atomic_int_get(&r->ptt_asserted)))) return;
+                      !g_atomic_int_get(&r->ptt_asserted)))) {
+      /* Old-generation output during key-up or channel replacement is
+       * expected. A setup packet dropped during a current PTT grant is
+       * not: Ogg/FLAC decoders may never recover without that header. */
+      if (w->setup && g_atomic_int_get(&r->granted) &&
+          g_atomic_int_get(&r->ptt_asserted))
+         g_atomic_int_inc(&r->setup_failed);
+      return;
+   }
    uint8_t *frame = NULL;
    int n = rr_binframe_frame(&frame, RR_BINFRAME_SUBSYS_AUDIO,
        w->codec, RR_BINFRAME_DIR_TX, tx->vfo, tx->rig, tx->stream,
        ++r->sequence, mono_us(), w->data, w->bytes);
    if (n > 0 && rrclient_send_tx_audio_frame(conn, frame, (size_t)n, w->setup)) {
-      if (!w->setup) {
+      if (w->setup)
+         g_atomic_int_inc(&r->setup_sent);
+      else {
          r->sent_frames++;
          g_atomic_int_inc(&r->frames_sent);
       }
-   } else if (!w->setup) {
-      g_atomic_int_inc(&r->send_failed);
+   } else {
+      if (w->setup) {
+         g_atomic_int_inc(&r->setup_failed);
+         const gint64 at=g_get_monotonic_time();
+         if (!r->last_setup_warn_us ||
+             at-r->last_setup_warn_us>=5*G_USEC_PER_SEC) {
+            r->last_setup_warn_us=at;
+            Log(LOG_WARN,"audio.roomtx",
+                "TX codec setup frame was not sent: room=%s channel=%s "
+                "codec=%s stream=%u setup-bytes=%zu framed=%d; "
+                "Ogg/FLAC decoder initialization may fail. "
+                "Inspect WSS delivery and current subscription.",
+                r->room,r->tx_uuid,w->codec,(unsigned)r->stream,
+                w->bytes,n>0);
+         }
+      } else g_atomic_int_inc(&r->send_failed);
    }
    free(frame);
 }
@@ -607,8 +650,26 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
    roomtx_t *r = roomtx_from_identity(identity);
    if (!r) return;
    if (handled) *handled = true;
-   if (!data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD ||
-       strcmp(codec, r->codec)) return;
+   if (!codec || !data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD) {
+      if (bytes > RR_BINFRAME_MAX_PAYLOAD) {
+         g_atomic_int_inc(&r->encode_failed);
+         const gint64 at=g_get_monotonic_time();
+         if (!r->last_encoder_warn_us ||
+             at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
+            r->last_encoder_warn_us=at;
+            Log(LOG_WARN,"audio.roomtx",
+                "TX encoder produced oversized frame: room=%s channel=%s "
+                "codec=%s payload=%zu bytes limit=%u; frame dropped; "
+                "check GStreamer container/packet framing",
+                r->room,r->tx_uuid,codec?codec:"(none)",bytes,
+                (unsigned)RR_BINFRAME_MAX_PAYLOAD);
+         }
+      }
+      return;
+   }
+   /* Old encoder packets may arrive after an explicit codec handoff;
+    * dropping them is correct, not a fresh TX network failure. */
+   if (strcmp(codec,r->codec)) return;
    if (!setup) g_atomic_int_inc(&r->pcm_encoded);
    rrconn_t *conn = NULL;
    if (!roomtx_profile_connected(r->profile, &conn)) return;
@@ -640,22 +701,33 @@ static void roomtx_drain_connection(void *user) {
    roomtx_packet_t *p = w->packet;
    rrconn_t *conn = rrclient_connection_context();
    const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
+   /* A packet invalidated by PTT release, a new graph cable, or codec
+    * handoff is expected. It must not reset a newer encoder's READY state
+    * or produce a misleading "TX blocked" error. */
+   if (p->generation != g_atomic_int_get(&r->generation)) return;
+   if (!g_atomic_int_get(&r->ptt_asserted) ||
+       !g_atomic_int_get(&r->granted)) {
+      g_atomic_int_set(&r->ready,0);
+      return;
+   }
    if (!conn || !tx || !tx->stream_valid || !tx->subscribed ||
        tx->disabled || !tx->codec[0] ||
-       !rrclient_media_local_tx(tx->uuid) ||
-       !g_atomic_int_get(&r->ptt_asserted) ||
-       p->generation != g_atomic_int_get(&r->generation)) {
+       !rrclient_media_local_tx(tx->uuid)) {
       g_atomic_int_set(&r->ready, 0);
       const gint64 at = g_get_monotonic_time();
-      if (ptt_active && (!r->last_failure_log ||
+      if (!r->last_failure_log ||
           at < r->last_failure_log ||
-          at - r->last_failure_log >= 5 * G_USEC_PER_SEC)) {
+          at - r->last_failure_log >= 5 * G_USEC_PER_SEC) {
          r->last_failure_log = at;
          Log(LOG_WARN, "audio.roomtx",
-             "TX blocked room=%s via=%s subscribed=%d stream=%d codec=%s grant=%d",
-             r->room, r->profile, tx && tx->subscribed,
-             tx && tx->stream_valid, tx && tx->codec[0] ? tx->codec : "-",
-             tx ? rrclient_media_local_tx(tx->uuid) : 0);
+             "Room TX PCM blocked after local PTT HIGH: room=%s "
+             "profile=%s channel=%s subscribed=%d valid-stream=%d "
+             "codec=%s server-grant=%d; check channel subscription and "
+             "authenticated PTT grant. No PCM sent.",
+             r->room,r->profile,tx?tx->uuid:"(not-found)",
+             tx&&tx->subscribed,tx&&tx->stream_valid,
+             tx&&tx->codec[0]?tx->codec:"(not-negotiated)",
+             tx?rrclient_media_local_tx(tx->uuid):0);
       }
       return;
    }
@@ -664,9 +736,26 @@ static void roomtx_drain_connection(void *user) {
     * before it accepts media frames. */
    rr_audio_codec_format_t format = {0};
    if (!rr_audio_codec_format(tx->codec, &format) ||
-       format.pcm_channels < 1 || format.pcm_channels > 2) return;
+       !format.pcm_rate_hz ||
+       format.pcm_channels < 1 || format.pcm_channels > 2) {
+      g_atomic_int_inc(&r->pcm_format_rejected);
+      const gint64 at=g_get_monotonic_time();
+      if(!r->last_encoder_warn_us ||
+         at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
+         r->last_encoder_warn_us=at;
+         Log(LOG_WARN,"audio.roomtx",
+             "Cannot feed room TX encoder: room=%s channel=%s codec=%s "
+             "has no valid PCM rate/channel contract. Check shared "
+             "librrprotocol codec profiles and installed GStreamer recipe.",
+             r->room,tx->uuid,tx->codec);
+      }
+      return;
+   }
    if (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
        r->stream != tx->stream) {
+      char old_codec[5];
+      g_strlcpy(old_codec,r->codec,sizeof(old_codec));
+      const unsigned old_stream=(unsigned)r->stream;
       if (r->codec[0])
          fwdsp_codec_stop_channel(r->codec, true, r->identity);
       g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
@@ -676,11 +765,23 @@ static void roomtx_drain_connection(void *user) {
       r->hq_pending_count = 0;
       r->hq_pending_lanes = 0;
       if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
-   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
-   r->hq_codec_pending_count = 0;
-   r->hq_codec_pending_lanes = 0;
+      if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
+      r->hq_codec_pending_count = 0;
+      r->hq_codec_pending_lanes = 0;
       if (fwdsp_codec_start_local(r->codec, true, r->identity) < 0) {
          g_atomic_int_inc(&r->encode_failed);
+         const gint64 at=g_get_monotonic_time();
+         if(!r->last_encoder_warn_us ||
+            at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
+            r->last_encoder_warn_us=at;
+            Log(LOG_WARN,"audio.roomtx",
+                "Room TX encoder start failed: room=%s channel=%s "
+                "codec=%s rate=%u Hz channels=%u identity=%s. "
+                "Check fwdsp worker limits and the %s.tx GStreamer pipeline; "
+                "TX PCM remains blocked.",
+                r->room,tx->uuid,tx->codec,format.pcm_rate_hz,
+                format.pcm_channels,r->identity,tx->codec);
+         }
          r->codec[0] = 0;
          g_atomic_int_set(&r->ready, 0);
          return;
@@ -691,10 +792,14 @@ static void roomtx_drain_connection(void *user) {
       g_atomic_int_inc(&r->generation);
       g_atomic_int_set(&r->ready, 0);
       Log(LOG_INFO, "audio.roomtx",
-          "Room TX codec handoff room=%s channel=%s codec=%s stream=%u "
-          "pcm-rate=%u channels=%u: stale PCM generation invalidated",
-          r->room,r->tx_uuid,r->codec,(unsigned)r->stream,
-          format.pcm_rate_hz,format.pcm_channels);
+          "Room TX codec handoff: room=%s profile=%s channel=%s "
+          "old-codec=%s new-codec=%s old-stream=%u new-stream=%u "
+          "pcm=%u Hz/%u channel(s) graph-hq=%u Hz; "
+          "old PCM generation invalidated; awaiting new mixer frames",
+          r->room,r->profile,r->tx_uuid,
+          old_codec[0]?old_codec:"(none)",r->codec,old_stream,
+          (unsigned)r->stream,format.pcm_rate_hz,
+          format.pcm_channels,r->hq_rate);
       return;
    }
    if (p->rate == r->hq_rate && format.pcm_rate_hz == 16000) {
@@ -768,7 +873,22 @@ static void roomtx_drain_connection(void *user) {
       return;
    }
    if (p->rate != format.pcm_rate_hz ||
-       p->frames != format.pcm_rate_hz / 50u) return;
+       p->frames != format.pcm_rate_hz / 50u) {
+      g_atomic_int_inc(&r->pcm_format_rejected);
+      const gint64 at=g_get_monotonic_time();
+      if(!r->last_encoder_warn_us ||
+         at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
+         r->last_encoder_warn_us=at;
+         Log(LOG_WARN,"audio.roomtx",
+             "Room TX PCM packet shape rejected: room=%s codec=%s "
+             "actual-rate=%u Hz frames=%u expected-rate=%u Hz "
+             "expected-frames=%u channels=%u. "
+             "Check LQ/HQ source cable and explicit codec resampler.",
+             r->room,r->codec,p->rate,p->frames,format.pcm_rate_hz,
+             format.pcm_rate_hz/50u,format.pcm_channels);
+      }
+      return;
+   }
    int16_t encoded_pcm[960 * 2];
    if (!roomtx_pack_pcm(encoded_pcm, p->pcm, p->frames, p->lanes,
                         format.pcm_channels)) return;
@@ -815,6 +935,8 @@ static void roomtx_refresh_grant(void *data) {
          g_atomic_int_set(&r->pcm_enqueued, 0);
          g_atomic_int_set(&r->pcm_encoded, 0);
          g_atomic_int_set(&r->frames_sent, 0);
+         g_atomic_int_set(&r->setup_sent, 0);
+         g_atomic_int_set(&r->setup_failed, 0);
          g_atomic_int_set(&r->queue_dropped, 0);
          g_atomic_int_set(&r->encode_failed, 0);
          g_atomic_int_set(&r->send_failed, 0);
@@ -914,6 +1036,8 @@ static gboolean roomtx_poll(gpointer unused) {
       const gint dropped = g_atomic_int_get(&r->queue_dropped);
       const gint encoder_failed = g_atomic_int_get(&r->encode_failed);
       const gint network_failed = g_atomic_int_get(&r->send_failed);
+      const gint setup_failed = g_atomic_int_get(&r->setup_failed);
+      const gint setup_sent = g_atomic_int_get(&r->setup_sent);
       const gboolean ptt_wired = r->ptt_source[0] != 0;
       const gboolean ptt_high = g_atomic_int_get(&r->ptt_asserted) != 0;
       const unsigned selected_rate=(unsigned)g_atomic_int_get(&r->codec_pcm_rate);
@@ -926,36 +1050,43 @@ static gboolean roomtx_poll(gpointer unused) {
            r->hq_source[0] && hq_ptt);
       if (!ptt_wired || !ptt_high || !selected_gate || !seen || !nonzero ||
           rejected || !queued || !encoded || !sent || dropped ||
-          encoder_failed || network_failed) {
+          encoder_failed || network_failed || setup_failed || !selected_rate) {
          r->last_diag_us = at;
          const char *stage = !ptt_wired ? "PTT_UNWIRED" : !ptt_high ? "PTT_LOW" :
             !r->lq_source[0] && !r->hq_source[0] ? "AUDIO_UNWIRED" :
+            !selected_rate ? "UNKNOWN_CODEC_PCM_FORMAT" :
             !selected_gate ? "PTT_LANE_UNWIRED" :
             !seen ? "SOURCE_MISSING" : !nonzero ? "PCM_ZERO" :
             rejected ? "PCM_FORMAT_REJECTED" : !queued ? "MIXER_SILENT" :
-            encoder_failed ? "ENCODER_ERROR" : !encoded ? "ENCODER_SILENT" :
+            encoder_failed ? "ENCODER_ERROR" : setup_failed ? "CODEC_SETUP_SEND_FAILED" :
+            !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
             dropped ? "QUEUE_OVERFLOW" : "OK";
          const char *next = !ptt_wired ? "Wire a Boolean source to room PTT IN." :
             !ptt_high ? "Raise the wired PTT input; a server grant alone does not open audio." :
+            !selected_rate ? "Codec PCM format unknown; check librrprotocol profile and matching fwdsp pipeline." :
             !selected_gate ? "Wire PTT IN to the codec-selected LQ/HQ lane." :
             !seen ? "Inspect the upstream PCM source and TX mixer cable." :
             !nonzero ? "Inspect source mute, IC output and mixer gain." :
             rejected ? "Check PCM rate and mono/stereo width at the input." :
             !queued ? "Inspect the room transport mixer clock." :
+            setup_failed ? "Inspect codec setup-frame delivery, especially Ogg/FLAC stream headers." :
             encoder_failed || !encoded ? "Inspect the fwdsp encoder pipeline and startup log." :
             network_failed || !sent ? "Inspect WSS transport and media subscription." :
             dropped ? "TX queue is saturated; inspect encoder/core latency." :
             "Inspect stage counters.";
          Log(LOG_WARN, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
-             "ptt=%s/%d codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d; next=%s",
+             "ptt=%s/%d codec=%s channel=%s codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d setup-sent:%d setup-failed:%d queue-drops:%d encoder-errors:%d send-errors:%d; next=%s",
              stage,r->room,r->profile,
              r->lq_source[0] ? r->lq_source : "(unwired)",
              r->hq_source[0] ? r->hq_source : "(unwired)",
              ptt_wired ? r->ptt_source : "(unwired)",ptt_high,
+             r->codec[0]?r->codec:"(not-started)",
+             r->tx_uuid[0]?r->tx_uuid:"(unassigned)",
              selected_rate,lq_ptt,hq_ptt,
-             seen,nonzero,rejected,queued,encoded,sent,dropped,encoder_failed,network_failed,
+             seen,nonzero,rejected,queued,encoded,sent,setup_sent,setup_failed,
+             dropped,encoder_failed,network_failed,
              next);
       }
    }
