@@ -631,9 +631,10 @@ static inline gboolean rr_gtk_typed_page_wire(rr_gtk_graph_node_t *nodes,
 }
 /* The typed page uses one trunk-like IC Interface face. Inside input
  * terminals are outputs on its right, and inside output terminals are
- * inputs on its left. The outside instance presents the opposite directions
- * and never includes a SPARE pin. This is metadata visualization only:
- * each placed IC will require its own host-owned backend process. */
+ * inputs on its left. Each inside side gets one unbound SPARE as an
+ * interface-editing affordance; SPARE is NEVER part of the published
+ * definition or outside IC instance. Only explicitly exposed pins are
+ * wired, and each placed IC still requires its own worker lifecycle. */
 static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    unsigned page,rr_audio_page_type_t type,gboolean remote) {
    if(!cr || !saved || !*saved || !page ||
@@ -697,13 +698,21 @@ static inline void rr_gtk_typed_page_draw(cairo_t *cr,const char *saved,
    for(size_t i=0;i<rr_compound_graph_interface_count(g);i++) {
       rr_compound_interface_view_t port={0};
       if(!rr_compound_graph_interface_at(g,i,&port)) continue;
-      if(interface->port_count>=pins_per_node) continue;
+      /* Leave two slots for the live, inside-only SPAREs, one per side. */
+      if(interface->port_count>=pins_per_node-2) continue;
       rr_gtk_graph_port_t *socket=&pins[interface->port_count++];
       *socket=(rr_gtk_graph_port_t){
          .name=port.id,.signal=rr_gtk_compound_signal(port.signal_type),
          .output=!port.output,.x=port.output?0.:RR_GTK_GRAPH_NODE_W,
-         .unbound=FALSE}; /* No public or internal SPARE pin. */
+         .unbound=FALSE};
    }
+   /* The neutral SPARE pins are editor controls, not model interfaces.
+    * One on the left receives a new public output, and one on the right
+    * emits a new public input into an internal element. */
+   pins[interface->port_count++]=(rr_gtk_graph_port_t){
+      .name="SPARE",.output=FALSE,.unbound=TRUE,.x=0.};
+   pins[interface->port_count++]=(rr_gtk_graph_port_t){
+      .name="SPARE",.output=TRUE,.unbound=TRUE,.x=RR_GTK_GRAPH_NODE_W};
    interface->trunk_rows=interface->port_count;
    for(guint i=0;i<total;i++)
       rr_gtk_compound_layout_ports(&nodes[i]);
