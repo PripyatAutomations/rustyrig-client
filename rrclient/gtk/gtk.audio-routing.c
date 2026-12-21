@@ -18899,6 +18899,49 @@ static void routing_local_ic_choice(GtkWidget *menu,const char *label,
    g_signal_connect(entry,"activate",G_CALLBACK(routing_local_ic_pcm_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
 }
+static void routing_local_ic_link_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *source=g_object_get_data(G_OBJECT(item),"ic-link-source");
+   const char *output=g_object_get_data(G_OBJECT(item),"ic-link-output");
+   const char *target=g_object_get_data(G_OBJECT(item),"ic-link-target");
+   const char *input=g_object_get_data(G_OBJECT(item),"ic-link-input");
+   const guint page=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"ic-link-page"));
+   const gboolean connect=GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(item),"ic-link-connect"))!=0;
+   if(!source || !output || !target || !input || !page) return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   char error[256]={0};
+   char *updated=rr_gtk_typed_local_ic_link_patch(saved,page,source,output,
+       target,input,connect,error,sizeof(error));
+   g_free(saved);
+   if(!updated) {
+      Log(LOG_WARN,"gtk.routing","IC cable %s.%s -> %s.%s: %s",
+          source,output,target,input,*error?error:"not supported");
+      return;
+   }
+   rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+   rr_compound_catalog_text_free(updated);
+   routing_schematic_refresh_schedule();
+   graph_canvas_update_size();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+static void routing_local_ic_link_choice(GtkWidget *menu,const char *label,
+   const char *source,const char *output,const char *target,
+   const char *input,guint page,gboolean connect) {
+   GtkWidget *entry=gtk_menu_item_new_with_label(label);
+   const struct {const char *key,*value;} args[]={
+      {"ic-link-source",source},{"ic-link-output",output},
+      {"ic-link-target",target},{"ic-link-input",input}
+   };
+   for(guint i=0;i<G_N_ELEMENTS(args);i++)
+      g_object_set_data_full(G_OBJECT(entry),args[i].key,
+                             g_strdup(args[i].value),g_free);
+   g_object_set_data(G_OBJECT(entry),"ic-link-page",GUINT_TO_POINTER(page));
+   g_object_set_data(G_OBJECT(entry),"ic-link-connect",
+                     GINT_TO_POINTER(connect?1:0));
+   g_signal_connect(entry,"activate",G_CALLBACK(routing_local_ic_link_action),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+}
 static GtkWidget *routing_local_ic_submenu(GtkWidget *menu,const char *label) {
    GtkWidget *item=gtk_menu_item_new_with_label(label);
    GtkWidget *child=gtk_menu_new();
@@ -18936,6 +18979,8 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
       GtkWidget *outputs=routing_local_ic_submenu(menu,"Connect AUDIO OUT to…");
       GtkWidget *remove_input=routing_local_ic_submenu(menu,"Disconnect AUDIO IN");
       GtkWidget *remove_output=routing_local_ic_submenu(menu,"Disconnect AUDIO OUT");
+      GtkWidget *peer_inputs=routing_local_ic_submenu(menu,"IC IN from another IC…");
+      GtkWidget *peer_outputs=routing_local_ic_submenu(menu,"IC OUT to another IC…");
       guint input_count=0,output_count=0;
       /* The live graph's declared AUDIO OUT ports determine eligible
        * producers. Callback-side rate/channel checks are authoritative. */
@@ -18987,6 +19032,39 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
          g_free(label);
          output_count++;
       }
+      /* Public IC sockets are backend-neutral, and each placement can
+       * have distinct pins. Only type/rate-compatible candidate pairs
+       * appear. Each cable is still validated by the shared planner. */
+      for(size_t j=0;root && j<rr_compound_graph_node_count(root);j++) {
+         rr_compound_node_view_t peer={0};
+         if(!rr_compound_graph_node_at(root,j,&peer) || !peer.compound ||
+            !peer.instance_id || !strcmp(peer.instance_id,node.instance_id))
+            continue;
+         const rr_compound_graph_t *other=
+            rr_compound_catalog_graph(cat,peer.definition_id);
+         for(size_t a=0;def && other &&
+             a<rr_compound_graph_interface_count(def);a++) {
+            rr_compound_interface_view_t mine={0};
+            if(!rr_compound_graph_interface_at(def,a,&mine) ||
+               mine.signal_type!=3u) continue;
+            for(size_t b=0;b<rr_compound_graph_interface_count(other);b++) {
+               rr_compound_interface_view_t theirs={0};
+               if(!rr_compound_graph_interface_at(other,b,&theirs) ||
+                  theirs.signal_type!=3u || mine.output==theirs.output ||
+                  (mine.rate_hz && theirs.rate_hz &&
+                   mine.rate_hz!=theirs.rate_hz)) continue;
+               const char *src=mine.output?node.instance_id:peer.instance_id;
+               const char *out=mine.output?mine.id:theirs.id;
+               const char *dst=mine.output?peer.instance_id:node.instance_id;
+               const char *in=mine.output?theirs.id:mine.id;
+               gchar *label=g_strdup_printf("%s.%s -> %s.%s",
+                   src,out,dst,in);
+               routing_local_ic_link_choice(mine.output?peer_outputs:peer_inputs,
+                   label,src,out,dst,in,page,TRUE);
+               g_free(label);
+            }
+         }
+      }
       /* Enumerate the *saved* IC wires for removal rather than assuming
        * the old fixed microphone/RX path. */
       for(size_t w=0;w<rr_compound_graph_wire_count(root);w++) {
@@ -19006,7 +19084,24 @@ static gboolean routing_local_ic_context(const GdkEventButton *event,
                break;
             }
          }
-         if(!rate) continue;
+         if(!rate) {
+            /* IC-to-IC cables do not have a native primitive port.
+             * They must remain removable from their visible block. */
+            gboolean peer=FALSE;
+            for(size_t n=0;n<rr_compound_graph_node_count(root);n++) {
+               rr_compound_node_view_t placed={0};
+               if(rr_compound_graph_node_at(root,n,&placed) && placed.compound &&
+                  !strcmp(placed.instance_id,native)) {peer=TRUE;break;}
+            }
+            if(peer) {
+               gchar *label=g_strdup_printf("%s.%s -> %s.%s",
+                   wire.source,wire.output,wire.target,wire.input);
+               routing_local_ic_link_choice(into?remove_input:remove_output,
+                   label,wire.source,wire.output,wire.target,wire.input,page,FALSE);
+               g_free(label);
+            }
+            continue;
+         }
          gchar *label=g_strdup_printf("%s / %s",native,pin);
          routing_local_ic_choice(into?remove_input:remove_output,label,
                                  node.instance_id,page,into?3:4,native,pin,rate);
