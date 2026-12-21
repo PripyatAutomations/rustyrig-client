@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef RRCLIENT_IC_RUNTIME_H
+#define RRCLIENT_IC_RUNTIME_H
+/* Local IC subprocess host: only public pins and explicitly saved root
+ * graph wires are eligible for audio, never a hidden microphone route. */
+#include <stddef.h>
+#include <librustyrig/audio.engine.h>
+void rrclient_ic_runtime_start(void);
+void rrclient_ic_runtime_stop(void);
+void rrclient_ic_pcm_publish(const char *source, const void *samples,
+                             size_t frames, const rr_pcm_stream_format_t *format);
+/* Implemented by the local audio owner; invoked only for validated,
+ * explicitly wired IC -> local mixer connections. No PTT authority. */
+bool rrclient_ic_pcm_mixer_sink(const char *instance, const char *sink,
+                               const void *samples, size_t frames,
+                               unsigned rate_hz);
+#endif
