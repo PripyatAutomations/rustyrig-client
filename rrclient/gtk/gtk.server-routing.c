@@ -7271,87 +7271,8 @@ static void audio_tone_menu(GdkEventButton *event, guint index) {
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
 }
-/* Server compound edits are staged in the owner-scoped revisioned
- * audio_document. Save from this workbench does NOT activate graph edges;
- * only the existing authenticated Apply/Save operation does that. */
-typedef struct {
-   gchar *server, *node_owner, *initial_catalog;
-   gint64 revision;
-   const rr_audio_route_document_t *document;
-} audio_compound_owner_t;
-static void audio_compound_owner_free(gpointer user) {
-   audio_compound_owner_t *owner=user;
-   if(!owner) return;
-   g_free(owner->server);
-   g_free(owner->node_owner);
-   g_free(owner->initial_catalog);
-   g_free(owner);
-}
-static gboolean audio_compound_catalog_commit(const char *serialized,void *user) {
-   audio_compound_owner_t *owner=user;
-   /* A workbench is bound to exactly one loaded, revisioned graph owner.
-    * Another server, refresh, Apply or concurrent compound editor cannot
-    * silently receive stale definitions from this window. */
-   if(!owner || !audio_loaded || !audio_editable || !audio_document ||
-      owner->document!=audio_document || owner->revision!=audio_revision ||
-      g_strcmp0(owner->server,audio_profile) ||
-      g_strcmp0(owner->node_owner,audio_owner) ||
-      g_strcmp0(owner->initial_catalog,
-                rr_audio_route_document_compounds(audio_document))) {
-      audio_status_set("Compound edit rejected: server graph or definitions changed; reopen workbench.");
-      return FALSE;
-   }
-   char error[256]={0};
-   if(!rr_audio_route_document_compounds_put(audio_document,serialized,error,sizeof(error))) {
-      audio_status_set(*error?error:"Compound definitions rejected by routing model");
-      return FALSE;
-   }
-   g_free(owner->initial_catalog);
-   owner->initial_catalog=g_strdup(serialized);
-   audio_dirty=TRUE;
-   audio_status_set("Compound definitions changed; automatic Apply pending.");
-   audio_history_capture();
-   if(audio_canvas) gtk_widget_queue_draw(audio_canvas);
-   return TRUE;
-}
-/* Resolve exactly the server inventory captured for this signed owner.
- * A host-tab switch must not import another server's factory descriptors. */
-static gchar *audio_compound_pad_lookup(const char *factory,
-   const char *provider,void *userdata) {
-   const audio_compound_owner_t *owner=userdata;
-   if(!factory || !provider || !owner || !audio_factory_rows ||
-      !audio_factory_ready || g_strcmp0(owner->server,audio_profile) ||
-      g_strcmp0(owner->node_owner,audio_owner) ||
-      g_strcmp0(audio_factory_profile,owner->server) ||
-      g_strcmp0(audio_factory_owner,owner->node_owner)) return NULL;
-   for(guint i=0;i<audio_factory_rows->len;i++) {
-      const rr_gtk_typed_factory_row_t *row=g_ptr_array_index(audio_factory_rows,i);
-      if(strcmp(row->factory,factory)) continue;
-      const gboolean match=!strcmp(provider,"gr")?
-         !strcmp(row->plugin,"grc"):
-         !strcmp(provider,"lv2")?
-         !strcmp(row->plugin,"lv2"):
-         !strcmp(provider,"gst")?
-         strcmp(row->plugin,"grc") && strcmp(row->plugin,"lv2"):FALSE;
-      if(match) return g_strdup(row->pads?row->pads:"");
-   }
-   return NULL;
-}
-static void audio_compound_library_action(GtkMenuItem *item,gpointer user) {
-   (void)item;(void)user;
-   if(!audio_loaded || !audio_document) return;
-   audio_compound_owner_t *owner=g_new0(audio_compound_owner_t,1);
-   owner->server=g_strdup(audio_profile);
-   owner->node_owner=g_strdup(audio_owner);
-   owner->revision=audio_revision;
-   owner->document=audio_document;
-   owner->initial_catalog=g_strdup(rr_audio_route_document_compounds(audio_document));
-   rr_gtk_compound_library_open(audio_canvas,
-      owner->initial_catalog,audio_editable,TRUE,
-      audio_compound_pad_lookup,
-      audio_compound_catalog_commit,owner,audio_compound_owner_free);
-}
-
+/* Remote IC definitions are edited directly on their owner-scoped graph
+ * pages. No second modal workspace can compete with the graph editor. */
 /* Convert this complete server-owned page in a single staged transaction.
  * No new DSP endpoints are created. Existing providers keep their IDs and
  * live rights; only page membership and paired trunk metadata change. */
@@ -7612,6 +7533,35 @@ static void audio_add_typed_factory(GtkMenuItem *item,gpointer unused) {
    audio_status_set(message);
    g_free(message);
 }
+static void audio_typed_expose_pin(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *node=g_object_get_data(G_OBJECT(item),"rr-ic-expose-node");
+   const char *port=g_object_get_data(G_OBJECT(item),"rr-ic-expose-port");
+   const gboolean output=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(item),"rr-ic-expose-output"))!=0;
+   const rr_audio_page_type_t type=audio_typed_domain();
+   if(!node || !port || !audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind || type==RR_AUDIO_PAGE_ROUTING) return;
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_expose_pin(
+      audio_document->compound_catalog,audio_active_page,type,
+      node,port,output,reason,sizeof(reason));
+   if(!updated) {
+      audio_status_set(*reason?reason:"Cannot expose internal IC pin.");
+      return;
+   }
+   gboolean ok=rr_audio_route_document_compounds_put(
+      audio_document,updated,reason,sizeof(reason));
+   rr_compound_catalog_text_free(updated);
+   if(!ok) {
+      audio_status_set(*reason?reason:"IC interface rejected by server graph model.");
+      return;
+   }
+   audio_dirty=TRUE;
+   audio_history_capture();
+   audio_size_canvas();
+   audio_status_set("IC public pin exposed on this graph page; server Apply pending.");
+}
 static gboolean audio_factory_catalog_matches(void) {
    return audio_factory_ready && audio_factory_rows &&
       !strcmp(audio_factory_profile,audio_profile) &&
@@ -7678,12 +7628,9 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_audio_page_type_t domain=audio_typed_domain();
    if (domain!=RR_AUDIO_PAGE_ROUTING) {
       audio_factory_menu(menu,domain);
-      /* A specialized page is not an ordinary PCM patchbay. Its native
-       * blocks must be created in the typed compound workbench, never
-       * offered as executable rig/ALSA/trunk blocks on this canvas. */
-      GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
-      rr_gtk_graph_menu_item(special,"Complex Block Library / Schematics…",
-         G_CALLBACK(audio_compound_library_action),NULL);
+      rr_gtk_typed_page_interface_menu(
+         menu,audio_document?audio_document->compound_catalog:NULL,
+         audio_active_page,domain,G_CALLBACK(audio_typed_expose_pin));
       return menu;
    }
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
@@ -7713,8 +7660,6 @@ static GtkWidget *audio_add_menu_items(void) {
        G_CALLBACK(audio_compound_convert_page),NULL);
    GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
    audio_compound_insert_menu(special);
-   rr_gtk_graph_menu_item(special,"Complex Block Library / Schematics…",
-      G_CALLBACK(audio_compound_library_action),NULL);
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(server_annotation_menu_action), NULL);
    rr_gtk_block_menu_sort(menu);
    return menu;
