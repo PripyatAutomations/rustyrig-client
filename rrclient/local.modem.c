@@ -610,7 +610,7 @@ static char *decode_plain(const rr_local_modem_decode_t *d) {
  * pair, never a free-floating grid elsewhere in an arbitrary message. */
 static char *watch_decode_grid(const char *body,const char *call) {
    if(!body || !call || !*call) return NULL;
-   gchar **tokens=g_strsplit_set(body," \\t\\r\\n,;:<>!?()[]",-1);
+   gchar **tokens=g_strsplit_set(body," \t\r\n,;:<>!?()[]",-1);
    char *result=NULL;
    for(guint i=0;tokens && tokens[i];i++) {
       if(g_ascii_strcasecmp(tokens[i],call)) continue;
