@@ -467,6 +467,7 @@ static MapShape map_mode_shape(const char *mode) {
 /* Geometry is Cairo-native rather than a font glyph. The same drawing
  * routine is used for both map spots and the legend on every platform. */
 static void map_marker(cairo_t *cr, MapShape shape, double x, double y, double radius) {
+   cairo_save(cr);
    if (shape == MAP_SHAPE_CIRCLE) {
       cairo_arc(cr, x, y, radius, 0, 2 * M_PI);
    } else if (shape == MAP_SHAPE_SQUARE) {
@@ -486,7 +487,14 @@ static void map_marker(cairo_t *cr, MapShape shape, double x, double y, double r
       }
       cairo_close_path(cr);
    }
-   cairo_fill(cr);
+   cairo_fill_preserve(cr);
+   /* One consistent dark outline is important at continent zoom: tiny
+    * PSK squares, Olivia triangles and WEFAX diamonds otherwise collapse
+    * visually into the same round-looking single colored pixel. */
+   cairo_set_source_rgba(cr,.035,.055,.07,.92);
+   cairo_set_line_width(cr,1.0);
+   cairo_stroke(cr);
+   cairo_restore(cr);
 }
 static void map_theme_changed(GtkWidget *widget, gpointer unused) {
    (void)unused;
@@ -944,7 +952,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                cairo_restore(cr);
             }
             map_source(cr,rank?marker_color:map_band_color(v,frequency),opacity);
-            map_marker(cr,marker_shape,x,y,rank?5.4:4.0);
+            map_marker(cr,marker_shape,x,y,rank?5.4:4.8);
             /* Small PSKReporter-style badges only at useful zoom, bounded
              * by both viewport area and collision checks. Decoder sync_score
              * is deliberately NOT used as SNR. */
