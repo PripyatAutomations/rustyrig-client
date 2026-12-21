@@ -654,13 +654,14 @@ static void callsign_notify(const rr_local_modem_decode_t *d, const char *body, 
    /* Enrich source metadata from the exact RX stream, not the selected GTK rig. */
    struct rrclient_rx_stream matched[RR_LOCAL_MODEM_STREAMS] = {0};
    size_t nmatched = audio_rx_streams(matched, G_N_ELEMENTS(matched));
-   const char *rig = "", *model = "", *server = "", *vfo_uuid = "";
+   const char *rig = "", *model = "", *server = "", *vfo_uuid = "", *rx_room = "";
    for (size_t i = 0; i < MIN(nmatched, G_N_ELEMENTS(matched)); i++) {
       const struct rrclient_rx_stream *rx = &matched[i];
       if (strcmp(rx->id, d->source)) {
          continue;
       }
       server = rx->server;
+      rx_room = rx->room;
       vfo_uuid = rx->uuid;
       if (rx->room[0] == '#' && strstr(rx->room, "-rig")) {
          rig = rx->room + 1;
@@ -682,6 +683,7 @@ static void callsign_notify(const rr_local_modem_decode_t *d, const char *body, 
    dict_add(fields, "rig", rig);
    dict_add(fields, "model", model);
    dict_add(fields, "server", server);
+   dict_add(fields, "rx_room", rx_room);
    dict_add(fields, "vfo_uuid", vfo_uuid);
    /* Prefer the true RX source's advertised site/locator; do not silently
     * substitute the local operator's station.grid for a remote SDR. */
