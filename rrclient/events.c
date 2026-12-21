@@ -136,6 +136,24 @@ static bool last_ptt_valid;
 static bool last_ptt_active;
 static char last_ptt_vfo;
 
+/* Route the authoritative local PTT state into the same typed control
+ * source visible in Local Routing. This reports control state only:
+ * a room TX transport must STILL have its explicit PTT IN and PCM cable,
+ * codec subscription and server-side TX grant to send any samples.
+ * Core (not GTK) owns the event so TUI and GTK behave identically. */
+static rrclient_routing_ptt_signal_t rrclient_manual_ptt_signal(bool active) {
+   rrclient_routing_ptt_signal_t signal = {0};
+   g_strlcpy(signal.source, RRCLIENT_ROUTING_PTT_LOCAL, sizeof(signal.source));
+   signal.raised = active;
+   return signal;
+}
+static void rrclient_publish_manual_ptt(bool active) {
+   const rrclient_routing_ptt_signal_t signal = rrclient_manual_ptt_signal(active);
+   event_emit_message(&(rr_event_message_t){
+      .name = RRCLIENT_ROUTING_PTT_SIGNAL, .sender = "core",
+      .payload = &signal, .length = sizeof(signal)});
+}
+
 static void rrclient_notify_ptt_online(bool online) {
    const rr_frontend_ops_t *ops = frontend_ops();
 
@@ -152,6 +170,9 @@ static void rrclient_notify_ptt_online(bool online) {
 }
 
 static void rrclient_set_offline(void) {
+   /* Never keep a room's explicitly wired local PTT gate high across
+    * disconnect/reconnect, even if the last server key-up echo is lost. */
+   rrclient_publish_manual_ptt(false);
    last_ptt_valid = false;
 
    if (login_user) {
@@ -348,6 +369,11 @@ static void rrclient_confirm_ptt(const char *who, const char *vfo, bool active) 
    last_ptt_valid = true;
    last_ptt_vfo = current[0];
    last_ptt_active = active;
+   /* This is the server-confirmed PTT transition for our own user/VFO,
+    * not the optimistic GTK toggle. The relay may already be holding PTT
+    * when the local room TX worker has not yet received this control edge.
+    * Without this event it remains gated OFF for the entire 3s watchdog. */
+   rrclient_publish_manual_ptt(active);
 
    if (frontend_ops() && !strcmp(frontend_ops()->name, "gtk")) {
       /* This event is self-contained: no rrconn_t and no frontend pointer. Its callback runs in the named GTK event domain. */
