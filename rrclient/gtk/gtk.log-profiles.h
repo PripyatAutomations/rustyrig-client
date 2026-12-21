@@ -2,6 +2,8 @@
 #ifndef RR_GTK_LOG_PROFILES_H
 #define RR_GTK_LOG_PROFILES_H
 
+#include <ctype.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <rrclient/log.presets.h>
 
@@ -74,5 +76,25 @@ static const LogPreset log_presets[] = {
    {"GTK UI / windows", "*:warn,gtk.*:debug,profiling.gtk:debug,core.scheduler:debug", NULL, NULL},
    {"Everything (very verbose)", "*:debug", NULL, NULL}
 };
+
+/* Only the deliberately loaded Normal recipe may clear an override.
+ * An empty draft or whitespace-only edit is not a server command. */
+typedef enum {
+   RR_SERVER_LOG_NEEDS_RULES,
+   RR_SERVER_LOG_APPLY,
+   RR_SERVER_LOG_RESET
+} RrServerLogAction;
+
+static inline RrServerLogAction rr_server_log_action(const char *rules, bool reset_loaded) {
+   if (rules && *rules) {
+      for (const unsigned char *p = (const unsigned char *)rules; *p; ++p) {
+         if (!isspace(*p)) {
+            return RR_SERVER_LOG_APPLY;
+         }
+      }
+      return RR_SERVER_LOG_NEEDS_RULES;
+   }
+   return reset_loaded ? RR_SERVER_LOG_RESET : RR_SERVER_LOG_NEEDS_RULES;
+}
 
 #endif

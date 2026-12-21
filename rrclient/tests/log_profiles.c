@@ -9,6 +9,11 @@ int main(void) {
    assert(!strcmp(log_presets[0].name, "Normal"));
    assert(!strcmp(log_presets[0].rules, "*:warn"));
    assert(log_presets[0].server_rules && !*log_presets[0].server_rules);
+   assert(rr_server_log_action("", false) == RR_SERVER_LOG_NEEDS_RULES);
+   assert(rr_server_log_action(NULL, false) == RR_SERVER_LOG_NEEDS_RULES);
+   assert(rr_server_log_action(" \t", true) == RR_SERVER_LOG_NEEDS_RULES);
+   assert(rr_server_log_action("", true) == RR_SERVER_LOG_RESET);
+   assert(rr_server_log_action("media.decoder:debug", false) == RR_SERVER_LOG_APPLY);
    log_clear_filters();
    assert(log_add_filter("*", LOG_WARN));
    assert(debug_filter("media.decoder", LOG_INFO));

@@ -61,4 +61,6 @@ Client profiles affect this running client; load Normal and apply to
 restore the usual filter. Server profiles require admin or owner access,
 only add temporary diagnostics, and expire after the selected time.
 Load Normal and apply to stop a server capture early. Logger Settings
-shows the server's response. Neither mode removes audit records.
+shows the server's response, or tells you if the client could not send
+the request. Leaving the rules field blank does not stop another active
+override: load Normal first. Neither mode removes audit records.

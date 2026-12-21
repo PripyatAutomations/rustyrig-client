@@ -677,6 +677,7 @@ typedef struct {
    GtkLogView *view;
    gchar *client_draft, *server_draft;
    int current_target;
+   gboolean server_reset_loaded;
 } LogComposer;
 /* Built-in recipes are reserved regardless of capitalization. They are
  * never persisted under their names, even if older user settings collide. */
@@ -762,6 +763,12 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
    }
    if (spec) {
       gtk_entry_set_text(GTK_ENTRY(c->spec), spec);
+      c->server_reset_loaded = c->current_target > 0 && !*spec &&
+                               !g_ascii_strcasecmp(name, "Normal");
+      if (c->server_reset_loaded && !c->reply_timer) {
+         gtk_label_set_text(GTK_LABEL(c->reply),
+            "Normal is loaded. Apply to end temporary diagnostics on the selected server.");
+      }
    }
    g_free(saved);
 }
@@ -934,6 +941,17 @@ static void composer_subsys_search_changed(GtkEditable *entry, gpointer data) {
    gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(data));
 }
 
+static void composer_spec_changed(GtkEditable *entry, gpointer data) {
+   (void)entry;
+   LogComposer *c = data;
+   if (c->server_reset_loaded) {
+      c->server_reset_loaded = FALSE;
+      if (!c->reply_timer) {
+         gtk_label_set_text(GTK_LABEL(c->reply), "");
+      }
+   }
+}
+
 static void composer_target_changed(GtkComboBox *combo, gpointer data) {
    LogComposer *c = data;
    int target = gtk_combo_box_get_active(combo);
@@ -946,6 +964,7 @@ static void composer_target_changed(GtkComboBox *combo, gpointer data) {
       c->client_draft = g_strdup(gtk_entry_get_text(GTK_ENTRY(c->spec)));
    }
    c->current_target = target;
+   c->server_reset_loaded = FALSE;
    if (c->reply_timer) {
       g_source_remove(c->reply_timer);
       c->reply_timer = 0;
@@ -968,8 +987,9 @@ static gboolean composer_reply_timeout(gpointer data) {
    LogComposer *c = data;
    c->reply_timer = 0;
    gtk_widget_set_sensitive(c->apply, TRUE);
+   gtk_widget_set_sensitive(c->target, TRUE);
    gtk_label_set_text(GTK_LABEL(c->reply),
-      "No reply from the server. Check the connection and Log warnings before retrying.");
+      "The server did not confirm the change. Check the connection before retrying; its logging may already have changed.");
    return G_SOURCE_REMOVE;
 }
 static void composer_server_reply(const char *event, const char *payload,
@@ -977,9 +997,13 @@ static void composer_server_reply(const char *event, const char *payload,
    (void)event;
    (void)connection;
    LogComposer *c = data;
-   if (c->current_target <= 0 || !payload) return;
+   if (c->current_target <= 0 || !c->reply_timer || !payload) {
+      return;
+   }
    dict *reply = json2dict(payload);
-   if (!reply) return;
+   if (!reply) {
+      return;
+   }
    if (!g_strcmp0(dict_get(reply, "profile", NULL),
                    gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->target)))) {
       if (c->reply_timer) {
@@ -987,6 +1011,7 @@ static void composer_server_reply(const char *event, const char *payload,
          c->reply_timer = 0;
       }
       gtk_widget_set_sensitive(c->apply, TRUE);
+      gtk_widget_set_sensitive(c->target, TRUE);
       const char *message = dict_get(reply, "message", "Server did not explain its response.");
       unsigned remaining = dict_get_uint(reply, "remaining", 0);
       gchar *status = remaining ? g_strdup_printf("%s (%u seconds remaining)", message, remaining) :
@@ -995,6 +1020,48 @@ static void composer_server_reply(const char *event, const char *payload,
       g_free(status);
    }
    dict_free(reply);
+}
+
+static void composer_submit_server(LogComposer *c, const char *rules) {
+   if (c->reply_timer) {
+      return;
+   }
+   RrServerLogAction action = rr_server_log_action(rules, c->server_reset_loaded);
+   if (action == RR_SERVER_LOG_NEEDS_RULES) {
+      gtk_label_set_text(GTK_LABEL(c->reply),
+         "No server rules loaded. Choose a profile and click Load, or load Normal to stop temporary diagnostics.");
+      return;
+   }
+   const char *profile = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->target));
+   const char *duration = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->duration));
+   dict *parameters = dict_new();
+   char *payload = NULL;
+   if (parameters) {
+      dict_add(parameters, "spec", rules);
+      dict_add(parameters, "seconds", action == RR_SERVER_LOG_RESET ? "0" : duration ? duration : "900");
+      payload = dict2json(parameters);
+      dict_free(parameters);
+   }
+   if (!payload) {
+      gtk_label_set_text(GTK_LABEL(c->reply),
+         "Could not prepare the diagnostic request. The server was not contacted.");
+      return;
+   }
+   /* Transport failures and authenticated server replies take the same
+    * completion path. The controls stay disabled until one arrives. */
+   gtk_label_set_text(GTK_LABEL(c->reply), "Waiting for the server to confirm…");
+   gtk_widget_set_sensitive(c->apply, FALSE);
+   gtk_widget_set_sensitive(c->target, FALSE);
+   c->reply_timer = g_timeout_add_seconds(12, composer_reply_timeout, c);
+   if (!gtk_admin_command_event(NULL, profile, "log-diagnostics-set", payload, NULL, NULL)) {
+      g_source_remove(c->reply_timer);
+      c->reply_timer = 0;
+      gtk_widget_set_sensitive(c->apply, TRUE);
+      gtk_widget_set_sensitive(c->target, TRUE);
+      gtk_label_set_text(GTK_LABEL(c->reply),
+         "Could not queue the diagnostic request. Check the connection and retry.");
+   }
+   free(payload);
 }
 
 static void composer_add_rule(GtkButton *button, gpointer data) {
@@ -1215,6 +1282,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_widget_set_sensitive(c.duration, FALSE);
    gtk_entry_set_text(GTK_ENTRY(c.spec), c.client_draft);
    g_signal_connect(c.target, "changed", G_CALLBACK(composer_target_changed), &c);
+   g_signal_connect(c.spec, "changed", G_CALLBACK(composer_spec_changed), &c);
    rr_event_token_t reply_token = event_on_domain_token("client.ui.log.server-result",
       composer_server_reply, &c, "gtk");
    gtk_widget_show_all(area);
@@ -1226,30 +1294,7 @@ void gtk_logview_settings_open(GtkLogView *view) {
       if (response == GTK_RESPONSE_APPLY) {
          gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1);
       } else if (response == GTK_RESPONSE_ACCEPT && gtk_combo_box_get_active(GTK_COMBO_BOX(c.target)) > 0) {
-         const char *profile = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c.target));
-         const char *duration = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c.duration));
-         /* Keep the wire payload typed JSON; the server validates all rules,
-          * role authorization and the bounded duration independently. */
-         dict *parameters = dict_new();
-         if (parameters) {
-            dict_add(parameters, "spec", text);
-            dict_add(parameters, "seconds", !*text ? "0" : duration ? duration : "900");
-            char *payload = dict2json(parameters);
-            if (payload) {
-               gtk_label_set_text(GTK_LABEL(c.reply), "Waiting for the server to confirm…");
-               if (gtk_admin_command_event(c.reply, profile, "log-diagnostics-set",
-                                           payload, NULL, NULL)) {
-                  gtk_widget_set_sensitive(c.apply, FALSE);
-                  if (c.reply_timer) g_source_remove(c.reply_timer);
-                  c.reply_timer = g_timeout_add_seconds(12, composer_reply_timeout, &c);
-               } else {
-                  gtk_label_set_text(GTK_LABEL(c.reply),
-                     "Could not queue the diagnostic request. Check the connection and retry.");
-               }
-               free(payload);
-            }
-            dict_free(parameters);
-         }
+         composer_submit_server(&c, text);
       } else if (response == GTK_RESPONSE_ACCEPT && gtk_combo_box_get_active(GTK_COMBO_BOX(c.target)) == 0) {
          if (strlen(text) >= sizeof(((rrclient_log_level_request_t *)0)->spec)) {
             GtkWidget *warning = gtk_message_dialog_new(GTK_WINDOW(c.dialog), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_OK, "log.level is too long");

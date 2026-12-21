@@ -313,8 +313,16 @@ static void admin_command_result(const char *event, const char *data, rrconn_t *
       GtkWidget *status = status_object ? GTK_WIDGET(status_object) : NULL;
 
       if (rejected && current) {
-         gtk_server_routing_admin_send_failed(pending->profile, pending->command,
-            dict_get(reply, "message", "Administration transport rejected request"));
+         const char *reason = dict_get(reply, "message", "Administration transport rejected request.");
+         if (!strcmp(pending->command, "log-diagnostics-set")) {
+            /* A local send failure is final, not an unanswered server request. */
+            gchar *message = g_strdup_printf("Diagnostics were not sent to %s. %s", pending->profile, reason);
+            dict_add(reply, "message", message);
+            event_emit_dict("client.ui.log.server-result", NULL, reply);
+            g_free(message);
+         } else {
+            gtk_server_routing_admin_send_failed(pending->profile, pending->command, reason);
+         }
       }
       if (status) {
          admin_command_rejection_t *result = g_new0(admin_command_rejection_t, 1);
