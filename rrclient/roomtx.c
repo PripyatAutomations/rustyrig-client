@@ -623,7 +623,15 @@ static void roomtx_send_encoded_connection(void *user) {
          g_atomic_int_inc(&r->setup_sent);
       else {
          r->sent_frames++;
-         g_atomic_int_inc(&r->frames_sent);
+         const gint first=g_atomic_int_add(&r->frames_sent,1);
+         if(!first)
+            Log(LOG_INFO,"audio.roomtx",
+                "First room TX encoded audio frame sent: room=%s "
+                "profile=%s channel=%s codec=%s stream=%u "
+                "encoded-bytes=%zu. This confirms client network send, "
+                "not server decoder or rig playback.",
+                r->room,r->profile,r->tx_uuid,w->codec,
+                (unsigned)r->stream,w->bytes);
       }
    } else {
       if (w->setup) {
@@ -670,7 +678,12 @@ void rr_roomtx_encoded(const char *identity, const char codec[5],
    /* Old encoder packets may arrive after an explicit codec handoff;
     * dropping them is correct, not a fresh TX network failure. */
    if (strcmp(codec,r->codec)) return;
-   if (!setup) g_atomic_int_inc(&r->pcm_encoded);
+   if (!setup && !g_atomic_int_add(&r->pcm_encoded,1))
+      Log(LOG_INFO,"audio.roomtx",
+          "First room TX encoder output: room=%s codec=%s "
+          "identity=%s compressed-bytes=%zu; "
+          "network authorization and send are checked separately",
+          r->room,codec,r->identity,bytes);
    rrconn_t *conn = NULL;
    if (!roomtx_profile_connected(r->profile, &conn)) return;
    roomtx_encoded_work_t work = {.room=r, .codec=codec,
