@@ -2022,8 +2022,9 @@ static void map_decodes_refresh(MapView *v) {
    if (!v->decodes_view || !v->store.spots) {
       return;
    }
+   map_watch_rules_refresh(v);
    sqlite3_stmt *q = NULL;
-   const char *sql = "SELECT message,engine,received_at,located,snr FROM observations "
+   const char *sql = "SELECT message,engine,received_at,located,snr,frequency_hz FROM observations "
                      "WHERE (?1=0 OR is_cq=1) AND (?2=0 OR located=1) "
                      "ORDER BY received_at DESC,id DESC LIMIT 80";
    if (sqlite3_prepare_v2(v->store.spots, sql, -1, &q, NULL) != SQLITE_OK) {
@@ -2041,9 +2042,8 @@ static void map_decodes_refresh(MapView *v) {
       int64_t age = MAX((int64_t)0, now - sqlite3_column_int64(q, 2)) / 60;
       gboolean located = sqlite3_column_int(q, 3) != 0;
       const gint line_start=(gint)lines->len;
-      guint watch_rank=0;
-      if(message && rr_modem_callsign_in_text(message,v->own_call))
-         watch_rank=2;
+      const guint64 frequency=(guint64)sqlite3_column_int64(q,5);
+      guint watch_rank=map_watch_rank(v,NULL,engine,frequency,message);
       if(message && v->watch_spots && watch_rank!=2) {
          GHashTableIter it;
          gpointer key,value;
