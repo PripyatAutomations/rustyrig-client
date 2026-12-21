@@ -7562,6 +7562,35 @@ static void audio_typed_expose_pin(GtkMenuItem *item,gpointer unused) {
    audio_size_canvas();
    audio_status_set("IC public pin exposed on this graph page; server Apply pending.");
 }
+static void audio_typed_connect_pins(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   const rr_audio_page_type_t type=audio_typed_domain();
+   if(!audio_loaded || !audio_editable || !audio_document ||
+      *audio_pending_kind || type==RR_AUDIO_PAGE_ROUTING) return;
+   rr_gtk_typed_wire_choice_t wire={0};
+   if(!rr_gtk_typed_page_wire_choose(
+      audio_canvas,audio_document->compound_catalog,audio_active_page,
+      type,&wire)) return;
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_connect(
+      audio_document->compound_catalog,audio_active_page,type,
+      &wire,reason,sizeof(reason));
+   if(!updated) {
+      audio_status_set(*reason?reason:"Invalid internal wire");
+      return;
+   }
+   gboolean ok=rr_audio_route_document_compounds_put(
+      audio_document,updated,reason,sizeof(reason));
+   rr_compound_catalog_text_free(updated);
+   if(!ok) {
+      audio_status_set(*reason?reason:"Internal wire rejected by server graph");
+      return;
+   }
+   audio_dirty=TRUE;
+   audio_history_capture();
+   audio_size_canvas();
+   audio_status_set("Internal IC cable saved on typed page; server Apply pending.");
+}
 static gboolean audio_factory_catalog_matches(void) {
    return audio_factory_ready && audio_factory_rows &&
       !strcmp(audio_factory_profile,audio_profile) &&
@@ -7631,6 +7660,9 @@ static GtkWidget *audio_add_menu_items(void) {
       rr_gtk_typed_page_interface_menu(
          menu,audio_document?audio_document->compound_catalog:NULL,
          audio_active_page,domain,G_CALLBACK(audio_typed_expose_pin));
+      GtkWidget *wiring=rr_gtk_graph_menu_category(menu,"Connections");
+      rr_gtk_graph_menu_item(wiring,"Connect internal pins…",
+         G_CALLBACK(audio_typed_connect_pins),NULL);
       return menu;
    }
    GtkWidget *devices = rr_gtk_graph_menu_category(menu, "Radio");
