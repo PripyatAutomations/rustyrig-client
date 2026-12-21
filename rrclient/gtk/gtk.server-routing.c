@@ -14913,6 +14913,30 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
           !g_strcmp0(profile, audio_profile)) {
          audio_pending_stop(NULL);
          const char *alias = dict_get(row, "alias", "rig");
+         const char *uuid=dict_get(row,"id","");
+         /* A server-confirmed deletion retires objects from the visible
+          * graph immediately. A disabled-but-existing rig is different and
+          * must retain its topology. Never paint deleted rigs as stale. */
+         if(*uuid && audio_rigs) {
+            server_audio_motion_clear();
+            for(guint i=0;i<audio_rigs->len;) {
+               const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,i);
+               if(g_ascii_strcasecmp(rig->id,uuid)) {i++;continue;}
+               g_ptr_array_remove_index(audio_rigs,i);
+            }
+            if(audio_modems) {
+               for(guint i=0;i<audio_modems->len;) {
+                  const rr_server_audio_modem_view_t *modem=
+                     g_ptr_array_index(audio_modems,i);
+                  if(g_ascii_strcasecmp(modem->rig_uuid,uuid)) {i++;continue;}
+                  g_ptr_array_remove_index(audio_modems,i);
+               }
+            }
+            if(audio_document)
+               (void)rr_audio_route_document_remove_rig(audio_document,uuid,alias);
+            memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+            if(audio_canvas) gtk_widget_queue_draw(audio_canvas);
+         }
          if (dict_get_bool(row, "live", FALSE)) {
             gchar *notice = g_strdup_printf("Rig %s deleted. Reloading server graph…", alias);
             audio_status_set(notice);
