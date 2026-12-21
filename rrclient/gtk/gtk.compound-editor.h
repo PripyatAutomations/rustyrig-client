@@ -1467,7 +1467,7 @@ static void rr_gtk_compound_destroy(GtkWidget *window,gpointer user) {
 /* Single widget/workbench entry point for local Routing and SrvRouting.
  * Supplying the SERVER document's catalog is safe only if the server's
  * existing revisioned APPLY path remains the sole activation authority. */
-static void rr_gtk_compound_library_open(GtkWidget *parent,const char *serialized,
+static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const char *serialized,
     gboolean writable,gboolean remote_host,
     rr_gtk_compound_pad_lookup_fn pad_lookup,
     rr_gtk_compound_commit_fn commit,void *user,
