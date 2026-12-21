@@ -460,7 +460,11 @@ int main(int argc, char **argv) {
    const receiver_directory_entry_t *chosen = selected_receiver();
    assert(chosen && !strcmp(chosen->name, "<b>Receiver A</b>"));
    assert(gtk_widget_get_sensitive(favorite_button) && gtk_widget_get_sensitive(connect_button));
-   assert_in_place_edit("http://a.invalid:8073/", TRUE);
+   /* Favorite membership is a structural edit: adding a leaf under
+    * Favorites must rebuild, not write through the old filtered iterator. */
+   assert(receiver_directory_set_favorite("http://a.invalid:8073/", TRUE));
+   drain_directory();
+   assert(selected_receiver() && selected_receiver()->favorite);
    /* Favorites is a separate top-level group, above every country.
     * Its child is filtered in without tearing down the country row. */
    GtkTreeModel *favorite_model = gtk_tree_view_get_model(GTK_TREE_VIEW(directory_tree));
@@ -525,6 +529,31 @@ int main(int argc, char **argv) {
    g_free(first_after_sort);
    assert(selected_receiver() && selected_receiver()->favorite);
    assert(!strcmp(gtk_button_get_label(GTK_BUTTON(favorite_button)), "Remove from favorites"));
+   /* Regression: deleting the selected favorite row used to update a
+    * filtered GtkTreeStore during gtk_tree_model_foreach(), occasionally
+    * crashing after SQLite had already removed the favorite. Exercise
+    * the real click action with the Favorites leaf selected. */
+   assert(gtk_tree_model_get_iter_first(favorite_model,&favorite_parent));
+   assert(gtk_tree_model_iter_next(favorite_model,&favorite_parent));
+   assert(gtk_tree_model_iter_children(favorite_model,&ungrouped,&favorite_parent));
+   assert(gtk_tree_model_iter_children(favorite_model,&bare_favorite,&ungrouped));
+   GtkTreePath *fav_path=gtk_tree_model_get_path(favorite_model,&bare_favorite);
+   gtk_tree_selection_unselect_all(gtk_tree_view_get_selection(GTK_TREE_VIEW(directory_tree)));
+   gtk_tree_selection_select_path(gtk_tree_view_get_selection(GTK_TREE_VIEW(directory_tree)),fav_path);
+   gtk_tree_path_free(fav_path);
+   assert(selected_receiver() && selected_receiver()->favorite);
+   favorite_clicked(NULL,NULL);
+   drain_directory();
+   assert(favorite_visible_count()==0);
+   assert(gtk_tree_model_get_iter_first(favorite_model,&favorite_parent));
+   assert(gtk_tree_model_iter_next(favorite_model,&favorite_parent));
+   assert(gtk_tree_model_iter_n_children(favorite_model,&favorite_parent)==0);
+   /* The country copy survives, and adding it back remains independent
+    * of the special Favorites tree and operator's sort preference. */
+   assert(receiver_directory_set_favorite("http://a.invalid:8073/",TRUE));
+   drain_directory();
+   gtk_tree_model_foreach(view_model,select_receiver_row,NULL);
+   assert(selected_receiver() && selected_receiver()->favorite);
    assert_in_place_edit("http://a.invalid:8073/", FALSE);
    assert(selected_receiver() && !strcmp(selected_receiver()->local_state, "good"));
    connect_clicked(NULL, NULL);
