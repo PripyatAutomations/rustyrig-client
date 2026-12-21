@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Independent local GStreamer IC workers. The same validated recipe compiler
+ * and public typed-compound format are used by rrserver. Audio exists only
+ * on explicitly saved parent-graph cables. */
+#include <rrclient/ic.runtime.h>
+#include <rrclient/rrclient.h>
+#include <rrclient/database.h>
+#include <libfwdspmgr/fwdsp-mgr.h>
+#include <libfwdspmgr/compound.recipe.h>
+#include <librustyrig/compound.graph.h>
+#include <librustyaxe/core.h>
+#include <glib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define IC_MAX_WORKERS 64u
+#define IC_MAX_ROUTES 128u
+#define IC_MAX_QUEUE 64
+typedef struct {
+   char id[96], process[80];
+   unsigned rate;
+   uint64_t revision;
+   gint64 launched, last_attempt;
+   gboolean wanted, ready;
+} ic_worker_t;
+typedef struct {
+   char source[96], target[96];
+   char worker[80];
+   unsigned rate;
+   gboolean to_worker;
+} ic_route_t;
+typedef struct {
+   char worker[80];
+   gint generation;
+   unsigned bytes;
+   int16_t data[960];
+} ic_frame_t;
+static GHashTable *ic_workers; /* id -> independent process */
+static ic_route_t ic_routes[IC_MAX_ROUTES];
+static unsigned ic_route_count;
+static GMutex ic_lock;
+static GSource *ic_tick;
+static volatile gint ic_generation, ic_queued, ic_stopping;
+static void ic_routes_clear(void) {
+   g_mutex_lock(&ic_lock);
+   ic_route_count=0;
+   g_atomic_int_inc(&ic_generation);
+   g_mutex_unlock(&ic_lock);
+}
+static gboolean ic_frame_deliver(gpointer data) {
+   ic_frame_t *frame=data;
+   if(!g_atomic_int_get(&ic_stopping) &&
+      frame->generation==g_atomic_int_get(&ic_generation) &&
+      fwdsp_audio_native_processor_ready(frame->worker))
+      (void)fwdsp_processor_write(frame->worker,frame->data,frame->bytes);
+   g_atomic_int_add(&ic_queued,-1);
+   return G_SOURCE_REMOVE;
+}
+static gboolean ic_source_allowed(const char *source,unsigned rate) {
+   return (rate==16000 && !strcmp(source,"local.dsp0.mic.lq")) ||
+          ((rate==44100 || rate==48000) &&
+            !strcmp(source,"local.dsp0.mic.hq"));
+}
+static gboolean ic_sink_allowed(const char *sink,unsigned rate) {
+   return (rate==16000 && !strcmp(sink,"local.mix.rx.lq")) ||
+          ((rate==44100 || rate==48000) &&
+            !strcmp(sink,"local.mix.rx.hq"));
+}
+static void ic_output(const char *processor,const void *samples,
+                      size_t bytes,void *unused) {
+   (void)unused;
+   if(!processor || !samples || !bytes || (bytes&1) ||
+      g_atomic_int_get(&ic_stopping)) return;
+   ic_route_t targets[IC_MAX_ROUTES];
+   unsigned count=0;
+   g_mutex_lock(&ic_lock);
+   for(unsigned i=0;i<ic_route_count;i++) {
+      const ic_route_t *route=&ic_routes[i];
+      /* The processor callback receives its unqualified fwdsp name. */
+      if(g_str_has_prefix(route->source,"ic.") &&
+         !strcmp(route->source,processor))
+         targets[count++]=*route;
+   }
+   g_mutex_unlock(&ic_lock);
+   for(unsigned i=0;i<count;i++) {
+      if(targets[i].to_worker) {
+         if(fwdsp_audio_native_processor_ready(targets[i].worker))
+            (void)fwdsp_processor_write(targets[i].worker,samples,bytes);
+      } else if(ic_sink_allowed(targets[i].target,targets[i].rate)) {
+         const int16_t *pcm=samples;
+         for(size_t offset=0;offset<bytes/sizeof(*pcm);) {
+            size_t n=MIN((size_t)960,bytes/sizeof(*pcm)-offset);
+            (void)rrclient_ic_pcm_mixer_sink(processor,targets[i].target,
+                                            pcm+offset,n,targets[i].rate);
+            offset+=n;
+         }
+      }
+   }
+}
+static void ic_worker_dispose(gpointer value) {
+   ic_worker_t *worker=value;
+   if(worker) {
+      (void)fwdsp_processor_stop(worker->process);
+      g_free(worker);
+   }
+}
+static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
+   if(!ic_workers)
+      ic_workers=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,
+                                      ic_worker_dispose);
+   GHashTableIter it;
+   gpointer key,value;
+   g_hash_table_iter_init(&it,ic_workers);
+   while(g_hash_table_iter_next(&it,&key,&value))
+      ((ic_worker_t *)value)->wanted=FALSE;
+   for(size_t d=0;d<rr_compound_catalog_definition_count(cat);d++) {
+      const char *page=rr_compound_catalog_definition_at(cat,d);
+      if(!page || !g_str_has_prefix(page,"page.")) continue;
+      const rr_compound_graph_t *root=rr_compound_catalog_graph(cat,page);
+      if(!root || rr_compound_graph_page_type(root)!=RR_COMPOUND_PAGE_GRAPH)
+         continue;
+      for(size_t i=0;i<rr_compound_graph_node_count(root);i++) {
+         rr_compound_node_view_t node={0};
+         if(!rr_compound_graph_node_at(root,i,&node) ||
+            !node.compound || !node.definition_id ||
+            !node.instance_id || !g_str_has_prefix(node.instance_id,"ic."))
+            continue;
+         const rr_compound_graph_t *definition=
+            rr_compound_catalog_graph(cat,node.definition_id);
+         if(!definition ||
+            rr_compound_graph_page_type(definition)!=RR_COMPOUND_PAGE_GSTREAMER)
+            continue; /* Inert GR/LV2 definition retained for the future. */
+         char error[160]={0};
+         unsigned rate=0;
+         char *pipeline=rr_pipeline_compound_gst_compile(cat,node.definition_id,
+                                                        &rate,error,sizeof(error));
+         if(!pipeline) {
+            Log(LOG_WARN,"ic.local","Cannot compile %s: %s",node.instance_id,
+                *error?error:"unsupported GStreamer IC schematic");
+            continue;
+         }
+         if(strlen(node.instance_id)>sizeof(((ic_worker_t *)0)->id)-1 ||
+            strlen(node.instance_id)>65) {g_free(pipeline);continue;}
+         ic_worker_t *w=g_hash_table_lookup(ic_workers,node.instance_id);
+         const uint64_t rev=rr_compound_catalog_revision(cat,node.definition_id);
+         if(w && w->revision!=rev) {
+            g_hash_table_remove(ic_workers,node.instance_id);
+            w=NULL;
+         }
+         if(!w && g_hash_table_size(ic_workers)<IC_MAX_WORKERS) {
+            w=g_new0(ic_worker_t,1);
+            g_strlcpy(w->id,node.instance_id,sizeof(w->id));
+            g_snprintf(w->process,sizeof(w->process),"proc.%s",node.instance_id);
+            w->revision=rev;
+            w->rate=rate;
+            g_hash_table_insert(ic_workers,g_strdup(w->id),w);
+         }
+         if(w) {
+            w->wanted=TRUE;
+            const gint64 now=g_get_monotonic_time();
+            w->ready=fwdsp_audio_native_processor_ready(w->process);
+            if(!w->ready && (!w->launched ||
+               now-w->launched>10*G_TIME_SPAN_SECOND)) {
+               if(w->launched) (void)fwdsp_processor_stop(w->process);
+               if(!w->last_attempt ||
+                  now-w->last_attempt>=15*G_TIME_SPAN_SECOND) {
+                  w->last_attempt=now;
+                  if(fwdsp_audio_native_processor_start(w->process,pipeline,
+                                                        ic_output,NULL))
+                     w->launched=now;
+               }
+            }
+         }
+         g_free(pipeline);
+      }
+   }
+   g_hash_table_iter_init(&it,ic_workers);
+   while(g_hash_table_iter_next(&it,&key,&value))
+      if(!((ic_worker_t *)value)->wanted)
+         g_hash_table_iter_remove(&it);
+   /* Rebuild only from public, already type-checked root graph wires.
+    * No arbitrary source names, implicit resampling, or PCM feedback. */
+   ic_route_t next[IC_MAX_ROUTES]={0};
+   unsigned count=0;
+   for(size_t d=0;d<rr_compound_catalog_definition_count(cat) && count<IC_MAX_ROUTES;d++) {
+      const char *page=rr_compound_catalog_definition_at(cat,d);
+      if(!page || !g_str_has_prefix(page,"page.")) continue;
+      const rr_compound_graph_t *root=rr_compound_catalog_graph(cat,page);
+      if(!root || rr_compound_graph_page_type(root)!=RR_COMPOUND_PAGE_GRAPH)
+         continue;
+      for(size_t i=0;i<rr_compound_graph_wire_count(root) &&
+                         count<IC_MAX_ROUTES;i++) {
+         rr_compound_wire_view_t wire={0};
+         if(!rr_compound_graph_wire_at(root,i,&wire)) continue;
+         ic_worker_t *from=g_hash_table_lookup(ic_workers,wire.source);
+         ic_worker_t *to=g_hash_table_lookup(ic_workers,wire.target);
+         const unsigned rate=from?from->rate:to?to->rate:0;
+         if(!rate || (from && !from->ready) || (to && !to->ready) ||
+            (from && to && from->rate!=to->rate)) continue;
+         if(!from && !ic_source_allowed(wire.source,rate)) continue;
+         if(!to && !ic_sink_allowed(wire.target,rate)) continue;
+         ic_route_t *r=&next[count++];
+         g_strlcpy(r->source,wire.source,sizeof(r->source));
+         g_strlcpy(r->target,wire.target,sizeof(r->target));
+         r->to_worker=to!=NULL;
+         r->rate=rate;
+         if(to) g_strlcpy(r->worker,to->process,sizeof(r->worker));
+      }
+   }
+   g_mutex_lock(&ic_lock);
+   if(count) memcpy(ic_routes,next,count*sizeof(next[0]));
+   ic_route_count=count;
+   g_atomic_int_inc(&ic_generation);
+   g_mutex_unlock(&ic_lock);
+}
+static gboolean ic_reconcile(gpointer unused) {
+   (void)unused;
+   if(g_atomic_int_get(&ic_stopping)) return G_SOURCE_REMOVE;
+   char *text=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *catalog=text && *text?
+      rr_compound_catalog_parse(text,NULL,0):NULL;
+   if(catalog) {
+      ic_reconcile_graph(catalog);
+      rr_compound_catalog_free(catalog);
+   } else {
+      ic_routes_clear();
+      if(ic_workers) g_hash_table_remove_all(ic_workers);
+   }
+   g_free(text);
+   return G_SOURCE_CONTINUE;
+}
+void rrclient_ic_runtime_start(void) {
+   g_atomic_int_set(&ic_stopping,0);
+   if(ic_tick) return;
+   GSource *source=g_timeout_source_new_seconds(2);
+   g_source_set_callback(source,ic_reconcile,NULL,NULL);
+   g_source_attach(source,rrclient_core_context());
+   ic_tick=source;
+   /* No worker is activated before its saved graph is validated. */
+   (void)ic_reconcile(NULL);
+}
+void rrclient_ic_runtime_stop(void) {
+   g_atomic_int_set(&ic_stopping,1);
+   ic_routes_clear();
+   if(ic_tick) {
+      g_source_destroy(ic_tick);
+      g_source_unref(ic_tick);
+      ic_tick=NULL;
+   }
+   if(ic_workers) {
+      g_hash_table_destroy(ic_workers);
+      ic_workers=NULL;
+   }
+}
+void rrclient_ic_pcm_publish(const char *source,const void *samples,
+                             size_t frames,const rr_pcm_stream_format_t *format) {
+   if(!source || !samples || !frames || !format ||
+      format->format!=RR_PCM_S16LE || format->channels!=1 ||
+      frames>960 || g_atomic_int_get(&ic_stopping)) return;
+   ic_route_t targets[IC_MAX_ROUTES];
+   unsigned count=0;
+   gint epoch=0;
+   g_mutex_lock(&ic_lock);
+   epoch=g_atomic_int_get(&ic_generation);
+   for(unsigned i=0;i<ic_route_count;i++) {
+      const ic_route_t *r=&ic_routes[i];
+      if(r->to_worker && r->rate==format->sample_rate_hz &&
+         !strcmp(r->source,source))
+         targets[count++]=*r;
+   }
+   g_mutex_unlock(&ic_lock);
+   for(unsigned i=0;i<count;i++) {
+      if(g_atomic_int_get(&ic_queued)>=IC_MAX_QUEUE) break;
+      ic_frame_t *frame=g_new0(ic_frame_t,1);
+      frame->bytes=frames*sizeof(int16_t);
+      frame->generation=epoch;
+      g_strlcpy(frame->worker,targets[i].worker,sizeof(frame->worker));
+      memcpy(frame->data,samples,frame->bytes);
+      g_atomic_int_inc(&ic_queued);
+      g_main_context_invoke_full(rrclient_core_context(),G_PRIORITY_DEFAULT,
+                                ic_frame_deliver,frame,g_free);
+   }
+}
