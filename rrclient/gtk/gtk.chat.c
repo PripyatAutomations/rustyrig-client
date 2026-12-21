@@ -192,11 +192,32 @@ static void gtk_watch_spotted(const char *event,const char *data,
    const char *band=dict_get(record,"band","");
    const char *mode=dict_get(record,"mode","");
    const char *source=dict_get(record,"source","");
-   char *notice=g_strdup_printf("%s %s spotted%s%s%s%s%s%s",
-      own?"[YOUR CALL]":"[WATCH]",call,
-      *band?" on ":"",band,
-      *mode?" ":"",mode,
-      *source?" via ":"",source);
+   const char *rig=dict_get(record,"rig","");
+   const char *server=dict_get(record,"server","");
+   const char *model=dict_get(record,"model","");
+   const char *modem=dict_get(record,"modem","");
+   const char *heard_grid=dict_get(record,"heard_grid","");
+   const char *receiver_grid=dict_get(record,"receiver_grid","");
+   const char *country=dict_get(record,"country","");
+   const char *body=dict_get(record,"text","");
+   const long hz=dict_get_long(record,"frequency_hz",0);
+   GString *summary=g_string_new(own?"[YOUR CALL] ":"[WATCH] ");
+   g_string_append_printf(summary,"%s spotted",call);
+   if(*band) g_string_append_printf(summary," | %s",band);
+   if(hz>0) g_string_append_printf(summary," %.6f MHz",(double)hz/1e6);
+   if(*mode) g_string_append_printf(summary," | %s",mode);
+   if(*rig) g_string_append_printf(summary," | rig %s",rig);
+   else if(*model) g_string_append_printf(summary," | %s",model);
+   if(*server) g_string_append_printf(summary," @ %s",server);
+   if(*source) g_string_append_printf(summary," | RX %s",source);
+   if(*modem) g_string_append_printf(summary," (%s)",modem);
+   if(*heard_grid) g_string_append_printf(summary," | heard station grid %s",heard_grid);
+   if(*receiver_grid) g_string_append_printf(summary," | RX site grid %s",receiver_grid);
+   if(*country) g_string_append_printf(summary," | %s",country);
+   if(dict_get_type(record,"snr")!=VAL_END && dict_get_type(record,"snr")!=VAL_NULL)
+      g_string_append_printf(summary," | SNR %+.0f dB",dict_get_double(record,"snr",0));
+   if(*body) g_string_append_printf(summary," | %.120s",body);
+   char *notice=g_string_free(summary,FALSE);
    gtk_watch_insert(status_room_tab,notice,own);
    if(room_tabs) {
       GHashTableIter it;
