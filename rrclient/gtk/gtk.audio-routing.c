@@ -17224,40 +17224,9 @@ static void routing_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
       gtk_widget_destroy(dialog);
    }
 }
-/* Compound definitions are saved separately from the local graph layout.
- * The workbench edits only a draft; it never rewires a live DSP endpoint.
- * Client graph instance execution is integrated through the core planner. */
-typedef struct {
-   gchar *original;
-} routing_compound_owner_t;
-static void routing_compound_owner_free(gpointer context) {
-   routing_compound_owner_t *owner=context;
-   if(!owner) return;
-   g_free(owner->original);
-   g_free(owner);
-}
-static gboolean routing_compound_catalog_commit(const char *serialized,void *context) {
-   routing_compound_owner_t *owner=context;
-   if(!serialized || !owner) return FALSE;
-   /* Never silently replace a newer catalog saved from another window. */
-   char *current=rrclient_database_setting_get("audio.graph.compounds.v1");
-   gboolean fresh=!g_strcmp0(current?current:"",owner->original);
-   g_free(current);
-   if(!fresh) return FALSE;
-   rrclient_database_setting_set("audio.graph.compounds.v1",serialized);
-   g_free(owner->original);
-   owner->original=g_strdup(serialized);
-   return TRUE;
-}
-static void routing_compound_library_action(GtkMenuItem *item,gpointer unused) {
-   (void)item;(void)unused;
-   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-   routing_compound_owner_t *owner=g_new0(routing_compound_owner_t,1);
-   owner->original=g_strdup(saved?saved:"");
-   rr_gtk_compound_library_open(graph_canvas,saved,TRUE,FALSE,NULL,
-      routing_compound_catalog_commit,owner,routing_compound_owner_free);
-   g_free(saved);
-}
+/* IC definitions live on graph pages. A separate modal schematics editor
+ * is intentionally not exposed: Add on a typed page handles native blocks,
+ * and Add > Interface exposes their public pins. */
 /* Convert an existing, populated page without copying its contents.
  * A is the parent-facing IC, B remains on the original child page with the
  * live SPARE. Ordinary trunk coupling and graph delivery stay unchanged. */
@@ -17455,19 +17424,43 @@ static void routing_typed_factory_add(GtkMenuItem *item,gpointer unused) {
    routing_schematic_refresh_schedule();
    if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
+static void routing_typed_expose_pin(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *node=g_object_get_data(G_OBJECT(item),"rr-ic-expose-node");
+   const char *port=g_object_get_data(G_OBJECT(item),"rr-ic-expose-port");
+   const gboolean output=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(item),"rr-ic-expose-output"))!=0;
+   const guint page=rr_logic_canvas_get_page();
+   const rr_audio_page_type_t type=routing_page_domain(page);
+   if(!node || !port || type==RR_AUDIO_PAGE_ROUTING) return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_expose_pin(
+      saved,page,type,node,port,output,reason,sizeof(reason));
+   g_free(saved);
+   if(!updated) {
+      Log(LOG_WARN,"gtk.routing","Cannot expose IC %s %s.%s: %s",
+         output?"output":"input",node,port,
+         *reason?reason:"invalid typed interface");
+      return;
+   }
+   rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+   rr_compound_catalog_text_free(updated);
+   routing_schematic_refresh_schedule();
+   graph_canvas_update_size();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    if (routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
-      rr_gtk_typed_factory_menu(menu,routing_page_domain(rr_logic_canvas_get_page()),
+      const guint page=rr_logic_canvas_get_page();
+      const rr_audio_page_type_t domain=routing_page_domain(page);
+      rr_gtk_typed_factory_menu(menu,domain,
          G_CALLBACK(routing_typed_factory_add));
-      /* Specialized subprocess pages cannot offer normal audio, radio,
-       * control or routing primitives. Edit their typed definition in the
-       * shared compound workbench instead. */
-      GtkWidget *special=routing_add_category(menu,"Special");
-      GtkWidget *library=gtk_menu_item_new_with_label("Complex Block Library / Schematics…");
-      g_signal_connect(library,"activate",
-         G_CALLBACK(routing_compound_library_action),NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(special),library);
+      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+      rr_gtk_typed_page_interface_menu(menu,saved,page,domain,
+         G_CALLBACK(routing_typed_expose_pin));
+      g_free(saved);
       return menu;
    }
    /* Frequently used routing choices should not require navigating
@@ -17520,11 +17513,9 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *page_compound=gtk_menu_item_new_with_label("Convert Current Page to Compound…");
    g_signal_connect(page_compound,"activate",G_CALLBACK(routing_compound_page_action),NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(audio_routing),page_compound);
-   GtkWidget *special=routing_add_category(menu,"Special");
-   GtkWidget *compound=gtk_menu_item_new_with_label("Complex Block Library / Schematics…");
-   g_signal_connect(compound,"activate",
-                    G_CALLBACK(routing_compound_library_action),NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(special),compound);
+   /* Local runtime IC instance placement requires an independent
+    * graph-owned worker, not the old shared-page trunk. Do not claim a
+    * reusable IC can be placed until that host executor is integrated. */
    routing_add_subitem(mixers, "Mono Mixer", "utility:M");
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
