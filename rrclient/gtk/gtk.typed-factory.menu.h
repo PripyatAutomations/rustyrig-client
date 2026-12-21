@@ -416,6 +416,103 @@ static inline gboolean rr_gtk_typed_page_wire_choose(
    rr_compound_catalog_free(catalog);
    return valid;
 }
+/* Local Routing stages each IC under its own instance ID in the same
+ * portable compound catalog. The parent is metadata-only until the local
+ * executor explicitly binds its public pins to the live PCM graph. */
+#define RR_GTK_LOCAL_IC_ROOT "local.routing"
+static inline char *rr_gtk_typed_local_ic_place(
+   const char *saved,const char *definition,double x,double y,
+   char *instance,size_t instance_size,char *error,size_t capacity) {
+   if(error && capacity) *error=0;
+   if(!saved || !*saved || !definition || !*definition ||
+      !strcmp(definition,RR_GTK_LOCAL_IC_ROOT)) return NULL;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,error,capacity);
+   if(!catalog) return NULL;
+   const rr_compound_graph_t *child=rr_compound_catalog_graph(catalog,definition);
+   if(!child || rr_compound_graph_page_type(child)==RR_COMPOUND_PAGE_GRAPH) {
+      if(error && capacity) g_strlcpy(error,
+         "Choose a published GStreamer, GNU Radio or LV2 IC page",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   const rr_compound_graph_t *root=
+      rr_compound_catalog_graph(catalog,RR_GTK_LOCAL_IC_ROOT);
+   rr_compound_graph_t *draft=root?rr_compound_graph_clone(root):
+      rr_compound_graph_new();
+   if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
+   bool added=false;
+   char id[RR_COMPOUND_NAME_MAX]={0};
+   for(unsigned serial=1;serial<10000;serial++) {
+      g_snprintf(id,sizeof(id),"ic_%u",serial);
+      if(!rr_compound_graph_add_instance(draft,id,definition)) continue;
+      added=rr_compound_graph_set_position(draft,id,MAX(0.,x),MAX(0.,y));
+      break;
+   }
+   if(added) added=rr_compound_catalog_publish(catalog,
+      RR_GTK_LOCAL_IC_ROOT,
+      rr_compound_catalog_revision(catalog,RR_GTK_LOCAL_IC_ROOT)+1,
+      draft,error,capacity);
+   if(!added) {
+      rr_compound_graph_free(draft);
+      if(error && capacity && !*error)
+         g_strlcpy(error,"Cannot stage an independent IC instance",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   if(instance && instance_size) g_strlcpy(instance,id,instance_size);
+   char *result=rr_compound_catalog_format(catalog);
+   rr_compound_catalog_free(catalog);
+   return result;
+}
+static inline void rr_gtk_typed_local_ic_draw(cairo_t *cr,const char *saved) {
+   if(!cr || !saved || !*saved) return;
+   rr_compound_catalog_t *cat=rr_compound_catalog_parse(saved,NULL,0);
+   if(!cat) return;
+   const rr_compound_graph_t *root=
+      rr_compound_catalog_graph(cat,RR_GTK_LOCAL_IC_ROOT);
+   const guint count=root?
+      MIN((guint)rr_compound_graph_node_count(root),256u):0;
+   if(!count) {rr_compound_catalog_free(cat);return;}
+   rr_gtk_graph_node_t *nodes=g_new0(rr_gtk_graph_node_t,count);
+   rr_gtk_graph_port_t *ports=g_new0(rr_gtk_graph_port_t,count*32u);
+   guint drawn=0;
+   for(guint i=0;i<count;i++) {
+      rr_compound_node_view_t instance={0};
+      if(!rr_compound_graph_node_at(root,i,&instance) || !instance.compound)
+         continue;
+      const rr_compound_graph_t *child=rr_compound_catalog_graph(cat,
+         instance.definition_id);
+      if(!child) continue;
+      rr_gtk_graph_node_t *face=&nodes[drawn];
+      rr_gtk_graph_port_t *pins=&ports[drawn*32u];
+      *face=(rr_gtk_graph_node_t){
+         .x=instance.x,.y=instance.y,
+         .title=instance.definition_id,
+         .subtitle="Staged IC - local worker not active",
+         .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
+         .compound_symbol=TRUE,.runtime_led=4,
+         .ports=pins};
+      guint ins=0,outs=0;
+      for(size_t k=0;k<rr_compound_graph_interface_count(child) &&
+                      face->port_count<32;k++) {
+         rr_compound_interface_view_t port={0};
+         if(!rr_compound_graph_interface_at(child,k,&port)) continue;
+         pins[face->port_count++]=(rr_gtk_graph_port_t){
+            .name=port.id,
+            .signal=rr_gtk_compound_signal(port.signal_type),
+            .output=port.output,
+            .disabled=TRUE,
+            .x=port.output?RR_GTK_GRAPH_NODE_W:0.,
+            .y=65.+30.*(port.output?outs++:ins++)};
+      }
+      rr_gtk_graph_ports_space_evenly(pins,face->port_count,82.,48.);
+      drawn++;
+   }
+   if(drawn) rr_gtk_graph_draw_foreground(cr,nodes,drawn,NULL,0);
+   g_free(nodes);
+   g_free(ports);
+   rr_compound_catalog_free(cat);
+}
 /* Every typed GUI page is backed by a portable compound definition.
  * Local and Remote serialize exactly the same catalog schema; the caller
  * owns committing that text to its authoritative local DB or server graph.
