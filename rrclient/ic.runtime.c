@@ -28,6 +28,8 @@ typedef struct {
    char worker[80];
    unsigned rate;
    gboolean to_worker;
+   guint8 input_channel; /* 0 mono/L, 1 explicitly selected R */
+   guint8 source_channels; /* 1 for pcm, 2 for pcm.L / pcm.R */
 } ic_route_t;
 typedef struct {
    char worker[80];
@@ -68,15 +70,38 @@ static gboolean ic_frame_deliver(gpointer data) {
    g_atomic_int_add(&ic_queued,-1);
    return G_SOURCE_REMOVE;
 }
-static gboolean ic_source_allowed(const char *source,unsigned rate) {
-   return (rate==16000 && !strcmp(source,"local.dsp0.mic.lq")) ||
-          ((rate==44100 || rate==48000) &&
-            !strcmp(source,"local.dsp0.mic.hq"));
+/* A native reference must be an explicit typed port of the SAME root
+ * graph. This is configuration authorization only: the PCM publisher below
+ * supplies live samples exclusively from registered client producers. */
+static gboolean ic_native_port(const rr_compound_graph_t *root,
+   const char *node,const char *pin,gboolean output,unsigned rate) {
+   gboolean registered=FALSE;
+   for(size_t i=0;i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t entry={0};
+      if(!rr_compound_graph_node_at(root,i,&entry) ||
+         !entry.instance_id || strcmp(entry.instance_id,node)) continue;
+      registered=!entry.compound && entry.provider &&
+         !strcmp(entry.provider,"rr-core") && entry.plugin_id &&
+         !strcmp(entry.plugin_id,"rr-core:pcm");
+      break;
+   }
+   if(!registered) return FALSE;
+   for(size_t i=0;i<rr_compound_graph_port_count(root);i++) {
+      rr_compound_port_view_t port={0};
+      if(rr_compound_graph_port_at(root,i,&port) &&
+         !strcmp(port.node_id,node) && !strcmp(port.port_id,pin) &&
+         port.output==output && port.signal_type==3 &&
+         port.rate_hz==rate) return TRUE;
+   }
+   return FALSE;
 }
 static gboolean ic_sink_allowed(const char *sink,unsigned rate) {
-   return (rate==16000 && !strcmp(sink,"local.mix.rx.lq")) ||
-          ((rate==44100 || rate==48000) &&
-            !strcmp(sink,"local.mix.rx.hq"));
+   if(rate==16000)
+      return !strcmp(sink,"local.mix.rx.lq") ||
+             !strcmp(sink,"local.mix.tx.lq");
+   return (rate==44100 || rate==48000) &&
+      (!strcmp(sink,"local.mix.rx.hq") ||
+       !strcmp(sink,"local.mix.tx.hq"));
 }
 static void ic_output(const char *processor,const void *samples,
                       size_t bytes,void *unused) {
@@ -223,14 +248,33 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          const unsigned rate=from?from->rate:to?to->rate:0;
          if(!rate || (from && !from->ready) || (to && !to->ready) ||
             (from && to && from->rate!=to->rate)) continue;
-         if(!from && !ic_source_allowed(wire.source,rate)) continue;
-         if(!to && !ic_sink_allowed(wire.target,rate)) continue;
+         if(!from && !ic_native_port(root,wire.source,wire.output,TRUE,rate))
+            continue;
+         if(!to && (!ic_sink_allowed(wire.target,rate) ||
+                    !ic_native_port(root,wire.target,wire.input,FALSE,rate)))
+            continue;
          ic_route_t *r=&next[count++];
          g_strlcpy(r->source,from?from->process+5:wire.source,
                    sizeof(r->source));
          g_strlcpy(r->target,wire.target,sizeof(r->target));
          r->to_worker=to!=NULL;
          r->rate=rate;
+         /* The wire explicitly chooses which stereo lane is sent to a
+          * mono worker; never silently sum or resample channels. */
+         if(!from) {
+            if(!strcmp(wire.output,"pcm.L")) {
+               r->input_channel=0;
+               r->source_channels=2;
+            } else if(!strcmp(wire.output,"pcm.R")) {
+               r->input_channel=1;
+               r->source_channels=2;
+            } else if(!strcmp(wire.output,"pcm")) {
+               r->source_channels=1;
+            } else {
+               count--;
+               continue;
+            }
+         }
          if(to) g_strlcpy(r->worker,to->process,sizeof(r->worker));
       }
    }
@@ -334,7 +378,8 @@ bool rrclient_ic_runtime_ready(const char *instance,unsigned page) {
 void rrclient_ic_pcm_publish(const char *source,const void *samples,
                              size_t frames,const rr_pcm_stream_format_t *format) {
    if(!source || !samples || !frames || !format ||
-      format->format!=RR_PCM_S16LE || format->channels!=1 ||
+      format->format!=RR_PCM_S16LE ||
+      (format->channels!=1 && format->channels!=2) ||
       frames>960 || g_atomic_int_get(&ic_stopping)) return;
    ic_route_t targets[IC_MAX_ROUTES];
    unsigned count=0;
@@ -344,6 +389,7 @@ void rrclient_ic_pcm_publish(const char *source,const void *samples,
    for(unsigned i=0;i<ic_route_count;i++) {
       const ic_route_t *r=&ic_routes[i];
       if(r->to_worker && r->rate==format->sample_rate_hz &&
+         r->source_channels==format->channels &&
          !strcmp(r->source,source))
          targets[count++]=*r;
    }
@@ -354,7 +400,13 @@ void rrclient_ic_pcm_publish(const char *source,const void *samples,
       frame->bytes=frames*sizeof(int16_t);
       frame->generation=epoch;
       g_strlcpy(frame->worker,targets[i].worker,sizeof(frame->worker));
-      memcpy(frame->data,samples,frame->bytes);
+      if(format->channels==1)
+         memcpy(frame->data,samples,frame->bytes);
+      else {
+         const int16_t *interleaved=samples;
+         for(size_t s=0;s<frames;s++)
+            frame->data[s]=interleaved[s*2+targets[i].input_channel];
+      }
       g_atomic_int_inc(&ic_queued);
       /* Always defer: g_main_context_invoke_full() is allowed to run
        * inline when the producer already owns core, which would put
