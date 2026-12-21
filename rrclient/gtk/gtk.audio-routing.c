@@ -4991,7 +4991,9 @@ static void onair_draw(cairo_t *cr) {
    if (graph_snapshot) for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
       if (!g_str_has_prefix(n->id, "room.audio.") ||
-          !g_str_has_suffix(n->id, ".tx") ||
+          !(g_str_has_suffix(n->id, ".tx") ||
+            g_str_has_suffix(n->id, ".transport.lq") ||
+            g_str_has_suffix(n->id, ".transport.hq")) ||
           !routing_block_on_page(n->id)) continue;
       char source[64];
       if (!rr_roomtx_ptt_binding(n->id, source, sizeof(source)) || !source[0] ||
