@@ -69,6 +69,8 @@ typedef struct {
    gdouble drag_x, drag_y;
    rr_event_token_t token, watch_token;
    GHashTable *watch_spots; /* callsign -> last watch/own match; UI only */
+   GPtrArray *watch_rules;  /* cached copies, never borrowed SQLite strings */
+   gint64 watch_rules_checked_us;
    char own_call[32];
    struct {
       GdkRGBA water, land, border, text, grid, grid_text, trail, aprs, spot, aprs_text, spot_text;
@@ -83,16 +85,74 @@ static gboolean map_watch_is_own(const MapView *v,const char *call) {
    return call && *call && v->own_call[0] &&
       !g_ascii_strcasecmp(v->own_call,call);
 }
-static guint map_watch_rank(const MapView *v,const char *call) {
-   if(map_watch_is_own(v,call)) return 2;
-   /* The event cache is keyed in canonical uppercase. SQLite callsigns
-    * retain their original spelling; compare both without case surprises. */
+typedef struct {
+   char *callsign,*mode,*band,*match_type;
+   gboolean cq_only;
+} MapWatchRule;
+static void map_watch_rule_free(gpointer data) {
+   MapWatchRule *r=data;
+   if(!r) return;
+   g_free(r->callsign);g_free(r->mode);g_free(r->band);
+   g_free(r->match_type);g_free(r);
+}
+static void map_watch_rule_copy(const rrclient_watched_call_t *item,void *data) {
+   GPtrArray *rules=data;
+   if(!item || !item->callsign || !*item->callsign || rules->len>=256)
+      return;
+   MapWatchRule *rule=g_new0(MapWatchRule,1);
+   rule->callsign=g_strdup(item->callsign);
+   rule->mode=g_strdup(item->mode?item->mode:"Any");
+   rule->band=g_strdup(item->band?item->band:"Any");
+   rule->match_type=g_strdup(item->match_type?item->match_type:"Exact");
+   rule->cq_only=item->cq_only;
+   g_ptr_array_add(rules,rule);
+}
+/* Map draws must never enumerate SQLite rules for every marker. Refresh
+ * a bounded, self-owned snapshot at most once per 15 seconds. This also
+ * highlights previously logged spots after opening the map or reloading
+ * the watchlist, even when their watch event occurred before map startup. */
+static void map_watch_rules_refresh(MapView *v) {
+   const gint64 now=g_get_monotonic_time();
+   if(v->watch_rules && now-v->watch_rules_checked_us<15*G_TIME_SPAN_SECOND)
+      return;
+   GPtrArray *next=g_ptr_array_new_with_free_func(map_watch_rule_free);
+   rrclient_database_watched_calls_foreach(map_watch_rule_copy,next);
+   if(v->watch_rules) g_ptr_array_unref(v->watch_rules);
+   v->watch_rules=next;
+   v->watch_rules_checked_us=now;
+}
+static guint map_watch_rank(const MapView *v,const char *call,
+                            const char *mode,guint64 hz,const char *message) {
+   if(map_watch_is_own(v,call) ||
+      (message && v->own_call[0] &&
+       rr_modem_callsign_in_text(message,v->own_call))) return 2;
    gchar *key=call?g_ascii_strup(call,-1):NULL;
    const MapWatchMark *mark=v->watch_spots && key?
       g_hash_table_lookup(v->watch_spots,key):NULL;
    g_free(key);
-   return mark && g_get_monotonic_time()-mark->seen_us <
-      12*G_TIME_SPAN_HOUR ? (mark->own?2:1):0;
+   if(mark && g_get_monotonic_time()-mark->seen_us<12*G_TIME_SPAN_HOUR)
+      return mark->own?2:1;
+   const char *band=rr_modem_callsign_band(hz);
+   if(!v->watch_rules) return 0;
+   for(guint i=0;i<v->watch_rules->len;i++) {
+      const MapWatchRule *rule=g_ptr_array_index(v->watch_rules,i);
+      const gboolean mode_ok=!g_ascii_strcasecmp(rule->mode,"Any") ||
+         (mode && (!g_ascii_strcasecmp(rule->mode,mode) ||
+           (!g_ascii_strcasecmp(rule->mode,"PSK31") &&
+            (!g_ascii_strcasecmp(mode,"BPSK31") ||
+             !g_ascii_strcasecmp(mode,"QPSK31")))));
+      const gboolean band_ok=!g_ascii_strcasecmp(rule->band,"Any") ||
+         (band && !g_ascii_strcasecmp(rule->band,band));
+      if(!mode_ok || !band_ok) continue;
+      char *match=rr_watch_match(message && *message?message:call,
+                                 rule->callsign,rule->match_type,
+                                 rule->cq_only || v->cq_only);
+      if(match) {
+         g_free(match);
+         return 1;
+      }
+   }
+   return 0;
 }
 static void map_watch_event(const char *event,const char *data,
                             rrconn_t *client,void *unused) {
@@ -824,6 +884,7 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
       sqlite3_finalize(track);
    }
    if (v->store.spots) {
+      map_watch_rules_refresh(v);
       sqlite3_stmt *q = NULL;
       /* APRS carries real lat/lon with no grid; select the latest per
        * station and retain the distinct Maidenhead grid spots. */
@@ -862,7 +923,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
              * 12-hour e-fold; old history stays faintly visible. */
             double opacity = .13 + .87 * exp(-age / (12. * 3600.));
             guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
-            const guint rank=map_watch_rank(v,call);
+            const guint rank=map_watch_rank(v,call,mode,frequency,
+                     (const char *)sqlite3_column_text(q,6));
             GdkRGBA marker_color = rank==2?map_rgb(1.,.87,.13):
                 rank==1?map_rgb(1.,.43,.12):map_band_color(v,frequency);
             /* Preserve MODE geometry on watched stations. A contrasting
@@ -3109,5 +3171,6 @@ void rr_gtk_map_shutdown(void) {
    rr_map_store_close(&v->store);
    g_clear_pointer(&v->user_markers, g_ptr_array_unref);
    g_clear_pointer(&v->watch_spots,g_hash_table_unref);
+   g_clear_pointer(&v->watch_rules,g_ptr_array_unref);
    memset(v, 0, sizeof(*v));
 }
