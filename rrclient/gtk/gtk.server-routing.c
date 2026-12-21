@@ -8888,22 +8888,53 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
     * Native-to-IC adapters are a separate capability: never pretend that
     * saving an arbitrary physical endpoint makes it executable. */
    if(audio_document && (from>=ic_base || to>=ic_base)) {
-      if(from<ic_base || to<ic_base ||
-         from>=ic_base+audio_document->addon_count ||
-         to>=ic_base+audio_document->addon_count ||
-         !v->ids[from] || !v->ids[to] ||
-         !v->nodes[from].ports[source_pin].name ||
-         !v->nodes[to].ports[target_pin].name) {
-         audio_status_set("IC-to-physical PCM requires an activated host endpoint adapter.");
+      if(!audio_editable || !audio_lock_mine ||
+         (from>=ic_base && from>=ic_base+audio_document->addon_count) ||
+         (to>=ic_base && to>=ic_base+audio_document->addon_count))
+         return FALSE;
+      rr_audio_route_ic_link_t link={0};
+      const gboolean from_ic=from>=ic_base,to_ic=to>=ic_base;
+      if(from_ic && !v->ids[from]) return FALSE;
+      if(to_ic && !v->ids[to]) return FALSE;
+      if(from_ic) {
+         const char *name=v->nodes[from].ports[source_pin].name;
+         if(!name) return FALSE;
+         g_strlcpy(link.source,v->ids[from],sizeof(link.source));
+         g_strlcpy(link.source_pin,name,sizeof(link.source_pin));
+      } else {
+         /* Only the registered RX mixer output is a native IC source. */
+         const guint rig_index=from/SB_COUNT,slot=from%SB_COUNT;
+         if(!audio_rigs || rig_index>=audio_rigs->len ||
+            !((slot==SB_RX_16 && source_pin==1) ||
+              (slot==SB_RX_HQ && source_pin==1))) return FALSE;
+         const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,rig_index);
+         g_snprintf(link.source,sizeof(link.source),"%s.%s",rig->id,
+                    slot==SB_RX_16?"mix.rx.lq":"mix.rx.hq");
+         g_strlcpy(link.source_pin,"PCM OUT",sizeof(link.source_pin));
+      }
+      if(to_ic) {
+         const char *name=v->nodes[to].ports[target_pin].name;
+         if(!name) return FALSE;
+         g_strlcpy(link.target,v->ids[to],sizeof(link.target));
+         g_strlcpy(link.target_pin,name,sizeof(link.target_pin));
+      } else {
+         /* Network RX encoder is the only exposed native IC destination.
+          * Its codec adapter is the same as ordinary explicit RX PCM. */
+         const guint rig_index=to/SB_COUNT,slot=to%SB_COUNT;
+         if(!audio_rigs || rig_index>=audio_rigs->len ||
+            slot!=SB_NET_RX || target_pin!=0) return FALSE;
+         const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,rig_index);
+         const gboolean hq=rig->transport_rx_rate==44100 ||
+                           rig->transport_rx_rate==48000;
+         g_snprintf(link.target,sizeof(link.target),"%s.%s",rig->id,
+                    hq?"transport.pcm.in.hq":"transport.pcm.in");
+         g_strlcpy(link.target_pin,"PCM IN",sizeof(link.target_pin));
+      }
+      if(rr_audio_route_page_of(audio_document,v->ids[from])!=
+         rr_audio_route_page_of(audio_document,v->ids[to])) {
+         audio_status_set("Use a trunk for a cross-page IC cable.");
          return FALSE;
       }
-      rr_audio_route_ic_link_t link={0};
-      g_strlcpy(link.source,v->ids[from],sizeof(link.source));
-      g_strlcpy(link.source_pin,v->nodes[from].ports[source_pin].name,
-                sizeof(link.source_pin));
-      g_strlcpy(link.target,v->ids[to],sizeof(link.target));
-      g_strlcpy(link.target_pin,v->nodes[to].ports[target_pin].name,
-                sizeof(link.target_pin));
       char reason[256]={0};
       const gboolean ok=enable?
          rr_audio_route_document_ic_link_put(audio_document,&link,reason,sizeof(reason)):
@@ -8912,9 +8943,8 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
          audio_dirty=TRUE;
          audio_history_capture();
          audio_size_canvas();
-         audio_status_set("IC cable staged; audio remains inactive until worker endpoints are ready.");
-      } else if(*reason)
-         audio_status_set(reason);
+         audio_status_set("IC cable staged; actual PCM requires ready endpoints and Apply.");
+      } else if(*reason) audio_status_set(reason);
       return ok;
    }
    if (audio_tone_index(to, NULL)) {
