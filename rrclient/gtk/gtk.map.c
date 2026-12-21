@@ -13,6 +13,7 @@
 #include <rrclient/local.bridge.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/modem.callsign.h>
+#include <rrclient/watch.h>
 #include <rrclient/database.h>
 #include <rrclient/vfo.snapshot.h>
 #include <librustyaxe/core.h>
@@ -66,12 +67,56 @@ typedef struct {
    guint label_size_save_source;
    gboolean dragging;
    gdouble drag_x, drag_y;
-   rr_event_token_t token;
+   rr_event_token_t token, watch_token;
+   GHashTable *watch_spots; /* callsign -> last watch/own match; UI only */
+   char own_call[32];
    struct {
       GdkRGBA water, land, border, text, grid, grid_text, trail, aprs, spot, aprs_text, spot_text;
    } palette;
 } MapView;
 static MapView map_view;
+typedef struct {
+   gboolean own;
+   gint64 seen_us;
+} MapWatchMark;
+static gboolean map_watch_is_own(const MapView *v,const char *call) {
+   return call && *call && v->own_call[0] &&
+      !g_ascii_strcasecmp(v->own_call,call);
+}
+static guint map_watch_rank(const MapView *v,const char *call) {
+   if(map_watch_is_own(v,call)) return 2;
+   const MapWatchMark *mark=v->watch_spots && call?
+      g_hash_table_lookup(v->watch_spots,call):NULL;
+   return mark && g_get_monotonic_time()-mark->seen_us <
+      12*G_TIME_SPAN_HOUR ? (mark->own?2:1):0;
+}
+static void map_watch_event(const char *event,const char *data,
+                            rrconn_t *client,void *unused) {
+   (void)event;(void)client;(void)unused;
+   if(!data || !*data) return;
+   dict *d=json2dict(data);
+   if(!d) return;
+   const char *call=dict_get(d,"callsign","");
+   const char *kind=dict_get(d,"kind","");
+   if(*call && (!strcmp(kind,"own") || !strcmp(kind,"watchlist"))) {
+      MapView *v=&map_view;
+      if(!v->watch_spots)
+         v->watch_spots=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+      MapWatchMark *mark=g_new0(MapWatchMark,1);
+      mark->own=!strcmp(kind,"own") || map_watch_is_own(v,call);
+      mark->seen_us=g_get_monotonic_time();
+      gchar *key=g_ascii_strup(call,-1);
+      g_hash_table_replace(v->watch_spots,key,mark);
+      v->decode_dirty=TRUE;
+      if(v->decodes_view && v->page && gtk_widget_get_mapped(v->page)) {
+         /* The existing 8-Hz redraw scheduler handles sidebar and map. */
+         extern void rr_gtk_map_watch_refresh_request(void);
+         rr_gtk_map_watch_refresh_request();
+      }
+   }
+   dict_free(d);
+}
+
 #define MAP_USER_MARKERS_KEY "map.user-markers.v1"
 #define MAP_LEGEND_SETTINGS_KEY "map.legend.v1"
 #define MAP_LABEL_SIZE_KEY "map.labels.size-percent"
@@ -811,8 +856,10 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
              * 12-hour e-fold; old history stays faintly visible. */
             double opacity = .13 + .87 * exp(-age / (12. * 3600.));
             guint64 frequency = (guint64)sqlite3_column_int64(q, 8);
-            GdkRGBA marker_color = map_band_color(v, frequency);
-            MapShape marker_shape = map_mode_shape(mode);
+            const guint rank=map_watch_rank(v,call);
+            GdkRGBA marker_color = rank==2?map_rgb(1.,.87,.13):
+                rank==1?map_rgb(1.,.43,.12):map_band_color(v,frequency);
+            MapShape marker_shape = rank?MAP_SHAPE_STAR:map_mode_shape(mode);
             map_source(cr, marker_color, opacity);
             /* Keep the star visibly distinct at normal map scale. */
             map_marker(cr, marker_shape, x, y, marker_shape == MAP_SHAPE_STAR ? 5.5 : 4.0);
@@ -845,7 +892,8 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                      map_source(cr, v->palette.land, .86 * opacity);
                      cairo_rectangle(cr, left, top, width, height);
                      cairo_fill(cr);
-                     map_source(cr, aprs ? v->palette.aprs_text : v->palette.spot_text, opacity);
+                     map_source(cr, rank ? marker_color :
+                        (aprs ? v->palette.aprs_text : v->palette.spot_text), opacity);
                      cairo_move_to(cr, left + 4, top + 4. - ext.y_bearing);
                      cairo_show_text(cr, text);
                   }
@@ -1905,6 +1953,10 @@ static gboolean map_decode_flush(gpointer user) {
    }
    return G_SOURCE_REMOVE;
 }
+static void map_decode_schedule(MapView *v);
+void rr_gtk_map_watch_refresh_request(void) {
+   map_decode_schedule(&map_view);
+}
 static void map_decode_schedule(MapView *v) {
    v->decode_dirty = TRUE;
    if (!v->page || !gtk_widget_get_mapped(v->page) || v->decode_refresh_source) {
@@ -2031,6 +2083,14 @@ static gboolean map_locator_request(gpointer unused) {
    return G_SOURCE_CONTINUE;
 }
 static void map_station_reload(MapView *v) {
+   char *own=rrclient_database_setting_get("station.callsign");
+   if(!own || !*own) {
+      g_free(own);
+      own=rrclient_database_setting_get("modem.my_callsign");
+   }
+   g_strlcpy(v->own_call,own && g_ascii_strcasecmp(own,"N0CALL")?own:"",
+             sizeof(v->own_call));
+   g_free(own);
    char *grid = rrclient_database_setting_get("station.gridsquare");
    const char *configured = grid ? grid : cfg_get("site:gridsquare");
    v->follow_rig = !configured || !*configured;
@@ -2511,6 +2571,7 @@ void rr_gtk_map_init(void) {
    open_dataset(v, 0);
    open_dataset(v, 1);
    v->token = event_on_message_domain_token(RR_LOCAL_MODEM_DECODE, decoded, NULL, "gtk");
+   v->watch_token = event_on_domain_token(RR_WATCH_CALLSIGN_EVENT, map_watch_event, NULL, "gtk");
    v->receiver_token = event_on_message_domain_token("client.ui.receiver.snapshot", map_receiver_snapshot, NULL, "gtk");
    v->receiver_catalog_token = event_on_message_domain_token("client.receiver-directory.changed", map_receiver_catalog_changed, NULL, "gtk");
    v->receiver_sources_token = event_on_message_domain_token("client.receiver.sources.changed", map_receiver_sources_changed, NULL, "gtk");
@@ -2908,6 +2969,7 @@ void rr_gtk_map_shutdown(void) {
    if (v->token) {
       event_off_token(v->token);
    }
+   if(v->watch_token) event_off_token(v->watch_token);
    if (v->decode_refresh_source) {
       g_source_remove(v->decode_refresh_source);
    }
@@ -2949,5 +3011,6 @@ void rr_gtk_map_shutdown(void) {
    }
    rr_map_store_close(&v->store);
    g_clear_pointer(&v->user_markers, g_ptr_array_unref);
+   g_clear_pointer(&v->watch_spots,g_hash_table_unref);
    memset(v, 0, sizeof(*v));
 }
