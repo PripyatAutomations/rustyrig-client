@@ -731,6 +731,55 @@ int main(void) {
    assert(rr_compound_graph_port_at(gr_ports,1,&discovered));
    assert(discovered.signal_type==8 && discovered.output);
    rr_compound_graph_free(gr_ports);
+   /* Typed pages expose pins and add internal wires directly from Add.
+    * Publishing one reusable definition must never start a worker or
+    * synthesize an external PCM cable. */
+   rr_compound_catalog_t *icdefs=rr_compound_catalog_new();
+   rr_compound_graph_t *inside=rr_compound_graph_new();
+   assert(icdefs && inside);
+   assert(rr_compound_graph_set_page_type(
+      inside,RR_COMPOUND_PAGE_GSTREAMER));
+   assert(rr_compound_graph_add_native(inside,"filt0","gst:volume","gst"));
+   assert(rr_compound_graph_add_native(inside,"filt1","gst:volume","gst"));
+   assert(rr_gtk_typed_install_pads(inside,"filt0",
+      "sink,0,0;src,1,0;",0)==2);
+   assert(rr_gtk_typed_install_pads(inside,"filt1",
+      "sink,0,0;src,1,0;",0)==2);
+   char ic_error[256]={0};
+   assert(rr_compound_catalog_publish(icdefs,"page.7",1,inside,
+      ic_error,sizeof(ic_error)));
+   char *ictext=rr_compound_catalog_format(icdefs);
+   assert(ictext);
+   char *changed=rr_gtk_typed_page_expose_pin(ictext,7,
+      RR_AUDIO_PAGE_GSTREAMER,"filt0","sink",FALSE,
+      ic_error,sizeof(ic_error));
+   assert(changed);
+   rr_compound_catalog_text_free(ictext);
+   ictext=changed;
+   changed=rr_gtk_typed_page_expose_pin(ictext,7,
+      RR_AUDIO_PAGE_GSTREAMER,"filt1","src",TRUE,
+      ic_error,sizeof(ic_error));
+   assert(changed);
+   rr_compound_catalog_text_free(ictext);
+   ictext=changed;
+   const rr_gtk_typed_wire_choice_t connection={
+      .src="filt0",.out="src",.dst="filt1",.in="sink"};
+   changed=rr_gtk_typed_page_connect(ictext,7,
+      RR_AUDIO_PAGE_GSTREAMER,&connection,ic_error,sizeof(ic_error));
+   assert(changed);
+   rr_compound_catalog_text_free(ictext);
+   ictext=changed;
+   rr_compound_catalog_t *reloaded=rr_compound_catalog_parse(
+      ictext,ic_error,sizeof(ic_error));
+   assert(reloaded);
+   const rr_compound_graph_t *public_ic=
+      rr_compound_catalog_graph(reloaded,"page.7");
+   assert(public_ic &&
+      rr_compound_graph_interface_count(public_ic)==2 &&
+      rr_compound_graph_wire_count(public_ic)==1);
+   rr_compound_catalog_free(reloaded);
+   rr_compound_catalog_free(icdefs);
+   rr_compound_catalog_text_free(ictext);
    /* Sound card channel tabs must never overlap. Stereo playback input
     * pitch is the same as stereo capture output pitch; an eight-channel
     * device grows vertically without affecting a standard stereo node. */
