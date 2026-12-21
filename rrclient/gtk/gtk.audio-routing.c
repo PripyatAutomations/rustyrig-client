@@ -11996,6 +11996,24 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
    }
 
+   /* The compact panel lives in the main overlay, not in the graph.
+    * Only an actual canvas hit gets the graph editor's context actions. */
+   if (widget != graph_canvas) {
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+      GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
+      g_object_set_data_full(G_OBJECT(properties), "routing-property-id",
+                             g_strdup(control->uuid), g_free);
+      rr_block_property_binding_t binding = {0};
+      gtk_widget_set_sensitive(properties,
+                               rr_block_property_resolve(control->uuid, &binding));
+      g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
+      g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+      gtk_widget_show_all(menu);
+      gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+      return TRUE;
+   }
+
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    GtkWidget *move = gtk_menu_item_new_with_label("Move to Page"), *pages = gtk_menu_new();
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(move), pages);
