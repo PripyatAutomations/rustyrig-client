@@ -5789,6 +5789,43 @@ static gboolean routing_offline_pin_target(double x, double y, gint origin,
    *snap_y = y;
    return TRUE;
 }
+/* Drop-only magnet for the actual room TX PCM socket. Never snap an
+ * AUDIO drag to the adjacent Boolean PTT port or a synthetic output. */
+static gboolean routing_roomtx_pcm_snap(double x,double y,gint *hit,
+                                       gint *pin,gboolean *input,
+                                       double *snap_x,double *snap_y) {
+   if (!graph_snapshot) return FALSE;
+   const double limit=CLAMP(routing_pin_radius()*2.0,16.,24.);
+   double closest=limit;
+   gboolean found=FALSE;
+   for (guint i=0;i<graph_snapshot->node_count;i++) {
+      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
+      if (!routing_pcm_node_visible(node) ||
+          !g_str_has_prefix(node->id,"room.audio.") ||
+          !(g_str_has_suffix(node->id,".transport.lq") ||
+            g_str_has_suffix(node->id,".transport.hq"))) continue;
+      guint count=0,ordinal=0;
+      const rr_gtk_graph_port_t *ports=routing_plugin_descriptors(node,&count);
+      for (guint p=0;ports && p<count;p++) {
+         const rr_gtk_graph_port_t *port=&ports[p];
+         if (port->output) continue;
+         const guint current=ordinal++;
+         if (port->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO) continue;
+         const double px=routing_node_x(node)+port->x;
+         const double py=routing_node_y(node)+port->y;
+         const double distance=hypot(x-px,y-py);
+         if (distance>closest) continue;
+         closest=distance;
+         *hit=-(gint)i-1;
+         *pin=(gint)current;
+         *input=TRUE;
+         *snap_x=px;
+         *snap_y=py;
+         found=TRUE;
+      }
+   }
+   return found;
+}
 /* One qualified secondary microphone SRC pair; no generic wire may silently
  * attach a second hardware reader or bypass the explicit converter. */
 /* A high-rate mic or the SRC's intermediate output is NOT a TX-mixer
@@ -5929,7 +5966,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        (!graph_drag_mixer && rr_audio_graph_pcm_output(origin_node))) {
       gint hit = -1, pin = -1;
       gboolean hit_input = FALSE;
-      if (graph_port_at(x, y, &hit, &pin, &hit_input) && pin == 0) {
+      double end_x=x,end_y=y;
+      gboolean found=graph_port_at(x,y,&hit,&pin,&hit_input);
+      if (!found && !graph_drag_mixer)
+         found=routing_roomtx_pcm_snap(x,y,&hit,&pin,&hit_input,&end_x,&end_y);
+      if (found && pin == 0) {
          gint peer = hit < 0 ? -hit - 1 : hit;
          if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
             const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
@@ -5947,8 +5988,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                 (graph_drag_mixer ? !hit_input : hit_input)) {
                routing_roomtx_target = graph_drag_mixer ? origin : peer;
                *source_index = graph_drag_mixer ? peer : origin;
-               *snap_x = x;
-               *snap_y = y;
+               *snap_x = end_x;
+               *snap_y = end_y;
                return TRUE;
             }
          }
