@@ -18852,6 +18852,79 @@ static gboolean routing_local_ic_open_at(double x,double y) {
    rr_compound_catalog_free(catalog);
    return hit;
 }
+static void routing_local_ic_pcm_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   const char *instance=g_object_get_data(G_OBJECT(item),"ic-instance");
+   const guint page=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"ic-page"));
+   const guint action=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"ic-action"));
+   if(!instance || !page || !action) return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   char error[256]={0};
+   char *updated=rr_gtk_typed_local_ic_pcm_patch(
+      saved,page,instance,action==2 || action==4,action<=2,
+      error,sizeof(error));
+   g_free(saved);
+   if(!updated) {
+      Log(LOG_WARN,"gtk.routing","IC %s PCM patch refused: %s",
+          instance,*error?error:"incompatible or duplicate public cable");
+      return;
+   }
+   rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+   rr_compound_catalog_text_free(updated);
+   routing_schematic_refresh_schedule();
+   graph_canvas_update_size();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
+static gboolean routing_local_ic_context(const GdkEventButton *event,
+                                          double x,double y) {
+   if(!event || routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING)
+      return FALSE;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_compound_catalog_t *cat=saved && *saved?
+      rr_compound_catalog_parse(saved,NULL,0):NULL;
+   g_free(saved);
+   if(!cat) return FALSE;
+   const guint page=rr_logic_canvas_get_page();
+   char root_name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(root_name,sizeof(root_name),"page.%u",page);
+   const rr_compound_graph_t *root=rr_compound_catalog_graph(cat,root_name);
+   gboolean handled=FALSE;
+   for(size_t i=0;root && i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t node={0};
+      if(!rr_compound_graph_node_at(root,i,&node) || !node.compound)
+         continue;
+      const rr_compound_graph_t *def=
+         rr_compound_catalog_graph(cat,node.definition_id);
+      const guint pins=def?
+         MIN((guint)rr_compound_graph_interface_count(def),32u):0;
+      const double height=MAX(RR_GTK_GRAPH_COMPACT_H,130.+pins*30.);
+      if(x<node.x || x>node.x+RR_GTK_GRAPH_NODE_W ||
+         y<node.y || y>node.y+height) continue;
+      GtkWidget *menu=gtk_menu_new();
+      const char *labels[]={
+         "Connect Mic → IC PCM IN","Connect IC PCM OUT → RX mixer",
+         "Disconnect Mic → IC","Disconnect IC → RX mixer"
+      };
+      for(guint action=1;action<=4;action++) {
+         GtkWidget *entry=gtk_menu_item_new_with_label(labels[action-1]);
+         g_object_set_data_full(G_OBJECT(entry),"ic-instance",
+                                g_strdup(node.instance_id),g_free);
+         g_object_set_data(G_OBJECT(entry),"ic-page",GUINT_TO_POINTER(page));
+         g_object_set_data(G_OBJECT(entry),"ic-action",GUINT_TO_POINTER(action));
+         g_signal_connect(entry,"activate",
+                          G_CALLBACK(routing_local_ic_pcm_action),NULL);
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+      }
+      g_signal_connect_swapped(menu,"selection-done",
+                               G_CALLBACK(gtk_widget_destroy),menu);
+      gtk_widget_show_all(menu);
+      gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+      handled=TRUE;
+      break;
+   }
+   rr_compound_catalog_free(cat);
+   return handled;
+}
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
    if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
@@ -18909,7 +18982,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       if (!graph_pointer(event->x, event->y, &gx, &gy)) {
          return FALSE;
       }
-      if (routing_trunk_context(event, gx, gy) || routing_annotation_context(event, gx, gy) ||
+      if (routing_local_ic_context(event,gx,gy) ||
+          routing_trunk_context(event, gx, gy) || routing_annotation_context(event, gx, gy) ||
           (routing_logic_visible && rr_logic_canvas_press(gx, gy, event)) || onair_context_menu(event, gx, gy) || routing_serial_context_menu(event, gx, gy) ||
           routing_lv2_context_menu(event, gx, gy) || routing_modem_context_menu(event, gx, gy) || routing_compact_graph_menu(event, gx, gy) ||
           routing_common_block_menu(event, gx, gy) || routing_wire_context_menu(event, gx, gy) || routing_serial_wire_menu(event, gx, gy) ||
