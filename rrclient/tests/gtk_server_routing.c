@@ -97,6 +97,18 @@ void rr_gtk_graph_draw(cairo_t *cr, const rr_gtk_graph_node_t *nodes, guint node
    graph_draw_calls++;
    graph_draw_nodes = node_count;
    graph_draw_edges = edge_count;
+   /* Typed pages have a single trunk-like interface on the inside.
+    * One public IN and one public OUT are both on that one block; the
+    * outside IC has no visible SPARE connection. */
+   if(node_count && nodes[0].title &&
+      !strcmp(nodes[0].title,"IC Interface")) {
+      assert(nodes[0].compound_symbol);
+      assert(nodes[0].port_count==2);
+      assert(nodes[0].trunk_rows==2);
+      for(guint i=0;i<nodes[0].port_count;i++)
+         assert(!nodes[0].ports[i].unbound &&
+            g_strcmp0(nodes[0].ports[i].name,"SPARE"));
+   }
 }
 /* This UI-only fixture stubs the graph library. Layout geometry is
  * independently tested by test_graph_auto_layout.sh against gtk.graph.c. */
@@ -769,6 +781,13 @@ int main(void) {
    assert(changed);
    rr_compound_catalog_text_free(ictext);
    ictext=changed;
+   cairo_surface_t *ic_surface=cairo_image_surface_create(
+      CAIRO_FORMAT_ARGB32,1200,750);
+   cairo_t *ic_cr=cairo_create(ic_surface);
+   rr_gtk_typed_page_draw(ic_cr,ictext,7,RR_AUDIO_PAGE_GSTREAMER,FALSE);
+   assert(graph_draw_nodes==3 && graph_draw_edges==3);
+   cairo_destroy(ic_cr);
+   cairo_surface_destroy(ic_surface);
    rr_compound_catalog_t *reloaded=rr_compound_catalog_parse(
       ictext,ic_error,sizeof(ic_error));
    assert(reloaded);
