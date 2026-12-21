@@ -17,7 +17,7 @@
 #define IC_MAX_ROUTES 128u
 #define IC_MAX_QUEUE 64
 typedef struct {
-   char id[96], process[80];
+   char id[128], process[80];
    unsigned rate;
    uint64_t revision;
    gint64 launched, last_attempt;
@@ -35,7 +35,7 @@ typedef struct {
    unsigned bytes;
    int16_t data[960];
 } ic_frame_t;
-static GHashTable *ic_workers; /* id -> independent process */
+static GHashTable *ic_workers; /* page-qualified instance -> independent process */
 static GHashTable *ic_ready_status; /* GTK-safe published PLAYING snapshot */
 static ic_route_t ic_routes[IC_MAX_ROUTES];
 static unsigned ic_route_count;
@@ -143,18 +143,27 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                 *error?error:"unsupported GStreamer IC schematic");
             continue;
          }
-         if(strlen(node.instance_id)>sizeof(((ic_worker_t *)0)->id)-1 ||
-            strlen(node.instance_id)>65) {g_free(pipeline);continue;}
-         ic_worker_t *w=g_hash_table_lookup(ic_workers,node.instance_id);
+         char qualified[128];
+         if(g_snprintf(qualified,sizeof(qualified),"%s/%s",page,
+                       node.instance_id)>=(int)sizeof(qualified)) {
+            g_free(pipeline);continue;
+         }
+         /* Two pages can each contain ic_1: the page-qualified key
+          * supplies a distinct child process and independent DSP state. */
+         ic_worker_t *w=g_hash_table_lookup(ic_workers,qualified);
          const uint64_t rev=rr_compound_catalog_revision(cat,node.definition_id);
          if(w && w->revision!=rev) {
-            g_hash_table_remove(ic_workers,node.instance_id);
+            g_hash_table_remove(ic_workers,qualified);
             w=NULL;
          }
          if(!w && g_hash_table_size(ic_workers)<IC_MAX_WORKERS) {
             w=g_new0(ic_worker_t,1);
-            g_strlcpy(w->id,node.instance_id,sizeof(w->id));
-            g_snprintf(w->process,sizeof(w->process),"proc.%s",node.instance_id);
+            g_strlcpy(w->id,qualified,sizeof(w->id));
+            gchar *digest=g_compute_checksum_for_string(
+               G_CHECKSUM_SHA256,qualified,-1);
+            if(!digest) {g_free(w);g_free(pipeline);continue;}
+            g_snprintf(w->process,sizeof(w->process),"proc.ic_%.32s",digest);
+            g_free(digest);
             w->revision=rev;
             w->rate=rate;
             g_hash_table_insert(ic_workers,g_strdup(w->id),w);
@@ -196,15 +205,21 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                          count<IC_MAX_ROUTES;i++) {
          rr_compound_wire_view_t wire={0};
          if(!rr_compound_graph_wire_at(root,i,&wire)) continue;
-         ic_worker_t *from=g_hash_table_lookup(ic_workers,wire.source);
-         ic_worker_t *to=g_hash_table_lookup(ic_workers,wire.target);
+         char from_id[128],to_id[128];
+         if(g_snprintf(from_id,sizeof(from_id),"%s/%s",page,wire.source)>=
+               (int)sizeof(from_id) ||
+            g_snprintf(to_id,sizeof(to_id),"%s/%s",page,wire.target)>=
+               (int)sizeof(to_id)) continue;
+         ic_worker_t *from=g_hash_table_lookup(ic_workers,from_id);
+         ic_worker_t *to=g_hash_table_lookup(ic_workers,to_id);
          const unsigned rate=from?from->rate:to?to->rate:0;
          if(!rate || (from && !from->ready) || (to && !to->ready) ||
             (from && to && from->rate!=to->rate)) continue;
          if(!from && !ic_source_allowed(wire.source,rate)) continue;
          if(!to && !ic_sink_allowed(wire.target,rate)) continue;
          ic_route_t *r=&next[count++];
-         g_strlcpy(r->source,wire.source,sizeof(r->source));
+         g_strlcpy(r->source,from?from->process+5:wire.source,
+                   sizeof(r->source));
          g_strlcpy(r->target,wire.target,sizeof(r->target));
          r->to_worker=to!=NULL;
          r->rate=rate;
@@ -273,11 +288,14 @@ void rrclient_ic_runtime_stop(void) {
    }
    g_mutex_unlock(&ic_lock);
 }
-bool rrclient_ic_runtime_ready(const char *instance) {
-   if(!instance || g_atomic_int_get(&ic_stopping)) return false;
+bool rrclient_ic_runtime_ready(const char *instance,unsigned page) {
+   if(!instance || !page || g_atomic_int_get(&ic_stopping)) return false;
+   char qualified[128];
+   if(g_snprintf(qualified,sizeof(qualified),"page.%u/%s",page,instance)>=
+      (int)sizeof(qualified)) return false;
    g_mutex_lock(&ic_lock);
    const gboolean ready=ic_ready_status &&
-      GPOINTER_TO_INT(g_hash_table_lookup(ic_ready_status,instance))==1;
+      GPOINTER_TO_INT(g_hash_table_lookup(ic_ready_status,qualified))==1;
    g_mutex_unlock(&ic_lock);
    return ready;
 }
