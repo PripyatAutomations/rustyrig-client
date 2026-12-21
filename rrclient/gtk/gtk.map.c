@@ -886,7 +886,10 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
             /* Small PSKReporter-style badges only at useful zoom, bounded
              * by both viewport area and collision checks. Decoder sync_score
              * is deliberately NOT used as SNR. */
-            if (v->zoom >= 2. && call && *call && shown_labels < 45u) {
+            /* Reserve part of the label budget for watched/own calls.
+             * Highlighted spots get labels even at wide-area map zoom. */
+            if (call && *call && shown_labels < 45u &&
+                (rank || (v->zoom >= 2. && shown_labels < 30u))) {
                int64_t minutes = (int64_t)(age / 60.);
                char text[100];
                if (sqlite3_column_type(q, 7) != SQLITE_NULL) {
@@ -897,7 +900,9 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                cairo_set_font_size(cr, map_label_font(v, 9.));
                cairo_text_extents_t ext;
                cairo_text_extents(cr, text, &ext);
-               double left = x + 5., top = y - ext.height - 7., width = ext.x_advance + 8., height = ext.height + 8.;
+               double left = x + (rank ? 12. : 5.);
+               double top = y - ext.height - 7.;
+               double width = ext.x_advance + 8., height = ext.height + 8.;
                MapLabelRect bounds = {left + v->render_offset_x, top, left + v->render_offset_x + width, top + height};
                if (bounds.x0 >= 2 && bounds.x1 < w - 2 && bounds.y0 >= 2 && bounds.y1 < h - 2) {
                   gboolean clash = FALSE;
@@ -909,9 +914,16 @@ static void draw_world(MapView *v, cairo_t *cr, int w, int h) {
                   }
                   if (!clash) {
                      labels[shown_labels++] = bounds;
-                     map_source(cr, v->palette.land, .86 * opacity);
+                     map_source(cr, rank ? map_rgb(.08,.09,.13) : v->palette.land,
+                                rank ? .93 : .86 * opacity);
                      cairo_rectangle(cr, left, top, width, height);
                      cairo_fill(cr);
+                     if(rank) {
+                        map_source(cr,marker_color,opacity);
+                        cairo_set_line_width(cr,1.5);
+                        cairo_rectangle(cr,left+.75,top+.75,width-1.5,height-1.5);
+                        cairo_stroke(cr);
+                     }
                      map_source(cr, rank ? marker_color :
                         (aprs ? v->palette.aprs_text : v->palette.spot_text), opacity);
                      cairo_move_to(cr, left + 4, top + 4. - ext.y_bearing);
