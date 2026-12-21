@@ -4519,6 +4519,20 @@ static void server_audio_view_build(server_audio_view_t *v) {
             if(!strcmp(v->ids[n],link->source)) src=(gint)n;
             if(!strcmp(v->ids[n],link->target)) dst=(gint)n;
          }
+         /* Native media endpoints have UUID-based stable cable keys,
+          * while the visible rig blocks retain their friendly aliases. */
+         for(guint r=0;audio_rigs && r<audio_rigs->len;r++) {
+            const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,r);
+            char endpoint[128];
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.rx.lq",rig->id);
+            if(!strcmp(link->source,endpoint)) src=(gint)(r*SB_COUNT+SB_RX_16);
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.rx.hq",rig->id);
+            if(!strcmp(link->source,endpoint)) src=(gint)(r*SB_COUNT+SB_RX_HQ);
+            g_snprintf(endpoint,sizeof(endpoint),"%s.transport.pcm.in",rig->id);
+            if(!strcmp(link->target,endpoint)) dst=(gint)(r*SB_COUNT+SB_NET_RX);
+            g_snprintf(endpoint,sizeof(endpoint),"%s.transport.pcm.in.hq",rig->id);
+            if(!strcmp(link->target,endpoint)) dst=(gint)(r*SB_COUNT+SB_NET_RX);
+         }
          if(src<0 || dst<0) continue;
          for(guint p=0;p<v->nodes[src].port_count;p++) {
             const rr_gtk_graph_port_t *port=&v->nodes[src].ports[p];
@@ -4530,6 +4544,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
             if(!port->output && port->name && !strcmp(port->name,link->target_pin))
                dst_port=(gint)p;
          }
+         if(src<(gint)(audio_rigs?audio_rigs->len*SB_COUNT:0))
+            src_port=v->nodes[src].port_count>1?1:-1;
+         if(dst<(gint)(audio_rigs?audio_rigs->len*SB_COUNT:0))
+            dst_port=v->nodes[dst].port_count?0:-1;
          if(src_port<0 || dst_port<0) continue;
          v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
             .from=(guint)src,.to=(guint)dst,.kind=RR_GTK_GRAPH_NORMAL,
