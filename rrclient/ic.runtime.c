@@ -43,13 +43,21 @@ static GMutex ic_lock;
 static GSource *ic_tick;
 static volatile gint ic_generation, ic_queued, ic_stopping;
 static void ic_routes_clear(void) {
+   ic_route_t previous[IC_MAX_ROUTES];
+   unsigned count;
    g_mutex_lock(&ic_lock);
+   count=ic_route_count;
+   if(count) memcpy(previous,ic_routes,count*sizeof(previous[0]));
    ic_route_count=0;
    /* A removed/invalid catalog revokes both cables and readiness; GTK
     * must not paint a stale worker as PLAYING after graph deletion. */
    if(ic_ready_status) g_hash_table_remove_all(ic_ready_status);
    g_atomic_int_inc(&ic_generation);
    g_mutex_unlock(&ic_lock);
+   for(unsigned i=0;i<count;i++)
+      if(!previous[i].to_worker)
+         rrclient_ic_pcm_mixer_disconnect(previous[i].source,
+             previous[i].target,previous[i].rate);
 }
 static gboolean ic_frame_deliver(gpointer data) {
    ic_frame_t *frame=data;
@@ -226,7 +234,22 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          if(to) g_strlcpy(r->worker,to->process,sizeof(r->worker));
       }
    }
+   ic_route_t removed[IC_MAX_ROUTES];
+   unsigned removed_count=0;
    g_mutex_lock(&ic_lock);
+   for(unsigned i=0;i<ic_route_count;i++) {
+      const ic_route_t *old=&ic_routes[i];
+      if(old->to_worker) continue;
+      gboolean still_wired=FALSE;
+      for(unsigned j=0;j<count;j++)
+         if(!next[j].to_worker && old->rate==next[j].rate &&
+            !strcmp(old->source,next[j].source) &&
+            !strcmp(old->target,next[j].target)) {
+            still_wired=TRUE;
+            break;
+         }
+      if(!still_wired) removed[removed_count++]=*old;
+   }
    /* Reconciliation polls every 2s, but a stable graph is NOT a new
     * generation: otherwise queued 20ms PCM is discarded periodically. */
    const gboolean changed=count!=ic_route_count ||
@@ -248,6 +271,9 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
                           GINT_TO_POINTER(w->ready?1:2));
    }
    g_mutex_unlock(&ic_lock);
+   for(unsigned i=0;i<removed_count;i++)
+      rrclient_ic_pcm_mixer_disconnect(removed[i].source,
+          removed[i].target,removed[i].rate);
 }
 static gboolean ic_reconcile(gpointer unused) {
    (void)unused;
