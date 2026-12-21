@@ -690,8 +690,11 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
    rr_compound_catalog_free(cat);
    return result;
 }
+typedef gboolean (*rr_gtk_local_ic_native_pin_fn)(const char *id,
+   gboolean output,double *x,double *y);
 static inline void rr_gtk_typed_local_ic_draw(
-   cairo_t *cr,const char *saved,unsigned page) {
+   cairo_t *cr,const char *saved,unsigned page,
+   rr_gtk_local_ic_native_pin_fn native_pin) {
    if(!cr || !saved || !*saved || !page) return;
    char root_name[RR_COMPOUND_NAME_MAX];
    g_snprintf(root_name,sizeof(root_name),"page.%u",page);
@@ -706,6 +709,7 @@ static inline void rr_gtk_typed_local_ic_draw(
    if(!count) {rr_compound_catalog_free(cat);return;}
    rr_gtk_graph_node_t *nodes=g_new0(rr_gtk_graph_node_t,count);
    rr_gtk_graph_port_t *ports=g_new0(rr_gtk_graph_port_t,count*32u);
+   const char **instance_ids=g_new0(const char *,count);
    guint drawn=0;
    for(guint i=0;i<count;i++) {
       rr_compound_node_view_t instance={0};
@@ -715,6 +719,7 @@ static inline void rr_gtk_typed_local_ic_draw(
          instance.definition_id);
       if(!child) continue;
       rr_gtk_graph_node_t *face=&nodes[drawn];
+      instance_ids[drawn]=instance.instance_id;
       rr_gtk_graph_port_t *pins=&ports[drawn*32u];
       *face=(rr_gtk_graph_node_t){
          .x=instance.x,.y=instance.y,
@@ -739,7 +744,48 @@ static inline void rr_gtk_typed_local_ic_draw(
       rr_gtk_graph_ports_space_evenly(pins,face->port_count,82.,48.);
       drawn++;
    }
+   /* Draw the same persistent graph cables the local executor consumes.
+    * Native endpoints use the already rendered physical source/sink sockets,
+    * not extra duplicated device blocks or hidden PCM paths. */
+   for(size_t i=0;root && i<rr_compound_graph_wire_count(root);i++) {
+      rr_compound_wire_view_t wire={0};
+      if(!rr_compound_graph_wire_at(root,i,&wire)) continue;
+      double sx=0.,sy=0.,dx=0.,dy=0.;
+      gboolean src=FALSE,dst=FALSE;
+      for(guint j=0;j<drawn;j++) {
+         if(!strcmp(instance_ids[j],wire.source))
+            for(guint k=0;k<nodes[j].port_count;k++) {
+               const rr_gtk_graph_port_t *pin=&nodes[j].ports[k];
+               if(pin->output && pin->name &&
+                  !strcmp(pin->name,wire.output)) {
+                  sx=nodes[j].x+pin->x;sy=nodes[j].y+pin->y;src=TRUE;
+               }
+            }
+         if(!strcmp(instance_ids[j],wire.target))
+            for(guint k=0;k<nodes[j].port_count;k++) {
+               const rr_gtk_graph_port_t *pin=&nodes[j].ports[k];
+               if(!pin->output && pin->name &&
+                  !strcmp(pin->name,wire.input)) {
+                  dx=nodes[j].x+pin->x;dy=nodes[j].y+pin->y;dst=TRUE;
+               }
+            }
+      }
+      if(!src && native_pin) src=native_pin(wire.source,TRUE,&sx,&sy);
+      if(!dst && native_pin) dst=native_pin(wire.target,FALSE,&dx,&dy);
+      if(!src || !dst) continue;
+      cairo_save(cr);
+      cairo_set_source_rgb(cr,.16,.76,.87);
+      cairo_set_line_width(cr,2.2);
+      double dashed[]={5.,4.};
+      cairo_set_dash(cr,dashed,2,0);
+      cairo_move_to(cr,sx,sy);
+      cairo_curve_to(cr,sx+MAX(24.,fabs(dx-sx)*.3),sy,
+                       dx-MAX(24.,fabs(dx-sx)*.3),dy,dx,dy);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+   }
    if(drawn) rr_gtk_graph_draw_foreground(cr,nodes,drawn,NULL,0);
+   g_free(instance_ids);
    g_free(nodes);
    g_free(ports);
    rr_compound_catalog_free(cat);
