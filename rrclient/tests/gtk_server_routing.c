@@ -103,8 +103,8 @@ void rr_gtk_graph_draw(cairo_t *cr, const rr_gtk_graph_node_t *nodes, guint node
    if(node_count && nodes[0].title &&
       !strcmp(nodes[0].title,"IC Interface")) {
       assert(nodes[0].compound_symbol);
-      assert(nodes[0].port_count==4);
-      assert(nodes[0].trunk_rows==4);
+      assert(nodes[0].port_count>=2 && nodes[0].port_count<=64);
+      assert(nodes[0].trunk_rows==nodes[0].port_count);
       guint named=0,spare_left=0,spare_right=0;
       for(guint i=0;i<nodes[0].port_count;i++) {
          const rr_gtk_graph_port_t *pin=&nodes[0].ports[i];
@@ -119,7 +119,8 @@ void rr_gtk_graph_draw(cairo_t *cr, const rr_gtk_graph_node_t *nodes, guint node
             named++;
          }
       }
-      assert(named==2 && spare_left==1 && spare_right==1);
+      assert(named==nodes[0].port_count-2 &&
+         spare_left==1 && spare_right==1);
    }
 }
 /* This UI-only fixture stubs the graph library. Layout geometry is
@@ -755,6 +756,22 @@ int main(void) {
    assert(rr_compound_graph_port_at(gr_ports,1,&discovered));
    assert(discovered.signal_type==8 && discovered.output);
    rr_compound_graph_free(gr_ports);
+   /* Even a newly created, otherwise empty GST page has a usable
+    * inside IC Interface with its two editor SPAREs. Outside definitions
+    * remain empty until an explicit exposure is accepted. */
+   char initial_error[256]={0};
+   char *empty_page=rr_gtk_typed_page_ensure(
+      NULL,99,RR_AUDIO_PAGE_GSTREAMER,initial_error,sizeof(initial_error));
+   assert(empty_page);
+   rr_compound_catalog_t *empty_cat=rr_compound_catalog_parse(
+      empty_page,initial_error,sizeof(initial_error));
+   assert(empty_cat);
+   const rr_compound_graph_t *empty_graph=rr_compound_catalog_graph(
+      empty_cat,"page.99");
+   assert(empty_graph && rr_compound_graph_interface_count(empty_graph)==0);
+   assert(rr_compound_graph_port_count(empty_graph)==0);
+   rr_compound_catalog_free(empty_cat);
+   rr_compound_catalog_text_free(empty_page);
    /* Typed pages expose pins and add internal wires directly from Add.
     * Publishing one reusable definition must never start a worker or
     * synthesize an external PCM cable. */
