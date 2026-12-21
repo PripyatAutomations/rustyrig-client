@@ -35,7 +35,7 @@ typedef struct roomtx {
    struct roomtx *next;
    char rx_uuid[64], profile[256], room[128];
    char lq_id[64], hq_id[64], tx_id[64], identity[64];
-   char lq_source[64], hq_source[64], ptt_source[64];
+   char lq_source[64], hq_source[64], ptt_source[64], ptt_input_id[64];
    rr_audio_engine_t *lq, *hq;
    rr_pcm_resampler_t *hq_src, *hq_codec_src;
    unsigned hq_rate;
@@ -143,6 +143,14 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
    r->hq_codec_pending_count = 0;
    r->hq_codec_pending_lanes = 0;
 }
+/* A room may have two audio variants, but only the explicitly connected
+ * Boolean input may gate the selected variant. The legacy .tx control face
+ * remains a deliberately room-wide binding for existing saved layouts. */
+static gboolean roomtx_ptt_lane_wired(const roomtx_t *r, bool hq) {
+   return r && r->ptt_source[0] &&
+      (!strcmp(r->ptt_input_id, r->tx_id) ||
+       !strcmp(r->ptt_input_id, hq ? r->hq_id : r->lq_id));
+}
 static gboolean roomtx_valid_ptt_source(const char *source) {
    if (!source || !*source) return TRUE; /* explicit disconnect */
    if (!strcmp(source, RRCLIENT_ROUTING_PTT_LOCAL)) return TRUE;
@@ -210,11 +218,18 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
           !strcmp(req->transport, r->hq_id)) {
          if (!roomtx_valid_ptt_source(req->source)) return;
          char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", r->rx_uuid);
-         const bool saved = rrclient_database_setting_set(key, req->source);
+         char *endpoint_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.input", r->rx_uuid);
+         const char *endpoint = req->source[0] ? req->transport : "";
+         /* Both fields are persisted before changing the active gate. A
+          * failed write cannot open a previously disconnected TX route. */
+         const bool saved = rrclient_database_setting_set(endpoint_key, endpoint) &&
+                            rrclient_database_setting_set(key, req->source);
+         g_free(endpoint_key);
          g_free(key);
          if (!saved) return;
          G_LOCK(roomtx_registry);
          g_strlcpy(r->ptt_source, req->source, sizeof(r->ptt_source));
+         g_strlcpy(r->ptt_input_id, endpoint, sizeof(r->ptt_input_id));
          G_UNLOCK(roomtx_registry);
          g_atomic_int_set(&r->ptt_asserted, 0); /* always await a fresh edge */
          g_atomic_int_inc(&r->generation);
@@ -298,9 +313,7 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
    bool found = false;
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next)
-      if (!strcmp(transport_id, r->tx_id) ||
-          !strcmp(transport_id, r->lq_id) ||
-          !strcmp(transport_id, r->hq_id)) {
+      if (!strcmp(transport_id, r->ptt_input_id) && r->ptt_source[0]) {
          g_strlcpy(out, r->ptt_source, capacity);
          found = true;
          break;
@@ -390,6 +403,20 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
       g_strlcpy(r->ptt_source, ptt_saved, sizeof(r->ptt_source));
    g_free(ptt_saved);
    g_free(ptt_key);
+   char *input_key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.input", rx_uuid);
+   char *input_saved = rrclient_database_setting_get(input_key);
+   if (r->ptt_source[0]) {
+      /* Pre-upgrade layouts explicitly wired the single .tx control
+       * socket. Do not silently promote it to either PCM transport. */
+      if (!input_saved)
+         g_strlcpy(r->ptt_input_id, r->tx_id, sizeof(r->ptt_input_id));
+      else if (!strcmp(input_saved, r->tx_id) ||
+               !strcmp(input_saved, r->lq_id) ||
+               !strcmp(input_saved, r->hq_id))
+         g_strlcpy(r->ptt_input_id, input_saved, sizeof(r->ptt_input_id));
+   }
+   g_free(input_saved);
+   g_free(input_key);
    G_LOCK(roomtx_registry);
    r->next = roomtx_rooms;
    roomtx_rooms = r;
@@ -467,8 +494,8 @@ bool rr_roomtx_source_active(const char *source) {
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       if (g_atomic_int_get(&r->granted) && g_atomic_int_get(&r->ptt_asserted) &&
-          ((!strcmp(r->lq_source, source) && r->lq) ||
-           (!strcmp(r->hq_source, source) && r->hq))) {
+          ((!strcmp(r->lq_source, source) && r->lq && roomtx_ptt_lane_wired(r,false)) ||
+           (!strcmp(r->hq_source, source) && r->hq && roomtx_ptt_lane_wired(r,true)))) {
          active = true;
          break;
       }
@@ -497,9 +524,11 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
       const bool use_lq = codec_rate == 16000 && r->lq && r->lq_source[0];
       const bool use_hq = (codec_rate == 16000 && !use_lq) ||
                           codec_rate == 44100 || codec_rate == 48000;
-      if (use_lq && !strcmp(r->lq_source, source))
+      if (use_lq && roomtx_ptt_lane_wired(r,false) &&
+          !strcmp(r->lq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, false};
-      else if (use_hq && r->hq && r->hq_source[0] &&
+      else if (use_hq && roomtx_ptt_lane_wired(r,true) &&
+               r->hq && r->hq_source[0] &&
                !strcmp(r->hq_source, source))
          destinations[count++] = (typeof(destinations[0])){r, true};
    }
