@@ -382,6 +382,8 @@ static void test_transcript_copy(void) {
    gtk_text_buffer_get_bounds(buffer, &start, &end);
    gtk_text_buffer_select_range(buffer, &start, &end);
    g_signal_connect(view, "key-press-event", G_CALLBACK(gtk_chat_view_keypress), NULL);
+   g_signal_connect(view, "copy-clipboard", G_CALLBACK(gtk_chat_view_copy), NULL);
+   g_signal_connect(view, "populate-popup", G_CALLBACK(gtk_chat_view_populate_popup), NULL);
    GdkEventKey event = {.type = GDK_KEY_PRESS, .keyval = GDK_KEY_C, .state = GDK_CONTROL_MASK | GDK_SHIFT_MASK};
    gboolean handled = FALSE;
    g_signal_emit_by_name(view, "key-press-event", &event, &handled);
@@ -389,6 +391,31 @@ static void test_transcript_copy(void) {
    gchar *copied = gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
    assert(copied && !strcmp(copied, "\00304copy this transcript\017"));
    g_free(copied);
+   /* Right-click Copy plaintext must not change GTK's regular Copy,
+    * which intentionally preserves mIRC colors and styles. */
+   GtkWidget *menu = gtk_menu_new();
+   g_signal_emit_by_name(view, "populate-popup", menu);
+   GList *items = gtk_container_get_children(GTK_CONTAINER(menu));
+   GtkWidget *plain_item = NULL;
+   for (GList *it = items; it; it = it->next) {
+      if (GTK_IS_MENU_ITEM(it->data) &&
+          !g_strcmp0(gtk_menu_item_get_label(GTK_MENU_ITEM(it->data)),
+                     "Copy plaintext")) {
+         plain_item = GTK_WIDGET(it->data);
+         break;
+      }
+   }
+   g_list_free(items);
+   assert(plain_item && gtk_widget_get_sensitive(plain_item));
+   gtk_menu_item_activate(GTK_MENU_ITEM(plain_item));
+   copied = gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
+   assert(copied && !strcmp(copied, "copy this transcript"));
+   g_free(copied);
+   g_signal_emit_by_name(view, "copy-clipboard");
+   copied = gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
+   assert(copied && !strcmp(copied, "\00304copy this transcript\017"));
+   g_free(copied);
+   gtk_widget_destroy(menu);
    /* Global copy must follow the selected page even after another tab was built. */
    main_notebook = gtk_notebook_new();
    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
