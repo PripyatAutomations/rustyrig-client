@@ -6002,18 +6002,26 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       gboolean found=graph_port_at(x,y,&hit,&pin,&hit_input);
       if (!found && !graph_drag_mixer)
          found=routing_roomtx_pcm_snap(x,y,&hit,&pin,&hit_input,&end_x,&end_y);
-      if (found && pin == 0) {
+      if (found && pin >= 0) {
          gint peer = hit < 0 ? -hit - 1 : hit;
-         if (peer >= 0 && (guint)peer < graph_snapshot->node_count) {
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count && peer != origin) {
             const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
             const rr_ag_view_node_t *producer = graph_drag_mixer ? other : origin_node;
             const rr_ag_view_node_t *sink = graph_drag_mixer ? origin_node : other;
+            const gint producer_index = graph_drag_mixer ? peer : origin;
+            const gint sink_index = graph_drag_mixer ? origin : peer;
+            const gint producer_pin = graph_drag_mixer ? pin : graph_drag_channel;
+            const gint sink_pin = graph_drag_mixer ? graph_drag_channel : pin;
             const gboolean hq = g_str_has_suffix(sink->id, ".transport.hq");
             const gboolean room_transport = g_str_has_prefix(sink->id, "room.audio.") &&
                 (hq || g_str_has_suffix(sink->id, ".transport.lq"));
             const guint32 rate = producer->downstream_rate_hz ?
                                     producer->downstream_rate_hz : producer->rate_hz;
+            /* The PTT pin can precede the PCM pin. Validate the actual
+             * socket types in both drag directions, never their order. */
             if (room_transport && rr_audio_graph_pcm_output(producer) &&
+                routing_trunk_port_signal(sink_index, sink_pin, TRUE, NULL) == RR_SIGNAL_PCM &&
+                routing_trunk_port_signal(producer_index, producer_pin, FALSE, NULL) == RR_SIGNAL_PCM &&
                 (producer->channels == 1 || producer->channels == 2) &&
                 rate == (hq ? sink->rate_hz : 16000u) &&
                 !g_str_has_prefix(producer->id, "room.audio.") &&
