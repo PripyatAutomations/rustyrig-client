@@ -685,6 +685,17 @@ static void roomtx_drain_connection(void *user) {
          g_atomic_int_set(&r->ready, 0);
          return;
       }
+      /* The queued packet was captured before this format/stream handoff.
+       * Revoke the old PCM generation, including any other queued packets,
+       * then accept only fresh 20 ms frames from the current graph clock. */
+      g_atomic_int_inc(&r->generation);
+      g_atomic_int_set(&r->ready, 0);
+      Log(LOG_INFO, "audio.roomtx",
+          "Room TX codec handoff room=%s channel=%s codec=%s stream=%u "
+          "pcm-rate=%u channels=%u: stale PCM generation invalidated",
+          r->room,r->tx_uuid,r->codec,(unsigned)r->stream,
+          format.pcm_rate_hz,format.pcm_channels);
+      return;
    }
    if (p->rate == r->hq_rate && format.pcm_rate_hz == 16000) {
       /* One room never emits the same microphone twice. Prefer its native
