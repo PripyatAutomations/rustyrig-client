@@ -207,6 +207,10 @@ static void gtk_watch_spotted(const char *event,const char *data,
    if(*band) g_string_append_printf(summary," | %s",band);
    if(hz>0) g_string_append_printf(summary," %.6f MHz",(double)hz/1e6);
    if(*mode) g_string_append_printf(summary," | %s",mode);
+   if(dict_get_type(record,"audio_hz")!=VAL_END &&
+      dict_get_type(record,"audio_hz")!=VAL_NULL)
+      g_string_append_printf(summary," | AF %.0f Hz",
+                             dict_get_double(record,"audio_hz",0));
    if(*rig) g_string_append_printf(summary," | rig %s",rig);
    else if(*model) g_string_append_printf(summary," | %s",model);
    if(*server) g_string_append_printf(summary," @ %s",server);
