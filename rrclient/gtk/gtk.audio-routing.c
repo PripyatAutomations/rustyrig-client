@@ -17450,6 +17450,32 @@ static void routing_typed_expose_pin(GtkMenuItem *item,gpointer unused) {
    graph_canvas_update_size();
    if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
 }
+static void routing_typed_connect_pins(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   const guint page=rr_logic_canvas_get_page();
+   const rr_audio_page_type_t type=routing_page_domain(page);
+   if(type==RR_AUDIO_PAGE_ROUTING) return;
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   rr_gtk_typed_wire_choice_t wire={0};
+   const gboolean chosen=rr_gtk_typed_page_wire_choose(
+      graph_canvas,saved,page,type,&wire);
+   if(!chosen) {g_free(saved);return;}
+   char reason[256]={0};
+   char *updated=rr_gtk_typed_page_connect(
+      saved,page,type,&wire,reason,sizeof(reason));
+   g_free(saved);
+   if(!updated) {
+      Log(LOG_WARN,"gtk.routing","Cannot connect %s.%s to %s.%s: %s",
+         wire.src,wire.out,wire.dst,wire.in,
+         *reason?reason:"invalid internal connection");
+      return;
+   }
+   rrclient_database_setting_set("audio.graph.compounds.v1",updated);
+   rr_compound_catalog_text_free(updated);
+   routing_schematic_refresh_schedule();
+   graph_canvas_update_size();
+   if(graph_canvas) gtk_widget_queue_draw(graph_canvas);
+}
 static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    if (routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
@@ -17461,6 +17487,11 @@ static GtkWidget *routing_add_menu_items(void) {
       rr_gtk_typed_page_interface_menu(menu,saved,page,domain,
          G_CALLBACK(routing_typed_expose_pin));
       g_free(saved);
+      GtkWidget *wiring=routing_add_category(menu,"Connections");
+      GtkWidget *connect=gtk_menu_item_new_with_label("Connect internal pins…");
+      g_signal_connect(connect,"activate",
+         G_CALLBACK(routing_typed_connect_pins),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(wiring),connect);
       return menu;
    }
    /* Frequently used routing choices should not require navigating
