@@ -154,7 +154,9 @@ static gboolean picker_attempt_tick(gpointer unused) {
       connect_server(candidate);
       return G_SOURCE_CONTINUE;
    }
-   Log(LOG_WARN, "server-picker", "Group connection failed: no server authenticated");
+   Log(LOG_WARN,"server-picker",
+       "Network failover exhausted: no candidate profile authenticated. "
+       "Inspect the per-profile TLS trust, credentials, endpoint and retry log.");
    rr_failover_plan_free(picker_attempts);
    picker_attempts = NULL;
    picker_attempt_timer = 0;
@@ -1147,7 +1149,11 @@ void gtk_server_picker_edit_network(GtkButton *button, gpointer data) {
 
          return;
       }
-      gtk_label_set_text(GTK_LABEL(error), "Unable to save network in SQLite.");
+      gchar *message=g_strdup_printf(
+         "Could not save network '%s' to the local database. Check database permissions, free disk space, and name conflicts.",
+         group);
+      gtk_label_set_text(GTK_LABEL(error),message);
+      g_free(message);
    }
    gtk_widget_destroy(dialog);
    picker_child_dialogs--;

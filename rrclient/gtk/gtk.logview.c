@@ -342,6 +342,8 @@ gchar *gtk_logview_report_csv(GtkLogView *view) {
 }
 
 static void logview_io_error(GtkLogView *v, const char *title, const char *details) {
+   Log(LOG_WARN,"gtk.log","%s: %s",title ? title : "Log export failed",
+       details ? details : "No filesystem error description available");
    GtkWidget *dialog =
       gtk_message_dialog_new(GTK_WINDOW(gtk_widget_get_toplevel(v->page)), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", title);
    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", details ? details : "Unknown error");

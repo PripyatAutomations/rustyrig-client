@@ -32,6 +32,8 @@ static void watched_calls_reload(GtkWidget *tree) {
 }
 
 static void watched_calls_error(GtkWidget *parent, const char *message) {
+   Log(LOG_WARN,"gtk.watchlist","Watchlist operation failed: %s",
+       message ? message : "No details available");
    GtkWidget *dlg = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                            GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", message);
    gtk_dialog_run(GTK_DIALOG(dlg));
@@ -145,11 +147,18 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
       const gchar *b = gtk_entry_get_text(GTK_ENTRY(gtk_bin_get_child(GTK_BIN(band))));
       gboolean valid = *normalized && *m && *b && kind;
       if (valid && !strcmp(kind, "Regex")) {
-         GRegex *regex = g_regex_new(normalized, G_REGEX_CASELESS, 0, NULL);
-         valid = regex != NULL;
-         if (regex) {
-            g_regex_unref(regex);
+         GError *syntax_error=NULL;
+         GRegex *regex=g_regex_new(normalized,G_REGEX_CASELESS,0,&syntax_error);
+         valid=regex!=NULL;
+         if(!valid) {
+            gchar *explanation=g_strdup_printf(
+               "Watchlist regular expression rejected: %s. Edit the pattern and try again.",
+               syntax_error ? syntax_error->message : "parser failed without details");
+            watched_calls_error(GTK_WIDGET(dialog),explanation);
+            g_free(explanation);
          }
+         g_clear_error(&syntax_error);
+         if(regex) g_regex_unref(regex);
       } else if (valid && !strcmp(kind, "Exact")) {
          gboolean digit = FALSE;
          for (const char *p = normalized; *p; p++) {
@@ -161,7 +170,9 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
          valid = valid && digit && strlen(normalized) <= 24;
       }
       if (!valid) {
-         watched_calls_error(GTK_WIDGET(dialog), "Enter a valid match, mode and band (regex must compile).");
+         if(g_strcmp0(kind,"Regex"))
+            watched_calls_error(GTK_WIDGET(dialog),
+               "Invalid watch: enter a match, mode and band. Exact calls require a digit, and only letters, digits or '/'.");
       } else if (rrclient_database_watched_call_save_comment(id, normalized, m, b, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(auto_mark)),
                                                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(worked)), kind,
                                                              gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cq)), gtk_entry_get_text(GTK_ENTRY(comment)))) {
@@ -170,7 +181,8 @@ static void watched_calls_edit(GtkWidget *button, gpointer user) {
          rr_gtk_map_watch_refresh_request();
          break;
       } else {
-         watched_calls_error(GTK_WIDGET(dialog), "Unable to save the watch. Check for a duplicate callsign/mode/band combination or an SQLite error.");
+         watched_calls_error(GTK_WIDGET(dialog),
+            "Watch not saved: match/mode/band may already exist, or the local database may be unavailable or read-only. Check the log.");
       }
       g_free(normalized);
    }
@@ -204,7 +216,8 @@ static void watched_calls_remove(GtkButton *button, gpointer user) {
          watched_calls_reload(tree);
          rr_gtk_map_watch_refresh_request();
       } else {
-         watched_calls_error(parent, "Unable to remove watched call.");
+         watched_calls_error(parent,
+            "Could not remove the watched call from the local database. Check database availability and permissions.");
       }
    }
    gtk_widget_destroy(dlg);

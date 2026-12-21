@@ -559,6 +559,7 @@ void resource_health_update(void) {
 }
 
 void resource_health_jump(GtkTreeModel *model, GtkTreeIter *item) {
+   if(!browser || !model || !item || !GTK_IS_LABEL(browser->status)) return;
    char *profile = NULL, *uuid = NULL, *action = NULL;
    gtk_tree_model_get(model, item, PROFILE, &profile, UUID, &uuid, ACTION, &action, -1);
    resource_branch *branch = profile ? g_hash_table_lookup(browser->branches, profile) : NULL;
@@ -567,7 +568,13 @@ void resource_health_jump(GtkTreeModel *model, GtkTreeIter *item) {
       GtkTreeIter node = branch->root, group;
 
       if (g_strcmp0(action, "root") && (!uuid || !*uuid || !resource_find_uuid(&branch->domain_root, uuid, &node))) {
-         gtk_label_set_text(GTK_LABEL(browser->status), "Cannot locate this linked node in the current inventory.");
+         gchar *message=g_strdup_printf(
+            "Linked resource %s on %s is missing from the current catalog. "
+            "Refresh this server in Resource Explorer; the node may have disconnected or been removed.",
+            uuid && *uuid ? uuid : "(unidentified)",
+            profile && *profile ? profile : "(unknown server)");
+         gtk_label_set_text(GTK_LABEL(browser->status),message);
+         g_free(message);
       } else {
          unsigned total = 0, bad = 0, severity = 0;
          GString *reasons = g_string_new("");
@@ -586,9 +593,18 @@ void resource_health_jump(GtkTreeModel *model, GtkTreeIter *item) {
             }
             gtk_tree_path_free(child_path);
          } else {
-            gtk_label_set_text(GTK_LABEL(browser->status), "No Statistics / Performance subtree is available for this node.");
+            gtk_label_set_text(GTK_LABEL(browser->status),
+               "This resource has no Statistics / Performance subtree in the current catalog. "
+               "Refresh the server or check that its backend publishes telemetry.");
          }
       }
+   } else {
+      gchar *message=g_strdup_printf(
+         "Cannot open resource health: server profile %s is missing from Explorer. "
+         "Reconnect that server or refresh all resources.",
+         profile && *profile ? profile : "(unknown)");
+      gtk_label_set_text(GTK_LABEL(browser->status),message);
+      g_free(message);
    }
    g_free(profile);
    g_free(uuid);
