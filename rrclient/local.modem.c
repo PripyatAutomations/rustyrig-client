@@ -605,6 +605,27 @@ static char *decode_plain(const rr_local_modem_decode_t *d) {
    dict_free(json);
    return plain;
 }
+/* A reported Maidenhead locator is a decoded claim about the heard
+ * station, not the listener's location. Only accept an adjacent CALL GRID
+ * pair, never a free-floating grid elsewhere in an arbitrary message. */
+static char *watch_decode_grid(const char *body,const char *call) {
+   if(!body || !call || !*call) return NULL;
+   gchar **tokens=g_strsplit_set(body," \\t\\r\\n,;:<>!?()[]",-1);
+   char *result=NULL;
+   for(guint i=0;tokens && tokens[i];i++) {
+      if(g_ascii_strcasecmp(tokens[i],call)) continue;
+      for(guint j=i+1;tokens[j];j++) {
+         if(!*tokens[j]) continue;
+         gchar *upper=g_ascii_strup(tokens[j],-1);
+         if(rr_watch_is_grid(upper)) result=upper;
+         else g_free(upper);
+         break;
+      }
+      break;
+   }
+   g_strfreev(tokens);
+   return result;
+}
 static void callsign_notify(const rr_local_modem_decode_t *d, const char *body, const char *call, const char *kind, int watch_id) {
    dict *fields = dict_new();
    if (!fields) {
@@ -662,6 +683,18 @@ static void callsign_notify(const rr_local_modem_decode_t *d, const char *body, 
    dict_add(fields, "model", model);
    dict_add(fields, "server", server);
    dict_add(fields, "vfo_uuid", vfo_uuid);
+   /* Prefer the true RX source's advertised site/locator; do not silently
+    * substitute the local operator's station.grid for a remote SDR. */
+   const dict *source_desc=vfo_uuid && *vfo_uuid?
+      rrclient_object_descriptor(vfo_uuid):NULL;
+   const char *receiver_grid=source_desc?
+      dict_get((dict *)source_desc,"object.gridsquare",""):"";
+   if(!*receiver_grid && source_desc)
+      receiver_grid=dict_get((dict *)source_desc,"object.grid","");
+   dict_add(fields,"receiver_grid",receiver_grid?receiver_grid:"");
+   char *reported_grid=watch_decode_grid(body,call);
+   dict_add(fields,"heard_grid",reported_grid?reported_grid:"");
+   g_free(reported_grid);
    dict_add(fields, "text", body);
    dict_add(fields, "raw", d->line);
    dict_add_long(fields, "time_ms", (long)(rr_local_modem_corrected_time_us() / 1000));
