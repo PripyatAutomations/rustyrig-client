@@ -270,6 +270,41 @@ static void gtk_chat_view_copy(GtkTextView *view, gpointer unused) {
    }
 }
 
+/* GTK's regular Copy and Ctrl+C use gtk_chat_view_copy(), retaining
+ * IRC color/style bytes. The explicit context-menu alternative copies
+ * only the rendered selection (no mIRC control sequences). */
+static void gtk_chat_view_copy_plaintext(GtkMenuItem *item, gpointer user_data) {
+   (void)item;
+   GtkTextView *view = GTK_TEXT_VIEW(user_data);
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+   GtkTextIter first, last;
+   if (!gtk_text_buffer_get_selection_bounds(buffer, &first, &last))
+      return;
+   char *plain = gtk_text_buffer_get_text(buffer, &first, &last, FALSE);
+   gtk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(view),
+                          GDK_SELECTION_CLIPBOARD), plain, -1);
+   g_free(plain);
+}
+
+static void gtk_chat_view_populate_popup(GtkTextView *view, GtkWidget *popup,
+                                         gpointer user_data) {
+   (void)user_data;
+   if (!GTK_IS_MENU(popup))
+      return;
+   GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+   GtkTextIter first, last;
+   const gboolean selected = gtk_text_buffer_get_selection_bounds(buffer, &first, &last);
+   GtkWidget *separator = gtk_separator_menu_item_new();
+   GtkWidget *plain = gtk_menu_item_new_with_label("Copy plaintext");
+   gtk_widget_set_sensitive(plain, selected);
+   g_signal_connect(plain, "activate",
+                    G_CALLBACK(gtk_chat_view_copy_plaintext), view);
+   gtk_menu_shell_append(GTK_MENU_SHELL(popup), separator);
+   gtk_menu_shell_append(GTK_MENU_SHELL(popup), plain);
+   gtk_widget_show(separator);
+   gtk_widget_show(plain);
+}
+
 static gboolean gtk_chat_view_keypress(GtkWidget *view, GdkEventKey *event, gpointer user_data) {
    (void)user_data;
 
@@ -3207,6 +3242,8 @@ static GtkWidget *create_chat_box_for_room(bool is_rig, const char *room, bool i
    gtk_widget_add_events(chat_textview, GDK_POINTER_MOTION_MASK);
    g_signal_connect(chat_textview, "key-press-event", G_CALLBACK(gtk_chat_view_keypress), NULL);
    g_signal_connect(chat_textview, "copy-clipboard", G_CALLBACK(gtk_chat_view_copy), NULL);
+   g_signal_connect(chat_textview, "populate-popup",
+                    G_CALLBACK(gtk_chat_view_populate_popup), NULL);
    text_buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(chat_textview));
    g_object_set_data(G_OBJECT(chat_textview), "rr-follow-bottom", GINT_TO_POINTER(1));
    gtk_widget_add_events(scrolled, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
