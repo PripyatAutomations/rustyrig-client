@@ -298,6 +298,123 @@ static inline guint rr_gtk_typed_page_interface_menu(
    rr_compound_catalog_free(catalog);
    return count[0]+count[1];
 }
+/* Internal connections stay on the typed page; the outer IC sees only
+ * the pins explicitly exposed above. A failed validation never changes the
+ * saved graph, and a successful edit doesn't start a subprocess. */
+typedef struct {
+   char src[RR_COMPOUND_NAME_MAX],out[RR_COMPOUND_NAME_MAX];
+   char dst[RR_COMPOUND_NAME_MAX],in[RR_COMPOUND_NAME_MAX];
+} rr_gtk_typed_wire_choice_t;
+static inline char *rr_gtk_typed_page_connect(
+   const char *saved,unsigned page,rr_audio_page_type_t type,
+   const rr_gtk_typed_wire_choice_t *wire,char *error,size_t capacity) {
+   if(error && capacity) *error=0;
+   if(!saved || !*saved || !page || !wire ||
+      type==RR_AUDIO_PAGE_ROUTING) return NULL;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(
+      saved,error,capacity);
+   if(!catalog) return NULL;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *old=rr_compound_catalog_graph(catalog,definition);
+   if(!old || rr_compound_graph_page_type(old)!=(rr_compound_page_type_t)type) {
+      if(error && capacity) g_strlcpy(error,"Typed page definition unavailable",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   rr_compound_graph_t *draft=rr_compound_graph_clone(old);
+   if(!draft) {rr_compound_catalog_free(catalog);return NULL;}
+   gboolean ok=rr_compound_graph_connect(draft,catalog,
+      wire->src,wire->out,wire->dst,wire->in);
+   if(ok) ok=rr_compound_catalog_publish(catalog,definition,
+      rr_compound_catalog_revision(catalog,definition)+1,
+      draft,error,capacity);
+   if(!ok) {
+      rr_compound_graph_free(draft);
+      if(error && capacity && !*error) g_strlcpy(error,
+         "Invalid, duplicate or incompatible internal connection",capacity);
+      rr_compound_catalog_free(catalog);
+      return NULL;
+   }
+   char *updated=rr_compound_catalog_format(catalog);
+   rr_compound_catalog_free(catalog);
+   return updated;
+}
+/* A compact, graph-scoped connection picker replaces the old independent
+ * modal schematic editor. The dropdowns contain ONLY actual pins on the
+ * selected typed page. Canvas pin dragging can later use the same model. */
+static inline gboolean rr_gtk_typed_page_wire_choose(
+   GtkWidget *canvas,const char *saved,unsigned page,
+   rr_audio_page_type_t type,rr_gtk_typed_wire_choice_t *choice) {
+   if(!saved || !choice || type==RR_AUDIO_PAGE_ROUTING) return FALSE;
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   if(!catalog) return FALSE;
+   char definition[RR_COMPOUND_NAME_MAX];
+   g_snprintf(definition,sizeof(definition),"page.%u",page);
+   const rr_compound_graph_t *graph=rr_compound_catalog_graph(catalog,definition);
+   if(!graph || rr_compound_graph_page_type(graph)!=(rr_compound_page_type_t)type) {
+      rr_compound_catalog_free(catalog);
+      return FALSE;
+   }
+   GtkWidget *top=canvas?gtk_widget_get_toplevel(canvas):NULL;
+   GtkWindow *owner=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons(
+      "Connect internal graph pins",owner,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Connect",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *box=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *label=gtk_label_new(
+      "Connect two existing pins on this page. No outside IC pin or audio path is created.");
+   gtk_label_set_line_wrap(GTK_LABEL(label),TRUE);
+   GtkWidget *sources=gtk_combo_box_text_new();
+   GtkWidget *targets=gtk_combo_box_text_new();
+   guint ins=0,outs=0;
+   for(size_t i=0;i<rr_compound_graph_port_count(graph);i++) {
+      rr_compound_port_view_t pin={0};
+      if(!rr_compound_graph_port_at(graph,i,&pin) ||
+         !pin.node_id || !pin.port_id) continue;
+      GtkComboBoxText *target=GTK_COMBO_BOX_TEXT(
+         pin.output?sources:targets);
+      char *value=g_strdup_printf("%s|%s",pin.node_id,pin.port_id);
+      char *display=g_strdup_printf("%s : %s",pin.node_id,pin.port_id);
+      gtk_combo_box_text_append(target,value,display);
+      if(pin.output) outs++;else ins++;
+      g_free(display);
+      g_free(value);
+   }
+   if(outs) gtk_combo_box_set_active(GTK_COMBO_BOX(sources),0);
+   if(ins) gtk_combo_box_set_active(GTK_COMBO_BOX(targets),0);
+   gtk_widget_set_sensitive(gtk_dialog_get_widget_for_response(
+      GTK_DIALOG(dialog),GTK_RESPONSE_ACCEPT),outs && ins);
+   gtk_box_pack_start(GTK_BOX(box),label,FALSE,FALSE,5);
+   gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Source output"),FALSE,FALSE,3);
+   gtk_box_pack_start(GTK_BOX(box),sources,FALSE,FALSE,3);
+   gtk_box_pack_start(GTK_BOX(box),gtk_label_new("Destination input"),FALSE,FALSE,3);
+   gtk_box_pack_start(GTK_BOX(box),targets,FALSE,FALSE,3);
+   gtk_widget_show_all(box);
+   const gboolean accepted=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),canvas)
+      ==GTK_RESPONSE_ACCEPT;
+   const char *src=accepted?gtk_combo_box_get_active_id(GTK_COMBO_BOX(sources)):NULL;
+   const char *dst=accepted?gtk_combo_box_get_active_id(GTK_COMBO_BOX(targets)):NULL;
+   gboolean valid=FALSE;
+   if(src && dst) {
+      const char *sp=strchr(src,'|'),*dp=strchr(dst,'|');
+      if(sp && dp && sp>src && dp>dst &&
+         (size_t)(sp-src)<sizeof(choice->src) &&
+         (size_t)(dp-dst)<sizeof(choice->dst) &&
+         strlen(sp+1)<sizeof(choice->out) &&
+         strlen(dp+1)<sizeof(choice->in)) {
+         memcpy(choice->src,src,sp-src);choice->src[sp-src]=0;
+         memcpy(choice->dst,dst,dp-dst);choice->dst[dp-dst]=0;
+         g_strlcpy(choice->out,sp+1,sizeof(choice->out));
+         g_strlcpy(choice->in,dp+1,sizeof(choice->in));
+         valid=TRUE;
+      }
+   }
+   gtk_widget_destroy(dialog);
+   rr_compound_catalog_free(catalog);
+   return valid;
+}
 /* Every typed GUI page is backed by a portable compound definition.
  * Local and Remote serialize exactly the same catalog schema; the caller
  * owns committing that text to its authoritative local DB or server graph.
