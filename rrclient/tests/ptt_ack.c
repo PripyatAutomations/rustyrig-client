@@ -102,6 +102,14 @@ static void ptt_online(bool online) {
 }
 
 int main(void) {
+   /* Local Routing PTT is a typed, source-qualified control edge.
+    * A server-confirmed key transition may drive that source, but never
+    * creates a room transport cable or independently authorizes TX. */
+   const rrclient_routing_ptt_signal_t high = rrclient_manual_ptt_signal(true);
+   const rrclient_routing_ptt_signal_t low = rrclient_manual_ptt_signal(false);
+   assert(!strcmp(high.source, RRCLIENT_ROUTING_PTT_LOCAL));
+   assert(!strcmp(low.source, RRCLIENT_ROUTING_PTT_LOCAL));
+   assert(high.raised && !low.raised);
    rr_frontend_ops_t ops = {.name = "test", .ptt_set_state = acknowledge, .conn_button_update = connection_update, .ptt_set_online = ptt_online};
    registered_ops = &ops;
    /* LIST is requested only for the authorized RustyRig WebSocket session,
