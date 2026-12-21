@@ -205,7 +205,9 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
    if (!memchr(req->transport, 0, sizeof(req->transport)) ||
        !memchr(req->source, 0, sizeof(req->source))) return;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      if (!strcmp(req->transport, r->tx_id)) {
+      if (!strcmp(req->transport, r->tx_id) ||
+          !strcmp(req->transport, r->lq_id) ||
+          !strcmp(req->transport, r->hq_id)) {
          if (!roomtx_valid_ptt_source(req->source)) return;
          char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.source", r->rx_uuid);
          const bool saved = rrclient_database_setting_set(key, req->source);
@@ -296,7 +298,9 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
    bool found = false;
    G_LOCK(roomtx_registry);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next)
-      if (!strcmp(transport_id, r->tx_id)) {
+      if (!strcmp(transport_id, r->tx_id) ||
+          !strcmp(transport_id, r->lq_id) ||
+          !strcmp(transport_id, r->hq_id)) {
          g_strlcpy(out, r->ptt_source, capacity);
          found = true;
          break;
@@ -889,6 +893,11 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
                                 engine ? RR_AG_HEALTHY : RR_AG_FAILED);
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
                  RR_SIGNAL_PCM, false, rate, false, "AUDIO IN");
+      /* Both transport variants expose the same room-owned Boolean gate.
+       * The binding is room-wide; codec negotiation chooses one PCM lane.
+       * PTT alone never grants RF authority or connects an audio source. */
+      rr_audio_graph_port_register_named(graph, nodes[i], 0x7202u,
+                 RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
       /* This transport consumes local PCM and sends encoded media to the
        * room; it does NOT publish a patchable PCM output. Publishing one
        * generated a fake AUDIO -> PTT cable on the room TX control node. */
