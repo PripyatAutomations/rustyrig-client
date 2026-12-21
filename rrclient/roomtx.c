@@ -943,16 +943,30 @@ static void roomtx_refresh_grant(void *data) {
       }
       r->grant_since_us = granted ? g_get_monotonic_time() : 0;
       r->last_diag_us = 0;
+      /* A stored audio cable without a matching PTT IN is not a
+       * selected TX lane; describing it as LQ/HQ was misleading. */
+      const bool lq_wired=r->lq && r->lq_source[0] &&
+                          roomtx_ptt_lane_wired(r,FALSE);
+      const bool hq_wired=r->hq && r->hq_source[0] &&
+                          roomtx_ptt_lane_wired(r,TRUE);
       const char *selected = codec_rate == 16000 ?
-         (r->lq && r->lq_source[0] ? "LQ" :
-          r->hq && r->hq_source[0] ? "HQ->16k at codec" : "UNWIRED") :
+         (lq_wired ? "LQ" : hq_wired ? "HQ->16k at codec" :
+          "NO_MATCHING_AUDIO_AND_PTT_CABLE") :
          (codec_rate == 44100 || codec_rate == 48000) ?
-         (r->hq && r->hq_source[0] ? "HQ" : "HQ_UNWIRED") : "UNKNOWN";
+         (hq_wired ? "HQ" : "HQ_AUDIO_OR_PTT_UNWIRED") :
+         "UNKNOWN_CODEC_PCM_CONTRACT";
       Log(LOG_INFO, "audio.roomtx",
-          "Room TX %s: room=%s profile=%s codec=%s rate=%u selected=%s stream=%u lq=%s hq=%s",
+          "Room TX %s: room=%s profile=%s channel=%s codec=%s "
+          "pcm-rate=%u Hz selected=%s stream=%u ptt-intent=%d "
+          "ptt-input=%s ptt-source=%s lq=%s hq=%s; "
+          "PTT authorization does not imply PCM arrived at the encoder",
           granted ? "grant acquired" : "grant released", r->room, r->profile,
+          tx ? tx->uuid : "(none)",
           tx && tx->codec[0] ? tx->codec : "-", codec_rate, selected,
           tx ? (unsigned)tx->stream : 0,
+          g_atomic_int_get(&r->ptt_asserted),
+          r->ptt_input_id[0]?r->ptt_input_id:"(unwired)",
+          r->ptt_source[0]?r->ptt_source:"(unwired)",
           r->lq_source[0] ? r->lq_source : "(unwired)",
           r->hq_source[0] ? r->hq_source : "(unwired)");
    }
@@ -988,7 +1002,12 @@ static gboolean roomtx_poll(gpointer unused) {
    if (ptt_active) {
       const gint64 at=g_get_monotonic_time();
       for (roomtx_t *r=roomtx_rooms; r; r=r->next) {
-         if (g_atomic_int_get(&r->granted) ||
+         /* Only the room whose explicit PTT cable is asserted is waiting
+          * for a grant. Other room blocks are ordinary idle resources,
+          * not failed transmissions; the no-cable warning is emitted by
+          * roomtx_ptt_signal_core for manual PTT. */
+         if (!r->ptt_source[0] || !g_atomic_int_get(&r->ptt_asserted) ||
+             g_atomic_int_get(&r->granted) ||
              (r->last_failure_log && at >= r->last_failure_log &&
               at-r->last_failure_log < 2*G_USEC_PER_SEC)) continue;
          rrconn_t *conn=NULL;
