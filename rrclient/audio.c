@@ -1052,10 +1052,16 @@ bool rrclient_ic_pcm_mixer_sink(const char *instance, const char *sink,
    rr_audio_engine_t *engine=NULL;
    if(rate_hz==16000 && !strcmp(sink,"local.mix.rx.lq"))
       engine=rx_engine;
+   else if(rate_hz==16000 && !strcmp(sink,"local.mix.tx.lq"))
+      engine=tx_engine;
    else if((rate_hz==44100 || rate_hz==48000) &&
            !strcmp(sink,"local.mix.rx.hq") && hq_engine &&
            rr_audio_engine_sample_rate(hq_engine)==rate_hz)
       engine=hq_engine;
+   else if((rate_hz==44100 || rate_hz==48000) &&
+           !strcmp(sink,"local.mix.tx.hq") && tx_hq_engine &&
+           rr_audio_engine_sample_rate(tx_hq_engine)==rate_hz)
+      engine=tx_hq_engine;
    if(!engine) return false;
    rr_pcm_stream_format_t current={0};
    if(!rr_audio_engine_stream_format(engine,instance,&current)) {
@@ -1073,10 +1079,16 @@ void rrclient_ic_pcm_mixer_disconnect(const char *instance,
    rr_audio_engine_t *engine=NULL;
    if(rate_hz==16000 && !strcmp(sink,"local.mix.rx.lq"))
       engine=rx_engine;
+   else if(rate_hz==16000 && !strcmp(sink,"local.mix.tx.lq"))
+      engine=tx_engine;
    else if((rate_hz==44100 || rate_hz==48000) &&
            !strcmp(sink,"local.mix.rx.hq") && hq_engine &&
            rr_audio_engine_sample_rate(hq_engine)==rate_hz)
       engine=hq_engine;
+   else if((rate_hz==44100 || rate_hz==48000) &&
+           !strcmp(sink,"local.mix.tx.hq") && tx_hq_engine &&
+           rr_audio_engine_sample_rate(tx_hq_engine)==rate_hz)
+      engine=tx_hq_engine;
    /* A removed wire immediately mutes the existing mixer input.
     * Leaving it routed while merely stopping worker samples can replay
     * queued PCM after the operator disconnects its visible cable. */
