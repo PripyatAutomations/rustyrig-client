@@ -57,7 +57,7 @@ typedef struct roomtx {
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
 } roomtx_t;
-typedef struct { char transport[64], source[64]; } roomtx_bind_t;
+typedef struct { char transport[64], source[64]; bool ptt; } roomtx_bind_t;
 typedef struct { roomtx_t *room; const char *codec; const void *data;
                  size_t bytes; bool setup; } roomtx_encoded_work_t;
 typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
@@ -213,9 +213,10 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
    if (!memchr(req->transport, 0, sizeof(req->transport)) ||
        !memchr(req->source, 0, sizeof(req->source))) return;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      if (!strcmp(req->transport, r->tx_id) ||
-          !strcmp(req->transport, r->lq_id) ||
-          !strcmp(req->transport, r->hq_id)) {
+      if (req->ptt &&
+          (!strcmp(req->transport, r->tx_id) ||
+           !strcmp(req->transport, r->lq_id) ||
+           !strcmp(req->transport, r->hq_id))) {
          if (!roomtx_valid_ptt_source(req->source)) return;
          char *key = g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.binding", r->rx_uuid);
          const char *endpoint = req->source[0] ? req->transport : "";
@@ -236,6 +237,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
       }
+      if (req->ptt) continue;
       bool hq;
       if (!strcmp(req->transport, r->hq_id)) hq = true;
       else if (!strcmp(req->transport, r->lq_id)) hq = false;
@@ -321,15 +323,22 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
    G_UNLOCK(roomtx_registry);
    return found;
 }
-void rr_roomtx_request_bind(const char *transport_id, const char *source) {
+static void roomtx_request_bind_typed(const char *transport_id,
+                                     const char *source, bool ptt) {
    if (!transport_id || strlen(transport_id) >= 64 ||
        (source && strlen(source) >= 64)) return;
-   roomtx_bind_t req = {0};
+   roomtx_bind_t req = {.ptt=ptt};
    g_strlcpy(req.transport, transport_id, sizeof(req.transport));
    if (source) g_strlcpy(req.source, source, sizeof(req.source));
    rr_event_message_t message = {.name=ROOMTX_BIND_EVENT, .sender="routing",
                                    .payload=&req, .length=sizeof(req)};
    event_emit_message(&message);
+}
+void rr_roomtx_request_bind(const char *transport_id, const char *source) {
+   roomtx_request_bind_typed(transport_id, source, false);
+}
+void rr_roomtx_request_ptt_bind(const char *transport_id, const char *source) {
+   roomtx_request_bind_typed(transport_id, source, true);
 }
 void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) {
    if (!rx_uuid || !*rx_uuid || strlen(rx_uuid) > 36 || !profile ||
