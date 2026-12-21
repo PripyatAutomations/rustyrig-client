@@ -227,8 +227,15 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
       }
    }
    g_mutex_lock(&ic_lock);
-   if(count) memcpy(ic_routes,next,count*sizeof(next[0]));
-   ic_route_count=count;
+   /* Reconciliation polls every 2s, but a stable graph is NOT a new
+    * generation: otherwise queued 20ms PCM is discarded periodically. */
+   const gboolean changed=count!=ic_route_count ||
+      (count && memcmp(ic_routes,next,count*sizeof(next[0]))!=0);
+   if(changed) {
+      if(count) memcpy(ic_routes,next,count*sizeof(next[0]));
+      ic_route_count=count;
+      g_atomic_int_inc(&ic_generation);
+   }
    if(!ic_ready_status)
       ic_ready_status=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    g_hash_table_remove_all(ic_ready_status);
@@ -240,7 +247,6 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
       g_hash_table_insert(ic_ready_status,g_strdup(w->id),
                           GINT_TO_POINTER(w->ready?1:2));
    }
-   g_atomic_int_inc(&ic_generation);
    g_mutex_unlock(&ic_lock);
 }
 static gboolean ic_reconcile(gpointer unused) {
