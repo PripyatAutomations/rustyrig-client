@@ -45,6 +45,8 @@ jobs:
         run: cd rrpk && RRPK_CI_EPHEMERAL=1 bash scripts/ci-debian-install-env.sh
       - name: Build client and shared Debian packages
         run: cd rrpk && ./packaging/build-debs.sh --with-client -j2
+      - name: Verify portable IC pin/cable model against this client build
+        run: cd rrpk/src/librustyrig && make test-audio-route-compounds test-compound-graph
       - name: Verify client artifacts and changelog
         run: |
           dpkg-parsechangelog -l client-under-test/CHANGELOG -S Version
