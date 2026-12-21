@@ -218,7 +218,11 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
                !g_ascii_strncasecmp(state.mode,"IQ",2);
       }
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
-         .name = port->signal_type == RR_SIGNAL_PCM &&
+         .name = port->signal_type == RR_SIGNAL_PCM && !port->output &&
+                 g_str_has_prefix(node->id, "room.audio.") &&
+                 (g_str_has_suffix(node->id, ".transport.lq") ||
+                  g_str_has_suffix(node->id, ".transport.hq")) ? "PCM IN" :
+                 port->signal_type == RR_SIGNAL_PCM &&
                  (!port->label[0] || !g_ascii_strcasecmp(port->label, "AUDIO") ||
                   !g_ascii_strcasecmp(port->label, "AUDIO OUT") ||
                   !g_ascii_strcasecmp(port->label, "AUDIO IN")) ?
