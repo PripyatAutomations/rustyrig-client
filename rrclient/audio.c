@@ -1067,6 +1067,21 @@ bool rrclient_ic_pcm_mixer_sink(const char *instance, const char *sink,
              current.format!=RR_PCM_S16LE) return false;
    return rr_audio_engine_push_pcm(engine,instance,samples,frames);
 }
+void rrclient_ic_pcm_mixer_disconnect(const char *instance,
+                                      const char *sink,unsigned rate_hz) {
+   if(!audio_enabled || !instance || !*instance || !sink) return;
+   rr_audio_engine_t *engine=NULL;
+   if(rate_hz==16000 && !strcmp(sink,"local.mix.rx.lq"))
+      engine=rx_engine;
+   else if((rate_hz==44100 || rate_hz==48000) &&
+           !strcmp(sink,"local.mix.rx.hq") && hq_engine &&
+           rr_audio_engine_sample_rate(hq_engine)==rate_hz)
+      engine=hq_engine;
+   /* A removed wire immediately mutes the existing mixer input.
+    * Leaving it routed while merely stopping worker samples can replay
+    * queued PCM after the operator disconnects its visible cable. */
+   if(engine) (void)rr_audio_engine_route(engine,instance,'M');
+}
 static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
    if (stereo && frames && mask) {
