@@ -8320,11 +8320,19 @@ static gboolean audio_wire_disconnect(const server_audio_view_t *v, guint index)
    }
    const rr_gtk_graph_edge_t *edge = &v->edges[index];
    if(audio_document && edge->exact_ports && edge->from<v->count &&
-      edge->to<v->count && v->ids[edge->from] && v->ids[edge->to] &&
-      g_str_has_prefix(v->ids[edge->from],"ic.") &&
-      g_str_has_prefix(v->ids[edge->to],"ic."))
-      return audio_server_link_edit(v,edge->from,edge->from_port,
-                                    edge->to,edge->to_port,FALSE);
+      edge->to<v->count && v->ids[edge->from] && v->ids[edge->to]) {
+      /* Native endpoint IDs use rig UUIDs, not the IC namespace.
+       * Match the actual placed instances instead of assuming both ends
+       * start with ic., so native-to-IC cables can be disconnected too. */
+      gboolean ic_edge=FALSE;
+      for(unsigned i=0;i<audio_document->addon_count;i++)
+         if(!strcmp(v->ids[edge->from],audio_document->addons[i].id) ||
+            !strcmp(v->ids[edge->to],audio_document->addons[i].id))
+            ic_edge=TRUE;
+      if(ic_edge)
+         return audio_server_link_edit(v,edge->from,edge->from_port,
+                                       edge->to,edge->to_port,FALSE);
+   }
    if (edge->exact_ports && audio_tone_index(edge->from, NULL)) {
       return audio_key_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
    }
