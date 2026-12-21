@@ -45,6 +45,9 @@ static volatile gint ic_generation, ic_queued, ic_stopping;
 static void ic_routes_clear(void) {
    g_mutex_lock(&ic_lock);
    ic_route_count=0;
+   /* A removed/invalid catalog revokes both cables and readiness; GTK
+    * must not paint a stale worker as PLAYING after graph deletion. */
+   if(ic_ready_status) g_hash_table_remove_all(ic_ready_status);
    g_atomic_int_inc(&ic_generation);
    g_mutex_unlock(&ic_lock);
 }
