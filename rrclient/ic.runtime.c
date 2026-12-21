@@ -528,7 +528,27 @@ void rrclient_ic_pcm_publish(const char *source,const void *samples,
     * Each queued chunk is mono S16LE; stereo never gets implicitly mixed. */
    for(unsigned i=0;i<count;i++) {
       for(size_t offset=0;offset<frames;offset+=G_N_ELEMENTS(((ic_frame_t *)0)->data)) {
-         if(g_atomic_int_get(&ic_queued)>=IC_MAX_QUEUE) break;
+         if(g_atomic_int_get(&ic_queued)>=IC_MAX_QUEUE) {
+            /* PCM overflow is a real TX dropout, not ordinary graph
+             * inactivity. Aggregate this producer-side error safely even
+             * when hardware threads call the publisher concurrently. */
+            static volatile gint last_overflow_s, dropped_chunks;
+            g_atomic_int_inc(&dropped_chunks);
+            const gint at=(gint)(g_get_monotonic_time()/G_USEC_PER_SEC);
+            const gint last=g_atomic_int_get(&last_overflow_s);
+            if((!last || at-last>=5) &&
+               g_atomic_int_compare_and_exchange(&last_overflow_s,last,at)) {
+               const gint dropped=g_atomic_int_get(&dropped_chunks);
+               g_atomic_int_add(&dropped_chunks,-dropped);
+               Log(LOG_WARN,"ic.local",
+                   "IC input queue full (%u chunks): source=%s destination=%s "
+                   "rate=%u Hz dropped-at-least=%d; check IC worker speed and "
+                   "client core event-loop latency",
+                   IC_MAX_QUEUE,source,targets[i].worker,
+                   format->sample_rate_hz,dropped);
+            }
+            break;
+         }
          const size_t n=MIN(frames-offset,
                            G_N_ELEMENTS(((ic_frame_t *)0)->data));
          ic_frame_t *frame=g_new0(ic_frame_t,1);
