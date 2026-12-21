@@ -74,7 +74,11 @@ static inline bool rr_gtk_typed_factory_collect(
    r->klass=g_strdup(f->klass);
    r->description=g_strdup(f->description);
    r->plugin=g_strdup(f->plugin);
-   r->pads=rr_gtk_typed_factory_pads(f->factory);
+   /* The registry can expose thousands of factories. Inspecting each pad
+    * template while constructing Add blocks the GTK UI. The selected
+    * factory's pads are discovered by rr_gtk_typed_page_factory_insert()
+    * on actual insertion (local_registry=TRUE), never preloaded. */
+   r->pads=NULL;
    g_ptr_array_add(scan->rows,r);
    return true;
 }
