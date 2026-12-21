@@ -284,7 +284,17 @@ static void ic_reconcile_graph(const rr_compound_catalog_t *cat) {
          continue;
       if(ic_feedback_cycle(root,page,ic_workers)) {
          /* Reject the page as one transaction: no partial routing through
-          * a malicious or stale serialized feedback cycle. */
+          * a malformed or stale serialized feedback cycle. Rate-limit the
+          * explanation; the scheduler reconciles every two seconds. */
+         static gint64 last_cycle_warning_us;
+         const gint64 now=g_get_monotonic_time();
+         if(now-last_cycle_warning_us>60*G_TIME_SPAN_SECOND) {
+            Log(LOG_WARN,"ic.local",
+                "PCM cables on %s form a feedback loop through an IC; "
+                "worker routing disabled until a delay block or disconnection resolves it",
+                page);
+            last_cycle_warning_us=now;
+         }
          continue;
       }
       for(size_t i=0;i<rr_compound_graph_wire_count(root) &&
