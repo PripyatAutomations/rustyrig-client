@@ -605,9 +605,11 @@ static inline char *rr_gtk_typed_local_ic_place(
  * never installs a parallel microphone/speaker route. */
 static inline char *rr_gtk_typed_local_ic_pcm_patch(
    const char *saved,unsigned page,const char *instance,bool output,
+   const char *native,const char *native_pin,unsigned native_rate,
    bool connect,char *error,size_t capacity) {
    if(error && capacity) *error=0;
-   if(!saved || !*saved || !page || !instance) return NULL;
+   if(!saved || !*saved || !page || !instance || !native || !*native ||
+      !native_pin || !*native_pin) return NULL;
    rr_compound_catalog_t *cat=rr_compound_catalog_parse(saved,error,capacity);
    if(!cat) return NULL;
    char root_name[RR_COMPOUND_NAME_MAX];
@@ -646,14 +648,22 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
    /* A standard unconstrained Gst pad uses the worker compiler's
     * 16 kHz default; no hidden conversion is introduced. */
    const unsigned rate=match.rate_hz?match.rate_hz:16000u;
-   const bool hq=rate!=16000;
-   const char *native=output ?
-      (hq?"local.mix.rx.hq":"local.mix.rx.lq") :
-      (hq?"local.dsp0.mic.hq":"local.dsp0.mic.lq");
+   /* The public pin and the real native socket must agree on PCM clock;
+    * the adapter does not silently downsample HQ or combine stereo. */
+   if(rate!=native_rate ||
+      (output?strcmp(native_pin,"pcm"):
+       (strcmp(native_pin,"pcm") && strcmp(native_pin,"pcm.L") &&
+        strcmp(native_pin,"pcm.R")))) {
+      if(error && capacity)
+         g_strlcpy(error,"IC/native PCM format or selected channel mismatch",capacity);
+      rr_compound_graph_free(root);
+      rr_compound_catalog_free(cat);
+      return NULL;
+   }
    const char *source=output?instance:native;
-   const char *source_port=output?match.id:"pcm";
+   const char *source_port=output?match.id:native_pin;
    const char *sink=output?native:instance;
-   const char *sink_port=output?"pcm":match.id;
+   const char *sink_port=output?native_pin:match.id;
    bool ok=false;
    if(connect) {
       gboolean native_exists=FALSE,port_exists=FALSE;
@@ -669,13 +679,13 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
       for(size_t i=0;native_exists && i<rr_compound_graph_port_count(root);i++) {
          rr_compound_port_view_t pin={0};
          if(rr_compound_graph_port_at(root,i,&pin) &&
-            !strcmp(pin.node_id,native) && !strcmp(pin.port_id,"pcm") &&
+            !strcmp(pin.node_id,native) && !strcmp(pin.port_id,native_pin) &&
             pin.output==!output && pin.signal_type==3u &&
             pin.rate_hz==rate)
             port_exists=TRUE;
       }
       if(native_exists && (!port_exists ?
-         rr_compound_graph_add_port(root,native,"pcm",3u,
+         rr_compound_graph_add_port(root,native,native_pin,3u,
                                     rate,!output,false):TRUE))
          ok=rr_compound_graph_connect(root,cat,source,source_port,sink,sink_port);
    } else
