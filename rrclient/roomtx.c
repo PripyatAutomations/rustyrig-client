@@ -888,10 +888,21 @@ static gboolean roomtx_poll(gpointer unused) {
       const gint network_failed = g_atomic_int_get(&r->send_failed);
       const gboolean ptt_wired = r->ptt_source[0] != 0;
       const gboolean ptt_high = g_atomic_int_get(&r->ptt_asserted) != 0;
-      if (!ptt_wired || !ptt_high || !seen || !nonzero || rejected || !queued || !encoded || !sent || dropped || encoder_failed || network_failed) {
+      const unsigned selected_rate=(unsigned)g_atomic_int_get(&r->codec_pcm_rate);
+      const gboolean lq_ptt=roomtx_ptt_lane_wired(r,FALSE);
+      const gboolean hq_ptt=roomtx_ptt_lane_wired(r,TRUE);
+      const gboolean selected_gate=(selected_rate==16000 &&
+          ((r->lq_source[0] && lq_ptt) ||
+           (r->hq_source[0] && hq_ptt))) ||
+          ((selected_rate==44100 || selected_rate==48000) &&
+           r->hq_source[0] && hq_ptt);
+      if (!ptt_wired || !ptt_high || !selected_gate || !seen || !nonzero ||
+          rejected || !queued || !encoded || !sent || dropped ||
+          encoder_failed || network_failed) {
          r->last_diag_us = at;
          const char *stage = !ptt_wired ? "PTT_UNWIRED" : !ptt_high ? "PTT_LOW" :
             !r->lq_source[0] && !r->hq_source[0] ? "AUDIO_UNWIRED" :
+            !selected_gate ? "PTT_LANE_UNWIRED" :
             !seen ? "SOURCE_MISSING" : !nonzero ? "PCM_ZERO" :
             rejected ? "PCM_FORMAT_REJECTED" : !queued ? "MIXER_SILENT" :
             encoder_failed ? "ENCODER_ERROR" : !encoded ? "ENCODER_SILENT" :
@@ -899,11 +910,12 @@ static gboolean roomtx_poll(gpointer unused) {
             dropped ? "QUEUE_OVERFLOW" : "OK";
          Log(LOG_WARN, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
-             "ptt=%s/%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
+             "ptt=%s/%d codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d queue-drops:%d encoder-errors:%d send-errors:%d",
              stage,r->room,r->profile,
              r->lq_source[0] ? r->lq_source : "(unwired)",
              r->hq_source[0] ? r->hq_source : "(unwired)",
              ptt_wired ? r->ptt_source : "(unwired)",ptt_high,
+             selected_rate,lq_ptt,hq_ptt,
              seen,nonzero,rejected,queued,encoded,sent,dropped,encoder_failed,network_failed);
       }
    }
