@@ -604,12 +604,12 @@ static inline char *rr_gtk_typed_local_ic_place(
  * authority: selecting a menu action changes a visible typed cable,
  * never installs a parallel microphone/speaker route. */
 static inline char *rr_gtk_typed_local_ic_pcm_patch(
-   const char *saved,unsigned page,const char *instance,bool output,
-   const char *native,const char *native_pin,unsigned native_rate,
+   const char *saved,unsigned page,const char *instance,const char *ic_pin,
+   bool output,const char *native,const char *native_pin,unsigned native_rate,
    bool connect,char *error,size_t capacity) {
    if(error && capacity) *error=0;
-   if(!saved || !*saved || !page || !instance || !native || !*native ||
-      !native_pin || !*native_pin) return NULL;
+   if(!saved || !*saved || !page || !instance || !ic_pin || !*ic_pin ||
+      !native || !*native || !native_pin || !*native_pin) return NULL;
    rr_compound_catalog_t *cat=rr_compound_catalog_parse(saved,error,capacity);
    if(!cat) return NULL;
    char root_name[RR_COMPOUND_NAME_MAX];
@@ -631,7 +631,8 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
        i<rr_compound_graph_interface_count(definition);i++) {
       rr_compound_interface_view_t pin={0};
       if(rr_compound_graph_interface_at(definition,i,&pin) &&
-         pin.output==output && pin.signal_type==3u) {
+         pin.output==output && pin.signal_type==3u &&
+         pin.id && !strcmp(pin.id,ic_pin)) {
          match=pin;
          found++;
       }
@@ -640,7 +641,7 @@ static inline char *rr_gtk_typed_local_ic_pcm_patch(
       (match.rate_hz!=0 && match.rate_hz!=16000 &&
        match.rate_hz!=44100 && match.rate_hz!=48000)) {
       if(error && capacity)
-         g_strlcpy(error,"IC must expose exactly one mono PCM pin with an explicit 16/44.1/48 kHz clock",capacity);
+         g_strlcpy(error,"Selected IC pin must be mono PCM at 16/44.1/48 kHz",capacity);
       rr_compound_graph_free(root);
       rr_compound_catalog_free(cat);
       return NULL;
