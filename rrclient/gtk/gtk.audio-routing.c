@@ -18682,6 +18682,46 @@ static gboolean routing_iq_wire_drop(double x,double y) {
    return TRUE;
 }
 
+/* A staged IC is a separate instance referring to the definition page.
+ * Double-click opens that page rather than a second modal workbench. */
+static gboolean routing_local_ic_open_at(double x,double y) {
+   char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+   if(!saved || !*saved) {g_free(saved);return FALSE;}
+   rr_compound_catalog_t *catalog=rr_compound_catalog_parse(saved,NULL,0);
+   g_free(saved);
+   if(!catalog) return FALSE;
+   const guint page=rr_logic_canvas_get_page();
+   char root_name[RR_COMPOUND_NAME_MAX];
+   g_snprintf(root_name,sizeof(root_name),"page.%u",page);
+   const rr_compound_graph_t *root=rr_compound_catalog_graph(catalog,root_name);
+   gboolean hit=FALSE;
+   for(size_t i=0;root && i<rr_compound_graph_node_count(root);i++) {
+      rr_compound_node_view_t instance={0};
+      if(!rr_compound_graph_node_at(root,i,&instance) ||
+         !instance.compound) continue;
+      const rr_compound_graph_t *definition=
+         rr_compound_catalog_graph(catalog,instance.definition_id);
+      const guint pins=definition?
+         MIN((guint)rr_compound_graph_interface_count(definition),32u):0;
+      const double height=MAX(RR_GTK_GRAPH_COMPACT_H,130.+pins*30.);
+      if(x<instance.x || x>instance.x+RR_GTK_GRAPH_NODE_W ||
+         y<instance.y || y>instance.y+height) continue;
+      unsigned target=0;
+      char suffix=0;
+      if(sscanf(instance.definition_id,"page.%u%c",&target,&suffix)==1 &&
+         target && target!=page) {
+         hit=routing_compound_open_page(target);
+      } else {
+         Log(LOG_INFO,"gtk.routing",
+            "IC %s references definition %s; it has no associated graph page",
+            instance.instance_id,instance.definition_id);
+         hit=TRUE;
+      }
+      break;
+   }
+   rr_compound_catalog_free(catalog);
+   return hit;
+}
 static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)unused;
    if (rr_gtk_block_placement_button(&routing_place, event)) return TRUE;
@@ -18769,6 +18809,9 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          return TRUE; /* Never fall through to unrelated PCM cable removal. */
       }
    }
+   if (event->type == GDK_2BUTTON_PRESS &&
+       routing_page_domain(rr_logic_canvas_get_page())==RR_AUDIO_PAGE_ROUTING &&
+       routing_local_ic_open_at(gx,gy)) return TRUE;
    if (event->type == GDK_2BUTTON_PRESS) {
       char trunk_id[64], pin_id[16], port_trunk[64];
       /* Double-click the BODY to edit; port clicks keep their wiring
