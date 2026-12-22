@@ -23,6 +23,7 @@
 #include <libfwdspmgr/pipeline.recipe.h>
 #include <rrclient/recordings.h>
 #include <rrclient/audio.graph.h>
+#include <rrclient/logic.model.h>
 #include <rrclient/audio.route.model.h>
 #include <rrclient/audio.pulse-profiles.h>
 #include <rrclient/database.h>
@@ -519,7 +520,10 @@ static bool audio_voltage_source_ok(const char *source) {
    if (!source || !*source) {
       return true; /* disconnected */
    }
-   if (audio_osc_control_source(source)) {
+   bool valid = false;
+   double volts = 0.;
+   if (rr_logic_output_voltage(source, &valid, &volts) ||
+       audio_osc_control_source(source)) {
       return true;
    }
    unsigned slot = 0;
@@ -588,7 +592,15 @@ bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, b
       *connected = !!m->source[0];
    }
    double value = 0.;
-   bool present = m->source[0] && audio_numeric_source_value(m->source, &value) && isfinite(value);
+   bool present = false;
+   if (m->source[0]) {
+      /* Logic signals are CV (0/10 V), not arbitrary numeric properties
+       * measured in Hz, dB or percentages. Preserve invalid state. */
+      if (!rr_logic_output_voltage(m->source, &present, &value)) {
+         present = audio_numeric_source_value(m->source, &value);
+      }
+      present = present && isfinite(value);
+   }
    if (valid) {
       *valid = present;
    }
