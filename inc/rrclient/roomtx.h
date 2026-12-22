@@ -19,11 +19,17 @@ bool rr_roomtx_has_any(void);
 void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid);
 void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format);
+/* A mixer reports which of its output channels actually have PCM. */
+void rr_roomtx_feed_channels(const char *source, const void *pcm, size_t frames,
+                             const rr_pcm_stream_format_t *format, unsigned available);
 void rr_roomtx_encoded(const char *identity, const char codec[5],
                        const void *data, size_t bytes, bool setup, bool *handled);
 void rr_roomtx_request_bind(const char *transport_id, const char *source);
 /* Connect/disconnect only the explicitly selected PCM channel(s). */
 void rr_roomtx_request_bind_channels(const char *transport_id, const char *source, unsigned lanes);
+/* Independently wire either destination input from either producer output. */
+void rr_roomtx_request_bind_port(const char *transport_id, const char *source,
+                                unsigned source_channel, unsigned destination_channel);
 /* Boolean PTT cable is separate from the PCM transport input. */
 void rr_roomtx_request_ptt_bind(const char *transport_id, const char *source);
 /* Current explicitly wired Boolean PTT source for this room TX sink. */
