@@ -80,7 +80,6 @@ G_LOCK_DEFINE_STATIC(roomtx_registry);
 static volatile gint roomtx_running;
 static volatile gint roomtx_any_granted;
 static GSource *roomtx_source;
-extern bool ptt_active;
 
 static roomtx_t *roomtx_find(const char *rx_uuid) {
    if (!rx_uuid) return NULL;
@@ -1081,8 +1080,17 @@ static gboolean roomtx_poll(gpointer unused) {
       if (roomtx_profile_connected(r->profile, &conn))
          rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
       else {
+         if (g_atomic_int_get(&r->ptt_asserted) || g_atomic_int_get(&r->granted)) {
+            Log(LOG_WARN, "audio.roomtx",
+                "TX gate released for %s: server profile %s is disconnected or unauthenticated.",
+                r->room, r->profile);
+            g_atomic_int_inc(&r->generation);
+            roomtx_reset_pcm_accumulators(r);
+         }
          g_atomic_int_set(&r->granted, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
+         g_atomic_int_set(&r->codec_pcm_rate, 0);
+         g_atomic_int_set(&r->ready, 0);
       }
       if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
    }
@@ -1090,13 +1098,12 @@ static gboolean roomtx_poll(gpointer unused) {
    /* No grant means the usual source/mixer/encoder counters never start.
     * Emit a limited diagnostic during PTT instead of leaving the relay
     * watchdog as the sole explanation for missing TX audio. */
-   if (ptt_active) {
+   {
       const gint64 at=g_get_monotonic_time();
       for (roomtx_t *r=roomtx_rooms; r; r=r->next) {
-         /* Only the room whose explicit PTT cable is asserted is waiting
-          * for a grant. Other room blocks are ordinary idle resources,
-          * not failed transmissions; the no-cable warning is emitted by
-          * roomtx_ptt_signal_core for manual PTT. */
+         /* Use each room's wired Boolean intent, not a selected VFO's
+          * global UI flag. That flag may never become true on a relay
+          * whose grant echo is missing, exactly when diagnostics matter. */
          if (!roomtx_ptt_wired(r) || !g_atomic_int_get(&r->ptt_asserted) ||
              g_atomic_int_get(&r->granted) ||
              (r->ptt_since_us && at-r->ptt_since_us < 750 * 1000) ||
@@ -1169,31 +1176,33 @@ static gboolean roomtx_poll(gpointer unused) {
             !r->lq_source[0] && !r->hq_source[0] ? "AUDIO_UNWIRED" :
             !selected_rate ? "UNKNOWN_CODEC_PCM_FORMAT" :
             !selected_gate ? "PTT_LANE_UNWIRED" :
-            !seen ? "SOURCE_MISSING" : !nonzero ? "PCM_ZERO" :
-            rejected ? "PCM_FORMAT_REJECTED" : !queued ? "MIXER_SILENT" :
+            !seen ? "SOURCE_MISSING" :
+            rejected && !queued ? "PCM_FORMAT_REJECTED" : !queued ? "MIXER_SILENT" :
             encoder_failed ? "ENCODER_ERROR" : setup_failed ? "CODEC_SETUP_SEND_FAILED" :
             !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
-            dropped ? "QUEUE_OVERFLOW" : "OK";
+            dropped ? "QUEUE_OVERFLOW" : !nonzero ? "PCM_ZERO" :
+            rejected ? "PCM_FORMAT_REJECTED" : "OK";
          const char *next = !ptt_wired ? "Wire a Boolean source to room PTT IN." :
             !ptt_high ? "Check that the wired PTT input stays high while keyed." :
             !r->lq_source[0] && !r->hq_source[0] ? "Connect the TX mixer to the room's AUDIO IN." :
             !selected_rate ? "Codec PCM format unknown; check librrprotocol profile and matching fwdsp pipeline." :
             !selected_gate ? "Wire PTT IN to the codec-selected LQ/HQ lane." :
             !seen ? "Inspect the upstream PCM source and TX mixer cable." :
-            !nonzero ? "Inspect source mute, IC output and mixer gain." :
-            rejected ? "Check PCM rate and mono/stereo width at the input." :
+            rejected && !queued ? "Check PCM rate and mono/stereo width at the input." :
             !queued ? "Inspect the room transport mixer clock." :
             setup_failed ? "Inspect codec setup-frame delivery, especially Ogg/FLAC stream headers." :
             encoder_failed || !encoded ? "Inspect the fwdsp encoder pipeline and startup log." :
             network_failed || !sent ? "Inspect WSS transport and media subscription." :
             dropped ? "TX queue is saturated; inspect encoder/core latency." :
+            !nonzero ? "Inspect source mute, IC output and mixer gain." :
+            rejected ? "Check PCM rate and mono/stereo width at the input." :
             "Inspect stage counters.";
          /* Silence and a low PTT input can be intentional. Put them with
           * counters in the TX profile, not in the normal warning stream. */
          if (g_strcmp0(r->last_signal_problem, stage)) {
             r->last_signal_problem = stage;
-            if (strcmp(stage, "PCM_ZERO") && strcmp(stage, "PTT_LOW"))
+            if (strcmp(stage, "PCM_ZERO") || !sent)
                Log(LOG_WARN, "audio.roomtx", "TX audio incomplete for %s via %s [%s, codec %s]. %s",
                    r->room, r->profile, stage, r->codec[0] ? r->codec : "not started", next);
          }
