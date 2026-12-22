@@ -1105,7 +1105,7 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, v
    (void)unused;
    if (stereo && frames && mask) {
       const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
-      rr_roomtx_feed("local.mix.tx.lq", stereo, frames, &format);
+      rr_roomtx_feed_channels("local.mix.tx.lq", stereo, frames, &format, mask);
    }
 }
 
@@ -1133,7 +1133,7 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask
    (void)unused;
    if (stereo && frames && mask) {
       const rr_pcm_stream_format_t format = {tx_hq_rate, 2, RR_PCM_S16LE};
-      rr_roomtx_feed("local.mix.tx.hq", stereo, frames, &format);
+      rr_roomtx_feed_channels("local.mix.tx.hq", stereo, frames, &format, mask);
    }
 }
 
