@@ -674,6 +674,8 @@ typedef struct {
    GtkWidget *dialog, *target, *spec, *subsys, *level, *apply, *duration;
    GtkWidget *profile, *profile_hint, *save_profile, *session_file, *runtime_file, *reply;
    guint reply_timer;
+   GtkWidget *also_client;
+   const LogPreset *loaded_server_profile;
    GtkLogView *view;
    gchar *client_draft, *server_draft;
    int current_target;
@@ -741,6 +743,7 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
       return;
    }
    const char *spec = NULL;
+   const LogPreset *preset = NULL;
    gchar *saved = NULL;
    /* Normal is a user-editable startup recipe. A saved override takes
     * precedence over the bundled fallback, unlike the other built-ins. */
@@ -750,7 +753,8 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
    if (!spec) {
       for (unsigned i = 0; i < G_N_ELEMENTS(log_presets); i++)
          if (!strcmp(name, log_presets[i].name)) {
-            spec = c->current_target > 0 ? log_presets[i].server_rules : log_presets[i].rules;
+            preset = &log_presets[i];
+            spec = c->current_target > 0 ? preset->server_rules : preset->rules;
             break;
          }
    }
@@ -763,6 +767,7 @@ static void composer_profile_load(GtkButton *button, gpointer data) {
    }
    if (spec) {
       gtk_entry_set_text(GTK_ENTRY(c->spec), spec);
+      c->loaded_server_profile = c->current_target > 0 ? preset : NULL;
       c->server_reset_loaded = c->current_target > 0 && !*spec &&
                                !g_ascii_strcasecmp(name, "Normal");
       if (c->server_reset_loaded && !c->reply_timer) {
@@ -944,6 +949,7 @@ static void composer_subsys_search_changed(GtkEditable *entry, gpointer data) {
 static void composer_spec_changed(GtkEditable *entry, gpointer data) {
    (void)entry;
    LogComposer *c = data;
+   c->loaded_server_profile = NULL;
    if (c->server_reset_loaded) {
       c->server_reset_loaded = FALSE;
       if (!c->reply_timer) {
@@ -964,7 +970,9 @@ static void composer_target_changed(GtkComboBox *combo, gpointer data) {
       c->client_draft = g_strdup(gtk_entry_get_text(GTK_ENTRY(c->spec)));
    }
    c->current_target = target;
+   c->loaded_server_profile = NULL;
    c->server_reset_loaded = FALSE;
+   gtk_widget_set_sensitive(c->also_client, server);
    if (c->reply_timer) {
       g_source_remove(c->reply_timer);
       c->reply_timer = 0;
@@ -1022,6 +1030,19 @@ static void composer_server_reply(const char *event, const char *payload,
    dict_free(reply);
 }
 
+static gboolean composer_apply_local_rules(const char *rules) {
+   rrclient_log_level_request_t request = {0};
+   if (!rules || strlen(rules) >= sizeof(request.spec)) {
+      return FALSE;
+   }
+   g_strlcpy(request.spec, rules, sizeof(request.spec));
+   rr_event_message_t message = {
+      .name = RRCLIENT_LOG_LEVEL_REQUEST, .payload = &request, .length = sizeof(request)
+   };
+   event_emit_message(&message);
+   return TRUE;
+}
+
 static void composer_submit_server(LogComposer *c, const char *rules) {
    if (c->reply_timer) {
       return;
@@ -1031,6 +1052,29 @@ static void composer_submit_server(LogComposer *c, const char *rules) {
       gtk_label_set_text(GTK_LABEL(c->reply),
          "No server rules loaded. Choose a profile and click Load, or load Normal to stop temporary diagnostics.");
       return;
+   }
+   const gboolean both = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(c->also_client));
+   const char *local_rules = NULL;
+   gchar *saved_normal = NULL;
+   if (both) {
+      if (!c->loaded_server_profile) {
+         gtk_label_set_text(GTK_LABEL(c->reply),
+            "For combined application, load a built-in profile without editing its server rules. "
+            "Custom rules can be applied separately.");
+         return;
+      }
+      local_rules = c->loaded_server_profile->rules;
+      if (action == RR_SERVER_LOG_RESET) {
+         saved_normal = rrclient_database_setting_get(RRCLIENT_LOG_NORMAL_PROFILE_KEY);
+         if (saved_normal && *saved_normal) {
+            local_rules = saved_normal;
+         }
+      }
+      if (strlen(local_rules) >= sizeof(((rrclient_log_level_request_t *)0)->spec)) {
+         gtk_label_set_text(GTK_LABEL(c->reply), "Client profile is too long; neither target was changed.");
+         g_free(saved_normal);
+         return;
+      }
    }
    const char *profile = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->target));
    const char *duration = gtk_combo_box_get_active_id(GTK_COMBO_BOX(c->duration));
@@ -1045,6 +1089,7 @@ static void composer_submit_server(LogComposer *c, const char *rules) {
    if (!payload) {
       gtk_label_set_text(GTK_LABEL(c->reply),
          "Could not prepare the diagnostic request. The server was not contacted.");
+      g_free(saved_normal);
       return;
    }
    /* Transport failures and authenticated server replies take the same
@@ -1060,7 +1105,13 @@ static void composer_submit_server(LogComposer *c, const char *rules) {
       gtk_widget_set_sensitive(c->target, TRUE);
       gtk_label_set_text(GTK_LABEL(c->reply),
          "Could not queue the diagnostic request. Check the connection and retry.");
+   } else if (both) {
+      composer_apply_local_rules(local_rules);
+      gtk_label_set_text(GTK_LABEL(c->reply),
+         "Client profile requested; waiting for server confirmation. "
+         "Client stays on this profile until changed; server expires automatically.");
    }
+   g_free(saved_normal);
    free(payload);
 }
 
@@ -1138,6 +1189,10 @@ void gtk_logview_settings_open(GtkLogView *view) {
    }
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Target"), 0, 0, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.target, 1, 0, 2, 1);
+   c.also_client = gtk_check_button_new_with_label("Also apply profile to Client");
+   gtk_widget_set_sensitive(c.also_client, FALSE);
+   gtk_widget_set_tooltip_text(c.also_client, "Use the matching built-in client rules; server TTL does not change the client profile.");
+   gtk_grid_attach(GTK_GRID(layout), c.also_client, 1, 14, 2, 1);
 
    c.subsys = gtk_combo_box_text_new_with_entry();
    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(c.subsys), "*");
