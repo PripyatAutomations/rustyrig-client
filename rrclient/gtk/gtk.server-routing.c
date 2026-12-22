@@ -1844,7 +1844,12 @@ static gboolean audio_devices_changed(void) {
    if (!a || !b || a->capture_count != b->capture_count || a->sink_count != b->sink_count) return TRUE;
    for (unsigned i = 0; i < b->capture_count; i++) {
       const rr_audio_route_capture_node_t *x = &a->captures[i], *y = &b->captures[i];
-      if (strcmp(x->name,y->name) || x->sample_rate_hz != y->sample_rate_hz || x->channels != y->channels || x->sink_ref != y->sink_ref || x->virtual_slot != y->virtual_slot) return TRUE;
+      if (strcmp(x->name,y->name) || x->sample_rate_hz != y->sample_rate_hz ||
+          x->channels != y->channels || x->sink_ref != y->sink_ref ||
+          x->virtual_slot != y->virtual_slot ||
+          x->generator_configured != y->generator_configured ||
+          (x->generator_configured &&
+           memcmp(x->generator_params,y->generator_params,sizeof(x->generator_params)))) return TRUE;
    }
    for (unsigned i = 0; i < b->sink_count; i++) {
       const rr_audio_route_sink_node_t *x = &a->sinks[i], *y = &b->sinks[i];
@@ -1915,6 +1920,8 @@ static rr_audio_route_document_t *audio_automatic_document(void) {
          dst->channels = src->channels;
          dst->sink_ref = src->sink_ref;
          dst->virtual_slot = src->virtual_slot;
+         dst->generator_configured = src->generator_configured;
+         memcpy(dst->generator_params, src->generator_params, sizeof(dst->generator_params));
       }
    }
    for (unsigned i = 0; i < draft->rig_count; ++i) {
@@ -6290,7 +6297,102 @@ static void audio_card_configure_for_rig(gint edit_index, const char *rig_uuid, 
       g_idle_add(audio_reveal_staged_card, reveal_card);
    }
 }
+static void audio_generator_configure(guint index) {
+   if (!audio_loaded || !audio_editable || !audio_document ||
+       index >= audio_document->capture_count) {
+      return;
+   }
+   const rr_audio_route_capture_node_t *card = &audio_document->captures[index];
+   rr_testgen_kind_t kind;
+   rr_testgen_t generator;
+   if (!rr_testgen_source_parse(card->name, &kind) ||
+       !rr_testgen_init(&generator, kind, card->sample_rate_hz, card->channels)) {
+      return;
+   }
+   char identity[sizeof(card->name)];
+   g_strlcpy(identity, card->name, sizeof(identity));
+   if (card->generator_configured) {
+      const double *p = card->generator_params;
+      if (!rr_testgen_configure(&generator, p[0], p[1], p[2], p[3], p[4])) {
+         return;
+      }
+   }
+   GtkWidget *top = gtk_widget_get_toplevel(audio_canvas);
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(rr_testgen_kind_label(kind),
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+   GtkWidget *grid = gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
+   gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), grid, TRUE, TRUE, 0);
+   gchar *format = g_strdup_printf("%u Hz / %u channel(s) · explicit PCM output only",
+                                    generator.rate, generator.channels);
+   gtk_grid_attach(GTK_GRID(grid), gtk_label_new(format), 0, 0, 2, 1);
+   g_free(format);
+   const char *labels[] = {"Level (% amplitude)", "Frequency / start (Hz)",
+                           "Second tone (Hz)", "Sweep end (Hz)", "Sweep duration (s)"};
+   const double values[] = {generator.level * 100., generator.frequency,
+      generator.secondary_frequency, generator.sweep_end, generator.sweep_seconds};
+   const double frequency_max = floor(generator.rate * .45) - 1.;
+   GtkWidget *spins[5];
+   for (unsigned i = 0; i < G_N_ELEMENTS(spins); i++) {
+      spins[i] = gtk_spin_button_new_with_range(i == 0 ? 0. : i == 4 ? .1 : 1.,
+                        i == 0 ? 100. : i == 4 ? 600. : frequency_max, i == 4 ? .1 : 1.);
+      gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spins[i]), i == 4 || i == 0 ? 1 : 0);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spins[i]), values[i]);
+      const bool visible = i == 0 ? kind != RR_TESTGEN_SILENCE :
+         i == 1 ? kind == RR_TESTGEN_SINE || kind == RR_TESTGEN_TWO_TONE || kind == RR_TESTGEN_SWEEP :
+         i == 2 ? kind == RR_TESTGEN_TWO_TONE : kind == RR_TESTGEN_SWEEP;
+      GtkWidget *label = gtk_label_new(labels[i]);
+      gtk_widget_set_halign(label, GTK_ALIGN_START);
+      gtk_grid_attach(GTK_GRID(grid), label, 0, i + 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), spins[i], 1, i + 1, 1, 1);
+      gtk_widget_set_no_show_all(label, !visible);
+      gtk_widget_set_no_show_all(spins[i], !visible);
+   }
+   if (kind == RR_TESTGEN_SILENCE) {
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Silence has no adjustable waveform parameters."), 0, 6, 2, 1);
+   }
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT &&
+       audio_loaded && audio_editable && audio_document) {
+      double params[5];
+      for (unsigned i = 0; i < G_N_ELEMENTS(params); i++) {
+         params[i] = gtk_spin_button_get_value(GTK_SPIN_BUTTON(spins[i]));
+      }
+      params[0] /= 100.;
+      if (rr_testgen_configure(&generator, params[0], params[1], params[2], params[3], params[4])) {
+         /* The nested MDI loop can receive a graph refresh. Resolve the
+          * original identity again rather than modifying a shifted index. */
+         for (unsigned i = 0; i < audio_document->capture_count; i++) {
+            rr_audio_route_capture_node_t *current = &audio_document->captures[i];
+            if (strcmp(current->name, identity) || current->sample_rate_hz != generator.rate ||
+                current->channels != generator.channels) {
+               continue;
+            }
+            audio_history_capture();
+            current->generator_configured = true;
+            memcpy(current->generator_params, params, sizeof(params));
+            audio_dirty = TRUE;
+            audio_history_capture_named("Edit signal generator");
+            audio_status_set("Generator properties staged; Apply to activate on the server.");
+            gtk_widget_queue_draw(audio_canvas);
+            break;
+         }
+      }
+   }
+   gtk_widget_destroy(dialog);
+}
 static void audio_card_configure(gint edit_index) {
+   rr_testgen_kind_t kind;
+   if (edit_index >= 0 && audio_document &&
+       (unsigned)edit_index < audio_document->capture_count &&
+       rr_testgen_source_parse(audio_document->captures[edit_index].name, &kind)) {
+      audio_generator_configure((guint)edit_index);
+      return;
+   }
    audio_card_configure_for_rig(edit_index, NULL, 0);
 }
 /* A soundcard's capture half owns its graph placement, including
@@ -6763,13 +6865,18 @@ static void audio_physical_capture_menu(GdkEventButton *event, guint index) {
       g_signal_connect(activate,"activate",G_CALLBACK(audio_card_activate_menu),NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu),activate);
    }
+   rr_testgen_kind_t kind;
+   const gboolean generator = audio_document && index < audio_document->capture_count &&
+      rr_testgen_source_parse(audio_document->captures[index].name, &kind);
    if (!exported) {
-      GtkWidget *configure = gtk_menu_item_new_with_label("Configure physical microphone / speaker");
+      GtkWidget *configure = gtk_menu_item_new_with_label(generator ? "Generator Properties" : "Configure physical microphone / speaker");
+      gtk_widget_set_sensitive(configure, audio_editable);
       g_object_set_data(G_OBJECT(configure), "capture-index", GUINT_TO_POINTER(index + 1u));
       g_signal_connect(configure, "activate", G_CALLBACK(audio_card_edit_menu), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), configure);
    }
-   GtkWidget *remove = gtk_menu_item_new_with_label(exported ? "Remove virtual sound device" : "Remove physical sound device");
+   GtkWidget *remove = gtk_menu_item_new_with_label(generator ? "Remove signal generator" :
+      exported ? "Remove virtual sound device" : "Remove physical sound device");
    gtk_widget_set_sensitive(remove, audio_editable);
    g_object_set_data(G_OBJECT(remove), "capture-index", GUINT_TO_POINTER(index + 1u));
    g_signal_connect(remove, "activate", G_CALLBACK(audio_remove_physical_capture), NULL);
@@ -10332,7 +10439,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          server_audio_view_clear(&v);
          rr_testgen_kind_t generator_kind;
          if (rr_testgen_source_parse(card->name, &generator_kind)) {
-            audio_status_set("Generator is graph-owned; connect its PCM pin to an RX mixer. Change format by replacing this instance.");
+            audio_generator_configure(index);
          } else if (!card->virtual_slot) {
             audio_card_configure((gint)index);
          } else if (audio_status) {
