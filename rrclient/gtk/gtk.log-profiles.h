@@ -17,7 +17,8 @@ static const LogPreset log_presets[] = {
    {"Normal", RRCLIENT_LOG_NORMAL_RULES, "",
     "Client: return to normal logging. Server: load and apply to end temporary diagnostics."},
    {"Transmit audio / PTT",
-    "*:warn,audio.roomtx:debug,audio.tx.graph:debug,ic.pcm:debug,ic.worker:debug,ptt.*:debug,"
+    "*:warn,audio.roomtx:debug,audio.tx.graph:debug,audio.tx.path:debug,audio.capture:debug,audio.graph.rate:debug,"
+    "ic.pcm:debug,ic.worker:debug,ptt:debug,ptt.*:debug,modem:debug,modem.*:debug,cat.*:debug,"
     "media.codec:debug,media.direct:debug,media.talker:debug,media.decoder:debug,ws.media:debug,fwdsp.*:debug",
     "audio.graph:debug,audio.graph.playback:debug,audio.device:debug,audio.ic:debug,media.talker:debug,"
     "media.decoder:debug,media.direct:debug,ws.media:debug,fwdsp.*:debug",
