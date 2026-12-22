@@ -20,6 +20,45 @@ wire_view_t rr_logic_wires[MAX_UI_WIRES];
 unsigned rr_logic_block_count, rr_logic_wire_count;
 static unsigned rr_logic_serial;
 rr_control_graph_t *rr_logic_model;
+/* The mutable editor and its transaction drafts never cross into PCM or
+ * media callbacks. Publish a complete evaluator after each committed edit;
+ * live source changes and readers use only this protected runtime copy. */
+G_LOCK_DEFINE_STATIC(logic_runtime);
+static rr_control_graph_t *logic_runtime_graph;
+typedef struct {
+   char name[RR_CONTROL_NAME_LEN];
+   bool valid, high;
+} logic_live_source_t;
+static logic_live_source_t logic_live_sources[RR_CONTROL_MAX_SOURCES];
+
+static void logic_publish_runtime(void) {
+   rr_control_graph_t *fresh = rr_control_graph_copy(rr_logic_model);
+   G_LOCK(logic_runtime);
+   if (fresh) {
+      for (unsigned i = 0; i < G_N_ELEMENTS(logic_live_sources); i++) {
+         const logic_live_source_t *src = &logic_live_sources[i];
+         if (src->name[0]) {
+            rr_control_graph_source_set(fresh, src->name, src->valid, src->high);
+         }
+      }
+   }
+   rr_control_graph_t *old = logic_runtime_graph;
+   logic_runtime_graph = fresh;
+   G_UNLOCK(logic_runtime);
+   rr_control_graph_free(old);
+}
+/* Timer callbacks own the editor context. Unlike external producers,
+ * their values also live in the topology draft for the next publication. */
+static void logic_timer_source_set(const char *name, bool valid, bool high) {
+   if (rr_logic_model) {
+      rr_control_graph_source_set(rr_logic_model, name, valid, high);
+   }
+   G_LOCK(logic_runtime);
+   if (logic_runtime_graph) {
+      rr_control_graph_source_set(logic_runtime_graph, name, valid, high);
+   }
+   G_UNLOCK(logic_runtime);
+}
 static rr_pages_t *logic_pages;
 /* Last completed model edit, independent of database availability. */
 static gchar *logic_committed_snapshot;
@@ -50,9 +89,7 @@ void rr_logic_timer_set_notify(void (*notify)(void *), void *user) {
    timer_notify_user = user;
 }
 static void logic_timer_signal(const char *id, bool level) {
-   if (rr_logic_model) {
-      rr_control_graph_source_set(rr_logic_model, id, true, level);
-   }
+   logic_timer_source_set(id, true, level);
    if (timer_notify) {
       timer_notify(timer_notify_user);
    }
@@ -137,13 +174,13 @@ static void logic_solar_pair_publish(gate_view_t *b, bool events) {
    gboolean dusk = known && latest[0] > latest[1];
    gint64 previous = b->timer_last_observed_unix;
    char name[RR_CONTROL_NAME_LEN];
-   rr_control_graph_source_set(rr_logic_model, b->id, known, known && dusk);
+   logic_timer_source_set(b->id, known, known && dusk);
    g_snprintf(name, sizeof(name), "%s.dusk", b->id);
    gboolean fire_dusk = events && known && latest[0] > previous && latest[0] <= now;
-   rr_control_graph_source_set(rr_logic_model, name, known, fire_dusk);
+   logic_timer_source_set(name, known, fire_dusk);
    g_snprintf(name, sizeof(name), "%s.dawn", b->id);
    gboolean fire_dawn = events && known && latest[1] > previous && latest[1] <= now;
-   rr_control_graph_source_set(rr_logic_model, name, known, fire_dawn);
+   logic_timer_source_set(name, known, fire_dawn);
    b->timer_last_observed_unix = now;
    b->timer_solar_level = dusk;
    if (timer_notify) {
@@ -207,9 +244,9 @@ gboolean rr_logic_timer_stop(const char *id) {
    if (b->timer_mode >= 4 && b->timer_mode <= 6) {
       char pin[RR_CONTROL_NAME_LEN];
       g_snprintf(pin, sizeof(pin), "%s.dusk", id);
-      rr_control_graph_source_set(rr_logic_model, pin, true, false);
+      logic_timer_source_set(pin, true, false);
       g_snprintf(pin, sizeof(pin), "%s.dawn", id);
-      rr_control_graph_source_set(rr_logic_model, pin, true, false);
+      logic_timer_source_set(pin, true, false);
    }
    return TRUE;
 }
@@ -764,6 +801,7 @@ static gboolean logic_edit_apply(GVariant *args, char **inverse_id, GVariant **i
       rr_pages_free(old_pages);
       g_free(logic_committed_snapshot);
       logic_committed_snapshot = serialized;
+      logic_publish_runtime();
       *inverse_id = g_strdup(logic_edit_ids[reverse]);
       *inverse_args = inverse;
    } else {
@@ -1014,6 +1052,7 @@ void rr_logic_save(void) {
       }
       g_free(logic_committed_snapshot);
       logic_committed_snapshot = value;
+      logic_publish_runtime();
    }
 }
 gboolean rr_logic_connect(const char *src, const char *dst, unsigned pin, gboolean save) {
@@ -1247,7 +1286,7 @@ static void migrate_legacy_onair(void) {
    char *source = rrclient_database_setting_get("audio.graph.onair.source");
    if (bound && source && *source) {
       bool valid = false, high = false;
-      if (!rr_logic_output(source, &valid, &high)) {
+      if (!rr_control_graph_output(rr_logic_model, source, &valid, &high)) {
          g_free(source);
          g_free(saved);
          return;
@@ -1321,35 +1360,91 @@ void rr_logic_model_init(void) {
     * persisted. Invalid old settings are not undo candidates. */
    g_free(logic_committed_snapshot);
    logic_committed_snapshot = logic_serialize();
+   logic_publish_runtime();
+}
+static logic_live_source_t *logic_live_source_find(const char *name, bool create) {
+   if (!name || !*name || strlen(name) >= RR_CONTROL_NAME_LEN) {
+      return NULL;
+   }
+   logic_live_source_t *empty = NULL;
+   for (unsigned i = 0; i < G_N_ELEMENTS(logic_live_sources); i++) {
+      logic_live_source_t *src = &logic_live_sources[i];
+      if (!strcmp(src->name, name)) {
+         return src;
+      }
+      if (!src->name[0] && !empty) {
+         empty = src;
+      }
+   }
+   if (create && empty) {
+      g_strlcpy(empty->name, name, sizeof(empty->name));
+      return empty;
+   }
+   return NULL;
 }
 gboolean rr_logic_output(const char *name, bool *valid, bool *high) {
-   return rr_logic_model && rr_control_graph_output(rr_logic_model, name, valid, high);
+   if (!name || !valid || !high) {
+      return FALSE;
+   }
+   *valid = *high = false;
+   G_LOCK(logic_runtime);
+   gboolean found = logic_runtime_graph &&
+      rr_control_graph_output(logic_runtime_graph, name, valid, high);
+   if (!found) {
+      const logic_live_source_t *src = logic_live_source_find(name, false);
+      if (src) {
+         found = TRUE;
+         *valid = src->valid;
+         *high = src->valid && src->high;
+      }
+   }
+   G_UNLOCK(logic_runtime);
+   return found;
+}
+gboolean rr_logic_output_voltage(const char *name, bool *valid, double *volts) {
+   if (!name || !valid || !volts) {
+      return FALSE;
+   }
+   *valid = false;
+   *volts = 0.;
+   G_LOCK(logic_runtime);
+   gboolean found = logic_runtime_graph &&
+      rr_control_graph_output_voltage(logic_runtime_graph, name, valid, volts);
+   if (!found) {
+      const logic_live_source_t *src = logic_live_source_find(name, false);
+      if (src) {
+         found = TRUE;
+         *valid = src->valid;
+         *volts = src->valid && src->high ? 10. : 0.;
+      }
+   }
+   G_UNLOCK(logic_runtime);
+   return found;
 }
 void rr_logic_signal(const char *name, bool valid, bool high) {
-   if (rr_logic_model) {
-      rr_control_graph_source_set(rr_logic_model, name, valid, high);
+   G_LOCK(logic_runtime);
+   logic_live_source_t *src = logic_live_source_find(name, true);
+   if (src) {
+      src->valid = valid;
+      src->high = valid && high;
+      if (logic_runtime_graph) {
+         rr_control_graph_source_set(logic_runtime_graph, name, valid, valid && high);
+      }
    }
+   G_UNLOCK(logic_runtime);
 }
 void rr_logic_reset_sources(void) {
-   if (!rr_logic_model) {
-      return;
+   G_LOCK(logic_runtime);
+   for (unsigned i = 0; i < G_N_ELEMENTS(logic_live_sources); i++) {
+      logic_live_source_t *src = &logic_live_sources[i];
+      if (src->name[0]) {
+         src->valid = src->high = false;
+         if (logic_runtime_graph) {
+            rr_control_graph_source_set(logic_runtime_graph, src->name, false, false);
+         }
+      }
    }
-   for (unsigned i = 1; i <= RR_AUDIO_UTILITY_MAX; i++) {
-      char id[64];
-      g_snprintf(id, sizeof(id), "proc.utility.%u", i);
-      rr_control_graph_source_set(rr_logic_model, id, false, false);
-   }
-   for (unsigned i = 0; i < RR_SERCOM_VRIG_MAX; i++) {
-      char id[64];
-      g_snprintf(id, sizeof(id), "vrig%u", i);
-      rr_control_graph_source_set(rr_logic_model, id, false, false);
-   }
-   rr_control_graph_source_set(rr_logic_model, RRCLIENT_ROUTING_PTT_LOCAL, false, false);
-   for (unsigned i = 1; i <= RR_LOCAL_MODEM_MAX; i++) {
-      char id[64];
-      g_snprintf(id, sizeof(id), "modem%u.ptt", i);
-      rr_control_graph_source_set(rr_logic_model, id, false, false);
-   }
+   G_UNLOCK(logic_runtime);
 }
 
 gboolean rr_logic_remove(const char *id) {
@@ -1790,6 +1885,7 @@ gboolean rr_logic_import(const char *serialized) {
       rrclient_database_setting_set(LOGIC_STORE, serialized);
       g_free(logic_committed_snapshot);
       logic_committed_snapshot = logic_serialize();
+      logic_publish_runtime();
       if (logic_actions && g_thread_self() == logic_actions_owner) {
          rrui_actions_invalidate_history(logic_actions);
       }
