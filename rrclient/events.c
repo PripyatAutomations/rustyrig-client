@@ -435,7 +435,11 @@ static void rrclient_handle_cat(const char *event, const char *data, rrconn_t *c
    }
    /* Explicit OFF or a hardware-confirmed idle state clears cached
     * ownership before the UI and room TX worker see the acknowledgement. */
-   if (scope && *scope && dict_get_type(d, "cat.state.ptt") != VAL_END &&
+   /* A periodic idle poll can precede a pending key-down completion.
+    * Only explicit release/fault notifications revoke roster ownership. */
+   if (scope && *scope && (fault || (cmd && !strcasecmp(cmd, "ptt") &&
+       dict_get(d, "cat.user", NULL))) &&
+       dict_get_type(d, "cat.state.ptt") != VAL_END &&
        !dict_get_bool(d, "cat.state.ptt", false)) {
       const char *released_vfo = dict_get(d, "cat.state.vfo", current);
       userlist_ptt_released(dict_get(d, "cat.user", NULL), scope,
