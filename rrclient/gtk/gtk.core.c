@@ -1488,6 +1488,11 @@ static void frontend_gtk_vfo_snapshot_event(const rr_event_message_t *message, v
        !memchr(snapshot->room, 0, sizeof(snapshot->room)) || !memchr(snapshot->server, 0, sizeof(snapshot->server))) {
       return;
    }
+   if (!strcmp(snapshot->server, rrclient_selected_server() ? rrclient_selected_server() : "") &&
+       !g_strcmp0(snapshot->room, rrclient_media_active_room()) &&
+       snapshot->vfo[0] == vfo_state_get_active()) {
+      ptt_button_set_fault(snapshot->ptt_fault);
+   }
    gtk_kiwi_panel_vfo_snapshot(snapshot);
    snprintf(pending_vfo_paint.vfo, sizeof(pending_vfo_paint.vfo), "%s", snapshot->vfo);
    snprintf(pending_vfo_paint.mode, sizeof(pending_vfo_paint.mode), "%s", snapshot->mode);

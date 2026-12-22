@@ -15,6 +15,7 @@ typedef struct {
    int width;
    int power;
    bool ptt;
+   bool ptt_fault;
    bool has_mode;
    bool available;
 } rrclient_vfo_snapshot_t;

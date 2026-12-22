@@ -571,7 +571,8 @@ bool vfo_update_ui(void) {
          snapshot.freq = vfo_freq;
          snapshot.width = vfo_width;
          snapshot.power = vfo_power;
-         snapshot.ptt = vfo_ptt;
+         snapshot.ptt_fault = vfo_ptt_fault(room, vfo_str[0]);
+         snapshot.ptt = vfo_ptt && !snapshot.ptt_fault;
          snapshot.has_mode = vfo_mode != NULL;
          snapshot.available = vfo_state_get_long(vfo_str, "cat.state.freq", -1) > 0;
          event_emit_message(&(rr_event_message_t){.name = RRCLIENT_VFO_SNAPSHOT_EVENT, .sender = "core", .payload = &snapshot, .length = sizeof(snapshot)});

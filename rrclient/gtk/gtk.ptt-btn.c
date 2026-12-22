@@ -89,6 +89,7 @@ static gint64 ptt_hotkey_pressed_at = 0;
 static bool ptt_btn_online = false;
 // TOT expired on the server: show orange TOT EXPIRE until acknowledged
 static bool ptt_btn_tot = false;
+static bool ptt_btn_fault = false;
 
 #define PTT_LABEL_MAXLEN 16
 
@@ -125,6 +126,7 @@ static void ptt_sync_context(void) {
    ptt_display_connection = rrclient_active_connection();
    snprintf(ptt_display_room, sizeof(ptt_display_room), "%s", room);
    ptt_display_vfo = vfo;
+   ptt_btn_fault = false;
    ptt_button_pending = false;
    ptt_button_pending_expire = 0;
    ptt_button_pending_quiet = false;
@@ -187,14 +189,17 @@ static void ptt_button_apply(void) {
    const char *cls;
    struct rr_user *talker = tx_user();
 
-   bool own_tx = ptt_active || (talker && !someone_else_transmitting(talker));
-   vfo_controls_set_ptt_state(ptt_active || talker, own_tx);
+   bool own_tx = !ptt_btn_fault && (ptt_active || (talker && !someone_else_transmitting(talker)));
+   vfo_controls_set_ptt_state(!ptt_btn_fault && (ptt_active || talker), own_tx);
 
    // grey = offline, yellow = pending, orange = TOT fired, green = idle,
    // red = any user TX, showing their callsign (css in gtk.core.c)
    if (rrclient_room_offline(rrclient_current_room())) {
       label = "OFFLINE";
       cls = "ptt-offline";
+   } else if (ptt_btn_fault) {
+      label = "PTT ERROR";
+      cls = "ptt-tot";
    } else if (ptt_btn_tot) {
       label = "TOT EXPIRE";
       cls = "ptt-tot";
@@ -258,10 +263,28 @@ void ptt_button_refresh(void) {
    }
    struct rr_user *talker = tx_user();
 
-   if (ptt_btn_online && !ptt_btn_tot && !ptt_button_pending && talker && !someone_else_transmitting(talker) && !ptt_active) {
+   if (ptt_btn_online && !ptt_btn_fault && !ptt_btn_tot && !ptt_button_pending && talker && !someone_else_transmitting(talker) && !ptt_active) {
       ptt_button_set_state(true);
 
       return;
+   }
+   ptt_button_apply();
+}
+
+/* GTK receives the authoritative fault via the immutable VFO snapshot. */
+void ptt_button_set_fault(bool fault) {
+   ptt_sync_context();
+   if (ptt_btn_fault == fault) {
+      return;
+   }
+   ptt_btn_fault = fault;
+   if (fault) {
+      ptt_hotkey_ack = ptt_hotkey_held;
+      ptt_hotkey_held = false;
+      ptt_button_pending = false;
+      ptt_button_pending_expire = 0;
+      ptt_button_pending_quiet = false;
+      ptt_button_set_state(false);
    }
    ptt_button_apply();
 }
@@ -313,6 +336,9 @@ void ptt_button_set_state(bool active) {
       return;
    }
 
+   if (ptt_btn_fault) {
+      active = false;
+   }
    // Ignore a stale echo while waiting for the state we requested.
    if (ptt_button_pending && active != ptt_button_pending_state) {
       return;
@@ -385,6 +411,14 @@ static void on_ptt_toggled(GtkToggleButton *button, gpointer user_data) {
       return;
    }
 
+   if (ptt_btn_fault) {
+      const char *room = ptt_target_room();
+      if (room && *room) {
+         gtk_ptt_request(room, vfo_state_get_active(), false);
+      }
+      ptt_button_set_state(false);
+      return;
+   }
    if (ptt_btn_tot) {
       ptt_btn_tot = false;
       ptt_button_set_state(ptt_active);
@@ -545,6 +579,15 @@ bool ptt_button_hotkey_press(void) {
       return true;
    }
 
+   if (ptt_btn_fault) {
+      const char *room = ptt_target_room();
+      if (room && *room) {
+         gtk_ptt_request(room, vfo_state_get_active(), false);
+      }
+      ptt_hotkey_ack = true;
+      ptt_button_set_state(false);
+      return true;
+   }
    if (ptt_btn_tot) {
       ptt_btn_tot = false;
       ptt_hotkey_ack = true;
