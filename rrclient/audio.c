@@ -1993,6 +1993,12 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
          rr_audio_engine_replace_stream_format(target, id, format) :
          rr_audio_engine_add_stream_format(target, id, format)))
       goto failed;
+   /* Only the explicit room RX boundary gets adaptive buffering. Never
+    * compound it across the downstream graph or TX chain. */
+   if (g_str_has_prefix(id, "room.audio.") && g_str_has_suffix(id, ".rx") &&
+       !g_str_has_prefix(id, "room.audio.v")) {
+      (void)rr_audio_engine_jitter_policy(target, id, 2, 4, 10);
+   }
    if (!existing && g_str_has_prefix(id, "roomvoice.")) {
       /* Each active speaker is a graph-visible source connected to local.chat.mix.
        * Its own L/R route can still be changed independently. */
@@ -2928,13 +2934,14 @@ static gboolean rx_engine_maintenance(gpointer unused) {
                 " rebuffer-blocks=%" G_GUINT64_FORMAT
                 " starvation-events=%" G_GUINT64_FORMAT
                 " overflow-frames=%" G_GUINT64_FORMAT
-                " queued-frames=%zu",
+                " queued-frames=%zu prefill-target-ms=%u",
                 sources[source].source, sources[source].route,
                 (guint64)sources[source].underrun_blocks,
                 (guint64)sources[source].rebuffer_blocks,
                 (guint64)sources[source].starvation_events,
                 (guint64)sources[source].overflow_frames,
-                sources[source].queued_frames);
+                sources[source].queued_frames,
+                rr_audio_engine_jitter_target_ms(rx_engine, sources[source].source));
          if (!affected)
             Log(LOG_INFO, "audio.rx.source",
                 "RX inputs that generated underruns are no longer registered");
