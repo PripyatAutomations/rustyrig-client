@@ -772,7 +772,7 @@ skip_preview:;
             }
             bool valid_input = FALSE, high_input = FALSE;
             connected = TRUE;
-            if (!rr_control_graph_output(rr_logic_model, rr_logic_wires[w].from, &valid_input, &high_input) || !valid_input) {
+            if (!rr_logic_output(rr_logic_wires[w].from, &valid_input, &high_input) || !valid_input) {
                fresh = FALSE;
             }
             if (valid_input && high_input) {
