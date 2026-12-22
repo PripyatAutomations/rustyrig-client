@@ -2143,6 +2143,12 @@ static void rrclient_handle_media(const char *event, const char *data, rrconn_t 
       }
 
       rrclient_media_subscribed(d, cptr, false);
+   } else if (cmd && (!strcasecmp(cmd, "pause") || !strcasecmp(cmd, "resume"))) {
+      if (cptr && cptr->authenticated) {
+         audio_rx_set_paused(cptr, dict_get(d, "media.chan-uuid", ""),
+                             !strcasecmp(cmd, "pause"),
+                             dict_get(d, "media.reason", ""));
+      }
    } else if (cmd && strcasecmp(cmd, "unsubscribed") == 0) {
       rrclient_media_subscribed(d, cptr, true);
    } else if (cmd && strcasecmp(cmd, "profile") == 0) {

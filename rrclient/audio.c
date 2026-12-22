@@ -4686,6 +4686,8 @@ typedef struct rx_route {
    uint64_t rx_last_decoded_callbacks;
    bool diag_muted_warned;
    bool seen;
+   volatile gint paused;
+   uint64_t paused_since_us;
 } rx_route_t;
 static rx_route_t *rx_routes;
 static void rx_pcm_clear(rx_route_t *route);
@@ -4755,6 +4757,48 @@ static rx_route_t *audio_room_transport_selected(const char *uuid) {
    g_free(key);
    return selected;
 }
+/* Intentional producer suspension is runtime state, not a graph edit.
+ * Keep the negotiated codec, subscription, saved cable and jitter policy. */
+void audio_rx_set_paused(rrconn_t *connection, const char *uuid, bool paused,
+                         const char *reason) {
+   if (!audio_enabled || !connection || !uuid || !*uuid) {
+      return;
+   }
+   for (rx_route_t *r = rx_routes; r; r = r->next) {
+      if (r->connection != connection || strcmp(r->uuid, uuid)) {
+         continue;
+      }
+      g_rec_mutex_lock(&rx_source_epoch_lock);
+      if ((bool)g_atomic_int_get(&r->paused) == paused) {
+         g_rec_mutex_unlock(&rx_source_epoch_lock);
+         return;
+      }
+      const uint64_t at = mono_us();
+      const uint64_t duration = !paused && r->paused_since_us &&
+         at >= r->paused_since_us ? at - r->paused_since_us : 0;
+      g_atomic_int_set(&r->paused, paused);
+      r->paused_since_us = paused ? at : 0;
+      /* A deliberate gap is not network jitter. Retain earlier counters. */
+      r->rx_last_packet_us = 0;
+      if (audio_room_transport_selected(r->uuid) == r) {
+         char logical[64];
+         audio_room_transport_id(r->uuid, false, logical);
+         rr_audio_engine_t *owner = audio_stream_engine(logical);
+         if (owner) {
+            /* Reset queue/priming, not the learned jitter target or route.
+             * An unprimed stream with no input is not a starvation event. */
+            rr_audio_engine_reset_stream(owner, logical);
+         }
+      }
+      g_rec_mutex_unlock(&rx_source_epoch_lock);
+      Log(LOG_DEBUG, "audio.rx.health",
+          "RX media %s: profile=%s room=%s channel=%s reason=%s paused-ms=%" G_GUINT64_FORMAT,
+          paused ? "paused" : "resumed", rrclient_connection_name(connection),
+          r->room, r->uuid, reason && *reason ? reason : "(unspecified)",
+          (guint64)(duration / 1000u));
+      return;
+   }
+}
 static void audio_room_transport_reconcile(void) {
    /* Decoder workers remain private to each connection. Only the one
     * stable, mixer-registered room transport receives PCM. A competing
@@ -4791,6 +4835,10 @@ static void audio_room_transport_reconcile(void) {
       rr_audio_stream_status_t status = {0};
       if (!owner || !rr_audio_engine_stream_status(owner, logical, &status))
          continue;
+      if (g_atomic_int_get(&r->paused)) {
+         /* A paused alternate path can become the selected attachment. */
+         rr_audio_engine_reset_stream(owner, logical);
+      }
       const char next = audio_room_transport_saved_route(r->uuid);
       if (status.route != next) {
          rr_audio_engine_route(owner, logical, next);
@@ -7605,8 +7653,10 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
    (void)name;
    rx_route_t *route = user;
    if (!route || !samples || !len || (len % sizeof(int16_t)) ||
-       audio_source_graph_muted(route->identity))
+       g_atomic_int_get(&route->paused) ||
+       audio_source_graph_muted(route->identity)) {
       return;
+   }
    rr_audio_codec_format_t codec_format = {0};
    if (!rr_audio_codec_format(route->codec, &codec_format)) {
       /* Custom mono pipelines continue to use the established 16k
@@ -7636,8 +7686,15 @@ static void client_channel_pcm(const char *name, const void *samples, size_t len
    /* The UUID-named room transport is the PCM producer visible to
     * all downstream graphs. Standby relays decode independently but NEVER
     * inject a duplicate audible signal or bypass the chosen attachment. */
-   if (selected)
-      (void)audio_local_rx_push_pcm(logical, samples, frames);
+   if (selected) {
+      /* Serialize with pause/reset so an in-flight callback cannot refill
+       * the logical graph queue after PAUSE. */
+      g_rec_mutex_lock(&rx_source_epoch_lock);
+      if (!g_atomic_int_get(&route->paused)) {
+         (void)audio_local_rx_push_pcm_locked(logical, samples, frames);
+      }
+      g_rec_mutex_unlock(&rx_source_epoch_lock);
+   }
 }
 
 struct talkback_check {
@@ -11535,38 +11592,42 @@ static void audio_full_frame_payload(const void *data, size_t len) {
     * scheduling or network jitter. Decoder/PCM underruns are separate
     * worker statistics and must not be inferred from this alone. */
    const uint64_t rx_now=mono_us();
-   if (!route->rx_health_since_us) route->rx_health_since_us=rx_now;
-   if (route->rx_last_packet_us && rx_now>=route->rx_last_packet_us) {
-      const uint64_t delta=rx_now-route->rx_last_packet_us;
-      if (delta>=40000) route->rx_window_gaps_40ms++;
-      if (delta>=100000) route->rx_window_gaps_100ms++;
-      if (delta>route->rx_window_max_gap_us) route->rx_window_max_gap_us=delta;
+   if (!g_atomic_int_get(&route->paused)) {
+      if (!route->rx_health_since_us) route->rx_health_since_us=rx_now;
+      if (route->rx_last_packet_us && rx_now>=route->rx_last_packet_us) {
+         const uint64_t delta=rx_now-route->rx_last_packet_us;
+         if (delta>=40000) route->rx_window_gaps_40ms++;
+         if (delta>=100000) route->rx_window_gaps_100ms++;
+         if (delta>route->rx_window_max_gap_us) route->rx_window_max_gap_us=delta;
+      }
+      route->rx_last_packet_us=rx_now;
+      route->rx_window_packets++;
+      if (discontinuity) route->rx_window_discontinuities++;
+      if (rx_now-route->rx_health_since_us>=60*G_USEC_PER_SEC) {
+         const uint64_t decoded=route->diag_decoded_callbacks-route->rx_last_decoded_callbacks;
+         Log((route->rx_window_discontinuities || route->rx_window_gaps_100ms) ?
+                 LOG_WARN : LOG_INFO,"audio.rx.health",
+             "RX health/60s profile=%s room=%s codec=%s ingress=%" G_GUINT64_FORMAT
+             " decoded-callbacks=%" G_GUINT64_FORMAT
+             " sequence-discontinuities=%" G_GUINT64_FORMAT
+             " arrival-gaps>=40ms=%" G_GUINT64_FORMAT
+             " arrival-gaps>=100ms=%" G_GUINT64_FORMAT
+             " worst-arrival-gap-us=%" G_GUINT64_FORMAT,
+             rrclient_connection_name(route->connection),route->room,route->codec,
+             (guint64)route->rx_window_packets,(guint64)decoded,
+             (guint64)route->rx_window_discontinuities,
+             (guint64)route->rx_window_gaps_40ms,
+             (guint64)route->rx_window_gaps_100ms,
+             (guint64)route->rx_window_max_gap_us);
+         route->rx_health_since_us=rx_now;
+         route->rx_window_packets=route->rx_window_discontinuities=0;
+         route->rx_window_gaps_40ms=route->rx_window_gaps_100ms=0;
+         route->rx_window_max_gap_us=0;
+         route->rx_last_decoded_callbacks=route->diag_decoded_callbacks;
+      }
    }
-   route->rx_last_packet_us=rx_now;
-   route->rx_window_packets++;
-   if (discontinuity) route->rx_window_discontinuities++;
-   if (rx_now-route->rx_health_since_us>=60*G_USEC_PER_SEC) {
-      const uint64_t decoded=route->diag_decoded_callbacks-route->rx_last_decoded_callbacks;
-      Log((route->rx_window_discontinuities || route->rx_window_gaps_100ms) ?
-              LOG_WARN : LOG_INFO,"audio.rx.health",
-          "RX health/60s profile=%s room=%s codec=%s ingress=%" G_GUINT64_FORMAT
-          " decoded-callbacks=%" G_GUINT64_FORMAT
-          " sequence-discontinuities=%" G_GUINT64_FORMAT
-          " arrival-gaps>=40ms=%" G_GUINT64_FORMAT
-          " arrival-gaps>=100ms=%" G_GUINT64_FORMAT
-          " worst-arrival-gap-us=%" G_GUINT64_FORMAT,
-          rrclient_connection_name(route->connection),route->room,route->codec,
-          (guint64)route->rx_window_packets,(guint64)decoded,
-          (guint64)route->rx_window_discontinuities,
-          (guint64)route->rx_window_gaps_40ms,
-          (guint64)route->rx_window_gaps_100ms,
-          (guint64)route->rx_window_max_gap_us);
-      route->rx_health_since_us=rx_now;
-      route->rx_window_packets=route->rx_window_discontinuities=0;
-      route->rx_window_gaps_40ms=route->rx_window_gaps_100ms=0;
-      route->rx_window_max_gap_us=0;
-      route->rx_last_decoded_callbacks=route->diag_decoded_callbacks;
-   }
+   /* Keep feeding the decoder even while paused (container setup and
+    * in-flight packets may still arrive). Its PCM callback gates delivery. */
    /* Count a wire frame only when it actually reaches decoder ingress. */
    if (!fwdsp_write_audio_samples(codec, route->identity, frame.data, frame.len, discontinuity)) {
       rx_decoder_write_fail++;
