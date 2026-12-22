@@ -126,16 +126,22 @@ static rr_gtk_graph_signal_t routing_plugin_signal(guint32 type) {
       case RR_SIGNAL_STRING: return RR_GTK_GRAPH_SIGNAL_TEXT;
       case RR_SIGNAL_IQ: return RR_GTK_GRAPH_SIGNAL_IQ;
       case RR_SIGNAL_REAL: return RR_GTK_GRAPH_SIGNAL_REAL;
-      default: return 0;
+      default: return (rr_gtk_graph_signal_t)-1;
    }
 }
+
+/* AUDIO may be enum value zero; zero is not an invalid signal. */
+static gboolean routing_plugin_signal_valid(guint32 type) {
+   return routing_plugin_signal(type) != (rr_gtk_graph_signal_t)-1;
+}
+
 static gint routing_plugin_socket_position(guint node, guint32 socket) {
    if (!graph_snapshot || node >= graph_snapshot->node_count) return -1;
    gint slot = 0;
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
-      if (port->node != node || !routing_plugin_signal(port->signal_type))
+      if (port->node != node || !routing_plugin_signal_valid(port->signal_type))
          continue;
       if (port->socket_id == socket)
          return slot < ROUTING_PLUGIN_PORTS_PER_NODE ? slot : -1;
@@ -188,7 +194,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
-      if (port->node == index && routing_plugin_signal(port->signal_type)) {
+      if (port->node == index && routing_plugin_signal_valid(port->signal_type)) {
          if (port->output) output_total++;
          else input_total++;
       }
@@ -196,7 +202,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    for (guint i = 0; i < graph_snapshot->typed_port_count &&
                      i < RR_AUDIO_GRAPH_MAX_TYPED_PORTS; i++) {
       const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
-      if (port->node != index || !routing_plugin_signal(port->signal_type))
+      if (port->node != index || !routing_plugin_signal_valid(port->signal_type))
          continue;
       if (*count >= ROUTING_PLUGIN_PORTS_PER_NODE) break;
       guint slot = (*count)++;
@@ -7487,7 +7493,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                .subtitle = remote_rx_titles[i][0] ?
                                               (g_str_has_suffix(n->id, ".transport.lq") ? "PCM input → per-room codec → TX network" :
                                                g_str_has_suffix(n->id, ".transport.hq") ? "HQ PCM input → per-room codec → TX network" :
-                                               g_str_has_suffix(n->id, ".tx") ? "Encoded TX frames · selected room only" :
+                                               g_str_has_suffix(n->id, ".tx") ? "Room-wide PTT control (legacy)" :
                                                "Decoded RX audio · selected room")
                                            : g_str_has_prefix(n->id, "rig.") &&
                                            g_str_has_suffix(n->id, ".tx") && n->rig[0] ? n->id
