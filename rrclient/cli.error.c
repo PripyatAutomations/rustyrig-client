@@ -19,6 +19,7 @@
 #include <time.h>
 #include <librustyaxe/core.h>
 #include <librrprotocol/rrprotocol.h>
+#include <rrclient/connman.h>
 
 extern time_t now;
 
@@ -28,22 +29,35 @@ bool ws_handle_error_msg(rrconn_t *cptr, dict *d) {
           "Cannot process remote error: connection or message missing");
       return false;
    }
-   if (!dict_get(d, "error.from", NULL))
-      dict_add(d, "error.from", "***SERVER***");
-
-   /* Include remote error details in tester logs, not just UI events.
-    * Remote text is untrusted: bound it and flatten control characters. */
-   const char *origin = dict_get(d, "error.from", "***SERVER***");
+   /* The receiving connection is authoritative for the immediate peer.
+    * An error forwarded by a relay may name a different origin. Do not
+    * confuse the peer with the owner of a remote room. */
+   const char *profile = rrclient_connection_name(cptr);
+   const char *domain = rrclient_connection_domain(cptr);
+   const char *origin = dict_get(d, "error.from", NULL);
+   const bool generic = !origin || !*origin || !strcmp(origin, "***SERVER***");
+   const char *peer = domain && *domain ? domain : profile && *profile ? profile : "unknown peer";
+   if (generic) {
+      dict_add(d, "error.from", peer);
+      origin = peer;
+   }
    const char *message = dict_get(d, "error.msg", NULL);
-   char from[81], detail[321];
-   snprintf(from, sizeof(from), "%.80s", origin ? origin : "***SERVER***");
-   snprintf(detail, sizeof(detail), "%.320s",
+   char from[81], via[81], node[161], detail[513];
+   snprintf(from, sizeof(from), "%.80s", origin);
+   snprintf(via, sizeof(via), "%.80s", profile && *profile ? profile : "(unknown profile)");
+   snprintf(node, sizeof(node), "%.160s", peer);
+   snprintf(detail, sizeof(detail), "%.512s",
             message && *message ? message : "Remote error has no description");
-   for (char *p = from; *p; p++)
-      if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = ' ';
-   for (char *p = detail; *p; p++)
-      if ((unsigned char)*p < 32 || (unsigned char)*p == 127) *p = ' ';
-   Log(LOG_WARN, "remote.error", "Remote error from %s: %s", from, detail);
+   char *fields[] = {from, via, node, detail};
+   for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+      for (char *p = fields[i]; *p; p++) {
+         if ((unsigned char)*p < 32 || (unsigned char)*p == 127) {
+            *p = ' ';
+         }
+      }
+   }
+   Log(LOG_WARN, "remote.error", "Remote error from %s via profile=%s peer=%s: %s",
+       from, via, node, detail);
    event_emit_dict("error", cptr, d);
    return true;
 }
