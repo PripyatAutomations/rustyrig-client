@@ -673,6 +673,7 @@ typedef struct {
    char audio_rate[16];
    gboolean rx_independent, audio_per_vfo;
    gboolean backend_tx_enabled;
+   char record_rx[8], record_tx[8];
    gboolean backend_enabled, room_key_set;
    gboolean network_frames_valid;
    guint64 network_rx_deliveries, network_tx_received;
@@ -1172,6 +1173,12 @@ static void audio_rig_update(dict *row) {
                    sizeof(existing->backend_last_reply));
          existing->backend_enabled = dict_get_bool(row, "backend_enabled", existing->backend_enabled);
          existing->backend_tx_enabled = dict_get_bool(row, "backend_tx_enabled", existing->backend_tx_enabled);
+         const char *record_rx = dict_get(row, "record_rx", NULL);
+         const char *record_tx = dict_get(row, "record_tx", NULL);
+         if (record_rx && record_tx) {
+            g_strlcpy(existing->record_rx, record_rx, sizeof(existing->record_rx));
+            g_strlcpy(existing->record_tx, record_tx, sizeof(existing->record_tx));
+         }
          existing->transport_rx_rate = (unsigned)dict_get_ulong(row, "transport_rx_rate_hz", existing->transport_rx_rate);
          existing->transport_tx_rate = (unsigned)dict_get_ulong(row, "transport_tx_rate_hz", existing->transport_tx_rate);
          existing->transport_rx_channels = (unsigned)dict_get_ulong(row, "transport_rx_channels", existing->transport_rx_channels);
@@ -1202,6 +1209,8 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->backend_baud, dict_get(row, "backend_baud", "38400"), sizeof(view->backend_baud));
    g_strlcpy(view->backend_vfos, dict_get(row, "backend_vfos", "A B"), sizeof(view->backend_vfos));
    view->backend_tx_enabled = !strcmp(dict_get(row, "backend_tx_enabled", "false"), "true");
+   g_strlcpy(view->record_rx, dict_get(row, "record_rx", ""), sizeof(view->record_rx));
+   g_strlcpy(view->record_tx, dict_get(row, "record_tx", ""), sizeof(view->record_tx));
    view->backend_enabled = dict_get_bool(row, "backend_enabled", TRUE);
    view->room_key_set = dict_get_bool(row, "room_key_set", FALSE);
    g_strlcpy(view->rig_name, dict_get(row, "rig_name", alias), sizeof(view->rig_name));
@@ -6846,6 +6855,7 @@ typedef struct {
    GtkWidget *type, *device, *model, *baud, *tx, *vfos;
    GtkWidget *name, *reconnect, *state_interval, *hamlib_timeout, *flrig_timeout, *flrig_ptt_max;
    GtkWidget *audio_rate, *rx_independent, *audio_per_vfo;
+   GtkWidget *record_rx, *record_tx;
    GtkWidget *room_key, *room_key_clear;
 } server_backend_form_t;
 static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
@@ -6896,6 +6906,19 @@ static GtkWidget *backend_form_row(GtkWidget *grid, int n, const char *label, Gt
    gtk_widget_set_hexpand(widget, TRUE);
    return widget;
 }
+static GtkWidget *backend_recording_choice(GtkWidget *grid, int row, const char *label,
+                                            const char *policy) {
+   GtkWidget *choice = backend_form_row(grid, row, label, gtk_combo_box_text_new());
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "inherit", "Server default");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "true", "Enabled");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "false", "Disabled");
+   if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice), policy)) {
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice), "inherit");
+   }
+   gtk_widget_set_tooltip_text(choice, "Automatic server recording for this rig only; does not change PTT, accounting, or explicit graph recorder blocks.");
+   return choice;
+}
+
 static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    /* New backends extend the graph on its existing page and bump the
     * server revision. Preserve staged changes until explicitly applied. */
@@ -7119,6 +7142,22 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(form.room_key),
        existing && existing->room_key_set ? "Key configured (leave blank to retain)" : "Optional room join key");
    form.room_key_clear = backend_form_row(grid, 16, "Remove configured key", gtk_check_button_new());
+   /* Older servers reject unknown backend settings. Only expose/send these
+    * options when the selected server advertises the per-rig policy. */
+   gboolean recording_supported = existing && existing->record_rx[0] && existing->record_tx[0];
+   if (!existing) {
+      for (guint i = 0; audio_rigs && i < audio_rigs->len; i++) {
+         const rr_server_audio_rig_view_t *other = g_ptr_array_index(audio_rigs, i);
+         if (other->record_rx[0] && other->record_tx[0]) {
+            recording_supported = TRUE;
+            break;
+         }
+      }
+   }
+   if (recording_supported) {
+      form.record_rx = backend_recording_choice(grid, 20, "Record received audio", existing ? existing->record_rx : "inherit");
+      form.record_tx = backend_recording_choice(grid, 21, "Record transmitted audio", existing ? existing->record_tx : "inherit");
+   }
    gtk_widget_set_tooltip_text(form.room_key, "Configured on the owning rig backend. Never sent in room or client catalog snapshots.");
    gtk_widget_set_tooltip_text(form.room_key_clear, "Clearing this setting disables +k for the rig and its VFO rooms.");
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
@@ -7176,6 +7215,10 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       g_key_file_set_string(kf, "backend", "rx_independent", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.rx_independent)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_per_vfo", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.audio_per_vfo)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_rate", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_rate)));
+      if (form.record_rx && form.record_tx) {
+         g_key_file_set_string(kf, "backend", "record_rx", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.record_rx)));
+         g_key_file_set_string(kf, "backend", "record_tx", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.record_tx)));
+      }
       const char *new_key = gtk_entry_get_text(GTK_ENTRY(form.room_key));
       if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.room_key_clear))) {
          g_key_file_set_string(kf, "backend", "room_key", "");
