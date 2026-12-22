@@ -80,6 +80,8 @@ gboolean rr_logic_sign_state(const char *id, bool *valid, bool *high);
 gboolean rr_logic_configure(const char *id, rr_gate_kind_t kind, unsigned inputs);
 gboolean rr_logic_constant_set(const char *id, gboolean level);
 gboolean rr_logic_output(const char *name, bool *valid, bool *high);
+/* Runtime CV evaluation uses the committed topology, not GTK-owned state. */
+gboolean rr_logic_output_voltage(const char *name, bool *valid, double *volts);
 void rr_logic_signal(const char *name, bool valid, bool high);
 void rr_logic_reset_sources(void);
 /* Stable page identity/metadata. A move that would leave a cross-page
