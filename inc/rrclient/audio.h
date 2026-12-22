@@ -193,6 +193,8 @@ bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, b
 
 void audio_soundboard_unregister(const char *id);
 void audio_roomtx_capture_reconcile(void);
+/* Core-only diagnostic snapshot of actual microphone/mixer PCM boundaries. */
+void audio_tx_path_diagnostics(void);
 /* Current physical HQ playback clock; 0 if the HQ mixer is unavailable. */
 unsigned audio_hq_rate_hz(void);
 unsigned audio_tx_hq_rate_hz(void); /* actual configured native TX clock: 44100 or 48000 */

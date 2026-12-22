@@ -1336,6 +1336,9 @@ static gboolean roomtx_poll(gpointer unused) {
             "Inspect stage counters.";
          /* Silence and a low PTT input can be intentional. Put them with
           * counters in the TX profile, not in the normal warning stream. */
+         if (!seen || !queued) {
+            audio_tx_path_diagnostics();
+         }
          char lq_desc[160], hq_desc[160];
          roomtx_source_text(r, FALSE, lq_desc);
          roomtx_source_text(r, TRUE, hq_desc);

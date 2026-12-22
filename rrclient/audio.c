@@ -983,6 +983,11 @@ void audio_request_tx_transport_binding_channel_rate(bool connected, bool hq, un
    (void)channel;
    if (connected) Log(LOG_WARN, "audio.tx", "Obsolete global TX transport rejected");
 }
+/* Lock-free batch counters at real PCM boundaries. Only the core emits
+ * diagnostics; never format log messages on the mixer worker. */
+static volatile gint tx_diag_capture_native, tx_diag_capture_lq, tx_diag_capture_hq;
+static volatile gint tx_diag_lq_push, tx_diag_hq_push, tx_diag_lq_reject, tx_diag_hq_reject;
+static volatile gint tx_diag_lq_out, tx_diag_hq_out, tx_diag_src_blocked;
 static volatile gint tx_hq_mic_connected;
 static guint tx_hq_rate;
 void audio_request_tx_transport_binding(bool connected) {
@@ -1116,6 +1121,7 @@ void rrclient_ic_pcm_mixer_disconnect(const char *instance,
 static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
    if (stereo && frames && mask) {
+      g_atomic_int_inc(&tx_diag_lq_out);
       const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
       rr_roomtx_feed_channels("local.mix.tx.lq", stereo, frames, &format, mask);
    }
@@ -1144,6 +1150,7 @@ bool audio_tx_source_push(const char *id, const void *pcm, size_t frames) {
 static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask, void *unused) {
    (void)unused;
    if (stereo && frames && mask) {
+      g_atomic_int_inc(&tx_diag_hq_out);
       const rr_pcm_stream_format_t format = {tx_hq_rate, 2, RR_PCM_S16LE};
       rr_roomtx_feed_channels("local.mix.tx.hq", stereo, frames, &format, mask);
    }
@@ -2404,12 +2411,16 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    if (!strcmp(id, "local.dsp0.mic.hq") && tx_hq_engine &&
        format->channels == audio_primary_mic_width() &&
        format->format == RR_PCM_S16LE &&
-       format->sample_rate_hz == tx_hq_rate &&
-       !rr_local_modem_tx_in_progress()) {
+       format->sample_rate_hz == tx_hq_rate) {
       rr_audio_stream_status_t live = {0};
       if (rr_audio_engine_stream_status(tx_hq_engine, id, &live) &&
-          mic_route_mask(live.route))
-         (void)rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames);
+          mic_route_mask(live.route) && !live.muted) {
+         if (rr_audio_engine_push_pcm(tx_hq_engine, id, pcm, frames)) {
+            g_atomic_int_inc(&tx_diag_hq_push);
+         } else {
+            g_atomic_int_inc(&tx_diag_hq_reject);
+         }
+      }
    }
    if (format->channels != 1 || format->format != RR_PCM_S16LE)
       return;
@@ -3411,13 +3422,23 @@ static void audio_device_capture_lq_publish(rr_client_audio_device_t *ep,
    const size_t frames = bytes / (channels * sizeof(int16_t));
    const rr_pcm_stream_format_t format = {16000, channels, RR_PCM_S16LE};
    audio_pcm_publish_subscribers(ep->id, samples, frames, &format);
-   /* A live mixer cable is the sole PCM admission gate for every device.
-    * Modem exclusivity is independent of physical PTT authorization. */
-   if (!tx_engine || rr_local_modem_tx_in_progress()) return;
+   if (ep == &primary_capture_device) {
+      g_atomic_int_inc(&tx_diag_capture_lq);
+   }
+   /* The explicit graph controls mixing. A modem in another room must
+    * not silently suppress this microphone's TX mixer cable. */
+   if (!tx_engine) {
+      return;
+   }
    rr_audio_stream_status_t live = {0};
    if (!rr_audio_engine_stream_status(tx_engine, ep->id, &live) ||
-       !mic_route_mask(live.route)) return;
-   (void)rr_audio_engine_push_pcm(tx_engine, ep->id, samples, frames);
+       !mic_route_mask(live.route) || live.muted) {
+      return;
+   }
+   const bool pushed = rr_audio_engine_push_pcm(tx_engine, ep->id, samples, frames);
+   if (ep == &primary_capture_device) {
+      g_atomic_int_inc(pushed ? &tx_diag_lq_push : &tx_diag_lq_reject);
+   }
 }
 static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
    (void)name;
@@ -3439,6 +3460,9 @@ static void audio_device_capture_hq_publish(rr_client_audio_device_t *ep,
        bytes % (channels * sizeof(int16_t))) return;
    char hq[64];
    audio_extra_hq_name(ep->id, hq, sizeof(hq));
+   if (ep == &primary_capture_device) {
+      g_atomic_int_inc(&tx_diag_capture_hq);
+   }
    if (audio_source_graph_muted(hq)) return;
    unsigned rate = ep->modem_hq_rate_hz;
    if (!rate) rate = audio_hq_capture_rate();
@@ -3456,12 +3480,20 @@ static void audio_device_capture_native_pcm(rr_client_audio_device_t *ep,
    if (!ep || !ep->capture || !samples || !bytes ||
        (channels != 1 && channels != 2) ||
        bytes % (channels * sizeof(int16_t))) return;
+   if (ep == &primary_capture_device) {
+      g_atomic_int_inc(&tx_diag_capture_native);
+   }
    audio_device_capture_hq_publish(ep, samples, bytes, channels);
    const unsigned mask = (unsigned)(
       g_atomic_int_get(&ep->rate16_input_connected) &
       g_atomic_int_get(&ep->rate16_output_connected)) &
       (channels == 2 ? 3u : 1u);
-   if (!mask || audio_source_graph_muted(ep->id)) return;
+   if (!mask || audio_source_graph_muted(ep->id)) {
+      if (ep == &primary_capture_device) {
+         g_atomic_int_inc(&tx_diag_src_blocked);
+      }
+      return;
+   }
    const int16_t *pcm = samples;
    const size_t frames = bytes / (channels * sizeof(int16_t));
    for (size_t offset = 0; offset < frames; offset += 1024) {
@@ -4502,6 +4534,46 @@ static bool audio_client_capture_start(void) {
    if (!ok) audio_mic_src16_release();
    return ok;
 }
+/* Called on core when a granted room reports missing upstream PCM. */
+void audio_tx_path_diagnostics(void) {
+   rr_audio_stream_status_t lq = {0}, hq = {0};
+   const bool lq_registered = tx_engine &&
+      rr_audio_engine_stream_status(tx_engine, "local.dsp0.mic.lq", &lq);
+   const bool hq_registered = tx_hq_engine &&
+      rr_audio_engine_stream_status(tx_hq_engine, "local.dsp0.mic.hq", &hq);
+   rr_audio_host_endpoint_t *ep = primary_capture_device.native_endpoint;
+   const char *state = ep ? (rr_audio_host_endpoint_ready(ep) ? "ready" :
+      rr_audio_host_endpoint_failed(ep) ? "failed" : "opening") :
+      primary_capture_device.started ? "fwdsp-started" : "stopped";
+   Log(LOG_DEBUG, "audio.tx.path",
+       "Primary mic: device=%s state=%s native=%d custom=%d rate=%u channels=%u "
+       "src16-in=%x src16-out=%x graph-muted=%d/%d modem-active=%d "
+       "batches-total native=%u hq=%u lq=%u src-blocked=%u",
+       primary_capture_device.device, state, primary_capture_device.native_capture,
+       primary_capture_device.custom_pipeline, primary_capture_device.native_rate_hz,
+       primary_capture_device.capture_channels,
+       (unsigned)g_atomic_int_get(&primary_capture_device.rate16_input_connected),
+       (unsigned)g_atomic_int_get(&primary_capture_device.rate16_output_connected),
+       audio_source_graph_muted("local.dsp0.mic.lq"),
+       audio_source_graph_muted("local.dsp0.mic.hq"), rr_local_modem_tx_in_progress(),
+       (unsigned)g_atomic_int_get(&tx_diag_capture_native),
+       (unsigned)g_atomic_int_get(&tx_diag_capture_hq),
+       (unsigned)g_atomic_int_get(&tx_diag_capture_lq),
+       (unsigned)g_atomic_int_get(&tx_diag_src_blocked));
+   Log(LOG_DEBUG, "audio.tx.path",
+       "TX mixers: LQ registered=%d route=%c muted=%d queued-frames=%zu "
+       "push=%u reject=%u out=%u; HQ registered=%d route=%c muted=%d "
+       "queued-frames=%zu push=%u reject=%u out=%u rate=%u Hz (batches-total)",
+       lq_registered, lq.route ? lq.route : '-', lq.muted, lq.queued_frames,
+       (unsigned)g_atomic_int_get(&tx_diag_lq_push),
+       (unsigned)g_atomic_int_get(&tx_diag_lq_reject),
+       (unsigned)g_atomic_int_get(&tx_diag_lq_out),
+       hq_registered, hq.route ? hq.route : '-', hq.muted, hq.queued_frames,
+       (unsigned)g_atomic_int_get(&tx_diag_hq_push),
+       (unsigned)g_atomic_int_get(&tx_diag_hq_reject),
+       (unsigned)g_atomic_int_get(&tx_diag_hq_out), tx_hq_rate);
+}
+
 static void audio_primary_capture_reconcile(void) {
    if (!audio_primary_capture_connected()) {
       if (primary_capture_device.started) {
@@ -8180,9 +8252,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Native capture is the true source; 16 kHz microphone PCM is a
     * processor output, not a second independent physical microphone. */
    const char *mic_backend = NULL, *mic_device = NULL;
-   const bool native_mic_configured =
-      !g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
-      audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_device);
+   const bool native_mic_configured = !primary_capture_device.custom_pipeline &&
+      (!g_strcmp0(cfg_get("audio.pipeline-mode"), "generated") ||
+       audio_native_device(cfg_get("audio.capture-device"), &mic_backend, &mic_device));
    rr_audio_graph_add_node(graph, "local.dsp0.mic.lq",
       native_mic_configured ? RR_AG_PROCESSOR : RR_AG_SOURCE);
    if (native_mic_configured)
