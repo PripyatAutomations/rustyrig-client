@@ -2637,6 +2637,105 @@ static void audio_page_fill(unsigned wanted) {
 }
 static void audio_page_edit(GtkButton *button, gpointer user);
 static void audio_pages_manage(GtkMenuItem *item, gpointer user);
+
+typedef enum {
+   AUDIO_PAGE_MANAGE,
+   AUDIO_PAGE_EDIT,
+   AUDIO_PAGE_CREATE
+} audio_page_action_t;
+
+typedef struct {
+   GtkWidget *owner;
+   GtkWidget *canvas;
+   char profile[sizeof(audio_profile)];
+   char mesh_owner[sizeof(audio_owner)];
+   unsigned page;
+   audio_page_action_t action;
+   gint64 deadline;
+   gboolean lease_requested;
+} audio_page_request_t;
+
+static void audio_page_request_free(gpointer data) {
+   audio_page_request_t *request = data;
+   g_object_set_data(G_OBJECT(request->owner), "rr-page-action-pending", NULL);
+   g_object_unref(request->owner);
+   g_object_unref(request->canvas);
+   g_free(request);
+}
+
+static gboolean audio_page_action_allowed(void) {
+   if (!audio_loaded || !audio_document || !*audio_profile) {
+      audio_status_set("Server graph is still loading; retry after the pages are loaded.");
+      return FALSE;
+   }
+   if (!audio_lock_writable || (audio_lock_held && !audio_lock_mine)) {
+      audio_status_set(audio_lock_held && !audio_lock_mine ?
+         audio_lock_holder : "Server graph is read-only; editing permission is required to manage pages.");
+      return FALSE;
+   }
+   return TRUE;
+}
+
+static gboolean audio_page_request_run(gpointer data) {
+   audio_page_request_t *request = data;
+   /* Never reopen a dialog in a different host or after leaving this tab. */
+   if (audio_canvas != request->canvas ||
+       !gtk_widget_get_mapped(request->owner) ||
+       strcmp(request->profile, audio_profile) ||
+       strcmp(request->mesh_owner, audio_owner) ||
+       (request->action == AUDIO_PAGE_EDIT && request->page != audio_active_page)) {
+      return G_SOURCE_REMOVE;
+   }
+   if (!audio_page_action_allowed()) {
+      return G_SOURCE_REMOVE;
+   }
+   if (!*audio_pending_kind && audio_editable) {
+      if (request->action == AUDIO_PAGE_MANAGE) {
+         audio_pages_manage(NULL, NULL);
+      } else {
+         audio_page_edit(NULL, GINT_TO_POINTER(request->action == AUDIO_PAGE_CREATE));
+      }
+      return G_SOURCE_REMOVE;
+   }
+   if (g_get_monotonic_time() >= request->deadline) {
+      audio_status_set(*audio_pending_kind ?
+         "Page action not opened: server graph commit still pending; retry after it completes." :
+         "Page action not opened: edit lease not acquired; check the lock status and retry.");
+      return G_SOURCE_REMOVE;
+   }
+   if (!*audio_pending_kind && !request->lease_requested) {
+      request->lease_requested = TRUE;
+      (void)audio_lock_request_for_edit();
+   }
+   return G_SOURCE_CONTINUE;
+}
+
+static void audio_page_action_queue(audio_page_action_t action) {
+   if (!audio_page_action_allowed() || !GTK_IS_WIDGET(audio_canvas)) {
+      return;
+   }
+   remote_host_tab_t *host = remote_host_active_session();
+   GtkWidget *owner = host ? host->page : audio_canvas;
+   if (g_object_get_data(G_OBJECT(owner), "rr-page-action-pending")) {
+      return;
+   }
+   audio_page_request_t *request = g_new0(audio_page_request_t, 1);
+   request->owner = g_object_ref(owner);
+   request->canvas = g_object_ref(audio_canvas);
+   request->page = audio_active_page;
+   request->action = action;
+   request->deadline = g_get_monotonic_time() + 8 * G_USEC_PER_SEC;
+   g_strlcpy(request->profile, audio_profile, sizeof(request->profile));
+   g_strlcpy(request->mesh_owner, audio_owner, sizeof(request->mesh_owner));
+   g_object_set_data(G_OBJECT(owner), "rr-page-action-pending", request);
+   if (*audio_pending_kind) {
+      audio_status_set("Waiting for the pending server graph commit before opening the page dialog…");
+   }
+   /* Leave the combo/menu's activation stack before opening the MDI dialog. */
+   g_timeout_add_full(G_PRIORITY_DEFAULT, 100, audio_page_request_run,
+                      request, audio_page_request_free);
+}
+
 static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    (void)user;
    if (audio_page_refilling || !audio_document) {
@@ -2648,9 +2747,12 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    }
    if (!strcmp(id, "__edit_page__") || !strcmp(id, "__manage_pages__")) {
       gboolean manage = !strcmp(id, "__manage_pages__");
-      audio_page_fill(audio_active_page);
-      if (manage) audio_pages_manage(NULL, NULL);
-      else audio_page_edit(NULL, NULL);
+      char page_id[24];
+      g_snprintf(page_id, sizeof(page_id), "%u", audio_active_page);
+      audio_page_refilling = TRUE;
+      gtk_combo_box_set_active_id(combo, page_id);
+      audio_page_refilling = FALSE;
+      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : AUDIO_PAGE_EDIT);
       return;
    }
    unsigned page = (unsigned)g_ascii_strtoull(id, NULL, 10);
@@ -2696,9 +2798,14 @@ static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
 static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    (void)item;
    (void)user;
-   if (!audio_loaded || !audio_document || !audio_editable || *audio_pending_kind) {
+   if (!audio_page_action_allowed()) {
       return;
    }
+   if (!audio_editable || *audio_pending_kind) {
+      audio_page_action_queue(AUDIO_PAGE_MANAGE);
+      return;
+   }
+   graph_editor_state_t *owner = graph_editor_active;
    const size_t count = audio_document->page_count;
    if (!count || count > RR_AUDIO_ROUTE_MAX_PAGES) {
       return;
@@ -2715,7 +2822,8 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    if (!rrui_gtk_patch_pages_manage(audio_canvas, items, count, order)) {
       return;
    }
-   if (!audio_loaded || !audio_document || !audio_editable || *audio_pending_kind ||
+   if (owner != graph_editor_active || !audio_loaded || !audio_document ||
+       !audio_editable || *audio_pending_kind ||
        audio_document->page_count != count ||
        memcmp(saved, audio_document->pages, count * sizeof(saved[0]))) {
       audio_status_set("Pages changed while the manager was open; reopen it to reorder.");
@@ -2738,8 +2846,17 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    }
 }
 static void audio_page_edit(GtkButton *button, gpointer user) {
-   if (!audio_loaded || !audio_document || !audio_editable) return;
    const gboolean create = GPOINTER_TO_INT(user) != 0;
+   if (!audio_page_action_allowed()) {
+      return;
+   }
+   if (!audio_editable || *audio_pending_kind) {
+      audio_page_action_queue(create ? AUDIO_PAGE_CREATE : AUDIO_PAGE_EDIT);
+      return;
+   }
+   graph_editor_state_t *editor_owner = graph_editor_active;
+   const gint64 revision = audio_revision;
+   const unsigned page = audio_active_page;
    rr_audio_route_page_t current = {0};
    for (unsigned i = 0; i < audio_document->page_count; i++)
       if (audio_document->pages[i].id == audio_active_page)
@@ -2758,8 +2875,15 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
          79,255,audio_active_page != 1,&result);
    g_free(saved_color);
    g_free(color_key);
+   if (accepted && (editor_owner != graph_editor_active || !audio_loaded ||
+       !audio_document || !audio_editable || *audio_pending_kind ||
+       revision != audio_revision || page != audio_active_page)) {
+      audio_status_set("Server graph changed while the page dialog was open; reopen it before editing.");
+      rrui_gtk_patch_page_edit_result_clear(&result);
+      return;
+   }
    if (accepted) {
-      unsigned id = audio_active_page;
+      unsigned id = page;
       const gboolean deleting = result.delete_requested;
       const gboolean ok = deleting ?
          rr_audio_route_page_remove(audio_document, id, result.delete_blocks) :
