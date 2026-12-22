@@ -14145,6 +14145,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
       1.,G_CALLBACK(remote_host_zoom_step),G_CALLBACK(remote_host_zoom_reset),
       G_CALLBACK(remote_host_zoom_changed),NULL);
    gtk_box_pack_start(GTK_BOX(footer),zoom.bar,FALSE,FALSE,0);
+   gtk_box_pack_start(GTK_BOX(footer),rr_gtk_routing_focus_zoom_button(page),FALSE,FALSE,0);
    gtk_box_pack_start(GTK_BOX(page),footer,FALSE,FALSE,0);
    h->canvas=canvas;
    h->scroller=scroll;

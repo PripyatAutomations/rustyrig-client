@@ -32,6 +32,7 @@
 #include <rrclient/database.h>
 #include <rrclient/connman.h>
 #include <librustyaxe/event-bus.h>
+#include <librustyui/gtk.patchbay.editor.h>
 #include <rrclient/gtk/gtk.receiver-directory.h>
 #include <rrclient/ui.h>
 #include <rrclient/gtk/gtk.connect-button.h>
@@ -111,10 +112,27 @@ static void rr_focus_leave(void) {
    if (GTK_IS_NOTEBOOK(main_notebook))
       gtk_tabs_chat_layout_recheck(GTK_NOTEBOOK(main_notebook));
 }
+/* The patchbay canvas is stable, but the embedded schematic can be
+ * replaced on page/revision changes. Resolve the visible stack child. */
+static GtkWidget *rr_focus_active_canvas(GtkWidget *page) {
+   GtkWidget *graph=g_object_get_data(G_OBJECT(page),"rr-focus-canvas");
+   if (!GTK_IS_WIDGET(graph)) {
+      return NULL;
+   }
+   GtkWidget *stack=gtk_widget_get_ancestor(graph,GTK_TYPE_STACK);
+   if (GTK_IS_STACK(stack)) {
+      GtkWidget *child=gtk_stack_get_visible_child(GTK_STACK(stack));
+      GtkWidget *schematic=child?g_object_get_data(G_OBJECT(child),"rr-focus-canvas"):NULL;
+      if (GTK_IS_WIDGET(schematic)) {
+         return schematic;
+      }
+   }
+   return graph;
+}
 static void rr_focus_enter(GtkWidget *page) {
    if (!GTK_IS_WIDGET(page) || !GTK_IS_WINDOW(main_window)) return;
    GtkWidget *toolbar=g_object_get_data(G_OBJECT(page),"rr-focus-toolbar");
-   GtkWidget *canvas=g_object_get_data(G_OBJECT(page),"rr-focus-canvas");
+   GtkWidget *canvas=rr_focus_active_canvas(page);
    if (!GTK_IS_WIDGET(toolbar) || !GTK_IS_WIDGET(canvas)) return;
    rr_focus_leave();
    GtkWidget *owner=gtk_widget_get_parent(page);
@@ -181,6 +199,33 @@ static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer
    else if (event->y>=72.) gtk_widget_hide(rr_focus.toolbar);
    return FALSE; /* Preserve the graph's pan/drag/zoom event handlers. */
 }
+static void rr_focus_schematic_menu(GtkWidget *menu,gpointer page) {
+   rr_gtk_routing_focus_append_menu(menu,GTK_WIDGET(page));
+}
+static void rr_focus_stack_changed(GObject *stack,GParamSpec *property,gpointer user) {
+   (void)stack;
+   (void)property;
+   GtkWidget *page=GTK_WIDGET(user);
+   GtkWidget *canvas=rr_focus_active_canvas(page);
+   GtkWidget *graph=g_object_get_data(G_OBJECT(page),"rr-focus-canvas");
+   if (!canvas) {
+      return;
+   }
+   if (canvas!=graph && !g_object_get_data(G_OBJECT(canvas),"rr-focus-schematic-bound")) {
+      g_object_set_data(G_OBJECT(canvas),"rr-focus-schematic-bound",GINT_TO_POINTER(1));
+      gtk_widget_add_events(canvas,GDK_POINTER_MOTION_MASK);
+      g_signal_connect_object(canvas,"motion-notify-event",
+         G_CALLBACK(rr_focus_motion),page,G_CONNECT_AFTER);
+      rrui_gtk_patch_menu_extension_t *extension=g_new0(rrui_gtk_patch_menu_extension_t,1);
+      extension->append=rr_focus_schematic_menu;
+      extension->user=page;
+      g_object_set_data_full(G_OBJECT(canvas),"rrui-patch-menu-extension",extension,g_free);
+   }
+   if (rr_focus.page==page) {
+      rr_focus.canvas=canvas;
+      gtk_widget_grab_focus(canvas);
+   }
+}
 /* Keep fullscreen under explicit F11/toolbar control. Escape remains
  * available to close menus and cancel edits without changing window mode. */
 bool gui_fullscreen_toggle(void);
@@ -217,8 +262,14 @@ void rr_gtk_routing_focus_attach(GtkWidget *page,GtkWidget *toolbar,GtkWidget *c
    g_object_set_data(G_OBJECT(page),"rr-focus-attached",GINT_TO_POINTER(1));
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
-   g_signal_connect_after(canvas,"motion-notify-event",G_CALLBACK(rr_focus_motion),page);
+   g_signal_connect_object(canvas,"motion-notify-event",G_CALLBACK(rr_focus_motion),page,G_CONNECT_AFTER);
    g_signal_connect(page,"destroy",G_CALLBACK(rr_focus_destroy),NULL);
+   GtkWidget *stack=gtk_widget_get_ancestor(canvas,GTK_TYPE_STACK);
+   if (GTK_IS_STACK(stack)) {
+      g_signal_connect_object(stack,"notify::visible-child",
+         G_CALLBACK(rr_focus_stack_changed),page,0);
+      rr_focus_stack_changed(G_OBJECT(stack),NULL,page);
+   }
    GtkWidget *owner=gtk_widget_get_parent(page);
    if (GTK_IS_NOTEBOOK(owner) &&
        !g_object_get_data(G_OBJECT(owner),"rr-focus-switch-hook")) {
