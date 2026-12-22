@@ -61,6 +61,7 @@ typedef struct roomtx {
    uint64_t sent_frames;
    volatile gint granted, ptt_asserted, codec_pcm_rate;
    volatile gint pcm_seen, pcm_nonzero, pcm_enqueued, pcm_encoded, frames_sent;
+   volatile gint pcm_channel_missing;
    volatile gint queue_dropped, encode_failed, send_failed, pcm_format_rejected;
    volatile gint setup_sent, setup_failed;
    gint64 grant_since_us, last_diag_us, last_encoder_warn_us, last_setup_warn_us;
@@ -739,10 +740,14 @@ void rr_roomtx_feed_channels(const char *source, const void *pcm, size_t frames,
          }
          const unsigned mask = roomtx_source_mask(r, hq, source);
          for (unsigned dest = 0; dest < 2; dest++) {
-            if ((mask & (1u << dest)) &&
-                (available & (1u << r->pcm[hq][dest].source_channel))) {
-               roomtx_feed_one(r, hq, dest, pcm, frames, format);
+            if (!(mask & (1u << dest))) {
+               continue;
             }
+            if (!(available & (1u << r->pcm[hq][dest].source_channel))) {
+               g_atomic_int_inc(&r->pcm_channel_missing);
+               continue;
+            }
+            roomtx_feed_one(r, hq, dest, pcm, frames, format);
          }
       }
    }
@@ -1106,6 +1111,7 @@ static void roomtx_refresh_grant(void *data) {
    if (was_granted != granted) {
       if (granted) {
          g_atomic_int_set(&r->pcm_seen, 0);
+          g_atomic_int_set(&r->pcm_channel_missing, 0);
          g_atomic_int_set(&r->pcm_nonzero, 0);
          g_atomic_int_set(&r->pcm_format_rejected, 0);
          g_atomic_int_set(&r->pcm_enqueued, 0);
@@ -1275,6 +1281,7 @@ static gboolean roomtx_poll(gpointer unused) {
           (r->last_diag_us && at - r->last_diag_us < 5 * G_USEC_PER_SEC))
          continue;
       const gint seen = g_atomic_int_get(&r->pcm_seen);
+      const gint missing_channel = g_atomic_int_get(&r->pcm_channel_missing);
       const gint queued = g_atomic_int_get(&r->pcm_enqueued);
       const gint nonzero = g_atomic_int_get(&r->pcm_nonzero);
       const gint rejected = g_atomic_int_get(&r->pcm_format_rejected);
@@ -1303,8 +1310,9 @@ static gboolean roomtx_poll(gpointer unused) {
             !roomtx_pcm_mask(r, FALSE) && !roomtx_pcm_mask(r, TRUE) ? "AUDIO_UNWIRED" :
             !selected_rate ? "UNKNOWN_CODEC_PCM_FORMAT" :
             !selected_gate ? "PTT_LANE_UNWIRED" :
-            !seen ? "SOURCE_MISSING" :
-            rejected && !queued ? "PCM_FORMAT_REJECTED" : !queued ? "MIXER_SILENT" :
+            rejected && !queued ? "PCM_FORMAT_REJECTED" :
+            !seen && missing_channel ? "SOURCE_CHANNEL_MISSING" :
+            !seen ? "SOURCE_MISSING" : !queued ? "MIXER_SILENT" :
             encoder_failed ? "ENCODER_ERROR" : setup_failed ? "CODEC_SETUP_SEND_FAILED" :
             !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
@@ -1315,8 +1323,9 @@ static gboolean roomtx_poll(gpointer unused) {
             !roomtx_pcm_mask(r, FALSE) && !roomtx_pcm_mask(r, TRUE) ? "Connect the TX mixer to the room's AUDIO IN." :
             !selected_rate ? "Codec PCM format unknown; check librrprotocol profile and matching fwdsp pipeline." :
             !selected_gate ? "Wire PTT IN to the codec-selected LQ/HQ lane." :
-            !seen ? "Inspect the upstream PCM source and TX mixer cable." :
-            rejected && !queued ? "Check PCM rate and mono/stereo width at the input." :
+            rejected && !queued ? "PCM reached this transport but was rejected; check rate, sample format and input registration." :
+            !seen && missing_channel ? "The wired producer published PCM without the selected L/R output; inspect mixer routing and cable pins." :
+            !seen ? "No PCM reached the selected wired input; inspect the named producer's output and upstream graph cables." :
             !queued ? "Inspect the room transport mixer clock." :
             setup_failed ? "Inspect codec setup-frame delivery, especially Ogg/FLAC stream headers." :
             encoder_failed || !encoded ? "Inspect the fwdsp encoder pipeline and startup log." :
@@ -1327,16 +1336,23 @@ static gboolean roomtx_poll(gpointer unused) {
             "Inspect stage counters.";
          /* Silence and a low PTT input can be intentional. Put them with
           * counters in the TX profile, not in the normal warning stream. */
+         char lq_desc[160], hq_desc[160];
+         roomtx_source_text(r, FALSE, lq_desc);
+         roomtx_source_text(r, TRUE, hq_desc);
          if (g_strcmp0(r->last_signal_problem, stage)) {
             r->last_signal_problem = stage;
-            if (strcmp(stage, "PCM_ZERO") || !sent)
-               Log(LOG_WARN, "audio.roomtx", "TX audio incomplete for %s via %s [%s, codec %s]. %s",
-                   r->room, r->profile, stage, r->codec[0] ? r->codec : "not started", next);
+            if (strcmp(stage, "PCM_ZERO") || !sent) {
+               Log(LOG_WARN, "audio.roomtx",
+                   "TX audio incomplete for %s via %s [%s, encoder %s]. "
+                   "PCM rate=%u Hz; LQ inputs: %s; HQ inputs: %s. %s",
+                   r->room, r->profile, stage,
+                   r->codec[0] ? r->codec : "not started",
+                   selected_rate, lq_desc, hq_desc, next);
+            }
          }
-         char lq_desc[160], hq_desc[160];
          Log(LOG_DEBUG, "audio.roomtx",
              "Room TX incomplete stage=%s room=%s via=%s lq=%s hq=%s "
-             "ptt=%s/%d codec=%s channel=%s codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d setup-sent:%d setup-failed:%d queue-drops:%d encoder-errors:%d send-errors:%d; next=%s",
+             "ptt=%s/%d codec=%s channel=%s codec-rate=%u lq-ptt=%d hq-ptt=%d counters=source:%d missing-channel:%d nonzero:%d format-rejected:%d queued:%d encoded:%d sent:%d setup-sent:%d setup-failed:%d queue-drops:%d encoder-errors:%d send-errors:%d; next=%s",
              stage,r->room,r->profile,
              roomtx_source_text(r, FALSE, lq_desc),
              roomtx_source_text(r, TRUE, hq_desc),
@@ -1344,7 +1360,7 @@ static gboolean roomtx_poll(gpointer unused) {
              r->codec[0]?r->codec:"(not-started)",
              r->tx_uuid[0]?r->tx_uuid:"(unassigned)",
              selected_rate,lq_ptt,hq_ptt,
-             seen,nonzero,rejected,queued,encoded,sent,setup_sent,setup_failed,
+             seen,missing_channel,nonzero,rejected,queued,encoded,sent,setup_sent,setup_failed,
              dropped,encoder_failed,network_failed,
              next);
       } else {
