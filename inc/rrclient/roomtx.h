@@ -17,6 +17,8 @@ bool rr_roomtx_wants_source(const char *source);
 bool rr_roomtx_source_active(const char *source);
 bool rr_roomtx_has_any(void);
 void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid);
+void rr_roomtx_publish_inactive_graph(rr_audio_graph_t *graph);
+void rr_roomtx_graph_metadata(rr_ag_view_node_t *node);
 void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
                     const rr_pcm_stream_format_t *format);
 /* A mixer reports which of its output channels actually have PCM. */

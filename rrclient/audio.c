@@ -8946,6 +8946,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          RR_AUDIO_CHAT_SOURCE_PCM_SOCKET, RR_AUDIO_CHAT_CONTROL_SOURCE,
          RR_AUDIO_CHAT_PCM_SOCKET, NULL);
    }
+   /* Keep the configured room TX faces and cables when all media
+    * attachments disappear. Publish after local producers exist. */
+   rr_roomtx_publish_inactive_graph(graph);
    rr_audio_graph_snapshot_t *mute_inventory = g_new0(rr_audio_graph_snapshot_t, 1);
    audio_mute_node_count = 0;
    if (mute_inventory && rr_audio_graph_snapshot(graph, mute_inventory)) {
@@ -9473,6 +9476,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          if (g_str_has_prefix(node->id, "room.audio.") &&
              (g_str_has_suffix(node->id, ".transport.lq") ||
               g_str_has_suffix(node->id, ".transport.hq"))) {
+            rr_roomtx_graph_metadata(node);
             for (size_t k = 0; k < count; k++) {
                char prefix[64];
                g_snprintf(prefix, sizeof(prefix), "room.audio.%s.transport.",

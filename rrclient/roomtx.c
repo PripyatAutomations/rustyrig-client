@@ -1366,9 +1366,10 @@ static gboolean roomtx_poll(gpointer unused) {
    }
    return G_SOURCE_CONTINUE;
 }
-void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
-   roomtx_t *r = roomtx_find(rx_uuid);
-   if (!graph || !r) return;
+static void roomtx_publish_nodes(rr_audio_graph_t *graph, roomtx_t *r, bool attached) {
+   if (!graph || !r) {
+      return;
+   }
    const char *nodes[2] = {r->lq_id, r->hq_id};
    for (unsigned i = 0; i < 2; i++) {
       unsigned rate = i ? r->hq_rate : 16000;
@@ -1382,6 +1383,7 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
        * PTT, grant and codec subscription are run-time gates; hiding the
        * block before it is keyed would make manual wiring impossible. */
       rr_audio_graph_set_health(graph, nodes[i],
+                                !attached ? RR_AG_STOPPED :
                                 engine ? RR_AG_HEALTHY : RR_AG_FAILED);
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
                  RR_SIGNAL_PCM, false, rate, false, "L IN");
@@ -1405,6 +1407,33 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
        * an ordinary graph audio edge to the separate PTT control sink. */
    }
    /* No redundant room-wide control face: the transport inputs own PTT. */
+}
+void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
+   roomtx_publish_nodes(graph, roomtx_find(rx_uuid), true);
+}
+void rr_roomtx_publish_inactive_graph(rr_audio_graph_t *graph) {
+   /* Active attachments have already registered their nodes. Duplicate
+    * add_node fails harmlessly; only absent room faces get STOPPED.
+    * This is the configured graph inventory, never a new media grant. */
+   for (roomtx_t *r=roomtx_rooms; r; r=r->next) {
+      roomtx_publish_nodes(graph,r,false);
+   }
+}
+void rr_roomtx_graph_metadata(rr_ag_view_node_t *node) {
+   if (!node) {
+      return;
+   }
+   for (roomtx_t *r=roomtx_rooms; r; r=r->next) {
+      if (strcmp(node->id,r->lq_id) && strcmp(node->id,r->hq_id)) {
+         continue;
+      }
+      g_strlcpy(node->stream_room,r->room,sizeof(node->stream_room));
+      g_strlcpy(node->stream_profile,r->profile,sizeof(node->stream_profile));
+      node->channels=2;
+      node->sample_format=RR_PCM_S16LE;
+      node->pcm_output=FALSE;
+      break;
+   }
 }
 void rr_roomtx_init(void) {
    g_atomic_int_set(&roomtx_running, 1);
