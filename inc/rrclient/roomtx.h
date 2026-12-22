@@ -22,6 +22,8 @@ void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
 void rr_roomtx_encoded(const char *identity, const char codec[5],
                        const void *data, size_t bytes, bool setup, bool *handled);
 void rr_roomtx_request_bind(const char *transport_id, const char *source);
+/* Connect/disconnect only the explicitly selected PCM channel(s). */
+void rr_roomtx_request_bind_channels(const char *transport_id, const char *source, unsigned lanes);
 /* Boolean PTT cable is separate from the PCM transport input. */
 void rr_roomtx_request_ptt_bind(const char *transport_id, const char *source);
 /* Current explicitly wired Boolean PTT source for this room TX sink. */
