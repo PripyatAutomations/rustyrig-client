@@ -1231,10 +1231,11 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
       rr_audio_graph_set_health(graph, nodes[i],
                                 engine ? RR_AG_HEALTHY : RR_AG_FAILED);
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7200u,
-                 RR_SIGNAL_PCM, false, rate, false, "AUDIO IN");
-      /* Both transport variants expose the same room-owned Boolean gate.
-       * The binding is room-wide; codec negotiation chooses one PCM lane.
-       * PTT alone never grants RF authority or connects an audio source. */
+                 RR_SIGNAL_PCM, false, rate, false, "L IN");
+      rr_audio_graph_port_register_named(graph, nodes[i], 0x7201u,
+                 RR_SIGNAL_PCM, false, rate, false, "R IN");
+      /* Independent explicit Boolean gate on each transport. Codec
+       * negotiation selects one rate; PTT alone grants no RF authority. */
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7202u,
                  RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
       /* This transport consumes local PCM and sends encoded media to the
