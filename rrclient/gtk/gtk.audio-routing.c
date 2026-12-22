@@ -5024,6 +5024,7 @@ static gboolean routing_logic_source_position(const char *source, double *x, dou
    (void)user;
    return onair_source_position(source, x, y);
 }
+static void routing_queue(void);
 static char routing_logic_external_target[64];
 static gboolean routing_logic_external_at(double x, double y, char out[64]) {
    out[0] = 0;
@@ -5878,6 +5879,7 @@ static gint routing_room_tx_target = -1; /* Voice-room TX AUDIO IN */
 static gint routing_roomtx_target = -1; /* Rig/SDR-room TX transport IN */
 static unsigned routing_roomtx_source_channel, routing_roomtx_destination_channel;
 static gint routing_roomtx_ptt_target = -1; /* Per-room Boolean PTT input */
+static char routing_roomtx_ptt_source[64];
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
@@ -6012,6 +6014,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_room_tx_target = -1;
    routing_roomtx_target = -1;
    routing_roomtx_ptt_target = -1;
+   routing_roomtx_ptt_source[0] = 0;
    routing_mic_call_capture_target = -1;
    routing_mic_rate_target = -1;
    routing_tx_transport_target = -1;
@@ -6048,23 +6051,23 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
    }
    routing_offline_target = -1;
-   /* Input-first gesture from a room TX PTT socket back to the local
-    * operator PTT output. Use the identical room-level binding as the
-    * output-first gesture; never generate a generic AUDIO/CONTROL edge. */
-   if (graph_drag_mixer && ptt_visible &&
-       routing_block_on_page("local.ui.ptt") &&
-       g_str_has_prefix(origin_node->id,"room.audio.") &&
-       (g_str_has_suffix(origin_node->id,".tx") ||
-        g_str_has_suffix(origin_node->id,".transport.lq") ||
-        g_str_has_suffix(origin_node->id,".transport.hq"))) {
-      guint role=0;
-      if (routing_trunk_port_signal(origin,graph_drag_channel,TRUE,&role)==RR_SIGNAL_BOOL &&
-          role==RR_SIGNAL_ROLE_PTT &&
-          hypot(x-ptt_x-150.,y-ptt_y-35.)<=routing_pin_radius()*2.) {
-         routing_roomtx_ptt_target=origin;
-         *source_index=origin; /* distinguished by source == sink at commit */
-         *snap_x=ptt_x+150.;
-         *snap_y=ptt_y+35.;
+   /* Input-first gesture resolves any visible Boolean output. */
+   if (graph_drag_mixer && g_str_has_prefix(origin_node->id, "room.audio.") &&
+       (g_str_has_suffix(origin_node->id, ".transport.lq") ||
+        g_str_has_suffix(origin_node->id, ".transport.hq"))) {
+      guint role = 0;
+      char source[64];
+      double sx, sy;
+      if (routing_trunk_port_signal(origin, graph_drag_channel, TRUE, &role) == RR_SIGNAL_BOOL &&
+          role == RR_SIGNAL_ROLE_PTT &&
+          rr_logic_canvas_output_at(x, y, source, sizeof(source)) &&
+          routing_onair_source_on_page(source) &&
+          onair_source_position(source, &sx, &sy)) {
+         routing_roomtx_ptt_target = origin;
+         g_strlcpy(routing_roomtx_ptt_source, source, sizeof(routing_roomtx_ptt_source));
+         *source_index = origin;
+         *snap_x = sx;
+         *snap_y = sy;
          return TRUE;
       }
    }
@@ -20122,9 +20125,10 @@ static void routing_graph_commit_connected_target(gint source_index) {
       if (graph_snapshot && source_index >= 0 && sink >= 0 &&
           (guint)source_index < graph_snapshot->node_count &&
           (guint)sink < graph_snapshot->node_count) {
-         if (source_index == sink) {
+         if (source_index == sink && routing_roomtx_ptt_source[0]) {
             rr_roomtx_request_ptt_bind(graph_snapshot->nodes[sink].id,
-                                       RRCLIENT_ROUTING_PTT_LOCAL);
+                                       routing_roomtx_ptt_source);
+            routing_roomtx_ptt_source[0] = 0;
             routing_queue();
             return;
          }
