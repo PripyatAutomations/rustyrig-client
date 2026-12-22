@@ -4866,6 +4866,359 @@ static void onair_disconnect(void) {
 }
 
 static gint onair_hit(double x, double y) {
+   if ((!onair_visible || !routing_block_on_page("local.ui.onair")) && (!ptt_visible || !routing_block_on_page("local.ui.ptt"))) {
+      return 0;
+   }
+
+   if (onair_visible && routing_block_on_page("local.ui.onair") && x >= onair_x && x <= onair_x + ONAIR_W && y >= onair_y && y <= onair_y + ONAIR_H) {
+      return 1;
+   }
+
+   if (ptt_visible && routing_block_on_page("local.ui.ptt") && x >= ptt_x && x <= ptt_x + 150. && y >= ptt_y && y <= ptt_y + 70.) {
+      return 2;
+   }
+
+   if (routing_block_on_page("local.ui.onair") && onair_wire_hit(x, y)) {
+      return 3;
+   }
+
+   return 0;
+}
+
+/* The visible ON AIR display is a normal floating panel. Its associated routing block is only a red PTT input socket, not a second transmitter. */
+static gboolean onair_panel_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
+   (void)unused;
+   double w = MAX(1., gtk_widget_get_allocated_width(widget));
+   double h = MAX(1., gtk_widget_get_allocated_height(widget));
+   gboolean lit = onair_logic_state();
+   cairo_save(cr);
+   cairo_scale(cr, w / 175., h / 76.);
+   cairo_set_source_rgb(cr, lit ? .55 : .14, lit ? .06 : .17, lit ? .04 : .20);
+   cairo_rectangle(cr, 0, 0, 175, 76);
+   cairo_fill(cr);
+   cairo_set_source_rgb(cr, lit ? 1. : .50, lit ? .29 : .48, lit ? .22 : .50);
+   cairo_set_line_width(cr, 3.);
+   cairo_rectangle(cr, 1.5, 1.5, 172, 73);
+   cairo_stroke(cr);
+   cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+   cairo_set_font_size(cr, 31.);
+   cairo_text_extents_t ext;
+   cairo_text_extents(cr, "ON AIR", &ext);
+   cairo_move_to(cr, (175. - ext.width) / 2. - ext.x_bearing, 48.);
+   cairo_show_text(cr, "ON AIR");
+   cairo_restore(cr);
+
+   return FALSE;
+}
+
+static void onair_panel_ensure(gboolean explicit_open) {
+   if (!routing_overlay || !GTK_IS_NOTEBOOK(main_notebook)) {
+      return;
+   }
+
+   if (!onair_panel) {
+      onair_panel = rr_floating_panel_new(GTK_OVERLAY(routing_overlay), GTK_NOTEBOOK(main_notebook), "onair-indicator", "ON AIR");
+
+      if (!onair_panel) {
+         return;
+      }
+      rr_floating_panel_set_content_sized(onair_panel);
+      rr_floating_panel_set_minimizable(onair_panel, TRUE);
+      rr_floating_panel_set_closable(onair_panel, TRUE);
+      rr_floating_panel_set_initial_position(onair_panel, 360, 120);
+      onair_panel_canvas = gtk_drawing_area_new();
+      gtk_widget_set_size_request(onair_panel_canvas, 95, 42);
+      /* Keep the indicator at its natural dimensions regardless of its dock. */
+      gtk_widget_set_hexpand(onair_panel_canvas, FALSE);
+      gtk_widget_set_vexpand(onair_panel_canvas, FALSE);
+      g_signal_connect(onair_panel_canvas, "draw", G_CALLBACK(onair_panel_draw), NULL);
+      gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(onair_panel)), onair_panel_canvas, TRUE, TRUE, 0);
+      /* The ON AIR sign is its own chrome and drag handle. Do not display a
+       * redundant header/titlebar, but retain the panel's resizing behavior. */
+      rr_floating_panel_set_compact(onair_panel, onair_panel_canvas);
+   }
+
+   if (explicit_open) {
+      rr_floating_panel_present(onair_panel);
+   } else {
+      rr_floating_panel_show(onair_panel);
+   }
+
+   if (onair_panel_canvas) {
+      gtk_widget_queue_draw(onair_panel_canvas);
+   }
+}
+
+static gboolean onair_source_position(const char *source, double *x, double *y) {
+   if (rr_logic_canvas_output_position(source, x, y)) {
+      return TRUE;
+   }
+   if (!strcmp(source, RRCLIENT_ROUTING_PTT_LOCAL)) {
+      if (!ptt_visible) {
+         return FALSE;
+      }
+      *x = ptt_x + 150.;
+      *y = ptt_y + 35.;
+
+      return TRUE;
+   }
+   unsigned slot = 0;
+   char junk = 0;
+   if (sscanf(source, "proc.utility.%u%c", &slot, &junk) == 1 && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX && graph_snapshot) {
+      rr_audio_utility_info_t info;
+      if (!rr_audio_utility_get(slot, &info) || (info.kind != 'V' && info.kind != 'Y' && info.kind != 'F')) {
+         return FALSE;
+      }
+      for (guint i = 0; i < graph_snapshot->node_count; i++) {
+         const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+         if (!strcmp(n->id, source) && !graph_missing_since[i]) {
+            *x = routing_node_x(n) + (info.kind == 'F' ? RR_GTK_GRAPH_NODE_W : RR_GTK_GRAPH_NODE_W * .91);
+            *y = routing_node_y(n) + (info.kind == 'F' ? 110. : 108.);
+            return TRUE;
+         }
+      }
+      return FALSE;
+   }
+   if (sscanf(source, "modem%u.ptt%c", &slot, &junk) != 1 || slot < 1 || slot > RR_LOCAL_MODEM_MAX || !graph_snapshot) {
+      return FALSE;
+   }
+   char id[64];
+   g_snprintf(id, sizeof(id), "modem%u.tx", slot);
+
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+
+      if (strcmp(id, n->id) || graph_missing_since[i]) {
+         continue;
+      }
+      *x = routing_node_x(n) + RR_GTK_GRAPH_NODE_W;
+      *y = routing_node_y(n) + routing_pcm_height(n) - 16.;
+
+      return TRUE;
+   }
+
+   return FALSE;
+}
+
+/* A valid wire is not visible merely because the sink is on this page.
+ * Its source must also belong to the page; interpage routes need trunks. */
+static gboolean routing_onair_source_on_page(const char *source) {
+   if (!source || !*source) {
+      return FALSE;
+   }
+   if (!strcmp(source, RRCLIENT_ROUTING_PTT_LOCAL)) {
+      return routing_block_on_page("local.ui.ptt");
+   }
+   unsigned slot = 0;
+   char tail = 0;
+   if (sscanf(source, "modem%u.ptt%c", &slot, &tail) == 1 && slot) {
+      char id[64];
+      g_snprintf(id, sizeof(id), "modem%u.tx", slot);
+      return routing_block_on_page(id);
+   }
+   return routing_block_on_page(source);
+}
+/* Logic gate outputs are generic boolean sources. ON AIR is only a
+ * visual sink; it never keys hardware. */
+/* Preserve the existing ON AIR position helper's 3-argument interface;
+ * the generic logic canvas callback accepts an opaque user pointer. */
+static gboolean routing_logic_source_position(const char *source, double *x, double *y, gpointer user) {
+   (void)user;
+   return onair_source_position(source, x, y);
+}
+static void routing_queue(void);
+static char routing_logic_external_target[64];
+/* Select the closest input socket, including competing PCM pins. */
+static gboolean routing_logic_external_hit(double x, double y, double radius,
+                                           char out[64], double *px, double *py) {
+   out[0] = 0;
+   double best = radius;
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (!routing_block_on_page(node->id) || !routing_pcm_node_visible(node) ||
+          graph_missing_since[i]) {
+         continue;
+      }
+      const gboolean meter = g_str_has_prefix(node->id, "meter.voltage.");
+      const gboolean transport = g_str_has_prefix(node->id, "room.audio.") &&
+         (g_str_has_suffix(node->id, ".transport.lq") ||
+          g_str_has_suffix(node->id, ".transport.hq"));
+      if (!meter && !transport) {
+         continue;
+      }
+      guint count = meter ? G_N_ELEMENTS(routing_voltage_input_ports) : 0;
+      const rr_gtk_graph_port_t *ports = meter ? routing_voltage_input_ports :
+         routing_plugin_descriptors(node, &count);
+      for (guint k = 0; ports && k < count; k++) {
+         const rr_gtk_graph_port_t *pin = &ports[k];
+         if (pin->output) {
+            continue;
+         }
+         const double sx = routing_node_x(node) + pin->x;
+         const double sy = routing_node_y(node) + pin->y;
+         const double distance = hypot(x - sx, y - sy);
+         if (distance > best) {
+            continue;
+         }
+         best = distance;
+         out[0] = 0;
+         if (meter || (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+                      pin->name && !strcmp(pin->name, "PTT IN"))) {
+            g_strlcpy(out, node->id, 64);
+            if (px) {
+               *px = sx;
+            }
+            if (py) {
+               *py = sy;
+            }
+         }
+      }
+   }
+   return out[0] != 0;
+}
+static gboolean routing_logic_external_at(double x, double y, char out[64]) {
+   return routing_logic_external_hit(x, y, routing_pin_radius() * 2., out, NULL, NULL);
+}
+static gboolean routing_logic_output_at(double x, double y, char out[64],
+                                        double *px, double *py) {
+   out[0] = 0;
+   double radius = routing_pin_radius() * 2.;
+   if (ptt_visible && routing_block_on_page("local.ui.ptt") &&
+       hypot(x - ptt_x - 150., y - ptt_y - 35.) <= radius) {
+      g_strlcpy(out, RRCLIENT_ROUTING_PTT_LOCAL, 64);
+   } else if (!rr_logic_canvas_output_at(x, y, out, 64)) {
+      /* Modem and utility control pins are outside the logic canvas. */
+      for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+         unsigned slot = 0;
+         char tail = 0, id[64];
+         if (sscanf(node->id, "modem%u.tx%c", &slot, &tail) == 1 &&
+             slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
+            g_snprintf(id, sizeof(id), "modem%u.ptt", slot);
+         } else if (g_str_has_prefix(node->id, "proc.utility.")) {
+            g_strlcpy(id, node->id, sizeof(id));
+         } else {
+            continue;
+         }
+         double sx, sy;
+         if (!routing_onair_source_on_page(id) || !onair_source_position(id, &sx, &sy)) {
+            continue;
+         }
+         const double distance = hypot(x - sx, y - sy);
+         if (distance <= radius) {
+            radius = distance;
+            g_strlcpy(out, id, 64);
+         }
+      }
+   }
+   return out[0] && routing_onair_source_on_page(out) && onair_source_position(out, px, py);
+}
+static gboolean routing_logic_bind_external(const char *target, const char *source) {
+   if (!source || !*source || !target || !*target ||
+       !routing_onair_source_on_page(source)) {
+      return FALSE;
+   }
+   unsigned meter = 0;
+   char tail = 0;
+   if (sscanf(target, "meter.voltage.%u%c", &meter, &tail) == 1) {
+      return audio_voltage_meter_bind(meter, source);
+   }
+   if (g_str_has_prefix(target, "room.audio.") &&
+       (g_str_has_suffix(target, ".transport.lq") ||
+        g_str_has_suffix(target, ".transport.hq"))) {
+      rr_roomtx_request_ptt_bind(target, source);
+      return TRUE;
+   }
+   return FALSE;
+}
+static void routing_logic_attach_onair(const char *source, gpointer user) {
+   (void)user;
+   if (!source || !*source) {
+      return;
+   }
+   if (routing_logic_external_target[0]) {
+      if (routing_logic_bind_external(routing_logic_external_target, source)) {
+         routing_queue();
+         graph_canvas_update_size();
+      }
+      return;
+   }
+   g_strlcpy(onair_source, source, sizeof(onair_source));
+   onair_connected = TRUE;
+   bool valid = false, high = false;
+   onair_active = rr_logic_canvas_output(source, &valid, &high) && valid && high;
+   onair_save();
+   graph_canvas_update_size();
+   if (onair_panel_canvas) {
+      gtk_widget_queue_draw(onair_panel_canvas);
+   }
+}
+static void onair_draw(cairo_t *cr) {
+   /* The drawn cable is the actual persisted per-room PTT input binding.
+    * Never infer a wire from a server's physical keyed status. */
+   if (graph_snapshot) for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (!g_str_has_prefix(n->id, "room.audio.") ||
+          !(g_str_has_suffix(n->id, ".tx") ||
+            g_str_has_suffix(n->id, ".transport.lq") ||
+            g_str_has_suffix(n->id, ".transport.hq")) ||
+          !routing_block_on_page(n->id)) continue;
+      char source[64];
+      if (!rr_roomtx_ptt_binding(n->id, source, sizeof(source)) || !source[0] ||
+          !routing_onair_source_on_page(source)) continue;
+      double sx, sy;
+      if (!onair_source_position(source, &sx, &sy)) continue;
+      guint count = 0;
+      const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
+      for (guint k = 0; ports && k < count; k++) {
+         const rr_gtk_graph_port_t *pin = &ports[k];
+         if (pin->output || pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN ||
+             !pin->name || strcmp(pin->name, "PTT IN")) continue;
+         const double dx = routing_node_x(n) + pin->x;
+         const double dy = routing_node_y(n) + pin->y;
+         cairo_save(cr);
+         cairo_set_source_rgb(cr, .96, .20, .20);
+         cairo_set_line_width(cr, 2.);
+         cairo_move_to(cr, sx, sy);
+         cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+         cairo_stroke(cr);
+         cairo_restore(cr);
+         break;
+      }
+   }
+   /* Draw saved CV cables whose source is a control-model node, rather
+    * than a PCM snapshot node with an ordinary graph edge. */
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      unsigned meter = 0;
+      char tail = 0, source[64];
+      if (sscanf(n->id, "meter.voltage.%u%c", &meter, &tail) != 1 ||
+          !routing_block_on_page(n->id) ||
+          !audio_voltage_meter_info(meter, source, NULL, NULL, NULL) ||
+          !source[0] || !routing_onair_source_on_page(source)) {
+         continue;
+      }
+      gboolean pcm_source = FALSE;
+      for (guint j = 0; j < graph_snapshot->node_count; j++) {
+         if (!strcmp(graph_snapshot->nodes[j].id, source)) {
+            pcm_source = TRUE;
+            break;
+         }
+      }
+      double sx, sy;
+      if (pcm_source || !onair_source_position(source, &sx, &sy)) {
+         continue;
+      }
+      const double dx = routing_node_x(n) + routing_voltage_input_ports[0].x;
+      const double dy = routing_node_y(n) + routing_voltage_input_ports[0].y;
+      cairo_save(cr);
+      cairo_set_source_rgb(cr, .30, .83, .35);
+      cairo_set_line_width(cr, 2.);
+      cairo_move_to(cr, sx, sy);
+      cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+   }
    /* Existing consumers remain visible while another cable is created. */
    double sx = 0., sy = 0., dx = onair_x, dy = onair_y + ONAIR_H / 2.;
    if (onair_visible && routing_block_on_page("local.ui.onair") &&
