@@ -8733,16 +8733,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
 
       /* Stable TX endpoint ownership follows the remote room, not the
        * physical server rigN block or the focused GTK connection. */
-      rr_audio_graph_add_node(graph, tx, RR_AG_SINK);
       if (g_str_has_prefix(streams[i].id, "client-rx-")) {
-         const rx_route_t *attachment = audio_room_transport_selected(streams[i].uuid);
-         const char *profile = attachment && attachment->connection ?
-            rrclient_connection_name(attachment->connection) : streams[i].server;
-         /* Graph enumeration only projects existing room media state;
-          * subscription synchronization owns TX worker creation. */
-         (void)profile;
+         /* The room publisher owns all three TX faces and their typed
+          * sockets. Pre-creating .tx here prevented the publisher from
+          * registering its Boolean input, and legacy direct modem links
+          * advertised PCM cables to a control-only node. */
          rr_roomtx_publish_graph(graph, streams[i].uuid);
+         continue;
       }
+      rr_audio_graph_add_node(graph, tx, RR_AG_SINK);
       /* Transport readiness and RF keying are separate: a subscribed
        * active room is ready even while PTT is safely released. */
       rr_audio_graph_set_health(graph, tx,
