@@ -36,6 +36,7 @@ typedef struct roomtx {
    char rx_uuid[64], profile[256], room[128];
    char lq_id[64], hq_id[64], tx_id[64], identity[64];
    char lq_source[64], hq_source[64], ptt_source[2][64];
+   volatile gint pcm_lanes[2];
    rr_audio_engine_t *lq, *hq;
    rr_pcm_resampler_t *hq_src, *hq_codec_src;
    unsigned hq_rate;
@@ -60,7 +61,7 @@ typedef struct roomtx {
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
 } roomtx_t;
-typedef struct { char transport[64], source[64]; bool ptt; } roomtx_bind_t;
+typedef struct { char transport[64], source[64]; bool ptt; unsigned lanes; } roomtx_bind_t;
 typedef struct { roomtx_t *room; const char *codec; const void *data;
                  size_t bytes; bool setup; } roomtx_encoded_work_t;
 typedef struct { roomtx_t *room; roomtx_packet_t *packet; } roomtx_work_t;
@@ -103,7 +104,11 @@ static void roomtx_queue(const int16_t *pcm, size_t frames, unsigned mask,
    roomtx_packet_t *p = g_new(roomtx_packet_t, 1);
    p->frames = (unsigned)frames;
    p->rate = rate;
-   p->lanes = mask;
+   p->lanes = mask & (unsigned)g_atomic_int_get(&r->pcm_lanes[rate != 16000]);
+   if (!p->lanes) {
+      g_free(p);
+      return;
+   }
    p->generation = g_atomic_int_get(&r->generation);
    memcpy(p->pcm, pcm, frames * 2 * sizeof(*pcm));
    g_atomic_int_inc(&r->pending);
@@ -123,13 +128,14 @@ static char *roomtx_source_key(roomtx_t *r, bool hq) {
    return g_strdup_printf("audio.graph.room-transport.%s.tx.%s.source",
                           r->rx_uuid, hq ? "hq" : "lq");
 }
-static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source) {
+static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source, unsigned lanes) {
    char *dest = hq ? r->hq_source : r->lq_source;
    rr_audio_engine_t *engine = hq ? r->hq : r->lq;
-   if (!strcmp(dest, source)) return;
+   if (!strcmp(dest, source) && (unsigned)g_atomic_int_get(&r->pcm_lanes[hq]) == lanes) return;
    if (engine && *dest) rr_audio_engine_route(engine, dest, 'M');
    G_LOCK(roomtx_registry);
    g_strlcpy(dest, source, 64);
+   g_atomic_int_set(&r->pcm_lanes[hq], lanes);
    G_UNLOCK(roomtx_registry);
    /* An input can already be registered from an earlier cable. Switching
     * A -> B -> A must restore A's route instead of leaving it muted. */
@@ -256,8 +262,21 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       /* Never allow a radio's TX input to loop back from its own RX/TX. */
       if (g_str_has_prefix(req->source, "room.audio.") ||
           g_str_has_prefix(req->source, "roomvoice.")) return;
+      const char *old = hq ? r->hq_source : r->lq_source;
+      unsigned lanes = (unsigned)g_atomic_int_get(&r->pcm_lanes[hq]);
+      const unsigned requested = req->lanes & RR_AG_CHANNEL_STEREO;
+      char source[64];
+      if (req->source[0]) {
+         lanes = !strcmp(old, req->source) ? lanes | requested : requested;
+         g_strlcpy(source, req->source, sizeof(source));
+      } else {
+         lanes &= ~requested;
+         g_strlcpy(source, lanes ? old : "", sizeof(source));
+      }
       char *key = roomtx_source_key(r, hq);
-      const bool saved = rrclient_database_setting_set(key, req->source);
+      char *value = source[0] ? g_strdup_printf("%s|%u", source, lanes) : g_strdup("");
+      const bool saved = rrclient_database_setting_set(key, value);
+      g_free(value);
       g_free(key);
       if (!saved) {
          Log(LOG_WARN,"audio.roomtx",
@@ -267,7 +286,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
              req->source[0]?req->source:"(disconnect)");
          return;
       }
-      roomtx_set_binding(r, hq, req->source);
+      roomtx_set_binding(r, hq, source, lanes);
       Log(LOG_DEBUG,"audio.roomtx",
           "PCM cable %s: room=%s lane=%s input=%s source=%s rate=%u Hz",
           req->source[0]?"connected":"disconnected",r->room,
@@ -352,10 +371,10 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
    return found;
 }
 static void roomtx_request_bind_typed(const char *transport_id,
-                                     const char *source, bool ptt) {
+                                     const char *source, bool ptt, unsigned lanes) {
    if (!transport_id || strlen(transport_id) >= 64 ||
        (source && strlen(source) >= 64)) return;
-   roomtx_bind_t req = {.ptt=ptt};
+   roomtx_bind_t req = {.ptt=ptt, .lanes=lanes};
    g_strlcpy(req.transport, transport_id, sizeof(req.transport));
    if (source) g_strlcpy(req.source, source, sizeof(req.source));
    rr_event_message_t message = {.name=ROOMTX_BIND_EVENT, .sender="routing",
@@ -363,10 +382,16 @@ static void roomtx_request_bind_typed(const char *transport_id,
    event_emit_message(&message);
 }
 void rr_roomtx_request_bind(const char *transport_id, const char *source) {
-   roomtx_request_bind_typed(transport_id, source, false);
+   roomtx_request_bind_typed(transport_id, source, false,
+                             source ? RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_STEREO);
+}
+void rr_roomtx_request_bind_channels(const char *transport_id, const char *source, unsigned lanes) {
+   if (lanes & RR_AG_CHANNEL_STEREO) {
+      roomtx_request_bind_typed(transport_id, source, false, lanes);
+   }
 }
 void rr_roomtx_request_ptt_bind(const char *transport_id, const char *source) {
-   roomtx_request_bind_typed(transport_id, source, true);
+   roomtx_request_bind_typed(transport_id, source, true, 0);
 }
 void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) {
    if (!rx_uuid || !*rx_uuid || strlen(rx_uuid) > 36 || !profile ||
@@ -428,8 +453,20 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
          rrclient_database_setting_set(key, "");
          saved = g_strdup("");
       }
-      if (saved && strlen(saved) < 64)
-         g_strlcpy(hq ? r->hq_source : r->lq_source, saved, 64);
+      if (saved && *saved) {
+         /* Old node-only bindings did not record the selected jack.
+          * Default to mono rather than silently inventing a right cable. */
+         unsigned lanes = RR_AG_CHANNEL_LEFT;
+         char *separator = strrchr(saved, '|');
+         if (separator) {
+            *separator = 0;
+            lanes = (unsigned)g_ascii_strtoull(separator + 1, NULL, 10);
+         }
+         if (*saved && strlen(saved) < 64 && lanes && !(lanes & ~RR_AG_CHANNEL_STEREO)) {
+            g_strlcpy(hq ? r->hq_source : r->lq_source, saved, 64);
+            g_atomic_int_set(&r->pcm_lanes[hq], lanes);
+         }
+      }
       g_free(saved);
       g_free(key);
    }
@@ -722,9 +759,13 @@ static bool roomtx_pack_pcm(int16_t *output, const int16_t *stereo,
       }
       return true;
    }
-   const unsigned mask = channels == 2 ? RR_AG_CHANNEL_STEREO :
-      (lanes & RR_AG_CHANNEL_LEFT ? RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_RIGHT);
-   return rr_pcm_pack_transport_s16(output, stereo, frames, mask);
+   if (channels == 1 && lanes == RR_AG_CHANNEL_STEREO) {
+      for (size_t i = 0; i < frames; i++) {
+         output[i] = (int16_t)(((int32_t)stereo[2 * i] + stereo[2 * i + 1]) / 2);
+      }
+      return true;
+   }
+   return rr_pcm_pack_transport_s16(output, stereo, frames, lanes);
 }
 static void roomtx_drain_connection(void *user) {
    roomtx_work_t *w = user;
@@ -1200,20 +1241,11 @@ void rr_roomtx_publish_graph(rr_audio_graph_t *graph, const char *rx_uuid) {
        * room; it does NOT publish a patchable PCM output. Publishing one
        * generated a fake AUDIO -> PTT cable on the room TX control node. */
       if (sources[i][0]) {
-         /* Mirror the negotiated source width, not an imaginary mono edge.
-          * TX mixers output stereo PCM; other live sources are queried from
-          * the room's input stream. Unknown formats start as mono until PCM
-          * establishes their real width. */
-         unsigned channels = RR_AG_CHANNEL_LEFT;
-         rr_pcm_stream_format_t input = {0};
-         if (engine && rr_audio_engine_stream_format(engine, sources[i], &input))
-            channels = input.channels == 2 ?
-               RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
-         else if (!strcmp(sources[i], "local.mix.tx.lq") ||
-                  !strcmp(sources[i], "local.mix.tx.hq"))
-            channels = RR_AG_CHANNEL_STEREO;
-         rr_audio_graph_add_channel_link(graph, sources[i], nodes[i],
-                                         RR_AG_NORMAL, channels);
+         const unsigned channels = (unsigned)g_atomic_int_get(&r->pcm_lanes[i]);
+         if (channels) {
+            rr_audio_graph_add_channel_link(graph, sources[i], nodes[i],
+                                            RR_AG_NORMAL, channels);
+         }
       }
       /* The room codec/network connection is internal to this worker, not
        * an ordinary graph audio edge to the separate PTT control sink. */
