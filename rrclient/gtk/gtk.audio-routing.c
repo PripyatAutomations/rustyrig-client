@@ -227,11 +227,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
                !g_ascii_strncasecmp(state.mode,"IQ",2);
       }
       routing_plugin_ports[index][slot] = (rr_gtk_graph_port_t){
-         .name = port->signal_type == RR_SIGNAL_PCM && !port->output &&
-                 g_str_has_prefix(node->id, "room.audio.") &&
-                 (g_str_has_suffix(node->id, ".transport.lq") ||
-                  g_str_has_suffix(node->id, ".transport.hq")) ? "PCM IN" :
-                 port->signal_type == RR_SIGNAL_PCM &&
+         .name = port->signal_type == RR_SIGNAL_PCM &&
                  (!port->label[0] || !g_ascii_strcasecmp(port->label, "AUDIO") ||
                   !g_ascii_strcasecmp(port->label, "AUDIO OUT") ||
                   !g_ascii_strcasecmp(port->label, "AUDIO IN")) ?
@@ -1352,7 +1348,7 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !g_str_has_prefix(from, "room.audio.") &&
        (src->downstream_rate_hz ? src->downstream_rate_hz : src->rate_hz) ==
            (g_str_has_suffix(to, ".hq") ? dst->rate_hz : 16000u)) {
-      rr_roomtx_request_bind(to, from);
+      rr_roomtx_request_bind_channels(to, from, wire->src_channels);
       return TRUE;
    }
    if (g_str_has_prefix(to, "room.audio.v") &&
@@ -5776,6 +5772,7 @@ static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Obsolete shared chat input */
 static gint routing_room_tx_target = -1; /* Voice-room TX AUDIO IN */
 static gint routing_roomtx_target = -1; /* Rig/SDR-room TX transport IN */
+static unsigned routing_roomtx_channels;
 static gint routing_roomtx_ptt_target = -1; /* Per-room Boolean PTT input */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
@@ -5994,7 +5991,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* Room media TX transports have one real typed PCM input. Their IDs
+   /* Room media TX transports accept explicit PCM channel cables. Their IDs
     * come from the media catalog, not from the server's rigN slot or the
     * currently selected tab. Never auto-convert across sample clocks. */
    if ((graph_drag_mixer &&
@@ -6032,6 +6029,32 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                 rate == (hq ? sink->rate_hz : 16000u) &&
                 !g_str_has_prefix(producer->id, "room.audio.") &&
                 (graph_drag_mixer ? !hit_input : hit_input)) {
+               /* Pin ordinal can include control sockets. Count PCM
+                * outputs separately, so the selected audio jack survives. */
+               gint pcm_pin = producer_pin;
+               guint port_count = 0;
+               const rr_gtk_graph_port_t *ports =
+                  routing_plugin_descriptors(producer, &port_count);
+               if (ports) {
+                  gint ordinal = 0;
+                  pcm_pin = 0;
+                  for (guint k = 0; k < port_count; k++) {
+                     if (!ports[k].output) {
+                        continue;
+                     }
+                     if (ordinal++ == producer_pin) {
+                        break;
+                     }
+                     if (ports[k].signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
+                        pcm_pin++;
+                     }
+                  }
+               }
+               if (pcm_pin < 0 || pcm_pin >= producer->channels ||
+                   pcm_pin > 1 || sink_pin != pcm_pin) {
+                  return FALSE;
+               }
+               routing_roomtx_channels = pcm_pin ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
                routing_roomtx_target = graph_drag_mixer ? origin : peer;
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = end_x;
@@ -9797,7 +9820,19 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          if (old_to_display[i] != G_MAXUINT)
             continue;
-         if (force_prune || merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
+         const char *old_id = graph_snapshot->nodes[i].id;
+         /* The retired UUID-backed room-wide PTT face is not an offline
+          * worker. Do not retain it as a stale saved graph block. */
+         gboolean retired_room_ptt = FALSE;
+         if (g_str_has_prefix(old_id, "room.audio.") &&
+             g_str_has_suffix(old_id, ".tx") &&
+             strlen(old_id) == strlen("room.audio.") + 36 + 3) {
+            char uuid[37];
+            memcpy(uuid, old_id + strlen("room.audio."), 36);
+            uuid[36] = 0;
+            retired_room_ptt = g_uuid_string_is_valid(uuid);
+         }
+         if (force_prune || retired_room_ptt || merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
             topology_changed = TRUE;
             continue;
          }
@@ -15846,7 +15881,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
        (g_str_has_suffix(dst, ".transport.lq") ||
         g_str_has_suffix(dst, ".transport.hq")) &&
        link->kind == RR_AG_NORMAL) {
-      rr_roomtx_request_bind(dst, NULL);
+      rr_roomtx_request_bind_channels(dst, NULL,
+         channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT);
       routing_queue();
       return TRUE;
    }
@@ -20006,8 +20042,9 @@ static void routing_graph_commit_connected_target(gint source_index) {
       if (graph_snapshot && source_index >= 0 && sink >= 0 &&
           (guint)source_index < graph_snapshot->node_count &&
           (guint)sink < graph_snapshot->node_count) {
-         rr_roomtx_request_bind(graph_snapshot->nodes[sink].id,
-                                graph_snapshot->nodes[source_index].id);
+         rr_roomtx_request_bind_channels(graph_snapshot->nodes[sink].id,
+                                         graph_snapshot->nodes[source_index].id,
+                                         routing_roomtx_channels);
          routing_queue();
       }
       return;
