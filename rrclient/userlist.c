@@ -129,6 +129,30 @@ static void userlist_notify_changed(const char *room) {
    userlist_refresh_ptt_status();
 }
 
+/* A user may have roster entries in several joined rooms. Clear all
+ * copies of a released grant, not just the room carrying the update.
+ * Never revoke an unrelated rig/VFO or manufacture a TX grant. */
+void userlist_ptt_released(const char *name, const char *room, char vfo) {
+   if (!room || !*room) {
+      return;
+   }
+   bool changed = false;
+   for (struct rr_user *u = global_userlist; u; u = u->next) {
+      const char *target = u->ptt_room[0] ? u->ptt_room : u->room;
+      if (!u->is_ptt || (name && strcasecmp(name, u->name)) ||
+          strcasecmp(target, room) || (vfo && u->ptt_vfo != vfo)) {
+         continue;
+      }
+      u->is_ptt = false;
+      u->ptt_vfo = 0;
+      u->ptt_room[0] = 0;
+      changed = true;
+   }
+   if (changed) {
+      userlist_notify_changed(room);
+   }
+}
+
 void userlist_names_end(const char *room) {
    for (userlist_batch **link = &names_batches; *link; link = &(*link)->next) {
       userlist_batch *batch = *link;

@@ -57,6 +57,16 @@ bool vfo_set_dict(const char *vfo, dict *d) {
 bool userlist_add_or_update(dict *d) {
    return true;
 }
+void userlist_ptt_released(const char *name, const char *room, char vfo) {
+   (void)name;
+   (void)room;
+   (void)vfo;
+}
+void vfo_note_ptt_fault(const char *room, char vfo, const char *reason) {
+   (void)room;
+   (void)vfo;
+   (void)reason;
+}
 
 void userlist_clear_all(void) {
 }

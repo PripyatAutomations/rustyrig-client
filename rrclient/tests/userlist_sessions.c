@@ -62,6 +62,25 @@ int main(void) {
    assert(userlist_update_sessions("ADMIN", "#site", 1));
    assert(redraws == before + 1);
 
+   /* Release clears duplicate roster copies, not another rig's grant. */
+   d = userinfo("ADMIN", 2);
+   dict_add_bool(d, "talk.tx", true);
+   dict_add(d, "talk.ptt-room", "#rig1");
+   dict_add(d, "talk.ptt-vfo", "A");
+   assert(userlist_add_or_update(d));
+   dict_add(d, "talk.room", "#second");
+   assert(userlist_add_or_update(d));
+   dict_add(d, "talk.room", "#third");
+   dict_add(d, "talk.ptt-room", "#rig2");
+   assert(userlist_add_or_update(d));
+   dict_free(d);
+   userlist_ptt_released("ADMIN", "#rig1", 'A');
+   assert(!userlist_find_in_room("ADMIN", "#site")->is_ptt);
+   assert(!userlist_find_in_room("ADMIN", "#second")->is_ptt);
+   assert(userlist_find_in_room("ADMIN", "#third")->is_ptt);
+   assert(userlist_remove_by_name_room("ADMIN", "#second"));
+   assert(userlist_remove_by_name_room("ADMIN", "#third"));
+
    /* A last-session quit removes ADMIN from the online list. */
    assert(userlist_remove_by_name_room("ADMIN", "#site"));
    assert(global_userlist == NULL);

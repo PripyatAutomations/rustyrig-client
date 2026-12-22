@@ -189,7 +189,9 @@ static void ptt_button_apply(void) {
    const char *cls;
    struct rr_user *talker = tx_user();
 
-   bool own_tx = !ptt_btn_fault && (ptt_active || (talker && !someone_else_transmitting(talker)));
+   const bool releasing = ptt_button_pending && !ptt_button_pending_state;
+   bool own_tx = !ptt_btn_fault && !releasing &&
+                 (ptt_active || (talker && !someone_else_transmitting(talker)));
    vfo_controls_set_ptt_state(!ptt_btn_fault && (ptt_active || talker), own_tx);
 
    // grey = offline, yellow = pending, orange = TOT fired, green = idle,
@@ -263,8 +265,10 @@ void ptt_button_refresh(void) {
    }
    struct rr_user *talker = tx_user();
 
-   if (ptt_btn_online && !ptt_btn_fault && !ptt_btn_tot && !ptt_button_pending && talker && !someone_else_transmitting(talker) && !ptt_active) {
-      ptt_button_set_state(true);
+   const bool roster_own_tx = talker && !someone_else_transmitting(talker);
+   if (ptt_btn_online && !ptt_btn_fault && !ptt_btn_tot &&
+       !ptt_button_pending && roster_own_tx != ptt_active) {
+      ptt_button_set_state(roster_own_tx);
 
       return;
    }

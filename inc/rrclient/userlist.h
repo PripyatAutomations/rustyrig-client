@@ -54,6 +54,7 @@ static inline const char *select_elmernoob_icon(struct rr_user *cptr) {
 
 extern struct rr_user *global_userlist;
 extern bool userlist_add_or_update(dict *d);
+void userlist_ptt_released(const char *name, const char *room, char vfo);
 extern bool userlist_remove_by_name(const char *name);
 extern bool userlist_update_sessions(const char *name, const char *room, int sessions);
 extern bool userlist_remove_by_name_room(const char *name, const char *room);

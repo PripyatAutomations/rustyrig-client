@@ -433,6 +433,14 @@ static void rrclient_handle_cat(const char *event, const char *data, rrconn_t *c
       dict_add_bool(d, "cat.state.ptt", dict_get_bool(d, "cat.ptt", false));
       dict_add(d, "cat.state.vfo", dict_get(d, "cat.vfo", current));
    }
+   /* Explicit OFF or a hardware-confirmed idle state clears cached
+    * ownership before the UI and room TX worker see the acknowledgement. */
+   if (scope && *scope && dict_get_type(d, "cat.state.ptt") != VAL_END &&
+       !dict_get_bool(d, "cat.state.ptt", false)) {
+      const char *released_vfo = dict_get(d, "cat.state.vfo", current);
+      userlist_ptt_released(dict_get(d, "cat.user", NULL), scope,
+                           released_vfo && *released_vfo ? released_vfo[0] : 0);
+   }
    vfo_set_dict(NULL, d);
 
    if (dict_get_type(d, "cat.state.ptt") != VAL_END) {
@@ -1961,12 +1969,18 @@ static void rrclient_handle_userinfo(const char *event, const char *data, rrconn
    bool same_rig =
       !ptt_room || !*ptt_room || !selected_room || !*selected_room || !strcasecmp(ptt_room, selected_room) || ws_room_same_rig(selected_room, ptt_room);
 
-   if (d && (same_rig || !dict_get_bool(d, "talk.tx", false)) && (dict_get_type(d, "talk.tx") != VAL_END)) {
-      rrclient_confirm_ptt(dict_get(d, "talk.user", NULL), dict_get(d, "talk.ptt-vfo", NULL), dict_get_bool(d, "talk.tx", false));
+   if (d && dict_get_type(d, "talk.tx") != VAL_END &&
+       !dict_get_bool(d, "talk.tx", false) && ptt_room && *ptt_room) {
+      const char *name = dict_get(d, "talk.user", NULL);
+      if (name && *name) {
+         userlist_ptt_released(name, ptt_room, 0);
+      }
    }
-
    if (!userlist_add_or_update(d)) {
       Log(LOG_CRIT, "rrclient.events", "OOM in userlist_add_or_update");
+   }
+   if (d && same_rig && dict_get_type(d, "talk.tx") != VAL_END) {
+      rrclient_confirm_ptt(dict_get(d, "talk.user", NULL), dict_get(d, "talk.ptt-vfo", NULL), dict_get_bool(d, "talk.tx", false));
    }
    dict_free(d);
 }
