@@ -1348,7 +1348,20 @@ static gboolean routing_intent_activate_supported(const routing_wire_intent_t *w
        !g_str_has_prefix(from, "room.audio.") &&
        (src->downstream_rate_hz ? src->downstream_rate_hz : src->rate_hz) ==
            (g_str_has_suffix(to, ".hq") ? dst->rate_hz : 16000u)) {
-      rr_roomtx_request_bind_channels(to, from, wire->src_channels);
+      if (wire->dst_channels == RR_AG_CHANNEL_STEREO) {
+         if (wire->src_channels == RR_AG_CHANNEL_STEREO) {
+            rr_roomtx_request_bind_channels(to, from, RR_AG_CHANNEL_STEREO);
+         } else {
+            const unsigned source_channel = wire->src_channels == RR_AG_CHANNEL_RIGHT;
+            rr_roomtx_request_bind_port(to, from, source_channel, 0);
+            rr_roomtx_request_bind_port(to, from, source_channel, 1);
+         }
+      } else {
+         const unsigned destination_channel = wire->dst_channels == RR_AG_CHANNEL_RIGHT;
+         const unsigned source_channel = wire->src_channels == RR_AG_CHANNEL_RIGHT ||
+            (wire->src_channels == RR_AG_CHANNEL_STEREO && destination_channel);
+         rr_roomtx_request_bind_port(to, from, source_channel, destination_channel);
+      }
       return TRUE;
    }
    if (g_str_has_prefix(to, "room.audio.v") &&
@@ -5772,7 +5785,7 @@ static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Obsolete shared chat input */
 static gint routing_room_tx_target = -1; /* Voice-room TX AUDIO IN */
 static gint routing_roomtx_target = -1; /* Rig/SDR-room TX transport IN */
-static unsigned routing_roomtx_channels;
+static unsigned routing_roomtx_source_channel, routing_roomtx_destination_channel;
 static gint routing_roomtx_ptt_target = -1; /* Per-room Boolean PTT input */
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
@@ -6051,10 +6064,11 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                   }
                }
                if (pcm_pin < 0 || pcm_pin >= producer->channels ||
-                   pcm_pin > 1 || sink_pin != pcm_pin) {
+                   pcm_pin > 1 || sink_pin < 0 || sink_pin > 1) {
                   return FALSE;
                }
-               routing_roomtx_channels = pcm_pin ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+               routing_roomtx_source_channel = (unsigned)pcm_pin;
+               routing_roomtx_destination_channel = (unsigned)sink_pin;
                routing_roomtx_target = graph_drag_mixer ? origin : peer;
                *source_index = graph_drag_mixer ? peer : origin;
                *snap_x = end_x;
@@ -20042,9 +20056,10 @@ static void routing_graph_commit_connected_target(gint source_index) {
       if (graph_snapshot && source_index >= 0 && sink >= 0 &&
           (guint)source_index < graph_snapshot->node_count &&
           (guint)sink < graph_snapshot->node_count) {
-         rr_roomtx_request_bind_channels(graph_snapshot->nodes[sink].id,
-                                         graph_snapshot->nodes[source_index].id,
-                                         routing_roomtx_channels);
+         rr_roomtx_request_bind_port(graph_snapshot->nodes[sink].id,
+                                     graph_snapshot->nodes[source_index].id,
+                                     routing_roomtx_source_channel,
+                                     routing_roomtx_destination_channel);
          routing_queue();
       }
       return;
