@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <librustyrig/block.registry.h>
+#include <librustyrig/audio.test-generators.h>
 #include <rrclient/audio.graph.h>
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.engine.h>
@@ -71,6 +72,14 @@ void rr_audio_utility_source_format_changed(const char *source,
 static inline unsigned rr_audio_tone_port_id(unsigned ordinal) {
    return ordinal < 3 ? RR_UTILITY_TONE_FREQ << ordinal : 0;
 }
+/* Six PCM test sources share the same utility lifecycle and output pin.
+ * Keep the I/Q oscillator separate: these are mono audio generators. */
+static inline bool rr_audio_utility_testgen(char kind) {
+   return kind >= '1' && kind <= '6';
+}
+static inline rr_testgen_kind_t rr_audio_utility_testgen_kind(char kind) {
+   return (rr_testgen_kind_t)(kind - '1');
+}
 static inline bool rr_audio_utility_filter(char kind) {
    return kind == 'l' || kind == 'b' || kind == 'h';
 }
@@ -131,6 +140,7 @@ typedef struct {
    bool rate_auto; /* Resampler follows active HQ clock across restarts. */
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
+   double generator_params[5]; /* level, frequency, second, end, seconds */
    float reduction_db; /* F: persisted 0..60 dB narrowband carrier suppression */
    float sensitivity; /* F: persisted 0..10, 5 is baseline */
    float notch_hold_ms; /* F: legacy alias of CW tail */

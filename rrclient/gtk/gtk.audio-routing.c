@@ -5845,6 +5845,14 @@ static gint routing_mono_stereo_drop(double local_y) {
 #define RR_LISTENER_VISIBLE 1u
 #define RR_SELECTOR_VISIBLE 3u
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot, guint *count) {
+   if (rr_audio_utility_testgen(kind)) {
+      static const rr_gtk_graph_port_t output[] = {
+         {.name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
+          .x = RR_GTK_GRAPH_NODE_W * .91, .y = RR_GTK_GRAPH_PIN_L_Y}
+      };
+      if (count) *count = G_N_ELEMENTS(output);
+      return output;
+   }
    if (rr_audio_utility_radio_view(kind)) {
       static const rr_gtk_graph_port_t input[] = {
          {.name = "L", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
@@ -17029,6 +17037,15 @@ static void routing_mixer_rate_dialog(void) {
  * travels through the actual utility DSP host. This dialog also edits an
  * existing block without changing its stable routing identity. */
 static gboolean routing_utility_dialog(char kind, unsigned existing) {
+   if (rr_audio_utility_testgen(kind)) {
+      if (existing) {
+         char id[64];
+         g_snprintf(id, sizeof(id), "proc.utility.%u", existing);
+         gtk_block_properties_dialog(id, graph_canvas);
+         return TRUE;
+      }
+      return FALSE; /* Creation selects an explicit clock in Add. */
+   }
    if (rr_audio_utility_radio_view(kind)) {
       if (existing) {
          gtk_radio_widget_present(existing, kind);
@@ -17481,6 +17498,33 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
             routing_queue();
          }
          break;
+      }
+   } else if (g_str_has_prefix(kind, "testgen:")) {
+      unsigned generator = 0, rate = 0;
+      char tail = 0;
+      if (sscanf(kind, "testgen:%u:%u%c", &generator, &rate, &tail) == 2 &&
+          generator < rr_testgen_kind_count() &&
+          (rate == 16000 || rate == 44100 || rate == 48000)) {
+         for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
+            char key[96];
+            g_snprintf(key, sizeof(key), "audio.utility.%u.kind", slot);
+            char *used = rrclient_database_setting_get(key);
+            const bool occupied = used && *used;
+            g_free(used);
+            rr_audio_utility_info_t live;
+            if (occupied || rr_audio_utility_get(slot, &live)) {
+               continue;
+            }
+            char id[64];
+            g_snprintf(id, sizeof(id), "proc.utility.%u", slot);
+            routing_block_assign_page(id, rr_logic_canvas_get_page());
+            rr_audio_utility_request(&(rr_audio_utility_request_t){
+               .action = 'A', .kind = (char)('1' + generator), .slot = slot, .value = (float)rate});
+            routing_place_arm(id);
+            routing_queue();
+            return;
+         }
+         Log(LOG_WARN, "gtk.routing", "No free graph utility slots for signal generator");
       }
    } else if (!strcmp(kind, "oscillator")) {
       routing_add_oscillator((GtkButton *)item, NULL);
@@ -17999,6 +18043,16 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
    routing_add_subitem(sources, "Add Physical Device… (Pulse / ALSA / WASAPI)", "pulse-device");
+   const unsigned generator_rates[] = {16000u, 44100u, 48000u};
+   const char *generator_groups[] = {"LQ (16 kHz)", "HQ (44.1 kHz)", "HQ (48 kHz)"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(generator_rates); i++) {
+      GtkWidget *group = routing_add_category(generators, generator_groups[i]);
+      for (unsigned k = 0; k < rr_testgen_kind_count(); k++) {
+         char action[64];
+         g_snprintf(action, sizeof(action), "testgen:%u:%u", k, generator_rates[i]);
+         routing_add_subitem(group, rr_testgen_kind_label((rr_testgen_kind_t)k), action);
+      }
+   }
    routing_add_subitem(generators, "Oscillator (I/Q)", "oscillator");
    routing_add_subitem(generators, "CNG", "utility:N");
    GtkWidget *toys = routing_add_category(menu, "Toys");

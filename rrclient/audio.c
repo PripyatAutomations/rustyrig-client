@@ -9211,7 +9211,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             char extra = 0;
             rr_audio_utility_info_t state;
             if (sscanf(node->id, "proc.utility.%u%c", &slot, &extra) == 1 && rr_audio_utility_get(slot, &state)) {
-               const char *name = state.kind == RR_UTILITY_AF_VIEW ? "AF Waterfall"
+               const char *name = rr_audio_utility_testgen(state.kind) ?
+                                  rr_testgen_kind_label(rr_audio_utility_testgen_kind(state.kind))
+                                  : state.kind == RR_UTILITY_AF_VIEW ? "AF Waterfall"
                                   : state.kind == RR_UTILITY_VFO_VIEW ? "VFO"
                                   : state.kind == RR_UTILITY_RF_VIEW ? "RF Waterfall"
                                   : state.kind == 'G'   ? "Noise Gate"

@@ -34,6 +34,7 @@ typedef struct {
    gint64 filter_updated_us;
    gint64 tone_updated_us;
    rr_comfort_noise_t noise;
+   rr_testgen_t generator;
    rr_audio_engine_t *mixer;
    bool mixer_running;
    gint64 last_mix_input_us;
@@ -76,6 +77,9 @@ static bool util_bypass(const utility_t *u) {
       isfinite(value) && value >= .5;
 }
 guint8 rr_audio_utility_native_rate_mask(char kind) {
+   if (rr_audio_utility_testgen(kind)) {
+      return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
+   }
    /* These effects already execute their DSP in the block's configured
     * clock domain. Beep Buster is currently constrained to 16 kHz. */
    switch (kind) {
@@ -89,6 +93,9 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
    }
 }
 unsigned rr_audio_utility_port_mask(char kind) {
+   if (rr_audio_utility_testgen(kind)) {
+      return RR_UTILITY_OUT_A;
+   }
    switch (kind) {
       case RR_UTILITY_AF_VIEW:
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B;
@@ -255,6 +262,23 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
 } while (0)
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1, false, false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
+   if (rr_audio_utility_testgen(info.kind)) {
+      const rr_testgen_kind_t kind = rr_audio_utility_testgen_kind(info.kind);
+      const double max_hz = floor(info.rate_hz * .45) - 1.;
+      if (kind != RR_TESTGEN_SILENCE) {
+         PROP("generator_level", "Level (% amplitude)", "%", info.generator_params[0] * 100., 0, 100, .1, true, false);
+      }
+      if (kind == RR_TESTGEN_SINE || kind == RR_TESTGEN_TWO_TONE || kind == RR_TESTGEN_SWEEP) {
+         PROP("generator_frequency", "Frequency / start", "Hz", info.generator_params[1], 1, max_hz, 1, true, false);
+      }
+      if (kind == RR_TESTGEN_TWO_TONE) {
+         PROP("generator_second", "Second tone", "Hz", info.generator_params[2], 1, max_hz, 1, true, false);
+      }
+      if (kind == RR_TESTGEN_SWEEP) {
+         PROP("generator_end", "Sweep end", "Hz", info.generator_params[3], 1, max_hz, 1, true, false);
+         PROP("generator_seconds", "Sweep duration", "s", info.generator_params[4], .1, 600, .1, true, false);
+      }
+   }
    switch (info.kind) {
       case 'l':
       case 'b':
@@ -419,7 +443,7 @@ bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) 
    return result==RR_CONTROL_OK || result==RR_CONTROL_PENDING;
 }
 static gboolean valid_kind(char kind) {
-   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYlbh", kind) != NULL;
+   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYlbh123456", kind) != NULL;
 }
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
@@ -658,6 +682,13 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.active = true;
    u->info.kind = kind;
    u->info.rate_hz = rate;
+   if (rr_audio_utility_testgen(kind) &&
+       rr_testgen_init(&u->generator, rr_audio_utility_testgen_kind(kind), rate, 1)) {
+      const rr_testgen_t *g = &u->generator;
+      const double p[] = {g->level, g->frequency, g->secondary_frequency, g->sweep_end, g->sweep_seconds};
+      memcpy(u->info.generator_params, p, sizeof(p));
+      u->generator.random_state ^= slot * UINT32_C(2654435761);
+   }
    u->info.route = 'M';
    u->info.route_b = 'M';
    u->info.threshold = kind == 'V' ? .5f : kind == 'S' ? .6f : kind == 'L' ? -1.f : -36.f;
@@ -947,7 +978,13 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       prop.value = (float)(val);                                                                                                                               \
       util_apply(&prop);                                                                                                                                       \
    } while (0)
-      if (rr_audio_utility_filter(original.kind)) {
+      if (rr_audio_utility_testgen(original.kind)) {
+         CLONE_PROP("generator_level", original.generator_params[0] * 100.);
+         CLONE_PROP("generator_frequency", original.generator_params[1]);
+         CLONE_PROP("generator_second", original.generator_params[2]);
+         CLONE_PROP("generator_end", original.generator_params[3]);
+         CLONE_PROP("generator_seconds", original.generator_params[4]);
+      } else if (rr_audio_utility_filter(original.kind)) {
          CLONE_PROP("filter_hz", original.filter_hz);
          CLONE_PROP("filter_q", original.filter_q);
       } else if (original.kind == 'Y') {
@@ -1113,7 +1150,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                                      offered == 16000 ? RR_AG_RATE_16K : 0;
          if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
             rate = offered;
-      } else if (strchr("GSLVCWDMTREPYlbh", r->kind) &&
+      } else if (strchr("GSLVCWDMTREPYlbh123456", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -1229,6 +1266,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_save(slot, "kind", "");
       util_save(slot, "filter_hz", "");
       util_save(slot, "filter_q", "");
+      util_save(slot, "generator_level", "");
+      util_save(slot, "generator_frequency", "");
+      util_save(slot, "generator_second", "");
+      util_save(slot, "generator_end", "");
+      util_save(slot, "generator_seconds", "");
       for (unsigned k = 0; k < 2; k++) {
          util_save(slot, filter_binding_keys[k], "");
       }
@@ -1392,7 +1434,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       g_snprintf(value, sizeof(value), "%u:%s", mask, u->mix_sources[index]);
       util_save(slot, key, value);
    } else if (r->action == 'I' || r->action == 'J') {
-      if (!memchr(r->source, 0, sizeof(r->source))) {
+      if (rr_audio_utility_testgen(u->info.kind) ||
+          !memchr(r->source, 0, sizeof(r->source))) {
          return;
       }
       if (r->action == 'J' && u->info.kind != 'W' && u->info.kind != 'M' &&
@@ -1518,7 +1561,27 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!memchr(r->property, 0, sizeof(r->property)) || !isfinite(r->value)) {
          return;
       }
-      if (rr_audio_utility_filter(u->info.kind) && g_str_has_prefix(r->property, "filter_")) {
+      if (rr_audio_utility_testgen(u->info.kind)) {
+         static const char *const names[] = {"generator_level", "generator_frequency",
+            "generator_second", "generator_end", "generator_seconds"};
+         double params[5];
+         memcpy(params, u->info.generator_params, sizeof(params));
+         unsigned i = 0;
+         for (; i < G_N_ELEMENTS(names); i++) {
+            if (!strcmp(r->property, names[i])) {
+               break;
+            }
+         }
+         if (i == G_N_ELEMENTS(names)) {
+            return;
+         }
+         params[i] = i == 0 ? r->value / 100. : r->value;
+         if (!rr_testgen_configure(&u->generator, params[0], params[1], params[2], params[3], params[4])) {
+            return;
+         }
+         memcpy(u->info.generator_params, params, sizeof(params));
+         util_save_num(slot, r->property, r->value);
+      } else if (rr_audio_utility_filter(u->info.kind) && g_str_has_prefix(r->property, "filter_")) {
          double hz = u->info.filter_hz, q = u->info.filter_q;
          if (!strcmp(r->property, "filter_hz")) {
             hz = r->value;
@@ -2410,6 +2473,19 @@ static gboolean noise_tick(gpointer unused) {
          }
          continue;
       }
+      if (rr_audio_utility_testgen(u->info.kind)) {
+         if (!u->info.muted_pcm) {
+            char id[64];
+            int16_t pcm[960];
+            const unsigned frames = u->info.rate_hz / 50u;
+            util_id(s, id, sizeof(id));
+            if (frames && frames <= G_N_ELEMENTS(pcm) &&
+                rr_testgen_render(&u->generator, pcm, frames)) {
+               audio_local_rx_push_pcm(id, pcm, frames);
+            }
+         }
+         continue;
+      }
       if (u->info.kind != 'N' || u->info.muted_pcm) {
          continue;
       }
@@ -2450,7 +2526,8 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
        * only their outputs are fixed to the block clock. Inline DSP has
        * matching input/output clocks and must not silently resample. */
       if (u->info.kind != RR_UTILITY_AF_VIEW) {
-         guint32 input_rate = u->mixer || u->info.kind == 'N' ? 0 : u->info.rate_hz;
+         guint32 input_rate = u->mixer || u->info.kind == 'N' ||
+                              rr_audio_utility_testgen(u->info.kind) ? 0 : u->info.rate_hz;
          rr_audio_graph_set_pcm_rates(graph, id, input_rate, u->info.rate_hz);
       }
       rr_audio_graph_set_health(graph, id, RR_AG_HEALTHY);
@@ -2739,7 +2816,7 @@ void rr_audio_utility_init(void) {
          /* Manual checked inputs are tracked in mix_checked[], never by
           * the Auto-only selected_source field. */
       }
-      const char *props[] = {"filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+      const char *props[] = {"generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
       for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
          util_key(key, sizeof(key), slot, props[i]);
          char *value = rrclient_database_setting_get(key);
