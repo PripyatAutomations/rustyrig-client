@@ -128,6 +128,11 @@ static char *roomtx_source_key(roomtx_t *r, bool hq) {
    return g_strdup_printf("audio.graph.room-transport.%s.tx.%s.source",
                           r->rx_uuid, hq ? "hq" : "lq");
 }
+static char roomtx_pcm_route(unsigned lanes) {
+   return lanes == RR_AG_CHANNEL_STEREO ? 'S' :
+          lanes == RR_AG_CHANNEL_RIGHT ? 'R' :
+          lanes == RR_AG_CHANNEL_LEFT ? 'L' : 'M';
+}
 static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source, unsigned lanes) {
    char *dest = hq ? r->hq_source : r->lq_source;
    rr_audio_engine_t *engine = hq ? r->hq : r->lq;
@@ -142,7 +147,7 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const char *source, unsigne
    if (engine && *source) {
       rr_pcm_stream_format_t previous = {0};
       if (rr_audio_engine_stream_format(engine, source, &previous))
-         rr_audio_engine_route(engine, source, previous.channels == 2 ? 'S' : 'L');
+         rr_audio_engine_route(engine, source, roomtx_pcm_route(lanes));
    }
    g_atomic_int_inc(&r->generation);
    r->hq_pending_count = 0;
@@ -267,6 +272,14 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       const unsigned requested = req->lanes & RR_AG_CHANNEL_STEREO;
       char source[64];
       if (req->source[0]) {
+         if (old[0] && strcmp(old, req->source) && (lanes & ~requested)) {
+            Log(LOG_WARN, "audio.roomtx",
+                "Cannot connect %s to %s: the other PCM channel uses %s. "
+                "This transport currently requires one common producer; "
+                "use a mixer or disconnect the other channel first.",
+                req->source, req->transport, old);
+            return;
+         }
          lanes = !strcmp(old, req->source) ? lanes | requested : requested;
          g_strlcpy(source, req->source, sizeof(source));
       } else {
@@ -526,6 +539,11 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
       g_atomic_int_inc(&r->pcm_format_rejected);
       return;
    }
+   const unsigned lanes = (unsigned)g_atomic_int_get(&r->pcm_lanes[hq]);
+   if (!lanes || (format->channels == 1 && (lanes & RR_AG_CHANNEL_RIGHT))) {
+      g_atomic_int_inc(&r->pcm_format_rejected);
+      return;
+   }
    rr_pcm_stream_format_t registered = {0};
    const bool known = rr_audio_engine_stream_format(engine, source, &registered);
    const bool changed = known &&
@@ -541,8 +559,7 @@ static void roomtx_feed_one(roomtx_t *r, bool hq, const char *source,
    }
    if (!known || changed) {
       if (!rr_audio_engine_add_stream_format(engine, source, format) ||
-          !rr_audio_engine_route(engine, source,
-                                 format->channels == 2 ? 'S' : 'L')) {
+          !rr_audio_engine_route(engine, source, roomtx_pcm_route(lanes))) {
          g_atomic_int_inc(&r->pcm_format_rejected);
          return;
       }
