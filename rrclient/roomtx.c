@@ -6,6 +6,7 @@
 #include <rrclient/roomtx.h>
 #include <rrclient/audio.h>
 #include <rrclient/local.modem.h>
+#include <rrclient/logic.model.h>
 #include <stdio.h>
 #include <rrclient/media.h>
 #include <rrclient/cmd.h> /* struct rr_client_media_chan */
@@ -41,6 +42,7 @@ typedef struct roomtx {
    char lq_id[64], hq_id[64], tx_id[64], identity[64];
    roomtx_pcm_pin_t pcm[2][2]; /* [LQ/HQ][destination L/R] */
    char ptt_source[2][64];
+   unsigned derived_ptt_armed; /* a valid LOW must precede each new HIGH */
    volatile gint pcm_lanes[2];
    rr_audio_engine_t *lq, *hq;
    rr_pcm_resampler_t *hq_src, *hq_codec_src;
@@ -209,7 +211,7 @@ static gboolean roomtx_ptt_lane_high(const roomtx_t *r, bool hq) {
    return roomtx_ptt_lane_wired(r, hq) &&
           (g_atomic_int_get(&r->ptt_asserted) & (1 << hq));
 }
-static gboolean roomtx_valid_ptt_source(const char *source) {
+static gboolean roomtx_direct_ptt_source(const char *source) {
    if (!source || !*source) return TRUE; /* explicit disconnect */
    if (!strcmp(source, RRCLIENT_ROUTING_PTT_LOCAL)) return TRUE;
    unsigned slot = 0;
@@ -219,6 +221,20 @@ static gboolean roomtx_valid_ptt_source(const char *source) {
    char canonical[64];
    g_snprintf(canonical, sizeof(canonical), "modem%u.ptt", slot);
    return !strcmp(source, canonical);
+}
+static gboolean roomtx_valid_ptt_source(const char *source) {
+   if (!source || !*source) {
+      return TRUE;
+   }
+   if (strlen(source) >= RR_CONTROL_NAME_LEN || !g_utf8_validate(source, -1, NULL)) {
+      return FALSE;
+   }
+   for (const char *c = source; *c; c++) {
+      if (!g_ascii_isalnum(*c) && *c != '.' && *c != '_' && *c != '-') {
+         return FALSE;
+      }
+   }
+   return TRUE;
 }
 /* Prevent stale FIR samples from an earlier keyed interval from entering
  * the next room TX session. Runs on the serialized core control path. */
@@ -236,6 +252,9 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
        event->length != sizeof(rrclient_routing_ptt_signal_t)) return;
    const rrclient_routing_ptt_signal_t *signal = event->payload;
    if (!memchr(signal->source, 0, sizeof(signal->source))) return;
+   /* Every Boolean consumer receives the same level, including CV sinks
+    * and logic gates; it does not depend on opening the GTK patchbay. */
+   rr_logic_signal(signal->source, true, signal->raised);
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       const gint previous = g_atomic_int_get(&r->ptt_asserted);
       gint current = previous;
@@ -275,7 +294,13 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       if (req->ptt && (!strcmp(req->transport, r->lq_id) ||
                        !strcmp(req->transport, r->hq_id))) {
          const unsigned lane = !strcmp(req->transport, r->hq_id);
-         if (!roomtx_valid_ptt_source(req->source)) {
+         bool valid = false, high = false;
+         if (!roomtx_valid_ptt_source(req->source) ||
+             (!roomtx_direct_ptt_source(req->source) &&
+              !rr_logic_output(req->source, &valid, &high))) {
+            Log(LOG_WARN, "audio.roomtx",
+                "Cannot connect %s to %s PTT IN: source is not a registered Boolean/CV output.",
+                req->source, req->transport);
             return;
          }
          char *key = roomtx_ptt_key(r, lane);
@@ -290,6 +315,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          G_LOCK(roomtx_registry);
          g_strlcpy(r->ptt_source[lane], req->source, 64);
          g_atomic_int_and(&r->ptt_asserted, ~(1u << lane));
+         r->derived_ptt_armed &= ~(1u << lane);
          g_atomic_int_inc(&r->generation);
          G_UNLOCK(roomtx_registry);
          roomtx_reset_pcm_accumulators(r);
@@ -1135,14 +1161,51 @@ static void roomtx_refresh_grant(void *data) {
       roomtx_reset_pcm_accumulators(r);
    }
 }
+/* Evaluate derived Boolean sources from the committed runtime graph.
+ * Invalid data is LOW and requires a new valid LOW/HIGH cycle. Holding a
+ * constant HIGH across a lost grant never re-arms the transport. */
+static void roomtx_poll_derived_ptt(roomtx_t *r) {
+   const gint previous = g_atomic_int_get(&r->ptt_asserted);
+   gint current = previous;
+   for (unsigned lane = 0; lane < 2; lane++) {
+      const unsigned bit = 1u << lane;
+      const char *source = r->ptt_source[lane];
+      if (!*source || roomtx_direct_ptt_source(source)) {
+         continue;
+      }
+      bool valid = false, high = false;
+      if (!rr_logic_output(source, &valid, &high) || !valid) {
+         current &= ~bit;
+         r->derived_ptt_armed &= ~bit;
+      } else if (!high) {
+         current &= ~bit;
+         r->derived_ptt_armed |= bit;
+      } else if (r->derived_ptt_armed & bit) {
+         current |= bit;
+         r->derived_ptt_armed &= ~bit;
+      }
+   }
+   if (current != previous) {
+      g_atomic_int_set(&r->ptt_asserted, current);
+      r->ptt_since_us = current ? g_get_monotonic_time() : 0;
+      r->last_grant_probe_us = 0;
+      r->last_grant_problem = NULL;
+      r->last_signal_problem = NULL;
+      g_atomic_int_inc(&r->generation);
+      roomtx_reset_pcm_accumulators(r);
+      Log(LOG_DEBUG, "audio.roomtx",
+          "Room TX derived control: room=%s lane-mask=%x", r->room, (unsigned)current);
+   }
+}
 static gboolean roomtx_poll(gpointer unused) {
    (void)unused;
    gboolean any_granted = FALSE;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       rrconn_t *conn = NULL;
-      if (roomtx_profile_connected(r->profile, &conn))
+      if (roomtx_profile_connected(r->profile, &conn)) {
+         roomtx_poll_derived_ptt(r);
          rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
-      else {
+      } else {
          if (g_atomic_int_get(&r->ptt_asserted) || g_atomic_int_get(&r->granted)) {
             Log(LOG_WARN, "audio.roomtx",
                 "TX gate released for %s: server profile %s is disconnected or unauthenticated.",
@@ -1153,6 +1216,7 @@ static gboolean roomtx_poll(gpointer unused) {
          g_atomic_int_set(&r->granted, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
          g_atomic_int_set(&r->codec_pcm_rate, 0);
+         r->derived_ptt_armed = 0;
          g_atomic_int_set(&r->ready, 0);
       }
       if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
