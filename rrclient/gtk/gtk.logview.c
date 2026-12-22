@@ -33,6 +33,7 @@ struct GtkLogView {
    guint scroll_idle;
    rr_event_token_t level_token, file_token;
    gboolean follow_end;
+   void (*host_subscription)(gboolean enabled);
    unsigned limit;
    FILE *session_log;
    gchar *session_path;
@@ -184,6 +185,9 @@ static void log_source_toggled(GtkToggleButton *button, gpointer data) {
       Log(LOG_WARN, "gtk.log", "Unable to persist %s", key);
    }
    gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(v->filtered));
+   if (button == GTK_TOGGLE_BUTTON(v->host) && v->host_subscription) {
+      v->host_subscription(active);
+   }
 }
 
 static void refresh(GtkWidget *widget, gpointer data) {
@@ -1383,6 +1387,7 @@ GtkLogView *gtk_logview_new(unsigned limit) {
    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
    v->client = gtk_check_button_new_with_label("Client");
    v->host = gtk_check_button_new_with_label("Host");
+   gtk_widget_set_tooltip_text(v->host, "Subscribe to live logs on connected RustyRig servers where you have admin or owner access. Unchecking stops the feed; saved rows are retained.");
    char *client_setting = rrclient_config_ignore_db() ? NULL : rrclient_database_setting_get("ui.gtk.log.client");
    char *host_setting = rrclient_config_ignore_db() ? NULL : rrclient_database_setting_get("ui.gtk.log.host");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(v->client),
@@ -1456,6 +1461,16 @@ GtkLogView *gtk_logview_new(unsigned limit) {
    g_object_unref(v->store);
 
    return v;
+}
+
+void gtk_logview_set_host_subscription(GtkLogView *view, void (*callback)(gboolean enabled)) {
+   if (!view) {
+      return;
+   }
+   view->host_subscription = callback;
+   if (callback) {
+      callback(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(view->host)));
+   }
 }
 
 GtkWidget *gtk_logview_widget(GtkLogView *view) {

@@ -97,6 +97,8 @@ extern rrconn_t *ws_tx_conn;
 extern const char *get_server_property(const char *server, const char *prop);
 extern bool connect_or_disconnect(const char *server);
 extern bool rrclient_irc_nick_submit(const char *profile, const char *nick);
+/* Thread-safe GUI preference; core synchronizes every authorized profile. */
+void rrclient_hostlog_set_enabled(bool enabled);
 extern void connman_register_events(void);
 extern void connman_shutdown(void);
 extern void rrclient_quit_servers(const char *reason);

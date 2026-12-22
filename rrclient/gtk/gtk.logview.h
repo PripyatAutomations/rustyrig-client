@@ -9,6 +9,8 @@
 typedef struct GtkLogView GtkLogView;
 GtkLogView *gtk_logview_new(unsigned limit);
 GtkWidget *gtk_logview_widget(GtkLogView *view);
+/* Called immediately with saved checkbox state, and on each Host toggle. */
+void gtk_logview_set_host_subscription(GtkLogView *view, void (*callback)(gboolean enabled));
 void gtk_logview_append(GtkLogView *view, gboolean host, const char *source, logpriority_t level, const char *subsys, const char *message);
 void gtk_logview_clear(GtkLogView *view);
 /* Caller owns a CSV dump of the retained client and host rows; GTK owner thread only. */

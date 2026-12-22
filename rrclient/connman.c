@@ -70,6 +70,9 @@ typedef struct client_server {
    bool proxy_override;
 #endif
    rrconn_t *connection;
+   bool hostlog_allowed;
+   unsigned hostlog_sent; /* 0 unknown, 1 unsubscribed, 2 subscribed */
+   gint64 hostlog_retry_us;
 #ifndef USE_MONGOOSE
    rrclient_native_connection_t *native;
 #endif
@@ -96,6 +99,14 @@ typedef struct client_server {
 static client_server_t *servers, *selected, *context;
 static unsigned dispatch_depth;
 static bool reconnect_attempting;
+/* Zero means unmanaged (TUI/other frontends keep their existing behavior).
+ * The GTK owner publishes only this atomic preference; wire state belongs
+ * to the core and is independent of the currently selected server. */
+static volatile gint hostlog_preference;
+
+void rrclient_hostlog_set_enabled(bool enabled) {
+   g_atomic_int_set(&hostlog_preference, enabled ? 2 : 1);
+}
 
 #define RRC_MAX_RECONNECTS 10
 
@@ -1276,6 +1287,79 @@ static void password_change_response(const char *event, const char *data, rrconn
    }
 }
 
+/* The server advertises comma-separated account privileges in AUTH.
+ * This avoids requests to ordinary users; the server still enforces
+ * authorization independently on every subscription and delivery. */
+static void hostlog_auth_event(const char *event, const char *data,
+                               rrconn_t *connection, void *unused) {
+   (void)event;
+   (void)unused;
+   if (!connection || !connection->is_ws || !data) {
+      return;
+   }
+   dict *d = json2dict(data);
+   if (!d) {
+      return;
+   }
+   if (!strcmp(dict_get(d, "auth.cmd", ""), "authorized")) {
+      for (client_server_t *s = servers; s; s = s->next) {
+         if (s->connection != connection) {
+            continue;
+         }
+         s->hostlog_allowed = false;
+         const char *privileges = dict_get(d, "auth.privs", "");
+         gchar **roles = g_strsplit(privileges, ",", -1);
+         for (guint i = 0; roles && roles[i]; i++) {
+            if (!strcmp(roles[i], "admin") || !strcmp(roles[i], "owner")) {
+               s->hostlog_allowed = true;
+               break;
+            }
+         }
+         g_strfreev(roles);
+         /* Old servers subscribe staff on login. Even an unchecked
+          * preference must be sent once for every new authenticated session. */
+         s->hostlog_sent = 0;
+         s->hostlog_retry_us = 0;
+         break;
+      }
+   }
+   dict_free(d);
+}
+static void hostlog_sync(gint64 mono) {
+   const unsigned desired = (unsigned)g_atomic_int_get(&hostlog_preference);
+   if (!desired || dying) {
+      return;
+   }
+   for (client_server_t *s = servers; s; s = s->next) {
+      rrconn_t *connection = s->connection;
+      if (!connection || !connection->is_ws || !connection->authenticated ||
+          !connection->native_transport ||
+          rr_transport_state(connection->native_transport) != RR_TRANSPORT_OPEN ||
+          !s->hostlog_allowed || s->hostlog_sent == desired ||
+          mono < s->hostlog_retry_us) {
+         continue;
+      }
+      s->hostlog_retry_us = mono + G_USEC_PER_SEC;
+      dict *request = dict_new();
+      if (!request) {
+         continue;
+      }
+      dict_add(request, "msg.type", "talk");
+      dict_add(request, "talk.cmd", "syslog");
+      dict_add(request, "talk.target", desired == 2 ? "true" : "false");
+      const bool queued = ws_send_dict(NULL, connection, request, WEBSOCKET_OP_TEXT);
+      dict_free(request);
+      if (queued) {
+         /* The existing SYSLOG command has no positive acknowledgment.
+          * Remember the last queued state, not a claimed server reply. */
+         s->hostlog_sent = desired;
+         s->hostlog_retry_us = 0;
+         Log(LOG_DEBUG, "connman.hostlog", "%s: requested live host log %s",
+             s->name, desired == 2 ? "subscription" : "unsubscribe");
+      }
+   }
+}
+
 void connman_register_events(void) {
    event_on_message_domain_token(RRCLIENT_TLS_PIN_REPLY_EVENT, tls_pin_reply_event, NULL, "core");
    event_on_message_domain_token(RRCLIENT_VFO_SNAPSHOT_REQUEST_EVENT,
@@ -1291,6 +1375,7 @@ void connman_register_events(void) {
    event_on("irc.nick-in-use", nick_in_use, NULL);
    event_on("irc.nick", nick_accepted, NULL);
    event_on("authorized", connection_event, NULL);
+   event_on("ws.msg.auth", hostlog_auth_event, NULL);
    event_on("irc.connected", connection_event, NULL);
    event_on("irc.disconnected", connection_event, NULL);
    event_on("disconnected", connection_event, NULL);
@@ -1486,6 +1571,8 @@ static void rrclient_transport_handler(struct mg_connection *c, int ev, void *da
    dispatch_depth--;
 
    if (ev == MG_EV_CLOSE) {
+      s->hostlog_allowed = false;
+      s->hostlog_sent = 0;
       rr_wire_peer_forget(cptr);
       if (cptr->is_ws) rrclient_connect_progress(s->name, RR_CONNECT_PHASE_FAILED);
       s->domain[0] = '\0';
@@ -1745,6 +1832,8 @@ static void native_event(rr_transport_t *transport, enum rr_transport_event even
          event_emit("http.error", cptr, NULL);
       }
    } else if (event == RR_TRANSPORT_EVENT_CLOSE) {
+      s->hostlog_allowed = false;
+      s->hostlog_sent = 0;
       rr_wire_peer_forget(cptr);
       /* This callback still owns the profile, unlike deferred disconnect
        * events which may run after the transport has been detached. */
@@ -1883,6 +1972,7 @@ void rrclient_poll_events_reconnect(void) {
    }
 
 #endif
+   hostlog_sync(mono);
 }
 
 bool disconnect_server(const char *name) {

@@ -18,6 +18,11 @@
 extern GtkWidget *main_notebook;
 extern bool dying;
 static GtkLogView *shared_log;
+static volatile gint gtk_hostlog_enabled;
+static void gtk_hostlog_subscription(gboolean enabled) {
+   g_atomic_int_set(&gtk_hostlog_enabled, enabled);
+   rrclient_hostlog_set_enabled(enabled);
+}
 /* Read-only export on GTK owner thread for the bug-report review dialog. */
 gchar *gtk_bug_report_log_snapshot(void) {
    return shared_log ? gtk_logview_report_csv(shared_log) : g_strdup("");
@@ -42,7 +47,7 @@ static gboolean gtk_queued_log_deliver(gpointer data) {
    if (entry->counted) {
       g_atomic_int_add(&gtk_log_pending, -1);
    }
-   if (!dying && shared_log) {
+   if (!dying && shared_log && (!entry->host || g_atomic_int_get(&gtk_hostlog_enabled))) {
       gtk_logview_append(shared_log, entry->host, entry->source, entry->level, entry->subsys, entry->message);
       gint64 now = g_get_monotonic_time();
       gint dropped = g_atomic_int_get(&gtk_log_dropped);
@@ -99,7 +104,7 @@ static void host_log_frame_handler(const char *event, const void *data, size_t l
    (void)event;
    (void)user;
 
-   if (dying || !shared_log || !data || len < RR_LOGFRAME_HDR_LEN) {
+   if (dying || !g_atomic_int_get(&gtk_hostlog_enabled) || !data || len < RR_LOGFRAME_HDR_LEN) {
       return;
    }
    const uint8_t *bytes = data;
@@ -170,6 +175,7 @@ GtkWidget *init_log_tab(void) {
    }
    gtk_log_owner = g_thread_self();
    shared_log = gtk_logview_new(3000);
+   gtk_logview_set_host_subscription(shared_log, gtk_hostlog_subscription);
    GtkWidget *page = gtk_logview_widget(shared_log);
    /* The tab adapter only recognizes a GtkLabel source. A boxed icon+label
     * left the wrapped tab with its number but no title. */
