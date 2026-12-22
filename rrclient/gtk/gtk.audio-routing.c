@@ -1032,6 +1032,10 @@ static gboolean routing_effects_visible = TRUE;
 static gboolean routing_modems_visible = TRUE;
 static gboolean routing_logic_visible = TRUE;
 static gboolean routing_show_inactive_blocks = TRUE;
+static void routing_show_menu(GtkWidget *menu,gpointer unused);
+static const rrui_gtk_patch_menu_extension_t routing_show_extension={
+   .append=routing_show_menu
+};
 /* Visual-only: implicit converters remain in the live PCM graph. */
 static gboolean routing_show_implicit_processing = TRUE;
 /* Hide only the view representation. Underlying DSP/modem graph stays intact. */
@@ -5162,7 +5166,7 @@ static void onair_draw(cairo_t *cr) {
           !(g_str_has_suffix(n->id, ".tx") ||
             g_str_has_suffix(n->id, ".transport.lq") ||
             g_str_has_suffix(n->id, ".transport.hq")) ||
-          !routing_block_on_page(n->id)) continue;
+          !routing_pcm_node_visible(n)) continue;
       char source[64];
       if (!rr_roomtx_ptt_binding(n->id, source, sizeof(source)) || !source[0] ||
           !routing_onair_source_on_page(source)) continue;
@@ -5179,6 +5183,10 @@ static void onair_draw(cairo_t *cr) {
          cairo_save(cr);
          cairo_set_source_rgb(cr, .96, .20, .20);
          cairo_set_line_width(cr, 2.);
+         if (graph_missing_since[i] || n->health != RR_AG_HEALTHY) {
+            const double dash[]={5.,4.};
+            cairo_set_dash(cr,dash,2,0.);
+         }
          cairo_move_to(cr, sx, sy);
          cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
          cairo_stroke(cr);
@@ -12239,6 +12247,7 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    /* Shared canvas/navigation actions stay at the top in every view. */
    routing_context_add_view_actions(menu);
+   routing_show_menu(menu,NULL);
    rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
    GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
    g_signal_connect(refresh, "activate", G_CALLBACK(routing_refresh_menu), NULL);
@@ -12866,11 +12875,25 @@ static void routing_show_implicit_changed(GtkToggleButton *toggle, gpointer unus
    graph_canvas_update_size();
    routing_schematic_refresh_schedule();
 }
-static void routing_show_inactive_toggled(GtkToggleButton *toggle, gpointer unused) {
+static void routing_show_inactive_toggled(GtkCheckMenuItem *toggle,gpointer unused) {
    (void)unused;
-   routing_show_inactive_blocks = gtk_toggle_button_get_active(toggle);
-   rrclient_database_setting_set(GRAPH_SHOW_INACTIVE_KEY, routing_show_inactive_blocks ? "true" : "false");
+   routing_show_inactive_blocks=gtk_check_menu_item_get_active(toggle);
+   rrclient_database_setting_set(GRAPH_SHOW_INACTIVE_KEY,
+      routing_show_inactive_blocks?"true":"false");
    graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
+}
+static void routing_show_menu(GtkWidget *menu,gpointer unused) {
+   (void)unused;
+   GtkWidget *show=gtk_menu_item_new_with_label("Show");
+   GtkWidget *submenu=gtk_menu_new();
+   GtkWidget *inactive=gtk_check_menu_item_new_with_label("Inactive Blocks/Wires");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(inactive),routing_show_inactive_blocks);
+   gtk_widget_set_tooltip_text(inactive,RRUI_PATCH_SHOW_INACTIVE_HELP);
+   g_signal_connect(inactive,"toggled",G_CALLBACK(routing_show_inactive_toggled),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(submenu),inactive);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(show),submenu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),show);
 }
 static void routing_visibility_checkbox_toggled(GtkToggleButton *toggle, gpointer kind) {
    gboolean visible = gtk_toggle_button_get_active(toggle);
@@ -22344,6 +22367,8 @@ void gtk_audio_graph_present(void) {
        * into this half-built overlay during the Routing button callback. */
       GtkWidget *routing_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
       routing_focus_page=routing_page;
+      g_object_set_data(G_OBJECT(routing_page),"rr-routing-show-extension",
+                        (gpointer)&routing_show_extension);
       gtk_style_context_add_class(gtk_widget_get_style_context(routing_page), "rr-routing-page");
       static gboolean routing_css_installed = FALSE;
 
@@ -22530,11 +22555,6 @@ void gtk_audio_graph_present(void) {
       gtk_container_add(GTK_CONTAINER(wire_popover), wire_box);
       gtk_widget_show_all(wire_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
-      GtkWidget *inactive_check = gtk_check_button_new_with_label(RRUI_PATCH_SHOW_INACTIVE_LABEL);
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(inactive_check), routing_show_inactive_blocks);
-      gtk_widget_set_tooltip_text(inactive_check, RRUI_PATCH_SHOW_INACTIVE_HELP);
-      g_signal_connect(inactive_check, "toggled", G_CALLBACK(routing_show_inactive_toggled), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), inactive_check, FALSE, FALSE, 0);
       GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), routing_show_implicit_processing);
       gtk_widget_set_tooltip_text(implicit_check,

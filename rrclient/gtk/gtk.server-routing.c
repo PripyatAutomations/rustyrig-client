@@ -269,6 +269,10 @@ static void audio_zoom_changed(GtkRange *range,gpointer user);
 static gboolean audio_snap_enabled;
 static gboolean server_auto_place_enabled = TRUE;
 static gboolean server_show_inactive_blocks = TRUE;
+static void server_show_menu(GtkWidget *menu,gpointer unused);
+static const rrui_gtk_patch_menu_extension_t server_show_extension={
+   .append=server_show_menu
+};
 static gboolean server_show_implicit_processing = TRUE;
 #define SERVER_SHOW_IMPLICIT_KEY "server.audio.show-implicit-processing"
 #define SERVER_SHOW_INACTIVE_KEY "server.audio.show-inactive-blocks"
@@ -8005,6 +8009,7 @@ static void audio_canvas_view_menu(GtkWidget *menu) {
                             G_CALLBACK(audio_canvas_menu_page), NULL);
    /* Server configuration is a context action, not another toolbar item. */
    rr_gtk_graph_menu_item(menu,"Setup Wizard…",G_CALLBACK(audio_setup_wizard),NULL);
+   server_show_menu(menu,NULL);
    rr_gtk_routing_focus_append_menu(menu,routing_page_widget);
 }
 static void audio_add_canvas_menu(GdkEventButton *event) {
@@ -11544,12 +11549,27 @@ static void server_show_implicit_changed(GtkToggleButton *button, gpointer unuse
    rrclient_database_setting_set(SERVER_SHOW_IMPLICIT_KEY, server_show_implicit_processing ? "true" : "false");
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
 }
-static void server_show_inactive_changed(GtkToggleButton *button, gpointer unused) {
+static void server_show_inactive_changed(GtkCheckMenuItem *button,gpointer unused) {
    (void)unused;
-   server_show_inactive_blocks = gtk_toggle_button_get_active(button);
-   rrclient_database_setting_set(SERVER_SHOW_INACTIVE_KEY, server_show_inactive_blocks ? "true" : "false");
-   if (audio_canvas)
+   server_show_inactive_blocks=gtk_check_menu_item_get_active(button);
+   rrclient_database_setting_set(SERVER_SHOW_INACTIVE_KEY,
+      server_show_inactive_blocks?"true":"false");
+   if (audio_canvas) {
       gtk_widget_queue_draw(audio_canvas);
+   }
+   server_schematic_refresh_schedule();
+}
+static void server_show_menu(GtkWidget *menu,gpointer unused) {
+   (void)unused;
+   GtkWidget *show=gtk_menu_item_new_with_label("Show");
+   GtkWidget *submenu=gtk_menu_new();
+   GtkWidget *inactive=gtk_check_menu_item_new_with_label("Inactive Blocks/Wires");
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(inactive),server_show_inactive_blocks);
+   gtk_widget_set_tooltip_text(inactive,RRUI_PATCH_SHOW_INACTIVE_HELP);
+   g_signal_connect(inactive,"toggled",G_CALLBACK(server_show_inactive_changed),NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(submenu),inactive);
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(show),submenu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu),show);
 }
 static void audio_auto_layout(GtkButton *button, gpointer unused) {
    (void)button;
@@ -14164,6 +14184,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    h->history_redo=history.redo;
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",canvas);
+   g_object_set_data(G_OBJECT(page),"rr-routing-show-extension",
+                     (gpointer)&server_show_extension);
    g_signal_connect(page,"map",G_CALLBACK(audio_page_mapped),h);
    g_signal_connect(page,"unmap",G_CALLBACK(audio_page_unmapped),h);
 }
@@ -14695,11 +14717,6 @@ GtkWidget *gtk_server_routing_page(void) {
    audio_status_rate_note = gtk_label_new("Only while SrvRouting is open");
    gtk_label_set_xalign(GTK_LABEL(audio_status_rate_note), 0.);
    gtk_box_pack_start(GTK_BOX(settings_body), audio_status_rate_note, FALSE, FALSE, 0);
-   GtkWidget *inactive_check = gtk_check_button_new_with_label(RRUI_PATCH_SHOW_INACTIVE_LABEL);
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(inactive_check), server_show_inactive_blocks);
-   gtk_widget_set_tooltip_text(inactive_check, RRUI_PATCH_SHOW_INACTIVE_HELP);
-   g_signal_connect(inactive_check, "toggled", G_CALLBACK(server_show_inactive_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), inactive_check, FALSE, FALSE, 0);
    GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
    gtk_widget_set_tooltip_text(implicit_check,
@@ -14978,6 +14995,8 @@ GtkWidget *gtk_server_routing_page(void) {
     * page is inserted; its own toolbar remains the only editor toolbar. */
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
    g_object_set_data(G_OBJECT(page),"rr-focus-canvas",audio_canvas);
+   g_object_set_data(G_OBJECT(page),"rr-routing-show-extension",
+                     (gpointer)&server_show_extension);
    return page;
 }
 

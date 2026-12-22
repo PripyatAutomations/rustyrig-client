@@ -200,6 +200,11 @@ static gboolean rr_focus_motion(GtkWidget *widget,GdkEventMotion *event,gpointer
    return FALSE; /* Preserve the graph's pan/drag/zoom event handlers. */
 }
 static void rr_focus_schematic_menu(GtkWidget *menu,gpointer page) {
+   const rrui_gtk_patch_menu_extension_t *show=g_object_get_data(
+      G_OBJECT(page),"rr-routing-show-extension");
+   if (show && show->append) {
+      show->append(menu,show->user);
+   }
    rr_gtk_routing_focus_append_menu(menu,GTK_WIDGET(page));
 }
 static void rr_focus_stack_changed(GObject *stack,GParamSpec *property,gpointer user) {
