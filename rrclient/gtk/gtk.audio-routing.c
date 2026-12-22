@@ -4777,7 +4777,6 @@ static void onair_ptt_event(const rr_event_message_t *msg, void *unused) {
    if (!memchr(signal->source, 0, sizeof(signal->source))) {
       return;
    }
-   rr_logic_canvas_signal(signal->source, true, signal->raised);
    if (!onair_visible || !onair_connected) {
       return;
    }
@@ -5025,9 +5024,68 @@ static gboolean routing_logic_source_position(const char *source, double *x, dou
    (void)user;
    return onair_source_position(source, x, y);
 }
+static char routing_logic_external_target[64];
+static gboolean routing_logic_external_at(double x, double y, char out[64]) {
+   out[0] = 0;
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (!routing_block_on_page(node->id) || graph_missing_since[i]) {
+         continue;
+      }
+      const gboolean meter = g_str_has_prefix(node->id, "meter.voltage.");
+      const gboolean transport = g_str_has_prefix(node->id, "room.audio.") &&
+         (g_str_has_suffix(node->id, ".transport.lq") ||
+          g_str_has_suffix(node->id, ".transport.hq"));
+      if (!meter && !transport) {
+         continue;
+      }
+      guint count = meter ? G_N_ELEMENTS(routing_voltage_input_ports) : 0;
+      const rr_gtk_graph_port_t *ports = meter ? routing_voltage_input_ports :
+         routing_plugin_descriptors(node, &count);
+      for (guint k = 0; ports && k < count; k++) {
+         const rr_gtk_graph_port_t *pin = &ports[k];
+         if (pin->output || (transport &&
+             (pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN ||
+              !pin->name || strcmp(pin->name, "PTT IN")))) {
+            continue;
+         }
+         if (hypot(x - routing_node_x(node) - pin->x,
+                   y - routing_node_y(node) - pin->y) <= routing_pin_radius() * 2.) {
+            g_strlcpy(out, node->id, 64);
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+static gboolean routing_logic_bind_external(const char *target, const char *source) {
+   if (!source || !*source || !target || !*target ||
+       !routing_onair_source_on_page(source)) {
+      return FALSE;
+   }
+   unsigned meter = 0;
+   char tail = 0;
+   if (sscanf(target, "meter.voltage.%u%c", &meter, &tail) == 1) {
+      return audio_voltage_meter_bind(meter, source);
+   }
+   if (g_str_has_prefix(target, "room.audio.") &&
+       (g_str_has_suffix(target, ".transport.lq") ||
+        g_str_has_suffix(target, ".transport.hq"))) {
+      rr_roomtx_request_ptt_bind(target, source);
+      return TRUE;
+   }
+   return FALSE;
+}
 static void routing_logic_attach_onair(const char *source, gpointer user) {
    (void)user;
    if (!source || !*source) {
+      return;
+   }
+   if (routing_logic_external_target[0]) {
+      if (routing_logic_bind_external(routing_logic_external_target, source)) {
+         routing_queue();
+         graph_canvas_update_size();
+      }
       return;
    }
    g_strlcpy(onair_source, source, sizeof(onair_source));
@@ -5072,6 +5130,39 @@ static void onair_draw(cairo_t *cr) {
          cairo_restore(cr);
          break;
       }
+   }
+   /* Draw saved CV cables whose source is a control-model node, rather
+    * than a PCM snapshot node with an ordinary graph edge. */
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      unsigned meter = 0;
+      char tail = 0, source[64];
+      if (sscanf(n->id, "meter.voltage.%u%c", &meter, &tail) != 1 ||
+          !routing_block_on_page(n->id) ||
+          !audio_voltage_meter_info(meter, source, NULL, NULL, NULL) ||
+          !source[0] || !routing_onair_source_on_page(source)) {
+         continue;
+      }
+      gboolean pcm_source = FALSE;
+      for (guint j = 0; j < graph_snapshot->node_count; j++) {
+         if (!strcmp(graph_snapshot->nodes[j].id, source)) {
+            pcm_source = TRUE;
+            break;
+         }
+      }
+      double sx, sy;
+      if (pcm_source || !onair_source_position(source, &sx, &sy)) {
+         continue;
+      }
+      const double dx = routing_node_x(n) + routing_voltage_input_ports[0].x;
+      const double dy = routing_node_y(n) + routing_voltage_input_ports[0].y;
+      cairo_save(cr);
+      cairo_set_source_rgb(cr, .30, .83, .35);
+      cairo_set_line_width(cr, 2.);
+      cairo_move_to(cr, sx, sy);
+      cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+      cairo_stroke(cr);
+      cairo_restore(cr);
    }
    if ((!onair_visible || !routing_block_on_page("local.ui.onair")) && (!ptt_visible || !routing_block_on_page("local.ui.ptt"))) {
       return;
@@ -20772,34 +20863,15 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
 
          if (graph_pointer(event->x, event->y, &gx, &gy)) {
             const char *candidate = NULL;
-            /* Connect the existing local command PTT output to a real
-             * room-owned Boolean PTT input. The executor still requires
-             * the server's independent PTT grant before accepting PCM. */
-            if (!onair_drag_reverse && graph_snapshot) {
-               for (guint i = 0; i < graph_snapshot->node_count; i++) {
-                  const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-                  if (!g_str_has_prefix(n->id, "room.audio.") ||
-                      !(g_str_has_suffix(n->id, ".tx") ||
-                        g_str_has_suffix(n->id, ".transport.lq") ||
-                        g_str_has_suffix(n->id, ".transport.hq")) ||
-                      !routing_block_on_page(n->id)) continue;
-                  guint count = 0;
-                  const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
-                  for (guint k = 0; ports && k < count; k++) {
-                     const rr_gtk_graph_port_t *pin = &ports[k];
-                     if (pin->output || pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN ||
-                         !pin->name || strcmp(pin->name, "PTT IN")) continue;
-                     if (hypot(gx - routing_node_x(n) - pin->x,
-                               gy - routing_node_y(n) - pin->y) >
-                         routing_pin_radius() * 2.) continue;
-                     rr_roomtx_request_ptt_bind(n->id, onair_drag_source);
-                     onair_drag = 0;
-                     onair_drag_reverse = FALSE;
-                     onair_drag_source[0] = 0;
-                     graph_canvas_update_size();
-                     return TRUE;
-                  }
-               }
+            char target[64];
+            if (!onair_drag_reverse && routing_logic_external_at(gx, gy, target) &&
+                routing_logic_bind_external(target, onair_drag_source)) {
+               onair_drag = 0;
+               onair_drag_reverse = FALSE;
+               onair_drag_source[0] = 0;
+               routing_queue();
+               graph_canvas_update_size();
+               return TRUE;
             }
 
             if (!onair_drag_reverse && hypot(gx - onair_x, gy - onair_y - ONAIR_H / 2.) <= routing_pin_radius() * 2.) {
@@ -20865,13 +20937,19 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
 
    if (event->button == GDK_BUTTON_PRIMARY) {
       double gx, gy;
-      if (routing_logic_visible && graph_pointer(event->x, event->y, &gx, &gy) &&
-          rr_logic_canvas_release(gx, gy, onair_visible && hypot(gx - onair_x, gy - onair_y - ONAIR_H / 2.) <= routing_pin_radius() * 2.)) {
-         graph_canvas_update_size();
-         if (onair_panel_canvas) {
-            gtk_widget_queue_draw(onair_panel_canvas);
+      if (routing_logic_visible && graph_pointer(event->x, event->y, &gx, &gy)) {
+         const gboolean external = routing_logic_external_at(gx, gy, routing_logic_external_target);
+         const gboolean lamp = onair_visible && routing_block_on_page("local.ui.onair") &&
+            hypot(gx - onair_x, gy - onair_y - ONAIR_H / 2.) <= routing_pin_radius() * 2.;
+         const gboolean handled = rr_logic_canvas_release(gx, gy, external || lamp);
+         routing_logic_external_target[0] = 0;
+         if (handled) {
+            graph_canvas_update_size();
+            if (onair_panel_canvas) {
+               gtk_widget_queue_draw(onair_panel_canvas);
+            }
+            return TRUE;
          }
-         return TRUE;
       }
    }
    if (event->button == GDK_BUTTON_PRIMARY && (routing_serial_drag >= 0 || routing_serial_move >= 0)) {
