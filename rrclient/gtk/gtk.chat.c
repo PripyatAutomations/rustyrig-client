@@ -4231,7 +4231,9 @@ static void vfo_locator_snapshot_event(const char *event, const void *data, size
                                       "#rr-vfo-locator { background-color: #20252b; border: 1px solid #687480; border-radius: 7px; padding: 8px 12px; } "
                                       "#rr-vfo-locator label { color: #f0f2f4; } "
                                       "#rr-vfo-locator.rr-vfo-ptt { background-color: #b00020; border-color: #ff6677; } "
-                                      "#rr-vfo-locator.rr-vfo-ptt label { color: white; }",
+                                      "#rr-vfo-locator.rr-vfo-ptt label { color: white; } "
+                                      "#rr-vfo-locator.rr-vfo-error { background-color: #a94c00; border-color: #ffb74d; } "
+                                      "#rr-vfo-locator.rr-vfo-error label { color: white; }",
                                       -1, NULL);
       gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(vfo_locator_window), GTK_STYLE_PROVIDER(provider),
                                                 GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -4282,7 +4284,9 @@ static void vfo_locator_snapshot_event(const char *event, const void *data, size
       g_snprintf(power, sizeof(power), snap->watts < 1 ? " %.3g mW" : " %.3g W", snap->watts < 1 ? snap->watts * 1000 : snap->watts);
    }
 
-   if (snap->transmitting && snap->holder[0]) {
+   if (snap->ptt_fault) {
+      g_strlcpy(tx, "PTT ERROR: watchdog stopped TX", sizeof(tx));
+   } else if (snap->transmitting && snap->holder[0]) {
       g_snprintf(tx, sizeof(tx), "TX: %.150s (%lu s)%s", snap->holder,
                  locator_tx_started && now >= locator_tx_started ? (unsigned long)((now - locator_tx_started) / G_USEC_PER_SEC) : 0, power);
    } else {
@@ -4291,10 +4295,15 @@ static void vfo_locator_snapshot_event(const char *event, const void *data, size
    gtk_label_set_text(GTK_LABEL(vfo_locator_ptt), tx);
    GtkStyleContext *style = gtk_widget_get_style_context(vfo_locator_frame);
 
-   if (snap->transmitting) {
+   if (snap->transmitting && !snap->ptt_fault) {
       gtk_style_context_add_class(style, "rr-vfo-ptt");
    } else {
       gtk_style_context_remove_class(style, "rr-vfo-ptt");
+   }
+   if (snap->ptt_fault) {
+      gtk_style_context_add_class(style, "rr-vfo-error");
+   } else {
+      gtk_style_context_remove_class(style, "rr-vfo-error");
    }
    gtk_widget_show_all(vfo_locator_frame);
    /* A non-resizable toplevel still retains its previous allocation when

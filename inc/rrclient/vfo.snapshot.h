@@ -31,7 +31,7 @@ typedef struct {
    char profile[512], room[128], grid[32], mode[32], holder[128];
    char recording_user[128], recording_sources[2048];
    char vfo;
-   bool online, transmitting;
+   bool online, transmitting, ptt_fault;
    long frequency, width;
    double watts;
 } rrclient_locator_snapshot_t;

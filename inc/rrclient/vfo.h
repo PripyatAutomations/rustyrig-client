@@ -25,6 +25,9 @@ extern bool vfo_state_get_bool(const char *vfo, const char *key, bool def);
 /* Core-domain handler for targeted Channel Memories VFO snapshot reads. */
 extern void rrclient_vfo_snapshot_request(const rr_event_message_t *message, void *unused);
 extern void vfo_state_disconnect(void);
+/* Core-only: authoritative fault state, scoped to the owning room/VFO. */
+void vfo_note_ptt_fault(const char *room, char vfo, const char *reason);
+bool vfo_ptt_fault(const char *room, char vfo);
 extern char vfo_state_get_active(void); // single upper case letter
 extern void vfo_state_set_active(const char *vfo);
 /* Record a frequency setpoint actually sent to a selected rig. The object

@@ -74,6 +74,37 @@ static const char *vfo_state_key(char vfo, const char *key, char *buf, size_t le
    return buf;
 }
 
+/* Watchdog faults belong to a particular room, VFO and connection.
+ * Store them with the connection-swapped CAT cache, not a global UI flag. */
+static bool vfo_ptt_fault_key(const char *room, char vfo, char key[256]) {
+   if (!room || !*room || strlen(room) >= 128 || vfo < 'A' || vfo > 'Z') {
+      return false;
+   }
+   char *folded = g_ascii_strdown(room, -1);
+   snprintf(key, 256, "ptt-fault.%c.%s", vfo, folded);
+   g_free(folded);
+   return true;
+}
+
+void vfo_note_ptt_fault(const char *room, char vfo, const char *reason) {
+   char key[256];
+   if (!reason || !vfo_ptt_fault_key(room, vfo, key)) {
+      return;
+   }
+   vfo_state_init();
+   if (*reason) {
+      dict_add(vfo_state, key, reason);
+   } else {
+      dict_del(vfo_state, key);
+   }
+}
+
+bool vfo_ptt_fault(const char *room, char vfo) {
+   char key[256];
+   return vfo_state && vfo_ptt_fault_key(room, vfo, key) &&
+          *dict_get(vfo_state, key, "");
+}
+
 // UUID observations are authoritative for room-scoped rigs.  The CAT cache
 // remains the fallback for servers which do not announce object UUIDs.
 static const dict *room_vfo_property(const char *vfo, const char *key, bool *scoped) {

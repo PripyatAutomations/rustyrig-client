@@ -403,6 +403,13 @@ static void rrclient_handle_cat(const char *event, const char *data, rrconn_t *c
    }
 
    const char *scope = dict_get(d, "cat.room", NULL);
+   const char *fault = dict_get(d, "cat.state.ptt-fault", NULL);
+   const char *fault_vfo = dict_get(d, "cat.state.vfo", NULL);
+   /* Capture owner-scoped fault notifications even when another room is
+    * selected. The locator obtains its state from a core snapshot. */
+   if (fault && scope && fault_vfo && fault_vfo[0] && !fault_vfo[1]) {
+      vfo_note_ptt_fault(scope, fault_vfo[0], fault);
+   }
    const struct rr_client_media_chan *selected = rrclient_media_current_channel(false);
 
    if (selected && ((scope && strcasecmp(scope, selected->room) && !ws_room_same_rig(selected->room, scope) && !ws_room_same_rig(scope, selected->room)) ||
@@ -2304,7 +2311,8 @@ static void locator_collect(void *arg) {
    const char *watts = vfo_state_get(vfo, "cat.state.tx-power-watts", NULL);
    snap->watts = watts ? g_ascii_strtod(watts, NULL) : 0;
 
-   for (const struct rr_user *u = global_userlist; u; u = u->next) {
+   snap->ptt_fault = vfo_ptt_fault(room, active);
+   for (const struct rr_user *u = global_userlist; !snap->ptt_fault && u; u = u->next) {
       if (u->is_ptt && u->ptt_vfo == active && !strcasecmp(u->ptt_room, room)) {
          snap->transmitting = true;
          g_strlcpy(snap->holder, u->name, sizeof(snap->holder));
