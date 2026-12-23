@@ -447,6 +447,18 @@ static void rrclient_handle_cat(const char *event, const char *data, rrconn_t *c
    }
    vfo_set_dict(NULL, d);
 
+   /* An explicit, owner-attributed CAT echo is a server confirmation, not
+    * the client's optimistic button state. Preserve its room/VFO identity
+    * for the room encoder even if relay roster updates arrive later. */
+   const char *cat_user = dict_get(d, "cat.user", NULL);
+   const char *cat_vfo = dict_get(d, "cat.state.vfo", NULL);
+   if (cptr && scope && *scope && cat_user && login_user &&
+       !strcasecmp(cat_user, login_user) && cat_vfo && cat_vfo[0] &&
+       !cat_vfo[1] && dict_get_type(d, "cat.state.ptt") != VAL_END) {
+      rrclient_media_ptt_confirmed(scope, g_ascii_toupper(cat_vfo[0]),
+                                  dict_get_bool(d, "cat.state.ptt", false));
+   }
+
    if (dict_get_type(d, "cat.state.ptt") != VAL_END) {
       rrclient_confirm_ptt(dict_get(d, "cat.user", login_user), dict_get(d, "cat.state.vfo", NULL), dict_get_bool(d, "cat.state.ptt", false));
    }
@@ -1983,8 +1995,20 @@ static void rrclient_handle_userinfo(const char *event, const char *data, rrconn
    if (!userlist_add_or_update(d)) {
       Log(LOG_CRIT, "rrclient.events", "OOM in userlist_add_or_update");
    }
-   if (d && same_rig && dict_get_type(d, "talk.tx") != VAL_END) {
-      rrclient_confirm_ptt(dict_get(d, "talk.user", NULL), dict_get(d, "talk.ptt-vfo", NULL), dict_get_bool(d, "talk.tx", false));
+   if (d && dict_get_type(d, "talk.tx") != VAL_END) {
+      const char *name = dict_get(d, "talk.user", NULL);
+      const char *vfo = dict_get(d, "talk.ptt-vfo", NULL);
+      /* A relay may deliver owner userinfo before or after CAT. Both are
+       * server-owned state; never infer a grant from the local UI. */
+      if (cptr && name && login_user && !strcasecmp(name, login_user) &&
+          ptt_room && *ptt_room) {
+         rrclient_media_ptt_confirmed(ptt_room,
+            vfo && vfo[0] && !vfo[1] ? g_ascii_toupper(vfo[0]) : 0,
+            dict_get_bool(d, "talk.tx", false));
+      }
+      if (same_rig) {
+         rrclient_confirm_ptt(name, vfo, dict_get_bool(d, "talk.tx", false));
+      }
    }
    dict_free(d);
 }
