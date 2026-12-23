@@ -624,6 +624,37 @@ static struct {
    bool active;
 } media_confirmed_ptt;
 
+/* RX-channel matching is evaluated within the owning authenticated
+ * connection context. Never derive this gate from UI focus or PTT intent. */
+bool rrclient_media_rx_ptt_matches(const char *uuid, const char *room, char vfo) {
+   if (!uuid || !*uuid || !room || !*room ||
+       (vfo && (vfo < 'A' || vfo > 'Z'))) {
+      return false;
+   }
+   for (unsigned i = 0; i < RR_MEDIA_MAX_CHANS; i++) {
+      const struct rr_client_media_chan *channel = &known_chans[i];
+      if (channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+          channel->direction != RR_BINFRAME_DIR_RX ||
+          strcmp(channel->uuid, uuid)) {
+         continue;
+      }
+      const char *control = channel->control_room[0] ?
+                            channel->control_room : channel->room;
+      return control[0] &&
+         (!strcasecmp(control, room) || ws_room_same_rig(control, room) ||
+          ws_room_same_rig(room, control)) &&
+         (!vfo || channel->vfo == RR_BINFRAME_VFO_NA ||
+          (channel->vfo < 26 && vfo == 'A' + channel->vfo));
+   }
+   return false;
+}
+
+bool rrclient_media_rx_ptt_confirmed(const char *uuid) {
+   return media_confirmed_ptt.active &&
+      rrclient_media_rx_ptt_matches(uuid, media_confirmed_ptt.room,
+                                    media_confirmed_ptt.vfo);
+}
+
 void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
    if (!room || !*room || (vfo && vfo != 'A' && vfo != 'B')) {
       return;
@@ -634,6 +665,8 @@ void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
            ws_room_same_rig(media_confirmed_ptt.room, room)) &&
           (!vfo || media_confirmed_ptt.vfo == vfo)) {
          memset(&media_confirmed_ptt, 0, sizeof(media_confirmed_ptt));
+         audio_room_monitor_ptt_changed(rrclient_connection_context(),
+                                        room, vfo, false);
          Log(LOG_DEBUG, "ws.media",
              "Server-confirmed local TX released: room=%s vfo=%c",
              room, vfo ? vfo : '-');
@@ -648,9 +681,18 @@ void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
         ws_room_same_rig(media_confirmed_ptt.room, room))) {
       return; /* Duplicate CAT/userinfo echoes are not new transitions. */
    }
+   if (media_confirmed_ptt.active) {
+      /* A new grant replaces the old one; never leave the prior rig's
+       * local monitor muted when switching rooms/VFOs. */
+      audio_room_monitor_ptt_changed(rrclient_connection_context(),
+                                    media_confirmed_ptt.room,
+                                    media_confirmed_ptt.vfo, false);
+   }
    g_strlcpy(media_confirmed_ptt.room, room, sizeof(media_confirmed_ptt.room));
    media_confirmed_ptt.vfo = vfo;
    media_confirmed_ptt.active = true;
+   audio_room_monitor_ptt_changed(rrclient_connection_context(), room,
+                                  vfo, true);
    Log(LOG_DEBUG, "ws.media",
        "Server-confirmed local TX: room=%s vfo=%c (encoder still requires explicit PCM/PTT graph wiring)",
        room, vfo);
