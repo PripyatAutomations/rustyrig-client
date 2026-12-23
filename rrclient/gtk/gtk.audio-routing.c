@@ -15641,15 +15641,19 @@ static gboolean routing_typed_pin_tooltip(const rr_ag_view_node_t *node,
       }
       const guint rate = registered ? registered->rate_hz :
                            (pin->output ? node->downstream_rate_hz : node->rate_hz);
+      gchar rate_text[48];
+      if (rate) {
+         g_snprintf(rate_text, sizeof(rate_text), "%u Hz", rate);
+      } else {
+         g_strlcpy(rate_text, "not specified / negotiated",
+                   sizeof(rate_text));
+      }
       gchar *details = g_strdup_printf(
          "%s / %s\n%s · %s\nSocket: 0x%X\n"
-         "Rate: %s%u%s\nConnections: %u%s",
+         "Rate: %s\nConnections: %u%s",
          node->id, pin->name ? pin->name : "(unnamed)",
          signal, pin->output ? "OUTPUT" : "INPUT",
-         (unsigned)pin->socket_id,
-         rate ? "" : "not specified", rate ? rate : 0,
-         rate ? " Hz" : " (negotiated)",
-         wires,
+         (unsigned)pin->socket_id, rate_text, wires,
          pin->disabled ? "\nUnavailable at current runtime state" : "");
       gtk_tooltip_set_text(tooltip, details);
       g_free(details);
