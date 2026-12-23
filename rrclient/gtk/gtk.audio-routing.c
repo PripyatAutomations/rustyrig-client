@@ -13067,12 +13067,29 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
    }
    g_list_free(children);
 }
-/* Property editors are supplied by the shared provider registry.
- * Canvas tape labels are view metadata, not DSP/device parameters. */
+/* All property-entry gestures share this dispatcher. The Tone Detector
+ * uses its extended utility editor for exposed-pin controls; other
+ * blocks keep their registered property provider. */
+static void routing_open_block_properties(const char *id) {
+   if (!id || !*id) {
+      return;
+   }
+   unsigned slot = 0;
+   char trailing = 0;
+   rr_audio_utility_info_t info = {0};
+   if (sscanf(id, "proc.utility.%u%c", &slot, &trailing) == 1 &&
+       slot && rr_audio_utility_get(slot, &info) &&
+       info.kind == 'Y') {
+      routing_utility_dialog('Y', slot);
+      return;
+   }
+   gtk_block_properties_dialog(id, graph_canvas);
+}
+/* Canvas tape labels are view metadata, not DSP/device parameters. */
 static void routing_context_properties(GtkMenuItem *item,gpointer unused) {
    (void)unused;
-   const char *id=g_object_get_data(G_OBJECT(item),"routing-property-id");
-   if(id && *id) gtk_block_properties_dialog(id,graph_canvas);
+   const char *id = g_object_get_data(G_OBJECT(item), "routing-property-id");
+   routing_open_block_properties(id);
 }
 static void routing_context_block_label(GtkMenuItem *item,gpointer unused) {
    (void)unused;
@@ -15593,7 +15610,7 @@ static gboolean routing_effect_press(double x, double y, gboolean dbl) {
          /* A block's face always edits that block. Navigating to a tab
           * with no property editor was a dead end for LV2/GStreamer
           * processors, so use the same provider as right-click. */
-         gtk_block_properties_dialog(b->id, graph_canvas);
+         routing_open_block_properties(b->id);
       } else {
          routing_effect_drag_index = i;
          routing_effect_drag_x = x - pos->x;
@@ -19544,7 +19561,7 @@ gboolean gtk_audio_graph_focus_block(const char *id) {
 }
 gboolean gtk_audio_graph_edit_block_properties(const char *id) {
    if(!gtk_audio_graph_focus_block(id)) return FALSE;
-   gtk_block_properties_dialog(id,graph_canvas);
+   routing_open_block_properties(id);
    return TRUE;
 }
 void gtk_audio_graph_compact_foreach(rr_gtk_routing_compact_visit_fn visit,void *user) {
