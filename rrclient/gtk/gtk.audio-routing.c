@@ -18478,6 +18478,137 @@ static GtkWidget *routing_add_menu_items(void) {
    rr_gtk_block_menu_sort(menu);
    return menu;
 }
+/* A non-destructive check for conventional RX/TX paths. Experimental
+ * graphs are valid: these counts describe the visible inventory only and
+ * never decide that a topology must be rewired or replaced. */
+static gboolean routing_check_room_rx(const char *id) {
+   return id && ((g_str_has_prefix(id, "room.audio.") &&
+                  g_str_has_suffix(id, ".rx")) ||
+                 g_str_has_prefix(id, "client-rx-") ||
+                 g_str_has_prefix(id, "saved.rx."));
+}
+static gboolean routing_check_room_tx(const char *id) {
+   return id && g_str_has_prefix(id, "room.audio.") &&
+          (g_str_has_suffix(id, ".transport.lq") ||
+           g_str_has_suffix(id, ".transport.hq"));
+}
+static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
+   (void)item;
+   (void)unused;
+   guint speakers = 0, live_speakers = 0;
+   guint rx_sources = 0, active_rx_sources = 0, rx_output_wires = 0;
+   guint tx_lanes = 0, tx_audio_wires = 0, tx_ptt_wires = 0;
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->node_count; i++) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+         if (g_str_has_prefix(node->id, "local.dsp") &&
+             strstr(node->id, ".speaker.")) {
+            speakers++;
+            if (node->health == RR_AG_HEALTHY && !graph_missing_since[i]) {
+               live_speakers++;
+            }
+         }
+         if (routing_check_room_rx(node->id)) {
+            rx_sources++;
+            if (node->health == RR_AG_HEALTHY && !graph_missing_since[i]) {
+               active_rx_sources++;
+            }
+         }
+         if (routing_check_room_tx(node->id)) {
+            char source[64] = "";
+            tx_lanes++;
+            if (rr_roomtx_ptt_binding(node->id, source, sizeof(source)) &&
+                source[0]) {
+               tx_ptt_wires++;
+            }
+         }
+      }
+      for (guint i = 0; i < graph_snapshot->link_count; i++) {
+         const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+         if (wire->src >= graph_snapshot->node_count ||
+             wire->dst >= graph_snapshot->node_count) {
+            continue;
+         }
+         if (routing_check_room_rx(graph_snapshot->nodes[wire->src].id)) {
+            rx_output_wires++;
+         }
+         if (routing_check_room_tx(graph_snapshot->nodes[wire->dst].id)) {
+            tx_audio_wires++;
+         }
+      }
+   }
+   const char *selected = cfg_get("audio.playback-device");
+   GString *report = g_string_new(
+      "Read-only inspection of Local Routing. Nothing is changed or "
+      "automatically connected. Nonstandard graphs are supported.\n\n");
+   g_string_append_printf(report,
+      "PLAYBACK\n  Selected device: %s\n"
+      "  Speaker endpoints: %u visible, %u active\n",
+      selected && *selected ? selected : "(not explicitly selected)",
+      speakers, live_speakers);
+   if (!speakers || (selected && !strcmp(selected, "none"))) {
+      g_string_append(report,
+         "  Check Config > Audio Devices: discovery alone does not select "
+         "a playback sink.\n");
+   } else if (!live_speakers) {
+      g_string_append(report,
+         "  Speaker endpoints exist but are inactive; inspect device selection, "
+         "sample rate and the block's health tooltip.\n");
+   }
+   g_string_append_printf(report,
+      "\nRECEIVE\n  Room RX sources: %u (%u active)\n"
+      "  Outgoing RX links in this graph: %u\n",
+      rx_sources, active_rx_sources, rx_output_wires);
+   if (!rx_sources) {
+      g_string_append(report,
+         "  Join a receive-capable rig room to discover its RX transport.\n");
+   } else if (!rx_output_wires) {
+      g_string_append(report,
+         "  Inspect the RX source output and an RX mixer input on the graph.\n");
+   }
+   g_string_append_printf(report,
+      "\nTRANSMIT (manual/expert wiring)\n"
+      "  Room TX lanes: %u\n"
+      "  PCM input links: %u; explicit PTT input bindings: %u\n",
+      tx_lanes, tx_audio_wires, tx_ptt_wires);
+   if (tx_lanes && !tx_ptt_wires) {
+      g_string_append(report,
+         "  TX has no Boolean PTT input binding. Wire a suitable control "
+         "source to the intended LQ/HQ lane's PTT IN.\n");
+   }
+   g_string_append(report,
+      "\nPTT control: Manual PTT is the client's request, NOT a confirmed "
+      "server grant. PTT ACTIVE means your server-confirmed TX; "
+      "TX ACTIVE means any operator transmitting. For optional talkback "
+      "muting, wire PTT ACTIVE to speaker MUTE, not TX ACTIVE.\n\n"
+      "Typical path: room RX -> RX mixer -> optional resampler -> physical "
+      "speaker. A wire in this view does not prove audio is reaching the "
+      "hardware. Hover blocks and cables for live counters.\n"
+      "No automatic PTT, device replacement or hidden fallback is performed.");
+   GtkWidget *parent = graph_canvas ?
+      gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(
+      "Check Routing — Local",
+      GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close", GTK_RESPONSE_CLOSE,
+      "_Audio Devices…", GTK_RESPONSE_APPLY, NULL);
+   GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(content), 12);
+   GtkWidget *label = gtk_label_new(report->str);
+   gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+   gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(label), 0.);
+   gtk_label_set_max_width_chars(GTK_LABEL(label), 76);
+   gtk_box_pack_start(GTK_BOX(content), label, FALSE, FALSE, 0);
+   gtk_widget_show_all(content);
+   gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
+   gtk_widget_destroy(dialog);
+   g_string_free(report, TRUE);
+   if (response == GTK_RESPONSE_APPLY) {
+      gtk_client_audio_setup_open();
+   }
+}
 static void routing_select_all_blocks(void);
 static gboolean routing_canvas_add_menu(GdkEventButton *event, double x, double y) {
    if (!event) {
@@ -18489,6 +18620,11 @@ static gboolean routing_canvas_add_menu(GdkEventButton *event, double x, double 
    GtkWidget *add = gtk_menu_item_new_with_label("Add");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(add), routing_add_menu_items());
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
+   GtkWidget *check = gtk_menu_item_new_with_label("Check Routing… (read-only)");
+   gtk_widget_set_tooltip_text(check,
+      "Inspect device, RX and TX connections without altering experimental routes");
+   g_signal_connect(check, "activate", G_CALLBACK(routing_quick_check_clicked), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), check);
    routing_context_append_actions(menu, NULL);
    g_signal_connect(menu, "selection-done", G_CALLBACK(routing_canvas_add_menu_done), NULL);
    gtk_widget_show_all(menu);
@@ -23114,6 +23250,14 @@ void gtk_audio_graph_present(void) {
       gtk_widget_show_all(docking_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(docking_button), docking_popover);
       gtk_box_pack_start(GTK_BOX(settings_box), docking_button, FALSE, FALSE, 0);
+
+      GtkWidget *check_routing = gtk_button_new_with_label("Check Routing…");
+      gtk_widget_set_tooltip_text(check_routing,
+         "Read-only check of playback, RX and TX graph connections; "
+         "never rewires an existing setup");
+      g_signal_connect(check_routing, "clicked",
+                       G_CALLBACK(routing_quick_check_clicked), NULL);
+      gtk_box_pack_start(GTK_BOX(settings_box), check_routing, FALSE, FALSE, 0);
 
       GtkWidget *clear_graph = gtk_button_new_with_label("Clear");
       g_signal_connect(clear_graph, "clicked", G_CALLBACK(routing_clear_graph_clicked), NULL);
