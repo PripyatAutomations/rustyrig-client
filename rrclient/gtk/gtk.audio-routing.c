@@ -18235,7 +18235,9 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_hz), 1000.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_q), .70710678);
    }
-   GtkWidget *tone_hz = NULL, *tone_tol = NULL, *tone_min = NULL, *tone_purity = NULL;
+   GtkWidget *tone_hz = NULL, *tone_tol = NULL, *tone_min = NULL,
+             *tone_purity = NULL;
+   GtkWidget *tone_pin_check[3] = {NULL, NULL, NULL};
    if (kind == 'Y') {
       tone_hz = gtk_spin_button_new_with_range(100., 7000., 1.);
       tone_tol = gtk_spin_button_new_with_range(.1, 100., .1);
@@ -18385,11 +18387,48 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    }
    if (kind == 'Y') {
       GtkWidget *fields[] = {tone_hz, tone_tol, tone_min, tone_purity};
-      const char *labels[] = {"Tone frequency (Hz):", "Tolerance (+/- %):", "Minimum level (dBFS):", "Minimum spectral purity:"};
+      const char *labels[] = {
+         "Tone frequency (Hz):", "Tolerance (+/- %):",
+         "Minimum level (dBFS):", "Minimum spectral purity:"
+      };
+      const unsigned ports[] = {
+         RR_UTILITY_TONE_FREQ, RR_UTILITY_TONE_TOL,
+         RR_UTILITY_TONE_THRESH
+      };
       for (unsigned i = 0; i < G_N_ELEMENTS(fields); i++) {
-         gtk_grid_attach(GTK_GRID(grid), gtk_label_new(labels[i]), 0, row, 1, 1);
-         gtk_grid_attach(GTK_GRID(grid), fields[i], 1, row++, 1, 1);
+         if (i < G_N_ELEMENTS(ports)) {
+            tone_pin_check[i] = gtk_check_button_new();
+            gtk_widget_set_tooltip_text(tone_pin_check[i],
+               "Expose this adjustable parameter as a graph CV input. "
+               "Disconnect its existing wire before hiding the pin.");
+            gtk_toggle_button_set_active(
+               GTK_TOGGLE_BUTTON(tone_pin_check[i]),
+               !existing || rr_audio_utility_pin_exposed(existing, ports[i]));
+            if (existing) {
+               rr_audio_utility_info_t details;
+               if (rr_audio_utility_get(existing, &details)) {
+                  const unsigned binding = i == 0 ? 0 : i == 1 ? 2 : 1;
+                  if (details.tone_sources[binding][0]) {
+                     gtk_widget_set_sensitive(tone_pin_check[i], FALSE);
+                     gtk_widget_set_tooltip_text(tone_pin_check[i],
+                        "This input is wired. Disconnect the CV cable "
+                        "before changing its exposed-pin setting.");
+                  }
+               }
+            }
+            gtk_grid_attach(GTK_GRID(grid), tone_pin_check[i],
+                            0, row, 1, 1);
+         }
+         gtk_grid_attach(GTK_GRID(grid), gtk_label_new(labels[i]),
+                         1, row, 1, 1);
+         gtk_grid_attach(GTK_GRID(grid), fields[i], 2, row++, 1, 1);
       }
+      GtkWidget *pin_hint = gtk_label_new(
+         "Checked = show typed CV input. Unchecked = property only. "
+         "PCM and DETECT output pins remain available.");
+      gtk_label_set_line_wrap(GTK_LABEL(pin_hint), TRUE);
+      gtk_label_set_xalign(GTK_LABEL(pin_hint), 0.);
+      gtk_grid_attach(GTK_GRID(grid), pin_hint, 0, row++, 3, 1);
    }
    if (kind == 'V') {
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new("COS threshold:"), 0, row, 1, 1);
@@ -18497,6 +18536,23 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             rr_audio_utility_request(&req);
          }
          if (kind == 'Y') {
+            const unsigned pins[] = {
+               RR_UTILITY_TONE_FREQ, RR_UTILITY_TONE_TOL,
+               RR_UTILITY_TONE_THRESH
+            };
+            for (unsigned i = 0; i < G_N_ELEMENTS(pins); i++) {
+               const gboolean exposed = gtk_toggle_button_get_active(
+                  GTK_TOGGLE_BUTTON(tone_pin_check[i]));
+               if (existing &&
+                   rr_audio_utility_pin_exposed(existing, pins[i]) == exposed) {
+                  continue;
+               }
+               rr_audio_utility_request_t req = {
+                  .action = 'H', .slot = slot, .port_id = pins[i],
+                  .value = exposed ? 1.f : 0.f
+               };
+               rr_audio_utility_request(&req);
+            }
             GtkWidget *fields[] = {tone_hz, tone_tol, tone_min, tone_purity};
             const char *keys[] = {"tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity"};
             for (unsigned i = 0; i < G_N_ELEMENTS(fields); i++) {
