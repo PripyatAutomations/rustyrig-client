@@ -697,8 +697,6 @@ void rr_logic_canvas_draw(cairo_t *cr) {
       cairo_new_path(cr);
       cairo_set_source_rgb(cr, .96, .20, .20);
       cairo_set_line_width(cr, 2.);
-      const double dash[] = {5., 4.};
-      cairo_set_dash(cr, dash, 2, 0.);
       cairo_move_to(cr, sx, sy);
       double start, end, mx, cy0, cy1;
       rr_patchbay_wire_stem_controls(sx, sy, dx, dy, rr_gtk_graph_wire_sag(), &start, &end, &mx, &cy0, &cy1);
@@ -706,7 +704,6 @@ void rr_logic_canvas_draw(cairo_t *cr) {
       cairo_curve_to(cr, mx, cy0, mx, cy1, end, dy);
       cairo_line_to(cr, dx, dy);
       cairo_stroke(cr);
-      cairo_set_dash(cr, NULL, 0, 0);
       rr_gtk_graph_wire_az(cr, sx, sy, dx, dy, FALSE);
    }
 skip_preview:;
