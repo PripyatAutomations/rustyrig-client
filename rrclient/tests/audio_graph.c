@@ -197,13 +197,19 @@ static void clock_domain_tests(void) {
    /* A genuinely fixed 16k downstream consumer may require a second
     * boundary; the planner minimizes SRC, but validation permits it. */
    assert(rr_audio_graph_add_link(g, "mix.48", "down.48to16", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 5);
+   /* Mixer inputs split the legacy stereo request into independently
+    * editable L/R edges. The three single-input stages remain stereo. */
+   assert(rr_audio_graph_link_count(g) == 7);
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, snapshot));
    assert(snapshot->nodes[2].rate_hz == 16000);
    assert(snapshot->nodes[2].downstream_rate_hz == 48000);
    assert(snapshot->nodes[2].resampling);
    assert(snapshot->nodes[3].rate_hz == 48000);
+   assert(snapshot->links[0].src_channels == RR_AG_CHANNEL_LEFT);
+   assert(snapshot->links[1].src_channels == RR_AG_CHANNEL_RIGHT);
+   assert(snapshot->links[3].dst_channels == RR_AG_CHANNEL_LEFT);
+   assert(snapshot->links[4].dst_channels == RR_AG_CHANNEL_RIGHT);
    g_free(snapshot);
    rr_audio_graph_free(g);
 
@@ -222,7 +228,8 @@ static void clock_domain_tests(void) {
    assert(rr_audio_graph_add_link(g, "rx16", "resample441", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "resample441", "hq441", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "hq441", "speaker441", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 3);
+   /* The 44.1 kHz mixer likewise has separate L/R connections. */
+   assert(rr_audio_graph_link_count(g) == 4);
    rr_audio_graph_free(g);
 
    /* Configuring a graph after wiring permits a required second SRC
