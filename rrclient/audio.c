@@ -986,6 +986,7 @@ void audio_request_tx_transport_binding_channel_rate(bool connected, bool hq, un
 /* Lock-free batch counters at real PCM boundaries. Only the core emits
  * diagnostics; never format log messages on the mixer worker. */
 static volatile gint tx_diag_capture_native, tx_diag_capture_lq, tx_diag_capture_hq;
+static unsigned tx_diag_capture_ticks, tx_diag_capture_drained;
 static volatile gint tx_diag_lq_push, tx_diag_hq_push, tx_diag_lq_reject, tx_diag_hq_reject;
 static volatile gint tx_diag_lq_out, tx_diag_hq_out, tx_diag_src_blocked;
 static volatile gint tx_hq_mic_connected;
@@ -3548,7 +3549,10 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
    if (primary_capture_device.native_endpoint) {
-      rr_audio_host_endpoint_drain(primary_capture_device.native_endpoint, audio_native_capture_feed, &primary_capture_device, 8);
+      tx_diag_capture_ticks++;
+      tx_diag_capture_drained += (unsigned)rr_audio_host_endpoint_drain(
+         primary_capture_device.native_endpoint, audio_native_capture_feed,
+         &primary_capture_device, 8);
    }
    if (primary_native_hq) {
       rr_audio_host_endpoint_drain(primary_native_hq, audio_native_hq_feed, NULL, 8);
@@ -4542,7 +4546,10 @@ void audio_tx_path_diagnostics(void) {
    const bool hq_registered = tx_hq_engine &&
       rr_audio_engine_stream_status(tx_hq_engine, "local.dsp0.mic.hq", &hq);
    rr_audio_host_endpoint_t *ep = primary_capture_device.native_endpoint;
-   const char *state = ep ? (rr_audio_host_endpoint_ready(ep) ? "ready" :
+   rr_audio_host_capture_stats_t capture = {0};
+   const bool have_capture_stats = rr_audio_host_endpoint_capture_stats(ep, &capture);
+   const char *state = ep ? (rr_audio_host_endpoint_ready(ep) ?
+      (capture.received_since_open ? "open-with-pcm" : "open-no-pcm") :
       rr_audio_host_endpoint_failed(ep) ? "failed" : "opening") :
       primary_capture_device.started ? "fwdsp-started" : "stopped";
    Log(LOG_DEBUG, "audio.tx.path",
@@ -4560,6 +4567,15 @@ void audio_tx_path_diagnostics(void) {
        (unsigned)g_atomic_int_get(&tx_diag_capture_hq),
        (unsigned)g_atomic_int_get(&tx_diag_capture_lq),
        (unsigned)g_atomic_int_get(&tx_diag_src_blocked));
+   if (have_capture_stats) {
+      Log(LOG_DEBUG, "audio.tx.path",
+          "Native capture queue: backend-received=%u backend-drained=%u "
+          "backend-dropped=%u queued=%u received-since-open=%d; "
+          "core-drain-ticks=%u core-drained=%u (cumulative blocks)",
+          capture.received_blocks, capture.drained_blocks, capture.dropped_blocks,
+          capture.queued_blocks, capture.received_since_open,
+          tx_diag_capture_ticks, tx_diag_capture_drained);
+   }
    Log(LOG_DEBUG, "audio.tx.path",
        "TX mixers: LQ registered=%d route=%c muted=%d queued-frames=%zu "
        "push=%u reject=%u out=%u; HQ registered=%d route=%c muted=%d "
@@ -9143,7 +9159,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          if (!strcmp(node->id, "local.dsp0.mic.lq") || !strcmp(node->id, "local.dsp0.mic.hq")) {
             const rr_audio_host_endpoint_t *ep = !strcmp(node->id, "local.dsp0.mic.hq") && primary_native_hq
                                                 ? primary_native_hq : primary_capture_device.native_endpoint;
-            if (ep) node->health = rr_audio_host_endpoint_ready(ep) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(ep) ? RR_AG_FAILED : RR_AG_STARTING;
+            if (ep) {
+               rr_audio_host_capture_stats_t capture = {0};
+               const bool received = rr_audio_host_endpoint_capture_stats(
+                  (rr_audio_host_endpoint_t *)ep, &capture) && capture.received_since_open;
+               node->health = rr_audio_host_endpoint_failed(ep) ? RR_AG_FAILED :
+                  rr_audio_host_endpoint_ready(ep) && received ? RR_AG_HEALTHY : RR_AG_STARTING;
+            }
             /* No native endpoint: preserve the fwdsp/legacy graph state. */
          } else if (!strcmp(node->id, "local.dsp0.speaker.hq") && primary_playback_device.native_endpoint) {
             node->health = rr_audio_host_endpoint_ready(primary_playback_device.native_endpoint) ? RR_AG_HEALTHY : rr_audio_host_endpoint_failed(primary_playback_device.native_endpoint) ? RR_AG_FAILED : RR_AG_STARTING;
