@@ -5343,6 +5343,9 @@ static void server_schematic_refresh_schedule(void) {
    server_schematic_refresh_source=g_timeout_add_full(
       G_PRIORITY_LOW,50,server_schematic_refresh_idle,NULL,NULL);
 }
+extern guint rr_gtk_routing_wire_suggestions_get(void);
+extern GtkWidget *rr_gtk_routing_wire_suggestions_control(void);
+
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    if (!audio_canvas_is_active(widget)) return FALSE;
    (void)user;
@@ -5374,7 +5377,29 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    gboolean previous_rackbay = rr_gtk_graph_rackbay_style();
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
-   rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
+   rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count,
+                                graph->edges, graph->edge_count);
+   /* Match Local Routing's read-only drag affordance. Input-first gestures
+    * use the same direction-relative socket ordinal as output-first. */
+   if ((audio_drag_source >= 0 || audio_drag_target >= 0) &&
+       rr_gtk_routing_wire_suggestions_get()) {
+      const gboolean output = audio_drag_source >= 0;
+      const guint origin = (guint)(output ? audio_drag_source : audio_drag_target);
+      const guint pin = output ? audio_drag_source_pin : audio_drag_target_pin;
+      if (origin < graph->count && graph->nodes[origin].ports &&
+          pin < graph->nodes[origin].port_count) {
+         const rr_gtk_graph_node_t *node = &graph->nodes[origin];
+         guint ordinal = 0;
+         for (guint i = 0; i < pin; i++) {
+            if (node->ports[i].output == output) {
+               ordinal++;
+            }
+         }
+         rr_gtk_graph_draw_pin_suggestions(
+            cr, graph->nodes, graph->count, origin, output, ordinal,
+            rr_gtk_routing_wire_suggestions_get());
+      }
+   }
    /* Share Local's exact typed block faceplate, pins and page-tint outline.
     * Remote definitions come from the revisioned server document. */
    if(audio_document && audio_typed_domain()!=RR_AUDIO_PAGE_ROUTING)
@@ -14912,6 +14937,8 @@ GtkWidget *gtk_server_routing_page(void) {
       block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
       rr_gtk_routing_shadows_enabled_get());
    rr_gtk_routing_wire_style_controls(wire_box);
+   gtk_box_pack_start(GTK_BOX(wire_box),
+      rr_gtk_routing_wire_suggestions_control(), FALSE, FALSE, 0);
    audio_shadows_enabled = wire_controls.shadows_enabled;
    g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&audio_shadows_enabled);
    g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(audio_shadows_enabled_toggled), NULL);
