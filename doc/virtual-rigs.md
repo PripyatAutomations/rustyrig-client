@@ -18,7 +18,7 @@ Local `ttyCATN`, `ttyGPSN` and `ttyMODEMN` names are reserved for virtual rigs. 
 
 ## Virtual rig blocks
 
-Add or remove virtual rigs from the Routing graph. CAT and GPS bindings are independent and persistent.
+Create a virtual sound device under **Routing → Add → Audio Device → Virtual Device**. The same full-duplex vrig block owns its RX/TX Pulse/PipeWire exports and CAT/GPS ports; no separate synthetic hardware block is required. Physical devices are under **Add → Audio Device → Physical Device…**. New blocks are placed on the currently selected schematic page, near the pointer or viewport center in available space. CAT and GPS bindings are independent and persistent.
 
 ## Routing
 
