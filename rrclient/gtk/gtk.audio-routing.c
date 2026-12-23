@@ -4159,11 +4159,11 @@ static void routing_serial_refresh(void) {
       *n = (routing_serial_node_t){.modem = i};
       g_strlcpy(n->id, id, sizeof(n->id));
    }
-   if (!routing_rx_snapshot) {
-      return;
-   }
-
-   for (guint i = 0; i < routing_rx_snapshot->count && tindex < ROUTING_SERIAL_MAX_TARGETS; i++) {
+   /* Live RX discovery is only one way to find a serial target. The
+    * binding itself is saved independently, so reconstruct its endpoint
+    * even when the remote rig is disconnected or not yet advertised. */
+   for (guint i = 0; routing_rx_snapshot && i < routing_rx_snapshot->count &&
+                       tindex < ROUTING_SERIAL_MAX_TARGETS; i++) {
       const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[i];
       char rig[32];
 
@@ -4188,6 +4188,42 @@ static void routing_serial_refresh(void) {
       routing_serial_add(id, rx->server, rig, 0, FALSE, tindex++);
       routing_serial_display_path(routing_serial_nodes[routing_serial_count - 1].display_path, rx->server, rx->room, rig);
       g_free(id);
+   }
+
+   /* Saved CAT/GPS cables outlive the remote RX stream's current presence.
+    * Retain the target block, its stable ID and its wires across reconnects.
+    * A later live discovery uses the same ID without duplicating the block. */
+   for (guint i = 0; i < routing_serial_count && tindex < ROUTING_SERIAL_MAX_TARGETS; i++) {
+      const routing_serial_node_t *v = &routing_serial_nodes[i];
+      if (!v->virtual) {
+         continue;
+      }
+      for (unsigned pin = 0; pin < 2 && tindex < ROUTING_SERIAL_MAX_TARGETS; pin++) {
+         if (!v->pin_profile[pin][0] || !v->pin_rig[pin][0]) {
+            continue;
+         }
+         gboolean found = FALSE;
+         for (guint j = 0; j < routing_serial_count; j++) {
+            const routing_serial_node_t *n = &routing_serial_nodes[j];
+            if (!n->virtual && !n->modem &&
+                !strcmp(n->profile, v->pin_profile[pin]) &&
+                !strcmp(n->rig, v->pin_rig[pin])) {
+               found = TRUE;
+               break;
+            }
+         }
+         if (found) {
+            continue;
+         }
+         char *id = g_strdup_printf("serial.remote.%s.%s",
+                                    v->pin_profile[pin], v->pin_rig[pin]);
+         routing_serial_add(id, v->pin_profile[pin], v->pin_rig[pin],
+                            0, FALSE, tindex++);
+         routing_serial_node_t *remembered = &routing_serial_nodes[routing_serial_count - 1];
+         g_snprintf(remembered->display_path, sizeof(remembered->display_path),
+                    "%s/%s (offline)", remembered->profile, remembered->rig);
+         g_free(id);
+      }
    }
 }
 
