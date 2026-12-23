@@ -1409,7 +1409,9 @@ static GMutex audio_graph_mute_lock;
 static GHashTable *audio_graph_muted_sources;
 static char audio_primary_speaker_mute_source[64];
 bool audio_source_graph_muted(const char *source) {
-   if (!source || !*source || !rrclient_roomvoice_talking()) return false;
+   if (!source || !*source) {
+      return false;
+   }
    g_mutex_lock(&audio_graph_mute_lock);
    bool muted = audio_graph_muted_sources &&
                 g_hash_table_contains(audio_graph_muted_sources, source);
@@ -1427,7 +1429,7 @@ void audio_speaker_mute_poll(void) {
    if (audio_chat_controller_matches(audio_primary_speaker_mute_source)) {
       high = rrclient_roomvoice_talking();
       valid = true;
-   } else if (audio_primary_speaker_mute_source[0]) {
+   } else if (rr_roomtx_control_registered(audio_primary_speaker_mute_source)) {
       rr_logic_output(audio_primary_speaker_mute_source, &valid, &high);
    }
    g_atomic_int_set(&audio_primary_speaker_muted, valid && high);
@@ -1438,9 +1440,12 @@ static bool audio_mute_controller_valid(const char *controller) {
    }
    bool valid = false, high = false;
    return strlen(controller) < 64 &&
+          rr_roomtx_control_registered(controller) &&
           rr_logic_output(controller, &valid, &high);
 }
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
+static char audio_mute_controllers[RR_AUDIO_GRAPH_MAX_NODES][64];
+static gint8 audio_mute_last[RR_AUDIO_GRAPH_MAX_NODES];
 static unsigned audio_mute_node_count;
 static bool audio_mute_source_id_valid(const char *id) {
    return id && *id && strlen(id) < 64 &&
@@ -1452,14 +1457,13 @@ static bool audio_mute_source_id_valid(const char *id) {
 static char *audio_mute_key(const char *source) {
    return g_strdup_printf("audio.source.%s.mute", source);
 }
-static bool audio_mute_control_active(const char *source) {
-   char *key = audio_mute_key(source);
-   char *controller = rrclient_database_setting_get(key);
-   bool active = audio_chat_controller_matches(controller) &&
-                 rrclient_roomvoice_talking();
-   g_free(controller);
-   g_free(key);
-   return active;
+static bool audio_mute_control_active(const char *controller) {
+   if (audio_chat_controller_matches(controller)) {
+      return rrclient_roomvoice_talking();
+   }
+   bool valid = false, high = false;
+   return rr_roomtx_control_registered(controller) &&
+          rr_logic_output(controller, &valid, &high) && valid && high;
 }
 static void audio_source_mute_apply_one(const char *source) {
    if (!audio_mute_source_id_valid(source)) {
@@ -1475,30 +1479,52 @@ static void audio_source_mute_apply_one(const char *source) {
       audio_speaker_mute_poll();
       return;
    }
-   bool mute = audio_mute_control_active(source);
-   /* Save source-qualified binding separately from live TALKING level. */
-   char *key = audio_mute_key(source);
-   char *binding = rrclient_database_setting_get(key);
-   bool bound = audio_chat_controller_matches(binding);
-   g_mutex_lock(&audio_graph_mute_lock);
-   if (audio_graph_muted_sources) {
-      if (bound) g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
-      else g_hash_table_remove(audio_graph_muted_sources, source);
+   for (unsigned i = 0; i < audio_mute_node_count; i++) {
+      if (strcmp(audio_mute_nodes[i], source)) {
+         continue;
+      }
+      const bool mute = audio_mute_control_active(audio_mute_controllers[i]);
+      if (audio_mute_last[i] == (gint8)mute) {
+         return;
+      }
+      audio_mute_last[i] = (gint8)mute;
+      g_mutex_lock(&audio_graph_mute_lock);
+      if (audio_graph_muted_sources) {
+         if (mute) {
+            g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
+         } else {
+            g_hash_table_remove(audio_graph_muted_sources, source);
+         }
+      }
+      g_mutex_unlock(&audio_graph_mute_lock);
+      if (rx_engine) {
+         rr_audio_engine_stream_mute(rx_engine, source, mute);
+      }
+      if (hq_engine) {
+         rr_audio_engine_stream_mute(hq_engine, source, mute);
+      }
+      if (tx_engine) {
+         rr_audio_engine_stream_mute(tx_engine, source, mute);
+      }
+      if (chat_engine) {
+         rr_audio_engine_stream_mute(chat_engine, source, mute);
+      }
+      for (unsigned j = 0; j < extra_audio_count; j++) {
+         if (extra_audio[j].mixer) {
+            rr_audio_engine_stream_mute(extra_audio[j].mixer, source, mute);
+         }
+      }
+      return;
    }
-   g_mutex_unlock(&audio_graph_mute_lock);
-   g_free(binding);
-   g_free(key);
-   if (rx_engine) rr_audio_engine_stream_mute(rx_engine, source, mute);
-   if (hq_engine) rr_audio_engine_stream_mute(hq_engine, source, mute);
-   if (tx_engine) rr_audio_engine_stream_mute(tx_engine, source, mute);
-   if (chat_engine) rr_audio_engine_stream_mute(chat_engine, source, mute);
-   for (unsigned i = 0; i < extra_audio_count; i++)
-      if (extra_audio[i].mixer)
-         rr_audio_engine_stream_mute(extra_audio[i].mixer, source, mute);
 }
 static void audio_source_mute_apply_all(void) {
-   for (unsigned i = 0; i < audio_mute_node_count; i++)
+   for (unsigned i = 0; i < audio_mute_node_count; i++) {
       audio_source_mute_apply_one(audio_mute_nodes[i]);
+   }
+}
+void audio_mute_controls_poll(void) {
+   audio_source_mute_apply_all();
+   audio_speaker_mute_poll();
 }
 void audio_request_source_mute_binding(const char *source, const char *controller) {
    if (!audio_mute_source_id_valid(source) ||
@@ -1526,15 +1552,28 @@ static void audio_source_mute_bind_core(const rr_event_message_t *message, void 
       return;
    }
    char *key = audio_mute_key(req->source);
-   rrclient_database_setting_set(key, req->controller);
+   if (!rrclient_database_setting_set(key, req->controller)) {
+      g_free(key);
+      Log(LOG_WARN, "audio.graph", "MUTE cable not saved for %s: settings write failed",
+          req->source);
+      return;
+   }
    g_free(key);
+   for (unsigned i = 0; i < audio_mute_node_count; i++) {
+      if (!strcmp(audio_mute_nodes[i], req->source)) {
+         g_strlcpy(audio_mute_controllers[i], req->controller,
+                   sizeof(audio_mute_controllers[i]));
+         audio_mute_last[i] = -1;
+         break;
+      }
+   }
    audio_source_mute_apply_one(req->source);
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 static void audio_source_mute_talking_changed(const char *event, const char *value,
                                                rrconn_t *connection, void *unused) {
    (void)event; (void)value; (void)connection; (void)unused;
-   audio_source_mute_apply_all();
+   audio_mute_controls_poll();
    event_emit("client.audio.route.changed", NULL, NULL);
 }
 
@@ -9300,12 +9339,21 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                 RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0,
                 FALSE, "MUTE"))
             continue;
-         g_strlcpy(audio_mute_nodes[audio_mute_node_count++], node->id, 64);
+         const unsigned index = audio_mute_node_count++;
+         g_strlcpy(audio_mute_nodes[index], node->id, 64);
+         audio_mute_last[index] = -1;
          char *key = audio_mute_key(node->id);
          char *controller = rrclient_database_setting_get(key);
-         if (audio_chat_controller_matches(controller))
-            rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE, RR_AUDIO_CHAT_TALKING_SOCKET,
-                                        node->id, RR_AUDIO_SOURCE_MUTE_SOCKET, NULL);
+         g_strlcpy(audio_mute_controllers[index], controller ? controller : "",
+                   sizeof(audio_mute_controllers[index]));
+         if (audio_chat_controller_matches(controller)) {
+            rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+               RR_AUDIO_CHAT_TALKING_SOCKET, node->id,
+               RR_AUDIO_SOURCE_MUTE_SOCKET, NULL);
+         } else if (controller && *controller) {
+            rr_roomtx_control_graph_link(graph, controller, node->id,
+                                         RR_AUDIO_SOURCE_MUTE_SOCKET);
+         }
          g_free(controller);
          g_free(key);
       }
