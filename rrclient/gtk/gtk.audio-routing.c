@@ -3657,6 +3657,8 @@ static void routing_talkback_suggestion_draw(cairo_t *cr) {
    cairo_restore(cr);
 }
 
+static void routing_queue(void);
+
 /* The wizard may recommend, but never execute, missing PCM cables.
  * Every preview resolves two REAL graph nodes and a supported core patch
  * request; dotted strokes are not inserted in the snapshot or executor. */
@@ -23528,6 +23530,19 @@ void gtk_audio_graph_present(void) {
       gtk_grid_attach(GTK_GRID(settings_grid), connection_loose, 1, 0, 1, 1);
 
       gtk_box_pack_start(GTK_BOX(wire_box), settings_grid, FALSE, FALSE, 0);
+      /* Connection state is independent of signal color. A suggestion
+       * is never an executable wire until the operator confirms it. */
+      GtkWidget *wire_legend = gtk_label_new(
+         "Wire style legend:\n"
+         "━━━━ Solid — connected, active cable\n"
+         "┄ ┄ ┄ Dashed — inactive/disconnected cable\n"
+         "· · · · Dotted — suggested cable (double-click to accept)\n"
+         "Cyan = mono/left PCM; purple = right PCM; red = PTT; "
+         "black = CAT/GPS");
+      gtk_label_set_xalign(GTK_LABEL(wire_legend), 0.);
+      gtk_label_set_line_wrap(GTK_LABEL(wire_legend), TRUE);
+      gtk_box_pack_start(GTK_BOX(wire_box), wire_legend, FALSE, FALSE, 4);
+
       double block_shadow_size_value, block_shadow_offset_value, wire_shadow_size_value, wire_shadow_offset_value;
       rr_gtk_routing_shadows_get(&block_shadow_size_value, &block_shadow_offset_value,
                                  &wire_shadow_size_value, &wire_shadow_offset_value);
