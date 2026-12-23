@@ -201,6 +201,7 @@ bool audio_voltage_meter_bind(unsigned slot, const char *source);
  * Existing Boolean and CV bindings use audio_voltage_meter_bind(). */
 bool audio_voltage_meter_bind_channel(unsigned slot, const char *source,
                                       char channel);
+bool audio_voltage_meter_is_pcm(unsigned slot, char *channel);
 bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts);
 
 void audio_soundboard_unregister(const char *id);
