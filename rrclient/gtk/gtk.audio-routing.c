@@ -5526,6 +5526,76 @@ static gint onair_hit(double x, double y) {
    return 0;
 }
 
+/* Local ON AIR/PTT widgets have no DSP parameter provider. Their
+ * properties still belong in an MDI dialog, not a double-click no-op.
+ * Only label/visual scale can change here; wiring remains on the canvas. */
+static void routing_onair_ptt_properties(gint which) {
+   if (which != 1 && which != 2) {
+      return;
+   }
+   const char *id = which == 1 ? "local.ui.onair" : "local.ui.ptt";
+   GtkWidget *parent = graph_canvas ?
+      gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(
+      which == 1 ? "ON AIR Properties" : "PTT Properties",
+      GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel", GTK_RESPONSE_CANCEL, "_Apply", GTK_RESPONSE_ACCEPT, NULL);
+   GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *grid = gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
+   gtk_box_pack_start(GTK_BOX(body), grid, FALSE, FALSE, 0);
+   char *key = g_strdup_printf("audio.graph.block-label.%s", id);
+   char *saved = rrclient_database_setting_get(key);
+   GtkWidget *label = gtk_entry_new();
+   gtk_entry_set_max_length(GTK_ENTRY(label), RRS_PATCH_TRUNK_LABEL_MAX - 1);
+   gtk_entry_set_text(GTK_ENTRY(label), saved ? saved : "");
+   gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Block label"), 0, 0, 1, 1);
+   gtk_grid_attach(GTK_GRID(grid), label, 1, 0, 1, 1);
+   GtkWidget *scale = NULL;
+   if (which == 1) {
+      scale = gtk_spin_button_new_with_range(50., 400., 25.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(scale), onair_scale * 100.);
+      gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Display scale (%)"),
+                      0, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), scale, 1, 1, 1, 1);
+   }
+   const char *source = which == 1 ?
+      (onair_connected ? onair_source : "(unwired)") :
+      "local.ptt.manual (Boolean output)";
+   gchar *detail = g_strdup_printf(
+      "Signal: %s\nConnections are edited exclusively by graph wires.",
+      source);
+   GtkWidget *status = gtk_label_new(detail);
+   g_free(detail);
+   gtk_label_set_xalign(GTK_LABEL(status), 0.);
+   gtk_label_set_line_wrap(GTK_LABEL(status), TRUE);
+   gtk_grid_attach(GTK_GRID(grid), status, 0, 2, 2, 1);
+   gtk_widget_show_all(body);
+   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) ==
+       GTK_RESPONSE_ACCEPT) {
+      const char *value = gtk_entry_get_text(GTK_ENTRY(label));
+      if (strlen(value) < RRS_PATCH_TRUNK_LABEL_MAX &&
+          !strpbrk(value, "\r\n")) {
+         rrclient_database_setting_set(key, value);
+      }
+      if (scale) {
+         onair_scale = gtk_spin_button_get_value(GTK_SPIN_BUTTON(scale)) /
+                       100.;
+      }
+      onair_save();
+      graph_canvas_update_size();
+      if (onair_panel_canvas) {
+         gtk_widget_queue_draw(onair_panel_canvas);
+      }
+   }
+   g_free(saved);
+   g_free(key);
+   gtk_widget_destroy(dialog);
+}
+
 /* The visible ON AIR display is a normal floating panel. Its associated routing block is only a red PTT input socket, not a second transmitter. */
 static gboolean onair_panel_draw(GtkWidget *widget, cairo_t *cr, gpointer unused) {
    (void)unused;
@@ -20825,6 +20895,21 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 
    if (!graph_pointer(event->x, event->y, &gx, &gy)) {
       return FALSE;
+   }
+   if (event->type == GDK_2BUTTON_PRESS) {
+      const gint which = onair_hit(gx, gy);
+      if (which == 1 &&
+          hypot(gx - onair_x, gy - onair_y - ONAIR_H / 2.) >
+             routing_pin_radius() * 1.5) {
+         routing_onair_ptt_properties(which);
+         return TRUE;
+      }
+      if (which == 2 &&
+          hypot(gx - ptt_x - 150., gy - ptt_y - 35.) >
+             routing_pin_radius() * 1.5) {
+         routing_onair_ptt_properties(which);
+         return TRUE;
+      }
    }
    /* Legacy CAT/GPS virtual-rig and remote-serial faces are not PCM
     * nodes. Give their body double-click the same Properties behavior
