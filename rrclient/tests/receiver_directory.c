@@ -592,8 +592,9 @@ int main(int argc, char **argv) {
    assert(receiver_directory_add_manual(&native_spy));
    iq_manual = receiver_directory_find_url(native_spy.url);
    assert(iq_manual && iq_manual->favorite && receiver_directory_entry_accessible(iq_manual));
-   g_autofree char *spy_config = receiver_directory_bridge_config(iq_manual);
-   assert(spy_config && strstr(spy_config, "driver = spyserver") && strstr(spy_config, "port = 5555"));
+   g_autofree char *native_spy_config = receiver_directory_bridge_config(iq_manual);
+   assert(native_spy_config && strstr(native_spy_config, "driver = spyserver") &&
+          strstr(native_spy_config, "port = 5555"));
    receiver_directory_shutdown();
    assert(receiver_directory_find_url(native_rtl.url)->favorite);
    assert(receiver_directory_find_url(native_spy.url)->favorite);
