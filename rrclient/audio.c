@@ -1393,6 +1393,20 @@ static rr_audio_engine_t *audio_stream_engine(const char *id) {
  * prepared membership set; never query SQLite or allocate under audio load. */
 static GMutex audio_graph_mute_lock;
 static GHashTable *audio_graph_muted_sources;
+/* A separate listener-only gate: never add this set to the producer
+ * suppression path in audio_source_graph_muted or decoder fanout. */
+static GHashTable *audio_graph_talkback_muted_sources;
+static volatile gint audio_talkback_opt_out;
+static bool audio_talkback_monitor_muted(const char *source) {
+   if (!source || !*source) {
+      return false;
+   }
+   g_mutex_lock(&audio_graph_mute_lock);
+   const bool muted = audio_graph_talkback_muted_sources &&
+      g_hash_table_contains(audio_graph_talkback_muted_sources, source);
+   g_mutex_unlock(&audio_graph_mute_lock);
+   return muted;
+}
 bool audio_source_graph_muted(const char *source) {
    if (!source || !*source || !rrclient_roomvoice_talking()) return false;
    g_mutex_lock(&audio_graph_mute_lock);
@@ -1428,7 +1442,9 @@ static bool audio_mute_control_active(const char *source) {
 }
 static void audio_source_mute_apply_one(const char *source) {
    if (!audio_mute_source_id_valid(source)) return;
-   bool mute = audio_mute_control_active(source);
+   const bool source_mute = audio_mute_control_active(source);
+   const bool listener_mute = source_mute ||
+                              audio_talkback_monitor_muted(source);
    /* Save source-qualified binding separately from live TALKING level. */
    char *key = audio_mute_key(source);
    char *binding = rrclient_database_setting_get(key);
@@ -1441,13 +1457,25 @@ static void audio_source_mute_apply_one(const char *source) {
    g_mutex_unlock(&audio_graph_mute_lock);
    g_free(binding);
    g_free(key);
-   if (rx_engine) rr_audio_engine_stream_mute(rx_engine, source, mute);
-   if (hq_engine) rr_audio_engine_stream_mute(hq_engine, source, mute);
-   if (tx_engine) rr_audio_engine_stream_mute(tx_engine, source, mute);
-   if (chat_engine) rr_audio_engine_stream_mute(chat_engine, source, mute);
-   for (unsigned i = 0; i < extra_audio_count; i++)
-      if (extra_audio[i].mixer)
-         rr_audio_engine_stream_mute(extra_audio[i].mixer, source, mute);
+   /* The talkback gate is limited to the listening mixers. TX, chat,
+    * modem, recorder and raw PCM publisher never consult this state. */
+   if (rx_engine) {
+      rr_audio_engine_stream_mute(rx_engine, source, listener_mute);
+   }
+   if (hq_engine) {
+      rr_audio_engine_stream_mute(hq_engine, source, listener_mute);
+   }
+   if (tx_engine) {
+      rr_audio_engine_stream_mute(tx_engine, source, source_mute);
+   }
+   if (chat_engine) {
+      rr_audio_engine_stream_mute(chat_engine, source, source_mute);
+   }
+   for (unsigned i = 0; i < extra_audio_count; i++) {
+      if (extra_audio[i].mixer) {
+         rr_audio_engine_stream_mute(extra_audio[i].mixer, source, listener_mute);
+      }
+   }
 }
 static void audio_source_mute_apply_all(void) {
    for (unsigned i = 0; i < audio_mute_node_count; i++)
@@ -2407,7 +2435,8 @@ static void audio_secondary_collect(const char *id, const void *interleaved, siz
          rr_audio_engine_route(ep->mixer, id, (char)GPOINTER_TO_INT(g_hash_table_lookup(ep->sources, id)));
          /* Speaker mixers are created lazily: a new subscriber must
           * inherit the current TALKING/MUTE gate before receiving PCM. */
-         rr_audio_engine_stream_mute(ep->mixer, id, audio_mute_control_active(id));
+         rr_audio_engine_stream_mute(ep->mixer, id,
+            audio_mute_control_active(id) || audio_talkback_monitor_muted(id));
       }
       g_ptr_array_add(destinations, ep->mixer);
    }
@@ -4918,6 +4947,7 @@ typedef struct rx_route {
    uint64_t rx_last_decoded_callbacks;
    bool diag_muted_warned;
    bool seen;
+   volatile gint monitor_ptt_active; /* Server-confirmed own TX for this exact RX channel. */
    volatile gint paused;
    uint64_t paused_since_us;
 } rx_route_t;
@@ -10998,6 +11028,8 @@ bool audio_init(void) {
    if (!mute_registry_initialized) {
       g_mutex_init(&audio_graph_mute_lock);
       audio_graph_muted_sources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      audio_graph_talkback_muted_sources =
+         g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
       mute_registry_initialized = true;
    }
    memset(osc_bus, 0, sizeof(osc_bus));
