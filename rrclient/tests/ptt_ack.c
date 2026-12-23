@@ -161,11 +161,13 @@ int main(void) {
    rrclient_handle_cat(NULL, "{\"cat\":{\"state\":{\"vfo\":\"A\",\"freq\":14075000}}}", NULL, NULL);
    assert(confirmations == 1);
    rrclient_handle_userinfo(NULL, "{\"talk\":{\"user\":\"operator\",\"tx\":true,\"ptt-vfo\":\"A\"}}", NULL, NULL);
-   assert(confirmations == 2 && confirmed);
+   /* CAT and userinfo may echo the same grant via separate relay paths.
+    * A duplicate confirmation must not toggle PTT a second time. */
+   assert(confirmations == 1 && confirmed);
    rrclient_handle_userinfo(NULL, "{\"talk\":{\"user\":\"other\",\"tx\":false}}", NULL, NULL);
-   assert(confirmations == 2);
+   assert(confirmations == 1);
    rrclient_handle_userinfo(NULL, "{\"talk\":{\"user\":\"operator\",\"tx\":false}}", NULL, NULL);
-   assert(confirmations == 3 && !confirmed);
+   assert(confirmations == 2 && !confirmed);
    dict_free(observed);
    registered_ops = NULL;
    puts("PASS: room-list request after auth and native PTT confirmation/ownership handling");
