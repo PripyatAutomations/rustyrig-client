@@ -157,6 +157,7 @@ static gboolean routing_requires_typed_ports(const char *id) {
                   (g_str_has_suffix(id, ".tx") ||
                    g_str_has_suffix(id, ".transport.lq") ||
                    g_str_has_suffix(id, ".transport.hq"))) ||
+                 g_str_has_prefix(id, "local.ptt.") ||
                  !strcmp(id, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
                  !strcmp(id, RR_AUDIO_CHAT_PTT_SOURCE) ||
                  !strcmp(id, RR_AUDIO_MIC_CALL_CAPTURE) ||
