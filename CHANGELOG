@@ -1,5 +1,15 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Suggest explicit mono/LQ and HQ TX wiring from the client microphone
+    through named mic SRC and TX mixer blocks to the selected rig room
+    transports. Also suggest RX-to-mixer and mixer-to-speaker connections.
+    Dotted left/right PCM colors preview each segment; only double-click
+    commits the matching graph operation, never implicit routing.
+  * Reserve dashed cables for inactive links, use solid CAT/GPS links,
+    and document cable-state styles in Wire Settings and the pin legend.
+    Use locally confirmed PTT ACTIVE rather than TX ACTIVE as the
+    proposed talkback suppression source.
+
   * Expose per-room TX ACTIVE and locally granted PTT ACTIVE as typed
     Boolean outputs, with explicit source and physical speaker MUTE wiring.
     Keep physical playback silence downstream of waterfall and PCM fanout;
