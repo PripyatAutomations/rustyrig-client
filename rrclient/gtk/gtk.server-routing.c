@@ -1223,7 +1223,7 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->state_interval, dict_get(row, "state_interval", "15"), sizeof(view->state_interval));
    g_strlcpy(view->hamlib_timeout, dict_get(row, "hamlib_timeout", "250"), sizeof(view->hamlib_timeout));
    g_strlcpy(view->flrig_timeout, dict_get(row, "flrig_timeout", "2000"), sizeof(view->flrig_timeout));
-   g_strlcpy(view->flrig_ptt_max, dict_get(row, "flrig_ptt_max", "30000"), sizeof(view->flrig_ptt_max));
+   g_strlcpy(view->flrig_ptt_max, dict_get(row, "flrig_ptt_max", "300000"), sizeof(view->flrig_ptt_max));
    g_strlcpy(view->audio_rate, dict_get(row, "audio_rate", "48000"), sizeof(view->audio_rate));
    view->rx_independent = !strcmp(dict_get(row, "rx_independent", "false"), "true");
    view->audio_per_vfo = !strcmp(dict_get(row, "audio_per_vfo", "false"), "true");
@@ -7276,9 +7276,9 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    form.flrig_timeout = backend_form_row(grid, 11, "flrig XML-RPC timeout (ms)", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.flrig_timeout), existing ? existing->flrig_timeout : "2000");
    gtk_widget_set_tooltip_text(form.flrig_timeout, "Connection/read timeout; 100–30000 milliseconds.");
-   form.flrig_ptt_max = backend_form_row(grid, 17, "flrig max PTT duration (ms)", gtk_entry_new());
-   gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ? existing->flrig_ptt_max : "30000");
-   gtk_widget_set_tooltip_text(form.flrig_ptt_max, "Fail-safe CAT release after 1000–180000 ms. A physical watchdog is still recommended.");
+   form.flrig_ptt_max = backend_form_row(grid, 17, "Rig TX timeout / watchdog (ms)", gtk_entry_new());
+   gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ? existing->flrig_ptt_max : "300000");
+   gtk_widget_set_tooltip_text(form.flrig_ptt_max, "Shared per-rig TX duration for server TOT, relay media liveness and flrig CAT watchdog. 1000–300000 ms (default 300000). Connection loss still forces release; a physical watchdog remains recommended.");
    form.rx_independent = backend_form_row(grid, 12, "Independent RX tuning", gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.rx_independent), existing && existing->rx_independent);
    form.audio_per_vfo = backend_form_row(grid, 13, "Separate media channels per VFO", gtk_check_button_new());
