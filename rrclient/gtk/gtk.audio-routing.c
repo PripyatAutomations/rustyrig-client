@@ -20302,14 +20302,21 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
             guint port_count = 0;
             const rr_gtk_graph_port_t *ports =
                routing_plugin_descriptors(node, &port_count);
-            if (ports && hit_channel >= 0 &&
-                (guint)hit_channel < port_count &&
-                ports[hit_channel].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
-                ports[hit_channel].name &&
-                !strcmp(ports[hit_channel].name, "MUTE")) {
-               audio_request_source_mute_binding(node->id, NULL);
-               routing_queue();
-               return TRUE;
+            guint input_ordinal = 0;
+            for (guint k = 0; ports && k < port_count; k++) {
+               if (ports[k].output) {
+                  continue;
+               }
+               if ((gint)input_ordinal++ != hit_channel) {
+                  continue;
+               }
+               if (ports[k].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+                   ports[k].name && !strcmp(ports[k].name, "MUTE")) {
+                  audio_request_source_mute_binding(node->id, NULL);
+                  routing_queue();
+                  return TRUE;
+               }
+               break;
             }
          }
          graph_drag_source = graph_drag_channel = -1;
