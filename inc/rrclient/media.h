@@ -20,6 +20,10 @@ bool rrclient_media_local_tx(const char *uuid);
 /* Record only an authoritative, explicitly attributed PTT state from the
  * owning connection. This does not assert PTT or create audio routing. */
 void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active);
+/* Resolve one exact RX channel's server-confirmed PTT (no optimistic
+ * request and no potentially stale userlist fallback). */
+bool rrclient_media_rx_ptt_matches(const char *uuid, const char *room, char vfo);
+bool rrclient_media_rx_ptt_confirmed(const char *uuid);
 /* True only when this RX media resource advertises a matching TX audio channel. */
 bool rrclient_media_rx_has_tx(const char *rx_uuid);
 /* Core, in the owning connection context. Exact VFO, unambiguous negotiated channel. */
