@@ -32,6 +32,14 @@ void rr_roomtx_request_bind_channels(const char *transport_id, const char *sourc
 /* Independently wire either destination input from either producer output. */
 void rr_roomtx_request_bind_port(const char *transport_id, const char *source,
                                 unsigned source_channel, unsigned destination_channel);
+/* Boolean outputs on either room transport face. Each output has a stable
+ * logic identity for persisted graph controls, independent of connection. */
+#define RR_ROOMTX_TX_ACTIVE_SOCKET 0x7203u
+#define RR_ROOMTX_PTT_ACTIVE_SOCKET 0x7204u
+bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
+                              char *out, size_t capacity);
+bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
+                                  const char *sink, unsigned sink_socket);
 /* Boolean PTT cable is separate from the PCM transport input. */
 void rr_roomtx_request_ptt_bind(const char *transport_id, const char *source);
 /* Current explicitly wired Boolean PTT source for this room TX sink. */
