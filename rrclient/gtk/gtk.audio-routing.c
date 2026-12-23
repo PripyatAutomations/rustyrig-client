@@ -13121,7 +13121,7 @@ static void routing_snap_checkbox_toggled(GtkToggleButton *button, gpointer unus
    rrclient_database_setting_set(GRAPH_SNAP_KEY, graph_snap_enabled ? "true" : "false");
 }
 
-/* Controls are neutral diamonds, not PCM nodes. Green sockets and dashed green wires identify parameter signals exclusively. */
+/* Controls are neutral diamonds, not PCM nodes. Green sockets and solid green wires identify active parameter signals. */
 #define ROUTING_CONTROL_WIDTH 112.
 #define ROUTING_CONTROL_HEIGHT 58.
 static void routing_compact_bounds(double *width, double *height) {
@@ -13404,8 +13404,6 @@ static void routing_compact_draw(cairo_t *cr) {
       if (target) {
          cairo_set_source_rgba(cr, .24, .84, .38, .90);
          cairo_set_line_width(cr, 2.2);
-         const double dash[] = {5., 4.};
-         cairo_set_dash(cr, dash, 2, 0.);
          double mx = (start_x + tx) / 2., my = (start_y + ty) / 2.;
          cairo_move_to(cr, start_x, start_y);
 
@@ -13415,7 +13413,6 @@ static void routing_compact_draw(cairo_t *cr) {
             cairo_curve_to(cr, start_x, my, tx, my, tx, ty);
          }
          cairo_stroke(cr);
-         cairo_set_dash(cr, NULL, 0, 0);
          /* Knob-to-control CV wires need no A/Z endpoint badges. */
          cairo_arc(cr, tx, ty, 5.5, 0, 2 * G_PI);
          cairo_set_line_width(cr, 2.);
