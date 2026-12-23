@@ -510,6 +510,8 @@ bool audio_numeric_source_value(const char *name, double *value) {
 typedef struct {
    bool active;
    char source[64];
+   char input_kind; /* 'C' = logic/CV, 'P' = PCM voltage probe */
+   char channel;    /* L or R; mono follows L */
 } rr_voltage_meter_t;
 static rr_voltage_meter_t voltage_meters[RR_AUDIO_VOLT_METER_MAX];
 static gboolean voltage_meters_loaded;
@@ -530,7 +532,55 @@ static void audio_voltage_meter_load(void) {
          g_strlcpy(voltage_meters[i].source, source, sizeof(voltage_meters[i].source));
       }
       g_free(source);
+      g_snprintf(key, sizeof(key), "audio.voltmeter.%u.kind", i + 1);
+      char *kind = rrclient_database_setting_get(key);
+      voltage_meters[i].input_kind = kind && !strcmp(kind, "P") ? 'P' : 'C';
+      g_free(kind);
+      g_snprintf(key, sizeof(key), "audio.voltmeter.%u.channel", i + 1);
+      char *channel = rrclient_database_setting_get(key);
+      voltage_meters[i].channel = channel && !strcmp(channel, "R") ? 'R' : 'L';
+      g_free(channel);
    }
+}
+/* Observe only already-registered PCM streams. A meter may not open a
+ * capture device, create a source, or change an existing graph route. */
+static bool audio_pcm_voltage(const char *id, unsigned channel,
+                              double *volts, bool *registered) {
+   rr_audio_engine_t *engines[] = {
+      rx_engine, hq_engine, tx_engine, chat_engine
+   };
+   rr_pcm_stream_format_t format;
+   if (registered) {
+      *registered = false;
+   }
+   for (unsigned i = 0; i < G_N_ELEMENTS(engines); i++) {
+      if (!engines[i]) {
+         continue;
+      }
+      if (rr_audio_engine_stream_format(engines[i], id, &format)) {
+         if (registered) {
+            *registered = true;
+         }
+         if (volts && rr_audio_engine_stream_voltage(engines[i], id,
+                                                     channel, volts)) {
+            return true;
+         }
+      }
+   }
+   for (unsigned i = 0; i < extra_audio_count; i++) {
+      rr_audio_engine_t *engine = extra_audio[i].mixer;
+      if (!engine || !rr_audio_engine_stream_format(engine, id, &format)) {
+         continue;
+      }
+      if (registered) {
+         *registered = true;
+      }
+      if (volts && rr_audio_engine_stream_voltage(engine, id,
+                                                  channel, volts)) {
+         return true;
+      }
+   }
+   return false;
 }
 static bool audio_voltage_source_ok(const char *source) {
    if (!source || !*source) {
@@ -544,7 +594,14 @@ static bool audio_voltage_source_ok(const char *source) {
    }
    unsigned slot = 0;
    int consumed = 0;
-   return sscanf(source, "proc.utility.%u%n", &slot, &consumed) == 1 && consumed > 0 && !source[consumed] && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX;
+   if (sscanf(source, "proc.utility.%u%n", &slot, &consumed) == 1 &&
+       consumed > 0 && !source[consumed] &&
+       slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
+      return true;
+   }
+   bool registered = false;
+   audio_pcm_voltage(source, 0, NULL, &registered);
+   return registered;
 }
 static void audio_voltage_meter_changed(unsigned slot) {
    char key[80];
@@ -552,6 +609,12 @@ static void audio_voltage_meter_changed(unsigned slot) {
    rrclient_database_setting_set(key, voltage_meters[slot - 1].active ? "1" : "0");
    g_snprintf(key, sizeof(key), "audio.voltmeter.%u.source", slot);
    rrclient_database_setting_set(key, voltage_meters[slot - 1].source);
+   g_snprintf(key, sizeof(key), "audio.voltmeter.%u.kind", slot);
+   rrclient_database_setting_set(key,
+      voltage_meters[slot - 1].input_kind == 'P' ? "P" : "C");
+   g_snprintf(key, sizeof(key), "audio.voltmeter.%u.channel", slot);
+   rrclient_database_setting_set(key,
+      voltage_meters[slot - 1].channel == 'R' ? "R" : "L");
    event_emit("client.audio.route.changed", NULL, NULL);
    event_emit("client.voltmeter.changed", NULL, NULL);
 }
@@ -565,6 +628,8 @@ bool audio_voltage_meter_create(unsigned slot) {
    }
    voltage_meters[slot - 1].active = true;
    voltage_meters[slot - 1].source[0] = 0;
+   voltage_meters[slot - 1].input_kind = 'C';
+   voltage_meters[slot - 1].channel = 'L';
    audio_voltage_meter_changed(slot);
    return true;
 }
@@ -580,15 +645,54 @@ bool audio_voltage_meter_remove(unsigned slot) {
    audio_voltage_meter_changed(slot);
    return true;
 }
+bool audio_voltage_meter_bind_channel(unsigned slot, const char *source,
+                                      char channel) {
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX ||
+       (channel != 'L' && channel != 'R')) {
+      return false;
+   }
+   audio_voltage_meter_load();
+   bool registered = false;
+   if (source && *source) {
+      audio_pcm_voltage(source, channel == 'R', NULL, &registered);
+      if (!registered) {
+         return false;
+      }
+   }
+   if (!voltage_meters[slot - 1].active) {
+      return false;
+   }
+   rr_voltage_meter_t *meter = &voltage_meters[slot - 1];
+   g_strlcpy(meter->source, source ? source : "", sizeof(meter->source));
+   meter->input_kind = 'P';
+   meter->channel = channel;
+   audio_voltage_meter_changed(slot);
+   return true;
+}
+bool audio_voltage_meter_is_pcm(unsigned slot, char *channel) {
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
+      return false;
+   }
+   audio_voltage_meter_load();
+   const rr_voltage_meter_t *meter = &voltage_meters[slot - 1];
+   if (channel) {
+      *channel = meter->channel == 'R' ? 'R' : 'L';
+   }
+   return meter->active && meter->input_kind == 'P';
+}
 bool audio_voltage_meter_bind(unsigned slot, const char *source) {
-   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX || !audio_voltage_source_ok(source)) {
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX ||
+       !audio_voltage_source_ok(source)) {
       return false;
    }
    audio_voltage_meter_load();
    if (!voltage_meters[slot - 1].active) {
       return false;
    }
-   g_strlcpy(voltage_meters[slot - 1].source, source ? source : "", sizeof(voltage_meters[slot - 1].source));
+   rr_voltage_meter_t *meter = &voltage_meters[slot - 1];
+   g_strlcpy(meter->source, source ? source : "", sizeof(meter->source));
+   meter->input_kind = 'C';
+   meter->channel = 'L';
    audio_voltage_meter_changed(slot);
    return true;
 }
@@ -612,8 +716,19 @@ bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, b
    if (m->source[0]) {
       /* Logic signals are CV (0/10 V), not arbitrary numeric properties
        * measured in Hz, dB or percentages. Preserve invalid state. */
-      if (!rr_logic_output_voltage(m->source, &present, &value)) {
+      if (m->input_kind == 'P') {
+         present = audio_pcm_voltage(m->source, m->channel == 'R',
+                                     &value, NULL);
+      } else if (!rr_logic_output_voltage(m->source, &present, &value)) {
          present = audio_numeric_source_value(m->source, &value);
+         /* A normalized numeric CV output maps 0..1 to 0..10 V.
+          * Values expressed in Hz, dB or other units are not silently
+          * interpreted as volts; those need a typed scaling block. */
+         if (present && value >= 0. && value <= 1.) {
+            value *= 10.;
+         } else {
+            present = false;
+         }
       }
       present = present && isfinite(value);
    }
@@ -8739,8 +8854,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       if (!meter->source[0]) {
          continue;
       }
-      rr_audio_graph_add_node(graph, meter->source, g_str_has_prefix(meter->source, "proc.utility.") ? RR_AG_PROCESSOR : RR_AG_SOURCE);
-      rr_audio_graph_add_numeric_link(graph, meter->source, id, 0);
+      rr_audio_graph_add_node(graph, meter->source,
+         g_str_has_prefix(meter->source, "proc.utility.") ?
+            RR_AG_PROCESSOR : RR_AG_SOURCE);
+      if (meter->input_kind == 'P') {
+         rr_audio_graph_add_channel_link(graph, meter->source, id,
+            RR_AG_NORMAL, meter->channel == 'R' ?
+               RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT);
+      } else {
+         rr_audio_graph_add_numeric_link(graph, meter->source, id, 0);
+      }
    }
    /* User-created numeric control sources can exist before any connection. */
    for (unsigned i = 0; i < RR_OSC_CONTROL_SOURCES; i++) {
