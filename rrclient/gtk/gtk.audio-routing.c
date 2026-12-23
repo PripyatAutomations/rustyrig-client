@@ -4150,8 +4150,22 @@ static void routing_serial_refresh(void) {
    }
 
    for (unsigned i = 1; i <= RR_LOCAL_MODEM_MAX; i++) {
-      if (!routing_modems_visible || !routing_modem_engine[i][0]) {
+      if (!routing_modems_visible) {
          continue;
+      }
+      gboolean remembered = FALSE;
+      for (guint j = 0; j < routing_serial_count; j++) {
+         const routing_serial_node_t *v = &routing_serial_nodes[j];
+         if (v->virtual && (v->modem_wire[0] == i || v->modem_wire[1] == i)) {
+            remembered = TRUE;
+            break;
+         }
+      }
+      if (!routing_modem_engine[i][0] && !remembered) {
+         continue;
+      }
+      if (routing_serial_count >= G_N_ELEMENTS(routing_serial_nodes)) {
+         break;
       }
       char id[64];
       g_snprintf(id, sizeof(id), "modem%u.rx", i);
@@ -4215,6 +4229,9 @@ static void routing_serial_refresh(void) {
          if (found) {
             continue;
          }
+         if (routing_serial_count >= G_N_ELEMENTS(routing_serial_nodes)) {
+            break;
+         }
          char *id = g_strdup_printf("serial.remote.%s.%s",
                                     v->pin_profile[pin], v->pin_rig[pin]);
          routing_serial_add(id, v->pin_profile[pin], v->pin_rig[pin],
@@ -4248,12 +4265,32 @@ static void routing_serial_pin_position(const routing_serial_node_t *n, unsigned
    }
 }
 static gboolean routing_serial_pin_valid(const routing_serial_node_t *n, unsigned k) {
-   return n->virtual ? k < 7 :
-          n->modem ? (routing_modems_visible &&
-                      rr_modem_serial_pin_visible(routing_modem_engine[n->modem],
-                                                  routing_modem_mode[n->modem],
-                                                  routing_modem_tx_enabled[n->modem], k))
-                   : k < 2;
+   if (n->virtual) {
+      return k < 7;
+   }
+   if (n->modem) {
+      if (!routing_modems_visible) {
+         return FALSE;
+      }
+      if (rr_modem_serial_pin_visible(routing_modem_engine[n->modem],
+                                      routing_modem_mode[n->modem],
+                                      routing_modem_tx_enabled[n->modem], k)) {
+         return TRUE;
+      }
+      /* When the modem is stopped, its remembered serial cables remain
+       * visible on their original sockets, not silently discarded. */
+      if (routing_modem_engine[n->modem][0] || (k != 2 && k != 3)) {
+         return FALSE;
+      }
+      for (guint i = 0; i < routing_serial_count; i++) {
+         const routing_serial_node_t *v = &routing_serial_nodes[i];
+         if (v->virtual && v->modem_wire[k - 2] == n->modem) {
+            return TRUE;
+         }
+      }
+      return FALSE;
+   }
+   return k < 2;
 }
 static gboolean routing_serial_pin_hit(double x, double y, gint *index, guint *kind, gboolean *virtual) {
    double radius = routing_pin_radius();
