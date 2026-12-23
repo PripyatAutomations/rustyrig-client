@@ -1343,7 +1343,7 @@ gboolean rr_logic_canvas_note_grip_at(double x, double y) {
       if (!b->note) {
          continue;
       }
-      if (x >= b->x + b->width - 22. && x <= b->x + b->width + 4. && y >= b->y + b->height - 22. && y <= b->y + b->height + 4.) {
+      if (x >= b->x + b->width - 19. && x <= b->x + b->width && y >= b->y + b->height - 19. && y <= b->y + b->height) {
          return TRUE;
       }
    }
@@ -1390,7 +1390,7 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
       if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS) {
          continue;
       }
-      if (b->note && x >= b->x + bw - 22. && x <= b->x + bw + 4. && y >= b->y + bh - 22. && y <= b->y + bh + 4.) {
+      if (b->note && x >= b->x + bw - 19. && x <= b->x + bw && y >= b->y + bh - 19. && y <= b->y + bh) {
          resize_note = i;
          resize_origin_w = bw;
          resize_origin_h = bh;
