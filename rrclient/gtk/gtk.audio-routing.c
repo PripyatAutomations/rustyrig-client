@@ -3751,10 +3751,21 @@ static gboolean routing_pcm_suggestion_add(routing_pcm_suggestion_t *items,
    }
    for (guint i = 0; i < graph_snapshot->link_count; i++) {
       const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      const unsigned channels = wire->dst_channels ?
+                                wire->dst_channels : wire->channels;
       if (wire->src == (guint)from && wire->dst == (guint)to &&
           wire->kind == RR_AG_NORMAL &&
-          (wire->dst_channels & (channel ? RR_AG_CHANNEL_RIGHT :
-                                           RR_AG_CHANNEL_LEFT))) {
+          (channels & (channel ? RR_AG_CHANNEL_RIGHT :
+                                  RR_AG_CHANNEL_LEFT))) {
+         return FALSE;
+      }
+   }
+   /* Avoid offering a duplicate when this route was committed as a
+    * typed PCM socket rather than a legacy left/right graph link. */
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      const rr_ag_view_typed_wire_t *wire =
+         &graph_snapshot->typed_wires[i];
+      if (wire->src == (guint)from && wire->dst == (guint)to) {
          return FALSE;
       }
    }
