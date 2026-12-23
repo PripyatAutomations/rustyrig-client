@@ -721,6 +721,55 @@ static guint rr_core_timeout(guint interval, gint priority, GSourceFunc callback
    return id;
 }
 
+/* One user-facing status line per minute. These are observed local
+ * counters, not a claim that every hop in a remote mesh is healthy. */
+static void rrclient_health_minute(void) {
+   static gint64 previous_us;
+   static uint64_t previous_rx, previous_tx;
+   const gint64 current_us = g_get_monotonic_time();
+   if (!previous_us) {
+      previous_us = current_us;
+      rrclient_ws_bytes(&previous_rx, &previous_tx, NULL);
+      return;
+   }
+   if (current_us - previous_us < 60 * G_USEC_PER_SEC) {
+      return;
+   }
+   previous_us = current_us;
+   uint64_t rx = 0, tx = 0;
+   rrclient_ws_bytes(&rx, &tx, NULL);
+   const uint64_t rx_delta = rx >= previous_rx ? rx - previous_rx : 0;
+   const uint64_t tx_delta = tx >= previous_tx ? tx - previous_tx : 0;
+   previous_rx = rx;
+   previous_tx = tx;
+   if (!cfg_get_bool("log.health-summary", true)) {
+      return;
+   }
+   unsigned profiles = 0, online = 0, connecting = 0, offline = 0;
+   const char *name;
+   while ((name = rrclient_connection_iter(profiles)) != NULL) {
+      const int state = rrclient_connection_state(name);
+      if (state == 1) {
+         online++;
+      } else if (state < 0) {
+         connecting++;
+      } else {
+         offline++;
+      }
+      profiles++;
+   }
+   const size_t rx_streams = audio_rx_streams(NULL, 0);
+   Log(LOG_INFO, "client.health",
+       "Client health/60s: profiles=%u online=%u connecting=%u offline=%u "
+       "RX_sources=%zu WS_traffic_rx=%lluB tx=%lluB; "
+       "%s",
+       profiles, online, connecting, offline, rx_streams,
+       (unsigned long long)rx_delta, (unsigned long long)tx_delta,
+       !profiles ? "Add a server profile to connect." :
+       !online ? "No authenticated server online; inspect Server chooser." :
+       "Check cluster.health in connected server logs for mesh peers and catalog.");
+}
+
 static gboolean ws_poll_cb(gpointer user_data) {
    /* Diagnostic latency of the core scheduler, independent of GTK's widget paint callbacks. Rate-limit reports to once per 10 seconds. */
    static gint64 last_poll_us, last_report_us;
@@ -742,6 +791,7 @@ static gboolean ws_poll_cb(gpointer user_data) {
    // GTK and TUI share the nonblocking transport sweep and reconnect engine.
    core_observer_begin("network-reconnect", 0, NULL, 0);
    rrclient_poll_events_reconnect();
+   rrclient_health_minute();
    core_observer_end();
    gint64 finished = g_get_monotonic_time();
    if (polled - started > 20000 || finished - polled > 20000) {
