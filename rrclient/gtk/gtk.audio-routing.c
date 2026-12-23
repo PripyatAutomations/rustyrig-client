@@ -17500,11 +17500,15 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
          break;
       }
    } else if (g_str_has_prefix(kind, "testgen:")) {
-      unsigned generator = 0, rate = 0;
+      unsigned generator = 0, quality = 0;
       char tail = 0;
-      if (sscanf(kind, "testgen:%u:%u%c", &generator, &rate, &tail) == 2 &&
-          generator < rr_testgen_kind_count() &&
-          (rate == 16000 || rate == 44100 || rate == 48000)) {
+      if (sscanf(kind, "testgen:%u:%u%c", &generator, &quality, &tail) == 2 &&
+          generator < rr_testgen_kind_count() && quality <= 1u) {
+         const unsigned rate = quality ? audio_tx_hq_rate_hz() : 16000u;
+         if (rate != 16000 && rate != 44100 && rate != 48000) {
+            Log(LOG_WARN, "gtk.routing", "No configured HQ clock");
+            return;
+         }
          for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
             char key[96];
             g_snprintf(key, sizeof(key), "audio.utility.%u.kind", slot);
@@ -18043,8 +18047,8 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
    routing_add_subitem(sources, "Add Physical Device… (Pulse / ALSA / WASAPI)", "pulse-device");
-   const unsigned generator_rates[] = {16000u, 44100u, 48000u};
-   const char *generator_groups[] = {"LQ (16 kHz)", "HQ (44.1 kHz)", "HQ (48 kHz)"};
+   const unsigned generator_rates[] = {0u, 1u};
+   const char *generator_groups[] = {"LQ (16 kHz)", "HQ"};
    for (unsigned i = 0; i < G_N_ELEMENTS(generator_rates); i++) {
       GtkWidget *group = routing_add_category(generators, generator_groups[i]);
       for (unsigned k = 0; k < rr_testgen_kind_count(); k++) {

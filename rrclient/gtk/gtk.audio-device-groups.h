@@ -45,4 +45,20 @@ static inline const char *rr_audio_group_label(const char *backend) {
    }
    return backend && *backend ? backend : "Other";
 }
+/* Keep display strings bounded without changing the underlying device ID.
+ * GTK may further ellipsize the label to fit the allocated column. */
+static inline gchar *rr_audio_device_short_label(const char *description, const char *name) {
+   const char *full = description && *description ? description : name;
+   gchar *valid = g_utf8_make_valid(full ? full : "", -1);
+   if (g_utf8_strlen(valid, -1) > 48) {
+      gchar *prefix = g_utf8_substring(valid, 0, 28);
+      gchar *suffix = g_utf8_substring(valid, g_utf8_strlen(valid, -1) - 16, g_utf8_strlen(valid, -1));
+      gchar *shortened = g_strconcat(prefix, "…", suffix, NULL);
+      g_free(prefix);
+      g_free(suffix);
+      g_free(valid);
+      return shortened;
+   }
+   return valid;
+}
 #endif

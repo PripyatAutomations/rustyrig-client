@@ -5614,8 +5614,8 @@ static void audio_card_device_options(GtkComboBoxText *combo, gboolean capture, 
    GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(combo));
    for (GList *it = cells; it; it = it->next) {
       if (GTK_IS_CELL_RENDERER_TEXT(it->data)) {
-         g_object_set(it->data, "wrap-width", 540, "wrap-mode", PANGO_WRAP_WORD_CHAR,
-                      "ellipsize", PANGO_ELLIPSIZE_NONE, NULL);
+         g_object_set(it->data, "wrap-width", -1, "ellipsize", PANGO_ELLIPSIZE_MIDDLE,
+                      "max-width-chars", 44, NULL);
       }
    }
    g_list_free(cells);
@@ -5647,8 +5647,10 @@ static void audio_card_device_options(GtkComboBoxText *combo, gboolean capture, 
       }
       gchar *id = *dev->uri ? g_strdup(dev->uri)
                             : g_strdup_printf("%s://%s", dev->backend, dev->name);
-      gchar *label = g_strdup_printf("[%s] %s", rr_audio_group_label(dev->backend),
-                                      *dev->description ? dev->description : dev->name);
+      gchar *short_name = rr_audio_device_short_label(dev->description, dev->name);
+      const char *backend = !strcmp(dev->backend, "pulse") ? "Pulse" : rr_audio_group_label(dev->backend);
+      gchar *label = g_strdup_printf("[%s] %s", backend, short_name);
+      g_free(short_name);
       gtk_combo_box_text_append(combo, id, label);
       const gboolean default_match = active && *active && !wanted &&
          (!strcmp(active, "default") || !strcmp(active, "pulse://default") ||
@@ -7824,11 +7826,31 @@ static void audio_add_generator(GtkMenuItem *item, gpointer unused) {
    if (!selected || selected > rr_testgen_kind_count()) return;
    const rr_testgen_kind_t kind = (rr_testgen_kind_t)(selected - 1u);
    const char *kind_id = rr_testgen_kind_id(kind);
-   /* Sample rate is a property of this instance, never inherited from
-    * the first enumerated rig (which may be unrelated to its destination). */
-   const unsigned rate = GPOINTER_TO_UINT(
-       g_object_get_data(G_OBJECT(item), "rr-generator-rate"));
-   if (rate != 16000 && rate != 44100 && rate != 48000) return;
+   unsigned rate = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item), "rr-generator-rate"));
+   if (rate == 1u) {
+      rate = 0;
+      for (guint i = 0; audio_rigs && i < audio_rigs->len; i++) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i);
+         char id[128];
+         g_snprintf(id, sizeof(id), "%s.mix.rx.hq", rig->alias);
+         if (rr_audio_route_page_of(audio_document, id) != audio_active_page ||
+             (rig->hq_rate != 44100 && rig->hq_rate != 48000)) {
+            continue;
+         }
+         if (rate && rate != rig->hq_rate) {
+            audio_status_set("Mixed HQ clocks on this page; place the generator on the destination rig's page.");
+            return;
+         }
+         rate = rig->hq_rate;
+      }
+      if (!rate) {
+         audio_status_set("No known HQ rig clock on this page; select the destination rig's page.");
+         return;
+      }
+   }
+   if (rate != 16000 && rate != 44100 && rate != 48000) {
+      return;
+   }
    char source[256] = {0};
    for (unsigned serial = 1; serial < 100000; serial++) {
       g_snprintf(source, sizeof(source), "testgen:%s:%u", kind_id, serial);
@@ -7871,10 +7893,8 @@ static void audio_add_generator(GtkMenuItem *item, gpointer unused) {
 }
 static void audio_generator_menu(GtkWidget *menu) {
    GtkWidget *generators = rr_gtk_graph_menu_category(menu, "Signal Generators");
-   static const unsigned sample_rates[] = {16000u, 44100u, 48000u};
-   static const char *const labels[] = {
-      "LQ (16 kHz)", "HQ (44.1 kHz)", "HQ (48 kHz)"
-   };
+   static const unsigned sample_rates[] = {16000u, 1u};
+   static const char *const labels[] = {"LQ (16 kHz)", "HQ"};
    GtkWidget *groups[G_N_ELEMENTS(sample_rates)];
    for (guint i = 0; i < G_N_ELEMENTS(sample_rates); i++)
       groups[i] = rr_gtk_graph_menu_category(generators, labels[i]);

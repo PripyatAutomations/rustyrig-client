@@ -225,6 +225,12 @@ static void client_audio_add(GtkWidget *list, const char *name, const char *desc
       return;
    }
    GtkWidget *check = gtk_check_button_new_with_label(description && *description ? description : name);
+   GtkWidget *label = gtk_bin_get_child(GTK_BIN(check));
+   if (GTK_IS_LABEL(label)) {
+      gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+      gtk_label_set_max_width_chars(GTK_LABEL(label), 36);
+      gtk_label_set_width_chars(GTK_LABEL(label), 1);
+   }
    gtk_widget_set_tooltip_text(check, name);
    g_object_set_data_full(G_OBJECT(check), "pa-name", g_strdup(name), g_free);
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), client_audio_saved_has(saved, name) || (!saved && selected));
@@ -440,9 +446,20 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
    GtkWidget *list = capture ? scan->capture : scan->playback;
    const char *saved = capture ? scan->saved_capture : scan->saved_playback;
    const char *selected = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
-   char *label = device->description[0] && strcmp(device->description, device->name) ?
-      g_strdup_printf("%s — %s", device->description, device->name) : g_strdup(device->name);
+   char *label = rr_audio_device_short_label(device->description, device->name);
+   /* Retain full descriptive text and device identity on hover. */
    client_audio_add(list, id, label, device->backend, saved, client_audio_same_device(id, selected));
+   GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
+   for (GList *it = rows; it; it = it->next) {
+      GtkWidget *check = client_audio_row_check(GTK_WIDGET(it->data));
+      if (client_audio_same_device(g_object_get_data(G_OBJECT(check), "pa-name"), id)) {
+         gchar *details = g_strdup_printf("%s\n%s", device->description, id);
+         gtk_widget_set_tooltip_text(check, details);
+         g_free(details);
+         break;
+      }
+   }
+   g_list_free(rows);
    if (device->card[0] && !strcmp(device->backend, "pulse")) {
       client_audio_set_card(list, id, device->card);
    }
