@@ -275,6 +275,9 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
    /* A new cable cannot replay FIR samples from a previous generation. */
    if (primary_mic_generator_src) {
       rr_pcm_resampler_reset(primary_mic_generator_src);
+      if (tx_engine) {
+         rr_audio_engine_reset_stream(tx_engine, "local.dsp0.mic.lq");
+      }
    }
    G_LOCK(primary_mic_src);
    if (primary_capture_device.src16)
@@ -3507,10 +3510,13 @@ bool audio_utility_mic_src_bind(const char *id, unsigned rate, bool connected) {
          primary_mic_generator_src = NULL;
          primary_mic_generator_rate = 0;
          primary_mic_generator[0] = 0;
+         if (tx_engine) {
+            rr_audio_engine_reset_stream(tx_engine, "local.dsp0.mic.lq");
+         }
       }
       return true;
    }
-   if (audio_primary_mic_width() != 1 || rate != audio_tx_hq_rate_hz() ||
+   if (audio_primary_mic_width() != 1 || rate != audio_hq_capture_rate() ||
        (rate != 44100 && rate != 48000)) {
       Log(LOG_WARN, "audio.graph.rate",
           "The primary microphone resampler needs a mono source at its configured HQ clock");
@@ -3534,12 +3540,15 @@ bool audio_utility_mic_src_bind(const char *id, unsigned rate, bool connected) {
    primary_mic_generator_src = fresh;
    primary_mic_generator_rate = rate;
    g_strlcpy(primary_mic_generator, id, sizeof(primary_mic_generator));
+   if (tx_engine) {
+      rr_audio_engine_reset_stream(tx_engine, "local.dsp0.mic.lq");
+   }
    return true;
 }
 void audio_utility_mic_src_feed(const char *id, const int16_t *pcm, size_t frames, unsigned rate) {
    if (!id || !pcm || !frames || strcmp(primary_mic_generator, id) ||
        !primary_mic_generator_src || rate != primary_mic_generator_rate ||
-       rate != audio_tx_hq_rate_hz() || audio_primary_mic_width() != 1 ||
+       rate != audio_hq_capture_rate() || audio_primary_mic_width() != 1 ||
        g_atomic_int_get(&primary_capture_device.rate16_input_connected) ||
        !(g_atomic_int_get(&primary_capture_device.rate16_output_connected) & 1) ||
        audio_source_graph_muted(id) ||
@@ -8404,9 +8413,14 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_audio_graph_set_pcm_rates(graph, "local.dsp0.mic.lq",
       native_mic_configured ? 16000 : 0, 16000);
    bool no_microphone = !audio_primary_capture_selected();
+   const bool generator_src_live = primary_mic_generator_src &&
+      primary_mic_generator_rate == audio_hq_capture_rate() &&
+      audio_primary_mic_width() == 1;
    rr_audio_graph_set_health(graph, "local.dsp0.mic.lq",
-      no_microphone ? RR_AG_STOPPED : primary_capture_device.started ? RR_AG_HEALTHY :
-      audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
+      no_microphone ? RR_AG_STOPPED :
+      (primary_capture_device.started ||
+       (generator_src_live && (g_atomic_int_get(&primary_capture_device.rate16_output_connected) & 1)))
+         ? RR_AG_HEALTHY : audio_enabled ? RR_AG_STOPPED : RR_AG_FAILED);
    if (!no_microphone && rr_audio_graph_add_node(graph, "local.dsp0.mic.hq", RR_AG_SOURCE)) {
       rr_audio_graph_set_route(graph, "local.dsp0.mic.hq", (char)g_atomic_int_get(&primary_mic_hq_route));
       if (g_atomic_int_get(&primary_mic_hq_route) != 'M')
@@ -8436,8 +8450,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             primary_capture_device.native_rate_hz ? primary_capture_device.native_rate_hz : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
             ((primary_capture_device.src16 && primary_capture_device.started) ||
-             (primary_mic_generator_src && primary_mic_generator_rate == audio_tx_hq_rate_hz() &&
-              audio_primary_mic_width() == 1)) ? RR_AG_HEALTHY : RR_AG_STOPPED);
+             generator_src_live) ? RR_AG_HEALTHY : RR_AG_STOPPED);
          const unsigned width_mask = audio_primary_mic_width() == 2 ?
             RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
          const unsigned mic_in = (unsigned)g_atomic_int_get(&primary_capture_device.rate16_input_connected) & width_mask;
