@@ -5987,7 +5987,8 @@ static double routing_stereo_drop_y(gint channel) {
  * must not depend on a live PCM worker or the legacy RX->mixer route. */
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer);
 static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input, guint *role);
-static gint routing_mute_target = -1; /* SOURCE/MUTE is a BOOLEAN control input. */
+static gint routing_mute_target = -1; /* Explicit Boolean MUTE sink. */
+static char routing_mute_controller[64];
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Obsolete shared chat input */
 static gint routing_room_tx_target = -1; /* Voice-room TX AUDIO IN */
@@ -6279,6 +6280,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_device_rate_target[0] = '\0';
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
+   routing_mute_controller[0] = 0;
    /* Typed Boolean PTT input is separate from actual server grant and
     * from TALKING output. Disconnecting it cannot key any radio rig. */
    if ((!graph_drag_mixer && graph_drag_channel == 0 &&
@@ -6486,32 +6488,63 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* Match the exact TALKING and MUTE sockets in either drag direction.
-    * Unlike legacy audio drags, this never connects or changes a PCM route. */
-   if ((graph_drag_channel == 0 && !graph_drag_mixer &&
-        !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) ||
-       (graph_drag_channel == 0 && graph_drag_mixer &&
-        origin_node->type == RR_AG_SOURCE)) {
-      gint hit = -1, pin = -1;
-      gboolean hit_input = FALSE;
-      if (graph_port_at(x, y, &hit, &pin, &hit_input)) {
-         guint peer = hit < 0 ? (guint)(-hit - 1) : (guint)hit;
-         if (peer < graph_snapshot->node_count && peer != (guint)origin) {
-            const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
-            gboolean forward = !graph_drag_mixer && hit_input && pin == 0 &&
-                                !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
-                                other->type == RR_AG_SOURCE &&
-                                strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE);
-            gboolean reverse = graph_drag_mixer && !hit_input && pin == 0 &&
-                                !strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
-                                origin_node->type == RR_AG_SOURCE &&
-                                strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE);
-            if (forward || reverse) {
-               routing_mute_target = forward ? (gint)peer : origin;
-               *source_index = forward ? origin : (gint)peer;
-               *snap_x = x;
-               *snap_y = y;
-               return TRUE;
+   /* A typed Boolean wire can mute only its explicitly selected sink.
+    * Source and physical speaker MUTE pins use the same drop resolver.
+    * PCM fanout is unaffected by this control connection. */
+   {
+      char controller[64] = {0};
+      if (!graph_drag_mixer) {
+         if (graph_drag_channel == 0 &&
+             !strcmp(origin_node->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+            g_strlcpy(controller, RR_AUDIO_CHAT_CONTROL_SOURCE,
+                      sizeof(controller));
+         } else {
+            rr_roomtx_control_source(origin_node->id,
+                                    (unsigned)graph_drag_channel,
+                                    controller, sizeof(controller));
+         }
+      }
+      const gboolean input_mute = graph_drag_mixer &&
+         (origin_node->type == RR_AG_SOURCE ||
+          !strcmp(origin_node->id, "local.dsp0.speaker.hq")) &&
+         routing_trunk_port_signal(origin, graph_drag_channel, TRUE, NULL) ==
+            RR_SIGNAL_BOOL;
+      if (controller[0] || input_mute) {
+         gint hit = -1, pin = -1;
+         gboolean hit_input = FALSE;
+         if (graph_port_at(x, y, &hit, &pin, &hit_input)) {
+            const gint peer = hit < 0 ? -hit - 1 : hit;
+            if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
+                peer != origin) {
+               const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
+               const gint sink_index = graph_drag_mixer ? origin : peer;
+               const gint sink_pin = graph_drag_mixer ? graph_drag_channel : pin;
+               const rr_ag_view_node_t *sink = &graph_snapshot->nodes[sink_index];
+               const gboolean sink_mute =
+                  (sink->type == RR_AG_SOURCE ||
+                   !strcmp(sink->id, "local.dsp0.speaker.hq")) &&
+                  routing_trunk_port_signal(sink_index, sink_pin, TRUE, NULL) ==
+                     RR_SIGNAL_BOOL;
+               if (graph_drag_mixer && !hit_input) {
+                  if (pin == 0 &&
+                      !strcmp(other->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+                     g_strlcpy(controller, RR_AUDIO_CHAT_CONTROL_SOURCE,
+                               sizeof(controller));
+                  } else {
+                     rr_roomtx_control_source(other->id, (unsigned)pin,
+                                              controller, sizeof(controller));
+                  }
+               }
+               if (sink_mute && controller[0] &&
+                   (graph_drag_mixer ? !hit_input : hit_input)) {
+                  routing_mute_target = sink_index;
+                  g_strlcpy(routing_mute_controller, controller,
+                            sizeof(routing_mute_controller));
+                  *source_index = graph_drag_mixer ? peer : origin;
+                  *snap_x = x;
+                  *snap_y = y;
+                  return TRUE;
+               }
             }
          }
       }
@@ -20111,11 +20144,17 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          }
          /* Double-click the Boolean MUTE input to disconnect its control
           * without touching this source's audio cables or mixer route. */
-         if (hit_mixer && hit_channel == 0 && hit_source < 0) {
-            const rr_ag_view_node_t *node = &graph_snapshot->nodes[-hit_source - 1];
-            if (node->type == RR_AG_SOURCE &&
-                strcmp(node->id, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
-                routing_plugin_descriptors(node, &(guint){0})) {
+         if (hit_mixer && hit_source < 0) {
+            const gint node_index = -hit_source - 1;
+            const rr_ag_view_node_t *node = &graph_snapshot->nodes[node_index];
+            guint port_count = 0;
+            const rr_gtk_graph_port_t *ports =
+               routing_plugin_descriptors(node, &port_count);
+            if (ports && hit_channel >= 0 &&
+                (guint)hit_channel < port_count &&
+                ports[hit_channel].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+                ports[hit_channel].name &&
+                !strcmp(ports[hit_channel].name, "MUTE")) {
                audio_request_source_mute_binding(node->id, NULL);
                routing_queue();
                return TRUE;
@@ -20719,15 +20758,16 @@ static void routing_graph_commit_connected_target(gint source_index) {
       return;
    }
    if (routing_mute_target >= 0) {
-      gint target = routing_mute_target;
+      const gint target = routing_mute_target;
       routing_mute_target = -1;
       if (graph_snapshot && target < (gint)graph_snapshot->node_count &&
           source_index >= 0 && source_index < (gint)graph_snapshot->node_count &&
-          !strcmp(graph_snapshot->nodes[source_index].id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
+          routing_mute_controller[0]) {
          audio_request_source_mute_binding(graph_snapshot->nodes[target].id,
-                                            RR_AUDIO_CHAT_CONTROL_SOURCE);
+                                            routing_mute_controller);
          routing_queue();
       }
+      routing_mute_controller[0] = 0;
       return;
    }
    if (routing_offline_target >= 0) {
