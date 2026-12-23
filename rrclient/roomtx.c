@@ -60,6 +60,8 @@ typedef struct roomtx {
    const char *last_grant_problem, *last_signal_problem;
    uint64_t sent_frames;
    volatile gint granted, ptt_asserted, codec_pcm_rate;
+   unsigned control_levels;
+   bool controls_published;
    volatile gint pcm_seen, pcm_nonzero, pcm_enqueued, pcm_encoded, frames_sent;
    volatile gint pcm_channel_missing;
    volatile gint queue_dropped, encode_failed, send_failed, pcm_format_rejected;
@@ -94,6 +96,68 @@ static roomtx_t *roomtx_find(const char *rx_uuid) {
    for (roomtx_t *r = roomtx_rooms; r; r = r->next)
       if (!strcmp(r->rx_uuid, rx_uuid)) return r;
    return NULL;
+}
+/* Stable control identities are short enough for the logic graph even when
+ * the transport's public block ID consumes the whole graph ID buffer. */
+static void roomtx_control_name(const roomtx_t *r, unsigned lane,
+                                unsigned pin, char out[64]) {
+   g_snprintf(out, 64, "roomtx.%s.%s.%s", r->rx_uuid,
+              lane ? "hq" : "lq", pin ? "ptt" : "tx");
+}
+bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
+                              char *out, size_t capacity) {
+   if (!transport_id || !out || !capacity || output_pin > 1) {
+      return false;
+   }
+   out[0] = 0;
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      for (unsigned lane = 0; lane < 2; lane++) {
+         if (!strcmp(transport_id, lane ? r->hq_id : r->lq_id)) {
+            char name[64];
+            roomtx_control_name(r, lane, output_pin, name);
+            return g_strlcpy(out, name, capacity) < capacity;
+         }
+      }
+   }
+   return false;
+}
+bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
+                                  const char *sink, unsigned sink_socket) {
+   if (!graph || !source || !sink) {
+      return false;
+   }
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      for (unsigned lane = 0; lane < 2; lane++) {
+         for (unsigned pin = 0; pin < 2; pin++) {
+            char name[64];
+            roomtx_control_name(r, lane, pin, name);
+            if (!strcmp(source, name)) {
+               return rr_audio_graph_port_connect(graph,
+                  lane ? r->hq_id : r->lq_id,
+                  pin ? RR_ROOMTX_PTT_ACTIVE_SOCKET : RR_ROOMTX_TX_ACTIVE_SOCKET,
+                  sink, sink_socket, NULL);
+            }
+         }
+      }
+   }
+   return false;
+}
+static void roomtx_sync_controls(roomtx_t *r) {
+   const bool granted = g_atomic_int_get(&r->granted) != 0;
+   const bool transmitting = granted && g_atomic_int_get(&r->ptt_asserted) != 0;
+   const unsigned levels = (granted ? 2u : 0u) | (transmitting ? 1u : 0u);
+   if (r->controls_published && r->control_levels == levels) {
+      return;
+   }
+   r->controls_published = true;
+   r->control_levels = levels;
+   for (unsigned lane = 0; lane < 2; lane++) {
+      for (unsigned pin = 0; pin < 2; pin++) {
+         char name[64];
+         roomtx_control_name(r, lane, pin, name);
+         rr_logic_signal(name, true, (levels & (pin ? 2u : 1u)) != 0);
+      }
+   }
 }
 static roomtx_t *roomtx_from_identity(const char *identity) {
    if (!identity) return NULL;
@@ -281,6 +345,7 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
              "Room TX control: room=%s source=%s level=%s lane-mask=%x",
              r->room, signal->source, signal->raised ? "HIGH" : "LOW",
              (unsigned)current);
+         roomtx_sync_controls(r);
       }
    }
    /* A Boolean source may feed other graph consumers instead of TX. */
@@ -626,6 +691,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    r->next = roomtx_rooms;
    roomtx_rooms = r;
    G_UNLOCK(roomtx_registry);
+   roomtx_sync_controls(r);
    Log(LOG_DEBUG, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
 }
 /* Caller holds the registry lock so edits cannot repurpose an input
@@ -1225,7 +1291,10 @@ static gboolean roomtx_poll(gpointer unused) {
          r->derived_ptt_armed = 0;
          g_atomic_int_set(&r->ready, 0);
       }
-      if (g_atomic_int_get(&r->granted)) any_granted = TRUE;
+      roomtx_sync_controls(r);
+      if (g_atomic_int_get(&r->granted)) {
+         any_granted = TRUE;
+      }
    }
    g_atomic_int_set(&roomtx_any_granted, any_granted);
    /* No grant means the usual source/mixer/encoder counters never start.
@@ -1413,6 +1482,12 @@ static void roomtx_publish_nodes(rr_audio_graph_t *graph, roomtx_t *r, bool atta
        * negotiation selects one rate; PTT alone grants no RF authority. */
       rr_audio_graph_port_register_named(graph, nodes[i], 0x7202u,
                  RR_SIGNAL_BOOL, false, 0, false, "PTT IN");
+      rr_audio_graph_port_register_named(graph, nodes[i],
+                 RR_ROOMTX_TX_ACTIVE_SOCKET, RR_SIGNAL_BOOL, true,
+                 0, false, "TX ACTIVE");
+      rr_audio_graph_port_register_named(graph, nodes[i],
+                 RR_ROOMTX_PTT_ACTIVE_SOCKET, RR_SIGNAL_BOOL, true,
+                 0, false, "PTT ACTIVE");
       /* This transport consumes local PCM and sends encoded media to the
        * room; it does NOT publish a patchable PCM output. Publishing one
        * generated a fake AUDIO -> PTT cable on the room TX control node. */
@@ -1468,8 +1543,11 @@ void rr_roomtx_init(void) {
 void rr_roomtx_shutdown(void) {
    g_atomic_int_set(&roomtx_running, 0);
    g_atomic_int_set(&roomtx_any_granted, 0);
-   for (roomtx_t *r = roomtx_rooms; r; r = r->next)
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       g_atomic_int_set(&r->ptt_asserted, 0);
+      g_atomic_int_set(&r->granted, 0);
+      roomtx_sync_controls(r);
+   }
    if (roomtx_source) {
       g_source_destroy(roomtx_source);
       g_source_unref(roomtx_source);
