@@ -43,6 +43,9 @@ assert "routing_pcm_suggestion_at(gx, gy, &suggested)" in s
 assert 'gtk_label_new(\n         "Cable states:' in s
 assert "PTT ACTIVE" in s
 assert 'rr_roomtx_control_source(src->id, 1, controller, 64)' in s
+roomtx = Path("rrclient/roomtx.c").read_text()
+assert 'const bool transmitting = granted && g_atomic_int_get(&r->ptt_asserted) != 0;' in roomtx
+assert 'const unsigned levels = (granted ? 1u : 0u) | (transmitting ? 2u : 0u);' in roomtx
 assert "routing_pcm_suggestions_draw(cr);" in s
 print("PASS: suggested PCM cables are preview-only until explicit acceptance")
 PY
