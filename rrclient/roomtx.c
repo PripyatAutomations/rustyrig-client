@@ -199,18 +199,8 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const roomtx_pcm_pin_t pins
       g_atomic_int_inc(&r->generation);
    }
    G_UNLOCK(roomtx_registry);
-   if (changed) {
-      r->hq_pending_count = 0;
-      r->hq_pending_lanes = 0;
-      if (r->hq_src) {
-         rr_pcm_resampler_reset(r->hq_src);
-      }
-      if (r->hq_codec_src) {
-         rr_pcm_resampler_reset(r->hq_codec_src);
-      }
-      r->hq_codec_pending_count = 0;
-      r->hq_codec_pending_lanes = 0;
-   }
+   /* The generation was advanced while the binding lock was held.
+    * Only the encoder worker resets its SRC accumulators. */
 }
 /* One Boolean cable per transport input, with independent levels. */
 static char *roomtx_ptt_key(const roomtx_t *r, unsigned lane) {
@@ -254,11 +244,6 @@ static gboolean roomtx_valid_ptt_source(const char *source) {
 }
 /* Prevent stale FIR samples from an earlier keyed interval from entering
  * the next room TX session. Runs on the serialized core control path. */
-static void roomtx_reset_pcm_accumulators(roomtx_t *r) {
-   /* Core callers only invalidate queued PCM. Resampler state belongs
-    * exclusively to the encoder thread and is reset on generation change. */
-   (void)r;
-}
 static void roomtx_encoder_reset_pcm(roomtx_t *r) {
    r->hq_pending_count = 0;
    r->hq_pending_lanes = 0;
@@ -296,7 +281,7 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
          r->last_grant_problem = NULL;
          r->last_signal_problem = NULL;
          g_atomic_int_inc(&r->generation);
-         roomtx_reset_pcm_accumulators(r);
+         /* Generation invalidates worker PCM state. */
          Log(LOG_DEBUG, "audio.roomtx",
              "Room TX control: room=%s source=%s level=%s lane-mask=%x",
              r->room, signal->source, signal->raised ? "HIGH" : "LOW",
@@ -339,7 +324,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          r->derived_ptt_armed &= ~(1u << lane);
          g_atomic_int_inc(&r->generation);
          G_UNLOCK(roomtx_registry);
-         roomtx_reset_pcm_accumulators(r);
+         /* Generation invalidates worker PCM state. */
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
       }
@@ -923,9 +908,14 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
     * handoff is expected. It must not reset a newer encoder's READY state
     * or produce a misleading "TX blocked" error. */
    if (p->generation != g_atomic_int_get(&r->generation)) return;
-   if (!g_atomic_int_get(&r->ptt_asserted) ||
-       !g_atomic_int_get(&r->granted) || !roomtx_lane_selected(r, p->rate != 16000)) {
-      g_atomic_int_set(&r->ready,0);
+   /* A graph rewire can change the PTT source and PCM pin names.
+    * Read both under the short registry gate; do not hold it while
+    * resampling, encoding, or writing IPC. */
+   G_LOCK(roomtx_registry);
+   const gboolean selected = roomtx_lane_selected(r, p->rate != 16000);
+   G_UNLOCK(roomtx_registry);
+   if (!selected) {
+      g_atomic_int_set(&r->ready, 0);
       return;
    }
    if (!tx->codec[0] || !tx->stream || !tx->uuid[0]) {
@@ -968,8 +958,12 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
        * LQ graph cable; use HQ SRC only when that cable was removed. */
       /* A stored but unkeyed LQ source cannot block the explicitly
        * PTT-wired HQ fallback. Never downsample unless HQ was selected. */
-      if ((roomtx_pcm_mask(r, FALSE) && r->lq &&
-           roomtx_ptt_lane_high(r,false)) || !r->hq_src) return;
+      G_LOCK(roomtx_registry);
+      const gboolean lq_active = roomtx_lane_selected(r, FALSE);
+      G_UNLOCK(roomtx_registry);
+      if (lq_active || !r->hq_src) {
+         return;
+      }
       int16_t converted[1024 * 2];
       size_t produced = 0;
       if (!rr_pcm_resampler_process(r->hq_src, p->pcm, p->frames,
@@ -1269,7 +1263,7 @@ static void roomtx_refresh_grant(void *data) {
        * asserted intent if permissions change or the talker reconnects. */
       g_atomic_int_set(&r->ptt_asserted, 0);
       g_atomic_int_inc(&r->generation);
-      roomtx_reset_pcm_accumulators(r);
+      /* Generation invalidates worker PCM state. */
    }
 }
 /* Evaluate derived Boolean sources from the committed runtime graph.
@@ -1303,7 +1297,7 @@ static void roomtx_poll_derived_ptt(roomtx_t *r) {
       r->last_grant_problem = NULL;
       r->last_signal_problem = NULL;
       g_atomic_int_inc(&r->generation);
-      roomtx_reset_pcm_accumulators(r);
+      /* Generation invalidates worker PCM state. */
       Log(LOG_DEBUG, "audio.roomtx",
           "Room TX derived control: room=%s lane-mask=%x", r->room, (unsigned)current);
    }
@@ -1334,7 +1328,7 @@ static gboolean roomtx_poll(gpointer unused) {
                 "TX gate released for %s: server profile %s is disconnected or unauthenticated.",
                 r->room, r->profile);
             g_atomic_int_inc(&r->generation);
-            roomtx_reset_pcm_accumulators(r);
+            /* Generation invalidates worker PCM state. */
          }
          g_atomic_int_set(&r->granted, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
