@@ -3585,7 +3585,7 @@ static gboolean routing_talkback_suggestion(double *x0, double *y0,
    gboolean have_out = FALSE, have_in = FALSE;
    for (guint k = 0; out && k < src_count; k++) {
       if (out[k].output && out[k].name &&
-          !strcmp(out[k].name, "TX ACTIVE")) {
+          !strcmp(out[k].name, "PTT ACTIVE")) {
          *x0 = routing_node_x(src) + out[k].x;
          *y0 = routing_node_y(src) + out[k].y;
          have_out = TRUE;
@@ -3602,7 +3602,7 @@ static gboolean routing_talkback_suggestion(double *x0, double *y0,
       }
    }
    return have_out && have_in &&
-      rr_roomtx_control_source(src->id, 0, controller, 64);
+      rr_roomtx_control_source(src->id, 1, controller, 64);
 }
 static gboolean routing_talkback_suggestion_hit(double x, double y,
                                                 char controller[64]) {
@@ -3636,7 +3636,7 @@ static void routing_talkback_suggestion_draw(cairo_t *cr) {
    cairo_set_dash(cr, dots, 2, 0);
    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
    cairo_set_line_width(cr, 2.2);
-   cairo_set_source_rgba(cr, .88, .64, .18, .65);
+   cairo_set_source_rgba(cr, .91, .23, .26, .78);
    double begin, end, cx, cy0, cy1;
    rr_patchbay_wire_stem_controls(x0, y0, x1, y1,
       rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
@@ -3742,8 +3742,10 @@ static gboolean routing_pcm_suggestion_add(routing_pcm_suggestion_t *items,
    const unsigned src_rate = a->downstream_rate_hz ?
                              a->downstream_rate_hz : a->rate_hz;
    const unsigned dst_rate = b->rate_hz;
-   if (src_rate && dst_rate && src_rate != dst_rate) {
-      return FALSE; /* A converter must be a visible graph block. */
+   if (src_rate && dst_rate && src_rate != dst_rate &&
+       action != ROUTING_PCM_MIC_SRC_IN &&
+       action != ROUTING_PCM_MIC_SRC_OUT) {
+      return FALSE; /* Only the explicitly drawn SRC can change rates. */
    }
    for (guint i = 0; i < graph_snapshot->link_count; i++) {
       const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
@@ -3803,6 +3805,8 @@ static guint routing_pcm_suggestions(routing_pcm_suggestion_t *items) {
       "local.mix.rx.lq", ROUTING_PCM_RX_LQ_MIX, 0);
    routing_pcm_suggestion_add(items, &count, "local.mix.rx.hq",
       "local.dsp0.speaker.hq", ROUTING_PCM_RX_SPEAKER, 0);
+   routing_pcm_suggestion_add(items, &count, "local.mix.rx.hq",
+      "local.dsp0.speaker.hq", ROUTING_PCM_RX_SPEAKER, 1);
    return count;
 }
 static gboolean routing_pcm_suggestion_at(double x, double y,
@@ -4911,7 +4915,7 @@ static void routing_serial_proposals_draw(cairo_t *cr) {
       rr_patchbay_wire_stem_controls(x0, y0, x1, y1,
          rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
       cairo_save(cr);
-      cairo_set_source_rgba(cr, .92, .69, .19, .8);
+      cairo_set_source_rgba(cr, .18, .18, .18, .85);
       cairo_set_dash(cr, dots, 2, 0);
       cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
       cairo_set_line_width(cr, 2.4);
