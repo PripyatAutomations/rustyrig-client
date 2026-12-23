@@ -907,14 +907,13 @@ static bool roomtx_pack_pcm(int16_t *output, const int16_t *stereo,
    return rr_pcm_pack_transport_s16(output, stereo, frames, lanes);
 }
 static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
-   /* Never enter connman or the WebSocket context on this thread.
-    * The control loop publishes a validated, connection-scoped contract. */
+   /* Pure worker-owned state and a duplicated IPC descriptor. No connman,
+    * shared codec registry or GStreamer lifecycle on this thread. */
+   if (r->worker_fd < 0 || !r->worker_codec[0]) return;
    struct rr_client_media_chan snapshot = {0};
-   g_mutex_lock(&r->contract_lock);
-   g_strlcpy(snapshot.codec, r->codec, sizeof(snapshot.codec));
-   g_strlcpy(snapshot.uuid, r->tx_uuid, sizeof(snapshot.uuid));
-   snapshot.stream = r->stream;
-   g_mutex_unlock(&r->contract_lock);
+   g_strlcpy(snapshot.codec, r->worker_codec, sizeof(snapshot.codec));
+   g_strlcpy(snapshot.uuid, r->worker_tx_uuid, sizeof(snapshot.uuid));
+   snapshot.stream = r->worker_stream;
    const struct rr_client_media_chan *tx = &snapshot;
    /* A packet invalidated by PTT release, a new graph cable, or codec
     * handoff is expected. It must not reset a newer encoder's READY state
@@ -960,57 +959,6 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
       }
       return;
    }
-   if (strcmp(r->worker_codec, tx->codec) ||
-       strcmp(r->worker_tx_uuid, tx->uuid) ||
-       r->worker_stream != tx->stream) {
-      char old_codec[5];
-      g_strlcpy(old_codec,r->worker_codec,sizeof(old_codec));
-      const unsigned old_stream=(unsigned)r->worker_stream;
-      if (r->worker_codec[0])
-         fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
-      g_strlcpy(r->worker_codec, tx->codec, sizeof(r->worker_codec));
-      g_strlcpy(r->worker_tx_uuid, tx->uuid, sizeof(r->worker_tx_uuid));
-      r->worker_stream = tx->stream;
-      r->hq_pending_count = 0;
-      r->hq_pending_lanes = 0;
-      if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
-      if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
-      r->hq_codec_pending_count = 0;
-      r->hq_codec_pending_lanes = 0;
-      if (fwdsp_codec_start_local(r->worker_codec, true, r->identity) < 0) {
-         g_atomic_int_inc(&r->encode_failed);
-         const gint64 at=g_get_monotonic_time();
-         if(!r->last_encoder_warn_us ||
-            at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
-            r->last_encoder_warn_us=at;
-            Log(LOG_WARN,"audio.roomtx",
-                "Room TX encoder start failed: room=%s channel=%s "
-                "codec=%s rate=%u Hz channels=%u identity=%s. "
-                "Check fwdsp worker limits and the %s.tx GStreamer pipeline; "
-                "TX PCM remains blocked.",
-                r->room,tx->uuid,tx->codec,format.pcm_rate_hz,
-                format.pcm_channels,r->identity,tx->codec);
-         }
-         r->worker_codec[0] = 0;
-         g_atomic_int_set(&r->ready, 0);
-         return;
-      }
-      /* The queued packet was captured before this format/stream handoff.
-       * Revoke the old PCM generation, including any other queued packets,
-       * then accept only fresh 20 ms frames from the current graph clock. */
-      g_atomic_int_inc(&r->generation);
-      g_atomic_int_set(&r->ready, 0);
-      Log(LOG_DEBUG, "audio.roomtx",
-          "Room TX codec handoff: room=%s profile=%s channel=%s "
-          "old-codec=%s new-codec=%s old-stream=%u new-stream=%u "
-          "pcm=%u Hz/%u channel(s) graph-hq=%u Hz; "
-          "old PCM generation invalidated; awaiting new mixer frames",
-          r->room,r->profile,r->worker_tx_uuid,
-          old_codec[0]?old_codec:"(none)",r->worker_codec,old_stream,
-          (unsigned)r->worker_stream,format.pcm_rate_hz,
-          format.pcm_channels,r->hq_rate);
-      return;
-   }
    if (p->rate == r->hq_rate && format.pcm_rate_hz == 16000) {
       /* One room never emits the same microphone twice. Prefer its native
        * LQ graph cable; use HQ SRC only when that cable was removed. */
@@ -1034,12 +982,13 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
          if (!roomtx_pack_pcm(packed, r->hq_pending, 320, lanes,
                               format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
-         if (!fwdsp_write_channel_samples(r->worker_codec, true, r->identity,
+         if (!fwdsp_pcm_write_fd(r->worker_fd,
                          packed, 320 * format.pcm_channels * sizeof(int16_t))) {
             g_atomic_int_inc(&r->encode_failed);
             g_atomic_int_set(&r->ready, 0);
-            fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
-            r->worker_codec[0] = 0;
+            g_close(r->worker_fd, NULL);
+            r->worker_fd = -1;
+            g_atomic_int_set(&r->codec_write_failed, 1);
             return;
          }
       }
@@ -1070,12 +1019,13 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
          if (!roomtx_pack_pcm(packed, r->hq_codec_pending, 960, lanes,
                               format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
-         if (!fwdsp_write_channel_samples(r->worker_codec, true, r->identity,
+         if (!fwdsp_pcm_write_fd(r->worker_fd,
                              packed, 960 * format.pcm_channels * sizeof(int16_t))) {
             g_atomic_int_inc(&r->encode_failed);
             g_atomic_int_set(&r->ready, 0);
-            fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
-            r->worker_codec[0] = 0;
+            g_close(r->worker_fd, NULL);
+            r->worker_fd = -1;
+            g_atomic_int_set(&r->codec_write_failed, 1);
             return;
          }
       }
@@ -1102,12 +1052,13 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
    if (!roomtx_pack_pcm(encoded_pcm, p->pcm, p->frames, p->lanes,
                         format.pcm_channels)) return;
    g_atomic_int_set(&r->ready, 1);
-   if (!fwdsp_write_channel_samples(r->worker_codec, true, r->identity,
+   if (!fwdsp_pcm_write_fd(r->worker_fd,
                  encoded_pcm, p->frames * format.pcm_channels * sizeof(int16_t))) {
       g_atomic_int_inc(&r->encode_failed);
       g_atomic_int_set(&r->ready, 0);
-      fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
-      r->worker_codec[0] = 0;
+      g_close(r->worker_fd, NULL);
+      r->worker_fd = -1;
+      g_atomic_int_set(&r->codec_write_failed, 1);
    }
 }
 /* The only consumer of this room's PCM queue. Codec lifecycle and
