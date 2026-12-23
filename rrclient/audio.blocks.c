@@ -164,7 +164,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_VALUE, "VALUE", RR_UTILITY_NUMBER, true, "normalized", true, 0, 1},
                {RR_UTILITY_TONE_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 100, 7000},
                {RR_UTILITY_TONE_THRESH, "THRESH", RR_UTILITY_NUMBER, false, "dBFS", true, -100, 0},
-               {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500},
+               {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "%", true, .1, 100},
                {RR_UTILITY_FILTER_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 10, 22800},
                {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30},
                {RR_UTILITY_BYPASS, "BYPASS", RR_UTILITY_BOOLEAN, false, "bool", true, 0, 1},
@@ -237,7 +237,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          } else if (u->info.kind == 'Y' && pins[i].bit >= RR_UTILITY_TONE_FREQ) {
             unsigned k = pins[i].bit == RR_UTILITY_TONE_FREQ ? 0 : pins[i].bit == RR_UTILITY_TONE_THRESH ? 1 : 2;
             const double saved[] = {u->info.tone_hz, u->info.tone_minimum_dbfs, u->info.tone_tolerance_hz};
-            p->current = saved[k];
+            p->current = k == 2 ?
+               100. * saved[k] / MAX(1., u->info.tone_hz) : saved[k];
             p->valid = !u->info.tone_sources[k][0] ||
                        (audio_numeric_source_value(u->info.tone_sources[k], &p->current) &&
                         isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
@@ -315,7 +316,9 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
          break;
       case 'Y':
          PROP("tone_hz", "Tone frequency", "Hz", info.tone_hz, 100, 7000, 1, true, false);
-         PROP("tone_tolerance_hz", "Frequency tolerance (+/-)", "Hz", info.tone_tolerance_hz, 5, 500, 1, true, false);
+         PROP("tone_tolerance_pct", "Frequency tolerance (+/-)", "%",
+              100. * info.tone_tolerance_hz / MAX(1., info.tone_hz),
+              .1, 100., .1, true, false);
          PROP("tone_minimum_dbfs", "Minimum tone level", "dBFS", info.tone_minimum_dbfs, -100, 0, 1, true, false);
          PROP("tone_minimum_purity", "Minimum spectral purity", "", info.tone_minimum_purity, 0, 1, .05, true, false);
          PROP("tone_detected_hz", "Measured frequency", "Hz", info.tone_detected_hz, 0, 24000, 1, false, false);
@@ -788,6 +791,12 @@ static bool util_tone_controls(utility_t *u, const char *id) {
          util_tone_reset(u, id);
          return false;
       }
+   }
+   /* TOL input is a frequency-relative percentage on the graph.
+    * Legacy persisted settings remain absolute Hz until explicitly
+    * changed, so old presets still resolve to the same detector window. */
+   if (u->info.tone_sources[2][0]) {
+      values[2] = values[0] * values[2] / 100.;
    }
    if (values[0] < 100. || values[0] > 7000. || values[1] < -100. || values[1] > 0. ||
        values[2] < 5. || values[2] > 500.) {
@@ -1809,6 +1818,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             hz = r->value;
          } else if (!strcmp(r->property, "tone_tolerance_hz")) {
             tolerance = r->value;
+         } else if (!strcmp(r->property, "tone_tolerance_pct")) {
+            tolerance = hz * r->value / 100.;
          } else if (!strcmp(r->property, "tone_minimum_dbfs")) {
             level = r->value;
          } else if (!strcmp(r->property, "tone_minimum_purity")) {
@@ -1825,7 +1836,11 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->info.tone_minimum_dbfs = level;
          u->info.tone_minimum_purity = purity;
          util_tone_reset(u, id);
-         util_save_num(slot, r->property, r->value);
+         util_save_num(slot,
+            !strcmp(r->property, "tone_tolerance_pct") ?
+               "tone_tolerance_hz" : r->property,
+            !strcmp(r->property, "tone_tolerance_pct") ?
+               tolerance : r->value);
       } else if (!strcmp(r->property, "threshold")) {
          if (u->info.kind == 'V') {
             u->info.threshold = constrain(r->value, 0.f, 1.f);
