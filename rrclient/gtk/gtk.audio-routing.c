@@ -3478,6 +3478,96 @@ static void routing_position_save(const char *id, const routing_position_t *pos)
    g_free(value);
    g_free(key);
 }
+/* Creation starts on the current page, at the pointer or viewport center.
+ * Prefer unobstructed space in that viewport; only expand outside it when
+ * every nearby visible location is occupied. This edits presentation only. */
+static void routing_place_new_block(const char *id, guint page,
+                                     double requested_x, double requested_y) {
+   if (!id || !*id || !page) {
+      return;
+   }
+   const double width = 210., height = 210., pad = 25.;
+   double screen_w = graph_canvas ?
+      gtk_widget_get_allocated_width(graph_canvas) : 640.;
+   double screen_h = graph_canvas ?
+      gtk_widget_get_allocated_height(graph_canvas) : 480.;
+   const double scale = MAX(.01, graph_scale);
+   const double xlow = MAX(0., -graph_offset_x / scale);
+   const double ylow = MAX(0., -graph_offset_y / scale);
+   const double xhigh = (-graph_offset_x + screen_w) / scale - width;
+   const double yhigh = (-graph_offset_y + screen_h) / scale - height;
+   const double cx = MAX(0., requested_x - width * .5);
+   const double cy = MAX(0., requested_y - height * .5);
+   double chosen_x = cx, chosen_y = cy;
+   gboolean found = FALSE;
+   for (guint pass = 0; pass < 2 && !found; pass++) {
+      for (guint radius = 0; radius <= 12 && !found; radius++) {
+         for (gint dy = -(gint)radius; dy <= (gint)radius && !found; dy++) {
+            for (gint dx = -(gint)radius; dx <= (gint)radius; dx++) {
+               if (MAX(ABS(dx), ABS(dy)) != radius) {
+                  continue;
+               }
+               const double x = MAX(0., cx + dx * (width + pad));
+               const double y = MAX(0., cy + dy * (height + pad));
+               if (pass == 0 && (x < xlow || y < ylow ||
+                                 x > xhigh || y > yhigh)) {
+                  continue;
+               }
+               gboolean occupied = FALSE;
+               for (guint i = 0; graph_snapshot &&
+                     i < graph_snapshot->node_count; i++) {
+                  const rr_ag_view_node_t *other = &graph_snapshot->nodes[i];
+                  if (!strcmp(other->id, id) ||
+                      routing_block_page(other->id) != page) {
+                     continue;
+                  }
+                  routing_position_t *p = routing_position(other->id);
+                  if (p && x < p->x + width + pad &&
+                      x + width + pad > p->x &&
+                      y < p->y + height + pad &&
+                      y + height + pad > p->y) {
+                     occupied = TRUE;
+                     break;
+                  }
+               }
+               for (guint slot = 0; slot < RR_SERCOM_VRIG_MAX &&
+                     !occupied; slot++) {
+                  char name[64];
+                  g_snprintf(name, sizeof(name), "serial.vrig%u", slot);
+                  if (!strcmp(name, id) || !rr_vrig_present(slot) ||
+                      routing_block_page(name) != page) {
+                     continue;
+                  }
+                  routing_position_t *p = routing_position(name);
+                  if (p && x < p->x + width + pad &&
+                      x + width + pad > p->x &&
+                      y < p->y + height + pad &&
+                      y + height + pad > p->y) {
+                     occupied = TRUE;
+                  }
+               }
+               if (!occupied) {
+                  chosen_x = x;
+                  chosen_y = y;
+                  found = TRUE;
+                  break;
+               }
+            }
+         }
+      }
+   }
+   routing_block_assign_page(id, page);
+   routing_position_t *pos = routing_position(id);
+   if (pos) {
+      pos->x = chosen_x;
+      pos->y = chosen_y;
+      pos->pinned = TRUE;
+      routing_position_save(id, pos);
+   }
+}
+static guint routing_pending_device_page;
+static double routing_pending_device_x, routing_pending_device_y;
+static gint64 routing_pending_device_until_us;
 
 /* The two views share node IDs and graph edges, not layout positions.
  * Switching is an instant visual projection; no route requests are sent. */
@@ -10734,6 +10824,19 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
    }
    for (guint j = 0; j < incoming->node_count; j++) {
       if (matched[j]) continue;
+      /* Device setup is asynchronous. Preserve the originating editor page
+       * for newly created physical DSP blocks, never existing devices. */
+      const char *created = incoming->nodes[j].id;
+      if (routing_pending_device_page &&
+          now < routing_pending_device_until_us &&
+          g_str_has_prefix(created, "local.dsp") &&
+          strcmp(created, "local.dsp0.mic.hq") &&
+          strcmp(created, "local.dsp0.mic.lq") &&
+          strcmp(created, "local.dsp0.speaker.hq")) {
+         routing_place_new_block(created, routing_pending_device_page,
+                                 routing_pending_device_x,
+                                 routing_pending_device_y);
+      }
       guint k = merged->node_count++;
       merged->nodes[k] = incoming->nodes[j];
       incoming_to_display[j] = k;
@@ -18433,6 +18536,11 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
    } else if (!strcmp(kind, "modem")) {
       routing_new_modem((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "pulse-device")) {
+      routing_pending_device_page = rr_logic_canvas_get_page();
+      routing_creation_point(&routing_pending_device_x,
+                             &routing_pending_device_y);
+      routing_pending_device_until_us = g_get_monotonic_time() +
+                                        180 * G_USEC_PER_SEC;
       gtk_client_audio_setup_open();
    } else if (g_str_has_prefix(kind, "utility:")) {
       routing_utility_dialog(kind[8], 0);
@@ -18459,7 +18567,22 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
    } else if (!strcmp(kind, "mixer")) {
       routing_mixer_rate_dialog();
    } else if (!strcmp(kind, "vrig")) {
-      rr_vrig_block_request(&(rr_vrig_block_request_t){.slot = RR_SERCOM_VRIG_MAX, .create = TRUE});
+      /* Explicit slot gives the pending graph face a stable page identity
+       * before the worker publishes CAT/GPS/PCM endpoints. */
+      for (guint slot = 0; slot < RR_SERCOM_VRIG_MAX; slot++) {
+         if (rr_vrig_present(slot)) {
+            continue;
+         }
+         char id[64];
+         g_snprintf(id, sizeof(id), "serial.vrig%u", slot);
+         double x, y;
+         routing_creation_point(&x, &y);
+         routing_place_new_block(id, rr_logic_canvas_get_page(), x, y);
+         rr_vrig_block_request(&(rr_vrig_block_request_t){
+            .slot = slot, .create = TRUE
+         });
+         break;
+      }
       routing_queue();
    } else if (!strcmp(kind, "true") || !strcmp(kind, "false")) {
       routing_create_position_logic();
@@ -18920,13 +19043,13 @@ static GtkWidget *routing_add_menu_items(void) {
    /* Frequently used routing choices should not require navigating
     * three nested menus to distinguish multi-input selection from A/B. */
 
-   GtkWidget *devices = routing_add_category(menu, "Audio Devices");
-   GtkWidget *sources = devices;
+   GtkWidget *devices = routing_add_category(menu, "Audio Device");
    GtkWidget *effects = routing_add_category(menu, "Audio Effects");
    routing_add_subitem(effects, "LV2 Effect", "effect");
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
-   routing_add_subitem(sources, "Add Physical Device… (Pulse / ALSA / WASAPI)", "pulse-device");
+   routing_add_subitem(devices, "Physical Device…", "pulse-device");
+   routing_add_subitem(devices, "Virtual Device", "vrig");
    const unsigned generator_rates[] = {0u, 1u};
    const char *generator_groups[] = {"LQ (16 kHz)", "HQ"};
    for (unsigned i = 0; i < G_N_ELEMENTS(generator_rates); i++) {
@@ -18986,10 +19109,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(resamplers, "Resampler", "utility:R");
    routing_add_subitem(audio_routing, "Switch, Input A/B", "utility:W");
    routing_add_subitem(audio_routing, "Switch, Output A/B", "utility:D");
-   GtkWidget *radio = routing_add_category(menu, "Radio");
-   routing_add_subitem(radio, "Virtual Rig", "vrig");
-
-   GtkWidget *modems = routing_add_category(menu, "Modems");
+    GtkWidget *modems = routing_add_category(menu, "Modems");
    routing_add_subitem(modems, "Modem", "modem");
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
