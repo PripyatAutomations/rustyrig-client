@@ -18135,11 +18135,11 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    GtkWidget *tone_hz = NULL, *tone_tol = NULL, *tone_min = NULL, *tone_purity = NULL;
    if (kind == 'Y') {
       tone_hz = gtk_spin_button_new_with_range(100., 7000., 1.);
-      tone_tol = gtk_spin_button_new_with_range(5., 500., 1.);
+      tone_tol = gtk_spin_button_new_with_range(.1, 100., .1);
       tone_min = gtk_spin_button_new_with_range(-100., 0., 1.);
       tone_purity = gtk_spin_button_new_with_range(0., 1., .05);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_hz), 2600.);
-      gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_tol), 50.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_tol), 100. * 50. / 2600.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_min), -40.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_purity), .65);
    }
@@ -18221,7 +18221,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          }
          if (kind == 'Y') {
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_hz), info.tone_hz);
-            gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_tol), info.tone_tolerance_hz);
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_tol),
+               100. * info.tone_tolerance_hz / MAX(1., info.tone_hz));
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_min), info.tone_minimum_dbfs);
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_purity), info.tone_minimum_purity);
          }
@@ -18281,7 +18282,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    }
    if (kind == 'Y') {
       GtkWidget *fields[] = {tone_hz, tone_tol, tone_min, tone_purity};
-      const char *labels[] = {"Tone frequency (Hz):", "Tolerance (+/- Hz):", "Minimum level (dBFS):", "Minimum spectral purity:"};
+      const char *labels[] = {"Tone frequency (Hz):", "Tolerance (+/- %):", "Minimum level (dBFS):", "Minimum spectral purity:"};
       for (unsigned i = 0; i < G_N_ELEMENTS(fields); i++) {
          gtk_grid_attach(GTK_GRID(grid), gtk_label_new(labels[i]), 0, row, 1, 1);
          gtk_grid_attach(GTK_GRID(grid), fields[i], 1, row++, 1, 1);
@@ -18398,6 +18399,14 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             for (unsigned i = 0; i < G_N_ELEMENTS(fields); i++) {
                rr_audio_utility_request_t req = {.action = 'P', .slot = slot,
                   .value = (float)gtk_spin_button_get_value(GTK_SPIN_BUTTON(fields[i]))};
+               if (kind == 'Y' && i == 1) {
+                  /* Internal DSP contracts and saved presets stay in Hz.
+                   * The public detector tolerance is a percentage of the
+                   * target tone frequency, not an absolute frequency. */
+                  const double target_hz =
+                     gtk_spin_button_get_value(GTK_SPIN_BUTTON(tone_hz));
+                  req.value = CLAMP(req.value * target_hz / 100., 5., 500.);
+               }
                g_strlcpy(req.property, keys[i], sizeof(req.property));
                rr_audio_utility_request(&req);
             }
