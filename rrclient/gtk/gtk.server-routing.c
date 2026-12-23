@@ -6827,10 +6827,14 @@ static void server_inspect_menu_item(GtkWidget *menu,const char *label,
 static void audio_page_menu_append(GtkWidget *menu, const char *id) {
    if (!menu || !id) return;
    rig_visual_menu(menu,id);
-   server_inspect_menu_item(menu,"Inspect in Explorer",id,
+   GtkWidget *inspect_menu = gtk_menu_new();
+   server_inspect_menu_item(inspect_menu,"Inspect in Explorer",id,
       G_CALLBACK(server_inspect_in_explorer));
-   server_inspect_menu_item(menu,"Inspect in Script Console",id,
+   server_inspect_menu_item(inspect_menu,"Inspect in Script Console",id,
       G_CALLBACK(server_inspect_in_script_console));
+   GtkWidget *inspect = gtk_menu_item_new_with_label("Inspect");
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(inspect), inspect_menu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), inspect);
    if (!audio_document || audio_document->page_count < 2) return;
    const size_t count = audio_document->page_count;
    rrui_gtk_patch_page_item_t *pages =
