@@ -1113,7 +1113,9 @@ static void composer_submit_server(LogComposer *c, const char *rules) {
       composer_apply_local_rules(local_rules);
       gtk_label_set_text(GTK_LABEL(c->reply),
          "Client profile requested; waiting for server confirmation. "
-         "Client stays on this profile until changed; server expires automatically.");
+         "Client stays on this profile until changed. A timed server "
+         "profile expires automatically; Until Restart ends on server "
+         "restart or when Normal is applied.");
    }
    g_free(saved_normal);
    free(payload);
@@ -1234,15 +1236,19 @@ void gtk_logview_settings_open(GtkLogView *view) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(c.spec), "*:info,media.*:debug");
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("log.level"), 0, 3, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.spec, 1, 3, 2, 1);
-   GtkWidget *help = gtk_label_new("Remote profiles are temporary and require server admin or owner access. "
-                                  "They never change security, audit or log destinations. To stop them early, load Normal and apply.");
+   GtkWidget *help = gtk_label_new("Remote profiles require server admin or owner access. "
+                                  "Timed choices expire automatically; Until Restart lasts only for the server process. "
+                                  "They never change security, audit or log destinations. To stop diagnostics, load Normal and apply.");
    gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
    gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_grid_attach(GTK_GRID(layout), help, 0, 4, 3, 1);
    c.duration = gtk_combo_box_text_new();
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "300", "5 minutes");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "900", "15 minutes");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "1800", "30 minutes");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration), "3600", "1 hour");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(c.duration),
+                             "4294967295", "Until Restart");
    gtk_combo_box_set_active(GTK_COMBO_BOX(c.duration), 1);
    gtk_grid_attach(GTK_GRID(layout), gtk_label_new("Server diagnostic TTL"), 0, 11, 1, 1);
    gtk_grid_attach(GTK_GRID(layout), c.duration, 1, 11, 2, 1);
