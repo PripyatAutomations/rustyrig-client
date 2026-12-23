@@ -93,6 +93,7 @@ G_LOCK_DEFINE_STATIC(roomtx_registry);
 static volatile gint roomtx_running;
 static volatile gint roomtx_any_granted;
 static GSource *roomtx_source;
+static gpointer roomtx_encoder_worker(gpointer data);
 
 static roomtx_t *roomtx_find(const char *rx_uuid) {
    if (!rx_uuid) return NULL;
@@ -821,43 +822,57 @@ static void roomtx_send_encoded_connection(void *user) {
    }
    free(frame);
 }
+typedef struct {
+   char identity[64], codec[5];
+   size_t bytes;
+   bool setup;
+   uint8_t payload[];
+} roomtx_encoded_event_t;
+
+/* Runs only on the core context. Connection activation and all WebSocket
+ * framing/sends must remain serialized with the normal media handlers. */
+static gboolean roomtx_encoded_on_core(gpointer data) {
+   roomtx_encoded_event_t *event = data;
+   if (!g_atomic_int_get(&roomtx_running)) return G_SOURCE_REMOVE;
+   roomtx_t *r = roomtx_from_identity(event->identity);
+   if (!r || strcmp(event->codec, r->codec)) return G_SOURCE_REMOVE;
+   if (!event->setup && !g_atomic_int_add(&r->pcm_encoded, 1)) {
+      Log(LOG_DEBUG, "audio.roomtx",
+          "First room TX encoder output: room=%s codec=%s "
+          "identity=%s compressed-bytes=%zu",
+          r->room, event->codec, event->identity, event->bytes);
+   }
+   rrconn_t *conn = NULL;
+   if (!roomtx_profile_connected(r->profile, &conn)) return G_SOURCE_REMOVE;
+   roomtx_encoded_work_t work = {
+      .room = r, .codec = event->codec, .data = event->payload,
+      .bytes = event->bytes, .setup = event->setup
+   };
+   rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
+   return G_SOURCE_REMOVE;
+}
+
+/* Called by the codec manager's reader thread (or synchronously by its
+ * encoder). Never call connman from here, and never pass a borrowed codec
+ * payload across thread boundaries. */
 void rr_roomtx_encoded(const char *identity, const char codec[5],
                        const void *data, size_t bytes, bool setup, bool *handled) {
    if (handled) *handled = false;
-   roomtx_t *r = roomtx_from_identity(identity);
-   if (!r) return;
+   if (!identity || !g_str_has_prefix(identity, "roomtx.")) return;
    if (handled) *handled = true;
-   if (!codec || !data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD) {
-      if (bytes > RR_BINFRAME_MAX_PAYLOAD) {
-         g_atomic_int_inc(&r->encode_failed);
-         const gint64 at=g_get_monotonic_time();
-         if (!r->last_encoder_warn_us ||
-             at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
-            r->last_encoder_warn_us=at;
-            Log(LOG_WARN,"audio.roomtx",
-                "TX encoder produced oversized frame: room=%s channel=%s "
-                "codec=%s payload=%zu bytes limit=%u; frame dropped; "
-                "check GStreamer container/packet framing",
-                r->room,r->tx_uuid,codec?codec:"(none)",bytes,
-                (unsigned)RR_BINFRAME_MAX_PAYLOAD);
-         }
-      }
+   if (!g_atomic_int_get(&roomtx_running)) return;
+   if (!codec || !data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD ||
+       strlen(identity) >= 64 || strlen(codec) > 4) {
       return;
    }
-   /* Old encoder packets may arrive after an explicit codec handoff;
-    * dropping them is correct, not a fresh TX network failure. */
-   if (strcmp(codec,r->codec)) return;
-   if (!setup && !g_atomic_int_add(&r->pcm_encoded,1))
-      Log(LOG_DEBUG,"audio.roomtx",
-          "First room TX encoder output: room=%s codec=%s "
-          "identity=%s compressed-bytes=%zu; "
-          "network authorization and send are checked separately",
-          r->room,codec,r->identity,bytes);
-   rrconn_t *conn = NULL;
-   if (!roomtx_profile_connected(r->profile, &conn)) return;
-   roomtx_encoded_work_t work = {.room=r, .codec=codec,
-       .data=data, .bytes=bytes, .setup=setup};
-   rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
+   roomtx_encoded_event_t *event = g_malloc(sizeof(*event) + bytes);
+   g_strlcpy(event->identity, identity, sizeof(event->identity));
+   g_strlcpy(event->codec, codec, sizeof(event->codec));
+   event->bytes = bytes;
+   event->setup = setup;
+   memcpy(event->payload, data, bytes);
+   g_main_context_invoke_full(rrclient_core_context(), G_PRIORITY_DEFAULT,
+                              roomtx_encoded_on_core, event, g_free);
 }
 /* A mono route feeding a stereo codec is intentionally duplicated at
  * the visible codec boundary, not mixed into a hidden secondary source. */
