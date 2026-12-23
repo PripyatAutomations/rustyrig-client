@@ -506,9 +506,13 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    roomtx_t *r = roomtx_find(rx_uuid);
    if (r) {
       if (strcmp(r->profile, profile)) {
-         /* A new direct/relay attachment has its own codec and signed
-          * stream subscription. Never replay a previous transport's setup
-          * headers or queued microphone PCM into the replacement. */
+         /* A different profile requires a fresh authenticated codec and
+          * an independent writer. Retire the old process on core, then
+          * invalidate its worker descriptor by generation. */
+         if (r->codec_installed) {
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            r->codec_installed = FALSE;
+         }
          g_mutex_lock(&r->contract_lock);
          r->codec[0] = 0;
          r->tx_uuid[0] = 0;
@@ -1307,6 +1311,18 @@ static gboolean roomtx_poll(gpointer unused) {
          roomtx_poll_derived_ptt(r);
          rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
       } else {
+         if (r->codec_installed) {
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            r->codec_installed = FALSE;
+         }
+         if (r->codec[0]) {
+            g_mutex_lock(&r->contract_lock);
+            r->codec[0] = 0;
+            r->tx_uuid[0] = 0;
+            r->stream = 0;
+            g_mutex_unlock(&r->contract_lock);
+            g_atomic_int_inc(&r->generation);
+         }
          if (g_atomic_int_get(&r->ptt_asserted) || g_atomic_int_get(&r->granted)) {
             Log(LOG_WARN, "audio.roomtx",
                 "TX gate released for %s: server profile %s is disconnected or unauthenticated.",
@@ -1576,6 +1592,10 @@ void rr_roomtx_shutdown(void) {
       if (r->hq) {
          rr_audio_engine_free(r->hq);
          r->hq = NULL;
+      }
+      if (r->codec_installed) {
+         fwdsp_codec_stop_channel(r->codec, true, r->identity);
+         r->codec_installed = FALSE;
       }
       r->codec[0] = 0;
       if (r->hq_src) {
