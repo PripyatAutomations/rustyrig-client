@@ -96,6 +96,13 @@ bool audio_source_graph_muted(const char *source);
 /* Core-only; scoped to the subscribed RX attachment on this connection. */
 void audio_rx_set_paused(rrconn_t *connection, const char *uuid, bool paused,
                          const char *reason);
+/* Server-confirmed, room/VFO-scoped local PTT affects only the listener
+ * mixer gate; raw RX PCM still reaches every explicitly wired consumer. */
+void audio_room_monitor_ptt_changed(rrconn_t *connection, const char *room,
+                                    char vfo, bool active);
+#define RRCLIENT_AUDIO_TALKBACK_PREFERENCE "client.audio.talkback.preference"
+#define RR_AUDIO_TALKBACK_PTT_SOCKET 0x7030u
+#define RR_AUDIO_TALKBACK_MONITOR_MUTE_SOCKET 0x7031u
 
 /* Control pins carry source-qualified logical signals, not rig status. The initial emitter is the local client's PTT command output. */
 #define RRCLIENT_ROUTING_PTT_SIGNAL "client.routing.ptt.signal"
