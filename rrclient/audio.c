@@ -9420,6 +9420,33 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (snapshot && rr_audio_graph_snapshot(graph, snapshot)) {
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
+         if (g_str_has_prefix(node->id, "room.ptt.") &&
+             g_str_has_suffix(node->id, ".active")) {
+            /* PTT ACTIVE is read-only and server-confirmed. The operator
+             * changes its preference-managed MONITOR MUTE wire in Settings,
+             * not by overriding a physical transmitter control signal. */
+            node->read_only = TRUE;
+            char uuid[37] = {0};
+            const char *start = node->id + strlen("room.ptt.");
+            const size_t length = strlen(start);
+            if (length >= 43u) {
+               memcpy(uuid, start, 36u);
+            }
+            bool active = false;
+            for (rx_route_t *route = rx_routes; route; route = route->next) {
+               if (uuid[0] && !strcmp(route->uuid, uuid) &&
+                   g_atomic_int_get(&route->monitor_ptt_active)) {
+                  active = true;
+                  break;
+               }
+            }
+            g_snprintf(node->rig, sizeof(node->rig),
+               "This client's server-confirmed PTT ACTIVE: %s. "
+               "Preference-managed wire to this rig's MONITOR MUTE; "
+               "decoder/recorder PCM unaffected.",
+               active ? "HIGH" : "LOW");
+            continue;
+         }
          /* The HQ TX bus must publish its actual native clock. A generic
           * 16 kHz fallback makes the editor reject its 48 kHz room TX
           * transport socket despite a live matching mixer worker. */
