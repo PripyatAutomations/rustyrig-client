@@ -145,7 +145,8 @@ int main(void) {
    }
    cfg = dict_new();
    assert(cfg);
-   assert(rrclient_direct_preferred("test"));
+   /* Authenticated WebSocket is the default. RTP requires explicit opt-in. */
+   assert(!rrclient_direct_preferred("test"));
    dict_add_bool(cfg, "media.direct.prefer", false);
    assert(!rrclient_direct_preferred("test"));
    assert(rrclient_direct_set_preference(&client, true));
