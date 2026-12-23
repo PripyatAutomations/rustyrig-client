@@ -15516,8 +15516,10 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       gtk_tooltip_set_text(tooltip,
          "Manual PTT command (Boolean 0/10 V). HIGH means this client "
          "requested PTT; LOW means released. This pin does not indicate "
-         "the server granted TX. For talkback mute, use server-confirmed "
-         "PTT ACTIVE instead of this command or TX ACTIVE.");
+         "the server granted TX. Local talkback opt-out is controlled by "
+         "Settings > audio.hear-own-transmissions: server-confirmed PTT "
+         "ACTIVE gates only this rig's MONITOR MUTE, leaving modem, "
+         "decoder and recording PCM unaffected.");
       return TRUE;
    }
    char trunk_id[64]={0};
@@ -18685,8 +18687,10 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
    g_string_append(report,
       "\nPTT control: Manual PTT is the client's request, NOT a confirmed "
       "server grant. PTT ACTIVE means your server-confirmed TX; "
-      "TX ACTIVE means any operator transmitting. For optional talkback "
-      "muting, wire PTT ACTIVE to speaker MUTE, not TX ACTIVE.\n\n"
+      "TX ACTIVE means any operator transmitting. For optional local "
+      "talkback opt-out, disable audio.hear-own-transmissions in Settings. "
+      "The per-room PTT ACTIVE -> MONITOR MUTE wire gates only listening "
+      "mixers, not PCM reaching modems, recorders or DSP.\n\n"
       "Typical path: room RX -> RX mixer -> optional resampler -> physical "
       "speaker. A wire in this view does not prove audio is reaching the "
       "hardware. Hover blocks and cables for live counters.\n"
