@@ -2179,9 +2179,13 @@ static void rrclient_handle_media(const char *event, const char *data, rrconn_t 
    } else if (cmd && strcasecmp(cmd, "profile") == 0) {
       Log(LOG_INFO, "webcam", "Video profile: %s", dict_get(d, "media.profile", "source"));
    } else if (cmd && strcasecmp(cmd, "chan-remove") == 0) {
-      const char *uuid = dict_get(d, "media.chan-uuid", NULL);
-
       rrclient_media_chan_removed(d);
+   } else if (cmd && strcasecmp(cmd, "feedback") == 0) {
+      /* The server's media observer sends transport feedback on an active
+       * stream.  It is not an unknown command and it is not a decoder
+       * error.  Retain the event for transport diagnostics/consumers;
+       * do not log one misleading warning per feedback interval. */
+      event_emit_dict("media.feedback", cptr, d);
    } else {
       Log(LOG_DEBUG, "ws.media", "Unhandled media cmd:|%s|", (cmd ? cmd : "<NONE>"));
    }
