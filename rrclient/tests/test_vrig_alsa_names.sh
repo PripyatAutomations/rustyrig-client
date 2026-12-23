@@ -10,13 +10,11 @@ for i in range(8):
     legacy = f"pcm.rrclient-vrig{i} {{"
     rx = f"pcm.rrclient-vrig{i}-rx {{"
     tx = f"pcm.rrclient-vrig{i}-tx {{"
-    assert text.count(legacy) == 1, legacy
+    assert legacy not in text, legacy
     assert text.count(rx) == 1, rx
     assert text.count(tx) == 1, tx
-    combined = text.split(legacy, 1)[1].split("\n}\n", 1)[0]
     capture = text.split(rx, 1)[1].split("\n}\n", 1)[0]
     playback = text.split(tx, 1)[1].split("\n}\n", 1)[0]
-    assert "type asym" in combined and "show off" in combined
     assert f'device "rrclient-vrig{i}-rx"' in capture
     assert f'device "rrclient-vrig{i}-tx"' in playback
     assert "show on" in capture and "show on" in playback
