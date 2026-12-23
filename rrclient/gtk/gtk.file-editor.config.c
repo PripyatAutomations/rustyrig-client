@@ -104,12 +104,10 @@ static void cfg_editor_changed(GtkWidget *widget, gpointer user_data) {
 
    switch (binding->type) {
       case DEFCONFIG_BOOL: {
-         if (!strcmp(binding->key, "audio.mute-talkback")) {
-            /* UI says "Hear my own transmissions"; the stored setting
-             * retains the inverse historical mute-talkback polarity. */
+         if (!strcmp(binding->key, "audio.hear-own-transmissions")) {
             snprintf(value, sizeof(value), "%s",
                      gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ?
-                     "false" : "true");
+                     "true" : "false");
          } else {
             snprintf(value, sizeof(value), "%s",
                      GTK_IS_RADIO_BUTTON(widget) ?
@@ -141,10 +139,10 @@ static void cfg_editor_changed(GtkWidget *widget, gpointer user_data) {
       Log(LOG_WARN, "gtk.config", "Rejected value for %s", binding->key);
    } else {
       rrclient_config_mark_dirty();
-      if (!strcmp(binding->key, "audio.mute-talkback")) {
+      if (!strcmp(binding->key, "audio.hear-own-transmissions")) {
          /* The GTK editor changes persisted preferences; the audio
           * executor applies the resulting graph gate in the core domain. */
-         const uint8_t opt_out = !strcmp(value, "true") ? 1u : 0u;
+         const uint8_t opt_out = !strcmp(value, "false") ? 1u : 0u;
          rr_event_message_t notice = {
             .name = RRCLIENT_AUDIO_TALKBACK_PREFERENCE,
             .payload = &opt_out,
@@ -162,12 +160,13 @@ static void cfg_editor_changed(GtkWidget *widget, gpointer user_data) {
 static GtkWidget *cfg_editor_widget(const defconfig_t *def, const char *value, cfg_editor_binding_t **binding_out) {
    GtkWidget *widget = NULL;
 
-   if (def->type == DEFCONFIG_BOOL && !strcmp(def->key, "audio.mute-talkback")) {
+   if (def->type == DEFCONFIG_BOOL &&
+       !strcmp(def->key, "audio.hear-own-transmissions")) {
       widget = gtk_check_button_new_with_label("Hear my own transmissions");
-      const bool opted_out = value &&
+      const bool hear = value &&
          (!strcasecmp(value, "true") || !strcasecmp(value, "yes") ||
           !strcmp(value, "1"));
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), !opted_out);
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), hear);
       gtk_widget_set_tooltip_text(widget,
          "On (default): listen to your own transmitted audio. Off: mute "
          "only this rig's local monitor during server-confirmed PTT. "
@@ -432,7 +431,9 @@ GtkWidget *rrclient_cfg_editor_panel(GtkWidget **list_out) {
       const defconfig_t *def = &defcfg[i];
 
       /* Pipeline definitions are managed exclusively by Edit Pipelines. */
-      if (g_str_has_prefix(def->key, "pipeline:") || cfg_audio_managed_by_setup(def->key)) {
+      if (g_str_has_prefix(def->key, "pipeline:") ||
+          cfg_audio_managed_by_setup(def->key) ||
+          !strcmp(def->key, "audio.mute-talkback")) {
          continue;
       }
       const char *value = cfg_get(def->key);
