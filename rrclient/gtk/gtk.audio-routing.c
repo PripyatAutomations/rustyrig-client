@@ -12465,36 +12465,30 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       GtkWidget *inspect=gtk_menu_item_new_with_label("Inspect in Explorer");
       g_object_set_data_full(G_OBJECT(inspect),"routing-inspect-id",g_strdup(target),g_free);
       g_signal_connect(inspect,"activate",G_CALLBACK(routing_inspect_in_explorer),NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),inspect);
+      GtkWidget *inspect_menu = gtk_menu_new();
+      gtk_menu_shell_append(GTK_MENU_SHELL(inspect_menu),inspect);
       GtkWidget *console=gtk_menu_item_new_with_label("Inspect in Script Console");
       g_object_set_data_full(G_OBJECT(console),"routing-inspect-id",g_strdup(target),g_free);
       g_signal_connect(console,"activate",G_CALLBACK(routing_inspect_in_script_console),NULL);
-      gtk_menu_shell_append(GTK_MENU_SHELL(menu),console);
+      gtk_menu_shell_append(GTK_MENU_SHELL(inspect_menu),console);
+      GtkWidget *inspect_group = gtk_menu_item_new_with_label("Inspect");
+      gtk_menu_item_set_submenu(GTK_MENU_ITEM(inspect_group),inspect_menu);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),inspect_group);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    }
-   /* View/page commands are distinct from layout/placement operations. */
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+   /* Layout and wiring commands apply to the current selection or block. */
    routing_arrange_menu(menu);
    routing_wires_menu(menu, target);
    routing_send_to_page_menu(menu, target);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-   GtkWidget *del = gtk_menu_item_new_with_label("Delete Block");
-   guint selected = graph_selection ? g_hash_table_size(graph_selection) : 0;
-   const char *id = target;
-   if (!id && selected == 1) {
-      GHashTableIter it;
-      gpointer key;
-      g_hash_table_iter_init(&it, graph_selection);
-      if (g_hash_table_iter_next(&it, &key, NULL)) {
-         id = key;
-      }
-   }
-   gtk_widget_set_sensitive(del, selected <= 1 && routing_context_can_delete(id));
-   if (target) {
+   if (target && *target) {
+      GtkWidget *del = gtk_menu_item_new_with_label("Delete Block");
+      guint selected = graph_selection ? g_hash_table_size(graph_selection) : 0;
+      gtk_widget_set_sensitive(del, selected <= 1 && routing_context_can_delete(target));
       g_object_set_data_full(G_OBJECT(del), "routing-delete-id", g_strdup(target), g_free);
+      g_signal_connect(del, "activate", G_CALLBACK(routing_context_delete), NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), del);
    }
-   g_signal_connect(del, "activate", G_CALLBACK(routing_context_delete), NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), del);
 }
 /* Other patchbay canvases, including the logic-note layer, reuse
  * the same guarded menu and deletion confirmation. */
