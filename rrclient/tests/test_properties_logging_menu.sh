@@ -22,6 +22,8 @@ assert '"Constant TRUE"' in ui and '"Constant FALSE"' in ui
 assert 'routing_open_block_properties(' in ui
 assert 'routing_utility_dialog(\'Y\', slot)' in ui
 assert 'routing_open_block_properties(b->id)' in ui
+assert 'routing_onair_ptt_properties(which);' in ui
+assert 'Virtual Rig Properties' in ui
 assert 'properties(b, parent);' in logic
 assert 'RR_UTILITY_TONE_FREQ, RR_UTILITY_TONE_TOL' in ui
 assert 'tone_pin_check[i] = gtk_check_button_new();' in ui
