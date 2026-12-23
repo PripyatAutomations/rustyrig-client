@@ -459,8 +459,11 @@ static void rrclient_handle_cat(const char *event, const char *data, rrconn_t *c
                                   dict_get_bool(d, "cat.state.ptt", false));
    }
 
-   if (dict_get_type(d, "cat.state.ptt") != VAL_END) {
-      rrclient_confirm_ptt(dict_get(d, "cat.user", login_user), dict_get(d, "cat.state.vfo", NULL), dict_get_bool(d, "cat.state.ptt", false));
+   if (dict_get_type(d, "cat.state.ptt") != VAL_END && cat_user && *cat_user) {
+      /* Generic rig state is not proof that this client owns the PTT.
+       * Only an explicitly attributed owner echo may drive manual PTT. */
+      rrclient_confirm_ptt(cat_user, dict_get(d, "cat.state.vfo", NULL),
+                           dict_get_bool(d, "cat.state.ptt", false));
    }
    dict_free(d);
 }
