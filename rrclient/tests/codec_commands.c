@@ -15,6 +15,20 @@ bool vfo_update_ui(void) {
    return false;
 }
 static rrconn_t connection;
+static unsigned monitor_grant_events, monitor_release_events;
+/* The media fixture has no PCM mixer. Inspect its server-confirmed
+ * monitor notifications without a GTK thread or audio hardware. */
+void audio_room_monitor_ptt_changed(rrconn_t *conn, const char *room,
+                                    char vfo, bool active) {
+   assert(conn == &connection);
+   assert(room && *room);
+   assert(vfo == 'A' || vfo == 'B');
+   if (active) {
+      monitor_grant_events++;
+   } else {
+      monitor_release_events++;
+   }
+}
 rrconn_t *rrclient_active_connection(void) {
    return &connection;
 }
@@ -234,7 +248,45 @@ const dict *rrclient_object_find_alias(const char *type, const char *owner, cons
    return !strcmp(type, "vfo") && !strcmp(owner, "shared-rig") && !strcmp(alias, "B") ? shared_vfo_object : NULL;
 }
 
+static void own_ptt_talkback_grant_test(void) {
+   known_chans[0] = (struct rr_client_media_chan){
+      .uuid = "rx-talkback-a",
+      .subsystem = RR_BINFRAME_SUBSYS_AUDIO,
+      .direction = RR_BINFRAME_DIR_RX,
+      .vfo = 0,
+      .room = "#site-rig1.monitor",
+      .control_room = "#site-rig1"
+   };
+   known_chans[1] = (struct rr_client_media_chan){
+      .uuid = "rx-talkback-b",
+      .subsystem = RR_BINFRAME_SUBSYS_AUDIO,
+      .direction = RR_BINFRAME_DIR_RX,
+      .vfo = 1,
+      .room = "#site-rig1",
+      .control_room = "#site-rig1"
+   };
+   assert(rrclient_media_rx_ptt_matches("rx-talkback-a", "#site-rig1", 'A'));
+   assert(!rrclient_media_rx_ptt_matches("rx-talkback-a", "#site-rig1", 'B'));
+   assert(!rrclient_media_rx_ptt_matches("rx-talkback-a", "#site-rig0", 'A'));
+   assert(!rrclient_media_rx_ptt_matches("rx-talkback-b", "#site-rig1", 'A'));
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   rrclient_media_ptt_confirmed("#site-rig1", 'A', true);
+   assert(rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-b"));
+   rrclient_media_ptt_confirmed("#site-rig1", 'A', true);
+   assert(monitor_grant_events == 1); /* Duplicate CAT/userinfo echo. */
+   rrclient_media_ptt_confirmed("#site-rig1", 'A', false);
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   assert(monitor_release_events == 1);
+   rrclient_media_ptt_confirmed("#site-rig1", 'B', true);
+   assert(rrclient_media_rx_ptt_confirmed("rx-talkback-b"));
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   rrclient_media_ptt_confirmed("#site-rig1", 'B', false);
+   memset(known_chans, 0, sizeof(known_chans));
+}
+
 int main(void) {
+   own_ptt_talkback_grant_test();
    media_ready = true;
    known_chans[0] = (struct rr_client_media_chan){.uuid = "rx-a", .subsystem = 1, .direction = 0, .vfo = 0, .codec = "pc16", .subscribed = true};
    known_chans[1] = (struct rr_client_media_chan){.uuid = "rx-b", .subsystem = 1, .direction = 0, .vfo = 1, .codec = "mu16", .subscribed = true};
