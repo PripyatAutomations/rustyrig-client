@@ -138,6 +138,40 @@ static void typed_port_graph_tests(void) {
    rr_audio_graph_free(g);
    rr_audio_graph_free(server);
 }
+/* Actual listener mixer mute is per stream. One monitor can go
+ * silent while a parallel PCM decoder sink retains its own queue and
+ * receives the same source without any source-wide MUTE. */
+static void talkback_engine_monitor_test(void) {
+   rr_audio_engine_t *monitor = rr_audio_engine_new(NULL, NULL);
+   rr_audio_engine_t *decoder = rr_audio_engine_new(NULL, NULL);
+   assert(monitor && decoder);
+   const char *source = "room.audio.test.rx";
+   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(monitor, source, &format));
+   assert(rr_audio_engine_add_stream_format(decoder, source, &format));
+   assert(rr_audio_engine_route(monitor, source, 'S'));
+   assert(rr_audio_engine_route(decoder, source, 'S'));
+   assert(rr_audio_engine_stream_mute(monitor, source, true));
+   rr_audio_stream_status_t listen = {0}, process = {0};
+   assert(rr_audio_engine_stream_status(monitor, source, &listen) &&
+          listen.muted);
+   assert(rr_audio_engine_stream_status(decoder, source, &process) &&
+          !process.muted);
+   int16_t pcm[320] = {1000};
+   rr_audio_engine_t *outputs[] = {monitor, decoder};
+   assert(rr_audio_engine_push_pcm_fanout(outputs, 2, source,
+                                          pcm, G_N_ELEMENTS(pcm)) >= 1);
+   assert(rr_audio_engine_stream_status(decoder, source, &process) &&
+          !process.muted);
+   assert(rr_audio_engine_stream_status(monitor, source, &listen) &&
+          listen.muted);
+   assert(rr_audio_engine_stream_mute(monitor, source, false));
+   assert(rr_audio_engine_stream_status(monitor, source, &listen) &&
+          !listen.muted);
+   rr_audio_engine_free(monitor);
+   rr_audio_engine_free(decoder);
+}
+
 /* Talkback opt-out belongs to the listener's monitor branch, NOT the
  * shared RX source. Control fanout must not disturb modem/decoder/recorder
  * PCM edges, even while the monitor receives a MUTE control signal. */
@@ -351,6 +385,7 @@ static void graph_capacity_test(void) {
    rr_audio_graph_free(g);
 }
 int main(void) {
+   talkback_engine_monitor_test();
    talkback_monitor_fanout_test();
    modem_rate_bridge_test();
    typed_port_graph_tests();
