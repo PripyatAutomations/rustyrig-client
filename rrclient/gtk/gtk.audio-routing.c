@@ -21245,7 +21245,10 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
             if (ports[k].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && !*role && ports[k].name) {
                if (!strcmp(ports[k].name, "COS")) {
                   *role = RR_SIGNAL_ROLE_COS;
-               } else if (!strcmp(ports[k].name, "PTT") || !strcmp(ports[k].name, "PTT IN") || !strcmp(ports[k].name, "AUTHORIZED")) {
+               } else if (!strcmp(ports[k].name, "PTT") ||
+                          !strcmp(ports[k].name, "PTT IN") ||
+                          !strcmp(ports[k].name, "PTT ACTIVE") ||
+                          !strcmp(ports[k].name, "AUTHORIZED")) {
                   *role = RR_SIGNAL_ROLE_PTT;
                }
             }
