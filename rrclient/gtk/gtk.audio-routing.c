@@ -6194,7 +6194,8 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
       (g_str_has_suffix(dst->id, ".transport.lq") ||
        g_str_has_suffix(dst->id, ".transport.hq"));
    const gboolean mic = !strcmp(dst->id, "local.dsp0.mic.resample.lq") &&
-      dst_pin == 0 && dst->channels == 1 && utility && rr_audio_utility_testgen(info.kind);
+      dst_pin == 0 && dst->channels <= 1 && utility &&
+      rr_audio_utility_testgen(info.kind);
    const gboolean effect = sscanf(dst->id, "proc.utility.%u%c", &dst_slot, &tail) == 1 &&
       rr_audio_utility_get(dst_slot, &input) &&
       !rr_audio_utility_radio_view(input.kind) &&
