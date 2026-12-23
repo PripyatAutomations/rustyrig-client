@@ -10659,15 +10659,21 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    const unsigned slot=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"slot"));
    if (slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot)) return;
    GtkWidget *top=gtk_widget_get_toplevel(graph_canvas);
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Virtual Rig Audio",
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Virtual Rig Properties",
        GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL, GTK_DIALOG_MODAL,
        "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    gtk_container_set_border_width(GTK_CONTAINER(area),12);
    gtk_box_set_spacing(GTK_BOX(area),8);
-   gchar *info=g_strdup_printf("rrclient-vrig%u · 48 kHz · full duplex\n"
+   gchar *info=g_strdup_printf(
+       "Virtual rig vrig%u: ttyCAT%u and ttyGPS%u\n"
+       "Associated sound card: %s\n"
        "Application playback: rrclient-vrig%u-tx\n"
-       "Application recording: rrclient-vrig%u-rx",slot,slot,slot);
+       "Application recording: rrclient-vrig%u-rx",
+       slot, slot, slot,
+       rr_vrig_audio_attached(slot) ? "paired" :
+       rr_vrig_audio_present(slot) ? "separate (not paired)" : "not created",
+       slot, slot);
    GtkWidget *desc=gtk_label_new(info);
    g_free(info);
    gtk_label_set_xalign(GTK_LABEL(desc),0.);
@@ -10675,7 +10681,8 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_label_set_line_wrap_mode(GTK_LABEL(desc),PANGO_WRAP_WORD_CHAR);
    gtk_label_set_max_width_chars(GTK_LABEL(desc),54);
    gtk_box_pack_start(GTK_BOX(area),desc,FALSE,FALSE,0);
-   GtkWidget *enabled=gtk_check_button_new_with_label("Export virtual sound device");
+   GtkWidget *enabled=gtk_check_button_new_with_label(
+       "Create/enable the separate virtual sound card");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(enabled),rr_vrig_audio_enabled(slot));
    gtk_box_pack_start(GTK_BOX(area),enabled,FALSE,FALSE,0);
    GtkWidget *line=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
@@ -10687,8 +10694,10 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
        rr_vrig_audio_channels(slot)==1 ? "1" : "2");
    gtk_box_pack_start(GTK_BOX(line),channels,TRUE,TRUE,0);
    gtk_box_pack_start(GTK_BOX(area),line,FALSE,FALSE,0);
-   GtkWidget *tip=gtk_label_new("Changes rebuild only this virtual device. "
-       "Existing CAT, GPS, PCM connections and PTT permissions are retained.");
+   GtkWidget *tip=gtk_label_new(
+       "The virtual rig handles CAT/GPS. Its sound card is a separate "
+       "device with explicit PCM sockets. These properties do not "
+       "automatically route audio or change remote radio bindings.");
    gtk_label_set_line_wrap(GTK_LABEL(tip),TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(tip),54);
    gtk_label_set_xalign(GTK_LABEL(tip),0.);
@@ -20743,6 +20752,36 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 
    if (!graph_pointer(event->x, event->y, &gx, &gy)) {
       return FALSE;
+   }
+   /* Legacy CAT/GPS virtual-rig and remote-serial faces are not PCM
+    * nodes. Give their body double-click the same Properties behavior
+    * instead of allowing the gesture to disappear into selection. */
+   if (event->type == GDK_2BUTTON_PRESS) {
+      gint pin_index = -1;
+      guint pin_kind = 0;
+      gboolean pin_virtual = FALSE;
+      if (!routing_serial_pin_hit(gx, gy, &pin_index, &pin_kind,
+                                  &pin_virtual)) {
+         for (gint i = (gint)routing_serial_count - 1; i >= 0; i--) {
+            const routing_serial_node_t *node = &routing_serial_nodes[i];
+            if (!routing_block_on_page(node->id) ||
+                node->modem || gx < node->x ||
+                gx > node->x + ROUTING_SERIAL_W ||
+                gy < node->y || gy > node->y + ROUTING_SERIAL_H) {
+               continue;
+            }
+            if (node->virtual) {
+               GtkWidget *item = gtk_menu_item_new();
+               g_object_set_data(G_OBJECT(item), "slot",
+                                 GUINT_TO_POINTER(node->slot));
+               routing_vrig_audio_properties(GTK_MENU_ITEM(item), NULL);
+               gtk_widget_destroy(item);
+            } else {
+               gtk_block_properties_dialog(node->id, graph_canvas);
+            }
+            return TRUE;
+         }
+      }
    }
    /* Mounted faceplate controls override block-body navigation only
     * within their own control bounding boxes; normal pins remain wired. */
