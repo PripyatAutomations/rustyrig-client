@@ -138,6 +138,30 @@ unsigned rr_audio_utility_port_mask(char kind) {
          return 0;
    }
 }
+/* Only parameter controls, not mandatory PCM/PTT pins, may be hidden.
+ * The preference is core-owned and persisted independently of the block
+ * value, allowing the same property to be edited locally or by graph CV. */
+bool rr_audio_utility_pin_exposed(unsigned slot, unsigned port_id) {
+   if (!slot || slot > RR_AUDIO_UTILITY_MAX ||
+       !utilities[slot - 1].info.active ||
+       !(rr_audio_utility_port_mask(utilities[slot - 1].info.kind) &
+         port_id)) {
+      return false;
+   }
+   if (utilities[slot - 1].info.kind != 'Y' ||
+       (port_id != RR_UTILITY_TONE_FREQ &&
+        port_id != RR_UTILITY_TONE_THRESH &&
+        port_id != RR_UTILITY_TONE_TOL)) {
+      return true;
+   }
+   char key[96];
+   g_snprintf(key, sizeof(key), "audio.utility.%u.pin.%u.visible",
+              slot, port_id);
+   char *saved = rrclient_database_setting_get(key);
+   const bool visible = !saved || strcmp(saved, "false");
+   g_free(saved);
+   return visible;
+}
 /* Descriptors are built from the same kind masks used to validate
  * connection requests; the UI must not guess a block's pin semantics. */
 size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, size_t capacity) {
@@ -176,7 +200,8 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_GENERATOR_SECONDS, "DURATION", RR_UTILITY_NUMBER, false, "s", true, .1, 600}};
    size_t total = 0;
    for (size_t i = 0; i < G_N_ELEMENTS(pins); i++) {
-      if (!(mask & pins[i].bit)) {
+      if (!(mask & pins[i].bit) ||
+          !rr_audio_utility_pin_exposed(slot, pins[i].bit)) {
          continue;
       }
       if (total < capacity) {
@@ -1192,10 +1217,43 @@ static void util_apply(const rr_audio_utility_request_t *r) {
     * No display string is involved. Adapt to existing DSP wiring actions
     * until all source endpoints have their own typed socket IDs. */
    rr_audio_utility_request_t resolved;
+   if (r->action == 'H') {
+      if (!u->info.active || u->info.kind != 'Y' ||
+          (r->value != 0.f && r->value != 1.f)) {
+         return;
+      }
+      const unsigned k = r->port_id == RR_UTILITY_TONE_FREQ ? 0 :
+                         r->port_id == RR_UTILITY_TONE_THRESH ? 1 :
+                         r->port_id == RR_UTILITY_TONE_TOL ? 2 : 3;
+      if (k >= 3) {
+         return;
+      }
+      /* Never make a connected cable invisible. The user must remove
+       * that wire explicitly before hiding its endpoint. */
+      if (!r->value && u->info.tone_sources[k][0]) {
+         Log(LOG_WARN, "audio.graph.edit",
+             "Cannot hide Tone Detector pin %u: disconnect its control cable first",
+             r->port_id);
+         return;
+      }
+      char key[96];
+      g_snprintf(key, sizeof(key), "audio.utility.%u.pin.%u.visible",
+                 slot, r->port_id);
+      if (rrclient_database_setting_set(key,
+                                        r->value ? "true" : "false")) {
+         if (!utility_restoring) {
+            utility_confirmed_emit(r);
+         }
+         event_emit("client.audio.route.changed", NULL, NULL);
+      }
+      return;
+   }
    if (r->action == 'W') {
       if (!u->info.active || !memchr(r->source, 0, sizeof(r->source)) ||
           !(rr_audio_utility_port_mask(u->info.kind) & r->port_id) ||
-          (r->value != 0.f && r->value != 1.f)) {
+          (r->value != 0.f && r->value != 1.f) ||
+          (r->value == 1.f &&
+           !rr_audio_utility_pin_exposed(slot, r->port_id))) {
          return;
       }
       if (rr_audio_utility_testgen(u->info.kind) && r->port_id >= RR_UTILITY_GENERATOR_LEVEL) {
