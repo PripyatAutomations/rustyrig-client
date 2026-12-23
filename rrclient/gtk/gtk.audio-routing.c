@@ -18592,24 +18592,73 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       routing_soundboard_panel(slot, FALSE);
    } else if (!strcmp(kind, "mixer")) {
       routing_mixer_rate_dialog();
-   } else if (!strcmp(kind, "vrig")) {
-      /* Explicit slot gives the pending graph face a stable page identity
-       * before the worker publishes CAT/GPS/PCM endpoints. */
+   } else if (!strcmp(kind, "virtual-sound")) {
+      /* A virtual sound card is NOT a virtual rig: it must not create
+       * CAT/GPS PTYs, bind any remote radio or auto-plumb PCM. */
       for (guint slot = 0; slot < RR_SERCOM_VRIG_MAX; slot++) {
-         if (rr_vrig_present(slot)) {
+         if (rr_vrig_present(slot) || rr_vrig_audio_present(slot)) {
             continue;
          }
          char id[64];
-         g_snprintf(id, sizeof(id), "serial.vrig%u", slot);
+         g_snprintf(id, sizeof(id), "audio.vcard%u", slot);
          double x, y;
          routing_creation_point(&x, &y);
          routing_place_new_block(id, rr_logic_canvas_get_page(), x, y);
-         rr_vrig_block_request(&(rr_vrig_block_request_t){
-            .slot = slot, .create = TRUE
+         rr_vrig_audio_request(&(rr_vrig_audio_request_t){
+            .slot = slot, .enabled = TRUE
          });
+         routing_queue();
          break;
       }
-      routing_queue();
+   } else if (!strcmp(kind, "vrig")) {
+      /* A virtual rig is a serial/CAT/GPS block. Only a confirmed
+       * option creates its separate, attached full-duplex sound card. */
+      GtkWidget *top = gtk_widget_get_toplevel(graph_canvas);
+      GtkWidget *dialog = gtk_dialog_new_with_buttons(
+         "New Virtual Rig", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+         "_Cancel", GTK_RESPONSE_CANCEL, "_Create", GTK_RESPONSE_ACCEPT, NULL);
+      GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+      GtkWidget *create_card = gtk_check_button_new_with_label(
+         "Create and connect a new virtual sound card");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(create_card), TRUE);
+      gtk_box_pack_start(GTK_BOX(content), create_card, FALSE, FALSE, 8);
+      GtkWidget *explain = gtk_label_new(
+         "The rig provides CAT/GPS and serial control. The sound card is "
+         "a separate PCM block. No connections to a remote radio or "
+         "physical audio device are created automatically.");
+      gtk_label_set_line_wrap(GTK_LABEL(explain), TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(explain), 52);
+      gtk_box_pack_start(GTK_BOX(content), explain, FALSE, FALSE, 8);
+      gtk_widget_show_all(content);
+      const gboolean accepted =
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas) ==
+            GTK_RESPONSE_ACCEPT;
+      const gboolean sound = accepted &&
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(create_card));
+      gtk_widget_destroy(dialog);
+      if (accepted) {
+         for (guint slot = 0; slot < RR_SERCOM_VRIG_MAX; slot++) {
+            if (rr_vrig_present(slot) || rr_vrig_audio_present(slot)) {
+               continue;
+            }
+            char rig_id[64], audio_id[64];
+            g_snprintf(rig_id, sizeof(rig_id), "serial.vrig%u", slot);
+            g_snprintf(audio_id, sizeof(audio_id), "audio.vcard%u", slot);
+            double x, y;
+            const guint page = rr_logic_canvas_get_page();
+            routing_creation_point(&x, &y);
+            routing_place_new_block(rig_id, page, x, y);
+            if (sound) {
+               routing_place_new_block(audio_id, page, x + 260., y);
+            }
+            rr_vrig_block_request(&(rr_vrig_block_request_t){
+               .slot = slot, .create = TRUE, .create_audio = sound
+            });
+            routing_queue();
+            break;
+         }
+      }
    } else if (!strcmp(kind, "true") || !strcmp(kind, "false")) {
       routing_create_position_logic();
       rr_logic_canvas_add_constant(!strcmp(kind, "true"));
@@ -19075,7 +19124,9 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *dsp = routing_add_category(menu, "DSP");
    GtkWidget *generators = routing_add_category(menu, "Signal Generators");
    routing_add_subitem(devices, "Physical Device…", "pulse-device");
-   routing_add_subitem(devices, "Virtual Device", "vrig");
+   routing_add_subitem(devices, "Virtual Sound Card", "virtual-sound");
+   GtkWidget *rigs = routing_add_category(menu, "Rig");
+   routing_add_subitem(rigs, "Virtual Rig", "vrig");
    const unsigned generator_rates[] = {0u, 1u};
    const char *generator_groups[] = {"LQ (16 kHz)", "HQ"};
    for (unsigned i = 0; i < G_N_ELEMENTS(generator_rates); i++) {
