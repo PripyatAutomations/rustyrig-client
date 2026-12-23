@@ -12,6 +12,24 @@
 #undef rr_audio_utility_get
 #undef rr_audio_utility_port_mask
 static unsigned fixture_generator_rate;
+/* These tests do not join a remote rig. Boolean room sources are inert. */
+bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
+                              char *out, size_t capacity) {
+   (void)transport_id;
+   (void)output_pin;
+   if (capacity) {
+      out[0] = 0;
+   }
+   return false;
+}
+bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity) {
+   (void)transport_id;
+   if (capacity) {
+      out[0] = 0;
+   }
+   return false;
+}
+
 bool fixture_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    if (!fixture_generator_rate || slot != 2 || !out) {
       return false;
