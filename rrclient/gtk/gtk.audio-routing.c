@@ -15488,6 +15488,68 @@ static gchar *routing_trunk_hover_details(const char *id) {
    if (!populated) g_string_append(text,"No assigned circuits\n");
    return g_string_free(text,FALSE);
 }
+/* Describe the exact registered socket, rather than the parent block's
+ * general health. Read from the same descriptor geometry used for dragging. */
+static gboolean routing_typed_pin_tooltip(const rr_ag_view_node_t *node,
+                                          double x, double y,
+                                          GtkTooltip *tooltip) {
+   if (!graph_snapshot || !node) {
+      return FALSE;
+   }
+   const guint node_index = (guint)(node - graph_snapshot->nodes);
+   guint count = 0;
+   const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(node, &count);
+   for (guint i = 0; ports && i < count; i++) {
+      const rr_gtk_graph_port_t *pin = &ports[i];
+      if (hypot(x - routing_node_x(node) - pin->x,
+                y - routing_node_y(node) - pin->y) >
+          routing_pin_radius() + 2.) {
+         continue;
+      }
+      const rr_ag_view_port_t *registered = NULL;
+      for (guint j = 0; j < graph_snapshot->typed_port_count; j++) {
+         const rr_ag_view_port_t *p = &graph_snapshot->typed_ports[j];
+         if (p->node == node_index && p->socket_id == pin->socket_id &&
+             p->output == pin->output) {
+            registered = p;
+            break;
+         }
+      }
+      const char *signal = pin->signal == RR_GTK_GRAPH_SIGNAL_AUDIO ? "PCM audio" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN ? "Boolean control" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_NUMBER ? "Numeric control" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_REAL ? "Real-valued control" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_IQ ? "I/Q samples" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_SERIAL ? "Serial data" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_SPECTRUM ? "Spectrum" :
+                           pin->signal == RR_GTK_GRAPH_SIGNAL_TEXT ? "Text" : "Typed signal";
+      unsigned wires = 0;
+      for (guint j = 0; j < graph_snapshot->typed_wire_count; j++) {
+         const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[j];
+         if (pin->output ?
+             (wire->src == node_index && wire->source_socket == pin->socket_id) :
+             (wire->dst == node_index && wire->destination_socket == pin->socket_id)) {
+            wires++;
+         }
+      }
+      const guint rate = registered ? registered->rate_hz :
+                           (pin->output ? node->downstream_rate_hz : node->rate_hz);
+      gchar *details = g_strdup_printf(
+         "%s / %s\n%s · %s\nSocket: 0x%X\n"
+         "Rate: %s%u%s\nConnections: %u%s",
+         node->id, pin->name ? pin->name : "(unnamed)",
+         signal, pin->output ? "OUTPUT" : "INPUT",
+         (unsigned)pin->socket_id,
+         rate ? "" : "not specified", rate ? rate : 0,
+         rate ? " Hz" : " (negotiated)",
+         wires,
+         pin->disabled ? "\nUnavailable at current runtime state" : "");
+      gtk_tooltip_set_text(tooltip, details);
+      g_free(details);
+      return TRUE;
+   }
+   return FALSE;
+}
 static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gboolean keyboard, GtkTooltip *tooltip, gpointer unused) {
    (void)widget;
    (void)unused;
@@ -15505,6 +15567,36 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       return TRUE;
    }
 
+   {
+      gint index = -1;
+      guint kind = 0;
+      gboolean virtual = FALSE;
+      if (routing_serial_pin_hit(x, y, &index, &kind, &virtual)) {
+         const routing_serial_node_t *n = &routing_serial_nodes[index];
+         const char *name = kind == 0 ? "CAT" : kind == 1 ? "GPS" :
+                            kind == 2 ? "MODEM TX" : kind == 3 ? "MODEM RX" :
+                            kind == 4 ? "RX PCM" : kind == 5 ? "TX PCM" : "PTT";
+         gchar *details = NULL;
+         if (virtual && kind < 2) {
+            const char *profile = n->pin_profile[kind];
+            const char *rig = n->pin_rig[kind];
+            details = g_strdup_printf(
+               "vrig%u / tty%s%u\nSerial · %s\nRadio: %s%s%s\n"
+               "Connection: %s\nDrag to another CAT/GPS pin to wire",
+               n->slot, kind ? "GPS" : "CAT", n->slot, name,
+               *profile ? profile : "(unbound)",
+               *rig ? "/" : "", rig, *profile && *rig ? "wired" : "unwired");
+         } else {
+            details = g_strdup_printf("%s / %s\n%s serial pin\n%s",
+               n->id, name, virtual ? "Virtual rig" : "Remote rig",
+               !virtual && n->display_path[0] ? n->display_path :
+               "Connect only to a compatible typed pin");
+         }
+         gtk_tooltip_set_text(tooltip, details);
+         g_free(details);
+         return TRUE;
+      }
+   }
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
 
@@ -15608,6 +15700,9 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
             g_free(details);
             return TRUE;
          }
+      }
+      if (routing_typed_pin_tooltip(n, x, y, tooltip)) {
+         return TRUE;
       }
       char from[24], to[24];
       routing_rate_label(n->rate_hz, from, sizeof(from));
