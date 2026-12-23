@@ -4592,6 +4592,112 @@ static void routing_serial_highlight_line(cairo_t *cr, double x0, double y0, dou
    cairo_stroke(cr);
    cairo_restore(cr);
 }
+/* A suggestion only exists on-screen. It does not call a binding API
+ * until the operator accepts its dashed wire. Choose the first connected
+ * radio in the RX catalog, not an arbitrary saved/disconnected block. */
+static gboolean routing_serial_proposal(guint kind,
+                                        const routing_serial_node_t **virtual_rig,
+                                        const routing_serial_node_t **radio,
+                                        double *x0, double *y0,
+                                        double *x1, double *y1) {
+   if (kind > 1 || !routing_rx_snapshot) {
+      return FALSE;
+   }
+   const routing_serial_node_t *v = NULL;
+   const routing_serial_node_t *dst = NULL;
+   for (guint i = 0; i < routing_serial_count; i++) {
+      const routing_serial_node_t *n = &routing_serial_nodes[i];
+      if (!routing_block_on_page(n->id)) {
+         continue;
+      }
+      if (n->virtual && n->slot == 0) {
+         v = n;
+      } else if (!n->virtual && !n->modem && !dst &&
+                 n->profile[0] && n->rig[0]) {
+         dst = n;
+      }
+   }
+   if (!v || !dst || v->pin_profile[kind][0] || v->pin_rig[kind][0]) {
+      return FALSE;
+   }
+   /* Do not propose a radio merely because its block was retained after
+    * disconnect. Require a current catalog entry for the same rig. */
+   gboolean active = FALSE;
+   for (guint i = 0; i < routing_rx_snapshot->count; i++) {
+      const struct rrclient_rx_stream *rx = &routing_rx_snapshot->streams[i];
+      char rig[32];
+      if (!strcmp(rx->server, dst->profile) &&
+          routing_serial_room_rig(rx->room, rig) &&
+          !strcmp(rig, dst->rig)) {
+         active = TRUE;
+         break;
+      }
+   }
+   if (!active) {
+      return FALSE;
+   }
+   routing_serial_pin_position(v, kind, x0, y0);
+   routing_serial_pin_position(dst, kind, x1, y1);
+   if (virtual_rig) {
+      *virtual_rig = v;
+   }
+   if (radio) {
+      *radio = dst;
+   }
+   return TRUE;
+}
+static gboolean routing_serial_proposal_hit(double x, double y,
+                                             guint *kind) {
+   if (!kind) {
+      return FALSE;
+   }
+   for (guint k = 0; k < 2; k++) {
+      double x0, y0, x1, y1;
+      if (!routing_serial_proposal(k, NULL, NULL, &x0, &y0, &x1, &y1)) {
+         continue;
+      }
+      for (guint step = 10; step <= 54; step++) {
+         double px, py;
+         rr_patchbay_wire_point(x0, y0, x1, y1,
+                                rr_gtk_graph_wire_sag(), step / 64., &px, &py);
+         if (hypot(x - px, y - py) <= routing_pin_radius()) {
+            *kind = k;
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+static void routing_serial_proposals_draw(cairo_t *cr) {
+   for (guint k = 0; k < 2; k++) {
+      double x0, y0, x1, y1;
+      if (!routing_serial_proposal(k, NULL, NULL, &x0, &y0, &x1, &y1)) {
+         continue;
+      }
+      const double dash[] = {5., 7.};
+      double begin, end, cx, cy0, cy1;
+      rr_patchbay_wire_stem_controls(x0, y0, x1, y1,
+         rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
+      cairo_save(cr);
+      cairo_set_source_rgba(cr, .92, .69, .19, .8);
+      cairo_set_dash(cr, dash, 2, 0);
+      cairo_set_line_width(cr, 2.4);
+      cairo_move_to(cr, x0, y0);
+      cairo_line_to(cr, begin, y0);
+      cairo_curve_to(cr, cx, cy0, cx, cy1, end, y1);
+      cairo_line_to(cr, x1, y1);
+      cairo_stroke(cr);
+      cairo_set_dash(cr, NULL, 0, 0);
+      double mx, my;
+      rr_patchbay_wire_point(x0, y0, x1, y1,
+         rr_gtk_graph_wire_sag(), .5, &mx, &my);
+      cairo_move_to(cr, mx + 5., my - 7. - k * 9.);
+      cairo_set_font_size(cr, 10.);
+      cairo_show_text(cr, k ? "GPS: double-click to connect" :
+                              "CAT: double-click to connect");
+      cairo_restore(cr);
+   }
+}
 static void routing_serial_draw(cairo_t *cr) {
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
@@ -4637,6 +4743,7 @@ static void routing_serial_draw(cairo_t *cr) {
       }
    }
 
+   routing_serial_proposals_draw(cr);
    if (routing_serial_drag >= 0 && (guint)routing_serial_drag < routing_serial_count && routing_block_on_page(routing_serial_nodes[routing_serial_drag].id)) {
       const routing_serial_node_t *n = &routing_serial_nodes[routing_serial_drag];
       double sx, sy;
@@ -20174,6 +20281,24 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       return TRUE;
    }
    if (event->type == GDK_2BUTTON_PRESS) {
+      guint proposed = 0;
+      if (routing_serial_proposal_hit(gx, gy, &proposed)) {
+         const routing_serial_node_t *vrig = NULL, *radio = NULL;
+         double x0, y0, x1, y1;
+         if (routing_serial_proposal(proposed, &vrig, &radio,
+                                     &x0, &y0, &x1, &y1)) {
+            rr_sercom_vrig_bind_t request = {
+               .slot = vrig->slot, .pins = 1u << proposed
+            };
+            g_strlcpy(request.profile, radio->profile, sizeof(request.profile));
+            g_strlcpy(request.rig, radio->rig, sizeof(request.rig));
+            event_emit_message(&(rr_event_message_t){
+               .name = RR_SERCOM_VRIG_BIND_REQUEST,
+               .payload = &request, .length = sizeof(request)
+            });
+            return TRUE;
+         }
+      }
       guint serial_slot = 0;
 
       if (routing_serial_link_at(gx, gy, &serial_slot)) {
