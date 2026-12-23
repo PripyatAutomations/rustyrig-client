@@ -5019,6 +5019,83 @@ static rx_route_t *audio_room_transport_selected(const char *uuid) {
    g_free(key);
    return selected;
 }
+/* A local talkback preference gates only the selected listener mixer
+ * stream. Every original PCM frame is still published to explicitly wired
+ * modem, decoder, recorder, IC and waterfall consumers before this gate. */
+static void audio_room_monitor_refresh(const char *uuid) {
+   if (!uuid || !*uuid || strlen(uuid) > 36) {
+      return;
+   }
+   bool own_ptt = false;
+   for (rx_route_t *route = rx_routes; route; route = route->next) {
+      if (!strcmp(route->uuid, uuid) &&
+          g_atomic_int_get(&route->monitor_ptt_active)) {
+         own_ptt = true;
+         break;
+      }
+   }
+   const bool muted = g_atomic_int_get(&audio_talkback_opt_out) && own_ptt;
+   char logical[64];
+   audio_room_transport_id(uuid, false, logical);
+   g_mutex_lock(&audio_graph_mute_lock);
+   const bool previous = audio_graph_talkback_muted_sources &&
+      g_hash_table_contains(audio_graph_talkback_muted_sources, logical);
+   if (audio_graph_talkback_muted_sources) {
+      if (muted) {
+         g_hash_table_add(audio_graph_talkback_muted_sources, g_strdup(logical));
+      } else {
+         g_hash_table_remove(audio_graph_talkback_muted_sources, logical);
+      }
+   }
+   g_mutex_unlock(&audio_graph_mute_lock);
+   audio_source_mute_apply_one(logical);
+   if (previous != muted) {
+      Log(LOG_DEBUG, "audio.talkback",
+          "Own-transmission local monitor %s: source=%s; raw PCM and other "
+          "graph consumers remain available",
+          muted ? "muted" : "audible", logical);
+      event_emit("client.audio.route.changed", NULL, NULL);
+   }
+}
+
+/* Called only from the owning connection context on an authoritative PTT
+ * transition; other rigs and operators never enter this monitor gate. */
+void audio_room_monitor_ptt_changed(rrconn_t *connection, const char *room,
+                                    char vfo, bool active) {
+   if (!audio_enabled || !connection || !room || !*room) {
+      return;
+   }
+   for (rx_route_t *route = rx_routes; route; route = route->next) {
+      if (route->connection != connection ||
+          !rrclient_media_rx_ptt_matches(route->uuid, room, vfo)) {
+         continue;
+      }
+      if (!!g_atomic_int_get(&route->monitor_ptt_active) != active) {
+         g_atomic_int_set(&route->monitor_ptt_active, active);
+         audio_room_monitor_refresh(route->uuid);
+      }
+   }
+}
+
+static void audio_talkback_preference_apply(const rr_event_message_t *message,
+                                            void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length != sizeof(uint8_t)) {
+      return;
+   }
+   const bool opt_out = *(const uint8_t *)message->payload != 0;
+   if (!!g_atomic_int_get(&audio_talkback_opt_out) == opt_out) {
+      return;
+   }
+   g_atomic_int_set(&audio_talkback_opt_out, opt_out);
+   for (rx_route_t *route = rx_routes; route; route = route->next) {
+      audio_room_monitor_refresh(route->uuid);
+   }
+   /* The editor's preference-managed Boolean wire is live, not a hidden
+    * runtime setting that contradicts the saved graph display. */
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+
 /* Intentional producer suspension is runtime state, not a graph edit.
  * Keep the negotiated codec, subscription, saved cable and jitter policy. */
 void audio_rx_set_paused(rrconn_t *connection, const char *uuid, bool paused,
@@ -5109,6 +5186,7 @@ static void audio_room_transport_reconcile(void) {
              "Room RX transport %.36s source=%s profile=%s route=%c",
              r->uuid, r->identity, rrclient_connection_name(r->connection), next);
       }
+      audio_room_monitor_refresh(r->uuid);
    }
 }
 static bool audio_room_transport_set_route(const char *uuid, char output) {
@@ -8017,6 +8095,8 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          /* Register with the mixer matching the negotiated PCM clock below. */
       }
       route->seen = true;
+      g_atomic_int_set(&route->monitor_ptt_active,
+                       rrclient_media_rx_ptt_confirmed(route->uuid));
       route->source_rate_hz = channel->source_rate_hz;
       const char *room = channel->room ? channel->room : "";
       /* Initialize the per-room TX worker when negotiated media is seen,
@@ -8117,7 +8197,10 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          bool last_attachment = audio_room_transport_selected(route->uuid) == NULL;
          audio_local_rx_stop(route->identity);
          if (last_attachment) audio_local_rx_stop(logical);
+         char detached_uuid[64];
+         g_strlcpy(detached_uuid, route->uuid, sizeof(detached_uuid));
          free(route);
+         audio_room_monitor_refresh(detached_uuid);
          changed = true;
       } else {
          link = &route->next;
@@ -11032,6 +11115,8 @@ bool audio_init(void) {
          g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
       mute_registry_initialized = true;
    }
+   g_atomic_int_set(&audio_talkback_opt_out,
+                    cfg_get_bool("audio.mute-talkback", false));
    memset(osc_bus, 0, sizeof(osc_bus));
    memset(oscillator_configs, 0, sizeof(oscillator_configs));
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
@@ -11116,6 +11201,8 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_EFFECT_REQUEST, audio_lv2_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_TALKBACK_PREFERENCE,
+                                 audio_talkback_preference_apply, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
    event_on_message_domain_token(RR_ROOMVOICE_TX_BIND_EVENT, audio_voice_tx_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND, audio_mic_call_capture_source_bind_core, NULL, "core");
