@@ -80,6 +80,7 @@ typedef struct roomtx {
    volatile gint queue_dropped, encode_failed, send_failed, pcm_format_rejected;
    volatile gint setup_sent, setup_failed;
    gint64 grant_since_us, last_diag_us, last_encoder_warn_us, last_setup_warn_us;
+   gint64 last_worker_slow_log_us;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
@@ -1107,7 +1108,20 @@ static gpointer roomtx_encoder_worker(gpointer data) {
       } else {
          if (!g_atomic_int_get(&r->worker_stop) &&
              packet->generation == generation) {
+            const gint64 started = g_get_monotonic_time();
             roomtx_encode_packet(r, packet);
+            const gint64 elapsed = g_get_monotonic_time() - started;
+            if (elapsed >= 20000 &&
+                (!r->last_worker_slow_log_us ||
+                 started - r->last_worker_slow_log_us >= 5 * G_USEC_PER_SEC)) {
+               r->last_worker_slow_log_us = started;
+               Log(LOG_WARN, "audio.roomtx",
+                   "TX encoder worker spent %" G_GINT64_FORMAT
+                   " us on one PCM frame: room=%s queued=%d. "
+                   "This no longer blocks the core/RX event loop; "
+                   "inspect encoder IPC latency or CPU saturation.",
+                   elapsed, r->room, g_atomic_int_get(&r->pending));
+            }
          }
          g_atomic_int_add(&r->pending, -1);
       }
