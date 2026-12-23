@@ -1516,7 +1516,15 @@ static gboolean roomtx_poll(gpointer unused) {
          roomtx_source_text(r, TRUE, hq_desc);
          if (g_strcmp0(r->last_signal_problem, stage)) {
             r->last_signal_problem = stage;
-            if (strcmp(stage, "PCM_ZERO") || !sent) {
+            /* A channel may be subscribed while the operator is not
+             * transmitting. PTT_LOW then describes normal idle state,
+             * not broken audio. Keep detailed state in the TX debug
+             * profile, not the user-facing warning stream. */
+            if (!strcmp(stage, "PTT_LOW") || (!strcmp(stage, "PCM_ZERO") && sent)) {
+               Log(LOG_DEBUG, "audio.roomtx",
+                   "TX idle/quiet: room=%s profile=%s stage=%s; %s",
+                   r->room, r->profile, stage, next);
+            } else {
                Log(LOG_WARN, "audio.roomtx",
                    "TX audio incomplete for %s via %s [%s, encoder %s]. "
                    "PCM rate=%u Hz; LQ inputs: %s; HQ inputs: %s. %s",
