@@ -4,7 +4,26 @@
 // Exercise the real GTK selectors against an isolated subscribed-stream catalog.
 #include <assert.h>
 #include "gtk_test_events.h"
+/* The routing fixture owns a deterministic utility inventory without
+ * spawning DSP workers. Exercise the real production gesture resolver. */
+#define rr_audio_utility_get fixture_utility_get
+#define rr_audio_utility_port_mask fixture_utility_port_mask
 #include <rrclient/gtk/gtk.audio-routing.c>
+#undef rr_audio_utility_get
+#undef rr_audio_utility_port_mask
+static unsigned fixture_generator_rate;
+bool fixture_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
+   if (!fixture_generator_rate || slot != 2 || !out) {
+      return false;
+   }
+   *out = (rr_audio_utility_info_t){.active = true, .kind = '5',
+      .rate_hz = fixture_generator_rate, .route = 'M'};
+   return true;
+}
+unsigned fixture_utility_port_mask(char kind) {
+   return rr_audio_utility_testgen(kind) ?
+      RR_UTILITY_OUT_A | rr_audio_utility_generator_mask(kind) : 0;
+}
 GtkWidget *main_window, *main_notebook, *rx_vol_slider, *rx_rig_vol_slider;
 void gtk_help_context_refresh(void) { /* Test has no help window. */
 }
@@ -530,6 +549,83 @@ int main(int argc, char **argv) {
    graph_drag_mixer = FALSE;
    graph_snapshot = before_tx;
    g_free(tx_view);
+
+   /* Pink noise is an ordinary mono PCM producer. The actual rendered
+    * output socket must connect to either native mixer input or the room
+    * transport, from either direction. A rate mismatch plans an SRC. */
+   rr_audio_graph_snapshot_t *before_pcm = graph_snapshot;
+   rr_audio_graph_snapshot_t *patch = g_new0(rr_audio_graph_snapshot_t, 1);
+   patch->node_count = 3;
+   const char *ids[] = {"proc.utility.2", "local.mix.tx.lq",
+      "room.audio.92255e28-6276-836c-8c9a-94fc8ec46da2.transport.lq"};
+   for (unsigned i = 0; i < 3; i++) {
+      rr_ag_view_node_t *node = &patch->nodes[i];
+      g_strlcpy(node->id, ids[i], sizeof(node->id));
+      node->type = i == 1 ? RR_AG_MIXER : RR_AG_PROCESSOR;
+      node->health = RR_AG_HEALTHY;
+      node->channels = i == 0 ? 1 : 2;
+      node->sample_format = RR_PCM_S16LE;
+      node->rate_hz = 16000;
+      node->downstream_rate_hz = i == 2 ? 0 : 16000;
+      node->pcm_output = i != 2;
+      graph_missing_since[i] = 0;
+      g_hash_table_replace(routing_block_pages, g_strdup(ids[i]),
+                           GUINT_TO_POINTER(rr_logic_canvas_get_page()));
+   }
+   patch->typed_port_count = 3;
+   for (unsigned i = 0; i < 3; i++) {
+      patch->typed_ports[i] = (rr_ag_view_port_t){
+         .node = 2, .socket_id = 0x7200u + i,
+         .signal_type = i == 2 ? RR_SIGNAL_BOOL : RR_SIGNAL_PCM,
+         .rate_hz = i == 2 ? 0 : 16000, .output = FALSE};
+      g_strlcpy(patch->typed_ports[i].label,
+                i == 0 ? "L IN" : i == 1 ? "R IN" : "PTT IN",
+                sizeof(patch->typed_ports[i].label));
+   }
+   graph_snapshot = patch;
+   fixture_generator_rate = 16000;
+   for (unsigned i = 0; i < 3; i++) {
+      routing_position_t *pos = routing_position(ids[i]);
+      pos->x = 50. + 420. * i;
+      pos->y = 60.;
+      pos->pinned = TRUE;
+   }
+   const rr_ag_view_node_t *gen = &patch->nodes[0];
+   const rr_ag_view_node_t *mix = &patch->nodes[1];
+   const rr_ag_view_node_t *room = &patch->nodes[2];
+   guint out_count = 0, room_count = 0;
+   const rr_gtk_graph_port_t *out_ports = routing_utility_ports('5', 2, &out_count);
+   const rr_gtk_graph_port_t *room_ports = routing_plugin_descriptors(room, &room_count);
+   assert(out_count == 2 && room_count == 3);
+   const double out_x = routing_node_x(gen) + out_ports[0].x;
+   const double out_y = routing_node_y(gen) + out_ports[0].y;
+   const double mix_x = routing_node_x(mix);
+   const double mix_y = routing_node_y(mix) + RR_GTK_GRAPH_PIN_L_Y;
+   const double room_x = routing_node_x(room) + room_ports[0].x;
+   const double room_y = routing_node_y(room) + room_ports[0].y;
+   graph_drag_source = 0; graph_drag_channel = 0; graph_drag_mixer = FALSE;
+   assert(routing_drag_target(mix_x, mix_y, &resolved, &sx, &sy));
+   assert(resolved == 0 && graph_drag_utility_pcm_action == 't');
+   assert(graph_drag_utility_pcm_src_rate == graph_drag_utility_pcm_dst_rate);
+   assert(routing_drag_target(room_x, room_y, &resolved, &sx, &sy));
+   assert(resolved == 0 && graph_drag_utility_pcm_action == 'x');
+   graph_drag_source = -2; graph_drag_channel = 0; graph_drag_mixer = TRUE;
+   assert(routing_drag_target(out_x, out_y, &resolved, &sx, &sy));
+   assert(resolved == 0 && graph_drag_utility_pcm_action == 't');
+   graph_drag_source = -3;
+   assert(routing_drag_target(out_x, out_y, &resolved, &sx, &sy));
+   assert(resolved == 0 && graph_drag_utility_pcm_action == 'x');
+   fixture_generator_rate = patch->nodes[0].rate_hz = patch->nodes[0].downstream_rate_hz = 48000;
+   assert(routing_drag_target(out_x, out_y, &resolved, &sx, &sy));
+   assert(graph_drag_utility_pcm_src_rate == 48000 && graph_drag_utility_pcm_dst_rate == 16000);
+   assert(!routing_mono_pcm_target(0, 0, 2, 2)); /* PTT is not a PCM input. */
+   fixture_generator_rate = 0;
+   graph_drag_source = graph_drag_channel = -1;
+   graph_drag_mixer = FALSE;
+   graph_drag_utility_pcm_slot = 0;
+   graph_drag_utility_pcm_action = 0;
+   graph_snapshot = before_pcm;
+   g_free(patch);
 
    /* Reentrant initialization must not create a second panel or event hooks. */
    GtkWidget *first_panel = routing_window;
