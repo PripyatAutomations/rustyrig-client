@@ -1,5 +1,16 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Add 30-minute and until-server-restart diagnostic log profiles,
+    displaying the latter as a session lifetime, never an expiry count.
+  * Remove duplicate Logic > Constants entries; keep TRUE/FALSE under
+    Controls and standard gates under Logic > Gates.
+  * Open the actual Properties editor on body double-click for effect,
+    logic, virtual rig, local PTT and ON AIR blocks, preserving pin and
+    cable gestures and centralized provider behavior.
+  * Expose Tone Detector FREQ, TOL (%) and threshold numeric control
+    ports via per-setting checkboxes in its Properties dialog. Refuse
+    hiding connected pins so no live cable becomes invisible.
+
   * Accept server media.feedback as normal congestion/quality telemetry;
     the existing TX quality observer remains subscribed to ws.msg.media.
     Avoid misleading unhandled-command diagnostic spam.
