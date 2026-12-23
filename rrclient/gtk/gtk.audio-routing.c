@@ -1041,7 +1041,12 @@ static gboolean routing_show_implicit_processing = TRUE;
 /* Hide only the view representation. Underlying DSP/modem graph stays intact. */
 /* A voltage probe is a real number-only sink. Its script-created face
  * may be placed independently; the socket follows this graph block. */
-static const rr_gtk_graph_port_t routing_voltage_input_ports[] = {{"0-10 V", RR_GTK_GRAPH_SIGNAL_NUMBER, FALSE, 0., RR_GTK_GRAPH_PIN_MONO_Y, FALSE}};
+static const rr_gtk_graph_port_t routing_voltage_input_ports[] = {
+   {"CV 0..10V", RR_GTK_GRAPH_SIGNAL_NUMBER, FALSE, 0., 76., FALSE},
+   {"BOOL 0/10V", RR_GTK_GRAPH_SIGNAL_BOOLEAN, FALSE, 0., 109., FALSE},
+   {"PCM L +/-10V", RR_GTK_GRAPH_SIGNAL_AUDIO, FALSE, 0., 150., FALSE},
+   {"PCM R +/-10V", RR_GTK_GRAPH_SIGNAL_AUDIO, FALSE, 0., 192., FALSE}
+};
 /* PCM and device nodes share the logic graph's stable page IDs, but
  * their placement is presentation metadata: moving a block never changes
  * the running DSP pipeline. Older layouts default to Page 1. */
@@ -6634,6 +6639,8 @@ static double routing_stereo_drop_y(gint channel) {
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer);
 static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input, guint *role);
 static gint routing_mute_target = -1; /* Explicit Boolean MUTE sink. */
+static gint routing_voltage_pcm_target = -1;
+static char routing_voltage_pcm_channel = 'L';
 static char routing_mute_controller[64];
 static gint routing_chat_ptt_target = -1; /* chat.ptt Boolean control source */
 static gint routing_chat_capture_target = -1; /* Obsolete shared chat input */
@@ -6927,6 +6934,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    routing_chat_ptt_target = -1;
    routing_mute_target = -1;
    routing_mute_controller[0] = 0;
+   routing_voltage_pcm_target = -1;
+   routing_voltage_pcm_channel = 'L';
    /* Typed Boolean PTT input is separate from actual server grant and
     * from TALKING output. Disconnecting it cannot key any radio rig. */
    if ((!graph_drag_mixer && graph_drag_channel == 0 &&
@@ -6998,6 +7007,37 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                *snap_y = y;
                return TRUE;
             }
+         }
+      }
+   }
+   /* A voltmeter PCM input is a passive explicit graph tap, NOT a mixer
+    * connection. The selected L/R channel is measured in virtual
+    * Eurorack volts with no gain or resampling introduced. */
+   {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input)) {
+         const gint peer = hit < 0 ? -hit - 1 : hit;
+         const gint meter_index = graph_drag_mixer ? origin : peer;
+         const gint output_index = graph_drag_mixer ? peer : origin;
+         const gint meter_pin = graph_drag_mixer ? graph_drag_channel : pin;
+         const gint output_pin = graph_drag_mixer ? pin : graph_drag_channel;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
+             meter_index >= 0 && output_index >= 0 &&
+             (guint)meter_index < graph_snapshot->node_count &&
+             (guint)output_index < graph_snapshot->node_count &&
+             meter_pin >= 2 && meter_pin <= 3 &&
+             (graph_drag_mixer ? !input : input) &&
+             g_str_has_prefix(graph_snapshot->nodes[meter_index].id,
+                              "meter.voltage.") &&
+             routing_trunk_port_signal(output_index, output_pin,
+                                        FALSE, NULL) == RR_SIGNAL_PCM) {
+            routing_voltage_pcm_target = meter_index;
+            routing_voltage_pcm_channel = meter_pin == 3 ? 'R' : 'L';
+            *source_index = output_index;
+            *snap_x = x;
+            *snap_y = y;
+            return TRUE;
          }
       }
    }
@@ -8452,7 +8492,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       } else if (!strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
          g_strlcpy(format_details[i], "Voice room PCM + Boolean control", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "meter.voltage.")) {
-         g_strlcpy(format_details[i], "0-10 V numeric input", sizeof(format_details[i]));
+         g_strlcpy(format_details[i], "CV / Boolean 0..10 V · PCM ±10 V",
+                   sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "control.")) {
          g_strlcpy(format_details[i], "Numeric signal", sizeof(format_details[i]));
       } else if (g_str_has_prefix(n->id, "osc.")) {
@@ -8595,7 +8636,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->rig[0]                                 ? n->rig
                                            : g_str_has_prefix(n->id, "modem")          ? ""
                                            : g_str_has_prefix(n->id, "rig.")           ? "Rig TX audio / PTT"
-                                           : g_str_has_prefix(n->id, "meter.voltage.") ? "Scriptable voltmeter probe"
+                                           : g_str_has_prefix(n->id, "meter.voltage.") ? "Voltage probe · CV, Boolean or PCM L/R"
                                            : !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ? "Voice room TX · AUDIO IN/PTT/TALKING"
                                            : !strcmp(n->id, RR_AUDIO_MIC_CALL_CAPTURE) ? "Private-call TX · AUDIO IN"
                                            : !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE) ? "Local room PTT control"
@@ -17264,7 +17305,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
                                                                       : mask == 1 ? 'L'
                                                                       : mask == 2 ? 'R'
                                                                                   : 'M'});
-   } else if (link->kind == RR_AG_NUMBER && g_str_has_prefix(dst, "meter.voltage.")) {
+   } else if ((link->kind == RR_AG_NUMBER || link->kind == RR_AG_NORMAL) &&
+              g_str_has_prefix(dst, "meter.voltage.")) {
       unsigned meter = 0;
       char tail = 0;
       if (sscanf(dst, "meter.voltage.%u%c", &meter, &tail) != 1 || !audio_voltage_meter_bind(meter, "")) {
@@ -19235,7 +19277,7 @@ static GtkWidget *routing_add_menu_items(void) {
       g_free(action);
    }
    routing_add_subitem(controls, "Numeric Value", "numeric");
-   routing_add_subitem(controls, "Voltmeter (0–10 V)", "voltmeter");
+   routing_add_subitem(controls, "Voltmeter (CV / PCM ±10 V)", "voltmeter");
    /* Timer blocks are global control graph sources; keep the palette visible
     * at the Add root instead of burying them in generic widgets. */
    GtkWidget *timers = routing_add_category(menu, "Timers");
@@ -21652,6 +21694,23 @@ static void routing_graph_commit_connected_target(gint source_index) {
           (guint)selected < graph_snapshot->node_count) {
          audio_request_mic_call_capture_source(graph_snapshot->nodes[selected].id);
          routing_queue();
+      }
+      return;
+   }
+   if (routing_voltage_pcm_target >= 0) {
+      const gint target = routing_voltage_pcm_target;
+      routing_voltage_pcm_target = -1;
+      if (graph_snapshot && source_index >= 0 && target >= 0 &&
+          (guint)source_index < graph_snapshot->node_count &&
+          (guint)target < graph_snapshot->node_count) {
+         unsigned slot = 0;
+         if (sscanf(graph_snapshot->nodes[target].id,
+                    "meter.voltage.%u", &slot) == 1 &&
+             audio_voltage_meter_bind_channel(
+                slot, graph_snapshot->nodes[source_index].id,
+                routing_voltage_pcm_channel)) {
+            routing_queue();
+         }
       }
       return;
    }
