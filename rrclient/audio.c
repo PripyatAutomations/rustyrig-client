@@ -8833,11 +8833,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
        * additional routable graph blocks. */
       char logical[64];
       const char *source_id = stream->id;
+      bool is_room_rx = false;
       if (g_str_has_prefix(stream->id, "client-rx-")) {
          rx_route_t *bound = audio_room_transport_selected(stream->uuid);
-         if (!bound || strcmp(bound->identity, stream->id)) continue;
+         if (!bound || strcmp(bound->identity, stream->id)) {
+            continue;
+         }
          audio_room_transport_id(stream->uuid, false, logical);
          source_id = logical;
+         is_room_rx = true;
       }
 
       if (!rr_audio_graph_add_node(graph, source_id, RR_AG_SOURCE)) {
@@ -8847,6 +8851,28 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_engine_t *owner = audio_stream_engine(stream->id);
       rr_audio_graph_set_pcm_rates(graph, source_id, 0, rr_audio_engine_sample_rate(owner));
       rr_audio_graph_set_route(graph, source_id, stream->output);
+      if (is_room_rx) {
+         /* The preference-owned Boolean wire gates only the listening
+          * stream of this source. The unmodified PCM output still feeds
+          * modems, recorders, waterfalls and other graph destinations. */
+         char ptt_id[64];
+         g_snprintf(ptt_id, sizeof(ptt_id), "room.ptt.%.36s.active",
+                    stream->uuid);
+         rr_audio_graph_port_register_named(graph, source_id,
+            RR_AUDIO_TALKBACK_MONITOR_MUTE_SOCKET, RR_SIGNAL_BOOL,
+            FALSE, 0, FALSE, "MONITOR MUTE");
+         if (rr_audio_graph_add_node(graph, ptt_id, RR_AG_SOURCE)) {
+            rr_audio_graph_set_health(graph, ptt_id, RR_AG_HEALTHY);
+            rr_audio_graph_port_register_named(graph, ptt_id,
+               RR_AUDIO_TALKBACK_PTT_SOCKET, RR_SIGNAL_BOOL,
+               TRUE, 0, FALSE, "PTT ACTIVE");
+            if (g_atomic_int_get(&audio_talkback_opt_out)) {
+               rr_audio_graph_port_connect(graph, ptt_id,
+                  RR_AUDIO_TALKBACK_PTT_SOCKET, source_id,
+                  RR_AUDIO_TALKBACK_MONITOR_MUTE_SOCKET, NULL);
+            }
+         }
+      }
       unsigned channels = stream->output == 'L'   ? RR_AG_CHANNEL_LEFT
                           : stream->output == 'R' ? RR_AG_CHANNEL_RIGHT
                           : stream->output == 'M' ? 0
@@ -9367,8 +9393,11 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (mute_inventory && rr_audio_graph_snapshot(graph, mute_inventory)) {
       for (unsigned i = 0; i < mute_inventory->node_count; i++) {
          const rr_ag_view_node_t *node = &mute_inventory->nodes[i];
-         if (node->type != RR_AG_SOURCE || !audio_mute_source_id_valid(node->id))
-            continue;
+         if (node->type != RR_AG_SOURCE ||
+             !audio_mute_source_id_valid(node->id) ||
+             g_str_has_prefix(node->id, "room.ptt.")) {
+            continue; /* Boolean-only control nodes have no SOURCE/MUTE. */
+         }
          if (!rr_audio_graph_port_register_named(graph, node->id,
                 RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0,
                 FALSE, "MUTE"))
