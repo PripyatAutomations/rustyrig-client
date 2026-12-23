@@ -5091,6 +5091,45 @@ static void routing_serial_draw(cairo_t *cr) {
       }
    }
 
+   /* A user-approved rig/card association is an actual persisted
+    * pairing, not an implicit PCM route. Show it explicitly between
+    * the independently movable sound card and serial rig blocks. */
+   if (graph_snapshot) {
+      for (guint k = 0; k < routing_serial_count; k++) {
+         const routing_serial_node_t *rig = &routing_serial_nodes[k];
+         if (!rig->virtual || !routing_block_on_page(rig->id) ||
+             !rr_vrig_audio_attached(rig->slot)) {
+            continue;
+         }
+         char id[64];
+         g_snprintf(id, sizeof(id), "audio.vcard%u", rig->slot);
+         if (!routing_block_on_page(id)) {
+            continue;
+         }
+         for (guint i = 0; i < graph_snapshot->node_count; i++) {
+            const rr_ag_view_node_t *card = &graph_snapshot->nodes[i];
+            if (strcmp(card->id, id)) {
+               continue;
+            }
+            const double x0 = routing_node_x(card) + RR_GTK_GRAPH_NODE_W;
+            const double y0 = routing_node_y(card) + 48.;
+            const double x1 = rig->x;
+            const double y1 = rig->y + 44.;
+            cairo_save(cr);
+            cairo_set_source_rgba(cr, .31, .84, .42, .88);
+            cairo_set_line_width(cr, 2.2);
+            cairo_move_to(cr, x0, y0);
+            cairo_curve_to(cr, (x0+x1)/2., y0,
+                          (x0+x1)/2., y1, x1, y1);
+            cairo_stroke(cr);
+            cairo_set_font_size(cr, 10.);
+            cairo_move_to(cr, (x0+x1)/2. - 26., (y0+y1)/2. - 8.);
+            cairo_show_text(cr, "CARD PAIR");
+            cairo_restore(cr);
+            break;
+         }
+      }
+   }
    routing_serial_proposals_draw(cr);
    if (routing_serial_drag >= 0 && (guint)routing_serial_drag < routing_serial_count && routing_block_on_page(routing_serial_nodes[routing_serial_drag].id)) {
       const routing_serial_node_t *n = &routing_serial_nodes[routing_serial_drag];
