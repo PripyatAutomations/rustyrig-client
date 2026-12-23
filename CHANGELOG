@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Expose per-room TX ACTIVE and locally granted PTT ACTIVE as typed
+    Boolean outputs, with explicit source and physical speaker MUTE wiring.
+    Keep physical playback silence downstream of waterfall and PCM fanout;
+    cache Boolean bindings and apply only on state transitions.
+  * Preview one unambiguous talkback-suppression cable as a nonfunctional
+    dashed suggestion; double-click to commit it, never auto-plumb.
+  * Accept mono signal generators at an SRC input when device channel
+    metadata is not yet known; silence normal PTT release warnings.
+
   * Include physical playback in the TX and sound-device diagnostics presets.
 
   * Keep blank server diagnostic drafts from clearing active overrides,
@@ -196,7 +205,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Mon, 21 Dec 2026 14:37:38 +0000
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 22 Dec 2026 21:37:12 -0500
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 
