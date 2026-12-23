@@ -59,6 +59,28 @@ static void gtk_ptt_request(const char *room, char vfo, bool on) {
    rr_event_message_t message = {.name = "client.ptt.request", .payload = &request, .length = sizeof(request)};
    event_emit_message(&message);
 }
+/* A watchdog fault is already PTT OFF. Acknowledge it without issuing a
+ * second release as a former owner (which the server must reject). */
+static void gtk_ptt_fault_ack(const char *room, char vfo) {
+   RrPttRequest request = {0};
+   rrconn_t *connection = rrclient_active_connection();
+   const char *profile = connection ? rrclient_connection_name(connection) : NULL;
+   if (!profile || !*profile || strlen(profile) >= sizeof(request.profile) ||
+       !room || !*room) {
+      Log(LOG_WARN, "ptt",
+          "Cannot acknowledge PTT fault: no authenticated rig control profile or room selected");
+      return;
+   }
+   g_strlcpy(request.profile, profile, sizeof(request.profile));
+   g_strlcpy(request.room, room, sizeof(request.room));
+   request.vfo = vfo;
+   request.on = 2; /* fault acknowledge, never key down/up */
+   rr_event_message_t message = {
+      .name = "client.ptt.request", .payload = &request,
+      .length = sizeof(request)
+   };
+   event_emit_message(&message);
+}
 
 GtkWidget *ptt_button = NULL;
 
@@ -418,7 +440,7 @@ static void on_ptt_toggled(GtkToggleButton *button, gpointer user_data) {
    if (ptt_btn_fault) {
       const char *room = ptt_target_room();
       if (room && *room) {
-         gtk_ptt_request(room, vfo_state_get_active(), false);
+         gtk_ptt_fault_ack(room, vfo_state_get_active());
       }
       ptt_button_set_state(false);
       return;
@@ -586,7 +608,7 @@ bool ptt_button_hotkey_press(void) {
    if (ptt_btn_fault) {
       const char *room = ptt_target_room();
       if (room && *room) {
-         gtk_ptt_request(room, vfo_state_get_active(), false);
+         gtk_ptt_fault_ack(room, vfo_state_get_active());
       }
       ptt_hotkey_ack = true;
       ptt_button_set_state(false);
