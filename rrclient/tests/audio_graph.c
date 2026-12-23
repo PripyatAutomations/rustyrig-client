@@ -138,6 +138,62 @@ static void typed_port_graph_tests(void) {
    rr_audio_graph_free(g);
    rr_audio_graph_free(server);
 }
+/* Talkback opt-out belongs to the listener's monitor branch, NOT the
+ * shared RX source. Control fanout must not disturb modem/decoder/recorder
+ * PCM edges, even while the monitor receives a MUTE control signal. */
+static void talkback_monitor_fanout_test(void) {
+   rr_audio_graph_t *graph = rr_audio_graph_new();
+   rr_audio_graph_snapshot_t *view = g_new0(rr_audio_graph_snapshot_t, 1);
+   assert(graph && view);
+   assert(rr_audio_graph_add_node(graph, "rig1.rx", RR_AG_SOURCE));
+   assert(rr_audio_graph_add_node(graph, "rig1.monitor", RR_AG_PROCESSOR));
+   assert(rr_audio_graph_add_node(graph, "local.speaker", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "modem.decode", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "waterfall.af", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "recording.rx", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "control.ptt.active", RR_AG_SOURCE));
+   assert(rr_audio_graph_set_pcm_rates(graph, "rig1.rx", 0, 16000));
+   assert(rr_audio_graph_set_pcm_rates(graph, "rig1.monitor", 16000, 16000));
+   const char *consumers[] = {"local.speaker", "modem.decode",
+                              "waterfall.af", "recording.rx"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(consumers); i++) {
+      assert(rr_audio_graph_set_pcm_rates(graph, consumers[i], 16000, 0));
+   }
+   assert(rr_audio_graph_add_link(graph, "rig1.rx", "rig1.monitor", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_link(graph, "rig1.monitor", "local.speaker", RR_AG_NORMAL));
+   for (unsigned i = 1; i < G_N_ELEMENTS(consumers); i++) {
+      assert(rr_audio_graph_add_link(graph, "rig1.rx", consumers[i], RR_AG_NORMAL));
+   }
+   assert(rr_audio_graph_port_register_named(graph, "control.ptt.active",
+      101, RR_SIGNAL_BOOL, TRUE, 0, FALSE, "PTT ACTIVE"));
+   assert(rr_audio_graph_port_register_named(graph, "rig1.monitor",
+      102, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "MUTE"));
+   guint64 mute_wire = 0;
+   assert(rr_audio_graph_port_connect(graph, "control.ptt.active", 101,
+                                      "rig1.monitor", 102, &mute_wire));
+   assert(mute_wire && rr_audio_graph_snapshot(graph, view));
+   assert(view->typed_wire_count == 1);
+   rr_ag_trace_visit_t hops[RR_AUDIO_GRAPH_MAX_NODES] = {{0}};
+   for (unsigned i = 1; i < G_N_ELEMENTS(consumers); i++) {
+      size_t count = rr_audio_graph_snapshot_walk(view, consumers[i], true,
+         8, 1u << RR_AG_NORMAL, hops, G_N_ELEMENTS(hops));
+      assert(count == 2);
+      assert(!strcmp(view->nodes[hops[1].node].id, "rig1.rx"));
+   }
+   /* Disconnecting monitor MUTE never unplugs a decoder cable. */
+   assert(rr_audio_graph_port_disconnect(graph, mute_wire));
+   assert(rr_audio_graph_snapshot(graph, view));
+   assert(view->typed_wire_count == 0);
+   for (unsigned i = 1; i < G_N_ELEMENTS(consumers); i++) {
+      size_t count = rr_audio_graph_snapshot_walk(view, consumers[i], true,
+         8, 1u << RR_AG_NORMAL, hops, G_N_ELEMENTS(hops));
+      assert(count == 2);
+      assert(!strcmp(view->nodes[hops[1].node].id, "rig1.rx"));
+   }
+   rr_audio_graph_free(graph);
+   g_free(view);
+}
+
 static void global_rig_graph_tests(void) {
    rr_audio_graph_t *source = rr_audio_graph_new();
    rr_audio_graph_t *server = rr_audio_graph_new();
@@ -295,6 +351,7 @@ static void graph_capacity_test(void) {
    rr_audio_graph_free(g);
 }
 int main(void) {
+   talkback_monitor_fanout_test();
    modem_rate_bridge_test();
    typed_port_graph_tests();
    global_rig_graph_tests();
