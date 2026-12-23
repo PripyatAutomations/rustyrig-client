@@ -3566,6 +3566,7 @@ static void routing_place_new_block(const char *id, guint page,
    }
 }
 static guint routing_pending_device_page;
+static unsigned routing_pending_device_count;
 static double routing_pending_device_x, routing_pending_device_y;
 static gint64 routing_pending_device_until_us;
 
@@ -10829,13 +10830,15 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
       const char *created = incoming->nodes[j].id;
       if (routing_pending_device_page &&
           now < routing_pending_device_until_us &&
-          g_str_has_prefix(created, "local.dsp") &&
-          strcmp(created, "local.dsp0.mic.hq") &&
-          strcmp(created, "local.dsp0.mic.lq") &&
-          strcmp(created, "local.dsp0.speaker.hq")) {
+          g_str_has_prefix(created, "local.dsp")) {
+         /* One physical device can publish separate microphone/speaker
+          * faces in a single snapshot. Reserve distinct nearest positions
+          * even before the merged graph contains those new faces. */
          routing_place_new_block(created, routing_pending_device_page,
-                                 routing_pending_device_x,
+                                 routing_pending_device_x +
+                                    250. * routing_pending_device_count,
                                  routing_pending_device_y);
+         routing_pending_device_count++;
       }
       guint k = merged->node_count++;
       merged->nodes[k] = incoming->nodes[j];
@@ -18537,6 +18540,7 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       routing_new_modem((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "pulse-device")) {
       routing_pending_device_page = rr_logic_canvas_get_page();
+      routing_pending_device_count = 0;
       routing_creation_point(&routing_pending_device_x,
                              &routing_pending_device_y);
       routing_pending_device_until_us = g_get_monotonic_time() +
