@@ -27,6 +27,7 @@ bool rr_sercom_vrig_ensure_ports(unsigned slot);
 typedef struct {
    unsigned slot; /* RR_SERCOM_VRIG_MAX selects first free slot on creation */
    bool create;
+   bool create_audio; /* user-approved optional sound card, never implicit */
 } rr_vrig_block_request_t;
 void rr_vrig_block_request(const rr_vrig_block_request_t *request);
 #define RR_SERCOM_VRIG_CAT 1u
