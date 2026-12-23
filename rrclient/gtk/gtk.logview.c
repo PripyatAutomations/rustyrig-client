@@ -1026,8 +1026,13 @@ static void composer_server_reply(const char *event, const char *payload,
       gtk_widget_set_sensitive(c->target, TRUE);
       const char *message = dict_get(reply, "message", "Server did not explain its response.");
       unsigned remaining = dict_get_uint(reply, "remaining", 0);
-      gchar *status = remaining ? g_strdup_printf("%s (%u seconds remaining)", message, remaining) :
-                                 g_strdup(message);
+      const gboolean until_restart = remaining == G_MAXUINT ||
+         dict_get_bool(reply, "until_restart", FALSE);
+      gchar *status = until_restart ?
+         g_strdup_printf("%s (until server restart)", message) :
+         remaining ? g_strdup_printf("%s (%u seconds remaining)",
+                                      message, remaining) :
+                     g_strdup(message);
       gtk_label_set_text(GTK_LABEL(c->reply), status);
       g_free(status);
    }
