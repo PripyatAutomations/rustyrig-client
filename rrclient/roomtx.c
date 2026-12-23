@@ -66,7 +66,7 @@ typedef struct roomtx {
    gint installed_generation; /* Last PCM generation with a queued IPC fd. */
    volatile gint codec_write_failed;
    volatile gint worker_pcm_no_codec, worker_pcm_written;
-   gint64 codec_start_attempt_us;
+   gint64 codec_start_attempt_us, codec_start_warn_us;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
    uint8_t stream;
@@ -1208,8 +1208,11 @@ static void roomtx_refresh_grant(void *data) {
    }
    if (granted && r->codec[0] && !r->codec_installed) {
       const gint64 at = g_get_monotonic_time();
+      /* Repeatedly trying a broken codec once per second exhausts the
+       * fwdsp restart guard before the operator can diagnose the failure.
+       * Eleven seconds allows quick recovery without three starts in 30s. */
       if (!r->codec_start_attempt_us ||
-          at - r->codec_start_attempt_us >= G_USEC_PER_SEC) {
+          at - r->codec_start_attempt_us >= 11 * G_USEC_PER_SEC) {
          r->codec_start_attempt_us = at;
          int fd = -1;
          if (fwdsp_codec_start_local(r->codec, true, r->identity) >= 0) {
@@ -1227,16 +1230,22 @@ static void roomtx_refresh_grant(void *data) {
             g_strlcpy(command->tx_uuid, r->tx_uuid, sizeof(command->tx_uuid));
             command->stream = r->stream;
             r->codec_installed = TRUE;
+            r->codec_start_warn_us = 0;
             r->installed_generation = command->generation;
             g_async_queue_push(r->queue, command);
             Log(LOG_DEBUG, "audio.roomtx",
                 "Room TX encoder IPC ready: room=%s codec=%s stream=%u "
                 "generation=%d (PCM processed on dedicated worker)",
                 r->room, r->codec, (unsigned)r->stream, command->generation);
-         } else {
+         } else if (!r->codec_start_warn_us ||
+                    at - r->codec_start_warn_us >= 30 * G_USEC_PER_SEC) {
+            r->codec_start_warn_us = at;
             Log(LOG_WARN, "audio.roomtx",
-                "TX codec worker unavailable: room=%s codec=%s. "
-                "PCM remains blocked; retrying codec setup.",
+                "TX encoder could not start or supply an IPC writer: room=%s "
+                "codec=%s. Nonzero PCM can reach the room graph but cannot "
+                "be transmitted. Check the preceding fwdsp error, worker "
+                "executable path, and GStreamer codec plugins; next attempt "
+                "in approximately 11 seconds.",
                 r->room, r->codec);
          }
       }
