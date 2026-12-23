@@ -13850,19 +13850,33 @@ static void remote_host_tabs_sync(void) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
       const gboolean same_route = !strcmp(host->profile, profile) &&
                                   !g_strcmp0(host->owner, owner);
-      /* A signed mesh owner identifies one server, even over other relays.
-       * Preserve the existing transport and its staged document. */
-      const gboolean same_server = owner && *owner && host->owner[0] &&
-                                   !g_strcmp0(host->owner, owner);
+      /* Use the signed UUID for mesh hosts, and the pinned/verified node
+       * name for direct transports without a mesh owner. Display labels
+       * never establish identity. */
+      const char *direct_name = (!owner || !*owner) ?
+         get_server_property(profile, "server.node-name") : NULL;
+      const char *existing_name = !host->owner[0] ?
+         get_server_property(host->profile, "server.node-name") : NULL;
+      const gboolean same_direct = direct_name && *direct_name &&
+         existing_name && *existing_name && !strcmp(direct_name, existing_name);
+      const gboolean same_server = (owner && *owner && host->owner[0] &&
+         !g_strcmp0(host->owner, owner)) || same_direct;
       if (same_route || same_server) {
          if (same_server && !same_route) {
             const guint changed = g_signal_lookup("changed", GTK_TYPE_COMBO_BOX);
             g_signal_handlers_block_matched(server_entry, G_SIGNAL_MATCH_ID,
                                             changed, 0, NULL, NULL, NULL);
-            (void)gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),
-                                              host->selector_id);
+            const gboolean restored = gtk_combo_box_set_active_id(
+                GTK_COMBO_BOX(server_entry), host->selector_id);
             g_signal_handlers_unblock_matched(server_entry, G_SIGNAL_MATCH_ID,
                                               changed, 0, NULL, NULL, NULL);
+            if (!restored) {
+               /* The old transport disappeared. Reuse the editor on the
+                * authenticated alternate route, validating its revision
+                * on the next GET before permitting an APPLY. */
+               g_strlcpy(host->profile, profile, sizeof(host->profile));
+               g_strlcpy(host->selector_id, id, sizeof(host->selector_id));
+            }
          } else {
             g_strlcpy(host->selector_id, id, sizeof(host->selector_id));
          }
