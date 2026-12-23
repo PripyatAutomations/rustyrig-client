@@ -11145,7 +11145,7 @@ bool audio_init(void) {
       mute_registry_initialized = true;
    }
    g_atomic_int_set(&audio_talkback_opt_out,
-                    cfg_get_bool("audio.mute-talkback", false));
+                    !cfg_get_bool("audio.hear-own-transmissions", true));
    memset(osc_bus, 0, sizeof(osc_bus));
    memset(oscillator_configs, 0, sizeof(oscillator_configs));
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
