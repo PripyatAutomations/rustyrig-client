@@ -109,7 +109,7 @@ defconfig_t defcfg[] = {
    {"server.proxy.pass", "", "Optional SOCKS5 authentication password"},
    FWDSP_VIDEO_PIPELINE_DEFAULTS FWDSP_AUDIO_PIPELINE_DEFAULTS(FWDSP_RIG_PCM_SOURCE){"audio.test-mode", "true", "Show and advertise tone/pink test codecs",
                                                                                      DEFCONFIG_BOOL, NULL},
-   {"audio.mute-talkback", "true", "Mute RX stream during TX to suppress talkback", DEFCONFIG_BOOL, NULL},
+   {"audio.mute-talkback", "false", "Legacy setting (inactive): for per-user talkback opt-out, connect PTT ACTIVE to the desired speaker MUTE pin in Local Routing", DEFCONFIG_BOOL, NULL},
    {"ui.auto-hide-toolbar", "true", "Automatically roll down the main toolbar on top-edge hover without resizing the workspace", DEFCONFIG_BOOL, NULL},
    {"ui.show-connecting-dialog", "true", "Show the interactive connecting progress dialog for foreground connections", DEFCONFIG_BOOL, NULL},
    {"audio.pipeline-mode", "generated", "generated: selected PulseAudio devices (default); configured: explicit custom GStreamer pipelines"},
