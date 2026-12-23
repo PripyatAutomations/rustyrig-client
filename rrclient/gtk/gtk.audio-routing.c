@@ -6153,28 +6153,36 @@ static unsigned routing_pcm_input_clock(gint index, gint ordinal) {
 static gboolean routing_pcm_clock_supported(unsigned rate) {
    return rate == 16000 || rate == 44100 || rate == 48000;
 }
-/* Use the actual utility PCM descriptor rather than the generic
- * processor's type/health or a listening-mixer route. Both drags resolve
- * the same producer, destination and native clocks. */
-static gboolean routing_utility_pcm_target(gint src_index, gint src_pin,
-                                           gint dst_index, gint dst_pin) {
+/* Common mono PCM connection planner. Sink adapters identify how an
+ * actual input is bound, not which block families may produce samples.
+ * Keep stereo and non-PCM routing in their channel-aware handlers. */
+static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
+                                        gint dst_index, gint dst_pin) {
    if (!graph_snapshot || src_index < 0 || dst_index < 0 ||
        (guint)src_index >= graph_snapshot->node_count ||
        (guint)dst_index >= graph_snapshot->node_count ||
-       src_index == dst_index || src_pin != 0 || dst_pin < 0 || dst_pin > 2) {
+       src_index == dst_index || src_pin != 0 || dst_pin < 0) {
       return FALSE;
    }
    const rr_ag_view_node_t *src = &graph_snapshot->nodes[src_index];
    const rr_ag_view_node_t *dst = &graph_snapshot->nodes[dst_index];
-   unsigned slot = 0;
+   unsigned slot = 0, dst_slot = 0;
    char tail = 0;
-   rr_audio_utility_info_t info = {0};
-   if (sscanf(src->id, "proc.utility.%u%c", &slot, &tail) != 1 ||
-       !rr_audio_utility_get(slot, &info)) {
+   rr_audio_utility_info_t info = {0}, input = {0};
+   const gboolean utility = sscanf(src->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+                            rr_audio_utility_get(slot, &info);
+   unsigned rate = src->downstream_rate_hz ? src->downstream_rate_hz : src->rate_hz;
+   if (utility) {
+      unsigned ports = rr_audio_utility_port_mask(info.kind);
+      if (!(ports & RR_UTILITY_OUT_A) || (ports & RR_UTILITY_OUT_B)) {
+         return FALSE;
+      }
+      rate = info.rate_hz;
+   } else if (!rr_audio_graph_pcm_output(src) || src->channels != 1 ||
+              src->sample_format != RR_PCM_S16LE) {
       return FALSE;
    }
-   unsigned ports = rr_audio_utility_port_mask(info.kind);
-   if (!(ports & RR_UTILITY_OUT_A) || (ports & RR_UTILITY_OUT_B) ||
+   if (!routing_pcm_clock_supported(rate) ||
        routing_trunk_port_signal(src_index, src_pin, FALSE, NULL) != RR_SIGNAL_PCM) {
       return FALSE;
    }
@@ -6186,24 +6194,58 @@ static gboolean routing_utility_pcm_target(gint src_index, gint src_pin,
       (g_str_has_suffix(dst->id, ".transport.lq") ||
        g_str_has_suffix(dst->id, ".transport.hq"));
    const gboolean mic = !strcmp(dst->id, "local.dsp0.mic.resample.lq") &&
-      dst_pin == 0 && dst->channels == 1 && rr_audio_utility_testgen(info.kind);
-   if (!tx && !rx && !room && !mic) {
-      return FALSE; /* other PCM consumers own their normal binding handlers */
+      dst_pin == 0 && dst->channels == 1 && utility && rr_audio_utility_testgen(info.kind);
+   const gboolean effect = sscanf(dst->id, "proc.utility.%u%c", &dst_slot, &tail) == 1 &&
+      rr_audio_utility_get(dst_slot, &input) &&
+      !rr_audio_utility_radio_view(input.kind) &&
+      input.kind != 'E' && input.kind != 'P';
+   if ((!utility && !room && !effect) ||
+       (!tx && !rx && !room && !mic && !effect) ||
+       (room && g_str_has_prefix(src->id, "room.audio."))) {
+      return FALSE;
    }
    if (routing_trunk_port_signal(dst_index, dst_pin, TRUE, NULL) != RR_SIGNAL_PCM &&
        !((tx || rx) && dst_pin == 2 && dst->channels == 2)) {
       return FALSE;
    }
-   const unsigned rate = routing_pcm_input_clock(dst_index, dst_pin);
-   if (!routing_pcm_clock_supported(info.rate_hz) ||
-       !routing_pcm_clock_supported(rate) || (mic && info.rate_hz != rate)) {
+   unsigned target_rate = routing_pcm_input_clock(dst_index, dst_pin);
+   char action = tx ? 't' : rx ? 'o' : room ? 'x' : 'r';
+   unsigned channel = (unsigned)dst_pin;
+   if (effect) {
+      guint count = 0, ordinal = 0, pcm_index = 0;
+      const rr_gtk_graph_port_t *ports = routing_utility_ports(input.kind, dst_slot, &count);
+      gboolean found = FALSE;
+      for (guint i = 0; i < count; i++) {
+         if (ports[i].output) {
+            continue;
+         }
+         if (ordinal++ == (guint)dst_pin) {
+            found = ports[i].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm_index < 2;
+            break;
+         }
+         if (ports[i].signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
+            pcm_index++;
+         }
+      }
+      if (!found || !(rr_audio_utility_port_mask(input.kind) &
+                     (pcm_index ? RR_UTILITY_IN_B : RR_UTILITY_IN_A))) {
+         return FALSE;
+      }
+      channel = pcm_index;
+      action = pcm_index ? 'j' : 'i';
+      /* A resampler already IS the required explicit clock boundary. */
+      target_rate = input.kind == 'R' ? rate : input.rate_hz;
+      slot = dst_slot;
+   }
+   if (!routing_pcm_clock_supported(target_rate) || (mic && rate != target_rate) ||
+       (!effect && dst_pin > 2) || (room && dst_pin > 1)) {
       return FALSE;
    }
    graph_drag_utility_pcm_slot = slot;
-   graph_drag_utility_pcm_action = tx ? 't' : rx ? 'o' : room ? 'x' : 'r';
-   graph_drag_utility_pcm_channel = (unsigned)dst_pin;
-   graph_drag_utility_pcm_src_rate = info.rate_hz;
-   graph_drag_utility_pcm_dst_rate = rate;
+   graph_drag_utility_pcm_action = action;
+   graph_drag_utility_pcm_channel = channel;
+   graph_drag_utility_pcm_src_rate = rate;
+   graph_drag_utility_pcm_dst_rate = target_rate;
    graph_drag_utility_pcm_destination = dst_index;
    return TRUE;
 }
@@ -6310,8 +6352,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          }
       }
    }
-   /* All mono utility PCM outputs take the same path into native mixers
-    * and room transports, including generators and explicit resamplers. */
+   /* Prefer the common PCM planner before legacy family-specific drag
+    * handlers. Resamplers, ordinary processors and room sinks share it. */
    {
       gint hit = -1, pin = -1;
       gboolean input = FALSE;
@@ -6325,7 +6367,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
              (!routing_trunk_resolving || !routing_trunk_expected_target ||
               !strcmp(graph_snapshot->nodes[peer].id, routing_trunk_expected_target)) &&
-             routing_utility_pcm_target(graph_drag_mixer ? peer : origin,
+             routing_mono_pcm_target(graph_drag_mixer ? peer : origin,
                                         graph_drag_mixer ? pin : graph_drag_channel,
                                         graph_drag_mixer ? origin : peer,
                                         graph_drag_mixer ? graph_drag_channel : pin)) {
@@ -20494,7 +20536,7 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
-   if (graph_drag_utility_pcm_slot && graph_drag_utility_pcm_action) {
+   if (graph_drag_utility_pcm_action) {
       const gint dst_index = graph_drag_utility_pcm_destination;
       rr_audio_utility_request_t req = {.slot = graph_drag_utility_pcm_slot,
          .action = graph_drag_utility_pcm_action, .value = 1.f,
@@ -20551,6 +20593,10 @@ static void routing_graph_commit_connected_target(gint source_index) {
              id, src->id, input_rate, dst->id, output_rate);
       } else if (req.action == 'x') {
          rr_roomtx_request_bind_port(dst->id, src->id, 0, req.port_id);
+      } else if (req.action == 'i' || req.action == 'j') {
+         req.action = req.action == 'i' ? 'I' : 'J';
+         g_strlcpy(req.source, src->id, sizeof(req.source));
+         rr_audio_utility_request(&req);
       } else {
          if ((req.action == 't' || req.action == 'o') && req.port_id == 2) {
             req.port_id = 0;

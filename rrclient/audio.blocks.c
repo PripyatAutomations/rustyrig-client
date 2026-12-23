@@ -980,7 +980,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
           !memchr(r->source, 0, sizeof(r->source)) ||
           !memchr(r->destination, 0, sizeof(r->destination)) ||
           (r->value != 16000.f && r->value != 44100.f && r->value != 48000.f) ||
-          (r->route != 't' && r->route != 'o' && r->route != 'x') ||
+          (r->route != 't' && r->route != 'o' && r->route != 'x' &&
+           r->route != 'i' && r->route != 'j') ||
           r->port_id > 2 || (r->route == 'x' && r->port_id > 1)) {
          return;
       }
@@ -993,6 +994,32 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       const bool rx = !strcmp(r->destination, rate == 16000 ? "local.mix.rx.lq" : "local.mix.rx.hq");
       const bool room = g_str_has_prefix(r->destination, "room.audio.") &&
          g_str_has_suffix(r->destination, rate == 16000 ? ".transport.lq" : ".transport.hq");
+      unsigned target_slot = 0;
+      char tail = 0;
+      const bool to_utility = r->route == 'i' || r->route == 'j';
+      if (to_utility) {
+         if (sscanf(r->destination, "proc.utility.%u%c", &target_slot, &tail) != 1 ||
+             !target_slot || target_slot > RR_AUDIO_UTILITY_MAX ||
+             target_slot == r->slot) {
+            return;
+         }
+         const utility_t *target = &utilities[target_slot - 1];
+         if (!target->info.active || target->info.rate_hz != rate ||
+             target->info.kind == 'R' ||
+             !(rr_audio_utility_port_mask(target->info.kind) &
+               (r->route == 'i' ? RR_UTILITY_IN_A : RR_UTILITY_IN_B))) {
+            return;
+         }
+         unsigned parent = 0;
+         if (sscanf(r->source, "proc.utility.%u", &parent) == 1 &&
+             parent && parent <= RR_AUDIO_UTILITY_MAX &&
+             util_reaches(target_slot, parent, 0)) {
+            Log(LOG_WARN, "audio.graph.rate",
+                "Cannot insert resampler from %s to %s: PCM feedback loop",
+                r->source, r->destination);
+            return;
+         }
+      }
       if ((r->route == 't' && !tx) || (r->route == 'o' && !rx) ||
           (r->route == 'x' && !room)) {
          return;
@@ -1012,6 +1039,26 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          char id[64];
          util_id(r->slot, id, sizeof(id));
          rr_roomtx_request_bind_port(r->destination, id, 0, r->port_id);
+      } else if (ok && to_utility) {
+         char id[64];
+         util_id(r->slot, id, sizeof(id));
+         wire = (rr_audio_utility_request_t){
+            .action = r->route == 'i' ? 'I' : 'J', .slot = target_slot};
+         g_strlcpy(wire.source, id, sizeof(wire.source));
+         util_apply(&wire);
+         const utility_t *target = &utilities[target_slot - 1];
+         ok = false;
+         if (target->mixer) {
+            const unsigned bit = r->route == 'j' && target->info.kind == 'T' ? 2u : 1u;
+            for (unsigned i = 0; i < RR_AUDIO_MIX_INPUT_MAX; i++) {
+               if ((target->mix_masks[i] & bit) && !strcmp(target->mix_sources[i], id)) {
+                  ok = true;
+                  break;
+               }
+            }
+         } else {
+            ok = !strcmp(r->route == 'i' ? target->info.source_a : target->info.source_b, id);
+         }
       } else if (ok) {
          wire = (rr_audio_utility_request_t){.action = r->route, .slot = r->slot, .value = 1.f, .port_id = r->port_id};
          if (r->port_id == 2) {
