@@ -38,6 +38,7 @@ void rr_roomtx_request_bind_port(const char *transport_id, const char *source,
 #define RR_ROOMTX_PTT_ACTIVE_SOCKET 0x7204u
 bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
                               char *out, size_t capacity);
+bool rr_roomtx_control_registered(const char *source);
 bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
                                   const char *sink, unsigned sink_socket);
 /* Boolean PTT cable is separate from the PCM transport input. */
