@@ -234,6 +234,23 @@ static void rrclient_ptt_request_connection(void *user) {
       return;
    }
    char vfo[2] = {request->vfo, '\0'};
+   if (request->on == 2) {
+      dict *command = dict_new();
+      if (!command) {
+         Log(LOG_WARN, "ptt", "Cannot send PTT fault acknowledgement: out of memory");
+         return;
+      }
+      dict_add(command, "msg.type", "cat");
+      dict_add(command, "cat.cmd", "ptt-fault-ack");
+      dict_add(command, "cat.room", request->room);
+      dict_add(command, "cat.vfo", vfo);
+      ws_send_dict(NULL, connection, command, WEBSOCKET_OP_TEXT);
+      dict_free(command);
+      Log(LOG_INFO, "ptt",
+          "PTT fault acknowledgement requested for room=%s VFO=%s; waiting for backend confirmation",
+          request->room, vfo);
+      return;
+   }
    Log(LOG_DEBUG, "ptt", "Core PTT request: %s room=%s vfo=%c profile=%s",
        request->on ? "ON" : "OFF", request->room, request->vfo, request->profile);
    rrclient_send_ptt_command(connection, vfo, request->on != 0, request->room);
@@ -244,7 +261,7 @@ static void rrclient_ptt_request_event(const rr_event_message_t *message, void *
        message->length != sizeof(RrPttRequest)) return;
    RrPttRequest request;
    memcpy(&request, message->payload, sizeof(request));
-   if ((request.on != 0 && request.on != 1) ||
+   if ((request.on != 0 && request.on != 1 && request.on != 2) ||
        request.vfo < 'A' || request.vfo > 'D' ||
        !memchr(request.room, '\0', sizeof(request.room)) ||
        !memchr(request.profile, '\0', sizeof(request.profile)) ||
@@ -254,8 +271,12 @@ static void rrclient_ptt_request_event(const rr_event_message_t *message, void *
        rrclient_connection_state(request.profile) != 1) {
       /* A lost network link must never strand the locally asserted PCM/PTT
        * gate. This is a local release only: it cannot key a different rig. */
-      if (!request.on)
+      if (request.on == 0)
          rrclient_publish_routed_ptt(RRCLIENT_ROUTING_PTT_LOCAL, false);
+      else if (request.on == 2)
+         Log(LOG_WARN, "ptt",
+             "PTT fault acknowledgement not sent: profile %s is disconnected",
+             request.profile);
       else
          Log(LOG_WARN, "ptt", "PTT ON rejected: server profile %s is not authenticated and connected",
              request.profile);
