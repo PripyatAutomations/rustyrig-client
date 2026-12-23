@@ -3622,7 +3622,7 @@ static gboolean routing_talkback_suggestion_hit(double x, double y,
    return FALSE;
 }
 static void routing_talkback_suggestion_draw(cairo_t *cr) {
-   if (!cr || graph_drag_channel >= 0) {
+   if (!cr) {
       return;
    }
    double x0, y0, x1, y1;
