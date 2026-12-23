@@ -2197,9 +2197,17 @@ static void rrclient_handle_media(const char *event, const char *data, rrconn_t 
       rrclient_media_subscribed(d, cptr, false);
    } else if (cmd && (!strcasecmp(cmd, "pause") || !strcasecmp(cmd, "resume"))) {
       if (cptr && cptr->authenticated) {
-         audio_rx_set_paused(cptr, dict_get(d, "media.chan-uuid", ""),
-                             !strcasecmp(cmd, "pause"),
-                             dict_get(d, "media.reason", ""));
+         const char *reason = dict_get(d, "media.reason", "");
+         const bool legacy_talkback_pause =
+            !strcasecmp(reason, "half-duplex-tx");
+         /* An old server's blanket PTT pause must not silence every
+          * subscriber. Individual opt-out is an explicit Local Routing
+          * PTT ACTIVE -> speaker MUTE cable. Always process RESUME so
+          * earlier suspension cannot persist after the server upgrades. */
+         if (!legacy_talkback_pause || strcasecmp(cmd, "pause")) {
+            audio_rx_set_paused(cptr, dict_get(d, "media.chan-uuid", ""),
+                                !strcasecmp(cmd, "pause"), reason);
+         }
       }
    } else if (cmd && strcasecmp(cmd, "unsubscribed") == 0) {
       rrclient_media_subscribed(d, cptr, true);
