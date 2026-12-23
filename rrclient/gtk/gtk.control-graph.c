@@ -1084,9 +1084,14 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(sizes), gtk_label_new("Height"), FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(sizes), height, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(box), sizes, FALSE, FALSE, 4);
-      GtkWidget *tint = gtk_color_button_new();
+      /* GtkColorButton launches a separate transient GtkWindow. In MDI mode
+       * its chooser can land behind the overlay's GTK grab and leave both
+       * dialogs apparently stuck. Keep the chooser inside the MDI card. */
+      GtkWidget *tint = gtk_color_chooser_widget_new();
       GdkRGBA initial = {((b->off_bg >> 16) & 255) / 255., ((b->off_bg >> 8) & 255) / 255., (b->off_bg & 255) / 255., 1.};
       gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(tint), &initial);
+      gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(tint), FALSE);
+      gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Note color"), FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(box), tint, FALSE, FALSE, 4);
       gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
       int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
