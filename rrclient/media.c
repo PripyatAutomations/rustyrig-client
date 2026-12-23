@@ -1056,6 +1056,13 @@ static void media_try_autosubscribe(rrconn_t *cptr, struct rr_client_media_chan 
       return;
    }
 
+   /* media.available is not a JOIN acknowledgement. In particular,
+    * reconnect catalogs may claim a room is joined before the local
+    * authenticated JOIN completes. Never subscribe from stale metadata. */
+   if (kp->room[0] && !rrclient_room_is_joined(kp->room)) {
+      return;
+   }
+
    /* Unlike audio codecs, RF bins have one fixed format. Join the same authorized receiver room before requesting remote W/F fanout. */
    if (kp->subsystem == RR_BINFRAME_SUBSYS_WATERFALL) {
       if (kp->direction == RR_BINFRAME_DIR_RX && kp->joined && kp->codec[0] && !strcmp(kp->codec, RR_RF_WIRE_CODEC) && media_send_subscribe(cptr, kp->uuid)) {
