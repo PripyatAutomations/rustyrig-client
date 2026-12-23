@@ -3631,8 +3631,10 @@ static void routing_talkback_suggestion_draw(cairo_t *cr) {
       return;
    }
    cairo_save(cr);
-   const double dash[] = {6., 6.};
-   cairo_set_dash(cr, dash, 2, 0);
+   /* A dotted preview is distinct from a dashed inactive/dead wire. */
+   const double dots[] = {0.1, 6.};
+   cairo_set_dash(cr, dots, 2, 0);
+   cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
    cairo_set_line_width(cr, 2.2);
    cairo_set_source_rgba(cr, .88, .64, .18, .65);
    double begin, end, cx, cy0, cy1;
@@ -4674,13 +4676,15 @@ static void routing_serial_proposals_draw(cairo_t *cr) {
       if (!routing_serial_proposal(k, NULL, NULL, &x0, &y0, &x1, &y1)) {
          continue;
       }
-      const double dash[] = {5., 7.};
+      /* Dots denote optional, uncommitted wiring; dashes mean inactive. */
+      const double dots[] = {0.1, 6.};
       double begin, end, cx, cy0, cy1;
       rr_patchbay_wire_stem_controls(x0, y0, x1, y1,
          rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
       cairo_save(cr);
       cairo_set_source_rgba(cr, .92, .69, .19, .8);
-      cairo_set_dash(cr, dash, 2, 0);
+      cairo_set_dash(cr, dots, 2, 0);
+      cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
       cairo_set_line_width(cr, 2.4);
       cairo_move_to(cr, x0, y0);
       cairo_line_to(cr, begin, y0);
