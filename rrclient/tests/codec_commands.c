@@ -118,9 +118,10 @@ static void codec_widget_updated(bool tx, const char *codec) {
 }
 
 static char test_active_vfo = 'A';
-static bool test_join_sdr;
+static bool test_join_sdr, test_join_radio;
 bool rrclient_room_is_joined(const char *room) {
-   return test_join_sdr && !strcmp(room, "#sdr-12345678");
+   return (test_join_sdr && !strcmp(room, "#sdr-12345678")) ||
+          (test_join_radio && !strcmp(room, "#radio"));
 }
 
 uint32_t rrclient_room_vfo_mask(const char *room) {
@@ -320,6 +321,12 @@ int main(void) {
    dict_add_bool(room_channel, "media.joined", false);
    rrclient_media_available(room_channel, ws_conn);
    assert(subscribed == before);
+   /* A catalog advertising joined=true must still wait for the actual JOIN
+    * acknowledgement on this authenticated connection. */
+   dict_add_bool(room_channel, "media.joined", true);
+   rrclient_media_available(room_channel, ws_conn);
+   assert(subscribed == before);
+   test_join_radio = true;
    rrclient_media_room_joined("#radio");
    dict_add_bool(room_channel, "media.joined", true);
    rrclient_media_available(room_channel, ws_conn);
