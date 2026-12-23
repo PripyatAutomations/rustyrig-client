@@ -54,6 +54,15 @@ bool vfo_set_dict(const char *vfo, dict *d) {
    return false;
 }
 
+static unsigned server_grants;
+static char server_grant_room[128], server_grant_vfo;
+static bool server_grant_state;
+void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
+   server_grants++;
+   snprintf(server_grant_room, sizeof(server_grant_room), "%s", room);
+   server_grant_vfo = vfo;
+   server_grant_state = active;
+}
 bool userlist_add_or_update(dict *d) {
    return true;
 }
@@ -135,6 +144,13 @@ int main(void) {
    rrclient_handle_room_list(NULL, "{\"talk\":{\"rooms\":\"#rig #channel\"}}", NULL, NULL);
    assert(!strcmp(listed_rooms, "#rig #channel") && room_rejoin_calls == 1);
    rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"OPERATOR\",\"vfo\":\"A\",\"ptt\":true}}", NULL, NULL);
+   /* An authenticated, owner-attributed PTT confirmation must reach the
+    * room encoder even before a relay's user roster catches up. */
+   rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"OPERATOR\",\"room\":\"#site-rig0\",\"vfo\":\"A\",\"ptt\":true}}", ws_conn, NULL);
+   assert(server_grants == 1 && server_grant_state);
+   assert(!strcmp(server_grant_room, "#site-rig0") && server_grant_vfo == 'A');
+   rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"someone-else\",\"room\":\"#site-rig0\",\"vfo\":\"A\",\"ptt\":true}}", ws_conn, NULL);
+   assert(server_grants == 1);
    assert(confirmations == 1 && confirmed);
    assert(dict_get_bool(observed, "ptt", false));
    assert(!strcmp(dict_get(observed, "vfo", ""), "A"));
