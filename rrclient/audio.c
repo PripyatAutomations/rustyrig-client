@@ -1201,6 +1201,9 @@ static char recording_playback_hq_route = 'S';
 static GMutex rx_sink_lock;
 static int rx_sink_fd = -1;
 static unsigned rx_sink_channels = 2, rx_sink_left_channel = 0, rx_sink_right_channel = 1;
+/* The graph's speaker MUTE input gates only the physical sink. PCM
+ * analysis, waterfalls, secondary consumers and recordings remain live. */
+static volatile gint audio_primary_speaker_muted;
 /* Independent HQ speaker fan-out: primary dsp0 and each secondary sink
  * have separate connection and gain state. */
 #define HQ_PRIMARY_ROUTE_KEY "audio.graph.hq.primary-connected"
@@ -1300,6 +1303,17 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
       }
       device_pcm = interleaved;
    }
+   /* Mute at the physical endpoint, AFTER the bus was published for
+    * waterfalls, recorders and other consumers. Feed silence to keep the
+    * sound-card clock running throughout PTT. */
+   if (g_atomic_int_get(&audio_primary_speaker_muted)) {
+      if (frames > 960 || channels > RR_AUDIO_MAX_DEVICE_CHANNELS) {
+         g_mutex_unlock(&rx_sink_lock);
+         return;
+      }
+      memset(interleaved, 0, frames * channels * sizeof(interleaved[0]));
+      device_pcm = interleaved;
+   }
    /* Apply only dsp0's hardware trim, not the HQ bus master fader.
     * Factors are prepared on control changes, never in the audio callback. */
    const double master = primary_playback_device.native_endpoint ?
@@ -1393,6 +1407,7 @@ static rr_audio_engine_t *audio_stream_engine(const char *id) {
  * prepared membership set; never query SQLite or allocate under audio load. */
 static GMutex audio_graph_mute_lock;
 static GHashTable *audio_graph_muted_sources;
+static char audio_primary_speaker_mute_source[64];
 bool audio_source_graph_muted(const char *source) {
    if (!source || !*source || !rrclient_roomvoice_talking()) return false;
    g_mutex_lock(&audio_graph_mute_lock);
@@ -1404,6 +1419,26 @@ bool audio_source_graph_muted(const char *source) {
 static bool audio_chat_controller_matches(const char *controller) {
    return controller && (!strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
                          !strcmp(controller, RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE));
+}
+/* Read the cached binding on the core thread; no database access or
+ * control-graph queries are performed inside the PCM callback. */
+void audio_speaker_mute_poll(void) {
+   bool valid = false, high = false;
+   if (audio_chat_controller_matches(audio_primary_speaker_mute_source)) {
+      high = rrclient_roomvoice_talking();
+      valid = true;
+   } else if (audio_primary_speaker_mute_source[0]) {
+      rr_logic_output(audio_primary_speaker_mute_source, &valid, &high);
+   }
+   g_atomic_int_set(&audio_primary_speaker_muted, valid && high);
+}
+static bool audio_mute_controller_valid(const char *controller) {
+   if (!controller || !*controller || audio_chat_controller_matches(controller)) {
+      return true;
+   }
+   bool valid = false, high = false;
+   return strlen(controller) < 64 &&
+          rr_logic_output(controller, &valid, &high);
 }
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static unsigned audio_mute_node_count;
@@ -1427,7 +1462,19 @@ static bool audio_mute_control_active(const char *source) {
    return active;
 }
 static void audio_source_mute_apply_one(const char *source) {
-   if (!audio_mute_source_id_valid(source)) return;
+   if (!audio_mute_source_id_valid(source)) {
+      return;
+   }
+   if (!strcmp(source, "local.dsp0.speaker.hq")) {
+      char *key = audio_mute_key(source);
+      char *binding = rrclient_database_setting_get(key);
+      g_strlcpy(audio_primary_speaker_mute_source,
+                binding ? binding : "", sizeof(audio_primary_speaker_mute_source));
+      g_free(binding);
+      g_free(key);
+      audio_speaker_mute_poll();
+      return;
+   }
    bool mute = audio_mute_control_active(source);
    /* Save source-qualified binding separately from live TALKING level. */
    char *key = audio_mute_key(source);
@@ -1455,8 +1502,9 @@ static void audio_source_mute_apply_all(void) {
 }
 void audio_request_source_mute_binding(const char *source, const char *controller) {
    if (!audio_mute_source_id_valid(source) ||
-       (controller && *controller &&
-        strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE))) return;
+       !audio_mute_controller_valid(controller)) {
+      return;
+   }
    rr_audio_source_mute_bind_t req = {0};
    g_strlcpy(req.source, source, sizeof(req.source));
    if (controller) g_strlcpy(req.controller, controller, sizeof(req.controller));
@@ -1474,8 +1522,9 @@ static void audio_source_mute_bind_core(const rr_event_message_t *message, void 
    if (!memchr(req->source, 0, sizeof(req->source)) ||
        !memchr(req->controller, 0, sizeof(req->controller)) ||
        !audio_mute_source_id_valid(req->source) ||
-       (req->controller[0] &&
-        strcmp(req->controller, RR_AUDIO_CHAT_CONTROL_SOURCE))) return;
+       !audio_mute_controller_valid(req->controller)) {
+      return;
+   }
    char *key = audio_mute_key(req->source);
    rrclient_database_setting_set(key, req->controller);
    g_free(key);
@@ -9262,7 +9311,26 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       }
    }
    g_free(mute_inventory);
+   /* Sinks are not SOURCE blocks: expose the primary physical speaker's
+    * own Boolean MUTE pin without muting the shared upstream PCM bus. */
+   rr_audio_graph_port_register_named(graph, "local.dsp0.speaker.hq",
+      RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "MUTE");
+   {
+      char *key = audio_mute_key("local.dsp0.speaker.hq");
+      char *controller = rrclient_database_setting_get(key);
+      if (audio_chat_controller_matches(controller)) {
+         rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+            RR_AUDIO_CHAT_TALKING_SOCKET, "local.dsp0.speaker.hq",
+            RR_AUDIO_SOURCE_MUTE_SOCKET, NULL);
+      } else if (controller && *controller) {
+         rr_roomtx_control_graph_link(graph, controller, "local.dsp0.speaker.hq",
+                                      RR_AUDIO_SOURCE_MUTE_SOCKET);
+      }
+      g_free(controller);
+      g_free(key);
+   }
    audio_source_mute_apply_all();
+   audio_source_mute_apply_one("local.dsp0.speaker.hq");
    /* Snapshot the two real post-mixer pin gain stages. */
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
 
