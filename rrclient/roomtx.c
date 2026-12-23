@@ -1370,8 +1370,17 @@ static gboolean roomtx_poll(gpointer unused) {
          r->last_signal_problem = NULL;
       }
    }
+   /* TX PCM encoding is currently synchronous on the client core context.
+    * Draining a full eight-frame burst in one 20 ms timer dispatch can
+    * starve RX WebSocket, RTP and jitter-buffer delivery while PTT is held.
+    * Bound the work per tick, but permit two frames for short catch-up.
+    * A separate encoder worker is preferable longer-term. */
+   const gint64 drain_started = g_get_monotonic_time();
+   unsigned drained = 0;
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      for (unsigned i = 0; i < ROOMTX_QUEUE_LIMIT; i++) {
+      for (unsigned i = 0; i < 2; i++) {
+         if (drained && g_get_monotonic_time() - drain_started >= 4000)
+            break;
          roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
          if (!p) break;
          g_atomic_int_add(&r->pending, -1);
@@ -1379,8 +1388,24 @@ static gboolean roomtx_poll(gpointer unused) {
          if (roomtx_profile_connected(r->profile, &conn)) {
             roomtx_work_t work = {.room=r, .packet=p};
             rrclient_connection_dispatch(conn, roomtx_drain_connection, &work);
-         } else g_atomic_int_set(&r->ready, 0);
+         } else {
+            g_atomic_int_set(&r->ready, 0);
+         }
          g_free(p);
+         drained++;
+      }
+   }
+   const gint64 drain_us = g_get_monotonic_time() - drain_started;
+   if (drain_us >= 10000) {
+      static gint64 last_slow_log;
+      const gint64 now = g_get_monotonic_time();
+      if (!last_slow_log || now - last_slow_log >= 5 * G_USEC_PER_SEC) {
+         last_slow_log = now;
+         Log(LOG_WARN, "audio.roomtx",
+             "TX encoder blocked the client core for %" G_GINT64_FORMAT
+             " us processing %u PCM frame(s); RX/talkback may stutter. "
+             "Inspect codec worker latency and CPU contention.",
+             drain_us, drained);
       }
    }
    return G_SOURCE_CONTINUE;
