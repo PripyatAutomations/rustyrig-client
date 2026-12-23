@@ -1360,7 +1360,32 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
          properties(b, parent);
          return TRUE;
       }
-      if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS) {
+      if (event->button == GDK_BUTTON_PRIMARY &&
+          event->type == GDK_2BUTTON_PRESS &&
+          x >= b->x && x <= b->x + bw &&
+          y >= b->y && y <= b->y + bh) {
+         /* Every logic/gate/constant face opens its real Properties
+          * editor. Keep sockets and wires reserved for wire gestures. */
+         gboolean socket = !b->note && !b->sign &&
+            hypot(x - output_x(b), y - b->y - 56.) <
+               connection_snap_radius;
+         for (unsigned pin = 0; !socket && pin < (b->note ? 0 : b->inputs);
+              pin++) {
+            if (hypot(x - input_x(b, pin), y - pin_y(b, pin)) <
+                connection_snap_radius) {
+               socket = TRUE;
+            }
+         }
+         if (!socket) {
+            drag_block = resize_note = -1;
+            GtkWidget *parent = GTK_IS_WIDGET(callback_user) ?
+               gtk_widget_get_toplevel(GTK_WIDGET(callback_user)) : NULL;
+            properties(b, parent);
+            return TRUE;
+         }
+      }
+      if (event->button != GDK_BUTTON_PRIMARY ||
+          event->type != GDK_BUTTON_PRESS) {
          continue;
       }
       if (b->note && x >= b->x + bw - 22. && x <= b->x + bw + 4. && y >= b->y + bh - 22. && y <= b->y + bh + 4.) {
