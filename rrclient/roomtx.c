@@ -65,6 +65,7 @@ typedef struct roomtx {
    gboolean codec_installed; /* Core only. */
    gint installed_generation; /* Last PCM generation with a queued IPC fd. */
    volatile gint codec_write_failed;
+   volatile gint worker_pcm_no_codec, worker_pcm_written;
    gint64 codec_start_attempt_us;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
@@ -900,7 +901,10 @@ static bool roomtx_pack_pcm(int16_t *output, const int16_t *stereo,
 static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
    /* Pure worker-owned state and a duplicated IPC descriptor. No connman,
     * shared codec registry or GStreamer lifecycle on this thread. */
-   if (r->worker_fd < 0 || !r->worker_codec[0]) return;
+   if (r->worker_fd < 0 || !r->worker_codec[0]) {
+      g_atomic_int_inc(&r->worker_pcm_no_codec);
+      return;
+   }
    struct rr_client_media_chan snapshot = {0};
    g_strlcpy(snapshot.codec, r->worker_codec, sizeof(snapshot.codec));
    g_strlcpy(snapshot.uuid, r->worker_tx_uuid, sizeof(snapshot.uuid));
@@ -993,6 +997,7 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
             }
             return;
          }
+         g_atomic_int_inc(&r->worker_pcm_written);
       }
       return;
    }
@@ -1032,6 +1037,7 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
             }
             return;
          }
+         g_atomic_int_inc(&r->worker_pcm_written);
       }
       return;
    }
@@ -1437,6 +1443,8 @@ static gboolean roomtx_poll(gpointer unused) {
       const gint network_failed = g_atomic_int_get(&r->send_failed);
       const gint setup_failed = g_atomic_int_get(&r->setup_failed);
       const gint setup_sent = g_atomic_int_get(&r->setup_sent);
+      const gint worker_no_codec = g_atomic_int_get(&r->worker_pcm_no_codec);
+      const gint worker_written = g_atomic_int_get(&r->worker_pcm_written);
       const gboolean ptt_wired = roomtx_ptt_wired(r);
       const gboolean ptt_high = g_atomic_int_get(&r->ptt_asserted) != 0;
       const unsigned selected_rate=(unsigned)g_atomic_int_get(&r->codec_pcm_rate);
@@ -1458,6 +1466,8 @@ static gboolean roomtx_poll(gpointer unused) {
             rejected && !queued ? "PCM_FORMAT_REJECTED" :
             !seen && missing_channel ? "SOURCE_CHANNEL_MISSING" :
             !seen ? "SOURCE_MISSING" : !queued ? "MIXER_SILENT" :
+            worker_no_codec && !worker_written ? "TX_WORKER_NO_CODEC_FD" :
+            worker_written && !encoded ? "CODEC_NO_OUTPUT" :
             encoder_failed ? "ENCODER_ERROR" : setup_failed ? "CODEC_SETUP_SEND_FAILED" :
             !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
@@ -1472,6 +1482,8 @@ static gboolean roomtx_poll(gpointer unused) {
             !seen && missing_channel ? "The wired producer published PCM without the selected L/R output; inspect mixer routing and cable pins." :
             !seen ? "No PCM reached the selected wired input; inspect the named producer's output and upstream graph cables." :
             !queued ? "Inspect the room transport mixer clock." :
+            worker_no_codec && !worker_written ? "Encoder worker has no active IPC writer; inspect codec grant and descriptor handoff." :
+            worker_written && !encoded ? "PCM reached codec IPC but no encoded frames returned; inspect fwdsp stdout and pipeline." :
             setup_failed ? "Inspect codec setup-frame delivery, especially Ogg/FLAC stream headers." :
             encoder_failed || !encoded ? "Inspect the fwdsp encoder pipeline and startup log." :
             network_failed || !sent ? "Inspect WSS transport and media subscription." :
