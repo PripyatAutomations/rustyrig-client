@@ -1140,25 +1140,68 @@ static void roomtx_refresh_grant(void *data) {
    const unsigned codec_rate = tx && tx->codec[0] &&
       rr_audio_codec_format(tx->codec, &pcm) ? pcm.pcm_rate_hz : 0;
    g_atomic_int_set(&r->codec_pcm_rate, codec_rate);
-   /* Only this connection-scoped core callback may publish the contract.
-    * A worker reads a copy; it never activates connman state itself. */
-   g_mutex_lock(&r->contract_lock);
-   if (!granted || !tx) {
-      if (r->codec[0] || r->tx_uuid[0] || r->stream) {
+   /* The shared fwdsp process registry is core-owned. Only the codec
+    * lifecycle runs here; the worker receives an independent duplicate of
+    * the child IPC writer and never enters the registry. */
+   const gboolean changed = (!granted && r->codec[0]) ||
+      (granted && tx &&
+       (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
+        r->stream != tx->stream));
+   const gboolean write_failed = g_atomic_int_get(&r->codec_write_failed);
+   if (changed || write_failed) {
+      g_atomic_int_set(&r->codec_write_failed, 0);
+      if (r->codec_installed) {
+         fwdsp_codec_stop_channel(r->codec, true, r->identity);
+         r->codec_installed = FALSE;
+      }
+      g_mutex_lock(&r->contract_lock);
+      if (granted && tx) {
+         g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
+         g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
+         r->stream = tx->stream;
+      } else {
          r->codec[0] = 0;
          r->tx_uuid[0] = 0;
          r->stream = 0;
-         g_atomic_int_inc(&r->generation);
       }
-   } else if (strcmp(r->codec, tx->codec) ||
-              strcmp(r->tx_uuid, tx->uuid) || r->stream != tx->stream) {
-      g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
-      g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
-      r->stream = tx->stream;
+      g_mutex_unlock(&r->contract_lock);
       r->sequence = 0;
       g_atomic_int_inc(&r->generation);
    }
-   g_mutex_unlock(&r->contract_lock);
+   if (granted && r->codec[0] && !r->codec_installed) {
+      const gint64 at = g_get_monotonic_time();
+      if (!r->codec_start_attempt_us ||
+          at - r->codec_start_attempt_us >= G_USEC_PER_SEC) {
+         r->codec_start_attempt_us = at;
+         int fd = -1;
+         if (fwdsp_codec_start_local(r->codec, true, r->identity) >= 0) {
+            fd = fwdsp_codec_dup_input(r->codec, true, r->identity);
+            if (fd < 0) {
+               fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            }
+         }
+         if (fd >= 0) {
+            roomtx_packet_t *command = g_new0(roomtx_packet_t, 1);
+            command->contract_update = true;
+            command->codec_fd = fd;
+            command->generation = g_atomic_int_get(&r->generation);
+            g_strlcpy(command->codec, r->codec, sizeof(command->codec));
+            g_strlcpy(command->tx_uuid, r->tx_uuid, sizeof(command->tx_uuid));
+            command->stream = r->stream;
+            r->codec_installed = TRUE;
+            g_async_queue_push(r->queue, command);
+            Log(LOG_DEBUG, "audio.roomtx",
+                "Room TX encoder IPC ready: room=%s codec=%s stream=%u "
+                "generation=%d (PCM processed on dedicated worker)",
+                r->room, r->codec, (unsigned)r->stream, command->generation);
+         } else {
+            Log(LOG_WARN, "audio.roomtx",
+                "TX codec worker unavailable: room=%s codec=%s. "
+                "PCM remains blocked; retrying codec setup.",
+                r->room, r->codec);
+         }
+      }
+   }
    const gboolean was_granted = g_atomic_int_get(&r->granted);
    if (was_granted != granted) {
       if (granted) {
