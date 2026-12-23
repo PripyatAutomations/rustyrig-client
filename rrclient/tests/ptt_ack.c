@@ -151,6 +151,8 @@ int main(void) {
    assert(!strcmp(server_grant_room, "#site-rig0") && server_grant_vfo == 'A');
    rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"someone-else\",\"room\":\"#site-rig0\",\"vfo\":\"A\",\"ptt\":true}}", ws_conn, NULL);
    assert(server_grants == 1);
+   rrclient_handle_cat(NULL, "{\"cat\":{\"room\":\"#site-rig0\",\"state\":{\"ptt\":true,\"vfo\":\"A\"}}}", ws_conn, NULL);
+   assert(server_grants == 1); /* Anonymous rig state cannot grant TX. */
    assert(confirmations == 1 && confirmed);
    assert(dict_get_bool(observed, "ptt", false));
    assert(!strcmp(dict_get(observed, "vfo", ""), "A"));
