@@ -630,6 +630,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    r->next = roomtx_rooms;
    roomtx_rooms = r;
    G_UNLOCK(roomtx_registry);
+   r->encoder_thread = g_thread_new("room-tx-encode", roomtx_encoder_worker, r);
    Log(LOG_DEBUG, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
 }
 /* Caller holds the registry lock so edits cannot repurpose an input
@@ -1084,6 +1085,44 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
       r->worker_codec[0] = 0;
    }
 }
+/* The only consumer of this room's PCM queue. Codec lifecycle and
+ * resampler state never run on GTK/core or on the network connection context. */
+static gpointer roomtx_encoder_worker(gpointer data) {
+   roomtx_t *r = data;
+   gint last_generation = -1;
+   while (!g_atomic_int_get(&r->worker_stop)) {
+      roomtx_packet_t *packet = g_async_queue_timeout_pop(r->queue, 20000);
+      const gint generation = g_atomic_int_get(&r->generation);
+      if (generation != last_generation) {
+         roomtx_encoder_reset_pcm(r);
+         last_generation = generation;
+         gboolean has_contract;
+         g_mutex_lock(&r->contract_lock);
+         has_contract = r->codec[0] && r->tx_uuid[0] && r->stream;
+         g_mutex_unlock(&r->contract_lock);
+         if (!has_contract && r->worker_codec[0]) {
+            fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
+            r->worker_codec[0] = 0;
+            r->worker_tx_uuid[0] = 0;
+            r->worker_stream = 0;
+            g_atomic_int_set(&r->ready, 0);
+         }
+      }
+      if (packet) {
+         if (!g_atomic_int_get(&r->worker_stop) &&
+             packet->generation == generation) {
+            roomtx_encode_packet(r, packet);
+         }
+         g_atomic_int_add(&r->pending, -1);
+         g_free(packet);
+      }
+   }
+   if (r->worker_codec[0]) {
+      fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
+      r->worker_codec[0] = 0;
+   }
+   return NULL;
+}
 typedef struct {
    roomtx_t *room;
    gboolean known_tx, subscribed, stream, local_ptt;
@@ -1486,6 +1525,15 @@ void rr_roomtx_shutdown(void) {
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       g_atomic_int_inc(&r->generation);
+      g_atomic_int_set(&r->worker_stop, 1);
+   }
+   /* Join codec workers before releasing their queues, resamplers and DSP.
+    * Worker shutdown is only allowed during the audio subsystem teardown. */
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (r->encoder_thread) {
+         g_thread_join(r->encoder_thread);
+         r->encoder_thread = NULL;
+      }
       if (r->lq) {
          rr_audio_engine_free(r->lq);
          r->lq = NULL;
@@ -1494,10 +1542,7 @@ void rr_roomtx_shutdown(void) {
          rr_audio_engine_free(r->hq);
          r->hq = NULL;
       }
-      if (r->codec[0]) {
-         fwdsp_codec_stop_channel(r->codec, true, r->identity);
-         r->codec[0] = 0;
-      }
+      r->codec[0] = 0;
       if (r->hq_src) {
          rr_pcm_resampler_free(r->hq_src);
          r->hq_src = NULL;
@@ -1512,5 +1557,6 @@ void rr_roomtx_shutdown(void) {
          g_async_queue_unref(r->queue);
          r->queue = NULL;
       }
+      g_mutex_clear(&r->contract_lock);
    }
 }
