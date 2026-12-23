@@ -2988,6 +2988,83 @@ static void routing_shadow_changed(GtkSpinButton *spin, gpointer user) {
       gtk_spin_button_get_value(GTK_SPIN_BUTTON(routing_shadow_spins[2])),
       gtk_spin_button_get_value(GTK_SPIN_BUTTON(routing_shadow_spins[3])));
 }
+/* Shared user preference for both Local and Remote graphs. This is
+ * presentation only: it never changes the graph, pin types or wire planner.
+ * Redraws use the existing drag-driven paint events, not a timer. */
+#define ROUTING_WIRE_SUGGESTIONS_KEY "ui.patchbay.wire-suggestions"
+static guint routing_wire_suggestions_mode = 3;
+static gboolean routing_wire_suggestions_loaded;
+static gboolean routing_wire_suggestions_updating;
+static GtkWidget *routing_wire_suggestions_combo[2];
+
+guint rr_gtk_routing_wire_suggestions_get(void) {
+   if (!routing_wire_suggestions_loaded) {
+      routing_wire_suggestions_loaded = TRUE;
+      char *value = rrclient_database_setting_get(ROUTING_WIRE_SUGGESTIONS_KEY);
+      if (value && *value && strlen(value) == 1 &&
+          value[0] >= '0' && value[0] <= '3') {
+         routing_wire_suggestions_mode = (guint)(value[0] - '0');
+      }
+      g_free(value);
+   }
+   return routing_wire_suggestions_mode;
+}
+
+static void routing_wire_suggestions_changed(GtkComboBox *combo, gpointer user) {
+   (void)user;
+   if (routing_wire_suggestions_updating) {
+      return;
+   }
+   const char *id = gtk_combo_box_get_active_id(combo);
+   if (!id || strlen(id) != 1 || id[0] < '0' || id[0] > '3') {
+      return;
+   }
+   routing_wire_suggestions_mode = (guint)(id[0] - '0');
+   routing_wire_suggestions_loaded = TRUE;
+   rrclient_database_setting_set(ROUTING_WIRE_SUGGESTIONS_KEY, id);
+   routing_wire_suggestions_updating = TRUE;
+   for (guint i = 0; i < G_N_ELEMENTS(routing_wire_suggestions_combo); i++) {
+      if (GTK_IS_COMBO_BOX(routing_wire_suggestions_combo[i]) &&
+          GTK_WIDGET(routing_wire_suggestions_combo[i]) != GTK_WIDGET(combo)) {
+         gtk_combo_box_set_active_id(
+            GTK_COMBO_BOX(routing_wire_suggestions_combo[i]), id);
+      }
+   }
+   routing_wire_suggestions_updating = FALSE;
+   if (graph_canvas) {
+      gtk_widget_queue_draw(graph_canvas);
+   }
+}
+
+GtkWidget *rr_gtk_routing_wire_suggestions_control(void) {
+   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   GtkWidget *label = gtk_label_new("Drag hints");
+   GtkWidget *choice = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "0", "Off");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "1", "Highlight pins");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "2", "Ghost wires");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice), "3", "Both");
+   char current[2] = {(char)('0' + rr_gtk_routing_wire_suggestions_get()), 0};
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice), current);
+   gtk_widget_set_tooltip_text(choice,
+      "Visual suggestions only. Shows signal-type/direction matches while "
+      "dragging a wire; dashed ghosts are NOT actual cables. "
+      "The graph validates rate, authority and other constraints on drop.");
+   for (guint i = 0; i < G_N_ELEMENTS(routing_wire_suggestions_combo); i++) {
+      if (!routing_wire_suggestions_combo[i]) {
+         routing_wire_suggestions_combo[i] = choice;
+         g_object_add_weak_pointer(G_OBJECT(choice),
+             (gpointer *)&routing_wire_suggestions_combo[i]);
+         break;
+      }
+   }
+   g_signal_connect(choice, "changed",
+                    G_CALLBACK(routing_wire_suggestions_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(box), choice, TRUE, TRUE, 0);
+   return box;
+}
+
 static GtkWidget *routing_wire_sag_spin;
 static gulong routing_wire_sag_handler;
 static gboolean routing_wire_sag_restored;
@@ -8403,6 +8480,19 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
    rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
+   /* Low-cost, view-only affordance. Exact socket/routing validation still
+    * happens on drop. Reuse the same typed descriptors used by hit tests. */
+   if (!projection_only && graph_drag_channel >= 0 &&
+       rr_gtk_routing_wire_suggestions_get()) {
+      const gint origin = graph_drag_mixer ?
+         -graph_drag_source - 1 : graph_drag_source;
+      if (origin >= 0 && (guint)origin < g->node_count) {
+         rr_gtk_graph_draw_pin_suggestions(
+            cr, nodes, g->node_count, (guint)origin,
+            !graph_drag_mixer, (guint)graph_drag_channel,
+            rr_gtk_routing_wire_suggestions_get());
+      }
+   }
    if(!projection_only &&
       routing_page_domain(rr_logic_canvas_get_page())==RR_AUDIO_PAGE_ROUTING) {
       char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
@@ -23171,6 +23261,8 @@ void gtk_audio_graph_present(void) {
                                                    "block is selected. Multi-select stays manual via Wires > Highlight.");
       g_signal_connect(highlight_check, "toggled", G_CALLBACK(routing_auto_highlight_changed), NULL);
       gtk_box_pack_start(GTK_BOX(wire_box), highlight_check, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(wire_box),
+         rr_gtk_routing_wire_suggestions_control(), FALSE, FALSE, 0);
       gtk_container_add(GTK_CONTAINER(wire_popover), wire_box);
       gtk_widget_show_all(wire_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
