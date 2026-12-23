@@ -13,6 +13,21 @@ touch zoom buttons) opens this legend without leaving the graph.
 | **Orange** | Bypass | Standby/fallback audio connection, used if the normal source fails |
 | **Black** | Serial CAT / GPS | Local PTY bindings between virtual rigs and selected remote resources; not raw serial tunneled across the mesh |
 
+## Property pin exposure
+
+On the **Tone Detector**, the properties dialog has a checkbox alongside
+Frequency, Tolerance and Minimum Level. Checked means the compatible
+numeric input socket is visible and routable; unchecked means the value
+is edited only in the properties dialog. The PCM input and DETECT output
+remain present. A connected control pin cannot be hidden: explicitly
+disconnect the cable before unchecking the box, so an active route never
+becomes invisible. The saved property value survives hiding and showing
+its control socket.
+
+This is the initial implementation for typed utility parameters. Other
+block providers still need equivalent property metadata and rejection
+of hidden-socket connections before the checkboxes are generalized.
+
 ## Cable styles (independent of color)
 
 | Style | Meaning |
