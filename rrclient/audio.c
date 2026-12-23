@@ -2109,7 +2109,11 @@ static bool audio_local_rx_start_format_locked(const char *id, const rr_pcm_stre
     * compound it across the downstream graph or TX chain. */
    if (g_str_has_prefix(id, "room.audio.") && g_str_has_suffix(id, ".rx") &&
        !g_str_has_prefix(id, "room.audio.v")) {
-      (void)rr_audio_engine_jitter_policy(target, id, 2, 4, 10);
+      /* RX packet-arrival gaps have reached ~190ms with healthy codec
+       * sequence counters. The old 200ms ceiling could not recover once
+       * jitter reached that limit. Allow an adaptive 300ms target only on
+       * explicitly wired room RX streams; start at 80ms as before. */
+      (void)rr_audio_engine_jitter_policy(target, id, 2, 4, 15);
    }
    if (!existing && g_str_has_prefix(id, "roomvoice.")) {
       /* Each active speaker is a graph-visible source connected to local.chat.mix.
