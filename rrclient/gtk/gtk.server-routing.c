@@ -13848,12 +13848,29 @@ static void remote_host_tabs_sync(void) {
    }
    for(guint i=0;i<remote_host_tabs->len;i++) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
-      if(!strcmp(host->profile,profile) && !g_strcmp0(host->owner,owner)) {
-         g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
+      const gboolean same_route = !strcmp(host->profile, profile) &&
+                                  !g_strcmp0(host->owner, owner);
+      /* A signed mesh owner identifies one server, even over other relays.
+       * Preserve the existing transport and its staged document. */
+      const gboolean same_server = owner && *owner && host->owner[0] &&
+                                   !g_strcmp0(host->owner, owner);
+      if (same_route || same_server) {
+         if (same_server && !same_route) {
+            const guint changed = g_signal_lookup("changed", GTK_TYPE_COMBO_BOX);
+            g_signal_handlers_block_matched(server_entry, G_SIGNAL_MATCH_ID,
+                                            changed, 0, NULL, NULL, NULL);
+            (void)gtk_combo_box_set_active_id(GTK_COMBO_BOX(server_entry),
+                                              host->selector_id);
+            g_signal_handlers_unblock_matched(server_entry, G_SIGNAL_MATCH_ID,
+                                              changed, 0, NULL, NULL, NULL);
+         } else {
+            g_strlcpy(host->selector_id, id, sizeof(host->selector_id));
+         }
          remote_host_editor_activate(host);
-         if(!remote_host_switching)
+         if (!remote_host_switching) {
             gtk_notebook_set_current_page(remote_host_notebook,
-                                           gtk_notebook_page_num(remote_host_notebook,host->page));
+                gtk_notebook_page_num(remote_host_notebook, host->page));
+         }
          return;
       }
    }
