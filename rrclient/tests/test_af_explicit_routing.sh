@@ -11,7 +11,8 @@ if grep -Fq 'g_strlcpy(u->info.source_a, "local.src.dsp0"' "$file"; then
 fi
 grep -Fq 'u->info.kind != RR_UTILITY_AF_VIEW ||' "$file"
 grep -Fq 'strcmp(u->info.source_a, source)' "$file"
-grep -Fq 'rr_af_spectrum_push_rate(id, pcm, frames, format->sample_rate_hz, format->channels)' "$file"
+grep -Fq 'rr_af_spectrum_push_rate(id, pcm, frames, rate, 1)' "$file"
+grep -Fq 'rr_af_spectrum_push_rate(id, mono, n, rate, 1)' "$file"
 # The graph AF request must not silently use the audible legacy feed.
 grep -Fq 'A graph-owned AF window is an actual sink, not a fallback' rrclient/audio.c
 echo 'PASS: AF viewer requires an explicit persisted AUDIO IN connection'
