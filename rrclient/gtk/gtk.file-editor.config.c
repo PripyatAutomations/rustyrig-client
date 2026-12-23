@@ -3,7 +3,9 @@
 #define __RRCLI 1
 #include "gtk.file-editor.config.h"
 #include "gtk.profile.h"
+#include <rrclient/audio.h>
 #include <rrclient/config.layers.h>
+#include <librustyaxe/event-bus.h>
 #include <librustyaxe/core.h>
 #include <librustyaxe/config.h>
 #include <gtk/gtk.h>
