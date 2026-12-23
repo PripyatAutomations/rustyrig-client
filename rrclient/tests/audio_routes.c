@@ -59,6 +59,27 @@ void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes, unsigned rat
 void rrclient_private_call_capture(const void *pcm, size_t bytes) {
    (void)pcm; (void)bytes;
 }
+/* This RX queue fixture has no IC, room TX, or room voice transports.
+ * Keep these producer boundaries explicit; a real TX test uses roomtx.c. */
+void rrclient_ic_pcm_publish(const char *source, const void *samples,
+                             size_t frames, const rr_pcm_stream_format_t *format) {
+   (void)source; (void)samples; (void)frames; (void)format;
+}
+bool rr_roomtx_wants_source(const char *source) {
+   (void)source;
+   return false;
+}
+void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) {
+   (void)rx_uuid; (void)profile; (void)room;
+}
+void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
+                    const rr_pcm_stream_format_t *format) {
+   (void)source; (void)pcm; (void)frames; (void)format;
+}
+void rrclient_roomvoice_capture_room(const char *room, const void *pcm,
+                                     size_t bytes, unsigned rate) {
+   (void)room; (void)pcm; (void)bytes; (void)rate;
+}
 
 /* The routing fixture intentionally has no physical rig, virtual rig,
  * utility viewers, soundboard or modem TX. The client core now calls
