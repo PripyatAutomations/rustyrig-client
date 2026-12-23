@@ -3514,6 +3514,147 @@ static double routing_node_y(const rr_ag_view_node_t *node) {
    return pos ? pos->y : GRAPH_LAYOUT_MARGIN;
 }
 
+/* Graph-only suggestion: a preview is never a live control connection.
+ * It becomes one solely through the same binding event used by pin drags.
+ * With multiple rigs an arbitrary first match would be unsafe; offer no
+ * suggestion until the operator chooses the appropriate logical source. */
+static gboolean routing_talkback_suggestion(double *x0, double *y0,
+                                            double *x1, double *y1,
+                                            char controller[64]) {
+   if (!graph_snapshot || !x0 || !y0 || !x1 || !y1 || !controller) {
+      return FALSE;
+   }
+   controller[0] = 0;
+   gint speaker = -1;
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      if (!strcmp(graph_snapshot->nodes[i].id, "local.dsp0.speaker.hq") &&
+          routing_block_on_page(graph_snapshot->nodes[i].id)) {
+         speaker = (gint)i;
+         break;
+      }
+   }
+   if (speaker < 0) {
+      return FALSE;
+   }
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      const rr_ag_view_typed_wire_t *wire = &graph_snapshot->typed_wires[i];
+      if (wire->dst == (guint)speaker &&
+          wire->destination_socket == RR_AUDIO_SOURCE_MUTE_SOCKET) {
+         return FALSE;
+      }
+   }
+   gint sender = -1;
+   char room_uuid[40] = {0};
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (!g_str_has_prefix(n->id, "room.audio.") ||
+          !(g_str_has_suffix(n->id, ".transport.lq") ||
+            g_str_has_suffix(n->id, ".transport.hq")) ||
+          !routing_block_on_page(n->id) || n->health != RR_AG_HEALTHY) {
+         continue;
+      }
+      char ptt[64];
+      if (!rr_roomtx_ptt_binding(n->id, ptt, sizeof(ptt))) {
+         continue;
+      }
+      char id[40] = {0};
+      const char *base = n->id + strlen("room.audio.");
+      const char *end = strstr(base, ".transport.");
+      if (!end || end - base != 36) {
+         continue;
+      }
+      memcpy(id, base, 36);
+      if (room_uuid[0] && strcmp(room_uuid, id)) {
+         return FALSE;
+      }
+      if (!room_uuid[0]) {
+         g_strlcpy(room_uuid, id, sizeof(room_uuid));
+      }
+      if (sender < 0 || g_str_has_suffix(n->id, ".transport.lq")) {
+         sender = (gint)i;
+      }
+   }
+   if (sender < 0) {
+      return FALSE;
+   }
+   const rr_ag_view_node_t *src = &graph_snapshot->nodes[sender];
+   const rr_ag_view_node_t *dst = &graph_snapshot->nodes[speaker];
+   guint src_count = 0, dst_count = 0;
+   const rr_gtk_graph_port_t *out = routing_plugin_descriptors(src, &src_count);
+   const rr_gtk_graph_port_t *in = routing_plugin_descriptors(dst, &dst_count);
+   gboolean have_out = FALSE, have_in = FALSE;
+   for (guint k = 0; out && k < src_count; k++) {
+      if (out[k].output && out[k].name &&
+          !strcmp(out[k].name, "TX ACTIVE")) {
+         *x0 = routing_node_x(src) + out[k].x;
+         *y0 = routing_node_y(src) + out[k].y;
+         have_out = TRUE;
+         break;
+      }
+   }
+   for (guint k = 0; in && k < dst_count; k++) {
+      if (!in[k].output && in[k].name &&
+          !strcmp(in[k].name, "MUTE")) {
+         *x1 = routing_node_x(dst) + in[k].x;
+         *y1 = routing_node_y(dst) + in[k].y;
+         have_in = TRUE;
+         break;
+      }
+   }
+   return have_out && have_in &&
+      rr_roomtx_control_source(src->id, 0, controller, 64);
+}
+static gboolean routing_talkback_suggestion_hit(double x, double y,
+                                                char controller[64]) {
+   double x0, y0, x1, y1;
+   if (!routing_talkback_suggestion(&x0, &y0, &x1, &y1, controller)) {
+      return FALSE;
+   }
+   const double tolerance = CLAMP(10. / MAX(graph_scale, .01), 7., 25.);
+   for (unsigned i = 5; i < 60; i++) {
+      double px, py;
+      rr_patchbay_wire_point(x0, y0, x1, y1,
+                             rr_gtk_graph_wire_sag(), i / 64., &px, &py);
+      if (hypot(px - x, py - y) < tolerance) {
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+static void routing_talkback_suggestion_draw(cairo_t *cr) {
+   if (!cr || graph_drag_channel >= 0) {
+      return;
+   }
+   double x0, y0, x1, y1;
+   char controller[64];
+   if (!routing_talkback_suggestion(&x0, &y0, &x1, &y1, controller)) {
+      return;
+   }
+   cairo_save(cr);
+   const double dash[] = {6., 6.};
+   cairo_set_dash(cr, dash, 2, 0);
+   cairo_set_line_width(cr, 2.2);
+   cairo_set_source_rgba(cr, .88, .64, .18, .65);
+   double begin, end, cx, cy0, cy1;
+   rr_patchbay_wire_stem_controls(x0, y0, x1, y1,
+      rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
+   cairo_move_to(cr, x0, y0);
+   cairo_line_to(cr, begin, y0);
+   cairo_curve_to(cr, cx, cy0, cx, cy1, end, y1);
+   cairo_line_to(cr, x1, y1);
+   cairo_stroke(cr);
+   cairo_set_dash(cr, NULL, 0, 0);
+   double mid_x, mid_y;
+   rr_patchbay_wire_point(x0, y0, x1, y1,
+                          rr_gtk_graph_wire_sag(), .5, &mid_x, &mid_y);
+   cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
+                          CAIRO_FONT_WEIGHT_NORMAL);
+   cairo_set_font_size(cr, 10.);
+   cairo_move_to(cr, mid_x + 6., mid_y - 7.);
+   cairo_show_text(cr, "Double-click to mute talkback");
+   cairo_restore(cr);
+}
+
 /* Resolve a local IC cable against the *existing* rendered soundcard
  * or mixer socket. Do not draw a second synthetic hardware block. */
 static gboolean routing_local_ic_native_pin(const char *id,gboolean output,
@@ -8717,6 +8858,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
    }
 
+   /* Dashed proposals have no runtime effect until explicitly accepted. */
+   routing_talkback_suggestion_draw(cr);
    /* Draw control wires first, then the LV2 pins and backed labels. The text must remain readable when a wire crosses behind it. */
    routing_compact_draw(cr);
    routing_effect_draw(cr);
@@ -19835,6 +19978,15 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    /* Mounted faceplate controls override block-body navigation only
     * within their own control bounding boxes; normal pins remain wired. */
    if(routing_compound_face_press(gx,gy,event)) return TRUE;
+
+   if (event->type == GDK_2BUTTON_PRESS) {
+      char controller[64];
+      if (routing_talkback_suggestion_hit(gx, gy, controller)) {
+         audio_request_source_mute_binding("local.dsp0.speaker.hq", controller);
+         routing_queue();
+         return TRUE;
+      }
+   }
 
    /* A compact CV cable is real graph wiring, even though its synthetic
     * control.UUID runtime node is deliberately not rendered. */
