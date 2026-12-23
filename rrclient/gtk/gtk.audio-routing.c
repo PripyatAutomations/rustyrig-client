@@ -19283,7 +19283,6 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *timers = routing_add_category(menu, "Timers");
    GtkWidget *logic = routing_add_category(menu, "Logic");
    GtkWidget *gates = routing_add_category(logic, "Gates");
-   GtkWidget *constant = routing_add_category(logic, "Constants");
    routing_add_subitem(gates, "Boolean Logic Gate", "widget:gate");
    /* A single RustyUI catalog supplies every application's standard
     * control-block appearance, descriptions and stable action IDs. */
@@ -19292,10 +19291,22 @@ static GtkWidget *routing_add_menu_items(void) {
       if (!spec) continue;
       /* Interactive A/B switches belong with controls, never constants.
        * Preserve the RustyUI action ID; change only menu organization. */
-      const gboolean switch_spec = spec->label && strstr(spec->label,"Switch");
+      const gboolean switch_spec = spec->label && strstr(spec->label, "Switch");
+      /* Standard TRUE/FALSE sources are already in Controls. Avoid a
+       * second Constants category with identical graph block actions. */
+      const gboolean duplicate_constant = spec->label &&
+         (strstr(spec->label, "Constant TRUE") ||
+          strstr(spec->label, "Constant FALSE") ||
+          !g_ascii_strcasecmp(spec->label, "TRUE") ||
+          !g_ascii_strcasecmp(spec->label, "FALSE"));
+      if (duplicate_constant || (spec->id &&
+          (!strcmp(spec->id, "widget:true") ||
+           !strcmp(spec->id, "widget:false")))) {
+         continue;
+      }
       GtkWidget *target = spec->group == RRUI_PATCH_BLOCK_TIMERS ? timers
                         : spec->group == RRUI_PATCH_BLOCK_GATES ? gates
-                        : switch_spec ? controls : constant;
+                        : switch_spec ? controls : logic;
       GtkWidget *item = routing_add_subitem(target, spec->label, spec->id);
       gtk_widget_set_tooltip_text(item, spec->description);
    }
