@@ -9314,6 +9314,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    /* Sinks are not SOURCE blocks: expose the primary physical speaker's
     * own Boolean MUTE pin without muting the shared upstream PCM bus. */
    rr_audio_graph_port_register_named(graph, "local.dsp0.speaker.hq",
+      0x7210u, RR_SIGNAL_PCM, FALSE, audio_hq_output_rate(), FALSE, "L IN");
+   rr_audio_graph_port_register_named(graph, "local.dsp0.speaker.hq",
+      0x7211u, RR_SIGNAL_PCM, FALSE, audio_hq_output_rate(), FALSE, "R IN");
+   rr_audio_graph_port_register_named(graph, "local.dsp0.speaker.hq",
       RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "MUTE");
    {
       char *key = audio_mute_key("local.dsp0.speaker.hq");
