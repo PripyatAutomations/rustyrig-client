@@ -15581,10 +15581,10 @@ static gboolean routing_effect_press(double x, double y, gboolean dbl) {
       }
 
       if (dbl) {
-         /* Pipeline tabs were removed; the graph editor owns this view. */
-         if (audio_tabs) {
-            gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
-         }
+         /* A block's face always edits that block. Navigating to a tab
+          * with no property editor was a dead end for LV2/GStreamer
+          * processors, so use the same provider as right-click. */
+         gtk_block_properties_dialog(b->id, graph_canvas);
       } else {
          routing_effect_drag_index = i;
          routing_effect_drag_x = x - pos->x;
