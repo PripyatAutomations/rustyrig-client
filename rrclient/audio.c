@@ -4329,9 +4329,17 @@ static unsigned audio_device_stable_slot(const char *device, bool capture,
          g_free(owner);
          g_free(owner_key);
       }
-   } else {
-      /* Preserve current numbering on first registration where possible.
-       * Existing reservations, including absent hardware, are untouchable. */
+   }
+   if (!slot) {
+      /* A stale identity -> slot setting can survive a failed migration or
+       * partially written reservation. Do not make its selected sound card
+       * disappear from the graph forever. Never steal a different owner's
+       * slot; assign a new stable slot and persist both halves of the map. */
+      if (saved && *saved) {
+         Log(LOG_WARN, "audio.device",
+             "Saved sound-card slot is inconsistent; rebuilding reservation for %s",
+             identity);
+      }
       for (unsigned candidate = preferred; candidate && candidate < G_MAXUINT; candidate++) {
          char *owner_key = g_strdup_printf("audio.device.slot.%u.owner", candidate);
          char *owner = rrclient_database_setting_get(owner_key);
@@ -4342,10 +4350,11 @@ static unsigned audio_device_stable_slot(const char *device, bool capture,
             char number[32];
             g_snprintf(number, sizeof(number), "%u", candidate);
             if ((ours || rrclient_database_setting_set(owner_key, identity)) &&
-                rrclient_database_setting_set(key, number))
+                rrclient_database_setting_set(key, number)) {
                slot = candidate;
-            g_free(owner_key);
-            break;
+               g_free(owner_key);
+               break;
+            }
          }
          g_free(owner_key);
       }
