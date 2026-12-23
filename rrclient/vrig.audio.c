@@ -21,6 +21,8 @@
 typedef struct {
    uint32_t modules[3];
    bool enabled, pcm_started;
+   bool provisioned; /* Virtual sound card exists independently of CAT/GPS. */
+   bool attached;    /* Confirmed, visible link to the matching virtual rig. */
    unsigned channels; /* public virtual device: 1 mono or 2 stereo */
    rr_audio_engine_t *rx_mix;
    int rx_fd;
@@ -47,6 +49,13 @@ static void reconcile(device_t *d);
 unsigned rr_vrig_audio_channels(unsigned slot) {
    return slot < RR_SERCOM_VRIG_MAX ? (devices[slot].channels == 1 ? 1u : 2u) : 0u;
 }
+bool rr_vrig_audio_present(unsigned slot) {
+   return slot < RR_SERCOM_VRIG_MAX && devices[slot].provisioned;
+}
+bool rr_vrig_audio_attached(unsigned slot) {
+   return rr_vrig_audio_present(slot) && devices[slot].attached &&
+          rr_vrig_present(slot);
+}
 bool rr_vrig_audio_enabled(unsigned slot) {
    return slot < RR_SERCOM_VRIG_MAX && devices[slot].enabled;
 }
@@ -59,7 +68,7 @@ static void channels_received(const rr_event_message_t *message, void *unused) {
       return;
    const rr_vrig_audio_channels_request_t *req=message->payload;
    if (req->slot >= RR_SERCOM_VRIG_MAX || (req->channels != 1 && req->channels != 2) ||
-       !rr_vrig_present(req->slot))
+       !devices[req->slot].provisioned)
       return;
    device_t *d=&devices[req->slot];
    if (d->channels == req->channels) return;
@@ -113,7 +122,7 @@ static void destination_received(const rr_event_message_t *message, void *unused
       return;
    }
    const rr_vrig_tx_destination_t *r = message->payload;
-   if (r->slot >= RR_SERCOM_VRIG_MAX || !rr_vrig_present(r->slot) || !memchr(r->profile, 0, sizeof(r->profile)) || !memchr(r->rx_uuid, 0, sizeof(r->rx_uuid)) ||
+   if (r->slot >= RR_SERCOM_VRIG_MAX || !devices[r->slot].provisioned || !memchr(r->profile, 0, sizeof(r->profile)) || !memchr(r->rx_uuid, 0, sizeof(r->rx_uuid)) ||
        (!!r->profile[0] != !!r->rx_uuid[0]) || strchr(r->rx_uuid, '|')) {
       return;
    }
@@ -273,7 +282,7 @@ static void rx_route_received(const rr_event_message_t *message, void *unused) {
    if (r->slot >= RR_SERCOM_VRIG_MAX || !memchr(r->source, 0, sizeof(r->source)) || !r->source[0] || !strcmp(r->source, "rig.src")) {
       return;
    }
-   if (r->connect && !rr_vrig_present(r->slot)) {
+   if (r->connect && !devices[r->slot].provisioned) {
       return;
    }
    device_t *d = &devices[r->slot];
@@ -496,11 +505,25 @@ static void request_received(const rr_event_message_t *message, void *unused) {
       return;
    }
    const rr_vrig_audio_request_t *req = message->payload;
-   if (req->slot >= RR_SERCOM_VRIG_MAX || stopping || (req->enabled && !rr_vrig_present(req->slot))) {
+   if (req->slot >= RR_SERCOM_VRIG_MAX || stopping) {
       return;
    }
    device_t *d = &devices[req->slot];
    char key[80];
+   if (req->enabled && !d->provisioned) {
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.present", req->slot);
+      if (!rrclient_database_setting_set(key, "true")) {
+         publish(d, false);
+         return;
+      }
+      d->provisioned = true;
+      d->channels = 2;
+      /* A sound-only card has no CAT/GPS device and no implicit binding.
+       * The audio graph remains entirely explicit until the user wires it. */
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.attached", req->slot);
+      rrclient_database_setting_set(key, "false");
+      d->attached = false;
+   }
    snprintf(key, sizeof(key), "audio.vrig.%u.export", req->slot);
    if (!rrclient_database_setting_set(key, req->enabled ? "true" : "false")) {
       publish(d, false);
@@ -526,7 +549,9 @@ static void block_received(const rr_event_message_t *message, void *unused) {
    unsigned slot = req->slot;
    if (req->create && slot == RR_SERCOM_VRIG_MAX) {
       for (slot = 0; slot < RR_SERCOM_VRIG_MAX; slot++) {
-         if (!rr_vrig_present(slot) && devices[slot].modules[0] == UINT32_MAX && devices[slot].modules[1] == UINT32_MAX &&
+         if (!rr_vrig_present(slot) && !devices[slot].provisioned &&
+             devices[slot].modules[0] == UINT32_MAX &&
+             devices[slot].modules[1] == UINT32_MAX &&
              devices[slot].modules[2] == UINT32_MAX) {
             break;
          }
@@ -539,7 +564,9 @@ static void block_received(const rr_event_message_t *message, void *unused) {
    char key[96];
    g_snprintf(key, sizeof(key), "routing.vrig.%u.present", slot);
    if (req->create) {
-      if (rr_vrig_present(slot) || d->modules[0] != UINT32_MAX || d->modules[1] != UINT32_MAX || d->modules[2] != UINT32_MAX) {
+      if (rr_vrig_present(slot) || d->provisioned ||
+          d->modules[0] != UINT32_MAX || d->modules[1] != UINT32_MAX ||
+          d->modules[2] != UINT32_MAX) {
          return;
       }
       if (!rr_vrig_mix_open(slot, tx_mix_output, NULL)) {
@@ -549,22 +576,30 @@ static void block_received(const rr_event_message_t *message, void *unused) {
          rr_vrig_mix_close(slot);
          return;
       }
-      /* Virtual audio is enabled when a block is created. The existing
-       * Export sound device action can explicitly turn it off. */
+      /* CAT/GPS creation is independent. Only the explicitly confirmed
+       * checkbox creates the separate virtual sound card; its association
+       * to this rig is recorded as a real user-approved binding. */
+      d->provisioned = req->create_audio;
+      d->attached = req->create_audio;
+      d->enabled = req->create_audio;
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.present", slot);
+      rrclient_database_setting_set(key, req->create_audio ? "true" : "false");
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.attached", slot);
+      rrclient_database_setting_set(key, req->create_audio ? "true" : "false");
       g_snprintf(key, sizeof(key), "audio.vrig.%u.export", slot);
-      if (!rrclient_database_setting_set(key, "true")) {
-         Log(LOG_WARN, "vrig.audio", "Could not persist vrig%u sound export", slot);
+      rrclient_database_setting_set(key, req->create_audio ? "true" : "false");
+      if (req->create_audio) {
+         char channel_key[80];
+         g_snprintf(channel_key, sizeof(channel_key),
+                    "audio.vrig.%u.channels", slot);
+         rrclient_database_setting_set(channel_key, "2");
+         d->channels = 2;
+         reconcile(d);
       }
-      char channel_key[80];
-      g_snprintf(channel_key,sizeof(channel_key),"audio.vrig.%u.channels",slot);
-      if (!rrclient_database_setting_set(channel_key,"2")) {
-         Log(LOG_WARN,"vrig.audio","Could not persist vrig%u default stereo mode",slot);
+      if (!rr_sercom_vrig_ensure_ports(slot)) {
+         Log(LOG_WARN, "vrig.audio",
+             "vrig%u created but CAT/GPS PTY export is incomplete", slot);
       }
-      d->channels=2;
-      d->enabled = true;
-      if (!rr_sercom_vrig_ensure_ports(slot))
-         Log(LOG_WARN, "vrig.audio", "vrig%u created but CAT/GPS PTY export is incomplete", slot);
-      reconcile(d);
    } else {
       if (!rr_vrig_present(slot)) {
          return;
@@ -579,22 +614,18 @@ static void block_received(const rr_event_message_t *message, void *unused) {
       memset(&destinations[slot], 0, sizeof(destinations[slot]));
       pending_tx[slot].at = 0;
       g_mutex_unlock(&tx_lock);
-      d->enabled = false;
-      if (d->pcm_started) {
-         pcm_stop(d);
-      }
-      reconcile(d);
+      /* Remove the CAT/GPS rig, not a separate sound card the user may
+       * still need. Detach the association and preserve PCM resources. */
+      d->attached = false;
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.attached", slot);
+      rrclient_database_setting_set(key, "false");
       bool ok = rr_sercom_vrig_remove(slot);
       g_snprintf(key, sizeof(key), "audio.vrig.%u.tx.destination", slot);
       if (!rrclient_database_setting_set(key, "")) {
          ok = false;
       }
-      g_snprintf(key, sizeof(key), "audio.vrig.%u.channels", slot);
-      if (!rrclient_database_setting_set(key, "")) ok=false;
-      g_snprintf(key, sizeof(key), "audio.vrig.%u.export", slot);
-      if (!rrclient_database_setting_set(key, "false")) {
-         ok = false;
-      }
+      /* Do not erase the independent virtual card's channel mode,
+       * enable state, or persisted audio routes on rig removal. */
       g_snprintf(key, sizeof(key), "audio.vrig.%u.rx.source", slot);
       if (!rrclient_database_setting_set(key, "")) {
          ok = false;
@@ -608,10 +639,12 @@ static void block_received(const rr_event_message_t *message, void *unused) {
             }
          }
       }
-      memset(d->rx_sources, 0, sizeof(d->rx_sources));
-      memset(d->tx_sources, 0, sizeof(d->tx_sources));
-      memset(d->tx_formats, 0, sizeof(d->tx_formats));
-      rr_vrig_mix_close(slot);
+      if (!d->provisioned) {
+         memset(d->rx_sources, 0, sizeof(d->rx_sources));
+         memset(d->tx_sources, 0, sizeof(d->tx_sources));
+         memset(d->tx_formats, 0, sizeof(d->tx_formats));
+         rr_vrig_mix_close(slot);
+      }
       g_mutex_unlock(&rx_lock);
       if (!ok) {
          Log(LOG_WARN, "vrig.audio", "Virtual rig %u removed; some saved settings could not be cleared", slot);
@@ -639,10 +672,23 @@ void rr_vrig_audio_init(void) {
       snprintf(d->rx, sizeof(d->rx), "rrclient-vrig%u-rx-internal", i);
       snprintf(d->tx, sizeof(d->tx), "rrclient-vrig%u-tx", i);
       snprintf(d->mic, sizeof(d->mic), "rrclient-vrig%u-rx", i);
-      if (!rr_vrig_present(i)) {
+      char key[80];
+      /* Legacy rigs predate the separate virtual-sound-card inventory.
+       * Migrate them without adding an export for newly created CAT-only
+       * rigs. A sound card need not have any matching serial rig. */
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.present", i);
+      char *present = rrclient_database_setting_get(key);
+      d->provisioned = present ? !strcmp(present, "true") :
+                        rr_vrig_present(i);
+      g_free(present);
+      g_snprintf(key, sizeof(key), "audio.vrig.%u.attached", i);
+      char *attached = rrclient_database_setting_get(key);
+      d->attached = attached ? !strcmp(attached, "true") :
+                    (d->provisioned && rr_vrig_present(i));
+      g_free(attached);
+      if (!d->provisioned && !rr_vrig_present(i)) {
          continue;
       }
-      char key[80];
       snprintf(key, sizeof(key), "audio.vrig.%u.tx.destination", i);
       char *target = rrclient_database_setting_get(key);
       char *sep = target ? strrchr(target, '|') : NULL;
@@ -657,7 +703,8 @@ void rr_vrig_audio_init(void) {
       g_free(target);
       snprintf(key, sizeof(key), "audio.vrig.%u.export", i);
       char *saved = rrclient_database_setting_get(key);
-      d->enabled = !saved || !strcmp(saved, "true");
+      d->enabled = d->provisioned &&
+                   (!saved || !strcmp(saved, "true"));
       g_free(saved);
       for (unsigned j = 0; j < RR_VRIG_PCM_INPUT_MAX; j++) {
          snprintf(key, sizeof(key), "audio.vrig.%u.rx.source.%u", i, j);
