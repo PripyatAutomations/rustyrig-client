@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Add graph regression covering per-rig talkback monitor muting as
+    separate control fanout while modem, waterfall and recording PCM
+    connections stay intact. Do not implement opt-out using SOURCE/MUTE.
+
   * Restore default-on rig talkback without globally PAUSING other listeners:
     new rig graphs get an explicit TX->RX codec cable; existing saved graphs
     remain authoritative. Client ignores obsolete half-duplex RX pauses;
