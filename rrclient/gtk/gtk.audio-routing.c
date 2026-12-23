@@ -5673,10 +5673,12 @@ static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
 }
 
 static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
-   /* The explicit UI 16k->HQ converter is also a real mono PCM output,
-    * not a second implicit capture or merely a decorative processor. */
-   if (!n || (n->type != RR_AG_SOURCE && strcmp(n->id,"local.ui.sounds.hq")))
+   /* SOURCE is a display category, not a PCM capability. A generator,
+    * filter, converter or other processor can publish the same PCM as
+    * a physical mic. Validate its format rather than its block family. */
+   if (!n || (n->type != RR_AG_SOURCE && !rr_audio_graph_pcm_output(n))) {
       return FALSE;
+   }
    /* An SDR's receive stream is read-only to the patchbay and may arrive at
     * its native clock/format. The modem capture path does its own conversion;
     * read_only and the speaker-mixer's 16 kHz constraints do not apply. */
@@ -5695,8 +5697,8 @@ static gboolean routing_modem_source(const rr_ag_view_node_t *n) {
 }
 /* Capture PCM is resampled to 16 kHz mono before delivery to audio.c. */
 static gboolean routing_lv2_source(const rr_ag_view_node_t *n) {
-   return (strcmp(n->id, "local.playback") && routing_modem_source(n)) ||
-          (n->type == RR_AG_SOURCE && !strcmp(n->id, "local.dsp0.mic.lq"));
+   return n && ((strcmp(n->id, "local.playback") && routing_modem_source(n)) ||
+          (n->type == RR_AG_SOURCE && !strcmp(n->id, "local.dsp0.mic.lq")));
 }
 
 /* Convert the active rig graph alias back into a real PCM stream before passing it to the core modem route API. */
@@ -6439,15 +6441,24 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                const unsigned ports = rr_audio_utility_port_mask(info.kind);
                const gboolean tx = !strcmp(dst->id, "local.mix.tx.lq") ||
                                    !strcmp(dst->id, "local.mix.tx.hq");
+               const gboolean rx = !strcmp(dst->id, "local.mix.rx.lq") ||
+                                   !strcmp(dst->id, "local.mix.rx.hq");
+               const gint src_index = graph_drag_mixer ? peer : origin;
+               const gint dst_index = graph_drag_mixer ? origin : peer;
+               const gboolean pcm = routing_trunk_port_signal(src_index, src_pin, FALSE, NULL) == RR_SIGNAL_PCM &&
+                   (routing_trunk_port_signal(dst_index, dst_pin, TRUE, NULL) == RR_SIGNAL_PCM ||
+                    ((tx || rx) && dst_pin == 2 && dst->channels == 2));
                const gboolean mic_src = !strcmp(dst->id, "local.dsp0.mic.resample.lq") &&
                   dst_pin == 0 && dst->channels == 1 &&
                   rr_audio_utility_testgen(info.kind);
-               if ((ports & RR_UTILITY_OUT_A) && !(ports & RR_UTILITY_OUT_B) &&
-                   ((tx && info.rate_hz == dst->rate_hz) ||
+               if (pcm && (ports & RR_UTILITY_OUT_A) && !(ports & RR_UTILITY_OUT_B) &&
+                   (!routing_trunk_resolving || !routing_trunk_expected_target ||
+                    !strcmp(graph_snapshot->nodes[peer].id, routing_trunk_expected_target)) &&
+                   (( (tx || rx) && info.rate_hz == dst->rate_hz) ||
                     (mic_src && info.rate_hz == dst->rate_hz &&
                      info.rate_hz > 16000))) {
                   graph_drag_utility_pcm_slot = slot;
-                  graph_drag_utility_pcm_action = tx ? 't' : 'r';
+                  graph_drag_utility_pcm_action = tx ? 't' : rx ? 'o' : 'r';
                   graph_drag_utility_pcm_channel = (unsigned)dst_pin;
                   *source_index = graph_drag_mixer ? peer : origin;
                   *snap_x = x;
@@ -6662,7 +6673,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * The AF viewer's rate-aware core tap handles the source format. */
       const guint32 source_rate = other->downstream_rate_hz ?
                                   other->downstream_rate_hz : other->rate_hz;
-      gboolean pcm = !utility_boolean && (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
+      gboolean pcm = !utility_boolean &&
+                     (graph_drag_mixer || routing_trunk_port_signal(origin, graph_drag_channel, FALSE, NULL) == RR_SIGNAL_PCM) &&
+                     (rr_audio_graph_pcm_output(other) || af_bus_tap) &&
                      (af_view ? (source_rate >= 8000 && source_rate <= 192000)
                               : flexible ? (source_rate == 16000 || source_rate == 44100 || source_rate == 48000)
                               : hq_switch_input ||
@@ -6773,7 +6786,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    }
 
    /* Utility outputs also connect to RX mixer ears; no implicit TX. */
-   if (!graph_drag_mixer && g_str_has_prefix(origin_node->id, "proc.utility.")) {
+   if (!graph_drag_mixer && g_str_has_prefix(origin_node->id, "proc.utility.") &&
+       routing_trunk_port_signal(origin, graph_drag_channel, FALSE, NULL) == RR_SIGNAL_PCM) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *target = &graph_snapshot->nodes[i];
          if (routing_trunk_resolving && routing_trunk_expected_target && strcmp(graph_snapshot->nodes[i].id, routing_trunk_expected_target)) {
@@ -20417,7 +20431,7 @@ static void routing_graph_commit_connected_target(gint source_index) {
          .port_id = graph_drag_utility_pcm_channel};
       graph_drag_utility_pcm_slot = 0;
       graph_drag_utility_pcm_action = 0;
-      if (req.action == 't' && req.port_id == 2) {
+      if ((req.action == 't' || req.action == 'o') && req.port_id == 2) {
          req.port_id = 0;
          rr_audio_utility_request(&req);
          req.port_id = 1;

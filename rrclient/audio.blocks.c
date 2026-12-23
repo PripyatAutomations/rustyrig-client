@@ -1586,6 +1586,25 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!utility_restoring && u->info.control[0]) {
          Log(LOG_INFO, "audio.graph.edit", "Bound %s CONTROL <- %s COS/numeric", id, u->info.control);
       }
+   } else if (r->action == 'o') {
+      /* Per-ear editing for mono PCM outputs, in either drag direction.
+       * Preserve the other connection even if two requests arrive before
+       * GTK has received the refreshed graph snapshot. */
+      const unsigned ports = rr_audio_utility_port_mask(u->info.kind);
+      if (!(ports & RR_UTILITY_OUT_A) || (ports & RR_UTILITY_OUT_B) ||
+          r->port_id > 1 || (r->value != 0.f && r->value != 1.f)) {
+         return;
+      }
+      unsigned mask = u->info.route == 'S' ? 3u : u->info.route == 'L' ? 1u :
+                      u->info.route == 'R' ? 2u : 0u;
+      const unsigned bit = 1u << r->port_id;
+      mask = r->value == 1.f ? mask | bit : mask & ~bit;
+      const char route = mask == 3 ? 'S' : mask == 1 ? 'L' : mask == 2 ? 'R' : 'M';
+      if (!audio_utility_set_pcm_route(id, route)) {
+         return;
+      }
+      u->info.route = route;
+      util_save(slot, "route", (char[]){route, 0});
    } else if (r->action == 't') {
       const unsigned ports = rr_audio_utility_port_mask(u->info.kind);
       if (!(ports & RR_UTILITY_OUT_A) || (ports & RR_UTILITY_OUT_B) ||

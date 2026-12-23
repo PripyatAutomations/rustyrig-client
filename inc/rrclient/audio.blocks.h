@@ -20,7 +20,7 @@
  * A: add (slot=0 next free), B: clone properties to slot from source block ID (no wires),
  * D: delete, I/J: input A/B, C: control, W: wire by stable socket ID
  * O: output route L/R/S/M, P: property name/value.
- * t: native TX mixer cable (port_id=channel, value=0/1).
+ * o/t: native RX/TX mixer cable (port_id=channel, value=0/1).
  * r: generator -> primary mono mic SRC input (value=0/1).
  * Kinds: G noise gate, S squelch, L limiter, V speech analyzer,
  * N comfort noise generator, C inline silence replacement, W A/B input switch, D A/B output switch.

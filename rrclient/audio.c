@@ -5976,6 +5976,11 @@ static gboolean audio_lv2_source_present(const char *id) {
    if (audio_lv2_output_owner(id) >= 0) {
       return TRUE;
    }
+   /* The common PCM registry includes generated and processed sources,
+    * which are intentionally absent from the network RX catalog. */
+   if (audio_modem_capture_source_rate(id)) {
+      return TRUE;
+   }
    struct rrclient_rx_stream streams[128] = {0};
    size_t count = MIN(audio_rx_streams(streams, G_N_ELEMENTS(streams)), G_N_ELEMENTS(streams));
 
@@ -9360,7 +9365,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             if (sscanf(node->id, "proc.lv2.%u", &slot) == 1 && slot && slot <= RR_AUDIO_EFFECT_MAX) {
                rr_lv2_effect_t *fx = &lv2_effects[slot - 1];
                g_snprintf(node->rig, sizeof(node->rig), "LV2: %.78s", fx->factory);
-               node->rate_hz = node->downstream_rate_hz = 16000;
+               node->rate_hz = node->downstream_rate_hz = fx->rate_hz;
                node->channels = fx->channels;
                node->sample_format = RR_PCM_S16LE;
                node->read_only = TRUE;
