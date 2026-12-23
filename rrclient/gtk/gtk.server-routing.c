@@ -15941,7 +15941,13 @@ static gboolean gtk_block_properties_edit_binding(
       gtk_box_pack_start(GTK_BOX(content),grid,FALSE,FALSE,0);
    } else {
       GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-      gtk_widget_set_size_request(scroll,440,MIN(560,24+42*(gint)ctx.rows->len));
+      /* Request natural height until the form exceeds screen-friendly
+       * bounds; only then should GTK reveal a vertical scrollbar. */
+      gtk_widget_set_size_request(scroll,440,-1);
+      gtk_scrolled_window_set_propagate_natural_height(
+         GTK_SCROLLED_WINDOW(scroll),TRUE);
+      gtk_scrolled_window_set_max_content_height(
+         GTK_SCROLLED_WINDOW(scroll),560);
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
          GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
       gtk_container_add(GTK_CONTAINER(scroll),grid);
