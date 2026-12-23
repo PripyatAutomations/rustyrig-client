@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Add the default-on audio.hear-own-transmissions preference with live
+    per-room server-confirmed PTT control of MONITOR MUTE. Muting applies
+    only to local primary/secondary listening mixers; independent decoder,
+    modem, AF waterfall, recorder and other PCM consumers remain live.
+    Ignore old audio.mute-talkback config values on upgrade.
+  * Display the managed PTT ACTIVE -> MONITOR MUTE control wire in Local
+    Routing and report confirmed HIGH/LOW state. Cover VFO-specific grants,
+    duplicate confirmations and isolated listener/decoder engine muting.
+
   * Add graph regression covering per-rig talkback monitor muting as
     separate control fanout while modem, waterfall and recording PCM
     connections stay intact. Do not implement opt-out using SOURCE/MUTE.
