@@ -3657,6 +3657,235 @@ static void routing_talkback_suggestion_draw(cairo_t *cr) {
    cairo_restore(cr);
 }
 
+/* The wizard may recommend, but never execute, missing PCM cables.
+ * Every preview resolves two REAL graph nodes and a supported core patch
+ * request; dotted strokes are not inserted in the snapshot or executor. */
+typedef struct {
+   guint from, to, action;
+   guint channel; /* 0 = mono/left, 1 = right */
+   double x0, y0, x1, y1;
+} routing_pcm_suggestion_t;
+enum {
+   ROUTING_PCM_MIC_SRC_IN,
+   ROUTING_PCM_MIC_SRC_OUT,
+   ROUTING_PCM_MIC_LQ_MIX,
+   ROUTING_PCM_MIC_HQ_MIX,
+   ROUTING_PCM_LQ_TRANSPORT,
+   ROUTING_PCM_HQ_TRANSPORT,
+   ROUTING_PCM_RX_LQ_MIX,
+   ROUTING_PCM_RX_SPEAKER
+};
+#define ROUTING_PCM_SUGGESTION_MAX 10
+static gboolean routing_pcm_suggestion_pin(const rr_ag_view_node_t *node,
+                                           gboolean output, guint channel,
+                                           double *x, double *y) {
+   guint count = 0;
+   const rr_gtk_graph_port_t *pins = routing_plugin_descriptors(node, &count);
+   guint ordinal = 0;
+   for (guint p = 0; pins && p < count; p++) {
+      if (pins[p].output != output ||
+          pins[p].signal != RR_GTK_GRAPH_SIGNAL_AUDIO ||
+          pins[p].disabled) {
+         continue;
+      }
+      if (ordinal++ == channel) {
+         *x = routing_node_x(node) + pins[p].x;
+         *y = routing_node_y(node) + pins[p].y;
+         return TRUE;
+      }
+   }
+   if (pins || routing_requires_typed_ports(node->id)) {
+      return FALSE; /* Never invent a missing typed PCM port. */
+   }
+   if (output && !rr_audio_graph_pcm_output(node)) {
+      return FALSE;
+   }
+   if (!output && node->type == RR_AG_SOURCE) {
+      return FALSE;
+   }
+   if (channel && node->channels != 2) {
+      return FALSE;
+   }
+   *x = routing_node_x(node) + (output ? RR_GTK_GRAPH_NODE_W : 0.);
+   *y = routing_node_y(node) +
+        (node->channels == 2 ?
+         (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) :
+         RR_GTK_GRAPH_PIN_MONO_Y);
+   return TRUE;
+}
+static gboolean routing_pcm_suggestion_add(routing_pcm_suggestion_t *items,
+                                           guint *count,
+                                           const char *source, const char *sink,
+                                           guint action, guint channel) {
+   if (!graph_snapshot || !source || !sink ||
+       *count >= ROUTING_PCM_SUGGESTION_MAX) {
+      return FALSE;
+   }
+   gint from = -1, to = -1;
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (!routing_block_on_page(node->id) || graph_missing_since[i]) {
+         continue;
+      }
+      if (!strcmp(node->id, source)) {
+         from = (gint)i;
+      }
+      if (!strcmp(node->id, sink)) {
+         to = (gint)i;
+      }
+   }
+   if (from < 0 || to < 0) {
+      return FALSE;
+   }
+   const rr_ag_view_node_t *a = &graph_snapshot->nodes[from];
+   const rr_ag_view_node_t *b = &graph_snapshot->nodes[to];
+   const unsigned src_rate = a->downstream_rate_hz ?
+                             a->downstream_rate_hz : a->rate_hz;
+   const unsigned dst_rate = b->rate_hz;
+   if (src_rate && dst_rate && src_rate != dst_rate) {
+      return FALSE; /* A converter must be a visible graph block. */
+   }
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->src == (guint)from && wire->dst == (guint)to &&
+          wire->kind == RR_AG_NORMAL &&
+          (wire->dst_channels & (channel ? RR_AG_CHANNEL_RIGHT :
+                                           RR_AG_CHANNEL_LEFT))) {
+         return FALSE;
+      }
+   }
+   double x0, y0, x1, y1;
+   if (!routing_pcm_suggestion_pin(a, TRUE, channel, &x0, &y0) ||
+       !routing_pcm_suggestion_pin(b, FALSE, channel, &x1, &y1)) {
+      return FALSE;
+   }
+   items[(*count)++] = (routing_pcm_suggestion_t){
+      .from = (guint)from, .to = (guint)to, .action = action,
+      .channel = channel, .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1
+   };
+   return TRUE;
+}
+static guint routing_pcm_suggestions(routing_pcm_suggestion_t *items) {
+   if (!graph_snapshot || !items || !routing_rx_snapshot) {
+      return 0;
+   }
+   /* First currently published rig. All TX transports must belong to the
+    * same RX UUID; never mix audio from unrelated server connections. */
+   const struct rrclient_rx_stream *rx = NULL;
+   for (guint i = 0; i < routing_rx_snapshot->count; i++) {
+      if (routing_rx_snapshot->streams[i].uuid[0] &&
+          routing_rx_snapshot->streams[i].server[0]) {
+         rx = &routing_rx_snapshot->streams[i];
+         break;
+      }
+   }
+   if (!rx) {
+      return 0;
+   }
+   char lq[96], hq[96], rx_id[96];
+   g_snprintf(lq, sizeof(lq), "room.audio.%s.transport.lq", rx->uuid);
+   g_snprintf(hq, sizeof(hq), "room.audio.%s.transport.hq", rx->uuid);
+   g_snprintf(rx_id, sizeof(rx_id), "room.audio.%s.rx", rx->uuid);
+   guint count = 0;
+   routing_pcm_suggestion_add(items, &count, "local.dsp0.mic.hq",
+      "local.dsp0.mic.resample.lq", ROUTING_PCM_MIC_SRC_IN, 0);
+   routing_pcm_suggestion_add(items, &count, "local.dsp0.mic.resample.lq",
+      "local.dsp0.mic.lq", ROUTING_PCM_MIC_SRC_OUT, 0);
+   routing_pcm_suggestion_add(items, &count, "local.dsp0.mic.lq",
+      "local.mix.tx.lq", ROUTING_PCM_MIC_LQ_MIX, 0);
+   routing_pcm_suggestion_add(items, &count, "local.dsp0.mic.hq",
+      "local.mix.tx.hq", ROUTING_PCM_MIC_HQ_MIX, 0);
+   routing_pcm_suggestion_add(items, &count, "local.mix.tx.lq",
+      lq, ROUTING_PCM_LQ_TRANSPORT, 0);
+   routing_pcm_suggestion_add(items, &count, "local.mix.tx.hq",
+      hq, ROUTING_PCM_HQ_TRANSPORT, 0);
+   routing_pcm_suggestion_add(items, &count, rx_id,
+      "local.mix.rx.lq", ROUTING_PCM_RX_LQ_MIX, 0);
+   routing_pcm_suggestion_add(items, &count, "local.mix.rx.hq",
+      "local.dsp0.speaker.hq", ROUTING_PCM_RX_SPEAKER, 0);
+   return count;
+}
+static gboolean routing_pcm_suggestion_at(double x, double y,
+                                          routing_pcm_suggestion_t *item) {
+   routing_pcm_suggestion_t candidates[ROUTING_PCM_SUGGESTION_MAX];
+   const guint count = routing_pcm_suggestions(candidates);
+   const double radius = routing_pin_radius();
+   for (guint i = 0; i < count; i++) {
+      const routing_pcm_suggestion_t *p = &candidates[i];
+      for (guint step = 6; step < 60; step++) {
+         double px, py;
+         rr_patchbay_wire_point(p->x0, p->y0, p->x1, p->y1,
+                                rr_gtk_graph_wire_sag(), step / 64., &px, &py);
+         if (hypot(x - px, y - py) <= radius) {
+            *item = *p;
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+static void routing_pcm_suggestions_draw(cairo_t *cr) {
+   routing_pcm_suggestion_t items[ROUTING_PCM_SUGGESTION_MAX];
+   const guint count = routing_pcm_suggestions(items);
+   const double dots[] = {0.1, 6.};
+   for (guint i = 0; i < count; i++) {
+      const routing_pcm_suggestion_t *p = &items[i];
+      double begin, end, cx, cy0, cy1;
+      rr_patchbay_wire_stem_controls(p->x0, p->y0, p->x1, p->y1,
+         rr_gtk_graph_wire_sag(), &begin, &end, &cx, &cy0, &cy1);
+      cairo_save(cr);
+      cairo_set_dash(cr, dots, 2, 0);
+      cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+      cairo_set_line_width(cr, 2.4);
+      /* Same channel palette as the ordinary PCM cable. */
+      if (p->channel) {
+         cairo_set_source_rgba(cr, .76, .38, .88, .85);
+      } else {
+         cairo_set_source_rgba(cr, .16, .78, .91, .85);
+      }
+      cairo_move_to(cr, p->x0, p->y0);
+      cairo_line_to(cr, begin, p->y0);
+      cairo_curve_to(cr, cx, cy0, cx, cy1, end, p->y1);
+      cairo_line_to(cr, p->x1, p->y1);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+   }
+}
+static void routing_pcm_suggestion_accept(const routing_pcm_suggestion_t *p) {
+   if (!p || !graph_snapshot || p->from >= graph_snapshot->node_count ||
+       p->to >= graph_snapshot->node_count) {
+      return;
+   }
+   const char *source = graph_snapshot->nodes[p->from].id;
+   const char *sink = graph_snapshot->nodes[p->to].id;
+   switch (p->action) {
+      case ROUTING_PCM_MIC_SRC_IN:
+         audio_request_mic_rate_edge_channel(TRUE, p->channel, TRUE);
+         break;
+      case ROUTING_PCM_MIC_SRC_OUT:
+         audio_request_mic_rate_edge_channel(FALSE, p->channel, TRUE);
+         break;
+      case ROUTING_PCM_MIC_LQ_MIX:
+         audio_request_mic_tx_channel(p->channel, TRUE);
+         break;
+      case ROUTING_PCM_MIC_HQ_MIX:
+         audio_request_tx_hq_mic_binding_channel(p->channel, TRUE);
+         break;
+      case ROUTING_PCM_LQ_TRANSPORT:
+      case ROUTING_PCM_HQ_TRANSPORT:
+         rr_roomtx_request_bind_port(sink, source, p->channel, p->channel);
+         break;
+      case ROUTING_PCM_RX_LQ_MIX:
+         audio_request_rx_stream_route(source, p->channel ? 'R' : 'L');
+         break;
+      case ROUTING_PCM_RX_SPEAKER:
+         audio_request_device_mixer(sink, source, 'H');
+         break;
+      default:
+         return;
+   }
+   routing_queue();
+}
 /* Resolve a local IC cable against the *existing* rendered soundcard
  * or mixer socket. Do not draw a second synthetic hardware block. */
 static gboolean routing_local_ic_native_pin(const char *id,gboolean output,
@@ -8971,6 +9200,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
 
    /* Dashed proposals have no runtime effect until explicitly accepted. */
    routing_talkback_suggestion_draw(cr);
+   routing_pcm_suggestions_draw(cr);
    /* Draw control wires first, then the LV2 pins and backed labels. The text must remain readable when a wire crosses behind it. */
    routing_compact_draw(cr);
    routing_effect_draw(cr);
@@ -20190,6 +20420,11 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    if(routing_compound_face_press(gx,gy,event)) return TRUE;
 
    if (event->type == GDK_2BUTTON_PRESS) {
+      routing_pcm_suggestion_t suggested;
+      if (routing_pcm_suggestion_at(gx, gy, &suggested)) {
+         routing_pcm_suggestion_accept(&suggested);
+         return TRUE;
+      }
       char controller[64];
       if (routing_talkback_suggestion_hit(gx, gy, controller)) {
          audio_request_source_mute_binding("local.dsp0.speaker.hq", controller);
