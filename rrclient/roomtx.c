@@ -63,6 +63,7 @@ typedef struct roomtx {
    uint8_t worker_stream;
    int worker_fd; /* Worker owns this descriptor until next contract. */
    gboolean codec_installed; /* Core only. */
+   gint installed_generation; /* Last PCM generation with a queued IPC fd. */
    volatile gint codec_write_failed;
    gint64 codec_start_attempt_us;
    volatile gint pending, generation, ready;
@@ -1193,6 +1194,7 @@ static void roomtx_refresh_grant(void *data) {
             g_strlcpy(command->tx_uuid, r->tx_uuid, sizeof(command->tx_uuid));
             command->stream = r->stream;
             r->codec_installed = TRUE;
+            r->installed_generation = command->generation;
             g_async_queue_push(r->queue, command);
             Log(LOG_DEBUG, "audio.roomtx",
                 "Room TX encoder IPC ready: room=%s codec=%s stream=%u "
@@ -1204,6 +1206,24 @@ static void roomtx_refresh_grant(void *data) {
                 "PCM remains blocked; retrying codec setup.",
                 r->room, r->codec);
          }
+      }
+   }
+   /* PTT and graph wiring also invalidate PCM generations. The worker
+    * discards its old fd on generation change; promptly reissue a duplicate
+    * for the SAME authorized codec without restarting the subprocess. */
+   if (granted && r->codec_installed &&
+       r->installed_generation != g_atomic_int_get(&r->generation)) {
+      int fd = fwdsp_codec_dup_input(r->codec, true, r->identity);
+      if (fd >= 0) {
+         roomtx_packet_t *command = g_new0(roomtx_packet_t, 1);
+         command->contract_update = true;
+         command->codec_fd = fd;
+         command->generation = g_atomic_int_get(&r->generation);
+         g_strlcpy(command->codec, r->codec, sizeof(command->codec));
+         g_strlcpy(command->tx_uuid, r->tx_uuid, sizeof(command->tx_uuid));
+         command->stream = r->stream;
+         r->installed_generation = command->generation;
+         g_async_queue_push(r->queue, command);
       }
    }
    const gboolean was_granted = g_atomic_int_get(&r->granted);
