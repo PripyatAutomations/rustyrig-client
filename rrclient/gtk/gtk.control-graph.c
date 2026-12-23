@@ -815,6 +815,36 @@ skip_preview:;
          cairo_restore(cr);
          continue;
       }
+      if (b->timer) {
+         /* Show the schedule in existing free space; details stay in Properties. */
+         char summary[64];
+         if (b->timer_mode == 3) {
+            guint seconds = b->timer_seconds_of_day;
+            g_snprintf(summary, sizeof(summary), "%02u:%02u:%02u daily",
+                       seconds / 3600u, (seconds / 60u) % 60u, seconds % 60u);
+         } else if (b->timer_mode >= 4) {
+            g_snprintf(summary, sizeof(summary), "%s twilight",
+                       b->timer_on_event >= 2 ? "RF greyline" : "Civil");
+         } else if (b->timer_ms >= 60000u) {
+            g_snprintf(summary, sizeof(summary), "%g min", b->timer_ms / 60000.);
+         } else {
+            g_snprintf(summary, sizeof(summary), "%g sec", b->timer_ms / 1000.);
+         }
+         cairo_save(cr);
+         PangoLayout *layout = pango_cairo_create_layout(cr);
+         PangoFontDescription *font = pango_font_description_from_string("Sans 9");
+         pango_layout_set_font_description(layout, font);
+         pango_layout_set_text(layout, summary, -1);
+         pango_layout_set_width(layout, (int)((RR_GTK_GRAPH_NODE_W - 58.) * PANGO_SCALE));
+         pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+         cairo_set_source_rgb(cr, .75, .83, .89);
+         cairo_move_to(cr, b->x + 18., b->y + RR_GTK_GRAPH_NODE_H - 23.);
+         pango_cairo_show_layout(cr, layout);
+         pango_font_description_free(font);
+         g_object_unref(layout);
+         cairo_restore(cr);
+      }
       if (b->timer && b->timer_mode >= 4) {
          const char *names[] = {"OUT", "DUSK", "DAWN"};
          for (unsigned pin = 0; pin < 3; pin++) {
