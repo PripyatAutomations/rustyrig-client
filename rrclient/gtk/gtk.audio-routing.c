@@ -16125,6 +16125,22 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       return TRUE;
    }
 
+   routing_pcm_suggestion_t proposed_pcm;
+   if (routing_pcm_suggestion_at(x, y, &proposed_pcm)) {
+      const rr_ag_view_node_t *from =
+         &graph_snapshot->nodes[proposed_pcm.from];
+      const rr_ag_view_node_t *to =
+         &graph_snapshot->nodes[proposed_pcm.to];
+      gchar *details = g_strdup_printf(
+         "SUGGESTED PCM CONNECTION (not active)\n"
+         "From: %s\nTo: %s\nChannel: %s\n"
+         "Double-click the dotted wire to connect.\n"
+         "The existing graph, resampler and PTT requirements still apply.",
+         from->id, to->id, proposed_pcm.channel ? "Right" : "Mono/Left");
+      gtk_tooltip_set_text(tooltip, details);
+      g_free(details);
+      return TRUE;
+   }
    const routing_trunk_wire_t *trunk_wire=routing_trunk_wire_hover(x,y);
    if (trunk_wire) {
       gchar *details=routing_trunk_hover_details(trunk_wire->trunk);
@@ -23732,7 +23748,16 @@ void gtk_audio_graph_present(void) {
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(visibility_button), visibility_popover);
       gtk_box_pack_start(GTK_BOX(settings_box), visibility_button, FALSE, FALSE, 0);
       GtkWidget *colors_button=rr_gtk_routing_colors_button_new(FALSE);
+      gtk_widget_set_tooltip_text(colors_button,
+         "Pin/wire colors indicate signal type; solid = active, dashed = "
+         "inactive, dotted = suggested (double-click to accept)");
       gtk_box_pack_start(GTK_BOX(settings_box),colors_button,FALSE,FALSE,0);
+      GtkWidget *styles_hint = gtk_label_new(
+         "Cable states:  ━ solid = connected     ┄ dashed = inactive"
+         "     ··· dotted = suggested");
+      gtk_label_set_xalign(GTK_LABEL(styles_hint), 0.);
+      gtk_label_set_line_wrap(GTK_LABEL(styles_hint), TRUE);
+      gtk_box_pack_start(GTK_BOX(settings_box),styles_hint,FALSE,FALSE,0);
 
       gtk_container_add(GTK_CONTAINER(settings), settings_box);
       gtk_widget_show_all(settings_box);
