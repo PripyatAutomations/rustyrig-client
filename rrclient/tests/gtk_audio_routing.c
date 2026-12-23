@@ -90,6 +90,29 @@ int main(int argc, char **argv) {
    assert(wwv && !strcmp(wwv->executable, "rrmodem-time"));
    assert((wwv->capabilities & RR_MODEM_CAP_RX) && !(wwv->capabilities & RR_MODEM_CAP_TX_AUDIO));
    assert(wwv_modes && !strcmp(wwv_modes->modes, "WWV|WWVH"));
+   /* PCM eligibility is a port/format capability, not a SOURCE block
+    * category. Generators, filters and SRCs expose processor outputs. */
+   rr_ag_view_node_t producer = {0};
+   g_strlcpy(producer.id, "proc.utility.1", sizeof(producer.id));
+   producer.type = RR_AG_PROCESSOR;
+   producer.pcm_output = TRUE;
+   producer.channels = 1;
+   producer.sample_format = RR_PCM_S16LE;
+   const unsigned pcm_rates[] = {16000u, 44100u, 48000u};
+   for (unsigned i = 0; i < G_N_ELEMENTS(pcm_rates); i++) {
+      producer.rate_hz = producer.downstream_rate_hz = pcm_rates[i];
+      assert(routing_modem_source(&producer));
+      assert(routing_lv2_source(&producer));
+   }
+   producer.pcm_output = FALSE;
+   assert(!routing_modem_source(&producer));
+   assert(!routing_lv2_source(&producer));
+   producer.pcm_output = TRUE;
+   producer.channels = 2;
+   assert(!routing_modem_source(&producer));
+   producer.channels = 1;
+   producer.rate_hz = producer.downstream_rate_hz = 8000;
+   assert(!routing_modem_source(&producer));
    assert(routing_panel && routing_window && GTK_IS_WIDGET(routing_window));
    assert(!gtk_widget_get_visible(routing_window));
    assert(split_rx && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(split_rx)));
