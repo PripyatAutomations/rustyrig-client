@@ -18551,6 +18551,12 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
    GString *report = g_string_new(
       "Read-only inspection of Local Routing. Nothing is changed or "
       "automatically connected. Nonstandard graphs are supported.\n\n");
+   if (!graph_snapshot) {
+      g_string_append(report,
+         "The local graph has not supplied a routing snapshot yet. "
+         "Use Refresh, then reopen this check. No missing-device or "
+         "unwired-route conclusion can be made until the snapshot arrives.");
+   } else {
    g_string_append_printf(report,
       "PLAYBACK\n  Selected device: %s\n"
       "  Speaker endpoints: %u visible, %u active\n",
@@ -18595,6 +18601,7 @@ static void routing_quick_check_clicked(GtkWidget *item, gpointer unused) {
       "speaker. A wire in this view does not prove audio is reaching the "
       "hardware. Hover blocks and cables for live counters.\n"
       "No automatic PTT, device replacement or hidden fallback is performed.");
+   }
    GtkWidget *parent = graph_canvas ?
       gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dialog = gtk_dialog_new_with_buttons(
