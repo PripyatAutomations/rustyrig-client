@@ -22,6 +22,7 @@
 #include <librustyaxe/event-bus.h>
 #include <librustyscript/signal.gate.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -30,6 +31,10 @@
 typedef struct {
    gint generation;
    unsigned frames, rate, lanes;
+   bool contract_update;
+   int codec_fd; /* Core gives the worker ownership of a duplicated IPC fd. */
+   char codec[5], tx_uuid[64];
+   uint8_t stream;
    int16_t pcm[960 * 2];
 } roomtx_packet_t;
 typedef struct {
@@ -56,6 +61,10 @@ typedef struct roomtx {
    volatile gint worker_stop;
    char worker_codec[5], worker_tx_uuid[64]; /* Encoder-thread owned. */
    uint8_t worker_stream;
+   int worker_fd; /* Worker owns this descriptor until next contract. */
+   gboolean codec_installed; /* Core only. */
+   volatile gint codec_write_failed;
+   gint64 codec_start_attempt_us;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
    uint8_t stream;
@@ -522,6 +531,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    g_snprintf(r->tx_id, sizeof(r->tx_id), "room.audio.%s.tx", rx_uuid);
    g_snprintf(r->identity, sizeof(r->identity), "roomtx.%s", rx_uuid);
    r->queue = g_async_queue_new();
+   r->worker_fd = -1;
    g_mutex_init(&r->contract_lock);
    r->lq = rr_audio_engine_new_rate_channels(16000, roomtx_lq_output, r);
    r->hq_rate = audio_tx_hq_rate_hz();
