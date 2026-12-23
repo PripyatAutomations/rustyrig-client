@@ -674,7 +674,7 @@ typedef struct {
    char capture_runtime[16], playback_runtime[16];
    char backend_device[256], backend_model[64], backend_baud[24];
    char backend_vfos[64];
-   char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16];
+   char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16], ptt_watchdog[16];
    char audio_rate[16];
    gboolean rx_independent, audio_per_vfo;
    gboolean backend_tx_enabled;
@@ -1224,6 +1224,7 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->hamlib_timeout, dict_get(row, "hamlib_timeout", "250"), sizeof(view->hamlib_timeout));
    g_strlcpy(view->flrig_timeout, dict_get(row, "flrig_timeout", "2000"), sizeof(view->flrig_timeout));
    g_strlcpy(view->flrig_ptt_max, dict_get(row, "flrig_ptt_max", "300000"), sizeof(view->flrig_ptt_max));
+   g_strlcpy(view->ptt_watchdog, dict_get(row, "ptt_watchdog", "300000"), sizeof(view->ptt_watchdog));
    g_strlcpy(view->audio_rate, dict_get(row, "audio_rate", "48000"), sizeof(view->audio_rate));
    view->rx_independent = !strcmp(dict_get(row, "rx_independent", "false"), "true");
    view->audio_per_vfo = !strcmp(dict_get(row, "audio_per_vfo", "false"), "true");
@@ -7021,13 +7022,13 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gtk_widget_set_sensitive(f->baud, hardware);
    gtk_widget_set_sensitive(f->tx, hamlib || flrig);
    gtk_widget_set_sensitive(f->flrig_timeout, flrig);
-   gtk_widget_set_sensitive(f->flrig_ptt_max, flrig);
+   gtk_widget_set_sensitive(f->flrig_ptt_max, TRUE);
    GtkWidget *flrig_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_timeout)), 0, 11);
    if (GTK_IS_LABEL(flrig_label)) gtk_widget_set_visible(flrig_label, flrig);
    gtk_widget_set_visible(f->flrig_timeout, flrig);
-   gtk_widget_set_visible(f->flrig_ptt_max, flrig);
+   gtk_widget_set_visible(f->flrig_ptt_max, TRUE);
    GtkWidget *watchdog_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_ptt_max)), 0, 19);
-   if (GTK_IS_LABEL(watchdog_label)) gtk_widget_set_visible(watchdog_label, flrig);
+   if (GTK_IS_LABEL(watchdog_label)) gtk_widget_set_visible(watchdog_label, TRUE);
    /* Switching CAT providers must never silently opt into TX.
     * The operator may enable it explicitly after validating the rig. */
    gtk_entry_set_placeholder_text(GTK_ENTRY(f->device), flrig ? "127.0.0.1 (flrig host)" : "/dev/ttyUSB0");
@@ -7277,7 +7278,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_entry_set_text(GTK_ENTRY(form.flrig_timeout), existing ? existing->flrig_timeout : "2000");
    gtk_widget_set_tooltip_text(form.flrig_timeout, "Connection/read timeout; 100–30000 milliseconds.");
    form.flrig_ptt_max = backend_form_row(grid, 17, "Rig TX timeout / watchdog (ms)", gtk_entry_new());
-   gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ? existing->flrig_ptt_max : "300000");
+   gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ?
+      (!strcmp(existing->backend_type, "flrig") ? existing->flrig_ptt_max : existing->ptt_watchdog) : "300000");
    gtk_widget_set_tooltip_text(form.flrig_ptt_max, "Shared per-rig TX duration for server TOT, relay media liveness and flrig CAT watchdog. 1000–300000 ms (default 300000). Connection loss still forces release; a physical watchdog remains recommended.");
    form.rx_independent = backend_form_row(grid, 12, "Independent RX tuning", gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.rx_independent), existing && existing->rx_independent);
@@ -7362,8 +7364,9 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       g_key_file_set_string(kf, "backend", "hamlib_timeout", gtk_entry_get_text(GTK_ENTRY(form.hamlib_timeout)));
       if (!strcmp(kind, "flrig"))
          g_key_file_set_string(kf, "backend", "flrig_timeout", gtk_entry_get_text(GTK_ENTRY(form.flrig_timeout)));
-      if (!strcmp(kind, "flrig"))
-         g_key_file_set_string(kf, "backend", "flrig_ptt_max", gtk_entry_get_text(GTK_ENTRY(form.flrig_ptt_max)));
+      g_key_file_set_string(kf, "backend",
+         !strcmp(kind, "flrig") ? "flrig_ptt_max" : "ptt_watchdog",
+         gtk_entry_get_text(GTK_ENTRY(form.flrig_ptt_max)));
       g_key_file_set_string(kf, "backend", "rx_independent", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.rx_independent)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_per_vfo", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.audio_per_vfo)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_rate", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_rate)));
