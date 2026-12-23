@@ -880,12 +880,16 @@ static bool roomtx_pack_pcm(int16_t *output, const int16_t *stereo,
    }
    return rr_pcm_pack_transport_s16(output, stereo, frames, lanes);
 }
-static void roomtx_drain_connection(void *user) {
-   roomtx_work_t *w = user;
-   roomtx_t *r = w->room;
-   roomtx_packet_t *p = w->packet;
-   rrconn_t *conn = rrclient_connection_context();
-   const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
+static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
+   /* Never enter connman or the WebSocket context on this thread.
+    * The control loop publishes a validated, connection-scoped contract. */
+   struct rr_client_media_chan snapshot = {0};
+   g_mutex_lock(&r->contract_lock);
+   g_strlcpy(snapshot.codec, r->codec, sizeof(snapshot.codec));
+   g_strlcpy(snapshot.uuid, r->tx_uuid, sizeof(snapshot.uuid));
+   snapshot.stream = r->stream;
+   g_mutex_unlock(&r->contract_lock);
+   const struct rr_client_media_chan *tx = &snapshot;
    /* A packet invalidated by PTT release, a new graph cable, or codec
     * handoff is expected. It must not reset a newer encoder's READY state
     * or produce a misleading "TX blocked" error. */
@@ -895,9 +899,7 @@ static void roomtx_drain_connection(void *user) {
       g_atomic_int_set(&r->ready,0);
       return;
    }
-   if (!conn || !tx || !tx->stream_valid || !tx->subscribed ||
-       tx->disabled || !tx->codec[0] ||
-       !rrclient_media_local_tx(tx->uuid)) {
+   if (!tx->codec[0] || !tx->stream || !tx->uuid[0]) {
       g_atomic_int_set(&r->ready, 0);
       const gint64 at = g_get_monotonic_time();
       if (!r->last_failure_log ||
@@ -936,24 +938,24 @@ static void roomtx_drain_connection(void *user) {
       }
       return;
    }
-   if (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
-       r->stream != tx->stream) {
+   if (strcmp(r->worker_codec, tx->codec) ||
+       strcmp(r->worker_tx_uuid, tx->uuid) ||
+       r->worker_stream != tx->stream) {
       char old_codec[5];
-      g_strlcpy(old_codec,r->codec,sizeof(old_codec));
-      const unsigned old_stream=(unsigned)r->stream;
-      if (r->codec[0])
-         fwdsp_codec_stop_channel(r->codec, true, r->identity);
-      g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
-      g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
-      r->stream = tx->stream;
-      r->sequence = 0;
+      g_strlcpy(old_codec,r->worker_codec,sizeof(old_codec));
+      const unsigned old_stream=(unsigned)r->worker_stream;
+      if (r->worker_codec[0])
+         fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
+      g_strlcpy(r->worker_codec, tx->codec, sizeof(r->worker_codec));
+      g_strlcpy(r->worker_tx_uuid, tx->uuid, sizeof(r->worker_tx_uuid));
+      r->worker_stream = tx->stream;
       r->hq_pending_count = 0;
       r->hq_pending_lanes = 0;
       if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
       if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
       r->hq_codec_pending_count = 0;
       r->hq_codec_pending_lanes = 0;
-      if (fwdsp_codec_start_local(r->codec, true, r->identity) < 0) {
+      if (fwdsp_codec_start_local(r->worker_codec, true, r->identity) < 0) {
          g_atomic_int_inc(&r->encode_failed);
          const gint64 at=g_get_monotonic_time();
          if(!r->last_encoder_warn_us ||
@@ -967,7 +969,7 @@ static void roomtx_drain_connection(void *user) {
                 r->room,tx->uuid,tx->codec,format.pcm_rate_hz,
                 format.pcm_channels,r->identity,tx->codec);
          }
-         r->codec[0] = 0;
+         r->worker_codec[0] = 0;
          g_atomic_int_set(&r->ready, 0);
          return;
       }
@@ -981,9 +983,9 @@ static void roomtx_drain_connection(void *user) {
           "old-codec=%s new-codec=%s old-stream=%u new-stream=%u "
           "pcm=%u Hz/%u channel(s) graph-hq=%u Hz; "
           "old PCM generation invalidated; awaiting new mixer frames",
-          r->room,r->profile,r->tx_uuid,
-          old_codec[0]?old_codec:"(none)",r->codec,old_stream,
-          (unsigned)r->stream,format.pcm_rate_hz,
+          r->room,r->profile,r->worker_tx_uuid,
+          old_codec[0]?old_codec:"(none)",r->worker_codec,old_stream,
+          (unsigned)r->worker_stream,format.pcm_rate_hz,
           format.pcm_channels,r->hq_rate);
       return;
    }
@@ -1010,12 +1012,12 @@ static void roomtx_drain_connection(void *user) {
          if (!roomtx_pack_pcm(packed, r->hq_pending, 320, lanes,
                               format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
-         if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+         if (!fwdsp_write_channel_samples(r->worker_codec, true, r->identity,
                          packed, 320 * format.pcm_channels * sizeof(int16_t))) {
             g_atomic_int_inc(&r->encode_failed);
             g_atomic_int_set(&r->ready, 0);
-            fwdsp_codec_stop_channel(r->codec, true, r->identity);
-            r->codec[0] = 0;
+            fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
+            r->worker_codec[0] = 0;
             return;
          }
       }
@@ -1046,12 +1048,12 @@ static void roomtx_drain_connection(void *user) {
          if (!roomtx_pack_pcm(packed, r->hq_codec_pending, 960, lanes,
                               format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
-         if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+         if (!fwdsp_write_channel_samples(r->worker_codec, true, r->identity,
                              packed, 960 * format.pcm_channels * sizeof(int16_t))) {
             g_atomic_int_inc(&r->encode_failed);
             g_atomic_int_set(&r->ready, 0);
-            fwdsp_codec_stop_channel(r->codec, true, r->identity);
-            r->codec[0] = 0;
+            fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
+            r->worker_codec[0] = 0;
             return;
          }
       }
@@ -1069,7 +1071,7 @@ static void roomtx_drain_connection(void *user) {
              "actual-rate=%u Hz frames=%u expected-rate=%u Hz "
              "expected-frames=%u channels=%u. "
              "Check LQ/HQ source cable and explicit codec resampler.",
-             r->room,r->codec,p->rate,p->frames,format.pcm_rate_hz,
+             r->room,r->worker_codec,p->rate,p->frames,format.pcm_rate_hz,
              format.pcm_rate_hz/50u,format.pcm_channels);
       }
       return;
@@ -1078,12 +1080,12 @@ static void roomtx_drain_connection(void *user) {
    if (!roomtx_pack_pcm(encoded_pcm, p->pcm, p->frames, p->lanes,
                         format.pcm_channels)) return;
    g_atomic_int_set(&r->ready, 1);
-   if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+   if (!fwdsp_write_channel_samples(r->worker_codec, true, r->identity,
                  encoded_pcm, p->frames * format.pcm_channels * sizeof(int16_t))) {
       g_atomic_int_inc(&r->encode_failed);
       g_atomic_int_set(&r->ready, 0);
-      fwdsp_codec_stop_channel(r->codec, true, r->identity);
-      r->codec[0] = 0;
+      fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
+      r->worker_codec[0] = 0;
    }
 }
 typedef struct {
@@ -1374,44 +1376,8 @@ static gboolean roomtx_poll(gpointer unused) {
          r->last_signal_problem = NULL;
       }
    }
-   /* TX PCM encoding is currently synchronous on the client core context.
-    * Draining a full eight-frame burst in one 20 ms timer dispatch can
-    * starve RX WebSocket, RTP and jitter-buffer delivery while PTT is held.
-    * Bound the work per tick, but permit two frames for short catch-up.
-    * A separate encoder worker is preferable longer-term. */
-   const gint64 drain_started = g_get_monotonic_time();
-   unsigned drained = 0;
-   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      for (unsigned i = 0; i < 2; i++) {
-         if (drained && g_get_monotonic_time() - drain_started >= 4000)
-            break;
-         roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
-         if (!p) break;
-         g_atomic_int_add(&r->pending, -1);
-         rrconn_t *conn = NULL;
-         if (roomtx_profile_connected(r->profile, &conn)) {
-            roomtx_work_t work = {.room=r, .packet=p};
-            rrclient_connection_dispatch(conn, roomtx_drain_connection, &work);
-         } else {
-            g_atomic_int_set(&r->ready, 0);
-         }
-         g_free(p);
-         drained++;
-      }
-   }
-   const gint64 drain_us = g_get_monotonic_time() - drain_started;
-   if (drain_us >= 10000) {
-      static gint64 last_slow_log;
-      const gint64 now = g_get_monotonic_time();
-      if (!last_slow_log || now - last_slow_log >= 5 * G_USEC_PER_SEC) {
-         last_slow_log = now;
-         Log(LOG_WARN, "audio.roomtx",
-             "TX encoder blocked the client core for %" G_GINT64_FORMAT
-             " us processing %u PCM frame(s); RX/talkback may stutter. "
-             "Inspect codec worker latency and CPU contention.",
-             drain_us, drained);
-      }
-   }
+   /* PCM queues are consumed by independent room encoder threads.
+    * The control loop must never run codec start/stop, resample or writes. */
    return G_SOURCE_CONTINUE;
 }
 static void roomtx_publish_nodes(rr_audio_graph_t *graph, roomtx_t *r, bool attached) {
