@@ -3776,14 +3776,21 @@ static guint routing_pcm_suggestions(routing_pcm_suggestion_t *items) {
    /* First currently published rig. All TX transports must belong to the
     * same RX UUID; never mix audio from unrelated server connections. */
    const struct rrclient_rx_stream *rx = NULL;
+   guint available = 0;
    for (guint i = 0; i < routing_rx_snapshot->count; i++) {
-      if (routing_rx_snapshot->streams[i].uuid[0] &&
-          routing_rx_snapshot->streams[i].server[0]) {
-         rx = &routing_rx_snapshot->streams[i];
-         break;
+      const struct rrclient_rx_stream *candidate =
+         &routing_rx_snapshot->streams[i];
+      if (!candidate->uuid[0] || !candidate->server[0]) {
+         continue;
+      }
+      available++;
+      if (!rx || (candidate->active_rx && !rx->active_rx)) {
+         rx = candidate;
       }
    }
-   if (!rx) {
+   /* No arbitrary selection when the user has several radios but none
+    * selected. In the ordinary single-rig case, the one rig is enough. */
+   if (!rx || (available > 1 && !rx->active_rx)) {
       return 0;
    }
    char lq[96], hq[96], rx_id[96];
@@ -4766,9 +4773,9 @@ static void routing_serial_wire_result(const rr_event_message_t *message, void *
    graph_canvas_update_size();
 }
 static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, double by) {
-   /* A subtle light underlay makes black serial lines readable in dark GTK themes while retaining the requested dashed black semantics. */
-   const double dash[] = {7., 5.};
-   cairo_set_dash(cr, dash, 2, 0);
+   /* A connected CAT/GPS cable is SOLID, just like connected PCM. The
+    * light underlay keeps black serial links readable in dark themes. */
+   cairo_set_dash(cr, NULL, 0, 0);
    cairo_set_source_rgba(cr, .85, .89, .91, .72);
    cairo_set_line_width(cr, 4.);
    double start, end, cx, cy0, cy1;
