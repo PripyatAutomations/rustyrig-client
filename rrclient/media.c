@@ -634,11 +634,19 @@ void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
            ws_room_same_rig(media_confirmed_ptt.room, room)) &&
           (!vfo || media_confirmed_ptt.vfo == vfo)) {
          memset(&media_confirmed_ptt, 0, sizeof(media_confirmed_ptt));
+         Log(LOG_DEBUG, "ws.media",
+             "Server-confirmed local TX released: room=%s vfo=%c",
+             room, vfo ? vfo : '-');
       }
       return;
    }
    if (!vfo) {
       return; /* An unqualified ON event is not a usable TX grant. */
+   }
+   if (media_confirmed_ptt.active && media_confirmed_ptt.vfo == vfo &&
+       (!strcasecmp(media_confirmed_ptt.room, room) ||
+        ws_room_same_rig(media_confirmed_ptt.room, room))) {
+      return; /* Duplicate CAT/userinfo echoes are not new transitions. */
    }
    g_strlcpy(media_confirmed_ptt.room, room, sizeof(media_confirmed_ptt.room));
    media_confirmed_ptt.vfo = vfo;
