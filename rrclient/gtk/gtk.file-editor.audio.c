@@ -2,6 +2,7 @@
  * Local host audio devices and Pulse profile setup, independent of file editing. */
 #define __RRCLI 1
 #include "gtk.file-editor.audio.h"
+#include "gtk.audio-device-groups.h"
 #include "gtk.floating-panel.h"
 #include <rrclient/gtk.status-log.h>
 #include <rrclient/audio.h>
@@ -65,6 +66,7 @@ static void client_audio_profile_free(gpointer value) {
 typedef struct {
    GtkWidget *capture, *playback;
    GHashTable *cards; /* stable physical card name -> profile metadata */
+   const char *saved_capture, *saved_playback;
    gboolean has_input, has_output;
    unsigned pulse_inputs, pulse_outputs, alsa_inputs, alsa_outputs, wasapi_inputs, wasapi_outputs;
 } client_audio_scan_t;
@@ -185,7 +187,40 @@ static void client_audio_choice_changed(GtkToggleButton *button, gpointer userda
    }
    g_list_free(rows);
 }
-static void client_audio_add(GtkWidget *list, const char *name, const char *description, const char *saved, gboolean selected) {
+static const char *client_audio_row_group(GtkListBoxRow *row) {
+   return g_object_get_data(G_OBJECT(row), "rr-backend");
+}
+static gint client_audio_row_order(gconstpointer a, gconstpointer b) {
+   const guint x = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(a), "rr-inventory-order"));
+   const guint y = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(b), "rr-inventory-order"));
+   return x < y ? -1 : x > y ? 1 : 0;
+}
+static gint client_audio_group_sort(GtkListBoxRow *a, GtkListBoxRow *b, gpointer unused) {
+   (void)unused;
+   int group = rr_audio_group_compare(client_audio_row_group(a), client_audio_row_group(b));
+   return group ? group : client_audio_row_order(a, b);
+}
+static void client_audio_group_header(GtkListBoxRow *row, GtkListBoxRow *before, gpointer unused) {
+   (void)unused;
+   const char *group = client_audio_row_group(row);
+   if (before && !g_strcmp0(group, client_audio_row_group(before))) {
+      gtk_list_box_row_set_header(row, NULL);
+      return;
+   }
+   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+   if (before) {
+      gtk_box_pack_start(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 3);
+   }
+   GtkWidget *label = gtk_label_new(rr_audio_group_label(group));
+   gtk_label_set_xalign(GTK_LABEL(label), 0.);
+   gtk_style_context_add_class(gtk_widget_get_style_context(label), "dim-label");
+   gtk_widget_set_margin_start(label, 6);
+   gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 2);
+   gtk_widget_show_all(box);
+   gtk_list_box_row_set_header(row, box);
+}
+static void client_audio_add(GtkWidget *list, const char *name, const char *description,
+                             const char *backend, const char *saved, gboolean selected) {
    if (!name || !*name || client_audio_name_present(list, name)) {
       return;
    }
@@ -200,6 +235,10 @@ static void client_audio_add(GtkWidget *list, const char *name, const char *desc
    gtk_container_add(GTK_CONTAINER(row), inner);
    g_object_set_data(G_OBJECT(row), "pa-check", check);
    g_object_set_data(G_OBJECT(row), "pa-box", inner);
+   g_object_set_data_full(G_OBJECT(row), "rr-backend", g_strdup(backend), g_free);
+   guint order = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(list), "rr-next-inventory-order")) + 1u;
+   g_object_set_data(G_OBJECT(list), "rr-next-inventory-order", GUINT_TO_POINTER(order));
+   g_object_set_data(G_OBJECT(row), "rr-inventory-order", GUINT_TO_POINTER(order));
    gtk_list_box_insert(GTK_LIST_BOX(list), row, -1);
    g_signal_connect(check, "toggled", G_CALLBACK(client_audio_choice_changed), list);
    gtk_widget_show_all(row);
@@ -224,24 +263,48 @@ static void client_audio_clear(GtkWidget *list) {
       gtk_widget_destroy(GTK_WIDGET(it->data));
    }
    g_list_free(rows);
+   g_object_set_data(G_OBJECT(list), "rr-next-inventory-order", NULL);
+}
+static void client_audio_append_choice(GString *selection, const char *name) {
+   if (selection->len) {
+      g_string_append_c(selection, ';');
+   }
+   g_string_append(selection, name);
 }
 static gchar *client_audio_collect(GtkWidget *list) {
    GString *selection = g_string_new("");
    GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
+   /* Backend grouping is purely visual. Existing checked devices retain
+    * their saved DSP order; new ones follow the original inventory order. */
+   rows = g_list_sort(rows, client_audio_row_order);
+   client_audio_setup_t *ui = g_object_get_data(G_OBJECT(list), "rr-audio-setup");
+   const char *saved = cfg_get(ui && list == ui->capture ?
+                             "audio.capture-devices" : "audio.playback-devices");
+   gchar **prior = g_strsplit(saved ? saved : "", ";", -1);
+   GHashTable *emitted = g_hash_table_new(g_str_hash, g_str_equal);
+   for (unsigned i = 0; prior[i]; i++) {
+      for (GList *it = rows; it; it = it->next) {
+         GtkWidget *check = client_audio_row_check(GTK_WIDGET(it->data));
+         const char *name = g_object_get_data(G_OBJECT(check), "pa-name");
+         if (name && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(check)) &&
+             client_audio_same_device(prior[i], name) && !g_hash_table_contains(emitted, name)) {
+            client_audio_append_choice(selection, name);
+            g_hash_table_add(emitted, (gpointer)name);
+            break;
+         }
+      }
+   }
    for (GList *it = rows; it; it = it->next) {
       GtkWidget *check = client_audio_row_check(GTK_WIDGET(it->data));
-      if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(check))) {
-         continue;
-      }
       const char *name = g_object_get_data(G_OBJECT(check), "pa-name");
-      if (!name) {
-         continue;
+      if (name && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(check)) &&
+          !g_hash_table_contains(emitted, name)) {
+         client_audio_append_choice(selection, name);
+         g_hash_table_add(emitted, (gpointer)name);
       }
-      if (selection->len) {
-         g_string_append_c(selection, ';');
-      }
-      g_string_append(selection, name);
    }
+   g_hash_table_unref(emitted);
+   g_strfreev(prior);
    g_list_free(rows);
    return g_string_free(selection, FALSE);
 }
@@ -375,10 +438,11 @@ static void client_audio_device_info(const rr_audio_host_device_t *device, void 
    char *id = !strcmp(device->backend, "alsa") ? g_strdup_printf("alsa://%s", device->name) :
               !strcmp(device->backend, "wasapi") ? g_strdup_printf("wasapi:%s", device->name) : g_strdup(device->name);
    GtkWidget *list = capture ? scan->capture : scan->playback;
-   const char *saved = cfg_get(capture ? "audio.capture-devices" : "audio.playback-devices");
+   const char *saved = capture ? scan->saved_capture : scan->saved_playback;
    const char *selected = cfg_get(capture ? "audio.capture-device" : "audio.playback-device");
-   char *label = g_strdup_printf("%s [%s: %s]", device->description[0] ? device->description : device->name, device->backend, device->name);
-   client_audio_add(list, id, label, saved, client_audio_same_device(id, selected));
+   char *label = device->description[0] && strcmp(device->description, device->name) ?
+      g_strdup_printf("%s — %s", device->description, device->name) : g_strdup(device->name);
+   client_audio_add(list, id, label, device->backend, saved, client_audio_same_device(id, selected));
    if (device->card[0] && !strcmp(device->backend, "pulse")) {
       client_audio_set_card(list, id, device->card);
    }
@@ -397,7 +461,7 @@ static void client_audio_keep_missing(GtkWidget *list, const char *saved) {
          continue;
       }
       gchar *label = g_strdup_printf("%s (unavailable)", names[i]);
-      client_audio_add(list, names[i], label, saved, FALSE);
+      client_audio_add(list, names[i], label, "unavailable", saved, FALSE);
       g_free(label);
    }
    g_strfreev(names);
@@ -410,21 +474,22 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
    const char *saved_play = *prior_playback ? prior_playback : cfg_get("audio.playback-devices");
    client_audio_clear(ui->capture);
    client_audio_clear(ui->playback);
-   client_audio_add(ui->capture, "none", "None (no microphone opened)", saved_cap, FALSE);
-   client_audio_add(ui->capture, "src.pink", "Pink noise (src.pink)", saved_cap, FALSE);
-   client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", saved_cap, FALSE);
-   client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", saved_cap, FALSE);
-   client_audio_add(ui->playback, "none", "None (no speaker opened)", saved_play, FALSE);
+   client_audio_add(ui->capture, "none", "None (no microphone opened)", "none", saved_cap, FALSE);
+   client_audio_add(ui->capture, "src.pink", "Pink noise (src.pink)", "synthetic", saved_cap, FALSE);
+   client_audio_add(ui->capture, "src.tone", "600 Hz tone (src.tone)", "synthetic", saved_cap, FALSE);
+   client_audio_add(ui->capture, "src.tone660", "660 Hz tone (src.tone660)", "synthetic", saved_cap, FALSE);
+   client_audio_add(ui->playback, "none", "None (no speaker opened)", "none", saved_play, FALSE);
    const bool pulse = rr_audio_host_available("pulse");
    const bool alsa = rr_audio_host_available("alsa");
    const bool wasapi = rr_audio_host_available("wasapi");
    if (wasapi) {
-      client_audio_add(ui->capture, "wasapi:default", "Windows default microphone (WASAPI)", saved_cap,
+      client_audio_add(ui->capture, "wasapi:default", "Windows default microphone", "wasapi", saved_cap,
                        !g_strcmp0(cfg_get("audio.capture-device"), "wasapi:default"));
-      client_audio_add(ui->playback, "wasapi:default", "Windows default speaker (WASAPI)", saved_play,
+      client_audio_add(ui->playback, "wasapi:default", "Windows default speaker", "wasapi", saved_play,
                        !g_strcmp0(cfg_get("audio.playback-device"), "wasapi:default"));
    }
-   client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback};
+   client_audio_scan_t scan = {.capture = ui->capture, .playback = ui->playback,
+                               .saved_capture = saved_cap, .saved_playback = saved_play};
    scan.cards = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, client_audio_card_free);
    rr_audio_host_inventory_profiles(client_audio_profile_info, &scan);
    rr_audio_host_inventory_foreach(client_audio_device_info, &scan);
@@ -449,9 +514,10 @@ static void client_audio_setup_render(client_audio_setup_t *ui) {
          client_audio_set_checked(ui->playback, "none");
       }
    }
-   if (!pulse && !alsa && !wasapi) {
+   const bool coreaudio = rr_audio_host_available("coreaudio");
+   if (!pulse && !alsa && !wasapi && !coreaudio && !scan.has_input && !scan.has_output) {
       gtk_label_set_text(GTK_LABEL(ui->status),
-         "This client has no audio backend loaded. Check the installed PulseAudio/PipeWire-Pulse, ALSA, or WASAPI module.");
+         "This client has no audio backend loaded. Check the installed PulseAudio/PipeWire-Pulse, ALSA, Core Audio, or WASAPI module.");
    } else {
       const char *hint = scan.has_input && scan.has_output ?
          "Select devices and click Apply selections." :
@@ -595,6 +661,8 @@ GtkWidget *rrclient_audio_setup_panel(void) {
       gtk_widget_set_size_request(scroll, 160, 170);
       gtk_widget_set_vexpand(scroll, TRUE);
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+      gtk_list_box_set_sort_func(GTK_LIST_BOX(lists[i]), client_audio_group_sort, NULL, NULL);
+      gtk_list_box_set_header_func(GTK_LIST_BOX(lists[i]), client_audio_group_header, NULL, NULL);
       gtk_container_add(GTK_CONTAINER(scroll), lists[i]);
       gtk_box_pack_start(GTK_BOX(column), scroll, TRUE, TRUE, 0);
    }

@@ -27,6 +27,7 @@
 #include "gtk.typed-factory.menu.h"
 #include "gtk.mdi-dialog.h"
 #include "gtk.editable-combo.h"
+#include "gtk.audio-device-groups.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
  * graph snapshot as the client and the existing admin request transport.
  * Deliberately does not expose a GTK-thread path to physical PTT. */
@@ -5558,14 +5559,13 @@ static void audio_picker_selection_details(GtkComboBox *combo) {
                         ? audio_capture_devices : audio_playback_devices;
    for (guint i = 0; id && list && i < list->len; i++) {
       const server_pulse_device_t *dev = g_ptr_array_index(list, i);
-      const gboolean alsa = !strcmp(dev->backend, "alsa");
       gchar *uri = *dev->uri ? g_strdup(dev->uri)
-                             : g_strdup_printf("%s://%s", alsa ? "alsa" : "pulse", dev->name);
+                             : g_strdup_printf("%s://%s", dev->backend, dev->name);
       gboolean chosen = !strcmp(id, uri);
       g_free(uri);
       if (!chosen) continue;
       gchar *details = g_strdup_printf("%s: %s\nDevice: %s",
-                                       alsa ? "ALSA" : "Pulse/PipeWire",
+                                       rr_audio_group_label(dev->backend),
                                        *dev->description ? dev->description : dev->name,
                                        dev->name);
       gtk_label_set_text(GTK_LABEL(label), details);
@@ -5594,48 +5594,83 @@ static void audio_picker_chosen(GtkComboBox *combo, gpointer user) {
    gtk_entry_set_text(GTK_ENTRY(user), !strcmp(id, "default") ? "pulse://default" : !strcmp(id, "alsa:default") ? "alsa://default" : id);
    audio_picker_selection_details(combo);
 }
+/* A separator is a real nonselectable GTK row, never a device URI. */
+static gboolean audio_picker_separator(GtkTreeModel *model, GtkTreeIter *iter, gpointer data) {
+   (void)data;
+   gchar *id = NULL;
+   gtk_tree_model_get(model, iter, 1, &id, -1);
+   const gboolean separator = !id;
+   g_free(id);
+   return separator;
+}
+static gint audio_picker_backend_compare(gconstpointer a, gconstpointer b) {
+   const server_pulse_device_t *x = *(const server_pulse_device_t *const *)a;
+   const server_pulse_device_t *y = *(const server_pulse_device_t *const *)b;
+   const int group = rr_audio_group_compare(x->backend, y->backend);
+   return group ? group : g_strcmp0(x->name, y->name);
+}
 static void audio_card_device_options(GtkComboBoxText *combo, gboolean capture, const char *active) {
-   /* GTK's text renderer wraps long full labels inside the popup rather
-    * than clipping or expanding the entire dialog to the longest device. */
+   /* Keep the full device label visible without widening the entire dialog. */
    GList *cells = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(combo));
-   for (GList *it = cells; it; it = it->next)
-      if (GTK_IS_CELL_RENDERER_TEXT(it->data))
+   for (GList *it = cells; it; it = it->next) {
+      if (GTK_IS_CELL_RENDERER_TEXT(it->data)) {
          g_object_set(it->data, "wrap-width", 540, "wrap-mode", PANGO_WRAP_WORD_CHAR,
                       "ellipsize", PANGO_ELLIPSIZE_NONE, NULL);
+      }
+   }
    g_list_free(cells);
+   gtk_combo_box_set_row_separator_func(GTK_COMBO_BOX(combo), audio_picker_separator, NULL, NULL);
    gtk_combo_box_text_append(combo, "none", capture ? "No microphone on this block" : "No speaker on this block");
-   gtk_combo_box_text_append(combo, "default", capture ? "pulse://default — system default input" : "pulse://default — system default output");
-   gtk_combo_box_text_append(combo, "alsa:default", capture ? "alsa://default — ALSA default input" : "alsa://default — ALSA default output");
    GPtrArray *list = capture ? audio_capture_devices : audio_playback_devices;
+   GPtrArray *sorted = g_ptr_array_new();
+   for (guint i = 0; list && i < list->len; i++) {
+      g_ptr_array_add(sorted, g_ptr_array_index(list, i));
+   }
+   /* Default addresses remain available even during incomplete discovery.
+    * Include them in their own backend groups, not a mixed list. */
+   server_pulse_device_t pulse_default = {.backend = "pulse", .name = "", .uri = "default"};
+   server_pulse_device_t alsa_default = {.backend = "alsa", .name = "", .uri = "alsa:default"};
+   g_strlcpy(pulse_default.description, capture ? "System default input" : "System default output", sizeof(pulse_default.description));
+   g_strlcpy(alsa_default.description, capture ? "Default input" : "Default output", sizeof(alsa_default.description));
+   g_ptr_array_add(sorted, &pulse_default);
+   g_ptr_array_add(sorted, &alsa_default);
+   g_ptr_array_sort(sorted, audio_picker_backend_compare);
    gboolean selected = FALSE;
    const char *wanted = NULL;
    const char *wanted_backend = rr_audio_device_uri_backend(active, &wanted);
-   for (guint i = 0; list && i < list->len; i++) {
-      const server_pulse_device_t *dev = g_ptr_array_index(list, i);
-      const gboolean alsa = !strcmp(dev->backend, "alsa");
-      /* Prefer the exact URI published by the owning server catalog. */
+   const char *previous = NULL;
+   for (guint i = 0; i < sorted->len; i++) {
+      const server_pulse_device_t *dev = g_ptr_array_index(sorted, i);
+      if (g_strcmp0(previous, dev->backend)) {
+         gtk_combo_box_text_append(combo, NULL, "");
+         previous = dev->backend;
+      }
       gchar *id = *dev->uri ? g_strdup(dev->uri)
-                            : g_strdup_printf("%s://%s", alsa ? "alsa" : "pulse", dev->name);
-      /* Full catalog labels must remain distinguishable: identical first
-       * 36 characters are common on USB/ALSA and PipeWire cards. */
-      gchar *label = g_strdup_printf("[%s] %s", alsa ? "ALSA" : "Pulse",
+                            : g_strdup_printf("%s://%s", dev->backend, dev->name);
+      gchar *label = g_strdup_printf("[%s] %s", rr_audio_group_label(dev->backend),
                                       *dev->description ? dev->description : dev->name);
       gtk_combo_box_text_append(combo, id, label);
-      if (active && (!strcmp(active, id) || (wanted && !strcmp(wanted_backend, dev->backend) && !strcmp(wanted, dev->name)))) {
+      const gboolean default_match = active && *active && !wanted &&
+         (!strcmp(active, "default") || !strcmp(active, "pulse://default") ||
+          !strcmp(active, "pulse:default") || !strcmp(active, "alsa:default") ||
+          !strcmp(active, "alsa://default")) &&
+         !dev->name[0] && !strcmp(wanted_backend, dev->backend);
+      if (active && (!strcmp(active, id) || default_match ||
+          (wanted && !strcmp(wanted_backend, dev->backend) && !strcmp(wanted, dev->name)))) {
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), id);
          selected = TRUE;
       }
       g_free(id);
       g_free(label);
    }
+   g_ptr_array_unref(sorted);
    if (!selected) {
-      if (active && *active && strcmp(active, "none") && strcmp(active, "default") && strcmp(active, "alsa:default")) {
-         gchar *label = g_strdup("Manual / saved address");
-         gtk_combo_box_text_append(combo, active, label);
+      if (active && *active && strcmp(active, "none")) {
+         gtk_combo_box_text_append(combo, NULL, "");
+         gtk_combo_box_text_append(combo, active, "Manual / saved address");
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), active);
-         g_free(label);
       } else {
-         gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), active && *active ? active : "none");
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), "none");
       }
    }
 }
