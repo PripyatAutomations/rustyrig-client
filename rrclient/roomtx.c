@@ -907,14 +907,10 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
           at - r->last_failure_log >= 5 * G_USEC_PER_SEC) {
          r->last_failure_log = at;
          Log(LOG_DEBUG, "audio.roomtx",
-             "Room TX PCM held during grant or subscription change: room=%s "
-             "profile=%s channel=%s subscribed=%d valid-stream=%d "
-             "codec=%s server-grant=%d; check channel subscription and "
-             "authenticated PTT grant. No PCM sent.",
-             r->room,r->profile,tx?tx->uuid:"(not-found)",
-             tx&&tx->subscribed,tx&&tx->stream_valid,
-             tx&&tx->codec[0]?tx->codec:"(not-negotiated)",
-             tx?rrclient_media_local_tx(tx->uuid):0);
+             "TX encoder has no authorized codec contract: room=%s channel=%s "
+             "codec=%s. No PCM encoded.",
+             r->room,tx->uuid[0]?tx->uuid:"(none)",
+             tx->codec[0]?tx->codec:"(not-negotiated)");
       }
       return;
    }
@@ -1113,6 +1109,25 @@ static void roomtx_refresh_grant(void *data) {
    const unsigned codec_rate = tx && tx->codec[0] &&
       rr_audio_codec_format(tx->codec, &pcm) ? pcm.pcm_rate_hz : 0;
    g_atomic_int_set(&r->codec_pcm_rate, codec_rate);
+   /* Only this connection-scoped core callback may publish the contract.
+    * A worker reads a copy; it never activates connman state itself. */
+   g_mutex_lock(&r->contract_lock);
+   if (!granted || !tx) {
+      if (r->codec[0] || r->tx_uuid[0] || r->stream) {
+         r->codec[0] = 0;
+         r->tx_uuid[0] = 0;
+         r->stream = 0;
+         g_atomic_int_inc(&r->generation);
+      }
+   } else if (strcmp(r->codec, tx->codec) ||
+              strcmp(r->tx_uuid, tx->uuid) || r->stream != tx->stream) {
+      g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
+      g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
+      r->stream = tx->stream;
+      r->sequence = 0;
+      g_atomic_int_inc(&r->generation);
+   }
+   g_mutex_unlock(&r->contract_lock);
    const gboolean was_granted = g_atomic_int_get(&r->granted);
    if (was_granted != granted) {
       if (granted) {
