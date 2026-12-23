@@ -15890,34 +15890,69 @@ static gboolean gtk_block_properties_edit_binding(
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
    if(!provider || !id) return FALSE;
-   GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Properties",
-      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
-      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel",GTK_RESPONSE_CANCEL,"_OK",GTK_RESPONSE_OK,NULL);
-   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_widget_set_size_request(scroll,420,MIN(560,100+48*12));
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   /* Build the actual property inventory first. A fixed 420x560
+    * scroller made even empty/read-only blocks look like huge forms. */
    GtkWidget *grid=gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid),6);
    gtk_grid_set_column_spacing(GTK_GRID(grid),12);
    gtk_container_set_border_width(GTK_CONTAINER(grid),12);
-   gtk_container_add(GTK_CONTAINER(scroll),grid);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),scroll,TRUE,TRUE,0);
    graph_property_editor_t ctx={.provider=provider,.document=document,.id=id,
       .grid=grid,.rows=g_ptr_array_new_with_free_func(graph_property_editor_row_free)};
    bool ok=ctx.rows && provider->foreach(document,id,graph_property_editor_visit,&ctx);
-   if(!ok || !ctx.rows->len) {
+   if(!ok) {
       if(ctx.rows) g_ptr_array_free(ctx.rows,TRUE);
-      gtk_widget_destroy(dialog);
+      gtk_widget_destroy(grid);
       return FALSE;
+   }
+   gboolean editable=FALSE;
+   for(guint i=0;i<ctx.rows->len;i++) {
+      const graph_property_editor_row_t *row=g_ptr_array_index(ctx.rows,i);
+      if(row->writable) {
+         editable=TRUE;
+         break;
+      }
+   }
+   GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      editable?"_Cancel":"_Close",editable?GTK_RESPONSE_CANCEL:GTK_RESPONSE_CLOSE,
+      NULL);
+   if(editable) {
+      gtk_dialog_add_button(GTK_DIALOG(dialog),"_OK",GTK_RESPONSE_OK);
+   }
+   GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   if(!ctx.rows->len) {
+      gtk_widget_destroy(grid);
+      GtkWidget *message=gtk_label_new(
+         "This block has no editable properties. Its behavior is controlled "
+         "by its graph inputs, outputs and connected blocks.");
+      gtk_label_set_line_wrap(GTK_LABEL(message),TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(message),55);
+      gtk_label_set_xalign(GTK_LABEL(message),0.);
+      gtk_widget_set_margin_start(message,12);
+      gtk_widget_set_margin_end(message,12);
+      gtk_widget_set_margin_top(message,10);
+      gtk_widget_set_margin_bottom(message,10);
+      gtk_box_pack_start(GTK_BOX(content),message,FALSE,FALSE,0);
+   } else if(ctx.rows->len <= 10) {
+      /* A small properties form should request only its natural height;
+       * no GtkScrolledWindow and therefore no phantom scroll bars. */
+      gtk_box_pack_start(GTK_BOX(content),grid,FALSE,FALSE,0);
+   } else {
+      GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+      gtk_widget_set_size_request(scroll,440,MIN(560,24+42*(gint)ctx.rows->len));
+      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+         GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
+      gtk_container_add(GTK_CONTAINER(scroll),grid);
+      gtk_box_pack_start(GTK_BOX(content),scroll,TRUE,TRUE,0);
    }
    if(binding.can_write && !binding.can_write(id,binding.userdata))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);
-   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gtk_widget_show_all(content);
    gboolean accepted=FALSE;
-   while(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas)==GTK_RESPONSE_OK) {
+   while(editable &&
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),parent?parent:audio_canvas)==GTK_RESPONSE_OK) {
       dict *changes=dict_new();
       rr_control_result_t result=RR_CONTROL_INVALID;
       gboolean has_changes=FALSE;
@@ -15941,6 +15976,9 @@ static gboolean gtk_block_properties_edit_binding(
          "Server graph property changes were rejected (status %d)",(int)result);
       rr_gtk_mdi_dialog_run(GTK_DIALOG(error), audio_canvas);
       gtk_widget_destroy(error);
+   }
+   if(!editable) {
+      (void)rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),parent?parent:audio_canvas);
    }
    g_ptr_array_free(ctx.rows,TRUE);
    gtk_widget_destroy(dialog);
