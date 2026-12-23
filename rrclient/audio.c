@@ -8689,6 +8689,39 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_add_numeric_link(graph, source, id, input);
       }
    }
+   /* Full-duplex virtual sound cards are physical-media boundaries in
+    * their own right, not aliases for CAT/GPS virtual rigs. Publish them
+    * independently, even when no virtual rig has been created. */
+   for (unsigned slot = 0; slot < RR_SERCOM_VRIG_MAX; slot++) {
+      if (!rr_vrig_audio_present(slot)) {
+         continue;
+      }
+      char id[64];
+      g_snprintf(id, sizeof(id), "audio.vcard%u", slot);
+      if (!rr_audio_graph_add_node(graph, id, RR_AG_PROCESSOR)) {
+         continue;
+      }
+      rr_audio_graph_set_pcm_rates(graph, id, 48000, 48000);
+      rr_audio_graph_set_health(graph, id,
+         rr_vrig_audio_ready(slot) ? RR_AG_HEALTHY :
+         rr_vrig_audio_enabled(slot) ? RR_AG_STARTING : RR_AG_STOPPED);
+      rr_audio_graph_port_register_named(graph, id, 0x7c00u,
+         RR_SIGNAL_PCM, FALSE, 48000, FALSE, "RX L IN");
+      rr_audio_graph_port_register_named(graph, id, 0x7c01u,
+         RR_SIGNAL_PCM, FALSE, 48000, FALSE, "RX R IN");
+      rr_audio_graph_port_register_named(graph, id, 0x7c02u,
+         RR_SIGNAL_PCM, TRUE, 48000, FALSE, "TX L OUT");
+      rr_audio_graph_port_register_named(graph, id, 0x7c03u,
+         RR_SIGNAL_PCM, TRUE, 48000, FALSE, "TX R OUT");
+      char sources[RR_VRIG_PCM_INPUT_MAX][64];
+      const size_t inputs = rr_vrig_rx_sources(slot, sources,
+                                                G_N_ELEMENTS(sources));
+      for (size_t i = 0; i < MIN(inputs, G_N_ELEMENTS(sources)); i++) {
+         rr_audio_graph_add_node(graph, sources[i], RR_AG_SOURCE);
+         rr_audio_graph_add_channel_link(graph, sources[i], id,
+                                         RR_AG_NORMAL, RR_AG_CHANNEL_STEREO);
+      }
+   }
    /* Read-only numeric voltage sinks use the same graph as other typed
     * controls. Never treat PCM or PTT as an implicit voltage source. */
    audio_voltage_meter_load();
