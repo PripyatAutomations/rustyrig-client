@@ -9,13 +9,28 @@ touch zoom buttons) opens this legend without leaving the graph.
 | **Purple** | PCM right | The right channel of stereo streams |
 | **Red** | PTT | Logical push-to-talk control **messages**; not an audio stream, and not a report that a radio is transmitting |
 | **Yellow** | COS | *Carrier-operated squelch* or authoritative synchronization lock; logical **receive detection** output |
-| **Green (dashed)** | Parameter control | Local slider/knob to gain or LV2 parameter; not audio |
-| **Orange (dashed)** | Bypass | Standby/fallback audio connection, used if the normal source fails |
-| **Black (dashed)** | Serial CAT / GPS | Local PTY bindings between virtual rigs and selected remote resources; not raw serial tunneled across the mesh |
+| **Green** | Parameter control | Local slider/knob to gain or LV2 parameter; not audio |
+| **Orange** | Bypass | Standby/fallback audio connection, used if the normal source fails |
+| **Black** | Serial CAT / GPS | Local PTY bindings between virtual rigs and selected remote resources; not raw serial tunneled across the mesh |
 
-A **filled pin** is an output and a **hollow ring** is an input. Dashed line
-styles help differentiate the link families without relying on color alone.
-The graph should validate compatible *types*, never infer compatibility from
+## Cable styles (independent of color)
+
+| Style | Meaning |
+| --- | --- |
+| **Solid** | Connected/active route; color identifies the signal type |
+| **Dashed** | Inactive or disconnected saved wire |
+| **Dotted** | Proposed route only; double-click to accept and commit the connection |
+
+For instance, a *dotted cyan* cable is a suggested mono/left PCM route,
+not a muted PCM stream, while a *solid black* cable is an active CAT/GPS
+binding. A suggestion must never be routed or persisted without user
+approval. It must disappear when the corresponding real wire is present,
+and a route cannot bypass explicit resampler, mixer, transport or PTT
+requirements.
+
+A **filled pin** is an output and a **hollow ring** is an input. Cable
+state is communicated by line style, and signal type by color. The graph
+must validate compatible *types*, never infer compatibility from
 visual proximity alone.
 
 ## COS design contract
