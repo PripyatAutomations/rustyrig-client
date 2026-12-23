@@ -38,6 +38,11 @@ WEAK bool rrclient_database_setting_set(const char *key, const char *value) {
    return true;
 }
 
+/* A standalone completion fixture has no window-to-room registry. */
+WEAK const char *rrclient_window_room(const char *window) {
+   return window && (window[0] == '#' || window[0] == '&') ? window : NULL;
+}
+
 WEAK const char *rrclient_current_room(void) {
    return ui_active_window_name();
 }
