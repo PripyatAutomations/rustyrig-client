@@ -3207,6 +3207,27 @@ static const char *configured_client_frontend(void) {
 #endif
 }
 #ifndef _WIN32
+/*
+ * Xfce's xfconf GSettings backend warns about unrelated Blueman property
+ * changes in every GLib process, even when the process does not use those
+ * settings. Suppress only that known, harmless warning; keep all other GLib
+ * diagnostics, especially fatal warnings, visible.
+ */
+static void rrclient_glib_log_handler(const gchar *domain, GLogLevelFlags level,
+                                      const gchar *message, gpointer user_data) {
+   if (!(level & (G_LOG_FLAG_FATAL | G_LOG_FLAG_RECURSION)) &&
+       (level & G_LOG_LEVEL_MASK) == G_LOG_LEVEL_WARNING &&
+       message &&
+       g_str_has_prefix(message, "Changed property '/org/blueman/") &&
+       g_str_has_suffix(message, "' not expected!")) {
+      return;
+   }
+
+   g_log_default_handler(domain, level, message, user_data);
+}
+#endif
+
+#ifndef _WIN32
 /* Like rrserver, let GLib turn SIGINT/SIGTERM into ordinary main-context
  * callbacks. The default context belongs to the GTK owner thread in GUI
  * mode and to the core/TUI thread otherwise. Keep the sources installed so
@@ -3236,6 +3257,11 @@ static void rrclient_winsock_cleanup(void) {
 #endif
 
 int main(int argc, char *argv[]) {
+#ifndef _WIN32
+   /* xfconf uses the legacy, domain-less GLib warning path. */
+   g_log_set_handler(NULL, G_LOG_LEVEL_MASK | G_LOG_FLAG_FATAL |
+                     G_LOG_FLAG_RECURSION, rrclient_glib_log_handler, NULL);
+#endif
 #ifdef _WIN32
    extern void rrclient_windows_gui_startup(void);
    rrclient_windows_gui_startup();
