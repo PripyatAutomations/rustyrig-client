@@ -626,26 +626,29 @@ static void block_received(const rr_event_message_t *message, void *unused) {
       }
       /* Do not erase the independent virtual card's channel mode,
        * enable state, or persisted audio routes on rig removal. */
-      g_snprintf(key, sizeof(key), "audio.vrig.%u.rx.source", slot);
-      if (!rrclient_database_setting_set(key, "")) {
-         ok = false;
-      }
-      g_mutex_lock(&rx_lock);
-      for (unsigned j = 0; j < RR_VRIG_PCM_INPUT_MAX; j++) {
-         for (unsigned tx = 0; tx < 2; tx++) {
-            g_snprintf(key, sizeof(key), "audio.vrig.%u.%s.source.%u", slot, tx ? "tx" : "rx", j);
-            if (!rrclient_database_setting_set(key, "")) {
-               ok = false;
+      /* Keep independent sound-card PCM routes exactly as the user wired
+       * them. Only clear old per-rig routes if the rig has no sound card. */
+      if (!d->provisioned) {
+         g_snprintf(key, sizeof(key), "audio.vrig.%u.rx.source", slot);
+         if (!rrclient_database_setting_set(key, "")) {
+            ok = false;
+         }
+         g_mutex_lock(&rx_lock);
+         for (unsigned j = 0; j < RR_VRIG_PCM_INPUT_MAX; j++) {
+            for (unsigned tx = 0; tx < 2; tx++) {
+               g_snprintf(key, sizeof(key), "audio.vrig.%u.%s.source.%u",
+                          slot, tx ? "tx" : "rx", j);
+               if (!rrclient_database_setting_set(key, "")) {
+                  ok = false;
+               }
             }
          }
-      }
-      if (!d->provisioned) {
          memset(d->rx_sources, 0, sizeof(d->rx_sources));
          memset(d->tx_sources, 0, sizeof(d->tx_sources));
          memset(d->tx_formats, 0, sizeof(d->tx_formats));
          rr_vrig_mix_close(slot);
+         g_mutex_unlock(&rx_lock);
       }
-      g_mutex_unlock(&rx_lock);
       if (!ok) {
          Log(LOG_WARN, "vrig.audio", "Virtual rig %u removed; some saved settings could not be cleared", slot);
       }
