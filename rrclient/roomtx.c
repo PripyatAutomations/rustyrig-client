@@ -51,6 +51,11 @@ typedef struct roomtx {
    size_t hq_codec_pending_count;
    unsigned hq_codec_pending_lanes;
    GAsyncQueue *queue;
+   GThread *encoder_thread;
+   GMutex contract_lock; /* Core publishes only the authorized codec contract. */
+   volatile gint worker_stop;
+   char worker_codec[5], worker_tx_uuid[64]; /* Encoder-thread owned. */
+   uint8_t worker_stream;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
    uint8_t stream;
@@ -240,6 +245,11 @@ static gboolean roomtx_valid_ptt_source(const char *source) {
 /* Prevent stale FIR samples from an earlier keyed interval from entering
  * the next room TX session. Runs on the serialized core control path. */
 static void roomtx_reset_pcm_accumulators(roomtx_t *r) {
+   /* Core callers only invalidate queued PCM. Resampler state belongs
+    * exclusively to the encoder thread and is reset on generation change. */
+   (void)r;
+}
+static void roomtx_encoder_reset_pcm(roomtx_t *r) {
    r->hq_pending_count = 0;
    r->hq_pending_lanes = 0;
    r->hq_codec_pending_count = 0;
@@ -489,19 +499,12 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
          /* A new direct/relay attachment has its own codec and signed
           * stream subscription. Never replay a previous transport's setup
           * headers or queued microphone PCM into the replacement. */
-         if (r->codec[0]) {
-            fwdsp_codec_stop_channel(r->codec, true, r->identity);
-            r->codec[0] = 0;
-         }
+         g_mutex_lock(&r->contract_lock);
+         r->codec[0] = 0;
          r->tx_uuid[0] = 0;
-         r->sequence = 0;
          r->stream = 0;
-         r->hq_pending_count = 0;
-         r->hq_pending_lanes = 0;
-         if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
-   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
-   r->hq_codec_pending_count = 0;
-   r->hq_codec_pending_lanes = 0;
+         g_mutex_unlock(&r->contract_lock);
+         r->sequence = 0;
          g_atomic_int_set(&r->ready, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
          g_strlcpy(r->profile, profile, sizeof(r->profile));
@@ -518,6 +521,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    g_snprintf(r->tx_id, sizeof(r->tx_id), "room.audio.%s.tx", rx_uuid);
    g_snprintf(r->identity, sizeof(r->identity), "roomtx.%s", rx_uuid);
    r->queue = g_async_queue_new();
+   g_mutex_init(&r->contract_lock);
    r->lq = rr_audio_engine_new_rate_channels(16000, roomtx_lq_output, r);
    r->hq_rate = audio_tx_hq_rate_hz();
    r->hq = rr_audio_engine_new_rate_channels(r->hq_rate, roomtx_hq_output, r);
