@@ -992,7 +992,9 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
             g_atomic_int_set(&r->ready, 0);
             g_close(r->worker_fd, NULL);
             r->worker_fd = -1;
-            g_atomic_int_set(&r->codec_write_failed, 1);
+            if (p->generation == g_atomic_int_get(&r->generation)) {
+               g_atomic_int_set(&r->codec_write_failed, 1);
+            }
             return;
          }
       }
@@ -1029,7 +1031,9 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
             g_atomic_int_set(&r->ready, 0);
             g_close(r->worker_fd, NULL);
             r->worker_fd = -1;
-            g_atomic_int_set(&r->codec_write_failed, 1);
+            if (p->generation == g_atomic_int_get(&r->generation)) {
+               g_atomic_int_set(&r->codec_write_failed, 1);
+            }
             return;
          }
       }
@@ -1062,7 +1066,9 @@ static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
       g_atomic_int_set(&r->ready, 0);
       g_close(r->worker_fd, NULL);
       r->worker_fd = -1;
-      g_atomic_int_set(&r->codec_write_failed, 1);
+      if (p->generation == g_atomic_int_get(&r->generation)) {
+               g_atomic_int_set(&r->codec_write_failed, 1);
+            }
    }
 }
 /* The only consumer of this room's PCM queue. Codec lifecycle and
@@ -1608,7 +1614,12 @@ void rr_roomtx_shutdown(void) {
    }
       if (r->queue) {
          roomtx_packet_t *p;
-         while ((p = g_async_queue_try_pop(r->queue))) g_free(p);
+         while ((p = g_async_queue_try_pop(r->queue))) {
+            if (p->contract_update && p->codec_fd >= 0) {
+               g_close(p->codec_fd, NULL);
+            }
+            g_free(p);
+         }
          g_async_queue_unref(r->queue);
          r->queue = NULL;
       }
