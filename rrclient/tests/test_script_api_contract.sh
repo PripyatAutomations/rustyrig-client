@@ -8,16 +8,14 @@ import pathlib
 import re
 
 root = pathlib.Path(".")
-api = (root / "rrclient/script.api.inc").read_text()
+api = (root / "rrclient/script.api.c").read_text()
 start = api.index("script_api_capabilities[]")
 end = api.index("};", start)
 advertised = re.findall(r'"([^"]+)"', api[start:end])
 
 sources = [
     root / "rrclient/script.c",
-    root / "rrclient/script.rackbay.inc",
-    root / "rrclient/script.graph.inc",
-    root / "rrclient/script.graph.select.inc",
+    root / "rrclient/script.graph.c",
 ]
 registrations = set()
 for path in sources:
@@ -30,8 +28,10 @@ selectors = {"routing.graph.blocks", "routing.graph.block",
              "routing.graph.pins", "routing.graph.pin"}
 if not selectors <= registrations:
     raise SystemExit("Missing graph selector native registration")
-if '#include "script.graph.select.inc"' not in (root / "rrclient/script.c").read_text():
-    raise SystemExit("Graph selector implementation not included")
+if '#include "script.graph.h"' not in (root / "rrclient/script.c").read_text():
+    raise SystemExit("Graph scripting interface not included")
+if "native_routing_graph_select(" not in (root / "rrclient/script.graph.c").read_text():
+    raise SystemExit("Graph selector implementation missing")
 missing = [name for name in advertised if name not in registrations]
 if missing:
     raise SystemExit("Advertised but unregistered RustyScript API(s): " + ", ".join(missing))
