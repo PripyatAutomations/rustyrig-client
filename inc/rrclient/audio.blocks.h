@@ -20,6 +20,8 @@
  * A: add (slot=0 next free), B: clone properties to slot from source block ID (no wires),
  * D: delete, I/J: input A/B, C: control, W: wire by stable socket ID
  * O: output route L/R/S/M, P: property name/value.
+ * H: expose/hide a supported parameter pin (port_id, value=1/0);
+ *     hiding a pin with a live connection is refused, never implicit disconnect.
  * o/t: native RX/TX mixer cable (port_id=channel, value=0/1).
  * r: generator -> primary mono mic SRC input (value=0/1).
  * Kinds: G noise gate, S squelch, L limiter, V speech analyzer,
@@ -59,6 +61,9 @@ enum {
    RR_UTILITY_GENERATOR_SECONDS = 1u << 19
 };
 unsigned rr_audio_utility_port_mask(char kind);
+/* Independently configured pin visibility. Hidden utility parameter pins
+ * cannot accept new cables; an already wired pin cannot be hidden. */
+bool rr_audio_utility_pin_exposed(unsigned slot, unsigned port_id);
 /* Supported native PCM operating clocks for a utility kind. These describe
  * actual DSP variants, not implicit SRC and not permission to retune a live
  * block in place. The graph planner uses this as an input constraint. */
