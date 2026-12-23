@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Space crowded stereo PCM cable aisles in the shared RustyUI renderer;
+    maintain straight pin leads, lane order and live/inactive distinctions.
+
   * Silence only the spurious xfconf GSettings warnings about Blueman
     property changes in rrclient; retain all other GLib diagnostics.
 
