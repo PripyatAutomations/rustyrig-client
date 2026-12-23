@@ -121,6 +121,23 @@ bool rr_roomtx_control_source(const char *transport_id, unsigned output_pin,
    }
    return false;
 }
+bool rr_roomtx_control_registered(const char *source) {
+   if (!source || !*source) {
+      return false;
+   }
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      for (unsigned lane = 0; lane < 2; lane++) {
+         for (unsigned pin = 0; pin < 2; pin++) {
+            char id[64];
+            roomtx_control_name(r, lane, pin, id);
+            if (!strcmp(source, id)) {
+               return true;
+            }
+         }
+      }
+   }
+   return false;
+}
 bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
                                   const char *sink, unsigned sink_socket) {
    if (!graph || !source || !sink) {
@@ -1297,7 +1314,7 @@ static gboolean roomtx_poll(gpointer unused) {
       }
    }
    g_atomic_int_set(&roomtx_any_granted, any_granted);
-   audio_speaker_mute_poll();
+   audio_mute_controls_poll();
    /* No grant means the usual source/mixer/encoder counters never start.
     * Emit a limited diagnostic during PTT instead of leaving the relay
     * watchdog as the sole explanation for missing TX audio. */
