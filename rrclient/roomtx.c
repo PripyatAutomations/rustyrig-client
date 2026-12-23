@@ -162,7 +162,10 @@ bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
 static void roomtx_sync_controls(roomtx_t *r) {
    const bool granted = g_atomic_int_get(&r->granted) != 0;
    const bool transmitting = granted && g_atomic_int_get(&r->ptt_asserted) != 0;
-   const unsigned levels = (granted ? 2u : 0u) | (transmitting ? 1u : 0u);
+   /* Pin 1 is *our* active PTT, never merely a reserved TX grant.
+    * The separate TX ACTIVE output still needs authoritative server
+    * occupancy to include transmissions by other users. */
+   const unsigned levels = (granted ? 1u : 0u) | (transmitting ? 2u : 0u);
    if (r->controls_published && r->control_levels == levels) {
       return;
    }
