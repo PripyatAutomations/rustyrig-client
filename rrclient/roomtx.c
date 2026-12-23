@@ -1070,35 +1070,51 @@ static gpointer roomtx_encoder_worker(gpointer data) {
       roomtx_packet_t *packet = g_async_queue_timeout_pop(r->queue, 20000);
       const gint generation = g_atomic_int_get(&r->generation);
       if (generation != last_generation) {
+         /* A revoked grant or changed codec invalidates ALL old bytes. */
          roomtx_encoder_reset_pcm(r);
-         last_generation = generation;
-         gboolean has_contract;
-         g_mutex_lock(&r->contract_lock);
-         has_contract = r->codec[0] && r->tx_uuid[0] && r->stream;
-         g_mutex_unlock(&r->contract_lock);
-         if (!has_contract && r->worker_codec[0]) {
-            fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
-            r->worker_codec[0] = 0;
-            r->worker_tx_uuid[0] = 0;
-            r->worker_stream = 0;
-            g_atomic_int_set(&r->ready, 0);
+         if (r->worker_fd >= 0) {
+            g_close(r->worker_fd, NULL);
+            r->worker_fd = -1;
          }
+         r->worker_codec[0] = 0;
+         r->worker_tx_uuid[0] = 0;
+         r->worker_stream = 0;
+         g_atomic_int_set(&r->ready, 0);
+         last_generation = generation;
       }
-      if (packet) {
+      if (!packet) {
+         continue;
+      }
+      if (packet->contract_update) {
+         if (packet->generation == generation &&
+             !g_atomic_int_get(&r->worker_stop) && packet->codec_fd >= 0) {
+            r->worker_fd = packet->codec_fd;
+            packet->codec_fd = -1;
+            g_strlcpy(r->worker_codec, packet->codec,
+                      sizeof(r->worker_codec));
+            g_strlcpy(r->worker_tx_uuid, packet->tx_uuid,
+                      sizeof(r->worker_tx_uuid));
+            r->worker_stream = packet->stream;
+         }
+         if (packet->codec_fd >= 0) {
+            g_close(packet->codec_fd, NULL);
+         }
+      } else {
          if (!g_atomic_int_get(&r->worker_stop) &&
              packet->generation == generation) {
             roomtx_encode_packet(r, packet);
          }
          g_atomic_int_add(&r->pending, -1);
-         g_free(packet);
       }
+      g_free(packet);
    }
-   if (r->worker_codec[0]) {
-      fwdsp_codec_stop_channel(r->worker_codec, true, r->identity);
-      r->worker_codec[0] = 0;
+   if (r->worker_fd >= 0) {
+      g_close(r->worker_fd, NULL);
+      r->worker_fd = -1;
    }
    return NULL;
 }
+
 typedef struct {
    roomtx_t *room;
    gboolean known_tx, subscribed, stream, local_ptt;
