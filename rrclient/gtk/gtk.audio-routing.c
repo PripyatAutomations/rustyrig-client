@@ -4047,8 +4047,8 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
       face.ports=routing_utility_ports(info.kind,slot,&count);
       face.port_count=count;
       face.shape=rr_audio_utility_radio_view(info.kind) ||
-                 info.kind=='F' ? RR_GTK_GRAPH_SHAPE_RECT :
-                 RR_GTK_GRAPH_SHAPE_UTILITY;
+                 info.kind=='F' || info.kind=='Y' ?
+                 RR_GTK_GRAPH_SHAPE_RECT : RR_GTK_GRAPH_SHAPE_UTILITY;
       if(info.kind=='F') face.notch_status=TRUE;
    }
    face.pcm_stats = node->rate_hz || node->downstream_rate_hz;
@@ -6501,6 +6501,17 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       rr_audio_utility_info_t info = {0};
       rr_audio_utility_get(slot, &info);
       memcpy(live[slot - 1], base, n * sizeof(*base));
+      /* Tone Detector has four inputs and two outputs. Space each side
+       * independently and reserve full rows, so port labels and live
+       * values cannot stack on top of the subtitle or one another. */
+      guint inputs = 0, outputs = 0;
+      for (guint i = 0; i < n; i++) {
+         if (live[slot - 1][i].output) {
+            live[slot - 1][i].y = 98. + 65. * outputs++;
+         } else {
+            live[slot - 1][i].y = 83. + 43. * inputs++;
+         }
+      }
       for (guint i = 0; i < n; i++) {
          if (live[slot - 1][i].output && live[slot - 1][i].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
             live[slot - 1][i].show_boolean_state = TRUE;
@@ -8618,7 +8629,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
               (routing_saved_utility_kind(n->id) &&
                (info.kind = routing_saved_utility_kind(n->id), TRUE)))) {
             nodes[i].ports = routing_utility_ports(info.kind, slot, &nodes[i].port_count);
-            if (rr_audio_utility_radio_view(info.kind)) nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            if (rr_audio_utility_radio_view(info.kind) || info.kind == 'Y') {
+               nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            }
             if (info.kind == 'F') {
                /* Square Beep Buster face: all six notch slots fit inside it. */
                nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
