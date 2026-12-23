@@ -6912,7 +6912,7 @@ static void audio_physical_capture_menu(GdkEventButton *event, guint index) {
       g_signal_connect(configure, "activate", G_CALLBACK(audio_card_edit_menu), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), configure);
    }
-   GtkWidget *remove = gtk_menu_item_new_with_label(generator ? "Remove signal generator" :
+   GtkWidget *remove = gtk_menu_item_new_with_label(generator ? "Delete block" :
       exported ? "Remove virtual sound device" : "Remove physical sound device");
    gtk_widget_set_sensitive(remove, audio_editable);
    g_object_set_data(G_OBJECT(remove), "capture-index", GUINT_TO_POINTER(index + 1u));

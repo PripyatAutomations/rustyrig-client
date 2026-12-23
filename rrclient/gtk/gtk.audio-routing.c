@@ -4408,7 +4408,6 @@ static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, do
    cairo_line_to(cr, bx, by);
    cairo_stroke(cr);
    cairo_set_dash(cr, NULL, 0, 0);
-   rr_gtk_graph_wire_az(cr, ax, ay, bx, by, FALSE);
 }
 
 static const char *routing_serial_full_path(const routing_serial_node_t *n) {
@@ -4532,7 +4531,6 @@ static void routing_serial_draw(cairo_t *cr) {
                   cairo_move_to(cr, px, py);
                   cairo_curve_to(cr, (x + px) / 2, py, (x + px) / 2, y, x, y);
                   cairo_stroke(cr);
-                  rr_gtk_graph_wire_az(cr, px, py, x, y, FALSE);
                   break;
                }
                break;
@@ -4556,7 +4554,6 @@ static void routing_serial_draw(cairo_t *cr) {
                      cairo_move_to(cr, x, y);
                      cairo_curve_to(cr, (x + px) / 2, y, (x + px) / 2, py, px, py);
                      cairo_stroke(cr);
-                     rr_gtk_graph_wire_az(cr, x, y, px, py, FALSE);
                      break;
                   }
                }
@@ -5243,7 +5240,6 @@ static void onair_draw(cairo_t *cr) {
       cairo_line_to(cr, dx, dy);
       cairo_stroke(cr);
       cairo_restore(cr);
-      rr_gtk_graph_wire_az(cr, sx, sy, dx, dy, FALSE);
    }
    /* Never make a control preview depend on an ON AIR lamp existing. */
    if (onair_drag == 3) {
@@ -5659,6 +5655,9 @@ static unsigned graph_drag_utility_slot;
 static char graph_drag_utility_action;
 static unsigned graph_drag_utility_port;
 static char graph_drag_utility_route;
+static unsigned graph_drag_utility_pcm_slot;
+static char graph_drag_utility_pcm_action;
+static unsigned graph_drag_utility_pcm_channel;
 static double graph_drag_start_x, graph_drag_start_y, graph_drag_x, graph_drag_y;
 /* Locate a valid port on the opposite end of a patch cord. Use the same hit/clock-domain rules for live preview and final connection. */
 static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
@@ -6122,6 +6121,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       return FALSE;
    }
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
+   graph_drag_utility_pcm_slot = 0;
+   graph_drag_utility_pcm_action = 0;
+   graph_drag_utility_pcm_channel = 0;
    routing_chat_capture_target = -1;
    routing_room_tx_target = -1;
    routing_roomtx_target = -1;
@@ -6408,6 +6410,50 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                *snap_x = x;
                *snap_y = y;
                return TRUE;
+            }
+         }
+      }
+   }
+   /* Mono utility PCM outputs are normal patchable sources for TX.
+    * Resolve the actual pin in either drag direction; a control pin is
+    * not a PCM source, and a different clock needs a visible SRC. */
+   {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input) &&
+          input == !graph_drag_mixer) {
+         const gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && peer != origin && (guint)peer < graph_snapshot->node_count) {
+            const rr_ag_view_node_t *src = graph_drag_mixer ?
+               &graph_snapshot->nodes[peer] : origin_node;
+            const rr_ag_view_node_t *dst = graph_drag_mixer ?
+               origin_node : &graph_snapshot->nodes[peer];
+            const int src_pin = graph_drag_mixer ? pin : graph_drag_channel;
+            const int dst_pin = graph_drag_mixer ? graph_drag_channel : pin;
+            unsigned slot = 0;
+            char tail = 0;
+            rr_audio_utility_info_t info = {0};
+            if (src_pin == 0 && dst_pin >= 0 && dst_pin <= 2 &&
+                sscanf(src->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+                rr_audio_utility_get(slot, &info)) {
+               const unsigned ports = rr_audio_utility_port_mask(info.kind);
+               const gboolean tx = !strcmp(dst->id, "local.mix.tx.lq") ||
+                                   !strcmp(dst->id, "local.mix.tx.hq");
+               const gboolean mic_src = !strcmp(dst->id, "local.dsp0.mic.resample.lq") &&
+                  dst_pin == 0 && dst->channels == 1 &&
+                  rr_audio_utility_testgen(info.kind);
+               if ((ports & RR_UTILITY_OUT_A) && !(ports & RR_UTILITY_OUT_B) &&
+                   ((tx && info.rate_hz == dst->rate_hz) ||
+                    (mic_src && info.rate_hz == dst->rate_hz &&
+                     info.rate_hz > 16000))) {
+                  graph_drag_utility_pcm_slot = slot;
+                  graph_drag_utility_pcm_action = tx ? 't' : 'r';
+                  graph_drag_utility_pcm_channel = (unsigned)dst_pin;
+                  *source_index = graph_drag_mixer ? peer : origin;
+                  *snap_x = x;
+                  *snap_y = y;
+                  return TRUE;
+               }
             }
          }
       }
@@ -7210,7 +7256,6 @@ static void soundboard_trigger_draw(cairo_t *cr) {
       cairo_curve_to(cr, cx, cy0, cx, cy1, end, y1);
       cairo_line_to(cr, x1, y1);
       cairo_stroke(cr);
-      rr_gtk_graph_wire_az(cr, x0, y0, x1, y1, FALSE);
    }
    cairo_restore(cr);
 }
@@ -15332,6 +15377,30 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       g_free(details);
       return TRUE;
    }
+   guint serial_wire = 0;
+   if (routing_serial_link_at(x, y, &serial_wire)) {
+      const unsigned slot = serial_wire / 4u, k = serial_wire % 4u;
+      static const char *const names[] = {"CAT", "GPS", "MODEM TX", "MODEM RX"};
+      for (guint i = 0; i < routing_serial_count; i++) {
+         const routing_serial_node_t *n = &routing_serial_nodes[i];
+         if (!n->virtual || n->slot != slot || !routing_block_on_page(n->id)) {
+            continue;
+         }
+         for (guint j = 0; j < routing_serial_count; j++) {
+            const routing_serial_node_t *dst = &routing_serial_nodes[j];
+            if (dst->virtual || !routing_block_on_page(dst->id) ||
+                !routing_serial_wire_connected(n, dst, k)) {
+               continue;
+            }
+            gchar *details = g_strdup_printf("SERIAL · %s\nA: %s / %s\nZ: %s / %s",
+               names[k], k == 3 ? dst->id : n->id, names[k],
+               k == 3 ? n->id : dst->id, names[k]);
+            rrui_gtk_wire_tooltip(tooltip, details);
+            g_free(details);
+            return TRUE;
+         }
+      }
+   }
    guint wire_index=0;
    gint channel=0;
    if (graph_link_at_ex(x,y,&wire_index,&channel,TRUE) &&
@@ -16104,7 +16173,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const rr_ag_view_link_t *link = &graph_snapshot->links[index];
 
-   if (!routing_link_disconnectable(link) || channel < 0 || channel > 2 ||
+   if (!routing_link_disconnectable(link) || channel < 0 ||
        (link->kind == RR_AG_NUMBER    ? channel != link->control_pin
         : link->kind == RR_AG_CONTROL ? channel != 0
                                       : channel > 1 || !(link->dst_channels & (channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)))) {
@@ -16112,6 +16181,20 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
    }
    const char *src = graph_snapshot->nodes[link->src].id;
    const char *dst = graph_snapshot->nodes[link->dst].id;
+   if (link->kind == RR_AG_NORMAL && g_str_has_prefix(src, "proc.utility.")) {
+      unsigned slot = 0;
+      char tail = 0;
+      if (sscanf(src, "proc.utility.%u%c", &slot, &tail) == 1 &&
+          (!strcmp(dst, "local.mix.tx.lq") || !strcmp(dst, "local.mix.tx.hq") ||
+           !strcmp(dst, "local.dsp0.mic.resample.lq"))) {
+         rr_audio_utility_request_t req = {.slot = slot, .value = 0.f,
+            .action = !strcmp(dst, "local.dsp0.mic.resample.lq") ? 'r' : 't',
+            .port_id = (unsigned)channel};
+         rr_audio_utility_request(&req);
+         routing_queue();
+         return TRUE;
+      }
+   }
    if (g_str_has_prefix(dst, "room.audio.") &&
        (g_str_has_suffix(dst, ".transport.lq") ||
         g_str_has_suffix(dst, ".transport.hq")) &&
@@ -20328,6 +20411,21 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if (graph_drag_utility_pcm_slot && graph_drag_utility_pcm_action) {
+      rr_audio_utility_request_t req = {.slot = graph_drag_utility_pcm_slot,
+         .action = graph_drag_utility_pcm_action, .value = 1.f,
+         .port_id = graph_drag_utility_pcm_channel};
+      graph_drag_utility_pcm_slot = 0;
+      graph_drag_utility_pcm_action = 0;
+      if (req.action == 't' && req.port_id == 2) {
+         req.port_id = 0;
+         rr_audio_utility_request(&req);
+         req.port_id = 1;
+      }
+      rr_audio_utility_request(&req);
+      routing_queue();
+      return;
+   }
    if (routing_roomtx_ptt_target >= 0) {
       gint sink = routing_roomtx_ptt_target;
       routing_roomtx_ptt_target = -1;
