@@ -5401,13 +5401,13 @@ static void onair_draw(cairo_t *cr) {
        * unobstructed even on this small 150x70 command-source block. */
       cairo_set_font_size(cr, 12.);
       cairo_move_to(cr, ptt_x + 12., ptt_y + 16.);
-      cairo_show_text(cr, "PTT output");
+      cairo_show_text(cr, "Manual PTT");
       cairo_set_font_size(cr, 9.);
       cairo_move_to(cr, ptt_x + 12., ptt_y + 64.);
-      cairo_show_text(cr, "Local command pin");
+      cairo_show_text(cr, "REQUEST, not grant");
       /* Same chevron terminal as the rest of the patchbay. The cable
        * still ends at the exact exported PTT output coordinate. */
-      rr_gtk_graph_named_port_draw(cr, ptt_x + 150., ptt_y + 35., RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, "PTT");
+      rr_gtk_graph_named_port_draw(cr, ptt_x + 150., ptt_y + 35., RR_GTK_GRAPH_SIGNAL_BOOLEAN, TRUE, "PTT CMD");
    }
    if (onair_visible && routing_block_on_page("local.ui.onair")) {
       /* This is the *input* endpoint. The real illuminated display lives in a floating panel; there is no second output PTT pin on the sign. */
@@ -15420,6 +15420,16 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
    }
    const double x = (px - graph_offset_x) / graph_scale;
    const double y = (py - graph_offset_y) / graph_scale;
+   if (ptt_visible && routing_block_on_page("local.ui.ptt") &&
+       x >= ptt_x && x <= ptt_x + 150. &&
+       y >= ptt_y && y <= ptt_y + 70.) {
+      gtk_tooltip_set_text(tooltip,
+         "Manual PTT command (Boolean 0/10 V). HIGH means this client "
+         "requested PTT; LOW means released. This pin does not indicate "
+         "the server granted TX. For talkback mute, use server-confirmed "
+         "PTT ACTIVE instead of this command or TX ACTIVE.");
+      return TRUE;
+   }
    char trunk_id[64]={0};
    if (routing_trunk_hit(x,y,trunk_id)) {
       gchar *details=routing_trunk_hover_details(trunk_id);
@@ -18471,7 +18481,7 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *indicator = routing_add_category(menu, "Indicators");
    routing_add_subitem(indicator, "ON AIR", "onair");
    routing_add_subitem(indicator, "Text Indicator", "text-indicator");
-   routing_add_subitem(controls, "Manual PTT Output (Place / Move)", "ptt");
+   routing_add_subitem(controls, "Manual PTT Command (Place / Move)", "ptt");
    GtkWidget *misc = routing_add_category(menu, "Utilities");
    routing_add_subitem(misc, "Note", "note");
    rr_gtk_graph_annotations_menu(menu, G_CALLBACK(routing_annotation_menu_action), NULL);
