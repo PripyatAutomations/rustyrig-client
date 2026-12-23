@@ -1,5 +1,15 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Accept server media.feedback as normal congestion/quality telemetry;
+    the existing TX quality observer remains subscribed to ws.msg.media.
+    Avoid misleading unhandled-command diagnostic spam.
+  * Prefer Audio Device > Physical Device / Virtual Device in the local
+    patchbay, and place newly created soundcard/vrig faces on the page
+    where Add was invoked, seeking empty viewport space first.
+  * Expand the adaptive room-RX prefill ceiling to 300 ms with explicit
+    network-only queue headroom, reducing rebuffer loops on long packet
+    arrival gaps without changing TX or physical-device buffering.
+
   * Suggest explicit mono/LQ and HQ TX wiring from the client microphone
     through named mic SRC and TX mixer blocks to the selected rig room
     transports. Also suggest RX-to-mixer and mixer-to-speaker connections.
