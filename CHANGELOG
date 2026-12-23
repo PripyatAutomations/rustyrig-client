@@ -1,5 +1,10 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Restore default-on rig talkback without globally PAUSING other listeners:
+    new rig graphs get an explicit TX->RX codec cable; existing saved graphs
+    remain authoritative. Client ignores obsolete half-duplex RX pauses;
+    own-TX muting remains an opt-out PTT ACTIVE -> speaker MUTE graph wire.
+
   * Space crowded stereo PCM cable aisles in the shared RustyUI renderer;
     maintain straight pin leads, lane order and live/inactive distinctions.
 
