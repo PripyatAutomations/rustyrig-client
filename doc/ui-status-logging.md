@@ -34,6 +34,16 @@ upstream HTTP result and refresh schedule. Reading the Directory
 does not force an upstream download. A standalone client still owns
 its private manual/User SDR entries and provider cache.
 
+## Diagnostic profile duration
+
+The Logger Settings dialog offers remote diagnostic overrides for **5, 15,
+30 or 60 minutes**, plus **Until Restart**. The last choice applies only
+to the selected server process; it is held in memory, never written into
+the server configuration, and ends on server restart or when Normal is
+applied. Server logging changes require admin or owner permission and
+cannot enable security/audit-sensitive debugging. Client-side profiles
+remain active until manually changed.
+
 ## Troubleshoot one problem at a time
 
 The bundled Normal profile keeps warnings, critical errors and audit entries. Routine
