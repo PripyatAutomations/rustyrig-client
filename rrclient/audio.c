@@ -253,6 +253,7 @@ void audio_request_mic_rate_edge_channel(bool input_edge, unsigned channel, bool
 void audio_request_mic_rate_edge(bool input_edge, bool connected) {
    audio_request_mic_rate_edge_channel(input_edge, 0, connected);
 }
+static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
 static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user) {
    (void)user;
    if (!event || !event->payload ||
@@ -421,7 +422,6 @@ static GSource *rx_maintenance_source;
 static rr_audio_engine_t *rx_engine;  /* 16 kHz graph-owned radio/AF mixer */
 static rr_audio_engine_t *hq_engine;  /* 44.1/48 kHz final playback bus */
 static rr_audio_engine_t *osc_engine; /* Independent 16 kHz DSP source bank (not started as a mixer) */
-static rr_audio_engine_t *tx_engine;  /* Independent 16 kHz TX PCM mixer */
 static rr_audio_engine_t *tx_hq_engine; /* Independent native-rate TX PCM mixer */
 static rr_audio_engine_t *chat_engine; /* Independent native 48k chat speaker mixer */
 static GHashTable *chat_pcm_streams; /* Registered speaker-source IDs, core-owned */
