@@ -1102,6 +1102,17 @@ static gpointer roomtx_encoder_worker(gpointer data) {
       if (packet->contract_update) {
          if (packet->generation == generation &&
              !g_atomic_int_get(&r->worker_stop) && packet->codec_fd >= 0) {
+            /* Repeated authorization/graph refresh may deliver another
+             * descriptor without a generation change. This worker owns the
+             * old duplicate; replacing it without closing it leaks an fd
+             * every time PTT is rearmed. */
+            if (r->worker_fd >= 0) {
+               if (!g_close(r->worker_fd, NULL)) {
+                  Log(LOG_WARN, "audio.roomtx",
+                      "Room TX worker old codec IPC descriptor was already invalid: room=%s fd=%d; "
+                      "checking repeated codec handoffs", r->room, r->worker_fd);
+               }
+            }
             r->worker_fd = packet->codec_fd;
             packet->codec_fd = -1;
             g_strlcpy(r->worker_codec, packet->codec,
