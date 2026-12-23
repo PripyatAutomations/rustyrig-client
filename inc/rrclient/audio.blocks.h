@@ -156,6 +156,7 @@ typedef struct {
    unsigned slot;
    unsigned port_id; /* W: destination socket ID, value: connect/disconnect. */
    char source[64], property[32];
+   char destination[64]; /* 'a': visible SRC insertion destination */
    float value;
    /* Internal origin marker, never an authorization capability. */
    unsigned char macro_origin; /* 1 = semantic action replay; 0 = ordinary UI/core */

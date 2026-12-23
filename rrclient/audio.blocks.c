@@ -6,6 +6,7 @@
 #include <rrclient/spectrum.af.h>
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.h>
+#include <rrclient/roomtx.h>
 #include <rrclient/audio.engine.h>
 #include <rrclient/logic.model.h>
 #include <rrclient/rrclient.h>
@@ -970,6 +971,68 @@ static void util_apply(const rr_audio_utility_request_t *r) {
    if (!r) {
       return;
    }
+   /* a = insert an explicit rate converter and connect its two cables.
+    * Only the core creates the worker and binds its registered output.
+    * A failed create/input must never replace a destination's old cable. */
+   if (r->action == 'a') {
+      if (!r->slot || r->slot > RR_AUDIO_UTILITY_MAX ||
+          utilities[r->slot - 1].info.active ||
+          !memchr(r->source, 0, sizeof(r->source)) ||
+          !memchr(r->destination, 0, sizeof(r->destination)) ||
+          (r->value != 16000.f && r->value != 44100.f && r->value != 48000.f) ||
+          (r->route != 't' && r->route != 'o' && r->route != 'x') ||
+          r->port_id > 2 || (r->route == 'x' && r->port_id > 1)) {
+         return;
+      }
+      const unsigned rate = (unsigned)r->value;
+      const unsigned input = audio_modem_capture_source_rate(r->source);
+      if (!input || input == rate) {
+         return;
+      }
+      const bool tx = !strcmp(r->destination, rate == 16000 ? "local.mix.tx.lq" : "local.mix.tx.hq");
+      const bool rx = !strcmp(r->destination, rate == 16000 ? "local.mix.rx.lq" : "local.mix.rx.hq");
+      const bool room = g_str_has_prefix(r->destination, "room.audio.") &&
+         g_str_has_suffix(r->destination, rate == 16000 ? ".transport.lq" : ".transport.hq");
+      if ((r->route == 't' && !tx) || (r->route == 'o' && !rx) ||
+          (r->route == 'x' && !room)) {
+         return;
+      }
+      utility_t *fresh = &utilities[r->slot - 1];
+      rr_audio_utility_request_t add = {.action = 'A', .slot = r->slot, .kind = 'R', .value = (float)rate};
+      util_apply(&add);
+      if (!fresh->info.active || fresh->info.kind != 'R' || fresh->info.rate_hz != rate) {
+         Log(LOG_WARN, "audio.graph.rate", "Could not create explicit %u -> %u Hz resampler for %s", input, rate, r->destination);
+         return;
+      }
+      rr_audio_utility_request_t wire = {.action = 'I', .slot = r->slot};
+      g_strlcpy(wire.source, r->source, sizeof(wire.source));
+      util_apply(&wire);
+      bool ok = fresh->mix_masks[0] && !strcmp(fresh->mix_sources[0], r->source);
+      if (ok && r->route == 'x') {
+         char id[64];
+         util_id(r->slot, id, sizeof(id));
+         rr_roomtx_request_bind_port(r->destination, id, 0, r->port_id);
+      } else if (ok) {
+         wire = (rr_audio_utility_request_t){.action = r->route, .slot = r->slot, .value = 1.f, .port_id = r->port_id};
+         if (r->port_id == 2) {
+            wire.port_id = 0;
+            util_apply(&wire);
+            wire.port_id = 1;
+         }
+         util_apply(&wire);
+         const unsigned want = r->port_id == 2 ? 3u : 1u << r->port_id;
+         const unsigned actual = r->route == 't' ? fresh->info.tx_mask :
+            fresh->info.route == 'S' ? 3u : fresh->info.route == 'L' ? 1u :
+            fresh->info.route == 'R' ? 2u : 0u;
+         ok = (actual & want) == want;
+      }
+      if (!ok) {
+         util_apply(&(rr_audio_utility_request_t){.action = 'D', .slot = r->slot});
+         Log(LOG_WARN, "audio.graph.rate", "Could not connect explicit %u -> %u Hz resampler: %s -> %s",
+             input, rate, r->source, r->destination);
+      }
+      return;
+   }
    /* B = clone a utility's CONFIGURATION as an independent instance.
     * The core thread validates and allocates it atomically. Never copy
     * source_a/source_b/control, mixer memberships, output routes or timers. */
@@ -1201,9 +1264,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
-      if (!rate || (r->kind == 'R' && rate != 16000 && rate != audio_hq_rate_hz())) {
-         /* A hidden second SRC from this output into the playback bus
-          * would violate the single-conversion audio topology. */
+      if (rate != 16000 && rate != 44100 && rate != 48000) {
          return;
       }
       const rr_pcm_stream_format_t fmt = {rate, 1, RR_PCM_S16LE};
@@ -2240,17 +2301,15 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
          if ((u->info.kind == 'E' || u->info.kind == 'P') && (u->info.auto_follow ? strcmp(u->info.selected_source, source) != 0 : !u->mix_checked[j])) {
             break; /* Auto solos active RX; manual mode mixes checked pairs. */
          }
-         if (u->info.rate_hz == 16000 && format->sample_rate_hz > 16000 &&
-             g_str_has_prefix(source,"local.sdr.")) {
+         if (u->info.kind != 'R' && u->info.rate_hz == 16000 &&
+             format->sample_rate_hz > 16000 && g_str_has_prefix(source,"local.sdr.")) {
             /* This saved LQ input is dormant during an HQ SDR session.
              * Never create an implicit HQ->LQ mixer converter merely
              * because the same local.sdr.A slot held a 16k receiver. */
             break;
          }
-         if (u->info.kind == 'R' && u->info.rate_hz == 16000 && format->sample_rate_hz != 16000) {
-            /* Do not downsample into the low bus and then resample to HQ. */
-            break;
-         }
+         /* R is an explicitly wired rate converter. HQ -> LQ is a
+          * legitimate requested conversion, not an implicit mixer path. */
          rr_pcm_stream_format_t old = {0};
          if (rr_audio_engine_stream_format(u->mixer, source, &old) &&
              (old.sample_rate_hz != format->sample_rate_hz || old.channels != format->channels || old.format != format->format)) {

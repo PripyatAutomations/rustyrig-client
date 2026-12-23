@@ -5658,6 +5658,8 @@ static char graph_drag_utility_route;
 static unsigned graph_drag_utility_pcm_slot;
 static char graph_drag_utility_pcm_action;
 static unsigned graph_drag_utility_pcm_channel;
+static unsigned graph_drag_utility_pcm_src_rate, graph_drag_utility_pcm_dst_rate;
+static gint graph_drag_utility_pcm_destination = -1;
 static double graph_drag_start_x, graph_drag_start_y, graph_drag_x, graph_drag_y;
 /* Locate a valid port on the opposite end of a patch cord. Use the same hit/clock-domain rules for live preview and final connection. */
 static gboolean routing_modem_slot(const rr_ag_view_node_t *n, unsigned *slot) {
@@ -6113,6 +6115,98 @@ static gboolean routing_secondary_rate_edge(const char *src, const char *dst,
       return FALSE;
    return !strcmp(dst, converter);
 }
+/* Resolve the PCM input's actual clock, not the processor's output
+ * clock or a possibly stale cosmetic label. Typed socket rates take
+ * precedence over aggregate node metadata. */
+static unsigned routing_pcm_input_clock(gint index, gint ordinal) {
+   if (!graph_snapshot || index < 0 ||
+       (guint)index >= graph_snapshot->node_count || ordinal < 0) {
+      return 0;
+   }
+   const rr_ag_view_node_t *node = &graph_snapshot->nodes[index];
+   gint pos = 0;
+   for (guint i = 0; i < graph_snapshot->typed_port_count; i++) {
+      const rr_ag_view_port_t *port = &graph_snapshot->typed_ports[i];
+      if (port->node != (guint)index || port->output ||
+          !routing_plugin_signal_valid(port->signal_type)) {
+         continue;
+      }
+      if (pos++ == ordinal) {
+         return port->signal_type == RR_SIGNAL_PCM ?
+            (port->rate_hz ? port->rate_hz : node->rate_hz) : 0;
+      }
+   }
+   if (!strcmp(node->id, "local.mix.tx.lq") ||
+       !strcmp(node->id, "local.mix.rx.lq") ||
+       (g_str_has_prefix(node->id, "room.audio.") &&
+        g_str_has_suffix(node->id, ".transport.lq"))) {
+      return 16000u;
+   }
+   if (!strcmp(node->id, "local.mix.tx.hq")) {
+      return audio_tx_hq_rate_hz();
+   }
+   if (!strcmp(node->id, "local.mix.rx.hq")) {
+      return audio_hq_rate_hz();
+   }
+   return node->rate_hz;
+}
+static gboolean routing_pcm_clock_supported(unsigned rate) {
+   return rate == 16000 || rate == 44100 || rate == 48000;
+}
+/* Use the actual utility PCM descriptor rather than the generic
+ * processor's type/health or a listening-mixer route. Both drags resolve
+ * the same producer, destination and native clocks. */
+static gboolean routing_utility_pcm_target(gint src_index, gint src_pin,
+                                           gint dst_index, gint dst_pin) {
+   if (!graph_snapshot || src_index < 0 || dst_index < 0 ||
+       (guint)src_index >= graph_snapshot->node_count ||
+       (guint)dst_index >= graph_snapshot->node_count ||
+       src_index == dst_index || src_pin != 0 || dst_pin < 0 || dst_pin > 2) {
+      return FALSE;
+   }
+   const rr_ag_view_node_t *src = &graph_snapshot->nodes[src_index];
+   const rr_ag_view_node_t *dst = &graph_snapshot->nodes[dst_index];
+   unsigned slot = 0;
+   char tail = 0;
+   rr_audio_utility_info_t info = {0};
+   if (sscanf(src->id, "proc.utility.%u%c", &slot, &tail) != 1 ||
+       !rr_audio_utility_get(slot, &info)) {
+      return FALSE;
+   }
+   unsigned ports = rr_audio_utility_port_mask(info.kind);
+   if (!(ports & RR_UTILITY_OUT_A) || (ports & RR_UTILITY_OUT_B) ||
+       routing_trunk_port_signal(src_index, src_pin, FALSE, NULL) != RR_SIGNAL_PCM) {
+      return FALSE;
+   }
+   const gboolean tx = !strcmp(dst->id, "local.mix.tx.lq") ||
+                       !strcmp(dst->id, "local.mix.tx.hq");
+   const gboolean rx = !strcmp(dst->id, "local.mix.rx.lq") ||
+                       !strcmp(dst->id, "local.mix.rx.hq");
+   const gboolean room = g_str_has_prefix(dst->id, "room.audio.") &&
+      (g_str_has_suffix(dst->id, ".transport.lq") ||
+       g_str_has_suffix(dst->id, ".transport.hq"));
+   const gboolean mic = !strcmp(dst->id, "local.dsp0.mic.resample.lq") &&
+      dst_pin == 0 && dst->channels == 1 && rr_audio_utility_testgen(info.kind);
+   if (!tx && !rx && !room && !mic) {
+      return FALSE; /* other PCM consumers own their normal binding handlers */
+   }
+   if (routing_trunk_port_signal(dst_index, dst_pin, TRUE, NULL) != RR_SIGNAL_PCM &&
+       !((tx || rx) && dst_pin == 2 && dst->channels == 2)) {
+      return FALSE;
+   }
+   const unsigned rate = routing_pcm_input_clock(dst_index, dst_pin);
+   if (!routing_pcm_clock_supported(info.rate_hz) ||
+       !routing_pcm_clock_supported(rate) || (mic && info.rate_hz != rate)) {
+      return FALSE;
+   }
+   graph_drag_utility_pcm_slot = slot;
+   graph_drag_utility_pcm_action = tx ? 't' : rx ? 'o' : room ? 'x' : 'r';
+   graph_drag_utility_pcm_channel = (unsigned)dst_pin;
+   graph_drag_utility_pcm_src_rate = info.rate_hz;
+   graph_drag_utility_pcm_dst_rate = rate;
+   graph_drag_utility_pcm_destination = dst_index;
+   return TRUE;
+}
 static gboolean routing_drag_target(double x, double y, gint *source_index, double *snap_x, double *snap_y) {
    if (!graph_snapshot || graph_drag_channel < 0) {
       return FALSE;
@@ -6126,6 +6220,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
    graph_drag_utility_pcm_slot = 0;
    graph_drag_utility_pcm_action = 0;
    graph_drag_utility_pcm_channel = 0;
+   graph_drag_utility_pcm_src_rate = graph_drag_utility_pcm_dst_rate = 0;
+   graph_drag_utility_pcm_destination = -1;
    routing_chat_capture_target = -1;
    routing_room_tx_target = -1;
    routing_roomtx_target = -1;
@@ -6211,6 +6307,32 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                *snap_y = y;
                return TRUE;
             }
+         }
+      }
+   }
+   /* All mono utility PCM outputs take the same path into native mixers
+    * and room transports, including generators and explicit resamplers. */
+   {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      double end_x = x, end_y = y;
+      gboolean found = graph_port_at(x, y, &hit, &pin, &input);
+      if (!found && !graph_drag_mixer) {
+         found = routing_roomtx_pcm_snap(x, y, &hit, &pin, &input, &end_x, &end_y);
+      }
+      if (found && input == !graph_drag_mixer) {
+         const gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count &&
+             (!routing_trunk_resolving || !routing_trunk_expected_target ||
+              !strcmp(graph_snapshot->nodes[peer].id, routing_trunk_expected_target)) &&
+             routing_utility_pcm_target(graph_drag_mixer ? peer : origin,
+                                        graph_drag_mixer ? pin : graph_drag_channel,
+                                        graph_drag_mixer ? origin : peer,
+                                        graph_drag_mixer ? graph_drag_channel : pin)) {
+            *source_index = graph_drag_mixer ? peer : origin;
+            *snap_x = end_x;
+            *snap_y = end_y;
+            return TRUE;
          }
       }
    }
@@ -6412,59 +6534,6 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                *snap_x = x;
                *snap_y = y;
                return TRUE;
-            }
-         }
-      }
-   }
-   /* Mono utility PCM outputs are normal patchable sources for TX.
-    * Resolve the actual pin in either drag direction; a control pin is
-    * not a PCM source, and a different clock needs a visible SRC. */
-   {
-      gint hit = -1, pin = -1;
-      gboolean input = FALSE;
-      if (graph_port_at(x, y, &hit, &pin, &input) &&
-          input == !graph_drag_mixer) {
-         const gint peer = hit < 0 ? -hit - 1 : hit;
-         if (peer >= 0 && peer != origin && (guint)peer < graph_snapshot->node_count) {
-            const rr_ag_view_node_t *src = graph_drag_mixer ?
-               &graph_snapshot->nodes[peer] : origin_node;
-            const rr_ag_view_node_t *dst = graph_drag_mixer ?
-               origin_node : &graph_snapshot->nodes[peer];
-            const int src_pin = graph_drag_mixer ? pin : graph_drag_channel;
-            const int dst_pin = graph_drag_mixer ? graph_drag_channel : pin;
-            unsigned slot = 0;
-            char tail = 0;
-            rr_audio_utility_info_t info = {0};
-            if (src_pin == 0 && dst_pin >= 0 && dst_pin <= 2 &&
-                sscanf(src->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
-                rr_audio_utility_get(slot, &info)) {
-               const unsigned ports = rr_audio_utility_port_mask(info.kind);
-               const gboolean tx = !strcmp(dst->id, "local.mix.tx.lq") ||
-                                   !strcmp(dst->id, "local.mix.tx.hq");
-               const gboolean rx = !strcmp(dst->id, "local.mix.rx.lq") ||
-                                   !strcmp(dst->id, "local.mix.rx.hq");
-               const gint src_index = graph_drag_mixer ? peer : origin;
-               const gint dst_index = graph_drag_mixer ? origin : peer;
-               const gboolean pcm = routing_trunk_port_signal(src_index, src_pin, FALSE, NULL) == RR_SIGNAL_PCM &&
-                   (routing_trunk_port_signal(dst_index, dst_pin, TRUE, NULL) == RR_SIGNAL_PCM ||
-                    ((tx || rx) && dst_pin == 2 && dst->channels == 2));
-               const gboolean mic_src = !strcmp(dst->id, "local.dsp0.mic.resample.lq") &&
-                  dst_pin == 0 && dst->channels == 1 &&
-                  rr_audio_utility_testgen(info.kind);
-               if (pcm && (ports & RR_UTILITY_OUT_A) && !(ports & RR_UTILITY_OUT_B) &&
-                   (!routing_trunk_resolving || !routing_trunk_expected_target ||
-                    !strcmp(graph_snapshot->nodes[peer].id, routing_trunk_expected_target)) &&
-                   (( (tx || rx) && info.rate_hz == dst->rate_hz) ||
-                    (mic_src && info.rate_hz == dst->rate_hz &&
-                     info.rate_hz > 16000))) {
-                  graph_drag_utility_pcm_slot = slot;
-                  graph_drag_utility_pcm_action = tx ? 't' : rx ? 'o' : 'r';
-                  graph_drag_utility_pcm_channel = (unsigned)dst_pin;
-                  *source_index = graph_drag_mixer ? peer : origin;
-                  *snap_x = x;
-                  *snap_y = y;
-                  return TRUE;
-               }
             }
          }
       }
@@ -20426,17 +20495,70 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
    if (graph_drag_utility_pcm_slot && graph_drag_utility_pcm_action) {
+      const gint dst_index = graph_drag_utility_pcm_destination;
       rr_audio_utility_request_t req = {.slot = graph_drag_utility_pcm_slot,
          .action = graph_drag_utility_pcm_action, .value = 1.f,
          .port_id = graph_drag_utility_pcm_channel};
+      const unsigned input_rate = graph_drag_utility_pcm_src_rate;
+      const unsigned output_rate = graph_drag_utility_pcm_dst_rate;
       graph_drag_utility_pcm_slot = 0;
       graph_drag_utility_pcm_action = 0;
-      if ((req.action == 't' || req.action == 'o') && req.port_id == 2) {
-         req.port_id = 0;
-         rr_audio_utility_request(&req);
-         req.port_id = 1;
+      graph_drag_utility_pcm_destination = -1;
+      if (!graph_snapshot || source_index < 0 || dst_index < 0 ||
+          (guint)source_index >= graph_snapshot->node_count ||
+          (guint)dst_index >= graph_snapshot->node_count) {
+         return;
       }
-      rr_audio_utility_request(&req);
+      const rr_ag_view_node_t *src = &graph_snapshot->nodes[source_index];
+      const rr_ag_view_node_t *dst = &graph_snapshot->nodes[dst_index];
+      if (input_rate != output_rate) {
+         /* Insert a real, editable resampler block on this page. Core
+          * creates and validates its upstream cable before binding output. */
+         unsigned slot = 0;
+         for (unsigned i = 1; i <= RR_AUDIO_UTILITY_MAX; i++) {
+            char key[96];
+            g_snprintf(key, sizeof(key), "audio.utility.%u.kind", i);
+            char *saved = rrclient_database_setting_get(key);
+            rr_audio_utility_info_t live;
+            const gboolean used = (saved && *saved) || rr_audio_utility_get(i, &live);
+            g_free(saved);
+            if (!used) {
+               slot = i;
+               break;
+            }
+         }
+         if (!slot) {
+            routing_connection_refused(src->id, dst->id,
+                                       "No free utility slot for the required resampler");
+            return;
+         }
+         char id[64];
+         g_snprintf(id, sizeof(id), "proc.utility.%u", slot);
+         routing_block_assign_page(id, rr_logic_canvas_get_page());
+         routing_position_t *pos = routing_position(id);
+         if (pos) {
+            pos->x = MAX(0., (routing_node_x(src) + routing_node_x(dst)) * .5);
+            pos->y = MAX(0., (routing_node_y(src) + routing_node_y(dst)) * .5);
+            pos->pinned = TRUE;
+            routing_position_save(id, pos);
+         }
+         rr_audio_utility_request_t bridge = {.action = 'a', .slot = slot,
+            .route = req.action, .port_id = req.port_id, .value = (float)output_rate};
+         g_strlcpy(bridge.source, src->id, sizeof(bridge.source));
+         g_strlcpy(bridge.destination, dst->id, sizeof(bridge.destination));
+         rr_audio_utility_request(&bridge);
+         Log(LOG_DEBUG, "gtk.routing", "Requested visible SRC %s: %s %u Hz -> %s %u Hz",
+             id, src->id, input_rate, dst->id, output_rate);
+      } else if (req.action == 'x') {
+         rr_roomtx_request_bind_port(dst->id, src->id, 0, req.port_id);
+      } else {
+         if ((req.action == 't' || req.action == 'o') && req.port_id == 2) {
+            req.port_id = 0;
+            rr_audio_utility_request(&req);
+            req.port_id = 1;
+         }
+         rr_audio_utility_request(&req);
+      }
       routing_queue();
       return;
    }
@@ -21526,8 +21648,21 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
           src && src->read_only && !rr_audio_graph_pcm_output(src) ?
              "Source has no registered, executable PCM output" :
           "Unsupported endpoint pair, signal type, sample rate, or missing graph routing handler";
-      routing_connection_refused(src ? src->id : NULL,
-                                 target ? target->id : NULL, reason);
+      if (src && target) {
+         const rr_ag_view_node_t *producer = graph_drag_mixer ? target : src;
+         const rr_ag_view_node_t *consumer = graph_drag_mixer ? src : target;
+         const unsigned producer_rate = producer->downstream_rate_hz ?
+                                        producer->downstream_rate_hz : producer->rate_hz;
+         char detail[480];
+         g_snprintf(detail, sizeof(detail), "%s (OUT %u Hz/%u ch, IN %u Hz/%u ch; pins %d -> %d)",
+                    reason, producer_rate, producer->channels, consumer->rate_hz,
+                    consumer->channels, graph_drag_mixer ? pin : graph_drag_channel,
+                    graph_drag_mixer ? graph_drag_channel : pin);
+         routing_connection_refused(producer->id, consumer->id, detail);
+      } else {
+         routing_connection_refused(src ? src->id : NULL,
+                                    target ? target->id : NULL, reason);
+      }
    }
    /* Plain taps do not connect/disconnect. Double-click is reserved for removal. */
    graph_drag_source = graph_drag_channel = -1;
