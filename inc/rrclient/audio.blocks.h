@@ -20,6 +20,8 @@
  * A: add (slot=0 next free), B: clone properties to slot from source block ID (no wires),
  * D: delete, I/J: input A/B, C: control, W: wire by stable socket ID
  * O: output route L/R/S/M, P: property name/value.
+ * t: native TX mixer cable (port_id=channel, value=0/1).
+ * r: generator -> primary mono mic SRC input (value=0/1).
  * Kinds: G noise gate, S squelch, L limiter, V speech analyzer,
  * N comfort noise generator, C inline silence replacement, W A/B input switch, D A/B output switch.
  * Q: output B mixer route. M: mono mixer, T: stereo mixer.
@@ -174,6 +176,8 @@ typedef struct {
    float value, threshold, offset, score;
    double generator_params[5]; /* level, frequency, second, end, seconds */
    char generator_sources[5][64];
+   unsigned tx_mask; /* Independent native TX mixer destination ears. */
+   bool generator_mic_src; /* Explicit alternate mono mic SRC input. */
    float reduction_db; /* F: persisted 0..60 dB narrowband carrier suppression */
    float sensitivity; /* F: persisted 0..10, 5 is baseline */
    float notch_hold_ms; /* F: legacy alias of CW tail */

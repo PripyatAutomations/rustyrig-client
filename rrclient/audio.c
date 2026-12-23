@@ -228,6 +228,11 @@ static void audio_primary_native_playback_stop(void);
 /* Native-rate primary mic capture owns one prepared, streaming FIR conversion
  * for legacy 16 kHz consumers. This state is never created by a PCM callback. */
 G_LOCK_DEFINE_STATIC(primary_mic_src);
+/* Alternate graph input owns its own FIR lifetime independently of opening
+ * the hardware. Both inputs are mutually exclusive on the mono socket. */
+static char primary_mic_generator[64];
+static rr_pcm_resampler_t *primary_mic_generator_src;
+static unsigned primary_mic_generator_rate;
 /* Independent PCM edges. No audio crosses the SRC without BOTH cables. */
 static unsigned audio_primary_mic_width(void);
 static bool audio_mic_rate_graph_connected(void) {
@@ -255,6 +260,11 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
       return;
    const rr_audio_mic_rate_edge_request_t *req = event->payload;
    if (req->channel > 1) return;
+   if (req->input_edge && req->connected && primary_mic_generator[0]) {
+      Log(LOG_WARN, "audio.graph.rate",
+          "Disconnect %s from the microphone resampler before connecting hardware capture", primary_mic_generator);
+      return;
+   }
    const char *key = req->input_edge ?
       (req->channel ? "audio.graph.mic.rate16.input.right" :
                       "audio.graph.mic.rate16.input") :
@@ -263,6 +273,9 @@ static void audio_mic_rate_bind_core(const rr_event_message_t *event, void *user
    if (!rrclient_database_setting_set(key, req->connected ? "true" : "false"))
       return;
    /* A new cable cannot replay FIR samples from a previous generation. */
+   if (primary_mic_generator_src) {
+      rr_pcm_resampler_reset(primary_mic_generator_src);
+   }
    G_LOCK(primary_mic_src);
    if (primary_capture_device.src16)
       rr_pcm_resampler_reset(primary_capture_device.src16);
@@ -2328,6 +2341,37 @@ bool audio_utility_set_pcm_route(const char *id, char route) {
    rr_audio_engine_t *owner = audio_stream_engine(id);
    return owner && rr_audio_engine_route(owner, id, route);
 }
+bool audio_utility_set_tx_route(const char *id, unsigned rate, unsigned mask) {
+   if (!id || !g_str_has_prefix(id, "proc.utility.") || mask > 3) {
+      return false;
+   }
+   rr_audio_engine_t *engine = rate == 16000 ? tx_engine :
+      rate == 44100 || rate == 48000 ? tx_hq_engine : NULL;
+   if (!engine) {
+      return false;
+   }
+   if (!mask) {
+      rr_audio_engine_remove_stream(engine, id);
+      return true;
+   }
+   if (rr_audio_engine_sample_rate(engine) != rate) {
+      Log(LOG_WARN, "audio.graph.rate",
+          "%s produces %u Hz but the TX mixer runs at %u Hz; use a visible resampler",
+          id, rate, rr_audio_engine_sample_rate(engine));
+      return false;
+   }
+   const rr_pcm_stream_format_t format = {rate, 1, RR_PCM_S16LE};
+   rr_pcm_stream_format_t current = {0};
+   if (!rr_audio_engine_stream_format(engine, id, &current)) {
+      if (!rr_audio_engine_add_stream_format(engine, id, &format)) {
+         return false;
+      }
+   } else if (current.channels != 1 || current.sample_rate_hz != rate ||
+              current.format != RR_PCM_S16LE) {
+      return false;
+   }
+   return rr_audio_engine_route(engine, id, mask == 3 ? 'S' : mask == 2 ? 'R' : 'L');
+}
 bool audio_local_rx_start(const char *id) {
    const rr_pcm_stream_format_t legacy = {16000, 1, RR_PCM_S16LE};
 
@@ -2399,6 +2443,18 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
     * The old global chat.capture selector is not a second microphone tap. */
    audio_voice_tx_capture_publish(id, pcm, frames, format);
    rr_roomtx_feed(id, pcm, frames, format);
+   /* Only explicit utility TX mixer registrations admit these samples.
+    * RX listening routes and transmitter authorization are independent. */
+   if (g_str_has_prefix(id, "proc.utility.") && format->channels == 1 &&
+       format->format == RR_PCM_S16LE) {
+      rr_audio_engine_t *tx = format->sample_rate_hz == 16000 ? tx_engine : tx_hq_engine;
+      rr_audio_stream_status_t status = {0};
+      if (tx && rr_audio_engine_sample_rate(tx) == format->sample_rate_hz &&
+          rr_audio_engine_stream_status(tx, id, &status) &&
+          mic_route_mask(status.route) && !status.muted) {
+         (void)rr_audio_engine_push_pcm(tx, id, pcm, frames);
+      }
+   }
    /* A private call can consume any explicitly wired 16k/mono producer,
     * not just the primary microphone. Stereo/HQ paths require a visible
     * converter before this sink. */
@@ -3439,6 +3495,76 @@ static void audio_device_capture_lq_publish(rr_client_audio_device_t *ep,
    const bool pushed = rr_audio_engine_push_pcm(tx_engine, ep->id, samples, frames);
    if (ep == &primary_capture_device) {
       g_atomic_int_inc(pushed ? &tx_diag_lq_push : &tx_diag_lq_reject);
+   }
+}
+bool audio_utility_mic_src_bind(const char *id, unsigned rate, bool connected) {
+   if (!id || !g_str_has_prefix(id, "proc.utility.") || strlen(id) >= sizeof(primary_mic_generator)) {
+      return false;
+   }
+   if (!connected) {
+      if (!strcmp(primary_mic_generator, id)) {
+         rr_pcm_resampler_free(primary_mic_generator_src);
+         primary_mic_generator_src = NULL;
+         primary_mic_generator_rate = 0;
+         primary_mic_generator[0] = 0;
+      }
+      return true;
+   }
+   if (audio_primary_mic_width() != 1 || rate != audio_tx_hq_rate_hz() ||
+       (rate != 44100 && rate != 48000)) {
+      Log(LOG_WARN, "audio.graph.rate",
+          "The primary microphone resampler needs a mono source at its configured HQ clock");
+      return false;
+   }
+   if (g_atomic_int_get(&primary_capture_device.rate16_input_connected) ||
+       (primary_mic_generator[0] && strcmp(primary_mic_generator, id))) {
+      Log(LOG_WARN, "audio.graph.rate",
+          "Disconnect the existing microphone resampler input before patching %s", id);
+      return false;
+   }
+   if (!strcmp(primary_mic_generator, id) && primary_mic_generator_src &&
+       primary_mic_generator_rate == rate) {
+      return true;
+   }
+   rr_pcm_resampler_t *fresh = rr_pcm_resampler_new(rate, 16000);
+   if (!fresh) {
+      return false;
+   }
+   rr_pcm_resampler_free(primary_mic_generator_src);
+   primary_mic_generator_src = fresh;
+   primary_mic_generator_rate = rate;
+   g_strlcpy(primary_mic_generator, id, sizeof(primary_mic_generator));
+   return true;
+}
+void audio_utility_mic_src_feed(const char *id, const int16_t *pcm, size_t frames, unsigned rate) {
+   if (!id || !pcm || !frames || strcmp(primary_mic_generator, id) ||
+       !primary_mic_generator_src || rate != primary_mic_generator_rate ||
+       rate != audio_tx_hq_rate_hz() || audio_primary_mic_width() != 1 ||
+       g_atomic_int_get(&primary_capture_device.rate16_input_connected) ||
+       !(g_atomic_int_get(&primary_capture_device.rate16_output_connected) & 1) ||
+       audio_source_graph_muted(id) ||
+       audio_source_graph_muted("local.dsp0.mic.resample.lq")) {
+      return;
+   }
+   for (size_t offset = 0; offset < frames; offset += 1024) {
+      const size_t take = MIN(frames - offset, (size_t)1024);
+      int16_t input[2048], output[2048], mono[1024];
+      for (size_t i = 0; i < take; i++) {
+         input[2 * i] = pcm[offset + i];
+         input[2 * i + 1] = 0;
+      }
+      size_t produced = 0;
+      if (!rr_pcm_resampler_process(primary_mic_generator_src, input, take,
+                                    output, 1024, &produced) || produced > G_N_ELEMENTS(mono)) {
+         return;
+      }
+      for (size_t i = 0; i < produced; i++) {
+         mono[i] = output[2 * i];
+      }
+      if (produced) {
+         audio_device_capture_lq_publish(&primary_capture_device, mono,
+                                         produced * sizeof(*mono), 1);
+      }
    }
 }
 static void rrclient_mic_capture(const char *name, const void *samples, size_t len, void *user_data) {
@@ -8309,7 +8435,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_graph_set_pcm_rates(graph, converter,
             primary_capture_device.native_rate_hz ? primary_capture_device.native_rate_hz : audio_hq_capture_rate(), 16000);
          rr_audio_graph_set_health(graph, converter,
-            primary_capture_device.src16 && primary_capture_device.started ? RR_AG_HEALTHY : RR_AG_STOPPED);
+            ((primary_capture_device.src16 && primary_capture_device.started) ||
+             (primary_mic_generator_src && primary_mic_generator_rate == audio_tx_hq_rate_hz() &&
+              audio_primary_mic_width() == 1)) ? RR_AG_HEALTHY : RR_AG_STOPPED);
          const unsigned width_mask = audio_primary_mic_width() == 2 ?
             RR_AG_CHANNEL_STEREO : RR_AG_CHANNEL_LEFT;
          const unsigned mic_in = (unsigned)g_atomic_int_get(&primary_capture_device.rate16_input_connected) & width_mask;

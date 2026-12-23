@@ -180,6 +180,11 @@ bool audio_soundboard_source_present(const char *id);
 void audio_request_script_route(const char *id, unsigned bus, unsigned mask);
 /* Core-only utility PCM source output route, no PTT/TX permissions. */
 bool audio_utility_set_pcm_route(const char *id, char route);
+/* Explicit mono utility output -> native-rate TX mixer, independent of RX. */
+bool audio_utility_set_tx_route(const char *id, unsigned rate, unsigned mask);
+/* Alternate source for the visible mono primary mic SRC input. Core only. */
+bool audio_utility_mic_src_bind(const char *id, unsigned rate, bool connected);
+void audio_utility_mic_src_feed(const char *id, const int16_t *pcm, size_t frames, unsigned rate);
 /* Read a validated numeric source on the core event thread. */
 bool audio_numeric_source_value(const char *name, double *value);
 /* Persistent 0..10 V read-only probe. Numeric input uses an explicit

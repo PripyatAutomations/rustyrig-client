@@ -1281,6 +1281,14 @@ static void util_apply(const rr_audio_utility_request_t *r) {
              " scoped-output=utility (other streams are not explicitly reset)",
              ++utility_graph_edit_revision, id, u->info.kind, incoming, u->info.route);
       }
+      if (u->info.tx_mask) {
+         audio_utility_set_tx_route(id, u->info.rate_hz, 0);
+      }
+      if (u->info.generator_mic_src) {
+         audio_utility_mic_src_bind(id, u->info.rate_hz, false);
+      }
+      util_save(slot, "tx_mask", "");
+      util_save(slot, "mic_src", "");
       util_mix_close(u);
       g_mutex_lock(&u->input_src_lock);
       for (unsigned in = 0; in < 2; in++) {
@@ -1578,6 +1586,27 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!utility_restoring && u->info.control[0]) {
          Log(LOG_INFO, "audio.graph.edit", "Bound %s CONTROL <- %s COS/numeric", id, u->info.control);
       }
+   } else if (r->action == 't') {
+      const unsigned ports = rr_audio_utility_port_mask(u->info.kind);
+      if (!(ports & RR_UTILITY_OUT_A) || (ports & RR_UTILITY_OUT_B) ||
+          r->port_id > 1 || (r->value != 0.f && r->value != 1.f)) {
+         return;
+      }
+      const unsigned bit = 1u << r->port_id;
+      const unsigned mask = r->value == 1.f ? u->info.tx_mask | bit : u->info.tx_mask & ~bit;
+      if (!audio_utility_set_tx_route(id, u->info.rate_hz, mask)) {
+         return;
+      }
+      u->info.tx_mask = mask;
+      util_save_num(slot, "tx_mask", (float)mask);
+   } else if (r->action == 'r') {
+      if (!rr_audio_utility_testgen(u->info.kind) ||
+          (r->value != 0.f && r->value != 1.f) ||
+          !audio_utility_mic_src_bind(id, u->info.rate_hz, r->value == 1.f)) {
+         return;
+      }
+      u->info.generator_mic_src = r->value == 1.f;
+      util_save(slot, "mic_src", u->info.generator_mic_src ? "1" : "0");
    } else if (r->action == 'O' || r->action == 'Q') {
       if (!r->route || !strchr("LRSM", r->route)) {
          return;
@@ -2555,6 +2584,9 @@ static gboolean noise_tick(gpointer unused) {
                   continue;
                }
                audio_local_rx_push_pcm(id, pcm, frames);
+               if (u->info.generator_mic_src) {
+                  audio_utility_mic_src_feed(id, pcm, frames, u->info.rate_hz);
+               }
             }
          }
          continue;
@@ -2724,6 +2756,15 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          }
          rr_audio_graph_add_numeric_link(graph, source, id, 0);
       }
+      if (u->info.tx_mask) {
+         const char *target = u->info.rate_hz == 16000 ? "local.mix.tx.lq" : "local.mix.tx.hq";
+         rr_audio_graph_add_port_link(graph, id, target, RR_AG_NORMAL,
+                                      RR_AG_CHANNEL_LEFT, u->info.tx_mask);
+      }
+      if (u->info.generator_mic_src) {
+         rr_audio_graph_add_port_link(graph, id, "local.dsp0.mic.resample.lq",
+                                      RR_AG_NORMAL, RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
+      }
       if (u->info.route != 'M') {
          rr_audio_graph_add_port_link(graph, id, u->info.rate_hz > 16000 ? "local.mix.rx.hq" : "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_LEFT,
                                       u->info.route == 'L'   ? RR_AG_CHANNEL_LEFT
@@ -2842,6 +2883,26 @@ void rr_audio_utility_init(void) {
             g_free(value);
          }
       }
+      util_key(key, sizeof(key), slot, "tx_mask");
+      char *tx_mask = rrclient_database_setting_get(key);
+      const unsigned mask = tx_mask ? (unsigned)g_ascii_strtoull(tx_mask, NULL, 10) : 0;
+      g_free(tx_mask);
+      if (mask && mask <= 3) {
+         /* Restore in one operation so a failed second ear cannot lose
+          * the originally saved mask. */
+         char id[64];
+         util_id(slot, id, sizeof(id));
+         utility_t *u = &utilities[slot - 1];
+         if (u->info.active && audio_utility_set_tx_route(id, u->info.rate_hz, mask)) {
+            u->info.tx_mask = mask;
+         }
+      }
+      util_key(key, sizeof(key), slot, "mic_src");
+      char *mic_src = rrclient_database_setting_get(key);
+      if (mic_src && !strcmp(mic_src, "1")) {
+         util_apply(&(rr_audio_utility_request_t){.slot = slot, .action = 'r', .value = 1.f});
+      }
+      g_free(mic_src);
       util_key(key, sizeof(key), slot, "route");
       char *route = rrclient_database_setting_get(key);
       if (route && route[0] && strchr("LRSM", route[0])) {
@@ -2949,6 +3010,12 @@ void rr_audio_utility_stop(void) {
       if (utilities[slot - 1].info.active) {
          char id[64];
          util_id(slot, id, sizeof(id));
+         if (utilities[slot - 1].info.tx_mask) {
+            audio_utility_set_tx_route(id, utilities[slot - 1].info.rate_hz, 0);
+         }
+         if (utilities[slot - 1].info.generator_mic_src) {
+            audio_utility_mic_src_bind(id, utilities[slot - 1].info.rate_hz, false);
+         }
          util_mix_close(&utilities[slot - 1]);
          g_mutex_lock(&utilities[slot - 1].input_src_lock);
          for (unsigned in = 0; in < 2; in++) {
