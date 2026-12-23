@@ -8993,7 +8993,18 @@ static GtkWidget *audio_append_wire_actions(GtkWidget *menu, guint node) {
 }
 /* Append specialist Connect/Disconnect items into the same shared Wires
  * submenu as Disconnect All and Highlight, preserving their callbacks. */
+static gint audio_wire_choice_compare(gconstpointer a, gconstpointer b) {
+   const GtkWidget *left = *(GtkWidget *const *)a;
+   const GtkWidget *right = *(GtkWidget *const *)b;
+   return g_utf8_collate(gtk_menu_item_get_label(GTK_MENU_ITEM((gpointer)left)),
+                         gtk_menu_item_get_label(GTK_MENU_ITEM((gpointer)right)));
+}
 static void audio_wire_choices_append(GtkWidget *wires, GPtrArray *choices) {
+   /* Alphabetize within the cable-action group, without rearranging
+    * Properties, navigation, or destructive menu entries. */
+   if (choices && choices->len > 1) {
+      g_ptr_array_sort(choices, audio_wire_choice_compare);
+   }
    for (guint i = 0; choices && i < choices->len; i++) {
       GtkWidget *item = g_ptr_array_index(choices, i);
       if (GTK_IS_MENU_SHELL(wires))
