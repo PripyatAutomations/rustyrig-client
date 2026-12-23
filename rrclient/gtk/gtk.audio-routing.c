@@ -1620,8 +1620,38 @@ static rr_audio_graph_snapshot_t *routing_blueprint_restore(void) {
       valid = e->src < graph->node_count && e->dst < graph->node_count &&
               e->kind >= RR_AG_NORMAL && e->kind <= RR_AG_NUMBER;
    }
-   if (valid)
+   if (valid) {
+      /* local.ptt.manual is a Boolean command-source ID, not a PCM node.
+       * Older saved blueprints could resurrect it as an AUDIO source with
+       * fake MUTE/gain sockets. Remove only this stale presentation record;
+       * its real control source is drawn by local.ui.ptt. */
+      guint remap[RR_AUDIO_GRAPH_MAX_NODES];
+      guint count = 0;
+      for (guint i = 0; i < graph->node_count; i++) {
+         if (!strcmp(graph->nodes[i].id, RRCLIENT_ROUTING_PTT_LOCAL)) {
+            remap[i] = G_MAXUINT;
+            continue;
+         }
+         remap[i] = count;
+         if (i != count) {
+            graph->nodes[count] = graph->nodes[i];
+         }
+         count++;
+      }
+      guint edges = 0;
+      for (guint i = 0; i < graph->link_count; i++) {
+         rr_ag_view_link_t edge = graph->links[i];
+         if (remap[edge.src] == G_MAXUINT || remap[edge.dst] == G_MAXUINT) {
+            continue;
+         }
+         edge.src = remap[edge.src];
+         edge.dst = remap[edge.dst];
+         graph->links[edges++] = edge;
+      }
+      graph->node_count = count;
+      graph->link_count = edges;
       routing_intents_restore(file, graph);
+   }
    g_key_file_unref(file);
    g_free(saved);
    if (!valid) {
@@ -10296,7 +10326,9 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
             uuid[36] = 0;
             retired_room_ptt = g_uuid_string_is_valid(uuid);
          }
-         if (force_prune || retired_room_ptt || merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
+         if (force_prune || retired_room_ptt ||
+             !strcmp(old_id, RRCLIENT_ROUTING_PTT_LOCAL) ||
+             merged->node_count >= RR_AUDIO_GRAPH_MAX_NODES) {
             topology_changed = TRUE;
             continue;
          }
