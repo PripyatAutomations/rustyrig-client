@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Silence only the spurious xfconf GSettings warnings about Blueman
+    property changes in rrclient; retain all other GLib diagnostics.
+
   * Include physical playback in the TX and sound-device diagnostics presets.
 
   * Keep blank server diagnostic drafts from clearing active overrides,
