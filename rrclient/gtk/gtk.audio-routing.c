@@ -12439,15 +12439,18 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
 }
 
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
-   /* Shared canvas/navigation actions stay at the top in every view. */
-   routing_context_add_view_actions(menu);
-   routing_show_menu(menu,NULL);
-   rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
-   GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
-   g_signal_connect(refresh, "activate", G_CALLBACK(routing_refresh_menu), NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), refresh);
-   routing_flows_append_menu(menu);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   /* Page, view and graph commands belong to the empty canvas, not
+    * every individual block. Keep the block menu focused on its target. */
+   if (!target || !*target) {
+      routing_context_add_view_actions(menu);
+      routing_show_menu(menu,NULL);
+      rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
+      GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
+      g_signal_connect(refresh, "activate", G_CALLBACK(routing_refresh_menu), NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), refresh);
+      routing_flows_append_menu(menu);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),gtk_separator_menu_item_new());
+   }
    if (target && *target) {
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(target), g_free);
