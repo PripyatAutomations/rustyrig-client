@@ -1721,10 +1721,9 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
         (!g_strcmp0(cfg_get("audio.capture-device"), "default") &&
          (!cfg_get("audio.capture-devices") || !*cfg_get("audio.capture-devices")))))
       return FALSE;
-   /* The primary speaker is an explicit hardware graph endpoint, even
-    * when no playback device is selected. Hiding it while Config > Audio
-    * Devices still lists hardware makes the entire RX chain look broken.
-    * Keep its pins and saved wires visible; health reports STOPPED. */
+   if (g_str_has_prefix(node->id, "local.dsp0.speaker.") &&
+       !g_strcmp0(cfg_get("audio.playback-device"), "none"))
+      return FALSE;
    return TRUE;
 }
 static gboolean routing_compact_source_is_widget(const char *source);
@@ -1747,13 +1746,7 @@ static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
          }
       }
    }
-   /* Physical sound endpoints are graph inventory, not transient workers.
-    * Show them even with the optional inactive-block filter disabled so a
-    * stopped speaker can be configured and wired without magic routing. */
-   const gboolean physical_device = g_str_has_prefix(node->id, "local.dsp") &&
-      (strstr(node->id, ".speaker.") || strstr(node->id, ".mic."));
-   if (!physical_device &&
-       !rrui_patch_block_visible(routing_show_inactive_blocks, inactive, node->health == RR_AG_FAILED))
+   if (!rrui_patch_block_visible(routing_show_inactive_blocks, inactive, node->health == RR_AG_FAILED))
       return FALSE;
    if (!routing_modems_visible && g_str_has_prefix(node->id, "modem")) {
       return FALSE;
