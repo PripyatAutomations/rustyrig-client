@@ -94,7 +94,7 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
 }
 unsigned rr_audio_utility_port_mask(char kind) {
    if (rr_audio_utility_testgen(kind)) {
-      return RR_UTILITY_OUT_A;
+      return RR_UTILITY_OUT_A | rr_audio_utility_generator_mask(kind);
    }
    switch (kind) {
       case RR_UTILITY_AF_VIEW:
@@ -167,7 +167,12 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_FILTER_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 10, 22800},
                {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30},
                {RR_UTILITY_BYPASS, "BYPASS", RR_UTILITY_BOOLEAN, false, "bool", true, 0, 1},
-               {RR_UTILITY_SENSITIVITY, "SENSITIVITY", RR_UTILITY_NUMBER, false, "", true, 0, 10}};
+               {RR_UTILITY_SENSITIVITY, "SENSITIVITY", RR_UTILITY_NUMBER, false, "", true, 0, 10},
+               {RR_UTILITY_GENERATOR_LEVEL, "LEVEL", RR_UTILITY_NUMBER, false, "%", true, 0, 100},
+               {RR_UTILITY_GENERATOR_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 1, 22800},
+               {RR_UTILITY_GENERATOR_SECOND, "FREQ_2", RR_UTILITY_NUMBER, false, "Hz", true, 1, 22800},
+               {RR_UTILITY_GENERATOR_END, "FREQ_MAX", RR_UTILITY_NUMBER, false, "Hz", true, 1, 22800},
+               {RR_UTILITY_GENERATOR_SECONDS, "DURATION", RR_UTILITY_NUMBER, false, "s", true, .1, 600}};
    size_t total = 0;
    for (size_t i = 0; i < G_N_ELEMENTS(pins); i++) {
       if (!(mask & pins[i].bit)) {
@@ -198,7 +203,28 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                         ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW)
                              ? 0 : u->info.rate_hz)
                         : 0;
-         if (rr_audio_utility_filter(u->info.kind) && (pins[i].bit == RR_UTILITY_FILTER_FREQ || pins[i].bit == RR_UTILITY_FILTER_Q)) {
+         if (rr_audio_utility_testgen(u->info.kind) && pins[i].bit >= RR_UTILITY_GENERATOR_LEVEL) {
+            unsigned k = 0;
+            while (k < 5 && (RR_UTILITY_GENERATOR_LEVEL << k) != pins[i].bit) {
+               k++;
+            }
+            if (k < 5) {
+               const rr_testgen_kind_t kind = rr_audio_utility_testgen_kind(u->info.kind);
+               if (k == 1 && kind == RR_TESTGEN_SWEEP) {
+                  g_strlcpy(p->name, "FREQ_MIN", sizeof(p->name));
+               } else if (k == 1 && kind == RR_TESTGEN_TWO_TONE) {
+                  g_strlcpy(p->name, "FREQ_1", sizeof(p->name));
+               }
+               if (k >= 1 && k <= 3) {
+                  p->maximum = floor(u->info.rate_hz * .45) - 1.;
+               }
+               p->step = k == 0 || k == 4 ? .1 : 1.;
+               p->current = u->info.generator_params[k] * (k == 0 ? 100. : 1.);
+               p->valid = !u->info.generator_sources[k][0] ||
+                  (audio_numeric_source_value(u->info.generator_sources[k], &p->current) &&
+                   isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
+            }
+         } else if (rr_audio_utility_filter(u->info.kind) && (pins[i].bit == RR_UTILITY_FILTER_FREQ || pins[i].bit == RR_UTILITY_FILTER_Q)) {
             unsigned k = pins[i].bit == RR_UTILITY_FILTER_FREQ ? 0 : 1;
             if (!k) {
                p->maximum = .475 * u->info.rate_hz;
@@ -467,6 +493,10 @@ static float constrain(float x, float lo, float hi) {
 static rr_audio_filter_kind_t util_filter_kind(char kind) {
    return kind == 'l' ? RR_AUDIO_FILTER_LOW_PASS : kind == 'b' ? RR_AUDIO_FILTER_BAND_PASS : RR_AUDIO_FILTER_HIGH_PASS;
 }
+static const char *const generator_binding_keys[] = {
+   "generator_level_source", "generator_freq_source", "generator_second_source",
+   "generator_end_source", "generator_duration_source"
+};
 static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_q_source"};
 /* Stage a replacement rate boundary before changing a PCM wire. Existing
  * FIR state stays live if allocation fails, so no half-configured effect
@@ -1049,6 +1079,23 @@ static void util_apply(const rr_audio_utility_request_t *r) {
           (r->value != 0.f && r->value != 1.f)) {
          return;
       }
+      if (rr_audio_utility_testgen(u->info.kind) && r->port_id >= RR_UTILITY_GENERATOR_LEVEL) {
+         unsigned k = 0;
+         while (k < 5 && (RR_UTILITY_GENERATOR_LEVEL << k) != r->port_id) {
+            k++;
+         }
+         if (k == 5 || (r->value == 1.f && (!g_str_has_prefix(r->source, "control.") || !r->source[8])) ||
+             (r->value == 0.f && r->source[0] && strcmp(r->source, u->info.generator_sources[k]))) {
+            return;
+         }
+         g_strlcpy(u->info.generator_sources[k], r->value == 1.f ? r->source : "", 64);
+         util_save(slot, generator_binding_keys[k], u->info.generator_sources[k]);
+         if (!utility_restoring) {
+            utility_confirmed_emit(r);
+         }
+         event_emit("client.audio.route.changed", NULL, NULL);
+         return;
+      }
       if (rr_audio_utility_filter(u->info.kind) && (r->port_id == RR_UTILITY_FILTER_FREQ || r->port_id == RR_UTILITY_FILTER_Q)) {
          unsigned k = r->port_id == RR_UTILITY_FILTER_FREQ ? 0 : 1;
          if ((r->value == 1.f && (!g_str_has_prefix(r->source, "control.") || !r->source[8])) ||
@@ -1271,6 +1318,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       util_save(slot, "generator_second", "");
       util_save(slot, "generator_end", "");
       util_save(slot, "generator_seconds", "");
+      for (unsigned k = 0; k < G_N_ELEMENTS(generator_binding_keys); k++) {
+         util_save(slot, generator_binding_keys[k], "");
+      }
       for (unsigned k = 0; k < 2; k++) {
          util_save(slot, filter_binding_keys[k], "");
       }
@@ -2475,12 +2525,35 @@ static gboolean noise_tick(gpointer unused) {
       }
       if (rr_audio_utility_testgen(u->info.kind)) {
          if (!u->info.muted_pcm) {
+            double params[5];
+            memcpy(params, u->info.generator_params, sizeof(params));
+            bool valid = true;
+            for (unsigned k = 0; k < 5; k++) {
+               if (!u->info.generator_sources[k][0]) {
+                  continue;
+               }
+               double value = 0.;
+               if (!audio_numeric_source_value(u->info.generator_sources[k], &value) || !isfinite(value)) {
+                  valid = false;
+                  break;
+               }
+               params[k] = k == 0 ? value / 100. : value;
+            }
+            /* Invalid wired controls fail silent, not to a saved tone. */
+            valid = valid && rr_testgen_configure(&u->generator, params[0], params[1], params[2], params[3], params[4]);
+            if (valid && u->generator.sweep_position >= u->generator.sweep_seconds * u->generator.rate) {
+               u->generator.sweep_position = 0.;
+            }
             char id[64];
             int16_t pcm[960];
             const unsigned frames = u->info.rate_hz / 50u;
             util_id(s, id, sizeof(id));
-            if (frames && frames <= G_N_ELEMENTS(pcm) &&
-                rr_testgen_render(&u->generator, pcm, frames)) {
+            if (frames && frames <= G_N_ELEMENTS(pcm)) {
+               if (!valid) {
+                  memset(pcm, 0, frames * sizeof(*pcm));
+               } else if (!rr_testgen_render(&u->generator, pcm, frames)) {
+                  continue;
+               }
                audio_local_rx_push_pcm(id, pcm, frames);
             }
          }
@@ -2609,6 +2682,19 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
             rr_audio_graph_add_port_link(graph, converter, id, RR_AG_NORMAL,
                                          RR_AG_CHANNEL_LEFT, destination_pin);
       }
+      if (rr_audio_utility_testgen(u->info.kind)) {
+         unsigned ordinal = 0;
+         const unsigned mask = rr_audio_utility_generator_mask(u->info.kind);
+         for (unsigned k = 0; k < 5; k++) {
+            if (!(mask & (RR_UTILITY_GENERATOR_LEVEL << k))) {
+               continue;
+            }
+            if (u->info.generator_sources[k][0]) {
+               rr_audio_graph_add_numeric_link(graph, u->info.generator_sources[k], id, ordinal);
+            }
+            ordinal++;
+         }
+      }
       if (rr_audio_utility_filter(u->info.kind)) {
          for (unsigned k = 0; k < 2; k++) {
             if (u->info.filter_sources[k][0]) {
@@ -2717,6 +2803,19 @@ void rr_audio_utility_init(void) {
             util_apply(&req);
          }
          g_free(value);
+      }
+      if (rr_audio_utility_testgen(utilities[slot - 1].info.kind)) {
+         for (unsigned k = 0; k < 5; k++) {
+            util_key(key, sizeof(key), slot, generator_binding_keys[k]);
+            char *value = rrclient_database_setting_get(key);
+            if (value && *value) {
+               rr_audio_utility_request_t req = {.slot = slot, .action = 'W',
+                  .port_id = RR_UTILITY_GENERATOR_LEVEL << k, .value = 1.f};
+               g_strlcpy(req.source, value, sizeof(req.source));
+               util_apply(&req);
+            }
+            g_free(value);
+         }
       }
       if (rr_audio_utility_filter(utilities[slot - 1].info.kind)) {
          for (unsigned k = 0; k < 2; k++) {

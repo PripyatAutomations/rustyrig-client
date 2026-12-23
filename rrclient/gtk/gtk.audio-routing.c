@@ -5846,11 +5846,26 @@ static gint routing_mono_stereo_drop(double local_y) {
 #define RR_SELECTOR_VISIBLE 3u
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot, guint *count) {
    if (rr_audio_utility_testgen(kind)) {
-      static const rr_gtk_graph_port_t output[] = {
-         {.name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
-          .x = RR_GTK_GRAPH_NODE_W * .91, .y = RR_GTK_GRAPH_PIN_L_Y}
-      };
-      if (count) *count = G_N_ELEMENTS(output);
+      static rr_gtk_graph_port_t pins[6][6];
+      rr_gtk_graph_port_t *output = pins[kind - '1'];
+      output[0] = (rr_gtk_graph_port_t){.name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+         .output = TRUE, .x = RR_GTK_GRAPH_NODE_W * .91, .y = RR_GTK_GRAPH_PIN_L_Y};
+      unsigned n = 1;
+      const rr_testgen_kind_t generator = rr_audio_utility_testgen_kind(kind);
+      const char *names[] = {"LEVEL", generator == RR_TESTGEN_SWEEP ? "FREQ_MIN" :
+         generator == RR_TESTGEN_TWO_TONE ? "FREQ_1" : "FREQ",
+         "FREQ_2", "FREQ_MAX", "DURATION"};
+      for (unsigned k = 0; k < 5; k++) {
+         if (rr_audio_utility_generator_mask(kind) & (RR_UTILITY_GENERATOR_LEVEL << k)) {
+            output[n] = (rr_gtk_graph_port_t){.name = names[k],
+               .signal = RR_GTK_GRAPH_SIGNAL_NUMBER, .output = FALSE,
+               .x = 0., .y = 55. + 19. * (n - 1)};
+            n++;
+         }
+      }
+      if (count) {
+         *count = n;
+      }
       return output;
    }
    if (rr_audio_utility_radio_view(kind)) {
@@ -6626,8 +6641,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             }
             if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                action = 'C';
-               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
-                  tone_port = rr_audio_utility_numeric_port(info.kind, pin - 1);
+               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
+                  tone_port = rr_audio_utility_numeric_port(info.kind, rr_audio_utility_testgen(info.kind) ? pin : pin - 1);
                   action = tone_port && !utility_boolean ? 'W' : 0;
                }
             } else if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm) {
@@ -6675,7 +6690,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                audio_index++;
             } else if (p->signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                candidate = 'C';
-               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
+               if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
                   candidate_port = rr_audio_utility_numeric_port(info.kind, j - 1);
                   candidate = candidate_port && !utility_boolean ? 'W' : 0;
                }
@@ -14036,7 +14051,7 @@ static gboolean routing_compact_drag_release(double x, double y) {
                } else if (info.kind == 'F' && ports[k].name &&
                           g_str_has_prefix(ports[k].name,"REDUC")) {
                   req.port_id=RR_UTILITY_CONTROL;
-               } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind)) {
+               } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
                   req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
                   if (!req.port_id) {
                      continue;
@@ -16192,7 +16207,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       if (info.kind == 'F' && link->kind == RR_AG_NUMBER && link->control_pin == 1) {
          req.action='W'; req.port_id=RR_UTILITY_BYPASS;
          g_strlcpy(req.source,src,sizeof(req.source));
-      } else if ((info.kind == 'Y' || rr_audio_utility_filter(info.kind)) && link->kind == RR_AG_NUMBER) {
+      } else if ((info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) && link->kind == RR_AG_NUMBER) {
          req.action = 'W';
          req.port_id = rr_audio_utility_numeric_port(info.kind, link->control_pin);
          g_strlcpy(req.source, src, sizeof(req.source));

@@ -49,7 +49,12 @@ enum {
    RR_UTILITY_FILTER_FREQ = 1u << 11,
    RR_UTILITY_FILTER_Q = 1u << 12,
    RR_UTILITY_BYPASS = 1u << 13,
-   RR_UTILITY_SENSITIVITY = 1u << 14
+   RR_UTILITY_SENSITIVITY = 1u << 14,
+   RR_UTILITY_GENERATOR_LEVEL = 1u << 15,
+   RR_UTILITY_GENERATOR_FREQ = 1u << 16,
+   RR_UTILITY_GENERATOR_SECOND = 1u << 17,
+   RR_UTILITY_GENERATOR_END = 1u << 18,
+   RR_UTILITY_GENERATOR_SECONDS = 1u << 19
 };
 unsigned rr_audio_utility_port_mask(char kind);
 /* Supported native PCM operating clocks for a utility kind. These describe
@@ -83,7 +88,34 @@ static inline rr_testgen_kind_t rr_audio_utility_testgen_kind(char kind) {
 static inline bool rr_audio_utility_filter(char kind) {
    return kind == 'l' || kind == 'b' || kind == 'h';
 }
+static inline unsigned rr_audio_utility_generator_mask(char kind) {
+   if (!rr_audio_utility_testgen(kind)) {
+      return 0;
+   }
+   switch (rr_audio_utility_testgen_kind(kind)) {
+      case RR_TESTGEN_SINE: return RR_UTILITY_GENERATOR_LEVEL | RR_UTILITY_GENERATOR_FREQ;
+      case RR_TESTGEN_TWO_TONE: return RR_UTILITY_GENERATOR_LEVEL | RR_UTILITY_GENERATOR_FREQ | RR_UTILITY_GENERATOR_SECOND;
+      case RR_TESTGEN_SWEEP: return RR_UTILITY_GENERATOR_LEVEL | RR_UTILITY_GENERATOR_FREQ | RR_UTILITY_GENERATOR_END | RR_UTILITY_GENERATOR_SECONDS;
+      case RR_TESTGEN_WHITE:
+      case RR_TESTGEN_PINK: return RR_UTILITY_GENERATOR_LEVEL;
+      default: return 0;
+   }
+}
 static inline unsigned rr_audio_utility_numeric_port(char kind, unsigned ordinal) {
+   if (rr_audio_utility_testgen(kind)) {
+      const unsigned mask = rr_audio_utility_generator_mask(kind);
+      for (unsigned k = 0; k < 5; k++) {
+         const unsigned bit = RR_UTILITY_GENERATOR_LEVEL << k;
+         if (!(mask & bit)) {
+            continue;
+         }
+         if (!ordinal) {
+            return bit;
+         }
+         ordinal--;
+      }
+      return 0;
+   }
    if (rr_audio_utility_filter(kind)) {
       return ordinal < 2 ? RR_UTILITY_FILTER_FREQ << ordinal : 0;
    }
@@ -141,6 +173,7 @@ typedef struct {
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
    double generator_params[5]; /* level, frequency, second, end, seconds */
+   char generator_sources[5][64];
    float reduction_db; /* F: persisted 0..60 dB narrowband carrier suppression */
    float sensitivity; /* F: persisted 0..10, 5 is baseline */
    float notch_hold_ms; /* F: legacy alias of CW tail */
