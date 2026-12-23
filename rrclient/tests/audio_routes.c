@@ -9,6 +9,20 @@ static void rr_audio_routes_test_sink(const void *pcm, size_t bytes);
 #include <rrclient/audio.c>
 /* This unit test includes audio.c without media.c. Simulate two independently subscribed radios and exercise the stable selected-radio alias. */
 /* Only client audio routing is under test; external features are inactive. */
+/* No room transport or graph control publisher is running in this fixture. */
+bool rr_roomtx_control_registered(const char *source) {
+   (void)source;
+   return false;
+}
+bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
+                                  const char *sink, unsigned sink_socket) {
+   (void)graph;
+   (void)source;
+   (void)sink;
+   (void)sink_socket;
+   return false;
+}
+
 bool rrclient_media_rx_has_tx(const char *uuid) {
    (void)uuid;
    return false;
