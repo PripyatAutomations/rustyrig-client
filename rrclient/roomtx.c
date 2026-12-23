@@ -1297,6 +1297,7 @@ static gboolean roomtx_poll(gpointer unused) {
       }
    }
    g_atomic_int_set(&roomtx_any_granted, any_granted);
+   audio_speaker_mute_poll();
    /* No grant means the usual source/mixer/encoder counters never start.
     * Emit a limited diagnostic during PTT instead of leaving the relay
     * watchdog as the sole explanation for missing TX audio. */
