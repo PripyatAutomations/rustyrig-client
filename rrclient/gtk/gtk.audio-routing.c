@@ -10967,7 +10967,8 @@ static GPtrArray *routing_compact_controls;
 
 static gboolean routing_compact_midi_supported(const routing_compact_control_t *c) {
    return c && (!strcmp(c->kind, "knob") || !strcmp(c->kind, "horizontal") ||
-                !strcmp(c->kind, "vertical") || !strcmp(c->kind, "selector"));
+                !strcmp(c->kind, "vertical") || !strcmp(c->kind, "selector") ||
+                !strcmp(c->kind, "toggle"));
 }
 
 /* Accept an empty mapping, or the same canonical CC identity emitted by
@@ -10975,10 +10976,16 @@ static gboolean routing_compact_midi_supported(const routing_compact_control_t *
 static gboolean routing_compact_midi_source_valid(const char *source) {
    return source && (!*source || rr_midi_cc_source_parse(source,NULL,NULL,NULL));
 }
+static gboolean routing_compact_midi_button_valid(const char *source) {
+   rr_midi_kind_t kind;
+   return source && (!*source || (rr_midi_source_parse(source,NULL,NULL,&kind,NULL) &&
+      (kind==RR_MIDI_CC || kind==RR_MIDI_NOTE_ON)));
+}
 static gboolean routing_compact_midi_mode_valid(const char *mode) {
    return mode && (!strcmp(mode,"absolute") || !strcmp(mode,"pickup") ||
       !strcmp(mode,"relative-twos") || !strcmp(mode,"relative-offset") ||
-      !strcmp(mode,"relative-sign"));
+      !strcmp(mode,"relative-sign") || !strcmp(mode,"button-follow") ||
+      !strcmp(mode,"button-toggle"));
 }
 static const routing_compact_control_t *routing_compact_source_widget(const char *source) {
    if(!source || !g_str_has_prefix(source,"control.") || !routing_compact_controls)
@@ -13228,7 +13235,8 @@ static void routing_compact_restore(void) {
                routing_compact_parse_number(value, &item->effect_value);
             }
             if (routing_compact_midi_supported(item) &&
-                routing_compact_midi_source_valid(midi_source)) {
+                (!strcmp(item->kind,"toggle") ? routing_compact_midi_button_valid(midi_source) :
+                 routing_compact_midi_source_valid(midi_source))) {
                g_strlcpy(item->midi_source, midi_source, sizeof(item->midi_source));
                item->midi_invert = !g_strcmp0(midi_invert, "true");
                if (routing_compact_midi_mode_valid(midi_mode)) {
@@ -13702,7 +13710,11 @@ static const rr_property_descriptor_t switch_properties[]={
       .enum_values="toggle rocker button lever checkbox led",.has_default=true,.default_value={.s="toggle"}},
    {.name="momentary",.label="Momentary",.type=VAL_BOOL,.readable=true,.writable=true,.has_default=true,.default_value={.i=0}},
    {.name="on_color",.label="ON color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"},
-   {.name="off_color",.label="OFF color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"}
+   {.name="off_color",.label="OFF color",.type=VAL_STR,.readable=true,.writable=true,.editor="color"},
+   {.name="midi_source",.label="MIDI button (midi.alias.ch1.note036 or cc007)",.type=VAL_STR,.readable=true,.writable=true},
+   {.name="midi_mode",.label="MIDI button mode",.type=VAL_STR,.readable=true,.writable=true,
+      .enum_values="button-follow button-toggle"},
+   {.name="midi_learn",.label="Learn next MIDI button after Save (15 seconds)",.type=VAL_BOOL,.readable=true,.writable=true}
 };
 static routing_compact_control_t *compact_control_find(const char *id) {
    if(!id || !routing_compact_controls) return NULL;
@@ -14049,6 +14061,10 @@ static bool switch_read(void *owner,const char *id,const char *name,rr_property_
    if(!strcmp(name,"momentary")) out->value.i=c->momentary!=FALSE;
    else if(!strcmp(name,"label")) out->value.s=c->label;
    else if(!strcmp(name,"style")) out->value.s=c->switch_style[0]?c->switch_style:"toggle";
+   else if(!strcmp(name,"midi_source")) out->value.s=c->midi_source;
+   else if(!strcmp(name,"midi_mode")) out->value.s=!strcmp(c->midi_mode,"button-toggle") ?
+      "button-toggle" : "button-follow";
+   else if(!strcmp(name,"midi_learn")) out->value.i=0;
    else {
       /* GTK owner-thread scratch; consumer copies before the next read. */
       static char color[96];
@@ -14076,7 +14092,22 @@ static rr_control_result_t switch_write(void *owner,const char *id,const char *n
       g_strlcpy(c->label,v->s,sizeof(c->label));c->has_label=c->label[0]!=0;
       routing_compact_apply_hints(c);routing_compact_apply_widget(c);
    } else if(!strcmp(name,"style")) g_strlcpy(c->switch_style,v->s,sizeof(c->switch_style));
-   else {
+   else if(!strcmp(name,"midi_source")) {
+      if(!routing_compact_midi_button_valid(v->s)) {
+         return RR_CONTROL_INVALID;
+      }
+      g_strlcpy(c->midi_source,v->s,sizeof(c->midi_source));
+   } else if(!strcmp(name,"midi_mode")) {
+      if(strcmp(v->s,"button-follow") && strcmp(v->s,"button-toggle")) {
+         return RR_CONTROL_INVALID;
+      }
+      g_strlcpy(c->midi_mode,v->s,sizeof(c->midi_mode));
+   } else if(!strcmp(name,"midi_learn")) {
+      if(v->i) {
+         audio_midi_learn_request(c->uuid);
+         Log(LOG_INFO,"gtk.midi","Press a MIDI button within 15 seconds to bind %s",c->label);
+      }
+   } else {
       GdkRGBA rgba;
       if(!gdk_rgba_parse(&rgba,v->s)) return RR_CONTROL_INVALID;
       if(!strcmp(name,"on_color")) c->on_color=rgba;else c->off_color=rgba;
@@ -14108,6 +14139,10 @@ static rr_control_result_t switch_configure(void *owner,const char *id,
             (strlen(value.s)>=sizeof(control->label)||strpbrk(value.s,"\r\n")))
             return RR_CONTROL_INVALID;
          if(!strcmp(key,"style") && strlen(value.s)>=sizeof(control->switch_style))
+            return RR_CONTROL_INVALID;
+         if(!strcmp(key,"midi_source") && !routing_compact_midi_button_valid(value.s))
+            return RR_CONTROL_INVALID;
+         if(!strcmp(key,"midi_mode") && strcmp(value.s,"button-follow") && strcmp(value.s,"button-toggle"))
             return RR_CONTROL_INVALID;
          if(!strcmp(key,"on_color") || !strcmp(key,"off_color")) {
             GdkRGBA color;
@@ -14340,6 +14375,7 @@ static void routing_midi_widget_event(const rr_event_message_t *message, void *u
       c->effect_value = e->value;
       gtk_range_set_value(GTK_RANGE(c->value),e->value);
       routing_compact_selector_sync(c);
+      routing_compact_toggle_sync(c);
       if (c->knob) {
          gtk_widget_queue_draw(c->knob);
       }
@@ -17652,13 +17688,15 @@ static void routing_midi_cv_dialog(void) {
    rrclient_database_setting_foreach_prefix("midi.device.",routing_midi_bindings_visit,&iter);
    gtk_combo_box_set_active(GTK_COMBO_BOX(device),0);
    const char *names[]={"Pitch (1 V/oct)","Frequency (Hz)","Gate (0/10 V)","Velocity",
-      "Pitch bend","Modulation","Channel pressure","Control change (CC)"};
-   const char *ids[]={"pitch","frequency","gate","velocity","bend","modulation","pressure","cc"};
+      "Pitch bend","Modulation","Channel pressure","Control change (CC)",
+      "Individual note/pad gate","Polyphonic key pressure","Program change"};
+   const char *ids[]={"pitch","frequency","gate","velocity","bend","modulation","pressure","cc",
+      "note","poly","program000"};
    for(unsigned i=0;i<G_N_ELEMENTS(ids);i++) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(pin),ids[i],names[i]);
    }
    gtk_combo_box_set_active(GTK_COMBO_BOX(pin),0);
-   const char *labels[]={"Mapped controller","MIDI channel","Output","CC number (CC output only)"};
+   const char *labels[]={"Mapped controller","MIDI channel","Output","CC / note number (CC, note or poly)"};
    GtkWidget *fields[]={device,channel,pin,cc};
    for(unsigned i=0;i<G_N_ELEMENTS(fields);i++) {
       GtkWidget *label=gtk_label_new(labels[i]);
@@ -17675,8 +17713,8 @@ static void routing_midi_cv_dialog(void) {
       const char *output=gtk_combo_box_get_active_id(GTK_COMBO_BOX(pin));
       if(alias && output) {
          char suffix[16],id[64];
-         if(!strcmp(output,"cc")) {
-            g_snprintf(suffix,sizeof(suffix),"cc%03d",gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(cc)));
+         if(!strcmp(output,"cc") || !strcmp(output,"note") || !strcmp(output,"poly")) {
+            g_snprintf(suffix,sizeof(suffix),"%s%03d",output,gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(cc)));
          } else {
             g_strlcpy(suffix,output,sizeof(suffix));
          }

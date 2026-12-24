@@ -25,7 +25,8 @@ typedef struct {
    char uuid[40], source[96], alias[25], target[64];
    char worker[64], element[96], property[96];
    unsigned channel, cc, lane;
-   bool port, invert, dirty;
+   bool port, invert, dirty, button, toggle, down;
+   rr_midi_kind_t kind;
    double minimum, maximum, step, fallback;
    rr_midi_cc_mode_t mode;
    rr_midi_cc_state_t state;
@@ -34,7 +35,8 @@ typedef struct {
 typedef struct {
    char id[64], alias[25], pin[16];
    unsigned channel, cc;
-   bool is_cc, keep;
+   rr_midi_kind_t kind;
+   bool event_source, keep;
 } midi_output_t;
 static midi_port_t midi_ports[MIDI_PORTS];
 static midi_widget_t midi_widgets[MIDI_WIDGETS];
@@ -100,7 +102,7 @@ static void midi_widget_apply(midi_widget_t *w, double value) {
       }
    }
    w->fallback = value;
-   w->dirty = true;
+   w->dirty = !w->button; /* never persist a hardware gate as HIGH */
    w->save_at = g_get_monotonic_time() + 750 * 1000;
    midi_observe(w, value, 'V');
 }
@@ -123,7 +125,7 @@ static void midi_output_update(midi_port_t *p, unsigned channel) {
    const rr_midi_voice_t *v = &p->voice[channel];
    for (unsigned i = 0; i < MIDI_OUTPUTS; i++) {
       const midi_output_t *c = &midi_outputs[i];
-      if (!*c->id || c->is_cc || c->channel != channel || strcmp(c->alias, p->alias)) {
+      if (!*c->id || c->event_source || c->channel != channel || strcmp(c->alias, p->alias)) {
          continue;
       }
       double value = 0.;
@@ -164,10 +166,14 @@ static void midi_port_presence(midi_port_t *p, bool online) {
       for (unsigned i = 0; i < midi_widget_count; i++) {
          if (!strcmp(midi_widgets[i].alias, p->alias)) {
             midi_widgets[i].state = (rr_midi_cc_state_t){0};
+            midi_widgets[i].down = false;
+            if (midi_widgets[i].button) {
+               midi_widget_apply(&midi_widgets[i], 0.);
+            }
          }
       }
       for (unsigned i = 0; i < MIDI_OUTPUTS; i++) {
-         if (midi_outputs[i].is_cc && !strcmp(midi_outputs[i].alias, p->alias)) {
+         if (midi_outputs[i].event_source && !strcmp(midi_outputs[i].alias, p->alias)) {
             midi_publish(midi_outputs[i].id, 0., 'V');
          }
       }
@@ -223,7 +229,7 @@ static bool midi_output_parse(const char *id, midi_output_t *c) {
    }
    unsigned ch;
    int used = 0;
-   if (sscanf(id, "control.midi.%24[^.].ch%u.%15s%n", c->alias, &ch, c->pin, &used) != 3 ||
+   if (sscanf(id, "control.midi.%24[^.].ch%2u.%15s%n", c->alias, &ch, c->pin, &used) != 3 ||
        !used || id[used] || ch < 1 || ch > 16) {
       return false;
    }
@@ -242,8 +248,8 @@ static bool midi_output_parse(const char *id, midi_output_t *c) {
       known |= !strcmp(c->pin, pins[i]);
    }
    if (!known) {
-      c->is_cc = rr_midi_cc_source_parse(id + 8, NULL, NULL, &c->cc);
-      if (!c->is_cc) {
+      c->event_source = rr_midi_source_parse(id + 8, NULL, NULL, &c->kind, &c->cc);
+      if (!c->event_source) {
          return false;
       }
    }
@@ -313,15 +319,20 @@ static bool midi_widget_read(const char *uuid, midi_widget_t *w) {
    }
    midi_text(uuid, "kind", kind, sizeof(kind));
    if (strcmp(kind, "knob") && strcmp(kind, "horizontal") &&
-       strcmp(kind, "vertical") && strcmp(kind, "selector")) {
+       strcmp(kind, "vertical") && strcmp(kind, "selector") && strcmp(kind, "toggle")) {
       return false;
    }
    g_strlcpy(w->uuid, uuid, sizeof(w->uuid));
    midi_text(uuid, "midi-source", w->source, sizeof(w->source));
-   if (!rr_midi_cc_source_parse(w->source, w->alias, &w->channel, &w->cc)) {
+   w->button = !strcmp(kind, "toggle");
+   if (!rr_midi_source_parse(w->source, w->alias, &w->channel, &w->kind, &w->cc) ||
+       (w->kind != RR_MIDI_CC && (!w->button || w->kind != RR_MIDI_NOTE_ON))) {
       return false;
    }
    midi_text(uuid, "midi-mode", mode, sizeof(mode));
+   char momentary[8];
+   midi_text(uuid, "momentary", momentary, sizeof(momentary));
+   w->toggle = w->button && !strcmp(mode, "button-toggle") && strcmp(momentary, "true");
    midi_text(uuid, "midi-invert", invert, sizeof(invert));
    w->mode = midi_mode(mode);
    w->invert = !strcmp(invert, "true");
@@ -339,6 +350,11 @@ static bool midi_widget_read(const char *uuid, midi_widget_t *w) {
    w->step = midi_number(uuid, "step", *w->worker ?
       midi_number(uuid, "hint-step", 1.) : 1.);
    w->fallback = midi_number(uuid, "value", 0.);
+   if (w->button) {
+      w->minimum = 0.;
+      w->maximum = w->step = 1.;
+      w->fallback = 0.;
+   }
    return isfinite(w->maximum - w->minimum) && w->maximum > w->minimum &&
       w->step > 0.;
 }
@@ -375,12 +391,15 @@ static void midi_reload_config(void) {
       if (!midi_widget_read(parts[i], &w)) {
          continue;
       }
+      bool same = false;
       for (unsigned j = 0; j < old_count; j++) {
          midi_widget_t *o = &old[j];
          if (!strcmp(o->uuid, w.uuid) && !strcmp(o->source, w.source) &&
-             o->mode == w.mode && o->invert == w.invert &&
+             o->mode == w.mode && o->invert == w.invert && o->toggle == w.toggle &&
              o->minimum == w.minimum && o->maximum == w.maximum && o->step == w.step) {
+            same = true;
             w.state = o->state;
+            w.down = o->down;
             w.dirty = o->dirty;
             w.save_at = o->save_at;
             w.fallback = o->fallback;
@@ -391,7 +410,10 @@ static void midi_reload_config(void) {
       char source[64];
       g_snprintf(source, sizeof(source), "control.%s", w.uuid);
       double value = w.fallback;
-      if (!audio_numeric_source_value(source, &value)) {
+      if (w.button && !same) {
+         value = 0.;
+         midi_publish(source, value, 'V');
+      } else if (!audio_numeric_source_value(source, &value)) {
          midi_publish(source, value, 'V');
       }
       midi_observe(&w, value, 'V');
@@ -423,7 +445,7 @@ static void midi_learn_core(const rr_event_message_t *msg, void *unused) {
    midi_learn_until = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
 }
 void audio_midi_reload_request(void) {
-   event_emit(RRCLIENT_MIDI_RELOAD, NULL, NULL);
+   event_emit_message(&(rr_event_message_t){.name = RRCLIENT_MIDI_RELOAD});
 }
 void audio_midi_learn_request(const char *uuid) {
    char id[40] = {0};
@@ -434,8 +456,14 @@ void audio_midi_learn_request(const char *uuid) {
       .payload = id, .length = sizeof(id)});
 }
 static bool midi_learn_event(midi_port_t *p, const rr_midi_event_t *e) {
-   if (!*midi_learn_uuid || g_get_monotonic_time() >= midi_learn_until ||
-       e->number >= 120) {
+   if (!*midi_learn_uuid || g_get_monotonic_time() >= midi_learn_until) {
+      return false;
+   }
+   char kind[16];
+   midi_text(midi_learn_uuid, "kind", kind, sizeof(kind));
+   const bool button = !strcmp(kind, "toggle");
+   if ((e->kind != RR_MIDI_CC || e->number >= 120) &&
+       (!button || e->kind != RR_MIDI_NOTE_ON || !e->value)) {
       return false;
    }
    char *ids = rrclient_database_setting_get("audio.controls.ids");
@@ -473,7 +501,7 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
       }
       midi_output_update(p, e->channel);
    }
-   if (e->kind != RR_MIDI_CC || e->number > 127 || e->value > 127) {
+   if (e->number > 127 || e->value > (e->kind == RR_MIDI_PITCH_BEND ? 16383 : 127)) {
       return;
    }
    if (midi_learn_event(p, e)) {
@@ -481,14 +509,16 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
    }
    for (unsigned i = 0; i < MIDI_OUTPUTS; i++) {
       const midi_output_t *c = &midi_outputs[i];
-      if (c->is_cc && c->channel == e->channel && c->cc == e->number &&
-          !strcmp(c->alias, p->alias)) {
-         midi_publish(c->id, rr_midi_voltage(e), 'V');
+      if (c->event_source && c->channel == e->channel &&
+          rr_midi_source_matches(c->kind, c->cc, e) && !strcmp(c->alias, p->alias)) {
+         const double value = c->kind == RR_MIDI_NOTE_ON ?
+            (rr_midi_gate(e) ? 10. : 0.) : rr_midi_voltage(e);
+         midi_publish(c->id, value, 'V');
       }
    }
    for (unsigned i = 0; i < midi_widget_count; i++) {
       midi_widget_t *w = &midi_widgets[i];
-      if (w->channel != e->channel || w->cc != e->number ||
+      if (w->channel != e->channel || !rr_midi_source_matches(w->kind, w->cc, e) ||
           strcmp(w->alias, p->alias)) {
          continue;
       }
@@ -496,6 +526,13 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
       g_snprintf(id, sizeof(id), "control.%s", w->uuid);
       double current = w->fallback, value;
       audio_numeric_source_value(id, &current);
+      if (w->button) {
+         bool next;
+         if (rr_midi_button_apply(&w->down, w->toggle, rr_midi_gate(e), current >= .5, &next)) {
+            midi_widget_apply(w, next ? 1. : 0.);
+         }
+         continue;
+      }
       if (rr_midi_cc_apply(&w->state, w->mode, e->value, w->invert,
                            w->minimum, w->maximum, w->step, current, &value) &&
           value != current) {
@@ -563,7 +600,9 @@ static gboolean midi_tick(gpointer unused) {
       char error[256];
       p->retry = now_us + 5 * G_USEC_PER_SEC;
       p->host = rr_midi_host_load_installed(error, sizeof(error));
-      if (p->host && !rr_midi_host_open_input(p->host, p->device,
+      if (!p->host) {
+         p->retry = now_us + 60 * G_USEC_PER_SEC;
+      } else if (!rr_midi_host_open_input(p->host, p->device,
             midi_native_event, midi_native_present, p)) {
          midi_port_close(p);
       }

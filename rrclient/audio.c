@@ -712,6 +712,11 @@ static void audio_osc_control_request(const rr_event_message_t *message, void *u
       return;
    }
    if (request.action == 'V' || request.action == 'S') {
+      /* Physical MIDI outputs are live sources; never save a held note
+       * or controller position as a persistent fallback. */
+      if (request.action == 'S' && g_str_has_prefix(request.source, "control.midi.")) {
+         return;
+      }
       if (!isfinite(request.value)) {
          return;
       }
