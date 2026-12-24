@@ -3659,7 +3659,11 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
    guint count = 0;
    const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(node, &count);
    rr_gtk_graph_node_t face = {
-      .title = node->id, .ports = ports, .port_count = count
+      .title = node->id, .ports = ports, .port_count = count,
+      .ptt_pin = g_str_has_prefix(node->id, "modem") &&
+                 g_str_has_suffix(node->id, ".tx"),
+      .ptt_input = g_str_has_prefix(node->id, "rig.") &&
+                   g_str_has_suffix(node->id, ".tx")
    };
    /* A block's bounds, sockets and painting must share the same live
     * descriptor inventory. Otherwise extra control sockets spill outside
