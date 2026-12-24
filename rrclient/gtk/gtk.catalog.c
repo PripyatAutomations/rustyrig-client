@@ -3528,6 +3528,40 @@ void gtk_resources_foreach_room(GtkCatalogRoomVisit visit, void *user) {
       }
    }
 }
+/* Read cached signed node-owned MIDI discovery rows. This works across
+ * relay hops without SSH or a new side-channel and does not grant device
+ * use or permission to modify the graph. */
+void gtk_resources_foreach_midi_device(GtkCatalogMidiVisit visit, void *user) {
+   if (!visit || !browser || !browser->branches) {
+      return;
+   }
+   GHashTableIter branches;
+   gpointer value;
+   g_hash_table_iter_init(&branches, browser->branches);
+   while (g_hash_table_iter_next(&branches, NULL, &value)) {
+      resource_branch *branch = value;
+      if (!branch || !branch->online || !branch->loaded ||
+          !branch->inventory) {
+         continue;
+      }
+      for (guint i = 0; i < branch->inventory->len; i++) {
+         const char *wire = g_ptr_array_index(branch->inventory, i);
+         dict *row = wire ? json2dict(wire) : NULL;
+         if (row &&
+             !strcmp(dict_get(row, "inventory.kind", ""), "midi-device")) {
+            const char *owner = dict_get(row, "inventory.parent", "");
+            const char *device = dict_get(row, "inventory.service", "");
+            if (g_uuid_string_is_valid(owner) && *device) {
+               visit(branch->profile, owner, device,
+                     dict_get(row, "inventory.name", ""),
+                     dict_get(row, "inventory.backend", ""), user);
+            }
+         }
+         dict_free(row);
+      }
+   }
+}
+
 /* Receiver Directory may be opened without Explorer. Ask the existing
  * asynchronous resource pipeline for missing snapshots; never fetch public
  * SDR directories or synchronously block GTK here. */
