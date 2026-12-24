@@ -32,6 +32,26 @@
  * exporter. A PNG is the displayed pixels, not a reconstructed RF FFT. */
 #define RR_WATERFALL_SNAPSHOT_REQUEST "client.waterfall.snapshot.request"
 static void waterfall_script_enable(void);
+/* The MDI frame can have a resize cursor on its parent GdkWindow.
+ * Give the waterfall's own input window an explicit content cursor;
+ * NULL would inherit the frame cursor even far from a resize grip. */
+static void waterfall_content_cursor(GtkWidget *widget, gpointer unused) {
+   (void)unused;
+   if (!gtk_widget_get_has_window(widget)) {
+      return;
+   }
+   GdkWindow *window = gtk_widget_get_window(widget);
+   if (window) {
+      GdkCursor *cursor = gdk_cursor_new_for_display(gdk_window_get_display(window), GDK_LEFT_PTR);
+      gdk_window_set_cursor(window, cursor);
+      g_object_unref(cursor);
+   }
+}
+static GtkWidget *waterfall_drawing_new(void) {
+   GtkWidget *drawing = gtk_drawing_area_new();
+   g_signal_connect(drawing, "realize", G_CALLBACK(waterfall_content_cursor), NULL);
+   return drawing;
+}
 static char *waterfall_safe_field(const char *value) {
    GString *out = g_string_sized_new(48);
    for (const unsigned char *p = (const unsigned char *)(value ? value : ""); *p && out->len < 96; p++) {
@@ -574,7 +594,7 @@ static void af_fullscreen_toggle(spectrum_panel_t *p) {
       return;
    }
    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-   GtkWidget *drawing = gtk_drawing_area_new();
+   GtkWidget *drawing = waterfall_drawing_new();
    p->fullscreen = window;
    p->fullscreen_drawing = drawing;
    gtk_window_set_title(GTK_WINDOW(window), "RustyRig AF Waterfall");
@@ -1198,7 +1218,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->gain_setting_key = af_gain_key(p);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
 
-   p->drawing = gtk_drawing_area_new();
+   p->drawing = waterfall_drawing_new();
    gtk_widget_add_events(p->drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
    gtk_widget_set_size_request(p->drawing, -1, 80);
    gtk_widget_set_vexpand(p->drawing, TRUE);
@@ -2460,7 +2480,7 @@ static gboolean rf_click(GtkWidget *widget, GdkEventButton *event, gpointer user
    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
    p->fullscreen = window;
    gtk_window_set_title(GTK_WINDOW(window), "RustyRig RF Waterfall");
-   GtkWidget *drawing = gtk_drawing_area_new();
+   GtkWidget *drawing = waterfall_drawing_new();
    p->fullscreen_drawing = drawing;
    gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_POINTER_MOTION_MASK |
                                      GDK_LEAVE_NOTIFY_MASK);
@@ -2593,7 +2613,7 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    p->palette_index = waterfall_pref("waterfall.rf.palette", 0, G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
    GtkWidget *overlay = gtk_overlay_new();
-   GtkWidget *drawing = gtk_drawing_area_new();
+   GtkWidget *drawing = waterfall_drawing_new();
    p->drawing = drawing;
    /* A default drawing height is useful, but a 320px hard minimum prevents
     * resizing the RF panel when docked beside the VFO. */
