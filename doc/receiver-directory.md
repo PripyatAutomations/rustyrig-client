@@ -771,7 +771,8 @@ subgroups remain client-private.
 
 Random SDR and Connect Random shuffle unique eligible receivers, preferring
 receivers outside the last 10 successful connections and the last 12 random
-attempts this session. If necessary, older recent candidates are tried before
+attempts, both limited to the current application session. The persistent
+Recent SDRs navigation list does not affect random selection across restarts. If necessary, older recent candidates are tried before
 the newest. Connected, pending, and temporarily hidden receivers are skipped;
 local connection cooldowns are respected. Sequential group connections retain
 source priority, but also skip manually hidden receivers.

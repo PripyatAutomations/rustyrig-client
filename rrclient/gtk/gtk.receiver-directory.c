@@ -157,6 +157,7 @@ static GHashTable *directory_hidden;
 #define DIRECTORY_RANDOM_RECENT 10
 static GQueue directory_random_history = G_QUEUE_INIT;
 static gint64 directory_recent_times[DIRECTORY_RANDOM_RECENT];
+static gint64 directory_random_session_start;
 static guint unreachable_expiry_source;
 /* GTK_SELECTION_MULTIPLE does not support get_selected(); use the
  * first selected row for legacy single-target actions and preserve all
@@ -3151,7 +3152,7 @@ static void directory_random_recent_snapshot(void) {
    memset(directory_recent_times, 0, sizeof(directory_recent_times));
    for (size_t i = 0; i < snapshot_count; i++) {
       gint64 stamp = snapshot_entries[i].last_connected;
-      if (stamp <= 0) {
+      if (stamp <= 0 || stamp < directory_random_session_start) {
          continue;
       }
       for (unsigned j = 0; j < DIRECTORY_RANDOM_RECENT; j++) {
@@ -3172,7 +3173,7 @@ static unsigned directory_random_rank(const receiver_directory_entry_t *r) {
          return rank;
       }
    }
-   if (r->last_connected > 0) {
+   if (r->last_connected > 0 && r->last_connected >= directory_random_session_start) {
       for (unsigned i = 0; i < DIRECTORY_RANDOM_RECENT; i++) {
          if (directory_recent_times[i] > 0 && r->last_connected >= directory_recent_times[i]) {
             return DIRECTORY_RANDOM_RECENT - i;
@@ -5020,6 +5021,9 @@ static void fmdx_rds_show(const char *event, const char *data,
    rr_floating_panel_show(p->panel);
 }
 void gtk_receiver_directory_init(void) {
+   /* Random selection history is session-local; the persistent Recent SDRs
+    * navigation list is independent and remains unchanged. */
+   directory_random_session_start = g_get_real_time() / G_USEC_PER_SEC;
    rr_event_token_t snapshot_event = event_on_message_domain_token("client.ui.receiver.snapshot", snapshot_received, NULL, "gtk");
 
    if (snapshot_event) {
