@@ -11813,9 +11813,15 @@ static void routing_compact_sync(void) {
       gboolean found = control->effect_worker[0] &&
                        routing_effect_parameter_location(control->effect_worker, control->effect_element, control->effect_property, &pin_x, &pin_y);
 
+      unsigned utility_slot = 0, utility_port = 0;
+      char utility_id[64];
+      const gboolean utility = routing_compact_utility_target(control->id, &utility_slot, &utility_port);
+      if (utility) {
+         g_snprintf(utility_id, sizeof(utility_id), "proc.utility.%u", utility_slot);
+      }
       if (!found && !control->effect_worker[0] && graph_snapshot) {
          for (guint n = 0; n < graph_snapshot->node_count; n++) {
-            if (!strcmp(graph_snapshot->nodes[n].id, control->id) && !graph_missing_since[n]) {
+            if (!strcmp(graph_snapshot->nodes[n].id, utility ? utility_id : control->id) && !graph_missing_since[n]) {
                found = TRUE;
                break;
             }
@@ -13944,7 +13950,7 @@ static const char *routing_compact_wire_destination(const routing_compact_contro
       rr_audio_utility_info_t info={0};
       if(sscanf(node->id,"proc.utility.%u%c",&slot,&tail)==1 &&
          !graph_missing_since[i] && rr_audio_utility_get(slot,&info) &&
-         (!strcmp(info.bypass_source,source) || !strcmp(info.control,source)))
+         (!strcmp(info.bypass_source,source) || !strcmp(info.sensitivity_source,source) || !strcmp(info.control,source)))
          return node->id;
    }
    return NULL;
@@ -13969,6 +13975,13 @@ static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
             rr_audio_utility_request(&req);
             removed++;
          }
+         if (!strcmp(info.sensitivity_source, source)) {
+            rr_audio_utility_request_t req = {.action='W', .slot=slot,
+               .port_id=RR_UTILITY_SENSITIVITY, .value=0.f};
+            g_strlcpy(req.source, source, sizeof(req.source));
+            rr_audio_utility_request(&req);
+            removed++;
+         }
          if(!strcmp(info.control,source)) {
             rr_audio_utility_request_t req={.action='C',.slot=slot};
             rr_audio_utility_request(&req);
@@ -13981,7 +13994,22 @@ static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
          !strcmp(bound,source) && routing_meter_disconnect(n->id,source))
          removed++;
    }
-   if(removed) {
+   if (removed) {
+      /* Do not retain a persisted utility binding after removing its wire.
+       * Otherwise the faceplate still draws it and restart reconnects it. */
+      for (guint i = 0; routing_compact_controls && i < routing_compact_controls->len; i++) {
+         routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
+         unsigned slot = 0, port = 0;
+         if (strcmp(control->uuid, uuid) || !routing_compact_utility_target(control->id, &slot, &port)) {
+            continue;
+         }
+         char destination[64];
+         g_snprintf(destination, sizeof(destination), "proc.utility.%u", slot);
+         if (!target || !strcmp(target, destination)) {
+            control->id[0] = 0;
+            routing_compact_save(control);
+         }
+      }
       routing_queue();
       graph_canvas_update_size();
    }
@@ -21070,8 +21098,11 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          char uuid[40];
          g_strlcpy(uuid,control->uuid,sizeof(uuid));
          const char *destination=routing_compact_wire_destination(control);
-         if(destination && routing_compact_wire_unbind(uuid,destination))
+         if (destination && routing_compact_wire_unbind(uuid, destination)) {
+            routing_control_drag_index = -1;
+            routing_control_drag_wire = FALSE;
             return TRUE;
+         }
       }
    }
    if (event->type == GDK_2BUTTON_PRESS) {
