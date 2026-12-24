@@ -475,6 +475,21 @@ static gboolean valid_kind(char kind) {
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
 }
+static void util_collect_setting(const char *key, const char *value, void *user) {
+   (void)value;
+   g_ptr_array_add(user, g_strdup(key));
+}
+static void util_delete_settings(unsigned slot) {
+   char prefix[96];
+   util_key(prefix, sizeof(prefix), slot, "");
+   GPtrArray *keys = g_ptr_array_new_with_free_func(g_free);
+   /* Collect first: do not mutate SQLite while stepping its SELECT. */
+   rrclient_database_setting_foreach_prefix(prefix, util_collect_setting, keys);
+   for (guint i = 0; i < keys->len; i++) {
+      rrclient_database_setting_delete(g_ptr_array_index(keys, i));
+   }
+   g_ptr_array_unref(keys);
+}
 static void util_save(unsigned slot, const char *name, const char *value) {
    char key[96];
    util_key(key, sizeof(key), slot, name);
@@ -1418,45 +1433,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          g_snprintf(second, sizeof(second), "%s.B", id);
          audio_local_rx_stop(second);
       }
-      for (unsigned i = 0; i < RR_AUDIO_MIX_INPUT_MAX; i++) {
-         char key[32];
-         g_snprintf(key, sizeof(key), "mix.%u", i);
-         util_save(slot, key, "");
-         g_snprintf(key, sizeof(key), "enabled.%u", i);
-         util_save(slot, key, "");
-      }
-      util_save(slot, "route_b", "M");
-      util_save(slot, "kind", "");
-      util_save(slot, "filter_hz", "");
-      util_save(slot, "filter_q", "");
-      util_save(slot, "generator_level", "");
-      util_save(slot, "generator_frequency", "");
-      util_save(slot, "generator_second", "");
-      util_save(slot, "generator_end", "");
-      util_save(slot, "generator_seconds", "");
-      for (unsigned k = 0; k < G_N_ELEMENTS(generator_binding_keys); k++) {
-         util_save(slot, generator_binding_keys[k], "");
-      }
-      for (unsigned k = 0; k < 2; k++) {
-         util_save(slot, filter_binding_keys[k], "");
-      }
-      util_save(slot, "tone_hz", "");
-      util_save(slot, "tone_tolerance_hz", "");
-      util_save(slot, "tone_minimum_dbfs", "");
-      util_save(slot, "tone_minimum_purity", "");
-      for (unsigned k = 0; k < 3; k++) {
-         util_save(slot, tone_binding_keys[k], "");
-      }
-      util_save(slot, "input", "");
-      util_save(slot, "input_b", "");
-      util_save(slot, "route", "M");
-      util_save(slot, "muted_pcm", "");
-      util_save(slot, "control", "");
-      util_save(slot, "bypass_source", "");
-      util_save(slot, "sensitivity_source", "");
-      util_save(slot, "selected", "");
-      util_save(slot, "manual", "");
-      util_save(slot, "auto", "");
+      /* Permanent deletion owns the entire slot namespace, including
+       * future block properties; stopping a worker does not reach here. */
+      util_delete_settings(slot);
       memset(u, 0, sizeof(*u));
    } else if ((u->info.kind == 'P' || u->info.kind == 'E') && r->action == 'H') {
       /* Explicitly silence the selector without destroying its cables. */
