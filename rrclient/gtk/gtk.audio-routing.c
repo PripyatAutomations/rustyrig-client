@@ -5927,10 +5927,46 @@ static double graph_gain_x(const rr_ag_view_node_t *n) {
    return input ? x + 26. : x + RR_GTK_GRAPH_NODE_W - GRAPH_GAIN_W - 26.;
 }
 static double graph_gain_y(const rr_ag_view_node_t *node, unsigned channel) {
-   /* A mono source owns one gain control. Keep it BELOW the centered
-    * MONO OUT tab, never across the connector caption or chevrons. */
-   return routing_node_y(node) + (node->channels == 1 ? 124. :
-          (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y) - 8.);
+   /* Gain rails follow the actual PCM socket row. Typed/legacy nodes can
+    * have different port layouts, so block-level L/R constants are only
+    * a fallback when no matching audio socket exists. */
+   gboolean input_side = node->type == RR_AG_SINK ||
+      (node->type == RR_AG_PROCESSOR &&
+       !g_strcmp0(node->id, "local.resample.rx.hq"));
+   guint port_count = 0;
+   const rr_gtk_graph_port_t *ports =
+      routing_plugin_descriptors(node, &port_count);
+   const rr_gtk_graph_port_t *selected = NULL;
+   guint audio_index = 0;
+   for (guint i = 0; ports && i < port_count; i++) {
+      const rr_gtk_graph_port_t *port = &ports[i];
+      if (port->signal != RR_GTK_GRAPH_SIGNAL_AUDIO ||
+          port->output == input_side) {
+         continue;
+      }
+      const gboolean right = port->name &&
+         (g_ascii_strncasecmp(port->name, "R ", 2) == 0 ||
+          g_ascii_strncasecmp(port->name, "RIGHT", 5) == 0 ||
+          !g_ascii_strcasecmp(port->name, "R"));
+      const gboolean left = port->name &&
+         (g_ascii_strncasecmp(port->name, "L ", 2) == 0 ||
+          g_ascii_strncasecmp(port->name, "LEFT", 4) == 0 ||
+          !g_ascii_strcasecmp(port->name, "L"));
+      if ((channel == 1 && right) || (channel == 0 && left)) {
+         selected = port;
+         break;
+      }
+      if (!selected && audio_index == channel) {
+         selected = port;
+      }
+      audio_index++;
+   }
+   double port_y = selected ? selected->y :
+      (node->channels == 1 ? RR_GTK_GRAPH_PIN_MONO_Y :
+       (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y));
+   /* Keep the rail just above the port caption; the readout sits below it.
+    * Mono and stereo sockets use the same geometry. */
+   return routing_node_y(node) + port_y - 8.;
 }
 #define GRAPH_GAIN_MIN (-60.0)
 #define GRAPH_GAIN_MAX 12.0
@@ -8985,7 +9021,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
-                          y + (node->channels == 1 ? 11. : 25.));
+                          y + 25.);
             cairo_show_text(cr, value);
          }
 
