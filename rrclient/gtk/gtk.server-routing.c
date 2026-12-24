@@ -8646,68 +8646,21 @@ static const rr_gtk_graph_port_t *audio_wire_port(const rr_gtk_graph_node_t *nod
    return first;
 }
 static gint audio_wire_hit_mode(const server_audio_view_t *v, double x, double y, gboolean inspect_all) {
-   if (!v) {
+   if (!v || !v->edge_count) {
       return -1;
    }
-   double nearest = 10. * 10.;
-   gint result = -1;
+   gboolean *eligible = g_new(gboolean, v->edge_count);
    for (guint i = 0; i < v->edge_count; i++) {
-      const rr_gtk_graph_edge_t *edge = &v->edges[i];
-      if (edge->from >= v->count || edge->to >= v->count) {
-         continue;
-      }
-      const rr_gtk_graph_node_t *from = &v->nodes[edge->from];
-      const rr_gtk_graph_node_t *to = &v->nodes[edge->to];
-      if (from->hidden || to->hidden || edge->trunk_pair || (!inspect_all && edge->kind != RR_GTK_GRAPH_NORMAL)) {
-         continue;
-      }
-      gboolean old_rack = rr_gtk_graph_rackbay_style();
-      rr_gtk_graph_set_rackbay_style(server_rackbay_view);
-      rrui_wire_route_t route = rr_gtk_graph_wire_route(v->nodes,v->count,v->edges,v->edge_count,i);
-      rr_gtk_graph_set_rackbay_style(old_rack);
-      if (route.count) {
-         double d = rrui_wire_route_distance(&route,x,y);
-         if (d*d < nearest) {
-            nearest = d*d;
-            result = (gint)i;
-         }
-         continue;
-      }
-      const rr_gtk_graph_port_t *out = NULL, *in = NULL;
-      if (edge->exact_ports) {
-         if (edge->from_port >= from->port_count || edge->to_port >= to->port_count) {
-            continue;
-         }
-         out = &from->ports[edge->from_port];
-         in = &to->ports[edge->to_port];
-         if (!out->output || in->output) {
-            continue;
-         }
-      } else {
-         out = audio_wire_port(from, TRUE, edge->src_pin == RR_GTK_GRAPH_PIN_RIGHT ? 1u : 0u);
-         in = audio_wire_port(to, FALSE, edge->dst_pin == RR_GTK_GRAPH_PIN_RIGHT ? 1u : 0u);
-      }
-      const double x0 = from->x + (out ? out->x : RR_GTK_GRAPH_NODE_W);
-      const double y0 = from->y + (out ? out->y : 56.);
-      const double x1 = to->x + (in ? in->x - 8. : -9.);
-      const double y1 = to->y + (in ? in->y : 56.);
-      double px = x0, py = y0;
-      for (unsigned step = 1; step <= 64; step++) {
-         double nx, ny;
-         rr_patchbay_wire_point(x0, y0, x1, y1, rr_gtk_graph_wire_sag(), (double)step / 64., &nx, &ny);
-         double dx = nx - px, dy = ny - py;
-         double denom = dx * dx + dy * dy;
-         double t = denom > 0. ? CLAMP(((x - px) * dx + (y - py) * dy) / denom, 0., 1.) : 0.;
-         double dist = (x - px - t * dx) * (x - px - t * dx) + (y - py - t * dy) * (y - py - t * dy);
-         if (dist < nearest) {
-            nearest = dist;
-            result = (gint)i;
-         }
-         px = nx;
-         py = ny;
-      }
+      eligible[i] = !v->edges[i].trunk_pair &&
+         (inspect_all || v->edges[i].kind == RR_GTK_GRAPH_NORMAL);
    }
-   return result;
+   const gboolean previous = rr_gtk_graph_rackbay_style();
+   rr_gtk_graph_set_rackbay_style(server_rackbay_view);
+   const gint hit = rr_gtk_graph_pick_wire(v->nodes, v->count,
+      v->edges, v->edge_count, eligible, x, y, 10.);
+   rr_gtk_graph_set_rackbay_style(previous);
+   g_free(eligible);
+   return hit;
 }
 static gboolean audio_server_link_edit(const server_audio_view_t *v,
    guint from,guint source_pin,guint to,guint target_pin,gboolean enable);
