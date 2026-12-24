@@ -23320,6 +23320,32 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
             ports = routing_utility_ports(utility.kind, slot, &count);
             g_string_append_printf(out, "  utility: kind=%c; rate=%u Hz; PCM=%s\n",
                utility.kind, utility.rate_hz, utility.muted_pcm ? "muted" : "unmuted");
+            routing_splice_text(out, "source A", utility.source_a);
+            routing_splice_text(out, "source B", utility.source_b);
+            routing_splice_text(out, "control source", utility.control);
+            g_string_append_printf(out, "  clock: %s; auto-follow=%s\n",
+               utility.rate_auto ? "automatic" : "fixed",
+               utility.auto_follow ? "yes" : "no");
+            if (utility.kind == 'Y') {
+               g_string_append_printf(out, "  tone: %.3f Hz; tolerance=%.3f Hz; minimum=%.2f dBFS; purity=%.3f\n",
+                  utility.tone_hz, utility.tone_tolerance_hz,
+                  utility.tone_minimum_dbfs, utility.tone_minimum_purity);
+            } else if (utility.kind == 'F') {
+               g_string_append_printf(out, "  beep reduction: %.2f dB\n", utility.reduction_db);
+               routing_splice_text(out, "sensitivity source", utility.sensitivity_source);
+            } else if (utility.kind == 'N') {
+               g_string_append_printf(out, "  value: %.3f\n", utility.value);
+            } else if (rr_audio_utility_filter(utility.kind)) {
+               g_string_append_printf(out, "  filter: %.3f Hz; Q=%.3f\n",
+                  utility.filter_hz, utility.filter_q);
+            } else if (utility.kind == 'V' || utility.kind == 'S' ||
+                       utility.kind == 'D' || utility.kind == 'L' ||
+                       utility.kind == 'C') {
+               g_string_append_printf(out, "  threshold: %.3f; comfort=%s; adaptive=%s; offset=%.3f; limiter mode=%u\n",
+                  utility.threshold, utility.comfort ? "yes" : "no",
+                  utility.adaptive ? "yes" : "no", utility.offset,
+                  (unsigned)utility.limiter_mode);
+            }
          }
          for (guint p = 0; ports && p < count; p++) {
             const rr_gtk_graph_port_t *pin = &ports[p];
