@@ -83,7 +83,7 @@ static routing_voltage_face_t *voltage_face_get(unsigned slot) {
       g_strlcpy(f->color_text, normalized, sizeof(f->color_text));
       g_free(normalized);
       f->bar = !g_strcmp0(display, "bar");
-      f->tri_color = !g_strcmp0(led_mode, "tricolor");
+      f->tri_color = !g_strcmp0(led_mode, "tri-color");
       f->led_count = voltage_face_load_uint(slot, "led_count", 16, 4, 24);
       f->green_leds = voltage_face_load_uint(slot, "green_leds", 8, 0, 24);
       f->yellow_leds = voltage_face_load_uint(slot, "yellow_leds", 4, 0, 24);
@@ -442,13 +442,14 @@ static const rr_property_descriptor_t voltage_face_properties[] = {
    {.name="color", .label="Single-color LED", .type=VAL_STR,
       .readable=true, .writable=true, .editor="color"},
    {.name="led_mode", .label="Bar LED color mode", .type=VAL_STR,
-      .readable=true, .writable=true, .enum_values="single tricolor"},
+      .readable=true, .writable=true, .enum_values="single tri-color"},
    {.name="led_count", .label="Single-color LED count", .type=VAL_INT,
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=4},.has_max=true,.maximum={.i=24}},
    {.name="scale_min", .label="Single-color scale minimum", .type=VAL_DOUBLE,
       .unit="V", .readable=true, .writable=true,
-      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
+      .has_step=true,.step={.d=.1}},
    {.name="scale_max", .label="Single-color scale maximum", .type=VAL_DOUBLE,
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
@@ -522,7 +523,7 @@ static bool voltage_face_read(void *owner, const char *id, const char *name, rr_
    } else if (!strcmp(name, "color")) {
       out->value.s = f->color_text;
    } else if (!strcmp(name, "led_mode")) {
-      out->value.s = f->tri_color ? "tricolor" : "single";
+      out->value.s = f->tri_color ? "tri-color" : "single";
    } else if (!strcmp(name, "led_count")) {
       out->value.i = f->led_count;
    } else if (!strcmp(name, "green_leds")) {
@@ -606,7 +607,7 @@ static rr_control_result_t voltage_face_configure(void *owner, const char *id, c
       } else if (!strcmp(name, "led_mode")) {
          if (!strcmp(v.s, "single")) {
             tri_color = false;
-         } else if (!strcmp(v.s, "tricolor")) {
+         } else if (!strcmp(v.s, "tri-color")) {
             tri_color = true;
          } else {
             return RR_CONTROL_INVALID;
@@ -680,7 +681,7 @@ static rr_control_result_t voltage_face_configure(void *owner, const char *id, c
    voltage_face_save(slot, "display", bar ? "bar" : "digital");
    voltage_face_save(slot, "digits", digit_text);
    voltage_face_save(slot, "color", f->color_text);
-   voltage_face_save(slot, "led_mode", tri_color ? "tricolor" : "single");
+   voltage_face_save(slot, "led_mode", tri_color ? "tri-color" : "single");
    g_snprintf(count_text, sizeof(count_text), "%u", led_count);
    voltage_face_save(slot, "led_count", count_text);
    g_snprintf(count_text, sizeof(count_text), "%u", green_leds);
