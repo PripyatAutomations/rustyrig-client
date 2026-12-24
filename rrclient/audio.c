@@ -2249,6 +2249,9 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    g_rec_mutex_lock(&rx_source_epoch_lock);
    const bool existed = chat && chat_pcm_streams && g_hash_table_contains(chat_pcm_streams, id);
    const bool ok = audio_local_rx_start_format_locked(id, format);
+   if (ok) {
+      rr_audio_graph_pcm_account(id, TRUE, 0);
+   }
    g_rec_mutex_unlock(&rx_source_epoch_lock);
    if (ok && id && !chat) {
       /* A saved source may come online after initial settings restore.
@@ -2713,8 +2716,10 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
     * dispatchers, VRIG, or secondary playback via legacy callbacks. */
    if (id && g_str_has_prefix(id, "roomvoice.")) {
       if (!chat_engine || source_engine != chat_engine) return false;
-      rr_audio_graph_pcm_account(id, TRUE, frames);
       const bool accepted = rr_audio_engine_push_pcm(chat_engine, id, interleaved, frames);
+      if (accepted) {
+         rr_audio_graph_pcm_account(id, TRUE, frames);
+      }
       if (!accepted) {
          rr_audio_stream_status_t status = {0};
          return rr_audio_engine_stream_status(chat_engine, id, &status) &&

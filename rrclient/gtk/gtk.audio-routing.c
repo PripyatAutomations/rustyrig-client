@@ -8514,29 +8514,6 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_free(summary);
       }
 
-      if (!graph_missing_since[i] && (n->pcm_input_frames_known || n->pcm_output_frames_known)) {
-         char in[32], out[32];
-         if (n->pcm_input_frames_known) {
-            g_snprintf(in, sizeof(in), "%" G_GUINT64_FORMAT, n->pcm_input_frames);
-         } else {
-            g_strlcpy(in, "—", sizeof(in));
-         }
-         if (n->pcm_output_frames_known) {
-            g_snprintf(out, sizeof(out), "%" G_GUINT64_FORMAT, n->pcm_output_frames);
-         } else {
-            g_strlcpy(out, "—", sizeof(out));
-         }
-         /* Keep the rate/route description intact; the frame totals occupy
-          * a separate line in the detailed tooltip and a compact face row. */
-         if (n->pcm_input_frames_known && n->pcm_output_frames_known) {
-            g_snprintf(format_details[i], sizeof(format_details[i]), "Frames in %s / out %s", in, out);
-         } else {
-            g_snprintf(format_details[i], sizeof(format_details[i]), "Frames %s %s",
-                       n->pcm_output_frames_known ? "out" : "in",
-                       n->pcm_output_frames_known ? out : in);
-         }
-      }
-
       /* Room nodes are four DIFFERENT stages, not four differently named
        * transports. Describe their signal direction and encoding explicitly.
        * The opaque UUID remains the stable machine identity, not a label. */
@@ -8778,6 +8755,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          if(nodes[i].ports[p].signal==RR_GTK_GRAPH_SIGNAL_AUDIO)
             nodes[i].pcm_stats=TRUE;
       nodes[i].pcm_stats_known=n->pcm_telemetry_valid;
+      nodes[i].pcm_input_frames_known=n->pcm_input_frames_known;
+      nodes[i].pcm_output_frames_known=n->pcm_output_frames_known;
+      nodes[i].pcm_input_frames=n->pcm_input_frames;
+      nodes[i].pcm_output_frames=n->pcm_output_frames;
+      nodes[i].pcm_stats |= n->pcm_input_frames_known || n->pcm_output_frames_known;
       if (!strcmp(n->id, "local.transport.tx.lq") ||
           !strcmp(n->id, "local.transport.tx.hq")) {
          nodes[i].network_frames_sent_known = TRUE;
@@ -14160,31 +14142,6 @@ static void routing_compact_output_corner(const routing_compact_control_t *item,
    *out_y = corners[nearest][1];
 }
 
-/* Compact controls are the visible endpoints for core control.UUID nodes.
- * Return the control owning a painted CV cable, using the same cubic
- * geometry as routing_compact_draw; never depend on a hidden snapshot node. */
-static const routing_compact_control_t *routing_compact_wire_at(double x,double y) {
-   if(!routing_controls_visible || !routing_compact_controls) return NULL;
-   const double tolerance=MAX(5.,8. / MAX(.25,graph_scale));
-   for(guint i=0;i<routing_compact_controls->len;i++) {
-      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
-      double tx=0.,ty=0.;
-      if(!routing_compact_on_page(c) || !routing_compact_target(c,&tx,&ty)) continue;
-      double sx=0.,sy=0.;
-      routing_compact_output_corner(c,tx,ty,&sx,&sy);
-      const double mx=(sx+tx)*.5,my=(sy+ty)*.5;
-      const gboolean horizontal=fabs(tx-sx)>=fabs(ty-sy);
-      const double c1x=horizontal?mx:sx,c1y=horizontal?sy:my;
-      const double c2x=horizontal?mx:tx,c2y=horizontal?ty:my;
-      for(unsigned j=0;j<=64;j++) {
-         double t=j/64.,u=1.-t;
-         double px=u*u*u*sx+3*u*u*t*c1x+3*u*t*t*c2x+t*t*t*tx;
-         double py=u*u*u*sy+3*u*u*t*c1y+3*u*t*t*c2y+t*t*t*ty;
-         if(hypot(x-px,y-py)<=tolerance) return c;
-      }
-   }
-   return NULL;
-}
 /* Unbind only exact source matches; no disconnect path may clear another
  * controller's wiring. The same primitive serves hit testing and Wires. */
 static const char *routing_compact_wire_destination(const routing_compact_control_t *c) {
@@ -14311,12 +14268,6 @@ static guint routing_compact_wire_disconnect_for_set(GHashTable *ids) {
          result+=routing_compact_wire_unbind(c->uuid,destination);
    }
    return result;
-}
-static void routing_compact_wire_menu_disconnect(GtkMenuItem *item,gpointer ignored) {
-   (void)ignored;
-   const char *uuid=g_object_get_data(G_OBJECT(item),"control-wire-uuid");
-   const char *target=g_object_get_data(G_OBJECT(item),"control-wire-target");
-   routing_compact_wire_unbind(uuid,target);
 }
 static void routing_compact_draw(cairo_t *cr) {
    if (!routing_controls_visible || !routing_compact_controls) {
@@ -17813,66 +17764,34 @@ static gboolean routing_audio_pin_disconnect(gint hit_source, gint channel, gboo
    return TRUE;
 }
 
-/* Trunk cables are stored in the paired-trunk graph, not in the live PCM
- * snapshot. Give them their own Disconnect gesture, even when the circuit
- * is incomplete and no resolved PCM link exists yet. */
-static gboolean routing_trunk_wire_context_menu(GdkEventButton *event,
-                                                 double x, double y) {
-   const routing_trunk_wire_t *wire = routing_trunk_wire_hover(x, y);
-   if (!wire) return FALSE;
-   GtkWidget *menu = gtk_menu_new();
-   GtkWidget *disconnect = gtk_menu_item_new_with_label("Disconnect trunk cable");
-   g_object_set_data_full(G_OBJECT(disconnect), "trunk-wire",
-                          g_memdup2(wire, sizeof(*wire)), g_free);
-   g_signal_connect(disconnect, "activate",
-                    G_CALLBACK(routing_trunk_disconnect_menu), NULL);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), disconnect);
-   g_signal_connect_swapped(menu, "selection-done",
-                            G_CALLBACK(gtk_widget_destroy), menu);
-   gtk_widget_show_all(menu);
-   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
-   return TRUE;
+/* Context menus retain stable binding IDs rather than graph array indexes
+ * or path storage that may be replaced on the next frame. */
+static void routing_painted_wire_menu_remove(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const routing_painted_wire_t *wire = g_object_get_data(G_OBJECT(item), "rr-painted-wire");
+   if (routing_disconnect_painted_wire(wire)) {
+      routing_queue();
+      graph_canvas_update_size();
+   } else {
+      Log(LOG_WARN, "gtk.routing", "Cable disconnect rejected; current binding preserved");
+   }
 }
 static gboolean routing_wire_context_menu(GdkEventButton *event, double x, double y) {
-   if (routing_trunk_wire_context_menu(event, x, y)) return TRUE;
-   const routing_compact_control_t *control=routing_compact_wire_at(x,y);
-   if(control) {
-      const char *target=routing_compact_wire_destination(control);
-      if(target) {
-         GtkWidget *menu=gtk_menu_new();
-         GtkWidget *disconnect=gtk_menu_item_new_with_label("Disconnect control wire");
-         g_object_set_data_full(G_OBJECT(disconnect),"control-wire-uuid",
-                                g_strdup(control->uuid),g_free);
-         g_object_set_data_full(G_OBJECT(disconnect),"control-wire-target",
-                                g_strdup(target),g_free);
-         g_signal_connect(disconnect,"activate",
-                          G_CALLBACK(routing_compact_wire_menu_disconnect),NULL);
-         gtk_menu_shell_append(GTK_MENU_SHELL(menu),disconnect);
-         g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
-         gtk_widget_show_all(menu);
-         gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
-         return TRUE;
-      }
-   }
-   guint index = 0;
-   gint channel = 0;
-
-   if (!graph_link_at(x, y, &index, &channel)) {
+   const routing_painted_wire_t *wire = routing_pick_painted_wire(x, y, ~0u, FALSE);
+   if (!wire) {
       return FALSE;
    }
-   const rr_ag_view_link_t *link = &graph_snapshot->links[index];
-   GtkWidget *menu = gtk_menu_new(), *disconnect = gtk_menu_item_new_with_label("Disconnect wire");
+   routing_painted_wire_t *copy = g_memdup2(wire, sizeof(*wire));
+   copy->path = NULL;
+   GtkWidget *menu = gtk_menu_new();
+   GtkWidget *disconnect = gtk_menu_item_new_with_label("Disconnect wire");
    gtk_widget_set_size_request(disconnect, -1, 48);
-   g_object_set_data_full(G_OBJECT(disconnect), "rr-wire-from", g_strdup(graph_snapshot->nodes[link->src].id), g_free);
-   g_object_set_data_full(G_OBJECT(disconnect), "rr-wire-to", g_strdup(graph_snapshot->nodes[link->dst].id), g_free);
-   g_object_set_data(G_OBJECT(disconnect), "rr-wire-channel", GINT_TO_POINTER(link->kind == RR_AG_NUMBER ? link->control_pin : channel));
-   g_object_set_data(G_OBJECT(disconnect), "rr-wire-kind", GINT_TO_POINTER(link->kind));
-   g_signal_connect(disconnect, "activate", G_CALLBACK(routing_wire_remove), NULL);
+   g_object_set_data_full(G_OBJECT(disconnect), "rr-painted-wire", copy, g_free);
+   g_signal_connect(disconnect, "activate", G_CALLBACK(routing_painted_wire_menu_remove), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), disconnect);
    g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
    gtk_widget_show_all(menu);
    gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
-
    return TRUE;
 }
 
@@ -21356,12 +21275,13 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       if (!graph_pointer(event->x, event->y, &gx, &gy)) {
          return FALSE;
       }
-      if (routing_meter_wire_menu(event, gx, gy) ||
+      if (routing_wire_context_menu(event, gx, gy) ||
+          routing_meter_wire_menu(event, gx, gy) ||
           routing_local_ic_context(event,gx,gy) ||
           routing_trunk_context(event, gx, gy) || routing_annotation_context(event, gx, gy) ||
           (routing_logic_visible && rr_logic_canvas_press(gx, gy, event)) || onair_context_menu(event, gx, gy) || routing_serial_context_menu(event, gx, gy) ||
           routing_lv2_context_menu(event, gx, gy) || routing_modem_context_menu(event, gx, gy) || routing_compact_graph_menu(event, gx, gy) ||
-          routing_common_block_menu(event, gx, gy) || routing_wire_context_menu(event, gx, gy) || routing_serial_wire_menu(event, gx, gy) ||
+          routing_common_block_menu(event, gx, gy) || routing_serial_wire_menu(event, gx, gy) ||
           routing_flow_context(event, gx, gy)) {
          return TRUE;
       }
