@@ -51,6 +51,7 @@
 #include <rrclient/rooms.h>
 #include <rrclient/control.graph.h>
 #include <librustyrig/audio.route.model.h>
+#include <librustyrig/audio.graph.h>
 #include <librustyrig/audio.test-generators.h>
 #include <rustyrig/audio-device-uri.h>
 #include <glib.h>
@@ -294,6 +295,108 @@ static const char *audio_view_identity(void) {
    return *audio_owner ? audio_owner : audio_profile;
 }
 static char *audio_last_status;
+static GHashTable *audio_pcm_observations;
+static char audio_pcm_identity[128];
+static gint64 audio_pcm_received_us;
+static void audio_pcm_clear(void) {
+   g_clear_pointer(&audio_pcm_observations, g_hash_table_destroy);
+   audio_pcm_identity[0] = 0;
+   audio_pcm_received_us = 0;
+}
+static gboolean audio_pcm_parse_counter(const char *s, gboolean *known, guint64 *value) {
+   *known = FALSE;
+   *value = 0;
+   if (!strcmp(s, "-")) {
+      return TRUE;
+   }
+   if (!*s || strspn(s, "0123456789") != strlen(s)) {
+      return FALSE;
+   }
+   errno = 0;
+   char *end = NULL;
+   guint64 n = g_ascii_strtoull(s, &end, 10);
+   if (errno || !end || *end) {
+      return FALSE;
+   }
+   *known = TRUE;
+   *value = n;
+   return TRUE;
+}
+static gboolean audio_pcm_observe(const char *batch) {
+   if (!batch || strlen(batch) > RR_AUDIO_GRAPH_MAX_NODES * 132u) {
+      return FALSE;
+   }
+   GHashTable *next = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   gchar **entries = g_strsplit(batch, ";", -1);
+   gboolean valid = TRUE;
+   for (guint i = 0; entries[i]; i++) {
+      if (!*entries[i] && !entries[i + 1]) {
+         break;
+      }
+      char *sep = strchr(entries[i], ':');
+      char *comma = sep ? strchr(sep + 1, ',') : NULL;
+      if (i >= RR_AUDIO_GRAPH_MAX_NODES || !sep || sep == entries[i] ||
+          !comma || sep - entries[i] > 84) {
+         valid = FALSE;
+         break;
+      }
+      *sep++ = 0;
+      *comma++ = 0;
+      gsize len = 0;
+      guchar *raw = g_base64_decode(entries[i], &len);
+      rr_ag_pcm_observation_t *value = g_new0(rr_ag_pcm_observation_t, 1);
+      char *encoded = raw ? g_base64_encode(raw, len) : NULL;
+      if (!raw || !len || len >= sizeof(value->id) ||
+          g_strcmp0(encoded, entries[i]) || memchr(raw, 0, len) ||
+          !audio_pcm_parse_counter(sep, &value->input_known, &value->input_frames) ||
+          !audio_pcm_parse_counter(comma, &value->output_known, &value->output_frames)) {
+         valid = FALSE;
+      } else {
+         memcpy(value->id, raw, len);
+         if (g_hash_table_contains(next, value->id)) {
+            valid = FALSE;
+         } else {
+            g_hash_table_insert(next, g_strdup(value->id), value);
+            value = NULL;
+         }
+      }
+      g_free(raw);
+      g_free(encoded);
+      g_free(value);
+      if (!valid) {
+         break;
+      }
+   }
+   g_strfreev(entries);
+   if (!valid) {
+      g_hash_table_destroy(next);
+      return FALSE;
+   }
+   audio_pcm_clear();
+   audio_pcm_observations = next;
+   g_strlcpy(audio_pcm_identity, audio_view_identity(), sizeof(audio_pcm_identity));
+   audio_pcm_received_us = g_get_monotonic_time();
+   return TRUE;
+}
+static void audio_pcm_apply(rr_gtk_graph_node_t *node, const char *id, gboolean input, gboolean output) {
+   if (!node || !id || !*id || !audio_pcm_observations ||
+       strcmp(audio_pcm_identity, audio_view_identity()) ||
+       g_get_monotonic_time() - audio_pcm_received_us > 30 * G_TIME_SPAN_SECOND) {
+      return;
+   }
+   const rr_ag_pcm_observation_t *r = g_hash_table_lookup(audio_pcm_observations, id);
+   if (!r) {
+      return;
+   }
+   if (input && r->input_known) {
+      node->pcm_input_frames_known = TRUE;
+      node->pcm_input_frames = r->input_frames;
+   }
+   if (output && r->output_known) {
+      node->pcm_output_frames_known = TRUE;
+      node->pcm_output_frames = r->output_frames;
+   }
+}
 static void audio_status_set(const char *message);
 /* Route the existing UI status messages to the normal client log, without
  * flooding it with identical progress text on repeated redraw/refresh. */
@@ -4766,6 +4869,26 @@ static void server_audio_view_build(server_audio_view_t *v) {
             node->pcm_stats=TRUE;
             break;
          }
+      if (!node->pcm_stats) {
+         continue;
+      }
+      if (i < rigs * SB_COUNT) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i / SB_COUNT);
+         char key[64];
+         g_snprintf(key, sizeof(key), "%s.%s", rig->id, server_specs[i % SB_COUNT].name);
+         audio_pcm_apply(node, key, TRUE, TRUE);
+      } else if (i >= base + sdrs * 3u && i < existing) {
+         const rr_audio_route_capture_node_t *card = &audio_document->captures[i - base - sdrs * 3u];
+         char key[64];
+         rr_audio_graph_pcm_device_key(card->name, key);
+         audio_pcm_apply(node, key, FALSE, TRUE);
+         if (card->sink_ref && card->sink_ref <= audio_document->sink_count) {
+            rr_audio_graph_pcm_device_key(audio_document->sinks[card->sink_ref - 1].name, key);
+            audio_pcm_apply(node, key, TRUE, FALSE);
+         }
+      } else {
+         audio_pcm_apply(node, v->ids[i], TRUE, TRUE);
+      }
    }
 }
 /* Associations are visual-only and keyed by server and stable node ID.
@@ -11393,6 +11516,17 @@ static gboolean audio_canvas_tooltip(GtkWidget *widget, gint px, gint py, gboole
                                        node->pcm_stats ? "\nPCM Q/D/U: unavailable from server\nQueue low/high: unavailable from server" : "",
                                        network ? network : "");
       g_free(network);
+      if (node->pcm_input_frames_known || node->pcm_output_frames_known) {
+         GString *pcm = g_string_new(details);
+         if (node->pcm_input_frames_known) {
+            g_string_append_printf(pcm, "\nPCM input frames: %" G_GUINT64_FORMAT, node->pcm_input_frames);
+         }
+         if (node->pcm_output_frames_known) {
+            g_string_append_printf(pcm, "\nPCM output frames: %" G_GUINT64_FORMAT, node->pcm_output_frames);
+         }
+         g_free(details);
+         details = g_string_free(pcm, FALSE);
+      }
       if (details) {
          if (hit.on_port) {
             gchar *with_type = g_strdup_printf("%s (%s)", details, signal);
@@ -11965,6 +12099,7 @@ static void audio_view_subscription(const char *profile) {
    }
    audio_subscribed_profile[0] = audio_subscribed_owner[0] = 0;
    audio_tone_status_clear();
+   audio_pcm_clear();
    if (profile && *profile) {
       char rate[G_ASCII_DTOSTR_BUF_SIZE];
       g_ascii_dtostr(rate, sizeof(rate), audio_status_hz);
@@ -12038,7 +12173,7 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
       const char *frames = dict_get(row, "frames", "");
       if (strlen(frames) > RR_AUDIO_ROUTE_MAX_RIGS * 100u) return TRUE;
       gchar **entries = g_strsplit(frames, ";", -1);
-      gboolean changed = FALSE;
+      gboolean changed = audio_pcm_observe(dict_get(row, "pcm_frames", ""));
       unsigned count = 0;
       for (guint i = 0; entries[i] && *entries[i] &&
                          count++ < RR_AUDIO_ROUTE_MAX_RIGS; i++) {
