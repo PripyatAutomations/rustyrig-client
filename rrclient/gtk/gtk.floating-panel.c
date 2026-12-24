@@ -109,6 +109,10 @@ static void panel_stack_rank_save(RRFloatPanel *p) {
  * main overlay. Do not reorder modal faces in other workspaces. */
 static void panel_keep_app_toolbar_above(GtkOverlay *overlay) {
    if (!GTK_IS_OVERLAY(overlay)) return;
+   GtkWidget *edge = g_object_get_data(G_OBJECT(overlay), "rr-app-toolbar-edge");
+   if (GTK_IS_WIDGET(edge) && gtk_widget_get_parent(edge) == GTK_WIDGET(overlay)) {
+      gtk_overlay_reorder_overlay(overlay, edge, -1);
+   }
    GtkWidget *toolbar = g_object_get_data(G_OBJECT(overlay), "rr-app-toolbar-shell");
    if (GTK_IS_WIDGET(toolbar) &&
        gtk_widget_get_parent(toolbar) == GTK_WIDGET(overlay))
@@ -1554,6 +1558,7 @@ static void panel_dock_detach(RRFloatPanel *p, gint root_x, gint root_y) {
       panel_resize_targets_visibility(p);
    }
    panel_dock_save(p);
+   panel_keep_app_toolbar_above(p->overlay);
 
    if (!p->minimized && !p->explicitly_hidden && !p->room_hidden) {
       gtk_widget_show(p->frame);
@@ -2642,6 +2647,7 @@ static gboolean panel_stack(RRFloatPanel *p, const char *action) {
       }
    latest_stack_rank = rank;
    g_list_free(new_order);
+   panel_keep_app_toolbar_above(p->overlay);
    panel_state_save(p);
    return TRUE;
 }
@@ -4059,6 +4065,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_widget_set_margin_start(p->frame, 12);
    gtk_widget_set_margin_top(p->frame, 12);
    gtk_overlay_add_overlay(overlay, p->frame);
+   panel_keep_app_toolbar_above(overlay);
    p->overlay_allocate_handler = g_signal_connect(overlay, "size-allocate", G_CALLBACK(panel_overlay_allocation), p);
    g_signal_connect(p->frame, "size-allocate", G_CALLBACK(panel_initial_allocation), p);
    g_signal_connect(p->frame, "size-allocate", G_CALLBACK(panel_scrim_modal_moved), p);
@@ -4885,6 +4892,7 @@ void rr_floating_panel_show(RRFloatPanel *p) {
       gtk_widget_show(p->scrim);
       gtk_overlay_reorder_overlay(p->overlay, p->scrim, -1);
       gtk_overlay_reorder_overlay(p->overlay, p->frame, -1);
+      panel_keep_app_toolbar_above(p->overlay);
       /* Ensure the scrim cutout is recalculated after centering/resizing. */
       gtk_widget_queue_draw(p->scrim);
       if (!p->modal_grabbed) {
@@ -5354,6 +5362,7 @@ gboolean rr_floating_panel_root_overlay(RRFloatPanel *p, GtkOverlay *target) {
    p->overlay = target;
    gtk_overlay_add_overlay(target, scrim);
    gtk_overlay_add_overlay(target, frame);
+   panel_keep_app_toolbar_above(target);
    g_object_unref(scrim);
    g_object_unref(frame);
    p->overlay_allocate_handler = g_signal_connect(target, "size-allocate", G_CALLBACK(panel_overlay_allocation), p);

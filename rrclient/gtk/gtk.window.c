@@ -299,6 +299,36 @@ static GtkWidget *auto_toolbar_edge;
 static guint auto_toolbar_hide_id;
 static gboolean auto_toolbar_enabled;
 static gint64 auto_toolbar_last_hover_us;
+/* Keep chrome last without disturbing the saved order of the panels. */
+static void auto_toolbar_restack(void) {
+   if (!GTK_IS_OVERLAY(auto_toolbar_overlay)) {
+      return;
+   }
+   GtkOverlay *overlay = GTK_OVERLAY(auto_toolbar_overlay);
+   GtkWidget *edge = GTK_IS_WIDGET(auto_toolbar_edge) &&
+      gtk_widget_get_parent(auto_toolbar_edge) == auto_toolbar_overlay ? auto_toolbar_edge : NULL;
+   GtkWidget *shell = GTK_IS_WIDGET(auto_toolbar_shell) &&
+      gtk_widget_get_parent(auto_toolbar_shell) == auto_toolbar_overlay ? auto_toolbar_shell : NULL;
+   GList *children = gtk_container_get_children(GTK_CONTAINER(overlay));
+   GList *last = g_list_last(children);
+   const gboolean ordered = last && last->data == (shell ? shell : edge) &&
+      (!shell || !edge || (last->prev && last->prev->data == edge));
+   g_list_free(children);
+   if (!ordered) {
+      if (edge) {
+         gtk_overlay_reorder_overlay(overlay, edge, -1);
+      }
+      if (shell) {
+         gtk_overlay_reorder_overlay(overlay, shell, -1);
+      }
+   }
+}
+static void auto_toolbar_overlay_allocated(GtkWidget *widget, GtkAllocation *allocation, gpointer unused) {
+   (void)widget;
+   (void)allocation;
+   (void)unused;
+   auto_toolbar_restack();
+}
 /* Poll while revealed: GTK crossing events can be lost when moving from a
  * toolbar child to its overlay, and modal popovers can temporarily grab the
  * pointer. A one-shot leave timer otherwise leaves the toolbar up forever. */
@@ -324,6 +354,7 @@ static gboolean auto_toolbar_hide_poll(gpointer unused) {
       auto_toolbar_hide_id = 0;
       return G_SOURCE_REMOVE;
    }
+   auto_toolbar_restack();
    if (auto_toolbar_pointer_inside()) {
       auto_toolbar_last_hover_us = g_get_monotonic_time();
    } else if (!gtk_grab_get_current() &&
@@ -342,8 +373,7 @@ static void auto_toolbar_show(void) {
    rr_connect_button_update_all(0);
    auto_toolbar_last_hover_us = g_get_monotonic_time();
    gtk_widget_show(auto_toolbar_shell);
-   gtk_overlay_reorder_overlay(GTK_OVERLAY(auto_toolbar_overlay),
-                               auto_toolbar_shell, -1);
+   auto_toolbar_restack();
    if (!auto_toolbar_hide_id)
       auto_toolbar_hide_id = g_timeout_add(160, auto_toolbar_hide_poll, NULL);
 }
@@ -391,8 +421,7 @@ static void auto_toolbar_apply(gboolean enabled) {
    }
    gtk_widget_set_no_show_all(auto_toolbar_shell, enabled);
    if (enabled) {
-      gtk_overlay_reorder_overlay(GTK_OVERLAY(auto_toolbar_overlay),
-                                  auto_toolbar_shell, -1);
+      auto_toolbar_restack();
       gtk_widget_hide(auto_toolbar_shell);
    } else {
       rr_connect_button_update_all(0);
@@ -2293,6 +2322,8 @@ bool gui_init(void) {
    g_signal_connect(auto_toolbar_edge, "enter-notify-event",
                     G_CALLBACK(auto_toolbar_edge_enter), NULL);
    gtk_overlay_add_overlay(GTK_OVERLAY(rr_client_overlay), auto_toolbar_edge);
+   g_object_set_data(G_OBJECT(rr_client_overlay), "rr-app-toolbar-edge", auto_toolbar_edge);
+   g_signal_connect_after(rr_client_overlay, "size-allocate", G_CALLBACK(auto_toolbar_overlay_allocated), NULL);
    /* With auto-hide off, retain the traditional toolbar's allocated row. */
    if (cfg_get_bool("ui.auto-hide-toolbar", true)) {
       gtk_overlay_add_overlay(GTK_OVERLAY(rr_client_overlay), toolbar_shell);

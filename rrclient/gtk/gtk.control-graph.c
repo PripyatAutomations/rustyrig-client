@@ -742,6 +742,13 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    cairo_set_source_rgb(cr, .54, .66, .73);
    cairo_set_line_width(cr, 1.6);
    cairo_stroke(cr);
+   /* Leads are artwork; the shared typed sockets are the wire anchors. */
+   const rr_gtk_graph_signal_t signal = b->kind == RR_GATE_NOT ?
+      RR_GTK_GRAPH_SIGNAL_NUMBER : RR_GTK_GRAPH_SIGNAL_BOOLEAN;
+   for (unsigned pin = 0; pin < b->inputs; pin++) {
+      rr_gtk_graph_typed_port_draw(cr, input_x(b, pin), pin_y(b, pin), signal, FALSE);
+   }
+   rr_gtk_graph_typed_port_draw(cr, output_x(b), output_y(b), signal, TRUE);
    if (selected_cb && selected_cb(b->id, selected_user)) {
       cairo_set_source_rgba(cr, .20, .55, .93, .90);
       cairo_set_line_width(cr, 2.);
