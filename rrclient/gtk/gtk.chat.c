@@ -2068,6 +2068,20 @@ void gtk_tuning_group_menu_append(GtkWidget *menu, const char *member) {
    }
    g_strfreev(ids); g_free(active);
 }
+static void extra_vfo_group_clicked(GtkButton *button, gpointer user) {
+   ExtraVfo *p = user;
+   if (!p || p->closing) {
+      return;
+   }
+   char member[64];
+   extra_vfo_member(p->slot, member);
+   GtkWidget *menu = gtk_menu_new();
+   gtk_tuning_group_menu_append(menu, member);
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(button),
+                            GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+}
 static gboolean extra_vfo_group_menu(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)widget;
    if (!event || event->type != GDK_BUTTON_PRESS || event->button != GDK_BUTTON_SECONDARY) return FALSE;
@@ -2397,13 +2411,20 @@ static bool extra_vfo_create(unsigned slot, const char *assignment) {
    rr_floating_panel_set_title_click(p->panel, G_CALLBACK(extra_vfo_title_clicked), p);
    rr_floating_panel_set_initial_position(p->panel, 40 + (slot % 8) * 28, 60 + (slot % 8) * 28);
    p->body = rr_floating_panel_body(p->panel);
-   GtkWidget *group_hit = gtk_event_box_new();
-   gtk_event_box_set_visible_window(GTK_EVENT_BOX(group_hit), FALSE);
-   gtk_widget_add_events(group_hit, GDK_BUTTON_PRESS_MASK);
+   GtkWidget *group_hit = gtk_button_new();
+   gtk_button_set_relief(GTK_BUTTON(group_hit), GTK_RELIEF_NORMAL);
+   GtkWidget *group_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
    p->group_label = gtk_label_new("Tuning group: None");
-   gtk_widget_set_tooltip_text(p->group_label, "Right-click to assign, create or edit tuning groups");
-   gtk_container_add(GTK_CONTAINER(group_hit), p->group_label);
+   gtk_label_set_ellipsize(GTK_LABEL(p->group_label), PANGO_ELLIPSIZE_END);
+   gtk_label_set_xalign(GTK_LABEL(p->group_label), 0.);
+   gtk_box_pack_start(GTK_BOX(group_row), p->group_label, TRUE, TRUE, 0);
+   GtkWidget *arrow = gtk_image_new_from_icon_name("pan-down-symbolic", GTK_ICON_SIZE_MENU);
+   gtk_box_pack_end(GTK_BOX(group_row), arrow, FALSE, FALSE, 0);
+   gtk_container_add(GTK_CONTAINER(group_hit), group_row);
+   gtk_widget_set_tooltip_text(group_hit, "Choose, create or edit a tuning group. VFOs in the same group follow its selected rig/VFO.");
    gtk_box_pack_start(GTK_BOX(p->body), group_hit, FALSE, FALSE, 0);
+   g_signal_connect(group_hit, "clicked", G_CALLBACK(extra_vfo_group_clicked), p);
+   gtk_widget_add_events(group_hit, GDK_BUTTON_PRESS_MASK);
    g_signal_connect(group_hit, "button-press-event", G_CALLBACK(extra_vfo_group_menu), p);
    GtkWidget *frame = rr_floating_panel_widget(p->panel);
    gtk_widget_add_events(frame, GDK_BUTTON_PRESS_MASK);
