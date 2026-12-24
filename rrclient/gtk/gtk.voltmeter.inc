@@ -84,7 +84,7 @@ static routing_voltage_face_t *voltage_face_get(unsigned slot) {
       g_free(normalized);
       f->bar = !g_strcmp0(display, "bar");
       f->tri_color = !g_strcmp0(led_mode, "tri-color");
-      f->led_count = voltage_face_load_uint(slot, "led_count", 16, 4, 24);
+      f->led_count = voltage_face_load_uint(slot, "led_count", 16, 1, 24);
       f->green_leds = voltage_face_load_uint(slot, "green_leds", 8, 0, 24);
       f->yellow_leds = voltage_face_load_uint(slot, "yellow_leds", 4, 0, 24);
       f->red_leds = voltage_face_load_uint(slot, "red_leds", 4, 0, 24);
@@ -112,7 +112,7 @@ static routing_voltage_face_t *voltage_face_get(unsigned slot) {
          f->red_min = 8.;
          f->red_max = 10.;
       }
-      if (f->green_leds + f->yellow_leds + f->red_leds < 4 ||
+      if (f->green_leds + f->yellow_leds + f->red_leds < 1 ||
           f->green_leds + f->yellow_leds + f->red_leds > 24) {
          f->green_leds = 8;
          f->yellow_leds = 4;
@@ -445,7 +445,7 @@ static const rr_property_descriptor_t voltage_face_properties[] = {
       .readable=true, .writable=true, .enum_values="single tri-color"},
    {.name="led_count", .label="Single-color LED count", .type=VAL_INT , .group="LED bar",
       .readable=true, .writable=true,
-      .has_min=true,.minimum={.i=4},.has_max=true,.maximum={.i=24}},
+      .has_min=true,.minimum={.i=1},.has_max=true,.maximum={.i=24}},
    {.name="scale_min", .label="Single-color scale minimum", .type=VAL_DOUBLE , .group="LED bar",
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
@@ -648,9 +648,9 @@ static rr_control_result_t voltage_face_configure(void *owner, const char *id, c
       }
    }
    const unsigned tri_total = green_leds + yellow_leds + red_leds;
-   if (digits < 2 || digits > 6 || led_count < 4 || led_count > 24 ||
+   if (digits < 2 || digits > 6 || led_count < 1 || led_count > 24 ||
        green_leds > 24 || yellow_leds > 24 || red_leds > 24 ||
-       (tri_color && (tri_total < 4 || tri_total > 24)) ||
+       (tri_color && (tri_total < 1 || tri_total > 24)) ||
        !isfinite(scale_min) || !isfinite(scale_max) || scale_min >= scale_max ||
        !isfinite(green_min) || !isfinite(green_max) ||
        !isfinite(yellow_min) || !isfinite(yellow_max) ||
