@@ -8943,15 +8943,12 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                  .to_port = w->output ? pin - 1 : 0};
    }
    if (!projection_only) {
-      /* Every PCM/trunk shadow precedes all foreground faceplates. Use the
-       * full obstacle inventory for cable shadows but draw block shadows
-       * only once. */
-      rr_gtk_graph_edge_t *shadow_edges = g_new(rr_gtk_graph_edge_t, MAX(1u, edge_count + wires));
-      memcpy(shadow_edges, edges, edge_count * sizeof(*shadow_edges));
-      memcpy(shadow_edges + edge_count, links, wires * sizeof(*shadow_edges));
-      rr_gtk_graph_draw_shadow_layer(cr, all, g->node_count + shown + serial_nodes,
-                                    shadow_edges, edge_count + wires);
-      g_free(shadow_edges);
+      /* Keep shadow routing identical to each foreground cable batch.
+       * Draw each actual module once, not temporary serial socket proxies. */
+      rr_gtk_graph_draw_shadow_layer(cr, nodes, g->node_count, edges, edge_count);
+      rr_gtk_graph_draw_wire_shadow_layer(cr, all, g->node_count + shown + serial_nodes,
+                                         links, wires);
+      rr_gtk_graph_draw_shadow_layer(cr, all + g->node_count, shown, NULL, 0);
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
    rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
