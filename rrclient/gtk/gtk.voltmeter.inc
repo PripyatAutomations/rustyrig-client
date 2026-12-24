@@ -63,6 +63,28 @@ static void voltage_face_save_double(unsigned slot, const char *field, double va
    g_ascii_dtostr(text, sizeof(text), value);
    voltage_face_save(slot, field, text);
 }
+static gboolean voltage_face_ranges_valid(const unsigned counts[3],
+                                          const double minimums[3],
+                                          const double maximums[3]) {
+   gboolean have_previous = FALSE;
+   double previous_maximum = 0.;
+   for (unsigned i = 0; i < 3; i++) {
+      if (!isfinite(minimums[i]) || !isfinite(maximums[i]) ||
+          minimums[i] < -100. || maximums[i] > 100.) {
+         return FALSE;
+      }
+      if (!counts[i]) {
+         continue;
+      }
+      if (minimums[i] >= maximums[i] ||
+          (have_previous && minimums[i] < previous_maximum)) {
+         return FALSE;
+      }
+      previous_maximum = maximums[i];
+      have_previous = TRUE;
+   }
+   return have_previous;
+}
 static routing_voltage_face_t *voltage_face_get(unsigned slot) {
    routing_voltage_face_t *f = &voltage_faces[slot - 1];
    if (!f->configured) {
@@ -100,11 +122,10 @@ static routing_voltage_face_t *voltage_face_get(unsigned slot) {
          f->scale_min = 0.;
          f->scale_max = 10.;
       }
-      if (!(f->green_min < f->green_max &&
-            f->green_max <= f->yellow_min &&
-            f->yellow_min < f->yellow_max &&
-            f->yellow_max <= f->red_min &&
-            f->red_min < f->red_max)) {
+      const unsigned tri_counts[] = {f->green_leds, f->yellow_leds, f->red_leds};
+      const double tri_minimums[] = {f->green_min, f->yellow_min, f->red_min};
+      const double tri_maximums[] = {f->green_max, f->yellow_max, f->red_max};
+      if (!voltage_face_ranges_valid(tri_counts, tri_minimums, tri_maximums)) {
          f->green_min = 0.;
          f->green_max = 6.;
          f->yellow_min = 6.;
@@ -648,19 +669,15 @@ static rr_control_result_t voltage_face_configure(void *owner, const char *id, c
       }
    }
    const unsigned tri_total = green_leds + yellow_leds + red_leds;
+   const unsigned tri_counts[] = {green_leds, yellow_leds, red_leds};
+   const double tri_minimums[] = {green_min, yellow_min, red_min};
+   const double tri_maximums[] = {green_max, yellow_max, red_max};
    if (digits < 2 || digits > 6 || led_count < 1 || led_count > 24 ||
        green_leds > 24 || yellow_leds > 24 || red_leds > 24 ||
-       (tri_color && (tri_total < 1 || tri_total > 24)) ||
+       (tri_color && (tri_total < 1 || tri_total > 24 ||
+        !voltage_face_ranges_valid(tri_counts, tri_minimums, tri_maximums))) ||
        !isfinite(scale_min) || !isfinite(scale_max) || scale_min >= scale_max ||
-       !isfinite(green_min) || !isfinite(green_max) ||
-       !isfinite(yellow_min) || !isfinite(yellow_max) ||
-       !isfinite(red_min) || !isfinite(red_max) ||
-       green_min >= green_max || green_max > yellow_min ||
-       yellow_min >= yellow_max || yellow_max > red_min ||
-       red_min >= red_max || scale_min < -100. || scale_max > 100. ||
-       green_min < -100. || green_max > 100. ||
-       yellow_min < -100. || yellow_max > 100. ||
-       red_min < -100. || red_max > 100.) {
+       scale_min < -100. || scale_max > 100.) {
       return RR_CONTROL_INVALID;
    }
    f->digits = digits;
