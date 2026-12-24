@@ -240,6 +240,13 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
                  (port->label[0] ? port->label : routing_plugin_labels[index][slot]),
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
+         /* Source trims live on PCM outputs; mixer/sink trims live on
+          * PCM inputs. Mark only the socket that owns the actual fader so
+          * the shared renderer reserves enough faceplate height for it. */
+         .gain_slider = port->signal_type == RR_SIGNAL_PCM &&
+            ((node->type == RR_AG_SOURCE && !node->read_only && port->output) ||
+             ((node->type == RR_AG_MIXER || node->type == RR_AG_SINK) &&
+              !port->output)),
          .socket_id = port->socket_id,
          .disabled = sdr_iq_port && !iq_active,
          .allow_inactive_patch = sdr_iq_port,
@@ -284,6 +291,7 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
             .name = channels == 1 ? "MONO OUT" : ch ? "R OUT" : "L OUT",
             .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
             .output = TRUE,
+            .gain_slider = node->type == RR_AG_SOURCE && !node->read_only,
             .x = RR_GTK_GRAPH_NODE_W,
             .y = channels == 1 ? RR_GTK_GRAPH_PIN_MONO_Y :
                  ch ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y
@@ -9086,7 +9094,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
-                          y + 25.);
+                          y + 20.);
             cairo_show_text(cr, value);
          }
 
@@ -9125,7 +9133,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width,
-                          y + (node->channels == 1 ? 11. : 25.));
+                          y + (node->channels == 1 ? 8. : 20.));
             cairo_show_text(cr, value);
          }
       }
