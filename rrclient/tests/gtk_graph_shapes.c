@@ -5,6 +5,7 @@
 #include <gtk/gtk.h>
 #include <rrclient/gtk/gtk.graph.h>
 #include <librustyui/gtk.patchbay.owner.h>
+#include <librustyui/patchbay.style.h>
 #include <librustyui/gtk.patchbay.wire-info.h>
 
 /* A preexisting Cairo current point must never become a phantom cable to
@@ -30,22 +31,34 @@ static void check_rackbay_socket_path_isolation(void) {
 }
 
 static void check_utility_port_geometry(void) {
+   assert(RR_GTK_GRAPH_NODE_W == 240);
+   assert(RR_GTK_GRAPH_COMPACT_H == 168);
+   const double wall_top = RR_GTK_GRAPH_COMPACT_H * .23;
+   const double wall_bottom = RR_GTK_GRAPH_COMPACT_H * .77;
    const char kinds[] = {'x', 'V', 'l', 'Y', 'N', 'W', 'T', 'E', 'D', 'M', 'R'};
    for (guint k = 0; k < G_N_ELEMENTS(kinds); k++) {
       guint count = 0;
       const rr_gtk_graph_port_t *ports = rr_gtk_graph_utility_ports(kinds[k], &count);
       assert(ports && count);
       for (guint i = 0; i < count; i++) {
-         /* A 19px tab must remain inside the utility's vertical wall. */
-         assert(ports[i].y - 9.5 >= 35.);
-         assert(ports[i].y + 9.5 <= 117.);
+         /* Every 19px tab stays on the straight vertical side wall. */
+         assert(ports[i].y - 9.5 >= wall_top);
+         assert(ports[i].y + 9.5 <= wall_bottom);
       }
    }
+   const double left_x = RR_GTK_GRAPH_NODE_W * .09;
+   const double right_x = RR_GTK_GRAPH_NODE_W * .91;
+   rrui_patch_port_layout_t input = rrui_patch_face_port_layout(
+      left_x, 80., 0., RRUI_PATCH_NUMBER, FALSE, TRUE, FALSE);
+   rrui_patch_port_layout_t output = rrui_patch_face_port_layout(
+      right_x, 80., 0., RRUI_PATCH_NUMBER, TRUE, TRUE, FALSE);
+   assert(input.bounds.x + input.bounds.w + 10. <= output.bounds.x);
+   assert(input.label_width >= 70. && output.label_width >= 50.);
    guint count = 0;
    const rr_gtk_graph_port_t *tone = rr_gtk_graph_utility_ports('Y', &count);
    assert(count == 6);
-   assert(tone[0].y == 48. && tone[1].y == 67.);
-   assert(tone[2].y == 86. && tone[3].y == 105.);
+   assert(tone[0].y == 50. && tone[1].y == 71.);
+   assert(tone[2].y == 92. && tone[3].y == 113.);
    assert(tone[4].y == tone[0].y && tone[5].y == tone[3].y);
 }
 static gboolean pixel_is_bright(const unsigned char *pixels, int stride, int x, int y) {
