@@ -3,7 +3,7 @@
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
-#include <librustyrig/midi.h>
+#include <librustyrig/midi.graph.h>
 #include "gtk.compound-editor.h"
 #include "gtk.typed-factory.menu.h"
 #include <rrclient/modem.serial.pins.h>
@@ -5783,6 +5783,7 @@ static void routing_zoom_reset_clicked(GtkButton *button, gpointer unused) {
 static guint routing_watchdog_source;
 static gint64 snapshot_sent_at;
 static rr_event_token_t show_token, snapshot_token, graph_token, routes_token, route_refused_token;
+static rr_event_token_t midi_widget_token;
 static rr_event_token_t listener_open_token;
 static bool snapshot_waiting;
 
@@ -9456,6 +9457,12 @@ static void routing_block_action(GtkMenuItem *item, gpointer unused) {
          return;
       }
       if (g_str_has_prefix(id, "control.")) {
+         if (g_str_has_prefix(id,"control.midi.")) {
+            char *key=g_strdup_printf("midi.cv.%s",id);
+            rrclient_database_setting_delete(key);
+            g_free(key);
+            audio_midi_reload_request();
+         }
          rr_audio_osc_control_request_t req = {.action = 'D'};
          g_strlcpy(req.source, id, sizeof(req.source));
          audio_request_oscillator_control(&req);
@@ -9494,6 +9501,10 @@ static void routing_block_action(GtkMenuItem *item, gpointer unused) {
       return;
    }
 
+   if (action == 0 && g_str_has_prefix(id, "control.midi.")) {
+      Log(LOG_INFO,"gtk.midi","MIDI source %s is configured by its source ID; delete/re-add to change it",id);
+      return;
+   }
    if (action == 0 && g_str_has_prefix(id, "control.")) {
       g_object_set_data_full(G_OBJECT(item), "numeric-id", g_strdup(id), g_free);
       routing_add_numeric_control((GtkButton *)item, NULL);
@@ -10920,6 +10931,7 @@ typedef struct routing_compact_control {
    char label[32], kind[16], unit[16];
    char midi_source[96]; /* stable logical controller source, not a device index */
    gboolean midi_invert;
+   char midi_mode[24];
    char switch_style[16];
    gboolean momentary;
    GdkRGBA on_color, off_color;
@@ -10961,9 +10973,12 @@ static gboolean routing_compact_midi_supported(const routing_compact_control_t *
 /* Accept an empty mapping, or the same canonical CC identity emitted by
  * rr_midi_source_id_named(). Aliases survive transient native device IDs. */
 static gboolean routing_compact_midi_source_valid(const char *source) {
-   return source && (!*source || g_regex_match_simple(
-      "\\Amidi\\.[A-Za-z0-9_-]{1,24}\\.ch(?:[1-9]|1[0-6])\\.cc(?:0[0-9]{2}|1[01][0-9]|12[0-7])\\z",
-      source, 0, 0));
+   return source && (!*source || rr_midi_cc_source_parse(source,NULL,NULL,NULL));
+}
+static gboolean routing_compact_midi_mode_valid(const char *mode) {
+   return mode && (!strcmp(mode,"absolute") || !strcmp(mode,"pickup") ||
+      !strcmp(mode,"relative-twos") || !strcmp(mode,"relative-offset") ||
+      !strcmp(mode,"relative-sign"));
 }
 static const routing_compact_control_t *routing_compact_source_widget(const char *source) {
    if(!source || !g_str_has_prefix(source,"control.") || !routing_compact_controls)
@@ -11340,7 +11355,7 @@ static void routing_compact_apply_widget(routing_compact_control_t *control) {
 }
 
 static double routing_compact_current(const routing_compact_control_t *control) {
-   if (control->effect_worker[0]) {
+   if (control->midi_source[0] || control->effect_worker[0]) {
       return control->effect_value;
    }
 
@@ -11670,6 +11685,7 @@ static gboolean routing_compact_delete_idle(gpointer data) {
             routing_compact_save(g_ptr_array_index(routing_compact_controls, 0));
          } else {
             rrclient_database_setting_set("audio.controls.ids", "");
+            audio_midi_reload_request();
          }
          graph_canvas_update_size();
          break;
@@ -13025,7 +13041,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
    const char *fields[] = {"target",  "label",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
                            "unit",    "worker",          "element", "property", "hint-min", "hint-max", "hint-step", "value", "default", "hidden",
                            "choices", "selected-string", "page", "switch-style", "momentary", "on_color", "off_color",
-                           "midi-source", "midi-invert"};
+                           "midi-source", "midi-invert", "midi-mode"};
    char port[4], channel[4], x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
    char min[G_ASCII_DTOSTR_BUF_SIZE], max[G_ASCII_DTOSTR_BUF_SIZE], step[G_ASCII_DTOSTR_BUF_SIZE];
    g_snprintf(port, sizeof(port), "%d", control->port ? 1 : 0);
@@ -13069,7 +13085,8 @@ static void routing_compact_save(const routing_compact_control_t *control) {
                            control->choices,
                            control->enum_value,
                            page, control->switch_style, control->momentary ? "true" : "false", on_color, off_color,
-                           control->midi_source, control->midi_invert ? "true" : "false"};
+                           control->midi_source, control->midi_invert ? "true" : "false",
+                           control->midi_mode[0] ? control->midi_mode : "absolute"};
 
    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
       char *key = g_strdup_printf("audio.control.%s.%s", control->uuid, fields[i]);
@@ -13077,6 +13094,7 @@ static void routing_compact_save(const routing_compact_control_t *control) {
       g_free(key);
    }
    g_free(on_color); g_free(off_color);
+   audio_midi_reload_request();
 }
 
 static char *routing_compact_field(const char *uuid, const char *field) {
@@ -13148,6 +13166,7 @@ static void routing_compact_restore(void) {
       char *off_color = routing_compact_field(parts[i], "off_color");
       char *midi_source = routing_compact_field(parts[i], "midi-source");
       char *midi_invert = routing_compact_field(parts[i], "midi-invert");
+      char *midi_mode = routing_compact_field(parts[i], "midi-mode");
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
@@ -13212,6 +13231,9 @@ static void routing_compact_restore(void) {
                 routing_compact_midi_source_valid(midi_source)) {
                g_strlcpy(item->midi_source, midi_source, sizeof(item->midi_source));
                item->midi_invert = !g_strcmp0(midi_invert, "true");
+               if (routing_compact_midi_mode_valid(midi_mode)) {
+                  g_strlcpy(item->midi_mode,midi_mode,sizeof(item->midi_mode));
+               }
             }
             if (choices && strlen(choices) < sizeof(item->choices)) {
                g_strlcpy(item->choices, choices, sizeof(item->choices));
@@ -13227,7 +13249,9 @@ static void routing_compact_restore(void) {
             routing_compact_apply_hints(item);
             routing_compact_apply_widget(item);
             item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));
-            routing_compact_numeric_publish(item, 'S');
+            if (!item->midi_source[0]) {
+               routing_compact_numeric_publish(item, 'S');
+            }
             routing_compact_bind_utility(item);
 
             if (!g_strcmp0(hidden, "true")) {
@@ -13260,13 +13284,14 @@ static void routing_compact_restore(void) {
       g_free(choices);
       g_free(enum_value);
       g_free(switch_style); g_free(momentary); g_free(on_color); g_free(off_color);
-      g_free(midi_source); g_free(midi_invert);
+      g_free(midi_source); g_free(midi_invert); g_free(midi_mode);
    }
 
    g_strfreev(parts);
    g_free(ids);
    routing_compact_page_update();
    routing_compact_sync();
+   audio_midi_reload_request();
 }
 
 /* Display filters affect only what is painted and hit-tested, never routes. */
@@ -14120,7 +14145,10 @@ static const rr_property_descriptor_t compact_metadata[]={
    {.name="choices",.label="Choice labels",.type=VAL_STR,.readable=true,.writable=true},
    {.name="midi_source",.label="MIDI CC (midi.alias.ch1.cc007)",.type=VAL_STR,.readable=true,.writable=true},
    {.name="midi_invert",.label="Invert MIDI range",.type=VAL_BOOL,.readable=true,.writable=true},
-   {.name="midi_status",.label="MIDI binding status",.type=VAL_STR,.readable=true}
+   {.name="midi_mode",.label="MIDI control mode",.type=VAL_STR,.readable=true,.writable=true,
+      .enum_values="absolute pickup relative-twos relative-offset relative-sign"},
+   {.name="midi_learn",.label="Learn next MIDI CC after Save (15 seconds)",.type=VAL_BOOL,.readable=true,.writable=true},
+   {.name="midi_status",.label="MIDI binding",.type=VAL_STR,.readable=true}
 };
 static gboolean compact_metadata_visible(const routing_compact_control_t *control,
                                          const rr_property_descriptor_t *d) {
@@ -14169,8 +14197,10 @@ static bool compact_metadata_read(void *owner,const char *id,const char *name,rr
    else if(!strcmp(name,"choices")) out->value.s=c->choices;
    else if(!strcmp(name,"midi_source")) out->value.s=c->midi_source;
    else if(!strcmp(name,"midi_invert")) out->value.i=c->midi_invert!=FALSE;
+   else if(!strcmp(name,"midi_mode")) out->value.s=c->midi_mode[0] ? c->midi_mode : "absolute";
+   else if(!strcmp(name,"midi_learn")) out->value.i=0;
    else if(!strcmp(name,"midi_status")) out->value.s=c->midi_source[0] ?
-      "Saved; awaiting MIDI runtime adapter" : "Unbound";
+      "Mapped (requires connected controller)" : "Unbound";
    else return false;
    return true;
 }
@@ -14181,6 +14211,7 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
    routing_compact_control_t *c=compact_control_find(id);
    if(!c||!strcmp(c->kind,"toggle")||!changes) return RR_CONTROL_NOT_FOUND;
    routing_compact_control_t staged=*c;
+   gboolean learn=FALSE;
    int rank=0;
    const char *name=NULL;
    dict_value_t value={0};
@@ -14218,6 +14249,13 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
          g_strlcpy(staged.midi_source,value.s,sizeof(staged.midi_source));
       } else if(!strcmp(name,"midi_invert")) {
          staged.midi_invert=value.i!=0;
+      } else if(!strcmp(name,"midi_mode")) {
+         if(!routing_compact_midi_mode_valid(value.s)) {
+            return RR_CONTROL_INVALID;
+         }
+         g_strlcpy(staged.midi_mode,value.s,sizeof(staged.midi_mode));
+      } else if(!strcmp(name,"midi_learn")) {
+         learn=value.i!=0;
       } else return RR_CONTROL_READ_ONLY;
    }
    double allowed_min=staged.effect_worker[0]?staged.hint_min:
@@ -14249,6 +14287,10 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
       c->effect_value=gtk_range_get_value(GTK_RANGE(c->value));
    routing_compact_numeric_publish(c,'S');
    routing_compact_save(c);
+   if(learn) {
+      audio_midi_learn_request(c->uuid);
+      Log(LOG_INFO,"gtk.midi","Move a MIDI knob or slider within 15 seconds to bind %s",c->label);
+   }
    graph_canvas_update_size();
    return RR_CONTROL_OK;
 }
@@ -14274,6 +14316,38 @@ const rr_block_property_provider_t *gtk_audio_routing_property_provider(const ch
    routing_compact_control_t *control=compact_control_find(id);
    if(!control) return NULL;
    return !strcmp(control->kind,"toggle")?&switch_provider:&compact_metadata_provider;
+}
+static void routing_midi_widget_event(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length != sizeof(rr_client_midi_widget_event_t)) {
+      return;
+   }
+   const rr_client_midi_widget_event_t *e = message->payload;
+   routing_compact_control_t *c = compact_control_find(e->uuid);
+   if (!c || !routing_compact_midi_supported(c)) {
+      return;
+   }
+   if (e->action == 'L') {
+      g_strlcpy(c->midi_source,e->source,sizeof(c->midi_source));
+      Log(LOG_INFO,"gtk.midi","Bound %s to %s",c->label,c->midi_source);
+   } else if (e->action == 'V' && !strcmp(e->source,c->midi_source) &&
+              isfinite(e->value) && c->value) {
+      if (c->save_source) {
+         g_source_remove(c->save_source);
+         c->save_source = 0;
+      }
+      c->updating = TRUE;
+      c->effect_value = e->value;
+      gtk_range_set_value(GTK_RANGE(c->value),e->value);
+      routing_compact_selector_sync(c);
+      if (c->knob) {
+         gtk_widget_queue_draw(c->knob);
+      }
+      c->updating = FALSE;
+      if (graph_canvas) {
+         gtk_widget_queue_draw(graph_canvas);
+      }
+   }
 }
 static void routing_compact_properties(routing_compact_control_t *item) {
    if(item) gtk_block_properties_dialog(item->uuid,graph_canvas);
@@ -17504,8 +17578,8 @@ static void routing_midi_local_dialog(GtkMenuItem *item, gpointer unused) {
    gtk_grid_attach(GTK_GRID(grid), status, 0, 3, 2, 1);
    GtkWidget *note = gtk_label_new(
       "The selected MIDI device belongs to this PC. "
-      "Graph pins and MIDI Learn require the control-graph adapter; "
-      "a saved mapping alone does not activate a control signal.");
+      "Use MIDI Learn in a control widget's Properties, or add a MIDI CV output. "
+      "A saved mapping alone does not create a graph wire.");
    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
    gtk_grid_attach(GTK_GRID(grid), note, 0, 4, 2, 1);
    g_signal_connect(fields.bindings, "changed",
@@ -17537,8 +17611,7 @@ static void routing_midi_local_dialog(GtkMenuItem *item, gpointer unused) {
             continue;
          }
          Log(LOG_INFO, "gtk.midi",
-             "Local MIDI controller '%s' mapped. "
-             "Graph control source adapter is not yet active.", alias);
+             "Local MIDI controller '%s' mapped.", alias);
       } else if (result == GTK_RESPONSE_REJECT) {
          if (!routing_midi_alias_valid(alias)) {
             gtk_label_set_text(GTK_LABEL(status),
@@ -17555,6 +17628,69 @@ static void routing_midi_local_dialog(GtkMenuItem *item, gpointer unused) {
          }
       }
       break;
+   }
+   gtk_widget_destroy(dialog);
+   audio_midi_reload_request();
+}
+
+/* Each chosen MIDI output is a native numeric graph source. Note outputs
+ * on the same controller and channel share the same voice state. */
+static void routing_midi_cv_dialog(void) {
+   GtkWidget *top=graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("MIDI CV Output",
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *grid=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),6);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),8);
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),grid,TRUE,TRUE,0);
+   GtkWidget *device=gtk_combo_box_text_new(), *channel=gtk_spin_button_new_with_range(1,16,1);
+   GtkWidget *pin=gtk_combo_box_text_new(), *cc=gtk_spin_button_new_with_range(0,127,1);
+   routing_midi_binding_iter_t iter={.bindings=GTK_COMBO_BOX_TEXT(device)};
+   rrclient_database_setting_foreach_prefix("midi.device.",routing_midi_bindings_visit,&iter);
+   gtk_combo_box_set_active(GTK_COMBO_BOX(device),0);
+   const char *names[]={"Pitch (1 V/oct)","Frequency (Hz)","Gate (0/10 V)","Velocity",
+      "Pitch bend","Modulation","Channel pressure","Control change (CC)"};
+   const char *ids[]={"pitch","frequency","gate","velocity","bend","modulation","pressure","cc"};
+   for(unsigned i=0;i<G_N_ELEMENTS(ids);i++) {
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(pin),ids[i],names[i]);
+   }
+   gtk_combo_box_set_active(GTK_COMBO_BOX(pin),0);
+   const char *labels[]={"Mapped controller","MIDI channel","Output","CC number (CC output only)"};
+   GtkWidget *fields[]={device,channel,pin,cc};
+   for(unsigned i=0;i<G_N_ELEMENTS(fields);i++) {
+      GtkWidget *label=gtk_label_new(labels[i]);
+      gtk_widget_set_halign(label,GTK_ALIGN_START);
+      gtk_grid_attach(GTK_GRID(grid),label,0,i,1,1);
+      gtk_grid_attach(GTK_GRID(grid),fields[i],1,i,1,1);
+   }
+   GtkWidget *hint=gtk_label_new("Add each required output; wire it to a numeric control input. Map a MIDI controller first.");
+   gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
+   gtk_grid_attach(GTK_GRID(grid),hint,0,4,2,1);
+   gtk_widget_show_all(grid);
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas)==GTK_RESPONSE_ACCEPT) {
+      const char *alias=gtk_combo_box_get_active_id(GTK_COMBO_BOX(device));
+      const char *output=gtk_combo_box_get_active_id(GTK_COMBO_BOX(pin));
+      if(alias && output) {
+         char suffix[16],id[64];
+         if(!strcmp(output,"cc")) {
+            g_snprintf(suffix,sizeof(suffix),"cc%03d",gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(cc)));
+         } else {
+            g_strlcpy(suffix,output,sizeof(suffix));
+         }
+         g_snprintf(id,sizeof(id),"control.midi.%s.ch%d.%s",alias,
+            gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(channel)),suffix);
+         char *key=g_strdup_printf("midi.cv.%s",id);
+         if(rrclient_database_setting_set(key,"1")) {
+            routing_block_assign_page(id,rr_logic_canvas_get_page());
+            routing_place_arm(id);
+            audio_midi_reload_request();
+            routing_queue();
+         }
+         g_free(key);
+      }
    }
    gtk_widget_destroy(dialog);
 }
@@ -18203,6 +18339,8 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       routing_add_oscillator((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "midi")) {
       routing_midi_local_dialog(item, NULL);
+   } else if (!strcmp(kind,"midi-cv")) {
+      routing_midi_cv_dialog();
    } else if (!strcmp(kind, "numeric")) {
       routing_add_numeric_control((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "voltmeter")) {
@@ -18784,6 +18922,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(modems, "Modem", "modem");
    GtkWidget *external = routing_add_category(menu, "External");
    routing_add_subitem(external, "MIDI Controller…", "midi");
+   routing_add_subitem(external, "MIDI CV Output…", "midi-cv");
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
       char *action = g_strconcat("widget:", routing_control_kinds[i].id, NULL);
@@ -24199,6 +24338,7 @@ void gtk_audio_routing_init(void) {
    graph_token = event_on_message_domain_token(RRCLIENT_AUDIO_GRAPH_RESULT, routing_graph_snapshot_event, NULL, "gtk");
    routing_rackbay_token = event_on_domain_token("client.rackbay.updated", routing_rackbay_updated, NULL, "gtk");
    routes_token = event_on_domain_token("client.audio.route.changed", routing_live_changed, NULL, "gtk");
+   midi_widget_token = event_on_message_domain_token(RRCLIENT_MIDI_WIDGET,routing_midi_widget_event,NULL,"gtk");
    route_refused_token = event_on_message_domain_token("client.audio.route.refused",
                                                        routing_route_refused_event, NULL, "gtk");
    listener_open_token = event_on_message_domain_token("client.audio.utility.open", routing_listener_open_event, NULL, "gtk");
@@ -24233,6 +24373,10 @@ void gtk_audio_routing_shutdown(void) {
    }
    g_clear_pointer(&routing_rackbay_templates, g_ptr_array_unref);
 
+   if (midi_widget_token) {
+      event_off_token(midi_widget_token);
+      midi_widget_token=0;
+   }
    if (routes_token) {
       event_off_token(routes_token);
       routes_token = 0;
