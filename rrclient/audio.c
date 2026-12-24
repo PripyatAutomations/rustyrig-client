@@ -7826,6 +7826,26 @@ static gboolean audio_osc_has_low_consumer(unsigned slot) {
  * mixer and effect queues remain bounded and nonblocking. */
 static gboolean audio_osc_pump(gpointer unused) {
    (void)unused;
+   /* The GTK face observes a core-owned snapshot, never the live registry. */
+   static gint64 meter_sample_at;
+   static bool had_meters;
+   gint64 sample_now = g_get_monotonic_time();
+   if (sample_now - meter_sample_at >= 100000) {
+      meter_sample_at = sample_now;
+      rr_voltage_samples_t samples = {0};
+      bool active = false;
+      for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+         rr_voltage_sample_t *s = &samples.meter[i];
+         s->active = audio_voltage_meter_info(i + 1, s->source,
+            &s->connected, &s->valid, &s->volts);
+         active |= s->active;
+      }
+      if (active || had_meters) {
+         event_emit_message(&(rr_event_message_t){.name = RRCLIENT_VOLTMETER_SAMPLES,
+            .payload = &samples, .length = sizeof(samples)});
+      }
+      had_meters = active;
+   }
    if (!osc_engine) {
       return G_SOURCE_CONTINUE;
    }

@@ -8098,7 +8098,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->rig[0]                                 ? n->rig
                                            : g_str_has_prefix(n->id, "modem")          ? ""
                                            : g_str_has_prefix(n->id, "rig.")           ? "Rig TX audio / PTT"
-                                           : g_str_has_prefix(n->id, "meter.voltage.") ? "Scriptable voltmeter probe"
+                                           : g_str_has_prefix(n->id, "meter.voltage.") ? "Voltmeter (0–10 V)"
                                            : !strcmp(n->id, RR_AUDIO_CHAT_CONTROL_SOURCE) ? "Voice room TX · AUDIO IN/PTT/TALKING"
                                            : !strcmp(n->id, RR_AUDIO_MIC_CALL_CAPTURE) ? "Private-call TX · AUDIO IN"
                                            : !strcmp(n->id, RR_AUDIO_CHAT_PTT_SOURCE) ? "Local room PTT control"
@@ -12689,7 +12689,8 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(target), g_free);
       rr_block_property_binding_t binding={0};
-      gtk_widget_set_sensitive(properties,rr_block_property_resolve(target,&binding));
+      gtk_widget_set_sensitive(properties,rr_block_property_resolve(target,&binding) ||
+         g_str_has_prefix(target,"meter.voltage."));
       g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       GtkWidget *label=gtk_menu_item_new_with_label("Block Label");
@@ -14349,7 +14350,12 @@ static const rr_block_property_provider_t compact_metadata_provider={
    .read=compact_metadata_read,.write=compact_metadata_write,
    .configure=compact_metadata_configure
 };
+#include "gtk.voltmeter.inc"
+
 const rr_block_property_provider_t *gtk_audio_routing_property_provider(const char *id) {
+   if (voltage_face_slot(id)) {
+      return &voltage_face_provider;
+   }
    routing_compact_control_t *control=compact_control_find(id);
    if(!control) return NULL;
    return !strcmp(control->kind,"toggle")?&switch_provider:&compact_metadata_provider;
@@ -18389,6 +18395,14 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
             continue;
          }
          if (audio_voltage_meter_create(slot)) {
+            char id[64];
+            g_snprintf(id,sizeof(id),"meter.voltage.%u",slot);
+            routing_block_assign_page(id,rr_logic_canvas_get_page());
+            routing_place_arm(id);
+            voltage_face_save(slot,"hidden","false");
+            routing_voltage_face_t *f=voltage_face_get(slot);
+            f->hidden=false;
+            voltage_face_open(slot,f);
             routing_queue();
          }
          break;
@@ -24379,6 +24393,7 @@ void gtk_audio_routing_init(void) {
    routing_rackbay_token = event_on_domain_token("client.rackbay.updated", routing_rackbay_updated, NULL, "gtk");
    routes_token = event_on_domain_token("client.audio.route.changed", routing_live_changed, NULL, "gtk");
    midi_widget_token = event_on_message_domain_token(RRCLIENT_MIDI_WIDGET,routing_midi_widget_event,NULL,"gtk");
+   voltage_sample_token=event_on_message_domain_token(RRCLIENT_VOLTMETER_SAMPLES,voltage_face_samples,NULL,"gtk");
    route_refused_token = event_on_message_domain_token("client.audio.route.refused",
                                                        routing_route_refused_event, NULL, "gtk");
    listener_open_token = event_on_message_domain_token("client.audio.utility.open", routing_listener_open_event, NULL, "gtk");
@@ -24389,6 +24404,7 @@ void gtk_audio_routing_init(void) {
 }
 
 void gtk_audio_routing_shutdown(void) {
+   voltage_faces_shutdown();
    rrui_gtk_history_close(&routing_history_window);
    if (routing_watchdog_source) {
       g_source_remove(routing_watchdog_source);

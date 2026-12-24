@@ -36,14 +36,9 @@ script("/voltmeter", "Show the customizable 0–10 V probe", {
 event script.init {
     // Do not add unwanted meter blocks to a fresh patchbay.
     state.set("vm.open", false)
-    if (routing.voltmeter.get(1) != null) { vm_open() }
+    // The native GTK meter now opens automatically. This custom face is opt-in via /voltmeter.
 }
-event client.voltmeter.changed {
-    // Creating a graph probe opens its script-owned face automatically.
-    if (routing.voltmeter.get(1) != null && !state.get("vm.open")) {
-        vm_open()
-    }
-}
+// Native graph faces handle automatic opening; do not duplicate them here.
 event ui.close {
     if (event.id == "vm_panel") {
         state.set("vm.open", false)

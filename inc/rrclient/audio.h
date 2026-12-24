@@ -212,6 +212,15 @@ bool audio_numeric_source_value(const char *name, double *value);
 bool audio_voltage_meter_create(unsigned slot);
 bool audio_voltage_meter_remove(unsigned slot);
 bool audio_voltage_meter_bind(unsigned slot, const char *source);
+#define RRCLIENT_VOLTMETER_SAMPLES "client.voltmeter.samples"
+typedef struct {
+   bool active, connected, valid;
+   double volts;
+   char source[64];
+} rr_voltage_sample_t;
+typedef struct {
+   rr_voltage_sample_t meter[RR_AUDIO_VOLT_METER_MAX];
+} rr_voltage_samples_t;
 bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts);
 
 void audio_soundboard_unregister(const char *id);
