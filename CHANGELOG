@@ -1,5 +1,11 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Prewarm each explicitly wired, subscribed room TX fwdsp encoder before
+    server-confirmed PTT. Retain its subprocess across short key-ups,
+    recover exited/broken IPC writers instead of reusing stale fds, and
+    permit no TX PCM/setup frames before the server's actual grant.
+    Initialize the manager before its room-TX poller. Add a focused
+    prewarm-versus-PTT permission regression.
   * Add the default-on audio.hear-own-transmissions preference with live
     per-room server-confirmed PTT control of MONITOR MUTE. Muting applies
     only to local primary/secondary listening mixers; independent decoder,
