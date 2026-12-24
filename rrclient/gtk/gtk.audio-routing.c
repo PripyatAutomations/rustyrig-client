@@ -5888,8 +5888,8 @@ static gboolean graph_pointer(double x, double y, double *gx, double *gy);
 static gint graph_drag_source = -1, graph_drag_channel = -1;
 static gint gain_drag_source = -1, gain_drag_channel = -1;
 static gboolean gain_drag_port;
-/* Shared source/mixer/sink slider geometry; leave 12px between tracks and pins, so the port remains separately draggable. */
-/* Stereo strips reserve distinct lanes for the slider, AUDIO caption and dB readback. */
+/* Shared source/mixer/sink slider geometry. Stereo strips reserve separate
+ * caption/readback lanes and 12px of clearance from draggable socket pins. */
 /* Compact L/R output trims reside inside each source block by its pins. */
 #define GRAPH_GAIN_W 60.0
 /* The slider is physically IN its signal-color terminal strip. Its hitbox,
