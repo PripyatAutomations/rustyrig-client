@@ -92,7 +92,7 @@ script("/hf", "Show HF propagation conditions", {
 
     // Let the panel follow the table's natural size. Reapply a little
     // breathing room after shrinkwrap tightens the generic script layout.
-    ui.shrinkwrap("hf_conditions")
+    ui.shrinkwrap("hf_conditions", false)
     ui.pack("hf_indices", "hf_sfi", dict { padding=2; })
     ui.pack("hf_indices", "hf_k", dict { padding=2; })
     ui.pack("hf_indices", "hf_a", dict { padding=2; })
