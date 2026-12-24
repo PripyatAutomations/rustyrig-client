@@ -361,7 +361,10 @@ static GPtrArray *routing_trunk_wires;
 /* A wire's view geometry is independent of its runtime binding. Every
  * painted cable supplies the same path and a stable backend reference. */
 typedef enum {
-   ROUTING_WIRE_LINK = 1, ROUTING_WIRE_TYPED = 2, ROUTING_WIRE_TRUNK = 4
+   ROUTING_WIRE_LINK = 1, ROUTING_WIRE_TYPED = 2, ROUTING_WIRE_TRUNK = 4,
+   ROUTING_WIRE_LOGIC = 8, ROUTING_WIRE_PTT = 16, ROUTING_WIRE_METER = 32,
+   ROUTING_WIRE_ONAIR = 64, ROUTING_WIRE_TRIGGER = 128, ROUTING_WIRE_COMPACT = 256,
+   ROUTING_WIRE_SERIAL = 512
 } routing_wire_owner_t;
 typedef struct {
    routing_wire_owner_t owner;
@@ -389,6 +392,25 @@ static void routing_painted_wire_add(routing_painted_wire_t *wire, cairo_t *cr) 
    }
    g_ptr_array_add(routing_painted_wires, wire);
 }
+static void routing_capture_binding(cairo_t *cr, routing_wire_owner_t owner,
+   const char *source, const char *destination, gint channel) {
+   if (!routing_painted_wires || !source || !*source || !destination) {
+      return;
+   }
+   routing_painted_wire_t *wire = g_new0(routing_painted_wire_t, 1);
+   wire->owner = owner;
+   wire->channel = channel;
+   g_strlcpy(wire->source, source, sizeof(wire->source));
+   g_strlcpy(wire->destination, destination, sizeof(wire->destination));
+   routing_painted_wire_add(wire, cr);
+}
+static void routing_capture_logic(const char *source, const char *destination,
+                                  unsigned pin, cairo_t *cr, gpointer user) {
+   (void)user;
+   routing_capture_binding(cr, ROUTING_WIRE_LOGIC, source, destination, (gint)pin);
+}
+static const routing_painted_wire_t *routing_pick_painted_wire(double x, double y,
+   unsigned owners, gboolean include_fixed);
 static gboolean routing_trunk_serial_unbind(const routing_trunk_wire_t *a, const routing_trunk_wire_t *b);
 static gboolean routing_trunk_wire_exists(const routing_trunk_wire_t *wire) {
    if (!routing_trunk_graph || !wire) {
@@ -4754,7 +4776,8 @@ static void routing_serial_wire_result(const rr_event_message_t *message, void *
    routing_serial_refresh();
    graph_canvas_update_size();
 }
-static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, double by) {
+static void routing_serial_line_bound(cairo_t *cr, double ax, double ay, double bx, double by,
+                                      const char *source, const char *destination, gint wire) {
    /* A subtle light underlay makes black serial lines readable in dark GTK themes while retaining the requested dashed black semantics. */
    const double dash[] = {7., 5.};
    cairo_set_dash(cr, dash, 2, 0);
@@ -4766,6 +4789,9 @@ static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, do
    cairo_line_to(cr, start, ay);
    cairo_curve_to(cr, cx, cy0, cx, cy1, end, by);
    cairo_line_to(cr, bx, by);
+   if (source && destination) {
+      routing_capture_binding(cr, ROUTING_WIRE_SERIAL, source, destination, wire);
+   }
    cairo_stroke(cr);
    cairo_set_source_rgb(cr, .06, .07, .08);
    cairo_set_line_width(cr, 2.1);
@@ -4777,6 +4803,9 @@ static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, do
    cairo_set_dash(cr, NULL, 0, 0);
 }
 
+static void routing_serial_line(cairo_t *cr, double ax, double ay, double bx, double by) {
+   routing_serial_line_bound(cr, ax, ay, bx, by, NULL, NULL, 0);
+}
 static const char *routing_serial_full_path(const routing_serial_node_t *n) {
    if (!n->virtual) {
       return n->display_path;
@@ -4848,9 +4877,9 @@ static void routing_serial_draw(cairo_t *cr) {
             routing_serial_pin_position(n, k, &x0, &y0);
             routing_serial_pin_position(dst, k, &x1, &y1);
             if (k == 3) {
-               routing_serial_line(cr, x1, y1, x0, y0);
+               routing_serial_line_bound(cr, x1, y1, x0, y0, n->id, dst->id, n->slot * 4u + k);
             } else {
-               routing_serial_line(cr, x0, y0, x1, y1);
+               routing_serial_line_bound(cr, x0, y0, x1, y1, n->id, dst->id, n->slot * 4u + k);
             }
             if (routing_serial_wire_highlighted(n->id, dst->id)) {
                if (k == 3) {
@@ -5675,6 +5704,7 @@ static void onair_draw(cairo_t *cr) {
          }
          cairo_move_to(cr, sx, sy);
          cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+         routing_capture_binding(cr, ROUTING_WIRE_PTT, source, n->id, 0);
          cairo_stroke(cr);
          cairo_restore(cr);
          break;
@@ -5704,6 +5734,7 @@ static void onair_draw(cairo_t *cr) {
       cairo_set_line_width(cr, 2.);
       cairo_move_to(cr, sx, sy);
       cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+      routing_capture_binding(cr, ROUTING_WIRE_METER, source, n->id, 0);
       cairo_stroke(cr);
       cairo_restore(cr);
    }
@@ -5721,6 +5752,7 @@ static void onair_draw(cairo_t *cr) {
       cairo_line_to(cr, start, sy);
       cairo_curve_to(cr, cx, cy0, cx, cy1, end, dy);
       cairo_line_to(cr, dx, dy);
+      routing_capture_binding(cr, ROUTING_WIRE_ONAIR, onair_source, "local.ui.onair", 0);
       cairo_stroke(cr);
       cairo_restore(cr);
    }
@@ -7993,6 +8025,9 @@ static void soundboard_trigger_draw(cairo_t *cr) {
       cairo_line_to(cr, start, y0);
       cairo_curve_to(cr, cx, cy0, cx, cy1, end, y1);
       cairo_line_to(cr, x1, y1);
+      if ((gint)slot != soundboard_trigger_drag) {
+         routing_capture_binding(cr, ROUTING_WIRE_TRIGGER, source, node->id, (gint)slot);
+      }
       cairo_stroke(cr);
    }
    cairo_restore(cr);
@@ -9435,7 +9470,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    routing_effect_draw(cr);
    routing_serial_draw(cr);
    if (routing_logic_visible) {
-      rr_logic_canvas_draw(cr);
+      rr_logic_canvas_draw_observe(cr, routing_capture_logic, NULL);
       if (g_hash_table_size(effective)) {
          rr_logic_canvas_highlight_wires(cr, effective);
       }
@@ -14317,6 +14352,11 @@ static void routing_compact_draw(cairo_t *cr) {
          } else {
             cairo_curve_to(cr, start_x, my, tx, my, tx, ty);
          }
+         if (!(routing_control_drag_index == (gint)i && routing_control_drag_wire)) {
+            const char *destination = routing_compact_wire_destination(item);
+            routing_capture_binding(cr, ROUTING_WIRE_COMPACT, item->uuid,
+                                    destination ? destination : item->id, 0);
+         }
          cairo_stroke(cr);
          /* The destination already has a typed socket and chevrons.
           * Do not draw a second circular terminal over its faceplate. */
@@ -16316,6 +16356,99 @@ static const routing_painted_wire_t *routing_pick_painted_wire(double x, double 
       best = d;
    }
    return picked;
+}
+static gboolean routing_disconnect_painted_wire(const routing_painted_wire_t *wire) {
+   if (!wire) {
+      return FALSE;
+   }
+   switch (wire->owner) {
+      case ROUTING_WIRE_LINK: {
+         gint index = routing_painted_link_index(wire);
+         return index >= 0 && routing_disconnect_link((guint)index, wire->channel);
+      }
+      case ROUTING_WIRE_TRUNK: {
+         const routing_trunk_wire_t *current = routing_painted_trunk(wire);
+         if (!current) {
+            return FALSE;
+         }
+         routing_trunk_wire_t copy = *current;
+         return routing_trunk_detach_wire(&copy);
+      }
+      case ROUTING_WIRE_TYPED: {
+         if (!routing_painted_typed_current(wire) ||
+             (wire->typed.signal_type != RR_SIGNAL_IQ && wire->typed.signal_type != RR_SIGNAL_REAL)) {
+            return FALSE;
+         }
+         rr_audio_iq_request_t request = {.action = 'X',
+            .source_socket = wire->typed.source_socket, .destination_socket = wire->typed.destination_socket};
+         g_strlcpy(request.source, wire->source, sizeof(request.source));
+         g_strlcpy(request.destination, wire->destination, sizeof(request.destination));
+         return audio_request_iq_block(&request);
+      }
+      case ROUTING_WIRE_LOGIC:
+         return rr_logic_canvas_disconnect_wire(wire->source, wire->destination, (unsigned)wire->channel);
+      case ROUTING_WIRE_PTT: {
+         char current[64];
+         if (!rr_roomtx_ptt_binding(wire->destination, current, sizeof(current)) || strcmp(current, wire->source)) {
+            return FALSE;
+         }
+         rr_roomtx_request_ptt_bind(wire->destination, "");
+         return TRUE;
+      }
+      case ROUTING_WIRE_METER:
+         return routing_meter_disconnect(wire->destination, wire->source);
+      case ROUTING_WIRE_ONAIR:
+         if (onair_connected && !strcmp(onair_source, wire->source)) {
+            onair_disconnect();
+            return TRUE;
+         }
+         return FALSE;
+      case ROUTING_WIRE_TRIGGER:
+         if (wire->channel > 0 && wire->channel <= RR_SOUNDBOARD_MAX &&
+             !strcmp(soundboard_trigger_sources[wire->channel - 1], wire->source)) {
+            soundboard_trigger_store((unsigned)wire->channel, "");
+            return TRUE;
+         }
+         return FALSE;
+      case ROUTING_WIRE_COMPACT: {
+         routing_compact_control_t *control = compact_control_find(wire->source);
+         if (!control) {
+            return FALSE;
+         }
+         const char *target = routing_compact_wire_destination(control);
+         if (target) {
+            return !strcmp(target, wire->destination) && routing_compact_wire_unbind(wire->source, target);
+         }
+         if (strcmp(control->id, wire->destination)) {
+            return FALSE;
+         }
+         /* Gain/effect faceplates have an optional direct property binding.
+          * Removing that binding does not delete the independent CV source. */
+         if (control->id[0] || control->effect_worker[0]) {
+            control->id[0] = control->effect_worker[0] = control->effect_element[0] = control->effect_property[0] = 0;
+            routing_compact_save(control);
+            return TRUE;
+         }
+         return FALSE;
+      }
+      case ROUTING_WIRE_SERIAL:
+         for (guint i = 0; i < routing_serial_count; i++) {
+            const routing_serial_node_t *a = &routing_serial_nodes[i];
+            if (!a->virtual || strcmp(a->id, wire->source)) {
+               continue;
+            }
+            for (guint j = 0; j < routing_serial_count; j++) {
+               const routing_serial_node_t *b = &routing_serial_nodes[j];
+               if (!strcmp(b->id, wire->destination) &&
+                   routing_serial_wire_connected(a, b, (guint)wire->channel % 4u)) {
+                  routing_serial_unbind(a->slot * 4u + (guint)wire->channel % 4u);
+                  return TRUE;
+               }
+            }
+         }
+         return FALSE;
+   }
+   return FALSE;
 }
 static const routing_trunk_wire_t *routing_trunk_wire_hover(double x,double y) {
    const routing_painted_wire_t *wire = routing_pick_painted_wire(x, y, ROUTING_WIRE_TRUNK, TRUE);
@@ -21254,52 +21387,22 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    if(routing_compound_face_press(gx,gy,event)) return TRUE;
 
    if (event->type == GDK_2BUTTON_PRESS) {
-      char meter[64];
-      if (routing_meter_wire_at(gx, gy, meter)) {
+      const routing_painted_wire_t *wire = routing_pick_painted_wire(gx, gy, ~0u, FALSE);
+      if (wire) {
+         /* One gesture for all cables. The backend adapter decides whether
+          * the exact binding still exists and is safe to remove. */
+         if (!routing_disconnect_painted_wire(wire)) {
+            Log(LOG_WARN, "gtk.routing", "Cable disconnect rejected; current binding preserved");
+         }
          onair_drag = 0;
          onair_drag_target[0] = onair_drag_source[0] = 0;
          graph_drag_source = graph_drag_channel = -1;
          graph_drag_mixer = graph_drag_moved = FALSE;
-         routing_meter_disconnect(meter, NULL);
-         return TRUE;
-      }
-   }
-   /* A compact CV cable is real graph wiring, even though its synthetic
-    * control.UUID runtime node is deliberately not rendered. */
-   if (event->type == GDK_2BUTTON_PRESS) {
-      const routing_compact_control_t *control=routing_compact_wire_at(gx,gy);
-      if(control) {
-         char uuid[40];
-         g_strlcpy(uuid,control->uuid,sizeof(uuid));
-         const char *destination=routing_compact_wire_destination(control);
-         if (destination && routing_compact_wire_unbind(uuid, destination)) {
-            routing_control_drag_index = -1;
-            routing_control_drag_wire = FALSE;
-            return TRUE;
-         }
-      }
-   }
-   if (event->type == GDK_2BUTTON_PRESS) {
-      const routing_painted_wire_t *wire = routing_pick_painted_wire(gx, gy,
-         ROUTING_WIRE_TRUNK | ROUTING_WIRE_TYPED | ROUTING_WIRE_LINK, FALSE);
-      if (wire && wire->owner == ROUTING_WIRE_TRUNK) {
-         routing_trunk_wire_t copy = wire->trunk;
-         if (!routing_trunk_detach_wire(&copy)) {
-            Log(LOG_WARN, "gtk.routing",
-                "Trunk cable %s:%s -> %s cannot be detached while its resolved route is active",
-                copy.trunk, copy.pin, copy.terminal);
-         }
-         return TRUE;
-      }
-      if (wire && wire->owner == ROUTING_WIRE_TYPED) {
-         rr_audio_iq_request_t request = {.action = 'X',
-            .source_socket = wire->typed.source_socket,
-            .destination_socket = wire->typed.destination_socket};
-         g_strlcpy(request.source, wire->source, sizeof(request.source));
-         g_strlcpy(request.destination, wire->destination, sizeof(request.destination));
-         if (audio_request_iq_block(&request)) {
-            routing_queue();
-         }
+         routing_control_drag_index = -1;
+         routing_control_drag_wire = FALSE;
+         soundboard_trigger_drag = -1;
+         routing_queue();
+         graph_canvas_update_size();
          return TRUE;
       }
    }

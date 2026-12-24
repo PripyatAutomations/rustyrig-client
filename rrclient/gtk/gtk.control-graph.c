@@ -250,6 +250,18 @@ static gboolean remove_wire_index(unsigned i) {
    }
    return ok;
 }
+gboolean rr_logic_canvas_disconnect_wire(const char *source, const char *destination, unsigned pin) {
+   for (unsigned i = 0; i < rr_logic_wire_count; i++) {
+      const wire_view_t *w = &rr_logic_wires[i];
+      if (w->pin == pin && !strcmp(source, w->from) && !strcmp(destination, w->to)) {
+         return remove_wire_index(i);
+      }
+   }
+   return FALSE;
+}
+void rr_logic_canvas_draw(cairo_t *cr) {
+   rr_logic_canvas_draw_observe(cr, NULL, NULL);
+}
 static rr_gtk_graph_shape_t shape_for(rr_gate_kind_t kind) {
    switch (kind) {
       case RR_GATE_AND:
@@ -738,7 +750,7 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    }
    cairo_restore(cr);
 }
-void rr_logic_canvas_draw(cairo_t *cr) {
+void rr_logic_canvas_draw_observe(cairo_t *cr, rr_logic_wire_path_cb observe, gpointer user) {
    if (!rr_logic_model) {
       return;
    }
@@ -766,6 +778,9 @@ void rr_logic_canvas_draw(cairo_t *cr) {
       cairo_line_to(cr, start, sy);
       cairo_curve_to(cr, mx, cy0, mx, cy1, end, dy);
       cairo_line_to(cr, dx, dy);
+      if (observe) {
+         observe(w->from, w->to, w->pin, cr, user);
+      }
       cairo_path_t *wire_path = cairo_copy_path(cr);
       if (wire_path) {
          cairo_save(cr);

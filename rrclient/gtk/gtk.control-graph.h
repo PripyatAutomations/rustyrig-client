@@ -22,6 +22,10 @@ void rr_logic_canvas_place_next(double x, double y);
 const char *rr_logic_canvas_last_created(void);
 gboolean rr_logic_canvas_disconnect_at(double x, double y, GdkEventButton *event);
 void rr_logic_canvas_draw(cairo_t *cr);
+typedef void (*rr_logic_wire_path_cb)(const char *source, const char *destination,
+                                      unsigned pin, cairo_t *cr, gpointer user);
+void rr_logic_canvas_draw_observe(cairo_t *cr, rr_logic_wire_path_cb observe, gpointer user);
+gboolean rr_logic_canvas_disconnect_wire(const char *source, const char *destination, unsigned pin);
 void rr_logic_canvas_highlight_wires(cairo_t *cr, GHashTable *roots);
 gboolean rr_logic_canvas_can_duplicate(const char *id);
 gboolean rr_logic_canvas_duplicate(const char *id);
