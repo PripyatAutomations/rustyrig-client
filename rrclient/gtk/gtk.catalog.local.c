@@ -10,6 +10,7 @@
 #include <rrclient/audio.route.model.h>
 #include <rrclient/audio.ids.h>
 #include <rrclient/database.h>
+#include <librustyrig/midi.h>
 #include <librustyaxe/core.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -430,9 +431,132 @@ static void resource_local_audio_update(void) {
    g_free(status);
    if (choices) g_ptr_array_unref(choices);
 }
+/* Local MIDI inventory uses the same catalog device kind as remote
+ * servers. Refresh at a modest interval, and keep tree row selections stable
+ * unless the actual port/mapping set changes. No device input is opened. */
+static void resource_midi_alias_row(const char *key, const char *value,
+                                    void *user) {
+   GHashTable *aliases = user;
+   if (key && value && *value &&
+       g_str_has_prefix(key, "midi.device.")) {
+      g_hash_table_replace(aliases, g_strdup(value),
+                           g_strdup(key + strlen("midi.device.")));
+   }
+}
+
+static void resource_local_midi_update(void) {
+   static gint64 last_scan_us;
+   static char *last_snapshot;
+   const gint64 now = g_get_monotonic_time();
+   if (last_scan_us && now - last_scan_us < 10 * G_USEC_PER_SEC) {
+      return;
+   }
+   last_scan_us = now;
+
+   char reason[192] = {0};
+   rr_midi_host_t *host = rr_midi_host_load_installed(
+      reason, sizeof(reason));
+   const size_t total = host ? rr_midi_host_enumerate(host, NULL, 0) : 0;
+   const size_t cap = MIN(total, 128u);
+   rr_midi_device_t *devices = g_new0(
+      rr_midi_device_t, cap ? cap : 1u);
+   const size_t count = host ?
+      MIN(rr_midi_host_enumerate(host, devices, cap), cap) : 0;
+   GHashTable *aliases = g_hash_table_new_full(
+      g_str_hash, g_str_equal, g_free, g_free);
+   rrclient_database_setting_foreach_prefix(
+      "midi.device.", resource_midi_alias_row, aliases);
+
+   GString *inventory = g_string_new(host ?
+      rr_midi_host_platform(host) : "unavailable");
+   for (size_t i = 0; i < count; i++) {
+      const rr_midi_device_t *device = &devices[i];
+      const char *alias = g_hash_table_lookup(aliases, device->id);
+      g_string_append_printf(inventory, "\n%s:%s:%s",
+                             device->id, device->name,
+                             alias ? alias : "");
+   }
+   char *digest = g_compute_checksum_for_string(
+      G_CHECKSUM_SHA256, inventory->str, -1);
+   g_string_free(inventory, TRUE);
+
+   GtkTreeIter group, node;
+   GtkTreeModel *model = GTK_TREE_MODEL(browser->store);
+   gboolean found = FALSE;
+   for (gboolean child = gtk_tree_model_iter_children(
+          model, &group, &browser->local_root);
+        child; child = gtk_tree_model_iter_next(model, &group)) {
+      char *name = NULL, *kind = NULL;
+      gtk_tree_model_get(model, &group,
+                         NAME, &name, KIND, &kind, -1);
+      found = !g_strcmp0(name, "MIDI Devices") &&
+              !g_strcmp0(kind, "group");
+      g_free(name);
+      g_free(kind);
+      if (found) {
+         break;
+      }
+   }
+   if (!found) {
+      gtk_tree_store_append(browser->store, &group, &browser->local_root);
+      gtk_tree_store_set(browser->store, &group,
+         NAME, "MIDI Devices", KIND, "group", PROFILE, "", -1);
+   }
+   if (found && !g_strcmp0(digest, last_snapshot)) {
+      g_free(digest);
+      g_hash_table_destroy(aliases);
+      g_free(devices);
+      if (host) {
+         rr_midi_host_unload(host);
+      }
+      return;
+   }
+   g_free(last_snapshot);
+   last_snapshot = digest;
+
+   while (gtk_tree_model_iter_children(model, &node, &group)) {
+      gtk_tree_store_remove(browser->store, &node);
+   }
+   char state[192];
+   if (!host) {
+      g_snprintf(state, sizeof(state),
+         "Optional MIDI backend unavailable — install rustyrig-midi");
+   } else {
+      g_snprintf(state, sizeof(state), "%zu input port%s · %s",
+                 count, count == 1 ? "" : "s",
+                 rr_midi_host_platform(host));
+   }
+   gtk_tree_store_set(browser->store, &group, STATE, state,
+                      DETAILS, host ? "USB MIDI and keyboard inputs on this PC"
+                                    : reason, -1);
+   for (size_t i = 0; i < count; i++) {
+      const rr_midi_device_t *device = &devices[i];
+      const char *alias = g_hash_table_lookup(aliases, device->id);
+      char *label = g_strdup_printf("%s (%s)", device->name, device->id);
+      char *details = g_strdup_printf(
+         "MIDI input on this client. Host port: %s. "
+         "Controller mapping: %s. "
+         "Manage in Local Routing > Add > External > MIDI Controller. "
+         "Discovery never opens the device or changes PTT.",
+         device->id, alias ? alias : "(not configured)");
+      gtk_tree_store_append(browser->store, &node, &group);
+      gtk_tree_store_set(browser->store, &node,
+         NAME, label, KIND, "midi-device", STATE, "Available",
+         DETAILS, details, SERVICE, device->id, PROFILE, "", -1);
+      g_free(label);
+      g_free(details);
+   }
+   g_hash_table_destroy(aliases);
+   g_free(devices);
+   if (host) {
+      rr_midi_host_unload(host);
+   }
+}
+
 void resource_local_update(void) {
    resource_local_virtual_update();
    resource_local_audio_update();
+   resource_local_midi_update();
    struct local_scan scan = {g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL)};
    rr_serial_foreach(resource_local_port, &scan);
    GList *configured = gtk_serial_configured_names();
