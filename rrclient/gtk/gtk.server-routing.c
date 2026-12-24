@@ -5389,6 +5389,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    gboolean previous_rackbay = rr_gtk_graph_rackbay_style();
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
+   rr_gtk_graph_draw_shadow_layer(cr, graph->nodes, graph->count,
+                                  graph->edges, graph->edge_count);
    rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count,
                                 graph->edges, graph->edge_count);
    /* Match Local Routing's read-only drag affordance. Input-first gestures
@@ -14950,6 +14952,13 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
    g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
+   GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
+   gtk_widget_set_tooltip_text(implicit_check,
+      "Display executor-owned conversion stages when supplied by the server. "
+      "This view option never changes the audio graph or staged edits.");
+   g_signal_connect(implicit_check, "toggled", G_CALLBACK(server_show_implicit_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body), implicit_check, FALSE, FALSE, 0);
    GtkWidget *wire_button = gtk_menu_button_new();
    gtk_button_set_label(GTK_BUTTON(wire_button), "Wire Settings ▸");
    gtk_widget_set_tooltip_text(wire_button, "Wire styles, shadows and cable highlighting");
@@ -15040,13 +15049,6 @@ GtkWidget *gtk_server_routing_page(void) {
    audio_status_rate_note = gtk_label_new("Only while SrvRouting is open");
    gtk_label_set_xalign(GTK_LABEL(audio_status_rate_note), 0.);
    gtk_box_pack_start(GTK_BOX(settings_body), audio_status_rate_note, FALSE, FALSE, 0);
-   GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
-   gtk_widget_set_tooltip_text(implicit_check,
-      "Display executor-owned conversion stages when supplied by the server. "
-      "This view option never changes the audio graph or staged edits.");
-   g_signal_connect(implicit_check, "toggled", G_CALLBACK(server_show_implicit_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), implicit_check, FALSE, FALSE, 0);
    double block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset;
    rr_gtk_routing_shadows_get(&block_shadow_size, &block_shadow_offset,
                                &wire_shadow_size, &wire_shadow_offset);
