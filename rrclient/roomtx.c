@@ -1175,28 +1175,54 @@ static void roomtx_grant_probe_connection(void *data) {
 static void roomtx_refresh_grant(void *data) {
    roomtx_t *r = data;
    const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
-   const gboolean granted = tx && tx->subscribed && tx->stream_valid &&
-      !tx->disabled && tx->codec[0] && rrclient_media_local_tx(tx->uuid);
+   /* Prewarm an explicitly wired, subscribed room encoder BEFORE PTT.
+    * Codec lifetime is not RF permission: neither PCM nor setup may be
+    * published until the server confirms this client's TX grant. */
+   const gboolean negotiated = tx && tx->subscribed && tx->stream_valid &&
+      !tx->disabled && tx->codec[0];
+   const gboolean granted = negotiated && rrclient_media_local_tx(tx->uuid);
+   const gboolean graph_wired = roomtx_ptt_wired(r) &&
+      (roomtx_pcm_mask(r, FALSE) || roomtx_pcm_mask(r, TRUE));
+   const gboolean wanted = rr_roomtx_codec_wanted(
+      negotiated, graph_wired, granted);
    rr_audio_codec_format_t pcm = {0};
-   const unsigned codec_rate = tx && tx->codec[0] &&
+   const unsigned codec_rate = negotiated &&
       rr_audio_codec_format(tx->codec, &pcm) ? pcm.pcm_rate_hz : 0;
    g_atomic_int_set(&r->codec_pcm_rate, codec_rate);
-   /* The shared fwdsp process registry is core-owned. Only the codec
-    * lifecycle runs here; the worker receives an independent duplicate of
-    * the child IPC writer and never enters the registry. */
-   const gboolean changed = (!granted && r->codec[0]) ||
-      (granted && tx &&
+   /* The shared fwdsp registry is core-owned. Worker PCM retains only
+    * a duplicated, independently closable IPC writer. */
+   const gboolean changed = (!wanted && r->codec[0]) ||
+      (wanted && tx &&
        (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
         r->stream != tx->stream));
+   const gint64 at = g_get_monotonic_time();
+   if (r->codec_installed &&
+       (!r->codec_health_check_us ||
+        at - r->codec_health_check_us >= G_USEC_PER_SEC)) {
+      r->codec_health_check_us = at;
+      if (!fwdsp_codec_local_input_ready(r->codec, r->identity)) {
+         /* An exited worker may disappear while PTT is idle. Without
+          * this check, the next grant inherits a stale codec_installed
+          * bit and never repairs the missing input writer. */
+         g_atomic_int_set(&r->codec_write_failed, 1);
+      }
+   }
    const gboolean write_failed = g_atomic_int_get(&r->codec_write_failed);
    if (changed || write_failed) {
       g_atomic_int_set(&r->codec_write_failed, 0);
       if (r->codec_installed) {
-         fwdsp_codec_stop_channel(r->codec, true, r->identity);
+         if (write_failed) {
+            /* The old writer or worker is damaged. A graceful STOP
+             * leaves the broken process warm; retire it immediately. */
+            fwdsp_codec_stop_channel_immediate(
+               r->codec, true, r->identity);
+         } else {
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+         }
          r->codec_installed = FALSE;
       }
       g_mutex_lock(&r->contract_lock);
-      if (granted && tx) {
+      if (wanted && tx) {
          g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
          g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
          r->stream = tx->stream;
@@ -1208,9 +1234,13 @@ static void roomtx_refresh_grant(void *data) {
       g_mutex_unlock(&r->contract_lock);
       r->sequence = 0;
       g_atomic_int_inc(&r->generation);
+      if (changed) {
+         /* A different negotiated codec/channel should be attempted
+          * immediately, independently of the old worker's backoff. */
+         r->codec_start_attempt_us = 0;
+      }
    }
-   if (granted && r->codec[0] && !r->codec_installed) {
-      const gint64 at = g_get_monotonic_time();
+   if (wanted && r->codec[0] && !r->codec_installed) {
       /* Repeatedly trying a broken codec once per second exhausts the
        * fwdsp restart guard before the operator can diagnose the failure.
        * Eleven seconds allows quick recovery without three starts in 30s. */
@@ -1256,7 +1286,7 @@ static void roomtx_refresh_grant(void *data) {
    /* PTT and graph wiring also invalidate PCM generations. The worker
     * discards its old fd on generation change; promptly reissue a duplicate
     * for the SAME authorized codec without restarting the subprocess. */
-   if (granted && r->codec_installed &&
+   if (wanted && r->codec_installed &&
        r->installed_generation != g_atomic_int_get(&r->generation)) {
       int fd = fwdsp_codec_dup_input(r->codec, true, r->identity);
       if (fd >= 0) {
@@ -1273,6 +1303,17 @@ static void roomtx_refresh_grant(void *data) {
    }
    const gboolean was_granted = g_atomic_int_get(&r->granted);
    if (was_granted != granted) {
+      if (r->codec_installed &&
+          !fwdsp_codec_local_tx_session(r->codec, r->identity, granted)) {
+         Log(LOG_WARN, "audio.roomtx",
+             "TX encoder could not %s its GStreamer session: room=%s "
+             "codec=%s; inspect fwdsp control IPC and worker status.",
+             granted ? "resume" : "pause/flush",
+             r->room, r->codec);
+         if (granted) {
+            g_atomic_int_set(&r->codec_write_failed, 1);
+         }
+      }
       if (granted) {
          g_atomic_int_set(&r->pcm_seen, 0);
           g_atomic_int_set(&r->pcm_channel_missing, 0);
