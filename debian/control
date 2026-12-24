@@ -60,8 +60,8 @@ Description: Optional FLAC and Ogg/Vorbis recording codecs for RustyRig
 Package: rustyrig-client-gtk
 Build-Profiles: <!pkg.rustyrig.server-only !pkg.rustyrig.no-gtk>
 Architecture: any
-Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus, ${shlibs:Depends}, ${misc:Depends}
-Recommends: pkexec, fonts-inter
+Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus, fonts-inter, ${shlibs:Depends}, ${misc:Depends}
+Recommends: pkexec
 Suggests: gdb
 Description: RustyRig GTK client module
  GTK frontend for the RustyRig client and standalone GStreamer pipeline editor.
