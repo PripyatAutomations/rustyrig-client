@@ -1,6 +1,6 @@
 # GTK typography
 
-RustyRig prefers Inter for interface typography and Iosevka for technical readouts, using system-installed families rather than bundling font binaries. Both are optional; no font availability changes graph behavior.
+RustyRig prefers Inter for interface typography and Iosevka for technical readouts. Release packages provide these families, with native desktop fallbacks for source installations. Both are optional; no font availability changes graph behavior.
 The default stacks are selected in `rrclient/defconfig.c`:
 
 | Platform | Interface | Monospaced data |
@@ -33,20 +33,29 @@ and technical readouts 9.5px medium with tabular numerals where
 supported. Text is measured using Pango; avoid independently nudging
 a caption or rail without checking its socket bounds.
 
-Debian's GTK package recommends `fonts-inter`. For source builds on
-Debian, install it with `apt install fonts-inter`. Iosevka may be
-installed from its upstream releases. Restart the GTK application after
-installing fonts so its font map is refreshed.
+Debian's GTK package depends on `fonts-inter` and carries a small
+unmodified Iosevka subset because Debian Trixie does not provide that
+family. The usual `make deb` (including rrpk) prepares the pinned
+archive before invoking dpkg-buildpackage. For direct offline Debian
+builds, run `python3 tools/prepare-release-fonts.py Iosevka` first
+or prepopulate the verified archive cache. No network access occurs
+inside debian/rules. For uninstalled source builds, the same script
+can extract fonts into a user font directory with `--dest`.
+Restart the GTK application after installing fonts.
 
 Upstream sources and licenses:
 
 - Inter: https://github.com/rsms/inter (SIL OFL 1.1)
 - Iosevka: https://github.com/be5invis/Iosevka (SIL OFL 1.1)
 
-Windows installer bundling is not yet implemented. If adding font files
-to release packages, use pinned upstream releases and retain their
-copyright and OFL notices. Preserve desktop fallbacks and existing user
-font preferences. Do not download fonts at application startup.
+Win64 staging includes Inter 4.1 and Iosevka 34.9.2 in
+share/rustyrig/fonts, with their OFL notices. The application registers
+the supplied TrueType faces privately before GTK initializes. No admin
+rights or system-wide font installation is needed. Both staging and
+Debian packaging verify SHA-256 of pinned upstream archives and extract
+only six normal-width faces per family. Source archives are cached in
+packaging/fonts/cache, outside generated build directories. No fonts
+are downloaded at application startup.
 
 The compiled-in CSS is the default. Source installs and Debian packages also
 ship **`/etc/rustyrig/rrclient.css` as a reference document only**: the client
