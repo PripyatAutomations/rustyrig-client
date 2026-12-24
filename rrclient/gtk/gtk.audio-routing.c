@@ -3662,8 +3662,11 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
       .title = node->id, .ports = ports, .port_count = count,
       .ptt_pin = g_str_has_prefix(node->id, "modem") &&
                  g_str_has_suffix(node->id, ".tx"),
-      .ptt_input = g_str_has_prefix(node->id, "rig.") &&
-                   g_str_has_suffix(node->id, ".tx")
+      .ptt_input = (g_str_has_prefix(node->id, "rig.") &&
+                    g_str_has_suffix(node->id, ".tx")) ||
+                   (g_str_has_prefix(node->id, "room.audio.") &&
+                    (g_str_has_suffix(node->id, ".transport.lq") ||
+                     g_str_has_suffix(node->id, ".transport.hq")))
    };
    /* Match the same special port catalogs used by the draw pass. */
    if (g_str_has_prefix(node->id, "meter.voltage.")) {
@@ -7631,8 +7634,8 @@ static gboolean routing_gain_linked(const rr_ag_view_node_t *n) {
    guint count = 0;
    const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
    if (!ports || !count) return FALSE;
-   const gboolean input_side = routing_gain_input(n) ? FALSE :
-      (n->type == RR_AG_SINK || n->type == RR_AG_MIXER);
+   const gboolean input_side = n->type == RR_AG_SINK ||
+      (n->type == RR_AG_PROCESSOR && !g_strcmp0(n->id, "local.resample.rx.hq"));
    unsigned audio_ports = 0;
    for (guint i = 0; i < count; i++) {
       if (ports[i].signal == RR_GTK_GRAPH_SIGNAL_AUDIO &&
@@ -16528,7 +16531,7 @@ static void graph_gain_drag(double x) {
       }
    } else {
       audio_request_rx_input_gain(node->id, gain_drag_channel, db);
-      if (node->channels == 1) {
+      if (node->channels == 1 || routing_gain_linked(node)) {
          node->input_gain_db[1] = db;
          audio_request_rx_input_gain(node->id, 1, db);
       }
@@ -16553,7 +16556,7 @@ static void graph_gain_reset(gint index, gint channel, gboolean port) {
       }
    } else {
       audio_request_rx_input_gain(node->id, channel, 0.);
-      if (node->channels == 1) {
+      if (node->channels == 1 || routing_gain_linked(node)) {
          node->input_gain_db[1] = 0.f;
          audio_request_rx_input_gain(node->id, 1, 0.);
       }
