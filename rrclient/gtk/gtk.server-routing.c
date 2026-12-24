@@ -9562,8 +9562,13 @@ static unsigned audio_trunk_signal(const rr_gtk_graph_port_t *port) {
          return 0;
    }
 }
+static gboolean audio_trunk_node_index(guint node) {
+   const guint base = audio_trunk_base();
+   return audio_document && node >= base && node - base < audio_document->trunk_count * 2u;
+}
 static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_node, guint channel, guint endpoint, guint endpoint_pin) {
-   if (!view || !audio_document || !audio_editable || trunk_node < audio_trunk_base() || trunk_node >= view->count || endpoint >= audio_trunk_base() ||
+   if (!view || !audio_document || !audio_editable || !audio_trunk_node_index(trunk_node) ||
+       trunk_node >= view->count || endpoint >= view->count || audio_trunk_node_index(endpoint) ||
        endpoint_pin >= view->nodes[endpoint].port_count) {
       return FALSE;
    }
@@ -9620,7 +9625,10 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    }
    if (ch->source[0] && ch->destination[0]) {
       guint src = view->count, dst = view->count;
-      for (guint n = 0; n < audio_trunk_base(); n++) {
+      for (guint n = 0; n < view->count; n++) {
+         if (audio_trunk_node_index(n)) {
+            continue;
+         }
          if (view->ids[n] && !strcmp(view->ids[n], ch->source)) {
             src = n;
          }
@@ -9628,7 +9636,7 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
             dst = n;
          }
       }
-      if (src >= audio_trunk_base() || dst >= audio_trunk_base() || !audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, TRUE)) {
+      if (src >= view->count || dst >= view->count || !audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, TRUE)) {
          *ch = original;
          if (fresh) {
             t->circuits--;
@@ -9729,7 +9737,10 @@ static gboolean audio_trunk_disable_route(const server_audio_view_t *view, const
       return TRUE;
    }
    guint src = view->count, dst = view->count;
-   for (guint n = 0; n < audio_trunk_base(); n++) {
+   for (guint n = 0; n < view->count; n++) {
+      if (audio_trunk_node_index(n)) {
+         continue;
+      }
       if (view->ids[n] && !strcmp(view->ids[n], ch->source)) {
          src = n;
       }
@@ -9740,7 +9751,7 @@ static gboolean audio_trunk_disable_route(const server_audio_view_t *view, const
    /* A vanished source (e.g. rig0.src.pink) leaves a dangling saved
     * trunk circuit. Its live route cannot exist in this document, so
     * permit removing the orphaned endpoint without trying to resolve it. */
-   if (src >= audio_trunk_base() || dst >= audio_trunk_base())
+   if (src >= view->count || dst >= view->count)
       return TRUE;
    return audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, FALSE);
 }
@@ -10407,6 +10418,8 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    /* A double click on empty cable space disconnects only a staged,
     * editable cable. Never interpret a block/port double-click as a cut. */
    if (event->type == GDK_2BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY) {
+      audio_wire_armed = FALSE;
+      audio_drag_source = audio_drag_target = -1;
       rr_gtk_graph_hit_t block_hit;
       if (!rr_gtk_graph_hit(v.nodes, v.count, x, y, 13., &block_hit)) {
          /* Paintable wires take priority over a surrounding rig group:
@@ -11208,7 +11221,7 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
          if (from >= 0 && to >= 0 &&
              (((guint)from>=trunk_base && (guint)from<trunk_end) ||
               ((guint)to>=trunk_base && (guint)to<trunk_end))) {
-            guint trunk = (guint)from >= trunk_base ? (guint)from : (guint)to;
+            guint trunk = audio_trunk_node_index((guint)from) ? (guint)from : (guint)to;
             guint endpoint = trunk == (guint)from ? (guint)to : (guint)from;
             guint trunk_pin = trunk == (guint)from ? source_pin : target_pin;
             guint terminal_pin = trunk == (guint)from ? target_pin : source_pin;
