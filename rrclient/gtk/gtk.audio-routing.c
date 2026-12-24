@@ -16627,6 +16627,10 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
 
    if (g_str_has_prefix(to, "meter.voltage."))
       return TRUE;
+   if (link->kind == RR_AG_CONTROL &&
+       !strcmp(from, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+       graph_snapshot->nodes[link->dst].type == RR_AG_SOURCE)
+      return TRUE;
    if (g_str_has_prefix(to, "room.audio.") &&
        (g_str_has_suffix(to, ".transport.lq") || g_str_has_suffix(to, ".transport.hq") ||
         (g_str_has_prefix(to, "room.audio.v") && g_str_has_suffix(to, ".tx"))) &&
@@ -16919,6 +16923,12 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       routing_queue();
       return TRUE;
    }
+   if (link->kind == RR_AG_CONTROL && !strcmp(src, RR_AUDIO_CHAT_CONTROL_SOURCE) &&
+       graph_snapshot->nodes[link->dst].type == RR_AG_SOURCE) {
+      audio_request_source_mute_binding(dst, NULL);
+      routing_queue();
+      return TRUE;
+   }
    if (!strcmp(src, RR_AUDIO_CHAT_PTT_SOURCE) &&
        !strcmp(dst, RR_AUDIO_CHAT_CONTROL_SOURCE)) {
       audio_request_chat_ptt_binding(false);
@@ -17098,10 +17108,13 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       audio_request_effect_block(&req);
    } else if (!strcmp(src, "local.chat.mix") && !strcmp(dst, "local.mix.rx.hq")) {
       graph_set_channel(link->src, channel, FALSE);
-   } else if (graph_snapshot->nodes[link->src].type == RR_AG_SOURCE ||
-              !strcmp(src, "local.ui.sounds.hq")) {
+   } else if ((graph_snapshot->nodes[link->src].type == RR_AG_SOURCE ||
+               !strcmp(src, "local.ui.sounds.hq")) &&
+              (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq") ||
+               !strcmp(dst, "local.chat.mix"))) {
       graph_set_channel(link->src, channel, FALSE);
    } else {
+      routing_connection_refused(src, dst, "No disconnect handler for this cable; existing route preserved");
       return FALSE;
    }
    routing_queue();
@@ -17138,17 +17151,7 @@ static void routing_wire_remove(GtkMenuItem *item, gpointer unused) {
 
 /* Reuse stable-ID disconnect operations for audio/boolean port fan-out. */
 static gint routing_source_pin_for_link(const rr_ag_view_link_t *link, gint clicked) {
-   if (!link || !graph_snapshot || link->src >= graph_snapshot->node_count) {
-      return clicked;
-   }
-   /* Disconnect dispatch takes the destination lane, not the source pin. */
-   if (link->dst_channels == RR_AG_CHANNEL_LEFT) {
-      return 0;
-   }
-   if (link->dst_channels == RR_AG_CHANNEL_RIGHT) {
-      return 1;
-   }
-   return clicked;
+   return rr_routing_disconnect_lane(link, clicked);
 }
 static gboolean routing_audio_pin_disconnect(gint hit_source, gint channel, gboolean mixer, GdkEventButton *event) {
    if (!graph_snapshot || channel < 0) {
@@ -21123,38 +21126,9 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
             return TRUE;
          }
 
-         /* A pin with no matching graph edge is already disconnected.
-          * In particular, never reset the mic or TX mixer merely because
-          * an empty pin was double-clicked. Those operations must identify
-          * a live edge through routing_audio_pin_disconnect() above. */
-         if (hit_source < 0) {
-            const rr_ag_view_node_t *n = &graph_snapshot->nodes[-hit_source - 1];
-            if (!strcmp(n->id, "local.mix.tx.lq")) {
-               return TRUE;
-            }
-         }
-
-         if (hit_source >= 0) {
-            const rr_ag_view_node_t *n = &graph_snapshot->nodes[hit_source];
-            if (!strcmp(n->id, "local.dsp0.mic.lq")) {
-               return TRUE;
-            }
-
-            if (n->type == RR_AG_SOURCE && !n->read_only && !g_str_has_prefix(n->id, "modem") && !g_str_has_prefix(n->id, "proc.lv2.")) {
-               graph_set_channel((guint)hit_source, hit_channel, FALSE);
-
-               return TRUE;
-            }
-            unsigned slot = 0;
-
-            if (sscanf(n->id, "modem%u.tx", &slot) == 1 && slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
-               rr_local_modem_request_t req = {.action = hit_channel ? RR_LOCAL_MODEM_PTT_ROUTE : RR_LOCAL_MODEM_TX_ROUTE, .slot = slot};
-               rr_local_modem_request(&req);
-               routing_queue();
-
-               return TRUE;
-            }
-         }
+         /* Empty pins are no-ops. Never toggle another route as a fallback
+          * when the clicked pin has no matching executable cable. */
+         return TRUE;
       }
       guint link_index = 0;
       gint linked_channel = -1;
