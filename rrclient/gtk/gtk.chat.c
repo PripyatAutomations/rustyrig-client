@@ -2636,6 +2636,41 @@ static void radio_widgets_graph(const rr_event_message_t *message, void *unused)
       else if (!strcmp(node->rig, "AF Waterfall") && !extra_af[i]) extra_af_create(i);
    }
 }
+/* A deleted graph slot may be reused immediately. Remove preferences
+ * by exact member identity, even if the panel was never constructed.
+ * This is deliberately called after destroying panels (which save their
+ * last geometry); closing/hiding a live panel never calls it. */
+static void radio_widget_forget_settings(const char *member, const char *kind) {
+   const char *prefixes[] = {"ui.panel.stack.", "ui.panel.dock.",
+      "ui.panel.dock.size.", "ui.panel.dock.position.", "ui.panel.shrinkwrap."};
+   for (unsigned i = 0; i < G_N_ELEMENTS(prefixes); i++) {
+      char *key = g_strdup_printf("%s%s", prefixes[i], member);
+      rrclient_database_setting_delete(key);
+      g_free(key);
+   }
+   char *enabled = g_strdup_printf("ui.%s.enabled", member);
+   rrclient_database_setting_delete(enabled);
+   g_free(enabled);
+   if (kind) {
+      char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, member, -1);
+      const char *fields[] = {"gain", "palette", "zoom", "style"};
+      for (unsigned i = 0; i < G_N_ELEMENTS(fields); i++) {
+         char *key = g_strdup_printf("ui.waterfall.%s.%s.%s", kind, fields[i], hash);
+         rrclient_database_setting_delete(key);
+         g_free(key);
+      }
+      g_free(hash);
+   }
+   char *compact = g_strdup_printf("%s@compact", member);
+   char *half = g_strdup_printf("%s@half", member);
+   char *wide = g_strdup_printf("%s@wide", member);
+   const char *ids[] = {member, compact, half, wide};
+   rrclient_database_window_delete_selected(ids, G_N_ELEMENTS(ids), NULL);
+   g_free(compact);
+   g_free(half);
+   g_free(wide);
+   gtk_tuning_group_remove_member(member);
+}
 static void radio_widgets_changed(const rr_event_message_t *message, void *unused) {
    (void)unused;
    if (!message || !message->payload || message->length != sizeof(rr_audio_utility_request_t)) return;
@@ -2645,6 +2680,15 @@ static void radio_widgets_changed(const rr_event_message_t *message, void *unuse
       extra_vfo_destroy(extra_vfos[i], true);
       extra_rf_destroy(extra_rf[i], true);
       extra_af_destroy(extra_af[i], true);
+      char member[64], key[64];
+      extra_vfo_key(i, key);
+      rrclient_database_setting_delete(key);
+      extra_vfo_member(i, member);
+      radio_widget_forget_settings(member, NULL);
+      extra_rf_id(i, member);
+      radio_widget_forget_settings(member, "rf");
+      extra_af_id(i, member);
+      radio_widget_forget_settings(member, "af");
    }
    if (request->action == 'A' || request->action == 'B' || request->action == 'D')
       event_emit_message(&(rr_event_message_t){.name = RRCLIENT_AUDIO_SNAPSHOT_REQUEST});
