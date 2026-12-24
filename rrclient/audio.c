@@ -1,5 +1,6 @@
 #include <librustyrig/block.registry.h>
 #include <librustyrig/iq.h>
+#include <librustyrig/midi.graph.h>
 #include <librrprotocol/bridge.iq.h>
 //
 // rrclient/audio.c: client-side audio transport through fwdsp.
@@ -441,7 +442,7 @@ static unsigned char osc_bus[RR_AUDIO_OSC_MAX][2];
 /* Numeric signal registry. Values are live; only bindings are persisted.
  * Missing/stale controls never overwrite the configured fallback. */
 static gboolean audio_osc_has_low_consumer(unsigned slot);
-#define RR_OSC_CONTROL_SOURCES 64
+#define RR_OSC_CONTROL_SOURCES 128
 typedef struct {
    char id[64];
    double value;
@@ -11159,6 +11160,8 @@ static bool oscillator_property_resolve(const char *id,void *user,rr_block_prope
    *out=(rr_block_property_binding_t){.provider=&rr_audio_oscillator_property_provider};
    return true;
 }
+#include "audio.midi.inc"
+
 bool audio_init(void) {
    if(!osc_property_registration)
       osc_property_registration=rr_block_property_register(oscillator_property_resolve,NULL);
@@ -11254,6 +11257,7 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_OSC_REQUEST, audio_osc_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_IQ_REQUEST, audio_iq_request_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_OSC_CONTROL_REQUEST, audio_osc_control_request, NULL, "core");
+   audio_midi_start();
    event_on_message_domain_token(RRCLIENT_AUDIO_EFFECT_REQUEST, audio_lv2_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
@@ -11818,6 +11822,7 @@ void audio_stop_codec(bool is_tx) {
 }
 
 void ws_audio_shutdown(void) {
+   audio_midi_stop();
    rrclient_ic_runtime_stop();
    rr_vrig_audio_shutdown();
    rr_vrig_mix_shutdown();

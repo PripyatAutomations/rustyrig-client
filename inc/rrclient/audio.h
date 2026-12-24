@@ -139,6 +139,17 @@ typedef struct {
    double value;      /* valid only for V */
 } rr_audio_osc_control_request_t;
 void audio_request_oscillator_control(const rr_audio_osc_control_request_t *request);
+/* MIDI configuration is consumed on the core reactor, independently of GTK. */
+#define RRCLIENT_MIDI_RELOAD "client.midi.reload"
+#define RRCLIENT_MIDI_LEARN "client.midi.learn"
+#define RRCLIENT_MIDI_WIDGET "client.midi.widget"
+typedef struct {
+   char uuid[40], source[96];
+   double value;
+   char action; /* V: observed value; L: learned source */
+} rr_client_midi_widget_event_t;
+void audio_midi_reload_request(void);
+void audio_midi_learn_request(const char *uuid);
 
 /* Core-domain source identity shared by modem and LV2 consumers. */
 bool audio_oscillator_source_present(const char *source);
