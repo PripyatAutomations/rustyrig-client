@@ -434,11 +434,51 @@ static void voltage_face_samples(const rr_event_message_t *msg, void *unused) {
    }
 }
 static const rr_property_descriptor_t voltage_face_properties[] = {
-   {.name="digits", .label="Display digits (2–6)", .type=VAL_INT,
+   {.name="display", .label="Display", .type=VAL_STR,
+      .readable=true, .writable=true, .enum_values="digital bar"},
+   {.name="digits", .label="Digital digits (2–6)", .type=VAL_INT,
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=2},.has_max=true,.maximum={.i=6}},
-   {.name="color", .label="LED color", .type=VAL_STR,
+   {.name="color", .label="Single-color LED", .type=VAL_STR,
       .readable=true, .writable=true, .editor="color"},
+   {.name="led_mode", .label="Bar LED color mode", .type=VAL_STR,
+      .readable=true, .writable=true, .enum_values="single tricolor"},
+   {.name="led_count", .label="Single-color LED count", .type=VAL_INT,
+      .readable=true, .writable=true,
+      .has_min=true,.minimum={.i=4},.has_max=true,.maximum={.i=24}},
+   {.name="scale_min", .label="Single-color scale minimum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="scale_max", .label="Single-color scale maximum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="green_leds", .label="Green LEDs", .type=VAL_INT,
+      .readable=true, .writable=true,
+      .has_min=true,.minimum={.i=0},.has_max=true,.maximum={.i=24}},
+   {.name="green_min", .label="Green minimum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="green_max", .label="Green maximum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="yellow_leds", .label="Yellow LEDs", .type=VAL_INT,
+      .readable=true, .writable=true,
+      .has_min=true,.minimum={.i=0},.has_max=true,.maximum={.i=24}},
+   {.name="yellow_min", .label="Yellow minimum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="yellow_max", .label="Yellow maximum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="red_leds", .label="Red LEDs", .type=VAL_INT,
+      .readable=true, .writable=true,
+      .has_min=true,.minimum={.i=0},.has_max=true,.maximum={.i=24}},
+   {.name="red_min", .label="Red minimum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
+   {.name="red_max", .label="Red maximum", .type=VAL_DOUBLE,
+      .unit="V", .readable=true, .writable=true,
+      .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.}},
    {.name="visible", .label="Show floating display", .type=VAL_BOOL,
       .readable=true, .writable=true}
 };
@@ -475,12 +515,40 @@ static bool voltage_face_read(void *owner, const char *id, const char *name, rr_
    }
    routing_voltage_face_t *f = voltage_face_get(slot);
    *out = (rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
-   if (!strcmp(name,"digits")) {
-      out->value.i=f->digits;
-   } else if (!strcmp(name,"color")) {
-      out->value.s=f->color_text;
+   if (!strcmp(name, "display")) {
+      out->value.s = f->bar ? "bar" : "digital";
+   } else if (!strcmp(name, "digits")) {
+      out->value.i = f->digits;
+   } else if (!strcmp(name, "color")) {
+      out->value.s = f->color_text;
+   } else if (!strcmp(name, "led_mode")) {
+      out->value.s = f->tri_color ? "tricolor" : "single";
+   } else if (!strcmp(name, "led_count")) {
+      out->value.i = f->led_count;
+   } else if (!strcmp(name, "green_leds")) {
+      out->value.i = f->green_leds;
+   } else if (!strcmp(name, "yellow_leds")) {
+      out->value.i = f->yellow_leds;
+   } else if (!strcmp(name, "red_leds")) {
+      out->value.i = f->red_leds;
+   } else if (!strcmp(name, "scale_min")) {
+      out->value.d = f->scale_min;
+   } else if (!strcmp(name, "scale_max")) {
+      out->value.d = f->scale_max;
+   } else if (!strcmp(name, "green_min")) {
+      out->value.d = f->green_min;
+   } else if (!strcmp(name, "green_max")) {
+      out->value.d = f->green_max;
+   } else if (!strcmp(name, "yellow_min")) {
+      out->value.d = f->yellow_min;
+   } else if (!strcmp(name, "yellow_max")) {
+      out->value.d = f->yellow_max;
+   } else if (!strcmp(name, "red_min")) {
+      out->value.d = f->red_min;
+   } else if (!strcmp(name, "red_max")) {
+      out->value.d = f->red_max;
    } else {
-      out->value.i=!f->hidden;
+      out->value.i = !f->hidden;
    }
    return true;
 }
@@ -498,6 +566,15 @@ static rr_control_result_t voltage_face_configure(void *owner, const char *id, c
    unsigned digits = f->digits;
    GdkRGBA color = f->color;
    bool hidden = f->hidden;
+   bool bar = f->bar, tri_color = f->tri_color;
+   unsigned led_count = f->led_count;
+   unsigned green_leds = f->green_leds;
+   unsigned yellow_leds = f->yellow_leds;
+   unsigned red_leds = f->red_leds;
+   double scale_min = f->scale_min, scale_max = f->scale_max;
+   double green_min = f->green_min, green_max = f->green_max;
+   double yellow_min = f->yellow_min, yellow_max = f->yellow_max;
+   double red_min = f->red_min, red_max = f->red_max;
    int rank = 0;
    const char *name = NULL;
    dict_value_t v = {0};
@@ -511,31 +588,116 @@ static rr_control_result_t voltage_face_configure(void *owner, const char *id, c
       if (status != RR_CONTROL_OK) {
          return status;
       }
-      if (!strcmp(name,"digits")) {
-         if (v.i < 2 || v.i > 6) {
+      if (!strcmp(name, "display")) {
+         if (!strcmp(v.s, "digital")) {
+            bar = false;
+         } else if (!strcmp(v.s, "bar")) {
+            bar = true;
+         } else {
             return RR_CONTROL_INVALID;
          }
+      } else if (!strcmp(name, "digits")) {
          digits = (unsigned)v.i;
-      } else if (!strcmp(name,"color")) {
-         if (!gdk_rgba_parse(&color,v.s)) {
+      } else if (!strcmp(name, "color")) {
+         if (!gdk_rgba_parse(&color, v.s)) {
             return RR_CONTROL_INVALID;
          }
-         color.alpha=1.;
+         color.alpha = 1.;
+      } else if (!strcmp(name, "led_mode")) {
+         if (!strcmp(v.s, "single")) {
+            tri_color = false;
+         } else if (!strcmp(v.s, "tricolor")) {
+            tri_color = true;
+         } else {
+            return RR_CONTROL_INVALID;
+         }
+      } else if (!strcmp(name, "led_count")) {
+         led_count = (unsigned)v.i;
+      } else if (!strcmp(name, "green_leds")) {
+         green_leds = (unsigned)v.i;
+      } else if (!strcmp(name, "yellow_leds")) {
+         yellow_leds = (unsigned)v.i;
+      } else if (!strcmp(name, "red_leds")) {
+         red_leds = (unsigned)v.i;
+      } else if (!strcmp(name, "scale_min")) {
+         scale_min = v.d;
+      } else if (!strcmp(name, "scale_max")) {
+         scale_max = v.d;
+      } else if (!strcmp(name, "green_min")) {
+         green_min = v.d;
+      } else if (!strcmp(name, "green_max")) {
+         green_max = v.d;
+      } else if (!strcmp(name, "yellow_min")) {
+         yellow_min = v.d;
+      } else if (!strcmp(name, "yellow_max")) {
+         yellow_max = v.d;
+      } else if (!strcmp(name, "red_min")) {
+         red_min = v.d;
+      } else if (!strcmp(name, "red_max")) {
+         red_max = v.d;
       } else {
-         hidden=!v.i;
+         hidden = !v.i;
       }
    }
-   f->digits=digits;
-   f->color=color;
-   f->hidden=hidden;
-   char *normalized=gdk_rgba_to_string(&color);
-   g_strlcpy(f->color_text,normalized,sizeof(f->color_text));
+   const unsigned tri_total = green_leds + yellow_leds + red_leds;
+   if (digits < 2 || digits > 6 || led_count < 4 || led_count > 24 ||
+       green_leds > 24 || yellow_leds > 24 || red_leds > 24 ||
+       (tri_color && (tri_total < 4 || tri_total > 24)) ||
+       !isfinite(scale_min) || !isfinite(scale_max) || scale_min >= scale_max ||
+       !isfinite(green_min) || !isfinite(green_max) ||
+       !isfinite(yellow_min) || !isfinite(yellow_max) ||
+       !isfinite(red_min) || !isfinite(red_max) ||
+       green_min >= green_max || green_max > yellow_min ||
+       yellow_min >= yellow_max || yellow_max > red_min ||
+       red_min >= red_max || scale_min < -100. || scale_max > 100. ||
+       green_min < -100. || green_max > 100. ||
+       yellow_min < -100. || yellow_max > 100. ||
+       red_min < -100. || red_max > 100.) {
+      return RR_CONTROL_INVALID;
+   }
+   f->digits = digits;
+   f->color = color;
+   f->hidden = hidden;
+   f->bar = bar;
+   f->tri_color = tri_color;
+   f->led_count = led_count;
+   f->green_leds = green_leds;
+   f->yellow_leds = yellow_leds;
+   f->red_leds = red_leds;
+   f->scale_min = scale_min;
+   f->scale_max = scale_max;
+   f->green_min = green_min;
+   f->green_max = green_max;
+   f->yellow_min = yellow_min;
+   f->yellow_max = yellow_max;
+   f->red_min = red_min;
+   f->red_max = red_max;
+   char *normalized = gdk_rgba_to_string(&color);
+   g_strlcpy(f->color_text, normalized, sizeof(f->color_text));
    g_free(normalized);
-   char digit_text[8];
-   g_snprintf(digit_text,sizeof(digit_text),"%u",digits);
-   voltage_face_save(slot,"digits",digit_text);
-   voltage_face_save(slot,"color",f->color_text);
-   voltage_face_save(slot,"hidden",hidden?"true":"false");
+   char digit_text[8], count_text[8];
+   g_snprintf(digit_text, sizeof(digit_text), "%u", digits);
+   voltage_face_save(slot, "display", bar ? "bar" : "digital");
+   voltage_face_save(slot, "digits", digit_text);
+   voltage_face_save(slot, "color", f->color_text);
+   voltage_face_save(slot, "led_mode", tri_color ? "tricolor" : "single");
+   g_snprintf(count_text, sizeof(count_text), "%u", led_count);
+   voltage_face_save(slot, "led_count", count_text);
+   g_snprintf(count_text, sizeof(count_text), "%u", green_leds);
+   voltage_face_save(slot, "green_leds", count_text);
+   g_snprintf(count_text, sizeof(count_text), "%u", yellow_leds);
+   voltage_face_save(slot, "yellow_leds", count_text);
+   g_snprintf(count_text, sizeof(count_text), "%u", red_leds);
+   voltage_face_save(slot, "red_leds", count_text);
+   voltage_face_save_double(slot, "scale_min", scale_min);
+   voltage_face_save_double(slot, "scale_max", scale_max);
+   voltage_face_save_double(slot, "green_min", green_min);
+   voltage_face_save_double(slot, "green_max", green_max);
+   voltage_face_save_double(slot, "yellow_min", yellow_min);
+   voltage_face_save_double(slot, "yellow_max", yellow_max);
+   voltage_face_save_double(slot, "red_min", red_min);
+   voltage_face_save_double(slot, "red_max", red_max);
+   voltage_face_save(slot, "hidden", hidden ? "true" : "false");
    if (f->panel) {
       voltage_face_resize(f);
       if (hidden) {
@@ -555,9 +717,11 @@ static rr_control_result_t voltage_face_write(void *owner,const char *id,const c
    if (!changes) {
       return RR_CONTROL_BACKEND_FAILED;
    }
-   int status=type==VAL_STR?dict_add(changes,name,v->s):
-      type==VAL_BOOL?dict_add_bool(changes,name,v->i!=0):
-      type==VAL_INT?dict_add_int(changes,name,v->i):-1;
+   int status = type == VAL_STR ? dict_add(changes, name, v->s) :
+      type == VAL_BOOL ? dict_add_bool(changes, name, v->i != 0) :
+      type == VAL_INT ? dict_add_int(changes, name, v->i) :
+      type == VAL_DOUBLE ? dict_add_double(changes, name, v->d) :
+      type == VAL_FLOAT ? dict_add_double(changes, name, v->f) : -1;
    rr_control_result_t result=status?RR_CONTROL_TYPE_MISMATCH:
       voltage_face_configure(owner,id,changes,complete,user);
    dict_free(changes);
