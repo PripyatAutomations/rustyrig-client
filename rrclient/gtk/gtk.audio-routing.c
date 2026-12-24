@@ -8253,11 +8253,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * room-owned labels from the independent room TX registry instead of
        * falling back to the opaque UUID headline. */
       if (g_str_has_prefix(n->id, "room.audio.") &&
-          !g_str_has_suffix(n->id, ".transport.lq") &&
-          !g_str_has_suffix(n->id, ".transport.hq")) {
+          !remote_rx_titles[i][0]) {
          if (!rr_roomtx_display_title(n->id, remote_rx_titles[i],
-                                      sizeof(remote_rx_titles[i])) &&
-             !remote_rx_titles[i][0]) {
+                                      sizeof(remote_rx_titles[i]))) {
             /* A room whose media metadata has not arrived yet still gets
              * a short, meaningful title rather than room.audio.<UUID>. */
             const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "transport TX · 16 kHz PCM encoder" :
