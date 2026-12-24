@@ -11288,13 +11288,18 @@ bool audio_init(void) {
     /* Only named encoders can publish to an explicit transport. */
     fwdsp_set_encoded_output_callback(NULL, NULL);
    fwdsp_set_named_encoded_output_callback(audio_vrig_encoded, NULL);
-   rr_roomtx_init();
 
+   /* Initialize the shared codec registry before arming the 20 ms room-TX
+    * poller. A negotiated room may be ready to prewarm its encoder as soon
+    * as the core context starts dispatching. */
    if (fwdsp_init()) {
-      Log(LOG_CRIT, "audio", "Unable to initialize fwdsp manager for client audio");
+      Log(LOG_CRIT, "audio",
+          "Unable to initialize fwdsp manager for client audio; "
+          "TX encoders cannot start. Check the fwdsp installation and config.");
 
       return true;
    }
+   rr_roomtx_init();
    Log(LOG_INFO, "audio", "fwdsp manager initialized; starting client audio endpoints (playback=%s, capture=%s)",
        cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
        cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)");
