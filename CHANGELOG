@@ -1,5 +1,14 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * MIDI devices now appear in Explorer as a default-visible "MIDI Devices"
+    catalog category for both this client and connected server nodes.
+  * Add Local Routing and SrvRouting > Add > External > MIDI Controller
+    configuration dialogs with discovery, refresh, persistent logical device
+    aliases and removal. SrvRouting changes go through the selected server's
+    authenticated owner administration channel; no SSH is required.
+    This configures device mappings only: MIDI Learn, graph block pins and
+    CV runtime execution are not yet active.
+
   * Prewarm each explicitly wired, subscribed room TX fwdsp encoder before
     server-confirmed PTT. Retain its subprocess across short key-ups,
     recover exited/broken IPC writers instead of reusing stale fds, and
