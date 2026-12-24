@@ -3,6 +3,7 @@
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
 #include <librustyrig/block.registry.h>
+#include <librustyrig/midi.h>
 #include "gtk.compound-editor.h"
 #include "gtk.typed-factory.menu.h"
 #include <rrclient/modem.serial.pins.h>
@@ -17315,6 +17316,201 @@ static void routing_add_oscillator(GtkButton *button, gpointer unused) {
    }
    gtk_widget_destroy(dialog);
 }
+/* Local and remote MIDI controllers use the same librustyrig backend
+ * ABI. This form saves a logical controller -> native device assignment;
+ * the MIDI graph executor will consume that saved assignment when added.
+ * The optional rrmidi-monitor tool is strictly diagnostic, not required. */
+typedef struct {
+   GtkComboBoxText *bindings;
+} routing_midi_binding_iter_t;
+
+static gboolean routing_midi_alias_valid(const char *alias) {
+   if (!alias || !g_ascii_isalpha(*alias) || strlen(alias) > 24u) {
+      return FALSE;
+   }
+   for (const unsigned char *p = (const unsigned char *)alias; *p; p++) {
+      if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_') {
+         return FALSE;
+      }
+   }
+   return TRUE;
+}
+
+static void routing_midi_bindings_visit(const char *key, const char *value,
+                                         void *user) {
+   (void)value;
+   routing_midi_binding_iter_t *iter = user;
+   const char *prefix = "midi.device.";
+   if (!g_str_has_prefix(key, prefix)) {
+      return;
+   }
+   const char *name = key + strlen(prefix);
+   if (routing_midi_alias_valid(name)) {
+      gtk_combo_box_text_append(iter->bindings, name, name);
+   }
+}
+
+typedef struct {
+   GtkComboBoxText *bindings;
+   GtkComboBoxText *devices;
+   GtkWidget *alias;
+} routing_midi_local_fields_t;
+
+static void routing_midi_existing_changed(GtkComboBox *box, gpointer data) {
+   routing_midi_local_fields_t *fields = data;
+   const char *alias = gtk_combo_box_get_active_id(box);
+   if (!alias) {
+      return;
+   }
+   gtk_entry_set_text(GTK_ENTRY(fields->alias), alias);
+   char *key = g_strdup_printf("midi.device.%s", alias);
+   char *device = rrclient_database_setting_get(key);
+   if (!device ||
+       !gtk_combo_box_set_active_id(GTK_COMBO_BOX(fields->devices), device)) {
+      gtk_combo_box_set_active(GTK_COMBO_BOX(fields->devices), -1);
+   }
+   g_free(key);
+   g_free(device);
+}
+
+static void routing_midi_local_devices(GtkComboBoxText *picker,
+                                       GtkWidget *status) {
+   gtk_combo_box_text_remove_all(picker);
+   char error[256] = {0};
+   rr_midi_host_t *host = rr_midi_host_load_installed(error, sizeof(error));
+   if (!host) {
+      gtk_label_set_text(GTK_LABEL(status), error[0] ? error :
+         "Optional MIDI backend unavailable. Install rustyrig-midi.");
+      return;
+   }
+   const size_t available = rr_midi_host_enumerate(host, NULL, 0);
+   const size_t capacity = MIN(available, 256u);
+   rr_midi_device_t *devices = g_new0(
+      rr_midi_device_t, capacity ? capacity : 1u);
+   const size_t count = rr_midi_host_enumerate(host, devices, capacity);
+   for (size_t i = 0; i < MIN(count, capacity); i++) {
+      const rr_midi_device_t *device = &devices[i];
+      if (!device->id[0] || !device->name[0]) {
+         continue;
+      }
+      char label[RR_MIDI_DEVICE_NAME_MAX + RR_MIDI_DEVICE_ID_MAX + 8];
+      g_snprintf(label, sizeof(label), "%s — %s",
+                 device->name, device->id);
+      gtk_combo_box_text_append(picker, device->id, label);
+   }
+   if (capacity > 0) {
+      gtk_combo_box_set_active(GTK_COMBO_BOX(picker), 0);
+   }
+   char message[192];
+   g_snprintf(message, sizeof(message),
+      "Local MIDI backend: %s. %zu input%s found. "
+      "Mapping does not create graph wires or grant PTT.",
+      rr_midi_host_platform(host), MIN(count, capacity),
+      MIN(count, capacity) == 1 ? "" : "s");
+   gtk_label_set_text(GTK_LABEL(status), message);
+   g_free(devices);
+   rr_midi_host_unload(host);
+}
+
+static void routing_midi_local_dialog(GtkMenuItem *item, gpointer unused) {
+   (void)item;
+   (void)unused;
+   GtkWidget *parent = graph_canvas ?
+      gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(
+      "Local MIDI Controller", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel", GTK_RESPONSE_CANCEL,
+      "_Refresh", GTK_RESPONSE_APPLY,
+      "_Remove mapping", GTK_RESPONSE_REJECT,
+      "_Save mapping", GTK_RESPONSE_ACCEPT, NULL);
+   GtkWidget *grid = gtk_grid_new();
+   gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+   gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+   gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),
+                      grid, TRUE, TRUE, 0);
+   routing_midi_local_fields_t fields = {
+      .bindings = GTK_COMBO_BOX_TEXT(gtk_combo_box_text_new()),
+      .devices = GTK_COMBO_BOX_TEXT(gtk_combo_box_text_new()),
+      .alias = gtk_entry_new()
+   };
+   routing_midi_binding_iter_t iter = {.bindings = fields.bindings};
+   rrclient_database_setting_foreach_prefix("midi.device.",
+                                            routing_midi_bindings_visit, &iter);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(fields.alias), "desk or keys");
+   const char *captions[] = {
+      "Existing mapping", "Local MIDI input", "Controller name"
+   };
+   GtkWidget *inputs[] = {
+      GTK_WIDGET(fields.bindings), GTK_WIDGET(fields.devices), fields.alias
+   };
+   for (unsigned i = 0; i < G_N_ELEMENTS(inputs); i++) {
+      GtkWidget *label = gtk_label_new(captions[i]);
+      gtk_widget_set_halign(label, GTK_ALIGN_START);
+      gtk_grid_attach(GTK_GRID(grid), label, 0, (gint)i, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid), inputs[i], 1, (gint)i, 1, 1);
+   }
+   GtkWidget *status = gtk_label_new("");
+   gtk_label_set_line_wrap(GTK_LABEL(status), TRUE);
+   gtk_grid_attach(GTK_GRID(grid), status, 0, 3, 2, 1);
+   GtkWidget *note = gtk_label_new(
+      "The selected MIDI device belongs to this PC. "
+      "Graph pins and MIDI Learn require the control-graph adapter; "
+      "a saved mapping alone does not activate a control signal.");
+   gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
+   gtk_grid_attach(GTK_GRID(grid), note, 0, 4, 2, 1);
+   g_signal_connect(fields.bindings, "changed",
+                    G_CALLBACK(routing_midi_existing_changed), &fields);
+   routing_midi_local_devices(fields.devices, status);
+   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   for (;;) {
+      const gint result = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
+      if (result == GTK_RESPONSE_APPLY) {
+         routing_midi_local_devices(fields.devices, status);
+         continue;
+      }
+      const char *alias = gtk_entry_get_text(GTK_ENTRY(fields.alias));
+      if (result == GTK_RESPONSE_ACCEPT) {
+         const char *device = gtk_combo_box_get_active_id(
+            GTK_COMBO_BOX(fields.devices));
+         if (!routing_midi_alias_valid(alias) || !device) {
+            gtk_label_set_text(GTK_LABEL(status),
+               "Choose a connected MIDI input and enter a 1–24 character "
+               "controller name starting with a letter.");
+            continue;
+         }
+         char *key = g_strdup_printf("midi.device.%s", alias);
+         const gboolean ok = rrclient_database_setting_set(key, device);
+         g_free(key);
+         if (!ok) {
+            gtk_label_set_text(GTK_LABEL(status),
+               "Unable to save the MIDI mapping in the local database.");
+            continue;
+         }
+         Log(LOG_INFO, "gtk.midi",
+             "Local MIDI controller '%s' mapped. "
+             "Graph control source adapter is not yet active.", alias);
+      } else if (result == GTK_RESPONSE_REJECT) {
+         if (!routing_midi_alias_valid(alias)) {
+            gtk_label_set_text(GTK_LABEL(status),
+               "Select or enter a valid controller name to remove.");
+            continue;
+         }
+         char *key = g_strdup_printf("midi.device.%s", alias);
+         const gboolean ok = rrclient_database_setting_delete(key);
+         g_free(key);
+         if (!ok) {
+            gtk_label_set_text(GTK_LABEL(status),
+               "No saved MIDI controller mapping with that name.");
+            continue;
+         }
+      }
+      break;
+   }
+   gtk_widget_destroy(dialog);
+}
+
 /* Reusable numeric control output, available to oscillator parameter pins.
  * Saved values are fallback; scripts can replace them live without a GUI. */
 static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
@@ -17957,6 +18153,8 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       }
    } else if (!strcmp(kind, "oscillator")) {
       routing_add_oscillator((GtkButton *)item, NULL);
+   } else if (!strcmp(kind, "midi")) {
+      routing_midi_local_dialog(item, NULL);
    } else if (!strcmp(kind, "numeric")) {
       routing_add_numeric_control((GtkButton *)item, NULL);
    } else if (!strcmp(kind, "voltmeter")) {
@@ -18536,6 +18734,8 @@ static GtkWidget *routing_add_menu_items(void) {
 
    GtkWidget *modems = routing_add_category(menu, "Modems");
    routing_add_subitem(modems, "Modem", "modem");
+   GtkWidget *external = routing_add_category(menu, "External");
+   routing_add_subitem(external, "MIDI Controller…", "midi");
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
       char *action = g_strconcat("widget:", routing_control_kinds[i].id, NULL);
