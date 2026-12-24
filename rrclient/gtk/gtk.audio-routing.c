@@ -2940,11 +2940,13 @@ static gboolean routing_is_touch_event(const GdkEvent *event) {
 #define GRAPH_SHADOW_WIRE_SIZE_KEY "ui.patchbay.shadow.wire-size"
 #define GRAPH_SHADOW_WIRE_OFFSET_KEY "ui.patchbay.shadow.wire-offset"
 #define GRAPH_SHADOW_ENABLED_KEY "ui.patchbay.shadow.enabled"
+#define GRAPH_TEXT_SCALE_KEY "ui.patchbay.block-text-scale"
 extern void gtk_script_gui_wire_sag_sync(double sag);
 extern void gtk_server_routing_wire_sag_sync(double sag);
 extern void gtk_server_routing_shadows_sync(double block_size, double block_offset,
                                             double wire_size, double wire_offset);
 extern void gtk_server_routing_shadows_enabled_sync(gboolean enabled);
+extern void gtk_server_routing_text_scale_sync(void);
 static GtkWidget *routing_shadow_spins[4], *routing_shadow_enabled;
 static gboolean routing_shadows_restored, routing_shadow_updating;
 static double routing_shadow_saved(const char *key, double fallback, double maximum) {
@@ -2956,6 +2958,73 @@ static double routing_shadow_saved(const char *key, double fallback, double maxi
       CLAMP(value, 0., maximum) : fallback;
    g_free(saved);
    return result;
+}
+
+/* Text size is an application preference, never part of a graph document.
+ * A single value is shared by every Local/Remote graph editor instance. */
+static gboolean routing_text_restored, routing_text_updating;
+static GList *routing_text_spins;
+double rr_gtk_routing_text_scale_get(void) {
+   if (!routing_text_restored) {
+      routing_text_restored = TRUE;
+      rr_gtk_graph_set_text_scale(
+         routing_shadow_saved(GRAPH_TEXT_SCALE_KEY, 1., 1.5));
+   }
+   return rr_gtk_graph_text_scale();
+}
+void rr_gtk_routing_text_scale_set(double scale) {
+   (void)rr_gtk_routing_text_scale_get();
+   rr_gtk_graph_set_text_scale(scale);
+   const double value = rr_gtk_graph_text_scale();
+   char text[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(text, sizeof(text), value);
+   rrclient_database_setting_set(GRAPH_TEXT_SCALE_KEY, text);
+   routing_text_updating = TRUE;
+   for (GList *iter = routing_text_spins; iter; iter = iter->next) {
+      GtkSpinButton *spin = GTK_SPIN_BUTTON(iter->data);
+      if (fabs(gtk_spin_button_get_value(spin) - value * 100.) > .01) {
+         gtk_spin_button_set_value(spin, value * 100.);
+      }
+   }
+   routing_text_updating = FALSE;
+   graph_canvas_update_size();
+   gtk_server_routing_text_scale_sync();
+}
+static void routing_text_spin_destroy(GtkWidget *spin, gpointer unused) {
+   (void)unused;
+   routing_text_spins = g_list_remove(routing_text_spins, spin);
+}
+static void routing_text_spin_changed(GtkSpinButton *spin, gpointer unused) {
+   (void)unused;
+   if (!routing_text_updating) {
+      rr_gtk_routing_text_scale_set(gtk_spin_button_get_value(spin) / 100.);
+   }
+}
+static void routing_text_reset_clicked(GtkButton *button, gpointer unused) {
+   (void)button;
+   (void)unused;
+   rr_gtk_routing_text_scale_set(1.);
+}
+GtkWidget *rr_gtk_routing_text_scale_controls(void) {
+   GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   GtkWidget *label = gtk_label_new("Block text scale (%)");
+   GtkWidget *spin = gtk_spin_button_new_with_range(75., 150., 5.);
+   GtkWidget *reset = gtk_button_new_with_label("Reset");
+   gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spin), 0);
+   gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin),
+                             rr_gtk_routing_text_scale_get() * 100.);
+   gtk_widget_set_tooltip_text(spin,
+      "Scale block headings, pin labels and diagnostics independently of canvas zoom. "
+      "Blocks reserve additional room when needed; signal ports stay in place.");
+   gtk_widget_set_tooltip_text(reset, "Restore the default 100% block text scale");
+   gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(row), spin, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(row), reset, FALSE, FALSE, 0);
+   routing_text_spins = g_list_prepend(routing_text_spins, spin);
+   g_signal_connect(spin, "destroy", G_CALLBACK(routing_text_spin_destroy), NULL);
+   g_signal_connect(spin, "value-changed", G_CALLBACK(routing_text_spin_changed), NULL);
+   g_signal_connect(reset, "clicked", G_CALLBACK(routing_text_reset_clicked), NULL);
+   return row;
 }
 static void routing_shadows_restore(void) {
    if (routing_shadows_restored) return;
@@ -24316,6 +24385,8 @@ void gtk_audio_graph_present(void) {
       gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow offset (px)"), 0, 1, 1, 1);
       gtk_grid_attach(GTK_GRID(block_appearance), block_shadow_offset, 1, 1, 1, 1);
       gtk_box_pack_start(GTK_BOX(blocks_box), block_appearance, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(blocks_box),
+         rr_gtk_routing_text_scale_controls(), FALSE, FALSE, 0);
       gtk_widget_show_all(blocks_box);
 
       /* Construct a real populated submenu rather than an empty wrapper. */
