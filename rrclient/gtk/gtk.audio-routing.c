@@ -87,6 +87,7 @@ static gboolean routing_auto_redone;
 static gboolean routing_auto_restore(gboolean redo);
 static rr_gtk_block_placement_t routing_place;
 static void routing_graph_select(const char *id, gboolean selected);
+static void routing_schematic_refresh_schedule(void);
 static GtkWidget *routing_window, *split_rx, *ear_volume[2];
 static bool volume_updating;
 static GtkWidget *routing_overlay, *routing_body;
@@ -2969,6 +2970,7 @@ double rr_gtk_routing_text_scale_get(void) {
       routing_text_restored = TRUE;
       rr_gtk_graph_set_text_scale(
          routing_shadow_saved(GRAPH_TEXT_SCALE_KEY, 1., 1.5));
+      rrui_gtk_schematic_set_text_scale(rr_gtk_graph_text_scale());
    }
    return rr_gtk_graph_text_scale();
 }
@@ -2976,6 +2978,7 @@ void rr_gtk_routing_text_scale_set(double scale) {
    (void)rr_gtk_routing_text_scale_get();
    rr_gtk_graph_set_text_scale(scale);
    const double value = rr_gtk_graph_text_scale();
+   rrui_gtk_schematic_set_text_scale(value);
    char text[G_ASCII_DTOSTR_BUF_SIZE];
    g_ascii_dtostr(text, sizeof(text), value);
    rrclient_database_setting_set(GRAPH_TEXT_SCALE_KEY, text);
@@ -2988,6 +2991,7 @@ void rr_gtk_routing_text_scale_set(double scale) {
    }
    routing_text_updating = FALSE;
    graph_canvas_update_size();
+   routing_schematic_refresh_schedule();
    gtk_server_routing_text_scale_sync();
 }
 static void routing_text_spin_destroy(GtkWidget *spin, gpointer unused) {
