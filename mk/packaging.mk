@@ -18,6 +18,14 @@ endif
 indent:
 	./tools/indent.sh
 
+
+.PHONY: release-fonts-deb
+release-fonts-deb:
+	python3 tools/prepare-release-fonts.py Iosevka
+
+ifeq ($(filter pkg.rustyrig.no-gtk,$(DEB_BUILD_PROFILES)),)
+deb debs: release-fonts-deb
+endif
 deb debs:
 	${FAKEROOT} dpkg-buildpackage -us -uc -b -j$(DEB_JOBS)
 	sh debian/clean-generated.sh
