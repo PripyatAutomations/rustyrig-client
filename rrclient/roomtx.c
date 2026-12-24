@@ -1276,7 +1276,7 @@ static void roomtx_refresh_grant(void *data) {
                 r->room, r->codec, (unsigned)r->stream, command->generation,
                 granted ? "yes" : "no");
          } else if (!r->codec_start_warn_us ||
-                    at - r->codec_start_warn_us >= 30 * G_USEC_PER_SEC) {
+                    at - r->codec_start_warn_us >= 60 * G_USEC_PER_SEC) {
             r->codec_start_warn_us = at;
             Log(LOG_WARN, "audio.roomtx",
                 "TX encoder could not start or supply an IPC writer: room=%s "
@@ -1322,7 +1322,7 @@ static void roomtx_refresh_grant(void *data) {
       }
       if (granted) {
          g_atomic_int_set(&r->pcm_seen, 0);
-          g_atomic_int_set(&r->pcm_channel_missing, 0);
+         g_atomic_int_set(&r->pcm_channel_missing, 0);
          g_atomic_int_set(&r->pcm_nonzero, 0);
          g_atomic_int_set(&r->pcm_format_rejected, 0);
          g_atomic_int_set(&r->pcm_enqueued, 0);
