@@ -3557,7 +3557,9 @@ void gtk_resources_foreach_midi_device(GtkCatalogMidiVisit visit, void *user) {
                      dict_get(row, "inventory.backend", ""), user);
             }
          }
-         dict_free(row);
+         if (row) {
+            dict_free(row);
+         }
       }
    }
 }
