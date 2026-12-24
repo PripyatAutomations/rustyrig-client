@@ -45,6 +45,8 @@
 #include <rrclient/gtk/gtk.core.h>
 #include <rrclient/gtk/gtk.floating-panel.h>
 #include <rrclient/database.h>
+/* Unlike layout reset, permanent deletion permits reuse of a panel ID. */
+extern bool rrclient_database_window_forget_selected(const char *const *ids, size_t count);
 #include <rrclient/gtk/gtk.spectrum.h>
 #include <rrclient/gtk/gtk.connect-button.h>
 #include <rrclient/gtk/gtk.vfo-box.h>
@@ -2665,7 +2667,7 @@ static void radio_widget_forget_settings(const char *member, const char *kind) {
    char *half = g_strdup_printf("%s@half", member);
    char *wide = g_strdup_printf("%s@wide", member);
    const char *ids[] = {member, compact, half, wide};
-   rrclient_database_window_delete_selected(ids, G_N_ELEMENTS(ids), NULL);
+   rrclient_database_window_forget_selected(ids, G_N_ELEMENTS(ids));
    g_free(compact);
    g_free(half);
    g_free(wide);

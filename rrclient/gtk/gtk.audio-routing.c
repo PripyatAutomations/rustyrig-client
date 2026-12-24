@@ -51,6 +51,8 @@
 #include <rrclient/gtk/gtk.graph.h>
 #include <rrclient/gtk/gtk.core.h>
 #include <rrclient/database.h>
+/* Unlike layout reset, permanent deletion permits reuse of a panel ID. */
+extern bool rrclient_database_window_forget_selected(const char *const *ids, size_t count);
 #include <rrclient/hotkeys.h>
 #include "gtk.hotkey.h"
 #include "gtk.audio-routing.h"
@@ -12133,7 +12135,7 @@ static void routing_compact_forget_settings(const char *uuid) {
    char *half = g_strdup_printf("%s@half", panel);
    char *wide = g_strdup_printf("%s@wide", panel);
    const char *ids[] = {panel, compact, half, wide};
-   rrclient_database_window_delete_selected(ids, G_N_ELEMENTS(ids), NULL);
+   rrclient_database_window_forget_selected(ids, G_N_ELEMENTS(ids));
    g_free(compact);
    g_free(half);
    g_free(wide);

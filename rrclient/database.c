@@ -1783,6 +1783,18 @@ bool rrclient_database_window_delete_selected(const char *const *ids, size_t cou
    return true;
 }
 
+/* Permanent panel deletion is different from Reset Window Layout, which
+ * intentionally suppresses writes from existing widgets until restart.
+ * The caller has destroyed the old widget; a new widget may reuse its ID. */
+bool rrclient_database_window_forget_selected(const char *const *ids, size_t count) {
+   if (!rrclient_database_window_delete_selected(ids, count, NULL)) {
+      return false;
+   }
+   for (size_t i = 0; window_reset_ids && i < count; i++) {
+      g_hash_table_remove(window_reset_ids, ids[i]);
+   }
+   return true;
+}
 static bool database_window_write(const char *id, const rrclient_window_state_t *state) {
    if (!client_db || !id || !*id || !state) {
       return false;
