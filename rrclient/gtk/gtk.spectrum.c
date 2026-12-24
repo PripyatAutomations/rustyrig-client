@@ -284,6 +284,7 @@ typedef struct {
    char *server, *room;
    char *member;
    char *gain_setting_key;
+   char *palette_setting_key;
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
    unsigned zoom, palette_index, style;
@@ -316,7 +317,7 @@ static double level(float db, double gain_db) {
    return CLAMP((db + 30.0 + gain_db) / 60.0, 0.0, 1.0);
 }
 
-/* A small piecewise-linear color map, evaluated only while painting. Both AF and RF waterfall displays share the selected palette. */
+/* AF/RF share the palette catalog, not the selected viewer preference. */
 /* AF and RF windows carry separate settings, saved in client SQLite. */
 static unsigned waterfall_pref(const char *key, unsigned fallback, unsigned max) {
    char *saved = rrclient_database_setting_get(key);
@@ -381,6 +382,20 @@ static char *af_gain_key(const spectrum_panel_t *self) {
    }
 }
 
+static char *waterfall_palette_key(const char *gain_key, const char *kind) {
+   const char *identity = strrchr(gain_key, '.');
+   /* Standalone identities include the ordinal as well as the word standalone. */
+   const char *prefix = !strcmp(kind, "af") ? "ui.waterfall.af.gain." : "ui.waterfall.rf.gain.";
+   if (g_str_has_prefix(gain_key, prefix)) {
+      identity = gain_key + strlen(prefix);
+   } else {
+      identity = identity ? identity + 1 : gain_key;
+   }
+   return g_strdup_printf("ui.waterfall.%s.palette.%s", kind, identity);
+}
+static unsigned waterfall_palette_load(const char *key, const char *legacy, unsigned max) {
+   return waterfall_pref(key, waterfall_pref(legacy, 0, G_N_ELEMENTS(palettes) - 1), max);
+}
 static void waterfall_save(const char *key, unsigned value) {
    char buf[24];
    g_snprintf(buf, sizeof(buf), "%u", value);
@@ -389,8 +404,9 @@ static void waterfall_save(const char *key, unsigned value) {
 
 typedef struct {
    unsigned *value;
-   const char *key;
+   char *key;
    GtkWidget *drawing;
+   GtkWidget **fullscreen;
    unsigned index;
 } waterfall_option_t;
 static void waterfall_option_activate(GtkCheckMenuItem *item, gpointer user) {
@@ -401,44 +417,62 @@ static void waterfall_option_activate(GtkCheckMenuItem *item, gpointer user) {
    *opt->value = opt->index;
    waterfall_save(opt->key, opt->index);
    gtk_widget_queue_draw(opt->drawing);
+   if (opt->fullscreen && *opt->fullscreen) {
+      gtk_widget_queue_draw(*opt->fullscreen);
+   }
 }
 
 static void waterfall_option_free(gpointer data, GClosure *closure) {
    (void)closure;
-   g_free(data);
+   waterfall_option_t *opt = data;
+   g_free(opt->key);
+   g_free(opt);
 }
 
-static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsigned selected, unsigned *value, const char *key, GtkWidget *drawing) {
+static GtkWidget *waterfall_menu(const char *const *names, unsigned count, unsigned selected, unsigned *value, const char *key, GtkWidget *drawing, GtkWidget **fullscreen) {
    GtkWidget *menu = gtk_menu_new();
    GSList *group = NULL;
 
    for (unsigned i = 0; i < count; i++) {
       GtkWidget *item = gtk_radio_menu_item_new_with_label(group, names[i]);
       group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), i == selected);
-      waterfall_option_t *opt = g_new0(waterfall_option_t, 1);
-      opt->value = value;
-      opt->key = key;
-      opt->drawing = drawing;
-      opt->index = i;
-      g_signal_connect_data(item, "activate", G_CALLBACK(waterfall_option_activate), opt, waterfall_option_free, 0);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
    }
-
+   /* Finish radio group construction before installing callbacks; changing
+    * the selected item while building it must not rewrite saved settings. */
+   GList *items = gtk_container_get_children(GTK_CONTAINER(menu));
+   GtkWidget *active = g_list_nth_data(items, MIN(selected, count - 1));
+   if (active) {
+      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(active), TRUE);
+   }
+   unsigned i = 0;
+   for (GList *it = items; it; it = it->next, i++) {
+      waterfall_option_t *opt = g_new0(waterfall_option_t, 1);
+      opt->value = value;
+      opt->key = g_strdup(key);
+      opt->drawing = drawing;
+      opt->fullscreen = fullscreen;
+      opt->index = i;
+      g_signal_connect_data(it->data, "toggled", G_CALLBACK(waterfall_option_activate), opt, waterfall_option_free, 0);
+   }
+   g_list_free(items);
    return menu;
 }
 
 static const char *const af_styles[] = {"Spectrum + Waterfall", "Spectrum", "Waterfall", "Bars", "Waterfall + Bars"};
 
 static const char *const rf_styles[] = {"Waterfall", "Spectrum", "Spectrum + Waterfall"};
-static GtkWidget *waterfall_palette_menu(unsigned selected, unsigned *value, const char *key, GtkWidget *drawing) {
-   const char *names[G_N_ELEMENTS(palettes)];
+/* AF offers the old channel-specific rendering as an explicit option;
+ * it must never silently override a selected ordinary palette. */
+#define AF_STEREO_PALETTE G_N_ELEMENTS(palettes)
+static GtkWidget *waterfall_palette_menu(unsigned selected, unsigned *value, const char *key, GtkWidget *drawing, GtkWidget **fullscreen, gboolean af) {
+   const char *names[G_N_ELEMENTS(palettes) + 1];
 
    for (unsigned i = 0; i < G_N_ELEMENTS(palettes); i++) {
       names[i] = palettes[i].name;
    }
-
-   return waterfall_menu(names, G_N_ELEMENTS(palettes), selected, value, key, drawing);
+   names[AF_STEREO_PALETTE] = "Stereo L/R (cyan/amber)";
+   return waterfall_menu(names, G_N_ELEMENTS(palettes) + (af ? 1 : 0), selected, value, key, drawing, fullscreen);
 }
 
 static uint32_t palette_pixel(double v,unsigned selected_palette) {
@@ -705,23 +739,28 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
             for (unsigned bin = 0; bin < RR_AF_BINS; bin++) {
                unsigned source_bin = af_source_bin(p, bin);
                double normalized = row ? level(row[MIN(source_bin, RR_AF_BINS - 1)], p->display_gain_db) : 0.0;
-               scanline[bin] = row ? palette_pixel(normalized, p->palette_index) : 0xff0d1621u;
+               const unsigned palette = p->palette_index == AF_STEREO_PALETTE ? 0 : p->palette_index;
+               scanline[bin] = row ? palette_pixel(normalized, palette) : 0xff0d1621u;
 
                if (row && p->stereo) {
                   unsigned offset = (p->head + HISTORY - 1 - age) % HISTORY;
                   unsigned idx = MIN(source_bin, RR_AF_BINS - 1);
                   double l = level(p->left[offset][idx], p->display_gain_db);
                   double r = level(p->right[offset][idx], p->display_gain_db);
-                  /* Additive cyan (L) / amber (R). Shared bins mix toward pale white; isolated signals retain distinct hues. */
-                  unsigned red = (unsigned)(255 * CLAMP(.04 + .12 * l + .96 * r, 0., 1.));
-                  unsigned green = (unsigned)(255 * CLAMP(.06 + .80 * l + .50 * r, 0., 1.));
-                  unsigned blue = (unsigned)(255 * CLAMP(.10 + .94 * l + .06 * r, 0., 1.));
-                  scanline[bin] = 0xff000000u | (red << 16) | (green << 8) | blue;
+                  normalized = MAX(l, r);
+                  if (p->palette_index == AF_STEREO_PALETTE) {
+                     /* Additive cyan (L) / amber (R), explicitly selected. */
+                     unsigned red = (unsigned)(255 * CLAMP(.04 + .12 * l + .96 * r, 0., 1.));
+                     unsigned green = (unsigned)(255 * CLAMP(.06 + .80 * l + .50 * r, 0., 1.));
+                     unsigned blue = (unsigned)(255 * CLAMP(.10 + .94 * l + .06 * r, 0., 1.));
+                     scanline[bin] = 0xff000000u | (red << 16) | (green << 8) | blue;
+                  } else {
+                     scanline[bin] = palette_pixel(normalized, palette);
+                  }
                }
 
-               if (mode == 4 && normalized >= .94) {
-                  scanline[bin] = 0xff8ff7f7u;
-               }
+               /* The selected palette owns the entire waterfall, including
+                * bright bins in the combined waterfall/bars presentation. */
             }
          }
 
@@ -919,6 +958,7 @@ static void destroy_panel(gpointer data) {
    }
    g_free(p->member);
    g_free(p->gain_setting_key);
+   g_free(p->palette_setting_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -954,10 +994,10 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    GtkWidget *menu = gtk_menu_new();
    gtk_tuning_group_menu_append(menu, p->member);
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
-   gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, "waterfall.af.palette", p->drawing));
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, TRUE));
    GtkWidget *style_item = gtk_menu_item_new_with_label("Display style");
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(style_item),
-                             waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing));
+                             waterfall_menu(af_styles, G_N_ELEMENTS(af_styles), p->style, &p->style, "waterfall.af.style", p->drawing, &p->fullscreen_drawing));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), style_item);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
@@ -1214,8 +1254,9 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->fft_rate_hz = RR_AF_SAMPLE_RATE;
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
-   p->palette_index = waterfall_pref("waterfall.af.palette", 0, G_N_ELEMENTS(palettes) - 1);
    p->gain_setting_key = af_gain_key(p);
+   p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
+   p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
 
    p->drawing = waterfall_drawing_new();
@@ -1306,6 +1347,7 @@ typedef struct {
    char *member;
    char *zoom_setting_key; /* Stable per waterfall, not per SDR or VFO. */
    char *gain_setting_key;
+   char *palette_setting_key;
    bool grouped, group_ready, owner_required;
    rrclient_vfo_panel_state_t group_state;
    rrclient_vfo_panel_target_t click_target;
@@ -2356,7 +2398,7 @@ static gboolean rf_context_menu(GdkEventButton *event, rf_strip_t *p) {
    GtkWidget *menu = gtk_menu_new();
    gtk_tuning_group_menu_append(menu, p->member);
    GtkWidget *palette_item = gtk_menu_item_new_with_label("Color palette");
-   gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, "waterfall.rf.palette", p->drawing));
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(palette_item), waterfall_palette_menu(p->palette_index, &p->palette_index, p->palette_setting_key, p->drawing, &p->fullscreen_drawing, FALSE));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), palette_item);
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
    GtkWidget *zoom_menu = gtk_menu_new();
@@ -2547,6 +2589,7 @@ static void rf_destroy(gpointer data) {
    rf_zoom_setting_save(p);
    g_free(p->zoom_setting_key);
    g_free(p->gain_setting_key);
+   g_free(p->palette_setting_key);
    g_free(p->member);
    g_free(p);
 }
@@ -2610,7 +2653,8 @@ GtkWidget *rr_gtk_rf_spectrum_new_for_member(const char *member) {
    p->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
       p->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.rf.gain-db", -40.0, 40.0);
-   p->palette_index = waterfall_pref("waterfall.rf.palette", 0, G_N_ELEMENTS(palettes) - 1);
+   p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "rf");
+   p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
    p->style = waterfall_pref("waterfall.rf.style", 0, G_N_ELEMENTS(rf_styles) - 1);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *drawing = waterfall_drawing_new();
@@ -2749,6 +2793,9 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       af->member = g_strdup(member);
       g_free(af->gain_setting_key);
       af->gain_setting_key = af_gain_key(af);
+      g_free(af->palette_setting_key);
+      af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
+      af->palette_index = waterfall_palette_load(af->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
       af->display_gain_db = waterfall_gain_load(af->gain_setting_key,
                                                 "ui.waterfall.af.gain-db", -40.0, 60.0);
       gtk_range_set_value(GTK_RANGE(af->gain), af->display_gain_db);
@@ -2768,6 +2815,9 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
       g_free(rf->gain_setting_key);
       rf->gain_setting_key = g_strdup_printf("ui.waterfall.rf.gain.%s",
          rf->zoom_setting_key + strlen("ui.waterfall.rf.zoom."));
+      g_free(rf->palette_setting_key);
+      rf->palette_setting_key = waterfall_palette_key(rf->gain_setting_key, "rf");
+      rf->palette_index = waterfall_palette_load(rf->palette_setting_key, "waterfall.rf.palette", G_N_ELEMENTS(palettes) - 1);
       rf->display_gain_db = waterfall_gain_load(rf->gain_setting_key,
                                                 "ui.waterfall.rf.gain-db", -40.0, 40.0);
       gtk_range_set_value(GTK_RANGE(rf->gain), rf->display_gain_db);
