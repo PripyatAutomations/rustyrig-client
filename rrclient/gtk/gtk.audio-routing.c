@@ -13828,10 +13828,8 @@ static void routing_compact_draw(cairo_t *cr) {
             cairo_curve_to(cr, start_x, my, tx, my, tx, ty);
          }
          cairo_stroke(cr);
-         /* Knob-to-control CV wires need no A/Z endpoint badges. */
-         cairo_arc(cr, tx, ty, 5.5, 0, 2 * G_PI);
-         cairo_set_line_width(cr, 2.);
-         cairo_stroke(cr);
+         /* The destination already has a typed socket and chevrons.
+          * Do not draw a second circular terminal over its faceplate. */
       }
       cairo_new_path(cr);
       cairo_move_to(cr, item->x, cy);
