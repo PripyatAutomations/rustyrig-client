@@ -1,3 +1,4 @@
+#include <librustyrig/audio.graph.h>
 #include <librustyrig/block.registry.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* Persistent utility DSP blocks, single core-thread owner. No GTK or TX.
@@ -1436,6 +1437,10 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       /* Permanent deletion owns the entire slot namespace, including
        * future block properties; stopping a worker does not reach here. */
       util_delete_settings(slot);
+      rr_audio_graph_pcm_account_reset(id);
+      char lane_id[80];
+      g_snprintf(lane_id, sizeof(lane_id), "%s.B", id);
+      rr_audio_graph_pcm_account_reset(lane_id);
       memset(u, 0, sizeof(*u));
    } else if ((u->info.kind == 'P' || u->info.kind == 'E') && r->action == 'H') {
       /* Explicitly silence the selector without destroying its cables. */
@@ -2403,6 +2408,7 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       /* L-only is mono. An interleaved producer contributes L and R only
        * to the independently connected destination pins. */
       if (left) {
+         rr_audio_graph_pcm_account(id, FALSE, frames);
          util_af_push_lane(id, pcm, frames, format->sample_rate_hz,
                            format->channels, 0);
          count++;
@@ -2410,6 +2416,11 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       if (right) {
          char right_id[80];
          g_snprintf(right_id, sizeof(right_id), "%s:right", id);
+         /* A stereo buffer is one frame per time step, not two samples.
+          * Separate right-only sources still contribute real input frames. */
+         if (!left) {
+            rr_audio_graph_pcm_account(id, FALSE, frames);
+         }
          util_af_push_lane(right_id, pcm, frames, format->sample_rate_hz,
                            format->channels, format->channels == 2 ? 1 : 0);
          count++;
@@ -2482,6 +2493,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                u->notch_input_stalled = false;
             }
             rr_logic_signal(id, true, false);
+            rr_audio_graph_pcm_account(id, FALSE, frames);
             if (!u->info.muted_pcm && !audio_local_rx_push_pcm(id, samples, frames))
                Log(LOG_WARN, "audio.autonotch", "%s bypass output rejected by graph engine", id);
             count++;
@@ -2535,7 +2547,10 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                   u->other_valid = true;
                   u->other_updated_us = g_get_monotonic_time();
                }
-               if (primary) util_process(u, id, processed + begin, part);
+               if (primary) {
+                  rr_audio_graph_pcm_account(id, FALSE, part);
+                  util_process(u, id, processed + begin, part);
+               }
             }
          }
          count++;

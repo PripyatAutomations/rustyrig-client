@@ -8397,6 +8397,29 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          g_free(summary);
       }
 
+      if (!graph_missing_since[i] && (n->pcm_input_frames_known || n->pcm_output_frames_known)) {
+         char in[32], out[32];
+         if (n->pcm_input_frames_known) {
+            g_snprintf(in, sizeof(in), "%" G_GUINT64_FORMAT, n->pcm_input_frames);
+         } else {
+            g_strlcpy(in, "—", sizeof(in));
+         }
+         if (n->pcm_output_frames_known) {
+            g_snprintf(out, sizeof(out), "%" G_GUINT64_FORMAT, n->pcm_output_frames);
+         } else {
+            g_strlcpy(out, "—", sizeof(out));
+         }
+         /* Keep the rate/route description intact; the frame totals occupy
+          * a separate line in the detailed tooltip and a compact face row. */
+         if (n->pcm_input_frames_known && n->pcm_output_frames_known) {
+            g_snprintf(format_details[i], sizeof(format_details[i]), "Frames in %s / out %s", in, out);
+         } else {
+            g_snprintf(format_details[i], sizeof(format_details[i]), "Frames %s %s",
+                       n->pcm_output_frames_known ? "out" : "in",
+                       n->pcm_output_frames_known ? out : in);
+         }
+      }
+
       /* Room nodes are four DIFFERENT stages, not four differently named
        * transports. Describe their signal direction and encoding explicitly.
        * The opaque UUID remains the stable machine identity, not a label. */
@@ -10864,6 +10887,8 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
           * display the last connection's Q/D/U as current telemetry. */
          merged->nodes[k].pcm_telemetry_valid = FALSE;
          merged->nodes[k].queue_range_valid = FALSE;
+         merged->nodes[k].pcm_input_frames_known = FALSE;
+         merged->nodes[k].pcm_output_frames_known = FALSE;
          missing[k] = graph_missing_since[i] ? graph_missing_since[i] : now;
          old_to_display[i] = k;
          if (!graph_missing_since[i])
@@ -16332,6 +16357,17 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
                          : n->read_only                       ? "\nRead-only topology"
                                                               : "");
       g_free(pcm_status);
+      if (n->pcm_input_frames_known || n->pcm_output_frames_known) {
+         GString *extra = g_string_new(details);
+         if (n->pcm_input_frames_known) {
+            g_string_append_printf(extra, "\nPCM input: %" G_GUINT64_FORMAT " frames", n->pcm_input_frames);
+         }
+         if (n->pcm_output_frames_known) {
+            g_string_append_printf(extra, "\nPCM output: %" G_GUINT64_FORMAT " frames", n->pcm_output_frames);
+         }
+         g_free(details);
+         details = g_string_free(extra, FALSE);
+      }
       if (!strcmp(n->id, "local.transport.tx.lq") ||
           !strcmp(n->id, "local.transport.tx.hq")) {
          gchar *with_frames = g_strdup_printf(

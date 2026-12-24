@@ -1296,6 +1296,7 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, v
    (void)unused;
    if (stereo && frames && mask) {
       g_atomic_int_inc(&tx_diag_lq_out);
+      rr_audio_graph_pcm_account("local.mix.tx.lq", TRUE, frames);
       const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
       audio_voltage_meter_feed("local.mix.tx.lq", stereo, frames, &format);
       rr_roomtx_feed_channels("local.mix.tx.lq", stereo, frames, &format, mask);
@@ -1414,8 +1415,10 @@ static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
 
    /* The prepared graph connection is authoritative. This callback only
     * delivers samples across a connected boundary; it cannot create one. */
-   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) && hq_engine)
-      (void)rr_audio_engine_push_pcm(hq_engine, HQ_BUS_LEGACY_ID, pcm, frames);
+   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) && hq_engine &&
+       rr_audio_engine_push_pcm(hq_engine, HQ_BUS_LEGACY_ID, pcm, frames)) {
+      rr_audio_graph_pcm_account("local.resample.rx.hq", FALSE, frames);
+   }
 }
 
 /* Voice speaker PCM is mixed independently from every radio bus and is
@@ -1480,12 +1483,14 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    }
    if (primary_playback_device.native_endpoint) {
       if (rr_audio_host_endpoint_submit(primary_playback_device.native_endpoint, device_pcm, frames)) {
+         rr_audio_graph_pcm_account("local.dsp0.speaker.hq", FALSE, frames);
          g_atomic_int_inc(&rx_sink_written_blocks);
       } else {
          g_atomic_int_inc(&rx_sink_failed_blocks);
       }
    } else if (rx_sink_fd >= 0) {
       if (fwdsp_pcm_write_fd(rx_sink_fd, device_pcm, frames * channels * sizeof(int16_t))) {
+         rr_audio_graph_pcm_account("local.dsp0.speaker.hq", FALSE, frames);
          g_atomic_int_inc(&rx_sink_written_blocks);
       } else {
          g_atomic_int_inc(&rx_sink_failed_blocks);
@@ -2614,6 +2619,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    if (!id || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
        audio_source_graph_muted(id))
       return;
+   rr_audio_graph_pcm_account(id, TRUE, frames);
    audio_voltage_meter_feed(id, pcm, frames, format);
    GPtrArray *destinations = g_ptr_array_new();
    rr_audio_utility_feed_format_collect(id, pcm, frames, format, destinations);
@@ -2707,6 +2713,7 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
     * dispatchers, VRIG, or secondary playback via legacy callbacks. */
    if (id && g_str_has_prefix(id, "roomvoice.")) {
       if (!chat_engine || source_engine != chat_engine) return false;
+      rr_audio_graph_pcm_account(id, TRUE, frames);
       const bool accepted = rr_audio_engine_push_pcm(chat_engine, id, interleaved, frames);
       if (!accepted) {
          rr_audio_stream_status_t status = {0};
@@ -10214,6 +10221,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   rr_audio_stream_status_t status = {0};
                   if (engine && rr_audio_engine_stream_status(engine, streams[k].id, &status)) {
                      audio_graph_stream_telemetry(node, &status);
+                     if (!node->pcm_output_frames_known) {
+                        rr_audio_graph_pcm_account_snapshot(node, streams[k].id);
+                     }
                      node->rate_hz = status.source.sample_rate_hz;
                      node->downstream_rate_hz = status.mixer_rate_hz;
                      node->channels = status.source.channels;
