@@ -6237,9 +6237,11 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
          "FREQ_2", "FREQ_MAX", "DURATION"};
       for (unsigned k = 0; k < 5; k++) {
          if (rr_audio_utility_generator_mask(kind) & (RR_UTILITY_GENERATOR_LEVEL << k)) {
+            /* Test generators use the chamfered utility silhouette;
+             * place controls on its inset vertical wall. */
             output[n] = (rr_gtk_graph_port_t){.name = names[k],
                .signal = RR_GTK_GRAPH_SIGNAL_NUMBER, .output = FALSE,
-               .x = 0., .y = 55. + 19. * (n - 1)};
+               .x = RR_GTK_GRAPH_NODE_W * .09, .y = 55. + 19. * (n - 1)};
             n++;
          }
       }
