@@ -111,7 +111,7 @@ static void check_shape(rr_gtk_graph_shape_t shape) {
    assert(rr_gtk_graph_shape_contains(shape, RR_GTK_GRAPH_NODE_W * .5, RR_GTK_GRAPH_NODE_H * .5));
    assert(!rr_gtk_graph_shape_contains(shape, -2, 20));
    assert(!rr_gtk_graph_shape_contains(shape, RR_GTK_GRAPH_NODE_W + 2, 20));
-   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 200, 150);
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 280, 240);
    cairo_t *cr = cairo_create(surface);
    rr_gtk_graph_node_t node = {.x = 10, .y = 10, .title = "TEST", .shape = shape, .io = RR_GTK_GRAPH_IO_SOURCE};
    rr_gtk_graph_draw(cr, &node, 1, NULL, 0);
@@ -124,7 +124,7 @@ static void check_shape(rr_gtk_graph_shape_t shape) {
 }
 static void check_hidden_nodes(void) {
    /* Hidden source and incident wire must not paint, visible sink must. */
-   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 170);
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 520, 200);
    cairo_t *cr = cairo_create(surface);
    rr_gtk_graph_node_t nodes[2] = {{.x = 10, .y = 10, .title = "HIDDEN", .hidden = TRUE, .io = RR_GTK_GRAPH_IO_SOURCE},
                                    {.x = 250, .y = 10, .title = "VISIBLE", .io = RR_GTK_GRAPH_IO_SINK}};
@@ -206,7 +206,7 @@ static void check_wire_face_occlusion(void) {
       {.x = 510., .y = 20., .title = "SINK", .io = RR_GTK_GRAPH_IO_SINK}
    };
    rr_gtk_graph_edge_t edge = {.from = 0, .to = 2, .kind = RR_GTK_GRAPH_NORMAL};
-   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 745, 220);
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 780, 260);
    cairo_t *cr = cairo_create(surface);
    rr_gtk_graph_draw_foreground(cr, nodes, 3, &edge, 1);
    cairo_surface_flush(surface);
@@ -228,7 +228,7 @@ static void check_explicit_control_wires(void) {
    rr_gtk_graph_node_t nodes[2] = {{.x = 10., .y = 20., .title = "rig0.backend", .shape = RR_GTK_GRAPH_SHAPE_RECT, .ports = source_ports, .port_count = 1},
                                    {.x = 280., .y = 20., .title = "rig1.backend", .shape = RR_GTK_GRAPH_SHAPE_RECT, .ports = dest_ports, .port_count = 1}};
    rr_gtk_graph_edge_t edge = {.from = 0, .to = 1, .kind = RR_GTK_GRAPH_CONTROL, .exact_ports = TRUE, .from_port = 0, .to_port = 0};
-   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 470, 170);
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 560, 200);
    cairo_t *cr = cairo_create(surface);
    rr_gtk_graph_draw(cr, nodes, 2, NULL, 0);
    assert(cable_gap_pixels(surface) == 0);
