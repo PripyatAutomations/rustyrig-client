@@ -766,3 +766,18 @@ verified.
 permission grant. Only connect when each listed receiver supports a
 compatible, operator-enabled receive protocol. User SDRs and their
 subgroups remain client-private.
+
+### Random SDR and temporary hiding
+
+Random SDR and Connect Random shuffle unique eligible receivers, preferring
+receivers outside the last 10 successful connections and the last 12 random
+attempts this session. If necessary, older recent candidates are tried before
+the newest. Connected, pending, and temporarily hidden receivers are skipped;
+local connection cooldowns are respected. Sequential group connections retain
+source priority, but also skip manually hidden receivers.
+
+Right-click a receiver and choose **Hide > For an hour** or **For a day**.
+The local expiry is saved across restarts; favorites and existing connections
+are preserved. Use **Directories > Show temporarily hidden SDRs** to inspect
+hidden entries, and **Hide > Unhide now** to restore one immediately. Automatic
+connections still skip hidden receivers when the inspection option is enabled.
