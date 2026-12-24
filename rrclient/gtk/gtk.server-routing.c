@@ -3435,8 +3435,18 @@ static double audio_card_pin_y(unsigned count, unsigned channel) {
 }
 static double audio_card_visual_height(unsigned playback, unsigned capture) {
    const unsigned lanes = MAX(playback, capture);
-   return MAX((double)RR_GTK_GRAPH_COMPACT_H,
-              lanes ? audio_card_pin_y(lanes, lanes - 1u) + 23. : RR_GTK_GRAPH_COMPACT_H);
+   if (!lanes) {
+      return RR_GTK_GRAPH_COMPACT_H;
+   }
+   /* Match the shared caption footer and PCM telemetry envelope. The
+    * card's last port determines its height, not its driver name. */
+   rr_gtk_graph_port_t pins[] = {
+      {.name = "FIRST", .y = audio_card_pin_y(lanes, 0)},
+      {.name = "LAST", .y = audio_card_pin_y(lanes, lanes - 1u)}
+   };
+   rr_gtk_graph_node_t face = {.ports = pins, .port_count = G_N_ELEMENTS(pins),
+                               .pcm_stats = TRUE};
+   return rr_gtk_graph_node_height(&face);
 }
 static void audio_size_canvas(void) {
    if (!audio_canvas) {

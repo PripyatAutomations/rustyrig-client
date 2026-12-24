@@ -3665,6 +3665,16 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
       .ptt_input = g_str_has_prefix(node->id, "rig.") &&
                    g_str_has_suffix(node->id, ".tx")
    };
+   /* Match the same special port catalogs used by the draw pass. */
+   if (g_str_has_prefix(node->id, "meter.voltage.")) {
+      face.ports = routing_voltage_input_ports;
+      face.port_count = G_N_ELEMENTS(routing_voltage_input_ports);
+   } else if (g_str_has_prefix(node->id, "soundboard.")) {
+      face.shape = RR_GTK_GRAPH_SHAPE_UTILITY;
+      face.ports = rr_gtk_graph_soundboard_ports(&face.port_count);
+   } else if (g_str_has_prefix(node->id, "proc.utility.")) {
+      face.shape = RR_GTK_GRAPH_SHAPE_UTILITY;
+   }
    /* A block's bounds, sockets and painting must share the same live
     * descriptor inventory. Otherwise extra control sockets spill outside
     * the measured block or collide with status rows. */
@@ -3791,6 +3801,7 @@ static void routing_layout_auto(gboolean reset) {
       guint *canonical = g_new(guint, count);
       rr_gtk_graph_edge_t *wired = g_new0(rr_gtk_graph_edge_t, MAX(graph_snapshot->link_count, 1u));
       guint used = 0;
+      double tallest = RR_GTK_GRAPH_NODE_H;
       for (guint i = 0; i < count; i++) {
          canonical[i] = G_MAXUINT;
          const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
@@ -3813,6 +3824,7 @@ static void routing_layout_auto(gboolean reset) {
          }
          if (canonical[i] == G_MAXUINT) {
             canonical[i] = i;
+            tallest = MAX(tallest, routing_pcm_height(node));
          }
       }
       for (guint j = 0; j < graph_snapshot->link_count; j++) {
@@ -3826,7 +3838,10 @@ static void routing_layout_auto(gboolean reset) {
          }
          wired[used++] = (rr_gtk_graph_edge_t){.from = src, .to = dst, .kind = RR_GTK_GRAPH_NORMAL};
       }
-      rr_gtk_graph_auto_layout(visual, count, wired, used, 125., 96.);
+      /* The compact topology adapter has no live port inventory.
+       * Reserve the measured face height in its row stride. */
+      rr_gtk_graph_auto_layout(visual, count, wired, used, 125.,
+                               96. + tallest - RR_GTK_GRAPH_NODE_H);
       for (guint i = 0; i < count; i++) {
          if (visual[i].hidden) {
             continue;

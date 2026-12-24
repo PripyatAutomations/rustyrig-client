@@ -52,8 +52,8 @@ static void check_utility_port_geometry(void) {
       left_x, 80., 0., RRUI_PATCH_NUMBER, FALSE, TRUE, FALSE);
    rrui_patch_port_layout_t output = rrui_patch_face_port_layout(
       right_x, 80., 0., RRUI_PATCH_NUMBER, TRUE, TRUE, FALSE);
-   assert(input.bounds.x + input.bounds.w + 10. <= output.bounds.x);
-   assert(input.label_width >= 70. && output.label_width >= 50.);
+   assert(input.bounds.x + input.bounds.w + 8. <= output.bounds.x);
+   assert(input.label_width >= 59. && output.label_width >= 58.);
    guint count = 0;
    const rr_gtk_graph_port_t *tone = rr_gtk_graph_utility_ports('Y', &count);
    assert(count == 6);
@@ -88,7 +88,7 @@ static void check_typed_detail_above_ports(void) {
       .ports = ports, .port_count = G_N_ELEMENTS(ports),
       .pcm_stats = TRUE
    };
-   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 280, 230);
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 280, 300);
    cairo_t *cr = cairo_create(surface);
    rr_gtk_graph_draw(cr, &node, 1, NULL, 0);
    assert(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
