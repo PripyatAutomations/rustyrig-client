@@ -23203,11 +23203,70 @@ static const char *routing_splice_node_type(const rr_ag_view_node_t *n) {
       default: return "unknown";
    }
 }
+/* Keep user labels and descriptions on one escaped report line. */
+static void routing_splice_text(GString *out, const char *key, const char *value) {
+   if (value && *value) {
+      char *escaped = g_strescape(value, NULL);
+      g_string_append_printf(out, "  %s: \"%s\"\n", key, escaped);
+      g_free(escaped);
+   }
+}
+static const char *routing_splice_signal(unsigned type) {
+   switch (type) {
+      case RR_SIGNAL_PCM: return "PCM";
+      case RR_SIGNAL_BOOL: return "Boolean";
+      case RR_SIGNAL_NUMBER: return "CV";
+      case RR_SIGNAL_REAL: return "real";
+      case RR_SIGNAL_IQ: return "IQ";
+      case RR_SIGNAL_SERIAL: return "serial";
+      case RR_SIGNAL_SPECTRUM: return "spectrum";
+      case RR_SIGNAL_STRING: return "text";
+      default: return "unknown";
+   }
+}
+static const char *routing_splice_socket(guint node, guint32 socket) {
+   for (guint i = 0; i < graph_snapshot->typed_port_count; i++) {
+      const rr_ag_view_port_t *p = &graph_snapshot->typed_ports[i];
+      if (p->node == node && p->socket_id == socket && p->label[0]) {
+         return p->label;
+      }
+   }
+   return "(unnamed)";
+}
+static const char *routing_splice_state(guint i) {
+   const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+   if (graph_missing_since[i]) return "missing runtime";
+   switch (n->health) {
+      case RR_AG_HEALTHY: return "healthy";
+      case RR_AG_STOPPED: return "inactive";
+      case RR_AG_STARTING: return "starting";
+      case RR_AG_FAILED: return "failed";
+      default: return "unknown";
+   }
+}
+static void routing_splice_logic_block(const char *id, double x, double y,
+                                       double w, double h, gpointer data) {
+   (void)w;
+   (void)h;
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      if (!strcmp(graph_snapshot->nodes[i].id, id)) {
+         return;
+      }
+   }
+   GString *out = data;
+   g_string_append_printf(out, "block %s type=logic/control position=%.0f,%.0f\n", id, x, y);
+   char *key = g_strdup_printf("audio.graph.block-label.%s", id);
+   char *label = rrclient_database_setting_get(key);
+   routing_splice_text(out, "label", label);
+   g_free(label);
+   g_free(key);
+}
 static void routing_splices_clicked(GtkButton *button, gpointer unused) {
    (void)unused;
    if (!graph_snapshot) return;
    const guint page = rr_logic_canvas_get_page();
-   GString *out = g_string_new("# Blocks\n");
+   GString *out = g_string_new("# RustyRig Local routing diagnostic (current page)\n");
+   g_string_append_printf(out, "# Page %u; stable IDs identify graph objects.\n\n# Blocks\n", page);
    for (guint i = 0; i < graph_snapshot->node_count; ++i) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
       if (n->id[0] && routing_block_page(n->id) == page) {
@@ -23216,8 +23275,65 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
          g_string_append_printf(out, "block %s type=%s%s%s\n",
               n->id, routing_splice_node_type(n),
               room_label[0] ? "  # " : "", room_label);
+         routing_splice_text(out, "description", n->rig);
+         routing_splice_text(out, "room", n->stream_room);
+         char *key = g_strdup_printf("audio.graph.block-label.%s", n->id);
+         char *label = rrclient_database_setting_get(key);
+         routing_splice_text(out, "label", label);
+         g_free(label);
+         g_free(key);
+         g_string_append_printf(out, "  state: %s; position: %.0f,%.0f%s\n",
+            routing_splice_state(i), routing_node_x(n), routing_node_y(n),
+            n->read_only ? "; read-only" : "");
+         if (n->rate_hz || n->downstream_rate_hz) {
+            g_string_append_printf(out, "  PCM: %u -> %u Hz; channels=%u; format=%s%s%s\n",
+               n->rate_hz, n->downstream_rate_hz, (unsigned)n->channels,
+               n->sample_format == RR_PCM_F32LE ? "F32LE" :
+               n->sample_format == RR_PCM_S16LE ? "S16LE" : "unknown",
+               n->rate_requested ? "; requested rate" : "",
+               n->resampling ? "; resampling" : "");
+            if (n->pcm_telemetry_valid) {
+               g_string_append_printf(out, "  queue: %u ms; dropped=%" G_GUINT64_FORMAT
+                  "; starvation=%" G_GUINT64_FORMAT "\n",
+                  n->queued_ms, n->dropped_frames, n->starvation_events);
+               if (n->queue_range_valid) {
+                  g_string_append_printf(out, "  queue low/high: %u/%u ms\n",
+                     n->queue_min_ms, n->queue_max_ms);
+               }
+            } else {
+               g_string_append(out, "  telemetry: not measured\n");
+            }
+         }
+         if (routing_gain_supported(n)) {
+            g_string_append_printf(out, "  gain: %s L=%+.1f dB R=%+.1f dB\n",
+               routing_gain_input(n) ? "input stage" : "port stage",
+               routing_gain_input(n) ? n->input_gain_db[0] : n->port_gain_db[0],
+               routing_gain_input(n) ? n->input_gain_db[1] : n->port_gain_db[1]);
+         }
+         guint count = 0;
+         const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
+         unsigned slot = 0;
+         char extra;
+         rr_audio_utility_info_t utility = {0};
+         if (sscanf(n->id, "proc.utility.%u%c", &slot, &extra) == 1 &&
+             rr_audio_utility_get(slot, &utility)) {
+            ports = routing_utility_ports(utility.kind, slot, &count);
+            g_string_append_printf(out, "  utility: kind=%c; rate=%u Hz; PCM=%s\n",
+               utility.kind, utility.rate_hz, utility.muted_pcm ? "muted" : "unmuted");
+         }
+         for (guint p = 0; ports && p < count; p++) {
+            const rr_gtk_graph_port_t *pin = &ports[p];
+            g_string_append_printf(out, "  pin %s %s (socket=%u)%s\n",
+               pin->output ? "OUT" : "IN", pin->name ? pin->name : "(unnamed)",
+               pin->socket_id, pin->disabled ? " [inactive]" : "");
+         }
+         char source[64];
+         if (rr_roomtx_ptt_binding(n->id, source, sizeof(source))) {
+            g_string_append_printf(out, "  PTT source: %s\n", source);
+         }
       }
    }
+   rr_logic_canvas_foreach_block(routing_splice_logic_block, out);
    g_string_append(out, "\n# Connections\n");
    for (guint i = 0; i < graph_snapshot->link_count; ++i) {
       const rr_ag_view_link_t *link = &graph_snapshot->links[i];
@@ -23232,9 +23348,9 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
             unsigned src = (link->src_channels & bit) ? bit :
                            (link->src_channels & RR_AG_CHANNEL_LEFT) ?
                            RR_AG_CHANNEL_LEFT : RR_AG_CHANNEL_RIGHT;
-            g_string_append_printf(out, "wire audio %s/output.%s > %s/input.%s\n",
+            g_string_append_printf(out, "wire audio %s/output.%s > %s/input.%s [%s]\n",
                from, src == RR_AG_CHANNEL_RIGHT ? "right" : "left",
-               to, ch ? "right" : "left");
+               to, ch ? "right" : "left", link->inactive || routing_wire_is_pending(graph_snapshot, link) ? "inactive/pending" : "configured");
          }
       } else if (link->kind == RR_AG_CONTROL) {
          g_string_append_printf(out, "wire control %s/output.bool > %s/input.bool\n", from, to);
@@ -23250,8 +23366,20 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
       const char *to = graph_snapshot->nodes[w->dst].id;
       if (routing_block_page(from) != page && routing_block_page(to) != page) continue;
       g_string_append_printf(out,
-         "wire type%u %s/output.socket%u > %s/input.socket%u  # wire=%" G_GUINT64_FORMAT "\n",
-         w->signal_type, from, w->source_socket, to, w->destination_socket, w->wire_id);
+         "wire %s %s/output.%s(socket%u) > %s/input.%s(socket%u)  # wire=%" G_GUINT64_FORMAT " [%s -> %s]\n",
+         routing_splice_signal(w->signal_type), from,
+         routing_splice_socket(w->src, w->source_socket), w->source_socket, to,
+         routing_splice_socket(w->dst, w->destination_socket), w->destination_socket,
+         w->wire_id, routing_splice_state(w->src), routing_splice_state(w->dst));
+   }
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      char source[64];
+      if (routing_block_page(n->id) == page &&
+          rr_roomtx_ptt_binding(n->id, source, sizeof(source))) {
+         g_string_append_printf(out, "wire PTT %s > %s/PTT [%s]\n",
+            source, n->id, routing_splice_state(i));
+      }
    }
    GtkWidget *top = gtk_widget_get_toplevel(GTK_WIDGET(button));
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Splices", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
