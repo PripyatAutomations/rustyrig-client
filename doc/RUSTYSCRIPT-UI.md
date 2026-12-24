@@ -357,9 +357,11 @@ widget events are not delivered to your handlers even if IDs collide.
 Script-owned panels accept these GTK-neutral commands (queued to the frontend,
 so they do not return synchronous geometry measurements):
 
-- `ui.shrinkwrap(id)`: remove spare child margins, border widths and packing
+- `ui.shrinkwrap(id[, drag_handle])`: remove spare child margins, border widths and packing
   gaps, and resize the floating panel to its natural contents. The panel then
   follows its controls' size and is zoom-only rather than border-resizable.
+  The optional boolean controls the small body drag grip (default `true`);
+  set it to `false` when the normal title bar is a sufficient drag target.
 - `ui.size(id, width, height)`: request an explicit outer-panel size
   (60–4096 px per dimension), re-enabling resizing after shrinkwrap.
 - `ui.place(id, location, x, y)`: move a panel to main overlay (`"M"`) or
