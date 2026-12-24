@@ -1841,6 +1841,19 @@ static gboolean routing_effect_release(void);
 
 /* Explicit user refresh skips the normal 15-second vanished-node grace. */
 static gboolean graph_force_prune;
+static GHashTable *routing_explicit_deletes;
+static void routing_forget_block_settings(const char *identity);
+static void routing_mark_delete(const char *id) {
+   if (!id || !*id) {
+      return;
+   }
+   if (!routing_explicit_deletes) {
+      routing_explicit_deletes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   }
+   gint64 *expires = g_new(gint64, 1);
+   *expires = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+   g_hash_table_replace(routing_explicit_deletes, g_strdup(id), expires);
+}
 
 /* Fit when practical, but never shrink the default canvas below 80% just to squeeze a wide patchbay into a small window. Wheel/panel zoom may still zoom
  * further out. */
@@ -6038,6 +6051,7 @@ static void routing_zoom_reset_clicked(GtkButton *button, gpointer unused) {
 static guint routing_watchdog_source;
 static gint64 snapshot_sent_at;
 static rr_event_token_t show_token, snapshot_token, graph_token, routes_token, route_refused_token;
+static rr_event_token_t utility_deleted_token;
 static rr_event_token_t midi_widget_token;
 static rr_event_token_t listener_open_token;
 static bool snapshot_waiting;
@@ -9802,6 +9816,7 @@ static void routing_block_action(GtkMenuItem *item, gpointer unused) {
    }
 
    if (action == 4 && routing_block_removable(id)) {
+      routing_mark_delete(id);
       if (g_str_has_prefix(id,"local.iq.split.") ||
           g_str_has_prefix(id,"local.iq.combine.")) {
          unsigned slot=0;char extra=0;
@@ -10809,6 +10824,20 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
          if (old_to_display[i] != G_MAXUINT)
             continue;
          const char *old_id = graph_snapshot->nodes[i].id;
+         const gint64 *delete_until = routing_explicit_deletes ?
+            g_hash_table_lookup(routing_explicit_deletes, old_id) : NULL;
+         if (delete_until && *delete_until >= now) {
+            /* Explicit Delete plus authoritative absence is distinct
+             * from a worker dropping offline. Never retain its intent. */
+            routing_intent_drop_node(&graph_snapshot->nodes[i]);
+            routing_forget_block_settings(old_id);
+            g_hash_table_remove(routing_explicit_deletes, old_id);
+            topology_changed = TRUE;
+            continue;
+         }
+         if (delete_until) {
+            g_hash_table_remove(routing_explicit_deletes, old_id);
+         }
          /* The retired UUID-backed room-wide PTT face is not an offline
           * worker. Do not retain it as a stale saved graph block. */
          gboolean retired_room_ptt = FALSE;
@@ -12079,6 +12108,38 @@ static void routing_compact_set_hidden(routing_compact_control_t *control, gbool
    routing_compact_save(control);
 }
 
+static void routing_collect_setting_key(const char *key, const char *value, void *user) {
+   (void)value;
+   g_ptr_array_add(user, g_strdup(key));
+}
+static void routing_compact_forget_settings(const char *uuid) {
+   char *prefix = g_strdup_printf("audio.control.%s.", uuid);
+   GPtrArray *keys = g_ptr_array_new_with_free_func(g_free);
+   rrclient_database_setting_foreach_prefix(prefix, routing_collect_setting_key, keys);
+   for (guint i = 0; i < keys->len; i++) {
+      rrclient_database_setting_delete(g_ptr_array_index(keys, i));
+   }
+   g_ptr_array_unref(keys);
+   g_free(prefix);
+   char *panel = g_strdup_printf("audio-compact-%s", uuid);
+   const char *prefixes[] = {"ui.panel.stack.", "ui.panel.dock.",
+      "ui.panel.dock.size.", "ui.panel.dock.position.", "ui.panel.shrinkwrap."};
+   for (guint i = 0; i < G_N_ELEMENTS(prefixes); i++) {
+      char *key = g_strdup_printf("%s%s", prefixes[i], panel);
+      rrclient_database_setting_delete(key);
+      g_free(key);
+   }
+   char *compact = g_strdup_printf("%s@compact", panel);
+   char *half = g_strdup_printf("%s@half", panel);
+   char *wide = g_strdup_printf("%s@wide", panel);
+   const char *ids[] = {panel, compact, half, wide};
+   rrclient_database_window_delete_selected(ids, G_N_ELEMENTS(ids), NULL);
+   g_free(compact);
+   g_free(half);
+   g_free(wide);
+   g_free(panel);
+   routing_forget_block_settings(uuid);
+}
 static gboolean routing_compact_delete_idle(gpointer data) {
    char *uuid = data;
 
@@ -12091,6 +12152,7 @@ static gboolean routing_compact_delete_idle(gpointer data) {
          }
          routing_compact_numeric_publish(control, 'D');
          g_ptr_array_remove_index(routing_compact_controls, i);
+         routing_compact_forget_settings(uuid);
 
          if (routing_compact_controls->len) {
             routing_compact_save(g_ptr_array_index(routing_compact_controls, 0));
@@ -12113,6 +12175,28 @@ static gboolean routing_compact_delete_idle(gpointer data) {
 /* Only the visual blueprint owns a vanished block. Explicit deletion may
  * forget this saved placeholder, but must NEVER delete an active runtime
  * resource, release a device, or send a PCM disconnect request. */
+static void routing_forget_block_settings(const char *identity) {
+   if (!identity || !*identity) {
+      return;
+   }
+   const char *prefixes[] = {"audio.graph.layout.", "audio.rackbay.layout.", "audio.graph.node-page."};
+   char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
+   for (guint k = 0; k < G_N_ELEMENTS(prefixes); k++) {
+      char *key = g_strdup_printf("%s%s", prefixes[k], hash);
+      rrclient_database_setting_delete(key);
+      g_free(key);
+   }
+   g_free(hash);
+   char *label = g_strdup_printf("audio.graph.block-label.%s", identity);
+   rrclient_database_setting_delete(label);
+   g_free(label);
+   if (routing_saved_utility_kinds) g_hash_table_remove(routing_saved_utility_kinds, identity);
+   if (graph_patch_positions) g_hash_table_remove(graph_patch_positions, identity);
+   if (graph_rack_positions) g_hash_table_remove(graph_rack_positions, identity);
+   if (graph_positions) g_hash_table_remove(graph_positions, identity);
+   if (routing_block_pages) g_hash_table_remove(routing_block_pages, identity);
+   if (graph_pending_connected) g_hash_table_remove(graph_pending_connected, identity);
+}
 static gboolean routing_forget_inactive_block(const char *id) {
    if (!id || !*id || !graph_snapshot)
       return FALSE;
@@ -12157,23 +12241,10 @@ static gboolean routing_forget_inactive_block(const char *id) {
    /* An explicit Delete frees the saved position and page assignment too.
     * Disconnect/reconnect by itself never touches either setting. */
    const char *identities[] = {id, saved_alias[0] ? saved_alias : NULL};
-   const char *prefixes[] = {"audio.graph.layout.", "audio.rackbay.layout.", "audio.graph.node-page."};
    for (guint i = 0; i < G_N_ELEMENTS(identities); i++) {
-      const char *identity = identities[i];
-      if (!identity) continue;
-      char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
-      for (guint k = 0; k < G_N_ELEMENTS(prefixes); k++) {
-         char *key = g_strdup_printf("%s%s", prefixes[k], hash);
-         rrclient_database_setting_set(key, "");
-         g_free(key);
+      if (identities[i]) {
+         routing_forget_block_settings(identities[i]);
       }
-      g_free(hash);
-      if (routing_saved_utility_kinds) g_hash_table_remove(routing_saved_utility_kinds, identity);
-      if (graph_patch_positions) g_hash_table_remove(graph_patch_positions, identity);
-      if (graph_rack_positions) g_hash_table_remove(graph_rack_positions, identity);
-      if (graph_positions) g_hash_table_remove(graph_positions, identity);
-      if (routing_block_pages) g_hash_table_remove(routing_block_pages, identity);
-      if (graph_pending_connected) g_hash_table_remove(graph_pending_connected, identity);
    }
    Log(LOG_INFO, "gtk.routing", "Deleted explicitly saved inactive block %s and its visual cables", id);
    graph_canvas_update_size();
@@ -12192,6 +12263,7 @@ static gboolean routing_delete_selected(void) {
          continue; /* Built-in manual PTT source. */
       }
       if (routing_forget_inactive_block(id) || rr_logic_canvas_remove_block(id)) {
+         routing_forget_block_settings(id);
          removed = TRUE;
       } else if (!strcmp(id, "local.ui.onair")) {
          onair_disconnect();
@@ -12293,6 +12365,7 @@ static void routing_delete_id(const char *id) {
       routing_block_action(GTK_MENU_ITEM(proxy), NULL);
       gtk_widget_destroy(proxy);
    } else if (sscanf(id, "proc.lv2.%u%c", &slot, &tail) == 1 && slot >= 1 && slot <= RR_AUDIO_EFFECT_MAX) {
+      routing_mark_delete(id);
       audio_request_effect_block(&(rr_audio_effect_request_t){.action = 'D', .slot = slot});
       routing_queue();
    } else if (sscanf(id, "modem%u.", &slot) == 1 && slot >= 1 && slot <= RR_LOCAL_MODEM_MAX) {
@@ -24899,6 +24972,20 @@ static void routing_route_refused_event(const rr_event_message_t *message, void 
       gtk_widget_set_tooltip_text(routing_connection_status, reason);
    }
 }
+static void routing_utility_deleted(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length != sizeof(rr_audio_utility_request_t)) {
+      return;
+   }
+   const rr_audio_utility_request_t *request = message->payload;
+   if (request->action == 'D' && request->slot && request->slot <= RR_AUDIO_UTILITY_MAX) {
+      char id[64];
+      g_snprintf(id, sizeof(id), "proc.utility.%u", request->slot);
+      routing_mark_delete(id);
+      routing_forget_block_settings(id);
+      routing_queue();
+   }
+}
 static void routing_live_changed(const char *event, const char *data, rrconn_t *connection, void *unused) {
    (void)event;
    (void)data;
@@ -25055,6 +25142,7 @@ void gtk_audio_routing_init(void) {
    graph_token = event_on_message_domain_token(RRCLIENT_AUDIO_GRAPH_RESULT, routing_graph_snapshot_event, NULL, "gtk");
    routing_rackbay_token = event_on_domain_token("client.rackbay.updated", routing_rackbay_updated, NULL, "gtk");
    routes_token = event_on_domain_token("client.audio.route.changed", routing_live_changed, NULL, "gtk");
+   utility_deleted_token = event_on_message_domain_token(RR_AUDIO_UTILITY_APPLIED_EVENT, routing_utility_deleted, NULL, "gtk");
    midi_widget_token = event_on_message_domain_token(RRCLIENT_MIDI_WIDGET,routing_midi_widget_event,NULL,"gtk");
    voltage_sample_token=event_on_message_domain_token(RRCLIENT_VOLTMETER_SAMPLES,voltage_face_samples,NULL,"gtk");
    route_refused_token = event_on_message_domain_token("client.audio.route.refused",
@@ -25096,6 +25184,11 @@ void gtk_audio_routing_shutdown(void) {
       event_off_token(midi_widget_token);
       midi_widget_token=0;
    }
+   if (utility_deleted_token) {
+      event_off_token(utility_deleted_token);
+      utility_deleted_token = 0;
+   }
+   g_clear_pointer(&routing_explicit_deletes, g_hash_table_destroy);
    if (routes_token) {
       event_off_token(routes_token);
       routes_token = 0;
