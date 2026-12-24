@@ -52,7 +52,8 @@ void rr_recordings_status(rr_recording_status *status);
 #define RR_RECORDING_CHANNEL_MAX 16
 #define RR_RECORDING_LIVE_BINS 512
 gboolean rr_recordings_channel_start(unsigned id, rr_recording_format format,
-   const rr_recording_tags *tags, const char *source, unsigned rate, char channel);
+   const rr_recording_tags *tags, const char *source, unsigned rate, char channel,
+   gboolean pause_silence, unsigned tail_ms);
 void rr_recordings_channel_stop(unsigned id, const char *reason);
 void rr_recordings_channel_status(unsigned id, rr_recording_status *status);
 void rr_recordings_channel_push(unsigned id, const char *source, unsigned rate,

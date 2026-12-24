@@ -128,6 +128,7 @@ static inline unsigned rr_audio_utility_numeric_port(char kind, unsigned ordinal
 #define RR_UTILITY_AF_VIEW 'H'
 #define RR_UTILITY_VFO_VIEW 'U'
 #define RR_UTILITY_RF_VIEW 'X'
+#define RR_UTILITY_RECORDER 'K'
 static inline bool rr_audio_utility_radio_view(char kind) {
    return kind == RR_UTILITY_AF_VIEW || kind == RR_UTILITY_VFO_VIEW || kind == RR_UTILITY_RF_VIEW;
 }
@@ -201,6 +202,8 @@ typedef struct {
    char filter_sources[2][64];
    unsigned limiter_mode;
    bool comfort, adaptive;
+   unsigned recorder_channel, recorder_format, recorder_tail_ms;
+   bool recorder_pause_silence;
 } rr_audio_utility_info_t;
 /* One typed property catalog for GTK, TUI and RustyScript inspectors.
  * Writable properties use the existing validated action='P' request; live

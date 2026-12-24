@@ -36,6 +36,8 @@ typedef struct {
    size_t head, used;
    gboolean recording, stopping, failed, collecting;
    unsigned track;
+   gboolean pause_silence;
+   guint64 silence_frames, tail_frames;
    gint64 last_pcm_us;
    rr_recording_wave_bin wave[RR_RECORDING_LIVE_BINS], peak;
    unsigned wave_head, wave_count, peak_frames;
@@ -317,10 +319,11 @@ gboolean rr_recordings_start(rr_recording_format format, const rr_recording_tags
    return rr_recordings_start_source(format, tags, "local.mix.rx.lq", 16000, 'S');
 }
 gboolean rr_recordings_start_source(rr_recording_format format, const rr_recording_tags *tags, const char *source, unsigned rate, char channel) {
-   return rr_recordings_channel_start(0, format, tags, source, rate, channel);
+   return rr_recordings_channel_start(0, format, tags, source, rate, channel, FALSE, 0);
 }
 gboolean rr_recordings_channel_start(unsigned id, rr_recording_format format, const rr_recording_tags *tags,
-                                    const char *source, unsigned rate, char channel) {
+                                    const char *source, unsigned rate, char channel,
+                                    gboolean pause_silence, unsigned tail_ms) {
    if (id > RR_RECORDING_CHANNEL_MAX) {
       return FALSE;
    }
@@ -392,6 +395,9 @@ gboolean rr_recordings_channel_start(unsigned id, rr_recording_format format, co
    r->frames = 0;
    r->failed = FALSE;
    r->last_pcm_us = 0;
+   r->pause_silence = pause_silence;
+   r->tail_frames = (guint64)rate * MIN(tail_ms, 5000u) / 1000u;
+   r->silence_frames = r->tail_frames; /* No leading silence while armed. */
    r->wave_head = r->wave_count = r->peak_frames = 0;
    r->peak = (rr_recording_wave_bin){0};
    r->rate = rate;
@@ -458,6 +464,32 @@ void rr_recordings_channel_push(unsigned id, const char *source, unsigned rate,
       }
       g_mutex_unlock(&r->lock);
       return;
+   }
+   if (r->pause_silence) {
+      /* Exact digital silence only. Preserve weak RF audio and don't
+       * confuse a comfort-noise generator with missing PCM. */
+      gboolean silent = TRUE;
+      for (size_t i = 0; i < frames; i++) {
+         int16_t l = pcm[i * channels];
+         int16_t right = channels == 2 ? pcm[i * 2 + 1] : l;
+         if ((r->channel == 'L' ? l : r->channel == 'R' ? right :
+              r->channel == 'M' ? (int16_t)(((int32_t)l + right) / 2) :
+              (l != 0 || right != 0)) != 0) {
+            silent = FALSE;
+            break;
+         }
+      }
+      if (silent) {
+         frames = (size_t)MIN((guint64)frames,
+            r->tail_frames > r->silence_frames ? r->tail_frames - r->silence_frames : 0);
+         r->silence_frames += frames;
+      } else {
+         r->silence_frames = 0;
+      }
+      if (!frames) {
+         g_mutex_unlock(&r->lock);
+         return;
+      }
    }
    if (frames <= QUEUE_FRAMES - r->used) {
       const size_t tail = (r->head + r->used) % QUEUE_FRAMES;
