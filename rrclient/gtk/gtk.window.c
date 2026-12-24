@@ -2185,7 +2185,12 @@ bool gui_init(void) {
    GtkCssProvider *toolbar_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(toolbar_css,
                                    ".rr-main-toolbar button { min-height: 23px; min-width: 24px;"
-                                   " padding: 0 2px; margin: 0; border-width: 0; }"
+                                   " padding: 0 2px; margin: 0; border-width: 0;"
+                                   /* GTK themes can resume a stale color transition
+                                    * when a previously hidden button is mapped.
+                                    * Status chrome must paint its current state. */
+                                   " transition: none; }"
+                                   ".rr-main-toolbar button * { transition: none; }"
                                    ".rr-main-toolbar entry { min-height: 22px; padding: 0 2px; }"
                                    ".rr-main-toolbar .rr-connection-button { min-height: 23px;"
                                    " padding: 0 5px; margin: 0; }"
