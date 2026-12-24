@@ -8203,9 +8203,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                break;
             }
          const char *role =
-            g_str_has_suffix(n->id, ".transport.lq") ? "tx.lq" :
-            g_str_has_suffix(n->id, ".transport.hq") ? "tx.hq" :
-            g_str_has_suffix(n->id, ".tx") ? "tx" : "rx";
+            g_str_has_suffix(n->id, ".transport.lq") ? "transport.tx.lq" :
+            g_str_has_suffix(n->id, ".transport.hq") ? "transport.tx.hq" :
+            g_str_has_suffix(n->id, ".tx") ? "transport.tx" : "transport.rx";
          if (numbered_rig) {
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
                        "%.*s.rig%s.%s", (int)(rig - base), base, rig + 4, role);
@@ -8224,9 +8224,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
              !remote_rx_titles[i][0]) {
             /* A room whose media metadata has not arrived yet still gets
              * a short, meaningful title rather than room.audio.<UUID>. */
-            const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "TX LQ" :
-                               g_str_has_suffix(n->id, ".transport.hq") ? "TX HQ" :
-                               g_str_has_suffix(n->id, ".tx") ? "TX" : "RX";
+            const char *role = g_str_has_suffix(n->id, ".transport.lq") ? "transport TX · 16 kHz PCM encoder" :
+                               g_str_has_suffix(n->id, ".transport.hq") ? "transport TX · HQ PCM encoder" :
+                               g_str_has_suffix(n->id, ".tx") ? "transport TX · room PTT control" : "transport RX · decoded room audio";
             g_snprintf(remote_rx_titles[i], sizeof(remote_rx_titles[i]),
                        "Room %s (%.8s)", role, n->id + strlen("room.audio."));
          }
@@ -8341,7 +8341,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                              : RR_GTK_GRAPH_IO_BOTH,
                                .gain_pins = !g_str_has_prefix(n->id, "modem") && routing_gain_supported(n),
                                .ptt_pin = g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx"),
-                               .ptt_input = g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx"),
+                               .ptt_input = (g_str_has_prefix(n->id, "rig.") && g_str_has_suffix(n->id, ".tx")) ||
+                                   (g_str_has_prefix(n->id, "room.audio.") &&
+                                    (g_str_has_suffix(n->id, ".transport.lq") ||
+                                     g_str_has_suffix(n->id, ".transport.hq"))),
                                .fwdsp = (n->type == RR_AG_SINK && !strcmp(n->id, "local.dsp0.speaker.hq")) || g_str_has_prefix(n->id, "proc.lv2.")};
       if (g_str_has_prefix(n->id, "meter.voltage.")) {
          nodes[i].ports = routing_voltage_input_ports;
