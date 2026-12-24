@@ -320,11 +320,11 @@ static gboolean voltage_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
       }
       if (dot) {
          cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, .22);
-         cairo_arc(cr, 31., 51., 5., 0, 2. * G_PI);
+         cairo_arc(cr, 30., 51., 4.1, 0, 2. * G_PI);
          cairo_fill(cr);
       }
       cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, dot ? 1. : .10);
-      cairo_arc(cr, 31., 51., 3.2, 0, 2. * G_PI);
+      cairo_arc(cr, 30., 51., 3.2, 0, 2. * G_PI);
       cairo_fill(cr);
       cairo_restore(cr);
    }
