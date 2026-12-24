@@ -12046,7 +12046,8 @@ static void routing_compact_sync(void) {
             }
          }
       }
-      gboolean enabled = found || (!control->id[0] && !control->effect_worker[0]);
+      gboolean enabled = strcmp(control->kind, "enum") != 0 || found ||
+         (!control->id[0] && !control->effect_worker[0]);
       gtk_widget_set_sensitive(control->value, enabled);
       if (control->toggle)
          gtk_widget_set_sensitive(control->toggle, enabled);
@@ -14062,235 +14063,135 @@ static void routing_compact_bounds(double *width, double *height) {
    }
 }
 
+/* A compact face represents one graph source, with any number of edges.
+ * Only the legacy direct gain/effect property binding lives on the widget. */
 static gboolean routing_compact_target(const routing_compact_control_t *item, double *x, double *y) {
    if (item->effect_worker[0]) {
       return routing_effect_parameter_location(item->effect_worker, item->effect_element, item->effect_property, x, y);
    }
-
-   /* Draw the actual wiring from the compact widget directly to its
-    * utility socket; the core control.UUID node is only its runtime source. */
-   char source[64];
-   g_snprintf(source,sizeof(source),"control.%s",item->uuid);
-   if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
-      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
-      unsigned meter=0;
-      char tail=0, bound[64]={0};
-      if(sscanf(node->id,"meter.voltage.%u%c",&meter,&tail)==1 &&
-         audio_voltage_meter_info(meter,bound,NULL,NULL,NULL) &&
-         !strcmp(source,bound) && !graph_missing_since[i]) {
-         *x=routing_node_x(node)+routing_voltage_input_ports[0].x;
-         *y=routing_node_y(node)+routing_voltage_input_ports[0].y;
+   if (!graph_snapshot || !item->id[0] || g_str_has_prefix(item->id, "U|")) {
+      return FALSE;
+   }
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (routing_pcm_node_visible(node) && routing_same_source(node->id, item->id) &&
+          routing_gain_supported(node)) {
+         *x = graph_gain_x(node);
+         *y = graph_gain_y(node, item->channel);
          return TRUE;
       }
    }
-   if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
-      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
-      unsigned slot=0;
-      char tail=0;
-      rr_audio_utility_info_t info={0};
-      if(sscanf(node->id,"proc.utility.%u%c",&slot,&tail)!=1 ||
-         !rr_audio_utility_get(slot,&info) || graph_missing_since[i])
-         continue;
-      const gboolean bypass=!strcmp(info.bypass_source,source);
-      const gboolean sensitivity=!strcmp(info.sensitivity_source,source);
-      const gboolean value=!strcmp(info.control,source);
-      unsigned bound_slot=0,bound_port=0;
-      const gboolean stored=routing_compact_utility_target(item->id,&bound_slot,&bound_port) && bound_slot==slot;
-      if(!bypass && !sensitivity && !value && !stored) continue;
-      guint count=0;
-      const rr_gtk_graph_port_t *ports=routing_utility_ports(info.kind,slot,&count);
-      for(guint p=0;p<count;p++) {
-         if(ports[p].output) continue;
-         if((bypass || (stored && bound_port==RR_UTILITY_BYPASS)) &&
-            ports[p].name && !strcmp(ports[p].name,"BYPASS")) {
-            *x=routing_node_x(node)+ports[p].x;
-            *y=routing_node_y(node)+ports[p].y;
-            return TRUE;
-         }
-         if((sensitivity || (stored && bound_port==RR_UTILITY_SENSITIVITY)) &&
-            ports[p].name && g_str_has_prefix(ports[p].name,"SENS")) {
-            *x=routing_node_x(node)+ports[p].x;
-            *y=routing_node_y(node)+ports[p].y;
-            return TRUE;
-         }
-         if((value || (stored && bound_port==RR_UTILITY_CONTROL)) &&
-            ports[p].signal==RR_GTK_GRAPH_SIGNAL_NUMBER &&
-            (!ports[p].name || !g_str_has_prefix(ports[p].name,"SENS"))) {
-            *x=routing_node_x(node)+ports[p].x;
-            *y=routing_node_y(node)+ports[p].y;
-            return TRUE;
-         }
-      }
-   }
-
-   if (!graph_snapshot) {
-      return FALSE;
-   }
-
-   for (guint i = 0; i < graph_snapshot->node_count; i++) {
-      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-
-      if (!routing_same_source(node->id, item->id) || graph_missing_since[i] || !routing_gain_supported(node)) {
-         continue;
-      }
-      /* The target socket is painted over the L/R trim's actual slider. Keep that control pin visually separate from the PCM connector. */
-      *x = graph_gain_x(node);
-      *y = graph_gain_y(node, item->channel);
-
-      return TRUE;
-   }
-
    return FALSE;
 }
-
-static void routing_compact_output_corner(const routing_compact_control_t *item, double tx, double ty, double *out_x, double *out_y) {
-   const double corners[4][2] = {{item->x, item->y + ROUTING_CONTROL_HEIGHT / 2.},
-                                 {item->x + ROUTING_CONTROL_WIDTH / 2., item->y},
-                                 {item->x + ROUTING_CONTROL_WIDTH, item->y + ROUTING_CONTROL_HEIGHT / 2.},
-                                 {item->x + ROUTING_CONTROL_WIDTH / 2., item->y + ROUTING_CONTROL_HEIGHT}};
-   double best = G_MAXDOUBLE;
-   guint nearest = 2;
-
-   for (guint k = 0; k < G_N_ELEMENTS(corners); k++) {
-      double dx = tx - corners[k][0], dy = ty - corners[k][1];
-      double distance = dx * dx + dy * dy;
-
-      if (distance < best) {
-         best = distance;
-         nearest = k;
-      }
+static gboolean routing_compact_link_endpoint(const rr_ag_view_link_t *link, double *x, double *y) {
+   if (!graph_snapshot || link->dst >= graph_snapshot->node_count) {
+      return FALSE;
    }
-
-   *out_x = corners[nearest][0];
-   *out_y = corners[nearest][1];
+   const rr_ag_view_node_t *node = &graph_snapshot->nodes[link->dst];
+   if (!routing_pcm_node_visible(node)) {
+      return FALSE;
+   }
+   unsigned slot = 0;
+   char tail;
+   if (sscanf(node->id, "meter.voltage.%u%c", &slot, &tail) == 1) {
+      *x = routing_node_x(node) + routing_voltage_input_ports[0].x;
+      *y = routing_node_y(node) + routing_voltage_input_ports[0].y;
+      return TRUE;
+   }
+   rr_audio_utility_info_t info;
+   if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+       rr_audio_utility_get(slot, &info)) {
+      guint count = 0, ordinal = 0;
+      const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
+      for (guint k = 0; k < count; k++) {
+         const rr_gtk_graph_port_t *pin = &ports[k];
+         if (pin->output || (pin->signal != RR_GTK_GRAPH_SIGNAL_NUMBER &&
+                             pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN)) {
+            continue;
+         }
+         guint index = ordinal++;
+         if (info.kind == 'F' && pin->name) {
+            index = !strcmp(pin->name, "BYPASS") ? 1 :
+                    g_str_has_prefix(pin->name, "SENS") ? 2 : 0;
+         }
+         if (index == link->control_pin) {
+            *x = routing_node_x(node) + pin->x;
+            *y = routing_node_y(node) + pin->y;
+            return TRUE;
+         }
+      }
+      return FALSE;
+   }
+   if (sscanf(node->id, "osc.%u%c", &slot, &tail) == 1 && link->control_pin < 3) {
+      *x = routing_node_x(node);
+      *y = routing_node_y(node) + 55. + 19. * link->control_pin;
+      return TRUE;
+   }
+   return FALSE;
+}
+static void routing_compact_output_corner(const routing_compact_control_t *item, double tx, double ty, double *out_x, double *out_y) {
+   (void)tx;
+   (void)ty;
+   *out_x = item->x + ROUTING_CONTROL_WIDTH;
+   *out_y = item->y + ROUTING_CONTROL_HEIGHT / 2.;
 }
 
 /* Unbind only exact source matches; no disconnect path may clear another
  * controller's wiring. The same primitive serves hit testing and Wires. */
-static const char *routing_compact_wire_destination(const routing_compact_control_t *c) {
-   if(!c || !graph_snapshot) return NULL;
-   char source[64];
-   g_snprintf(source,sizeof(source),"control.%s",c->uuid);
-   /* Keep the same ordering as routing_compact_target(): meters first. */
-   for(guint i=0;i<graph_snapshot->node_count;i++) {
-      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
-      unsigned slot=0;
-      char tail=0, bound[64]={0};
-      if(sscanf(node->id,"meter.voltage.%u%c",&slot,&tail)==1 &&
-         !graph_missing_since[i] &&
-         audio_voltage_meter_info(slot,bound,NULL,NULL,NULL) &&
-         !strcmp(source,bound)) return node->id;
+static gboolean routing_compact_binding_in_snapshot(const char *source, const char *target) {
+   if (!graph_snapshot) {
+      return FALSE;
    }
-   for(guint i=0;i<graph_snapshot->node_count;i++) {
-      const rr_ag_view_node_t *node=&graph_snapshot->nodes[i];
-      unsigned slot=0;
-      char tail=0;
-      rr_audio_utility_info_t info={0};
-      if(sscanf(node->id,"proc.utility.%u%c",&slot,&tail)==1 &&
-         !graph_missing_since[i] && rr_audio_utility_get(slot,&info) &&
-         (!strcmp(info.bypass_source,source) || !strcmp(info.sensitivity_source,source) || !strcmp(info.control,source)))
-         return node->id;
-   }
-   return NULL;
-}
-static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
-   if(!uuid || !*uuid) return 0;
-   char source[64];
-   g_snprintf(source,sizeof(source),"control.%s",uuid);
-   guint removed=0;
-   if(graph_snapshot) for(guint i=0;i<graph_snapshot->node_count;i++) {
-      const rr_ag_view_node_t *n=&graph_snapshot->nodes[i];
-      if(target && strcmp(n->id,target)) continue;
-      unsigned slot=0;
-      char tail=0;
-      rr_audio_utility_info_t info={0};
-      if(sscanf(n->id,"proc.utility.%u%c",&slot,&tail)==1 &&
-         rr_audio_utility_get(slot,&info)) {
-         if(!strcmp(info.bypass_source,source)) {
-            rr_audio_utility_request_t req={.action='W',.slot=slot,
-               .port_id=RR_UTILITY_BYPASS,.value=0.f};
-            g_strlcpy(req.source,source,sizeof(req.source));
-            rr_audio_utility_request(&req);
-            removed++;
-         }
-         if (!strcmp(info.sensitivity_source, source)) {
-            rr_audio_utility_request_t req = {.action='W', .slot=slot,
-               .port_id=RR_UTILITY_SENSITIVITY, .value=0.f};
-            g_strlcpy(req.source, source, sizeof(req.source));
-            rr_audio_utility_request(&req);
-            removed++;
-         }
-         if(!strcmp(info.control,source)) {
-            rr_audio_utility_request_t req={.action='C',.slot=slot};
-            rr_audio_utility_request(&req);
-            removed++;
-         }
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *link = &graph_snapshot->links[i];
+      if (link->src < graph_snapshot->node_count && link->dst < graph_snapshot->node_count &&
+          !strcmp(graph_snapshot->nodes[link->src].id, source) &&
+          !strcmp(graph_snapshot->nodes[link->dst].id, target)) {
+         return TRUE;
       }
-      char bound[64]={0};
-      if(sscanf(n->id,"meter.voltage.%u%c",&slot,&tail)==1 &&
-         audio_voltage_meter_info(slot,bound,NULL,NULL,NULL) &&
-         !strcmp(bound,source) && routing_meter_disconnect(n->id,source))
-         removed++;
-   }
-   if (removed) {
-      /* Do not retain a persisted utility binding after removing its wire.
-       * Otherwise the faceplate still draws it and restart reconnects it. */
-      for (guint i = 0; routing_compact_controls && i < routing_compact_controls->len; i++) {
-         routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
-         unsigned slot = 0, port = 0;
-         if (strcmp(control->uuid, uuid) || !routing_compact_utility_target(control->id, &slot, &port)) {
-            continue;
-         }
-         char destination[64];
-         g_snprintf(destination, sizeof(destination), "proc.utility.%u", slot);
-         if (!target || !strcmp(target, destination)) {
-            control->id[0] = 0;
-            routing_compact_save(control);
-         }
-      }
-      routing_queue();
-      graph_canvas_update_size();
-   }
-   return removed;
-}
-/* Count only compact bindings not already represented in the ordinary
- * graph snapshot, so the Wires menu reports physical connections once. */
-static gboolean routing_compact_binding_in_snapshot(const char *source,const char *target) {
-   if(!graph_snapshot) return FALSE;
-   for(guint i=0;i<graph_snapshot->link_count;i++) {
-      const rr_ag_view_link_t *link=&graph_snapshot->links[i];
-      if(link->src>=graph_snapshot->node_count || link->dst>=graph_snapshot->node_count) continue;
-      if(!strcmp(graph_snapshot->nodes[link->src].id,source) &&
-         !strcmp(graph_snapshot->nodes[link->dst].id,target)) return TRUE;
    }
    return FALSE;
 }
-static guint routing_compact_wire_count_for_set(GHashTable *ids) {
-   if(!ids || !routing_compact_controls) return 0;
-   guint result=0;
-   for(guint i=0;i<routing_compact_controls->len;i++) {
-      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
-      const char *destination=routing_compact_wire_destination(c);
-      if(!destination) continue;
-      if(!g_hash_table_contains(ids,c->uuid) &&
-         !g_hash_table_contains(ids,destination)) continue;
-      char source[64];
-      g_snprintf(source,sizeof(source),"control.%s",c->uuid);
-      if(!routing_compact_binding_in_snapshot(source,destination)) result++;
+/* Meter bindings not represented in a snapshot are still independent
+ * destination-owned graph bindings. Count only those missing edges here. */
+static guint routing_compact_meter_set(GHashTable *ids, gboolean disconnect) {
+   if (!ids || !routing_compact_controls || !graph_snapshot) {
+      return 0;
    }
-   return result;
+   guint count = 0;
+   for (guint i = 0; i < routing_compact_controls->len; i++) {
+      const routing_compact_control_t *c = g_ptr_array_index(routing_compact_controls, i);
+      char source[64];
+      g_snprintf(source, sizeof(source), "control.%s", c->uuid);
+      for (guint n = 0; n < graph_snapshot->node_count; n++) {
+         const char *id = graph_snapshot->nodes[n].id;
+         unsigned slot;
+         char tail, bound[64];
+         if ((!g_hash_table_contains(ids, c->uuid) && !g_hash_table_contains(ids, id)) ||
+             sscanf(id, "meter.voltage.%u%c", &slot, &tail) != 1 ||
+             !audio_voltage_meter_info(slot, bound, NULL, NULL, NULL) ||
+             strcmp(bound, source) || routing_compact_binding_in_snapshot(source, id)) {
+            continue;
+         }
+         if (!disconnect || routing_meter_disconnect(id, source)) {
+            count++;
+         }
+      }
+   }
+   return count;
+}
+static guint routing_compact_wire_count_for_set(GHashTable *ids) {
+   return routing_compact_meter_set(ids, FALSE);
 }
 static guint routing_compact_wire_disconnect_for_set(GHashTable *ids) {
-   if(!ids || !routing_compact_controls) return 0;
-   guint result=0;
-   for(guint i=0;i<routing_compact_controls->len;i++) {
-      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
-      const char *destination=routing_compact_wire_destination(c);
-      if(destination && (g_hash_table_contains(ids,c->uuid) ||
-                          g_hash_table_contains(ids,destination)))
-         result+=routing_compact_wire_unbind(c->uuid,destination);
-   }
-   return result;
+   return routing_compact_meter_set(ids, TRUE);
+}
+static void routing_compact_cable(cairo_t *cr, double sx, double sy, double dx, double dy) {
+   cairo_new_path(cr);
+   cairo_set_source_rgba(cr, .24, .84, .38, .90);
+   cairo_set_line_width(cr, 2.2);
+   cairo_move_to(cr, sx, sy);
+   cairo_curve_to(cr, (sx + dx) / 2., sy, (sx + dx) / 2., dy, dx, dy);
 }
 static void routing_compact_draw(cairo_t *cr) {
    if (!routing_controls_visible || !routing_compact_controls) {
@@ -14305,35 +14206,53 @@ static void routing_compact_draw(cairo_t *cr) {
       const double cx = item->x + ROUTING_CONTROL_WIDTH / 2.;
       const double cy = item->y + ROUTING_CONTROL_HEIGHT / 2.;
       double tx, ty;
-      gboolean target = routing_compact_target(item, &tx, &ty);
-
-      if (routing_control_drag_index == (gint)i && routing_control_drag_wire) {
-         tx = item->pointer_x;
-         ty = item->pointer_y;
-         target = TRUE;
+      double start_x = item->x + ROUTING_CONTROL_WIDTH, start_y = cy;
+      char source[64];
+      g_snprintf(source, sizeof(source), "control.%s", item->uuid);
+      if (graph_snapshot) {
+         for (guint j = 0; j < graph_snapshot->link_count; j++) {
+            const rr_ag_view_link_t *link = &graph_snapshot->links[j];
+            if (link->src >= graph_snapshot->node_count ||
+                strcmp(graph_snapshot->nodes[link->src].id, source) ||
+                (link->kind != RR_AG_NUMBER && link->kind != RR_AG_CONTROL) ||
+                !routing_compact_link_endpoint(link, &tx, &ty)) {
+               continue;
+            }
+            routing_compact_cable(cr, start_x, start_y, tx, ty);
+            routing_painted_wire_t *wire = g_new0(routing_painted_wire_t, 1);
+            wire->owner = ROUTING_WIRE_LINK;
+            wire->link = *link;
+            wire->channel = link->kind == RR_AG_NUMBER ? link->control_pin : 0;
+            g_strlcpy(wire->source, source, sizeof(wire->source));
+            g_strlcpy(wire->destination, graph_snapshot->nodes[link->dst].id, sizeof(wire->destination));
+            routing_painted_wire_add(wire, cr);
+            cairo_stroke(cr);
+         }
+         for (guint j = 0; j < graph_snapshot->node_count; j++) {
+            const rr_ag_view_node_t *node = &graph_snapshot->nodes[j];
+            unsigned slot;
+            char tail, bound[64];
+            if (!routing_pcm_node_visible(node) ||
+                sscanf(node->id, "meter.voltage.%u%c", &slot, &tail) != 1 ||
+                !audio_voltage_meter_info(slot, bound, NULL, NULL, NULL) ||
+                strcmp(bound, source) || routing_compact_binding_in_snapshot(source, node->id)) {
+               continue;
+            }
+            routing_compact_cable(cr, start_x, start_y,
+               routing_node_x(node) + routing_voltage_input_ports[0].x,
+               routing_node_y(node) + routing_voltage_input_ports[0].y);
+            routing_capture_binding(cr, ROUTING_WIRE_METER, source, node->id, 0);
+            cairo_stroke(cr);
+         }
       }
-      double start_x, start_y;
-      routing_compact_output_corner(item, target ? tx : item->x + ROUTING_CONTROL_WIDTH + 40., target ? ty : cy, &start_x, &start_y);
-
-      if (target) {
-         cairo_set_source_rgba(cr, .24, .84, .38, .90);
-         cairo_set_line_width(cr, 2.2);
-         double mx = (start_x + tx) / 2., my = (start_y + ty) / 2.;
-         cairo_move_to(cr, start_x, start_y);
-
-         if (fabs(tx - start_x) >= fabs(ty - start_y)) {
-            cairo_curve_to(cr, mx, start_y, mx, ty, tx, ty);
-         } else {
-            cairo_curve_to(cr, start_x, my, tx, my, tx, ty);
-         }
-         if (!(routing_control_drag_index == (gint)i && routing_control_drag_wire)) {
-            const char *destination = routing_compact_wire_destination(item);
-            routing_capture_binding(cr, ROUTING_WIRE_COMPACT, item->uuid,
-                                    destination ? destination : item->id, 0);
-         }
+      if (routing_compact_target(item, &tx, &ty)) {
+         routing_compact_cable(cr, start_x, start_y, tx, ty);
+         routing_capture_binding(cr, ROUTING_WIRE_COMPACT, item->uuid, item->id, 0);
          cairo_stroke(cr);
-         /* The destination already has a typed socket and chevrons.
-          * Do not draw a second circular terminal over its faceplate. */
+      }
+      if (routing_control_drag_index == (gint)i && routing_control_drag_wire) {
+         routing_compact_cable(cr, start_x, start_y, item->pointer_x, item->pointer_y);
+         cairo_stroke(cr);
       }
       cairo_new_path(cr);
       cairo_move_to(cr, item->x, cy);
@@ -15280,11 +15199,8 @@ static gboolean routing_compact_drag_release(double x, double y) {
                g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
                routing_compact_numeric_publish(item, 'S');
                rr_audio_utility_request(&req);
-               if(req.port_id) {
-                  g_snprintf(item->id,sizeof(item->id),"U|%u|%u",slot,req.port_id);
-                  item->effect_worker[0]=item->effect_element[0]=item->effect_property[0]=0;
-                  routing_compact_save(item);
-               }
+               /* Destination owns this persisted binding. Adding a cable
+                * must not replace the widget's other graph connections. */
                routing_control_drag_index = -1;
                routing_control_drag_wire = FALSE;
                routing_queue();
@@ -16388,10 +16304,6 @@ static gboolean routing_disconnect_painted_wire(const routing_painted_wire_t *wi
          routing_compact_control_t *control = compact_control_find(wire->source);
          if (!control) {
             return FALSE;
-         }
-         const char *target = routing_compact_wire_destination(control);
-         if (target) {
-            return !strcmp(target, wire->destination) && routing_compact_wire_unbind(wire->source, target);
          }
          if (strcmp(control->id, wire->destination)) {
             return FALSE;
@@ -17541,8 +17453,9 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          return FALSE;
       }
       rr_audio_utility_request_t req = {.slot = slot, .action = link->kind == RR_AG_NUMBER ? 'C' : channel ? 'J' : 'I'};
-      if (info.kind == 'F' && link->kind == RR_AG_NUMBER && link->control_pin == 1) {
-         req.action='W'; req.port_id=RR_UTILITY_BYPASS;
+      if (info.kind == 'F' && link->kind == RR_AG_NUMBER && link->control_pin > 0) {
+         req.action = 'W';
+         req.port_id = link->control_pin == 1 ? RR_UTILITY_BYPASS : RR_UTILITY_SENSITIVITY;
          g_strlcpy(req.source,src,sizeof(req.source));
       } else if ((info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) && link->kind == RR_AG_NUMBER) {
          req.action = 'W';
@@ -17564,6 +17477,16 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          g_snprintf(req.source, sizeof(req.source), "%s%s", src, suffix);
       }
       rr_audio_utility_request(&req);
+      if (link->kind == RR_AG_NUMBER && g_str_has_prefix(src, "control.")) {
+         routing_compact_control_t *control = compact_control_find(src);
+         unsigned saved_slot = 0, saved_port = 0;
+         unsigned port = req.port_id ? req.port_id : RR_UTILITY_CONTROL;
+         if (control && routing_compact_utility_target(control->id, &saved_slot, &saved_port) &&
+             saved_slot == slot && saved_port == port) {
+            control->id[0] = 0;
+            routing_compact_save(control);
+         }
+      }
    } else if (g_str_has_prefix(src, "proc.utility.") && (!strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq")) && sscanf(src, "proc.utility.%u", &slot) == 1) {
       rr_audio_utility_info_t info;
       if (!rr_audio_utility_get(slot, &info)) {
