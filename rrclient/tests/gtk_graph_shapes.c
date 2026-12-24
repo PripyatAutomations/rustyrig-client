@@ -28,6 +28,72 @@ static void check_rackbay_socket_path_isolation(void) {
    cairo_destroy(cr);
    cairo_surface_destroy(surface);
 }
+
+static void check_utility_port_geometry(void) {
+   const char kinds[] = {'x', 'V', 'l', 'Y', 'N', 'W', 'T', 'E', 'D', 'M', 'R'};
+   for (guint k = 0; k < G_N_ELEMENTS(kinds); k++) {
+      guint count = 0;
+      const rr_gtk_graph_port_t *ports = rr_gtk_graph_utility_ports(kinds[k], &count);
+      assert(ports && count);
+      for (guint i = 0; i < count; i++) {
+         /* A 19px tab must remain inside the utility's vertical wall. */
+         assert(ports[i].y - 9.5 >= 35.);
+         assert(ports[i].y + 9.5 <= 117.);
+      }
+   }
+   guint count = 0;
+   const rr_gtk_graph_port_t *tone = rr_gtk_graph_utility_ports('Y', &count);
+   assert(count == 6);
+   assert(tone[0].y == 48. && tone[1].y == 67.);
+   assert(tone[2].y == 86. && tone[3].y == 105.);
+   assert(tone[4].y == tone[0].y && tone[5].y == tone[3].y);
+}
+static gboolean pixel_is_bright(const unsigned char *pixels, int stride, int x, int y) {
+   guint32 pixel = 0;
+   memcpy(&pixel, pixels + y * stride + x * 4, sizeof(pixel));
+   const guint alpha = (pixel >> 24) & 0xff;
+   const guint red = (pixel >> 16) & 0xff;
+   const guint green = (pixel >> 8) & 0xff;
+   const guint blue = pixel & 0xff;
+   return alpha > 200 && red > 180 && green > 180 && blue > 180;
+}
+/* Explicit-port detail belongs in the free header lane, not behind the
+ * socket tabs where the later port pass paints it out. */
+static void check_typed_detail_above_ports(void) {
+   const rr_gtk_graph_port_t ports[] = {
+      {.name = "AUDIO IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+       .output = FALSE, .x = 0., .y = 80.},
+      {.name = "PTT", .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+       .output = FALSE, .x = 0., .y = 116.},
+      {.name = "TALKING", .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+       .output = TRUE, .x = RR_GTK_GRAPH_NODE_W, .y = 80.}
+   };
+   rr_gtk_graph_node_t node = {
+      .x = 20., .y = 20., .title = "chat.room",
+      .subtitle = "Voice room TX",
+      .detail = "Voice room PCM + Boolean control",
+      .ports = ports, .port_count = G_N_ELEMENTS(ports),
+      .pcm_stats = TRUE
+   };
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 280, 230);
+   cairo_t *cr = cairo_create(surface);
+   rr_gtk_graph_draw(cr, &node, 1, NULL, 0);
+   assert(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+   cairo_surface_flush(surface);
+   const unsigned char *pixels = cairo_image_surface_get_data(surface);
+   const int stride = cairo_image_surface_get_stride(surface);
+   guint bright = 0;
+   for (int y = 70; y <= 86; y++) {
+      for (int x = 28; x < 245; x++) {
+         if (pixel_is_bright(pixels, stride, x, y)) {
+            bright++;
+         }
+      }
+   }
+   assert(bright > 8);
+   cairo_destroy(cr);
+   cairo_surface_destroy(surface);
+}
 static void check_shape(rr_gtk_graph_shape_t shape) {
    assert(rr_gtk_graph_shape_contains(shape, RR_GTK_GRAPH_NODE_W * .5, RR_GTK_GRAPH_NODE_H * .5));
    assert(!rr_gtk_graph_shape_contains(shape, -2, 20));
@@ -208,6 +274,8 @@ int main(void) {
    check_explicit_control_wires();
    check_hidden_nodes();
    check_inactive_block_dotted_outline();
+   check_utility_port_geometry();
+   check_typed_detail_above_ports();
    for (unsigned shape = RR_GTK_GRAPH_SHAPE_RECT; shape <= RR_GTK_GRAPH_SHAPE_UTILITY; shape++) {
       check_shape((rr_gtk_graph_shape_t)shape);
    }

@@ -5889,6 +5889,7 @@ static gint graph_drag_source = -1, graph_drag_channel = -1;
 static gint gain_drag_source = -1, gain_drag_channel = -1;
 static gboolean gain_drag_port;
 /* Shared source/mixer/sink slider geometry; leave 12px between tracks and pins, so the port remains separately draggable. */
+/* Stereo strips reserve distinct lanes for the slider, AUDIO caption and dB readback. */
 /* Compact L/R output trims reside inside each source block by its pins. */
 #define GRAPH_GAIN_W 60.0
 /* The slider is physically IN its signal-color terminal strip. Its hitbox,
@@ -8960,7 +8961,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
-                          y + (node->channels == 1 ? 11. : 17.));
+                          y + (node->channels == 1 ? 11. : 25.));
             cairo_show_text(cr, value);
          }
 
@@ -8999,7 +9000,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width,
-                          y + (node->channels == 1 ? 11. : 17.));
+                          y + (node->channels == 1 ? 11. : 25.));
             cairo_show_text(cr, value);
          }
       }
