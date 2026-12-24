@@ -1251,7 +1251,10 @@ static void roomtx_refresh_grant(void *data) {
          if (fwdsp_codec_start_local(r->codec, true, r->identity) >= 0) {
             fd = fwdsp_codec_dup_input(r->codec, true, r->identity);
             if (fd < 0) {
-               fwdsp_codec_stop_channel(r->codec, true, r->identity);
+               /* Start succeeded but its IPC writer is unusable. Do not
+                * cache a broken child for the next PTT grant. */
+               fwdsp_codec_stop_channel_immediate(
+                  r->codec, true, r->identity);
             }
          }
          if (fd >= 0) {
@@ -1268,8 +1271,10 @@ static void roomtx_refresh_grant(void *data) {
             g_async_queue_push(r->queue, command);
             Log(LOG_DEBUG, "audio.roomtx",
                 "Room TX encoder IPC ready: room=%s codec=%s stream=%u "
-                "generation=%d (PCM processed on dedicated worker)",
-                r->room, r->codec, (unsigned)r->stream, command->generation);
+                "generation=%d ptt-granted=%s (codec process prewarmed; "
+                "PCM remains gated until server-confirmed PTT)",
+                r->room, r->codec, (unsigned)r->stream, command->generation,
+                granted ? "yes" : "no");
          } else if (!r->codec_start_warn_us ||
                     at - r->codec_start_warn_us >= 30 * G_USEC_PER_SEC) {
             r->codec_start_warn_us = at;
