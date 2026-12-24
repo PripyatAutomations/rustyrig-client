@@ -34,7 +34,8 @@ typedef struct {
    GCond ready;
    int16_t *ring;
    size_t head, used;
-   gboolean recording, stopping, failed, collecting;
+   gboolean recording, stopping, failed, collecting, rate_mismatch;
+   gint accepting;
    unsigned track;
    gboolean pause_silence;
    guint64 silence_frames, tail_frames;
@@ -264,11 +265,16 @@ static gpointer recorder_worker(gpointer data) {
       }
 
       if (n && !rr_recording_encoder_write(encoder, block, n)) {
+         g_atomic_int_set(&r->accepting, FALSE);
+         g_mutex_lock(&r->lock);
+         r->dropped += n;
+         g_mutex_unlock(&r->lock);
          ok = FALSE;
          break;
       }
    }
 
+   g_atomic_int_set(&r->accepting, FALSE);
    if (encoder && !rr_recording_encoder_close(encoder)) {
       ok = FALSE;
    }
@@ -294,6 +300,10 @@ static gpointer recorder_worker(gpointer data) {
    g_mutex_lock(&r->lock);
    if (!r->stopped_us) {
       r->stopped_us = g_get_monotonic_time();
+   }
+   if (!ok) {
+      r->dropped += r->used;
+      r->used = 0;
    }
    r->failed = !ok;
    r->recording = FALSE;
@@ -394,6 +404,7 @@ gboolean rr_recordings_channel_start(unsigned id, rr_recording_format format, co
    r->dropped = 0;
    r->frames = 0;
    r->failed = FALSE;
+   r->rate_mismatch = FALSE;
    r->last_pcm_us = 0;
    r->pause_silence = pause_silence;
    r->tail_frames = (guint64)rate * MIN(tail_ms, 5000u) / 1000u;
@@ -408,6 +419,7 @@ gboolean rr_recordings_channel_start(unsigned id, rr_recording_format format, co
    r->stop_reason[0] = 0;
    r->stopping = FALSE;
    r->recording = TRUE;
+   g_atomic_int_set(&r->accepting, TRUE);
    r->worker = g_thread_new("rr-record-encoder", recorder_worker, r);
    g_mutex_unlock(&r->lock);
 
@@ -443,6 +455,9 @@ void rr_recordings_channel_push(unsigned id, const char *source, unsigned rate,
       return;
    }
    Recorder *r = &recorders[id];
+   if (!g_atomic_int_get(&r->accepting)) {
+      return; /* Idle tracks must not wait for path creation or cleanup. */
+   }
    /* Copy under the short queue lock. The worker never encodes or writes
     * files under this lock, and unrelated channels have separate locks. */
    g_mutex_lock(&r->lock);
@@ -456,7 +471,9 @@ void rr_recordings_channel_push(unsigned id, const char *source, unsigned rate,
        * Incompatible clocks cannot be written into the same container. */
       if (id) {
          r->dropped += frames;
+         r->rate_mismatch = TRUE;
       } else {
+         g_atomic_int_set(&r->accepting, FALSE);
          r->stopped_us = g_get_monotonic_time();
          r->stopping = TRUE;
          g_strlcpy(r->stop_reason, "Recording source sample rate changed", sizeof(r->stop_reason));
@@ -465,6 +482,7 @@ void rr_recordings_channel_push(unsigned id, const char *source, unsigned rate,
       g_mutex_unlock(&r->lock);
       return;
    }
+   r->rate_mismatch = FALSE;
    if (r->pause_silence) {
       /* Exact digital silence only. Preserve weak RF audio and don't
        * confuse a comfort-noise generator with missing PCM. */
@@ -526,6 +544,7 @@ void rr_recordings_channel_stop(unsigned id, const char *reason) {
          g_strlcpy(r->stop_reason, reason, sizeof(r->stop_reason));
       }
       r->stopping = TRUE;
+      g_atomic_int_set(&r->accepting, FALSE);
       g_cond_signal(&r->ready);
    }
    g_mutex_unlock(&r->lock);
@@ -558,7 +577,8 @@ void rr_recordings_channel_status(unsigned id, rr_recording_status *status) {
       .finalizing = r->recording && r->stopping,
       .paused = r->recording && !r->stopping &&
                 (!r->last_pcm_us || now - r->last_pcm_us >= 250 * G_TIME_SPAN_MILLISECOND),
-      .failed = r->failed,
+      .failed = r->failed, .rate_mismatch = r->rate_mismatch,
+      .queued_ms = r->rate ? (unsigned)(r->used * 1000u / r->rate) : 0,
       .elapsed_us = r->started_us ? MAX((gint64)0, (r->stopped_us ? r->stopped_us : now) - r->started_us) : 0,
       .frames = r->frames, .dropped = r->dropped, .rate = r->rate, .channel = r->channel};
    g_strlcpy(status->source, r->source, sizeof(status->source));

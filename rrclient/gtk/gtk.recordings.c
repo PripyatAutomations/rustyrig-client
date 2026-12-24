@@ -843,15 +843,16 @@ static void recorder_tracks_update(void) {
       if (id) {
          g_snprintf(title, sizeof(title), "CH %02u · %s", id,
                     st.failed ? "ERROR" : st.finalizing ? "FINALIZING" :
+                    st.rate_mismatch && st.recording ? "RATE MISMATCH" :
                     st.paused ? "PAUSED" : st.recording ? "RECORDING" : "IDLE");
       } else {
          g_snprintf(title, sizeof(title), "Monitor · %s", st.finalizing ? "FINALIZING" :
                     st.paused ? "PAUSED" : "RECORDING");
       }
       gtk_label_set_text(GTK_LABEL(ui.track[id].title), title);
-      g_snprintf(detail, sizeof(detail), "%s\n%.1f s PCM · %u Hz · %" G_GUINT64_FORMAT " dropped",
+      g_snprintf(detail, sizeof(detail), "%s\n%.1f s PCM · %u Hz\nQueue %u ms · %" G_GUINT64_FORMAT " dropped",
                  source && *source ? source : "Connect AUDIO IN",
-                 st.rate ? (double)st.frames / st.rate : 0., st.rate, st.dropped);
+                 st.rate ? (double)st.frames / st.rate : 0., st.rate, st.queued_ms, st.dropped);
       gtk_label_set_text(GTK_LABEL(ui.track[id].detail), detail);
       gtk_widget_set_tooltip_text(ui.track[id].detail, detail);
       if (id) {

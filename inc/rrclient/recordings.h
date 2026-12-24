@@ -40,10 +40,10 @@ void rr_recordings_stop(void);
 void rr_recordings_stop_reason(const char *reason);
 gboolean rr_recordings_active(void);
 typedef struct {
-   gboolean recording, finalizing, paused, failed;
+   gboolean recording, finalizing, paused, failed, rate_mismatch;
    gint64 elapsed_us;
    guint64 frames, dropped;
-   unsigned rate;
+   unsigned rate, queued_ms;
    char source[64], channel;
 } rr_recording_status;
 void rr_recordings_status(rr_recording_status *status);

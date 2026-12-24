@@ -1895,9 +1895,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                return;
             }
             if (!strcmp(r->property, "recorder_channel")) {
-               unsigned channel = (unsigned)r->value;
-               if (r->value < 1.f || r->value > RR_RECORDING_CHANNEL_MAX ||
-                   r->value != (float)channel || !recorder_channel_available(slot, channel)) {
+               unsigned channel = r->value >= 1.f && r->value <= RR_RECORDING_CHANNEL_MAX ?
+                  (unsigned)r->value : 0u;
+               if (!channel || r->value != (float)channel || !recorder_channel_available(slot, channel)) {
                   Log(LOG_WARN, "audio.recording", "%s: recording channel %.0f is unavailable", id, r->value);
                   return;
                }
@@ -2465,7 +2465,9 @@ bool rr_audio_utility_wants(const char *source) {
       if (!u->info.active) {
          continue;
       }
-      if (!strcmp(u->info.source_a, source) || !strcmp(u->info.source_b, source)) {
+      unsigned lane = 0;
+      if (!strcmp(u->info.source_a, source) || !strcmp(u->info.source_b, source) ||
+          (u->info.kind == RR_UTILITY_RECORDER && recorder_source_match(u->info.source_a, source, &lane))) {
          return true;
       }
       for (unsigned j = 0; j < RR_AUDIO_MIX_INPUT_MAX; j++) {

@@ -8708,6 +8708,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                rr_recordings_channel_status(info.recorder_channel, &st);
                g_snprintf(format_details[i], sizeof(format_details[i]), "CH %02u · %s · %.1f s",
                   info.recorder_channel, st.failed ? "ERROR" : st.finalizing ? "FINALIZING" :
+                  st.rate_mismatch && st.recording ? "RATE MISMATCH" :
                   st.paused ? "PAUSED" : st.recording ? "REC" : "IDLE",
                   st.rate ? (double)st.frames / st.rate : 0.);
                nodes[i].detail = format_details[i];
