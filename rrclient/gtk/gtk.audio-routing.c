@@ -13253,7 +13253,9 @@ static void routing_compact_restore(void) {
              item->momentary = !g_strcmp0(momentary,"true");
              if (on_color) gdk_rgba_parse(&item->on_color,on_color);
              if (off_color) gdk_rgba_parse(&item->off_color,off_color);
-             if (item->momentary) item->effect_value=0.;
+             if (item->momentary || (!strcmp(item->kind,"toggle") && item->midi_source[0])) {
+                item->effect_value=0.;
+             }
             routing_compact_apply_hints(item);
             routing_compact_apply_widget(item);
             item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));

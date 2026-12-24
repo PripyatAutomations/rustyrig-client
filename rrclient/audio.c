@@ -442,6 +442,7 @@ static unsigned char osc_bus[RR_AUDIO_OSC_MAX][2];
 /* Numeric signal registry. Values are live; only bindings are persisted.
  * Missing/stale controls never overwrite the configured fallback. */
 static gboolean audio_osc_has_low_consumer(unsigned slot);
+static bool audio_midi_source_online(const char *source);
 #define RR_OSC_CONTROL_SOURCES 128
 typedef struct {
    char id[64];
@@ -8751,7 +8752,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          continue;
       }
       rr_audio_graph_add_node(graph, osc_numeric[i].id, RR_AG_SOURCE);
-      rr_audio_graph_set_health(graph, osc_numeric[i].id, osc_numeric[i].valid ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      const bool online = osc_numeric[i].valid &&
+         (!g_str_has_prefix(osc_numeric[i].id, "control.midi.") ||
+          audio_midi_source_online(osc_numeric[i].id));
+      rr_audio_graph_set_health(graph, osc_numeric[i].id, online ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
    /* Real 48 kHz voice speaker mixer. The explicit output connection is
     * reflected here and enforced by the registered hq_engine stream route. */

@@ -154,6 +154,7 @@ static void midi_output_update(midi_port_t *p, unsigned channel) {
    }
 }
 static void midi_port_presence(midi_port_t *p, bool online) {
+   const bool changed = p->online != online;
    p->online = online;
    for (unsigned ch = 0; ch < 16; ch++) {
       rr_midi_voice_present(&p->voice[ch], online);
@@ -177,6 +178,11 @@ static void midi_port_presence(midi_port_t *p, bool online) {
             midi_publish(midi_outputs[i].id, 0., 'V');
          }
       }
+   }
+   if (changed) {
+      Log(LOG_INFO, "midi", "Controller '%s' %s (%s)", p->alias,
+          online ? "connected" : "disconnected", p->device);
+      event_emit("client.audio.route.changed", NULL, NULL);
    }
 }
 static void midi_port_close(midi_port_t *p) {
@@ -256,6 +262,19 @@ static bool midi_output_parse(const char *id, midi_output_t *c) {
    c->channel = ch - 1;
    g_strlcpy(c->id, id, sizeof(c->id));
    return true;
+}
+static bool audio_midi_source_online(const char *source) {
+   for (unsigned i = 0; i < MIDI_OUTPUTS; i++) {
+      if (strcmp(midi_outputs[i].id, source)) {
+         continue;
+      }
+      for (unsigned j = 0; j < MIDI_PORTS; j++) {
+         if (!strcmp(midi_outputs[i].alias, midi_ports[j].alias)) {
+            return midi_ports[j].online;
+         }
+      }
+   }
+   return false;
 }
 static void midi_output_visit(const char *key, const char *value, void *unused) {
    (void)unused;
@@ -420,6 +439,26 @@ static void midi_reload_config(void) {
    }
    g_strfreev(parts);
    g_free(ids);
+   /* An unbound switch must not leave a former hardware gate asserted.
+    * A deleted widget no longer has a live source; do not recreate it. */
+   for (unsigned j = 0; j < old_count; j++) {
+      midi_widget_t *o = &old[j];
+      if (!o->button) {
+         continue;
+      }
+      bool found = false;
+      for (unsigned i = 0; i < midi_widget_count; i++) {
+         if (!strcmp(o->uuid, midi_widgets[i].uuid)) {
+            found = true;
+            break;
+         }
+      }
+      char source[64];
+      g_snprintf(source, sizeof(source), "control.%s", o->uuid);
+      if (!found && audio_osc_numeric_slot(source, FALSE)) {
+         midi_publish(source, 0., 'V');
+      }
+   }
    g_free(old);
    for (unsigned i = 0; i < MIDI_PORTS; i++) {
       if (*midi_ports[i].alias) {
@@ -491,6 +530,23 @@ static bool midi_learn_event(midi_port_t *p, const rr_midi_event_t *e) {
    midi_learn_uuid[0] = 0;
    return true;
 }
+static void midi_release_note_gates(midi_port_t *p, unsigned channel) {
+   for (unsigned i = 0; i < MIDI_OUTPUTS; i++) {
+      midi_output_t *o = &midi_outputs[i];
+      if (o->event_source && o->kind == RR_MIDI_NOTE_ON &&
+          o->channel == channel && !strcmp(o->alias, p->alias)) {
+         midi_publish(o->id, 0., 'V');
+      }
+   }
+   for (unsigned i = 0; i < midi_widget_count; i++) {
+      midi_widget_t *w = &midi_widgets[i];
+      if (w->button && w->kind == RR_MIDI_NOTE_ON &&
+          w->channel == channel && !strcmp(w->alias, p->alias)) {
+         w->down = false;
+         midi_widget_apply(w, 0.);
+      }
+   }
+}
 static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
    if (!p->online || e->channel >= 16 || strcmp(e->device, p->device)) {
       return;
@@ -503,6 +559,9 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
    }
    if (e->number > 127 || e->value > (e->kind == RR_MIDI_PITCH_BEND ? 16383 : 127)) {
       return;
+   }
+   if (e->kind == RR_MIDI_CC && (e->number == 120 || e->number == 123)) {
+      midi_release_note_gates(p, e->channel);
    }
    if (midi_learn_event(p, e)) {
       return;
