@@ -8537,6 +8537,16 @@ static void audio_graph_rig_label(const struct rrclient_rx_stream *stream, char 
 /* Called only by the client core while both RX inventory and receiver
  * attachment ownership are stable. The grid is directory-declared metadata,
  * never an inferred physical site or a TX authorization. */
+static void audio_graph_stream_telemetry(rr_ag_view_node_t *node, const rr_audio_stream_status_t *status) {
+   node->pcm_telemetry_valid = status->mixer_rate_hz != 0;
+   node->queued_ms = status->mixer_rate_hz ? (guint32)(status->queued_frames * 1000ull / status->mixer_rate_hz) : 0;
+   node->queue_range_valid = status->queue_range_valid && status->mixer_rate_hz != 0;
+   node->queue_min_ms = node->queue_range_valid ? (guint32)(status->queue_min_frames * 1000ull / status->mixer_rate_hz) : 0;
+   node->queue_max_ms = node->queue_range_valid ? (guint32)(status->queue_max_frames * 1000ull / status->mixer_rate_hz) : 0;
+   node->dropped_frames = status->dropped_frames;
+   node->starvation_events = status->starvation_events;
+}
+
 static void audio_graph_source_metadata(rr_ag_view_node_t *node, const struct rrclient_rx_stream *stream) {
    if (!node || !stream) {
       return;
@@ -9621,6 +9631,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    if (snapshot && rr_audio_graph_snapshot(graph, snapshot)) {
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
+         /* Collect actual engine statistics before specialized node metadata
+          * branches can skip the common stream status path. */
+         rr_audio_engine_t *telemetry_owner = audio_stream_engine(node->id);
+         rr_audio_stream_status_t telemetry = {0};
+         if (telemetry_owner && rr_audio_engine_stream_status(telemetry_owner, node->id, &telemetry)) {
+            audio_graph_stream_telemetry(node, &telemetry);
+         }
          if (g_str_has_prefix(node->id, "room.ptt.") &&
              g_str_has_suffix(node->id, ".active")) {
             /* PTT ACTIVE is read-only and server-confirmed. The operator
@@ -10196,6 +10213,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   rr_audio_engine_t *engine = audio_stream_engine(streams[k].id);
                   rr_audio_stream_status_t status = {0};
                   if (engine && rr_audio_engine_stream_status(engine, streams[k].id, &status)) {
+                     audio_graph_stream_telemetry(node, &status);
                      node->rate_hz = status.source.sample_rate_hz;
                      node->downstream_rate_hz = status.mixer_rate_hz;
                      node->channels = status.source.channels;
@@ -10229,6 +10247,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                rr_audio_engine_t *owner = audio_stream_engine(streams[k].id);
 
                if (rr_audio_engine_stream_status(owner, streams[k].id, &status)) {
+                  audio_graph_stream_telemetry(node, &status);
                   node->rate_hz = status.source.sample_rate_hz;
                   node->downstream_rate_hz = status.mixer_rate_hz;
                   node->channels = status.source.channels;
