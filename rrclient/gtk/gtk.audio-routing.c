@@ -358,6 +358,37 @@ typedef struct {
    double offset_x, offset_y;
 } routing_trunk_wire_t;
 static GPtrArray *routing_trunk_wires;
+/* A wire's view geometry is independent of its runtime binding. Every
+ * painted cable supplies the same path and a stable backend reference. */
+typedef enum {
+   ROUTING_WIRE_LINK = 1, ROUTING_WIRE_TYPED = 2, ROUTING_WIRE_TRUNK = 4
+} routing_wire_owner_t;
+typedef struct {
+   routing_wire_owner_t owner;
+   cairo_path_t *path;
+   char source[64], destination[64];
+   rr_ag_view_link_t link;
+   rr_ag_view_typed_wire_t typed;
+   routing_trunk_wire_t trunk;
+   gint channel;
+} routing_painted_wire_t;
+static GPtrArray *routing_painted_wires;
+static guint routing_painted_page;
+static void routing_painted_wire_free(gpointer data) {
+   routing_painted_wire_t *wire = data;
+   if (wire->path) {
+      cairo_path_destroy(wire->path);
+   }
+   g_free(wire);
+}
+static void routing_painted_wire_add(routing_painted_wire_t *wire, cairo_t *cr) {
+   wire->path = cairo_copy_path_flat(cr);
+   if (!routing_painted_wires || !wire->path || wire->path->status != CAIRO_STATUS_SUCCESS) {
+      routing_painted_wire_free(wire);
+      return;
+   }
+   g_ptr_array_add(routing_painted_wires, wire);
+}
 static gboolean routing_trunk_serial_unbind(const routing_trunk_wire_t *a, const routing_trunk_wire_t *b);
 static gboolean routing_trunk_wire_exists(const routing_trunk_wire_t *wire) {
    if (!routing_trunk_graph || !wire) {
@@ -8295,6 +8326,52 @@ static void routing_schematic_refresh_schedule(void) {
    routing_schematic_refresh_source=g_timeout_add_full(
       G_PRIORITY_LOW,50,routing_schematic_refresh_idle,NULL,NULL);
 }
+typedef struct {
+   const rr_audio_graph_snapshot_t *graph;
+   const rr_gtk_graph_edge_t *edges;
+   const guint *indices;
+   const routing_wire_owner_t *owners;
+} routing_wire_capture_t;
+static void routing_capture_graph_wire(guint index, cairo_t *cr, gpointer user) {
+   const routing_wire_capture_t *capture = user;
+   const rr_audio_graph_snapshot_t *g = capture->graph;
+   const guint original = capture->indices[index];
+   routing_painted_wire_t *wire = g_new0(routing_painted_wire_t, 1);
+   wire->owner = capture->owners[index];
+   if (wire->owner == ROUTING_WIRE_LINK && original < g->link_count) {
+      wire->link = g->links[original];
+      if (wire->link.src >= g->node_count || wire->link.dst >= g->node_count) {
+         g_free(wire);
+         return;
+      }
+      g_strlcpy(wire->source, g->nodes[wire->link.src].id, sizeof(wire->source));
+      g_strlcpy(wire->destination, g->nodes[wire->link.dst].id, sizeof(wire->destination));
+      wire->channel = wire->link.kind == RR_AG_NUMBER ? wire->link.control_pin :
+         capture->edges[index].dst_pin == RR_GTK_GRAPH_PIN_RIGHT ? 1 : 0;
+   } else if (wire->owner == ROUTING_WIRE_TYPED && original < g->typed_wire_count) {
+      wire->typed = g->typed_wires[original];
+      if (wire->typed.src >= g->node_count || wire->typed.dst >= g->node_count) {
+         g_free(wire);
+         return;
+      }
+      g_strlcpy(wire->source, g->nodes[wire->typed.src].id, sizeof(wire->source));
+      g_strlcpy(wire->destination, g->nodes[wire->typed.dst].id, sizeof(wire->destination));
+   } else {
+      g_free(wire);
+      return;
+   }
+   routing_painted_wire_add(wire, cr);
+}
+static void routing_capture_trunk_wire(guint index, cairo_t *cr, gpointer user) {
+   const guint *indices = user;
+   if (!routing_trunk_wires || indices[index] >= routing_trunk_wires->len) {
+      return;
+   }
+   routing_painted_wire_t *wire = g_new0(routing_painted_wire_t, 1);
+   wire->owner = ROUTING_WIRE_TRUNK;
+   wire->trunk = *(const routing_trunk_wire_t *)g_ptr_array_index(routing_trunk_wires, indices[index]);
+   routing_painted_wire_add(wire, cr);
+}
 static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    gpointer unused, gboolean projection_only) {
    gint64 draw_started = rr_gtk_profile_enabled() ? g_get_monotonic_time() : 0;
@@ -8318,6 +8395,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    }
    /* A per-page canvas color stays behind every patch, wire and mark. */
    if (!projection_only) {
+      if (!routing_painted_wires) {
+         routing_painted_wires = g_ptr_array_new_with_free_func(routing_painted_wire_free);
+      }
+      g_ptr_array_set_size(routing_painted_wires, 0);
+      routing_painted_page = rr_logic_canvas_get_page();
       routing_page_background_draw(cr);
       /* Flows are background organization, never interactive obstacles. */
       routing_flows_draw(cr,g);
@@ -8679,6 +8761,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    }
 
    guint edge_count = 0;
+   guint edge_indices[G_N_ELEMENTS(edges)];
+   routing_wire_owner_t edge_owners[G_N_ELEMENTS(edges)];
 
    for (guint i = 0; i < g->link_count; i++) {
       rr_ag_view_link_t projected = g->links[i];
@@ -8719,10 +8803,14 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                                     : RR_GTK_GRAPH_NORMAL;
 
       if (kind == RR_GTK_GRAPH_NUMBER) {
+         edge_indices[edge_count] = i;
+         edge_owners[edge_count] = ROUTING_WIRE_LINK;
          edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link), .control_pin = link->control_pin};
          continue;
       }
       if (kind == RR_GTK_GRAPH_BYPASS || kind == RR_GTK_GRAPH_CONTROL) {
+         edge_indices[edge_count] = i;
+         edge_owners[edge_count] = ROUTING_WIRE_LINK;
          edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src, .to = link->dst, .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link)};
          continue;
       }
@@ -8732,6 +8820,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * whose destination channel mask is stereo. */
       if ((link->src_channels == RR_AG_CHANNEL_LEFT || link->src_channels == RR_AG_CHANNEL_RIGHT) && (link->dst_channels == RR_AG_CHANNEL_STEREO)) {
          for (guint channel = 0; channel < 2; channel++) {
+            edge_indices[edge_count] = i;
+            edge_owners[edge_count] = ROUTING_WIRE_LINK;
             edges[edge_count++] = (rr_gtk_graph_edge_t){.from = link->src,
                                                         .to = link->dst,
                                                         .kind = kind, .pending = link->inactive || routing_wire_is_pending(g, link),
@@ -8741,6 +8831,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          continue;
       }
       if (link->src_channels & RR_AG_CHANNEL_LEFT) {
+         edge_indices[edge_count] = i;
+         edge_owners[edge_count] = ROUTING_WIRE_LINK;
          edges[edge_count++] =
             (rr_gtk_graph_edge_t){.from = link->src,
                                   .to = link->dst,
@@ -8752,6 +8844,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
 
       if (link->src_channels & RR_AG_CHANNEL_RIGHT) {
+         edge_indices[edge_count] = i;
+         edge_owners[edge_count] = ROUTING_WIRE_LINK;
          edges[edge_count++] =
             (rr_gtk_graph_edge_t){.from = link->src,
                                   .to = link->dst,
@@ -8777,6 +8871,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
           (guint)source_pos >= nodes[wire->src].port_count ||
           (guint)dest_pos >= nodes[wire->dst].port_count)
          continue;
+      edge_indices[edge_count] = i;
+      edge_owners[edge_count] = ROUTING_WIRE_TYPED;
       edges[edge_count++] = (rr_gtk_graph_edge_t){
          .from = wire->src, .to = wire->dst,
          .kind = RR_GTK_GRAPH_NORMAL, .exact_ports = TRUE,
@@ -8990,6 +9086,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    }
    guint wires = 0, serial_nodes = 0;
    rr_gtk_graph_edge_t *links = g_new0(rr_gtk_graph_edge_t, MAX(1u, routing_trunk_wires ? routing_trunk_wires->len : 0));
+   guint *trunk_indices = g_new(guint, MAX(1u, terminal_capacity));
    for (guint j = 0; routing_trunk_wires && j < routing_trunk_wires->len; j++) {
       const routing_trunk_wire_t *w = g_ptr_array_index(routing_trunk_wires, j);
       if (!routing_trunk_wire_exists(w)) {
@@ -9040,6 +9137,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       if (!pin || pin > shapes[endpoint].count) {
          continue;
       }
+      trunk_indices[wires] = j;
       rr_gtk_graph_edge_t *e = &links[wires++];
       *e = (rr_gtk_graph_edge_t){.from = w->output ? host : g->node_count + endpoint,
                                  .to = w->output ? g->node_count + endpoint : host,
@@ -9052,6 +9150,27 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                  .exact_to = w->output || serial_terminal,
                                  .from_port = w->output ? 0 : pin - 1,
                                  .to_port = w->output ? pin - 1 : 0};
+      /* The saved directional ordinal names an actual host socket, not
+       * a legacy PCM L/R lane. Use it for all typed trunk cables. */
+      if (!serial_terminal) {
+         guint ordinal = 0;
+         for (guint pi = 0; all[host].ports && pi < all[host].port_count; pi++) {
+            if (all[host].ports[pi].output != w->output) {
+               continue;
+            }
+            if (ordinal++ != w->channel) {
+               continue;
+            }
+            if (w->output) {
+               e->exact_from = TRUE;
+               e->from_port = pi;
+            } else {
+               e->exact_to = TRUE;
+               e->to_port = pi;
+            }
+            break;
+         }
+      }
    }
    if (!projection_only) {
       /* Keep shadow routing identical to each foreground cable batch.
@@ -9062,7 +9181,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       rr_gtk_graph_draw_shadow_layer(cr, all + g->node_count, shown, NULL, 0);
    /* Both local Routing and SrvRouting paint with the same shared
     * node->cable->socket compositor. Only their view data differ. */
-   rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
+   const routing_wire_capture_t capture = {g, edges, edge_indices, edge_owners};
+   rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
+                                       routing_capture_graph_wire, (gpointer)&capture);
    /* Low-cost, view-only affordance. Exact socket/routing validation still
     * happens on drop. Reuse the same typed descriptors used by hit tests. */
    if (!projection_only && graph_drag_channel >= 0 &&
@@ -9092,8 +9213,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          routing_page_domain(rr_logic_canvas_get_page()),FALSE);
       g_free(saved);
    }
-      if (wires)
-         rr_gtk_graph_draw_cables(cr,all,g->node_count+shown+serial_nodes,links,wires);
+      if (wires) {
+         rr_gtk_graph_draw_cables_observe(cr, all, g->node_count+shown+serial_nodes,
+                                         links, wires, routing_capture_trunk_wire, trunk_indices);
+      }
       for (guint i=0;i<shown;i++) {
          rr_gtk_graph_edge_t no_links={0};
          rr_gtk_graph_draw_foreground(cr,&all[g->node_count+i],1,&no_links,0);
@@ -9153,6 +9276,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       g_free(scope);g_free(combined);g_free(ids);
    }
+   g_free(trunk_indices);
    g_free(links);
    for (guint i=0;i<serial_nodes;i++)
       g_free((gpointer)serial_ids[i]);
@@ -16105,54 +16229,97 @@ static void routing_compact_create(GtkButton *button, gpointer preferred_kind) {
 static gboolean graph_link_at_ex(double x,double y,guint *link_index,gint *channel,gboolean include_fixed);
 /* Find a painted page-local trunk cable; the A/B transport itself has
  * no cross-page drawn cable. Shared spline sampling matches ordinary wires. */
-static const routing_trunk_wire_t *routing_trunk_wire_hover(double x,double y) {
-   if (!routing_trunk_graph || !routing_trunk_wires || !graph_snapshot) return NULL;
-   const routing_trunk_wire_t *best_wire=NULL;
-   double best=12. / MAX(.5,graph_scale);
-   for (guint i=0;i<routing_trunk_wires->len;i++) {
-      const routing_trunk_wire_t *w=g_ptr_array_index(routing_trunk_wires,i);
-      if (!routing_trunk_wire_exists(w)) continue;
-      const rrs_patch_node_t *t=rrs_patch_node_find(routing_trunk_graph,w->trunk);
-      if (!t || t->page_id!=rr_logic_canvas_get_page()) continue;
-      rrui_trunk_block_t shape;
-      if (!rrui_trunk_block(routing_trunk_graph,w->trunk,&shape)) continue;
-      unsigned index=(unsigned)g_ascii_strtoull(w->pin+1,NULL,10);
-      if (!index || index>shape.count) continue;
-      const rrui_trunk_pin_t *p=&shape.pins[index-1];
-      double tx=shape.x+p->x,ty=shape.y+p->y;
-      gboolean located=FALSE;
-      double hx=0.,hy=0.;
-      for (guint j=0;j<graph_snapshot->node_count;j++) {
-         const rr_ag_view_node_t *n=&graph_snapshot->nodes[j];
-         if (strcmp(n->id,w->terminal) || !routing_pcm_node_visible(n)) continue;
-         hx=routing_node_x(n)+(w->output?RR_GTK_GRAPH_NODE_W:0.);
-         hy=routing_node_y(n)+(w->channel?RR_GTK_GRAPH_PIN_R_Y:RR_GTK_GRAPH_PIN_L_Y);
-         located=TRUE;
-         break;
+static gint routing_painted_link_index(const routing_painted_wire_t *wire) {
+   if (!graph_snapshot || wire->owner != ROUTING_WIRE_LINK) {
+      return -1;
+   }
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *link = &graph_snapshot->links[i];
+      if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count ||
+          link->kind != wire->link.kind || link->control_pin != wire->link.control_pin ||
+          strcmp(wire->source, graph_snapshot->nodes[link->src].id) ||
+          strcmp(wire->destination, graph_snapshot->nodes[link->dst].id)) {
+         continue;
       }
-      if (!located && w->signal==RR_SIGNAL_SERIAL)
-         for (guint j=0;j<routing_serial_count;j++)
-            if (!strcmp(routing_serial_nodes[j].id,w->terminal) &&
-                routing_block_on_page(w->terminal)) {
-               hx=routing_serial_nodes[j].x+w->offset_x;
-               hy=routing_serial_nodes[j].y+w->offset_y;
-               located=TRUE;
-               break;
-            }
-      if (!located) continue;
-      const double x0=w->output?hx:tx,y0=w->output?hy:ty;
-      const double x1=w->output?tx:hx,y1=w->output?ty:hy;
-      for (unsigned j=0;j<=64;j++) {
-         double sx,sy;
-         rr_patchbay_wire_point(x0,y0,x1,y1,rr_gtk_graph_wire_sag(),(double)j/64.,&sx,&sy);
-         double d=hypot(x-sx,y-sy);
-         if (d<best) {
-            best=d;
-            best_wire=w;
-         }
+      if ((link->kind == RR_AG_NORMAL || link->kind == RR_AG_BYPASS) &&
+          (!(link->dst_channels & (wire->channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT)) ||
+           !(link->src_channels & wire->link.src_channels))) {
+         continue;
+      }
+      return (gint)i;
+   }
+   return -1;
+}
+static const routing_trunk_wire_t *routing_painted_trunk(const routing_painted_wire_t *wire) {
+   if (wire->owner != ROUTING_WIRE_TRUNK) {
+      return NULL;
+   }
+   const routing_trunk_wire_t *key = &wire->trunk;
+   for (guint i = 0; routing_trunk_wires && i < routing_trunk_wires->len; i++) {
+      const routing_trunk_wire_t *w = g_ptr_array_index(routing_trunk_wires, i);
+      if (w->output == key->output && !strcmp(w->trunk, key->trunk) &&
+          !strcmp(w->pin, key->pin) && !strcmp(w->terminal, key->terminal) &&
+          !strcmp(w->terminal_pin, key->terminal_pin) && routing_trunk_wire_exists(w)) {
+         return w;
       }
    }
-   return best_wire;
+   return NULL;
+}
+static gboolean routing_painted_typed_current(const routing_painted_wire_t *wire) {
+   if (!graph_snapshot || wire->owner != ROUTING_WIRE_TYPED) {
+      return FALSE;
+   }
+   for (guint i = 0; i < graph_snapshot->typed_wire_count; i++) {
+      const rr_ag_view_typed_wire_t *w = &graph_snapshot->typed_wires[i];
+      if (w->src < graph_snapshot->node_count && w->dst < graph_snapshot->node_count &&
+          w->source_socket == wire->typed.source_socket &&
+          w->destination_socket == wire->typed.destination_socket &&
+          w->signal_type == wire->typed.signal_type &&
+          !strcmp(wire->source, graph_snapshot->nodes[w->src].id) &&
+          !strcmp(wire->destination, graph_snapshot->nodes[w->dst].id)) {
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+/* Pick the nearest actual painted centerline irrespective of signal type.
+ * Owner-specific checks validate current topology, never pointer geometry. */
+static const routing_painted_wire_t *routing_pick_painted_wire(double x, double y,
+   unsigned owners, gboolean include_fixed) {
+   if (!routing_painted_wires || routing_painted_page != rr_logic_canvas_get_page()) {
+      return NULL;
+   }
+   const routing_painted_wire_t *picked = NULL;
+   double best = CLAMP((graph_touch_pointer ? 21. : 12.) / MAX(.01, graph_scale), 8., 30.);
+   for (guint i = 0; i < routing_painted_wires->len; i++) {
+      const routing_painted_wire_t *w = g_ptr_array_index(routing_painted_wires, i);
+      if (!(owners & w->owner)) {
+         continue;
+      }
+      double d = rr_gtk_graph_wire_path_distance(w->path, x, y);
+      if (d >= best) {
+         continue;
+      }
+      if (w->owner == ROUTING_WIRE_LINK) {
+         gint index = routing_painted_link_index(w);
+         if (index < 0 || (!include_fixed && !routing_link_disconnectable(&graph_snapshot->links[index]))) {
+            continue;
+         }
+      } else if (w->owner == ROUTING_WIRE_TRUNK && !routing_painted_trunk(w)) {
+         continue;
+      } else if (w->owner == ROUTING_WIRE_TYPED &&
+                 (!routing_painted_typed_current(w) || (!include_fixed &&
+                  w->typed.signal_type != RR_SIGNAL_IQ && w->typed.signal_type != RR_SIGNAL_REAL))) {
+         continue;
+      }
+      picked = w;
+      best = d;
+   }
+   return picked;
+}
+static const routing_trunk_wire_t *routing_trunk_wire_hover(double x,double y) {
+   const routing_painted_wire_t *wire = routing_pick_painted_wire(x, y, ROUTING_WIRE_TRUNK, TRUE);
+   return wire ? routing_painted_trunk(wire) : NULL;
 }
 static gchar *routing_trunk_hover_details(const char *id) {
    if (!routing_trunk_graph || !id) return NULL;
@@ -17109,128 +17276,19 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
           (!strcmp(to, "local.mix.rx.lq") || !strcmp(to, "local.mix.rx.hq"));
 }
 
-static const rr_gtk_graph_port_t *routing_typed_ports(const rr_ag_view_node_t *n, guint *count) {
-   *count = 0;
-   if (g_str_has_prefix(n->id, "meter.voltage.")) {
-      *count = G_N_ELEMENTS(routing_voltage_input_ports);
-      return routing_voltage_input_ports;
-   }
-   if (g_str_has_prefix(n->id, "soundboard.")) {
-      return rr_gtk_graph_soundboard_ports(count);
-   }
-   unsigned slot = 0;
-   rr_audio_utility_info_t info;
-   if (g_str_has_prefix(n->id, "proc.utility.") && sscanf(n->id, "proc.utility.%u", &slot) == 1) {
-      if (rr_audio_utility_get(slot, &info))
-         return routing_utility_ports(info.kind, slot, count);
-      char kind = routing_saved_utility_kind(n->id);
-      if (kind)
-         return routing_utility_ports(kind, slot, count);
-   }
-   return routing_plugin_descriptors(n, count);
-}
 static gboolean graph_link_at_ex(double x, double y, guint *link_index, gint *channel, gboolean include_fixed) {
-   if (!graph_snapshot) {
+   const routing_painted_wire_t *wire = routing_pick_painted_wire(x, y, ROUTING_WIRE_LINK, include_fixed);
+   if (!wire) {
       return FALSE;
    }
-   double best = CLAMP((graph_touch_pointer ? 21. : 12.) / MAX(.01, graph_scale), 8., 30.);
-   gboolean found = FALSE;
-
-   for (guint i = 0; i < graph_snapshot->link_count; i++) {
-      const rr_ag_view_link_t *link = &graph_snapshot->links[i];
-
-      if (!include_fixed && !routing_link_disconnectable(link)) {
-         continue;
-      }
-      const rr_ag_view_node_t *src = &graph_snapshot->nodes[link->src];
-      const rr_ag_view_node_t *dst = &graph_snapshot->nodes[link->dst];
-
-      if (!routing_pcm_node_visible(src) || !routing_pcm_node_visible(dst)) {
-         continue;
-      }
-      /* An offline wire stays selectable; its inactive style is separate. */
-
-      for (int ch = 0; ch < 2; ch++) {
-         if (link->kind == RR_AG_NUMBER && ch) {
-            continue;
-         }
-         if (link->kind != RR_AG_CONTROL && link->kind != RR_AG_NUMBER && !(link->dst_channels & (ch ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT))) {
-            continue;
-         }
-
-         if (link->kind == RR_AG_CONTROL && ch) {
-            continue;
-         }
-         const gboolean mono_src = src->channels == 1 && (g_str_has_prefix(src->id, "modem") || g_str_has_prefix(src->id, "proc.lv2.") ||
-                                                          g_str_has_prefix(src->id, "soundboard.") || !strcmp(src->id, "local.dsp0.mic.lq"));
-         const gboolean mono_dst =
-            dst->channels == 1 && (g_str_has_prefix(dst->id, "modem") || g_str_has_prefix(dst->id, "proc.lv2.") || g_str_has_prefix(dst->id, "rig."));
-         double x0 = routing_node_x(src) + RR_GTK_GRAPH_NODE_W;
-         double x1 = routing_node_x(dst) - 9.;
-         double y0 = routing_node_y(src) + (link->kind == RR_AG_NUMBER    ? RR_GTK_GRAPH_PIN_MONO_Y
-                                            : link->kind == RR_AG_CONTROL ? RR_GTK_GRAPH_NODE_H - 16.
-                                            : mono_src                    ? RR_GTK_GRAPH_PIN_MONO_Y
-                                            : ch                          ? RR_GTK_GRAPH_PIN_R_Y
-                                                                          : RR_GTK_GRAPH_PIN_L_Y);
-         if (g_str_has_prefix(src->id, "soundboard.") && link->kind == RR_AG_NORMAL) {
-            guint count = 0;
-            const rr_gtk_graph_port_t *p = rr_gtk_graph_soundboard_ports(&count);
-            unsigned pin = link->src_channels & RR_AG_CHANNEL_RIGHT ? 3 : 2;
-            if (pin < count) {
-               x0 = routing_node_x(src) + p[pin].x;
-               y0 = routing_node_y(src) + p[pin].y;
-            }
-         }
-         double y1 = routing_node_y(dst) + (link->kind == RR_AG_NUMBER    ? 55. + 19. * link->control_pin
-                                            : link->kind == RR_AG_CONTROL ? RR_GTK_GRAPH_NODE_H - 16.
-                                            : mono_dst                    ? RR_GTK_GRAPH_PIN_MONO_Y
-                                            : ch                          ? RR_GTK_GRAPH_PIN_R_Y
-                                                                          : RR_GTK_GRAPH_PIN_L_Y);
-         guint ac = 0, bc = 0;
-         const rr_gtk_graph_port_t *ap = routing_typed_ports(src, &ac);
-         const rr_gtk_graph_port_t *bp = routing_typed_ports(dst, &bc);
-         rr_gtk_graph_signal_t signal = link->kind == RR_AG_NUMBER    ? RR_GTK_GRAPH_SIGNAL_NUMBER
-                                        : link->kind == RR_AG_CONTROL ? RR_GTK_GRAPH_SIGNAL_BOOLEAN
-                                                                      : RR_GTK_GRAPH_SIGNAL_AUDIO;
-         rr_gtk_graph_signal_t source_signal = link->kind == RR_AG_NUMBER && g_str_has_prefix(src->id, "proc.utility.") ? RR_GTK_GRAPH_SIGNAL_BOOLEAN : signal;
-         unsigned source_pin = link->src_channels == RR_AG_CHANNEL_RIGHT || (link->src_channels == RR_AG_CHANNEL_STEREO && ch);
-         const rr_gtk_graph_port_t *a = rr_gtk_graph_find_port(ap, ac, TRUE, source_signal, source_pin);
-         const rr_gtk_graph_port_t *b = rr_gtk_graph_find_port(bp, bc, FALSE, signal,
-                                                               link->kind == RR_AG_NUMBER    ? link->control_pin
-                                                               : link->kind == RR_AG_CONTROL ? 0
-                                                                                             : ch);
-         if (!a) {
-            a = rr_gtk_graph_find_port(ap, ac, TRUE, source_signal, 0);
-         }
-         if (!b) {
-            b = rr_gtk_graph_find_port(bp, bc, FALSE, signal, 0);
-         }
-         if (a) {
-            x0 = routing_node_x(src) + a->x;
-            y0 = routing_node_y(src) + a->y;
-         }
-         if (b) {
-            x1 = routing_node_x(dst) + b->x - 8.;
-            y1 = routing_node_y(dst) + b->y;
-         }
-         for (int k = 0; k <= 64; k++) {
-            double t = k / 64., px, py;
-            rr_patchbay_wire_point(x0, y0, x1, y1, rr_gtk_graph_wire_sag(), t, &px, &py);
-            double d = hypot(x - px, y - py);
-
-            if (d < best) {
-               best = d;
-               *link_index = i;
-               *channel = link->kind == RR_AG_NUMBER ? (gint)link->control_pin : ch;
-               found = TRUE;
-            }
-         }
-      }
+   gint index = routing_painted_link_index(wire);
+   if (index < 0) {
+      return FALSE;
    }
-
-   return found;
+   *link_index = (guint)index;
+   *channel = wire->channel;
+   return TRUE;
 }
-
 static gboolean graph_link_at(double x,double y,guint *link_index,gint *channel) {
    return graph_link_at_ex(x,y,link_index,channel,FALSE);
 }
@@ -21222,14 +21280,27 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       }
    }
    if (event->type == GDK_2BUTTON_PRESS) {
-      const routing_trunk_wire_t *wire = routing_trunk_wire_hover(gx, gy);
-      if (wire) {
-         routing_trunk_wire_t copy = *wire;
-         if (!routing_trunk_detach_wire(&copy))
+      const routing_painted_wire_t *wire = routing_pick_painted_wire(gx, gy,
+         ROUTING_WIRE_TRUNK | ROUTING_WIRE_TYPED | ROUTING_WIRE_LINK, FALSE);
+      if (wire && wire->owner == ROUTING_WIRE_TRUNK) {
+         routing_trunk_wire_t copy = wire->trunk;
+         if (!routing_trunk_detach_wire(&copy)) {
             Log(LOG_WARN, "gtk.routing",
                 "Trunk cable %s:%s -> %s cannot be detached while its resolved route is active",
                 copy.trunk, copy.pin, copy.terminal);
-         return TRUE; /* Never fall through to unrelated PCM cable removal. */
+         }
+         return TRUE;
+      }
+      if (wire && wire->owner == ROUTING_WIRE_TYPED) {
+         rr_audio_iq_request_t request = {.action = 'X',
+            .source_socket = wire->typed.source_socket,
+            .destination_socket = wire->typed.destination_socket};
+         g_strlcpy(request.source, wire->source, sizeof(request.source));
+         g_strlcpy(request.destination, wire->destination, sizeof(request.destination));
+         if (audio_request_iq_block(&request)) {
+            routing_queue();
+         }
+         return TRUE;
       }
    }
    if (event->type == GDK_2BUTTON_PRESS &&
@@ -25240,6 +25311,7 @@ void gtk_audio_routing_shutdown(void) {
       listener_open_token = 0;
    }
    g_clear_pointer(&graph_snapshot, g_free);
+   g_clear_pointer(&routing_painted_wires, g_ptr_array_unref);
    if (routing_trunk_graph) {
       routing_trunks_save();
       rrs_patch_graph_free(routing_trunk_graph);
