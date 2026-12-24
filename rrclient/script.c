@@ -371,8 +371,10 @@ static void script_gui_changed(const rr_event_message_t *message, void *unused) 
  * This avoids assuming GTK ownership from RustyScript's core thread. */
 static rrs_value_t *script_gui_geometry(rrs_vm_t *vm, int argc, const rrs_value_t *const argv[], void *user) {
    int action = GPOINTER_TO_INT(user);
-   int wanted = action == RR_GUI_SHRINKWRAP ? 1 : action == RR_GUI_PLACE ? 4 : action == RR_GUI_SIZE ? 3 : 2;
-   if (argc != wanted || rrs_value_type(argv[0]) != RRS_STRING || !script_gui_identifier(rrs_value_string(argv[0]))) {
+   int wanted = action == RR_GUI_PLACE ? 4 : action == RR_GUI_SIZE ? 3 : 2;
+   if ((action == RR_GUI_SHRINKWRAP ? (argc < 1 || argc > 2) : argc != wanted) ||
+       rrs_value_type(argv[0]) != RRS_STRING ||
+       !script_gui_identifier(rrs_value_string(argv[0]))) {
       rrs_vm_raise(vm, "Panel geometry expects a valid script-local panel ID and arguments");
       return NULL;
    }
@@ -397,7 +399,15 @@ static rrs_value_t *script_gui_geometry(rrs_vm_t *vm, int argc, const rrs_value_
       g_strlcpy(command.parent, rrs_value_string(argv[1]), sizeof(command.parent));
       g_snprintf(command.value, sizeof(command.value), "%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, (gint64)rrs_value_int(argv[2]),
                  (gint64)rrs_value_int(argv[3]));
-   } else if (action != RR_GUI_SHRINKWRAP) {
+   } else if (action == RR_GUI_SHRINKWRAP) {
+      if (argc == 2 && rrs_value_type(argv[1]) != RRS_BOOL) {
+         rrs_vm_raise(vm, "ui.shrinkwrap(id[, drag_handle]) expects a boolean option");
+         return NULL;
+      }
+      g_strlcpy(command.value,
+                argc == 2 && !rrs_value_bool(argv[1]) ? "plain" : "handle",
+                sizeof(command.value));
+   } else {
       for (int i = 1; i < argc; i++) {
          if (rrs_value_type(argv[i]) != RRS_INT) {
             rrs_vm_raise(vm, "Panel geometry dimensions and percentages must be integers");
