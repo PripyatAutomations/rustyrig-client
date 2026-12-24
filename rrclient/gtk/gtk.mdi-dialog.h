@@ -172,16 +172,52 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       gtk_widget_destroy(shade);
       return gtk_dialog_run(dialog);
    }
-   gtk_widget_set_size_request(card, MIN(width > 0 ? width : 440,
-                                    MAX(220, available_width - 28)), -1);
+   /* Measure the visible form before wrapping it in a scroller. A
+    * GtkScrolledWindow deliberately hides its child's natural requisition,
+    * so a fixed 440px card clips even small, ordinary forms. Measure
+    * height for the actual chosen width (wrapped labels may need more).
+    * Default window sizes are preferences, not limits on form content. */
+   gtk_widget_show_all(content);
+   gtk_widget_show_all(titlebar);
+   if (actions) {
+      gtk_widget_show_all(actions);
+   }
+   gint content_min = 0, content_nat = 0;
+   gint title_min = 0, title_nat = 0;
+   gint action_min = 0, action_nat = 0;
+   gtk_widget_get_preferred_width(content, &content_min, &content_nat);
+   gtk_widget_get_preferred_width(titlebar, &title_min, &title_nat);
+   if (actions) {
+      gtk_widget_get_preferred_width(actions, &action_min, &action_nat);
+   }
+   const gint horizontal_chrome = 18; /* card border and CSS padding */
+   const gint inner_limit = MAX(1, available_width - 28 - horizontal_chrome);
+   const gint preferred_width = MAX(MAX(content_nat, title_nat), action_nat);
+   const gint inner_width = MIN(inner_limit,
+      MAX(preferred_width, width > 0 ? width - horizontal_chrome : 0));
+   gint title_height = 0, action_height = 0;
+   gtk_widget_get_preferred_height_for_width(titlebar, inner_width, NULL, &title_height);
+   if (actions) {
+      gtk_widget_get_preferred_height_for_width(actions, inner_width, NULL, &action_height);
+   }
+   const gint vertical_chrome = 18 + title_height + action_height + (actions ? 16 : 8);
+   const gint body_limit = MAX(1, available_height - 28 - vertical_chrome);
+   gint natural_height = 0;
+   gtk_widget_get_preferred_height_for_width(content, inner_width, NULL, &natural_height);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   /* Use natural size propagation instead of a fixed viewport request.
+    * The maxima bound the card to the workspace; automatic policies
+    * still allow real overflow if the form or workspace changes. */
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
       GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-   gint natural_height = 0, minimum_height = 0;
-   gtk_widget_get_preferred_height(content, &minimum_height, &natural_height);
-   gtk_widget_set_size_request(scroll, -1,
-      MIN(height > 0 ? height : CLAMP(natural_height, 140, 420),
-          MAX(140, available_height - 100)));
+   gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_max_content_width(GTK_SCROLLED_WINDOW(scroll), inner_limit);
+   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), body_limit);
+   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), inner_width);
+   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll),
+      MIN(body_limit, MAX(natural_height, height > 0 ? height - vertical_chrome : 0)));
    gtk_container_add(GTK_CONTAINER(scroll), content);
    gtk_box_pack_start(GTK_BOX(card), scroll, TRUE, TRUE, 0);
    /* GtkDialog action widgets emit their response signal through the
