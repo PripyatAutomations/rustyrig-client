@@ -1163,7 +1163,8 @@ static gboolean routing_intent_matches(const routing_wire_intent_t *intent,
 }
 static void routing_intent_add(const rr_audio_graph_snapshot_t *g,
                                const rr_ag_view_link_t *edge) {
-   if (!g || edge->src >= g->node_count || edge->dst >= g->node_count)
+   if (!g || edge->src >= g->node_count || edge->dst >= g->node_count ||
+       g_str_has_prefix(g->nodes[edge->dst].id, "meter.voltage."))
       return;
    routing_intents_ensure();
    for (guint i = 0; i < routing_wire_intents->len; i++)
@@ -1250,7 +1251,8 @@ static void routing_intents_restore(GKeyFile *file, const rr_audio_graph_snapsho
          intent->kind == RR_AG_CONTROL ? RR_SIGNAL_BOOL : RR_SIGNAL_PCM;
       intent->state = RRUI_PATCH_WIRE_PENDING;
       intent->pending = TRUE;
-      if (*intent->from && *intent->to && intent->kind >= RR_AG_NORMAL &&
+      if (*intent->from && *intent->to && !g_str_has_prefix(intent->to, "meter.voltage.") &&
+          intent->kind >= RR_AG_NORMAL &&
           intent->kind <= RR_AG_NUMBER && intent->src_channels <= 3 &&
           intent->dst_channels <= 3)
          g_ptr_array_add(routing_wire_intents, intent);
@@ -5214,6 +5216,101 @@ static gboolean routing_logic_source_position(const char *source, double *x, dou
 }
 static void routing_queue(void);
 static char routing_logic_external_target[64];
+/* Core-owned meter bindings must be cleared even if the source is offline. */
+static gboolean routing_meter_disconnect(const char *id, const char *expected) {
+   unsigned slot = 0;
+   char tail, source[64];
+   if (!id || sscanf(id, "meter.voltage.%u%c", &slot, &tail) != 1 ||
+       !audio_voltage_meter_info(slot, source, NULL, NULL, NULL) ||
+       (expected && source[0] && strcmp(expected, source))) {
+      return FALSE;
+   }
+   if (!audio_voltage_meter_bind(slot, "")) {
+      return FALSE;
+   }
+   for (guint i = 0; routing_wire_intents && i < routing_wire_intents->len;) {
+      const routing_wire_intent_t *intent = g_ptr_array_index(routing_wire_intents, i);
+      if (!strcmp(intent->to, id)) {
+         g_ptr_array_remove_index(routing_wire_intents, i);
+      } else {
+         i++;
+      }
+   }
+   routing_queue();
+   graph_canvas_update_size();
+   return TRUE;
+}
+static gboolean routing_meter_wire_at(double x, double y, char id[64]) {
+   double tolerance = CLAMP(12. / MAX(.01, graph_scale), 8., 30.);
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      unsigned slot = 0;
+      char tail, source[64];
+      if (sscanf(n->id, "meter.voltage.%u%c", &slot, &tail) != 1 ||
+          !routing_pcm_node_visible(n) ||
+          !audio_voltage_meter_info(slot, source, NULL, NULL, NULL) || !source[0]) {
+         continue;
+      }
+      gboolean pcm = audio_voltage_meter_pcm(slot, NULL);
+      const rr_gtk_graph_port_t *port = &routing_voltage_input_ports[pcm ? 1 : 0];
+      double dx = routing_node_x(n) + port->x;
+      double dy = routing_node_y(n) + port->y;
+      if (hypot(x-dx, y-dy) <= routing_pin_radius()) {
+         g_strlcpy(id, n->id, 64);
+         return TRUE;
+      }
+      /* External Boolean wires have their own cubic painter. */
+      double sx, sy;
+      if (pcm || g_str_has_prefix(source, "control.") ||
+          !routing_onair_source_on_page(source) || !onair_source_position(source, &sx, &sy)) {
+         continue;
+      }
+      for (unsigned k = 0; k <= 64; k++) {
+         double t = k / 64., u = 1. - t;
+         double px = u*u*u*sx + 3*u*u*t*(sx+40.) + 3*u*t*t*(dx-40.) + t*t*t*dx;
+         double py = u*u*u*sy + 3*u*u*t*sy + 3*u*t*t*dy + t*t*t*dy;
+         if (hypot(x-px, y-py) <= tolerance) {
+            g_strlcpy(id, n->id, 64);
+            return TRUE;
+         }
+      }
+   }
+   return FALSE;
+}
+static void routing_meter_disconnect_menu(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   routing_meter_disconnect(g_object_get_data(G_OBJECT(item), "meter-id"),
+                            g_object_get_data(G_OBJECT(item), "meter-source"));
+}
+static gboolean routing_meter_disconnect_item(GtkWidget *menu, const char *id) {
+   unsigned slot;
+   char tail, source[64];
+   if (sscanf(id, "meter.voltage.%u%c", &slot, &tail) != 1 ||
+       !audio_voltage_meter_info(slot, source, NULL, NULL, NULL) || !source[0]) {
+      return FALSE;
+   }
+   GtkWidget *item = gtk_menu_item_new_with_label("Disconnect input");
+   g_object_set_data_full(G_OBJECT(item), "meter-id", g_strdup(id), g_free);
+   g_object_set_data_full(G_OBJECT(item), "meter-source", g_strdup(source), g_free);
+   g_signal_connect(item, "activate", G_CALLBACK(routing_meter_disconnect_menu), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   return TRUE;
+}
+static gboolean routing_meter_wire_menu(GdkEventButton *event, double x, double y) {
+   char id[64];
+   if (!routing_meter_wire_at(x, y, id)) {
+      return FALSE;
+   }
+   GtkWidget *menu = gtk_menu_new();
+   if (!routing_meter_disconnect_item(menu, id)) {
+      gtk_widget_destroy(menu);
+      return FALSE;
+   }
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
+}
 /* Select the closest input socket, including competing PCM pins. */
 static gboolean routing_logic_external_hit(double x, double y, double radius,
                                            char out[64], double *px, double *py) {
@@ -10062,6 +10159,9 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
          return TRUE;
       }
       routing_block_menu_items(menu, n->id);
+      if (g_str_has_prefix(n->id, "meter.voltage.")) {
+         routing_meter_disconnect_item(menu, n->id);
+      }
       if (g_str_has_prefix(n->id, "rrs.")) {
          routing_script_destinations(menu, n->id);
       }
@@ -10494,6 +10594,8 @@ static void routing_graph_snapshot_event(const rr_event_message_t *message, void
          continue;
       link.src = old_to_display[link.src];
       link.dst = old_to_display[link.dst];
+      if (g_str_has_prefix(merged->nodes[link.dst].id, "meter.voltage."))
+         continue; /* Core owns this binding; never retain a ghost copy. */
       if (!missing[link.src] && !missing[link.dst])
          continue;
       gboolean exists = FALSE;
@@ -13612,7 +13714,7 @@ static guint routing_compact_wire_unbind(const char *uuid,const char *target) {
       char bound[64]={0};
       if(sscanf(n->id,"meter.voltage.%u%c",&slot,&tail)==1 &&
          audio_voltage_meter_info(slot,bound,NULL,NULL,NULL) &&
-         !strcmp(bound,source) && audio_voltage_meter_bind(slot,""))
+         !strcmp(bound,source) && routing_meter_disconnect(n->id,source))
          removed++;
    }
    if(removed) {
@@ -16523,6 +16625,17 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
    const char *from = graph_snapshot->nodes[link->src].id;
    const char *to = graph_snapshot->nodes[link->dst].id;
 
+   if (g_str_has_prefix(to, "meter.voltage."))
+      return TRUE;
+   if (g_str_has_prefix(to, "room.audio.") &&
+       (g_str_has_suffix(to, ".transport.lq") || g_str_has_suffix(to, ".transport.hq") ||
+        (g_str_has_prefix(to, "room.audio.v") && g_str_has_suffix(to, ".tx"))) &&
+       (link->kind == RR_AG_NORMAL || link->kind == RR_AG_CONTROL))
+      return TRUE;
+   char root[64];
+   gboolean input_edge;
+   if (routing_secondary_rate_edge(from, to, root, &input_edge))
+      return TRUE;
    if ((!strcmp(from, "local.mix.tx.lq") &&
         !strcmp(to, "local.transport.tx.lq")) ||
        (!strcmp(from, "local.mix.tx.hq") &&
@@ -16716,6 +16829,14 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       return FALSE;
    }
    const rr_ag_view_link_t *link = &graph_snapshot->links[index];
+   if (link->src >= graph_snapshot->node_count || link->dst >= graph_snapshot->node_count) {
+      return FALSE;
+   }
+   /* AUDIO is physical socket 1, but mono PCM uses graph channel 0. */
+   if (g_str_has_prefix(graph_snapshot->nodes[link->dst].id, "meter.voltage.")) {
+      return routing_meter_disconnect(graph_snapshot->nodes[link->dst].id,
+                                      graph_snapshot->nodes[link->src].id);
+   }
 
    if (!routing_link_disconnectable(link) || channel < 0 ||
        (link->kind == RR_AG_NUMBER    ? channel != link->control_pin
@@ -16738,6 +16859,14 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          routing_queue();
          return TRUE;
       }
+   }
+   if (g_str_has_prefix(dst, "room.audio.") &&
+       (g_str_has_suffix(dst, ".transport.lq") ||
+        g_str_has_suffix(dst, ".transport.hq")) &&
+       link->kind == RR_AG_CONTROL) {
+      rr_roomtx_request_ptt_bind(dst, "");
+      routing_queue();
+      return TRUE;
    }
    if (g_str_has_prefix(dst, "room.audio.") &&
        (g_str_has_suffix(dst, ".transport.lq") ||
@@ -16868,12 +16997,6 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
                                                                       : mask == 1 ? 'L'
                                                                       : mask == 2 ? 'R'
                                                                                   : 'M'});
-   } else if (g_str_has_prefix(dst, "meter.voltage.")) {
-      unsigned meter = 0;
-      char tail = 0;
-      if (sscanf(dst, "meter.voltage.%u%c", &meter, &tail) != 1 || !audio_voltage_meter_bind(meter, "")) {
-         return FALSE;
-      }
    } else if (link->kind == RR_AG_NUMBER && g_str_has_prefix(dst, "soundboard.")) {
       unsigned board = 0;
       if (sscanf(dst, "soundboard.%u", &board) != 1 || board < 1 || board > RR_SOUNDBOARD_MAX) {
@@ -16923,7 +17046,8 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
       if (sscanf(src, "osc.%u%c", &oscillator, &extra) != 1 || oscillator < 1 || oscillator > RR_AUDIO_OSC_MAX) {
          return FALSE;
       }
-      rr_audio_osc_request_t request = {.action = 'U', .slot = oscillator, .port = (unsigned)channel};
+      rr_audio_osc_request_t request = {.action = 'U', .slot = oscillator,
+         .port = !!(link->src_channels & RR_AG_CHANNEL_RIGHT)};
       if (!strcmp(dst, "local.mix.tx.lq") || !strcmp(dst, "local.mix.rx.lq") || !strcmp(dst, "local.mix.rx.hq")) {
          g_strlcpy(request.target, dst, sizeof(request.target));
       } else if (g_str_has_prefix(dst, "proc.lv2.")) {
@@ -17017,15 +17141,11 @@ static gint routing_source_pin_for_link(const rr_ag_view_link_t *link, gint clic
    if (!link || !graph_snapshot || link->src >= graph_snapshot->node_count) {
       return clicked;
    }
-   if (g_str_has_prefix(graph_snapshot->nodes[link->src].id, "osc.")) {
-      return link->src_channels & RR_AG_CHANNEL_RIGHT ? 1 : 0;
+   /* Disconnect dispatch takes the destination lane, not the source pin. */
+   if (link->dst_channels == RR_AG_CHANNEL_LEFT) {
+      return 0;
    }
-   if (g_str_has_prefix(graph_snapshot->nodes[link->src].id, "soundboard.")) {
-      return link->dst_channels & RR_AG_CHANNEL_LEFT ? 0 : 1;
-   }
-   /* For a single mono output the clicked source pin is always 0,
-    * but the independently removable destination may be right-only. */
-   if (link->src_channels == RR_AG_CHANNEL_LEFT && link->dst_channels == RR_AG_CHANNEL_RIGHT) {
+   if (link->dst_channels == RR_AG_CHANNEL_RIGHT) {
       return 1;
    }
    return clicked;
@@ -20636,7 +20756,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       if (!graph_pointer(event->x, event->y, &gx, &gy)) {
          return FALSE;
       }
-      if (routing_local_ic_context(event,gx,gy) ||
+      if (routing_meter_wire_menu(event, gx, gy) ||
+          routing_local_ic_context(event,gx,gy) ||
           routing_trunk_context(event, gx, gy) || routing_annotation_context(event, gx, gy) ||
           (routing_logic_visible && rr_logic_canvas_press(gx, gy, event)) || onair_context_menu(event, gx, gy) || routing_serial_context_menu(event, gx, gy) ||
           routing_lv2_context_menu(event, gx, gy) || routing_modem_context_menu(event, gx, gy) || routing_compact_graph_menu(event, gx, gy) ||
@@ -20665,6 +20786,17 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
     * within their own control bounding boxes; normal pins remain wired. */
    if(routing_compound_face_press(gx,gy,event)) return TRUE;
 
+   if (event->type == GDK_2BUTTON_PRESS) {
+      char meter[64];
+      if (routing_meter_wire_at(gx, gy, meter)) {
+         onair_drag = 0;
+         onair_drag_target[0] = onair_drag_source[0] = 0;
+         graph_drag_source = graph_drag_channel = -1;
+         graph_drag_mixer = graph_drag_moved = FALSE;
+         routing_meter_disconnect(meter, NULL);
+         return TRUE;
+      }
+   }
    /* A compact CV cable is real graph wiring, even though its synthetic
     * control.UUID runtime node is deliberately not rendered. */
    if (event->type == GDK_2BUTTON_PRESS) {
@@ -20831,7 +20963,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
          unsigned meter = 0;
          char tail = 0;
          if (sscanf(target, "meter.voltage.%u%c", &meter, &tail) == 1) {
-            audio_voltage_meter_bind(meter, "");
+            routing_meter_disconnect(target, NULL);
          } else {
             rr_roomtx_request_ptt_bind(target, "");
          }
