@@ -9094,7 +9094,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
-                          y + 20.);
+                          y + 14.);
             cairo_show_text(cr, value);
          }
 
@@ -9133,7 +9133,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width,
-                          y + (node->channels == 1 ? 8. : 20.));
+                          y + (node->channels == 1 ? 8. : 14.));
             cairo_show_text(cr, value);
          }
       }
