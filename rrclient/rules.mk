@@ -358,7 +358,7 @@ ifeq ($(OS),WIN64)
 # and link shared libraries directly for the APIs GTK calls. Keep this
 # Windows-only: Linux deliberately resolves host symbols at dlopen time.
 GTK_LDFLAGS += $(RRCLIENT_SCRIPT_LIBS) -lrustyrig -lfwdspmgr -lrrprotocol -lrustyaxe -lrustyirc -lcrypto -larchive
-GTK_LDFLAGS += -ldwmapi -ladvapi32
+GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
 endif
 ifeq (${USE_GSTREAMER},true)
