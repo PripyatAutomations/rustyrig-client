@@ -7600,14 +7600,45 @@ static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
    return n->type == RR_AG_PROCESSOR && !strcmp(n->id, "local.resample.rx.hq");
 }
 
-/* The graph stores L/R gain slots even for a single PCM channel.  Do not
- * invent a second fader on a mono source or mono sink. */
+static gboolean routing_gain_input(const rr_ag_view_node_t *n) {
+   return n->type == RR_AG_SOURCE || !strcmp(n->id, "local.resample.rx.hq");
+}
+
+/* Gain controls belong to visible PCM sockets, not blindly to the internal
+ * interleaved channel count. A single logical stereo socket gets one linked
+ * fader; explicit L/R sockets retain independent trims. */
 static unsigned routing_gain_channels(const rr_ag_view_node_t *n) {
+   if (!n) return 1u;
+   guint count = 0;
+   const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
+   if (ports && count) {
+      const gboolean input_side = routing_gain_input(n) ? FALSE :
+         (n->type == RR_AG_SINK || n->type == RR_AG_MIXER);
+      unsigned audio_ports = 0;
+      for (guint i = 0; i < count; i++) {
+         if (ports[i].signal == RR_GTK_GRAPH_SIGNAL_AUDIO &&
+             ports[i].output != input_side) {
+            audio_ports++;
+         }
+      }
+      if (audio_ports) return MIN(audio_ports, 2u);
+   }
    return n->channels == 1 ? 1u : 2u;
 }
 
-static gboolean routing_gain_input(const rr_ag_view_node_t *n) {
-   return n->type == RR_AG_SOURCE || !strcmp(n->id, "local.resample.rx.hq");
+static gboolean routing_gain_linked(const rr_ag_view_node_t *n) {
+   if (!n || n->channels != 2) return FALSE;
+   guint count = 0;
+   const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
+   if (!ports || !count) return FALSE;
+   const gboolean input_side = routing_gain_input(n) ? FALSE :
+      (n->type == RR_AG_SINK || n->type == RR_AG_MIXER);
+   unsigned audio_ports = 0;
+   for (guint i = 0; i < count; i++) {
+      if (ports[i].signal == RR_GTK_GRAPH_SIGNAL_AUDIO &&
+          ports[i].output != input_side) audio_ports++;
+   }
+   return audio_ports == 1;
 }
 
 /* UI rate strings describe the real core format or a requested hardware boundary; never label the latter as negotiated GStreamer caps. */
@@ -16489,7 +16520,7 @@ static void graph_gain_drag(double x) {
 
    if (gain_drag_port) {
       audio_request_port_gain(node->id, gain_drag_channel, db);
-      if (node->channels == 1) {
+      if (node->channels == 1 || routing_gain_linked(node)) {
          node->port_gain_db[1] = db;
          audio_request_port_gain(node->id, 1, db);
       }
