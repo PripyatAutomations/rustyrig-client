@@ -298,6 +298,26 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
          };
       }
    }
+   /* Remembered TX blocks retain the same Boolean input inventory even
+    * when their runtime codec has not been instantiated. */
+   if (g_str_has_prefix(node->id, "room.audio.") &&
+       (g_str_has_suffix(node->id, ".transport.lq") ||
+        g_str_has_suffix(node->id, ".transport.hq"))) {
+      gboolean has_ptt = FALSE;
+      for (guint p = 0; p < *count; p++) {
+         const rr_gtk_graph_port_t *pin = &routing_plugin_ports[index][p];
+         if (!pin->output && pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+             pin->name && (!strcmp(pin->name, "PTT") || !strcmp(pin->name, "PTT IN"))) {
+            has_ptt = TRUE;
+         }
+      }
+      if (!has_ptt && *count < ROUTING_PLUGIN_PORTS_PER_NODE) {
+         routing_plugin_ports[index][(*count)++] = (rr_gtk_graph_port_t){
+            .name = "PTT", .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+            .output = FALSE, .x = 0., .y = RR_GTK_GRAPH_PIN_R_Y
+         };
+      }
+   }
    /* One layout policy for graph-owned typed sockets, independent of
     * audio/Boolean/control types. These coordinates are the SAME inventory
     * used for painting, drag hit tests, cable endpoints and node height.
@@ -5381,8 +5401,7 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
    double best = radius;
    for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (!routing_block_on_page(node->id) || !routing_pcm_node_visible(node) ||
-          graph_missing_since[i]) {
+      if (!routing_block_on_page(node->id) || !routing_pcm_node_visible(node)) {
          continue;
       }
       const gboolean meter = g_str_has_prefix(node->id, "meter.voltage.");
@@ -5409,7 +5428,7 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          best = distance;
          out[0] = 0;
          if (meter || (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
-                      pin->name && !strcmp(pin->name, "PTT IN"))) {
+                      pin->name && (!strcmp(pin->name, "PTT IN") || !strcmp(pin->name, "PTT")))) {
             g_strlcpy(out, node->id, 64);
             if (px) {
                *px = sx;
@@ -5519,7 +5538,7 @@ static void onair_draw(cairo_t *cr) {
       for (guint k = 0; ports && k < count; k++) {
          const rr_gtk_graph_port_t *pin = &ports[k];
          if (pin->output || pin->signal != RR_GTK_GRAPH_SIGNAL_BOOLEAN ||
-             !pin->name || strcmp(pin->name, "PTT IN")) continue;
+             !pin->name || (strcmp(pin->name, "PTT IN") && strcmp(pin->name, "PTT"))) continue;
          const double dx = routing_node_x(n) + pin->x;
          const double dy = routing_node_y(n) + pin->y;
          cairo_save(cr);
@@ -9096,7 +9115,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
-                          y + 14.);
+                          y + 21.);
             cairo_show_text(cr, value);
          }
 
@@ -9135,7 +9154,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_text_extents_t label_size;
             cairo_text_extents(cr, value, &label_size);
             cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width,
-                          y + (node->channels == 1 ? 8. : 14.));
+                          y + 21.);
             cairo_show_text(cr, value);
          }
       }
