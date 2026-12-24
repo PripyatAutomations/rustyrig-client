@@ -240,13 +240,14 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
                  (port->label[0] ? port->label : routing_plugin_labels[index][slot]),
          .signal = routing_plugin_signal(port->signal_type),
          .output = port->output,
-         /* Source trims live on PCM outputs; mixer/sink trims live on
+         /* Source and mixer trims live on PCM outputs; sink trims live on
           * PCM inputs. Mark only the socket that owns the actual fader so
           * the shared renderer reserves enough faceplate height for it. */
          .gain_slider = port->signal_type == RR_SIGNAL_PCM &&
-            ((node->type == RR_AG_SOURCE && !node->read_only && port->output) ||
-             ((node->type == RR_AG_MIXER || node->type == RR_AG_SINK) &&
-              !port->output)),
+            (((node->type == RR_AG_SOURCE && !node->read_only) ||
+              node->type == RR_AG_MIXER) && port->output ||
+             (node->type == RR_AG_SINK ||
+              (node->type == RR_AG_PROCESSOR && !strcmp(node->id, "local.resample.rx.hq"))) && !port->output),
          .socket_id = port->socket_id,
          .disabled = sdr_iq_port && !iq_active,
          .allow_inactive_patch = sdr_iq_port,
@@ -6029,7 +6030,33 @@ static double graph_gain_y(const rr_ag_view_node_t *node, unsigned channel) {
        (channel ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y));
    /* Keep the rail just above the port caption; the readout sits below it.
     * Mono and stereo sockets use the same geometry. */
-   return routing_node_y(node) + port_y - 8.;
+   return routing_node_y(node) + port_y - 12.;
+}
+/* Numeric readouts use the same preferred families as the shared
+ * faceplate renderer. Measure the baseline with Pango, not Cairo's toy
+ * font metrics, so changing a font cannot push the value below its tab. */
+static void graph_gain_readout(cairo_t *cr, double right, double baseline, double db) {
+   char value[24];
+   g_snprintf(value, sizeof(value), "%+.0f dB", db);
+   PangoLayout *layout = pango_cairo_create_layout(cr);
+   PangoFontDescription *font = pango_font_description_new();
+   pango_font_description_set_family(font, "Iosevka, Inter, Noto Sans, Sans");
+   pango_font_description_set_weight(font, PANGO_WEIGHT_MEDIUM);
+   pango_font_description_set_absolute_size(font, 9.5 * PANGO_SCALE);
+   pango_layout_set_font_description(layout, font);
+   PangoAttrList *attrs = pango_attr_list_new();
+   pango_attr_list_insert(attrs, pango_attr_font_features_new("tnum=1"));
+   pango_layout_set_attributes(layout, attrs);
+   pango_attr_list_unref(attrs);
+   pango_layout_set_text(layout, value, -1);
+   int width = 0;
+   pango_layout_get_pixel_size(layout, &width, NULL);
+   cairo_set_source_rgb(cr, .97, .99, 1.);
+   cairo_move_to(cr, right - width, baseline -
+      (double)pango_layout_get_baseline(layout) / PANGO_SCALE);
+   pango_cairo_show_layout(cr, layout);
+   pango_font_description_free(font);
+   g_object_unref(layout);
 }
 #define GRAPH_GAIN_MIN (-60.0)
 #define GRAPH_GAIN_MAX 12.0
@@ -9127,16 +9154,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             /* Port captions live on the base colored strip. Paint only the
              * live dB readback here, beneath the slider and away from the
              * edge-mounted cable chevrons. */
-            cairo_set_source_rgb(cr, .90, .95, .98);
-            cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-            cairo_set_font_size(cr, 8.4);
-            char value[20];
-            g_snprintf(value, sizeof(value), "%+.0fdB", db);
-            cairo_text_extents_t label_size;
-            cairo_text_extents(cr, value, &label_size);
-            cairo_move_to(cr, gain_x + GRAPH_GAIN_W - label_size.width,
-                          y + 21.);
-            cairo_show_text(cr, value);
+            graph_gain_readout(cr, gain_x + GRAPH_GAIN_W, y + 25., db);
          }
 
       }
@@ -9166,16 +9184,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
             cairo_set_source_rgb(cr, .31, .82, .97);
             cairo_arc(cr, x + GRAPH_GAIN_W * ratio, y, 3.6, 0, 2 * G_PI);
             cairo_fill(cr);
-            cairo_set_source_rgb(cr, .90, .95, .98);
-            cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-            cairo_set_font_size(cr, 8.4);
-            char value[20];
-            g_snprintf(value, sizeof(value), "%+.0fdB", db);
-            cairo_text_extents_t label_size;
-            cairo_text_extents(cr, value, &label_size);
-            cairo_move_to(cr, x + GRAPH_GAIN_W - label_size.width,
-                          y + 21.);
-            cairo_show_text(cr, value);
+            graph_gain_readout(cr, x + GRAPH_GAIN_W, y + 25., db);
          }
       }
    }
