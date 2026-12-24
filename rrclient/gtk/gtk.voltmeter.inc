@@ -9,6 +9,10 @@ typedef struct {
    bool audio;
    GdkRGBA color;
    char color_text[96];
+   bool bar, tri_color;
+   unsigned led_count, green_leds, yellow_leds, red_leds;
+   double scale_min, scale_max;
+   double green_min, green_max, yellow_min, yellow_max, red_min, red_max;
    bool hidden, configured;
 } routing_voltage_face_t;
 static routing_voltage_face_t voltage_faces[RR_AUDIO_VOLT_METER_MAX];
@@ -33,12 +37,40 @@ static void voltage_face_save(unsigned slot, const char *field, const char *valu
    g_snprintf(key, sizeof(key), "audio.voltmeter.%u.display.%s", slot, field);
    rrclient_database_setting_set(key, value);
 }
+static unsigned voltage_face_load_uint(unsigned slot, const char *field,
+                                        unsigned fallback, unsigned minimum,
+                                        unsigned maximum) {
+   char *text = voltage_face_setting(slot, field);
+   char *end = NULL;
+   unsigned long long value = text && *text ? g_ascii_strtoull(text, &end, 10) : 0;
+   gboolean valid = text && end != text && !*end &&
+                    value >= minimum && value <= maximum;
+   g_free(text);
+   return valid ? (unsigned)value : fallback;
+}
+static double voltage_face_load_double(unsigned slot, const char *field,
+                                       double fallback) {
+   char *text = voltage_face_setting(slot, field);
+   char *end = NULL;
+   double value = text && *text ? g_ascii_strtod(text, &end) : fallback;
+   gboolean valid = text && end != text && !*end && isfinite(value) &&
+                    value >= -100. && value <= 100.;
+   g_free(text);
+   return valid ? value : fallback;
+}
+static void voltage_face_save_double(unsigned slot, const char *field, double value) {
+   char text[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(text, sizeof(text), value);
+   voltage_face_save(slot, field, text);
+}
 static routing_voltage_face_t *voltage_face_get(unsigned slot) {
    routing_voltage_face_t *f = &voltage_faces[slot - 1];
    if (!f->configured) {
       char *digits = voltage_face_setting(slot, "digits");
       char *color = voltage_face_setting(slot, "color");
       char *hidden = voltage_face_setting(slot, "hidden");
+      char *display = voltage_face_setting(slot, "display");
+      char *led_mode = voltage_face_setting(slot, "led_mode");
       f->digits = 4;
       if (digits && strlen(digits) == 1 && *digits >= '2' && *digits <= '6') {
          f->digits = (unsigned)(*digits - '0');
@@ -50,11 +82,49 @@ static routing_voltage_face_t *voltage_face_get(unsigned slot) {
       char *normalized = gdk_rgba_to_string(&f->color);
       g_strlcpy(f->color_text, normalized, sizeof(f->color_text));
       g_free(normalized);
+      f->bar = !g_strcmp0(display, "bar");
+      f->tri_color = !g_strcmp0(led_mode, "tricolor");
+      f->led_count = voltage_face_load_uint(slot, "led_count", 16, 4, 24);
+      f->green_leds = voltage_face_load_uint(slot, "green_leds", 8, 0, 24);
+      f->yellow_leds = voltage_face_load_uint(slot, "yellow_leds", 4, 0, 24);
+      f->red_leds = voltage_face_load_uint(slot, "red_leds", 4, 0, 24);
+      f->scale_min = voltage_face_load_double(slot, "scale_min", 0.);
+      f->scale_max = voltage_face_load_double(slot, "scale_max", 10.);
+      f->green_min = voltage_face_load_double(slot, "green_min", 0.);
+      f->green_max = voltage_face_load_double(slot, "green_max", 6.);
+      f->yellow_min = voltage_face_load_double(slot, "yellow_min", 6.);
+      f->yellow_max = voltage_face_load_double(slot, "yellow_max", 8.);
+      f->red_min = voltage_face_load_double(slot, "red_min", 8.);
+      f->red_max = voltage_face_load_double(slot, "red_max", 10.);
+      if (f->scale_min >= f->scale_max) {
+         f->scale_min = 0.;
+         f->scale_max = 10.;
+      }
+      if (!(f->green_min < f->green_max &&
+            f->green_max <= f->yellow_min &&
+            f->yellow_min < f->yellow_max &&
+            f->yellow_max <= f->red_min &&
+            f->red_min < f->red_max)) {
+         f->green_min = 0.;
+         f->green_max = 6.;
+         f->yellow_min = 6.;
+         f->yellow_max = 8.;
+         f->red_min = 8.;
+         f->red_max = 10.;
+      }
+      if (f->green_leds + f->yellow_leds + f->red_leds < 4 ||
+          f->green_leds + f->yellow_leds + f->red_leds > 24) {
+         f->green_leds = 8;
+         f->yellow_leds = 4;
+         f->red_leds = 4;
+      }
       f->hidden = !g_strcmp0(hidden, "true");
       f->configured = true;
       g_free(digits);
       g_free(color);
       g_free(hidden);
+      g_free(display);
+      g_free(led_mode);
    }
    return f;
 }
@@ -104,12 +174,98 @@ static void voltage_face_text(const routing_voltage_face_t *f, char out[16]) {
       g_ascii_formatd(out, 16, format, f->sample.volts == 0. ? 0. : f->sample.volts);
    }
 }
+static void voltage_face_round_rect(cairo_t *cr, double x, double y,
+                                      double width, double height, double radius) {
+   radius = MIN(radius, MIN(width, height) * .5);
+   cairo_new_sub_path(cr);
+   cairo_arc(cr, x + width - radius, y + radius, radius, -G_PI_2, 0.);
+   cairo_arc(cr, x + width - radius, y + height - radius, radius, 0., G_PI_2);
+   cairo_arc(cr, x + radius, y + height - radius, radius, G_PI_2, G_PI);
+   cairo_arc(cr, x + radius, y + radius, radius, G_PI, 3. * G_PI_2);
+   cairo_close_path(cr);
+}
+static unsigned voltage_face_lit_count(double value, double minimum,
+                                       double maximum, unsigned count) {
+   if (!count || !isfinite(value) || value <= minimum) {
+      return 0;
+   }
+   if (value >= maximum) {
+      return count;
+   }
+   return MIN(count, (unsigned)ceil((value - minimum) /
+                                   (maximum - minimum) * count));
+}
+static void voltage_face_led(cairo_t *cr, double x, double y,
+                             double width, double height,
+                             const GdkRGBA *color, gboolean lit) {
+   voltage_face_round_rect(cr, x, y, width, height, 2.);
+   cairo_set_source_rgba(cr, color->red, color->green, color->blue,
+                         lit ? .98 : .13);
+   cairo_fill_preserve(cr);
+   cairo_set_line_width(cr, .65);
+   cairo_set_source_rgba(cr, color->red, color->green, color->blue,
+                         lit ? .95 : .28);
+   cairo_stroke(cr);
+   if (lit && height > 5.) {
+      cairo_set_line_width(cr, .7);
+      cairo_set_source_rgba(cr, 1., 1., 1., .20);
+      cairo_move_to(cr, x + 2., y + 1.2);
+      cairo_line_to(cr, x + width - 2., y + 1.2);
+      cairo_stroke(cr);
+   }
+}
+static void voltage_face_draw_bar(cairo_t *cr, const routing_voltage_face_t *f,
+                                  double width, double height) {
+   static const GdkRGBA green = {.red=.12, .green=.92, .blue=.36, .alpha=1.};
+   static const GdkRGBA yellow = {.red=1., .green=.78, .blue=.12, .alpha=1.};
+   static const GdkRGBA red = {.red=1., .green=.16, .blue=.16, .alpha=1.};
+   const gboolean valid = f->sample.connected && f->sample.source[0] &&
+                          f->sample.valid && isfinite(f->sample.volts);
+   const double value = valid ? f->sample.volts : NAN;
+   const unsigned counts[] = {f->green_leds, f->yellow_leds, f->red_leds};
+   const double minimums[] = {f->green_min, f->yellow_min, f->red_min};
+   const double maximums[] = {f->green_max, f->yellow_max, f->red_max};
+   const GdkRGBA *colors[] = {&green, &yellow, &red};
+   const unsigned total = f->tri_color ? counts[0] + counts[1] + counts[2] :
+                                         f->led_count;
+   if (!total) {
+      return;
+   }
+   const double margin = 7.;
+   const double gap = total > 20 ? 1.8 : 2.2;
+   const double led_width = MAX(1., (width - 2. * margin -
+                                  gap * (total - 1)) / total);
+   const double led_height = MIN(14., MAX(6., height - 12.));
+   const double y = (height - led_height) * .5;
+   double x = margin;
+   if (!f->tri_color) {
+      const unsigned lit = valid ? voltage_face_lit_count(value,
+         f->scale_min, f->scale_max, total) : 0;
+      for (unsigned i = 0; i < total; i++) {
+         voltage_face_led(cr, x, y, led_width, led_height, &f->color, i < lit);
+         x += led_width + gap;
+      }
+      return;
+   }
+   for (unsigned group = 0; group < G_N_ELEMENTS(counts); group++) {
+      const unsigned lit = valid ? voltage_face_lit_count(value,
+         minimums[group], maximums[group], counts[group]) : 0;
+      for (unsigned i = 0; i < counts[group]; i++) {
+         voltage_face_led(cr, x, y, led_width, led_height, colors[group], i < lit);
+         x += led_width + gap;
+      }
+   }
+}
 static gboolean voltage_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
    routing_voltage_face_t *f = data;
    const double width = gtk_widget_get_allocated_width(widget);
    const double height = gtk_widget_get_allocated_height(widget);
    cairo_set_source_rgb(cr, .055, .06, .065);
    cairo_paint(cr);
+   if (f->bar) {
+      voltage_face_draw_bar(cr, f, width, height);
+      return FALSE;
+   }
    char text[16];
    voltage_face_text(f, text);
    unsigned count = 0;
@@ -141,8 +297,13 @@ static gboolean voltage_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
          voltage_segment(cr, xy[seg][0], xy[seg][1],
             seg == 1 || seg == 2 || seg == 4 || seg == 5);
       }
+      if (dot) {
+         cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, .22);
+         cairo_arc(cr, 31., 51., 5., 0, 2. * G_PI);
+         cairo_fill(cr);
+      }
       cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, dot ? 1. : .10);
-      cairo_arc(cr, 32, 52, 1.7, 0, 2. * G_PI);
+      cairo_arc(cr, 31., 51., 3.2, 0, 2. * G_PI);
       cairo_fill(cr);
       cairo_restore(cr);
    }
@@ -150,7 +311,13 @@ static gboolean voltage_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
 }
 static void voltage_face_resize(routing_voltage_face_t *f) {
    if (f->display) {
-      gtk_widget_set_size_request(f->display, 34 * (gint)f->digits + 12, 68);
+      if (f->bar) {
+         unsigned count = f->tri_color ? f->green_leds + f->yellow_leds + f->red_leds :
+                                         f->led_count;
+         gtk_widget_set_size_request(f->display, 16 + (gint)count * 8, 32);
+      } else {
+         gtk_widget_set_size_request(f->display, 34 * (gint)f->digits + 12, 68);
+      }
       gtk_widget_queue_draw(f->display);
       rr_floating_panel_fit_content(f->panel);
    }
