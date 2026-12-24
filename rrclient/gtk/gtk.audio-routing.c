@@ -3694,7 +3694,12 @@ static void routing_graph_begin_group(void) {
    double viewport_w = graph_canvas ? gtk_widget_get_allocated_width(graph_canvas) : 0.;
    double viewport_h = graph_canvas ? gtk_widget_get_allocated_height(graph_canvas) : 0.;
    graph_drag_limit_x = rrui_patch_drag_max(width, viewport_w, MAX(.01, graph_scale), RR_GTK_GRAPH_NODE_W, 220.);
-   graph_drag_limit_y = rrui_patch_drag_max(height, viewport_h, MAX(.01, graph_scale), RR_GTK_GRAPH_NODE_H, 220.);
+   double max_node_height = RR_GTK_GRAPH_NODE_H;
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      max_node_height = MAX(max_node_height, routing_pcm_height(&graph_snapshot->nodes[i]));
+   }
+   graph_drag_limit_y = rrui_patch_drag_max(height, viewport_h, MAX(.01, graph_scale),
+                                             max_node_height, 220.);
    memset(graph_group_member, 0, sizeof(graph_group_member));
 
    if (!graph_snapshot || graph_node_drag < 0 || (guint)graph_node_drag >= graph_snapshot->node_count) {

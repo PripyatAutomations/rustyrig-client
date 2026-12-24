@@ -2017,6 +2017,7 @@ static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
 /* Frozen during a block drag: occupied graph bounds + small working margin. */
 static gboolean audio_drag_bounded;
 static double audio_drag_limit_x = 100000., audio_drag_limit_y = 100000.;
+static double audio_drag_extent_h = RR_GTK_GRAPH_NODE_H;
 static void audio_drag_edge_scroll(GdkEventMotion *event) {
    if (!audio_scroller || !audio_drag_bounded || !audio_edge_scroll_enabled) {
       return;
@@ -2033,7 +2034,7 @@ static void audio_drag_edge_scroll(GdkEventMotion *event) {
    }
    rrui_patch_edge_delta(px, py, vw, vh, 48., 18., &dx, &dy);
    double max_x = MAX(0., MIN(gtk_adjustment_get_upper(h) - vw, (audio_drag_limit_x + RR_GTK_GRAPH_NODE_W + 48.) * audio_zoom - vw));
-   double max_y = MAX(0., MIN(gtk_adjustment_get_upper(v) - vh, (audio_drag_limit_y + RR_GTK_GRAPH_NODE_H + 48.) * audio_zoom - vh));
+   double max_y = MAX(0., MIN(gtk_adjustment_get_upper(v) - vh, (audio_drag_limit_y + audio_drag_extent_h + 48.) * audio_zoom - vh));
    gtk_adjustment_set_value(h, CLAMP(gtk_adjustment_get_value(h) + dx, 0., max_x));
    gtk_adjustment_set_value(v, CLAMP(gtk_adjustment_get_value(v) + dy, 0., max_y));
 }
@@ -3518,7 +3519,7 @@ static void audio_size_canvas(void) {
    }
    if (audio_drag_bounded) {
       width = MAX(width, audio_drag_limit_x + RR_GTK_GRAPH_NODE_W + 48.);
-      height = MAX(height, audio_drag_limit_y + RR_GTK_GRAPH_NODE_H + 48.);
+      height = MAX(height, audio_drag_limit_y + audio_drag_extent_h + 48.);
    }
    /* Keep enough free workspace for mouse-drag panning even when the
     * graph is smaller than the scrolled window (notably on 4K displays). */
@@ -10436,10 +10437,11 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          occupied_w = MAX(occupied_w, v.nodes[i].x + RR_GTK_GRAPH_NODE_W);
          occupied_h = MAX(occupied_h, v.nodes[i].y + rr_gtk_graph_node_height(&v.nodes[i]));
       }
+      audio_drag_extent_h = rr_gtk_graph_max_node_height(v.nodes, v.count);
       GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       GtkAdjustment *vscroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       audio_drag_limit_x = rrui_patch_drag_max(occupied_w, gtk_adjustment_get_page_size(h), audio_zoom, RR_GTK_GRAPH_NODE_W, 220.);
-      audio_drag_limit_y = rrui_patch_drag_max(occupied_h, gtk_adjustment_get_page_size(vscroll), audio_zoom, RR_GTK_GRAPH_NODE_H, 220.);
+      audio_drag_limit_y = rrui_patch_drag_max(occupied_h, gtk_adjustment_get_page_size(vscroll), audio_zoom, audio_drag_extent_h, 220.);
       audio_drag_bounded = TRUE;
       audio_size_canvas();
    }
@@ -10487,12 +10489,13 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
             double width=0., height=0.;
             for (guint i=0;i<v.count;i++) {
                width=MAX(width,v.nodes[i].x+RR_GTK_GRAPH_NODE_W);
-               height=MAX(height,v.nodes[i].y+RR_GTK_GRAPH_NODE_H);
+               height=MAX(height,v.nodes[i].y+rr_gtk_graph_node_height(&v.nodes[i]));
             }
+            audio_drag_extent_h=rr_gtk_graph_max_node_height(v.nodes,v.count);
             GtkAdjustment *h=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
             GtkAdjustment *vs=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
             audio_drag_limit_x=rrui_patch_drag_max(width,gtk_adjustment_get_page_size(h),audio_zoom,RR_GTK_GRAPH_NODE_W,220.);
-            audio_drag_limit_y=rrui_patch_drag_max(height,gtk_adjustment_get_page_size(vs),audio_zoom,RR_GTK_GRAPH_NODE_H,220.);
+            audio_drag_limit_y=rrui_patch_drag_max(height,gtk_adjustment_get_page_size(vs),audio_zoom,audio_drag_extent_h,220.);
             audio_drag_node=(gint)anchor;
             audio_drag_offset_x=x-v.nodes[anchor].x;
             audio_drag_offset_y=y-v.nodes[anchor].y;
@@ -10963,7 +10966,7 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
              .snap_origin_y=0.,
              .snap=server_rackbay_view || audio_snap_enabled, .zoom=audio_zoom,
             .limit_x=audio_drag_limit_x+RR_GTK_GRAPH_NODE_W,
-            .limit_y=audio_drag_limit_y+RR_GTK_GRAPH_NODE_H,
+            .limit_y=audio_drag_limit_y+audio_drag_extent_h,
             .max_step_px=1000000. /* pointer-locked; no artificial per-event lag */,
             .obstacles=(rrui_patch_obstacle_t)audio_obstacle_mode,
             .push_threshold=audio_push_threshold,
