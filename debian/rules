@@ -84,6 +84,12 @@ endif
 	install -d debian/rustyrig-client$(CONF_DIR)/scripts/client/ui/cfgwizard
 	install -Dm644 rrscripts/ui/README.md debian/rustyrig-client$(CONF_DIR)/scripts/README.md
 ifeq ($(DEB_WITH_GTK),true)
+	# Release inputs are fetched and verified by make deb before dpkg starts.
+	# Never download during the Debian build itself.
+	for face in Regular Medium SemiBold Bold Italic BoldItalic; do \
+		install -Dm644 packaging/fonts/prepared/Iosevka-$face.ttf debian/rustyrig-client-gtk/usr/share/fonts/truetype/rustyrig-iosevka/Iosevka-$face.ttf || exit 1; \
+	done
+	install -Dm644 packaging/fonts/Iosevka-OFL.txt debian/rustyrig-client-gtk/usr/share/doc/rustyrig-client-gtk/Iosevka-OFL.txt
 	install -Dm755 bin/rrclient-gtk.so debian/rustyrig-client-gtk$(MODULEDIR)/rrclient/rrclient-gtk.so
 	install -d debian/rustyrig-client-gtk$(LIBEXECDIR)/gdb
 	install -m644 gdb/support-*.gdb debian/rustyrig-client-gtk$(LIBEXECDIR)/gdb/
