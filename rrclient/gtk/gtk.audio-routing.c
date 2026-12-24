@@ -10918,6 +10918,8 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
 typedef struct routing_compact_control {
    char id[64], uuid[40];
    char label[32], kind[16], unit[16];
+   char midi_source[96]; /* stable logical controller source, not a device index */
+   gboolean midi_invert;
    char switch_style[16];
    gboolean momentary;
    GdkRGBA on_color, off_color;
@@ -10950,6 +10952,19 @@ static gboolean routing_effect_pin_at(double x, double y, routing_effect_port_t 
 static gboolean routing_effect_parameter_location(const char *worker, const char *element, const char *property, double *x, double *y);
 static void routing_compact_set_effect(routing_compact_control_t *control, const routing_effect_port_t *port);
 static GPtrArray *routing_compact_controls;
+
+static gboolean routing_compact_midi_supported(const routing_compact_control_t *c) {
+   return c && (!strcmp(c->kind, "knob") || !strcmp(c->kind, "horizontal") ||
+                !strcmp(c->kind, "vertical") || !strcmp(c->kind, "selector"));
+}
+
+/* Accept an empty mapping, or the same canonical CC identity emitted by
+ * rr_midi_source_id_named(). Aliases survive transient native device IDs. */
+static gboolean routing_compact_midi_source_valid(const char *source) {
+   return source && (!*source || g_regex_match_simple(
+      "\\Amidi\\.[A-Za-z0-9_-]{1,24}\\.ch(?:[1-9]|1[0-6])\\.cc(?:0[0-9]{2}|1[01][0-9]|12[0-7])\\z",
+      source, 0, 0));
+}
 static const routing_compact_control_t *routing_compact_source_widget(const char *source) {
    if(!source || !g_str_has_prefix(source,"control.") || !routing_compact_controls)
       return NULL;
@@ -13009,7 +13024,8 @@ static void routing_compact_save(const routing_compact_control_t *control) {
    g_string_free(ids, TRUE);
    const char *fields[] = {"target",  "label",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
                            "unit",    "worker",          "element", "property", "hint-min", "hint-max", "hint-step", "value", "default", "hidden",
-                           "choices", "selected-string", "page", "switch-style", "momentary", "on_color", "off_color"};
+                           "choices", "selected-string", "page", "switch-style", "momentary", "on_color", "off_color",
+                           "midi-source", "midi-invert"};
    char port[4], channel[4], x[G_ASCII_DTOSTR_BUF_SIZE], y[G_ASCII_DTOSTR_BUF_SIZE];
    char min[G_ASCII_DTOSTR_BUF_SIZE], max[G_ASCII_DTOSTR_BUF_SIZE], step[G_ASCII_DTOSTR_BUF_SIZE];
    g_snprintf(port, sizeof(port), "%d", control->port ? 1 : 0);
@@ -13052,7 +13068,8 @@ static void routing_compact_save(const routing_compact_control_t *control) {
                            hidden,
                            control->choices,
                            control->enum_value,
-                           page, control->switch_style, control->momentary ? "true" : "false", on_color, off_color};
+                           page, control->switch_style, control->momentary ? "true" : "false", on_color, off_color,
+                           control->midi_source, control->midi_invert ? "true" : "false"};
 
    for (guint i = 0; i < G_N_ELEMENTS(fields); i++) {
       char *key = g_strdup_printf("audio.control.%s.%s", control->uuid, fields[i]);
@@ -13129,6 +13146,8 @@ static void routing_compact_restore(void) {
       char *momentary = routing_compact_field(parts[i], "momentary");
       char *on_color = routing_compact_field(parts[i], "on_color");
       char *off_color = routing_compact_field(parts[i], "off_color");
+      char *midi_source = routing_compact_field(parts[i], "midi-source");
+      char *midi_invert = routing_compact_field(parts[i], "midi-invert");
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
@@ -13189,6 +13208,11 @@ static void routing_compact_restore(void) {
             } else if (!item->id[0]) {
                routing_compact_parse_number(value, &item->effect_value);
             }
+            if (routing_compact_midi_supported(item) &&
+                routing_compact_midi_source_valid(midi_source)) {
+               g_strlcpy(item->midi_source, midi_source, sizeof(item->midi_source));
+               item->midi_invert = !g_strcmp0(midi_invert, "true");
+            }
             if (choices && strlen(choices) < sizeof(item->choices)) {
                g_strlcpy(item->choices, choices, sizeof(item->choices));
             }
@@ -13236,6 +13260,7 @@ static void routing_compact_restore(void) {
       g_free(choices);
       g_free(enum_value);
       g_free(switch_style); g_free(momentary); g_free(on_color); g_free(off_color);
+      g_free(midi_source); g_free(midi_invert);
    }
 
    g_strfreev(parts);
@@ -14092,14 +14117,25 @@ static const rr_property_descriptor_t compact_metadata[]={
    {.name="override_maximum",.label="Override maximum",.type=VAL_BOOL,.readable=true,.writable=true},
    {.name="override_step",.label="Override step",.type=VAL_BOOL,.readable=true,.writable=true},
    {.name="unit",.label="Unit",.type=VAL_STR,.readable=true,.writable=true},
-   {.name="choices",.label="Choice labels",.type=VAL_STR,.readable=true,.writable=true}
+   {.name="choices",.label="Choice labels",.type=VAL_STR,.readable=true,.writable=true},
+   {.name="midi_source",.label="MIDI CC (midi.alias.ch1.cc007)",.type=VAL_STR,.readable=true,.writable=true},
+   {.name="midi_invert",.label="Invert MIDI range",.type=VAL_BOOL,.readable=true,.writable=true},
+   {.name="midi_status",.label="MIDI binding status",.type=VAL_STR,.readable=true}
 };
+static gboolean compact_metadata_visible(const routing_compact_control_t *control,
+                                         const rr_property_descriptor_t *d) {
+   return !g_str_has_prefix(d->name,"midi_") || routing_compact_midi_supported(control);
+}
 static bool compact_metadata_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
    (void)owner;
    routing_compact_control_t *control=compact_control_find(id);
    if(!control || !strcmp(control->kind,"toggle") || !visit) return false;
-   for(guint i=0;i<G_N_ELEMENTS(compact_metadata);i++)
-      if(!visit(&compact_metadata[i],user)) return false;
+   for(guint i=0;i<G_N_ELEMENTS(compact_metadata);i++) {
+      if(compact_metadata_visible(control,&compact_metadata[i]) &&
+         !visit(&compact_metadata[i],user)) {
+         return false;
+      }
+   }
    return true;
 }
 static bool compact_metadata_describe(void *owner,const char *id,const char *name,rr_property_descriptor_t *out) {
@@ -14107,7 +14143,8 @@ static bool compact_metadata_describe(void *owner,const char *id,const char *nam
    routing_compact_control_t *control=compact_control_find(id);
    if(!control || !strcmp(control->kind,"toggle") || !name || !out) return false;
    for(guint i=0;i<G_N_ELEMENTS(compact_metadata);i++)
-      if(!strcmp(compact_metadata[i].name,name)) {
+      if(!strcmp(compact_metadata[i].name,name) &&
+         compact_metadata_visible(control,&compact_metadata[i])) {
          *out=compact_metadata[i];
          return true;
       }
@@ -14130,6 +14167,10 @@ static bool compact_metadata_read(void *owner,const char *id,const char *name,rr
    else if(!strcmp(name,"override_step")) out->value.i=c->has_step!=FALSE;
    else if(!strcmp(name,"unit")) out->value.s=c->has_unit?c->unit:"";
    else if(!strcmp(name,"choices")) out->value.s=c->choices;
+   else if(!strcmp(name,"midi_source")) out->value.s=c->midi_source;
+   else if(!strcmp(name,"midi_invert")) out->value.i=c->midi_invert!=FALSE;
+   else if(!strcmp(name,"midi_status")) out->value.s=c->midi_source[0] ?
+      "Saved; awaiting MIDI runtime adapter" : "Unbound";
    else return false;
    return true;
 }
@@ -14170,7 +14211,14 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
          staged.has_unit=*value.s!=0;
          if(staged.has_unit) g_strlcpy(staged.unit,value.s,sizeof(staged.unit));
       } else if(!strcmp(name,"choices")) g_strlcpy(staged.choices,value.s,sizeof(staged.choices));
-      else return RR_CONTROL_READ_ONLY;
+      else if(!strcmp(name,"midi_source")) {
+         if(!routing_compact_midi_source_valid(value.s)) {
+            return RR_CONTROL_INVALID;
+         }
+         g_strlcpy(staged.midi_source,value.s,sizeof(staged.midi_source));
+      } else if(!strcmp(name,"midi_invert")) {
+         staged.midi_invert=value.i!=0;
+      } else return RR_CONTROL_READ_ONLY;
    }
    double allowed_min=staged.effect_worker[0]?staged.hint_min:
       !staged.id[0]?-1000000000.:GRAPH_GAIN_MIN;
