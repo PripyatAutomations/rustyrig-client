@@ -638,6 +638,11 @@ void gtk_server_routing_shadows_sync(double block_size, double block_offset,
    audio_shadow_updating = FALSE;
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
 }
+/* Called by the single persistent preference, including changes made while
+ * the Remote tab is open. Recompute bounds from the shared scaled heights. */
+void gtk_server_routing_text_scale_sync(void) {
+   audio_size_canvas();
+}
 static void server_wire_knob_toggled(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
    gtk_patchbay_wire_knob_set_visible(gtk_toggle_button_get_active(toggle));
@@ -14952,6 +14957,8 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
    g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(settings_body),
+      rr_gtk_routing_text_scale_controls(), FALSE, FALSE, 0);
    GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
    gtk_widget_set_tooltip_text(implicit_check,
