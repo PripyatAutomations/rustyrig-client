@@ -7612,8 +7612,8 @@ static unsigned routing_gain_channels(const rr_ag_view_node_t *n) {
    guint count = 0;
    const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(n, &count);
    if (ports && count) {
-      const gboolean input_side = routing_gain_input(n) ? FALSE :
-         (n->type == RR_AG_SINK || n->type == RR_AG_MIXER);
+      const gboolean input_side = n->type == RR_AG_SINK ||
+         (n->type == RR_AG_PROCESSOR && !g_strcmp0(n->id, "local.resample.rx.hq"));
       unsigned audio_ports = 0;
       for (guint i = 0; i < count; i++) {
          if (ports[i].signal == RR_GTK_GRAPH_SIGNAL_AUDIO &&
@@ -8249,7 +8249,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
        * retain a node while media inventory is being refreshed. Resolve
        * room-owned labels from the independent room TX registry instead of
        * falling back to the opaque UUID headline. */
-      if (g_str_has_prefix(n->id, "room.audio.")) {
+      if (g_str_has_prefix(n->id, "room.audio.") &&
+          !g_str_has_suffix(n->id, ".transport.lq") &&
+          !g_str_has_suffix(n->id, ".transport.hq")) {
          if (!rr_roomtx_display_title(n->id, remote_rx_titles[i],
                                       sizeof(remote_rx_titles[i])) &&
              !remote_rx_titles[i][0]) {
