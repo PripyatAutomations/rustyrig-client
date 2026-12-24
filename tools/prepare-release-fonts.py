@@ -76,9 +76,9 @@ def prepare(family, dest, cache):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dest", type=Path, default=ROOT / "build" / "release-fonts")
-    parser.add_argument("--cache", type=Path, default=ROOT / "build" / "font-cache")
-    parser.add_argument("families", nargs="*", choices=tuple(FONTS))
+    parser.add_argument("--dest", type=Path, default=ROOT / "packaging" / "fonts" / "prepared")
+    parser.add_argument("--cache", type=Path, default=ROOT / "packaging" / "fonts" / "cache")
+    parser.add_argument("families", nargs="+", choices=tuple(FONTS))
     args = parser.parse_args()
     for family in args.families or tuple(FONTS):
         prepare(family, args.dest, args.cache)
