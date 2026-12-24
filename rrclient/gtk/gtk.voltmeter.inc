@@ -3,9 +3,10 @@
  * and appearance; the core supplies immutable sample snapshots. */
 typedef struct {
    RRFloatPanel *panel;
-   GtkWidget *display, *status;
+   GtkWidget *display, *unit, *status;
    rr_voltage_sample_t sample;
    unsigned digits;
+   bool audio;
    GdkRGBA color;
    char color_text[96];
    bool hidden, configured;
@@ -154,6 +155,14 @@ static void voltage_face_resize(routing_voltage_face_t *f) {
       rr_floating_panel_fit_content(f->panel);
    }
 }
+static void voltage_face_unit_update(routing_voltage_face_t *f) {
+   if (f->unit) {
+      gtk_label_set_text(GTK_LABEL(f->unit), f->audio ? "V AC" : "V");
+      gtk_widget_set_tooltip_text(f->unit, f->audio
+         ? "Audio peak voltage, in volts AC (not RMS)"
+         : "Control voltage, in volts DC");
+   }
+}
 static void voltage_face_close(gpointer data) {
    unsigned slot = GPOINTER_TO_UINT(data);
    routing_voltage_face_t *f = voltage_face_get(slot);
@@ -175,7 +184,7 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    }
    char id[64], title[64];
    g_snprintf(id, sizeof(id), "voltmeter-display-%u", slot);
-   g_snprintf(title, sizeof(title), "Voltmeter %u (V)", slot);
+   g_snprintf(title, sizeof(title), "Meter %u", slot);
    f->panel = rr_floating_panel_new(GTK_OVERLAY(routing_overlay), GTK_NOTEBOOK(main_notebook), id, title);
    if (!f->panel) {
       return;
@@ -185,12 +194,21 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    rr_floating_panel_require_shrinkwrap(f->panel);
    rr_floating_panel_set_close_callback(f->panel, voltage_face_close, GUINT_TO_POINTER(slot));
    GtkWidget *body = rr_floating_panel_body(f->panel);
+   GtkWidget *readout = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+   gtk_widget_set_halign(readout, GTK_ALIGN_CENTER);
    f->display = gtk_drawing_area_new();
    gtk_widget_add_events(f->display, GDK_BUTTON_PRESS_MASK);
    g_signal_connect(f->display, "draw", G_CALLBACK(voltage_face_draw), f);
    g_signal_connect(f->display, "button-press-event", G_CALLBACK(voltage_face_context), GUINT_TO_POINTER(slot));
    gtk_widget_set_tooltip_text(f->display, "Right-click or double-click for display properties");
-   gtk_box_pack_start(GTK_BOX(body), f->display, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(readout), f->display, FALSE, FALSE, 0);
+   f->unit = gtk_label_new(f->audio ? "V AC" : "V");
+   gtk_widget_set_valign(f->unit, GTK_ALIGN_CENTER);
+   gtk_widget_set_margin_start(f->unit, 2);
+   gtk_style_context_add_class(gtk_widget_get_style_context(f->unit), "dim-label");
+   gtk_box_pack_start(GTK_BOX(readout), f->unit, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(body), readout, TRUE, TRUE, 0);
+   voltage_face_unit_update(f);
    f->status = gtk_label_new("No signal");
    gtk_label_set_ellipsize(GTK_LABEL(f->status), PANGO_ELLIPSIZE_END);
    gtk_label_set_max_width_chars(GTK_LABEL(f->status), 22);
@@ -224,16 +242,22 @@ static void voltage_face_samples(const rr_event_message_t *msg, void *unused) {
          continue;
       }
       routing_voltage_face_t *f = voltage_face_get(i + 1);
+      bool audio = audio_voltage_meter_pcm(i + 1, NULL);
+      bool unit_changed = f->audio != audio;
       bool redraw = f->sample.connected != s->connected ||
          strcmp(f->sample.source, s->source) ||
          f->sample.valid != s->valid || f->sample.volts != s->volts;
       bool relabel = f->sample.valid != s->valid || f->sample.connected != s->connected ||
          strcmp(f->sample.source, s->source);
+      f->audio = audio;
       f->sample = *s;
       bool new_panel = !f->panel;
       voltage_face_open(i + 1, f);
       if (f->display && (redraw || new_panel)) {
          gtk_widget_queue_draw(f->display);
+      }
+      if (f->unit && (unit_changed || new_panel)) {
+         voltage_face_unit_update(f);
       }
       if (f->status && (relabel || new_panel)) {
          gtk_label_set_text(GTK_LABEL(f->status), !s->connected ? "Disconnected" :
