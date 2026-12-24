@@ -1257,7 +1257,7 @@ static void script_gui_command(const rr_event_message_t *message, void *unused) 
          /* The normal title/menu/resize chrome sets a wider minimum than a
           * script's single control. Use a tiny drag handle inside the body
           * so the complete floating panel follows the contents' requisition. */
-         if (GTK_IS_BOX(body)) {
+         if (GTK_IS_BOX(body) && strcmp(cmd.value, "plain")) {
             GtkWidget *handle = g_object_get_data(G_OBJECT(body), "rr-script-shrink-handle");
             if (!handle) {
                handle = gtk_event_box_new();
