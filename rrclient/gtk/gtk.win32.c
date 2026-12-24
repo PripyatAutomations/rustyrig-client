@@ -8,6 +8,46 @@
 #include <dwmapi.h>
 extern bool is_windows_dark_mode(void);
 
+/* The portable distribution and NSIS installer carry original font faces
+ * beside the application. Register them only for this process: no admin
+ * rights, global font installation or cleanup of a user's fonts needed. */
+void rr_gtk_win32_register_fonts(void) {
+   WCHAR exe[32768];
+   DWORD len = GetModuleFileNameW(NULL, exe, G_N_ELEMENTS(exe));
+   if (!len || len >= G_N_ELEMENTS(exe)) {
+      return;
+   }
+   gchar *path = g_utf16_to_utf8((const gunichar2 *)exe, len, NULL, NULL, NULL);
+   if (!path) {
+      return;
+   }
+   gchar *bin = g_path_get_dirname(path);
+   gchar *root = g_path_get_dirname(bin);
+   gchar *fonts = g_build_filename(root, "share", "rustyrig", "fonts", NULL);
+   GDir *dir = g_dir_open(fonts, 0, NULL);
+   if (dir) {
+      const gchar *name;
+      while ((name = g_dir_read_name(dir))) {
+         if (!g_str_has_suffix(name, ".ttf")) {
+            continue;
+         }
+         gchar *file = g_build_filename(fonts, name, NULL);
+         gunichar2 *wide = g_utf8_to_utf16(file, -1, NULL, NULL, NULL);
+         if (wide && !AddFontResourceExW((LPCWSTR)wide, FR_PRIVATE, NULL)) {
+            g_warning("Unable to register bundled font: %s", file);
+         }
+         g_free(wide);
+         g_free(file);
+      }
+      g_dir_close(dir);
+   }
+   g_free(fonts);
+   g_free(root);
+   g_free(bin);
+   g_free(path);
+}
+
+
 void enable_windows_dark_mode_for_gtk_window(GtkWidget *window) {
    if (!window) {
       return;
