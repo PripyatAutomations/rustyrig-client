@@ -8934,10 +8934,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          if (!on_this || !on_peer) dangling++;
       }
       if (dangling) {
-         visual->failed=TRUE;
-         visual->runtime_led=3;
-         if(!shapes[shown].compound)
-            visual->subtitle="Incomplete trunk: wire both faces";
+         /* A dangling pin is not a failure of the other trunk channels. */
+         if (!shapes[shown].compound)
+            visual->subtitle="Some pins unwired";
          /* On an IC, keep "See pg N" visible even when a pin is unwired. */
       }
       for(guint ci=0;ci<visual->face_control_count;ci++) {
@@ -16352,6 +16351,9 @@ static gboolean graph_pointer(double x, double y, double *gx, double *gy) {
 }
 
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer) {
+   if (!graph_snapshot) {
+      return FALSE;
+   }
    double radius = routing_pin_radius();
 
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
@@ -16525,6 +16527,9 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
 
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (!routing_pcm_node_visible(node)) {
+         continue;
+      }
       /* Each receiver-owned TX endpoint exposes distinct audio/PTT inputs. */
       if (node->type == RR_AG_SINK && g_str_has_prefix(node->id, "rig.") &&
           g_str_has_suffix(node->id, ".tx")) {
@@ -22437,8 +22442,8 @@ static gboolean routing_trunk_resolve_channel(const char *trunk, const char *pin
    graph_drag_channel = (gint)source->channel;
    graph_drag_mixer = FALSE;
    graph_drag_moved = TRUE;
-   graph_drag_start_x = routing_node_x(&graph_snapshot->nodes[src]);
-   graph_drag_start_y = routing_node_y(&graph_snapshot->nodes[src]);
+   graph_drag_start_x = routing_node_x(&graph_snapshot->nodes[src]) + source->offset_x;
+   graph_drag_start_y = routing_node_y(&graph_snapshot->nodes[src]) + source->offset_y;
    gint resolved = -1;
    double snap_x = 0., snap_y = 0.;
    gboolean valid = routing_drag_target(x, y, &resolved, &snap_x, &snap_y);
