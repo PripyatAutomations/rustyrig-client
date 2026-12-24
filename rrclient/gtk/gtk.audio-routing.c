@@ -19154,7 +19154,10 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       routing_midi_cv_dialog();
    } else if (!strcmp(kind, "numeric")) {
       routing_add_numeric_control((GtkButton *)item, NULL);
-   } else if (!strcmp(kind, "voltmeter")) {
+   } else if (!strcmp(kind, "voltmeter") || !strcmp(kind, "led-indicator") ||
+              !strcmp(kind, "led-bargraph")) {
+      const gboolean bar = strcmp(kind, "voltmeter") != 0;
+      const gboolean single = !strcmp(kind, "led-indicator");
       for (unsigned slot = 1; slot <= RR_AUDIO_VOLT_METER_MAX; slot++) {
          if (audio_voltage_meter_info(slot, NULL, NULL, NULL, NULL)) {
             continue;
@@ -19164,10 +19167,19 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
             g_snprintf(id,sizeof(id),"meter.voltage.%u",slot);
             routing_block_assign_page(id,rr_logic_canvas_get_page());
             routing_place_arm(id);
-            voltage_face_save(slot,"hidden","false");
-            routing_voltage_face_t *f=voltage_face_get(slot);
-            f->hidden=false;
-            voltage_face_open(slot,f);
+            /* All three instruments are presets of the same typed probe.
+             * Persist the chosen face before opening it. */
+            voltage_face_save(slot, "display", bar ? "bar" : "digital");
+            voltage_face_save(slot, "led_mode", "single");
+            voltage_face_save(slot, "led_count", single ? "1" : "16");
+            voltage_face_save(slot, "hidden", "false");
+            routing_voltage_face_t *f = voltage_face_get(slot);
+            f->bar = bar;
+            f->tri_color = FALSE;
+            f->led_count = single ? 1 : 16;
+            f->hidden = FALSE;
+            voltage_face_open(slot, f);
+            voltage_face_resize(f);
             routing_queue();
          }
          break;
@@ -19745,12 +19757,14 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *controls = routing_add_category(menu, "Controls");
    for (unsigned i = 0; i < G_N_ELEMENTS(routing_control_kinds); i++) {
       char *action = g_strconcat("widget:", routing_control_kinds[i].id, NULL);
-      if(strcmp(routing_control_kinds[i].id,"gate"))
+      const char *id = routing_control_kinds[i].id;
+      if (strcmp(id, "gate") && strcmp(id, "onair") && strcmp(id, "true") &&
+          strcmp(id, "false") && strcmp(id, "ptt")) {
          routing_add_subitem(controls, routing_control_kinds[i].label, action);
+      }
       g_free(action);
    }
    routing_add_subitem(controls, "Numeric Value", "numeric");
-   routing_add_subitem(controls, "Voltmeter (0–10 V)", "voltmeter");
    /* Timer blocks are global control graph sources; keep the palette visible
     * at the Add root instead of burying them in generic widgets. */
    GtkWidget *timers = routing_add_category(menu, "Timers");
@@ -19780,6 +19794,9 @@ static GtkWidget *routing_add_menu_items(void) {
    GtkWidget *indicator = routing_add_category(menu, "Indicators");
    routing_add_subitem(indicator, "ON AIR", "onair");
    routing_add_subitem(indicator, "Text Indicator", "text-indicator");
+   routing_add_subitem(indicator, "Voltmeter", "voltmeter");
+   routing_add_subitem(indicator, "LED Indicator", "led-indicator");
+   routing_add_subitem(indicator, "LED Bar Graph", "led-bargraph");
    routing_add_subitem(controls, "Manual PTT Command (Place / Move)", "ptt");
    GtkWidget *misc = routing_add_category(menu, "Utilities");
    routing_add_subitem(misc, "Note", "note");
