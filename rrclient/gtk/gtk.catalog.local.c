@@ -447,8 +447,13 @@ static void resource_midi_alias_row(const char *key, const char *value,
 static void resource_local_midi_update(void) {
    static gint64 last_scan_us;
    static char *last_snapshot;
+   static gboolean backend_missing;
    const gint64 now = g_get_monotonic_time();
-   if (last_scan_us && now - last_scan_us < 10 * G_USEC_PER_SEC) {
+   /* Avoid scanning optional module locations every ten seconds on the
+    * overwhelming majority of clients that have no MIDI package. */
+   const gint64 interval = backend_missing ?
+      60 * G_USEC_PER_SEC : 10 * G_USEC_PER_SEC;
+   if (last_scan_us && now - last_scan_us < interval) {
       return;
    }
    last_scan_us = now;
@@ -456,6 +461,7 @@ static void resource_local_midi_update(void) {
    char reason[192] = {0};
    rr_midi_host_t *host = rr_midi_host_load_installed(
       reason, sizeof(reason));
+   backend_missing = host == NULL;
    const size_t total = host ? rr_midi_host_enumerate(host, NULL, 0) : 0;
    const size_t cap = MIN(total, 128u);
    rr_midi_device_t *devices = g_new0(
