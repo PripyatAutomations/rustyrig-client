@@ -434,60 +434,60 @@ static void voltage_face_samples(const rr_event_message_t *msg, void *unused) {
    }
 }
 static const rr_property_descriptor_t voltage_face_properties[] = {
-   {.name="display", .label="Display", .type=VAL_STR,
+   {.name="display", .label="Display", .type=VAL_STR,, .group="Display"
       .readable=true, .writable=true, .enum_values="digital bar"},
-   {.name="digits", .label="Digital digits (2–6)", .type=VAL_INT,
+   {.name="digits", .label="Digital digits (2–6)", .type=VAL_INT,, .group="Display"
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=2},.has_max=true,.maximum={.i=6}},
-   {.name="color", .label="Single-color LED", .type=VAL_STR,
+   {.name="color", .label="Single-color LED", .type=VAL_STR,, .group="Display"
       .readable=true, .writable=true, .editor="color"},
-   {.name="led_mode", .label="Bar LED color mode", .type=VAL_STR,
+   {.name="led_mode", .label="Bar LED color mode", .type=VAL_STR,, .group="LED bar"
       .readable=true, .writable=true, .enum_values="single tri-color"},
-   {.name="led_count", .label="Single-color LED count", .type=VAL_INT,
+   {.name="led_count", .label="Single-color LED count", .type=VAL_INT,, .group="LED bar"
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=4},.has_max=true,.maximum={.i=24}},
-   {.name="scale_min", .label="Single-color scale minimum", .type=VAL_DOUBLE,
+   {.name="scale_min", .label="Single-color scale minimum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="scale_max", .label="Single-color scale maximum", .type=VAL_DOUBLE,
+   {.name="scale_max", .label="Single-color scale maximum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="green_leds", .label="Green LEDs", .type=VAL_INT,
+   {.name="green_leds", .label="Green LEDs", .type=VAL_INT,, .group="LED bar"
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=0},.has_max=true,.maximum={.i=24}},
-   {.name="green_min", .label="Green minimum", .type=VAL_DOUBLE,
+   {.name="green_min", .label="Green minimum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="green_max", .label="Green maximum", .type=VAL_DOUBLE,
+   {.name="green_max", .label="Green maximum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="yellow_leds", .label="Yellow LEDs", .type=VAL_INT,
+   {.name="yellow_leds", .label="Yellow LEDs", .type=VAL_INT,, .group="LED bar"
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=0},.has_max=true,.maximum={.i=24}},
-   {.name="yellow_min", .label="Yellow minimum", .type=VAL_DOUBLE,
+   {.name="yellow_min", .label="Yellow minimum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="yellow_max", .label="Yellow maximum", .type=VAL_DOUBLE,
+   {.name="yellow_max", .label="Yellow maximum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="red_leds", .label="Red LEDs", .type=VAL_INT,
+   {.name="red_leds", .label="Red LEDs", .type=VAL_INT,, .group="LED bar"
       .readable=true, .writable=true,
       .has_min=true,.minimum={.i=0},.has_max=true,.maximum={.i=24}},
-   {.name="red_min", .label="Red minimum", .type=VAL_DOUBLE,
+   {.name="red_min", .label="Red minimum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="red_max", .label="Red maximum", .type=VAL_DOUBLE,
+   {.name="red_max", .label="Red maximum", .type=VAL_DOUBLE,, .group="LED bar"
       .unit="V", .readable=true, .writable=true,
       .has_min=true,.minimum={.d=-100.},.has_max=true,.maximum={.d=100.},
       .has_step=true,.step={.d=.1}},
-   {.name="visible", .label="Show floating display", .type=VAL_BOOL,
+   {.name="visible", .label="Show floating display", .type=VAL_BOOL,, .group="Display"
       .readable=true, .writable=true}
 };
 static bool voltage_face_foreach(void *owner, const char *id, rr_property_iter_fn visit, void *user) {
