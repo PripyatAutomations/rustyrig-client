@@ -211,6 +211,31 @@ static char *roomtx_ptt_key(const roomtx_t *r, unsigned lane) {
    return g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.%s.source",
                           r->rx_uuid, lane ? "hq" : "lq");
 }
+/* Offline transports use the exact same persisted key as live rooms.
+ * Validate the UUID and suffix; never instantiate or key a transmitter
+ * merely because a saved route is edited. */
+static char *roomtx_offline_ptt_key(const char *id) {
+   const char *prefix = "room.audio.";
+   if (!id || !g_str_has_prefix(id, prefix)) {
+      return NULL;
+   }
+   const char *uuid = id + strlen(prefix);
+   const char *suffix = strchr(uuid, '.');
+   if (!suffix || suffix - uuid != 36) {
+      return NULL;
+   }
+   char *identity = g_strndup(uuid, 36);
+   if (!g_uuid_string_is_valid(identity)) {
+      g_free(identity);
+      return NULL;
+   }
+   const char *lane = !strcmp(suffix, ".transport.lq") ? "lq" :
+                      !strcmp(suffix, ".transport.hq") ? "hq" : NULL;
+   char *key = lane ? g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.%s.source",
+                                      identity, lane) : NULL;
+   g_free(identity);
+   return key;
+}
 static gboolean roomtx_ptt_wired(const roomtx_t *r) {
    return r->ptt_source[0][0] || r->ptt_source[1][0];
 }
@@ -384,6 +409,24 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
    }
+   if (req->ptt) {
+      char *key = roomtx_offline_ptt_key(req->transport);
+      if (!key) {
+         return;
+      }
+      bool valid = false, high = false;
+      if (!roomtx_valid_ptt_source(req->source) ||
+          (!roomtx_direct_ptt_source(req->source) &&
+           !rr_logic_output(req->source, &valid, &high))) {
+         Log(LOG_WARN, "audio.roomtx", "Cannot connect %s to offline %s: invalid PTT source",
+             req->source, req->transport);
+      } else if (rrclient_database_setting_set(key, req->source)) {
+         event_emit("client.audio.route.changed", NULL, NULL);
+      } else {
+         Log(LOG_WARN, "audio.roomtx", "Cannot save offline PTT cable for %s", req->transport);
+      }
+      g_free(key);
+   }
 }
 /* Display only: turn the room's stable UUID-backed graph node into its
  * operator-facing backend identity. Never rewrite graph IDs or bindings. */
@@ -456,6 +499,18 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
       }
    }
    G_UNLOCK(roomtx_registry);
+   if (!found) {
+      char *key = roomtx_offline_ptt_key(transport_id);
+      if (key) {
+         char *saved = rrclient_database_setting_get(key);
+         if (saved && *saved && roomtx_valid_ptt_source(saved)) {
+            g_strlcpy(out, saved, capacity);
+            found = true;
+         }
+         g_free(saved);
+         g_free(key);
+      }
+   }
    return found;
 }
 static void roomtx_request_bind_typed(const char *transport_id,
