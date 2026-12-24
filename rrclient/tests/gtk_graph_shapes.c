@@ -62,6 +62,48 @@ static void check_hidden_nodes(void) {
    cairo_destroy(cr);
    cairo_surface_destroy(surface);
 }
+
+static gboolean pixel_is_red(const unsigned char *pixels, int stride, int x, int y) {
+   guint32 pixel = 0;
+   memcpy(&pixel, pixels + y * stride + x * 4, sizeof(pixel));
+   const guint alpha = (pixel >> 24) & 0xff;
+   const guint red = (pixel >> 16) & 0xff;
+   const guint green = (pixel >> 8) & 0xff;
+   const guint blue = pixel & 0xff;
+   return alpha > 80 && red > green * 2 && red > blue * 2;
+}
+/* Inactive blocks use red dots, deliberately unlike long dashed cables. */
+static void check_inactive_block_dotted_outline(void) {
+   rr_gtk_graph_node_t node = {
+      .x = 50., .y = 50., .title = "INACTIVE",
+      .stale = TRUE, .io = RR_GTK_GRAPH_IO_BOTH
+   };
+   cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 440, 170);
+   cairo_t *cr = cairo_create(surface);
+   rr_gtk_graph_draw(cr, &node, 1, NULL, 0);
+   assert(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+   cairo_surface_flush(surface);
+   const unsigned char *pixels = cairo_image_surface_get_data(surface);
+   const int stride = cairo_image_surface_get_stride(surface);
+   unsigned runs = 0, run = 0, longest = 0;
+   for (int x = 65; x < 50 + RR_GTK_GRAPH_NODE_W - 10; x++) {
+      gboolean red = FALSE;
+      for (int y = 39; y <= 41; y++) {
+         red |= pixel_is_red(pixels, stride, x, y);
+      }
+      if (red) {
+         if (!run) runs++;
+         run++;
+         longest = MAX(longest, run);
+      } else {
+         run = 0;
+      }
+   }
+   assert(runs >= 15);
+   assert(longest <= 5);
+   cairo_destroy(cr);
+   cairo_surface_destroy(surface);
+}
 static unsigned cable_gap_pixels(cairo_surface_t *surface) {
    cairo_surface_flush(surface);
    unsigned count = 0;
@@ -165,6 +207,7 @@ int main(void) {
    check_wire_face_occlusion();
    check_explicit_control_wires();
    check_hidden_nodes();
+   check_inactive_block_dotted_outline();
    for (unsigned shape = RR_GTK_GRAPH_SHAPE_RECT; shape <= RR_GTK_GRAPH_SHAPE_UTILITY; shape++) {
       check_shape((rr_gtk_graph_shape_t)shape);
    }
