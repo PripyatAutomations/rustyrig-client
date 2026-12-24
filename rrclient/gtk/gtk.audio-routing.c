@@ -16550,7 +16550,7 @@ static void graph_gain_reset(gint index, gint channel, gboolean port) {
 
    if (port) {
       audio_request_port_gain(node->id, channel, 0.);
-      if (node->channels == 1) {
+      if (node->channels == 1 || routing_gain_linked(node)) {
          node->port_gain_db[1] = 0.f;
          audio_request_port_gain(node->id, 1, 0.);
       }
