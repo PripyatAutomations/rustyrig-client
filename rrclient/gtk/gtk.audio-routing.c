@@ -5286,12 +5286,40 @@ static gboolean routing_meter_wire_at(double x, double y, char id[64]) {
          g_strlcpy(id, n->id, 64);
          return TRUE;
       }
-      /* External Boolean wires have their own cubic painter. */
-      double sx, sy;
-      if (pcm || g_str_has_prefix(source, "control.") ||
-          !routing_onair_source_on_page(source) || !onair_source_position(source, &sx, &sy)) {
+      /* PCM voltmeter feeds are core-owned bindings, not ordinary graph
+       * edges. Hit-test the cubic cable from the selected producer socket. */
+      double sx = 0., sy = 0.;
+      if (pcm) {
+         for (guint j = 0; j < graph_snapshot->node_count; j++) {
+            const rr_ag_view_node_t *producer = &graph_snapshot->nodes[j];
+            if (strcmp(producer->id, source) ||
+                !routing_pcm_node_visible(producer)) continue;
+            guint count = 0;
+            const rr_gtk_graph_port_t *ports =
+               routing_plugin_descriptors(producer, &count);
+            for (guint p = 0; ports && p < count; p++) {
+               if (!ports[p].output ||
+                   ports[p].signal != RR_GTK_GRAPH_SIGNAL_AUDIO) continue;
+               sx = routing_node_x(producer) + ports[p].x;
+               sy = routing_node_y(producer) + ports[p].y;
+               for (unsigned k = 0; k <= 64; k++) {
+                  double t = k / 64., u = 1. - t;
+                  double px = u*u*u*sx + 3*u*u*t*(sx+40.) +
+                     3*u*t*t*(dx-40.) + t*t*t*dx;
+                  double py = u*u*u*sy + 3*u*u*t*sy +
+                     3*u*t*t*dy + t*t*t*dy;
+                  if (hypot(x-px, y-py) <= tolerance) {
+                     g_strlcpy(id, n->id, 64);
+                     return TRUE;
+                  }
+               }
+            }
+         }
          continue;
       }
+      if (g_str_has_prefix(source, "control.") ||
+          !routing_onair_source_on_page(source) ||
+          !onair_source_position(source, &sx, &sy)) continue;
       for (unsigned k = 0; k <= 64; k++) {
          double t = k / 64., u = 1. - t;
          double px = u*u*u*sx + 3*u*u*t*(sx+40.) + 3*u*t*t*(dx-40.) + t*t*t*dx;
@@ -9173,17 +9201,18 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          gboolean ptt_preview = !graph_drag_mixer && g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx") && graph_drag_channel;
          cairo_set_source_rgba(cr,
                                ptt_preview ? .96
-                               : snap      ? .45
+                               : snap      ? .24
                                            : (graph_drag_channel ? .73 : .34),
                                ptt_preview ? .20
-                               : snap      ? .95
+                               : snap      ? .84
                                            : (graph_drag_channel ? .48 : .78),
                                ptt_preview ? .20
-                               : snap      ? .65
+                               : snap      ? .38
                                            : (graph_drag_channel ? 1. : .93),
                                .95);
          const double dash[] = {5, 4};
-         cairo_set_dash(cr, dash, 2, 0);
+         if (snap) cairo_set_dash(cr, NULL, 0, 0);
+         else cairo_set_dash(cr, dash, 2, 0);
          cairo_set_line_width(cr, 2.5);
          cairo_move_to(cr, sx, sy);
          double start, end, sag_cx, sag_y0, sag_y1;
