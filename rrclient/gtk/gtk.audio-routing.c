@@ -24209,9 +24209,9 @@ void gtk_audio_graph_present(void) {
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(wire_sag), rr_gtk_routing_wire_sag_get());
       GtkWidget *wire_knob = gtk_check_button_new_with_label("Show wire junction knobs");
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wire_knob), gtk_patchbay_wire_knob_visible());
-      GtkWidget *wire_shadow_size = gtk_spin_button_new_with_range(0., 3., .1);
+      GtkWidget *wire_shadow_size = gtk_spin_button_new_with_range(0., 24., .5);
       GtkWidget *wire_shadow_offset = gtk_spin_button_new_with_range(0., 48., 1.);
-      GtkWidget *block_shadow_size = gtk_spin_button_new_with_range(0., 3., .1);
+      GtkWidget *block_shadow_size = gtk_spin_button_new_with_range(0., 24., .5);
       GtkWidget *block_shadow_offset = gtk_spin_button_new_with_range(0., 48., 1.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(wire_shadow_size), wire_shadow_size_value);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(wire_shadow_offset), wire_shadow_offset_value);
@@ -24305,9 +24305,9 @@ void gtk_audio_graph_present(void) {
       GtkWidget *block_appearance = gtk_grid_new();
       gtk_grid_set_column_spacing(GTK_GRID(block_appearance), 6);
       gtk_grid_set_row_spacing(GTK_GRID(block_appearance), 3);
-      gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow size"), 0, 0, 1, 1);
+      gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow softness (px)"), 0, 0, 1, 1);
       gtk_grid_attach(GTK_GRID(block_appearance), block_shadow_size, 1, 0, 1, 1);
-      gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow offset"), 0, 1, 1, 1);
+      gtk_grid_attach(GTK_GRID(block_appearance), gtk_label_new("Block shadow offset (px)"), 0, 1, 1, 1);
       gtk_grid_attach(GTK_GRID(block_appearance), block_shadow_offset, 1, 1, 1, 1);
       gtk_box_pack_start(GTK_BOX(blocks_box), block_appearance, FALSE, FALSE, 0);
       gtk_widget_show_all(blocks_box);
