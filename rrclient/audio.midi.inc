@@ -345,7 +345,10 @@ static bool midi_widget_read(const char *uuid, midi_widget_t *w) {
    midi_text(uuid, "midi-source", w->source, sizeof(w->source));
    w->button = !strcmp(kind, "toggle");
    if (!rr_midi_source_parse(w->source, w->alias, &w->channel, &w->kind, &w->cc) ||
-       (w->kind != RR_MIDI_CC && (!w->button || w->kind != RR_MIDI_NOTE_ON))) {
+       (w->button ? (w->kind != RR_MIDI_CC && w->kind != RR_MIDI_NOTE_ON) :
+         (w->kind != RR_MIDI_CC && w->kind != RR_MIDI_PITCH_BEND &&
+          w->kind != RR_MIDI_CHANNEL_PRESSURE && w->kind != RR_MIDI_POLY_PRESSURE &&
+          w->kind != RR_MIDI_PROGRAM_CHANGE))) {
       return false;
    }
    midi_text(uuid, "midi-mode", mode, sizeof(mode));
@@ -354,6 +357,9 @@ static bool midi_widget_read(const char *uuid, midi_widget_t *w) {
    w->toggle = w->button && !strcmp(mode, "button-toggle") && strcmp(momentary, "true");
    midi_text(uuid, "midi-invert", invert, sizeof(invert));
    w->mode = midi_mode(mode);
+   if (w->kind != RR_MIDI_CC && w->mode > RR_MIDI_CC_PICKUP) {
+      w->mode = RR_MIDI_CC_ABSOLUTE;
+   }
    w->invert = !strcmp(invert, "true");
    midi_text(uuid, "target", w->target, sizeof(w->target));
    midi_text(uuid, "worker", w->worker, sizeof(w->worker));
@@ -501,8 +507,12 @@ static bool midi_learn_event(midi_port_t *p, const rr_midi_event_t *e) {
    char kind[16];
    midi_text(midi_learn_uuid, "kind", kind, sizeof(kind));
    const bool button = !strcmp(kind, "toggle");
-   if ((e->kind != RR_MIDI_CC || e->number >= 120) &&
-       (!button || e->kind != RR_MIDI_NOTE_ON || !e->value)) {
+   const bool cc = e->kind == RR_MIDI_CC && e->number < 120;
+   const bool continuous = e->kind == RR_MIDI_PITCH_BEND ||
+      e->kind == RR_MIDI_CHANNEL_PRESSURE || e->kind == RR_MIDI_POLY_PRESSURE ||
+      e->kind == RR_MIDI_PROGRAM_CHANGE;
+   if (!cc && !(button ? e->kind == RR_MIDI_NOTE_ON && e->value :
+                continuous)) {
       return false;
    }
    char *ids = rrclient_database_setting_get("audio.controls.ids");
@@ -563,9 +573,9 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
    if (e->kind == RR_MIDI_CC && (e->number == 120 || e->number == 123)) {
       midi_release_note_gates(p, e->channel);
    }
-   if (midi_learn_event(p, e)) {
-      return;
-   }
+   /* Learning suppresses widget changes on this packet, not already wired
+    * explicit graph sources. Never drop a gate transition on a live wire. */
+   bool learning = midi_learn_event(p, e);
    for (unsigned i = 0; i < MIDI_OUTPUTS; i++) {
       const midi_output_t *c = &midi_outputs[i];
       if (c->event_source && c->channel == e->channel &&
@@ -574,6 +584,9 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
             (rr_midi_gate(e) ? 10. : 0.) : rr_midi_voltage(e);
          midi_publish(c->id, value, 'V');
       }
+   }
+   if (learning) {
+      return;
    }
    for (unsigned i = 0; i < midi_widget_count; i++) {
       midi_widget_t *w = &midi_widgets[i];
@@ -592,7 +605,8 @@ static void midi_process(midi_port_t *p, const rr_midi_event_t *e) {
          }
          continue;
       }
-      if (rr_midi_cc_apply(&w->state, w->mode, e->value, w->invert,
+      unsigned raw_max = e->kind == RR_MIDI_PITCH_BEND ? 16383 : 127;
+      if (rr_midi_cc_apply_range(&w->state, w->mode, e->value, raw_max, w->invert,
                            w->minimum, w->maximum, w->step, current, &value) &&
           value != current) {
          midi_widget_apply(w, value);

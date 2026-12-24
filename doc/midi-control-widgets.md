@@ -4,9 +4,9 @@ Map a device using Local Routing → Add → External → MIDI Controller.
 A saved alias is a logical graph identity, not an automatic physical
 device choice. If the OS assigns a different port ID, remap the alias.
 
-Numeric widget Properties accepts a MIDI source such as
+Numeric widget Properties accepts CC, pitch wheel (14-bit), channel or polyphonic pressure, or program change. A source may be written as
 `midi.desk.ch1.cc074`, an inversion flag, and absolute, pickup, or
-relative encoder mode. Check Learn next MIDI CC, Save, and move the
+relative encoder mode. Check Learn next MIDI control, Save, and move the
 physical control within 15 seconds. An empty source removes the binding.
 The configured widget minimum, maximum and step are used. Switch
 Properties supports CC or individual note/pad bindings, with follow or
@@ -18,7 +18,7 @@ Add → External → MIDI CV Output creates an actual numeric graph source
 with a stable ID. Choose controller alias, channel and one output:
 pitch (1 V/oct, MIDI note 12 = 0 V), frequency (Hz), gate (0/10 V),
 velocity, bend, modulation, channel pressure, CC, note/pad gate,
-polyphonic pressure, or program change. Outputs for one device/channel
+polyphonic pressure, or program change. Select All keyboard CV outputs to place the seven keyboard sources together. Outputs for one device/channel
 share monophonic last-note-priority state. Wire them to compatible
 numeric inputs. No route, PTT grant or destination is inferred.
 

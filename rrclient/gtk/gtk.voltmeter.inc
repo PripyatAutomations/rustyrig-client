@@ -242,7 +242,8 @@ static void voltage_face_samples(const rr_event_message_t *msg, void *unused) {
 }
 static const rr_property_descriptor_t voltage_face_properties[] = {
    {.name="digits", .label="Display digits (2–6)", .type=VAL_INT,
-      .readable=true, .writable=true},
+      .readable=true, .writable=true,
+      .has_min=true,.minimum={.i=2},.has_max=true,.maximum={.i=6}},
    {.name="color", .label="LED color", .type=VAL_STR,
       .readable=true, .writable=true, .editor="color"},
    {.name="visible", .label="Show floating display", .type=VAL_BOOL,
