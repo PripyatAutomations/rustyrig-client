@@ -1281,9 +1281,10 @@ static void roomtx_refresh_grant(void *data) {
             Log(LOG_WARN, "audio.roomtx",
                 "TX encoder could not start or supply an IPC writer: room=%s "
                 "codec=%s. Nonzero PCM can reach the room graph but cannot "
-                "be transmitted. Check the preceding fwdsp error, worker "
-                "executable path, and GStreamer codec plugins; next attempt "
-                "in approximately 11 seconds.",
+                "be transmitted. The encoder is prewarmed before PTT; "
+                "check the preceding fwdsp error, worker executable path "
+                "and GStreamer codec plugins. Retry follows the 11-second "
+                "backoff.",
                 r->room, r->codec);
          }
       }
@@ -1315,9 +1316,9 @@ static void roomtx_refresh_grant(void *data) {
              "codec=%s; inspect fwdsp control IPC and worker status.",
              granted ? "resume" : "pause/flush",
              r->room, r->codec);
-         if (granted) {
-            g_atomic_int_set(&r->codec_write_failed, 1);
-         }
+         /* A failed key-up FLUSH is just as unsafe as a failed RESUME:
+          * retire the child before allowing another grant to use it. */
+         g_atomic_int_set(&r->codec_write_failed, 1);
       }
       if (granted) {
          g_atomic_int_set(&r->pcm_seen, 0);
