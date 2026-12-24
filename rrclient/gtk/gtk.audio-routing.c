@@ -325,6 +325,11 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    if (*count >= 3 || (g_str_has_prefix(node->id, "room.audio.") && *count >= 2))
       rr_gtk_graph_ports_space_evenly(routing_plugin_ports[index],
                                        *count, 82., 48.);
+   if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
+      for (guint p = 0; p < *count; p++) {
+         routing_plugin_ports[index][p].y += 16.;
+      }
+   }
    return *count ? routing_plugin_ports[index] : NULL;
 }
 
@@ -6248,7 +6253,7 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       static rr_gtk_graph_port_t pins[6][6];
       rr_gtk_graph_port_t *output = pins[kind - '1'];
       output[0] = (rr_gtk_graph_port_t){.name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
-         .output = TRUE, .x = RR_GTK_GRAPH_NODE_W * .91, .y = RR_GTK_GRAPH_PIN_L_Y};
+         .output = TRUE, .x = RR_GTK_GRAPH_NODE_W * .91, .y = RR_GTK_GRAPH_PIN_L_Y + 24.};
       unsigned n = 1;
       const rr_testgen_kind_t generator = rr_audio_utility_testgen_kind(kind);
       const char *names[] = {"LEVEL", generator == RR_TESTGEN_SWEEP ? "FREQ_MIN" :
@@ -6260,7 +6265,7 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
              * place controls on its inset vertical wall. */
             output[n] = (rr_gtk_graph_port_t){.name = names[k],
                .signal = RR_GTK_GRAPH_SIGNAL_NUMBER, .output = FALSE,
-               .x = RR_GTK_GRAPH_NODE_W * .09, .y = 55. + 19. * (n - 1)};
+               .x = RR_GTK_GRAPH_NODE_W * .09, .y = 79. + 19. * (n - 1)};
             n++;
          }
       }
@@ -8453,6 +8458,21 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                (info.kind = routing_saved_utility_kind(n->id), TRUE)))) {
             nodes[i].ports = routing_utility_ports(info.kind, slot, &nodes[i].port_count);
             if (rr_audio_utility_radio_view(info.kind)) nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            if (rr_audio_utility_testgen(info.kind)) {
+               const unsigned mask = rr_audio_utility_generator_mask(info.kind);
+               GString *summary = g_string_new(NULL);
+               if (mask & RR_UTILITY_GENERATOR_LEVEL) {
+                  g_string_append_printf(summary, "Level %.2f", info.generator_params[0]);
+               }
+               for (unsigned k = 1; k <= 3; k++) {
+                  if (mask & (RR_UTILITY_GENERATOR_LEVEL << k)) {
+                     g_string_append_printf(summary, "%s%.0f Hz", summary->len ? " / " : "", info.generator_params[k]);
+                  }
+               }
+               g_strlcpy(format_details[i], summary->str, sizeof(format_details[i]));
+               nodes[i].subtitle = format_details[i];
+               g_string_free(summary, TRUE);
+            }
             if (info.kind == 'F') {
                /* Square Beep Buster face: all six notch slots fit inside it. */
                nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
@@ -23320,6 +23340,14 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
             ports = routing_utility_ports(utility.kind, slot, &count);
             g_string_append_printf(out, "  utility: kind=%c; rate=%u Hz; PCM=%s\n",
                utility.kind, utility.rate_hz, utility.muted_pcm ? "muted" : "unmuted");
+            size_t property_count = 0;
+            rr_audio_utility_property_t *properties = rr_audio_utility_properties_alloc(slot, &property_count);
+            for (size_t p = 0; properties && p < property_count; p++) {
+               const rr_audio_utility_property_t *prop = &properties[p];
+               if (!prop->writable) continue;
+               g_string_append_printf(out, "  property %s: %.6g %s\n", prop->name, prop->value, prop->unit ? prop->unit : "");
+            }
+            g_free(properties);
             routing_splice_text(out, "source A", utility.source_a);
             routing_splice_text(out, "source B", utility.source_b);
             routing_splice_text(out, "control source", utility.control);
