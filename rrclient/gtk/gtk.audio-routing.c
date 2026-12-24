@@ -1,4 +1,5 @@
 #include <rrclient/gtk.status-log.h>
+#include <rrclient/recordings.h>
 #include <rrclient/audio.ids.h>
 #include <rrclient/gtk/gtk.block-menu.h>
 #include "gtk.block-placement.h"
@@ -6428,6 +6429,15 @@ static gint routing_mono_stereo_drop(double local_y) {
 #define RR_LISTENER_VISIBLE 1u
 #define RR_SELECTOR_VISIBLE 3u
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot, guint *count) {
+   if (kind == RR_UTILITY_RECORDER) {
+      static const rr_gtk_graph_port_t input = {
+         .name = "AUDIO IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+         .output = FALSE, .x = 0., .y = RR_GTK_GRAPH_PIN_MONO_Y};
+      if (count) {
+         *count = 1;
+      }
+      return &input;
+   }
    if (rr_audio_utility_testgen(kind)) {
       static rr_gtk_graph_port_t pins[6][6];
       rr_gtk_graph_port_t *output = pins[kind - '1'];
@@ -6780,7 +6790,7 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
       dst_pin == 0 && dst->channels == 1 && utility && rr_audio_utility_testgen(info.kind);
    const gboolean effect = sscanf(dst->id, "proc.utility.%u%c", &dst_slot, &tail) == 1 &&
       rr_audio_utility_get(dst_slot, &input) &&
-      !rr_audio_utility_radio_view(input.kind) &&
+      !rr_audio_utility_radio_view(input.kind) && input.kind != RR_UTILITY_RECORDER &&
       input.kind != 'E' && input.kind != 'P';
    if ((!utility && !room && !effect) ||
        (!tx && !rx && !room && !mic && !effect) ||
@@ -7377,13 +7387,14 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
        * Inline DSP remains 16 kHz mono until its executor supports other
        * formats; an AF viewer has a dedicated rate-aware tap in core. */
       gboolean af_view = info.kind == RR_UTILITY_AF_VIEW;
+      gboolean recorder = info.kind == RR_UTILITY_RECORDER;
       /* Passive viewers may branch off an actual mixer output, including
        * local.mix.rx.lq BEFORE its immutable local.resample.rx.hq -> local.mix.rx.hq boundary.
        * Tapping does not detach or replace the compulsory SRC feed. */
-      gboolean af_bus_tap = af_view && (!strcmp(other->id, "local.mix.rx.lq") ||
+      gboolean af_bus_tap = (af_view || recorder) && (!strcmp(other->id, "local.mix.rx.lq") ||
                                        !strcmp(other->id, "local.mix.rx.hq") ||
                                        !strcmp(other->id, "local.chat.mix"));
-      gboolean flexible = mixer || af_view;
+      gboolean flexible = mixer || af_view || recorder;
       gboolean inline_pcm = info.kind != 'N' && info.kind != 'F' &&
                             (info.rate_hz == 16000 || info.rate_hz == 44100 || info.rate_hz == 48000);
       /* An HQ channel feeding mono A/B Out can stage a visible converter
@@ -7439,7 +7450,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
          /* Reverse drag: the HQ mixer has distinct L/R output sockets.
           * Choose the socket actually under the pointer, rather than
           * defaulting every mono A/B switch to left/center. */
-         if (info.kind == 'D' && !strcmp(other->id, "local.mix.rx.hq")) {
+         if ((info.kind == 'D' && !strcmp(other->id, "local.mix.rx.hq")) ||
+             (recorder && other->channels == 2)) {
             unsigned side = fabs(y - routing_node_y(other) - RR_GTK_GRAPH_PIN_R_Y) <
                             fabs(y - routing_node_y(other) - RR_GTK_GRAPH_PIN_L_Y) ? 1u : 0u;
             py = routing_node_y(other) +
@@ -7499,8 +7511,8 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       graph_drag_utility_port = tone_port;
       /* Forward drag preserves its origin channel; reverse drags set
        * graph_drag_board_port from the selected HQ output socket above. */
-      if (!graph_drag_mixer && info.kind == 'D' &&
-          !strcmp(other->id, "local.mix.rx.hq"))
+      if (!graph_drag_mixer && ((info.kind == 'D' &&
+          !strcmp(other->id, "local.mix.rx.hq")) || recorder))
          graph_drag_board_port = (guint)graph_drag_channel;
       *source_index = graph_drag_mixer ? (gint)i : origin;
       *snap_x = px;
@@ -8690,7 +8702,17 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
               (routing_saved_utility_kind(n->id) &&
                (info.kind = routing_saved_utility_kind(n->id), TRUE)))) {
             nodes[i].ports = routing_utility_ports(info.kind, slot, &nodes[i].port_count);
-            if (rr_audio_utility_radio_view(info.kind)) nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            if (rr_audio_utility_radio_view(info.kind) || info.kind == RR_UTILITY_RECORDER) nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            if (info.kind == RR_UTILITY_RECORDER) {
+               rr_recording_status st;
+               rr_recordings_channel_status(info.recorder_channel, &st);
+               g_snprintf(format_details[i], sizeof(format_details[i]), "CH %02u · %s · %.1f s",
+                  info.recorder_channel, st.failed ? "ERROR" : st.finalizing ? "FINALIZING" :
+                  st.paused ? "PAUSED" : st.recording ? "REC" : "IDLE",
+                  st.rate ? (double)st.frames / st.rate : 0.);
+               nodes[i].detail = format_details[i];
+               nodes[i].runtime_led = st.failed ? 3 : st.recording && !st.paused ? 1 : 2;
+            }
             if (rr_audio_utility_testgen(info.kind)) {
                const unsigned mask = rr_audio_utility_generator_mask(info.kind);
                GString *summary = g_string_new(NULL);
@@ -10632,7 +10654,7 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
                }
             }
             rr_audio_utility_info_t info;
-            if (rr_audio_utility_get(slot, &info) && !rr_audio_utility_radio_view(info.kind)) {
+            if (rr_audio_utility_get(slot, &info) && !rr_audio_utility_radio_view(info.kind) && info.kind != RR_UTILITY_RECORDER) {
                GtkWidget *mute = gtk_menu_item_new_with_label(info.muted_pcm ? "Activate block (unmute PCM)" : "Mute PCM output");
                g_object_set_data(G_OBJECT(mute), "utility-slot", GUINT_TO_POINTER(slot));
                g_object_set_data(G_OBJECT(mute), "utility-action", GUINT_TO_POINTER(3));
@@ -18602,6 +18624,34 @@ static void routing_mixer_rate_dialog(void) {
  * travels through the actual utility DSP host. This dialog also edits an
  * existing block without changing its stable routing identity. */
 static gboolean routing_utility_dialog(char kind, unsigned existing) {
+   if (kind == RR_UTILITY_RECORDER) {
+      if (existing) {
+         char id[64];
+         g_snprintf(id, sizeof(id), "proc.utility.%u", existing);
+         gtk_block_properties_dialog(id, graph_canvas);
+         return TRUE;
+      }
+      for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
+         char key[96];
+         g_snprintf(key, sizeof(key), "audio.utility.%u.kind", slot);
+         char *used = rrclient_database_setting_get(key);
+         gboolean occupied = used && *used;
+         g_free(used);
+         rr_audio_utility_info_t live;
+         if (occupied || rr_audio_utility_get(slot, &live)) {
+            continue;
+         }
+         char id[64];
+         g_snprintf(id, sizeof(id), "proc.utility.%u", slot);
+         routing_block_assign_page(id, rr_logic_canvas_get_page());
+         routing_place_arm(id);
+         rr_audio_utility_request(&(rr_audio_utility_request_t){.action = 'A', .kind = kind, .slot = slot});
+         routing_queue();
+         return TRUE;
+      }
+      Log(LOG_WARN, "gtk.routing", "No free graph utility slots for recorder");
+      return FALSE;
+   }
    if (rr_audio_utility_testgen(kind)) {
       if (existing) {
          char id[64];
@@ -19725,6 +19775,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(views, "VFO", "new-vfo");
    routing_add_subitem(views, "RF Waterfall", "new-rf");
    routing_add_subitem(views, "AF Waterfall (PCM input)", "new-af");
+   routing_add_subitem(views, "Recorder", "utility:K");
    GtkWidget *indicator = routing_add_category(menu, "Indicators");
    routing_add_subitem(indicator, "ON AIR", "onair");
    routing_add_subitem(indicator, "Text Indicator", "text-indicator");
@@ -22263,7 +22314,13 @@ static void routing_graph_commit_connected_target(gint source_index) {
                        graph_drag_board_port ? 'R' : 'L');
          }
          if (req.action == 'I' || req.action == 'J') {
-            if (!graph_drag_mixer && graph_drag_channel == 1 && g_str_has_prefix(id, "proc.utility.")) {
+            if (selected.kind == RR_UTILITY_RECORDER &&
+                graph_snapshot->nodes[source_index].channels == 2 &&
+                !g_str_has_prefix(id, "proc.utility.") && !g_str_has_prefix(id, "soundboard.") &&
+                !g_str_has_prefix(id, "osc.") && !g_str_has_prefix(id, "proc.lv2.")) {
+               g_snprintf(req.source, sizeof(req.source), "%s:%c", id,
+                          graph_drag_board_port ? 'R' : 'L');
+            } else if (!graph_drag_mixer && graph_drag_channel == 1 && g_str_has_prefix(id, "proc.utility.")) {
                g_snprintf(req.source, sizeof(req.source), "%s.B", id);
             } else if (!graph_drag_mixer && graph_drag_channel == 1 && g_str_has_prefix(id, "soundboard.")) {
                g_snprintf(req.source, sizeof(req.source), "%s.R", id);

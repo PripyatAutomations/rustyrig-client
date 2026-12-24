@@ -739,6 +739,38 @@ void rr_audio_utility_source_format_changed(const char *source,
       }
    }
 }
+/* A native stereo producer may expose two logical PCM pins while publishing
+ * one interleaved buffer. The stored lane suffix is part of the graph wire. */
+static bool recorder_source_match(const char *binding, const char *source, unsigned *lane) {
+   if (!strcmp(binding, source)) {
+      *lane = 0;
+      return true;
+   }
+   size_t length = strlen(source);
+   if (strlen(binding) == length + 2 && !strncmp(binding, source, length) &&
+       binding[length] == ':' && (binding[length + 1] == 'L' || binding[length + 1] == 'R')) {
+      *lane = binding[length + 1] == 'R';
+      return true;
+   }
+   return false;
+}
+static unsigned recorder_source_rate(const char *binding) {
+   char source[64];
+   g_strlcpy(source, binding, sizeof(source));
+   size_t len = strlen(source);
+   if (len > 2 && source[len - 2] == ':' && strchr("LR", source[len - 1])) {
+      source[len - 2] = 0;
+   }
+   if (!strcmp(source, "local.mix.rx.lq")) return 16000;
+   if (!strcmp(source, "local.mix.rx.hq")) return audio_hq_rate_hz();
+   if (!strcmp(source, "local.chat.mix")) return 48000;
+   unsigned rate = audio_modem_capture_source_rate(source);
+   rr_audio_stream_status_t status = {0};
+   if (!rate && audio_local_rx_status(source, &status)) {
+      rate = status.source.sample_rate_hz;
+   }
+   return rate;
+}
 static bool recorder_channel_available(unsigned slot, unsigned channel) {
    if (!channel || channel > RR_RECORDING_CHANNEL_MAX) {
       return false;
@@ -1836,7 +1868,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             if (r->value < .5f) {
                rr_recordings_channel_stop(u->info.recorder_channel, NULL);
             } else if (!st.recording && !st.finalizing) {
-               unsigned rate = audio_modem_capture_source_rate(u->info.source_a);
+               unsigned rate = recorder_source_rate(u->info.source_a);
                if (!u->info.source_a[0] || (rate != 16000 && rate != 44100 && rate != 48000)) {
                   Log(LOG_WARN, "audio.recording", "%s: connect a 16/44.1/48 kHz PCM source before arming", id);
                   return;
@@ -2577,15 +2609,30 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
        (format->channels == 1 || format->channels == 2)) {
       for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
          utility_t *u = &utilities[slot - 1];
+         unsigned lane = 0;
          if (!u->info.active || u->info.kind != RR_UTILITY_RECORDER ||
-             strcmp(u->info.source_a, source)) {
+             !recorder_source_match(u->info.source_a, source, &lane) ||
+             lane >= format->channels) {
             continue;
          }
          char id[64];
          util_id(slot, id, sizeof(id));
          rr_audio_graph_pcm_account(id, FALSE, frames);
-         rr_recordings_channel_push(u->info.recorder_channel, id, format->sample_rate_hz,
-                                     pcm, frames, format->channels);
+         if (format->channels == 1 || lane == 0) {
+            rr_recordings_channel_push(u->info.recorder_channel, id, format->sample_rate_hz,
+                                        pcm, frames, format->channels);
+         } else {
+            const int16_t *samples = pcm;
+            int16_t mono[512];
+            for (size_t offset = 0; offset < frames; offset += G_N_ELEMENTS(mono)) {
+               const size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
+               for (size_t j = 0; j < n; j++) {
+                  mono[j] = samples[(offset + j) * 2 + 1];
+               }
+               rr_recordings_channel_push(u->info.recorder_channel, id, format->sample_rate_hz,
+                                           mono, n, 1);
+            }
+         }
          count++;
       }
    }
@@ -2956,6 +3003,16 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          const char *source = input ? u->info.source_b : u->info.source_a;
          if (!source[0]) continue;
          unsigned source_pin = RR_AG_CHANNEL_LEFT;
+         char recorder_source[64];
+         if (u->info.kind == RR_UTILITY_RECORDER) {
+            g_strlcpy(recorder_source, source, sizeof(recorder_source));
+            size_t len = strlen(recorder_source);
+            if (len > 2 && recorder_source[len - 2] == ':' && strchr("LR", recorder_source[len - 1])) {
+               source_pin = recorder_source[len - 1] == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+               recorder_source[len - 2] = 0;
+               source = recorder_source;
+            }
+         }
          /* Preserve the selected output socket of the HQ stereo mixer.
           * The PCM subscription still uses local.mix.rx.hq itself. */
          if (u->info.kind == 'D' && !strcmp(source, "local.mix.rx.hq.L"))

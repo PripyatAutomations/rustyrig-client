@@ -9790,6 +9790,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                const char *name = rr_audio_utility_testgen(state.kind) ?
                                   rr_testgen_kind_label(rr_audio_utility_testgen_kind(state.kind))
                                   : state.kind == RR_UTILITY_AF_VIEW ? "AF Waterfall"
+                                  : state.kind == RR_UTILITY_RECORDER ? "Recorder"
                                   : state.kind == RR_UTILITY_VFO_VIEW ? "VFO"
                                   : state.kind == RR_UTILITY_RF_VIEW ? "RF Waterfall"
                                   : state.kind == 'G'   ? "Noise Gate"
@@ -9815,7 +9816,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->channels = state.kind == 'T' || state.kind == 'D' ? 2 : 1;
                node->sample_format = RR_PCM_S16LE;
                node->read_only = FALSE;
-               node->pcm_output = !rr_audio_utility_radio_view(state.kind);
+               node->pcm_output = !rr_audio_utility_radio_view(state.kind) && state.kind != RR_UTILITY_RECORDER;
+               if (state.kind == RR_UTILITY_RECORDER) {
+                  rr_recording_status st;
+                  rr_recordings_channel_status(state.recorder_channel, &st);
+                  node->downstream_rate_hz = 0;
+                  node->rate_hz = st.rate;
+                  node->channels = 1;
+                  g_snprintf(node->rig, sizeof(node->rig), "Recorder CH %02u", state.recorder_channel);
+               }
                if (rr_audio_utility_radio_view(state.kind)) {
                   node->downstream_rate_hz = 0;
                   if (state.kind != RR_UTILITY_AF_VIEW) node->rate_hz = node->channels = 0;
