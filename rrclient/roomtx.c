@@ -4,6 +4,7 @@
  * Physical/server-side rigN graph routing is deliberately untouched.
  */
 #include <rrclient/roomtx.h>
+#include <rrclient/roomtx.codec-policy.h>
 #include <rrclient/audio.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/logic.model.h>
@@ -66,7 +67,7 @@ typedef struct roomtx {
    gint installed_generation; /* Last PCM generation with a queued IPC fd. */
    volatile gint codec_write_failed;
    volatile gint worker_pcm_no_codec, worker_pcm_written;
-   gint64 codec_start_attempt_us, codec_start_warn_us;
+   gint64 codec_start_attempt_us, codec_start_warn_us, codec_health_check_us;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
    uint8_t stream;
@@ -776,8 +777,10 @@ static void roomtx_send_encoded_connection(void *user) {
        strcmp(tx->uuid, r->tx_uuid) || tx->stream != r->stream ||
        tx->direction != RR_BINFRAME_DIR_TX ||
        tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
-       (!w->setup && (!rrclient_media_local_tx(tx->uuid) ||
-                      (!roomtx_lane_selected(r, FALSE) && !roomtx_lane_selected(r, TRUE))))) {
+       !rrclient_media_local_tx(tx->uuid) ||
+       (!w->setup &&
+        !roomtx_lane_selected(r, FALSE) &&
+        !roomtx_lane_selected(r, TRUE))) {
       /* Old-generation output during key-up or channel replacement is
        * expected. A setup packet dropped during a current PTT grant is
        * not: Ogg/FLAC decoders may never recover without that header. */
