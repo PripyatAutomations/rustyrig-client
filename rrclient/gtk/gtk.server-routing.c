@@ -1840,6 +1840,7 @@ static void audio_add_controls_update(void) {
 }
 
 #include "gtk.server-gpio.inc"
+#include "gtk.server-midi.inc"
 static rr_audio_route_document_t *audio_applied_devices;
 static gboolean audio_devices_changed(void) {
    const rr_audio_route_document_t *a = audio_applied_devices, *b = audio_document;
@@ -8125,6 +8126,7 @@ static GtkWidget *audio_add_menu_items(void) {
    gtk_widget_set_sensitive(placeholder, FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(external), placeholder);
    
+   rr_gtk_graph_menu_item(external, "MIDI Controller…", G_CALLBACK(srvmidi_dialog), NULL);
    rr_gtk_graph_menu_item(external, "GPIO Line", G_CALLBACK(srvgpio_add_menu), (gpointer) "gpio");
    rr_gtk_graph_menu_item(external, "Relay", G_CALLBACK(srvgpio_add_menu), (gpointer) "relay");
    rr_gtk_graph_menu_item(external, "LED", G_CALLBACK(srvgpio_add_menu), (gpointer) "led");
@@ -15336,6 +15338,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       }
    }
    if (!g_strcmp0(table, "server-gpio")) return srvgpio_result(action,row,profile);
+   if (!g_strcmp0(table, "server-midi")) return srvmidi_result(action,row,profile);
    if (!g_strcmp0(table, "audio-devices")) {
       return audio_devices_result(action, row, profile);
    }
