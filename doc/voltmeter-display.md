@@ -2,7 +2,7 @@
 
 Each local Voltmeter graph sink owns an independent floating seven-segment
 display, sampled on the core reactor at 10 Hz. Add > Controls > Voltmeter
-creates a probe and opens its panel. The graph input remains explicit;
+creates a probe and opens its panel. The CV / GATE and AUDIO inputs are explicit and mutually exclusive; the last explicit cable replaces the previous one. Audio displays peak magnitude, with full-scale PCM corresponding to 10 V peak. Disconnected probes always display dashes. The graph input remains explicit;
 the face never creates a cable. Right-click or double-click its display,
 or use graph block Properties, to set total digits (2–6), LED color, and
 whether the floating display is visible. Two integer positions accommodate

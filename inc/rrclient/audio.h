@@ -212,6 +212,8 @@ bool audio_numeric_source_value(const char *name, double *value);
 bool audio_voltage_meter_create(unsigned slot);
 bool audio_voltage_meter_remove(unsigned slot);
 bool audio_voltage_meter_bind(unsigned slot, const char *source);
+bool audio_voltage_meter_bind_pcm(unsigned slot, const char *source, unsigned channel);
+bool audio_voltage_meter_pcm(unsigned slot, unsigned *channel);
 #define RRCLIENT_VOLTMETER_SAMPLES "client.voltmeter.samples"
 typedef struct {
    bool active, connected, valid;

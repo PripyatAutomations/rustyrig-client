@@ -90,7 +90,7 @@ static void voltage_segment(cairo_t *cr, double x, double y, bool vertical) {
    cairo_restore(cr);
 }
 static void voltage_face_text(const routing_voltage_face_t *f, char out[16]) {
-   if (!f->sample.valid || !isfinite(f->sample.volts)) {
+   if (!f->sample.connected || !f->sample.source[0] || !f->sample.valid || !isfinite(f->sample.volts)) {
       memset(out, '-', f->digits);
       out[f->digits] = 0;
    } else if (f->sample.volts > 10.) {
@@ -224,7 +224,9 @@ static void voltage_face_samples(const rr_event_message_t *msg, void *unused) {
          continue;
       }
       routing_voltage_face_t *f = voltage_face_get(i + 1);
-      bool redraw = f->sample.valid != s->valid || f->sample.volts != s->volts;
+      bool redraw = f->sample.connected != s->connected ||
+         strcmp(f->sample.source, s->source) ||
+         f->sample.valid != s->valid || f->sample.volts != s->volts;
       bool relabel = f->sample.valid != s->valid || f->sample.connected != s->connected ||
          strcmp(f->sample.source, s->source);
       f->sample = *s;

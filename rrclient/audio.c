@@ -510,13 +510,20 @@ bool audio_numeric_source_value(const char *name, double *value) {
 /* Voltmeter sinks live in the core routing namespace. The face is supplied
  * by scripts; this registry only owns a bounded persistent voltage tap. */
 typedef struct {
-   bool active;
+   bool active, pcm;
+   unsigned channel;
    char source[64];
+   double peak;
+   gint64 sampled_at;
 } rr_voltage_meter_t;
+G_LOCK_DEFINE_STATIC(voltage_meter);
+static gint voltage_pcm_count;
 static rr_voltage_meter_t voltage_meters[RR_AUDIO_VOLT_METER_MAX];
 static gboolean voltage_meters_loaded;
 static void audio_voltage_meter_load(void) {
+   G_LOCK(voltage_meter);
    if (voltage_meters_loaded) {
+      G_UNLOCK(voltage_meter);
       return;
    }
    voltage_meters_loaded = TRUE;
@@ -528,11 +535,21 @@ static void audio_voltage_meter_load(void) {
       g_free(enabled);
       g_snprintf(key, sizeof(key), "audio.voltmeter.%u.source", i + 1);
       char *source = rrclient_database_setting_get(key);
-      if (source && strlen(source) < sizeof(voltage_meters[i].source)) {
+      if (voltage_meters[i].active && source && strlen(source) < sizeof(voltage_meters[i].source)) {
          g_strlcpy(voltage_meters[i].source, source, sizeof(voltage_meters[i].source));
       }
       g_free(source);
+      g_snprintf(key, sizeof(key), "audio.voltmeter.%u.input", i + 1);
+      char *input = rrclient_database_setting_get(key);
+      if (voltage_meters[i].source[0] && input &&
+          (!strcmp(input, "pcm-l") || !strcmp(input, "pcm-r"))) {
+         voltage_meters[i].pcm = true;
+         voltage_meters[i].channel = !strcmp(input, "pcm-r");
+         g_atomic_int_inc(&voltage_pcm_count);
+      }
+      g_free(input);
    }
+   G_UNLOCK(voltage_meter);
 }
 static bool audio_voltage_source_ok(const char *source) {
    if (!source || !*source) {
@@ -550,10 +567,17 @@ static bool audio_voltage_source_ok(const char *source) {
 }
 static void audio_voltage_meter_changed(unsigned slot) {
    char key[80];
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t meter = voltage_meters[slot - 1];
+   G_UNLOCK(voltage_meter);
    g_snprintf(key, sizeof(key), "audio.voltmeter.%u.enabled", slot);
-   rrclient_database_setting_set(key, voltage_meters[slot - 1].active ? "1" : "0");
+   rrclient_database_setting_set(key, meter.active ? "1" : "0");
    g_snprintf(key, sizeof(key), "audio.voltmeter.%u.source", slot);
-   rrclient_database_setting_set(key, voltage_meters[slot - 1].source);
+   rrclient_database_setting_set(key, meter.source);
+   g_snprintf(key, sizeof(key), "audio.voltmeter.%u.input", slot);
+   rrclient_database_setting_set(key, meter.pcm ? (meter.channel ? "pcm-r" : "pcm-l") : "cv");
+   Log(LOG_DEBUG, "audio.voltmeter", "Meter %u: %s (%s)", slot,
+       meter.source[0] ? meter.source : "disconnected", meter.pcm ? "PCM peak" : "CV");
    event_emit("client.audio.route.changed", NULL, NULL);
    event_emit("client.voltmeter.changed", NULL, NULL);
 }
@@ -562,63 +586,189 @@ bool audio_voltage_meter_create(unsigned slot) {
       return false;
    }
    audio_voltage_meter_load();
-   if (voltage_meters[slot - 1].active) {
-      return false;
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t *m = &voltage_meters[slot - 1];
+   bool ok = !m->active;
+   if (ok) {
+      *m = (rr_voltage_meter_t){.active = true};
    }
-   voltage_meters[slot - 1].active = true;
-   voltage_meters[slot - 1].source[0] = 0;
-   audio_voltage_meter_changed(slot);
-   return true;
+   G_UNLOCK(voltage_meter);
+   if (ok) {
+      audio_voltage_meter_changed(slot);
+   }
+   return ok;
 }
 bool audio_voltage_meter_remove(unsigned slot) {
    if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
       return false;
    }
    audio_voltage_meter_load();
-   if (!voltage_meters[slot - 1].active) {
-      return false;
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t *m = &voltage_meters[slot - 1];
+   bool ok = m->active;
+   if (ok) {
+      if (m->pcm) {
+         g_atomic_int_add(&voltage_pcm_count, -1);
+      }
+      *m = (rr_voltage_meter_t){0};
    }
-   memset(&voltage_meters[slot - 1], 0, sizeof(voltage_meters[slot - 1]));
-   audio_voltage_meter_changed(slot);
-   return true;
+   G_UNLOCK(voltage_meter);
+   if (ok) {
+      audio_voltage_meter_changed(slot);
+   }
+   return ok;
 }
-bool audio_voltage_meter_bind(unsigned slot, const char *source) {
-   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX || !audio_voltage_source_ok(source)) {
+static bool audio_voltage_meter_bind_input(unsigned slot, const char *source, bool pcm, unsigned channel) {
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX || channel > 1 ||
+       (source && strlen(source) >= 64) ||
+       (pcm ? !source || !*source : !audio_voltage_source_ok(source))) {
       return false;
    }
    audio_voltage_meter_load();
-   if (!voltage_meters[slot - 1].active) {
-      return false;
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t *m = &voltage_meters[slot - 1];
+   bool ok = m->active;
+   if (ok) {
+      if (m->pcm != pcm) {
+         g_atomic_int_add(&voltage_pcm_count, pcm ? 1 : -1);
+      }
+      m->pcm = pcm;
+      m->channel = channel;
+      m->peak = 0.;
+      m->sampled_at = 0;
+      g_strlcpy(m->source, source ? source : "", sizeof(m->source));
    }
-   g_strlcpy(voltage_meters[slot - 1].source, source ? source : "", sizeof(voltage_meters[slot - 1].source));
-   audio_voltage_meter_changed(slot);
-   return true;
+   G_UNLOCK(voltage_meter);
+   if (ok) {
+      audio_voltage_meter_changed(slot);
+   }
+   return ok;
 }
-bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts) {
+bool audio_voltage_meter_bind(unsigned slot, const char *source) {
+   return audio_voltage_meter_bind_input(slot, source, false, 0);
+}
+bool audio_voltage_meter_bind_pcm(unsigned slot, const char *source, unsigned channel) {
+   return audio_voltage_meter_bind_input(slot, source, true, channel);
+}
+bool audio_voltage_meter_pcm(unsigned slot, unsigned *channel) {
    if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
       return false;
    }
    audio_voltage_meter_load();
-   const rr_voltage_meter_t *m = &voltage_meters[slot - 1];
-   if (!m->active) {
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t m = voltage_meters[slot - 1];
+   G_UNLOCK(voltage_meter);
+   if (channel) {
+      *channel = m.channel;
+   }
+   return m.active && m.pcm;
+}
+static bool audio_voltage_meter_matches_pcm(const rr_voltage_meter_t *m, const char *id, unsigned *channel) {
+   if (!m->active || !m->pcm || !m->source[0]) {
       return false;
    }
+   *channel = m->channel;
+   if (!strcmp(m->source, id)) {
+      return true;
+   }
+   if (g_str_has_prefix(m->source, "osc.") && strlen(m->source) + 2 < 64) {
+      char pin[64];
+      g_snprintf(pin, sizeof(pin), "%s.%c", m->source, m->channel ? 'Q' : 'I');
+      if (!strcmp(pin, id)) {
+         *channel = 0;
+         return true;
+      }
+   }
+   return false;
+}
+static bool audio_voltage_meter_wants(const char *id) {
+   if (!g_atomic_int_get(&voltage_pcm_count)) {
+      return false;
+   }
+   bool wanted = false;
+   G_LOCK(voltage_meter);
+   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+      unsigned channel;
+      if (audio_voltage_meter_matches_pcm(&voltage_meters[i], id, &channel)) {
+         wanted = true;
+         break;
+      }
+   }
+   G_UNLOCK(voltage_meter);
+   return wanted;
+}
+static void audio_voltage_meter_feed(const char *id, const void *pcm, size_t frames,
+                                     const rr_pcm_stream_format_t *format) {
+   if (!g_atomic_int_get(&voltage_pcm_count) || format->format != RR_PCM_S16LE ||
+       !G_TRYLOCK(voltage_meter)) {
+      return;
+   }
+   gint64 now = g_get_monotonic_time();
+   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+      rr_voltage_meter_t *m = &voltage_meters[i];
+      unsigned channel;
+      if (!audio_voltage_meter_matches_pcm(m, id, &channel) || channel >= format->channels) {
+         continue;
+      }
+      const int16_t *samples = pcm;
+      unsigned peak = 0;
+      for (size_t n = 0; n < frames; n++) {
+         int sample = samples[n * format->channels + channel];
+         unsigned magnitude = (unsigned)(sample < 0 ? -sample : sample);
+         if (magnitude > peak) {
+            peak = magnitude;
+         }
+      }
+      double volts = 10. * peak / 32768.;
+      double decay = m->sampled_at ? exp(-(now - m->sampled_at) / 200000.) : 0.;
+      m->peak = MAX(volts, m->peak * decay);
+      m->sampled_at = now;
+   }
+   G_UNLOCK(voltage_meter);
+}
+bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts) {
    if (source) {
-      g_strlcpy(source, m->source, 64);
+      source[0] = 0;
    }
    if (connected) {
-      *connected = !!m->source[0];
+      *connected = false;
+   }
+   if (valid) {
+      *valid = false;
+   }
+   if (volts) {
+      *volts = 0.;
+   }
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
+      return false;
+   }
+   audio_voltage_meter_load();
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t m = voltage_meters[slot - 1];
+   G_UNLOCK(voltage_meter);
+   if (!m.active) {
+      return false;
+   }
+   if (!m.source[0]) {
+      return true;
+   }
+   if (source) {
+      g_strlcpy(source, m.source, 64);
+   }
+   if (connected) {
+      *connected = true;
    }
    double value = 0.;
    bool present = false;
-   if (m->source[0]) {
-      /* Logic signals are CV (0/10 V), not arbitrary numeric properties
-       * measured in Hz, dB or percentages. Preserve invalid state. */
-      if (!rr_logic_output_voltage(m->source, &present, &value)) {
-         present = audio_numeric_source_value(m->source, &value);
-      }
-      present = present && isfinite(value);
+   if (m.pcm) {
+      present = m.sampled_at > 0 && g_get_monotonic_time() - m.sampled_at < 500000;
+      value = m.peak;
+   } else if (audio_osc_control_source(m.source)) {
+      present = audio_numeric_source_value(m.source, &value);
+   } else if (!rr_logic_output_voltage(m.source, &present, &value)) {
+      present = audio_numeric_source_value(m.source, &value);
    }
+   present = present && isfinite(value);
    if (valid) {
       *valid = present;
    }
@@ -1147,6 +1297,7 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, v
    if (stereo && frames && mask) {
       g_atomic_int_inc(&tx_diag_lq_out);
       const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
+      audio_voltage_meter_feed("local.mix.tx.lq", stereo, frames, &format);
       rr_roomtx_feed_channels("local.mix.tx.lq", stereo, frames, &format, mask);
    }
 }
@@ -1176,6 +1327,7 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask
    if (stereo && frames && mask) {
       g_atomic_int_inc(&tx_diag_hq_out);
       const rr_pcm_stream_format_t format = {tx_hq_rate, 2, RR_PCM_S16LE};
+      audio_voltage_meter_feed("local.mix.tx.hq", stereo, frames, &format);
       rr_roomtx_feed_channels("local.mix.tx.hq", stereo, frames, &format, mask);
    }
 }
@@ -2462,6 +2614,7 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    if (!id || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
        audio_source_graph_muted(id))
       return;
+   audio_voltage_meter_feed(id, pcm, frames, format);
    GPtrArray *destinations = g_ptr_array_new();
    rr_audio_utility_feed_format_collect(id, pcm, frames, format, destinations);
    audio_secondary_collect(id, pcm, frames, format, destinations);
@@ -7868,7 +8021,7 @@ static gboolean audio_osc_pump(gpointer unused) {
       for (unsigned ch = 0; ch < 2; ch++) {
          char name[64];
          audio_osc_pin_name(slot, ch, name);
-         if (rr_vrig_rx_wants(name) || audio_secondary_wants(name) || rr_audio_utility_wants(name)) {
+         if (audio_voltage_meter_wants(name) || rr_vrig_rx_wants(name) || audio_secondary_wants(name) || rr_audio_utility_wants(name)) {
             low_needed = TRUE;
          }
          for (size_t i = 0; i < modem_count; i++) {
@@ -8750,7 +8903,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * controls. Never treat PCM or PTT as an implicit voltage source. */
    audio_voltage_meter_load();
    for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
-      const rr_voltage_meter_t *meter = &voltage_meters[i];
+      G_LOCK(voltage_meter);
+      rr_voltage_meter_t saved_meter = voltage_meters[i];
+      G_UNLOCK(voltage_meter);
+      const rr_voltage_meter_t *meter = &saved_meter;
       if (!meter->active) {
          continue;
       }
@@ -8763,8 +8919,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       if (!meter->source[0]) {
          continue;
       }
-      rr_audio_graph_add_node(graph, meter->source, g_str_has_prefix(meter->source, "proc.utility.") ? RR_AG_PROCESSOR : RR_AG_SOURCE);
-      rr_audio_graph_add_numeric_link(graph, meter->source, id, 0);
+      if (!meter->pcm) {
+         rr_audio_graph_add_node(graph, meter->source, g_str_has_prefix(meter->source, "proc.utility.") ? RR_AG_PROCESSOR : RR_AG_SOURCE);
+         rr_audio_graph_add_numeric_link(graph, meter->source, id, 0);
+      }
    }
    /* User-created numeric control sources can exist before any connection. */
    for (unsigned i = 0; i < RR_OSC_CONTROL_SOURCES; i++) {
@@ -9444,6 +9602,19 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    }
    g_free(mute_inventory);
    audio_source_mute_apply_all();
+   /* A passive PCM voltmeter is an ordinary explicit source-to-sink edge.
+    * Add after all producers have been registered; never invent a source. */
+   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+      G_LOCK(voltage_meter);
+      rr_voltage_meter_t m = voltage_meters[i];
+      G_UNLOCK(voltage_meter);
+      if (m.active && m.pcm && m.source[0]) {
+         char id[64];
+         g_snprintf(id, sizeof(id), "meter.voltage.%u", i + 1);
+         rr_audio_graph_add_port_link(graph, m.source, id, RR_AG_NORMAL,
+            m.channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
+      }
+   }
    /* Snapshot the two real post-mixer pin gain stages. */
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
 

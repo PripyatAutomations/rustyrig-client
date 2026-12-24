@@ -1043,7 +1043,10 @@ static gboolean routing_show_implicit_processing = TRUE;
 /* Hide only the view representation. Underlying DSP/modem graph stays intact. */
 /* A voltage probe is a real number-only sink. Its script-created face
  * may be placed independently; the socket follows this graph block. */
-static const rr_gtk_graph_port_t routing_voltage_input_ports[] = {{"0-10 V", RR_GTK_GRAPH_SIGNAL_NUMBER, FALSE, 0., RR_GTK_GRAPH_PIN_MONO_Y, FALSE}};
+static const rr_gtk_graph_port_t routing_voltage_input_ports[] = {
+   {"CV / GATE", RR_GTK_GRAPH_SIGNAL_NUMBER, FALSE, 0., RR_GTK_GRAPH_PIN_L_Y, FALSE},
+   {"AUDIO", RR_GTK_GRAPH_SIGNAL_AUDIO, FALSE, 0., RR_GTK_GRAPH_PIN_R_Y, FALSE}
+};
 /* PCM and device nodes share the logic graph's stable page IDs, but
  * their placement is presentation metadata: moving a block never changes
  * the running DSP pipeline. Older layouts default to Page 1. */
@@ -5234,7 +5237,7 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          routing_plugin_descriptors(node, &count);
       for (guint k = 0; ports && k < count; k++) {
          const rr_gtk_graph_port_t *pin = &ports[k];
-         if (pin->output) {
+         if (pin->output || (meter && pin->signal != RR_GTK_GRAPH_SIGNAL_NUMBER)) {
             continue;
          }
          const double sx = routing_node_x(node) + pin->x;
@@ -5385,15 +5388,9 @@ static void onair_draw(cairo_t *cr) {
           !source[0] || !routing_onair_source_on_page(source)) {
          continue;
       }
-      gboolean pcm_source = FALSE;
-      for (guint j = 0; j < graph_snapshot->node_count; j++) {
-         if (!strcmp(graph_snapshot->nodes[j].id, source)) {
-            pcm_source = TRUE;
-            break;
-         }
-      }
       double sx, sy;
-      if (pcm_source || !onair_source_position(source, &sx, &sy)) {
+      if (audio_voltage_meter_pcm(meter, NULL) || g_str_has_prefix(source, "control.") ||
+          !onair_source_position(source, &sx, &sy)) {
          continue;
       }
       const double dx = routing_node_x(n) + routing_voltage_input_ports[0].x;
@@ -6179,6 +6176,7 @@ static unsigned routing_roomtx_source_channel, routing_roomtx_destination_channe
 static gint routing_roomtx_ptt_target = -1; /* Per-room Boolean PTT input */
 static char routing_roomtx_ptt_source[64];
 static gint routing_mic_call_capture_target = -1; /* Explicit mic.calls AUDIO IN */
+static unsigned routing_meter_pcm_slot, routing_meter_pcm_channel;
 static gint routing_mic_rate_target = -1; /* Independent primary mic SRC input/output */
 static gint routing_tx_transport_target = -1; /* Explicit mixer->encoder PCM cable */
 static gboolean routing_tx_transport_hq;
@@ -6442,6 +6440,37 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       return FALSE;
    }
    const rr_ag_view_node_t *origin_node = &graph_snapshot->nodes[origin];
+   routing_meter_pcm_slot = 0;
+   /* The meter does not impose a sample rate or a conversion on its source. */
+   if (graph_drag_channel >= 0 && graph_drag_channel <= 1) {
+      gint hit = -1, pin = -1;
+      gboolean input = FALSE;
+      if (graph_port_at(x, y, &hit, &pin, &input)) {
+         gint peer = hit < 0 ? -hit - 1 : hit;
+         if (peer >= 0 && (guint)peer < graph_snapshot->node_count && peer != origin &&
+             input != graph_drag_mixer) {
+            const rr_ag_view_node_t *other = &graph_snapshot->nodes[peer];
+            const rr_ag_view_node_t *producer = input ? origin_node : other;
+            const rr_ag_view_node_t *sink = input ? other : origin_node;
+            unsigned meter = 0;
+            char tail;
+            unsigned source_pin = input ? (unsigned)graph_drag_channel : (unsigned)pin;
+            gint sink_pin = input ? pin : graph_drag_channel;
+            if (sink_pin == 1 && source_pin <= 1 &&
+                sscanf(sink->id, "meter.voltage.%u%c", &meter, &tail) == 1 &&
+                meter >= 1 && meter <= RR_AUDIO_VOLT_METER_MAX &&
+                (rr_audio_graph_pcm_output(producer) || g_str_has_prefix(producer->id, "osc.")) &&
+                !g_str_has_prefix(producer->id, "control.")) {
+               routing_meter_pcm_slot = meter;
+               routing_meter_pcm_channel = source_pin;
+               *source_index = input ? origin : peer;
+               *snap_x = x;
+               *snap_y = y;
+               return TRUE;
+            }
+         }
+      }
+   }
    graph_drag_utility_pcm_slot = 0;
    graph_drag_utility_pcm_action = 0;
    graph_drag_utility_pcm_channel = 0;
@@ -15938,6 +15967,19 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
       if (!routing_pcm_node_visible(modem)) {
          continue;
       }
+      if (g_str_has_prefix(modem->id, "meter.voltage.")) {
+         for (unsigned p = 0; p < G_N_ELEMENTS(routing_voltage_input_ports); p++) {
+            const rr_gtk_graph_port_t *pin = &routing_voltage_input_ports[p];
+            if (hypot(x - routing_node_x(modem) - pin->x,
+                      y - routing_node_y(modem) - pin->y) <= radius) {
+               *source = -(gint)i - 1;
+               *channel = (gint)p;
+               *mixer = TRUE;
+               return TRUE;
+            }
+         }
+         continue;
+      }
       guint plugin_count = 0;
       const rr_gtk_graph_port_t *plugin_ports = routing_plugin_descriptors(modem, &plugin_count);
       if (plugin_ports) {
@@ -16546,6 +16588,10 @@ static gboolean routing_link_disconnectable(const rr_ag_view_link_t *link) {
 
 static const rr_gtk_graph_port_t *routing_typed_ports(const rr_ag_view_node_t *n, guint *count) {
    *count = 0;
+   if (g_str_has_prefix(n->id, "meter.voltage.")) {
+      *count = G_N_ELEMENTS(routing_voltage_input_ports);
+      return routing_voltage_input_ports;
+   }
    if (g_str_has_prefix(n->id, "soundboard.")) {
       return rr_gtk_graph_soundboard_ports(count);
    }
@@ -16822,7 +16868,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
                                                                       : mask == 1 ? 'L'
                                                                       : mask == 2 ? 'R'
                                                                                   : 'M'});
-   } else if (link->kind == RR_AG_NUMBER && g_str_has_prefix(dst, "meter.voltage.")) {
+   } else if (g_str_has_prefix(dst, "meter.voltage.")) {
       unsigned meter = 0;
       char tail = 0;
       if (sscanf(dst, "meter.voltage.%u%c", &meter, &tail) != 1 || !audio_voltage_meter_bind(meter, "")) {
@@ -21353,6 +21399,15 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
 /* A real typed-cable resolver, shared by an ordinary drag and the
  * completed A/B trunk. Caller has already selected a permitted target. */
 static void routing_graph_commit_connected_target(gint source_index) {
+   if (routing_meter_pcm_slot) {
+      unsigned slot = routing_meter_pcm_slot;
+      routing_meter_pcm_slot = 0;
+      if (graph_snapshot && source_index >= 0 && (guint)source_index < graph_snapshot->node_count) {
+         audio_voltage_meter_bind_pcm(slot, graph_snapshot->nodes[source_index].id, routing_meter_pcm_channel);
+         routing_queue();
+      }
+      return;
+   }
    if (graph_drag_utility_pcm_action) {
       const gint dst_index = graph_drag_utility_pcm_destination;
       rr_audio_utility_request_t req = {.slot = graph_drag_utility_pcm_slot,
@@ -22176,7 +22231,18 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
             double px, py;
             gboolean connected = FALSE;
             if (onair_drag_reverse) {
-               if (routing_logic_output_at(gx, gy, source, &px, &py)) {
+               /* A meter CV input may also be patched input-first to a
+                * numeric source. Never reuse an earlier PTT source. */
+               unsigned meter = 0;
+               char tail;
+               gint hit = -1, pin = -1;
+               gboolean input = FALSE;
+               if (sscanf(onair_drag_target, "meter.voltage.%u%c", &meter, &tail) == 1 &&
+                   graph_port_at(gx, gy, &hit, &pin, &input) && !input && hit >= 0 &&
+                   (guint)hit < graph_snapshot->node_count &&
+                   g_str_has_prefix(graph_snapshot->nodes[hit].id, "control.")) {
+                  connected = audio_voltage_meter_bind(meter, graph_snapshot->nodes[hit].id);
+               } else if (routing_logic_output_at(gx, gy, source, &px, &py)) {
                   if (onair_drag_target[0]) {
                      connected = routing_logic_bind_external(onair_drag_target, source);
                   } else {
