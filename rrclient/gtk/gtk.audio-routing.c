@@ -2961,9 +2961,9 @@ static void routing_shadows_restore(void) {
    if (routing_shadows_restored) return;
    routing_shadows_restored = TRUE;
    rr_gtk_graph_set_shadows(
-      routing_shadow_saved(GRAPH_SHADOW_BLOCK_SIZE_KEY, 1., 3.),
+      routing_shadow_saved(GRAPH_SHADOW_BLOCK_SIZE_KEY, 1., 24.),
       routing_shadow_saved(GRAPH_SHADOW_BLOCK_OFFSET_KEY, 4., 48.),
-      routing_shadow_saved(GRAPH_SHADOW_WIRE_SIZE_KEY, 1., 3.),
+      routing_shadow_saved(GRAPH_SHADOW_WIRE_SIZE_KEY, 1., 24.),
       routing_shadow_saved(GRAPH_SHADOW_WIRE_OFFSET_KEY, 3., 48.));
    char *enabled = rrclient_database_setting_get(GRAPH_SHADOW_ENABLED_KEY);
    rr_gtk_graph_set_shadows_enabled(!enabled || (strcmp(enabled, "false") && strcmp(enabled, "0")));
@@ -8807,38 +8807,6 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    }
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(routing_rackbay_view);
-   /* Both local Routing and SrvRouting paint with the same shared
-    * node->cable->socket compositor. Only their view data differ. */
-   rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
-   /* Low-cost, view-only affordance. Exact socket/routing validation still
-    * happens on drop. Reuse the same typed descriptors used by hit tests. */
-   if (!projection_only && graph_drag_channel >= 0 &&
-       rr_gtk_routing_wire_suggestions_get()) {
-      const gint origin = graph_drag_mixer ?
-         -graph_drag_source - 1 : graph_drag_source;
-      if (origin >= 0 && (guint)origin < g->node_count) {
-         rr_gtk_graph_draw_pin_suggestions(
-            cr, nodes, g->node_count, (guint)origin,
-            !graph_drag_mixer, (guint)graph_drag_channel,
-            rr_gtk_routing_wire_suggestions_get());
-      }
-   }
-   if(!projection_only &&
-      routing_page_domain(rr_logic_canvas_get_page())==RR_AUDIO_PAGE_ROUTING) {
-      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-      rr_gtk_typed_local_ic_draw(cr,saved,rr_logic_canvas_get_page(),
-                                routing_local_ic_native_pin);
-      g_free(saved);
-   }
-   /* Native factory nodes are rendered from the same portable page
-    * definitions saved by the Local/Remote typed Add palettes. */
-   if(!projection_only &&
-      routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
-      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
-      rr_gtk_typed_page_draw(cr,saved,rr_logic_canvas_get_page(),
-         routing_page_domain(rr_logic_canvas_get_page()),FALSE);
-      g_free(saved);
-   }
    }
    routing_trunks_ensure();
    /* The trunk circuit is drawn with the same cable compositor as the
@@ -8975,6 +8943,47 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                  .to_port = w->output ? pin - 1 : 0};
    }
    if (!projection_only) {
+      /* Every PCM/trunk shadow precedes all foreground faceplates. Use the
+       * full obstacle inventory for cable shadows but draw block shadows
+       * only once. */
+      rr_gtk_graph_edge_t *shadow_edges = g_new(rr_gtk_graph_edge_t, MAX(1u, edge_count + wires));
+      memcpy(shadow_edges, edges, edge_count * sizeof(*shadow_edges));
+      memcpy(shadow_edges + edge_count, links, wires * sizeof(*shadow_edges));
+      rr_gtk_graph_draw_shadow_layer(cr, all, g->node_count + shown + serial_nodes,
+                                    shadow_edges, edge_count + wires);
+      g_free(shadow_edges);
+   /* Both local Routing and SrvRouting paint with the same shared
+    * node->cable->socket compositor. Only their view data differ. */
+   rr_gtk_graph_draw_foreground(cr, nodes, g->node_count, edges, edge_count);
+   /* Low-cost, view-only affordance. Exact socket/routing validation still
+    * happens on drop. Reuse the same typed descriptors used by hit tests. */
+   if (!projection_only && graph_drag_channel >= 0 &&
+       rr_gtk_routing_wire_suggestions_get()) {
+      const gint origin = graph_drag_mixer ?
+         -graph_drag_source - 1 : graph_drag_source;
+      if (origin >= 0 && (guint)origin < g->node_count) {
+         rr_gtk_graph_draw_pin_suggestions(
+            cr, nodes, g->node_count, (guint)origin,
+            !graph_drag_mixer, (guint)graph_drag_channel,
+            rr_gtk_routing_wire_suggestions_get());
+      }
+   }
+   if(!projection_only &&
+      routing_page_domain(rr_logic_canvas_get_page())==RR_AUDIO_PAGE_ROUTING) {
+      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+      rr_gtk_typed_local_ic_draw(cr,saved,rr_logic_canvas_get_page(),
+                                routing_local_ic_native_pin);
+      g_free(saved);
+   }
+   /* Native factory nodes are rendered from the same portable page
+    * definitions saved by the Local/Remote typed Add palettes. */
+   if(!projection_only &&
+      routing_page_domain(rr_logic_canvas_get_page())!=RR_AUDIO_PAGE_ROUTING) {
+      char *saved=rrclient_database_setting_get("audio.graph.compounds.v1");
+      rr_gtk_typed_page_draw(cr,saved,rr_logic_canvas_get_page(),
+         routing_page_domain(rr_logic_canvas_get_page()),FALSE);
+      g_free(saved);
+   }
       if (wires)
          rr_gtk_graph_draw_cables(cr,all,g->node_count+shown+serial_nodes,links,wires);
       for (guint i=0;i<shown;i++) {
@@ -24167,6 +24176,13 @@ void gtk_audio_graph_present(void) {
          "On first discovery, connect each room RX transport to the playback mixer for the devices in Config > Audio Devices. The cable is saved and never recreated after manual removal.");
       g_signal_connect(autoplumb, "toggled", G_CALLBACK(routing_auto_plumb_changed), NULL);
       gtk_box_pack_start(GTK_BOX(settings_box), autoplumb, FALSE, FALSE, 0);
+      GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), routing_show_implicit_processing);
+      gtk_widget_set_tooltip_text(implicit_check,
+         "Show internally managed PCM processing nodes such as the 16 kHz to HQ resampler. "
+         "Visibility only; changing this does not create, remove, or reconfigure DSP.");
+      g_signal_connect(implicit_check, "toggled", G_CALLBACK(routing_show_implicit_changed), NULL);
+      gtk_box_pack_start(GTK_BOX(settings_box), implicit_check, FALSE, FALSE, 0);
       GtkWidget *wire_button = gtk_menu_button_new();
       gtk_button_set_label(GTK_BUTTON(wire_button), "Wire Settings ▸");
       gtk_widget_set_tooltip_text(wire_button, "Wire styles, snap tolerance and cable highlighting");
@@ -24257,13 +24273,6 @@ void gtk_audio_graph_present(void) {
       gtk_container_add(GTK_CONTAINER(wire_popover), wire_box);
       gtk_widget_show_all(wire_box);
       gtk_menu_button_set_popover(GTK_MENU_BUTTON(wire_button), wire_popover);
-      GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
-      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), routing_show_implicit_processing);
-      gtk_widget_set_tooltip_text(implicit_check,
-         "Show internally managed PCM processing nodes such as the 16 kHz to HQ resampler. "
-         "Visibility only; changing this does not create, remove, or reconfigure DSP.");
-      g_signal_connect(implicit_check, "toggled", G_CALLBACK(routing_show_implicit_changed), NULL);
-      gtk_box_pack_start(GTK_BOX(settings_box), implicit_check, FALSE, FALSE, 0);
       /* Rackbay is a view, not a separate audio/control graph. */
       char *rack_saved = rrclient_database_setting_get("audio.graph.rackbay-view");
       gboolean saved_rackbay = rack_saved && !strcmp(rack_saved, "1");
