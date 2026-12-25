@@ -113,11 +113,33 @@ static inline gboolean rr_wire_label_clear(const rr_wire_label_frame_t *f,rr_wir
    }
    return TRUE;
 }
+/* A/Z endpoint labels may be stacked for predominantly vertical cables.
+ * Calculate both lines before collision testing; cairo_show_text does not
+ * interpret newlines. */
 static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
    const cairo_path_t *path,const char *text,double length,gboolean near_end) {
-   cairo_text_extents_t ext;
-   cairo_text_extents(cr,text,&ext);
-   const double pad=3./f->scale, height=14./f->scale, width=ext.width+2.*pad;
+   const char *break_at=strchr(text,'\n');
+   char first[256];
+   const char *lines[2]={text,NULL};
+   guint count=1;
+   if (break_at) {
+      gsize n=MIN((gsize)(break_at-text),sizeof(first)-1);
+      memcpy(first,text,n);
+      first[n]=0;
+      lines[0]=first;
+      lines[1]=break_at+1;
+      count=2;
+   }
+   cairo_text_extents_t ext[2];
+   double widest=0.;
+   for (guint i=0;i<count;i++) {
+      cairo_text_extents(cr,lines[i],&ext[i]);
+      widest=MAX(widest,ext[i].width);
+   }
+   const double pad=5./f->scale;
+   const double line_height=16./f->scale;
+   const double height=count*line_height+2.*pad;
+   const double width=widest+2.*pad;
    if (width*f->scale>420. || length*f->scale<22.) return FALSE;
    const double middle[]={.50,.38,.62,.25,.75,.15,.85};
    const double end[]={.88,.75,.62,.50,.38,.25,.12};
@@ -135,8 +157,12 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
          cairo_rectangle(cr,box.x0,box.y0,width,height);
          cairo_fill(cr);
          cairo_set_source_rgba(cr,.87,.91,.94,.96);
-         cairo_move_to(cr,cx-ext.width*.5-ext.x_bearing,cy-ext.height*.5-ext.y_bearing);
-         cairo_show_text(cr,text);
+         for (guint row=0;row<count;row++) {
+            double baseline=box.y0+pad+(row+.5)*line_height;
+            cairo_move_to(cr,cx-ext[row].width*.5-ext[row].x_bearing,
+                          baseline-ext[row].height*.5-ext[row].y_bearing);
+            cairo_show_text(cr,lines[row]);
+         }
          g_array_append_val(f->boxes,box);
          return TRUE;
       }
@@ -157,18 +183,26 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
       for (guint i=0;i<f->wires->len && placed<48 && attempted<96;i++) {
          rr_wire_label_entry_t e=g_array_index(f->wires,rr_wire_label_entry_t,i);
          if (!e.path || e.path->status!=CAIRO_STATUS_SUCCESS) continue;
-         char label[180];
+         char label[512];
          if (!pass) {
             if (!e.value || !*e.value) continue;
             g_strlcpy(label,e.value,sizeof(label));
          } else {
+            if ((!e.source || !*e.source) && (!e.target || !*e.target)) continue;
             double ax,ay,zx,zy;
             if (!rr_wire_label_endpoints(e.path,&ax,&ay,&zx,&zy)) continue;
-            gboolean a=!rr_wire_label_inside(f->viewport,ax,ay)&&e.source&&*e.source;
-            gboolean z=!rr_wire_label_inside(f->viewport,zx,zy)&&e.target&&*e.target;
-            if (!a&&!z) continue;
-            g_snprintf(label,sizeof(label),"%s%s%s%s%s",a?"A: ":"",a?e.source:"",
-               a&&z?"  ":"",z?"Z: ":"",z?e.target:"");
+            const char *a=e.source && *e.source ? e.source : "?";
+            const char *z=e.target && *e.target ? e.target : "?";
+            /* Show both ends, even when both blocks are inside the viewport.
+             * Narrow predominantly vertical paths get a readable two-line
+             * A/Z label rather than a long horizontal banner. */
+            g_snprintf(label,sizeof(label),"A: %s / Z: %s",a,z);
+            cairo_text_extents_t ext;
+            cairo_text_extents(cr,label,&ext);
+            if (fabs(zy-ay)>fabs(zx-ax)*1.3 &&
+                ext.width*f->scale>180.) {
+               g_snprintf(label,sizeof(label),"A: %s\nZ: %s",a,z);
+            }
          }
          double len=rr_wire_label_sample(e.path,f->viewport,-1.,NULL,NULL,NULL,NULL);
          if (len*f->scale<22.) continue;
