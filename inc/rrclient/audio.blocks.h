@@ -163,9 +163,9 @@ typedef struct {
    float value;
    /* Internal origin marker, never an authorization capability. */
    unsigned char macro_origin; /* 1 = semantic action replay; 0 = ordinary UI/core */
-   /* p: atomic filter property patch. Bit order is FREQ, Q, attenuation. */
+   /* p: atomic filter property patch. Bit order is FREQ, Q, attenuation, stages. */
    unsigned filter_patch_mask;
-   double filter_patch[3];
+   double filter_patch[4];
 } rr_audio_utility_request_t;
 typedef struct {
    bool active;
@@ -206,6 +206,7 @@ typedef struct {
    bool tone_valid, tone_detected;
    char tone_sources[3][64]; /* FREQ, THRESH, TOL; native Hz/dBFS/Hz */
    float filter_hz, filter_q, filter_attenuation_db;
+   unsigned filter_stages;
    char filter_sources[3][64]; /* FREQ, Q, ATTENUATION_DB */
    unsigned limiter_mode;
    bool comfort, adaptive;
