@@ -2156,6 +2156,19 @@ static rrs_value_t *native_block_provider_properties(const rr_block_property_pro
    }
    return c.list;
 }
+static rrs_value_t *native_graph_profile_replace(rrs_vm_t *vm,int argc,const rrs_value_t *const args[],void *unused) {
+   (void)unused;
+   if(argc!=1 || rrs_value_type(args[0])!=RRS_STRING) {
+      rrs_vm_raise(vm,"routing.profile.replace(base64_snapshot)");
+      return NULL;
+   }
+   if(!rrclient_database_graph_profile_stage_base64(rrs_value_string(args[0]))) {
+      rrs_vm_raise(vm,"Invalid graph profile; current graph retained");
+      return NULL;
+   }
+   Log(LOG_INFO,"routing.profile","Graph replacement staged; restart rrclient to apply it.");
+   return rrs_boolean(true);
+}
 static rrs_value_t *native_routing_utility(rrs_vm_t *vm, int argc, const rrs_value_t *const args[], void *userdata) {
    unsigned op = GPOINTER_TO_UINT(userdata);
    if (op == 8) {
@@ -3708,6 +3721,7 @@ static bool register_window_api(rrs_vm_t *vm) {
           rrs_vm_register_native(vm, "routing.voltmeter.remove", native_voltage_meter, GINT_TO_POINTER(3)) &&
           rrs_vm_register_native(vm, "routing.voltmeter.get", native_voltage_meter, GINT_TO_POINTER(4)) &&
           rrs_vm_register_native(vm, "routing.voltmeter.list", native_voltage_meter, GINT_TO_POINTER(5)) &&
+          rrs_vm_register_native(vm, "routing.profile.replace", native_graph_profile_replace, NULL) &&
           rrs_vm_register_native(vm, "routing.utility.create", native_routing_utility, GINT_TO_POINTER(1)) &&
           rrs_vm_register_native(vm, "routing.utility.set", native_routing_utility, GINT_TO_POINTER(2)) &&
           rrs_vm_register_native(vm, "routing.utility.wire", native_routing_utility, GINT_TO_POINTER(3)) &&
