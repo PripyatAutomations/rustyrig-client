@@ -30,6 +30,7 @@
 #include <rrclient/ui.h>
 #include <rrclient/ui.layout.h>
 #include <librustyrig/audio-device-uri.h>
+#include <librustyrig/audio.test-generators.h>
 #include <rrclient/connman.h>
 #include <librustyaxe/event-bus.h>
 #include <librrprotocol/rrprotocol.h>
@@ -331,7 +332,17 @@ static void script_gui_core_command(const rr_event_message_t *message, void *unu
           !strcmp(cmd.kind, "frame")) {
          initial = cmd.text;
       }
-      script_gui_save(cmd.owner, cmd.id, cmd.kind, initial);
+      if (!strcmp(cmd.kind, "combo")) {
+         const char *sep = strchr(initial, '\n');
+         if (!sep) {
+            sep = strchr(initial, ',');
+         }
+         char *first = sep ? g_strndup(initial, sep - initial) : g_strdup(initial);
+         script_gui_save(cmd.owner, cmd.id, cmd.kind, first);
+         g_free(first);
+      } else {
+         script_gui_save(cmd.owner, cmd.id, cmd.kind, initial);
+      }
       return;
    }
    if (!script_gui_values) {
@@ -539,8 +550,11 @@ static rrs_value_t *script_gui_native(rrs_vm_t *vm, int argc, const rrs_value_t 
           !g_strcmp0(command.kind, "color") || !g_strcmp0(command.kind, "font-picker") || !g_strcmp0(command.kind, "voltmeter") ||
           !g_strcmp0(command.kind, "slider") || !g_strcmp0(command.kind, "spin") || !g_strcmp0(command.kind, "knob") || !g_strcmp0(command.kind, "combo")) {
          if (!strcmp(command.kind, "combo")) {
-            char *comma = strchr(command.value, ',');
-            char *choice = comma ? g_strndup(command.value, comma - command.value) : g_strdup(command.value);
+            char *sep = strchr(command.value, '\n');
+            if (!sep) {
+               sep = strchr(command.value, ',');
+            }
+            char *choice = sep ? g_strndup(command.value, sep - command.value) : g_strdup(command.value);
             script_gui_save(command.owner, command.id, command.kind, choice);
             g_free(choice);
          } else {
@@ -1587,7 +1601,12 @@ static bool script_card_name(const char *uri, char name[256]) {
       name[0] = 0;
       return true;
    }
-   if (!rr_audio_device_uri_normalize(uri, name, 256)) {
+   rr_testgen_kind_t kind;
+   if (rr_testgen_source_parse(uri, &kind)) {
+      return g_strlcpy(name, uri, 256) < 256;
+   }
+   if (g_str_has_prefix(uri, "testgen:") ||
+       !rr_audio_device_uri_normalize(uri, name, 256)) {
       return false;
    }
    if (!strcmp(name, "pulse:default")) {
@@ -1621,18 +1640,57 @@ static rrs_value_t *native_config_audio(rrs_vm_t *vm, int argc, const rrs_value_
          native_utility_dict_put(row, "capture_channels", rrs_integer(card->channels));
          native_utility_dict_put(row, "playback_channels", rrs_integer(sink ? sink->channels : 0));
          native_utility_dict_put(row, "virtual", rrs_boolean(card->virtual_slot != 0));
+         rr_testgen_kind_t kind;
+         const bool generator = rr_testgen_source_parse(card->name, &kind);
+         native_utility_dict_put(row, "generator", rrs_boolean(generator));
+         char label[320];
+         if (generator) {
+            g_snprintf(label, sizeof(label), "%s (%s)", rr_testgen_kind_label(kind), card->name);
+         } else if (card->virtual_slot) {
+            g_snprintf(label, sizeof(label), "rrserver-dsp%u", card->virtual_slot - 1u);
+         } else {
+            g_snprintf(label, sizeof(label), "Sound Card %u", i);
+         }
+         native_utility_dict_put(row, "label", rrs_string(label));
          rrs_array_append(result, row);
          rrs_value_free(row);
       }
       goto done;
    }
    const unsigned rx_arg = op == 1 ? 1 : 2, tx_arg = rx_arg + 1;
-   char rx[256], tx[256];
+   char rx[256] = {0}, tx[256] = {0};
    if (rrs_value_type(args[rx_arg]) != RRS_STRING || rrs_value_type(args[tx_arg]) != RRS_STRING ||
-       !script_card_name(rrs_value_string(args[rx_arg]), rx) || !script_card_name(rrs_value_string(args[tx_arg]), tx) ||
-       (!rx[0] && !tx[0])) {
+       !script_card_name(rrs_value_string(args[tx_arg]), tx) || g_str_has_prefix(tx, "testgen:")) {
       goto done;
    }
+   const char *requested_rx = rrs_value_string(args[rx_arg]);
+   if (op == 1 && !strcmp(requested_rx, "testgen:pink:new")) {
+      /* Same stable identity and instance model as the Remote palette. */
+      for (unsigned serial = 1; serial <= RR_AUDIO_ROUTE_MAX_CAPTURES + 1u; serial++) {
+         g_snprintf(rx, sizeof(rx), "testgen:pink:%u", serial);
+         bool taken = false;
+         for (unsigned i = 0; i < doc->capture_count; i++) {
+            if (!strcmp(rx, doc->captures[i].name)) {
+               taken = true;
+               break;
+            }
+         }
+         if (!taken) {
+            break;
+         }
+         rx[0] = 0;
+      }
+      if (!*rx) {
+         goto done;
+      }
+   } else if (!script_card_name(requested_rx, rx)) {
+      goto done;
+   }
+   if (!*rx && !*tx) {
+      goto done;
+   }
+   rr_testgen_kind_t generator_kind;
+   const bool generator = rr_testgen_source_parse(rx, &generator_kind);
    int capture = -1, playback = -1;
    for (unsigned i = 0; i < doc->capture_count; i++) {
       if (*rx && !strcmp(doc->captures[i].name, rx)) {
@@ -1657,11 +1715,12 @@ static rrs_value_t *native_config_audio(rrs_vm_t *vm, int argc, const rrs_value_
       if (capture >= 0 || playback >= 0) {
          goto done;
       }
-      if (doc->capture_count >= RR_AUDIO_ROUTE_MAX_CAPTURES ||
+      const unsigned needed = generator && *tx ? 2u : 1u;
+      if (doc->capture_count + needed > RR_AUDIO_ROUTE_MAX_CAPTURES ||
           (*tx && doc->sink_count >= RR_AUDIO_ROUTE_MAX_SINKS)) {
          goto done;
       }
-      if (*rx && *tx && (g_str_has_prefix(rx, "alsa:") != g_str_has_prefix(tx, "alsa:"))) {
+      if (!generator && *rx && *tx && (g_str_has_prefix(rx, "alsa:") != g_str_has_prefix(tx, "alsa:"))) {
          goto done;
       }
       unsigned index = doc->capture_count++;
@@ -1671,10 +1730,18 @@ static rrs_value_t *native_config_audio(rrs_vm_t *vm, int argc, const rrs_value_
       card->y = 1000. + 260. * index + 850. * doc->rig_count;
       if (*rx) {
          g_strlcpy(card->name, rx, sizeof(card->name));
-         card->channels = (unsigned)rc;
+         card->channels = generator ? 1u : (unsigned)rc;
          card->sample_rate_hz = (unsigned)rate;
       }
       if (*tx) {
+         /* A test generator is a source, not a duplex soundcard. Keep
+          * the separately selected sink in its own graph block. */
+         if (generator) {
+            card = &doc->captures[doc->capture_count++];
+            memset(card, 0, sizeof(*card));
+            card->x = 30.;
+            card->y = 1000. + 260. * (index + 1u) + 850. * doc->rig_count;
+         }
          unsigned si = doc->sink_count++;
          rr_audio_route_sink_node_t *sink = &doc->sinks[si];
          memset(sink, 0, sizeof(*sink));

@@ -71,7 +71,7 @@ event script.init {
         return
     }
     wz_label(root, "wz_welcome_intro", "Set up this server using its current saved configuration. This wizard never resets existing hardware or accounts.")
-    wz_label(root, "wz_welcome_order", "First configure physical soundcards. Next add rigs, attach RX capture and TX playback, review server settings and modules, then configure users.")
+    wz_label(root, "wz_welcome_order", "Optionally configure server audio endpoints or a software test source. Next add rigs and explicitly connect audio, review settings and modules, and configure users. You can skip hardware setup entirely.")
     wz_label(root, "wz_welcome_safe", "Keep transmit disabled until CAT and RX audio are tested. The wizard never keys PTT.")
     dict catalog = state.get("wz.catalog")
     if (catalog != null) {

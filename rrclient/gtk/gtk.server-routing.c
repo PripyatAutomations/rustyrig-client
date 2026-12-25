@@ -3776,7 +3776,7 @@ static gboolean audio_card_endpoint_in_inventory(const char *configured, gboolea
     * Pulse indices are resolvable by the backend but need not appear
     * literally in the discovery catalog. Never mark those dead based only
     * on a nonmatching label. */
-   if (g_str_has_prefix(configured, "alsa://") ||
+   if (g_str_has_prefix(configured, "alsa://") || g_str_has_prefix(configured, "alsa:") ||
        (g_str_has_prefix(configured, "pulse://") &&
         strspn(configured + strlen("pulse://"), "0123456789") == strlen(configured + strlen("pulse://"))))
       return TRUE;
