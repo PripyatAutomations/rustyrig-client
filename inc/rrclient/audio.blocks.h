@@ -56,7 +56,8 @@ enum {
    RR_UTILITY_GENERATOR_FREQ = 1u << 16,
    RR_UTILITY_GENERATOR_SECOND = 1u << 17,
    RR_UTILITY_GENERATOR_END = 1u << 18,
-   RR_UTILITY_GENERATOR_SECONDS = 1u << 19
+   RR_UTILITY_GENERATOR_SECONDS = 1u << 19,
+   RR_UTILITY_FILTER_ATTENUATION = 1u << 20
 };
 unsigned rr_audio_utility_port_mask(char kind);
 /* Supported native PCM operating clocks for a utility kind. These describe
@@ -119,7 +120,8 @@ static inline unsigned rr_audio_utility_numeric_port(char kind, unsigned ordinal
       return 0;
    }
    if (rr_audio_utility_filter(kind)) {
-      return ordinal < 2 ? RR_UTILITY_FILTER_FREQ << ordinal : 0;
+      return ordinal == 0 ? RR_UTILITY_FILTER_FREQ : ordinal == 1 ? RR_UTILITY_FILTER_Q :
+         ordinal == 2 ? RR_UTILITY_FILTER_ATTENUATION : 0;
    }
    return kind == 'Y' ? rr_audio_tone_port_id(ordinal) : 0;
 }
@@ -161,6 +163,9 @@ typedef struct {
    float value;
    /* Internal origin marker, never an authorization capability. */
    unsigned char macro_origin; /* 1 = semantic action replay; 0 = ordinary UI/core */
+   /* p: atomic filter property patch. Bit order is FREQ, Q, attenuation. */
+   unsigned filter_patch_mask;
+   double filter_patch[3];
 } rr_audio_utility_request_t;
 typedef struct {
    bool active;
@@ -200,8 +205,8 @@ typedef struct {
    float tone_detected_hz, tone_level_dbfs, tone_purity;
    bool tone_valid, tone_detected;
    char tone_sources[3][64]; /* FREQ, THRESH, TOL; native Hz/dBFS/Hz */
-   float filter_hz, filter_q;
-   char filter_sources[2][64];
+   float filter_hz, filter_q, filter_attenuation_db;
+   char filter_sources[3][64]; /* FREQ, Q, ATTENUATION_DB */
    unsigned limiter_mode;
    bool comfort, adaptive;
    unsigned recorder_channel, recorder_format, recorder_tail_ms;
