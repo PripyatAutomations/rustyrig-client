@@ -656,6 +656,20 @@ int main(int argc, char **argv) {
    char *preferences_file = test_preferences_path();
    g_unlink(preferences_file);
    g_free(preferences_file);
+   rr_receiver_visibility_t visibility = {.sources = ~0u};
+   receiver_directory_entry_t sample = {.driver="openwebrx", .url="https://test.invalid/", .name="Test", .grid="FN20", .ext_api=-1};
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_BROWSE,false,false,false,"fn20"));
+   sample.offline = true;
+   assert(!receiver_directory_visible(&sample,&visibility,RR_RECEIVER_BROWSE,false,false,false,NULL));
+   assert(receiver_directory_entry_can_retry(&sample));
+   sample.favorite = true;
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,false,false,NULL));
+   sample.ext_api = 0;
+   assert(!receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,false,false,NULL));
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_CONNECTED,true,true,true,NULL));
+   visibility.show_web_only = true;
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,false,false,NULL));
+   assert(!receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,true,false,NULL));
    event_shutdown();
    puts("PASS: bounded directory parsing, API policy, URL rules, offline hints, persistent receiver reports, cache and throttled refresh");
 }

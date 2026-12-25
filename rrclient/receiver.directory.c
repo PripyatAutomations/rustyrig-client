@@ -730,6 +730,61 @@ bool receiver_directory_entry_accessible(const receiver_directory_entry_t *r) {
    return receiver_directory_entry_can_retry(r);
 }
 
+bool receiver_directory_visible(const receiver_directory_entry_t *r,
+   const rr_receiver_visibility_t *f, rr_receiver_view_branch_t branch,
+   bool connected, bool hidden, bool failed, const char *query) {
+   if (!r || !r->url || !*r->url || !f) {
+      return false;
+   }
+   if (branch == RR_RECEIVER_CONNECTED) {
+      return connected;
+   }
+   const bool favorite = branch == RR_RECEIVER_FAVORITE;
+   const bool manual = branch == RR_RECEIVER_MANUAL;
+   if ((favorite && !r->favorite) || (manual && !r->manual) ||
+       (hidden && !f->show_hidden) || (f->connected_only && !connected)) {
+      return false;
+   }
+   if (receiver_directory_entry_web_only(r) && !f->show_web_only) {
+      return false;
+   }
+   if (!manual && (!rr_sdr_source_visible(r->driver, r->catalog, r->manual, f->sources) ||
+                  (f->favorites_only && !r->favorite))) {
+      return false;
+   }
+   if (!hidden && !favorite && !manual && !f->show_unavailable) {
+      if (failed && !connected && !f->show_unreachable) {
+         return false;
+      }
+      if (!receiver_directory_entry_web_only(r) && !(failed && f->show_unreachable) &&
+          !receiver_directory_entry_listed_available(r)) {
+         return false;
+      }
+   }
+   if (!query || !*query) {
+      return true;
+   }
+   const char *fields[] = {r->name, r->location, r->country, r->url, r->grid, r->contact, r->hardware};
+   char *valid_query = g_utf8_make_valid(query, -1);
+   char *needle = g_utf8_casefold(valid_query, -1);
+   g_free(valid_query);
+   GString *hay = g_string_new(NULL);
+   for (size_t i = 0; i < G_N_ELEMENTS(fields); i++) {
+      if (fields[i]) {
+         g_string_append(hay, fields[i]);
+      }
+      g_string_append_c(hay, ' ');
+   }
+   char *valid = g_utf8_make_valid(hay->str, -1);
+   char *fold = g_utf8_casefold(valid, -1);
+   bool visible = strstr(fold, needle) != NULL;
+   g_free(fold);
+   g_free(valid);
+   g_free(needle);
+   g_string_free(hay, TRUE);
+   return visible;
+}
+
 char *receiver_directory_bridge_config(const receiver_directory_entry_t *r) {
    if (!receiver_directory_entry_accessible(r)) {
       return NULL;

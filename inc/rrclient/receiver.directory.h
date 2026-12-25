@@ -89,6 +89,18 @@ bool receiver_directory_entry_accessible(const receiver_directory_entry_t *recei
  * A local Good mark can override flagged/restricted metadata, but never an
  * explicit ext_api=0 web-only policy or an unimplemented transport. */
 bool receiver_directory_entry_can_retry(const receiver_directory_entry_t *receiver);
+/* One display policy for GTK and TUI, independent of connection retry policy. */
+typedef struct {
+   unsigned sources;
+   bool show_unavailable, show_web_only, show_hidden, show_unreachable;
+   bool favorites_only, connected_only;
+} rr_receiver_visibility_t;
+typedef enum {
+   RR_RECEIVER_BROWSE, RR_RECEIVER_FAVORITE, RR_RECEIVER_MANUAL, RR_RECEIVER_CONNECTED
+} rr_receiver_view_branch_t;
+bool receiver_directory_visible(const receiver_directory_entry_t *r,
+   const rr_receiver_visibility_t *filter, rr_receiver_view_branch_t branch,
+   bool connected, bool hidden, bool failed, const char *query);
 char *receiver_directory_bridge_config(const receiver_directory_entry_t *receiver);
 void receiver_directory_shutdown(void);
 #endif

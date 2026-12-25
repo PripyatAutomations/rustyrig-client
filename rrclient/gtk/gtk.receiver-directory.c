@@ -642,7 +642,16 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
       if (g_strcmp0(snapshot_rows[i].url, rows[i].url) || g_strcmp0(snapshot_rows[i].country, rows[i].country)) {
          same_layout = FALSE;
       } else {
-         if ((favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)) && snapshot_entries[i].favorite != entries[i].favorite) ||
+         if (snapshot_entries[i].ext_api != entries[i].ext_api ||
+             snapshot_entries[i].manual != entries[i].manual ||
+             g_strcmp0(snapshot_entries[i].driver, entries[i].driver) ||
+             g_strcmp0(snapshot_entries[i].catalog, entries[i].catalog) ||
+             g_strcmp0(snapshot_entries[i].name, entries[i].name) ||
+             g_strcmp0(snapshot_entries[i].location, entries[i].location) ||
+             g_strcmp0(snapshot_entries[i].grid, entries[i].grid) ||
+             g_strcmp0(snapshot_entries[i].contact, entries[i].contact) ||
+             g_strcmp0(snapshot_entries[i].hardware, entries[i].hardware) ||
+             (favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)) && snapshot_entries[i].favorite != entries[i].favorite) ||
              (show_unavailable && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)) &&
               receiver_directory_entry_listed_available(&snapshot_entries[i]) != receiver_directory_entry_listed_available(&entries[i]))) {
             needs_refilter = TRUE;
@@ -1661,55 +1670,22 @@ static gboolean visible_receiver(GtkTreeModel *model, GtkTreeIter *iter, gpointe
       g_free(kind);
       if (favorite_branch && !r->favorite) return FALSE;
    }
-   if (user_branch && !r->manual) return FALSE;
-   if (connected_branch)
-      return directory_connected_local(r->url) || directory_connected_remote(r->url) ||
-             directory_pending_local(r->url);
-   if (directory_hidden_now(r->url)) {
-      if (!show_hidden_pref) {
-         return FALSE;
-      }
-      /* Inspection mode reveals hidden entries despite availability and
-       * failure filters. Source, search and Favorites filters still apply. */
-   }
-   /* Local bridge failures are transient connection outcomes, not a change
-    * to the user's saved favorite. In particular, do not hide exhausted
-    * failover candidates from Favorites: their rows must survive retries
-    * and remain visible even when Show unavailable is unchecked. */
-   if (!directory_hidden_now(r->url) && !show_unreachable_pref && !favorite_branch && !user_branch &&
-       !(show_unavailable && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable))) &&
-       rrclient_local_bridge_ui_failed(r->url) &&
-       !directory_connected_local(r->url) && !directory_connected_remote(r->url) &&
-       !directory_pending_local(r->url)) return FALSE;
-   if (receiver_directory_entry_web_only(r) &&
-       (!show_web_only || !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_web_only)))) return FALSE;
-   if (!user_branch && !rr_sdr_source_visible(r->driver, r->catalog, r->manual, directory_sources_mask)) return FALSE;
-   if (!directory_hidden_now(r->url) && !favorite_branch && !user_branch && !receiver_directory_entry_web_only(r) && show_unavailable &&
-       !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)) &&
-       !(show_unreachable_pref && rrclient_local_bridge_ui_failed(r->url)) &&
-       !receiver_directory_entry_listed_available(r)) return FALSE;
-   if (connected_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(connected_only)) && !directory_connected_local(r->url) &&
-       !directory_connected_remote(r->url) && !directory_pending_local(r->url)) {
-      return FALSE;
-   }
-
-   if (!user_branch && favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)) && !r->favorite) {
-      return FALSE;
-   }
-   const char *query = gtk_entry_get_text(GTK_ENTRY(search_entry));
-
-   if (!*query) {
-      return TRUE;
-   }
-   char *needle = g_utf8_casefold(query, -1);
-   char *haystack = g_strdup_printf("%s %s %s %s %s %s %s", r->name, r->location, r->country, r->url, r->grid, r->contact, r->hardware);
-   char *folded = g_utf8_casefold(haystack, -1);
-   bool visible = strstr(folded, needle) != NULL;
-   g_free(needle);
-   g_free(haystack);
-   g_free(folded);
-
-   return visible;
+   const rr_receiver_visibility_t filter = {
+      .sources = directory_sources_mask,
+      .show_unavailable = show_unavailable && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)),
+      .show_web_only = show_web_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_web_only)),
+      .show_hidden = show_hidden_pref,
+      .show_unreachable = show_unreachable_pref,
+      .favorites_only = favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)),
+      .connected_only = connected_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(connected_only))
+   };
+   const rr_receiver_view_branch_t branch = connected_branch ? RR_RECEIVER_CONNECTED :
+      favorite_branch ? RR_RECEIVER_FAVORITE : user_branch ? RR_RECEIVER_MANUAL : RR_RECEIVER_BROWSE;
+   const bool connected = directory_connected_local(r->url) ||
+      directory_connected_remote(r->url) || directory_pending_local(r->url);
+   return receiver_directory_visible(r, &filter, branch, connected,
+      directory_hidden_now(r->url), rrclient_local_bridge_ui_failed(r->url),
+      gtk_entry_get_text(GTK_ENTRY(search_entry)));
 }
 
 static void directory_source_editor_clicked(GtkButton *button, gpointer unused) {
@@ -1797,8 +1773,11 @@ static void directory_web_only_changed(GtkToggleButton *button, gpointer unused)
    if (directory_filter) gtk_tree_model_filter_refilter(directory_filter);
 }
 static void filter_changed(GtkWidget *widget, gpointer unused) {
-   (void)widget;
    (void)unused;
+   if (widget == show_unavailable) {
+      rrclient_database_setting_set("receiver-directory.show-unavailable",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "1" : "0");
+   }
    gtk_tree_model_filter_refilter(directory_filter);
 }
 
@@ -4589,7 +4568,10 @@ static gboolean directory_finish_show(gpointer unused) {
                                                  "Check to inspect all entries, including their reasons.");
    connected_only = gtk_check_button_new_with_label("Connected?");
    gtk_widget_set_tooltip_text(connected_only, "Show only receivers currently connected locally or through an online rrserver.");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_unavailable), FALSE);
+   char *unavailable_setting = rrclient_database_setting_get("receiver-directory.show-unavailable");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_unavailable),
+      unavailable_setting && !strcmp(unavailable_setting, "1"));
+   g_free(unavailable_setting);
    gtk_box_pack_start(GTK_BOX(filters), show_unavailable, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(filters), connected_only, FALSE, FALSE, 0);
    favorites_only = gtk_check_button_new_with_label("Favorites only");

@@ -5005,7 +5005,25 @@ static rrui_tree_t *sdr_tree;
 static rr_event_token_t sdr_show_token, sdr_change_token;
 static unsigned sdr_top;
 static int sdr_span;
-static bool sdr_favorites, sdr_available, sdr_connected, sdr_searching;
+static bool sdr_favorites, sdr_available = true, sdr_connected, sdr_searching;
+static bool sdr_web_only, sdr_show_hidden, sdr_show_unreachable;
+static bool sdr_pref(const char *key) {
+   char *value = rrclient_database_setting_get(key);
+   bool enabled = value && !strcmp(value, "1");
+   g_free(value);
+   return enabled;
+}
+static void sdr_hidden_row(const char *key, const char *value, void *user) {
+   const char *prefix = "receiver-directory.hidden.";
+   if (!g_str_has_prefix(key, prefix) || !value) {
+      return;
+   }
+   char *end = NULL;
+   gint64 until = g_ascii_strtoll(value, &end, 10);
+   if (end != value && !*end && until > g_get_real_time() / G_USEC_PER_SEC) {
+      g_hash_table_add(user, g_strdup(key + strlen(prefix)));
+   }
+}
 static guint sdr_sources_mask = RR_SDR_SOURCE_ALL;
 static rrui_form_t *sdr_sources_form, *sdr_info_form;
 static void sdr_info_close(void) {
@@ -5218,34 +5236,37 @@ static void sdr_project(void) {
    GHashTable *counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    GPtrArray *entries = g_ptr_array_new();
    GPtrArray *connected_entries = g_ptr_array_new();
-   char *needle = g_utf8_casefold(sdr_search, -1);
+   GHashTable *hidden = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+   rrclient_database_setting_foreach_prefix("receiver-directory.hidden.", sdr_hidden_row, hidden);
+   const rr_receiver_visibility_t filter = {
+      .sources = sdr_sources_mask, .show_unavailable = !sdr_available,
+      .show_web_only = sdr_web_only, .show_hidden = sdr_show_hidden,
+      .show_unreachable = sdr_show_unreachable, .favorites_only = sdr_favorites,
+      .connected_only = sdr_connected
+   };
    for (size_t i = 0; i < receiver_directory_count(); i++) {
       const receiver_directory_entry_t *e = receiver_directory_receiver(i);
-      if (!e || !e->url || !*e->url || e->deleted || !rr_sdr_source_visible(e->driver, e->catalog, e->manual, sdr_sources_mask)) {
+      if (!e || !e->url || !*e->url) {
          continue;
       }
-      bool connected = rrclient_receiver_is_connected_any(e->url);
-      if (connected) {
+      bool connected = rrclient_receiver_is_connected_any(e->url) ||
+         rrclient_local_bridge_ui_connected(e->url) || rrclient_local_bridge_ui_connecting(e->url);
+      bool is_hidden = g_hash_table_contains(hidden, e->url);
+      bool failed = rrclient_local_bridge_ui_failed(e->url);
+      if (receiver_directory_visible(e, &filter, RR_RECEIVER_CONNECTED, connected, is_hidden, failed, NULL)) {
          g_ptr_array_add(connected_entries, (void *)e);
       }
-      if ((sdr_favorites && !e->favorite) || (sdr_available && !receiver_directory_entry_accessible(e)) || (sdr_connected && !connected)) {
+      const rr_receiver_view_branch_t branch = e->manual ? RR_RECEIVER_MANUAL :
+         e->favorite ? RR_RECEIVER_FAVORITE : RR_RECEIVER_BROWSE;
+      if (!receiver_directory_visible(e, &filter, branch, connected, is_hidden, failed, sdr_search)) {
          continue;
       }
       const char *country = e->country && *e->country ? e->country : "Unknown country";
-      char *hay = g_strdup_printf("%s %s %s %s", e->name ? e->name : "", e->location ? e->location : "", country, e->url);
-      char *valid = g_utf8_make_valid(hay, -1), *fold = g_utf8_casefold(valid, -1);
-      bool match = strstr(fold, needle) != NULL;
-      g_free(hay);
-      g_free(valid);
-      g_free(fold);
-      if (!match) {
-         continue;
-      }
       unsigned count = GPOINTER_TO_UINT(g_hash_table_lookup(counts, country));
       g_hash_table_replace(counts, g_strdup(country), GUINT_TO_POINTER(count + 1));
       g_ptr_array_add(entries, (void *)e);
    }
-   g_free(needle);
+   g_hash_table_unref(hidden);
    if (connected_entries->len) {
       char *label = g_strdup_printf("Connected SDRs (%u)", connected_entries->len);
       rrui_tree_add(sdr_tree, "connected", NULL, label, 0x55dd88, false);
@@ -5315,8 +5336,11 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
       return;
    }
    char heading[256];
-   g_snprintf(heading, sizeof(heading), "SDR Directory | Search%s: %s | %s%s%s", sdr_searching ? "*" : "", sdr_search, sdr_favorites ? "Favorites " : "",
-              sdr_available ? "Available " : "", sdr_connected ? "Connected" : "");
+   g_snprintf(heading, sizeof(heading), "SDR Directory | Search%s: %s | %s%s%s%s%s%s",
+      sdr_searching ? "*" : "", sdr_search, sdr_favorites ? "Favorites " : "",
+      sdr_available ? "Available " : "All health ", sdr_connected ? "Connected " : "",
+      sdr_web_only ? "Web-only " : "", sdr_show_hidden ? "Hidden " : "",
+      sdr_show_unreachable ? "Unreachable" : "");
    rrui_canvas_text(c, 0, 0, width, heading, 0xbad8e8);
    size_t count = rrui_tree_count(sdr_tree);
    const char *selected = rrui_tree_selected(sdr_tree);
@@ -5360,7 +5384,7 @@ static void sdr_draw(tui_window_t *w, int rows, int cols, void *unused) {
    }
    rrui_canvas_text(c, 0, height - 4, width, receiver_directory_status(), 0x92a6b3);
    rrui_canvas_text(c, 0, height - 3, width, sdr_notice, 0xc2d1da);
-   rrui_canvas_text(c, 0, height - 2, width, "Arrows / Enter expand or connect | / search | F favorites | A available", 0xbad8e8);
+   rrui_canvas_text(c, 0, height - 2, width, "Enter connect | / search | F favorites | A available | W web | H hidden | U unreachable", 0xbad8e8);
    rrui_canvas_text(c, 0, height - 1, width, "N Add SDR | D Directories | C connected | * favorite | I info | R refresh", 0xbad8e8);
    rrui_canvas_draw(c, 2, 1);
    rrui_canvas_free(c);
@@ -5407,6 +5431,19 @@ static bool sdr_key(tui_window_t *w, unsigned key, unsigned mods, void *unused) 
       sdr_project();
    } else if (key == 'a' || key == 'A') {
       sdr_available = !sdr_available;
+      rrclient_database_setting_set("receiver-directory.show-unavailable", sdr_available ? "0" : "1");
+      sdr_project();
+   } else if (key == 'w' || key == 'W') {
+      sdr_web_only = !sdr_web_only;
+      rrclient_database_setting_set("receiver-directory.show-web-only", sdr_web_only ? "1" : "0");
+      sdr_project();
+   } else if (key == 'h' || key == 'H') {
+      sdr_show_hidden = !sdr_show_hidden;
+      rrclient_database_setting_set("receiver-directory.show-hidden", sdr_show_hidden ? "1" : "0");
+      sdr_project();
+   } else if (key == 'u' || key == 'U') {
+      sdr_show_unreachable = !sdr_show_unreachable;
+      rrclient_database_setting_set("receiver-directory.show-unreachable", sdr_show_unreachable ? "1" : "0");
       sdr_project();
    } else if (key == 'c' || key == 'C') {
       sdr_connected = !sdr_connected;
@@ -5509,6 +5546,10 @@ static void sdr_changed(const char *event, const char *payload, rrconn_t *conn, 
 }
 static void sdr_init(void) {
    sdr_sources_mask = rr_sdr_sources_load();
+   sdr_available = !sdr_pref("receiver-directory.show-unavailable");
+   sdr_web_only = sdr_pref("receiver-directory.show-web-only");
+   sdr_show_hidden = sdr_pref("receiver-directory.show-hidden");
+   sdr_show_unreachable = sdr_pref("receiver-directory.show-unreachable");
    sdr_tree = rrui_tree_new();
    sdr_show_token = event_on_domain_token("client.receiver-directory.show", sdr_show, NULL, "core");
    sdr_change_token = event_on_domain_token("client.receiver-directory.changed", sdr_changed, NULL, "core");
