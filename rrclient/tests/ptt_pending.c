@@ -28,6 +28,25 @@ void vfo_controls_set_ptt_state(bool locked, bool local) {
 static rrconn_t connection = {.is_ws = true};
 
 rrconn_t *ws_conn = &connection;
+rrconn_t *rrclient_active_connection(void) {
+   return ws_conn;
+}
+const char *rrclient_connection_name(const rrconn_t *client) {
+   return client == &connection ? "test" : "other";
+}
+const char *rrclient_media_active_room(void) {
+   return current_room;
+}
+bool rrclient_room_tx_control(const char *room) {
+   return room && (!strcmp(room, "#rig") || !strcmp(room, "#other-rig"));
+}
+bool rrclient_ptt_allowed(void) {
+   return true;
+}
+const struct rr_client_media_chan *rrclient_media_codec_target_channel(bool is_tx) {
+   (void)is_tx;
+   return NULL;
+}
 int cfg_ui_ptt_ack_timeout = 2, cfg_ui_ptt_hold_delay = 250;
 time_t poll_block_expire, poll_block_delay;
 static bool noob, supervised, room_offline;
@@ -44,14 +63,16 @@ bool rrclient_supervision_granted(rrconn_t *connection, const char *room) {
 }
 
 static unsigned ptt_sends;
-bool ws_send_ptt_cmd_in_room(rrconn_t *connection, const char *vfo, bool state, const char *room) {
-   (void)connection;
-   (void)vfo;
-   (void)state;
-   (void)room;
+/* GTK publishes a core-owned request rather than sending CAT directly. */
+static void capture_ptt_request(const rr_event_message_t *message, void *user) {
+   (void)user;
+   assert(message && message->payload && message->length == sizeof(RrPttRequest));
+   const RrPttRequest *request = message->payload;
+   assert(!strcmp(request->profile, rrclient_connection_name(ws_conn)));
+   assert(!strcmp(request->room, current_room));
+   assert(request->vfo == test_current_vfo);
+   assert(request->on == 0 || request->on == 1 || request->on == 2);
    ptt_sends++;
-
-   return true;
 }
 
 const char *gtk_chat_current_room(void) {
@@ -85,6 +106,8 @@ bool ui_print(const char *window, const char *format, ...) {
 }
 
 int main(void) {
+   event_init();
+   event_on_message_token("client.ptt.request", capture_ptt_request, NULL, NULL, NULL);
    ptt_sync_context();
    ptt_button_pending = true;
    ptt_button_pending_state = true;
@@ -199,5 +222,6 @@ int main(void) {
       gtk_widget_destroy(ptt_button);
       ptt_button = NULL;
    }
+   event_shutdown();
    puts("PASS: GTK matching PTT acknowledgements, stale echoes, and timeout");
 }
