@@ -395,7 +395,11 @@ static void test_transcript_copy(void) {
    if (!gtk_init_check(NULL, NULL)) {
       return;
    }
+   GtkWidget *clipboard_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
    GtkWidget *view = gtk_text_view_new();
+   gtk_container_add(GTK_CONTAINER(clipboard_window), view);
+   gtk_widget_show_all(clipboard_window);
+   drain_gtk_events();
    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
    gtk_text_buffer_set_text(buffer, "copy this transcript", -1);
    gtk_irc_copy_record(buffer, 0, "\00304copy this transcript\017");
@@ -470,7 +474,7 @@ static void test_transcript_copy(void) {
    gtk_widget_destroy(input_window);
    gtk_widget_destroy(chat_textview);
    gtk_widget_destroy(main_notebook);
-   gtk_widget_destroy(view);
+   gtk_widget_destroy(clipboard_window);
    chat_textview = main_notebook = NULL;
 }
 
