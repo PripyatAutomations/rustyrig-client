@@ -264,6 +264,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             if (!k) {
                p->maximum = .475 * u->info.rate_hz;
             }
+            p->step = k ? .01 : 1.;
             p->current = k ? u->info.filter_q : u->info.filter_hz;
             p->valid = !u->info.filter_sources[k][0] ||
                (audio_numeric_source_value(u->info.filter_sources[k], &p->current) &&
@@ -279,8 +280,12 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             p->valid = u->info.kind == 'Y' ? u->info.tone_valid : u->info.kind == 'F' ? true : u->speech_updated_us > 0;
             p->current = u->info.kind == 'Y' ? (u->info.tone_detected ? 1. : 0.) : u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
-            p->valid = true;
             p->current = u->info.threshold;
+            p->valid = !u->info.control[0] ||
+               (audio_numeric_source_value(u->info.control, &p->current) && isfinite(p->current));
+            if (p->valid) {
+               p->current = CLAMP(p->current, 0., 1.);
+            }
          } else if (pins[i].bit == RR_UTILITY_SENSITIVITY) {
             p->current = u->info.sensitivity;
             p->valid = !u->info.sensitivity_source[0] ||
@@ -290,16 +295,15 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             p->valid = true;
             p->current = util_bypass(u);
          } else if (pins[i].bit == RR_UTILITY_CONTROL) {
-            /* The Auto-notch pin reports its saved dB setting until a
-             * valid numeric wire overrides it. Other utility controls
-             * continue to require actual live values. */
+            /* Read the incoming number or the unbound configured value.
+             * A missing wired source remains explicitly unavailable. */
             double number = 0.;
             if (u->info.control[0] && audio_numeric_source_value(u->info.control, &number) && isfinite(number)) {
                p->valid = true;
                p->current = CLAMP(number, 0., u->info.kind == 'F' ? 120. : 1.);
-            } else if (u->info.kind == 'F' && !u->info.control[0]) {
+            } else if (!u->info.control[0]) {
                p->valid = true;
-               p->current = u->info.reduction_db;
+               p->current = u->info.kind == 'F' ? u->info.reduction_db : u->info.value;
             }
          }
       }

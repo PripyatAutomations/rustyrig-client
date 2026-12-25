@@ -1,5 +1,8 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Bind generic numeric sliders to actual typed DSP inputs in either direction.
+  * Show live numeric input values beside utility sockets; avoid stale summaries.
+
   * Keep gate names inside the symbol and display live LEDs on every gate pin.
   * Resolve numeric and PTT connection hints from actual socket types, and
     use signal-specific drag colors in Local and Remote routing.

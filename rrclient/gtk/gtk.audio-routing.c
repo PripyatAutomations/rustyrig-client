@@ -6707,6 +6707,19 @@ static const rr_audio_utility_port_t *routing_utility_port_metadata(
    }
    return NULL;
 }
+static void routing_utility_value_text(const rr_audio_utility_port_t *meta,
+                                       char *text, size_t size) {
+   if (!meta->valid || !isfinite(meta->current)) {
+      g_strlcpy(text, "—", size);
+   } else if (!strcmp(meta->unit, "Hz") && fabs(meta->current) >= 1000.) {
+      g_snprintf(text, size, "%.3gkHz", meta->current / 1000.);
+   } else {
+      g_snprintf(text, size, "%.3g%s", meta->current,
+         !strcmp(meta->unit, "%") ? "%" : !strcmp(meta->unit, "Hz") ? "Hz" :
+         !strcmp(meta->unit, "dB") || !strcmp(meta->unit, "dBFS") ? "dB" :
+         !strcmp(meta->unit, "s") ? "s" : "");
+   }
+}
 static unsigned routing_utility_numeric_id(unsigned slot,
                                            const rr_gtk_graph_port_t *ports, guint index) {
    rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
@@ -8593,6 +8606,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       /* Flows are background organization, never interactive obstacles. */
       routing_flows_draw(cr,g);
    }
+   g_autoptr(GPtrArray) live_port_copies = g_ptr_array_new_with_free_func(g_free);
    rr_gtk_graph_node_t nodes[RR_AUDIO_GRAPH_MAX_NODES] = {{0}};
    char block_user_labels[RR_AUDIO_GRAPH_MAX_NODES][RRS_PATCH_TRUNK_LABEL_MAX] = {{0}};
    rr_gtk_graph_edge_t edges[RR_AUDIO_GRAPH_MAX_LINKS * 2 + RR_AUDIO_GRAPH_MAX_TYPED_WIRES] = {{0}};
@@ -8844,6 +8858,22 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
               (routing_saved_utility_kind(n->id) &&
                (info.kind = routing_saved_utility_kind(n->id), TRUE)))) {
             nodes[i].ports = routing_utility_ports(info.kind, slot, &nodes[i].port_count);
+            /* Observe effective runtime values, never rename the actual
+             * socket. The borrowed draw-only copy retains exact geometry. */
+            rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
+            size_t meta_count = rr_audio_utility_describe(slot, meta, G_N_ELEMENTS(meta));
+            if (meta_count && nodes[i].port_count) {
+               rr_gtk_graph_port_t *live = g_new(rr_gtk_graph_port_t, nodes[i].port_count);
+               memcpy(live, nodes[i].ports, nodes[i].port_count * sizeof(*live));
+               for (guint p = 0; p < nodes[i].port_count; p++) {
+                  const rr_audio_utility_port_t *m = routing_utility_port_metadata(live, p, meta, meta_count);
+                  if (m && !m->output && m->signal == RR_UTILITY_NUMBER) {
+                     routing_utility_value_text(m, live[p].value_text, sizeof(live[p].value_text));
+                  }
+               }
+               nodes[i].ports = live;
+               g_ptr_array_add(live_port_copies, live);
+            }
             if (rr_audio_utility_radio_view(info.kind) || info.kind == RR_UTILITY_RECORDER) nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
             if (info.kind == RR_UTILITY_RECORDER) {
                rr_recording_status st;
@@ -8856,21 +8886,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                nodes[i].detail = format_details[i];
                nodes[i].runtime_led = st.failed ? 3 : st.recording && !st.paused ? 1 : 2;
             }
-            if (rr_audio_utility_testgen(info.kind)) {
-               const unsigned mask = rr_audio_utility_generator_mask(info.kind);
-               GString *summary = g_string_new(NULL);
-               if (mask & RR_UTILITY_GENERATOR_LEVEL) {
-                  g_string_append_printf(summary, "Level %.2f", info.generator_params[0]);
-               }
-               for (unsigned k = 1; k <= 3; k++) {
-                  if (mask & (RR_UTILITY_GENERATOR_LEVEL << k)) {
-                     g_string_append_printf(summary, "%s%.0f Hz", summary->len ? " / " : "", info.generator_params[k]);
-                  }
-               }
-               g_strlcpy(format_details[i], summary->str, sizeof(format_details[i]));
-               nodes[i].subtitle = format_details[i];
-               g_string_free(summary, TRUE);
-            }
+            /* Generator values are displayed at their actual input pins,
+             * not duplicated from the configured (possibly overridden) values. */
             if (info.kind == 'F') {
                /* Square Beep Buster face: all six notch slots fit inside it. */
                nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
