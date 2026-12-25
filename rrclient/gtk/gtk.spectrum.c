@@ -21,6 +21,7 @@
 #include <rrbridge/spectrum.row.h>
 #include <rrclient/remote.spectrum.h>
 #include <rrclient/rf.zoom.prefs.h>
+#include <rrclient/af.zoom.prefs.h>
 #include <librrprotocol/rrprotocol.h>
 #include <librustyaxe/event-bus.h>
 #include <librustyaxe/config.h>
@@ -287,7 +288,8 @@ typedef struct {
    char *palette_setting_key;
    GtkWidget *fullscreen, *fullscreen_drawing;
    GtkWidget *drawing, *mode, *gain, *source;
-   unsigned zoom, palette_index, style;
+   unsigned preferred_span_hz, palette_index, style;
+   char *span_setting_key, *pan_setting_key;
    uint32_t max_hz, fft_rate_hz; /* useful band and actual FFT clock */
    double pan_hz, drag_start_x, drag_start_pan;
    bool dragging, drag_moved;
@@ -495,13 +497,37 @@ static unsigned af_limit(const spectrum_panel_t *p) {
 }
 
 static void af_view_bounds(const spectrum_panel_t *p, double *low, double *high) {
-   /* Start with the useful lower audio band (0..3 kHz for Kiwi),
-    * while 1x remains available for full-band AM and wider sources. */
-   unsigned zoom = p->zoom ? p->zoom : 2;
-   double limit = af_limit(p);
-   double span = limit / zoom;
-   *low = CLAMP(p->pan_hz, 0., limit - span);
-   *high = *low + span;
+   rr_af_view_bounds(p->preferred_span_hz, p->pan_hz, af_limit(p), low, high);
+}
+
+static void af_view_settings_load(spectrum_panel_t *p) {
+   /* The gain key already owns the stable member or standalone identity. */
+   const char *identity = p->gain_setting_key + strlen("ui.waterfall.af.gain.");
+   g_free(p->span_setting_key);
+   g_free(p->pan_setting_key);
+   p->span_setting_key = g_strdup_printf("ui.waterfall.af.span-hz.%s", identity);
+   p->pan_setting_key = g_strdup_printf("ui.waterfall.af.pan-hz.%s", identity);
+   char *saved = rrclient_database_setting_get(p->span_setting_key);
+   p->preferred_span_hz = rr_af_span_decode(saved);
+   g_free(saved);
+   saved = rrclient_database_setting_get(p->pan_setting_key);
+   p->pan_hz = rr_af_pan_decode(saved);
+   g_free(saved);
+}
+
+static void af_view_redraw(spectrum_panel_t *p) {
+   gtk_widget_queue_draw(p->drawing);
+   if (p->fullscreen_drawing) {
+      gtk_widget_queue_draw(p->fullscreen_drawing);
+   }
+}
+
+static void af_view_set_span(spectrum_panel_t *p, unsigned span) {
+   p->preferred_span_hz = CLAMP(span, RR_AF_VIEW_MIN_HZ, RR_AF_VIEW_MAX_HZ);
+   p->pan_hz = 0.;
+   waterfall_save(p->span_setting_key, p->preferred_span_hz);
+   waterfall_gain_save(p->pan_setting_key, p->pan_hz);
+   af_view_redraw(p);
 }
 
 static unsigned af_source_bin(const spectrum_panel_t *p, unsigned x_bin) {
@@ -557,7 +583,7 @@ static void af_pan_move(spectrum_panel_t *p, double x, int width) {
 
    if (p->pan_hz != next) {
       p->pan_hz = next;
-      gtk_widget_queue_draw(p->drawing);
+      af_view_redraw(p);
    }
 }
 
@@ -580,6 +606,9 @@ static gboolean af_release(GtkWidget *widget, GdkEventButton *event, gpointer da
    }
    af_pan_move(p, event->x, gtk_widget_get_allocated_width(widget));
    p->dragging = false;
+   if (p->drag_moved) {
+      waterfall_gain_save(p->pan_setting_key, p->pan_hz);
+   }
 
    if (!p->drag_moved && af_in_modem_mode()) {
       unsigned hz = af_x_to_hz(p, event->x, gtk_widget_get_allocated_width(widget));
@@ -659,7 +688,9 @@ static gboolean af_click(GtkWidget *widget, GdkEventButton *event, gpointer data
       p->dragging = true;
       p->drag_moved = false;
       p->drag_start_x = event->x;
-      p->drag_start_pan = p->pan_hz;
+      double low, high;
+      af_view_bounds(p, &low, &high);
+      p->drag_start_pan = low;
 
       return TRUE;
    }
@@ -884,7 +915,8 @@ static void af_result_event(const rr_event_message_t *message, void *data) {
    if (max_hz != af_limit(p) || rate != p->fft_rate_hz) {
       p->fft_rate_hz = rate;
       p->max_hz = max_hz;
-      p->pan_hz = 0.;
+      /* Keep the viewer's preferred frequency span and pan. The new
+       * Nyquist only limits the effective display, never the saved view. */
       p->head = p->count = 0; /* no mixed frequency axes in history */
    }
    p->stereo = result->stereo;
@@ -959,6 +991,8 @@ static void destroy_panel(gpointer data) {
    g_free(p->member);
    g_free(p->gain_setting_key);
    g_free(p->palette_setting_key);
+   g_free(p->span_setting_key);
+   g_free(p->pan_setting_key);
    g_free(p->source_inventory);
 
    if (p->listening) {
@@ -979,9 +1013,7 @@ static void af_zoom_activate(GtkCheckMenuItem *item, gpointer data) {
       return;
    }
    spectrum_panel_t *p = g_object_get_data(G_OBJECT(item), "spectrum-panel");
-   p->zoom = GPOINTER_TO_UINT(data);
-   p->pan_hz = 0.; /* Lower audio frequencies first; pan to inspect upper bands. */
-   gtk_widget_queue_draw(p->drawing);
+   af_view_set_span(p, GPOINTER_TO_UINT(data));
 }
 
 static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer data) {
@@ -1003,19 +1035,42 @@ static gboolean af_context_menu(GtkWidget *widget, GdkEventButton *event, gpoint
    GtkWidget *zoom_item = gtk_menu_item_new_with_label("Zoom");
    GtkWidget *zoom_menu = gtk_menu_new();
    GSList *group = NULL;
-   const unsigned factors[] = {1, 2, 4, 8};
-
-   for (unsigned i = 0; i < G_N_ELEMENTS(factors); i++) {
+   /* Frequency widths are independent of source rate. Include the
+    * current preference even when it is temporarily outside Nyquist. */
+   const unsigned spans[] = {500, 1000, 2000, 3000, 4000, 6000, 8000, 12000, 16000, 24000, 48000, 96000, 192000};
+   gboolean found = FALSE;
+   GtkWidget *selected = NULL;
+   for (unsigned i = 0; i < G_N_ELEMENTS(spans); i++) {
+      if (spans[i] > af_limit(p) && spans[i] != p->preferred_span_hz) {
+         continue;
+      }
       char label[64];
-      unsigned span_hz = af_limit(p) / factors[i];
-      g_snprintf(label, sizeof(label), "%ux (%.3g kHz visible)", factors[i], (double)span_hz / 1000.);
+      g_snprintf(label, sizeof(label), "%.3g kHz", (double)spans[i] / 1000.);
       GtkWidget *item = gtk_radio_menu_item_new_with_label(group, label);
       group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
       g_object_set_data(G_OBJECT(item), "spectrum-panel", p);
-      gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), factors[i] == (p->zoom ? p->zoom : 2));
-      g_signal_connect(item, "activate", G_CALLBACK(af_zoom_activate), GUINT_TO_POINTER(factors[i]));
+      if (spans[i] == p->preferred_span_hz) {
+         selected = item;
+         found = TRUE;
+      }
+      g_object_set_data(G_OBJECT(item), "rr-af-span", GUINT_TO_POINTER(spans[i]));
       gtk_menu_shell_append(GTK_MENU_SHELL(zoom_menu), item);
    }
+   if (!found) {
+      char label[64];
+      g_snprintf(label, sizeof(label), "%.3g kHz (saved)", p->preferred_span_hz / 1000.);
+      selected = gtk_radio_menu_item_new_with_label(group, label);
+      g_object_set_data(G_OBJECT(selected), "spectrum-panel", p);
+      g_object_set_data(G_OBJECT(selected), "rr-af-span", GUINT_TO_POINTER(p->preferred_span_hz));
+      gtk_menu_shell_append(GTK_MENU_SHELL(zoom_menu), selected);
+   }
+   gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(selected), TRUE);
+   GList *zoom_items = gtk_container_get_children(GTK_CONTAINER(zoom_menu));
+   for (GList *it = zoom_items; it; it = it->next) {
+      g_signal_connect(it->data, "activate", G_CALLBACK(af_zoom_activate),
+                       g_object_get_data(G_OBJECT(it->data), "rr-af-span"));
+   }
+   g_list_free(zoom_items);
 
    gtk_menu_item_set_submenu(GTK_MENU_ITEM(zoom_item), zoom_menu);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), zoom_item);
@@ -1041,7 +1096,6 @@ static void source_changed(GtkComboBox *combo, gpointer data) {
    p->source_mode = next;
    p->fft_rate_hz = RR_AF_SAMPLE_RATE;
    p->max_hz = RR_AF_MAX_HZ; /* replaced by next core spectrum reply */
-   p->pan_hz = 0.;
    p->source_id[0] = 0;
 
    if (p->source_mode == 'S') {
@@ -1204,14 +1258,14 @@ static void spectrum_selector_fade(GtkWidget *widget) {
 static void af_corner_zoom(GtkButton *button, gpointer data) {
    spectrum_panel_t *p = data;
    bool inward = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "rr-zoom-in"));
-   unsigned current = p->zoom ? p->zoom : 2;
-   unsigned next = inward ? MIN(8u, current * 2) : MAX(1u, current / 2);
-   if (next == current) {
+   unsigned limit = af_limit(p);
+   unsigned current = MIN(p->preferred_span_hz, limit);
+   unsigned next = inward ? MAX(RR_AF_VIEW_MIN_HZ, current / 2) :
+                            MIN(limit, current * 2);
+   if (next == current || next > limit) {
       return;
    }
-   p->zoom = next;
-   p->pan_hz = 0.;
-   gtk_widget_queue_draw(p->drawing);
+   af_view_set_span(p, next);
 }
 
 static gboolean af_snapshot_save(spectrum_panel_t *p) {
@@ -1250,11 +1304,11 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    GtkWidget *overlay = gtk_overlay_new();
    g_object_set_data_full(G_OBJECT(overlay), "rr-spectrum", p, destroy_panel);
    p->source_mode = 'M';
-   p->zoom = 2; /* Default to the most useful lower 0..Nyquist/2 range. */
    p->fft_rate_hz = RR_AF_SAMPLE_RATE;
    p->max_hz = RR_AF_MAX_HZ;
    p->style = waterfall_pref("waterfall.af.style", 0, G_N_ELEMENTS(af_styles) - 1);
    p->gain_setting_key = af_gain_key(p);
+   af_view_settings_load(p);
    p->palette_setting_key = waterfall_palette_key(p->gain_setting_key, "af");
    p->palette_index = waterfall_palette_load(p->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
@@ -2788,11 +2842,12 @@ void rr_gtk_spectrum_set_member(GtkWidget *view, const char *member) {
    rf_strip_t *rf = g_object_get_data(G_OBJECT(view), "rr-rf-spectrum");
    if (af && g_strcmp0(af->member, member)) {
       /* A docked AF view receives its permanent member identity after
-       * construction. Keep each viewer's gain independent. */
+       * construction. Restore this viewer's own gain and frequency view. */
       g_free(af->member);
       af->member = g_strdup(member);
       g_free(af->gain_setting_key);
       af->gain_setting_key = af_gain_key(af);
+      af_view_settings_load(af);
       g_free(af->palette_setting_key);
       af->palette_setting_key = waterfall_palette_key(af->gain_setting_key, "af");
       af->palette_index = waterfall_palette_load(af->palette_setting_key, "waterfall.af.palette", AF_STEREO_PALETTE);
@@ -2836,6 +2891,11 @@ void rr_gtk_spectrum_refresh_group(GtkWidget *view) {
 void rr_gtk_spectrum_bind_af_input(GtkWidget *view, const char *block) {
    spectrum_panel_t *p = view ? g_object_get_data(G_OBJECT(view), "rr-spectrum") : NULL;
    if (!p || !block || !*block) return;
+   if (!p->member || !*p->member) {
+      char *identity = g_strdup_printf("graph-af:%s", block);
+      rr_gtk_spectrum_set_member(view, identity);
+      g_free(identity);
+   }
    p->graph_owned = true;
    p->source_mode = 'G';
    g_strlcpy(p->source_id, block, sizeof(p->source_id));
