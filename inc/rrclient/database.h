@@ -107,6 +107,10 @@ bool rrclient_database_graph_profile_save(const char *name);
 char *rrclient_database_graph_profile_load(const char *name);
 bool rrclient_database_graph_profile_stage(const char *snapshot);
 bool rrclient_database_graph_profile_stage_base64(const char *encoded);
+/* Validate without side effects. Replace is the persistence phase of an
+ * already-quiesced graph-owner transaction, not a public live-edit API. */
+bool rrclient_database_graph_profile_validate(const char *snapshot);
+bool rrclient_database_graph_profile_replace(const char *snapshot);
 bool rrclient_database_graph_profile_apply_pending(void);
 bool rrclient_database_audio_profile_save(const char *name, const char *const *ids, const char *routes, size_t count);
 char *rrclient_database_vfo_layout_load(void);
