@@ -9,7 +9,7 @@ if ! pkg-config --exists gtk+-3.0 || ! command -v xvfb-run >/dev/null; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-${CC:-cc} -I. -Iinc -Ibuild/${PROFILE:-radio} $(pkg-config --cflags gtk+-3.0) \
+${CC:-cc} -I. -Iinc -Ibuild/${PROFILE:-radio} $(pkg-config --cflags gtk+-3.0 gstreamer-1.0) \
    rrclient/tests/gtk_resources.c \
    rrclient/gtk/gtk.catalog.local.c \
    rrclient/gtk/gtk.catalog.health.c \
@@ -17,5 +17,5 @@ ${CC:-cc} -I. -Iinc -Ibuild/${PROFILE:-radio} $(pkg-config --cflags gtk+-3.0) \
    rrclient/gtk/gtk.catalog.controls.c \
    rrclient/gtk/gtk.catalog.inventory.c \
    rrclient/gtk/gtk.serial.c -L. -Wl,-rpath,"$PWD" -lrrprotocol -lrustyaxe \
-   $(pkg-config --libs gtk+-3.0) -o "$work/resources"
+   $(pkg-config --libs gtk+-3.0 gstreamer-1.0) -o "$work/resources"
 xvfb-run -a "$work/resources"

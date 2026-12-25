@@ -7,7 +7,7 @@
 
 int main(void) {
    assert(!strcmp(log_presets[0].name, "Normal"));
-   assert(!strcmp(log_presets[0].rules, "*:warn"));
+   assert(!strcmp(log_presets[0].rules, "*:warn,client.health:info,cluster.health:info"));
    assert(log_presets[0].server_rules && !*log_presets[0].server_rules);
    assert(rr_server_log_action("", false) == RR_SERVER_LOG_NEEDS_RULES);
    assert(rr_server_log_action(NULL, false) == RR_SERVER_LOG_NEEDS_RULES);

@@ -47,10 +47,10 @@ int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
    /* Expanded top/bottom docks may never consume the composer area.
     * Short windows cap the reservation at the available viewport. */
-   g_assert_cmpint(workspace_center_min_height(0, 800), ==, 200);
-   g_assert_cmpint(workspace_center_min_height(90, 800), ==, 200);
-   g_assert_cmpint(workspace_center_min_height(230, 800), ==, 248);
-   g_assert_cmpint(workspace_center_min_height(0, 160), ==, 160);
+   g_assert_cmpint(workspace_center_min_height(NULL, 0, 800), ==, 200);
+   g_assert_cmpint(workspace_center_min_height(NULL, 90, 800), ==, 200);
+   g_assert_cmpint(workspace_center_min_height(NULL, 230, 800), ==, 248);
+   g_assert_cmpint(workspace_center_min_height(NULL, 0, 160), ==, 160);
    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
