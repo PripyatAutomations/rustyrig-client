@@ -2803,6 +2803,8 @@ static void audio_page_fill(unsigned wanted) {
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__manage_pages__", "Manage Pages…");
+   GtkWidget *delete_item = g_object_get_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item");
+   if (delete_item) gtk_widget_set_sensitive(delete_item, audio_active_page != 1);
    g_free(items);
    audio_page_refilling = FALSE;
 }
@@ -14530,7 +14532,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_sensitive(add,FALSE);
    remote_host_action_connect(add,"clicked",h,REMOTE_ACTION_ADD);
    GtkWidget *find=gtk_button_new_with_label("Find Block");
-   gtk_widget_set_tooltip_text(find,"Locate and center a block without changing the graph");
+   gtk_widget_set_tooltip_text(find,"Browse blocks on this page or all pages; double-click to zoom and select");
    remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
    GtkWidget *refresh=rr_icon_button("rotate-cw");
    gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
@@ -14580,6 +14582,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_vexpand(scroll,TRUE);
    g_signal_connect(scroll,"size-allocate",G_CALLBACK(audio_scroller_resized),NULL);
    GtkWidget *canvas=gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(canvas), "rr-find-view-selector", view);
    gtk_widget_set_can_focus(canvas,TRUE);
    gtk_widget_set_has_tooltip(canvas,TRUE);
    gtk_widget_add_events(canvas,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK|
@@ -15293,6 +15296,8 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(delete_page, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
    gtk_menu_shell_insert(GTK_MENU_SHELL(page_menu), delete_page, 2);
    gtk_widget_show(delete_page);
+   gtk_widget_set_sensitive(delete_page, FALSE);
+   g_object_set_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item", delete_page);
    audio_add_page_button = pages_button;
    audio_edit_page_button = NULL;
    gtk_widget_set_sensitive(pages_button, FALSE);
@@ -15304,7 +15309,6 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),server_rackbay_view?1:0);
    gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
-   if (audio_canvas) g_object_set_data(G_OBJECT(audio_canvas), "rr-find-view-selector", view_selector);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),view_selector,-1);
    server_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
    server_schematic_export_button=gtk_button_new_with_label("Export SVG");
@@ -15369,6 +15373,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_vexpand(scroll, TRUE);
    g_object_set_data(G_OBJECT(scroll), "rr-scale-exempt", GINT_TO_POINTER(1));
    audio_canvas = gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(audio_canvas), "rr-find-view-selector", view_selector);
    if (!srvgpio_status_timer)
       srvgpio_status_timer=g_timeout_add_seconds(2,srvgpio_status_tick,NULL);
    gtk_widget_set_can_focus(audio_canvas, TRUE);

@@ -25087,7 +25087,6 @@ void gtk_audio_graph_present(void) {
       gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
-      if (graph_canvas) g_object_set_data(G_OBJECT(graph_canvas), "rr-find-view-selector", view_selector);
       
       routing_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
       routing_schematic_export_button=gtk_button_new_with_label("Export SVG");
@@ -25180,6 +25179,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data(G_OBJECT(scroller), "rr-scale-exempt", GINT_TO_POINTER(1));
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
       graph_canvas = gtk_drawing_area_new();
+      g_object_set_data(G_OBJECT(graph_canvas), "rr-find-view-selector", view_selector);
       g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);
       rr_logic_canvas_set_external_output_hit(routing_compact_cv_hit);
