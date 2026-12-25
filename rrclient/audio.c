@@ -6581,6 +6581,9 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
             }
             packet->bytes = (uint16_t)(n * sizeof(int16_t));
             g_async_queue_push(queue, packet);
+            char id[64];
+            g_snprintf(id, sizeof(id), "proc.lv2.%u", i+1);
+            rr_audio_graph_pcm_account(id, FALSE, n);
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
                memmove(fx->pending[ch], fx->pending[ch] + n, fx->pending_frames[ch] * sizeof(int16_t));
@@ -6597,6 +6600,9 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          packet->bytes = (uint16_t)bytes;
          memcpy(packet->pcm, samples, bytes);
          g_async_queue_push(queue, packet);
+         char id[64];
+         g_snprintf(id, sizeof(id), "proc.lv2.%u", i+1);
+         rr_audio_graph_pcm_account(id, FALSE, bytes / sizeof(int16_t));
       } else {
          guint frames = (guint)(bytes / sizeof(int16_t));
          /* One mono source can feed both explicitly wired stereo sockets.
@@ -6633,6 +6639,9 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
 
             packet->bytes = (uint16_t)(n * 2 * sizeof(int16_t));
             g_async_queue_push(queue, packet);
+            char id[64];
+            g_snprintf(id, sizeof(id), "proc.lv2.%u", i+1);
+            rr_audio_graph_pcm_account(id, FALSE, n);
 
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
@@ -8603,6 +8612,20 @@ static void audio_graph_stream_telemetry(rr_ag_view_node_t *node, const rr_audio
    node->starvation_events = status->starvation_events;
 }
 
+static void audio_graph_mixer_telemetry(rr_ag_view_node_t *node, rr_audio_engine_t *engine) {
+   rr_audio_mixer_observation_t st = {0};
+   if (!rr_audio_engine_mixer_observation(engine, &st)) return;
+   node->pcm_input_frames_known = node->pcm_output_frames_known = TRUE;
+   node->pcm_input_frames = st.input_frames;
+   node->pcm_output_frames = st.output_frames;
+   node->pcm_telemetry_valid = st.queue_known;
+   node->queue_range_valid = st.queue_range_valid;
+   node->queued_ms = st.rate_hz ? (guint32)(st.queued_frames * 1000ull / st.rate_hz) : 0;
+   node->queue_min_ms = st.rate_hz ? (guint32)(st.queue_min_frames * 1000ull / st.rate_hz) : 0;
+   node->queue_max_ms = st.rate_hz ? (guint32)(st.queue_max_frames * 1000ull / st.rate_hz) : 0;
+   node->dropped_frames = st.dropped_frames;
+   node->starvation_events = st.starvation_events;
+}
 static void audio_graph_source_metadata(rr_ag_view_node_t *node, const struct rrclient_rx_stream *stream) {
    if (!node || !stream) {
       return;
@@ -9696,6 +9719,22 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          rr_audio_stream_status_t telemetry = {0};
          if (telemetry_owner && rr_audio_engine_stream_status(telemetry_owner, node->id, &telemetry)) {
             audio_graph_stream_telemetry(node, &telemetry);
+         }
+         if (!strcmp(node->id, "local.mix.rx.lq")) audio_graph_mixer_telemetry(node, rx_engine);
+         else if (!strcmp(node->id, "local.mix.rx.hq")) audio_graph_mixer_telemetry(node, hq_engine);
+         else if (!strcmp(node->id, "local.mix.tx.lq")) audio_graph_mixer_telemetry(node, tx_engine);
+         else if (!strcmp(node->id, "local.mix.tx.hq")) audio_graph_mixer_telemetry(node, tx_hq_engine);
+         else if (!strcmp(node->id, "local.chat.mix")) audio_graph_mixer_telemetry(node, chat_engine);
+         else if (rr_client_is_speaker_mixer(node->id)) {
+            for (unsigned j = 0; j < extra_audio_count; j++) {
+               char *id = audio_device_mixer_id(&extra_audio[j]);
+               bool match = id && !strcmp(id, node->id);
+               g_free(id);
+               if (match) {
+                  audio_graph_mixer_telemetry(node, extra_audio[j].mixer);
+                  break;
+               }
+            }
          }
          if (g_str_has_prefix(node->id, "room.ptt.") &&
              g_str_has_suffix(node->id, ".active")) {
@@ -11328,6 +11367,8 @@ typedef struct {
    rr_audio_cv_binding_t edge;
    double last;
    bool applied;
+   gint64 retry_us;
+   char worker[64], stage[128];
 } rr_cv_runtime_t;
 typedef struct {
    rr_audio_cv_binding_t edge;
@@ -11429,22 +11470,27 @@ static void audio_cv_tick(void) {
          continue;
       }
       if (b->kind != RR_AUDIO_CONTROL_EFFECT_PARAMETER) value = CLAMP(value, -60., 12.);
-      if (r->applied && r->last == value) continue;
+      if (now < r->retry_us) continue;
       rr_audio_control_request_t req = {.kind=b->kind, .channel=b->channel, .gain_db=value};
       g_strlcpy(req.stream, b->target, sizeof(req.stream));
       g_strlcpy(req.element, b->element, sizeof(req.element));
       g_strlcpy(req.property, b->property, sizeof(req.property));
       if (b->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER) {
          char host[64] = {0}, stage[128] = {0};
-         if (!audio_lv2_property_target(b->target, b->element, host, sizeof(host), stage, sizeof(stage)) ||
-             !fwdsp_processor_set_property(host, stage, b->property, value)) {
-            /* An offline property remains connected; retry at a bounded
-             * cadence after a topology refresh, not on every PCM block. */
-            r->applied = true;
-            r->last = value;
+         if (!audio_lv2_property_target(b->target, b->element, host, sizeof(host), stage, sizeof(stage))) {
+            r->retry_us = now + G_TIME_SPAN_SECOND;
             continue;
          }
+         if (r->applied && r->last == value && !strcmp(r->worker, host) && !strcmp(r->stage, stage)) continue;
+         if (!fwdsp_processor_set_property(host, stage, b->property, value)) {
+            r->applied = false;
+            r->retry_us = now + 2 * G_TIME_SPAN_SECOND;
+            continue;
+         }
+         g_strlcpy(r->worker, host, sizeof(r->worker));
+         g_strlcpy(r->stage, stage, sizeof(r->stage));
       } else {
+         if (r->applied && r->last == value) continue;
          audio_control_request(&(rr_event_message_t){.payload=&req,.length=sizeof(req)}, NULL);
       }
       r->last = value;
