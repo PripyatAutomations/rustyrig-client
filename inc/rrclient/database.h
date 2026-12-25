@@ -100,6 +100,14 @@ bool rrclient_database_watched_call_save_comment(int id, const char *callsign, c
                                                  const char *match_type, bool cq_only, const char *comment);
 bool rrclient_database_watched_call_delete(int id);
 
+/* Full persisted graph snapshot, scoped to graph-owned keys. The pending
+ * replacement is consumed before graph initialization on the next startup. */
+char *rrclient_database_graph_profile_snapshot(void);
+bool rrclient_database_graph_profile_save(const char *name);
+char *rrclient_database_graph_profile_load(const char *name);
+bool rrclient_database_graph_profile_stage(const char *snapshot);
+bool rrclient_database_graph_profile_stage_base64(const char *encoded);
+bool rrclient_database_graph_profile_apply_pending(void);
 bool rrclient_database_audio_profile_save(const char *name, const char *const *ids, const char *routes, size_t count);
 char *rrclient_database_vfo_layout_load(void);
 bool rrclient_database_vfo_layout_save(const char *order);
