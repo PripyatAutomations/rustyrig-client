@@ -365,7 +365,7 @@ typedef enum {
    ROUTING_WIRE_LINK = 1, ROUTING_WIRE_TYPED = 2, ROUTING_WIRE_TRUNK = 4,
    ROUTING_WIRE_LOGIC = 8, ROUTING_WIRE_PTT = 16, ROUTING_WIRE_METER = 32,
    ROUTING_WIRE_ONAIR = 64, ROUTING_WIRE_TRIGGER = 128, ROUTING_WIRE_COMPACT = 256,
-   ROUTING_WIRE_SERIAL = 512
+   ROUTING_WIRE_SERIAL = 512, ROUTING_WIRE_CV_SINK = 1024
 } routing_wire_owner_t;
 typedef struct {
    routing_wire_owner_t owner;
@@ -5109,7 +5109,7 @@ static gboolean ptt_visible = TRUE;
 static char onair_source[64]; /* Exact connected PTT control pin ID */
 static char onair_drag_source[64];
 static gboolean onair_drag_reverse;
-static char onair_drag_target[64]; /* Empty means the ON AIR input. */
+static char onair_drag_target[128]; /* Empty means the ON AIR input. */
 static double onair_drag_anchor_x, onair_drag_anchor_y;
 static double onair_x = 670., onair_y = 360., onair_scale = 1., ptt_x = 420., ptt_y = 360.;
 static gint onair_drag; /* sign=1, PTT block=2, control wire=3 */
@@ -5420,12 +5420,14 @@ static gboolean routing_onair_source_on_page(const char *source) {
  * visual sink; it never keys hardware. */
 /* Preserve the existing ON AIR position helper's 3-argument interface;
  * the generic logic canvas callback accepts an opaque user pointer. */
+static gboolean routing_compact_cv_position(const char *source, double *x, double *y);
+static gboolean routing_compact_cv_hit(double x, double y, char out[64]);
 static gboolean routing_logic_source_position(const char *source, double *x, double *y, gpointer user) {
    (void)user;
-   return onair_source_position(source, x, y);
+   return routing_compact_cv_position(source, x, y) || onair_source_position(source, x, y);
 }
 static void routing_queue(void);
-static char routing_logic_external_target[64];
+static char routing_logic_external_target[128];
 /* Core-owned meter bindings must be cleared even if the source is offline. */
 static gboolean routing_meter_disconnect(const char *id, const char *expected) {
    unsigned slot = 0;
@@ -5551,7 +5553,7 @@ static gboolean routing_meter_wire_menu(GdkEventButton *event, double x, double 
 }
 /* Select the closest input socket, including competing PCM pins. */
 static gboolean routing_logic_external_hit(double x, double y, double radius,
-                                           char out[64], double *px, double *py) {
+                                           char out[128], double *px, double *py) {
    out[0] = 0;
    double best = radius;
    for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
@@ -5563,11 +5565,14 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
       const gboolean transport = g_str_has_prefix(node->id, "room.audio.") &&
          (g_str_has_suffix(node->id, ".transport.lq") ||
           g_str_has_suffix(node->id, ".transport.hq"));
-      if (!meter && !transport) {
-         continue;
-      }
+      unsigned slot = 0;
+      char tail;
+      rr_audio_utility_info_t info;
+      const gboolean utility = sscanf(node->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+         rr_audio_utility_get(slot, &info);
       guint count = meter ? G_N_ELEMENTS(routing_voltage_input_ports) : 0;
       const rr_gtk_graph_port_t *ports = meter ? routing_voltage_input_ports :
+         utility ? routing_utility_ports(info.kind, slot, &count) :
          routing_plugin_descriptors(node, &count);
       for (guint k = 0; ports && k < count; k++) {
          const rr_gtk_graph_port_t *pin = &ports[k];
@@ -5582,9 +5587,17 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          }
          best = distance;
          out[0] = 0;
-         if (meter || (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+         const char *prefix = NULL;
+         if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && pin->name) {
+            if (!strcmp(pin->name, "MUTE") && node->type == RR_AG_SOURCE) {
+               prefix = "mute:";
+            } else if (utility && info.kind == 'F' && !strcmp(pin->name, "BYPASS")) {
+               prefix = "bypass:";
+            }
+         }
+         if (prefix || meter || (transport && pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
                       pin->name && (!strcmp(pin->name, "PTT IN") || !strcmp(pin->name, "PTT")))) {
-            g_strlcpy(out, node->id, 64);
+            g_snprintf(out, 128, "%s%s", prefix ? prefix : "", node->id);
             if (px) {
                *px = sx;
             }
@@ -5596,7 +5609,7 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
    }
    return out[0] != 0;
 }
-static gboolean routing_logic_external_at(double x, double y, char out[64]) {
+static gboolean routing_logic_external_at(double x, double y, char out[128]) {
    return routing_logic_external_hit(x, y, routing_pin_radius() * 2., out, NULL, NULL);
 }
 static gboolean routing_logic_output_at(double x, double y, char out[64],
@@ -5606,7 +5619,7 @@ static gboolean routing_logic_output_at(double x, double y, char out[64],
    if (ptt_visible && routing_block_on_page("local.ui.ptt") &&
        hypot(x - ptt_x - 150., y - ptt_y - 35.) <= radius) {
       g_strlcpy(out, RRCLIENT_ROUTING_PTT_LOCAL, 64);
-   } else if (!rr_logic_canvas_output_at(x, y, out, 64)) {
+   } else if (!routing_compact_cv_hit(x, y, out) && !rr_logic_canvas_output_at(x, y, out, 64)) {
       /* Modem and utility control pins are outside the logic canvas. */
       for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
          const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
@@ -5631,7 +5644,8 @@ static gboolean routing_logic_output_at(double x, double y, char out[64],
          }
       }
    }
-   return out[0] && routing_onair_source_on_page(out) && onair_source_position(out, px, py);
+   return out[0] && routing_onair_source_on_page(out) &&
+      routing_logic_source_position(out, px, py, NULL);
 }
 static gboolean routing_logic_bind_external(const char *target, const char *source) {
    if (!source || !*source || !target || !*target ||
@@ -5640,6 +5654,21 @@ static gboolean routing_logic_bind_external(const char *target, const char *sour
    }
    unsigned meter = 0;
    char tail = 0;
+   if (g_str_has_prefix(target, "mute:")) {
+      audio_request_source_mute_binding(target + 5, source);
+      return TRUE;
+   }
+   if (g_str_has_prefix(target, "bypass:")) {
+      unsigned slot = 0;
+      if (sscanf(target + 7, "proc.utility.%u%c", &slot, &tail) != 1) {
+         return FALSE;
+      }
+      rr_audio_utility_request_t req = {.action='W', .slot=slot,
+         .port_id=RR_UTILITY_BYPASS, .value=1.f};
+      g_strlcpy(req.source, source, sizeof(req.source));
+      rr_audio_utility_request(&req);
+      return TRUE;
+   }
    if (sscanf(target, "meter.voltage.%u%c", &meter, &tail) == 1) {
       return audio_voltage_meter_bind(meter, source);
    }
@@ -5761,7 +5790,7 @@ static void onair_draw(cairo_t *cr) {
    if (onair_drag == 3) {
       gboolean source_found = TRUE;
       double mx = onair_drag_dx, my = onair_drag_dy;
-      char candidate[64];
+      char candidate[128];
       if (onair_drag_reverse) {
          if (routing_logic_output_at(mx, my, candidate, &sx, &sy)) {
             mx = sx;
@@ -11618,6 +11647,30 @@ static const routing_compact_control_t *routing_compact_source_widget(const char
 static gboolean routing_compact_source_is_widget(const char *source) {
    return routing_compact_source_widget(source)!=NULL;
 }
+static gboolean routing_compact_cv_position(const char *source, double *x, double *y) {
+   const routing_compact_control_t *c = routing_compact_source_widget(source);
+   if (!c || strcmp(c->kind, "enum") == 0 || !routing_controls_visible ||
+       c->page != rr_logic_canvas_get_page()) {
+      return FALSE;
+   }
+   *x = c->x + ROUTING_CONTROL_WIDTH;
+   *y = c->y + ROUTING_CONTROL_HEIGHT / 2.;
+   return TRUE;
+}
+static gboolean routing_compact_cv_hit(double x, double y, char out[64]) {
+   for (guint i = 0; routing_compact_controls && i < routing_compact_controls->len; i++) {
+      const routing_compact_control_t *c = g_ptr_array_index(routing_compact_controls, i);
+      char id[64];
+      double sx, sy;
+      g_snprintf(id, sizeof(id), "control.%s", c->uuid);
+      if (routing_compact_cv_position(id, &sx, &sy) &&
+          hypot(x-sx, y-sy) <= routing_pin_radius()) {
+         g_strlcpy(out, id, 64);
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
 static gboolean routing_control_drag_wire;
 static void routing_compact_sync(void);
 static double routing_compact_current(const routing_compact_control_t *control);
@@ -11771,7 +11824,8 @@ static void routing_compact_numeric_publish(const routing_compact_control_t *con
    if (!strcmp(control->kind, "enum")) {
       return;
    }
-   rr_audio_osc_control_request_t req = {.action = action, .value = control->effect_value};
+   rr_audio_osc_control_request_t req = {.action = action,
+      .value = !strcmp(control->kind, "toggle") ? (control->effect_value >= .5 ? 10. : 0.) : control->effect_value};
    g_snprintf(req.source, sizeof(req.source), "control.%s", control->uuid);
    audio_request_oscillator_control(&req);
 }
@@ -15067,6 +15121,20 @@ static gboolean routing_compact_drag_release(double x, double y) {
    routing_compact_control_t *item = g_ptr_array_index(routing_compact_controls, routing_control_drag_index);
 
    if (routing_control_drag_wire) {
+      if (strcmp(item->kind, "enum")) {
+         char source[64], target[128];
+         g_snprintf(source, sizeof(source), "control.%s", item->uuid);
+         routing_compact_numeric_publish(item, 'S');
+         if ((routing_logic_visible && rr_logic_canvas_connect_source(source, x, y)) ||
+             (routing_logic_external_at(x, y, target) &&
+              routing_logic_bind_external(target, source))) {
+            routing_control_drag_index = -1;
+            routing_control_drag_wire = FALSE;
+            routing_queue();
+            graph_canvas_update_size();
+            return TRUE;
+         }
+      }
       if (graph_snapshot && strcmp(item->kind, "enum")) {
          for (guint j = 0; j < graph_snapshot->node_count; j++) {
             const rr_ag_view_node_t *node = &graph_snapshot->nodes[j];
@@ -21419,7 +21487,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    /* Control sockets take precedence over block movement and PCM gestures. */
    if (event->type == GDK_BUTTON_PRESS &&
        !(event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK))) {
-      char target[64];
+      char target[128];
       double px = 0., py = 0.;
       onair_drag = 0;
       onair_drag_target[0] = 0;
@@ -21456,12 +21524,20 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
    }
    /* Disconnect one consumer without disturbing its source or PCM. */
    if (event->type == GDK_2BUTTON_PRESS) {
-      char target[64];
+      char target[128];
       if (routing_logic_external_hit(gx, gy, routing_pin_radius(), target, NULL, NULL)) {
          unsigned meter = 0;
          char tail = 0;
          if (sscanf(target, "meter.voltage.%u%c", &meter, &tail) == 1) {
             routing_meter_disconnect(target, NULL);
+         } else if (g_str_has_prefix(target, "mute:")) {
+            audio_request_source_mute_binding(target + 5, NULL);
+         } else if (g_str_has_prefix(target, "bypass:")) {
+            unsigned slot;
+            if (sscanf(target + 7, "proc.utility.%u", &slot) == 1) {
+               rr_audio_utility_request(&(rr_audio_utility_request_t){.action='W',
+                  .slot=slot,.port_id=RR_UTILITY_BYPASS,.value=0.f});
+            }
          } else {
             rr_roomtx_request_ptt_bind(target, "");
          }
@@ -22834,7 +22910,7 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
          double gx, gy;
 
          if (graph_pointer(event->x, event->y, &gx, &gy)) {
-            char target[64], source[64];
+            char target[128], source[64];
             double px, py;
             gboolean connected = FALSE;
             if (onair_drag_reverse) {
