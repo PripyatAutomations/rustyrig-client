@@ -9,6 +9,14 @@ int main(void) {
    assert(rr_marks_motion(m, 400, 300, FALSE));
    rr_marks_release(m);
    assert(m->items->len == 1);
+   assert(m->tool == RR_MARK_SELECT);
+   assert(!rr_marks_press(m, 600, 600, FALSE));
+   assert(m->items->len == 1);
+   m->tool = RR_MARK_RECT;
+   assert(rr_marks_press(m, 500, 500, FALSE));
+   assert(rr_marks_cancel(m));
+   assert(m->items->len == 1);
+   assert(m->tool == RR_MARK_SELECT);
    assert(!rr_mark_hit(g_ptr_array_index(m->items, 0), 200, 200, 5));
    assert(rr_mark_hit(g_ptr_array_index(m->items, 0), 100, 110, 5));
    char *saved = rr_marks_dump(m);

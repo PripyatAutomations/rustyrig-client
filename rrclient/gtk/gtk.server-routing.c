@@ -718,6 +718,9 @@ static gboolean server_mark_press(GdkEventButton *event) {
          }
       }
    }
+   if (event->type != GDK_BUTTON_PRESS) {
+      return FALSE;
+   }
    gboolean clicked = rr_marks_press(server_marks, x, y, (event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0);
    if (clicked) {
       server_marks_save();
@@ -11636,6 +11639,10 @@ static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, g
    (void)user;
    const rrui_gtk_patch_key_action_t shortcut =
       rrui_gtk_patch_key_action(event);
+   if (shortcut == RRUI_GTK_PATCH_KEY_CANCEL && rr_marks_cancel(server_marks)) {
+      server_marks_save();
+      return TRUE;
+   }
    if (shortcut == RRUI_GTK_PATCH_KEY_UNDO ||
        shortcut == RRUI_GTK_PATCH_KEY_REDO) {
       const gboolean redo = shortcut == RRUI_GTK_PATCH_KEY_REDO;
@@ -11732,6 +11739,24 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
          }
       }
       server_audio_view_clear(&view);
+      if (audio_active_page == original) {
+         rr_gtk_find_annotations(store, server_marks, original);
+      } else {
+         char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, audio_view_identity(), -1);
+         char *key = g_strdup_printf("server.audio.annotations.%s.page.%u", hash, audio_active_page);
+         char *saved = rrclient_database_setting_get(key);
+         g_free(key);
+         if (!saved && audio_active_page == 1) {
+            key = g_strdup_printf("server.audio.annotations.%s", hash);
+            saved = rrclient_database_setting_get(key);
+            g_free(key);
+         }
+         RRMarks *marks = rr_marks_new(NULL, NULL);
+         if (saved && rr_marks_load(marks, saved)) rr_gtk_find_annotations(store, marks, audio_active_page);
+         rr_marks_free(marks);
+         g_free(saved);
+         g_free(hash);
+      }
    }
    audio_active_page = original;
    guint page = original;
@@ -11746,6 +11771,19 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
          char number[24];
          g_snprintf(number, sizeof(number), "%u", page);
          gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo), number);
+      }
+      if (g_str_has_prefix(id, "annotation:")) {
+         double x, y, w, h;
+         if (rr_gtk_find_annotation_focus(server_marks, id, &x, &y, &w, &h) &&
+             GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+            GtkAdjustment *ha = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            GtkAdjustment *va = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            gtk_adjustment_set_value(ha, (x + w*.5)*audio_zoom - gtk_adjustment_get_page_size(ha)*.5);
+            gtk_adjustment_set_value(va, (y + h*.5)*audio_zoom - gtk_adjustment_get_page_size(va)*.5);
+            gtk_widget_queue_draw(audio_canvas);
+         }
+         g_free(id);
+         return;
       }
       server_audio_view_t view = {0};
       server_audio_view_build(&view);

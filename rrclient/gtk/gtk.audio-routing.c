@@ -2940,6 +2940,10 @@ static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer 
       return TRUE;
    }
    if (shortcut == RRUI_GTK_PATCH_KEY_CANCEL) {
+      if (rr_marks_cancel(routing_marks)) {
+         routing_marks_save();
+         return TRUE;
+      }
       routing_keyboard_move_mode = FALSE;
       routing_graph_clear_selection();
       graph_canvas_update_size();
@@ -20270,10 +20274,19 @@ static gboolean routing_find_focus(const char *id, guint page) {
    }
    double x = 0., y = 0., width = RR_GTK_GRAPH_NODE_W, height = RR_GTK_GRAPH_NODE_H;
    gboolean found = FALSE;
+   const gboolean annotation = g_str_has_prefix(id, "annotation:");
+   if (annotation) {
+      routing_marks_ensure();
+      found = rr_gtk_find_annotation_focus(routing_marks, id, &x, &y, &width, &height);
+   }
    gate_view_t *logic = rr_logic_find(id);
    routing_compact_control_t *control = compact_control_find(id);
    rrui_trunk_block_t trunk;
-   if (logic) {
+   if (annotation) {
+      if (!found) {
+         return FALSE;
+      }
+   } else if (logic) {
       x = logic->x; y = logic->y;
       width = logic->width > 0. ? logic->width : width;
       height = logic->height > 0. ? logic->height : height;
@@ -20310,8 +20323,10 @@ static gboolean routing_find_focus(const char *id, guint page) {
    if (!found) {
       return FALSE;
    }
-   routing_graph_clear_selection();
-   routing_graph_select(id, TRUE);
+   if (!annotation) {
+      routing_graph_clear_selection();
+      routing_graph_select(id, TRUE);
+   }
    double w = MAX(1, gtk_widget_get_allocated_width(graph_canvas));
    double h = MAX(1, gtk_widget_get_allocated_height(graph_canvas));
    double nw, nh;
@@ -20369,6 +20384,31 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
       rr_gtk_find_block_add(store, "local.ui.ptt", "PTT", routing_block_page("local.ui.ptt"));
    }
    guint page = rr_logic_canvas_get_page();
+   routing_marks_ensure();
+   rr_gtk_find_annotations(store, routing_marks, page);
+   /* Other saved page layers are read without changing the active page. */
+   if (GTK_IS_COMBO_BOX(routing_logic_pages_combo)) {
+      GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(routing_logic_pages_combo));
+      GtkTreeIter iter;
+      gint col = gtk_combo_box_get_id_column(GTK_COMBO_BOX(routing_logic_pages_combo));
+      if (col >= 0 && gtk_tree_model_get_iter_first(model, &iter)) {
+         do {
+            char *id = NULL;
+            gtk_tree_model_get(model, &iter, col, &id, -1);
+            guint other = id ? (guint)g_ascii_strtoull(id, NULL, 10) : 0;
+            g_free(id);
+            if (!other || other == page) continue;
+            char *key = g_strdup_printf("audio.graph.annotations.page.%u", other);
+            char *saved = rrclient_database_setting_get(key);
+            g_free(key);
+            if (!saved && other == 1) saved = rrclient_database_setting_get("audio.graph.annotations");
+            RRMarks *marks = rr_marks_new(NULL, NULL);
+            if (saved && rr_marks_load(marks, saved)) rr_gtk_find_annotations(store, marks, other);
+            rr_marks_free(marks);
+            g_free(saved);
+         } while (gtk_tree_model_iter_next(model, &iter));
+      }
+   }
    char *id = rr_gtk_find_block_dialog(graph_canvas, "Find Block — Routing", store, page, &page);
    g_object_unref(store);
    if (id) {

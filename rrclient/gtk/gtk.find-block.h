@@ -7,19 +7,20 @@
 #include <string.h>
 #include <rrclient/database.h>
 #include "gtk.mdi-dialog.h"
+#include "gtk.canvas-marks.h"
 
-enum { RR_FIND_NAME, RR_FIND_ID, RR_FIND_PAGE, RR_FIND_COLUMNS };
+enum { RR_FIND_NAME, RR_FIND_ID, RR_FIND_PAGE, RR_FIND_ANNOTATION, RR_FIND_COLUMNS };
 typedef struct {
    GtkDialog *dialog;
    GtkTreeModelFilter *filter;
    GtkTreeView *tree;
-   GtkWidget *entry, *only_page;
+   GtkWidget *entry, *only_page, *annotations;
    guint page;
    char *needle;
 } rr_gtk_find_block_t;
 
 static inline GtkListStore *rr_gtk_find_block_store(void) {
-   return gtk_list_store_new(RR_FIND_COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_UINT);
+   return gtk_list_store_new(RR_FIND_COLUMNS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_UINT, G_TYPE_BOOLEAN);
 }
 static inline void rr_gtk_find_block_add(GtkListStore *store, const char *id,
                                         const char *name, guint page) {
@@ -49,18 +50,63 @@ static inline void rr_gtk_find_block_add(GtkListStore *store, const char *id,
    }
    gtk_list_store_append(store, &row);
    gtk_list_store_set(store, &row, RR_FIND_NAME, caption, RR_FIND_ID, id,
-                      RR_FIND_PAGE, page, -1);
+                      RR_FIND_PAGE, page, RR_FIND_ANNOTATION, g_str_has_prefix(id, "annotation:"), -1);
    g_free(caption);
+}
+/* Enumerate saved page layers without replacing the live selection. */
+static inline void rr_gtk_find_annotations(GtkListStore *store, const RRMarks *marks, guint page) {
+   for (guint i = 0; marks && i < marks->items->len; i++) {
+      const RRMark *m = g_ptr_array_index(marks->items, i);
+      const char *kind = m->kind == RR_MARK_GROUP ? "Section" : m->kind == RR_MARK_LABEL ? "Label" :
+         m->kind == RR_MARK_BOX ? "Rectangle" : m->kind == RR_MARK_LINE ? "Divider" : "Drawing";
+      char *id = g_strdup_printf("annotation:%s", m->uuid);
+      char *name = g_strdup_printf("%s: %s", kind, m->text ? m->text : "");
+      rr_gtk_find_block_add(store, id, name, page);
+      g_free(name);
+      g_free(id);
+   }
+}
+static inline gboolean rr_gtk_find_annotation_focus(RRMarks *marks, const char *id,
+   double *x, double *y, double *w, double *h) {
+   if (!marks || !g_str_has_prefix(id, "annotation:")) {
+      return FALSE;
+   }
+   for (guint i = 0; i < marks->items->len; i++) {
+      RRMark *m = g_ptr_array_index(marks->items, i);
+      if (strcmp(m->uuid, id + 11) || m->xy->len < 2) {
+         continue;
+      }
+      double *p = (double *)m->xy->data;
+      *x = p[0]; *y = p[1];
+      double right = *x, bottom = *y;
+      for (guint j = 2; j + 1 < m->xy->len; j += 2) {
+         *x = MIN(*x, p[j]); *y = MIN(*y, p[j+1]);
+         right = MAX(right, p[j]); bottom = MAX(bottom, p[j+1]);
+      }
+      *w = MAX(24., right - *x); *h = MAX(24., bottom - *y);
+      if (m->kind == RR_MARK_LABEL) {
+         int tw, th;
+         rr_mark_label_measure(m, &tw, &th);
+         *w = tw + 24.; *h = th + 20.;
+      }
+      for (guint j = 0; j < marks->items->len; j++) {
+         ((RRMark *)g_ptr_array_index(marks->items, j))->selected = j == i;
+      }
+      rr_marks_release(marks);
+      return TRUE;
+   }
+   return FALSE;
 }
 static gboolean rr_gtk_find_block_visible(GtkTreeModel *model, GtkTreeIter *iter,
                                           gpointer data) {
    rr_gtk_find_block_t *find = data;
    gchar *name = NULL, *id = NULL;
    guint page = 0;
+   gboolean annotation = FALSE;
    gtk_tree_model_get(model, iter, RR_FIND_NAME, &name, RR_FIND_ID, &id,
-                      RR_FIND_PAGE, &page, -1);
-   gboolean match = !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(find->only_page)) ||
-                    page == find->page;
+                      RR_FIND_PAGE, &page, RR_FIND_ANNOTATION, &annotation, -1);
+   gboolean match = (!annotation || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(find->annotations))) &&
+      (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(find->only_page)) || page == find->page);
    if (match && find->needle && *find->needle) {
       gchar *n = g_utf8_casefold(name, -1);
       gchar *i = g_utf8_casefold(id, -1);
@@ -127,6 +173,8 @@ static inline char *rr_gtk_find_block_dialog(GtkWidget *owner, const char *title
    g_free(saved);
    gtk_box_pack_start(GTK_BOX(box), find.entry, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(box), find.only_page, FALSE, FALSE, 0);
+   find.annotations = gtk_check_button_new_with_label("Annotations");
+   gtk_box_pack_start(GTK_BOX(box), find.annotations, FALSE, FALSE, 0);
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(store), RR_FIND_NAME, GTK_SORT_ASCENDING);
    find.filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(GTK_TREE_MODEL(store), NULL));
    gtk_tree_model_filter_set_visible_func(find.filter, rr_gtk_find_block_visible, &find, NULL);
@@ -147,6 +195,7 @@ static inline char *rr_gtk_find_block_dialog(GtkWidget *owner, const char *title
    g_signal_connect(find.entry, "changed", G_CALLBACK(rr_gtk_find_block_refilter), &find);
    g_signal_connect(find.entry, "activate", G_CALLBACK(rr_gtk_find_block_enter), &find);
    g_signal_connect(find.only_page, "toggled", G_CALLBACK(rr_gtk_find_block_refilter), &find);
+   g_signal_connect(find.annotations, "toggled", G_CALLBACK(rr_gtk_find_block_refilter), &find);
    g_signal_connect(find.tree, "row-activated", G_CALLBACK(rr_gtk_find_block_activate), &find);
    GtkTreeSelection *selection = gtk_tree_view_get_selection(find.tree);
    g_signal_connect(selection, "changed", G_CALLBACK(rr_gtk_find_block_selection), &find);

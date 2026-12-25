@@ -324,6 +324,7 @@ gboolean rr_marks_press(RRMarks *m, double x, double y, gboolean additive) {
       }
 
       if (m->tool == RR_MARK_ERASER) {
+         m->tool = RR_MARK_SELECT;
          if (!hit) {
             return TRUE;
          }
@@ -438,6 +439,24 @@ gboolean rr_marks_motion(RRMarks *m, double x, double y, gboolean constrain) {
 void rr_marks_release(RRMarks *m) {
    m->dragging = FALSE;
    m->active = NULL;
+   /* Menu actions arm one placement, not a persistent toolbar mode. */
+   m->tool = RR_MARK_SELECT;
+}
+gboolean rr_marks_cancel(RRMarks *m) {
+   if (!m || m->tool == RR_MARK_SELECT) {
+      return FALSE;
+   }
+   if (m->dragging && m->active) {
+      for (guint i = 0; i < m->items->len; i++) {
+         if (g_ptr_array_index(m->items, i) == m->active) {
+            g_ptr_array_remove_index(m->items, i);
+            break;
+         }
+      }
+   }
+   rr_marks_release(m);
+   rr_marks_changed(m);
+   return TRUE;
 }
 
 gboolean rr_marks_delete_selected(RRMarks *m) {
