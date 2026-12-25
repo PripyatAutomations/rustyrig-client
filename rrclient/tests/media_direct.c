@@ -122,7 +122,17 @@ static void request_sent(const char *event, const void *data, size_t length, rrc
 
 /* A direct RTP subscription is still announced through the core media API. */
 bool media_send_subscribe(rrconn_t *connection, const char *uuid) {
-   return connection == &client && uuid && *uuid;
+   if (connection != &client || !uuid || !*uuid) {
+      return false;
+   }
+   dict *d = dict_new();
+   dict_add(d, "msg.type", "media");
+   dict_add(d, "media.cmd", "subscribe");
+   dict_add(d, "media.chan-uuid", uuid);
+   rr_server_io_t io = {.message = d};
+   event_emit_binary(RR_MEDIA_REQUEST_EVENT, connection, &io, sizeof(io));
+   dict_free(d);
+   return true;
 }
 
 static dict *message(const char *cmd, const char *uuid) {
