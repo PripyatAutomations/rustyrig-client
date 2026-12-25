@@ -3397,7 +3397,7 @@ static void panel_drag_cancel_tick(RRFloatPanel *p) {
 /* The header event box is also an ancestor of the chrome buttons.
  * Those controls own their button events, not the panel drag controller. */
 static gboolean panel_header_control_hit(RRFloatPanel *p, GtkWidget *handle, const GdkEventButton *event) {
-   GtkWidget *controls[] = {p->close_button, p->minimize, p->roll, p->menu_button};
+   GtkWidget *controls[] = {p->roll, p->menu_button};
    for (guint i = 0; i < G_N_ELEMENTS(controls); i++) {
       GtkWidget *control = controls[i];
       gint x = 0, y = 0;
@@ -4179,7 +4179,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_widget_set_tooltip_text(handle, "Drag to move panel; hold Shift to disable snapping");
    p->minimize = rr_icon_button("minimize");
    p->roll = rr_icon_button("rollup");
-   /* Keep all chrome together at the far right, including Close. */
+   /* Keep close/minimize available through the overflow menu, rather than
+    * taking scarce titlebar space away from small controls and meters. */
    p->close_button = rr_icon_button("close");
    g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);
    g_signal_connect(p->minimize, "clicked", G_CALLBACK(panel_minimize), p);
@@ -4191,19 +4192,18 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    p->menu_button = menu_button;
    gtk_button_set_image(GTK_BUTTON(menu_button), rr_icon_new("menu"));
    gtk_button_set_relief(GTK_BUTTON(menu_button), GTK_RELIEF_NONE);
-   /* Compact chrome: 12px glyphs and minimal button padding keep the floating header close to the title's natural text height. */
+   /* Compact chrome: only overflow and roll-up are visible in the header.
+    * Close and minimize remain actionable from the overflow popover. */
    GtkCssProvider *chrome_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(chrome_css, ".rr-panel-chrome-button { padding: 0 2px; min-height: 0; min-width: 0; }", -1, NULL);
-   GtkWidget *chrome_buttons[] = {p->close_button, p->minimize, p->roll, menu_button};
+   GtkWidget *chrome_buttons[] = {p->roll, menu_button};
 
    for (size_t i = 0; i < G_N_ELEMENTS(chrome_buttons); i++) {
       GtkWidget *button = chrome_buttons[i];
       GtkWidget *glyph = gtk_button_get_image(GTK_BUTTON(button));
 
       if (GTK_IS_IMAGE(glyph)) {
-         /* The theme's window-close glyph has more internal whitespace than minimize/roll/menu. Give the X a slightly larger pixel box so all four icons have
-          * comparable visual weight. */
-         gtk_image_set_pixel_size(GTK_IMAGE(glyph), button == p->close_button ? 15 : 12);
+         gtk_image_set_pixel_size(GTK_IMAGE(glyph), 12);
       }
       gtk_widget_set_size_request(button, 18, 18);
       GtkStyleContext *style = gtk_widget_get_style_context(button);
@@ -4213,10 +4213,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
 
    g_object_unref(chrome_css);
    gtk_widget_set_tooltip_text(menu_button, "Panel settings");
-   gtk_box_pack_end(GTK_BOX(header), p->close_button, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(header), menu_button, FALSE, FALSE, 0);
    gtk_box_pack_end(GTK_BOX(header), p->roll, FALSE, FALSE, 0);
-   gtk_box_pack_end(GTK_BOX(header), p->minimize, FALSE, FALSE, 0);
    /* Keep settings alive across dock/undock; the map/unmap handlers
     * attach the popover to the button only within a valid toplevel. */
    p->menu = g_object_ref_sink(gtk_popover_new(NULL));
