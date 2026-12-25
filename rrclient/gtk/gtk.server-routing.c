@@ -10082,7 +10082,7 @@ static void audio_compound_properties(guint index) {
                   break;
                }
             rr_block_property_binding_t binding={0};
-            if (!old && !rr_block_property_resolve(id,&binding)) {
+            if (!old && !rr_block_property_resolve_scoped(RR_BLOCK_PROPERTY_REMOTE,id,&binding)) {
                g_snprintf(reason,sizeof(reason),
                   "No registered control/property provider for '%s'",id);
                ok=FALSE;
@@ -10128,7 +10128,7 @@ static void audio_trunk_properties(guint index) {
       return;
    }
    gchar *id=g_strdup_printf("trunk.%u",index);
-   if(id) gtk_block_properties_dialog(id,audio_canvas);
+   if(id) gtk_server_block_properties_dialog(id,audio_canvas);
    g_free(id);
 }
 static void audio_trunk_properties_action(GtkMenuItem *item, gpointer unused) {
@@ -10721,7 +10721,7 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
                    fabs(y-(v.nodes[hit.node].y+ctl->y))<=27.) {
                   gchar *id=g_strdup(ctl->id);
                   server_audio_view_clear(&v);
-                  if(!gtk_block_properties_dialog(id,audio_canvas))
+                  if(!gtk_server_block_properties_dialog(id,audio_canvas))
                      audio_status_set("Mounted control provider is unavailable.");
                   g_free(id);
                   return TRUE;
@@ -16187,7 +16187,8 @@ static gboolean graph_property_editor_collect(const graph_property_editor_t *ctx
    return TRUE;
 }
 static gboolean gtk_block_properties_edit_binding(
-   const char *id,GtkWidget *parent,rr_block_property_binding_t binding) {
+   const char *id,GtkWidget *parent,rr_block_property_binding_t binding,
+   rr_block_property_scope_t scope) {
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
    if(!provider || !id) return FALSE;
@@ -16263,6 +16264,22 @@ static gboolean gtk_block_properties_edit_binding(
       dict *changes=dict_new();
       rr_control_result_t result=RR_CONTROL_INVALID;
       gboolean has_changes=FALSE;
+      /* Modal dispatch can process a server switch or a graph reload.
+       * Never apply a stale owner pointer, or substitute the other scope. */
+      rr_block_property_binding_t current={0};
+      gboolean same_owner=scope==RR_BLOCK_PROPERTY_ANY ||
+         (rr_block_property_resolve_scoped(scope,id,&current) &&
+          current.provider==binding.provider && current.owner==binding.owner &&
+          (!current.can_write || current.can_write(id,current.userdata)));
+      if(!same_owner) {
+         dict_free(changes);
+         GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,
+            GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
+            "The graph owner or write permission changed; reopen Properties.");
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(error),parent);
+         gtk_widget_destroy(error);
+         break;
+      }
       if(changes && graph_property_editor_collect(&ctx,changes)) {
          int position=0;
          const char *key=NULL;
@@ -16280,8 +16297,9 @@ static gboolean gtk_block_properties_edit_binding(
       }
       GtkWidget *error=gtk_message_dialog_new(GTK_WINDOW(dialog),GTK_DIALOG_MODAL,
          GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,
-         "Server graph property changes were rejected (status %d)",(int)result);
-      rr_gtk_mdi_dialog_run(GTK_DIALOG(error), audio_canvas);
+         "%s graph property changes were rejected (status %d)",
+         scope==RR_BLOCK_PROPERTY_LOCAL?"Local":scope==RR_BLOCK_PROPERTY_REMOTE?"Remote":"Staged",(int)result);
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(error), parent?parent:audio_canvas);
       gtk_widget_destroy(error);
    }
    if(!editable) {
@@ -16294,9 +16312,9 @@ static gboolean gtk_block_properties_edit_binding(
 gboolean gtk_block_properties_edit(const rr_block_property_provider_t *provider,
    void *owner,const char *id,GtkWidget *parent) {
    return gtk_block_properties_edit_binding(id,parent,
-      (rr_block_property_binding_t){.provider=provider,.owner=owner});
+      (rr_block_property_binding_t){.provider=provider,.owner=owner},RR_BLOCK_PROPERTY_ANY);
 }
-gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
+static gboolean gtk_block_properties_dialog_scoped(const char *id,GtkWidget *parent,rr_block_property_scope_t scope) {
    if (!id || !*id) {
       return FALSE;
    }
@@ -16305,18 +16323,24 @@ gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
     * until the editor has finished. */
    char *stable_id = g_strdup(id);
    rr_block_property_binding_t binding = {0};
-   gboolean accepted = rr_block_property_resolve(stable_id, &binding) &&
-      gtk_block_properties_edit_binding(stable_id, parent, binding);
+   gboolean accepted = rr_block_property_resolve_scoped(scope,stable_id,&binding) &&
+      gtk_block_properties_edit_binding(stable_id,parent,binding,scope);
    g_free(stable_id);
    return accepted;
 }
+gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
+   return gtk_block_properties_dialog_scoped(id,parent,RR_BLOCK_PROPERTY_LOCAL);
+}
+gboolean gtk_server_block_properties_dialog(const char *id,GtkWidget *parent) {
+   return gtk_block_properties_dialog_scoped(id,parent,RR_BLOCK_PROPERTY_REMOTE);
+}
 static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    (void)unused;
-   gtk_block_properties_dialog(g_object_get_data(G_OBJECT(item),"graph-property-id"),audio_canvas);
+   gtk_server_block_properties_dialog(g_object_get_data(G_OBJECT(item),"graph-property-id"),audio_canvas);
 }
 static void audio_graph_properties_append(GtkWidget *menu,const char *id) {
    rr_block_property_binding_t binding={0};
-   if(!id||!rr_block_property_resolve(id,&binding)) return;
+   if(!id||!rr_block_property_resolve_scoped(RR_BLOCK_PROPERTY_REMOTE,id,&binding)) return;
    GtkWidget *item=gtk_menu_item_new_with_label("Properties");
    g_object_set_data_full(G_OBJECT(item),"graph-property-id",g_strdup(id),g_free);
    g_signal_connect(item,"activate",G_CALLBACK(audio_graph_properties_menu),NULL);
