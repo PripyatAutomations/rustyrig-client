@@ -23623,7 +23623,7 @@ static gboolean graph_profile_confirm_replace(const char *name) {
    GtkWidget *parent = graph_page ? gtk_widget_get_toplevel(graph_page) : NULL;
    GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                               GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE, "Replace audio preset \"%s\"?", name);
-   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "This will overwrite the saved routes. The preset name remains unique.");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "This will overwrite the saved graph snapshot. The preset name remains unique.");
    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL, "_Replace", GTK_RESPONSE_ACCEPT, NULL);
    gint response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
    gtk_widget_destroy(dialog);
@@ -23647,33 +23647,16 @@ static void graph_profile_save(GtkButton *button, gpointer unused) {
 
       return;
    }
-   const char *ids[RR_AUDIO_GRAPH_MAX_NODES];
-   char routes[RR_AUDIO_GRAPH_MAX_NODES] = {0};
-   size_t count = 0;
-
-   for (guint i = 0; i < graph_snapshot->node_count; i++) {
-      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-
-      /* strchr() matches the string terminator for route == '\\0'; do not try to persist synthetic/readonly sources without an actual routing selection. The DB
-       * correctly rejects a zero route. */
-      if (graph_missing_since[i] || n->type != RR_AG_SOURCE || n->read_only || !n->route || !strchr("SLRM", n->route)) {
-         continue;
-      }
-      ids[count] = n->id;
-      routes[count++] = n->route;
-   }
-
-   if (rrclient_database_audio_profile_save(name, ids, routes, count)) {
+   /* Persist the latest confirmed topology, including inactive nodes and
+    * typed cable intent. The DB snapshot copies graph-owned settings only. */
+   routing_blueprint_save(graph_snapshot);
+   rr_logic_save();
+   if (rrclient_database_graph_profile_save(name)) {
       graph_profile_refresh(name);
    } else {
-      g_warning("Unable to save audio route profile '%s'", name);
+      g_warning("Unable to save graph profile '%s'", name);
    }
    g_free(name);
-}
-
-static void graph_profile_apply(const char *id, char route, void *unused) {
-   (void)unused;
-   audio_request_rx_stream_route(id, route);
 }
 
 /* Export/import local patchbay positions by stable node ID. The live DSP graph
@@ -24291,18 +24274,103 @@ static void routing_layout_import_clicked(GtkButton *button, gpointer unused) {
    routing_layout_transfer(2);
 }
 
+static void graph_profile_notice(const char *message) {
+   GtkWidget *dialog=gtk_message_dialog_new(NULL,GTK_DIALOG_MODAL,
+      GTK_MESSAGE_INFO,GTK_BUTTONS_CLOSE,"%s",message);
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas);
+   gtk_widget_destroy(dialog);
+}
+static gboolean graph_profile_confirm_load(void) {
+   GtkWidget *dialog=gtk_message_dialog_new(NULL,GTK_DIALOG_MODAL,
+      GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"Replace the Local graph on next startup?");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+      "Existing graph-owned blocks and cables will be replaced, not merged. "
+      "The current graph remains active until rrclient is restarted. "
+      "A backup of the previous persisted graph is retained.");
+   gtk_dialog_add_buttons(GTK_DIALOG(dialog),"_Cancel",GTK_RESPONSE_CANCEL,
+      "_Stage Replacement",GTK_RESPONSE_ACCEPT,NULL);
+   gboolean ok=rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas)==GTK_RESPONSE_ACCEPT;
+   gtk_widget_destroy(dialog);
+   return ok;
+}
+static void graph_profile_file_export(GtkButton *button,gpointer unused) {
+   (void)button;
+   (void)unused;
+   if(!graph_snapshot) return;
+   routing_blueprint_save(graph_snapshot);
+   rr_logic_save();
+   char *snapshot=rrclient_database_graph_profile_snapshot();
+   if(!snapshot) {
+      graph_profile_notice("Cannot capture the current graph profile.");
+      return;
+   }
+   char *encoded=g_base64_encode((const guchar *)snapshot,strlen(snapshot));
+   /* One explicit replacement call, not a series of layout-only commands.
+    * The versioned payload contains settings for blocks AND cable bindings. */
+   char *source=g_strdup_printf(
+      "// RustyRig full Local graph profile v1\n"
+      "// Replaces saved graph-owned state (blocks, properties, pages, wires).\n"
+      "// Run the command, then restart rrclient. No server configuration is changed.\n"
+      "routing.profile.replace(\"%s\");\n",encoded);
+   (void)rr_gtk_patchbay_file_dialog(TRUE,"client-graph-profile",&source);
+   g_free(source);
+   g_free(encoded);
+   g_free(snapshot);
+}
+static void graph_profile_file_import(GtkButton *button,gpointer unused) {
+   (void)button;
+   (void)unused;
+   char *source=NULL;
+   if(!rr_gtk_patchbay_file_dialog(FALSE,"client-graph-profile",&source)) return;
+   const char *prefix="routing.profile.replace(\"";
+   const char *start=source?strstr(source,prefix):NULL;
+   const char *end=start?strstr(start+strlen(prefix),"\");"):NULL;
+   char *encoded=start && end?g_strndup(start+strlen(prefix),end-start-strlen(prefix)):NULL;
+   /* Import never executes arbitrary RustyScript. Accept only our exact
+    * single-call export (comments before it, whitespace after). */
+   gboolean valid=encoded && g_str_has_prefix(source,"// RustyRig full Local graph profile v1\n");
+   if(valid) {
+      gchar *leading=g_strndup(source,start-source);
+      gchar **lines=g_strsplit(leading,"\n",-1);
+      for(guint i=0;lines[i];i++) {
+         const char *line=g_strstrip(lines[i]);
+         if(*line && !g_str_has_prefix(line,"//")) valid=FALSE;
+      }
+      g_strfreev(lines);
+      g_free(leading);
+      for(const char *p=end+3;*p;p++) {
+         if(!g_ascii_isspace(*p)) valid=FALSE;
+      }
+      for(const char *p=encoded;*p;p++) {
+         if(!g_ascii_isalnum(*p) && !strchr("+/=",*p)) valid=FALSE;
+      }
+   }
+   if(!valid) graph_profile_notice("Not a full graph-profile export; use Import Layout for older layout-only files.");
+   else if(graph_profile_confirm_load()) {
+      if(rrclient_database_graph_profile_stage_base64(encoded))
+         graph_profile_notice("Graph replacement staged. Restart rrclient to restore the saved blocks and wiring.");
+      else graph_profile_notice("Invalid profile; the existing graph was retained.");
+   }
+   g_free(encoded);
+   g_free(source);
+}
 static void graph_profile_load(GtkButton *button, gpointer unused) {
    (void)button;
    (void)unused;
-   char *name = graph_profile_selected();
-
-   if (!graph_profile_exists(name)) {
+   char *name=graph_profile_selected();
+   if(!graph_profile_exists(name)) {
       g_free(name);
-
       return;
    }
-   rrclient_database_audio_profile_load(name, graph_profile_apply, NULL);
-   routing_queue();
+   char *snapshot=rrclient_database_graph_profile_load(name);
+   if(!snapshot)
+      graph_profile_notice("This legacy preset stores only stream route letters, not blocks or cables. Save the desired graph again to create a complete profile.");
+   else if(graph_profile_confirm_load()) {
+      if(rrclient_database_graph_profile_stage(snapshot))
+         graph_profile_notice("Graph replacement staged. Restart rrclient to restore the profile.");
+      else graph_profile_notice("Invalid profile; the existing graph was retained.");
+   }
+   g_free(snapshot);
    g_free(name);
 }
 
@@ -24348,7 +24416,7 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    gtk_container_set_border_width(GTK_CONTAINER(content),12);
    gtk_box_set_spacing(GTK_BOX(content),8);
    GtkWidget *description=gtk_label_new(
-      "Saved audio route profiles (stored locally): select a profile to load, or enter a name to save the current routes.");
+      "Saved Local graph profiles: save blocks, properties, pages and cables. Loading stages a complete replacement for the next rrclient startup.");
    gtk_label_set_xalign(GTK_LABEL(description),0.);
    gtk_label_set_line_wrap(GTK_LABEL(description),TRUE);
    gtk_box_pack_start(GTK_BOX(content),description,FALSE,FALSE,0);
@@ -24365,9 +24433,9 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    graph_profile_save_button=gtk_button_new_with_label("Save");
    graph_profile_remove_button=gtk_button_new_with_label("Remove");
    gtk_widget_set_tooltip_text(graph_profile_load_button,
-      "Apply the selected profile's saved stream routes");
+      "Replace the Local graph on next startup using the selected profile");
    gtk_widget_set_tooltip_text(graph_profile_save_button,
-      "Save current routes; replacing a profile requires confirmation");
+      "Save the current persisted graph; replacing a profile requires confirmation");
    gtk_widget_set_tooltip_text(graph_profile_remove_button,
       "Delete a saved profile without changing active audio routing");
    g_signal_connect(graph_profile_load_button,"clicked",G_CALLBACK(graph_profile_load),NULL);
@@ -24377,6 +24445,14 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    gtk_container_add(GTK_CONTAINER(actions),graph_profile_save_button);
    gtk_container_add(GTK_CONTAINER(actions),graph_profile_remove_button);
    gtk_box_pack_start(GTK_BOX(content),actions,FALSE,FALSE,0);
+   GtkWidget *profile_files=gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
+   GtkWidget *profile_import=gtk_button_new_with_label("Import Profile…");
+   GtkWidget *profile_export=gtk_button_new_with_label("Export Profile…");
+   g_signal_connect(profile_import,"clicked",G_CALLBACK(graph_profile_file_import),NULL);
+   g_signal_connect(profile_export,"clicked",G_CALLBACK(graph_profile_file_export),NULL);
+   gtk_container_add(GTK_CONTAINER(profile_files),profile_import);
+   gtk_container_add(GTK_CONTAINER(profile_files),profile_export);
+   gtk_box_pack_start(GTK_BOX(content),profile_files,FALSE,FALSE,0);
    graph_profile_refresh(NULL);
 
    GtkWidget *separator=gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
@@ -24386,8 +24462,8 @@ static void graph_profile_dialog_open(GtkButton *button, gpointer unused) {
    gtk_label_set_xalign(GTK_LABEL(files_title),0.);
    gtk_box_pack_start(GTK_BOX(content),files_title,FALSE,FALSE,0);
    GtkWidget *files_hint=gtk_label_new(
-      "Import or export selected patchbay pages as files. These transfer graph "
-      "layouts between installations; they are not named audio route profiles.");
+      "Import or export selected patchbay page positions only. These transfer graph "
+      "layouts between installations; they never create blocks or replace cables.");
    gtk_label_set_xalign(GTK_LABEL(files_hint),0.);
    gtk_label_set_line_wrap(GTK_LABEL(files_hint),TRUE);
    gtk_box_pack_start(GTK_BOX(content),files_hint,FALSE,FALSE,0);
