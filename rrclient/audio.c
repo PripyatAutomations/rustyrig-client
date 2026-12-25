@@ -10158,7 +10158,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->sample_format = 0;
             node->read_only = FALSE;
             rr_osc_numeric_t *source = audio_osc_numeric_slot(node->id, FALSE);
-            g_snprintf(node->rig, sizeof(node->rig), "Numeric control: %s", source && source->valid ? "Live value" : "Awaiting value");
+            if (source && source->valid && isfinite(source->value)) {
+               char number[G_ASCII_DTOSTR_BUF_SIZE];
+               g_ascii_formatd(number, sizeof(number), "%.9g", source->value);
+               g_snprintf(node->rig, sizeof(node->rig), "Numeric control: %s", number);
+            } else {
+               g_strlcpy(node->rig, "Numeric control: Awaiting value", sizeof(node->rig));
+            }
             continue;
          }
          if (g_str_has_prefix(node->id, "osc.")) {

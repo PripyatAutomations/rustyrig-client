@@ -2147,6 +2147,8 @@ static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
    guint node = index * SB_COUNT + SB_RIG;
    audio_place_begin(node, audio_document, audio_dirty);
    if (!audio_place_active) return;
+   /* The server already committed this rig; Escape restores layout only. */
+   audio_place.layout_only = TRUE;
    /* Select the complete default RX/TX/PTT chain; movement retains the
     * relative positions of all blocks in the rig group. */
    for (guint slot = 0; slot < SB_COUNT; slot++) {
@@ -11823,7 +11825,11 @@ static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer u
    (void)unused;
    if (!audio_canvas_is_active(widget)) return FALSE;
    if (rr_gtk_block_placement_key(&audio_place, event)) {
-      audio_status_set("Block placement cancelled.");
+      if (audio_place_active) {
+         audio_status_set("Move the new block, click to place, or press Escape to cancel.");
+      } else {
+         audio_status_set("Block placement cancelled.");
+      }
       return TRUE;
    }
    if (audio_keyboard_navigation(event)) return TRUE;

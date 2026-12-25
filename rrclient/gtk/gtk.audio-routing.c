@@ -18638,8 +18638,10 @@ static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
    const char *old_id = button ? g_object_get_data(G_OBJECT(button), "numeric-id") : NULL;
    GtkWidget *parent = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dlg = gtk_dialog_new_with_buttons("Numeric Control Source", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
-                                                GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, "_Remove",
-                                                GTK_RESPONSE_REJECT, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+                                                GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "_Cancel", GTK_RESPONSE_CANCEL, old_id ? "_Save" : "_Add", GTK_RESPONSE_ACCEPT, NULL);
+   if (old_id) {
+      gtk_dialog_add_button(GTK_DIALOG(dlg), "_Remove", GTK_RESPONSE_REJECT);
+   }
    GtkWidget *grid = gtk_grid_new();
    gtk_container_set_border_width(GTK_CONTAINER(grid), 12);
    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
@@ -18648,7 +18650,12 @@ static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
    GtkWidget *name = gtk_entry_new();
    GtkWidget *value = gtk_spin_button_new_with_range(-1000000000., 1000000000., .1);
    gtk_spin_button_set_digits(GTK_SPIN_BUTTON(value), 3);
+   gtk_entry_set_max_length(GTK_ENTRY(name), 63);
    gtk_entry_set_placeholder_text(GTK_ENTRY(name), "control.ctcss");
+   if (!old_id) {
+      gtk_entry_set_text(GTK_ENTRY(name), "control.");
+      gtk_editable_set_position(GTK_EDITABLE(name), -1);
+   }
    if (old_id) {
       gtk_entry_set_text(GTK_ENTRY(name), old_id);
       gtk_editable_set_editable(GTK_EDITABLE(name), FALSE);
@@ -18672,22 +18679,57 @@ static void routing_add_numeric_control(GtkButton *button, gpointer unused) {
    gtk_widget_set_halign(label, GTK_ALIGN_START);
    gtk_grid_attach(GTK_GRID(grid), label, 0, 1, 1, 1);
    gtk_grid_attach(GTK_GRID(grid), value, 1, 1, 1, 1);
-   label = gtk_label_new("Attach the green VALUE output to an oscillator parameter input.");
+   label = gtk_label_new("Name must begin with control. Wire VALUE to a compatible numeric input.");
    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
    gtk_grid_attach(GTK_GRID(grid), label, 0, 2, 2, 1);
+   GtkWidget *error = gtk_label_new("");
+   gtk_label_set_line_wrap(GTK_LABEL(error), TRUE);
+   gtk_widget_set_halign(error, GTK_ALIGN_START);
+   gtk_style_context_add_class(gtk_widget_get_style_context(error), "error");
+   gtk_grid_attach(GTK_GRID(grid), error, 0, 3, 2, 1);
    gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
-   int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg), graph_canvas);
-   if (response == GTK_RESPONSE_ACCEPT || response == GTK_RESPONSE_REJECT) {
+   for (;;) {
+      const int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg), graph_canvas);
+      if (response != GTK_RESPONSE_ACCEPT && !(old_id && response == GTK_RESPONSE_REJECT)) {
+         break;
+      }
       const char *id = gtk_entry_get_text(GTK_ENTRY(name));
-      if (g_str_has_prefix(id, "control.") && strlen(id) > 8 && strlen(id) < 64) {
-         rr_audio_osc_control_request_t req = {.action = response == GTK_RESPONSE_ACCEPT ? 'S' : 'D',
-                                               .value = gtk_spin_button_get_value(GTK_SPIN_BUTTON(value))};
-         g_strlcpy(req.source, id, sizeof(req.source));
-         audio_request_oscillator_control(&req);
-         if (!old_id && req.action == 'S') {
-            routing_place_arm(id);
+      if (!old_id) {
+         gboolean valid = g_str_has_prefix(id, "control.") && strlen(id) > 8 && strlen(id) < 64;
+         for (const unsigned char *p = (const unsigned char *)id; valid && *p; p++) {
+            valid = g_ascii_isalnum(*p) || *p == '_' || *p == '-' || *p == '.';
+         }
+         if (!valid) {
+            gtk_label_set_text(GTK_LABEL(error), "Enter a control. name using letters, numbers, dots, underscores or hyphens.");
+            continue;
+         }
+         if (g_str_has_prefix(id, "control.midi.") || g_str_has_prefix(id, "control.speech.")) {
+            gtk_label_set_text(GTK_LABEL(error), "That prefix is reserved for generated controls.");
+            continue;
+         }
+         gboolean exists = routing_compact_source_is_widget(id);
+         for (guint i = 0; !exists && graph_snapshot && i < graph_snapshot->node_count; i++) {
+            exists = !strcmp(graph_snapshot->nodes[i].id, id);
+         }
+         char *key = g_strdup_printf("audio.control.%s", id);
+         char *saved = rrclient_database_setting_get(key);
+         exists = exists || (saved && *saved);
+         g_free(saved);
+         g_free(key);
+         if (exists) {
+            gtk_label_set_text(GTK_LABEL(error), "A control with that name already exists.");
+            continue;
          }
       }
+      gtk_spin_button_update(GTK_SPIN_BUTTON(value));
+      rr_audio_osc_control_request_t req = {.action = response == GTK_RESPONSE_ACCEPT ? 'S' : 'D',
+                                            .value = gtk_spin_button_get_value(GTK_SPIN_BUTTON(value))};
+      g_strlcpy(req.source, id, sizeof(req.source));
+      audio_request_oscillator_control(&req);
+      if (!old_id && req.action == 'S') {
+         routing_place_arm(id);
+      }
+      break;
    }
    gtk_widget_destroy(dlg);
 }
