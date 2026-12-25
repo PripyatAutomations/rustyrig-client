@@ -669,7 +669,11 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
              * Rebuild safely from the new snapshot instead. */
             same_layout = FALSE;
          }
-         if (snapshot_entries[i].last_connected != entries[i].last_connected) {
+         if (snapshot_entries[i].last_connected != entries[i].last_connected ||
+             snapshot_entries[i].manual != entries[i].manual ||
+             g_strcmp0(snapshot_entries[i].grid, entries[i].grid) ||
+             g_strcmp0(snapshot_entries[i].location, entries[i].location)) {
+            /* User branch and geographic group membership are structural. */
             same_layout = FALSE;
          }
       }

@@ -24,6 +24,23 @@ static gboolean hide_mdi_overlay(gpointer data) {
    return G_SOURCE_REMOVE;
 }
 
+typedef struct {
+   GtkWidget *dialog;
+   gboolean overflow;
+} mdi_fit_test_t;
+static gboolean check_mdi_fit(gpointer user) {
+   mdi_fit_test_t *test = user;
+   GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(test->dialog));
+   GtkWidget *scroll = gtk_widget_get_ancestor(content, GTK_TYPE_SCROLLED_WINDOW);
+   g_assert_nonnull(scroll);
+   GtkPolicyType horizontal, vertical;
+   gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(scroll), &horizontal, &vertical);
+   g_assert_cmpint(horizontal, ==, test->overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
+   g_assert_cmpint(vertical, ==, test->overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
+   gtk_dialog_response(GTK_DIALOG(test->dialog), GTK_RESPONSE_CLOSE);
+   return G_SOURCE_REMOVE;
+}
+
 GtkWidget *gtk_tabs_panel_restore_add(GtkNotebook *notebook, const char *title, GCallback callback, gpointer user_data) {
    (void)notebook;
    (void)title;
@@ -117,6 +134,19 @@ int main(int argc, char **argv) {
    gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), 0);
    drain_events();
    g_assert_true(rr_gtk_mdi_find_overlay(first_frame) == overlay);
+   for (unsigned large = 0; large < 2; large++) {
+      GtkWidget *form = gtk_dialog_new_with_buttons("Property sizing", GTK_WINDOW(window),
+         GTK_DIALOG_MODAL, "Close", GTK_RESPONSE_CLOSE, NULL);
+      GtkWidget *body = gtk_label_new("Property value");
+      if (large) {
+         gtk_widget_set_size_request(body, -1, 1600);
+      }
+      gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(form))), body);
+      mdi_fit_test_t test = {.dialog=form, .overflow=large != 0};
+      g_idle_add(check_mdi_fit, &test);
+      g_assert_cmpint(rr_gtk_mdi_dialog_run(GTK_DIALOG(form), first_frame), ==, GTK_RESPONSE_CLOSE);
+      gtk_widget_destroy(form);
+   }
    GtkWidget *dialog = gtk_dialog_new_with_buttons("Test modal", GTK_WINDOW(window),
       GTK_DIALOG_MODAL, "Close", GTK_RESPONSE_CLOSE, NULL);
    g_idle_add(hide_mdi_overlay, overlay);

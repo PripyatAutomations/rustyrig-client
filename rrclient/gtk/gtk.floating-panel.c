@@ -5244,7 +5244,8 @@ void rr_floating_panel_toggle_maximize(RRFloatPanel *p) {
 }
 
 void rr_floating_panel_set_dimensions(RRFloatPanel *p, gint width, gint height) {
-   if (!p || !p->frame || width < 60 || height < 60 || width > 4096 || height > 4096) {
+   if (!p || !p->frame || p->require_shrinkwrap ||
+       width < 60 || height < 60 || width > 4096 || height > 4096) {
       return;
    }
    p->content_sized = FALSE;
@@ -5347,7 +5348,7 @@ void rr_floating_panel_require_shrinkwrap(RRFloatPanel *p) {
 }
 
 void rr_floating_panel_set_auto_fit(RRFloatPanel *p) {
-   if (!p) return;
+   if (!p || p->require_shrinkwrap) return;
    p->resize_from_content = TRUE;
    rr_floating_panel_set_content_sized(p);
 }
@@ -5357,7 +5358,7 @@ void rr_floating_panel_set_content_sized(RRFloatPanel *p) {
       return;
    }
    p->content_sized = TRUE;
-   p->resizable = p->resize_from_content;
+   p->resizable = p->resize_from_content && !p->require_shrinkwrap;
    if (p->menu_shrinkwrap && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(p->menu_shrinkwrap))) {
       /* Avoid recursively applying policy during the sync signal. */
       g_signal_handler_block(p->menu_shrinkwrap, p->shrinkwrap_toggled_handler);
@@ -5476,7 +5477,7 @@ void rr_floating_panel_set_all_views(RRFloatPanel *p, gboolean all_views) {
 }
 
 void rr_floating_panel_set_resizable(RRFloatPanel *p, gboolean resizable) {
-   if (!p) {
+   if (!p || p->require_shrinkwrap) {
       return;
    }
    if (!resizable) {
