@@ -116,7 +116,9 @@ static void rr_gtk_mdi_fit(GtkWidget *widget, GtkAllocation *allocation,
    (void)allocation;
    rr_gtk_mdi_fit_t *fit = user;
    if (gtk_widget_in_destruction(fit->scroll) ||
-       gtk_widget_in_destruction(fit->content)) {
+       gtk_widget_in_destruction(fit->content) ||
+       gtk_widget_in_destruction(fit->titlebar) ||
+       (fit->actions && gtk_widget_in_destruction(fit->actions))) {
       return;
    }
    gint content_width = 0, title_width = 0, action_width = 0;

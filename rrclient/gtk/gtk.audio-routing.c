@@ -16964,50 +16964,70 @@ static gboolean graph_pointer(double x, double y, double *gx, double *gy) {
    return TRUE;
 }
 
+/* The faceplate catalog is authoritative for socket identity and geometry. */
+static const rr_gtk_graph_port_t *routing_face_ports(const rr_ag_view_node_t *node, guint *count) {
+   *count = 0;
+   if (g_str_has_prefix(node->id, "meter.voltage.")) {
+      *count = G_N_ELEMENTS(routing_voltage_input_ports);
+      return routing_voltage_input_ports;
+   }
+   if (g_str_has_prefix(node->id, "proc.utility.")) {
+      unsigned slot = 0;
+      char tail = 0;
+      rr_audio_utility_info_t info = {0};
+      if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+          (rr_audio_utility_get(slot, &info) ||
+           (routing_saved_utility_kind(node->id) &&
+            (info.kind = routing_saved_utility_kind(node->id), TRUE)))) {
+         return routing_utility_ports(info.kind, slot, count);
+      }
+   }
+   if (g_str_has_prefix(node->id, "soundboard.")) {
+      return rr_gtk_graph_soundboard_ports(count);
+   }
+   const rr_gtk_graph_port_t *ports = routing_plugin_descriptors(node, count);
+   return !ports && routing_requires_typed_ports(node->id) ? routing_no_ports_sentinel : ports;
+}
 static gboolean graph_port_at(double x, double y, gint *source, gint *channel, gboolean *mixer) {
    if (!graph_snapshot) {
       return FALSE;
    }
-   double radius = routing_pin_radius();
-
+   if (graph_snapshot->node_count > RR_AUDIO_GRAPH_MAX_NODES) {
+      return FALSE;
+   }
+   const double radius = routing_pin_radius();
+   gboolean typed[RR_AUDIO_GRAPH_MAX_NODES] = {0};
+   double nearest = radius;
+   gboolean found = FALSE;
+   for (guint n = graph_snapshot->node_count; n > 0; n--) {
+      const guint i = n - 1;
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (!routing_pcm_node_visible(node)) {
+         continue;
+      }
+      guint count = 0, ordinal = 0;
+      const rr_gtk_graph_port_t *ports = routing_face_ports(node, &count);
+      typed[i] = ports != NULL;
+      double distance = nearest;
+      const gint p = rr_gtk_graph_nearest_port(ports, count,
+         routing_node_x(node), routing_node_y(node), x, y, nearest, &ordinal, &distance);
+      if (p < 0 || (found && distance >= nearest)) {
+         continue;
+      }
+      found = TRUE;
+      nearest = distance;
+      *source = ports[p].output ? (gint)i : -(gint)i - 1;
+      *channel = (gint)ordinal;
+      *mixer = !ports[p].output;
+   }
+   if (found) {
+      return TRUE;
+   }
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *modem = &graph_snapshot->nodes[i];
-      if (!routing_pcm_node_visible(modem)) {
+      if (typed[i] || !routing_pcm_node_visible(modem)) {
          continue;
       }
-      if (g_str_has_prefix(modem->id, "meter.voltage.")) {
-         for (unsigned p = 0; p < G_N_ELEMENTS(routing_voltage_input_ports); p++) {
-            const rr_gtk_graph_port_t *pin = &routing_voltage_input_ports[p];
-            if (hypot(x - routing_node_x(modem) - pin->x,
-                      y - routing_node_y(modem) - pin->y) <= radius) {
-               *source = -(gint)i - 1;
-               *channel = (gint)p;
-               *mixer = TRUE;
-               return TRUE;
-            }
-         }
-         continue;
-      }
-      guint plugin_count = 0;
-      const rr_gtk_graph_port_t *plugin_ports = routing_plugin_descriptors(modem, &plugin_count);
-      if (plugin_ports) {
-         guint input = 0, output = 0;
-         for (guint p = 0; p < plugin_count; p++) {
-            const rr_gtk_graph_port_t *pin = &plugin_ports[p];
-            guint ordinal = pin->output ? output++ : input++;
-            if (hypot(x - routing_node_x(modem) - pin->x,
-                      y - routing_node_y(modem) - pin->y) <= radius) {
-               *source = pin->output ? (gint)i : -(gint)i - 1;
-               *channel = (gint)ordinal;
-               *mixer = !pin->output;
-               return TRUE;
-            }
-         }
-         if (modem->type != RR_AG_SOURCE ||
-             !strcmp(modem->id, RR_AUDIO_CHAT_CONTROL_SOURCE))
-            continue; /* SOURCE blocks retain their regular PCM sockets. */
-      }
-
       if (!graph_missing_since[i] && g_str_has_prefix(modem->id, "modem") && g_str_has_suffix(modem->id, ".tx")) {
          double px = routing_node_x(modem) + RR_GTK_GRAPH_NODE_W;
          double py = routing_node_y(modem);
@@ -17036,53 +17056,6 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
          }
       }
 
-      if (g_str_has_prefix(graph_snapshot->nodes[i].id, "proc.utility.")) {
-         const rr_ag_view_node_t *u = &graph_snapshot->nodes[i];
-         rr_audio_utility_info_t info;
-         unsigned slot = 0;
-         char tail = 0;
-         if (sscanf(u->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
-              (rr_audio_utility_get(slot, &info) ||
-               (graph_missing_since[i] && routing_saved_utility_kind(u->id) &&
-                (info.kind = routing_saved_utility_kind(u->id), TRUE)))) {
-            guint count = 0;
-            const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
-            unsigned input = 0, output = 0;
-            for (guint j = 0; j < count; j++) {
-               const rr_gtk_graph_port_t *pin = &ports[j];
-               unsigned index = pin->output ? output++ : input++;
-               /* COS is a boolean patch source; VALUE remains reserved until
-                * dedicated numeric-output routing is supported. */
-               if (pin->output && pin->signal == RR_GTK_GRAPH_SIGNAL_NUMBER) {
-                  continue;
-               }
-               if (hypot(x - routing_node_x(u) - pin->x, y - routing_node_y(u) - pin->y) <= radius) {
-                  *source = pin->output ? (gint)i : -(gint)i - 1;
-                  *channel = (gint)index;
-                  *mixer = !pin->output;
-                  return TRUE;
-               }
-            }
-         }
-         continue;
-      }
-      if (g_str_has_prefix(graph_snapshot->nodes[i].id, "soundboard.")) {
-         const rr_ag_view_node_t *board = &graph_snapshot->nodes[i];
-         guint count = 0;
-         const rr_gtk_graph_port_t *pins = rr_gtk_graph_soundboard_ports(&count);
-         for (guint p = 0; p < count; p++) {
-            const double px = routing_node_x(board) + pins[p].x;
-            const double py = routing_node_y(board) + pins[p].y;
-            if (hypot(x - px, y - py) > radius) {
-               continue;
-            }
-            *source = pins[p].output ? (gint)i : -(gint)i - 1;
-            *channel = pins[p].output ? (gint)p - 2 : (gint)p;
-            *mixer = !pins[p].output;
-            return TRUE;
-         }
-         continue;
-      }
       if (g_str_has_prefix(graph_snapshot->nodes[i].id, "osc.")) {
          for (gint p = 0; p < 3; p++) {
             const double px = routing_node_x(&graph_snapshot->nodes[i]);
@@ -17141,7 +17114,7 @@ static gboolean graph_port_at(double x, double y, gint *source, gint *channel, g
 
    for (guint i = 0; i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
-      if (!routing_pcm_node_visible(node)) {
+      if (typed[i] || !routing_pcm_node_visible(node)) {
          continue;
       }
       /* Each receiver-owned TX endpoint exposes distinct audio/PTT inputs. */
@@ -22896,23 +22869,8 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
       return 0;
    }
    const rr_ag_view_node_t *n = &graph_snapshot->nodes[index];
-   const rr_gtk_graph_port_t *ports = NULL;
    guint count = 0;
-   if (g_str_has_prefix(n->id, "proc.utility.")) {
-      unsigned slot = 0;
-      char extra = 0;
-      rr_audio_utility_info_t info;
-      if (sscanf(n->id, "proc.utility.%u%c", &slot, &extra) == 1) {
-         if (rr_audio_utility_get(slot, &info))
-            ports = routing_utility_ports(info.kind, slot, &count);
-         else if (routing_saved_utility_kind(n->id))
-            ports = routing_utility_ports(routing_saved_utility_kind(n->id), slot, &count);
-      }
-   } else if (g_str_has_prefix(n->id, "soundboard.")) {
-      ports = rr_gtk_graph_soundboard_ports(&count);
-   } else {
-      ports = routing_plugin_descriptors(n, &count);
-   }
+   const rr_gtk_graph_port_t *ports = routing_face_ports(n, &count);
    if (ports) {
       gint pos = 0;
       for (guint k = 0; k < count; k++) {
@@ -22923,14 +22881,7 @@ static guint routing_trunk_port_signal(gint index, gint ordinal, gboolean input,
             continue;
          }
          if (role) {
-            *role = ports[k].role;
-            if (ports[k].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && !*role && ports[k].name) {
-               if (!strcmp(ports[k].name, "COS")) {
-                  *role = RR_SIGNAL_ROLE_COS;
-               } else if (!strcmp(ports[k].name, "PTT") || !strcmp(ports[k].name, "PTT IN") || !strcmp(ports[k].name, "AUTHORIZED")) {
-                  *role = RR_SIGNAL_ROLE_PTT;
-               }
-            }
+            *role = rr_gtk_graph_port_role(&ports[k]);
          }
          switch (ports[k].signal) {
             case RR_GTK_GRAPH_SIGNAL_AUDIO:

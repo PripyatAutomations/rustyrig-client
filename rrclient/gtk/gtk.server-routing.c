@@ -9669,6 +9669,8 @@ static unsigned audio_trunk_signal(const rr_gtk_graph_port_t *port) {
          return RR_SIGNAL_STRING;
       case RR_GTK_GRAPH_SIGNAL_IQ:
          return RR_SIGNAL_IQ;
+      case RR_GTK_GRAPH_SIGNAL_REAL:
+         return RR_SIGNAL_REAL;
       default:
          return 0;
    }
@@ -9694,17 +9696,10 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    }
    const rr_gtk_graph_port_t *p = &view->nodes[endpoint].ports[endpoint_pin];
    unsigned type = audio_trunk_signal(p);
-   if (!type || p->disabled || !view->ids[endpoint] || rr_audio_route_page_of(audio_document, view->ids[endpoint]) != t->page[side]) {
+   if (!type || (p->disabled && !p->allow_inactive_patch) || !view->ids[endpoint] || rr_audio_route_page_of(audio_document, view->ids[endpoint]) != t->page[side]) {
       return FALSE;
    }
-   unsigned role = p->role;
-   if (type == RR_SIGNAL_BOOL && !role && p->name) {
-      if (!strcmp(p->name, "COS")) {
-         role = RR_SIGNAL_ROLE_COS;
-      } else if (!strcmp(p->name, "PTT") || !strcmp(p->name, "AUTHORIZED")) {
-         role = RR_SIGNAL_ROLE_PTT;
-      }
-   }
+   unsigned role = rr_gtk_graph_port_role(p);
    unsigned direction = p->output ? (side == 0 ? 1u : 2u) : (side == 0 ? 2u : 1u);
    gboolean fresh = channel == t->circuits;
    rr_audio_route_trunk_circuit_t *ch = &t->channel[channel];
