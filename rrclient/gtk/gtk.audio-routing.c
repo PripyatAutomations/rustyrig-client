@@ -11790,7 +11790,7 @@ static gboolean routing_compact_cv_hit(double x, double y, char out[64]) {
       double sx, sy;
       g_snprintf(id, sizeof(id), "control.%s", c->uuid);
       if (routing_compact_cv_position(id, &sx, &sy) &&
-          hypot(x-sx, y-sy) <= routing_pin_radius()) {
+          hypot(x-sx, y-sy) <= MAX(16., routing_pin_radius())) {
          g_strlcpy(out, id, 64);
          return TRUE;
       }
@@ -15375,7 +15375,20 @@ static gboolean routing_compact_drag_release(double x, double y) {
                continue;
             guint count = 0;
             const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
+            guint nearest = count;
+            double distance = routing_pin_radius() + 4.;
             for (guint k = 0; k < count; k++) {
+               const double d = rr_gtk_graph_port_distance(routing_node_x(node),
+                  routing_node_y(node), &ports[k], x, y);
+               if (d <= distance) {
+                  nearest = k;
+                  distance = d;
+               }
+            }
+            for (guint k = 0; k < count; k++) {
+               if (k != nearest) {
+                  continue;
+               }
                /* A generic control may feed the utility's numeric or
                 * boolean CONTROL socket. Other boolean pins (PTT/COS etc)
                 * are not generic writable controls and remain protected. */
@@ -15415,6 +15428,7 @@ static gboolean routing_compact_drag_release(double x, double y) {
                      if(meta[m].port_id!=req.port_id ||
                         meta[m].signal!=RR_UTILITY_NUMBER || !meta[m].has_range)
                         continue;
+                     const gboolean adopt_range = !item->has_minimum || !item->has_maximum;
                      if(!item->has_minimum) {
                         item->minimum=meta[m].minimum;item->has_minimum=TRUE;
                      }
@@ -15429,7 +15443,16 @@ static gboolean routing_compact_drag_release(double x, double y) {
                         g_strlcpy(item->label,meta[m].name,sizeof(item->label));
                         item->has_label=TRUE;
                      }
+                     if (!item->has_unit) {
+                        g_strlcpy(item->unit, meta[m].unit, sizeof(item->unit));
+                        item->has_unit = TRUE;
+                     }
                      routing_compact_apply_hints(item);
+                     if (adopt_range && (item->effect_value < item->minimum ||
+                                        item->effect_value > item->maximum)) {
+                        item->effect_value = CLAMP(meta[m].valid ? meta[m].current : item->minimum,
+                                                   item->minimum, item->maximum);
+                     }
                      routing_compact_apply_widget(item);
                      routing_compact_save(item);
                      break;
@@ -15438,6 +15461,10 @@ static gboolean routing_compact_drag_release(double x, double y) {
                g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
                routing_compact_numeric_publish(item, 'S');
                rr_audio_utility_request(&req);
+               if (GTK_IS_LABEL(routing_connection_status)) {
+                  gtk_label_set_text(GTK_LABEL(routing_connection_status),
+                     "Numeric connection requested; awaiting graph confirmation");
+               }
                /* Destination owns this persisted binding. Adding a cable
                 * must not replace the widget's other graph connections. */
                routing_control_drag_index = -1;
@@ -15539,6 +15566,11 @@ static gboolean routing_compact_drag_release(double x, double y) {
          routing_compact_apply_widget(item);
          routing_compact_migrate_property(item);
          routing_compact_save(item);
+      } else if (hypot(x - item->x - item->start_x, y - item->y - item->start_y) > 5.) {
+         char source[64];
+         g_snprintf(source, sizeof(source), "control.%s", item->uuid);
+         routing_connection_refused(source, NULL,
+            "No compatible numeric input at the drop position; use a NUMBER input on the same page");
       }
    } else if (item->position_dirty) {
       routing_compact_save(item);
