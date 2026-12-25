@@ -653,19 +653,28 @@ static void logic_draw_sign(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    cairo_fill(cr);
    cairo_restore(cr);
 
-   /* Stable, centered header above the input row. Custom sign text lives
-    * in the roomy middle band, with the exact selected font and colors. */
-   PangoLayout *heading = pango_cairo_create_layout(cr);
-   PangoFontDescription *heading_font = pango_font_description_from_string("Sans Bold 10");
-   pango_layout_set_font_description(heading, heading_font);
-   pango_layout_set_text(heading, !g_ascii_strcasecmp(b->label, "ON AIR") ? "ON AIR" : "TEXT INDICATOR", -1);
-   pango_layout_set_alignment(heading, PANGO_ALIGN_CENTER);
-   pango_layout_set_width(heading, (int)((w - 30.) * PANGO_SCALE));
-   cairo_set_source_rgb(cr, .92, .96, .99);
-   cairo_move_to(cr, x + 15., y + 10.);
-   pango_cairo_show_layout(cr, heading);
-   pango_font_description_free(heading_font);
-   g_object_unref(heading);
+   /* Independent label-maker tape: the HIGH/LOW messages remain signal text. */
+   g_autofree char *key = g_strdup_printf("audio.graph.block-label.%s", b->id);
+   g_autofree char *tape = rrclient_database_setting_get(key);
+   if (tape && *tape) {
+      PangoLayout *heading = pango_cairo_create_layout(cr);
+      PangoFontDescription *heading_font = pango_font_description_from_string("Sans Bold 10");
+      pango_layout_set_font_description(heading, heading_font);
+      pango_layout_set_text(heading, tape, -1);
+      pango_layout_set_alignment(heading, PANGO_ALIGN_CENTER);
+      pango_layout_set_ellipsize(heading, PANGO_ELLIPSIZE_END);
+      pango_layout_set_width(heading, (int)((w - 48.) * PANGO_SCALE));
+      int tw, th;
+      pango_layout_get_pixel_size(heading, &tw, &th);
+      cairo_set_source_rgb(cr, .91, .89, .80);
+      cairo_rectangle(cr, x + 21., y + 6., w - 42., th + 6.);
+      cairo_fill(cr);
+      cairo_set_source_rgb(cr, .12, .14, .16);
+      cairo_move_to(cr, x + 24., y + 9.);
+      pango_cairo_show_layout(cr, heading);
+      pango_font_description_free(heading_font);
+      g_object_unref(heading);
+   }
 
    uint32_t bg = valid && high ? b->color : b->off_bg;
    uint32_t fg = valid && high ? b->on_fg : b->off_fg;
