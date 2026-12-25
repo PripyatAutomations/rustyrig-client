@@ -80,9 +80,7 @@ extern bool rrclient_database_window_forget_selected(const char *const *ids, siz
 #include "gtk.graph-toolbar.shared.h"
 #include "gtk.mdi-dialog.h"
 #include "gtk.find-block.h"
-#ifdef RR_HAVE_GSTREAMER
-#include <gst/gst.h>
-#endif
+#include <librustyrig/audio.route.model.h>
 extern GtkWidget *main_notebook;
 
 /* Forward declarations for history, placement and graph selection. */
@@ -11393,42 +11391,18 @@ static gboolean routing_lv2_context_menu(GdkEventButton *event, double gx, doubl
    return FALSE;
 }
 
-#ifdef RR_HAVE_GSTREAMER
-/* Inspect the installed LV2 factory's real audio pad templates in GTK, where GStreamer is linked. The core only receives the channel count. */
+/* fwdsp computes the native channel compatibility from actual pad caps. */
 static guint routing_lv2_audio_channels(const char *name) {
-   GstElementFactory *factory = gst_element_factory_find(name);
-
-   if (!factory) {
-      return 1;
+   GKeyFile *catalog = rr_audio_gst_catalog_snapshot(NULL);
+   if (!catalog) {
+      return 0;
    }
-   GstCaps *mono = gst_caps_from_string("audio/x-raw,channels=(int)1");
-   GstCaps *stereo = gst_caps_from_string("audio/x-raw,channels=(int)2");
-   gboolean in_mono = FALSE, out_mono = FALSE, in_stereo = FALSE, out_stereo = FALSE;
-
-   for (const GList *it = gst_element_factory_get_static_pad_templates(factory); it; it = it->next) {
-      const GstStaticPadTemplate *pt = it->data;
-      GstCaps *caps = gst_static_pad_template_get_caps((GstStaticPadTemplate *)pt);
-
-      if (!caps) {
-         continue;
-      }
-
-      if (pt->direction == GST_PAD_SINK) {
-         in_mono |= gst_caps_can_intersect(caps, mono);
-         in_stereo |= gst_caps_can_intersect(caps, stereo);
-      } else if (pt->direction == GST_PAD_SRC) {
-         out_mono |= gst_caps_can_intersect(caps, mono);
-         out_stereo |= gst_caps_can_intersect(caps, stereo);
-      }
-      gst_caps_unref(caps);
-   }
-
-   gboolean stereo_only = in_stereo && out_stereo && (!in_mono || !out_mono);
-   gst_caps_unref(mono);
-   gst_caps_unref(stereo);
-   gst_object_unref(factory);
-
-   return stereo_only ? 2 : 1;
+   gchar *group = g_strdup_printf("factory:%s", name);
+   gboolean mono = g_key_file_get_boolean(catalog, group, "mono_io", NULL);
+   gboolean stereo = g_key_file_get_boolean(catalog, group, "stereo_io", NULL);
+   g_free(group);
+   g_key_file_unref(catalog);
+   return mono ? 1 : stereo ? 2 : 0;
 }
 
 enum { LV2_NAME, LV2_DESC, LV2_LONG, LV2_CLASS, LV2_N };
@@ -11481,9 +11455,9 @@ static void lv2_selected(GtkTreeSelection *sel, gpointer data) {
                                            : name                ? name
                                                                  : "",
                                            desc && *desc ? desc : "No description available", name ? name : "", klass && *klass ? klass : "LV2",
-                                           channels == 2 ? "Stereo (L/R input and output)" : "Mono (single input and output)");
+                                           channels == 2 ? "Stereo (L/R input and output)" : channels == 1 ? "Mono (single input and output)" : "No compatible PCM input/output");
    gtk_label_set_markup(GTK_LABEL(p->details), markup);
-   gtk_dialog_set_response_sensitive(GTK_DIALOG(p->dialog), GTK_RESPONSE_ACCEPT, TRUE);
+   gtk_dialog_set_response_sensitive(GTK_DIALOG(p->dialog), GTK_RESPONSE_ACCEPT, channels != 0);
    g_free(markup);
    g_free(name);
    g_free(desc);
@@ -11513,20 +11487,24 @@ static void lv2_activate(GtkTreeView *v, GtkTreePath *path, GtkTreeViewColumn *c
    gtk_dialog_response(GTK_DIALOG(((lv2_picker_t *)data)->dialog), GTK_RESPONSE_ACCEPT);
 }
 
-#endif
-
 /* Async processor creation: position the first new node after core ack. */
 static gboolean routing_effect_place_pending;
 static double routing_effect_place_x, routing_effect_place_y;
 static gint64 routing_effect_place_until_us;
 static void routing_add_effect(GtkButton *button, gpointer unused) {
    (void)unused;
-#ifdef RR_HAVE_GSTREAMER
-
-   if (!gst_is_initialized()) {
-      gst_init(NULL, NULL);
-   }
    GtkWidget *parent = gtk_widget_get_toplevel(GTK_WIDGET(button));
+   GError *catalog_error = NULL;
+   GKeyFile *catalog = rr_audio_gst_catalog_snapshot(&catalog_error);
+   if (!catalog) {
+      GtkWidget *warning = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL,
+         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING,
+         GTK_BUTTONS_CLOSE, "%s", catalog_error ? catalog_error->message : "fwdsp plugin inventory unavailable");
+      rr_gtk_mdi_dialog_run(GTK_DIALOG(warning), graph_canvas);
+      gtk_widget_destroy(warning);
+      g_clear_error(&catalog_error);
+      return;
+   }
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons("Add LV2 Audio Block", GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                                   "_Cancel", GTK_RESPONSE_CANCEL, "_Add Effect", GTK_RESPONSE_ACCEPT, NULL);
@@ -11540,24 +11518,29 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    gtk_entry_set_placeholder_text(GTK_ENTRY(picker.search), "Search LV2 plugins");
    gtk_grid_attach(GTK_GRID(grid), picker.search, 0, 0, 2, 1);
    GtkListStore *store = gtk_list_store_new(LV2_N, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
-   GList *features = gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_ELEMENT_FACTORY);
+   gsize count = 0;
+   gchar **groups = g_key_file_get_groups(catalog, &count);
    guint found = 0;
-
-   for (GList *it = features; it; it = it->next) {
-      GstElementFactory *factory = it->data;
-
-      if (g_strcmp0(gst_plugin_feature_get_plugin_name(GST_PLUGIN_FEATURE(factory)), "lv2")) {
+   for (gsize i = 0; i < count; i++) {
+      const char *group = groups[i];
+      if (!g_str_has_prefix(group, "factory:")) {
          continue;
       }
+      g_autofree gchar *provider = g_key_file_get_string(catalog, group, "plugin", NULL);
+      if (g_strcmp0(provider, "lv2")) {
+         continue;
+      }
+      g_autofree gchar *description = g_key_file_get_string(catalog, group, "description", NULL);
+      g_autofree gchar *longname = g_key_file_get_string(catalog, group, "longname", NULL);
+      g_autofree gchar *klass = g_key_file_get_string(catalog, group, "klass", NULL);
       GtkTreeIter row;
       gtk_list_store_append(store, &row);
-      gtk_list_store_set(store, &row, LV2_NAME, gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), LV2_DESC,
-                         gst_element_factory_get_description(factory), LV2_LONG, gst_element_factory_get_longname(factory), LV2_CLASS,
-                         gst_element_factory_get_klass(factory), -1);
+      gtk_list_store_set(store, &row, LV2_NAME, group + 8, LV2_DESC, description,
+         LV2_LONG, longname, LV2_CLASS, klass, -1);
       found++;
    }
-
-   gst_plugin_feature_list_free(features);
+   g_strfreev(groups);
+   g_key_file_unref(catalog);
    GtkTreeModel *sorted = gtk_tree_model_sort_new_with_model(GTK_TREE_MODEL(store));
    gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(sorted), LV2_NAME, GTK_SORT_ASCENDING);
    picker.filter = GTK_TREE_MODEL_FILTER(gtk_tree_model_filter_new(sorted, NULL));
@@ -11625,9 +11608,10 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
       }
       const char *source = gtk_combo_box_get_active_id(GTK_COMBO_BOX(source_box));
 
-      if (factory && source) {
+      guint channels = factory ? routing_lv2_audio_channels(factory) : 0;
+      if (factory && source && channels) {
          rr_audio_effect_request_t req = {.action = 'A'};
-         req.channels = routing_lv2_audio_channels(factory);
+         req.channels = channels;
          g_strlcpy(req.factory, factory, sizeof(req.factory));
          g_strlcpy(req.source, source, sizeof(req.source));
          routing_creation_point(&routing_effect_place_x, &routing_effect_place_y);
@@ -11641,13 +11625,7 @@ static void routing_add_effect(GtkButton *button, gpointer unused) {
    g_object_unref(sorted);
    g_object_unref(store);
    gtk_widget_destroy(dialog);
-#else
-   GtkWidget *parent = gtk_widget_get_toplevel(GTK_WIDGET(button));
-   GtkWidget *dialog = gtk_message_dialog_new(GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-                                              GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE, "LV2 effects require a build with GStreamer support.");
-   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
-   gtk_widget_destroy(dialog);
-#endif
+
 }
 
 /* Small reusable parameter widgets use the same core event path as the graph's own trims. The shared floating-panel manager provides docking, roll-up and saved
