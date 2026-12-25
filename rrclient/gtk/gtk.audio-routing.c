@@ -25637,9 +25637,200 @@ static void routing_queue(void) {
    event_emit_message(&request);
 }
 
+/* Main-workspace views of logic signs. The sign block remains the only
+ * owner of its input, colors, font and HIGH/LOW text. */
+typedef struct {
+   char *id;
+   RRFloatPanel *panel;
+   GtkWidget *canvas;
+   gboolean seen;
+   guint64 signature;
+   char *title;
+} routing_text_face_t;
+static GPtrArray *routing_text_faces;
+
+static void routing_text_face_free(gpointer data) {
+   routing_text_face_t *face = data;
+   rr_floating_panel_destroy(face->panel);
+   g_free(face->title);
+   g_free(face->id);
+   g_free(face);
+}
+
+static gboolean routing_text_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
+   routing_text_face_t *face = data;
+   const gate_view_t *b = rr_logic_find(face->id);
+   if (!b || !b->sign) {
+      return FALSE;
+   }
+   bool valid = false, high = false;
+   rr_logic_sign_state(b->id, &valid, &high);
+   const uint32_t bg = valid && high ? b->color : b->off_bg;
+   const uint32_t fg = valid && high ? b->on_fg : b->off_fg;
+   double w = gtk_widget_get_allocated_width(widget);
+   double h = gtk_widget_get_allocated_height(widget);
+   cairo_set_source_rgb(cr, ((bg >> 16) & 255) / 255., ((bg >> 8) & 255) / 255., (bg & 255) / 255.);
+   cairo_paint(cr);
+   if (b->border) {
+      cairo_set_source_rgb(cr, .52, .61, .68);
+      cairo_rectangle(cr, .5, .5, MAX(0., w - 1.), MAX(0., h - 1.));
+      cairo_stroke(cr);
+   }
+   PangoLayout *layout = pango_cairo_create_layout(cr);
+   PangoFontDescription *font = pango_font_description_from_string(b->font);
+   pango_layout_set_font_description(layout, font);
+   pango_layout_set_text(layout, (!valid || !high) && b->off_label[0] ? b->off_label : b->label, -1);
+   pango_layout_set_single_paragraph_mode(layout, TRUE);
+   pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+   pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+   pango_layout_set_width(layout, (int)(MAX(1., w - 12.) * PANGO_SCALE));
+   int tw, th;
+   pango_layout_get_pixel_size(layout, &tw, &th);
+   cairo_set_source_rgb(cr, ((fg >> 16) & 255) / 255., ((fg >> 8) & 255) / 255., (fg & 255) / 255.);
+   cairo_move_to(cr, 6., (h - th) * .5);
+   pango_cairo_show_layout(cr, layout);
+   pango_font_description_free(font);
+   g_object_unref(layout);
+   return FALSE;
+}
+
+static gboolean routing_text_face_focus_idle(gpointer data) {
+   const char *id = data;
+   if (!rr_logic_find(id)) {
+      return G_SOURCE_REMOVE;
+   }
+   gtk_audio_graph_present();
+   if (GTK_IS_NOTEBOOK(audio_tabs)) {
+      gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
+   }
+   routing_find_focus(id, rr_logic_page_of(id));
+   return G_SOURCE_REMOVE;
+}
+
+static void routing_text_face_focus(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *id = g_object_get_data(G_OBJECT(item), "routing-text-id");
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, routing_text_face_focus_idle, g_strdup(id), g_free);
+}
+
+static gboolean routing_text_face_context(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+   routing_text_face_t *face = data;
+   if (event->button != GDK_BUTTON_SECONDARY || event->type != GDK_BUTTON_PRESS) {
+      return FALSE;
+   }
+   GtkWidget *menu = gtk_menu_new();
+   GtkWidget *show = gtk_menu_item_new_with_label("Show in graph");
+   g_object_set_data_full(G_OBJECT(show), "routing-text-id", g_strdup(face->id), g_free);
+   g_signal_connect(show, "activate", G_CALLBACK(routing_text_face_focus), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), show);
+   GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
+   g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(face->id), g_free);
+   g_signal_connect_object(properties, "activate", G_CALLBACK(routing_context_properties), widget, 0);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
+}
+
+static void routing_text_faces_sync(void) {
+   if (!routing_overlay || !GTK_IS_NOTEBOOK(main_notebook)) {
+      return;
+   }
+   if (!routing_text_faces) {
+      routing_text_faces = g_ptr_array_new_with_free_func(routing_text_face_free);
+   }
+   for (guint j = 0; j < routing_text_faces->len; j++) {
+      ((routing_text_face_t *)g_ptr_array_index(routing_text_faces, j))->seen = FALSE;
+   }
+   for (unsigned i = 0; i < rr_logic_block_count; i++) {
+      const gate_view_t *b = &rr_logic_blocks[i];
+      if (!b->sign || b->note) {
+         continue;
+      }
+      routing_text_face_t *face = NULL;
+      for (guint j = 0; j < routing_text_faces->len; j++) {
+         routing_text_face_t *candidate = g_ptr_array_index(routing_text_faces, j);
+         if (!strcmp(candidate->id, b->id)) {
+            face = candidate;
+            break;
+         }
+      }
+      gboolean created = !face;
+      if (created) {
+         face = g_new0(routing_text_face_t, 1);
+         face->id = g_strdup(b->id);
+         g_autofree char *panel_id = g_strdup_printf("logic-sign-%s", b->id);
+         face->panel = rr_floating_panel_new(GTK_OVERLAY(routing_overlay), GTK_NOTEBOOK(main_notebook),
+                                             panel_id, b->label);
+         if (!face->panel) {
+            g_free(face->id);
+            g_free(face);
+            continue;
+         }
+         rr_floating_panel_set_content_sized(face->panel);
+         rr_floating_panel_set_all_views(face->panel, TRUE);
+         rr_floating_panel_set_properties_callback(face->panel, routing_widget_properties, face->id);
+         rr_floating_panel_set_initial_position(face->panel, 360 + (i % 3) * 115, 120 + (i / 3) * 65);
+         face->canvas = gtk_drawing_area_new();
+         gtk_widget_add_events(face->canvas, GDK_BUTTON_PRESS_MASK);
+         g_signal_connect(face->canvas, "draw", G_CALLBACK(routing_text_face_draw), face);
+         g_signal_connect(face->canvas, "button-press-event", G_CALLBACK(routing_text_face_context), face);
+         gtk_box_pack_start(GTK_BOX(rr_floating_panel_body(face->panel)), face->canvas, FALSE, FALSE, 0);
+         g_ptr_array_add(routing_text_faces, face);
+      }
+      face->seen = TRUE;
+      g_autofree char *key = g_strdup_printf("audio.graph.block-label.%s", b->id);
+      g_autofree char *tape = rrclient_database_setting_get(key);
+      const char *title = tape && *tape ? tape : b->label;
+      if (g_strcmp0(face->title, title)) {
+         g_free(face->title);
+         face->title = g_strdup(title);
+         rr_floating_panel_set_title(face->panel, title);
+      }
+      bool valid = false, high = false;
+      rr_logic_sign_state(b->id, &valid, &high);
+      guint64 signature = g_str_hash(b->label);
+      signature = signature * 31 + g_str_hash(b->off_label);
+      signature = signature * 31 + g_str_hash(b->font);
+      signature = signature * 31 + b->color;
+      signature = signature * 31 + b->off_bg;
+      signature = signature * 31 + b->on_fg;
+      signature = signature * 31 + b->off_fg;
+      signature = signature * 31 + b->border;
+      signature = signature * 31 + valid * 2 + high;
+      if (created || signature != face->signature) {
+         face->signature = signature;
+         PangoLayout *layout = gtk_widget_create_pango_layout(face->canvas, b->label);
+         PangoFontDescription *font = pango_font_description_from_string(b->font);
+         pango_layout_set_font_description(layout, font);
+         int w, h, off_w, off_h;
+         pango_layout_get_pixel_size(layout, &w, &h);
+         pango_layout_set_text(layout, b->off_label, -1);
+         pango_layout_get_pixel_size(layout, &off_w, &off_h);
+         gtk_widget_set_size_request(face->canvas, CLAMP(MAX(w, off_w) + 24, 80, 1600),
+                                      CLAMP(MAX(h, off_h) + 18, 32, 800));
+         pango_font_description_free(font);
+         g_object_unref(layout);
+         gtk_widget_queue_draw(face->canvas);
+      }
+      if (created) {
+         gtk_widget_show(face->canvas);
+         rr_floating_panel_show(face->panel);
+      }
+   }
+   for (guint j = routing_text_faces->len; j > 0; j--) {
+      routing_text_face_t *face = g_ptr_array_index(routing_text_faces, j - 1);
+      if (!face->seen) {
+         g_ptr_array_remove_index(routing_text_faces, j - 1);
+      }
+   }
+}
+
 static gboolean routing_watchdog(gpointer unused) {
    (void)unused;
    patchbay_server_tabs_update();
+   routing_text_faces_sync();
    static gint64 last_request;
    const gint64 now = g_get_monotonic_time();
    gboolean speech_active = FALSE;
@@ -25881,6 +26072,8 @@ void gtk_audio_routing_init(void) {
    route_refused_token = event_on_message_domain_token("client.audio.route.refused",
                                                        routing_route_refused_event, NULL, "gtk");
    listener_open_token = event_on_message_domain_token("client.audio.utility.open", routing_listener_open_event, NULL, "gtk");
+   rr_logic_model_init();
+   routing_text_faces_sync();
    routing_watchdog_source = g_timeout_add(250, routing_watchdog, NULL);
    routing_queue();
    routing_compact_restore();
@@ -25893,6 +26086,7 @@ void gtk_audio_routing_shutdown(void) {
       routing_effect_metadata_timer = 0;
    }
    voltage_faces_shutdown();
+   g_clear_pointer(&routing_text_faces, g_ptr_array_unref);
    rrui_gtk_history_close(&routing_history_window);
    if (routing_watchdog_source) {
       g_source_remove(routing_watchdog_source);
