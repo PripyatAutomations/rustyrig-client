@@ -141,6 +141,9 @@ static bool window_state_schema(void) {
                     "profile TEXT NOT NULL REFERENCES audio_profiles(name) ON DELETE CASCADE,"
                     "stream_id TEXT NOT NULL, route TEXT NOT NULL,"
                     "PRIMARY KEY(profile,stream_id));"
+                    "CREATE TABLE IF NOT EXISTS graph_profile_snapshots ("
+                    "profile TEXT PRIMARY KEY COLLATE NOCASE REFERENCES audio_profiles(name) ON DELETE CASCADE,"
+                    "snapshot TEXT NOT NULL);"
                     "CREATE TABLE IF NOT EXISTS watched_calls ("
                     "id INTEGER PRIMARY KEY, callsign TEXT NOT NULL COLLATE NOCASE,"
                     "mode TEXT NOT NULL COLLATE NOCASE DEFAULT 'Any',"
@@ -2065,6 +2068,190 @@ done:
    }
 
    sqlite3_mutex_leave(mutex);
+   return ok;
+}
+
+/* A graph profile is the persisted graph state, not a set of RX route
+ * letters. Only graph-owned client_settings keys are transferred. Never
+ * copy account credentials, server identities, arbitrary config overrides
+ * or live PTT state. Apply at startup before graph/device creation, not
+ * while producers still own the old graph. */
+#define GRAPH_PROFILE_LIMIT (8u*1024u*1024u)
+#define GRAPH_PROFILE_MAX_SETTINGS 32768u
+#define GRAPH_PROFILE_PENDING "profile.graph.pending.v1"
+#define GRAPH_PROFILE_BACKUP "profile.graph.previous.v1"
+static bool graph_profile_key(const char *key) {
+   static const char *const prefixes[]={
+      "audio.graph.","audio.utility.","audio.control.","audio.controls.",
+      "audio.osc.","audio.lv2.","audio.vrig.","audio.voltmeter.",
+      "audio.iq.","audio.source.","audio.rackbay.","audio.soundboard.",
+      "audio.chat.","audio.mic.","audio.device.identity.","audio.device.slot.",
+      "routing.vrig.","serial.vrig.","midi.device.","midi.cv."
+   };
+   if(!key || !*key || strlen(key)>1024 || !g_utf8_validate(key,-1,NULL)) return false;
+   for(unsigned i=0;i<G_N_ELEMENTS(prefixes);i++) {
+      if(g_str_has_prefix(key,prefixes[i])) return true;
+   }
+   return !strcmp(key,"audio.tx.mic.channels") || !strcmp(key,"listener-routing.slot");
+}
+char *rrclient_database_graph_profile_snapshot(void) {
+   if(!client_db) return NULL;
+   GKeyFile *file=g_key_file_new();
+   g_key_file_set_integer(file,"graph-profile","version",1);
+   sqlite3_stmt *q=NULL;
+   unsigned count=0;
+   bool ok=sqlite3_prepare_v2(client_db,"SELECT key,value FROM client_settings ORDER BY key",-1,&q,NULL)==SQLITE_OK;
+   int status=SQLITE_DONE;
+   while(ok && (status=sqlite3_step(q))==SQLITE_ROW) {
+      const char *key=(const char *)sqlite3_column_text(q,0);
+      const char *value=(const char *)sqlite3_column_text(q,1);
+      if(!graph_profile_key(key)) continue;
+      if(!value || !g_utf8_validate(value,-1,NULL) || count>=GRAPH_PROFILE_MAX_SETTINGS) {
+         ok=false;
+         break;
+      }
+      char group[48];
+      g_snprintf(group,sizeof(group),"setting.%u",count++);
+      g_key_file_set_string(file,group,"key",key);
+      g_key_file_set_string(file,group,"value",value);
+   }
+   ok=ok && status==SQLITE_DONE;
+   sqlite3_finalize(q);
+   g_key_file_set_integer(file,"graph-profile","count",(gint)count);
+   gsize size=0;
+   char *text=ok?g_key_file_to_data(file,&size,NULL):NULL;
+   g_key_file_unref(file);
+   if(size>GRAPH_PROFILE_LIMIT) g_clear_pointer(&text,g_free);
+   return text;
+}
+static GHashTable *graph_profile_parse(const char *text) {
+   if(!text || !*text || strlen(text)>GRAPH_PROFILE_LIMIT || !g_utf8_validate(text,-1,NULL)) return NULL;
+   GKeyFile *file=g_key_file_new();
+   GError *error=NULL;
+   bool ok=g_key_file_load_from_data(file,text,-1,G_KEY_FILE_NONE,&error);
+   gint version=ok?g_key_file_get_integer(file,"graph-profile","version",&error):0;
+   ok=ok && !error && version==1;
+   gint count=ok?g_key_file_get_integer(file,"graph-profile","count",&error):-1;
+   ok=ok && !error && count>=0 && (unsigned)count<=GRAPH_PROFILE_MAX_SETTINGS;
+   gsize groups=0;
+   gchar **names=g_key_file_get_groups(file,&groups);
+   ok=ok && groups==(gsize)count+1;
+   GHashTable *rows=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
+   for(gint i=0;ok && i<count;i++) {
+      char group[48];
+      g_snprintf(group,sizeof(group),"setting.%d",i);
+      gsize fields=0;
+      gchar **keys=g_key_file_get_keys(file,group,&fields,&error);
+      ok=!error && fields==2;
+      g_strfreev(keys);
+      char *key=ok?g_key_file_get_string(file,group,"key",&error):NULL;
+      ok=ok && !error && graph_profile_key(key) && !g_hash_table_contains(rows,key);
+      char *value=ok?g_key_file_get_string(file,group,"value",&error):NULL;
+      ok=ok && !error && value && g_utf8_validate(value,-1,NULL);
+      if(ok) g_hash_table_insert(rows,key,value);
+      else {
+         g_free(key);
+         g_free(value);
+      }
+   }
+   g_clear_error(&error);
+   g_strfreev(names);
+   g_key_file_unref(file);
+   if(!ok) g_clear_pointer(&rows,g_hash_table_unref);
+   return rows;
+}
+bool rrclient_database_graph_profile_save(const char *name) {
+   if(!client_db || !name || !*name || strlen(name)>256 ||
+      !g_utf8_validate(name,-1,NULL) || !g_ascii_strcasecmp(name,"***AUTO***") ||
+      !g_ascii_strcasecmp(name,"New Preset")) return false;
+   sqlite3_mutex *mutex=sqlite3_db_mutex(client_db);
+   sqlite3_mutex_enter(mutex);
+   char *snapshot=rrclient_database_graph_profile_snapshot();
+   bool ok=snapshot && sqlite3_exec(client_db,"SAVEPOINT graph_profile_save",NULL,NULL,NULL)==SQLITE_OK;
+   bool begun=ok;
+   sqlite3_stmt *q=NULL;
+   const char *sql[]={
+      "INSERT INTO audio_profiles(name,updated) VALUES(?1,strftime('%s','now')) ON CONFLICT(name) DO UPDATE SET updated=excluded.updated",
+      "DELETE FROM audio_profile_routes WHERE profile=?1 COLLATE NOCASE",
+      "INSERT INTO graph_profile_snapshots(profile,snapshot) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET snapshot=excluded.snapshot"
+   };
+   for(unsigned i=0;ok && i<G_N_ELEMENTS(sql);i++) {
+      ok=sqlite3_prepare_v2(client_db,sql[i],-1,&q,NULL)==SQLITE_OK &&
+         sqlite3_bind_text(q,1,name,-1,SQLITE_TRANSIENT)==SQLITE_OK;
+      if(ok && i==2) ok=sqlite3_bind_text(q,2,snapshot,-1,SQLITE_TRANSIENT)==SQLITE_OK;
+      if(ok) ok=sqlite3_step(q)==SQLITE_DONE;
+      sqlite3_finalize(q);
+      q=NULL;
+   }
+   if(ok) ok=sqlite3_exec(client_db,"RELEASE graph_profile_save",NULL,NULL,NULL)==SQLITE_OK;
+   if(begun && !ok) sqlite3_exec(client_db,"ROLLBACK TO graph_profile_save; RELEASE graph_profile_save",NULL,NULL,NULL);
+   g_free(snapshot);
+   sqlite3_mutex_leave(mutex);
+   return ok;
+}
+char *rrclient_database_graph_profile_load(const char *name) {
+   if(!client_db || !name) return NULL;
+   sqlite3_stmt *q=NULL;
+   char *snapshot=NULL;
+   if(sqlite3_prepare_v2(client_db,"SELECT snapshot FROM graph_profile_snapshots WHERE profile=?1 COLLATE NOCASE",-1,&q,NULL)==SQLITE_OK &&
+      sqlite3_bind_text(q,1,name,-1,SQLITE_TRANSIENT)==SQLITE_OK && sqlite3_step(q)==SQLITE_ROW)
+      snapshot=g_strdup((const char *)sqlite3_column_text(q,0));
+   sqlite3_finalize(q);
+   return snapshot;
+}
+bool rrclient_database_graph_profile_stage(const char *snapshot) {
+   GHashTable *rows=graph_profile_parse(snapshot);
+   if(!rows) return false;
+   g_hash_table_unref(rows);
+   return rrclient_database_setting_set(GRAPH_PROFILE_PENDING,snapshot);
+}
+bool rrclient_database_graph_profile_stage_base64(const char *encoded) {
+   if(!encoded || strlen(encoded)>((GRAPH_PROFILE_LIMIT+2u)/3u)*4u) return false;
+   gsize length=0;
+   guchar *bytes=g_base64_decode(encoded,&length);
+   bool ok=bytes && length && length<=GRAPH_PROFILE_LIMIT && !memchr(bytes,0,length);
+   char *text=ok?g_strndup((const char *)bytes,length):NULL;
+   ok=ok && rrclient_database_graph_profile_stage(text);
+   g_free(text);
+   g_free(bytes);
+   return ok;
+}
+bool rrclient_database_graph_profile_apply_pending(void) {
+   char *pending=rrclient_database_setting_get(GRAPH_PROFILE_PENDING);
+   if(!pending) return true;
+   GHashTable *rows=graph_profile_parse(pending);
+   g_free(pending);
+   if(!rows) return false;
+   sqlite3_mutex *mutex=sqlite3_db_mutex(client_db);
+   sqlite3_mutex_enter(mutex);
+   char *backup=rrclient_database_graph_profile_snapshot();
+   bool ok=backup && sqlite3_exec(client_db,"SAVEPOINT graph_profile_apply",NULL,NULL,NULL)==SQLITE_OK;
+   bool begun=ok;
+   GPtrArray *remove=g_ptr_array_new_with_free_func(g_free);
+   sqlite3_stmt *q=NULL;
+   if(ok) ok=sqlite3_prepare_v2(client_db,"SELECT key FROM client_settings",-1,&q,NULL)==SQLITE_OK;
+   int status=SQLITE_DONE;
+   while(ok && (status=sqlite3_step(q))==SQLITE_ROW) {
+      const char *key=(const char *)sqlite3_column_text(q,0);
+      if(graph_profile_key(key)) g_ptr_array_add(remove,g_strdup(key));
+   }
+   ok=ok && status==SQLITE_DONE;
+   sqlite3_finalize(q);
+   for(guint i=0;ok && i<remove->len;i++)
+      ok=rrclient_database_setting_delete(g_ptr_array_index(remove,i));
+   GHashTableIter iter;
+   gpointer key,value;
+   g_hash_table_iter_init(&iter,rows);
+   while(ok && g_hash_table_iter_next(&iter,&key,&value))
+      ok=rrclient_database_setting_set(key,value);
+   if(ok) ok=rrclient_database_setting_set(GRAPH_PROFILE_BACKUP,backup) &&
+      rrclient_database_setting_delete(GRAPH_PROFILE_PENDING);
+   if(ok) ok=sqlite3_exec(client_db,"RELEASE graph_profile_apply",NULL,NULL,NULL)==SQLITE_OK;
+   if(begun && !ok) sqlite3_exec(client_db,"ROLLBACK TO graph_profile_apply; RELEASE graph_profile_apply",NULL,NULL,NULL);
+   sqlite3_mutex_leave(mutex);
+   g_free(backup);
+   g_ptr_array_unref(remove);
+   g_hash_table_unref(rows);
    return ok;
 }
 
