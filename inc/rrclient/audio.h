@@ -314,6 +314,16 @@ typedef struct {
    char server_profile[128], room_name[128]; /* ROOM_ROUTE only */
    char output;
 } rr_audio_control_request_t;
+/* Persistent numeric graph edges. Each destination socket owns one
+ * binding; source identity may occur on any number of edges. */
+typedef struct {
+   char source[64], target[64], element[96], property[96];
+   rr_audio_control_kind_t kind;
+   unsigned channel;
+} rr_audio_cv_binding_t;
+size_t audio_cv_bindings_snapshot(rr_audio_cv_binding_t *out, size_t capacity);
+void audio_request_cv_binding(const rr_audio_cv_binding_t *binding, bool connect);
+void audio_request_cv_forget_source(const char *source);
 /* Native-clock IQ graph requests are handled only on the audio core
  * context. Socket IDs are persistent, independent of labels/position. */
 #define RRCLIENT_AUDIO_IQ_REQUEST "client.audio.iq.request"

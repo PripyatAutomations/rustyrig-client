@@ -222,6 +222,9 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *unused);
 static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user);
 static gboolean audio_native_pcm_tick(gpointer unused);
+static void audio_cv_tick(void);
+static void audio_cv_restore(void);
+static void audio_cv_binding_request(const rr_event_message_t *message, void *unused);
 static void audio_primary_capture_reconcile(void);
 static void audio_modem_hq_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
@@ -3924,6 +3927,7 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
    audio_source_mute_refresh_cv();
+   audio_cv_tick();
    if (primary_capture_device.native_endpoint) {
       tx_diag_capture_ticks++;
       tx_diag_capture_drained += (unsigned)rr_audio_host_endpoint_drain(
@@ -11315,6 +11319,183 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
    }
 }
 
+/* Numeric properties are graph destinations, not callbacks owned by GTK.
+ * The registry is mutated on the core domain; the editor gets copies. */
+#define RR_CV_BINDINGS_KEY "audio.graph.cv.bindings.v1"
+#define RR_CV_BINDING_EVENT "client.audio.cv.binding"
+#define RR_CV_BINDINGS_MAX 512
+typedef struct {
+   rr_audio_cv_binding_t edge;
+   double last;
+   bool applied;
+} rr_cv_runtime_t;
+typedef struct {
+   rr_audio_cv_binding_t edge;
+   char action;
+} rr_cv_edit_t;
+static GMutex cv_bindings_lock;
+static rr_cv_runtime_t cv_bindings[RR_CV_BINDINGS_MAX];
+static size_t cv_binding_count;
+static bool cv_binding_valid(const rr_audio_cv_binding_t *b) {
+   if (!b || !memchr(b->source, 0, sizeof(b->source)) ||
+       !memchr(b->target, 0, sizeof(b->target)) ||
+       !memchr(b->element, 0, sizeof(b->element)) ||
+       !memchr(b->property, 0, sizeof(b->property)) ||
+       !b->source[0] || !b->target[0]) return false;
+   if (b->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER) {
+      return b->element[0] && b->property[0];
+   }
+   return (b->kind == RR_AUDIO_CONTROL_INPUT_GAIN ||
+           b->kind == RR_AUDIO_CONTROL_PORT_GAIN) && b->channel < 2;
+}
+static bool cv_same_destination(const rr_audio_cv_binding_t *a, const rr_audio_cv_binding_t *b) {
+   return a->kind == b->kind && !strcmp(a->target, b->target) &&
+      (a->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER ?
+       !strcmp(a->element, b->element) && !strcmp(a->property, b->property) :
+       a->channel == b->channel);
+}
+size_t audio_cv_bindings_snapshot(rr_audio_cv_binding_t *out, size_t capacity) {
+   g_mutex_lock(&cv_bindings_lock);
+   size_t n = out ? MIN(capacity, cv_binding_count) : cv_binding_count;
+   for (size_t i = 0; out && i < n; i++) out[i] = cv_bindings[i].edge;
+   g_mutex_unlock(&cv_bindings_lock);
+   return n;
+}
+static void audio_cv_save(void) {
+   GKeyFile *file = g_key_file_new();
+   for (size_t i = 0; i < cv_binding_count; i++) {
+      const rr_audio_cv_binding_t *b = &cv_bindings[i].edge;
+      char group[32];
+      g_snprintf(group, sizeof(group), "edge.%u", (unsigned)i);
+      g_key_file_set_string(file, group, "source", b->source);
+      g_key_file_set_string(file, group, "target", b->target);
+      g_key_file_set_string(file, group, "element", b->element);
+      g_key_file_set_string(file, group, "property", b->property);
+      g_key_file_set_integer(file, group, "kind", b->kind);
+      g_key_file_set_integer(file, group, "channel", b->channel);
+   }
+   char *data = g_key_file_to_data(file, NULL, NULL);
+   rrclient_database_setting_set(RR_CV_BINDINGS_KEY, data);
+   g_free(data);
+   g_key_file_unref(file);
+}
+static void audio_cv_restore(void) {
+   char *data = rrclient_database_setting_get(RR_CV_BINDINGS_KEY);
+   GKeyFile *file = g_key_file_new();
+   g_mutex_lock(&cv_bindings_lock);
+   cv_binding_count = 0;
+   if (data && g_key_file_load_from_data(file, data, -1, G_KEY_FILE_NONE, NULL)) {
+      gsize count = 0;
+      char **groups = g_key_file_get_groups(file, &count);
+      for (gsize i = 0; i < count && cv_binding_count < RR_CV_BINDINGS_MAX; i++) {
+         rr_audio_cv_binding_t b = {0};
+         const char *keys[] = {"source", "target", "element", "property"};
+         char *dst[] = {b.source, b.target, b.element, b.property};
+         const size_t sizes[] = {sizeof(b.source), sizeof(b.target), sizeof(b.element), sizeof(b.property)};
+         bool valid = true;
+         for (unsigned j = 0; j < G_N_ELEMENTS(keys); j++) {
+            char *v = g_key_file_get_string(file, groups[i], keys[j], NULL);
+            if (!v || strlen(v) >= sizes[j]) valid = false;
+            else g_strlcpy(dst[j], v, sizes[j]);
+            g_free(v);
+         }
+         b.kind = g_key_file_get_integer(file, groups[i], "kind", NULL);
+         b.channel = g_key_file_get_integer(file, groups[i], "channel", NULL);
+         if (!valid || !cv_binding_valid(&b)) continue;
+         size_t k = 0;
+         while (k < cv_binding_count && !cv_same_destination(&cv_bindings[k].edge, &b)) k++;
+         if (k == cv_binding_count) cv_binding_count++;
+         cv_bindings[k] = (rr_cv_runtime_t){.edge=b};
+      }
+      g_strfreev(groups);
+   }
+   g_mutex_unlock(&cv_bindings_lock);
+   g_free(data);
+   g_key_file_unref(file);
+}
+static void audio_cv_tick(void) {
+   static gint64 next_us;
+   gint64 now = g_get_monotonic_time();
+   if (now < next_us) return;
+   next_us = now + 50000;
+   /* Core owns the registry. Do not hold the copy mutex across engine or
+    * plugin operations; GTK only reads the edge records. */
+   for (size_t i = 0; i < cv_binding_count; i++) {
+      rr_cv_runtime_t *r = &cv_bindings[i];
+      const rr_audio_cv_binding_t *b = &r->edge;
+      double value = 0.;
+      if (!audio_numeric_source_value(b->source, &value) || !isfinite(value)) {
+         r->applied = false;
+         continue;
+      }
+      if (b->kind != RR_AUDIO_CONTROL_EFFECT_PARAMETER) value = CLAMP(value, -60., 12.);
+      if (r->applied && r->last == value) continue;
+      rr_audio_control_request_t req = {.kind=b->kind, .channel=b->channel, .gain_db=value};
+      g_strlcpy(req.stream, b->target, sizeof(req.stream));
+      g_strlcpy(req.element, b->element, sizeof(req.element));
+      g_strlcpy(req.property, b->property, sizeof(req.property));
+      if (b->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER) {
+         char host[64] = {0}, stage[128] = {0};
+         if (!audio_lv2_property_target(b->target, b->element, host, sizeof(host), stage, sizeof(stage)) ||
+             !fwdsp_processor_set_property(host, stage, b->property, value)) {
+            /* An offline property remains connected; retry at a bounded
+             * cadence after a topology refresh, not on every PCM block. */
+            r->applied = true;
+            r->last = value;
+            continue;
+         }
+      } else {
+         audio_control_request(&(rr_event_message_t){.payload=&req,.length=sizeof(req)}, NULL);
+      }
+      r->last = value;
+      r->applied = true;
+   }
+}
+static void audio_cv_binding_request(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || message->length != sizeof(rr_cv_edit_t) || !message->payload) return;
+   const rr_cv_edit_t *edit = message->payload;
+   const rr_audio_cv_binding_t *b = &edit->edge;
+   if (edit->action != 'D' && !cv_binding_valid(b)) return;
+   if (!memchr(b->source, 0, sizeof(b->source)) || !b->source[0]) return;
+   bool changed = false;
+   g_mutex_lock(&cv_bindings_lock);
+   if (edit->action == 'B') {
+      size_t i = 0;
+      while (i < cv_binding_count && !cv_same_destination(&cv_bindings[i].edge, b)) i++;
+      if (i < RR_CV_BINDINGS_MAX) {
+         if (i == cv_binding_count) cv_binding_count++;
+         cv_bindings[i] = (rr_cv_runtime_t){.edge=*b};
+         changed = true;
+      }
+   } else if (edit->action == 'U' || edit->action == 'D') {
+      for (size_t i = 0; i < cv_binding_count;) {
+         if (!strcmp(cv_bindings[i].edge.source, b->source) &&
+             (edit->action == 'D' || cv_same_destination(&cv_bindings[i].edge, b))) {
+            memmove(&cv_bindings[i], &cv_bindings[i+1], (cv_binding_count-i-1)*sizeof(cv_bindings[0]));
+            cv_binding_count--;
+            changed = true;
+         } else i++;
+      }
+   }
+   g_mutex_unlock(&cv_bindings_lock);
+   if (changed) {
+      audio_cv_save();
+      audio_cv_tick();
+      event_emit("client.audio.route.changed", NULL, NULL);
+   }
+}
+void audio_request_cv_binding(const rr_audio_cv_binding_t *binding, bool connect) {
+   if (!cv_binding_valid(binding)) return;
+   rr_cv_edit_t edit = {.edge=*binding,.action=connect ? 'B' : 'U'};
+   event_emit_message(&(rr_event_message_t){.name=RR_CV_BINDING_EVENT,.payload=&edit,.length=sizeof(edit)});
+}
+void audio_request_cv_forget_source(const char *source) {
+   if (!source || !*source || strlen(source) >= sizeof(((rr_cv_edit_t *)0)->edge.source)) return;
+   rr_cv_edit_t edit = {.action='D'};
+   g_strlcpy(edit.edge.source, source, sizeof(edit.edge.source));
+   event_emit_message(&(rr_event_message_t){.name=RR_CV_BINDING_EVENT,.payload=&edit,.length=sizeof(edit)});
+}
 static void audio_submit_control(const rr_audio_control_request_t *req) {
    rr_event_message_t message = {.name = RRCLIENT_AUDIO_CONTROL_REQUEST, .payload = req, .length = sizeof(*req)};
    event_emit_message(&message);
@@ -11467,6 +11648,7 @@ bool audio_init(void) {
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
+   audio_cv_restore();
    audio_mic_rate_binding_restore();
    audio_tx_transport_bind_restore();
    audio_iq_restore();
@@ -11546,6 +11728,7 @@ bool audio_init(void) {
    audio_midi_start();
    event_on_message_domain_token(RRCLIENT_AUDIO_EFFECT_REQUEST, audio_lv2_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
+   event_on_message_domain_token(RR_CV_BINDING_EVENT, audio_cv_binding_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_TALKBACK_PREFERENCE,
                                  audio_talkback_preference_apply, NULL, "core");
