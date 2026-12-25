@@ -1592,6 +1592,8 @@ static bool audio_chat_controller_matches(const char *controller) {
 }
 static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static unsigned audio_mute_node_count;
+/* Core-owned map of persisted destination bindings; no SQLite on PCM ticks. */
+static GHashTable *audio_mute_bindings;
 static bool audio_mute_source_id_valid(const char *id) {
    return id && *id && strlen(id) < 64 &&
           g_utf8_validate(id, -1, NULL) &&
@@ -1602,9 +1604,7 @@ static bool audio_mute_source_id_valid(const char *id) {
 static char *audio_mute_key(const char *source) {
    return g_strdup_printf("audio.source.%s.mute", source);
 }
-static bool audio_mute_control_active(const char *source) {
-   char *key = audio_mute_key(source);
-   char *controller = rrclient_database_setting_get(key);
+static bool audio_mute_control_active(const char *controller) {
    bool active = false;
    if (audio_chat_controller_matches(controller)) {
       active = rrclient_roomvoice_talking();
@@ -1613,18 +1613,24 @@ static bool audio_mute_control_active(const char *source) {
       bool valid = false;
       active = rr_logic_output_voltage(controller, &valid, &volts) && valid && volts >= 5.;
    }
-   g_free(controller);
-   g_free(key);
    return active;
 }
-static void audio_source_mute_apply_one(const char *source) {
+static void audio_mute_binding_cache(const char *source, const char *controller) {
+   if (!audio_mute_bindings) {
+      audio_mute_bindings = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   }
+   if (controller && *controller) {
+      g_hash_table_replace(audio_mute_bindings, g_strdup(source), g_strdup(controller));
+   } else {
+      g_hash_table_remove(audio_mute_bindings, source);
+   }
+}
+static void audio_source_mute_apply_value(const char *source, const char *binding) {
    if (!audio_mute_source_id_valid(source)) return;
-   const bool source_mute = audio_mute_control_active(source);
+   const bool source_mute = audio_mute_control_active(binding);
    const bool listener_mute = source_mute ||
                               audio_talkback_monitor_muted(source);
-   /* Save source-qualified binding separately from live TALKING level. */
-   char *key = audio_mute_key(source);
-   char *binding = rrclient_database_setting_get(key);
+   /* Store the actual active state, not merely whether a cable exists. */
    bool bound = binding && *binding && source_mute;
    g_mutex_lock(&audio_graph_mute_lock);
    if (audio_graph_muted_sources) {
@@ -1632,8 +1638,6 @@ static void audio_source_mute_apply_one(const char *source) {
       else g_hash_table_remove(audio_graph_muted_sources, source);
    }
    g_mutex_unlock(&audio_graph_mute_lock);
-   g_free(binding);
-   g_free(key);
    /* The talkback gate is limited to the listening mixers. TX, chat,
     * modem, recorder and raw PCM publisher never consult this state. */
    if (rx_engine) {
@@ -1651,6 +1655,30 @@ static void audio_source_mute_apply_one(const char *source) {
    for (unsigned i = 0; i < extra_audio_count; i++) {
       if (extra_audio[i].mixer) {
          rr_audio_engine_stream_mute(extra_audio[i].mixer, source, listener_mute);
+      }
+   }
+}
+static void audio_source_mute_apply_one(const char *source) {
+   char *key = audio_mute_key(source);
+   char *binding = rrclient_database_setting_get(key);
+   audio_mute_binding_cache(source, binding);
+   audio_source_mute_apply_value(source, binding);
+   g_free(binding);
+   g_free(key);
+}
+static void audio_source_mute_refresh_cv(void) {
+   if (!audio_mute_bindings) {
+      return;
+   }
+   GHashTableIter iter;
+   gpointer key, value;
+   g_hash_table_iter_init(&iter, audio_mute_bindings);
+   while (g_hash_table_iter_next(&iter, &key, &value)) {
+      if (audio_chat_controller_matches(value)) {
+         continue;
+      }
+      if (audio_mute_control_active(value) != audio_source_graph_muted(key)) {
+         audio_source_mute_apply_value(key, value);
       }
    }
 }
@@ -3895,6 +3923,7 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
+   audio_source_mute_refresh_cv();
    if (primary_capture_device.native_endpoint) {
       tx_diag_capture_ticks++;
       tx_diag_capture_drained += (unsigned)rr_audio_host_endpoint_drain(
@@ -9611,6 +9640,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_roomtx_publish_inactive_graph(graph);
    rr_audio_graph_snapshot_t *mute_inventory = g_new0(rr_audio_graph_snapshot_t, 1);
    audio_mute_node_count = 0;
+   if (audio_mute_bindings) {
+      g_hash_table_remove_all(audio_mute_bindings);
+   }
    if (mute_inventory && rr_audio_graph_snapshot(graph, mute_inventory)) {
       for (unsigned i = 0; i < mute_inventory->node_count; i++) {
          const rr_ag_view_node_t *node = &mute_inventory->nodes[i];
