@@ -4461,6 +4461,24 @@ gboolean rr_floating_panel_visible_named(const char *id) {
    RRFloatPanel *p = script_panel_by_id(id);
    return p && !p->explicitly_hidden && !p->minimized && rr_floating_panel_visible_in_view(id) && (gtk_widget_get_visible(p->frame) || p->temporarily_hidden);
 }
+gboolean rr_floating_panel_rolled_named(const char *id) {
+   RRFloatPanel *p = script_panel_by_id(id);
+   return p && !p->modal && p->rolled;
+}
+
+gboolean rr_floating_panel_reveal_named(const char *id) {
+   RRFloatPanel *p = script_panel_by_id(id);
+   if (!p || p->modal) {
+      return FALSE;
+   }
+   rr_floating_panel_set_visible_in_view(id, TRUE);
+   rr_floating_panel_present(p);
+   if (p->rolled) {
+      panel_roll(NULL, p);
+   }
+   return TRUE;
+}
+
 gboolean rr_floating_panel_set_visible_named(const char *id, gboolean visible) {
    RRFloatPanel *p = script_panel_by_id(id);
    if (!p || p->modal) {
