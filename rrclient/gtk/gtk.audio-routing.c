@@ -9612,29 +9612,30 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                                 : graph_drag_mixer && g_str_has_prefix(n->id, "modem") ? RR_GTK_GRAPH_PIN_MONO_Y
                                                 : graph_drag_channel                                   ? RR_GTK_GRAPH_PIN_R_Y
                                                                                                        : RR_GTK_GRAPH_PIN_L_Y));
-         if (g_str_has_prefix(n->id, "soundboard.") || g_str_has_prefix(n->id, "proc.utility.")) {
-            guint count = 0;
-            const rr_gtk_graph_port_t *pins = NULL;
-            if (g_str_has_prefix(n->id, "soundboard.")) {
-               pins = rr_gtk_graph_soundboard_ports(&count);
-            } else {
-               rr_audio_utility_info_t info;
-               unsigned slot = 0;
-               if (sscanf(n->id, "proc.utility.%u", &slot) == 1 && rr_audio_utility_get(slot, &info)) {
-                  pins = routing_utility_ports(info.kind, slot, &count);
-               }
+         const rr_gtk_graph_port_t *drag_port = NULL;
+         guint ordinal = 0;
+         for (guint p = 0; nodes[idx].ports && p < nodes[idx].port_count; p++) {
+            const rr_gtk_graph_port_t *port = &nodes[idx].ports[p];
+            if (port->output == graph_drag_mixer) {
+               continue;
             }
-            unsigned ordinal = 0;
-            for (guint p = 0; p < count; p++) {
-               if (pins[p].output == graph_drag_mixer) {
-                  continue;
-               }
-               if (ordinal++ != (unsigned)graph_drag_channel) {
-                  continue;
-               }
-               ox = routing_node_x(n) + pins[p].x;
-               oy = routing_node_y(n) + pins[p].y;
+            if (ordinal++ == (guint)graph_drag_channel) {
+               drag_port = port;
+               ox = routing_node_x(n) + port->x;
+               oy = routing_node_y(n) + port->y;
                break;
+            }
+         }
+         if (!drag_port) {
+            if (!graph_drag_mixer && g_str_has_prefix(n->id, "control.")) {
+               oy = routing_node_y(n) + RR_GTK_GRAPH_PIN_MONO_Y;
+            } else if (graph_drag_mixer && g_str_has_prefix(n->id, "osc.")) {
+               oy = routing_node_y(n) + 55. + 19. * graph_drag_channel;
+            } else if ((graph_drag_mixer ? nodes[idx].ptt_input : nodes[idx].ptt_pin) &&
+                       graph_drag_channel == (nodes[idx].stereo_pins ? 2 : 1)) {
+               oy = routing_node_y(n) + rr_gtk_graph_node_height(&nodes[idx]) - 16.;
+            } else if (!nodes[idx].stereo_pins) {
+               oy = routing_node_y(n) + RR_GTK_GRAPH_PIN_MONO_Y;
             }
          }
          gint source_index = -1;
@@ -9647,18 +9648,28 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
 
          /* The preview, hit-test and final connection share the same socket
           * center. A visual 9px subtraction made snapped cables look loose. */
-         gboolean ptt_preview = !graph_drag_mixer && g_str_has_prefix(n->id, "modem") && g_str_has_suffix(n->id, ".tx") && graph_drag_channel;
-         cairo_set_source_rgba(cr,
-                               ptt_preview ? .96
-                               : snap      ? .24
-                                           : (graph_drag_channel ? .73 : .34),
-                               ptt_preview ? .20
-                               : snap      ? .84
-                                           : (graph_drag_channel ? .48 : .78),
-                               ptt_preview ? .20
-                               : snap      ? .38
-                                           : (graph_drag_channel ? 1. : .93),
-                               .95);
+         rrui_patch_signal_t style = graph_drag_channel ? RRUI_PATCH_AUDIO_R : RRUI_PATCH_AUDIO_L;
+         if (drag_port) {
+            style = rr_gtk_graph_port_style(drag_port);
+         } else {
+            guint role = 0;
+            const unsigned signal = routing_trunk_port_signal(idx, graph_drag_channel, graph_drag_mixer, &role);
+            switch (signal) {
+               case RR_SIGNAL_BOOL:
+                  style = role == RR_SIGNAL_ROLE_PTT ? RRUI_PATCH_PTT :
+                          role == RR_SIGNAL_ROLE_COS ? RRUI_PATCH_COS : RRUI_PATCH_NUMBER;
+                  break;
+               case RR_SIGNAL_NUMBER: style = RRUI_PATCH_NUMBER; break;
+               case RR_SIGNAL_IQ: style = RRUI_PATCH_IQ; break;
+               case RR_SIGNAL_REAL: style = RRUI_PATCH_REAL; break;
+               case RR_SIGNAL_SERIAL: style = RRUI_PATCH_SERIAL; break;
+               case RR_SIGNAL_SPECTRUM: style = RRUI_PATCH_SPECTRUM; break;
+               case RR_SIGNAL_STRING: style = RRUI_PATCH_TEXT; break;
+               default: break;
+            }
+         }
+         const rrui_patch_rgb_t rgb = rrui_patch_signal_rgb(style);
+         cairo_set_source_rgba(cr, rgb.r, rgb.g, rgb.b, .95);
          const double dash[] = {5, 4};
          if (snap) cairo_set_dash(cr, NULL, 0, 0);
          else cairo_set_dash(cr, dash, 2, 0);

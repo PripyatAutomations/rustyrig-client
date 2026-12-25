@@ -5670,26 +5670,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
          const double direction = port->x < RR_GTK_GRAPH_NODE_W * .5 ? -1. : 1.;
          cairo_save(cr);
          cairo_set_dash(cr, NULL, 0, 0.);
-         const char *name = port->name ? port->name : "";
-         if (port->unbound) {
-            cairo_set_source_rgb(cr, .65, .68, .72);
-         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
-            if (name[0] == 'R' || !strcmp(name, "FR") || !strcmp(name, "SR")) {
-               cairo_set_source_rgb(cr, .73, .48, 1.);
-            } else {
-               cairo_set_source_rgb(cr, .34, .78, .93);
-            }
-         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
-            if (port->role == RRUI_GTK_PORT_ROLE_COS || !strcmp(name, "COS")) {
-               cairo_set_source_rgb(cr, 1., .87, .13);
-            } else {
-               cairo_set_source_rgb(cr, .96, .20, .20);
-            }
-         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_NUMBER) {
-            cairo_set_source_rgb(cr, .29, .84, .46);
-         } else {
-            cairo_set_source_rgb(cr, .65, .68, .72);
-         }
+         const rrui_patch_rgb_t rgb = rrui_patch_signal_rgb(rr_gtk_graph_port_style(port));
+         cairo_set_source_rgb(cr, rgb.r, rgb.g, rgb.b);
          cairo_set_line_width(cr, 2.);
          cairo_move_to(cr, x, y);
          cairo_curve_to(cr, x + direction * 85., y, audio_drag_x - direction * 80.,

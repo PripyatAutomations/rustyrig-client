@@ -1,5 +1,9 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Keep gate names inside the symbol and display live LEDs on every gate pin.
+  * Resolve numeric and PTT connection hints from actual socket types, and
+    use signal-specific drag colors in Local and Remote routing.
+
   * Require unique control.* names for new numeric sources and show live values.
   * Confirm Escape cancellation of new block placement in both graph editors.
   * Keep block captions visible at all zoom levels (shared renderer).
