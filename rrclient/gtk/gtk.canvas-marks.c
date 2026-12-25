@@ -450,6 +450,10 @@ gboolean rr_marks_cancel(RRMarks *m) {
       for (guint i = 0; i < m->items->len; i++) {
          if (g_ptr_array_index(m->items, i) == m->active) {
             g_ptr_array_remove_index(m->items, i);
+            /* The cancelled placement did not create an undoable edit. */
+            if (m->undo->len) {
+               g_ptr_array_remove_index(m->undo, m->undo->len-1);
+            }
             break;
          }
       }

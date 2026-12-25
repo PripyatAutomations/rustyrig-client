@@ -1105,6 +1105,7 @@ static void routing_compact_sync(void);
 static void routing_compact_page_update(void);
 extern void gtk_script_gui_patchbay_update(void);
 static void routing_compact_draw(cairo_t *cr);
+static void routing_compact_label_obstacles(rr_wire_label_frame_t *frame);
 static gboolean routing_compact_hit(double x, double y, gboolean double_click);
 static gboolean routing_delete_selected(void);
 static gboolean routing_auto_plumb(void);
@@ -9715,11 +9716,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    onair_draw(cr);
    /* Include the compact and logic faces, which are painted outside the
     * ordinary PCM node batch, when finding a clear label position. */
-   for (guint i=0;routing_controls_visible && routing_compact_controls && i<routing_compact_controls->len;i++) {
-      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
-      if (routing_compact_on_page(c))
-         rr_wire_label_obstacle(&label_frame,c->x,c->y,ROUTING_CONTROL_WIDTH,ROUTING_CONTROL_HEIGHT);
-   }
+   routing_compact_label_obstacles(&label_frame);
    for (guint i=0;routing_logic_visible && i<rr_logic_block_count;i++) {
       const gate_view_t *b=&rr_logic_blocks[i];
       if (rr_logic_page_of(b->id)==rr_logic_canvas_get_page())
@@ -12299,6 +12296,13 @@ static double routing_compact_current(const routing_compact_control_t *control) 
 
 static gboolean routing_compact_on_page(const routing_compact_control_t *c) {
    return c->page == rr_logic_canvas_get_page();
+}
+static void routing_compact_label_obstacles(rr_wire_label_frame_t *frame) {
+   for (guint i=0;routing_controls_visible && routing_compact_controls && i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      if (routing_compact_on_page(c))
+         rr_wire_label_obstacle(frame,c->x,c->y,ROUTING_CONTROL_WIDTH,ROUTING_CONTROL_HEIGHT);
+   }
 }
 static void routing_compact_page_update(void) {
    if (!routing_compact_controls) {

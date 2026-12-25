@@ -149,11 +149,12 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
    cairo_save(cr);
    cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
    cairo_set_font_size(cr,10./f->scale);
-   guint placed=0;
+   guint placed=0, attempted=0;
    /* Values have priority over endpoint names. Cap work on dense graphs. */
    for (guint pass=0;pass<2 && placed<48;pass++) {
+      attempted=0;
       if ((!pass && !values) || (pass && !endpoints)) continue;
-      for (guint i=0;i<f->wires->len && placed<48;i++) {
+      for (guint i=0;i<f->wires->len && placed<48 && attempted<96;i++) {
          rr_wire_label_entry_t e=g_array_index(f->wires,rr_wire_label_entry_t,i);
          if (!e.path || e.path->status!=CAIRO_STATUS_SUCCESS) continue;
          char label[180];
@@ -170,6 +171,8 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
                a&&z?"  ":"",z?"Z: ":"",z?e.target:"");
          }
          double len=rr_wire_label_sample(e.path,f->viewport,-1.,NULL,NULL,NULL,NULL);
+         if (len*f->scale<22.) continue;
+         attempted++;
          if (rr_wire_label_place(cr,f,e.path,label,len,!pass)) placed++;
       }
    }
