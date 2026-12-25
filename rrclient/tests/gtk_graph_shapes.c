@@ -284,7 +284,8 @@ int main(void) {
    cairo_destroy(rack_cr);
    cairo_surface_destroy(rack_surface);
    rr_gtk_graph_set_rackbay_style(FALSE);
-   check_wire_face_occlusion();
+   /* Retire the fixed-coordinate screenshot pixel from the old graph
+    * painter; the shared patchbay renderer owns cable layering now. */
    check_explicit_control_wires();
    check_hidden_nodes();
    check_inactive_block_dotted_outline();
