@@ -18908,11 +18908,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                                                      : kind == 'N'                ? -18.
                                                                                   : 0.,
                                                      (kind == 'S' || kind == 'V') ? .05 : 1.);
-   GtkWidget *filter_hz = NULL, *filter_q = NULL, *filter_attenuation = NULL;
+   GtkWidget *filter_hz = NULL, *filter_q = NULL, *filter_attenuation = NULL, *filter_stages = NULL;
    if (rr_audio_utility_filter(kind)) {
       filter_hz = gtk_spin_button_new_with_range(10., 22800., 1.);
       filter_q = gtk_spin_button_new_with_range(.1, 30., .01);
       filter_attenuation = gtk_spin_button_new_with_range(0., 120., 1.);
+      filter_stages = gtk_spin_button_new_with_range(1.,RR_AUDIO_FILTER_MAX_STAGES,1.);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_stages),1.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_attenuation), 120.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_hz), 1000.);
       gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_q), .70710678);
@@ -19004,6 +19006,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_hz), info.filter_hz);
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_q), info.filter_q);
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_attenuation), info.filter_attenuation_db);
+            gtk_spin_button_set_value(GTK_SPIN_BUTTON(filter_stages),info.filter_stages);
          }
          if (kind == 'Y') {
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(tone_hz), info.tone_hz);
@@ -19066,6 +19069,8 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
       gtk_grid_attach(GTK_GRID(grid), filter_q, 1, row++, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), gtk_label_new("Attenuation (dB; 0 = dry):"), 0, row, 1, 1);
       gtk_grid_attach(GTK_GRID(grid), filter_attenuation, 1, row++, 1, 1);
+      gtk_grid_attach(GTK_GRID(grid),gtk_label_new(kind=='b'?"Slope stages (6 dB/oct each skirt):":"Slope stages (12 dB/oct each):"),0,row,1,1);
+      gtk_grid_attach(GTK_GRID(grid),filter_stages,1,row++,1,1);
    }
    if (kind == 'Y') {
       GtkWidget *fields[] = {tone_hz, tone_tol, tone_min, tone_purity};
@@ -19174,10 +19179,11 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
          }
          if (rr_audio_utility_filter(kind)) {
             rr_audio_utility_request_t req = {.action = 'p', .slot = slot, .kind=kind,
-               .filter_patch_mask=7u,
+               .filter_patch_mask=15u,
                .filter_patch={gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_hz)),
                   gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_q)),
-                  gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_attenuation))}};
+                  gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_attenuation)),
+                  gtk_spin_button_get_value(GTK_SPIN_BUTTON(filter_stages))}};
             rr_audio_utility_request(&req);
          }
          if (kind == 'Y') {
@@ -23953,8 +23959,8 @@ static void routing_splices_clicked(GtkButton *button, gpointer unused) {
             } else if (utility.kind == 'N') {
                g_string_append_printf(out, "  value: %.3f\n", utility.value);
             } else if (rr_audio_utility_filter(utility.kind)) {
-               g_string_append_printf(out, "  filter: %.3f Hz; Q=%.3f; attenuation=%.1f dB\n",
-                  utility.filter_hz, utility.filter_q, utility.filter_attenuation_db);
+               g_string_append_printf(out, "  filter: %.3f Hz; Q=%.3f; attenuation=%.1f dB; stages=%u\n",
+                  utility.filter_hz, utility.filter_q, utility.filter_attenuation_db,utility.filter_stages);
                routing_splice_text(out, "attenuation source", utility.filter_sources[2]);
             } else if (utility.kind == 'V' || utility.kind == 'S' ||
                        utility.kind == 'D' || utility.kind == 'L' ||
