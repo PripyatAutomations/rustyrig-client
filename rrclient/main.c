@@ -3500,6 +3500,10 @@ int main(int argc, char *argv[]) {
    } else {
       /* One-time import of the packaged reference memories; user edits are
        * always authoritative afterward. Missing optional asset is harmless. */
+      /* Apply profile replacements before any audio/logic/serial runtime
+       * reads graph settings. Recovery boot deliberately leaves it pending. */
+      if(!rrclient_config_ignore_db() && !rrclient_database_graph_profile_apply_pending())
+         Log(LOG_WARN,"db","Graph profile replacement rejected; previous graph retained. Pending profile may be replaced or corrected.");
       rr_channel_preset_seed_defaults();
       /* Config overrides are optional; they must not prevent startup. Profiles and themes remain independent of --ignore-db-config. */
       if (!rrclient_config_ignore_db() && !rrclient_database_config_overlay()) {
