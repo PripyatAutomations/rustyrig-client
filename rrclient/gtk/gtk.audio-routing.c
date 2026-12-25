@@ -15487,187 +15487,153 @@ static gboolean routing_compact_drag_release(double x, double y) {
    return TRUE;
 }
 
-/* Inspect the exact configured client pipeline, never instantiate effects on the GTK audio path. This object is not PLAYING and is discarded after collecting
- * metadata; the live instance belongs to the fwdsp subprocess. */
+/* Worker metadata is immutable for a given launch string. Cache it briefly
+ * so routing refreshes never start a subprocess for every control socket. */
+typedef struct {
+   gchar *json;
+   gint64 expires;
+} routing_effect_metadata_t;
+static GHashTable *routing_effect_metadata_cache;
+static void routing_effect_metadata_free(gpointer data) {
+   routing_effect_metadata_t *entry = data;
+   g_free(entry->json);
+   g_free(entry);
+}
 
-#ifdef RR_HAVE_GSTREAMER
-/* Discover numeric LV2 control metadata without ever starting the plugin in GTK. Both embedded and standalone fwdsp workers use this catalog. */
-static void routing_lv2_properties(GtkComboBoxText *choice, GHashTable *ports, GstElement *element, const char *worker) {
-   guint count = 0;
-   GParamSpec **specs = g_object_class_list_properties(G_OBJECT_GET_CLASS(element), &count);
-
-   for (guint j = 0; j < count; j++) {
-      GParamSpec *spec = specs[j];
-
-      if (!(spec->flags & G_PARAM_WRITABLE) || (spec->flags & G_PARAM_CONSTRUCT_ONLY)) {
-         continue;
-      }
-      routing_effect_port_t meta = {0};
-      g_strlcpy(meta.worker, worker, sizeof(meta.worker));
-      g_strlcpy(meta.element, GST_OBJECT_NAME(element), sizeof(meta.element));
-      g_strlcpy(meta.property, spec->name, sizeof(meta.property));
-      meta.step = .01;
-
-      if (G_IS_PARAM_SPEC_DOUBLE(spec)) {
-         GParamSpecDouble *v = G_PARAM_SPEC_DOUBLE(spec);
-         meta.low = v->minimum;
-         meta.high = v->maximum;
-         meta.initial = v->default_value;
-      } else if (G_IS_PARAM_SPEC_FLOAT(spec)) {
-         GParamSpecFloat *v = G_PARAM_SPEC_FLOAT(spec);
-         meta.low = v->minimum;
-         meta.high = v->maximum;
-         meta.initial = v->default_value;
-      } else if (G_IS_PARAM_SPEC_INT(spec)) {
-         GParamSpecInt *v = G_PARAM_SPEC_INT(spec);
-         meta.low = v->minimum;
-         meta.high = v->maximum;
-         meta.initial = v->default_value;
-         meta.step = 1.;
-      } else if (G_IS_PARAM_SPEC_UINT(spec)) {
-         GParamSpecUInt *v = G_PARAM_SPEC_UINT(spec);
-         meta.low = v->minimum;
-         meta.high = v->maximum;
-         meta.initial = v->default_value;
-         meta.step = 1.;
-      } else if (G_IS_PARAM_SPEC_BOOLEAN(spec)) {
-         GParamSpecBoolean *v = G_PARAM_SPEC_BOOLEAN(spec);
-         meta.low = 0.;
-         meta.high = 1.;
-         meta.initial = v->default_value;
-         meta.step = 1.;
-      } else if (G_IS_PARAM_SPEC_STRING(spec)) {
-         meta.string_property = TRUE;
-         meta.low = 0.;
-         meta.high = 1.;
-         meta.step = 1.;
-      } else {
-         continue;
-      }
-
-      if (!isfinite(meta.low) || !isfinite(meta.high) || meta.high <= meta.low) {
-         continue;
-      }
-      /* The launch description can override the plugin's default. Read that configured value, not merely GParamSpec's default. */
-      GValue actual = G_VALUE_INIT;
-      g_value_init(&actual, G_PARAM_SPEC_VALUE_TYPE(spec));
-      g_object_get_property(G_OBJECT(element), spec->name, &actual);
-
-      if (G_VALUE_HOLDS_DOUBLE(&actual)) {
-         meta.initial = g_value_get_double(&actual);
-      } else if (G_VALUE_HOLDS_FLOAT(&actual)) {
-         meta.initial = g_value_get_float(&actual);
-      } else if (G_VALUE_HOLDS_INT(&actual)) {
-         meta.initial = g_value_get_int(&actual);
-      } else if (G_VALUE_HOLDS_UINT(&actual)) {
-         meta.initial = g_value_get_uint(&actual);
-      } else if (G_VALUE_HOLDS_BOOLEAN(&actual)) {
-         meta.initial = g_value_get_boolean(&actual) ? 1. : 0.;
-      } else if (G_VALUE_HOLDS_STRING(&actual)) {
-         const char *current = g_value_get_string(&actual);
-         g_strlcpy(meta.initial_string, current ? current : "", sizeof(meta.initial_string));
-      }
-      g_value_unset(&actual);
-      gchar *id = g_strdup_printf("E|%s|%s|%s", meta.worker, meta.element, meta.property);
-      gchar *label = g_strdup_printf("%s / %s / %s", meta.worker, meta.element, g_param_spec_get_nick(spec));
-      routing_effect_port_t *saved = g_new(routing_effect_port_t, 1);
-      *saved = meta;
-      g_hash_table_replace(ports, g_strdup(id), saved);
-      gtk_combo_box_text_append(choice, id, label);
-      g_free(label);
-      g_free(id);
+static dict *routing_effect_inspect(const char *launch) {
+   if (!routing_effect_metadata_cache) {
+      routing_effect_metadata_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
+         g_free, routing_effect_metadata_free);
    }
+   const char *path = cfg_get("fwdsp:path");
+   const char *override = g_getenv("RR_FWDSP_CATALOG_PATH");
+   gchar *key = g_strdup_printf("%s\n%s\n%s", path ? path : "",
+      override ? override : "", launch);
+   routing_effect_metadata_t *entry = g_hash_table_lookup(routing_effect_metadata_cache, key);
+   if (entry && entry->expires > g_get_monotonic_time()) {
+      dict *result = entry->json ? json2dict(entry->json) : NULL;
+      g_free(key);
+      return result;
+   }
+   if (g_hash_table_size(routing_effect_metadata_cache) >= 64) {
+      g_hash_table_remove_all(routing_effect_metadata_cache);
+   }
+   GError *error = NULL;
+   entry = g_new0(routing_effect_metadata_t, 1);
+   entry->json = rr_audio_gst_pipeline_inspect(launch, &error);
+   entry->expires = g_get_monotonic_time() + (entry->json ? 60 : 10) * G_USEC_PER_SEC;
+   if (error) {
+      Log(LOG_DEBUG, "gtk.routing", "fwdsp control metadata unavailable: %s", error->message);
+      g_clear_error(&error);
+   }
+   g_hash_table_replace(routing_effect_metadata_cache, key, entry);
+   return entry->json ? json2dict(entry->json) : NULL;
+}
 
-   g_free(specs);
+static const char *routing_effect_metadata_string(dict *data, const char *prefix,
+                                                  const char *field) {
+   char key[128];
+   g_snprintf(key, sizeof(key), "%s.%s", prefix, field);
+   return dict_get(data, key, "");
+}
+
+static double routing_effect_metadata_number(dict *data, const char *prefix,
+                                             const char *field) {
+   char key[128];
+   g_snprintf(key, sizeof(key), "%s.%s", prefix, field);
+   return dict_get_double(data, key, NAN);
+}
+
+static void routing_effect_metadata_ports(GtkComboBoxText *choice, GHashTable *ports,
+                                          const char *launch, const char *worker) {
+   dict *data = routing_effect_inspect(launch);
+   if (!data) {
+      return;
+   }
+   long long nodes = dict_get_llong(data, "node_count", 0);
+   for (long long i = 0; i < nodes && i < 128; i++) {
+      char node[48], key[96];
+      g_snprintf(node, sizeof(node), "nodes[%lld]", i);
+      const char *provider = routing_effect_metadata_string(data, node, "plugin");
+      const char *element = routing_effect_metadata_string(data, node, "name");
+      if (strcmp(provider, "lv2") || !*element) {
+         continue;
+      }
+      g_snprintf(key, sizeof(key), "%s.property_count", node);
+      long long count = dict_get_llong(data, key, 0);
+      for (long long j = 0; j < count && j < 256; j++) {
+         char prefix[80];
+         g_snprintf(prefix, sizeof(prefix), "%s.properties[%lld]", node, j);
+         const char *name = routing_effect_metadata_string(data, prefix, "name");
+         const char *label = routing_effect_metadata_string(data, prefix, "label");
+         const char *type = routing_effect_metadata_string(data, prefix, "type");
+         routing_effect_port_t meta = {0};
+         if (!*name || strlen(name) >= sizeof(meta.property) ||
+             strlen(element) >= sizeof(meta.element) || strlen(worker) >= sizeof(meta.worker) ||
+             strchr(name, '|') || strchr(element, '|')) {
+            continue;
+         }
+         g_strlcpy(meta.worker, worker, sizeof(meta.worker));
+         g_strlcpy(meta.element, element, sizeof(meta.element));
+         g_strlcpy(meta.property, name, sizeof(meta.property));
+         meta.low = routing_effect_metadata_number(data, prefix, "min");
+         meta.high = routing_effect_metadata_number(data, prefix, "max");
+         meta.step = routing_effect_metadata_number(data, prefix, "step");
+         if (!strcmp(type, "string")) {
+            meta.string_property = TRUE;
+            g_strlcpy(meta.initial_string, routing_effect_metadata_string(data, prefix, "value"),
+               sizeof(meta.initial_string));
+         } else if (!strcmp(type, "number") || !strcmp(type, "boolean")) {
+            meta.initial = routing_effect_metadata_number(data, prefix, "value");
+         } else {
+            continue;
+         }
+         if (!isfinite(meta.low) || !isfinite(meta.high) || meta.high <= meta.low ||
+             !isfinite(meta.step) || meta.step <= 0. || !isfinite(meta.initial)) {
+            continue;
+         }
+         gchar *id = g_strdup_printf("E|%s|%s|%s", meta.worker, meta.element, meta.property);
+         gchar *caption = g_strdup_printf("%s / %s / %s", worker, element, *label ? label : name);
+         routing_effect_port_t *saved = g_new(routing_effect_port_t, 1);
+         *saved = meta;
+         g_hash_table_replace(ports, g_strdup(id), saved);
+         gtk_combo_box_text_append(choice, id, caption);
+         g_free(caption);
+         g_free(id);
+      }
+   }
+   dict_free(data);
 }
 
 static void routing_effect_choices(GtkComboBoxText *choice, GHashTable *ports) {
    const struct {
       const char *config, *worker;
-   } sources[] = {{"pipeline:local.dsp0.speaker.hq", "local.dsp0.speaker.hq"}, {"pipeline:local.dsp0.mic.lq", "local.dsp0.mic.lq"}};
-
-   if (!gst_is_initialized()) {
-      gst_init(NULL, NULL);
-   }
-
+   } sources[] = {
+      {"pipeline:local.dsp0.speaker.hq", "local.dsp0.speaker.hq"},
+      {"pipeline:local.dsp0.mic.lq", "local.dsp0.mic.lq"}
+   };
    for (guint s = 0; s < G_N_ELEMENTS(sources); s++) {
       const char *launch = cfg_get(sources[s].config);
-
-      if (!launch || !*launch) {
-         continue;
+      if (launch && *launch) {
+         routing_effect_metadata_ports(choice, ports, launch, sources[s].worker);
       }
-      GError *error = NULL;
-      GstElement *pipe = gst_parse_launch(launch, &error);
-
-      if (error) {
-         g_clear_error(&error);
-
-         if (pipe) {
-            gst_object_unref(pipe);
-         }
-         continue;
-      }
-
-      if (!pipe) {
-         continue;
-      }
-
-      if (!GST_IS_BIN(pipe)) {
-         gst_object_unref(pipe);
-         continue;
-      }
-      GstIterator *it = gst_bin_iterate_recurse(GST_BIN(pipe));
-      GValue value = G_VALUE_INIT;
-      while (gst_iterator_next(it, &value) == GST_ITERATOR_OK) {
-         GstElement *element = g_value_get_object(&value);
-         GstElementFactory *factory = gst_element_get_factory(element);
-         const char *provider = factory ? gst_plugin_feature_get_plugin_name(GST_PLUGIN_FEATURE(factory)) : NULL;
-
-         if (g_strcmp0(provider, "lv2")) {
-            g_value_reset(&value);
-            continue;
-         }
-         routing_lv2_properties(choice, ports, element, sources[s].worker);
-         g_value_reset(&value);
-      }
-
-      if (G_VALUE_TYPE(&value)) {
-         g_value_unset(&value);
-      }
-      gst_iterator_free(it);
-      gst_object_unref(pipe);
    }
-
-   /* Standalone effect instances are owned by Routing, not by a configured capture/playback pipeline. Inspect their factories using a temporary stopped
-    * element; "effect" is also the name inside their fwdsp child. */
    for (guint slot = 1; slot <= RR_AUDIO_EFFECT_MAX; slot++) {
       gchar *key = g_strdup_printf("audio.lv2.%u.factory", slot);
       gchar *name = rrclient_database_setting_get(key);
       g_free(key);
-
-      if (!name || !*name) {
-         g_free(name);
-         continue;
-      }
-      GstElement *element = gst_element_factory_make(name, "effect");
-
-      if (element) {
+      /* Factory IDs are single launch tokens, never arbitrary descriptions. */
+      if (name && *name && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") == strlen(name)) {
+         gchar *launch = g_strdup_printf("%s name=effect", name);
          gchar *worker = g_strdup_printf("proc.lv2.%u", slot);
-         routing_lv2_properties(choice, ports, element, worker);
+         routing_effect_metadata_ports(choice, ports, launch, worker);
          g_free(worker);
-         gst_object_unref(element);
+         g_free(launch);
       }
       g_free(name);
    }
 }
 
-#else
-static void routing_effect_choices(GtkComboBoxText *choice, GHashTable *ports) {
-   (void)choice;
-   (void)ports;
-}
-
-#endif
 /* A control-only inventory of the LV2 instances embedded in local GStreamer pipelines. The live DSP remains in fwdsp; these blocks merely expose its named
  * parameter sockets and never move audio. */
 typedef struct {
@@ -25604,6 +25570,7 @@ void gtk_audio_routing_init(void) {
 }
 
 void gtk_audio_routing_shutdown(void) {
+   g_clear_pointer(&routing_effect_metadata_cache, g_hash_table_unref);
    voltage_faces_shutdown();
    rrui_gtk_history_close(&routing_history_window);
    if (routing_watchdog_source) {
