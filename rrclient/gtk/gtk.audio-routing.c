@@ -80,6 +80,7 @@ extern bool rrclient_database_window_forget_selected(const char *const *ids, siz
 #include "gtk.graph-toolbar.shared.h"
 #include "gtk.mdi-dialog.h"
 #include "gtk.find-block.h"
+#include "gtk.wire-labels.h"
 #include <librustyrig/audio.route.model.h>
 extern GtkWidget *main_notebook;
 
@@ -369,7 +370,7 @@ typedef enum {
 typedef struct {
    routing_wire_owner_t owner;
    cairo_path_t *path;
-   char source[64], destination[64];
+   char source[64], destination[64], value_text[24];
    rr_ag_view_link_t link;
    rr_ag_view_typed_wire_t typed;
    routing_trunk_wire_t trunk;
@@ -3296,7 +3297,26 @@ static void routing_wire_style_changed(GtkComboBox *combo, gpointer user) {
 static void routing_wire_style_populate(GtkWidget *combo, gpointer user) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(combo),rr_gtk_graph_wire_style(GPOINTER_TO_INT(user)));
 }
+static void routing_wire_label_toggle(GtkToggleButton *button,gpointer user) {
+   guint which=GPOINTER_TO_UINT(user);
+   gboolean enabled=gtk_toggle_button_get_active(button);
+   if (enabled==rr_wire_label_pref(which)) return;
+   rrclient_database_setting_set(which?"ui.patchbay.wire-endpoints":"ui.patchbay.wire-values",
+      enabled?"true":"false");
+   if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
+   gtk_server_routing_wire_sag_sync(rr_gtk_graph_wire_sag());
+}
+static void routing_wire_label_map(GtkWidget *widget,gpointer user) {
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),rr_wire_label_pref(GPOINTER_TO_UINT(user)));
+}
 void rr_gtk_routing_wire_style_controls(GtkWidget *box) {
+   for (guint i=0;i<2;i++) {
+      GtkWidget *check=gtk_check_button_new_with_label(i?"Show off-screen wire endpoint names":"Show live numeric wire values");
+      gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check),rr_wire_label_pref(i));
+      g_signal_connect(check,"toggled",G_CALLBACK(routing_wire_label_toggle),GUINT_TO_POINTER(i));
+      g_signal_connect(check,"map",G_CALLBACK(routing_wire_label_map),GUINT_TO_POINTER(i));
+      gtk_box_pack_start(GTK_BOX(box),check,FALSE,FALSE,0);
+   }
    rr_gtk_routing_wire_style_restore();
    for (unsigned i=0; i<2; i++) {
       GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);
@@ -8008,6 +8028,16 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
 
 /* Some topology-locked nodes nevertheless have genuine mixer gain stages. */
 static gboolean routing_gain_supported(const rr_ag_view_node_t *n) {
+   unsigned slot = 0;
+   char tail;
+   rr_audio_utility_info_t utility = {0};
+   if (sscanf(n->id,"proc.utility.%u%c",&slot,&tail)==1 &&
+       (rr_audio_utility_get(slot,&utility) ||
+        (utility.kind=routing_saved_utility_kind(n->id)))) {
+      if (rr_audio_utility_radio_view(utility.kind)) {
+         return FALSE; /* Waterfall display gain belongs to its widget. */
+      }
+   }
    /* The room TX control sink is Boolean-only. Its LQ/HQ audio inputs
     * belong to the separate room transport nodes. Neither the PTT sink
     * nor those codec transport endpoints own an editable gain fader. */
@@ -8636,6 +8666,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       /* Flows are background organization, never interactive obstacles. */
       routing_flows_draw(cr,g);
    }
+   rr_wire_label_frame_t label_frame = {0};
    g_autoptr(GPtrArray) live_port_copies = g_ptr_array_new_with_free_func(g_free);
    rr_gtk_graph_node_t nodes[RR_AUDIO_GRAPH_MAX_NODES] = {{0}};
    char block_user_labels[RR_AUDIO_GRAPH_MAX_NODES][RRS_PATCH_TRUNK_LABEL_MAX] = {{0}};
@@ -9137,6 +9168,8 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    cairo_save(cr);
    cairo_translate(cr, graph_offset_x, graph_offset_y);
    cairo_scale(cr, graph_scale, graph_scale);
+   rr_wire_label_frame_init(&label_frame,graph_scale,-graph_offset_x/graph_scale,-graph_offset_y/graph_scale,
+      available_w/graph_scale,available_h/graph_scale);
    if (routing_grid_read(NULL))
       rrui_gtk_patch_grid_draw(cr,routing_grid_size_read(
          routing_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL),graph_scale,false);
@@ -9509,6 +9542,9 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       g_free(scope);g_free(combined);g_free(ids);
    }
+   if (!projection_only) {
+      rr_wire_label_nodes(&label_frame,all,g->node_count+shown+serial_nodes);
+   }
    g_free(trunk_indices);
    g_free(links);
    for (guint i=0;i<serial_nodes;i++)
@@ -9677,6 +9713,57 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    routing_flows_draw_labels(cr);
    soundboard_trigger_draw(cr);
    onair_draw(cr);
+   /* Include the compact and logic faces, which are painted outside the
+    * ordinary PCM node batch, when finding a clear label position. */
+   for (guint i=0;routing_controls_visible && routing_compact_controls && i<routing_compact_controls->len;i++) {
+      const routing_compact_control_t *c=g_ptr_array_index(routing_compact_controls,i);
+      if (routing_compact_on_page(c))
+         rr_wire_label_obstacle(&label_frame,c->x,c->y,ROUTING_CONTROL_WIDTH,ROUTING_CONTROL_HEIGHT);
+   }
+   for (guint i=0;routing_logic_visible && i<rr_logic_block_count;i++) {
+      const gate_view_t *b=&rr_logic_blocks[i];
+      if (rr_logic_page_of(b->id)==rr_logic_canvas_get_page())
+         rr_wire_label_obstacle(&label_frame,b->x,b->y,MAX(240.,b->width),MAX(90.,b->height));
+   }
+   for (guint i=0;routing_marks && i<routing_marks->items->len;i++) {
+      const RRMark *m=g_ptr_array_index(routing_marks->items,i);
+      if (!m->hidden && m->kind==RR_MARK_LABEL && m->xy->len>=2) {
+         int w,h;
+         rr_mark_label_measure(m,&w,&h);
+         double *xy=(double *)m->xy->data;
+         rr_wire_label_obstacle(&label_frame,xy[0],xy[1],w+24.,h+20.);
+      }
+   }
+   for (guint i=0;routing_painted_wires && i<routing_painted_wires->len;i++) {
+      routing_painted_wire_t *w=g_ptr_array_index(routing_painted_wires,i);
+      double ax,ay,zx,zy;
+      if (!rr_wire_label_endpoints(w->path,&ax,&ay,&zx,&zy)) continue;
+      const char *source=w->source,*target=w->destination;
+      if (w->owner==ROUTING_WIRE_TRUNK) {
+         source=w->trunk.output?w->trunk.terminal:w->trunk.trunk;
+         target=w->trunk.output?w->trunk.trunk:w->trunk.terminal;
+      }
+      /* Use the live descriptor at the exact destination of this cable.
+       * Never use the saved property or scale a native number as volts. */
+      for (guint j=0;target && *target && j<g->node_count;j++) {
+         if (strcmp(g->nodes[j].id,target)) continue;
+         const rr_gtk_graph_node_t *n=&nodes[j];
+         double best=8.;
+         for (guint k=0;n->ports && k<n->port_count;k++) {
+            const rr_gtk_graph_port_t *p=&n->ports[k];
+            double d=hypot(n->x+p->x-zx,n->y+p->y-zy);
+            if (!p->output && p->signal==RR_GTK_GRAPH_SIGNAL_NUMBER && p->value_text[0] && d<best) {
+               best=d;
+               g_strlcpy(w->value_text,p->value_text,sizeof(w->value_text));
+            }
+         }
+         break;
+      }
+      rr_wire_label_entry_t entry={w->path,source,target,w->value_text};
+      g_array_append_val(label_frame.wires,entry);
+   }
+   rr_wire_labels_draw(cr,&label_frame);
+   rr_wire_label_frame_clear(&label_frame);
    g_hash_table_unref(effective);
    routing_marquee_draw(cr);
    /* Label-maker tape belongs in front of module faceplates and cables.

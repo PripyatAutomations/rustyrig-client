@@ -3981,6 +3981,7 @@ static void panel_resize_targets_create(RRFloatPanel *p, GtkOverlay *overlay) {
    for (guint i = 0; i < G_N_ELEMENTS(targets); i++) {
       GtkWidget *hit = gtk_event_box_new();
       gtk_event_box_set_visible_window(GTK_EVENT_BOX(hit), FALSE);
+      gtk_event_box_set_above_child(GTK_EVENT_BOX(hit), TRUE);
       gtk_widget_set_halign(hit, targets[i].horizontal);
       gtk_widget_set_valign(hit, targets[i].vertical);
       gtk_widget_set_size_request(hit, targets[i].width, targets[i].height);
@@ -3992,6 +3993,7 @@ static void panel_resize_targets_create(RRFloatPanel *p, GtkOverlay *overlay) {
       g_signal_connect(hit, "enter-notify-event", G_CALLBACK(panel_resize_cursor_enter), (gpointer)targets[i].cursor);
       g_signal_connect(hit, "leave-notify-event", G_CALLBACK(panel_resize_cursor_leave), NULL);
       gtk_overlay_add_overlay(overlay, hit);
+      gtk_overlay_set_overlay_pass_through(overlay, hit, FALSE);
       gtk_widget_set_no_show_all(hit, TRUE);
       gtk_widget_hide(hit);
       p->resize_targets[i] = hit;

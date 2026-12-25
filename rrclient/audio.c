@@ -9929,9 +9929,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                              state.notch_effective_db, state.notch_bypassed ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
                }
                if (rr_audio_utility_filter(state.kind)) {
-                  g_snprintf(node->rig, sizeof(node->rig), "%s\n%.0f Hz · Q %.2f",
+                  g_strlcpy(node->rig,
                      state.kind == 'l' ? "Low-pass Filter" : state.kind == 'b' ? "Band-pass Filter" : "High-pass Filter",
-                     state.filter_hz, state.filter_q);
+                     sizeof(node->rig));
                }
                if (state.kind == 'Y') {
                   g_snprintf(node->rig, sizeof(node->rig), "Tone Detector\n%.0f ± %.0f Hz\n%s",

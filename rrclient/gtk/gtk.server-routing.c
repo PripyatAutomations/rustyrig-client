@@ -27,6 +27,7 @@
 #include "gtk.typed-factory.menu.h"
 #include "gtk.mdi-dialog.h"
 #include "gtk.find-block.h"
+#include "gtk.wire-labels.h"
 #include "gtk.editable-combo.h"
 #include "gtk.audio-device-groups.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
@@ -5541,6 +5542,29 @@ static void server_schematic_refresh_schedule(void) {
 extern guint rr_gtk_routing_wire_suggestions_get(void);
 extern GtkWidget *rr_gtk_routing_wire_suggestions_control(void);
 
+typedef struct {
+   server_audio_view_t *view;
+   rr_wire_label_frame_t *frame;
+   GPtrArray *paths;
+} audio_label_capture_t;
+static void audio_capture_wire_label(guint i,cairo_t *cr,gpointer user) {
+   audio_label_capture_t *c=user;
+   const rr_gtk_graph_edge_t *e=&c->view->edges[i];
+   if (e->from>=c->view->count || e->to>=c->view->count || e->trunk_pair) return;
+   cairo_path_t *path=cairo_copy_path_flat(cr);
+   if (!path || path->status!=CAIRO_STATUS_SUCCESS) {
+      if (path) cairo_path_destroy(path);
+      return;
+   }
+   g_ptr_array_add(c->paths,path);
+   const rr_gtk_graph_node_t *n=&c->view->nodes[e->to];
+   const char *value=NULL;
+   if ((e->exact_ports || e->exact_to) && e->to_port<n->port_count &&
+       n->ports[e->to_port].signal==RR_GTK_GRAPH_SIGNAL_NUMBER)
+      value=n->ports[e->to_port].value_text;
+   rr_wire_label_entry_t entry={path,c->view->ids[e->from],c->view->ids[e->to],value};
+   g_array_append_val(c->frame->wires,entry);
+}
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    if (!audio_canvas_is_active(widget)) return FALSE;
    (void)user;
@@ -5574,8 +5598,20 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_shadow_layer(cr, graph->nodes, graph->count,
                                   graph->edges, graph->edge_count);
-   rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count,
-                                graph->edges, graph->edge_count);
+   double vx=0.,vy=0.,vw=gtk_widget_get_allocated_width(widget),vh=gtk_widget_get_allocated_height(widget);
+   if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+      GtkAdjustment *ha=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      GtkAdjustment *va=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      vx=gtk_adjustment_get_value(ha); vy=gtk_adjustment_get_value(va);
+      vw=gtk_adjustment_get_page_size(ha); vh=gtk_adjustment_get_page_size(va);
+   }
+   rr_wire_label_frame_t label_frame;
+   rr_wire_label_frame_init(&label_frame,audio_zoom,vx/audio_zoom,vy/audio_zoom,vw/audio_zoom,vh/audio_zoom);
+   rr_wire_label_nodes(&label_frame,graph->nodes,graph->count);
+   GPtrArray *label_paths=g_ptr_array_new_with_free_func((GDestroyNotify)cairo_path_destroy);
+   audio_label_capture_t label_capture={graph,&label_frame,label_paths};
+   rr_gtk_graph_draw_foreground_observe(cr, graph->nodes, graph->count,
+                                graph->edges, graph->edge_count,audio_capture_wire_label,&label_capture);
    /* Match Local Routing's read-only drag affordance. Input-first gestures
     * use the same direction-relative socket ordinal as output-first. */
    if ((audio_drag_source >= 0 || audio_drag_target >= 0) &&
@@ -5651,6 +5687,18 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       g_free(marked);
    }
    g_hash_table_unref(roots);
+   for (guint i=0;server_marks && i<server_marks->items->len;i++) {
+      const RRMark *m=g_ptr_array_index(server_marks->items,i);
+      if (!m->hidden && m->kind==RR_MARK_LABEL && m->xy->len>=2) {
+         int w,h;
+         rr_mark_label_measure(m,&w,&h);
+         double *xy=(double *)m->xy->data;
+         rr_wire_label_obstacle(&label_frame,xy[0],xy[1],w+24.,h+20.);
+      }
+   }
+   rr_wire_labels_draw(cr,&label_frame);
+   rr_wire_label_frame_clear(&label_frame);
+   g_ptr_array_unref(label_paths);
    rr_gtk_graph_set_rackbay_style(previous_rackbay);
    rr_marks_draw_labels(server_marks, cr);
    audio_rig_groups_draw(cr, graph, TRUE); /* readable above cables */
