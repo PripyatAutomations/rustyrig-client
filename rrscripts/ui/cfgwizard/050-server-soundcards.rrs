@@ -163,9 +163,12 @@ void wz_soundcards(string parent) {
     widget rx = ui.widget.create(form.id, "combo", "wz_card_rx", "", wz_device_choices(true))
     wz_label(form.id, "wz_tx_label", "TX sink (audio to radio)")
     widget tx = ui.widget.create(form.id, "combo", "wz_card_tx", "", wz_device_choices(false))
-    widget custom = ui.widget.create(form.id, "column", "wz_custom_fields", "")
-    wz_entry(custom.id, "wz_card_rx_uri", "Custom RX URI (only when selected above)", "none")
-    wz_entry(custom.id, "wz_card_tx_uri", "Custom TX URI (only when selected above)", "none")
+    widget custom_rx = ui.widget.create(form.id, "column", "wz_custom_rx", "")
+    wz_entry(custom_rx.id, "wz_card_rx_uri", "Custom RX URI", "none")
+    widget custom_tx = ui.widget.create(form.id, "column", "wz_custom_tx", "")
+    wz_entry(custom_tx.id, "wz_card_tx_uri", "Custom TX URI", "none")
+    ui.hide(custom_rx.id)
+    ui.hide(custom_tx.id)
     wz_label(form.id, "wz_card_rate_label", "Sample rate")
     widget rate = ui.widget.create(form.id, "combo", "wz_card_rate", "", "48000,44100")
     widget settings = ui.widget.create(form.id, "row", "wz_card_channels", "")
@@ -183,11 +186,37 @@ void wz_soundcards(string parent) {
     wz_card_list(parent, "wz_cards_saved")
 }
 
+void wz_custom_visibility(string id, string choice) {
+    if (choice == "Custom URI") {
+        ui.show(id)
+    } else {
+        ui.hide(id)
+    }
+}
+
+event ui.change {
+    if (state.get("wz.active") != true) {
+        return
+    }
+    if (event.id == "wz_card_rx") {
+        wz_custom_visibility("wz_custom_rx", event.value)
+    } else if (event.id == "wz_card_tx") {
+        wz_custom_visibility("wz_custom_tx", event.value)
+    }
+}
+
+event ui.wizard.enter {
+    wz_custom_visibility("wz_custom_rx", ui.val("wz_card_rx"))
+    wz_custom_visibility("wz_custom_tx", ui.val("wz_card_tx"))
+}
+
 void wz_clear_card() {
     ui.set("wz_card_rx", "None")
     ui.set("wz_card_tx", "None")
     ui.set("wz_card_rx_uri", "none")
     ui.set("wz_card_tx_uri", "none")
+    ui.hide("wz_custom_rx")
+    ui.hide("wz_custom_tx")
 }
 
 void wz_save_card() {

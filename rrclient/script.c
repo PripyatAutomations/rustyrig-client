@@ -1730,7 +1730,7 @@ static rrs_value_t *native_config_audio(rrs_vm_t *vm, int argc, const rrs_value_
       card->y = 1000. + 260. * index + 850. * doc->rig_count;
       if (*rx) {
          g_strlcpy(card->name, rx, sizeof(card->name));
-         card->channels = generator ? 1u : (unsigned)rc;
+         card->channels = (unsigned)rc;
          card->sample_rate_hz = (unsigned)rate;
       }
       if (*tx) {

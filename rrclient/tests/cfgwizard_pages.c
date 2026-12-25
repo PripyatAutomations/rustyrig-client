@@ -10,6 +10,8 @@
 
 static rrs_value_t *state;
 static unsigned controls;
+static unsigned audio_add_calls;
+static const char *mock_rx = "None", *mock_tx = "None";
 
 static void put(rrs_value_t *dict, const char *key, rrs_value_t *value) {
    assert(dict && value && rrs_dict_put(dict, key, value));
@@ -32,6 +34,27 @@ static rrs_value_t *mock(rrs_vm_t *vm, int argc,
    }
    if (!strcmp(op, "attach")) return rrs_boolean(true);
    if (!strcmp(op, "cards")) return rrs_array();
+   if (!strcmp(op, "val")) {
+      const char *id = rrs_value_string(args[0]);
+      if (!strcmp(id, "wz_card_rx")) return rrs_string(mock_rx);
+      if (!strcmp(id, "wz_card_tx")) return rrs_string(mock_tx);
+      if (!strcmp(id, "wz_card_rate")) return rrs_string("48000");
+      if (!strcmp(id, "wz_card_rc")) return rrs_string("1");
+      if (!strcmp(id, "wz_card_tc")) return rrs_string("2");
+      return rrs_string("none");
+   }
+   if (!strcmp(op, "int")) {
+      return rrs_integer(strtoll(rrs_value_string(args[0]), NULL, 10));
+   }
+   if (!strcmp(op, "audio_add")) {
+      assert(argc == 6);
+      assert(!strcmp(rrs_value_string(args[1]), "testgen:pink:new"));
+      assert(!strcmp(rrs_value_string(args[2]), "alsa://null"));
+      assert(rrs_value_int(args[3]) == 48000);
+      assert(rrs_value_int(args[4]) == 1 && rrs_value_int(args[5]) == 2);
+      audio_add_calls++;
+      return rrs_string("planned test graph");
+   }
    if (!strcmp(op, "count")) {
       assert(argc == 1 && rrs_value_type(args[0]) == RRS_ARRAY);
       return rrs_integer(rrs_array_length(args[0]));
@@ -69,6 +92,7 @@ static void register_mock(rrs_vm_t *vm) {
    static char get[]="get", set[]="set", attach[]="attach";
    static char cards[]="cards", count[]="count", at[]="at";
    static char str[]="str", add[]="add", generic[]="generic";
+   static char val[]="val", to_int[]="int", audio_add[]="audio_add";
    static char create[]="create", widget_get[]="widget_get";
    struct { const char *name; char *kind; } natives[] = {
       {"state.get",get}, {"state.set",set},
@@ -80,7 +104,9 @@ static void register_mock(rrs_vm_t *vm) {
       {"ui.row.create",create}, {"ui.button.create",create}, {"ui.entry.create",create},
       {"ui.show",generic}, {"ui.hide",generic},
       {"ui.destroy",generic}, {"ui.text_style",generic},
-      {"ui.val",generic}, {"string.str",str}, {"log.info",generic},
+      {"ui.val",val}, {"string.str",str}, {"string.int",to_int},
+      {"server.config.audio.add",audio_add}, {"routing.server.audio.save",generic},
+      {"log.info",generic},
       {"log.warn",generic}, {"timer.after",generic},
       {"timer.cancel",generic}
    };
@@ -139,6 +165,22 @@ int main(int argc,char **argv) {
       return 1;
    }
    assert(controls>0);
+   if (strstr(argv[1],"-server-soundcards.rrs")) {
+      /* Empty server: no catalog inventory or configured physical cards.
+       * Pink noise plus null playback must still be selectable. */
+      put(state,"wz.revision",rrs_integer(1));
+      mock_rx = "Pink noise (software generator)";
+      mock_tx = "ALSA null (no hardware)";
+      rrs_value_t *ev=rrs_dictionary();
+      put(ev,"id",rrs_string("wz_card_add"));
+      if (!rrs_vm_invoke(vm,RRSCRIPT_EVENT,"ui.click",ev)) {
+         fprintf(stderr,"%s Add software endpoints: %s\n",argv[1],rrs_vm_error(vm));
+         return 1;
+      }
+      rrs_value_free(ev);
+      assert(audio_add_calls==1);
+      assert(!strcmp(rrs_value_string(rrs_value_field(state,"wz.pending")),"card"));
+   }
    if (strstr(argv[1],"-server-rigs.rrs")) {
       rrs_value_t *ev=rrs_dictionary();
       put(ev,"id",rrs_string("wz_rigs_add"));
