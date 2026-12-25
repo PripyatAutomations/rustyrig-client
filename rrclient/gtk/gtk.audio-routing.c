@@ -6677,6 +6677,43 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
    }
    return out;
 }
+/* Match the core's NUMBER input descriptors independently of the
+ * visual ordering of PCM and Boolean sockets. Values retain native units. */
+static const rr_audio_utility_port_t *routing_utility_port_metadata(
+   const rr_gtk_graph_port_t *ports, guint index,
+   const rr_audio_utility_port_t *meta, size_t count) {
+   const rr_gtk_graph_port_t *pin = &ports[index];
+   rr_utility_signal_t signal;
+   if (pin->signal == RR_GTK_GRAPH_SIGNAL_NUMBER) {
+      signal = RR_UTILITY_NUMBER;
+   } else if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
+      signal = RR_UTILITY_BOOLEAN;
+   } else {
+      return NULL;
+   }
+   unsigned ordinal = 0;
+   for (guint i = 0; i < index; i++) {
+      if (ports[i].output == pin->output && ports[i].signal == pin->signal) {
+         ordinal++;
+      }
+   }
+   for (size_t i = 0; i < count; i++) {
+      if (meta[i].output == pin->output && meta[i].signal == signal) {
+         if (!ordinal) {
+            return &meta[i];
+         }
+         ordinal--;
+      }
+   }
+   return NULL;
+}
+static unsigned routing_utility_numeric_id(unsigned slot,
+                                           const rr_gtk_graph_port_t *ports, guint index) {
+   rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
+   size_t count = rr_audio_utility_describe(slot, meta, G_N_ELEMENTS(meta));
+   const rr_audio_utility_port_t *pin = routing_utility_port_metadata(ports, index, meta, count);
+   return pin && !pin->output && pin->signal == RR_UTILITY_NUMBER ? pin->port_id : 0;
+}
 static double routing_stereo_drop_y(gint channel) {
    return channel == 2 ? (RR_GTK_GRAPH_PIN_L_Y + RR_GTK_GRAPH_PIN_R_Y) * .5 : channel == 1 ? RR_GTK_GRAPH_PIN_R_Y : RR_GTK_GRAPH_PIN_L_Y;
 }
@@ -7542,7 +7579,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                action = 'C';
                if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
-                  tone_port = rr_audio_utility_numeric_port(info.kind, rr_audio_utility_testgen(info.kind) ? pin : pin - 1);
+                  tone_port = routing_utility_numeric_id(slot, ports, j);
                   action = tone_port && !utility_boolean ? 'W' : 0;
                }
             } else if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm) {
@@ -7592,7 +7629,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             } else if (p->signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
                candidate = 'C';
                if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
-                  candidate_port = rr_audio_utility_numeric_port(info.kind, j - 1);
+                  candidate_port = routing_utility_numeric_id(slot, ports, j);
                   candidate = candidate_port && !utility_boolean ? 'W' : 0;
                }
             }
@@ -15249,8 +15286,9 @@ static gboolean routing_compact_hit(double x, double y, gboolean dbl) {
       double cy = item->y + ROUTING_CONTROL_HEIGHT / 2.;
       double cx = item->x + ROUTING_CONTROL_WIDTH / 2.;
 
-      /* Diamond hit region, including a small radius around the green pin. */
-      if (fabs(x - cx) / (ROUTING_CONTROL_WIDTH / 2.) + fabs(y - cy) / (ROUTING_CONTROL_HEIGHT / 2.) > 1.15) {
+      /* The connector extends outside the diamond; test it first. */
+      const gboolean at_output = hypot(x - item->x - ROUTING_CONTROL_WIDTH, y - cy) <= MAX(16., routing_pin_radius());
+      if (!at_output && fabs(x - cx) / (ROUTING_CONTROL_WIDTH / 2.) + fabs(y - cy) / (ROUTING_CONTROL_HEIGHT / 2.) > 1.15) {
          continue;
       }
 
@@ -15260,10 +15298,7 @@ static gboolean routing_compact_hit(double x, double y, gboolean dbl) {
          return TRUE;
       }
       routing_control_drag_index = i;
-      double tx, ty, px, py;
-      gboolean bound = routing_compact_target(item, &tx, &ty);
-      routing_compact_output_corner(item, bound ? tx : item->x + ROUTING_CONTROL_WIDTH + 40., bound ? ty : cy, &px, &py);
-      routing_control_drag_wire = hypot(x - px, y - py) <= 16.;
+      routing_control_drag_wire = at_output;
       item->start_x = x - item->x;
       item->start_y = y - item->y;
       item->pointer_x = x;
@@ -15307,6 +15342,95 @@ static gboolean routing_compact_drag_release(double x, double y) {
    routing_compact_control_t *item = g_ptr_array_index(routing_compact_controls, routing_control_drag_index);
 
    if (routing_control_drag_wire) {
+      /* Basic slider/knob controls publish NUMBER values, independent of
+       * the target device. Utility inputs accepting control values bind
+       * through the same typed 'C' operation (including Beep Buster dB).
+       * Boolean control inputs use the DSP control threshold, not a PCM wire.
+       * Do not treat arbitrary serial/text/PTT inputs as numeric controls. */
+      if (graph_snapshot && strcmp(item->kind, "enum")) {
+         for (guint j = 0; j < graph_snapshot->node_count; j++) {
+            const rr_ag_view_node_t *node = &graph_snapshot->nodes[j];
+            unsigned slot = 0;
+            char extra = 0;
+            rr_audio_utility_info_t info;
+            if (sscanf(node->id, "proc.utility.%u%c", &slot, &extra) != 1 ||
+                !rr_audio_utility_get(slot, &info) || graph_missing_since[j] || !routing_pcm_node_visible(node))
+               continue;
+            guint count = 0;
+            const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
+            for (guint k = 0; k < count; k++) {
+               /* A generic control may feed the utility's numeric or
+                * boolean CONTROL socket. Other boolean pins (PTT/COS etc)
+                * are not generic writable controls and remain protected. */
+               const gboolean compatible =
+                  ports[k].signal == RR_GTK_GRAPH_SIGNAL_NUMBER ||
+                  (ports[k].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+                   ports[k].name && (!strcmp(ports[k].name, "CONTROL") ||
+                                      !strcmp(ports[k].name, "ENABLE") ||
+                                      (!strcmp(ports[k].name, "BYPASS") && !strcmp(item->kind,"toggle"))));
+               if (ports[k].output || !compatible ||
+                   hypot(x - routing_node_x(node) - ports[k].x,
+                         y - routing_node_y(node) - ports[k].y) > routing_pin_radius() + 4.)
+                  continue;
+               rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
+               if (info.kind == 'F' && ports[k].name && !strcmp(ports[k].name,"BYPASS")) {
+                  req.action='W'; req.port_id=RR_UTILITY_BYPASS; req.value=1.f;
+               } else if (info.kind == 'F' && ports[k].name &&
+                          g_str_has_prefix(ports[k].name,"SENS")) {
+                  req.action='W'; req.port_id=RR_UTILITY_SENSITIVITY; req.value=1.f;
+               } else if (info.kind == 'F' && ports[k].name &&
+                          g_str_has_prefix(ports[k].name,"REDUC")) {
+                  req.port_id=RR_UTILITY_CONTROL;
+               } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
+                  req.port_id = routing_utility_numeric_id(slot, ports, k);
+                  if (!req.port_id) {
+                     continue;
+                  }
+                  req.action = 'W';
+                  req.value = 1.f;
+               }
+               /* Use the destination's own typed descriptor for control
+                * defaults. An operator's explicit knob overrides survive. */
+               if(req.port_id && strcmp(item->kind,"toggle")) {
+                  rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
+                  size_t count=rr_audio_utility_describe(slot,meta,G_N_ELEMENTS(meta));
+                  for(size_t m=0;m<count;m++) {
+                     if(meta[m].port_id!=req.port_id ||
+                        meta[m].signal!=RR_UTILITY_NUMBER || !meta[m].has_range)
+                        continue;
+                     if(!item->has_minimum) {
+                        item->minimum=meta[m].minimum;item->has_minimum=TRUE;
+                     }
+                     if(!item->has_maximum) {
+                        item->maximum=meta[m].maximum;item->has_maximum=TRUE;
+                     }
+                     if(!item->has_step) {
+                        item->step=meta[m].step>0. ? meta[m].step : 1.;
+                        item->has_step=TRUE;
+                     }
+                     if(!item->has_label) {
+                        g_strlcpy(item->label,meta[m].name,sizeof(item->label));
+                        item->has_label=TRUE;
+                     }
+                     routing_compact_apply_hints(item);
+                     routing_compact_apply_widget(item);
+                     routing_compact_save(item);
+                     break;
+                  }
+               }
+               g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
+               routing_compact_numeric_publish(item, 'S');
+               rr_audio_utility_request(&req);
+               /* Destination owns this persisted binding. Adding a cable
+                * must not replace the widget's other graph connections. */
+               routing_control_drag_index = -1;
+               routing_control_drag_wire = FALSE;
+               routing_queue();
+               graph_canvas_update_size();
+               return TRUE;
+            }
+         }
+      }
       if (strcmp(item->kind, "enum")) {
          char source[64], target[128];
          g_snprintf(source, sizeof(source), "control.%s", item->uuid);
@@ -15368,95 +15492,6 @@ static gboolean routing_compact_drag_release(double x, double y) {
             if(audio_voltage_meter_bind(meter,source)) {
                routing_control_drag_index=-1;
                routing_control_drag_wire=FALSE;
-               routing_queue();
-               graph_canvas_update_size();
-               return TRUE;
-            }
-         }
-      }
-      /* Basic slider/knob controls publish NUMBER values, independent of
-       * the target device. Utility inputs accepting control values bind
-       * through the same typed 'C' operation (including Beep Buster dB).
-       * Boolean control inputs use the DSP control threshold, not a PCM wire.
-       * Do not treat arbitrary serial/text/PTT inputs as numeric controls. */
-      if (graph_snapshot && strcmp(item->kind, "enum")) {
-         for (guint j = 0; j < graph_snapshot->node_count; j++) {
-            const rr_ag_view_node_t *node = &graph_snapshot->nodes[j];
-            unsigned slot = 0;
-            char extra = 0;
-            rr_audio_utility_info_t info;
-            if (sscanf(node->id, "proc.utility.%u%c", &slot, &extra) != 1 ||
-                !rr_audio_utility_get(slot, &info) || graph_missing_since[j])
-               continue;
-            guint count = 0;
-            const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
-            for (guint k = 0; k < count; k++) {
-               /* A generic control may feed the utility's numeric or
-                * boolean CONTROL socket. Other boolean pins (PTT/COS etc)
-                * are not generic writable controls and remain protected. */
-               const gboolean compatible =
-                  ports[k].signal == RR_GTK_GRAPH_SIGNAL_NUMBER ||
-                  (ports[k].signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
-                   ports[k].name && (!strcmp(ports[k].name, "CONTROL") ||
-                                      !strcmp(ports[k].name, "ENABLE") ||
-                                      (!strcmp(ports[k].name, "BYPASS") && !strcmp(item->kind,"toggle"))));
-               if (ports[k].output || !compatible ||
-                   hypot(x - routing_node_x(node) - ports[k].x,
-                         y - routing_node_y(node) - ports[k].y) > routing_pin_radius() + 4.)
-                  continue;
-               rr_audio_utility_request_t req = {.action = 'C', .slot = slot};
-               if (info.kind == 'F' && ports[k].name && !strcmp(ports[k].name,"BYPASS")) {
-                  req.action='W'; req.port_id=RR_UTILITY_BYPASS; req.value=1.f;
-               } else if (info.kind == 'F' && ports[k].name &&
-                          g_str_has_prefix(ports[k].name,"SENS")) {
-                  req.action='W'; req.port_id=RR_UTILITY_SENSITIVITY; req.value=1.f;
-               } else if (info.kind == 'F' && ports[k].name &&
-                          g_str_has_prefix(ports[k].name,"REDUC")) {
-                  req.port_id=RR_UTILITY_CONTROL;
-               } else if (info.kind == 'Y' || rr_audio_utility_filter(info.kind) || rr_audio_utility_testgen(info.kind)) {
-                  req.port_id = rr_audio_utility_numeric_port(info.kind, k - 1);
-                  if (!req.port_id) {
-                     continue;
-                  }
-                  req.action = 'W';
-                  req.value = 1.f;
-               }
-               /* Use the destination's own typed descriptor for control
-                * defaults. An operator's explicit knob overrides survive. */
-               if(req.port_id && strcmp(item->kind,"toggle")) {
-                  rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
-                  size_t count=rr_audio_utility_describe(slot,meta,G_N_ELEMENTS(meta));
-                  for(size_t m=0;m<count;m++) {
-                     if(meta[m].port_id!=req.port_id ||
-                        meta[m].signal!=RR_UTILITY_NUMBER || !meta[m].has_range)
-                        continue;
-                     if(!item->has_minimum) {
-                        item->minimum=meta[m].minimum;item->has_minimum=TRUE;
-                     }
-                     if(!item->has_maximum) {
-                        item->maximum=meta[m].maximum;item->has_maximum=TRUE;
-                     }
-                     if(!item->has_step) {
-                        item->step=meta[m].step>0. ? meta[m].step : 1.;
-                        item->has_step=TRUE;
-                     }
-                     if(!item->has_label) {
-                        g_strlcpy(item->label,meta[m].name,sizeof(item->label));
-                        item->has_label=TRUE;
-                     }
-                     routing_compact_apply_hints(item);
-                     routing_compact_apply_widget(item);
-                     routing_compact_save(item);
-                     break;
-                  }
-               }
-               g_snprintf(req.source, sizeof(req.source), "control.%s", item->uuid);
-               routing_compact_numeric_publish(item, 'S');
-               rr_audio_utility_request(&req);
-               /* Destination owns this persisted binding. Adding a cable
-                * must not replace the widget's other graph connections. */
-               routing_control_drag_index = -1;
-               routing_control_drag_wire = FALSE;
                routing_queue();
                graph_canvas_update_size();
                return TRUE;
@@ -20689,7 +20724,7 @@ static gboolean group_begin(double x, double y, guint modifiers) {
             double tx, ty, px, py;
             gboolean bound = routing_compact_target(b, &tx, &ty);
             routing_compact_output_corner(b, bound ? tx : b->x + ROUTING_CONTROL_WIDTH + 40., bound ? ty : b->y + ROUTING_CONTROL_HEIGHT / 2., &px, &py);
-            pin = hypot(x - px, y - py) <= 16.;
+            pin = hypot(x - px, y - py) <= MAX(16., routing_pin_radius());
             break;
          }
       }
@@ -23426,6 +23461,33 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
    }
    if (graph_drag_channel < 0) {
       return FALSE;
+   }
+   /* Compact widgets replace synthetic numeric source nodes visually.
+    * Reverse drag to a widget uses the same destination binding path. */
+   if (graph_drag_moved && graph_drag_mixer && graph_snapshot &&
+       graph_drag_source < 0 && graph_drag_source != G_MININT &&
+       (guint)(-graph_drag_source - 1) < graph_snapshot->node_count) {
+      const gint origin = -graph_drag_source - 1;
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[origin];
+      double x, y;
+      char source[64];
+      if (g_str_has_prefix(node->id, "proc.utility.") &&
+          routing_trunk_port_signal(origin, graph_drag_channel, TRUE, NULL) == RR_SIGNAL_NUMBER &&
+          graph_pointer(event->x, event->y, &x, &y) && routing_compact_cv_hit(x, y, source)) {
+         for (guint i = 0; routing_compact_controls && i < routing_compact_controls->len; i++) {
+            routing_compact_control_t *item = g_ptr_array_index(routing_compact_controls, i);
+            if (strcmp(source + 8, item->uuid)) {
+               continue;
+            }
+            routing_control_drag_index = (gint)i;
+            routing_control_drag_wire = TRUE;
+            routing_compact_drag_release(graph_drag_start_x, graph_drag_start_y);
+            graph_drag_source = graph_drag_channel = -1;
+            graph_drag_mixer = graph_drag_moved = FALSE;
+            graph_canvas_update_size();
+            return TRUE;
+         }
+      }
    }
    /* A modem's red PTT output may fan out to any number of gate inputs
     * without changing its existing hardware PTT destination. */
