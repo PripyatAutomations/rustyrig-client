@@ -5591,7 +5591,8 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          }
          const double sx = routing_node_x(node) + pin->x;
          const double sy = routing_node_y(node) + pin->y;
-         const double distance = hypot(x - sx, y - sy);
+         const double distance = rr_gtk_graph_port_distance(routing_node_x(node),
+            routing_node_y(node), pin, x, y);
          if (distance > best) {
             continue;
          }
@@ -15460,7 +15461,8 @@ static gboolean routing_compact_drag_release(double x, double y) {
       gint index = -1, channel = -1;
       gboolean port = FALSE;
 
-      if (graph_gain_at(x, y, &index, &channel, &port) && index >= 0 && graph_snapshot && channel >= 0) {
+      if (strcmp(item->kind, "enum") && graph_gain_at(x, y, &index, &channel, &port) &&
+          index >= 0 && graph_snapshot && channel >= 0) {
          const rr_ag_view_node_t *target = &graph_snapshot->nodes[index];
          g_strlcpy(item->id, target->id, sizeof(item->id));
          item->effect_worker[0] = item->effect_element[0] = item->effect_property[0] = 0;

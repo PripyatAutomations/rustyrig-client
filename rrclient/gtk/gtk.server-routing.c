@@ -11318,12 +11318,16 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
             gtk_widget_queue_draw(audio_canvas);
             return TRUE;
          }
-         gint from = audio_drag_source >= 0 ? audio_drag_source : (gint)hit.node;
-         gint to = audio_drag_target >= 0 ? audio_drag_target : (gint)hit.node;
-         const guint source_pin = audio_drag_source >= 0 ? audio_drag_source_pin : hit.port;
-         const guint target_pin = audio_drag_target >= 0 ? audio_drag_target_pin : hit.port;
-         const gboolean compatible_direction =
-            from >= 0 && to >= 0 && source_pin < v.nodes[from].port_count && target_pin < v.nodes[to].port_count &&
+         const rr_gtk_graph_hit_t origin = {
+            .node = (guint)(audio_drag_source >= 0 ? audio_drag_source : audio_drag_target),
+            .port = audio_drag_source >= 0 ? audio_drag_source_pin : audio_drag_target_pin,
+            .on_port = TRUE};
+         rr_gtk_graph_hit_t src = {0}, dst = {0};
+         const gboolean pair = rr_gtk_graph_wire_pair(v.nodes, v.count, origin, hit, &src, &dst);
+         gint from = pair ? (gint)src.node : -1;
+         gint to = pair ? (gint)dst.node : -1;
+         const guint source_pin = src.port, target_pin = dst.port;
+         const gboolean compatible_direction = pair &&
             rrui_patch_wire_compatible((unsigned)v.nodes[from].ports[source_pin].signal + 1u, v.nodes[from].ports[source_pin].output,
                                        (unsigned)v.nodes[to].ports[target_pin].signal + 1u, v.nodes[to].ports[target_pin].output);
          const guint trunk_base = audio_trunk_base();
