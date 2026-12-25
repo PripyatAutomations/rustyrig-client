@@ -2216,11 +2216,13 @@ bool rrclient_database_graph_profile_stage_base64(const char *encoded) {
    g_free(bytes);
    return ok;
 }
-bool rrclient_database_graph_profile_apply_pending(void) {
-   char *pending=rrclient_database_setting_get(GRAPH_PROFILE_PENDING);
-   if(!pending) return true;
-   GHashTable *rows=graph_profile_parse(pending);
-   g_free(pending);
+/* Storage half of graph replacement. The live graph owner must first
+ * suspend all producers and drain callbacks, then rebuild owner state from
+ * this committed snapshot before resuming. No client restart is required
+ * by this operation. Do not invoke it directly from GTK or a script. */
+static bool graph_profile_replace(const char *snapshot, bool consume_pending) {
+   if(!client_db) return false;
+   GHashTable *rows=graph_profile_parse(snapshot);
    if(!rows) return false;
    sqlite3_mutex *mutex=sqlite3_db_mutex(client_db);
    sqlite3_mutex_enter(mutex);
@@ -2244,14 +2246,30 @@ bool rrclient_database_graph_profile_apply_pending(void) {
    g_hash_table_iter_init(&iter,rows);
    while(ok && g_hash_table_iter_next(&iter,&key,&value))
       ok=rrclient_database_setting_set(key,value);
-   if(ok) ok=rrclient_database_setting_set(GRAPH_PROFILE_BACKUP,backup) &&
-      rrclient_database_setting_delete(GRAPH_PROFILE_PENDING);
+   if(ok) ok=rrclient_database_setting_set(GRAPH_PROFILE_BACKUP,backup);
+   if(ok && consume_pending) ok=rrclient_database_setting_delete(GRAPH_PROFILE_PENDING);
    if(ok) ok=sqlite3_exec(client_db,"RELEASE graph_profile_apply",NULL,NULL,NULL)==SQLITE_OK;
    if(begun && !ok) sqlite3_exec(client_db,"ROLLBACK TO graph_profile_apply; RELEASE graph_profile_apply",NULL,NULL,NULL);
    sqlite3_mutex_leave(mutex);
    g_free(backup);
    g_ptr_array_unref(remove);
    g_hash_table_unref(rows);
+   return ok;
+}
+bool rrclient_database_graph_profile_validate(const char *snapshot) {
+   GHashTable *rows=graph_profile_parse(snapshot);
+   if(!rows) return false;
+   g_hash_table_unref(rows);
+   return true;
+}
+bool rrclient_database_graph_profile_replace(const char *snapshot) {
+   return graph_profile_replace(snapshot,false);
+}
+bool rrclient_database_graph_profile_apply_pending(void) {
+   char *pending=rrclient_database_setting_get(GRAPH_PROFILE_PENDING);
+   if(!pending) return true;
+   const bool ok=graph_profile_replace(pending,true);
+   g_free(pending);
    return ok;
 }
 
