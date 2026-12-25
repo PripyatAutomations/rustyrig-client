@@ -34,7 +34,9 @@
 #include <rrclient/logic.model.h>
 #include <rrclient/signal.gate.h>
 #include <librustyrig/block.registry.h>
+#ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
+#endif
 #include <rrclient/database.h>
 #include <librustyrig/compound.graph.h>
 #include "gtk.admin.command.h"
@@ -2359,6 +2361,7 @@ static void resource_local_gst_factories(GtkTreeIter *plugins) {
    }
 }
 static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
+#ifdef RR_HAVE_GSTREAMER
    if(!gst_is_initialized()) {
       GError *error=NULL;
       gboolean ready=gst_init_check(NULL,NULL,&error);
@@ -2469,6 +2472,11 @@ static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
    gchar *summary=g_strdup_printf("%u local factories",count);
    gtk_tree_store_set(browser->store,parent,STATE,summary,-1);
    g_free(summary);
+#else
+   (void)want_lv2;
+   gtk_tree_store_set(browser->store, parent, STATE, "Unavailable",
+      DETAILS, "Local GStreamer registry inspection is not enabled in this build. Remote plugin catalogs remain available.", -1);
+#endif
 }
 
 static void resource_local_plugins_project(void) {
