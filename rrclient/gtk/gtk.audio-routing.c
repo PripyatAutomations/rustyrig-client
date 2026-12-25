@@ -79,6 +79,7 @@ extern bool rrclient_database_window_forget_selected(const char *const *ids, siz
 #include "gtk.toolbar-icons.h"
 #include "gtk.graph-toolbar.shared.h"
 #include "gtk.mdi-dialog.h"
+#include "gtk.find-block.h"
 #ifdef RR_HAVE_GSTREAMER
 #include <gst/gst.h>
 #endif
@@ -2086,6 +2087,7 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    routing_page_view_save(rr_logic_canvas_get_page());
    routing_marks_switch_page(page.id);
    rr_logic_canvas_set_page(page.id);
+   routing_logic_page_fill(page.id);
    routing_page_view_restore(page.id);
    routing_marks_ensure();
    routing_graph_clear_selection();
@@ -8838,6 +8840,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                /* Square Beep Buster face: all six notch slots fit inside it. */
                nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
                nodes[i].notch_status = TRUE;
+               g_snprintf(local_dsp_titles[i], sizeof(local_dsp_titles[i]),
+                          "Beep Buster\n%.0f dB · %s", info.notch_effective_db,
+                          info.notch_bypassed ? "BYPASS" : info.notch_count ? "TRACKING" : "IDLE");
+               nodes[i].title = local_dsp_titles[i];
                nodes[i].notch_active = info.notch_active;
                nodes[i].notch_center_hz = info.notch_hz;
                nodes[i].notch_width_hz = info.notch_width_hz;
@@ -20188,93 +20194,129 @@ static void routing_refresh_menu(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    routing_force_refresh();
 }
-/* Locate a live or saved graph face without changing any block positions.
- * Search the actual graph inventory, including other pages and inactive faces. */
-static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
-   (void)unused;
-   GtkWidget *dlg = gtk_dialog_new_with_buttons("Find Block — Routing",
-      GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
-      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_Find", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
-   GtkWidget *entry = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Block ID, name or modem type");
-   gtk_box_pack_start(GTK_BOX(area), entry, FALSE, FALSE, 8);
-   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dlg)));
-   gtk_widget_grab_focus(entry);
-   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dlg), graph_canvas) == GTK_RESPONSE_ACCEPT && graph_snapshot) {
-      const char *query = gtk_entry_get_text(GTK_ENTRY(entry));
-      const rr_ag_view_node_t *found = NULL;
-      if (*query) {
-         gchar *needle = g_utf8_casefold(query, -1);
-         for (guint i = 0; i < graph_snapshot->node_count; i++) {
-            const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
-            gchar *haystack = g_utf8_casefold(n->id, -1);
-            gboolean match = strstr(haystack, needle) != NULL;
-            g_free(haystack);
-            if (!match && routing_modem_slot_id(n->id)) {
-               unsigned slot = routing_modem_slot_id(n->id);
-               if (slot <= RR_LOCAL_MODEM_MAX) {
-                  haystack = g_utf8_casefold(routing_modem_engine[slot], -1);
-                  match = strstr(haystack, needle) != NULL;
-                  g_free(haystack);
-               }
-            }
-            if (match && !(routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"))) {
-               found = n;
-               if (!g_ascii_strcasecmp(n->id, query)) break;
-            }
-         }
-         g_free(needle);
-      }
-      if (found) {
-         char id[sizeof(found->id)];
-         g_strlcpy(id, found->id, sizeof(id));
-         const uint32_t page = routing_block_page(id);
-         if (page != rr_logic_canvas_get_page() && GTK_IS_COMBO_BOX(routing_logic_pages_combo)) {
-            char value[24];
-            g_snprintf(value, sizeof(value), "%u", page);
-            gtk_combo_box_set_active_id(GTK_COMBO_BOX(routing_logic_pages_combo), value);
-         }
-         routing_graph_clear_selection();
-         routing_graph_select(id, TRUE);
-         const routing_position_t *pos = routing_position(id);
-         if (pos && GTK_IS_WIDGET(graph_canvas)) {
-            const double w = MAX(1, gtk_widget_get_allocated_width(graph_canvas));
-            const double h = MAX(1, gtk_widget_get_allocated_height(graph_canvas));
-            graph_pan_x = MIN(0., w * .5 - (pos->x + RR_GTK_GRAPH_NODE_W * .5) * graph_scale);
-            graph_pan_y = MIN(0., h * .5 - (pos->y + routing_pcm_height(found) * .5) * graph_scale);
-            routing_page_view_save(rr_logic_canvas_get_page());
-         }
-         guint overlaps = 0;
-         if (pos) for (guint i = 0; i < graph_snapshot->node_count; i++) {
-            const rr_ag_view_node_t *other = &graph_snapshot->nodes[i];
-            if (other == found || routing_block_page(other->id) != page ||
-                !routing_pcm_node_visible(other) ||
-                (routing_modem_slot_id(other->id) && g_str_has_suffix(other->id, ".tx"))) continue;
-            const routing_position_t *q = routing_position(other->id);
-            if (q && q != pos && routing_rect_overlap(pos->x, pos->y,
-                RR_GTK_GRAPH_NODE_W, routing_pcm_height(found),
-                q->x, q->y, RR_GTK_GRAPH_NODE_W, routing_pcm_height(other))) overlaps++;
-         }
-         if (overlaps) {
-            char status[192];
-            g_snprintf(status, sizeof(status), "Found %s overlapping %u blocks; no positions changed", id, overlaps);
-            Log(LOG_WARN, "gtk.routing", "%s", status);
-            if (GTK_IS_LABEL(routing_connection_status))
-               gtk_label_set_text(GTK_LABEL(routing_connection_status), status);
-         }
-         graph_canvas_update_size();
-         if (graph_canvas) gtk_widget_queue_draw(graph_canvas);
-      } else {
-         GtkWidget *notice = gtk_message_dialog_new(GTK_IS_WINDOW(main_window) ? GTK_WINDOW(main_window) : NULL,
-            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
-            "No matching Routing block found.");
-         rr_gtk_mdi_dialog_run(GTK_DIALOG(notice), graph_canvas);
-         gtk_widget_destroy(notice);
+/* Resolve the selected stable instance on its owning page, including
+ * non-PCM blocks that do not appear in the engine snapshot. */
+static gboolean routing_find_focus(const char *id, guint page) {
+   if (page != rr_logic_canvas_get_page()) {
+      char number[24];
+      g_snprintf(number, sizeof(number), "%u", page);
+      if (!gtk_combo_box_set_active_id(GTK_COMBO_BOX(routing_logic_pages_combo), number)) {
+         return FALSE;
       }
    }
-   gtk_widget_destroy(dlg);
+   double x = 0., y = 0., width = RR_GTK_GRAPH_NODE_W, height = RR_GTK_GRAPH_NODE_H;
+   gboolean found = FALSE;
+   gate_view_t *logic = rr_logic_find(id);
+   routing_compact_control_t *control = compact_control_find(id);
+   rrui_trunk_block_t trunk;
+   if (logic) {
+      x = logic->x; y = logic->y;
+      width = logic->width > 0. ? logic->width : width;
+      height = logic->height > 0. ? logic->height : height;
+      found = TRUE;
+   } else if (control) {
+      x = control->x; y = control->y;
+      width = ROUTING_CONTROL_WIDTH; height = ROUTING_CONTROL_HEIGHT;
+      found = TRUE;
+   } else if (routing_trunk_graph && rrui_trunk_block(routing_trunk_graph, id, &trunk)) {
+      x = trunk.x; y = trunk.y; width = trunk.width; height = trunk.height;
+      found = TRUE;
+   } else {
+      for (guint i = 0; i < routing_serial_count && !found; i++) {
+         const routing_serial_node_t *node = &routing_serial_nodes[i];
+         if (!strcmp(node->id, id) && !node->modem) {
+            x = node->x; y = node->y; width = ROUTING_SERIAL_W; height = ROUTING_SERIAL_H;
+            found = TRUE;
+         }
+      }
+      for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count && !found; i++) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+         if (!strcmp(node->id, id)) {
+            x = routing_node_x(node); y = routing_node_y(node); height = routing_pcm_height(node);
+            found = TRUE;
+         }
+      }
+      if (!found && !strcmp(id, "local.ui.onair") && onair_visible) {
+         x = onair_x; y = onair_y; width = ONAIR_W; height = ONAIR_H; found = TRUE;
+      }
+      if (!found && !strcmp(id, "local.ui.ptt") && ptt_visible) {
+         x = ptt_x; y = ptt_y; width = 150.; height = 70.; found = TRUE;
+      }
+   }
+   if (!found) {
+      return FALSE;
+   }
+   routing_graph_clear_selection();
+   routing_graph_select(id, TRUE);
+   double w = MAX(1, gtk_widget_get_allocated_width(graph_canvas));
+   double h = MAX(1, gtk_widget_get_allocated_height(graph_canvas));
+   double nw, nh;
+   routing_graph_bounds(&nw, &nh);
+   double base = MAX(.80 * gtk_ui_geometry_scale(), MIN(w / nw, h / nh)) * graph_zoom;
+   double wanted = MIN(2., MIN(w / (width + 70.), h / (height + 70.)));
+   routing_zoom_set(MAX(graph_wheel_zoom, wanted / MAX(.01, base)));
+   double scale = MAX(.01, base * graph_wheel_zoom);
+   graph_pan_x = MIN(0., w * .5 - (x + width * .5) * scale);
+   graph_pan_y = MIN(0., h * .5 - (y + height * .5) * scale);
+   routing_page_view_save(page);
+   graph_canvas_update_size();
+   gtk_widget_queue_draw(graph_canvas);
+   return TRUE;
+}
+static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
+   (void)button; (void)unused;
+   GtkListStore *store = rr_gtk_find_block_store();
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
+      if (!routing_pcm_node_visible(n) ||
+          (routing_modem_slot_id(n->id) && g_str_has_suffix(n->id, ".tx"))) {
+         continue;
+      }
+      rr_gtk_find_block_add(store, n->id, n->rig, routing_block_page(n->id));
+   }
+   for (guint i = 0; routing_logic_visible && i < rr_logic_block_count; i++) {
+      const gate_view_t *gate = &rr_logic_blocks[i];
+      const char *name = gate->label[0] ? gate->label : gate->timer ? "Timer" :
+                         gate->constant ? "Constant" : rr_gate_kind_name(gate->kind);
+      rr_gtk_find_block_add(store, gate->id, name, rr_logic_page_of(gate->id));
+   }
+   for (guint i = 0; routing_controls_visible && routing_compact_controls &&
+                    i < routing_compact_controls->len; i++) {
+      const routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
+      rr_gtk_find_block_add(store, control->uuid, control->label, control->page);
+   }
+   routing_trunks_ensure();
+   for (size_t i = 0; routing_trunk_graph && i < rrs_patch_node_count(routing_trunk_graph); i++) {
+      const rrs_patch_node_t *node = rrs_patch_node_at(routing_trunk_graph, i);
+      if (node && rrs_patch_trunk_peer(routing_trunk_graph, node->id)) {
+         rr_gtk_find_block_add(store, node->id, rrs_patch_trunk_label(routing_trunk_graph, node->id), node->page_id);
+      }
+   }
+   for (guint i = 0; i < routing_serial_count; i++) {
+      const routing_serial_node_t *node = &routing_serial_nodes[i];
+      if (!node->modem) {
+         rr_gtk_find_block_add(store, node->id, node->display_path, routing_block_page(node->id));
+      }
+   }
+   if (onair_visible) {
+      rr_gtk_find_block_add(store, "local.ui.onair", "ON AIR", routing_block_page("local.ui.onair"));
+   }
+   if (ptt_visible) {
+      rr_gtk_find_block_add(store, "local.ui.ptt", "PTT", routing_block_page("local.ui.ptt"));
+   }
+   guint page = rr_logic_canvas_get_page();
+   char *id = rr_gtk_find_block_dialog(graph_canvas, "Find Block — Routing", store, page, &page);
+   g_object_unref(store);
+   if (id) {
+      GtkWidget *selector = g_object_get_data(G_OBJECT(graph_canvas), "rr-find-view-selector");
+      if (GTK_IS_COMBO_BOX(selector) && gtk_combo_box_get_active(GTK_COMBO_BOX(selector)) == 2) {
+         gtk_combo_box_set_active(GTK_COMBO_BOX(selector), routing_rackbay_view ? 1 : 0);
+      }
+      if (!routing_find_focus(id, page) && GTK_IS_LABEL(routing_connection_status)) {
+         gtk_label_set_text(GTK_LABEL(routing_connection_status), "Block no longer available.");
+      }
+      g_free(id);
+   }
 }
 /* Navigate by the instance's stable ID, never its display name.
  * This is deliberately read-only and shares page/selection/pan state with Find. */
@@ -25023,7 +25065,7 @@ void gtk_audio_graph_present(void) {
       g_signal_connect(add_button, "clicked", G_CALLBACK(routing_toolbar_add_clicked), NULL);
       
       GtkWidget *find_button = gtk_button_new_with_label("Find Block");
-      gtk_widget_set_tooltip_text(find_button, "Search all Routing pages; center and select without moving blocks");
+      gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
       g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
       
       GtkWidget *refresh_button = rr_icon_button("rotate-cw");
@@ -25045,6 +25087,7 @@ void gtk_audio_graph_present(void) {
       gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),routing_rackbay_view?1:0);
       gtk_widget_set_tooltip_text(view_selector,"Three views of the same local routing graph");
       g_signal_connect(view_selector,"changed",G_CALLBACK(routing_view_changed),NULL);
+      if (graph_canvas) g_object_set_data(G_OBJECT(graph_canvas), "rr-find-view-selector", view_selector);
       
       routing_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
       routing_schematic_export_button=gtk_button_new_with_label("Export SVG");

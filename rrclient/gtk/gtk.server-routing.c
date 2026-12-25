@@ -26,6 +26,7 @@
 #include "gtk.graph-toolbar.shared.h"
 #include "gtk.typed-factory.menu.h"
 #include "gtk.mdi-dialog.h"
+#include "gtk.find-block.h"
 #include "gtk.editable-combo.h"
 #include "gtk.audio-device-groups.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
@@ -2940,6 +2941,7 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    audio_drag_node = audio_drag_source = audio_drag_target = -1;
    memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
    audio_active_page = page;
+   audio_page_fill(page);
    audio_wire_armed = FALSE;
    audio_drag_source = audio_drag_target = -1;
    server_marks_reload();
@@ -11740,95 +11742,71 @@ static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
    GdkEventKey action={.type=GDK_KEY_PRESS,.keyval=binding->keyval,.state=binding->modifiers};
    return audio_canvas_key_action(audio_canvas,&action,NULL);
 }
-/* Read-only navigation across the staged server graph. */
+/* The same finder UI, populated from this host's staged graph. */
 static void server_find_block_clicked(GtkButton *button, gpointer unused) {
    (void)button; (void)unused;
-   GtkWidget *toplevel = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
-   GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
-   GtkWidget *dialog = gtk_dialog_new_with_buttons("Find Block — SrvRouting",
-      parent,
-      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_Find", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *entry = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Block ID or name");
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), entry, FALSE, FALSE, 8);
-   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
-   gtk_widget_grab_focus(entry);
-   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT && audio_document) {
-      const char *query = gtk_entry_get_text(GTK_ENTRY(entry));
-      guint target_page = 0, target_index = G_MAXUINT;
-      if (*query) {
-         gchar *needle = g_utf8_casefold(query, -1);
-         guint saved_page = audio_active_page;
-         for (size_t p = 0; p < audio_document->page_count && target_index == G_MAXUINT; p++) {
-            audio_active_page = audio_document->pages[p].id;
-            server_audio_view_t view = {0};
-            server_audio_view_build(&view);
-            for (guint i = 0; i < view.count; i++) {
-               if (view.nodes[i].hidden || !view.ids[i]) continue;
-               gchar *id = g_utf8_casefold(view.ids[i], -1);
-               gchar *title = g_utf8_casefold(view.nodes[i].title ? view.nodes[i].title : "", -1);
-               gboolean match = strstr(id, needle) || strstr(title, needle);
-               g_free(id); g_free(title);
-               if (match) {
-                  target_page = audio_active_page;
-                  target_index = i;
-                  break;
-               }
-            }
-            server_audio_view_clear(&view);
-         }
-         audio_active_page = saved_page;
-         g_free(needle);
-      }
-      if (target_index != G_MAXUINT) {
-         if (target_page != audio_active_page) {
-            char page[24];
-            g_snprintf(page, sizeof(page), "%u", target_page);
-            gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo), page);
-         }
-         server_audio_view_t view = {0};
-         server_audio_view_build(&view);
-         if (target_index < view.count && !view.nodes[target_index].hidden) {
-            memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
-            if (target_index < G_N_ELEMENTS(audio_selected_nodes))
-               audio_selected_nodes[target_index] = true;
-            audio_size_canvas();
-            if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
-               GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
-               GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
-               const rr_gtk_graph_node_t *node = &view.nodes[target_index];
-               gtk_adjustment_set_value(h, (node->x + RR_GTK_GRAPH_NODE_W * .5) * audio_zoom -
-                                            gtk_adjustment_get_page_size(h) * .5);
-               gtk_adjustment_set_value(v, (node->y + rr_gtk_graph_node_height(node) * .5) * audio_zoom -
-                                            gtk_adjustment_get_page_size(v) * .5);
-            }
-            guint overlaps = 0;
-            const rr_gtk_graph_node_t *a = &view.nodes[target_index];
-            for (guint i = 0; i < view.count; i++) {
-               if (i == target_index || view.nodes[i].hidden) continue;
-               const rr_gtk_graph_node_t *b = &view.nodes[i];
-               if (a->x < b->x + RR_GTK_GRAPH_NODE_W && a->x + RR_GTK_GRAPH_NODE_W > b->x &&
-                   a->y < b->y + rr_gtk_graph_node_height(b) &&
-                   a->y + rr_gtk_graph_node_height(a) > b->y) overlaps++;
-            }
-            if (overlaps) {
-               char status[160];
-               g_snprintf(status, sizeof(status), "Find Block: overlaps %u blocks; positions unchanged", overlaps);
-               audio_status_set(status);
-            }
-            gtk_widget_queue_draw(audio_canvas);
-         }
-         server_audio_view_clear(&view);
-      } else {
-         GtkWidget *notice = gtk_message_dialog_new(parent,
-            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
-            "No matching SrvRouting block found.");
-         rr_gtk_mdi_dialog_run(GTK_DIALOG(notice), audio_canvas);
-         gtk_widget_destroy(notice);
-      }
+   if (!audio_document || !audio_loaded || !GTK_IS_WIDGET(audio_canvas)) {
+      return;
    }
-   gtk_widget_destroy(dialog);
+   graph_editor_state_t *owner = graph_editor_active;
+   GtkListStore *store = rr_gtk_find_block_store();
+   const guint original = audio_active_page;
+   for (size_t p = 0; p < audio_document->page_count; p++) {
+      audio_active_page = audio_document->pages[p].id;
+      server_audio_view_t view = {0};
+      server_audio_view_build(&view);
+      for (guint i = 0; i < view.count; i++) {
+         if (!view.nodes[i].hidden && view.ids[i]) {
+            rr_gtk_find_block_add(store, view.ids[i], view.nodes[i].title, audio_active_page);
+         }
+      }
+      server_audio_view_clear(&view);
+   }
+   audio_active_page = original;
+   guint page = original;
+   char *id = rr_gtk_find_block_dialog(audio_canvas, "Find Block — SrvRouting", store, page, &page);
+   g_object_unref(store);
+   if (id && owner == graph_editor_active && audio_loaded && audio_document) {
+      GtkWidget *selector = g_object_get_data(G_OBJECT(audio_canvas), "rr-find-view-selector");
+      if (GTK_IS_COMBO_BOX(selector) && gtk_combo_box_get_active(GTK_COMBO_BOX(selector)) == 2) {
+         gtk_combo_box_set_active(GTK_COMBO_BOX(selector), server_rackbay_view ? 1 : 0);
+      }
+      if (page != audio_active_page) {
+         char number[24];
+         g_snprintf(number, sizeof(number), "%u", page);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo), number);
+      }
+      server_audio_view_t view = {0};
+      server_audio_view_build(&view);
+      for (guint i = 0; i < view.count; i++) {
+         if (view.nodes[i].hidden || g_strcmp0(view.ids[i], id)) {
+            continue;
+         }
+         const rr_gtk_graph_node_t *node = &view.nodes[i];
+         memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+         if (i < G_N_ELEMENTS(audio_selected_nodes)) {
+            audio_selected_nodes[i] = TRUE;
+         }
+         if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+            GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            double w = gtk_adjustment_get_page_size(h), height = gtk_adjustment_get_page_size(v);
+            double wanted = MIN(2., MIN(w / (RR_GTK_GRAPH_NODE_W + 70.),
+                                        height / (rr_gtk_graph_node_height(node) + 70.)));
+            audio_zoom = rrui_gtk_patch_zoom_clamp(MAX(audio_zoom, wanted));
+            if (GTK_IS_RANGE(audio_zoom_slider)) {
+               gtk_range_set_value(GTK_RANGE(audio_zoom_slider), audio_zoom);
+            }
+            audio_size_canvas();
+            gtk_adjustment_set_value(h, (node->x + RR_GTK_GRAPH_NODE_W * .5) * audio_zoom - w * .5);
+            gtk_adjustment_set_value(v, (node->y + rr_gtk_graph_node_height(node) * .5) * audio_zoom - height * .5);
+         }
+         gtk_widget_queue_draw(audio_canvas);
+         break;
+      }
+      server_audio_view_clear(&view);
+   }
+   g_free(id);
 }
 static void srvrouting_hotkeys_register(void) {
    static gboolean registered;
@@ -15310,7 +15288,7 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(audio_pages_combo, "changed", G_CALLBACK(audio_page_changed), NULL);
    GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
       G_CALLBACK(audio_page_edit), G_CALLBACK(audio_pages_manage), NULL);
-   GtkWidget *page_menu = gtk_menu_button_get_popup(GTK_MENU_BUTTON(pages_button));
+   GtkWidget *page_menu = GTK_WIDGET(gtk_menu_button_get_popup(GTK_MENU_BUTTON(pages_button)));
    GtkWidget *delete_page = gtk_menu_item_new_with_label("Delete Current Page…");
    g_signal_connect(delete_page, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
    gtk_menu_shell_insert(GTK_MENU_SHELL(page_menu), delete_page, 2);
@@ -15326,6 +15304,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(view_selector),server_rackbay_view?1:0);
    gtk_widget_set_tooltip_text(view_selector,"Three views of the same server routing graph");
    g_signal_connect(view_selector,"changed",G_CALLBACK(server_view_changed),NULL);
+   if (audio_canvas) g_object_set_data(G_OBJECT(audio_canvas), "rr-find-view-selector", view_selector);
    gtk_flow_box_insert(GTK_FLOW_BOX(toolbar),view_selector,-1);
    server_schematic_copy_button=gtk_button_new_with_label("Copy SVG");
    server_schematic_export_button=gtk_button_new_with_label("Export SVG");
@@ -15372,7 +15351,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(setup, "Open the RustyScript configuration wizard for the selected server");
    g_signal_connect(setup, "clicked", G_CALLBACK(audio_setup_wizard), NULL);
    GtkWidget *find_button = gtk_button_new_with_label("Find Block");
-   gtk_widget_set_tooltip_text(find_button, "Find and center any block on any server graph page; no layout changes");
+   gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
    g_signal_connect(find_button, "clicked", G_CALLBACK(server_find_block_clicked), NULL);
    GtkWidget *graph_actions[] = {auto_button, settings, add_button, find_button, setup, refresh, scan_sdr,
                                  status_sdr,  export_graph, import_graph, splices, audio_save_button, advanced};
