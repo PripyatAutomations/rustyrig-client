@@ -1322,8 +1322,10 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes) != (ssize_t)bytes) {
             d->drops++;
          } else {
-    /* Count only completed, nonblocking PCM writes. */
-    d->pcm_frames_delivered += frames;
+            char id[64];
+            g_snprintf(id, sizeof(id), "modem%u.rx", i + 1);
+            rr_audio_graph_pcm_account(id, FALSE, frames);
+            d->pcm_frames_delivered += frames;
          }
          continue;
       }
@@ -1368,8 +1370,10 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, mono, bytes) != (ssize_t)bytes) {
             d->drops++;
          } else {
-    /* Count only completed, nonblocking PCM writes. */
-    d->pcm_frames_delivered += converted;
+            char id[64];
+            g_snprintf(id, sizeof(id), "modem%u.rx", i + 1);
+            rr_audio_graph_pcm_account(id, FALSE, converted);
+            d->pcm_frames_delivered += converted;
          }
       }
    }
