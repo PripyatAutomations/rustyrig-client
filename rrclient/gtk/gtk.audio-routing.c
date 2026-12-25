@@ -13483,7 +13483,7 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id", g_strdup(target), g_free);
       rr_block_property_binding_t binding={0};
-      gtk_widget_set_sensitive(properties,rr_block_property_resolve(target,&binding) ||
+      gtk_widget_set_sensitive(properties,rr_block_property_resolve_scoped(RR_BLOCK_PROPERTY_LOCAL,target,&binding) ||
          g_str_has_prefix(target,"meter.voltage."));
       g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
@@ -13582,7 +13582,7 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
                              g_strdup(control->uuid), g_free);
       rr_block_property_binding_t binding = {0};
       gtk_widget_set_sensitive(properties,
-                               rr_block_property_resolve(control->uuid, &binding));
+                               rr_block_property_resolve_scoped(RR_BLOCK_PROPERTY_LOCAL,control->uuid, &binding));
       g_signal_connect_object(properties, "activate", G_CALLBACK(routing_context_properties), widget, 0);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
