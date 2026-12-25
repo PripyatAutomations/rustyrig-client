@@ -12312,7 +12312,8 @@ static double routing_compact_current(const routing_compact_control_t *control) 
       return control->port ? node->port_gain_db[control->channel] : node->input_gain_db[control->channel];
    }
 
-   return 0.;
+   /* Missing backend telemetry must not erase the last saved value. */
+   return control->effect_value;
 }
 
 static gboolean routing_compact_on_page(const routing_compact_control_t *c) {
@@ -12401,7 +12402,10 @@ static gboolean routing_compact_flush_value(gpointer user) {
    gboolean enumeration = !strcmp(control->kind, "enum");
    g_snprintf(key, sizeof(key), "audio.control.%s.%s", control->uuid, enumeration ? "selected-string" : "value");
    g_ascii_dtostr(value, sizeof(value), control->effect_value);
-   rrclient_database_setting_set(key, enumeration ? control->enum_value : value);
+   if (!rrclient_database_setting_set(key, enumeration ? control->enum_value : value)) {
+      Log(LOG_WARN, "gtk.routing", "Could not save value for control %s (%s); check client settings database",
+          control->label, control->uuid);
+   }
    routing_compact_numeric_publish(control, 'S');
    return G_SOURCE_REMOVE;
 }
@@ -14077,7 +14081,9 @@ static void routing_compact_save(const routing_compact_control_t *control) {
       g_string_append(ids, item->uuid);
    }
 
-   rrclient_database_setting_set("audio.controls.ids", ids->str);
+   if (!rrclient_database_setting_set("audio.controls.ids", ids->str)) {
+      Log(LOG_WARN, "gtk.routing", "Could not save control index; controls may not restore next session");
+   }
    g_string_free(ids, TRUE);
    const char *fields[] = {"target",  "label",           "kind",    "port",     "channel",  "x",        "y",         "min",   "max",     "step",
                            "unit",    "worker",          "element", "property", "hint-min", "hint-max", "hint-step", "value", "default", "hidden",
@@ -14265,10 +14271,10 @@ static void routing_compact_restore(void) {
                routing_compact_parse_number(value, &item->effect_value);
                item->effect_default = item->effect_value;
                routing_compact_parse_number(default_text, &item->effect_default);
-            } else if (!item->id[0] || g_str_has_prefix(item->id, "U|")) {
-               /* Utility-bound controls also own a persistent numeric source. */
-               routing_compact_parse_number(value, &item->effect_value);
             }
+            /* All control types share persistent numeric state, including
+             * gain-bound widgets and utility filters. */
+            gboolean saved_value = routing_compact_parse_number(value, &item->effect_value);
             if (routing_compact_midi_supported(item) &&
                 (!strcmp(item->kind,"toggle") ? routing_compact_midi_button_valid(midi_source) :
                  routing_compact_midi_source_valid(midi_source))) {
@@ -14293,6 +14299,12 @@ static void routing_compact_restore(void) {
              }
             routing_compact_apply_hints(item);
             routing_compact_apply_widget(item);
+            if (saved_value) {
+               item->updating = TRUE;
+               gtk_range_set_value(GTK_RANGE(item->value),
+                                   CLAMP(item->effect_value, item->minimum, item->maximum));
+               item->updating = FALSE;
+            }
             item->effect_value = gtk_range_get_value(GTK_RANGE(item->value));
             if (!item->midi_source[0]) {
                routing_compact_numeric_publish(item, 'S');
