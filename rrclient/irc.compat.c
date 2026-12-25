@@ -13,8 +13,16 @@ static bool send_wire(void *context, const char *wire, size_t size) {
 
 static void emit(void *context, irc_conn_t *irc, const char *event, const char *data) {
    rrconn_t *c = context;
-   /* NICK listeners identify self by the old prefix before updating their UI. */
+   /* The library can update its nick before emitting the generic NICK
+    * message. Keep the old prefix visible until the roster handler runs. */
    bool nick_event = !strcmp(event, "irc.nick");
+   if (!strcmp(event, "irc.message") && data) {
+      dict *message = json2dict(data);
+      if (message) {
+         nick_event = !strcasecmp(dict_get(message, "msg.cmd", ""), "NICK");
+         dict_free(message);
+      }
+   }
 
    if (!nick_event) {
       snprintf(c->nick, sizeof(c->nick), "%s", rustyirc_connection_nick(irc));
@@ -25,9 +33,6 @@ static void emit(void *context, irc_conn_t *irc, const char *event, const char *
    }
    event_emit(event, c, data);
 
-   if (nick_event) {
-      snprintf(c->nick, sizeof(c->nick), "%s", rustyirc_connection_nick(irc));
-   }
 }
 
 /* Lazily construct state for existing embedding call sites, including server-side dictionary translation. The client still owns transport lifetime. */
@@ -90,7 +95,12 @@ bool irc_set_conn_pool(rrlist_t *pool) {
 }
 
 bool irc_dispatch_message(rrconn_t *c, irc_message_t *m) {
-   return rustyirc_dispatch_message(rrclient_irc_state(c), m);
+   irc_conn_t *irc = rrclient_irc_state(c);
+   bool failed = rustyirc_dispatch_message(irc, m);
+   if (irc) {
+      snprintf(c->nick, sizeof(c->nick), "%s", rustyirc_connection_nick(irc));
+   }
+   return failed;
 }
 
 bool irc_process_message(rrconn_t *c, const char *line) {
