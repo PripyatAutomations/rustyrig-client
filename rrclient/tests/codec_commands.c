@@ -449,7 +449,7 @@ int main(void) {
    known_chans[0].rig_uuid[0] = '\0';
    assert(!gps_wanted(&known_chans[0]));
    test_join_sdr = false;
-   // Active GPS switches subscriptions with the rig; pinned output stays subscribed.
+   /* GPS subscriptions are metadata retained across rig focus and local PTY changes. */
    memset(known_chans, 0, sizeof(known_chans));
    snprintf(media_room, sizeof(media_room), "#site-rig0");
    known_chans[0] = (struct rr_client_media_chan){.uuid = "gps0",
@@ -497,7 +497,7 @@ int main(void) {
    assert(known_chans[0].subscribed && known_chans[1].subscribed && !known_chans[2].subscribed);
    snprintf(media_room, sizeof(media_room), "#site-rig1");
    rrclient_handle_media_vfo(NULL, NULL, NULL, NULL);
-   assert(!known_chans[0].subscribed && known_chans[1].subscribed);
+   assert(known_chans[0].subscribed && known_chans[1].subscribed);
    snprintf(media_room, sizeof(media_room), "#site-rig0");
    rrclient_handle_media_vfo(NULL, NULL, NULL, NULL);
    assert(known_chans[0].subscribed && known_chans[1].subscribed);
@@ -518,7 +518,7 @@ int main(void) {
    assert(!strcmp(gps_control_room, "#site-rig0"));
    assert(strstr(gps_text, ",A,3807.407402,N,08045.925926,W,"));
    gps_outputs_changed(NULL, "nmea:active", NULL, NULL);
-   assert(known_chans[3].subscribed && !known_chans[0].subscribed && !known_chans[1].subscribed);
+   assert(known_chans[3].subscribed && known_chans[0].subscribed && known_chans[1].subscribed);
    known_chans[3].stream_valid = true;
    known_chans[3].stream = 8;
    length = rr_binframe_frame(&frame, 4, "nmea", 0, 255, 0, 8, 2, 0, (const uint8_t *)"$GPGLL*50", 9);
@@ -532,8 +532,8 @@ int main(void) {
    free(frame);
    assert(gps_delivered == 2);
    gps_outputs_changed(NULL, "", NULL, NULL);
-   assert(!known_chans[3].subscribed);
-   assert(!known_chans[0].subscribed && !known_chans[1].subscribed);
+   assert(known_chans[3].subscribed);
+   assert(known_chans[0].subscribed && known_chans[1].subscribed);
    assert(rrclient_media_chan_lookup("RIG0.GPS.RX") == &known_chans[0]);
    assert(rrclient_media_chan_lookup("#1junk") == NULL);
    char *by_name[] = {"media", "subscribe", "rig0.nmea.rx"};

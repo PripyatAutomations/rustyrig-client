@@ -473,13 +473,13 @@ int main(void) {
    assert(audio_ui_sounds_push(notification,320));
    assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
    assert(status.route=='M' && !status.queued_frames);
-   assert(audio_set_rx_stream_route("ui.sounds.tx",'L'));
+   assert(audio_set_rx_stream_route("local.ui.sounds.tx",'L'));
    assert(audio_ui_sounds_push(notification,320));
    assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
    assert(status.route=='L' && status.queued_frames>0);
    assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
    assert(status.route=='M' && !status.queued_frames);
-   assert(audio_set_rx_stream_route("ui.sounds.tx",'M'));
+   assert(audio_set_rx_stream_route("local.ui.sounds.tx",'M'));
    assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
    assert(!status.queued_frames);
    rr_audio_engine_free(tx_engine);

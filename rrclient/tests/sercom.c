@@ -336,6 +336,8 @@ static void test_vrig_connections(const char *directory) {
    assert(!rr_sercom_attach("ttyGPS6", "rig7.gps-out", NULL));
    assert(!rr_sercom_attach("ttyMODEM6", "rig.modem", NULL));
    assert(!rr_sercom_attach("ttyCAT99", "rig7.cat", NULL));
+   /* Serial bindings refer to an existing graph-owned virtual rig. */
+   rrclient_database_setting_set("routing.vrig.7.present", "true");
    rrclient_database_setting_set("serial.vrig.7.profile", "test");
    rrclient_database_setting_set("serial.vrig.7.rig", "rig7");
    assert(rr_sercom_init());
