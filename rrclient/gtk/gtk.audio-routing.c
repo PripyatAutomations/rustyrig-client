@@ -5414,12 +5414,18 @@ static gboolean routing_onair_source_on_page(const char *source) {
       g_snprintf(id, sizeof(id), "modem%u.tx", slot);
       return routing_block_on_page(id);
    }
+   if (g_str_has_prefix(source, "control.")) {
+      /* The compact face and its core source share a stable identity. */
+      return routing_block_on_page(source) || routing_block_on_page(source + 8);
+   }
    return routing_block_on_page(source);
 }
 /* Logic gate outputs are generic boolean sources. ON AIR is only a
  * visual sink; it never keys hardware. */
 /* Preserve the existing ON AIR position helper's 3-argument interface;
  * the generic logic canvas callback accepts an opaque user pointer. */
+#define ROUTING_CONTROL_WIDTH 112.
+#define ROUTING_CONTROL_HEIGHT 58.
 static gboolean routing_compact_cv_position(const char *source, double *x, double *y);
 static gboolean routing_compact_cv_hit(double x, double y, char out[64]);
 static gboolean routing_logic_source_position(const char *source, double *x, double *y, gpointer user) {
@@ -5767,6 +5773,51 @@ static void onair_draw(cairo_t *cr) {
       routing_capture_binding(cr, ROUTING_WIRE_METER, source, n->id, 0);
       cairo_stroke(cr);
       cairo_restore(cr);
+   }
+   /* Gate-driven MUTE/BYPASS bindings live at the destination, not in
+    * the PCM engine's node inventory. Capture the real painted cable. */
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (!routing_pcm_node_visible(node)) continue;
+      char *binding = NULL;
+      const char *label = NULL;
+      unsigned slot = 0;
+      char tail;
+      rr_audio_utility_info_t info;
+      guint count = 0;
+      const rr_gtk_graph_port_t *ports = NULL;
+      if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) == 1 &&
+          rr_audio_utility_get(slot, &info) && info.kind == 'F') {
+         binding = g_strdup(info.bypass_source);
+         label = "BYPASS";
+         ports = routing_utility_ports(info.kind, slot, &count);
+      } else if (node->type == RR_AG_SOURCE) {
+         char *key = g_strdup_printf("audio.source.%s.mute", node->id);
+         binding = rrclient_database_setting_get(key);
+         g_free(key);
+         label = "MUTE";
+         ports = routing_plugin_descriptors(node, &count);
+      }
+      double sx, sy;
+      if (binding && *binding && routing_logic_source_position(binding, &sx, &sy, NULL) &&
+          (strcmp(label, "BYPASS") || !g_str_has_prefix(binding, "control."))) {
+         for (guint k = 0; ports && k < count; k++) {
+            if (ports[k].output || !ports[k].name || strcmp(ports[k].name, label)) continue;
+            double dx = routing_node_x(node) + ports[k].x;
+            double dy = routing_node_y(node) + ports[k].y;
+            cairo_save(cr);
+            cairo_set_source_rgb(cr, .30, .83, .35);
+            cairo_set_line_width(cr, 2.);
+            cairo_move_to(cr, sx, sy);
+            cairo_curve_to(cr, sx + 40., sy, dx - 40., dy, dx, dy);
+            routing_capture_binding(cr, ROUTING_WIRE_CV_SINK, binding, node->id,
+                                    !strcmp(label, "BYPASS"));
+            cairo_stroke(cr);
+            cairo_restore(cr);
+            break;
+         }
+      }
+      g_free(binding);
    }
    /* Existing consumers remain visible while another cable is created. */
    double sx = 0., sy = 0., dx = onair_x, dy = onair_y + ONAIR_H / 2.;
@@ -14100,8 +14151,6 @@ static void routing_snap_checkbox_toggled(GtkToggleButton *button, gpointer unus
 }
 
 /* Controls are neutral diamonds, not PCM nodes. Green sockets and solid green wires identify active parameter signals. */
-#define ROUTING_CONTROL_WIDTH 112.
-#define ROUTING_CONTROL_HEIGHT 58.
 static void routing_compact_bounds(double *width, double *height) {
    if (!routing_compact_controls) {
       return;
@@ -16355,6 +16404,28 @@ static gboolean routing_disconnect_painted_wire(const routing_painted_wire_t *wi
       }
       case ROUTING_WIRE_METER:
          return routing_meter_disconnect(wire->destination, wire->source);
+      case ROUTING_WIRE_CV_SINK:
+         if (wire->channel) {
+            unsigned slot;
+            rr_audio_utility_info_t info;
+            if (sscanf(wire->destination, "proc.utility.%u", &slot) != 1 ||
+                !rr_audio_utility_get(slot, &info) ||
+                strcmp(info.bypass_source, wire->source)) return FALSE;
+            rr_audio_utility_request_t req = {.action='W', .slot=slot,
+               .port_id=RR_UTILITY_BYPASS,.value=0.f};
+            g_strlcpy(req.source, wire->source, sizeof(req.source));
+            rr_audio_utility_request(&req);
+         } else {
+            char *key = g_strdup_printf("audio.source.%s.mute", wire->destination);
+            char *binding = rrclient_database_setting_get(key);
+            gboolean match = binding && !strcmp(binding, wire->source);
+            g_free(binding);
+            g_free(key);
+            if (!match) return FALSE;
+            audio_request_source_mute_binding(wire->destination, NULL);
+         }
+         routing_queue();
+         return TRUE;
       case ROUTING_WIRE_ONAIR:
          if (onair_connected && !strcmp(onair_source, wire->source)) {
             onair_disconnect();
@@ -24919,6 +24990,7 @@ void gtk_audio_graph_present(void) {
       graph_canvas = gtk_drawing_area_new();
       g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);
+      rr_logic_canvas_set_external_output_hit(routing_compact_cv_hit);
       soundboard_trigger_restore();
       gtk_soundboard_restore_enabled();
       if (!soundboard_trigger_timer) {

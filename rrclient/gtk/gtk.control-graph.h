@@ -38,6 +38,8 @@ gboolean rr_logic_canvas_release(double x, double y, gboolean at_onair);
 gboolean rr_logic_canvas_connect_source(const char *source, double x, double y);
 gboolean rr_logic_canvas_output_position(const char *name, double *x, double *y);
 gboolean rr_logic_canvas_output_at(double x, double y, char *id, size_t capacity);
+typedef gboolean (*rr_logic_external_output_hit_cb)(double x, double y, char out[64]);
+void rr_logic_canvas_set_external_output_hit(rr_logic_external_output_hit_cb callback);
 gboolean rr_logic_canvas_output(const char *name, bool *valid, bool *high);
 void rr_logic_canvas_signal(const char *name, bool valid, bool high);
 void rr_logic_canvas_reset_sources(void);

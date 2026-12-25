@@ -19,6 +19,10 @@
 
 extern void rr_gtk_routing_append_context_actions(GtkWidget *menu, const char *id);
 static rr_logic_source_position_cb source_position;
+static rr_logic_external_output_hit_cb external_output_hit;
+void rr_logic_canvas_set_external_output_hit(rr_logic_external_output_hit_cb callback) {
+   external_output_hit = callback;
+}
 static rr_logic_sink_attach_cb sink_attach;
 static gpointer callback_user;
 static gint drag_block = -1, drag_wire = -1, resize_note = -1;
@@ -362,6 +366,9 @@ static gboolean output_hit(double x, double y, char out[RR_CONTROL_NAME_LEN]) {
          g_strlcpy(out, b->id, RR_CONTROL_NAME_LEN);
          return TRUE;
       }
+   }
+   if (external_output_hit && external_output_hit(x, y, out)) {
+      return TRUE;
    }
    if (source_position) {
       const char *local = RRCLIENT_ROUTING_PTT_LOCAL;
