@@ -157,8 +157,10 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
           * nearest block. Connect the label edge to that exact path with a
           * short, screen-space leader and a small terminal dot. The leader
           * is drawn first so it cannot cross the label text. */
-         const double edge_x=cx-side*nx*fabs(nx)*width*.5;
-         const double edge_y=cy-side*ny*fabs(ny)*height*.5;
+         const double edge_distance=MIN(fabs(nx)>1e-6 ? width*.5/fabs(nx) : G_MAXDOUBLE,
+                                        fabs(ny)>1e-6 ? height*.5/fabs(ny) : G_MAXDOUBLE);
+         const double edge_x=cx-side*nx*edge_distance;
+         const double edge_y=cy-side*ny*edge_distance;
          cairo_save(cr);
          cairo_set_line_width(cr,1.25/f->scale);
          cairo_set_line_cap(cr,CAIRO_LINE_CAP_ROUND);
