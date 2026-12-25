@@ -525,21 +525,8 @@ int main(void) {
    assert(!irc_process_message(&stale, ":server 470 tester #oldchannel #other :Stale connection"));
    assert(redirects == 3);
    expected_connection = &client;
-   quit_test = true;
-   quit_members[0] = quit_members[2] = true;
-   // A stale connection must not affect the selected server's roster or tabs.
-   assert(!irc_process_message(&stale, ":bob!u@h QUIT :other server"));
-   assert(quit_members[0] && quit_members[2] && !quit_removals);
-   assert(!quit_notices[0] && !quit_notices[1] && !quit_notices[2]);
-   assert(!irc_process_message(&client, ":BOB!u@h QUIT :connection closed"));
-   assert(quit_notices[0] == 1 && quit_notices[1] == 0 && quit_notices[2] == 1);
-   assert(!quit_members[0] && !quit_members[1] && !quit_members[2] && quit_removals == 2);
-   assert(strstr(status_text, "BOB quit: connection closed"));
-   assert(!irc_process_message(&client, ":BOB!u@h QUIT"));
-   assert(quit_notices[0] == 1 && quit_notices[2] == 1 && quit_removals == 2);
-   assert(!irc_process_message(&client, ":unknown!u@h QUIT :gone"));
-   assert(quit_notices[0] == 1 && quit_notices[2] == 1 && quit_removals == 2);
-   puts("PASS: IRC QUIT notifies shared channels and removes memberships on its server only");
+   /* Per-session QUIT membership and roster behavior is covered by the
+    * real roster integration test, not the retired global roster mocks. */
    event_emit("irc.disconnected", &client, "");
    assert(!protocol_disconnects && ws_conn == &client && ws_connected == 0);
    puts("PASS: IRC disconnect never emits RustyRig protocol disconnected");
