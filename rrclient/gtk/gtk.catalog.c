@@ -34,9 +34,7 @@
 #include <rrclient/logic.model.h>
 #include <rrclient/signal.gate.h>
 #include <librustyrig/block.registry.h>
-#ifdef RR_HAVE_GSTREAMER
-#include <gst/gst.h>
-#endif
+#include <librustyrig/audio.route.model.h>
 #include <rrclient/database.h>
 #include <librustyrig/compound.graph.h>
 #include "gtk.admin.command.h"
@@ -2342,8 +2340,7 @@ static void resource_expand(GtkButton *button, gpointer data) {
 /* Builtin factory descriptors are compile-time catalog metadata, not
  * instantiated graph blocks. Never claim local/remote addon availability
  * from an unloaded module. */
-/* GStreamer registry enumeration is local to this process. We never
- * construct plugin elements, inspect live objects, or contact the cluster. */
+/* Local inventory comes from fwdsp's metadata-only JSON subprocess. */
 static void resource_local_gst_factories(GtkTreeIter *plugins) {
    /* Only create collapsible shells. The plugin registry is touched on
     * explicit expansion, never when Explorer opens or the catalog refreshes. */
@@ -2361,122 +2358,99 @@ static void resource_local_gst_factories(GtkTreeIter *plugins) {
    }
 }
 static void resource_local_gst_fill(GtkTreeIter *parent, gboolean want_lv2) {
-#ifdef RR_HAVE_GSTREAMER
-   if(!gst_is_initialized()) {
-      GError *error=NULL;
-      gboolean ready=gst_init_check(NULL,NULL,&error);
-      if(!ready) {
-         gtk_tree_store_set(browser->store,parent,STATE,"Unavailable",
-            DETAILS,error?error->message:"GStreamer initialization failed",-1);
-         g_clear_error(&error);
-         return;
-      }
+   GError *error = NULL;
+   GKeyFile *catalog = rr_audio_gst_catalog_snapshot(&error);
+   if (!catalog) {
+      gtk_tree_store_set(browser->store, parent, STATE, "Unavailable",
+         DETAILS, error ? error->message : "fwdsp catalog unavailable", -1);
+      g_clear_error(&error);
+      return;
    }
-   GList *features=gst_registry_get_feature_list(gst_registry_get(),GST_TYPE_ELEMENT_FACTORY);
-   GHashTable *packages=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,g_free);
-   guint count=0;
-   for(GList *iter=features;iter;iter=iter->next) {
-      GstElementFactory *factory=GST_ELEMENT_FACTORY(iter->data);
-      GstPluginFeature *feature=GST_PLUGIN_FEATURE(factory);
-      const char *name=gst_plugin_feature_get_name(feature);
-      const char *provider=gst_plugin_feature_get_plugin_name(feature);
-      gboolean is_lv2=!g_strcmp0(provider,"lv2");
-      if(is_lv2!=want_lv2) continue;
+   gsize n = 0;
+   gchar **groups = g_key_file_get_groups(catalog, &n);
+   GHashTable *packages = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   guint count = 0;
+   for (gsize i = 0; i < n; i++) {
+      const char *group = groups[i];
+      if (!g_str_has_prefix(group, "factory:")) {
+         continue;
+      }
+      const char *name = group + 8;
+      g_autofree gchar *provider = g_key_file_get_string(catalog, group, "plugin", NULL);
+      if ((!g_strcmp0(provider, "lv2")) != want_lv2) {
+         continue;
+      }
       count++;
+      g_autofree gchar *klass = g_key_file_get_string(catalog, group, "klass", NULL);
+      g_autofree gchar *description = g_key_file_get_string(catalog, group, "description", NULL);
+      g_autofree gchar *longname = g_key_file_get_string(catalog, group, "longname", NULL);
+      g_autofree gchar *version = g_key_file_get_string(catalog, group, "version", NULL);
+      const char *version_label = version && *version ? version : "Unknown version";
+      GtkTreeIter *factory_parent = parent;
+      if (!want_lv2) {
+         const char *id = provider && *provider ? provider : "(unknown provider)";
+         GtkTreeIter *package = g_hash_table_lookup(packages, id);
+         if (!package) {
+            package = g_new(GtkTreeIter, 1);
+            gtk_tree_store_append(browser->store, package, parent);
+            gtk_tree_store_set(browser->store, package, NAME, id, KIND, "catalog-plugins",
+               STATE, version_label, PROFILE, "", -1);
+            g_hash_table_insert(packages, g_strdup(id), package);
+         }
+         factory_parent = package;
+      }
       GtkTreeIter plugin;
-      /* Package groups are assigned after resolving the owning feature. */
-      const char *klass=gst_element_factory_get_klass(factory);
-      const char *description=gst_element_factory_get_description(factory);
-      const char *longname=gst_element_factory_get_longname(factory);
-      GstPlugin *owner=provider?gst_registry_find_plugin(gst_registry_get(),provider):NULL;
-      const char *version=owner?gst_plugin_get_version(owner):NULL;
-      GtkTreeIter *factory_parent=parent;
-      if(!want_lv2) {
-         const char *package_id=provider&&*provider?provider:"(unknown package)";
-         GtkTreeIter *package=g_hash_table_lookup(packages,package_id);
-         if(!package) {
-            package=g_new(GtkTreeIter,1);
-            gtk_tree_store_append(browser->store,package,parent);
-            gchar *info=g_strdup_printf("GStreamer plugin: %s · version: %s%s%s",
-               package_id,version&&*version?version:"unknown",
-               owner&&gst_plugin_get_license(owner)?" · license: ":"",
-               owner&&gst_plugin_get_license(owner)?gst_plugin_get_license(owner):"");
-            gtk_tree_store_set(browser->store,package,NAME,package_id,
-               KIND,"catalog-plugins",STATE,version&&*version?version:"Version unknown",
-               DETAILS,info,PROFILE,"",-1);
-            g_free(info);
-            g_hash_table_insert(packages,g_strdup(package_id),package);
-         }
-         factory_parent=package;
-      }
-      gchar *details=g_strdup_printf("Factory ID: %s · provider: %s · version: %s · class: %s · %s",
-         name?name:"",provider?provider:"unknown",version&&*version?version:"not advertised",
-         klass?klass:"",description?description:"");
-      gtk_tree_store_append(browser->store,&plugin,factory_parent);
-      gtk_tree_store_set(browser->store,&plugin,NAME,longname&&*longname?longname:name,
-         KIND,"catalog-plugin",STATE,"Installed locally",DETAILS,details,
-         BINDING,name?name:"",PROFILE,"",-1);
+      gchar *details = g_strdup_printf("Factory ID: %s · provider: %s · version: %s · class: %s · %s",
+         name, provider ? provider : "", version_label, klass ? klass : "", description ? description : "");
+      gtk_tree_store_append(browser->store, &plugin, factory_parent);
+      gtk_tree_store_set(browser->store, &plugin, NAME, longname && *longname ? longname : name,
+         KIND, "catalog-plugin", STATE, "Installed locally", DETAILS, details,
+         BINDING, name, PROFILE, "", -1);
       g_free(details);
-      GtkTreeIter field;
-#define LOCAL_FACTORY_FIELD(field_name, field_value) do { \
-         const char *v=(field_value); \
-         if(v&&*v) { \
-            gtk_tree_store_append(browser->store,&field,&plugin); \
-            gtk_tree_store_set(browser->store,&field,NAME,(field_name), \
-               KIND,"catalog-plugin-detail",STATE,v,DETAILS,v,PROFILE,"",-1); \
-         } \
-      } while(0)
-      LOCAL_FACTORY_FIELD("Factory ID",name);
-      LOCAL_FACTORY_FIELD("Provider",provider);
-      LOCAL_FACTORY_FIELD("Version",version);
-      LOCAL_FACTORY_FIELD("Class",klass);
-      LOCAL_FACTORY_FIELD("Description",description);
-      LOCAL_FACTORY_FIELD("Author",gst_element_factory_get_metadata(factory,GST_ELEMENT_METADATA_AUTHOR));
-      LOCAL_FACTORY_FIELD("Documentation",gst_element_factory_get_metadata(factory,GST_ELEMENT_METADATA_DOC_URI));
-      if(owner) {
-         LOCAL_FACTORY_FIELD("License",gst_plugin_get_license(owner));
-         LOCAL_FACTORY_FIELD("Package",gst_plugin_get_package(owner));
-         LOCAL_FACTORY_FIELD("Origin",gst_plugin_get_origin(owner));
+      const char *keys[] = {"name", "plugin", "version", "klass", "description", "author",
+         "documentation", "license", "package", "origin"};
+      const char *labels[] = {"Factory ID", "Provider", "Version", "Class", "Description", "Author",
+         "Documentation", "License", "Package", "Origin"};
+      for (guint j = 0; j < G_N_ELEMENTS(keys); j++) {
+         gchar *value = g_key_file_get_string(catalog, group, keys[j], NULL);
+         if (value && *value) {
+            GtkTreeIter field;
+            gtk_tree_store_append(browser->store, &field, &plugin);
+            gtk_tree_store_set(browser->store, &field, NAME, labels[j],
+               KIND, "catalog-plugin-detail", STATE, value, DETAILS, value, PROFILE, "", -1);
+         }
+         g_free(value);
       }
-#undef LOCAL_FACTORY_FIELD
-      const GList *pads=gst_element_factory_get_static_pad_templates(factory);
-      if(pads) {
+      int pads = g_key_file_get_integer(catalog, group, "pads", NULL);
+      if (pads > 0) {
          GtkTreeIter pad_group;
-         gtk_tree_store_append(browser->store,&pad_group,&plugin);
-         gtk_tree_store_set(browser->store,&pad_group,NAME,"Pad templates",
-            KIND,"catalog-plugin-detail",PROFILE,"",-1);
-         for(const GList *p=pads;p;p=p->next) {
-            /* gst_static_caps_get caches parsed caps in this registry-owned template. */
-            GstStaticPadTemplate *pad=p->data;
-            GtkTreeIter row;
-            gtk_tree_store_append(browser->store,&row,&pad_group);
-            const char *direction=pad->direction==GST_PAD_SRC?"Output":"Input";
-            const char *presence=pad->presence==GST_PAD_ALWAYS?"Always":
-               pad->presence==GST_PAD_REQUEST?"Request":"Sometimes";
-            GstCaps *caps=gst_static_caps_get(&pad->static_caps);
-            gchar *caps_text=caps?gst_caps_to_string(caps):NULL;
-            gchar *summary=g_strdup_printf("%s · %s%s%s",
-               direction,presence,caps_text?" · caps: ":"",caps_text?caps_text:"");
-            gtk_tree_store_set(browser->store,&row,NAME,pad->name_template,
-               KIND,"catalog-plugin-detail",STATE,direction,
-               DETAILS,summary,PROFILE,"",-1);
-            g_free(summary);
-            g_free(caps_text);
-            if(caps) gst_caps_unref(caps);
+         gtk_tree_store_append(browser->store, &pad_group, &plugin);
+         gtk_tree_store_set(browser->store, &pad_group, NAME, "Pad templates",
+            KIND, "catalog-plugin-detail", PROFILE, "", -1);
+         for (int j = 0; j < pads && j < 64; j++) {
+            char key[24];
+            g_snprintf(key, sizeof(key), "pad%d", j);
+            gsize len = 0;
+            gchar **v = g_key_file_get_string_list(catalog, group, key, &len, NULL);
+            if (v && len == 5) {
+               const char *direction = !strcmp(v[1], "out") ? "Output" : "Input";
+               gchar *summary = g_strdup_printf("%s · %s · caps: %s", direction, v[2], v[3]);
+               GtkTreeIter row;
+               gtk_tree_store_append(browser->store, &row, &pad_group);
+               gtk_tree_store_set(browser->store, &row, NAME, v[0],
+                  KIND, "catalog-plugin-detail", STATE, direction, DETAILS, summary, PROFILE, "", -1);
+               g_free(summary);
+            }
+            g_strfreev(v);
          }
       }
-      if(owner) gst_object_unref(owner);
    }
-   gst_plugin_feature_list_free(features);
+   g_strfreev(groups);
+   g_key_file_unref(catalog);
    g_hash_table_destroy(packages);
-   gchar *summary=g_strdup_printf("%u local factories",count);
-   gtk_tree_store_set(browser->store,parent,STATE,summary,-1);
+   gchar *summary = g_strdup_printf("%u local factories via fwdsp", count);
+   gtk_tree_store_set(browser->store, parent, STATE, summary, -1);
    g_free(summary);
-#else
-   (void)want_lv2;
-   gtk_tree_store_set(browser->store, parent, STATE, "Unavailable",
-      DETAILS, "Local GStreamer registry inspection is not enabled in this build. Remote plugin catalogs remain available.", -1);
-#endif
 }
 
 static void resource_local_plugins_project(void) {
