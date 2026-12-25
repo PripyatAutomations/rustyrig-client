@@ -6,6 +6,11 @@
 #include <rrclient/gtk/gtk.tabs.c>
 #include <rrclient/gtk/gtk.tabs.menu.c>
 
+/* Tabs own clock placement, not the modem time correction runtime. */
+GtkWidget *gtk_clock_status_new(void) {
+   return gtk_label_new("LOCAL 00:00:00\nUTC 00:00:00");
+}
+
 static GtkWidget *closed_page;
 static unsigned closes;
 static gboolean was_forced;

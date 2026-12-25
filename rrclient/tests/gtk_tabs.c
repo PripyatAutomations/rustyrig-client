@@ -12,6 +12,11 @@
 #include <rrclient/gtk/gtk.chat-layout.h>
 #include <rrclient/gtk/gtk.tabs.menu.c>
 
+/* Tabs own clock placement, not the modem time correction runtime. */
+GtkWidget *gtk_clock_status_new(void) {
+   return gtk_label_new("LOCAL 00:00:00\nUTC 00:00:00");
+}
+
 static void settle(void) {
    for (int i = 0; i < 30; i++) {
       while (gtk_events_pending()) {

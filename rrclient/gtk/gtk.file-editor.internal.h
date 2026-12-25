@@ -32,7 +32,9 @@ typedef struct {
    rr_event_token_t remote_token;
 } EditorContext;
 
+#ifdef RR_HAVE_RUSTYSCRIPT
 int editor_syntax_registration(const rrscript_binding_t *binding, void *user);
+#endif
 gboolean editor_syntax_refresh(gpointer data);
 void editor_syntax_schedule(EditorContext *ctx);
 void editor_syntax_init(EditorContext *ctx);

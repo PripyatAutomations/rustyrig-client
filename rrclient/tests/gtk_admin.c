@@ -5,6 +5,11 @@
 #include <rrclient/privileges.generated.h>
 #include "rrclient/gtk/gtk.admin.c"
 #include "rrclient/gtk/gtk.admin.cells.c"
+
+/* No routing editor is attached to this isolated administration fixture. */
+void gtk_server_routing_admin_send_failed(const char *profile, const char *command, const char *reason) {
+   (void)profile; (void)command; (void)reason;
+}
 GtkWidget *main_notebook, *main_window;
 static rrconn_t alpha;
 static const char *selected = "alpha";

@@ -105,10 +105,11 @@ int main(int argc, char **argv) {
    /* The stable worker is named "time", but the picker must expose both
     * radio stations; CHU uses a different over-the-air time format. */
    const rr_modem_descriptor_t *wwv = rr_modem_descriptor_find("time");
-   const routing_modem_preset_t *wwv_modes = routing_modem_preset("time");
+   const rr_modem_ui_descriptor_t *wwv_modes = rr_modem_ui_find("time");
    assert(wwv && !strcmp(wwv->executable, "rrmodem-time"));
    assert((wwv->capabilities & RR_MODEM_CAP_RX) && !(wwv->capabilities & RR_MODEM_CAP_TX_AUDIO));
-   assert(wwv_modes && !strcmp(wwv_modes->modes, "WWV|WWVH"));
+   assert(wwv_modes && rr_modem_ui_has_mode_choice(wwv_modes));
+   assert(!strcmp(rr_modem_ui_default_mode(wwv_modes), "WWV"));
    /* PCM eligibility is a port/format capability, not a SOURCE block
     * category. Generators, filters and SRCs expose processor outputs. */
    rr_ag_view_node_t producer = {0};
