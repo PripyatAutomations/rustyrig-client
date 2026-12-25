@@ -800,7 +800,7 @@ void rr_logic_canvas_draw_observe(cairo_t *cr, rr_logic_wire_path_cb observe, gp
       double start, end, mx, cy0, cy1;
       rr_patchbay_wire_stem_controls(sx, sy, dx, dy, rr_gtk_graph_wire_sag(), &start, &end, &mx, &cy0, &cy1);
       cairo_new_path(cr);
-      cairo_set_source_rgb(cr, .96, .20, .20);
+      cairo_set_source_rgb(cr, .29, .84, .46);
       cairo_set_line_width(cr, 2.3);
       cairo_move_to(cr, sx, sy);
       cairo_line_to(cr, start, sy);
@@ -839,7 +839,7 @@ void rr_logic_canvas_draw_observe(cairo_t *cr, rr_logic_wire_path_cb observe, gp
          goto skip_preview;
       }
       cairo_new_path(cr);
-      cairo_set_source_rgb(cr, .96, .20, .20);
+      cairo_set_source_rgb(cr, .29, .84, .46);
       cairo_set_line_width(cr, 2.);
       cairo_move_to(cr, sx, sy);
       double start, end, mx, cy0, cy1;
