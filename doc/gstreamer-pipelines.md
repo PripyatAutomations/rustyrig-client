@@ -1,98 +1,38 @@
 # GStreamer in compound routing pages
 
-The separate **Pipelines** and **Srv Pipelines** tabs have been retired.
-The patchbay views are now **Local** and **Remote**. In the shared Compound
-Library workbench, **GStreamer Element** enumerates the locally installed
-GStreamer element registry, including factory names and categories, with
-a searchable picker. A selected factory becomes a provider-qualified primitive
-(`gst:<factory>`, provider `gst`); always-present raw-audio pads are imported
-as explicitly connectable compound PCM pins.
+GStreamer is owned exclusively by fwdsp on Linux, Windows and macOS.
+Neither rrclient, its GTK module, rrserver, nor the shared routing library
+links or dynamically loads the GStreamer runtime.
 
-This is the **composition/model stage**, not DSP activation. Compound
-GStreamer elements are not yet compiled from the saved catalog and launched
-as one fwdsp worker. Arbitrary request pads, caps negotiation, multi-branch
-graphs, worker replacement and remote registry discovery remain unfinished.
-For remotely executed compounds, the server must validate against its own
-installed plugins; the client's registry is not authoritative.
+The retired standalone Pipelines/Srv Pipelines tabs are replaced by the
+shared Local and Remote graph editors and Complex Block workbench.
+The Add palette and Explorer obtain factory, provider, version and pad
+metadata from a one-shot fwdsp subprocess on the processing host.
 
-The old GTK pipeline-model implementation remains in the codebase temporarily
-for graph import logic, but no separate editor tab is constructed. Existing
-configured pipeline definitions remain readable by the runtime until their
-compound conversion is implemented.
-
-## Historical pipeline editor design (retired)
-
-# GStreamer pipeline editor
-
-Open the embedded editor from **Audio Routing → Pipelines**.
-The redundant Config-tab **Edit Pipelines…** shortcut has been removed. The editor is compiled directly into the GTK client and uses GStreamer’s installed element registry
-and GObject property interfaces, so the toolbox and property panel reflect the
-plugins available on that machine.
-
-The editor displays each configured launch string as a connected element
-graph. Drag blocks to arrange them; use the searchable toolbox to add elements,
-then select source and destination blocks and choose **Connect**. **New
-pipeline** creates an empty named graph that can be composed from the toolbox.
-**Insert tee + queues** splits the selected element’s existing downstream
-connections through a tee and a queue per branch. **Add tee branch…** adds a
-queue and a chosen sink to a selected tee. The editor validates edited launch
-strings with GStreamer before writing any JSON. The client then updates its
-in-memory configuration; use **Save Config** to persist it.
-
-The embedded editor receives a JSON configuration snapshot in memory and
-calls the existing GTK Config validation and merge path on **Apply**.
-This does not hot-swap active DSP worker pipelines; save settings and
-reopen the relevant endpoint to apply the updated definition.
-The `pipelines` member is an indexed object, not an array, so it round-trips
-through librustyaxe’s dotted-key JSON API without changing identifier strings:
-
-```json
-{
-  "pipelines": {
-    "count": 1,
-    "0": {
-      "id": "pc16.rx",
-      "launch": "appsrc name=rx-src ! appsink name=rx-sink"
-    }
-  }
-}
+```sh
+fwdsp --catalog-json
+printf '%s' 'fakesrc name=src ! fakesink name=sink' | fwdsp --parse-pipeline-json
 ```
 
-`count` is the number of indexed entries. Each entry has a unique `id` and a
-GStreamer `launch` string. Other object-valued envelope fields are preserved.
-The flattened librustyaxe JSON API cannot round-trip arrays, so array-valued
-fields are rejected. The client sends its configured pipeline set and accepts
-added pipeline IDs.
+Both commands emit schema-versioned JSON on stdout and diagnostics on
+stderr. The parser accepts at most 8192 bytes of launch text on stdin and
+reports element identities, concrete connected pads, and supported LV2
+property metadata. It does not set a pipeline to PLAYING or attach it to
+a live audio graph. The shared host API uses the configured worker path,
+a bounded timeout and cached catalog metadata; it never falls back to
+in-process GStreamer inspection.
 
-GStreamer launch descriptions are a textual serialization of a graph, but
-cannot faithfully represent every runtime pipeline object. Unmodified
-pipelines keep their original launch text. Once a graph is changed, the editor
-serializes the modeled elements, non-default writable properties, and links,
-then reparses the result. Unsupported or invalid graph edits are rejected
-instead of being returned as success.
+Use **Codec Defaults** to create inert drafts of the built-in RX/TX
+recipes. **Import Saved Codecs…** reads existing `[pipelines]` entries
+on the local host and reconstructs the actual parsed topology with
+concrete pad names. Original launch text remains attached to the draft.
+Missing factories or unresolved dynamic pads are not invented. Remote
+defaults remain source-only until the selected server supports pipeline
+inspection RPC; a remote import must not consult the local plugin registry.
 
-## Audio Routing integration
-
-The GTK Audio Routing floating workspace now has **Routing** and
-**Pipelines** tabs. The Pipelines tab contains the actual in-process
-GStreamer graph editor, element registry toolbox, property controls, link
-editor, and Apply action. It does not spawn an external editor process.
-
-Double-click a pipeline-backed node in Routing to switch tabs and select
-that configured pipeline. Double-click a GStreamer element in a mapped
-pipeline to return to the owning Routing block. Not every element has
-a corresponding logical RX block; unrelated elements are left in the
-Pipelines view. The focus mapping currently covers client microphone
-`local.dsp0.mic.lq` and stereo speaker `local.dsp0.speaker.hq`.
-
-The editor is *in the GTK process*, but the DSP execution and audio
-streaming remain in external fwdsp workers. Editing a configured launch
-string is not equivalent to modifying a live GStreamer graph. Live
-DSP topology snapshots, transactional hot-edit support, automatic AF
-pipeline generation and stable element-to-logical-route identities
-remain separate follow-up work. GTK builds compiled without GStreamer
-show a clear unavailability message rather than requiring new dependencies
-from the TUI or server.
+The compound graph editor's preview/export does not hot-swap the active
+worker or authorize audio routing or PTT. Static config-file pipelines
+remain supported, including on headless servers.
 
 ## Endpoint clocks and generated pipeline plans
 
@@ -111,11 +51,3 @@ device caps distinct; runtime fwdsp inspection should eventually publish
 the measured caps. No automatic GStreamer graph generator or hot-edit
 transaction has been implemented yet.
 
-## Embedded editor layout and connections
-
-Inside Audio Routing → Pipelines, the graph canvas expands to use the available
-content height. The property inspector is hidden until a node is selected,
-then appears below the graph. Connect pipeline elements directly by dragging
-from a source block's bottom output pin to the target block's top input pin.
-The former From/To dropdowns and Connect button are removed. The graph's
-scrollbars remain available for pipelines larger than the visible workspace.
