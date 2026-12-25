@@ -154,7 +154,7 @@ unsigned rr_audio_utility_port_mask(char kind) {
       case 'l':
       case 'b':
       case 'h':
-         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_FILTER_FREQ | RR_UTILITY_FILTER_Q;
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_FILTER_FREQ | RR_UTILITY_FILTER_Q | RR_UTILITY_FILTER_ATTENUATION;
       case 'Y':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_COS |
                 RR_UTILITY_TONE_FREQ | RR_UTILITY_TONE_THRESH | RR_UTILITY_TONE_TOL;
@@ -201,6 +201,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                {RR_UTILITY_TONE_TOL, "TOL", RR_UTILITY_NUMBER, false, "Hz", true, 5, 500},
                {RR_UTILITY_FILTER_FREQ, "FREQ", RR_UTILITY_NUMBER, false, "Hz", true, 10, 22800},
                {RR_UTILITY_FILTER_Q, "Q", RR_UTILITY_NUMBER, false, "", true, .1, 30},
+               {RR_UTILITY_FILTER_ATTENUATION, "ATTEN_DB", RR_UTILITY_NUMBER, false, "dB", true, 0, 120},
                {RR_UTILITY_BYPASS, "BYPASS", RR_UTILITY_BOOLEAN, false, "bool", true, 0, 1},
                {RR_UTILITY_SENSITIVITY, "SENSITIVITY", RR_UTILITY_NUMBER, false, "", true, 0, 10},
                {RR_UTILITY_GENERATOR_LEVEL, "LEVEL", RR_UTILITY_NUMBER, false, "%", true, 0, 100},
@@ -259,12 +260,13 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
                   (audio_numeric_source_value(u->info.generator_sources[k], &p->current) &&
                    isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
             }
-         } else if (rr_audio_utility_filter(u->info.kind) && (pins[i].bit == RR_UTILITY_FILTER_FREQ || pins[i].bit == RR_UTILITY_FILTER_Q)) {
-            unsigned k = pins[i].bit == RR_UTILITY_FILTER_FREQ ? 0 : 1;
+         } else if (rr_audio_utility_filter(u->info.kind) && (pins[i].bit == RR_UTILITY_FILTER_FREQ || pins[i].bit == RR_UTILITY_FILTER_Q || pins[i].bit == RR_UTILITY_FILTER_ATTENUATION)) {
+            unsigned k = pins[i].bit == RR_UTILITY_FILTER_FREQ ? 0 : pins[i].bit == RR_UTILITY_FILTER_Q ? 1 : 2;
             if (!k) {
                p->maximum = .475 * u->info.rate_hz;
             }
-            p->current = k ? u->info.filter_q : u->info.filter_hz;
+            p->step = k == 1 ? .01 : 1.;
+            p->current = k == 0 ? u->info.filter_hz : k == 1 ? u->info.filter_q : u->info.filter_attenuation_db;
             p->valid = !u->info.filter_sources[k][0] ||
                (audio_numeric_source_value(u->info.filter_sources[k], &p->current) &&
                 isfinite(p->current) && p->current >= p->minimum && p->current <= p->maximum);
@@ -360,6 +362,7 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       case 'h':
          PROP("filter_hz", info.kind == 'b' ? "Center frequency" : "Cutoff frequency", "Hz", info.filter_hz, 10, .475 * info.rate_hz, 1, true, false);
          PROP("filter_q", "Resonance / Q", "", info.filter_q, .1, 30, .01, true, false);
+         PROP("filter_attenuation_db", "Attenuation (0 = dry; 120 = full filter)", "dB", info.filter_attenuation_db, 0, 120, 1, true, false);
          break;
       case 'Y':
          PROP("tone_hz", "Tone frequency", "Hz", info.tone_hz, 100, 7000, 1, true, false);
@@ -500,9 +503,51 @@ static rr_control_result_t utility_property_write(void *owner,const char *id,con
    rr_audio_utility_request(&req);
    return RR_CONTROL_PENDING;
 }
+static const char *const filter_property_keys[] = {
+   "filter_hz", "filter_q", "filter_attenuation_db"
+};
+static rr_control_result_t utility_property_configure(void *owner,const char *id,const dict *changes,
+   rr_block_property_complete_fn complete,void *user) {
+   if(complete || !changes) return RR_CONTROL_UNSUPPORTED;
+   rr_audio_utility_info_t info;
+   unsigned slot=utility_property_slot(id);
+   if(!rr_audio_utility_get(slot,&info)) return RR_CONTROL_NOT_FOUND;
+   int rank=0;
+   const char *name=NULL,*single_name=NULL;
+   dict_value_t value={0},single_value={0};
+   val_type_t type=VAL_END,single_type=VAL_END;
+   unsigned count=0;
+   rr_audio_utility_request_t req={.action='p',.slot=slot,.kind=info.kind};
+   while((rank=dict_enumerate_typed((dict *)changes,rank,&name,&value,&type))>=0) {
+      rr_property_descriptor_t descriptor={0};
+      if(!utility_property_describe(owner,id,name,&descriptor)) return RR_CONTROL_NOT_FOUND;
+      rr_control_result_t result=rr_block_property_validate(&descriptor,type,&value);
+      if(result!=RR_CONTROL_OK) return result;
+      single_name=name;
+      single_value=value;
+      single_type=type;
+      count++;
+      for(unsigned k=0;k<G_N_ELEMENTS(filter_property_keys);k++) {
+         if(!strcmp(name,filter_property_keys[k]) && type==VAL_DOUBLE) {
+            req.filter_patch_mask|=1u<<k;
+            req.filter_patch[k]=value.d;
+         }
+      }
+   }
+   if(!count) return RR_CONTROL_OK;
+   if(count==1) return utility_property_write(owner,id,single_name,single_type,&single_value,complete,user);
+   if(!rr_audio_utility_filter(info.kind)) return RR_CONTROL_UNSUPPORTED;
+   unsigned fields=0;
+   for(unsigned k=0;k<G_N_ELEMENTS(filter_property_keys);k++) {
+      fields+=(req.filter_patch_mask>>k)&1u;
+   }
+   if(fields!=count) return RR_CONTROL_UNSUPPORTED;
+   rr_audio_utility_request(&req);
+   return RR_CONTROL_PENDING;
+}
 const rr_block_property_provider_t rr_audio_utility_property_provider={
    .foreach=utility_property_foreach,.describe=utility_property_describe,
-   .read=utility_property_read,.write=utility_property_write
+   .read=utility_property_read,.write=utility_property_write,.configure=utility_property_configure
 };
 bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) {
    char id[64];g_snprintf(id,sizeof(id),"proc.utility.%u",slot);
@@ -561,7 +606,7 @@ static const char *const generator_binding_keys[] = {
    "generator_level_source", "generator_freq_source", "generator_second_source",
    "generator_end_source", "generator_duration_source"
 };
-static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_q_source"};
+static const char *const filter_binding_keys[] = {"filter_freq_source", "filter_q_source", "filter_attenuation_source"};
 /* Stage a replacement rate boundary before changing a PCM wire. Existing
  * FIR state stays live if allocation fails, so no half-configured effect
  * can be published. Called on the routing/core side, not from util_process. */
@@ -877,6 +922,7 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    if (rr_audio_utility_filter(kind)) {
       u->info.filter_hz = 1000.f;
       u->info.filter_q = .70710678f;
+      u->info.filter_attenuation_db = 120.f;
       rr_audio_filter_set(&u->filter, util_filter_kind(kind), rate, 1, u->info.filter_hz, u->info.filter_q);
    }
    if (kind == 'Y') {
@@ -1248,6 +1294,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       } else if (rr_audio_utility_filter(original.kind)) {
          CLONE_PROP("filter_hz", original.filter_hz);
          CLONE_PROP("filter_q", original.filter_q);
+         CLONE_PROP("filter_attenuation_db", original.filter_attenuation_db);
       } else if (original.kind == 'Y') {
          CLONE_PROP("tone_hz", original.tone_hz);
          CLONE_PROP("tone_tolerance_hz", original.tone_tolerance_hz);
@@ -1300,6 +1347,33 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       return;
    }
    utility_t *u = &utilities[slot - 1];
+   if(r->action=='p') {
+      if(!u->info.active || u->info.kind!=r->kind || !rr_audio_utility_filter(u->info.kind) ||
+         !r->filter_patch_mask || (r->filter_patch_mask & ~7u)) return;
+      double values[]={u->info.filter_hz,u->info.filter_q,u->info.filter_attenuation_db};
+      for(unsigned k=0;k<G_N_ELEMENTS(values);k++) {
+         if(r->filter_patch_mask & (1u<<k)) values[k]=r->filter_patch[k];
+      }
+      if(!isfinite(values[2]) || values[2]<0. || values[2]>120. ||
+         !rr_audio_filter_set(&u->filter,util_filter_kind(u->info.kind),u->info.rate_hz,1,values[0],values[1])) {
+         Log(LOG_WARN,"audio.filter","Rejected filter property transaction for slot %u",slot);
+         return;
+      }
+      u->info.filter_hz=(float)values[0];
+      u->info.filter_q=(float)values[1];
+      u->info.filter_attenuation_db=(float)values[2];
+      for(unsigned k=0;k<G_N_ELEMENTS(values);k++) {
+         if(!(r->filter_patch_mask & (1u<<k))) continue;
+         util_save_num(slot,filter_property_keys[k],(float)values[k]);
+         if(!utility_restoring) {
+            rr_audio_utility_request_t applied={.action='P',.slot=slot,.kind=u->info.kind,.value=(float)values[k]};
+            g_strlcpy(applied.property,filter_property_keys[k],sizeof(applied.property));
+            utility_confirmed_emit(&applied);
+         }
+      }
+      event_emit("client.audio.route.changed",NULL,NULL);
+      return;
+   }
    /* The core owns endpoint resolution, including queued create->wire.
     * No display string is involved. Adapt to existing DSP wiring actions
     * until all source endpoints have their own typed socket IDs. */
@@ -1327,8 +1401,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
       }
-      if (rr_audio_utility_filter(u->info.kind) && (r->port_id == RR_UTILITY_FILTER_FREQ || r->port_id == RR_UTILITY_FILTER_Q)) {
-         unsigned k = r->port_id == RR_UTILITY_FILTER_FREQ ? 0 : 1;
+      if (rr_audio_utility_filter(u->info.kind) && (r->port_id == RR_UTILITY_FILTER_FREQ || r->port_id == RR_UTILITY_FILTER_Q || r->port_id == RR_UTILITY_FILTER_ATTENUATION)) {
+         unsigned k = r->port_id == RR_UTILITY_FILTER_FREQ ? 0 : r->port_id == RR_UTILITY_FILTER_Q ? 1 : 2;
          if ((r->value == 1.f && (!g_str_has_prefix(r->source, "control.") || !r->source[8])) ||
              (r->value == 0.f && r->source[0] && strcmp(r->source, u->info.filter_sources[k]))) {
             return;
@@ -1966,19 +2040,23 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          memcpy(u->info.generator_params, params, sizeof(params));
          util_save_num(slot, r->property, r->value);
       } else if (rr_audio_utility_filter(u->info.kind) && g_str_has_prefix(r->property, "filter_")) {
-         double hz = u->info.filter_hz, q = u->info.filter_q;
+         double hz = u->info.filter_hz, q = u->info.filter_q, attenuation = u->info.filter_attenuation_db;
          if (!strcmp(r->property, "filter_hz")) {
             hz = r->value;
          } else if (!strcmp(r->property, "filter_q")) {
             q = r->value;
+         } else if (!strcmp(r->property, "filter_attenuation_db")) {
+            attenuation = r->value;
          } else {
             return;
          }
-         if (!rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, hz, q)) {
+         if (!isfinite(attenuation) || attenuation < 0. || attenuation > 120. ||
+             !rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, hz, q)) {
             return;
          }
          u->info.filter_hz = (float)hz;
          u->info.filter_q = (float)q;
+         u->info.filter_attenuation_db = (float)attenuation;
          util_save_num(slot, r->property, r->value);
       } else if (u->info.kind == 'Y' && g_str_has_prefix(r->property, "tone_")) {
          float hz = u->info.tone_hz, tolerance = u->info.tone_tolerance_hz;
@@ -2310,9 +2388,9 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          case 'l':
          case 'b':
          case 'h': {
-            double values[] = {u->info.filter_hz, u->info.filter_q};
+            double values[] = {u->info.filter_hz, u->info.filter_q, u->info.filter_attenuation_db};
             bool valid = true;
-            for (unsigned k = 0; k < 2; k++) {
+            for (unsigned k = 0; k < G_N_ELEMENTS(values); k++) {
                if (u->info.filter_sources[k][0] &&
                    !audio_numeric_source_value(u->info.filter_sources[k], &values[k])) {
                   valid = false;
@@ -2324,7 +2402,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             }
             u->filter_updated_us = now;
             if (!valid || !rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, values[0], values[1]) ||
-                !rr_audio_filter_process(&u->filter, samples, out, n)) {
+                !rr_audio_filter_process_attenuated(&u->filter, samples, out, n, values[2])) {
                rr_audio_filter_reset(&u->filter);
                memset(out, 0, n * sizeof(float));
             }
@@ -3089,7 +3167,7 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          }
       }
       if (rr_audio_utility_filter(u->info.kind)) {
-         for (unsigned k = 0; k < 2; k++) {
+         for (unsigned k = 0; k < G_N_ELEMENTS(filter_binding_keys); k++) {
             if (u->info.filter_sources[k][0]) {
                rr_audio_graph_add_numeric_link(graph, u->info.filter_sources[k], id, k);
             }
@@ -3220,7 +3298,7 @@ void rr_audio_utility_init(void) {
          }
       }
       if (rr_audio_utility_filter(utilities[slot - 1].info.kind)) {
-         for (unsigned k = 0; k < 2; k++) {
+         for (unsigned k = 0; k < G_N_ELEMENTS(filter_binding_keys); k++) {
             util_key(key, sizeof(key), slot, filter_binding_keys[k]);
             char *value = rrclient_database_setting_get(key);
             if (value && *value) {
@@ -3337,7 +3415,7 @@ void rr_audio_utility_init(void) {
          /* Manual checked inputs are tracked in mix_checked[], never by
           * the Auto-only selected_source field. */
       }
-      const char *props[] = {"recorder_format", "recorder_tail_ms", "recorder_pause_silence", "generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+      const char *props[] = {"recorder_format", "recorder_tail_ms", "recorder_pause_silence", "generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "filter_attenuation_db", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
       for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
          util_key(key, sizeof(key), slot, props[i]);
          char *value = rrclient_database_setting_get(key);
