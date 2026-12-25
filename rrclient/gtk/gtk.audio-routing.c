@@ -13855,7 +13855,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
       control->has_label = TRUE;
    }
    g_strlcpy(control->kind, kind ? kind : "horizontal", sizeof(control->kind));
-   if (!saved_uuid && !strcmp(control->kind, "speech")) {
+   if (!strcmp(control->kind, "speech")) {
       control->effect_value = .5; /* Probably Speech */
    }
    routing_compact_apply_hints(control);
@@ -14158,7 +14158,7 @@ static void routing_compact_restore(void) {
       double px = 0., py = 0., mn = 0., mx = 0., st = 0.;
       gboolean valid =
          target && strlen(target) < 64 && kind &&
-         (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") || !strcmp(kind, "knob") || !strcmp(kind, "selector") || !strcmp(kind, "enum") || !strcmp(kind, "toggle")) && port &&
+         (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") || !strcmp(kind, "knob") || !strcmp(kind, "selector") || !strcmp(kind, "enum") || !strcmp(kind, "toggle") || !strcmp(kind, "speech")) && port &&
          (!strcmp(port, "0") || !strcmp(port, "1")) && channel && (!strcmp(channel, "0") || !strcmp(channel, "1")) && routing_compact_parse_number(x, &px) &&
          routing_compact_parse_number(y, &py) && px >= 0 && py >= 0 && px <= 100000 && py <= 100000;
 
@@ -14212,7 +14212,8 @@ static void routing_compact_restore(void) {
                routing_compact_parse_number(value, &item->effect_value);
                item->effect_default = item->effect_value;
                routing_compact_parse_number(default_text, &item->effect_default);
-            } else if (!item->id[0]) {
+            } else if (!item->id[0] || g_str_has_prefix(item->id, "U|")) {
+               /* Utility-bound controls also own a persistent numeric source. */
                routing_compact_parse_number(value, &item->effect_value);
             }
             if (routing_compact_midi_supported(item) &&
@@ -25978,15 +25979,14 @@ void gtk_audio_routing_shutdown(void) {
    }
 
    if (routing_compact_controls) {
-      /* Flush pending slider values while the full array is still alive;
-       * routing_compact_save also serializes the complete UUID index. */
+      /* Flush pending values to widget storage and the core numeric source. */
       for (guint i = 0; i < routing_compact_controls->len; i++) {
          routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
 
          if (control->save_source) {
             g_source_remove(control->save_source);
             control->save_source = 0;
-            routing_compact_save(control);
+            routing_compact_flush_value(control);
          }
       }
 
