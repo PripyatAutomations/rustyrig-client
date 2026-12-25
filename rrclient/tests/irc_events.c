@@ -517,10 +517,11 @@ int main(void) {
    assert(!strcmp(last_event, "auth.error"));
    unsigned previous = events;
    rrconn_t stale = {0};
+   /* Set the identity before the adapter lazily creates its IRC state. */
+   snprintf(stale.nick, sizeof(stale.nick), "tester");
    expected_connection = &stale;
    irc_process_message(&stale, ":alice PRIVMSG tester :stale");
    assert(events == previous);
-   snprintf(stale.nick, sizeof(stale.nick), "tester");
    assert(!irc_process_message(&stale, ":server 470 tester #oldchannel #other :Stale connection"));
    assert(redirects == 3);
    expected_connection = &client;
