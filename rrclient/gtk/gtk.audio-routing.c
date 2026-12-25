@@ -365,7 +365,7 @@ typedef enum {
    ROUTING_WIRE_LINK = 1, ROUTING_WIRE_TYPED = 2, ROUTING_WIRE_TRUNK = 4,
    ROUTING_WIRE_LOGIC = 8, ROUTING_WIRE_PTT = 16, ROUTING_WIRE_METER = 32,
    ROUTING_WIRE_ONAIR = 64, ROUTING_WIRE_TRIGGER = 128, ROUTING_WIRE_COMPACT = 256,
-   ROUTING_WIRE_SERIAL = 512, ROUTING_WIRE_CV_SINK = 1024
+   ROUTING_WIRE_SERIAL = 512, ROUTING_WIRE_CV_SINK = 1024, ROUTING_WIRE_PROPERTY = 2048
 } routing_wire_owner_t;
 typedef struct {
    routing_wire_owner_t owner;
@@ -374,6 +374,7 @@ typedef struct {
    rr_ag_view_link_t link;
    rr_ag_view_typed_wire_t typed;
    routing_trunk_wire_t trunk;
+   rr_audio_cv_binding_t property;
    gint channel;
 } routing_painted_wire_t;
 static GPtrArray *routing_painted_wires;
@@ -1120,6 +1121,8 @@ static gboolean routing_compact_drag_release(double x, double y);
 static void routing_compact_restore(void);
 static void routing_compact_save(const struct routing_compact_control *control);
 static gboolean graph_gain_at(double x, double y, gint *source, gint *channel, gboolean *port);
+static gboolean routing_cv_property_hit(double x, double y, rr_audio_cv_binding_t *edge);
+static void routing_cv_property_draw(cairo_t *cr);
 static gboolean routing_controls_visible = TRUE;
 static gboolean routing_effects_visible = TRUE;
 static gboolean routing_modems_visible = TRUE;
@@ -5434,6 +5437,7 @@ static gboolean routing_logic_source_position(const char *source, double *x, dou
 }
 static void routing_queue(void);
 static char routing_logic_external_target[128];
+static rr_audio_cv_binding_t routing_logic_property_target;
 /* Core-owned meter bindings must be cleared even if the source is offline. */
 static gboolean routing_meter_disconnect(const char *id, const char *expected) {
    unsigned slot = 0;
@@ -5616,7 +5620,12 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
    return out[0] != 0;
 }
 static gboolean routing_logic_external_at(double x, double y, char out[128]) {
-   return routing_logic_external_hit(x, y, routing_pin_radius() * 2., out, NULL, NULL);
+   if (routing_logic_external_hit(x, y, routing_pin_radius() * 2., out, NULL, NULL)) return TRUE;
+   if (routing_cv_property_hit(x, y, &routing_logic_property_target)) {
+      g_strlcpy(out, "cv-property", 128);
+      return TRUE;
+   }
+   return FALSE;
 }
 static gboolean routing_logic_output_at(double x, double y, char out[64],
                                         double *px, double *py) {
@@ -5660,6 +5669,12 @@ static gboolean routing_logic_bind_external(const char *target, const char *sour
    }
    unsigned meter = 0;
    char tail = 0;
+   if (!strcmp(target, "cv-property")) {
+      rr_audio_cv_binding_t edge = routing_logic_property_target;
+      g_strlcpy(edge.source, source, sizeof(edge.source));
+      audio_request_cv_binding(&edge, true);
+      return TRUE;
+   }
    if (g_str_has_prefix(target, "mute:")) {
       audio_request_source_mute_binding(target + 5, source);
       return TRUE;
@@ -9551,6 +9566,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    }
 
    /* Draw control wires first, then the LV2 pins and backed labels. The text must remain readable when a wire crosses behind it. */
+   routing_cv_property_draw(cr);
    routing_compact_draw(cr);
    routing_effect_draw(cr);
    routing_serial_draw(cr);
@@ -11723,6 +11739,7 @@ static gboolean routing_compact_cv_hit(double x, double y, char out[64]) {
    return FALSE;
 }
 static gboolean routing_control_drag_wire;
+static void routing_compact_migrate_property(routing_compact_control_t *control);
 static void routing_compact_sync(void);
 static double routing_compact_current(const routing_compact_control_t *control);
 static void routing_compact_apply_hints(routing_compact_control_t *control) {
@@ -12222,7 +12239,7 @@ static void routing_compact_changed(GtkRange *range, gpointer user) {
    }
 
    if (control->effect_worker[0]) {
-      audio_request_effect_parameter(control->effect_worker, control->effect_element, control->effect_property, db);
+      routing_compact_migrate_property(control);
 
       if (control->knob) {
          gtk_widget_queue_draw(control->knob);
@@ -12236,11 +12253,7 @@ static void routing_compact_changed(GtkRange *range, gpointer user) {
       graph_canvas_update_size();
       return; /* The bound utility subscribes to control.UUID, not gain. */
    }
-   if (control->port) {
-      audio_request_port_gain(control->id, control->channel, db);
-   } else {
-      audio_request_rx_input_gain(control->id, control->channel, db);
-   }
+   routing_compact_migrate_property(control);
 
    if (graph_snapshot) {
       for (guint i = 0; i < graph_snapshot->node_count; i++) {
@@ -12447,6 +12460,9 @@ static gboolean routing_compact_delete_idle(gpointer data) {
          if (strcmp(control->uuid, uuid)) {
             continue;
          }
+         char source[64];
+         g_snprintf(source, sizeof(source), "control.%s", control->uuid);
+         audio_request_cv_forget_source(source);
          routing_compact_numeric_publish(control, 'D');
          g_ptr_array_remove_index(routing_compact_controls, i);
          routing_compact_forget_settings(uuid);
@@ -13782,6 +13798,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    if (!saved_uuid) {
       control->effect_value = gtk_range_get_value(GTK_RANGE(control->value));
       routing_compact_numeric_publish(control, 'S');
+      routing_compact_migrate_property(control);
       routing_compact_save(control);
    }
    graph_canvas_update_size();
@@ -14038,6 +14055,7 @@ static void routing_compact_restore(void) {
                routing_compact_numeric_publish(item, 'S');
             }
             routing_compact_bind_utility(item);
+            routing_compact_migrate_property(item);
 
             if (!g_strcmp0(hidden, "true")) {
                item->hidden = TRUE;
@@ -14186,6 +14204,91 @@ static gboolean routing_compact_target(const routing_compact_control_t *item, do
    }
    return FALSE;
 }
+/* Migration retains the widget range/label, but never keeps a second
+ * source-owned executable binding. Text selectors keep their typed string path. */
+static void routing_compact_migrate_property(routing_compact_control_t *control) {
+   if (!control || !strcmp(control->kind, "enum")) return;
+   rr_audio_cv_binding_t edge = {0};
+   g_snprintf(edge.source, sizeof(edge.source), "control.%s", control->uuid);
+   if (control->effect_worker[0]) {
+      edge.kind = RR_AUDIO_CONTROL_EFFECT_PARAMETER;
+      g_strlcpy(edge.target, control->effect_worker, sizeof(edge.target));
+      g_strlcpy(edge.element, control->effect_element, sizeof(edge.element));
+      g_strlcpy(edge.property, control->effect_property, sizeof(edge.property));
+   } else if (control->id[0] && !g_str_has_prefix(control->id, "U|")) {
+      edge.kind = control->port ? RR_AUDIO_CONTROL_PORT_GAIN : RR_AUDIO_CONTROL_INPUT_GAIN;
+      edge.channel = control->channel;
+      g_strlcpy(edge.target, control->id, sizeof(edge.target));
+   } else return;
+   control->has_minimum = control->has_maximum = control->has_step = TRUE;
+   control->has_unit = control->has_label = TRUE;
+   audio_request_cv_binding(&edge, true);
+   control->id[0] = control->effect_worker[0] = control->effect_element[0] = control->effect_property[0] = 0;
+   routing_compact_save(control);
+}
+static gboolean routing_cv_property_hit(double x, double y, rr_audio_cv_binding_t *edge) {
+   memset(edge, 0, sizeof(*edge));
+   routing_effect_port_t effect = {0};
+   if (routing_effect_pin_at(x, y, &effect) && !effect.string_property) {
+      edge->kind = RR_AUDIO_CONTROL_EFFECT_PARAMETER;
+      g_strlcpy(edge->target, effect.worker, sizeof(edge->target));
+      g_strlcpy(edge->element, effect.element, sizeof(edge->element));
+      g_strlcpy(edge->property, effect.property, sizeof(edge->property));
+      return TRUE;
+   }
+   gint index = -1, channel = -1;
+   gboolean port = FALSE;
+   if (graph_snapshot && graph_gain_at(x, y, &index, &channel, &port) &&
+       index >= 0 && (guint)index < graph_snapshot->node_count && channel >= 0) {
+      edge->kind = port ? RR_AUDIO_CONTROL_PORT_GAIN : RR_AUDIO_CONTROL_INPUT_GAIN;
+      edge->channel = (unsigned)channel;
+      g_strlcpy(edge->target, graph_snapshot->nodes[index].id, sizeof(edge->target));
+      return TRUE;
+   }
+   return FALSE;
+}
+static gboolean routing_cv_property_position(const rr_audio_cv_binding_t *edge, double *x, double *y) {
+   if (edge->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER) {
+      return routing_effect_parameter_location(edge->target, edge->element, edge->property, x, y);
+   }
+   for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      if (routing_pcm_node_visible(node) && routing_same_source(node->id, edge->target) &&
+          routing_gain_supported(node)) {
+         *x = graph_gain_x(node);
+         *y = graph_gain_y(node, edge->channel);
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+static void routing_cv_property_draw(cairo_t *cr) {
+   size_t capacity = audio_cv_bindings_snapshot(NULL, 0);
+   if (!capacity) return;
+   rr_audio_cv_binding_t *edges = g_new(rr_audio_cv_binding_t, capacity);
+   size_t count = audio_cv_bindings_snapshot(edges, capacity);
+   for (size_t i = 0; i < count; i++) {
+      const rr_audio_cv_binding_t *edge = &edges[i];
+      double sx, sy, dx, dy;
+      if (!routing_logic_source_position(edge->source, &sx, &sy, NULL) ||
+          !routing_cv_property_position(edge, &dx, &dy)) continue;
+      cairo_save(cr);
+      cairo_new_path(cr);
+      cairo_set_source_rgb(cr, .30, .83, .35);
+      cairo_set_line_width(cr, 2.);
+      cairo_move_to(cr, sx, sy);
+      cairo_curve_to(cr, sx+40., sy, dx-40., dy, dx, dy);
+      routing_painted_wire_t *wire = g_new0(routing_painted_wire_t, 1);
+      wire->owner = ROUTING_WIRE_PROPERTY;
+      wire->property = *edge;
+      g_strlcpy(wire->source, edge->source, sizeof(wire->source));
+      g_strlcpy(wire->destination, edge->target, sizeof(wire->destination));
+      routing_painted_wire_add(wire, cr);
+      cairo_stroke(cr);
+      cairo_restore(cr);
+   }
+   g_free(edges);
+}
 static gboolean routing_compact_link_endpoint(const rr_ag_view_link_t *link, double *x, double *y) {
    if (!graph_snapshot || link->dst >= graph_snapshot->node_count) {
       return FALSE;
@@ -14283,11 +14386,29 @@ static guint routing_compact_meter_set(GHashTable *ids, gboolean disconnect) {
    }
    return count;
 }
+static guint routing_cv_property_set(GHashTable *ids, gboolean disconnect) {
+   size_t capacity = audio_cv_bindings_snapshot(NULL, 0);
+   if (!ids || !capacity) return 0;
+   rr_audio_cv_binding_t *edges = g_new(rr_audio_cv_binding_t, capacity);
+   size_t count = audio_cv_bindings_snapshot(edges, capacity);
+   guint matched = 0;
+   for (size_t i = 0; i < count; i++) {
+      const rr_audio_cv_binding_t *edge = &edges[i];
+      if (g_hash_table_contains(ids, edge->source) ||
+          g_hash_table_contains(ids, edge->target) ||
+          (g_str_has_prefix(edge->source, "control.") && g_hash_table_contains(ids, edge->source + 8))) {
+         matched++;
+         if (disconnect) audio_request_cv_binding(edge, false);
+      }
+   }
+   g_free(edges);
+   return matched;
+}
 static guint routing_compact_wire_count_for_set(GHashTable *ids) {
-   return routing_compact_meter_set(ids, FALSE);
+   return routing_compact_meter_set(ids, FALSE) + routing_cv_property_set(ids, FALSE);
 }
 static guint routing_compact_wire_disconnect_for_set(GHashTable *ids) {
-   return routing_compact_meter_set(ids, TRUE);
+   return routing_compact_meter_set(ids, TRUE) + routing_cv_property_set(ids, TRUE);
 }
 static void routing_compact_cable(cairo_t *cr, double sx, double sy, double dx, double dy) {
    cairo_new_path(cr);
@@ -15347,6 +15468,7 @@ static gboolean routing_compact_drag_release(double x, double y) {
          item->port = port;
          routing_compact_apply_hints(item);
          routing_compact_apply_widget(item);
+         routing_compact_migrate_property(item);
          routing_compact_save(item);
       }
    } else if (item->position_dirty) {
@@ -15957,6 +16079,7 @@ static void routing_compact_set_effect(routing_compact_control_t *control, const
    routing_compact_apply_widget(control);
    control->effect_value = gtk_range_get_value(GTK_RANGE(control->value));
    routing_compact_numeric_publish(control, 'S');
+   routing_compact_migrate_property(control);
    gtk_widget_set_sensitive(control->value, TRUE);
    if (control->selector) {
       gtk_widget_set_sensitive(control->selector, TRUE);
@@ -16439,6 +16562,10 @@ static gboolean routing_disconnect_painted_wire(const routing_painted_wire_t *wi
             return TRUE;
          }
          return FALSE;
+      case ROUTING_WIRE_PROPERTY:
+         audio_request_cv_binding(&wire->property, false);
+         routing_queue();
+         return TRUE;
       case ROUTING_WIRE_COMPACT: {
          routing_compact_control_t *control = compact_control_find(wire->source);
          if (!control) {
