@@ -3,7 +3,7 @@
  * and appearance; the core supplies immutable sample snapshots. */
 typedef struct {
    RRFloatPanel *panel;
-   GtkWidget *display, *unit, *status;
+   GtkWidget *display, *status;
    rr_voltage_sample_t sample;
    unsigned digits;
    bool audio;
@@ -256,7 +256,7 @@ static void voltage_face_draw_bar(cairo_t *cr, const routing_voltage_face_t *f,
    const double gap = total > 20 ? 1.8 : 2.2;
    const double led_width = MAX(1., (width - 2. * margin -
                                   gap * (total - 1)) / total);
-   const double led_height = MIN(14., MAX(6., height - 12.));
+   const double led_height = MAX(1., height - 12.);
    const double y = (height - led_height) * .5;
    double x = margin;
    if (!f->tri_color) {
@@ -293,25 +293,31 @@ static gboolean voltage_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
    for (const char *p = text; *p; p++) {
       count += *p != '.';
    }
-   double scale = MIN((width - 10.) / (34. * f->digits), (height - 8.) / 56.);
+   /* Give the decimal its own gutter instead of drawing over segment C.
+    * Reserve a constant gutter even for HI/LO/disconnected readouts so
+    * switching values does not resize the face. Scale to the allocation. */
+   const double pitch = 36., gutter = 14.;
+   const double face_width = pitch * f->digits + gutter;
+   const double scale = MIN((width - 8.) / face_width, (height - 6.) / 56.);
    if (scale <= 0.) {
       return FALSE;
    }
-   cairo_translate(cr, (width - 34. * f->digits * scale) / 2.,
+   cairo_translate(cr, (width - face_width * scale) / 2.,
       (height - 56. * scale) / 2.);
    cairo_scale(cr, scale, scale);
    const unsigned offset = count < f->digits ? f->digits - count : 0;
+   double x = strchr(text, '.') ? 0. : gutter * .5;
    const char *p = text;
    static const double xy[7][2] = {{4,4},{28,6},{28,30},{4,52},{2,30},{2,6},{4,28}};
    for (unsigned i = 0; i < f->digits; i++) {
       char c = i < offset || !*p ? ' ' : *p++;
-      bool dot = i >= offset && *p == '.';
+      bool dot = i >= offset && c != ' ' && *p == '.';
       if (dot) {
          p++;
       }
       unsigned mask = voltage_segments(c);
       cairo_save(cr);
-      cairo_translate(cr, 34. * i, 0);
+      cairo_translate(cr, x, 0);
       for (unsigned seg = 0; seg < 7; seg++) {
          cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue,
             mask & (1u << seg) ? 1. : .10);
@@ -319,36 +325,27 @@ static gboolean voltage_face_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
             seg == 1 || seg == 2 || seg == 4 || seg == 5);
       }
       if (dot) {
-         cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, .22);
-         cairo_arc(cr, 30., 51., 4.1, 0, 2. * G_PI);
+         cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, 1.);
+         cairo_arc(cr, pitch + gutter * .5 - 3., 50., 4., 0, 2. * G_PI);
          cairo_fill(cr);
       }
-      cairo_set_source_rgba(cr, f->color.red, f->color.green, f->color.blue, dot ? 1. : .10);
-      cairo_arc(cr, 30., 51., 3.2, 0, 2. * G_PI);
-      cairo_fill(cr);
       cairo_restore(cr);
+      x += pitch + (dot ? gutter : 0.);
    }
    return FALSE;
 }
 static void voltage_face_resize(routing_voltage_face_t *f) {
    if (f->display) {
-      if (f->bar) {
-         unsigned count = f->tri_color ? f->green_leds + f->yellow_leds + f->red_leds :
-                                         f->led_count;
-         gtk_widget_set_size_request(f->display, 16 + (gint)count * 8, 32);
-      } else {
-         gtk_widget_set_size_request(f->display, 34 * (gint)f->digits + 12, 68);
-      }
+      /* The allocation, not the number of digits, determines the scale.
+       * Preserve the user's window geometry when changing meter properties. */
       gtk_widget_queue_draw(f->display);
-      rr_floating_panel_fit_content(f->panel);
    }
 }
 static void voltage_face_unit_update(routing_voltage_face_t *f) {
-   if (f->unit) {
-      gtk_label_set_text(GTK_LABEL(f->unit), f->audio ? "V AC" : "V");
-      gtk_widget_set_tooltip_text(f->unit, f->audio
-         ? "Audio peak voltage, in volts AC (not RMS)"
-         : "Control voltage, in volts DC");
+   if (f->display) {
+      gtk_widget_set_tooltip_text(f->display, f->audio ?
+         "Audio peak voltage (V AC, not RMS). Right-click for properties." :
+         "Control voltage (V DC). Right-click for properties.");
    }
 }
 static void voltage_face_close(gpointer data) {
@@ -386,24 +383,22 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    }
    rr_floating_panel_set_initial_position(f->panel, 24 + (slot - 1) % 4 * 175,
       90 + (slot - 1) / 4 * 115);
-   rr_floating_panel_require_shrinkwrap(f->panel);
+   rr_floating_panel_set_resizable(f->panel, TRUE);
+   rr_floating_panel_set_never_scroll(f->panel);
+   rr_floating_panel_set_default_dimensions(f->panel, MAX(200, 36 * (gint)f->digits + 36), 135);
    rr_floating_panel_set_close_callback(f->panel, voltage_face_close, GUINT_TO_POINTER(slot));
    rr_floating_panel_set_properties_callback(f->panel, voltage_face_properties_open, GUINT_TO_POINTER(slot));
    GtkWidget *body = rr_floating_panel_body(f->panel);
-   GtkWidget *readout = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-   gtk_widget_set_halign(readout, GTK_ALIGN_CENTER);
    f->display = gtk_drawing_area_new();
+   gtk_widget_set_size_request(f->display, 48, 24);
+   gtk_widget_set_hexpand(f->display, TRUE);
+   gtk_widget_set_vexpand(f->display, TRUE);
+   gtk_widget_set_halign(f->display, GTK_ALIGN_FILL);
+   gtk_widget_set_valign(f->display, GTK_ALIGN_FILL);
    gtk_widget_add_events(f->display, GDK_BUTTON_PRESS_MASK);
    g_signal_connect(f->display, "draw", G_CALLBACK(voltage_face_draw), f);
    g_signal_connect(f->display, "button-press-event", G_CALLBACK(voltage_face_context), GUINT_TO_POINTER(slot));
-   gtk_widget_set_tooltip_text(f->display, "Right-click for menu; double-click for display properties");
-   gtk_box_pack_start(GTK_BOX(readout), f->display, FALSE, FALSE, 0);
-   f->unit = gtk_label_new(f->audio ? "V AC" : "V");
-   gtk_widget_set_valign(f->unit, GTK_ALIGN_CENTER);
-   gtk_widget_set_margin_start(f->unit, 2);
-   gtk_style_context_add_class(gtk_widget_get_style_context(f->unit), "dim-label");
-   gtk_box_pack_start(GTK_BOX(readout), f->unit, FALSE, FALSE, 0);
-   gtk_box_pack_start(GTK_BOX(body), readout, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(body), f->display, TRUE, TRUE, 0);
    voltage_face_unit_update(f);
    f->status = gtk_label_new("No signal");
    gtk_label_set_ellipsize(GTK_LABEL(f->status), PANGO_ELLIPSIZE_END);
@@ -452,7 +447,7 @@ static void voltage_face_samples(const rr_event_message_t *msg, void *unused) {
       if (f->display && (redraw || new_panel)) {
          gtk_widget_queue_draw(f->display);
       }
-      if (f->unit && (unit_changed || new_panel)) {
+      if (f->display && (unit_changed || new_panel)) {
          voltage_face_unit_update(f);
       }
       if (f->status && (relabel || new_panel)) {
