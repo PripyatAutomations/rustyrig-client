@@ -418,8 +418,12 @@ int main(int argc, char **argv) {
    rr_floating_panel_show(first);
    drain_events();
    g_assert_false(gtk_widget_get_visible(first->content_scroller));
-   panel_roll(NULL, first);
+   /* Ordinary Show must preserve roll-up, but explicit manager recovery
+    * must reveal the complete panel, including its hidden body. */
+   g_assert_true(rr_floating_panel_rolled_named(first->id));
+   g_assert_true(rr_floating_panel_reveal_named(first->id));
    drain_events();
+   g_assert_false(rr_floating_panel_rolled_named(first->id));
    g_assert_false(first->rolled);
    g_assert_true(gtk_widget_get_visible(first->content_scroller));
    g_assert_cmpint(gtk_widget_get_allocated_height(first_frame), >=, expanded_h);
