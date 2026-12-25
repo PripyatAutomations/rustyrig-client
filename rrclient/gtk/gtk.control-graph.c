@@ -685,14 +685,10 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    cairo_set_font_size(cr, 12.);
    const char *title = rr_gate_kind_name(b->kind);
    cairo_text_extents_t ext;
-   cairo_text_extents(cr, title, &ext);
-   cairo_set_source_rgb(cr, .93, .96, .98);
-   cairo_move_to(cr, center - ext.width / 2. - ext.x_bearing, y + 17.);
-   cairo_show_text(cr, title);
-
    /* Paint leads first; the gate face masks their interior portions. */
    cairo_set_line_width(cr, 2.);
    cairo_set_font_size(cr, 10.);
+   gboolean input_valid[32] = {FALSE}, input_high[32] = {FALSE};
    for (unsigned pin = 0; pin < b->inputs; pin++) {
       const double py = pin_y(b, pin);
       gboolean connected = FALSE, fresh = TRUE, level = FALSE;
@@ -707,6 +703,10 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
             fresh = FALSE;
          }
          level |= v && hi;
+      }
+      if (pin < G_N_ELEMENTS(input_valid)) {
+         input_valid[pin] = connected && fresh;
+         input_high[pin] = level;
       }
       if (!connected || !fresh) {
          cairo_set_source_rgb(cr, .48, .51, .55);
@@ -749,13 +749,27 @@ static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    cairo_set_source_rgb(cr, .54, .66, .73);
    cairo_set_line_width(cr, 1.6);
    cairo_stroke(cr);
-   /* Leads are artwork; the shared typed sockets are the wire anchors. */
+   /* The gate name belongs on its actual symbol; the NOT triangle
+    * has more room toward the input edge. */
+   cairo_set_font_size(cr, 17.);
+   cairo_text_extents(cr, title, &ext);
+   const double title_x = b->kind == RR_GATE_NOT ? x + w * .42 : center;
+   cairo_set_source_rgb(cr, .93, .96, .98);
+   cairo_move_to(cr, title_x - ext.width / 2. - ext.x_bearing,
+                 output_y(b) - ext.height / 2. - ext.y_bearing);
+   cairo_show_text(cr, title);
+   /* State LEDs do not replace connectors or change hit testing. */
    const rr_gtk_graph_signal_t signal = b->kind == RR_GATE_NOT ?
       RR_GTK_GRAPH_SIGNAL_NUMBER : RR_GTK_GRAPH_SIGNAL_BOOLEAN;
    for (unsigned pin = 0; pin < b->inputs; pin++) {
-      rr_gtk_graph_typed_port_draw(cr, input_x(b, pin), pin_y(b, pin), signal, FALSE);
+      const double px = input_x(b, pin), py = pin_y(b, pin);
+      rr_gtk_graph_typed_port_draw(cr, px, py, signal, FALSE);
+      if (pin < G_N_ELEMENTS(input_valid)) {
+         logic_status_light(cr, px + 12., py, input_valid[pin], input_high[pin]);
+      }
    }
    rr_gtk_graph_typed_port_draw(cr, output_x(b), output_y(b), signal, TRUE);
+   logic_status_light(cr, output_x(b) - 12., output_y(b), valid, high);
    if (selected_cb && selected_cb(b->id, selected_user)) {
       cairo_set_source_rgba(cr, .20, .55, .93, .90);
       cairo_set_line_width(cr, 2.);
