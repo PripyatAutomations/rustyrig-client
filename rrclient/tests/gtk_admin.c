@@ -375,9 +375,10 @@ int main(int argc, char **argv) {
    assert(!strcmp(dict_get(sent, "tail", ""), "add new-user view,chat"));
    assert(!strcmp(dict_get(sent, "profile", ""), "alpha"));
    assert(dict_get(sent, "client.request.id", NULL));
-   const char *titles[] = {"Enabled", "Name", "Email", "MaxClones", "Pass Set", "Pass Exp", "Privileges", "Chg Req", "Full Rig Access"};
+   const char *titles[] = {"Enabled", "Name", "Email", "MaxClones", "Pass Set", "Pass Exp", "Privileges", "Chg Req", "Password Login", "Full Rig Access"};
 
-   for (unsigned i = 0; i < 9; i++) {
+   assert(gtk_tree_view_get_n_columns(GTK_TREE_VIEW(tables[0].tree)) == G_N_ELEMENTS(titles));
+   for (unsigned i = 0; i < G_N_ELEMENTS(titles); i++) {
       assert(!strcmp(gtk_tree_view_column_get_title(gtk_tree_view_get_column(GTK_TREE_VIEW(tables[0].tree), i)), titles[i]));
    }
 

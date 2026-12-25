@@ -8,6 +8,27 @@
 #include "rrclient/gtk/gtk.chat.links.c"
 #include "rrclient/gtk/gtk.chat.highlight.c"
 /* Standalone chat/formatting fixture: no real WS, local SDR, or RF stream. */
+char **client_cmd_completions(const char *line, const char *word) {
+   (void)line;
+   (void)word;
+   return NULL;
+}
+void client_cmd_completion_describe(const char *line, const char *value, char *out, size_t capacity) {
+   (void)line;
+   (void)value;
+   if (out && capacity) {
+      out[0] = 0;
+   }
+}
+void gtk_freq_entry_set_rejection(GtkFreqEntry *entry, bool rejected, guint64 frequency_hz, guint64 serial) {
+   (void)entry;
+   (void)rejected;
+   (void)frequency_hz;
+   (void)serial;
+}
+void rrclient_local_bridge_disconnect(void) {
+   /* No SDR attached in the formatting fixture. */
+}
 static bool test_roomvoice_muted = true;
 bool rrclient_roomvoice_local_muted(void) {
    return test_roomvoice_muted;

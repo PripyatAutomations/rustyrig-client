@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 #include <assert.h>
+#include "gtk_test_events.h"
 #include <rrclient/gtk/gtk.core.c>
 #include <rrclient/gtk/gtk.serverpick.c>
 
@@ -82,6 +83,8 @@ static GtkWidget *find_tree(GtkWidget *widget) {
 
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
+   gtk_test_events_init();
+   event_on_message_domain_token("client.ui.owner.action", frontend_gtk_owner_action_event, NULL, "gtk");
    main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
    GtkWidget *overlay = gtk_overlay_new();
    main_notebook = gtk_notebook_new();
@@ -156,5 +159,6 @@ int main(int argc, char **argv) {
    gtk_widget_destroy(main_window);
    main_window = main_notebook = NULL;
    dict_free(cfg);
+   event_shutdown();
    puts("PASS: real GTK picker callback, existing-window reuse, URL profiles and selected profile connection");
 }

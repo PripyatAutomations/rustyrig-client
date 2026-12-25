@@ -258,15 +258,7 @@ int userlist_compare(const struct rr_user *left, const struct rr_user *right) {
 }
 
 const char *userlist_irc_prefix(const struct rr_user *user) {
-   const char *modes = user->privs + 4;
-   bool op = strpbrk(modes, "qaoh") != NULL;
-   bool voice = strchr(modes, 'v') != NULL;
-
-   if (user->irc_oper) {
-      return op ? "!@" : voice ? "!+" : "!";
-   }
-
-   return op ? "@" : voice ? "+" : "";
+   return rr_user_irc_prefix(user);
 }
 
 void userlist_display_name(const struct rr_user *user, char *out, size_t capacity) {

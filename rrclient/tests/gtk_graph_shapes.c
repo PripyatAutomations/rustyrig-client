@@ -273,7 +273,8 @@ int main(void) {
    rr_gtk_graph_node_t trunk = {.title = "Trunk", .trunk_rows = 3};
    assert(rr_gtk_graph_node_height(&regular) == RR_GTK_GRAPH_COMPACT_H);
    rr_gtk_graph_set_rackbay_style(TRUE);
-   assert(rr_gtk_graph_node_height(&regular) == 160.);
+   assert(rr_gtk_graph_node_height(&regular) ==
+          ceil(RR_GTK_GRAPH_COMPACT_H / RRUI_GTK_RACK_UNIT_H) * RRUI_GTK_RACK_UNIT_H);
    assert(fmod(rr_gtk_graph_node_height(&trunk), RRUI_GTK_RACK_UNIT_H) == 0.);
    assert(rrui_gtk_rack_snap_y(95., 64.) == 104.);
    cairo_surface_t *rack_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 500, 500);

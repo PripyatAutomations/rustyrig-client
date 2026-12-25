@@ -123,11 +123,9 @@ WEAK struct rr_user *userlist_find_in_room(const char *name, const char *room) {
    return NULL;
 }
 
-/* Isolated fixtures do not initialize the IRC prefix-mode registry.
- * Tests that exercise IRC roles link the real implementation instead. */
+/* Use the production pure presentation helper even without a live roster. */
 WEAK const char *userlist_irc_prefix(const struct rr_user *user) {
-   (void)user;
-   return "";
+   return rr_user_irc_prefix(user);
 }
 
 WEAK void userlist_display_name(const struct rr_user *user, char *out, size_t capacity) {

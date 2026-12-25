@@ -20,6 +20,19 @@ enum { COL_PRIV_ICON, COL_USERNAME, COL_TALK_ICON, COL_MUTE_ICON, COL_ELMERNOOB_
 /* Native IRC display uses normalized channel status plus session oper knowledge. */
 extern const char *userlist_irc_prefix(const struct rr_user *user);
 
+/* Pure presentation helper shared by the real roster and isolated fixtures. */
+static inline const char *rr_user_irc_prefix(const struct rr_user *user) {
+   const char *modes = user->privs + 4;
+   bool op = strpbrk(modes, "qaoh") != NULL;
+   bool voice = strchr(modes, 'v') != NULL;
+
+   if (user->irc_oper) {
+      return op ? "!@" : voice ? "!+" : "!";
+   }
+
+   return op ? "@" : voice ? "+" : "";
+}
+
 static inline const char *select_user_icon(struct rr_user *cptr) {
    if (!strncmp(cptr->privs, "irc:", 4)) {
       return userlist_irc_prefix(cptr);
