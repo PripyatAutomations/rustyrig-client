@@ -295,25 +295,64 @@ static double pin_y(const gate_view_t *b, unsigned pin) {
    }
    return b->y + (b->inputs == 1 ? 56. : 20. + (72. * pin / (b->inputs - 1)));
 }
-static gboolean pin_hit(double x, double y, gate_view_t **target, unsigned *pin) {
-   double best = connection_snap_radius;
+static double solar_pin_y(const gate_view_t *b, unsigned pin);
+
+typedef struct {
+   gate_view_t *block;
+   unsigned pin;
+   gboolean output;
+} logic_socket_hit_t;
+
+/* Same typed socket coordinates for both drag directions, hover and
+ * group gesture arbitration. Notes have no signal sockets. */
+static gboolean logic_socket_hit(double x, double y, gboolean inputs, gboolean outputs,
+                                 logic_socket_hit_t *hit) {
+   double nearest = connection_snap_radius;
    gboolean found = FALSE;
-   for (unsigned i = 0; i < rr_logic_block_count; i++) {
-      gate_view_t *b = &rr_logic_blocks[i];
-      if (!logic_on_page(b->id)) {
+   for (unsigned i = rr_logic_block_count; i > 0; i--) {
+      gate_view_t *b = &rr_logic_blocks[i - 1];
+      if (!logic_on_page(b->id) || b->note) {
          continue;
       }
-      for (unsigned p = 0; p < b->inputs; p++) {
-         double d = hypot(x - input_x(b, p), y - pin_y(b, p));
-         if (d < best) {
-            best = d;
-            *target = b;
-            *pin = p;
-            found = TRUE;
+      rr_gtk_graph_port_t ports[35] = {{0}};
+      guint count = 0;
+      if (inputs) {
+         for (unsigned p = 0; p < MIN(b->inputs, 32u); p++) {
+            ports[count++] = (rr_gtk_graph_port_t){
+               .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+               .x = input_x(b, p), .y = pin_y(b, p)
+            };
          }
+      }
+      if (outputs && !b->sign) {
+         unsigned n = b->timer && b->timer_mode >= 4 ? 3u : 1u;
+         for (unsigned p = 0; p < n; p++) {
+            ports[count++] = (rr_gtk_graph_port_t){
+               .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN, .output = TRUE,
+               .x = output_x(b), .y = n == 3 ? solar_pin_y(b, p) : output_y(b)
+            };
+         }
+      }
+      guint ordinal = 0;
+      double distance = nearest;
+      gint p = rr_gtk_graph_nearest_port(ports, count, 0., 0., x, y,
+         nearest, &ordinal, &distance);
+      if (p >= 0 && (!found || distance < nearest)) {
+         found = TRUE;
+         nearest = distance;
+         *hit = (logic_socket_hit_t){.block=b, .pin=ordinal, .output=ports[p].output};
       }
    }
    return found;
+}
+static gboolean pin_hit(double x, double y, gate_view_t **target, unsigned *pin) {
+   logic_socket_hit_t hit;
+   if (!logic_socket_hit(x, y, TRUE, FALSE, &hit)) {
+      return FALSE;
+   }
+   *target = hit.block;
+   *pin = hit.pin;
+   return TRUE;
 }
 static gboolean solar_pin_name(const gate_view_t *b, unsigned pin, char id[RR_CONTROL_NAME_LEN]) {
    if (!b || !b->timer || b->timer_mode < 4 || pin > 2) {
@@ -350,22 +389,13 @@ static double solar_pin_y(const gate_view_t *b, unsigned pin) {
    return b->y + (pin == 0 ? 56. : pin == 1 ? 28. : 84.);
 }
 static gboolean output_hit(double x, double y, char out[RR_CONTROL_NAME_LEN]) {
-   for (unsigned i = 0; i < rr_logic_block_count; i++) {
-      gate_view_t *b = &rr_logic_blocks[i];
-      if (!logic_on_page(b->id)) {
-         continue;
+   logic_socket_hit_t hit;
+   if (logic_socket_hit(x, y, FALSE, TRUE, &hit)) {
+      if (hit.block->timer && hit.block->timer_mode >= 4) {
+         return solar_pin_name(hit.block, hit.pin, out);
       }
-      if (b->timer && b->timer_mode >= 4) {
-         for (unsigned pin = 0; pin < 3; pin++) {
-            if (hypot(x - output_x(b), y - solar_pin_y(b, pin)) < connection_snap_radius) {
-               solar_pin_name(b, pin, out);
-               return TRUE;
-            }
-         }
-      } else if (!b->sign && hypot(x - output_x(b), y - output_y(b)) < connection_snap_radius) {
-         g_strlcpy(out, b->id, RR_CONTROL_NAME_LEN);
-         return TRUE;
-      }
+      g_strlcpy(out, hit.block->id, RR_CONTROL_NAME_LEN);
+      return TRUE;
    }
    if (external_output_hit && external_output_hit(x, y, out)) {
       return TRUE;
@@ -1050,27 +1080,8 @@ const char *rr_logic_canvas_hit_block(double x, double y) {
    return NULL;
 }
 gboolean rr_logic_canvas_pin_at(double x, double y) {
-   for (unsigned i = 0; i < rr_logic_block_count; i++) {
-      const gate_view_t *b = &rr_logic_blocks[i];
-      if (!logic_on_page(b->id)) {
-         continue;
-      }
-      if (b->timer && b->timer_mode >= 4) {
-         for (unsigned j = 0; j < 3; j++) {
-            if (hypot(x - output_x(b), y - solar_pin_y(b, j)) < connection_snap_radius) {
-               return TRUE;
-            }
-         }
-      } else if (!b->sign && hypot(x - output_x(b), y - output_y(b)) < connection_snap_radius) {
-         return TRUE;
-      }
-      for (unsigned pin = 0; pin < (b->note ? 0 : b->inputs); pin++) {
-         if (hypot(x - input_x(b, pin), y - pin_y(b, pin)) < connection_snap_radius) {
-            return TRUE;
-         }
-      }
-   }
-   return FALSE;
+   logic_socket_hit_t hit;
+   return logic_socket_hit(x, y, TRUE, TRUE, &hit);
 }
 gboolean rr_logic_canvas_move_block(const char *id, double x, double y) {
    for (unsigned i = 0; i < rr_logic_block_count; i++) {
@@ -1510,6 +1521,23 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
    if (!rr_logic_model || !event) {
       return FALSE;
    }
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
+      logic_socket_hit_t hit;
+      if (logic_socket_hit(x, y, TRUE, TRUE, &hit)) {
+         drag_wire = (gint)(hit.block - rr_logic_blocks);
+         reverse_drag = !hit.output;
+         if (reverse_drag) {
+            reverse_pin = hit.pin;
+            g_strlcpy(reverse_to, hit.block->id, sizeof(reverse_to));
+         } else if (!(hit.block->timer && hit.block->timer_mode >= 4 &&
+                      solar_pin_name(hit.block, hit.pin, drag_from))) {
+            g_strlcpy(drag_from, hit.block->id, sizeof(drag_from));
+         }
+         mouse_x = x;
+         mouse_y = y;
+         return TRUE;
+      }
+   }
    for (int i = (int)rr_logic_block_count - 1; i >= 0; i--) {
       gate_view_t *b = &rr_logic_blocks[i];
       if (!logic_on_page(b->id)) {
@@ -1560,25 +1588,6 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
          drag_dx = x - b->x;
          drag_dy = y - b->y;
          return TRUE;
-      }
-      if (!b->sign && hypot(x - output_x(b), y - output_y(b)) < connection_snap_radius) {
-         drag_wire = i;
-         reverse_drag = FALSE;
-         g_strlcpy(drag_from, b->id, sizeof(drag_from));
-         mouse_x = x;
-         mouse_y = y;
-         return TRUE;
-      }
-      for (unsigned pin = 0; pin < (b->note ? 0 : b->inputs); pin++) {
-         if (hypot(x - input_x(b, pin), y - pin_y(b, pin)) < connection_snap_radius) {
-            drag_wire = i;
-            reverse_drag = TRUE;
-            reverse_pin = pin;
-            g_strlcpy(reverse_to, b->id, sizeof(reverse_to));
-            mouse_x = x;
-            mouse_y = y;
-            return TRUE;
-         }
       }
       if (x >= b->x && y >= b->y &&
           ((b->sign || logic_is_gate(b)) ? (x <= b->x + bw && y <= b->y + bh)

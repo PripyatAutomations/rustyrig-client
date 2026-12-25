@@ -1103,7 +1103,11 @@ static void script_gui_command(const rr_event_message_t *message, void *unused) 
          if (cmd.action == RR_GUI_UTILITY) {
             rr_floating_panel_set_floating_only(panel);
          }
-         rr_floating_panel_set_resizable(panel, TRUE);
+         if (!strcmp(cmd.id, "hf_conditions") && !strcmp(cmd.text, "HF Conditions")) {
+            rr_floating_panel_require_shrinkwrap(panel);
+         } else {
+            rr_floating_panel_set_resizable(panel, TRUE);
+         }
          if (wire_knob) {
             record->requested_visible = patchbay_wire_knob_saved_visible();
             record->root_patchbay = TRUE;

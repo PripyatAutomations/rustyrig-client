@@ -4620,60 +4620,86 @@ static gboolean routing_serial_pin_valid(const routing_serial_node_t *n, unsigne
    }
    return k < 2;
 }
+/* Expose every serial/virtual-rig connector to the common socket picker.
+ * The backend channel is the catalog index, not a guessed PCM ordinal. */
+static void routing_serial_ports(const routing_serial_node_t *n, rr_gtk_graph_port_t ports[7]) {
+   for (guint k = 0; k < 7; k++) {
+      double x = 0., y = 0.;
+      const gboolean valid = routing_serial_pin_valid(n, k);
+      if (valid) {
+         routing_serial_pin_position(n, k, &x, &y);
+      }
+      ports[k] = (rr_gtk_graph_port_t){
+         .signal = k < 4 ? RR_GTK_GRAPH_SIGNAL_SERIAL : RR_GTK_GRAPH_SIGNAL_AUDIO,
+         .x = x, .y = y, .disabled = !valid,
+         .output = n->virtual ? k < 3 || k == 6 : k == 3
+      };
+   }
+}
 static gboolean routing_serial_pin_hit(double x, double y, gint *index, guint *kind, gboolean *virtual) {
-   double radius = routing_pin_radius();
-   double closest = radius;
+   double closest = routing_pin_radius();
    gint best = -1;
    guint selected_kind = 0;
-
    for (guint i = 0; i < routing_serial_count; i++) {
       const routing_serial_node_t *n = &routing_serial_nodes[i];
       if (!routing_block_on_page(n->id)) {
          continue;
       }
-      for (guint k = 0; k < 7; k++) {
-         if (!routing_serial_pin_valid(n, k)) {
-            continue;
-         }
-         double px, py;
-         routing_serial_pin_position(n, k, &px, &py);
-         double d = hypot(x - px, y - py);
-
-         if (d <= closest) {
-            closest = d;
-            best = (gint)i;
-            selected_kind = k;
-         }
+      rr_gtk_graph_port_t ports[7];
+      routing_serial_ports(n, ports);
+      double distance = closest;
+      gint p = rr_gtk_graph_nearest_port(ports, G_N_ELEMENTS(ports),
+         0., 0., x, y, closest, NULL, &distance);
+      if (p >= 0 && (best < 0 || distance < closest)) {
+         closest = distance;
+         best = (gint)i;
+         selected_kind = (guint)p;
       }
    }
-
    if (best < 0) {
       return FALSE;
    }
    *index = best;
    *kind = selected_kind;
    *virtual = routing_serial_nodes[best].virtual;
-
    return TRUE;
 }
 
-static void routing_serial_bind(guint source, guint dest) {
-   const routing_serial_node_t *v = &routing_serial_nodes[source];
-   const routing_serial_node_t *r = &routing_serial_nodes[dest];
-
-   if (v->virtual && r->modem && routing_serial_kind >= 2) {
-      rr_sercom_serial_wire_t wire = {.vrig = v->slot, .modem = r->modem, .to_modem = routing_serial_kind == 2};
+/* Direct and off-page serial cables use the same backend adapter. Avoid
+ * ambient drag state: a trunk restore must never change the next gesture. */
+static gboolean routing_serial_bind(guint first, guint second, guint kind) {
+   if (first >= routing_serial_count || second >= routing_serial_count ||
+       first == second || kind >= 4) {
+      return FALSE;
+   }
+   const routing_serial_node_t *v = &routing_serial_nodes[first];
+   const routing_serial_node_t *r = &routing_serial_nodes[second];
+   if (!v->virtual && r->virtual) {
+      const routing_serial_node_t *swap = v;
+      v = r;
+      r = swap;
+   }
+   if (!v->virtual || r->virtual || !routing_serial_pin_valid(v, kind) ||
+       !routing_serial_pin_valid(r, kind)) {
+      return FALSE;
+   }
+   if (kind >= 2) {
+      if (!r->modem) {
+         return FALSE;
+      }
+      rr_sercom_serial_wire_t wire = {.vrig = v->slot, .modem = r->modem, .to_modem = kind == 2};
       event_emit_message(&(rr_event_message_t){.name = RR_SERCOM_SERIAL_WIRE_REQUEST, .payload = &wire, .length = sizeof(wire)});
-      return;
+      return TRUE;
    }
-   if (!v->virtual || r->virtual || routing_serial_kind >= 2 || !r->profile[0] || !r->rig[0]) {
-      return;
+   if (!r->profile[0] || !r->rig[0]) {
+      return FALSE;
    }
-   rr_sercom_vrig_bind_t request = {.slot = v->slot, .pins = 1u << routing_serial_kind};
+   rr_sercom_vrig_bind_t request = {.slot = v->slot, .pins = 1u << kind};
    g_strlcpy(request.profile, r->profile, sizeof(request.profile));
    g_strlcpy(request.rig, r->rig, sizeof(request.rig));
-   rr_event_message_t msg = {.name = RR_SERCOM_VRIG_BIND_REQUEST, .payload = &request, .length = sizeof(request)};
-   event_emit_message(&msg);
+   event_emit_message(&(rr_event_message_t){.name = RR_SERCOM_VRIG_BIND_REQUEST,
+      .payload = &request, .length = sizeof(request)});
+   return TRUE;
 }
 
 static void routing_serial_unbind(guint wire) {
@@ -21884,7 +21910,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
       for (gint i = (gint)routing_serial_count - 1; i >= 0; i--) {
          const routing_serial_node_t *n = &routing_serial_nodes[i];
 
-         if (n->modem || gx < n->x || gx > n->x + ROUTING_SERIAL_W || gy < n->y || gy > n->y + ROUTING_SERIAL_H) {
+         if (n->modem || !routing_block_on_page(n->id) ||
+             gx < n->x || gx > n->x + ROUTING_SERIAL_W || gy < n->y || gy > n->y + ROUTING_SERIAL_H) {
             continue;
          }
          routing_serial_move = i;
@@ -22969,11 +22996,7 @@ static gboolean routing_trunk_resolve_channel(const char *trunk, const char *pin
       if (a < 0 || b < 0 || a == b || source->channel != dest->channel || routing_serial_nodes[a].virtual == routing_serial_nodes[b].virtual) {
          return FALSE;
       }
-      guint v = routing_serial_nodes[a].virtual ? (guint)a : (guint)b;
-      guint p = routing_serial_nodes[a].virtual ? (guint)b : (guint)a;
-      routing_serial_kind = source->channel;
-      routing_serial_bind(v, p);
-      return TRUE;
+      return routing_serial_bind((guint)a, (guint)b, source->channel);
    }
    if (source->signal != dest->signal) {
       return FALSE;
@@ -23269,7 +23292,8 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
          char trunk[64], pin[16];
          if (routing_trunk_pin_hit(gx, gy, trunk, pin)) {
             if (!routing_trunk_attach_serial(trunk, pin, (guint)routing_serial_drag, routing_serial_kind, gx, gy)) {
-               g_warning("Routing: serial trunk binding was rejected");
+               routing_connection_refused(routing_serial_nodes[routing_serial_drag].id,
+                  trunk, "Serial trunk rejected: incompatible channel, direction or page");
             }
             routing_serial_drag = routing_serial_move = -1;
             routing_serial_moved = FALSE;
@@ -23313,15 +23337,13 @@ static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event,
                   rr_vrig_rx_request(&req);
                }
             }
-         } else if (routing_serial_pin_hit(gx, gy, &target, &kind, &is_virtual) && kind == routing_serial_kind && target != routing_serial_drag) {
-            const routing_serial_node_t *origin = &routing_serial_nodes[routing_serial_drag];
-            const routing_serial_node_t *dest = &routing_serial_nodes[target];
-
-            if (origin->virtual && !dest->virtual) {
-               routing_serial_bind((guint)routing_serial_drag, (guint)target);
-            } else if (!origin->virtual && dest->virtual) {
-               routing_serial_bind((guint)target, (guint)routing_serial_drag);
-            }
+         } else if (routing_serial_kind < 4 &&
+                    (!routing_serial_pin_hit(gx, gy, &target, &kind, &is_virtual) ||
+                     kind != routing_serial_kind ||
+                     !routing_serial_bind((guint)routing_serial_drag, (guint)target, kind))) {
+            routing_connection_refused(routing_serial_nodes[routing_serial_drag].id,
+               target >= 0 ? routing_serial_nodes[target].id : NULL,
+               "Serial sockets must match CAT, GPS, or modem direction on a virtual rig and its peer");
          }
       } else if (routing_serial_move >= 0 && routing_serial_moved && (guint)routing_serial_move < routing_serial_count) {
          routing_serial_node_t *n = &routing_serial_nodes[routing_serial_move];
