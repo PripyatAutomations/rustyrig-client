@@ -212,46 +212,9 @@ int main(void) {
       dict_add_ulong(d, "media.direct-lease-seconds", 60);
       dict_add(d, "media.direct-security", encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
 
-      if (!i) {
-         /* A peer voice offer cannot use the owner-rig automatic exception. */
-         dict_add(d, "media.kind", "voice");
-         dict_add(d, "media.codec", "s16l");
-         char *voice_payload = irc_dcc_audio_encode(client.token, d);
-         assert(voice_payload);
-         dict *voice_offer = irc_dcc_audio_decode(voice_payload);
-         assert(voice_offer);
-         free(voice_payload);
-         event_emit_dict("irc.dcc.audio", &client, voice_offer);
-         dict_free(voice_offer);
-         rrclient_direct_poll();
-         uint8_t no_peer[1200];
-         assert(recv(fd, no_peer, sizeof(no_peer), MSG_DONTWAIT) < 0);
-         dict_del(d, "media.kind");
-         dict_del(d, "media.codec");
-         char *payload = irc_dcc_audio_encode("wrong-session", d);
-         assert(payload);
-         dict *offer = irc_dcc_audio_decode(payload);
-         assert(offer);
-         free(payload);
-         event_emit_dict("irc.dcc.audio", &client, offer);
-         dict_free(offer);
-         rrclient_direct_poll();
-         uint8_t ignored[1200];
-         assert(recv(fd, ignored, sizeof(ignored), MSG_DONTWAIT) < 0);
-         payload = irc_dcc_audio_encode(client.token, d);
-         assert(payload);
-         offer = irc_dcc_audio_decode(payload);
-         assert(offer);
-         free(payload);
-         event_emit_dict("irc.dcc.audio", &client, offer);
-         /* A discovered channel without a subscription must not attach unsolicited offers. */
-         dict_add(offer, "media.chan-uuid", "unsolicited-channel");
-         assert(rrclient_direct_set_mode(&client, "unsolicited-channel", RR_MEDIA_AUTO));
-         event_emit_dict("irc.dcc.audio", &client, offer);
-         dict_free(offer);
-      } else {
-         rrclient_direct_message(&client, d);
-      }
+      /* Rig RTP grants travel over the authenticated rrprotocol control
+       * path, not legacy IRC DCC audio. Exercise both directions identically. */
+      rrclient_direct_message(&client, d);
       dict_free(d);
    }
 
