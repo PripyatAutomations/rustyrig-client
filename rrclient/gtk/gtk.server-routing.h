@@ -10,7 +10,9 @@ gboolean gtk_server_routing_property_can_write(const char *id);
 void gtk_server_routing_property_changed(const char *id);
 gboolean gtk_server_routing_apply_staged(void);
 /* Generic descriptor-driven editor; no block-family logic in this UI. */
+/* Explicit editor ownership; never resolve the same ID against the other graph. */
 gboolean gtk_block_properties_dialog(const char *id, GtkWidget *parent);
+gboolean gtk_server_block_properties_dialog(const char *id, GtkWidget *parent);
 /* Used when creating a block before its instance has been registered. */
 gboolean gtk_block_properties_edit(const rr_block_property_provider_t *provider,
                                    void *owner, const char *id, GtkWidget *parent);
