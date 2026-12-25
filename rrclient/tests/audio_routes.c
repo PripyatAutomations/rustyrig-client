@@ -142,6 +142,11 @@ bool rrclient_media_rx_is_active_tx(const char *uuid) {
    return active_rx_uuid && !strcmp(active_rx_uuid, uuid);
 }
 
+/* This fixture simulates an RX channel with confirmed local TX. */
+bool rrclient_media_rx_ptt_confirmed(const char *uuid) {
+   return rrclient_media_rx_is_active_tx(uuid);
+}
+
 static rrconn_t first, second;
 rrconn_t *ws_conn = &first;
 rrconn_t *rrclient_active_connection(void) {

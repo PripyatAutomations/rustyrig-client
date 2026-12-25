@@ -7,6 +7,26 @@
 #include "rrclient/main.c"
 #undef main
 
+/* No live profiles or audio streams in the scheduler-only fixture. */
+void rrclient_ws_bytes(uint64_t *rx, uint64_t *tx, uint64_t *text_rx) {
+   if (rx) *rx = 0;
+   if (tx) *tx = 0;
+   if (text_rx) *text_rx = 0;
+}
+const char *rrclient_connection_iter(unsigned index) {
+   (void)index;
+   return NULL;
+}
+int rrclient_connection_state(const char *profile) {
+   (void)profile;
+   return 0;
+}
+size_t audio_rx_streams(struct rrclient_rx_stream *streams, size_t capacity) {
+   (void)streams;
+   (void)capacity;
+   return 0;
+}
+
 static unsigned network_polls, reconnect_polls, ui_ticks;
 static gint64 max_ui_gap, last_ui_tick;
 void rrclient_direct_poll(void) {

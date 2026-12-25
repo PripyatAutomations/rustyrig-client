@@ -529,7 +529,7 @@ int main(void) {
    assert(rr_audio_graph_listen_bus(48000, "local.mix.tx.lq") == NULL);
    assert(rr_audio_graph_listen_bus(16000, "tx.transport") == NULL);
    assert(rr_audio_graph_listen_bus(16000, NULL) == NULL);
-   assert(rr_audio_graph_listen_bus(32000, "local.mix.rx.hq") == NULL);
+   assert(!strcmp(rr_audio_graph_listen_bus(32000, "local.mix.rx.hq"), "local.mix.rx.hq"));
    /* The graph shows the actual adapter path, never a phantom direct edge. */
    g = rr_audio_graph_new();
    assert(g);
@@ -540,7 +540,9 @@ int main(void) {
    assert(rr_audio_graph_add_channel_link(g, "test.rx16", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
    assert(rr_audio_graph_add_link(g, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 4);
+   /* Each mixer input has independent L/R edges; the single-input
+    * converter retains its atomic stereo link. */
+   assert(rr_audio_graph_link_count(g) == 5);
    rr_audio_graph_free(g);
    /* Cross-port links must preserve I/Q source identity independently of
     * the LV2 destination channel; two sources cannot occupy one input. */
