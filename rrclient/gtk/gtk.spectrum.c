@@ -209,7 +209,7 @@ static GtkWidget *waterfall_camera_button(void) {
 #define HISTORY 48
 #define SPECTRUM_AXIS_FONT 20
 #define SPECTRUM_AXIS_HEIGHT 30
-#define SPECTRUM_HOVER_FONT 20
+#define SPECTRUM_HOVER_FONT 12
 
 /* Opt-in, low-overhead field diagnostics for reports of high client CPU
  * after SDR connection. Avoid logging every RF sample or every draw. */
@@ -279,6 +279,52 @@ static gboolean spectrum_fullscreen_key(GtkWidget *window, GdkEventKey *event, g
       return TRUE;
    }
    return FALSE;
+}
+
+/* Draw a small, non-interactive label in the same coordinate space as the
+ * displayed bins. Per-widget pointer state avoids dangling fullscreen pointers. */
+typedef struct { double x, y; } waterfall_hover_t;
+static void waterfall_hover_motion(GtkWidget *widget, double x, double y) {
+   waterfall_hover_t *hover=g_object_get_data(G_OBJECT(widget),"rr-waterfall-hover");
+   if(!hover) {
+      hover=g_new0(waterfall_hover_t,1);
+      g_object_set_data_full(G_OBJECT(widget),"rr-waterfall-hover",hover,g_free);
+   }
+   hover->x=x;
+   hover->y=y;
+   gtk_widget_queue_draw(widget);
+}
+static gboolean waterfall_hover_leave(GtkWidget *widget,GdkEventCrossing *event,gpointer unused) {
+   (void)event;
+   (void)unused;
+   g_object_set_data(G_OBJECT(widget),"rr-waterfall-hover",NULL);
+   gtk_widget_queue_draw(widget);
+   return FALSE;
+}
+static void waterfall_frequency_popup(cairo_t *cr,int width,int plot_height,double x,double y,const char *label) {
+   if(x<0. || x>=width || y<0. || y>=plot_height) return;
+   cairo_save(cr);
+   cairo_set_source_rgba(cr,1.,1.,1.,.6);
+   cairo_set_line_width(cr,1.);
+   cairo_move_to(cr,x+.5,0.);
+   cairo_line_to(cr,x+.5,plot_height);
+   cairo_stroke(cr);
+   cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+   cairo_set_font_size(cr,SPECTRUM_HOVER_FONT*spectrum_ui_scale());
+   cairo_text_extents_t ext;
+   cairo_text_extents(cr,label,&ext);
+   double bw=ceil(ext.width)+10., bh=ceil(ext.height)+8.;
+   double left=x+12.;
+   if(left+bw>width-2.) left=x-bw-12.;
+   left=CLAMP(left,2.,MAX(2.,width-bw-2.));
+   double top=CLAMP(y-bh-8.,2.,MAX(2.,plot_height-bh-2.));
+   cairo_set_source_rgba(cr,.035,.045,.06,.92);
+   cairo_rectangle(cr,left,top,bw,bh);
+   cairo_fill(cr);
+   cairo_set_source_rgb(cr,.97,.97,.98);
+   cairo_move_to(cr,left+5.-ext.x_bearing,top+4.-ext.y_bearing);
+   cairo_show_text(cr,label);
+   cairo_restore(cr);
 }
 
 typedef struct {
@@ -590,6 +636,7 @@ static void af_pan_move(spectrum_panel_t *p, double x, int width) {
 static gboolean af_motion(GtkWidget *widget, GdkEventMotion *event, gpointer data) {
    spectrum_panel_t *p = data;
 
+   waterfall_hover_motion(widget,event->x,event->y);
    if (!p->dragging) {
       return FALSE;
    }
@@ -661,7 +708,7 @@ static void af_fullscreen_toggle(spectrum_panel_t *p) {
    p->fullscreen = window;
    p->fullscreen_drawing = drawing;
    gtk_window_set_title(GTK_WINDOW(window), "RustyRig AF Waterfall");
-   gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+   gtk_widget_add_events(drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
    gtk_container_add(GTK_CONTAINER(window), drawing);
    g_signal_connect(window, "destroy", G_CALLBACK(af_fullscreen_closed), p);
    g_signal_connect(window, "key-press-event", G_CALLBACK(spectrum_fullscreen_key), NULL);
@@ -669,6 +716,7 @@ static void af_fullscreen_toggle(spectrum_panel_t *p) {
    g_signal_connect(drawing, "button-press-event", G_CALLBACK(af_click), p);
    g_signal_connect(drawing, "button-release-event", G_CALLBACK(af_release), p);
    g_signal_connect(drawing, "motion-notify-event", G_CALLBACK(af_motion), p);
+   g_signal_connect(drawing,"leave-notify-event",G_CALLBACK(waterfall_hover_leave),NULL);
    gtk_window_fullscreen(GTK_WINDOW(window));
    gtk_widget_show_all(window);
    gtk_window_present(GTK_WINDOW(window));
@@ -870,6 +918,12 @@ static gboolean draw_spectrum(GtkWidget *widget, cairo_t *cr, gpointer data) {
       cairo_show_text(cr, "R");
    }
 
+   waterfall_hover_t *hover=g_object_get_data(G_OBJECT(widget),"rr-waterfall-hover");
+   if(hover && p->count) {
+      char label[32];
+      g_snprintf(label,sizeof(label),"%u Hz",af_x_to_hz(p,hover->x,width));
+      waterfall_frequency_popup(cr,width,plot_height,hover->x,hover->y,label);
+   }
    spectrum_profile_draw("AF", &spectrum_af_perf, draw_started_us);
    return FALSE;
 }
@@ -1314,7 +1368,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    p->display_gain_db = waterfall_gain_load(p->gain_setting_key, "ui.waterfall.af.gain-db", -40.0, 60.0);
 
    p->drawing = waterfall_drawing_new();
-   gtk_widget_add_events(p->drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+   gtk_widget_add_events(p->drawing, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK | GDK_LEAVE_NOTIFY_MASK);
    gtk_widget_set_size_request(p->drawing, -1, 80);
    gtk_widget_set_vexpand(p->drawing, TRUE);
    gtk_widget_set_hexpand(p->drawing, TRUE);
@@ -1379,6 +1433,7 @@ GtkWidget *rr_gtk_spectrum_panel_new(const char *server, const char *room) {
    g_signal_connect(p->drawing, "draw", G_CALLBACK(draw_spectrum), p);
    g_signal_connect(p->drawing, "button-press-event", G_CALLBACK(af_click), p);
    g_signal_connect(p->drawing, "motion-notify-event", G_CALLBACK(af_motion), p);
+   g_signal_connect(p->drawing,"leave-notify-event",G_CALLBACK(waterfall_hover_leave),NULL);
    g_signal_connect(p->drawing, "button-release-event", G_CALLBACK(af_release), p);
    g_signal_connect(p->source, "changed", G_CALLBACK(source_changed), p);
    g_signal_connect(p->gain, "value-changed", G_CALLBACK(gain_changed), p);
@@ -2060,23 +2115,7 @@ static gboolean rf_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
       double freq = (view_low + (view_high - view_low) * x / (w - 1)) / 1e6;
       char label[48];
       snprintf(label, sizeof(label), "%.6f MHz", freq);
-      cairo_save(cr);
-      cairo_set_source_rgba(cr, .95, .95, .95, .65);
-      cairo_set_line_width(cr, 1);
-      cairo_move_to(cr, x + .5, 0);
-      cairo_line_to(cr, x + .5, plot_h);
-      cairo_stroke(cr);
-      cairo_set_font_size(cr, SPECTRUM_HOVER_FONT * spectrum_ui_scale());
-      cairo_text_extents_t ext;
-      cairo_text_extents(cr, label, &ext);
-      double tx = CLAMP(x - ext.width / 2, 5., MAX(5., w - ext.width - 9.));
-      cairo_set_source_rgba(cr, 0, 0, 0, .85);
-      cairo_rectangle(cr, tx - 4, 4, ext.width + 8, 30);
-      cairo_fill(cr);
-      cairo_set_source_rgb(cr, 1, 1, 1);
-      cairo_move_to(cr, tx, 27);
-      cairo_show_text(cr, label);
-      cairo_restore(cr);
+      waterfall_frequency_popup(cr,w,plot_h,x,p->hover_y,label);
    }
 
    spectrum_profile_draw("RF", &spectrum_rf_perf, draw_started_us);
