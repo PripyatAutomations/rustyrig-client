@@ -100,7 +100,7 @@ typedef struct {
    unsigned value, input_rate_hz;
    rr_pcm_resampler_t *rx_resampler;
    unsigned rx_resampler_source_rate;
-   guint64 drops, received;
+   guint64 drops, received, pcm_frames_delivered;
    char text[RR_LOCAL_MODEM_TEXT];
    size_t text_len;
    char line[RR_LOCAL_MODEM_TEXT];
@@ -1322,9 +1322,8 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes) != (ssize_t)bytes) {
             d->drops++;
          } else {
-            char id[64];
-            g_snprintf(id, sizeof(id), "modem%u.rx", i+1);
-            rr_audio_graph_pcm_account(id, FALSE, frames);
+    /* Count only completed, nonblocking PCM writes. */
+    d->pcm_frames_delivered += frames;
          }
          continue;
       }
@@ -1369,9 +1368,8 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, mono, bytes) != (ssize_t)bytes) {
             d->drops++;
          } else {
-            char id[64];
-            g_snprintf(id, sizeof(id), "modem%u.rx", i+1);
-            rr_audio_graph_pcm_account(id, FALSE, converted);
+    /* Count only completed, nonblocking PCM writes. */
+    d->pcm_frames_delivered += converted;
          }
       }
    }
