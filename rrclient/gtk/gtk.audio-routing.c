@@ -10538,12 +10538,8 @@ static gboolean routing_listener_dialog(unsigned slot) {
    GtkWidget *heading = gtk_label_new("Active listening sources (checked = heard)");
    gtk_label_set_xalign(GTK_LABEL(heading), 0.);
    gtk_box_pack_start(GTK_BOX(outer), heading, FALSE, FALSE, 0);
-   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(scroll, 350, MIN(350, 110 + 22 * RR_AUDIO_MIX_INPUT_MAX));
    form->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-   gtk_container_add(GTK_CONTAINER(scroll), form->rows);
-   gtk_box_pack_start(GTK_BOX(outer), scroll, TRUE, TRUE, 0);
+   gtk_box_pack_start(GTK_BOX(outer), form->rows, FALSE, FALSE, 0);
    unsigned connected = 0;
    for (unsigned i = 0; i < RR_AUDIO_MIX_INPUT_MAX; i++) {
       char source[64] = {0};
@@ -10640,7 +10636,9 @@ static gboolean routing_selector_dialog(unsigned slot) {
    GtkWidget *popover = gtk_popover_new(dropdown);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(scroll, 350, 280);
+   gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 280);
    form->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
    gtk_container_add(GTK_CONTAINER(scroll), form->rows);
    gtk_container_add(GTK_CONTAINER(popover), scroll);
@@ -14641,7 +14639,6 @@ static gboolean routing_compound_properties(const char *id) {
    GtkWidget *dialog=gtk_dialog_new_with_buttons("Complex Block (IC) Properties",
        owner,GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
        "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
-   gtk_window_set_default_size(GTK_WINDOW(dialog),640,510);
    GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    gtk_container_set_border_width(GTK_CONTAINER(content),12);
    GtkWidget *heading=gtk_label_new(page->title[0]?page->title:"Compound");
@@ -14667,15 +14664,10 @@ static gboolean routing_compound_properties(const char *id) {
       "to the upper-left of the IC block.");
    gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
    gtk_box_pack_start(GTK_BOX(content),hint,FALSE,FALSE,5);
-   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-       GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_vexpand(scroll,TRUE);
-   gtk_box_pack_start(GTK_BOX(content),scroll,TRUE,TRUE,4);
    GtkWidget *grid=gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid),7);
    gtk_grid_set_column_spacing(GTK_GRID(grid),10);
-   gtk_container_add(GTK_CONTAINER(scroll),grid);
+   gtk_box_pack_start(GTK_BOX(content),grid,FALSE,FALSE,4);
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Mount"),0,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Control"),1,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("X"),2,0,1,1);

@@ -7416,11 +7416,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    GtkWidget *grid = gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
-   GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(scroller, 600, 430);
-   gtk_container_add(GTK_CONTAINER(scroller), grid);
-   gtk_box_pack_start(GTK_BOX(area), scroller, TRUE, TRUE, 6);
+   gtk_box_pack_start(GTK_BOX(area), grid, FALSE, FALSE, 6);
    GtkWidget *alias = backend_form_row(grid, 0, "Rig alias", gtk_entry_new());
    char new_alias[32] = "rig1";
    if (!existing) {
@@ -9955,7 +9951,6 @@ static void audio_compound_properties(guint index) {
       "Complex Block (IC) Properties",parent,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
-   gtk_window_set_default_size(GTK_WINDOW(dialog),780,520);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *shape_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
    GtkWidget *shapes=gtk_combo_box_text_new();
@@ -9978,16 +9973,11 @@ static void audio_compound_properties(guint index) {
       "Clear an ID to unmount it.");
    gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
    gtk_box_pack_start(GTK_BOX(area),hint,FALSE,FALSE,5);
-   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_vexpand(scroll,TRUE);
-   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,4);
    GtkWidget *grid=gtk_grid_new();
    gtk_container_set_border_width(GTK_CONTAINER(grid),10);
    gtk_grid_set_row_spacing(GTK_GRID(grid),6);
    gtk_grid_set_column_spacing(GTK_GRID(grid),8);
-   gtk_container_add(GTK_CONTAINER(scroll),grid);
+   gtk_box_pack_start(GTK_BOX(area),grid,FALSE,FALSE,4);
    const char *columns[]={"#","Control ID","Label","Kind","X","Y"};
    for (guint col=0;col<G_N_ELEMENTS(columns);col++)
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new(columns[col]),col,0,1,1);
@@ -16224,23 +16214,10 @@ static gboolean gtk_block_properties_edit_binding(
       gtk_widget_set_margin_top(message,10);
       gtk_widget_set_margin_bottom(message,10);
       gtk_box_pack_start(GTK_BOX(content),message,FALSE,FALSE,0);
-   } else if(ctx.rows->len <= 10) {
-      /* A small properties form should request only its natural height;
-       * no GtkScrolledWindow and therefore no phantom scroll bars. */
-      gtk_box_pack_start(GTK_BOX(content),grid,FALSE,FALSE,0);
    } else {
-      GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-      /* Request natural height until the form exceeds screen-friendly
-       * bounds; only then should GTK reveal a vertical scrollbar. */
-      gtk_widget_set_size_request(scroll,440,-1);
-      gtk_scrolled_window_set_propagate_natural_height(
-         GTK_SCROLLED_WINDOW(scroll),TRUE);
-      gtk_scrolled_window_set_max_content_height(
-         GTK_SCROLLED_WINDOW(scroll),560);
-      gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-         GTK_POLICY_NEVER,GTK_POLICY_AUTOMATIC);
-      gtk_container_add(GTK_CONTAINER(scroll),grid);
-      gtk_box_pack_start(GTK_BOX(content),scroll,TRUE,TRUE,0);
+      /* Shared MDI viewport is the only overflow container, for both
+       * short and long Local/Remote property forms. */
+      gtk_box_pack_start(GTK_BOX(content),grid,FALSE,FALSE,0);
    }
    if(binding.can_write && !binding.can_write(id,binding.userdata))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);

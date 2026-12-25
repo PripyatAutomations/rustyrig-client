@@ -101,6 +101,72 @@ static GtkWidget *rr_gtk_mdi_find_overlay(GtkWidget *anchor) {
    g_list_free(windows);
    return found;
 }
+/* One outer viewport owns overflow for every MDI form. Recompute from
+ * visible child requisitions, never from a previous capped allocation. */
+typedef struct {
+   GtkWidget *overlay, *content, *titlebar, *actions, *scroll;
+   gint default_width, default_height;
+   gint width, height, max_width, max_height;
+   gboolean overflow;
+} rr_gtk_mdi_fit_t;
+
+static void rr_gtk_mdi_fit(GtkWidget *widget, GtkAllocation *allocation,
+                           gpointer user) {
+   (void)widget;
+   (void)allocation;
+   rr_gtk_mdi_fit_t *fit = user;
+   if (gtk_widget_in_destruction(fit->scroll) ||
+       gtk_widget_in_destruction(fit->content)) {
+      return;
+   }
+   gint content_width = 0, title_width = 0, action_width = 0;
+   gtk_widget_get_preferred_width(fit->content, NULL, &content_width);
+   gtk_widget_get_preferred_width(fit->titlebar, NULL, &title_width);
+   if (fit->actions) {
+      gtk_widget_get_preferred_width(fit->actions, NULL, &action_width);
+   }
+   /* Border, CSS padding, workspace margin and a few pixels of GTK
+    * viewport rounding. Never force the form into its old window size. */
+   const gint chrome = 18, margin = 28, slack = 4;
+   const gint max_width = MAX(1, gtk_widget_get_allocated_width(fit->overlay) - margin - chrome);
+   const gint wanted_width = MAX(MAX(content_width + slack, title_width),
+                                 MAX(action_width, fit->default_width - chrome));
+   const gint width = MIN(max_width, wanted_width);
+   gint title_height = 0, action_height = 0, natural_height = 0;
+   gtk_widget_get_preferred_height_for_width(fit->titlebar, width, NULL, &title_height);
+   if (fit->actions) {
+      gtk_widget_get_preferred_height_for_width(fit->actions, width, NULL, &action_height);
+   }
+   const gint vertical_chrome = chrome + title_height + action_height + (fit->actions ? 16 : 8);
+   const gint max_height = MAX(1, gtk_widget_get_allocated_height(fit->overlay) - margin - vertical_chrome);
+   gtk_widget_get_preferred_height_for_width(fit->content, width, NULL, &natural_height);
+   const gint wanted_height = MAX(natural_height + slack, fit->default_height - vertical_chrome);
+   const gint height = MIN(max_height, wanted_height);
+   const gboolean overflow = wanted_width > max_width || wanted_height > max_height;
+   if (fit->width == width && fit->height == height &&
+       fit->max_width == max_width && fit->max_height == max_height &&
+       fit->overflow == overflow) {
+      return;
+   }
+   fit->width = width;
+   fit->height = height;
+   fit->max_width = max_width;
+   fit->max_height = max_height;
+   fit->overflow = overflow;
+   GtkScrolledWindow *scroll = GTK_SCROLLED_WINDOW(fit->scroll);
+   /* When the form fits there is no reason to expose either scrollbar.
+    * Re-enable real overflow if the workspace or live contents change. */
+   gtk_scrolled_window_set_policy(scroll,
+      overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
+      overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
+   gtk_scrolled_window_set_min_content_width(scroll, -1);
+   gtk_scrolled_window_set_min_content_height(scroll, -1);
+   gtk_scrolled_window_set_max_content_width(scroll, max_width);
+   gtk_scrolled_window_set_max_content_height(scroll, max_height);
+   gtk_scrolled_window_set_min_content_width(scroll, width);
+   gtk_scrolled_window_set_min_content_height(scroll, height);
+}
+
 /* A synchronous response contract like gtk_dialog_run, but the content is
  * reparented into a centered card in the editor's own graph viewport.
  * Restore the content afterwards: Copy/Apply loops reuse a GtkDialog. */
@@ -191,59 +257,36 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       gtk_widget_destroy(shade);
       return gtk_dialog_run(dialog);
    }
-   /* Measure the visible form before wrapping it in a scroller. A
-    * GtkScrolledWindow deliberately hides its child's natural requisition,
-    * so a fixed 440px card clips even small, ordinary forms. Measure
-    * height for the actual chosen width (wrapped labels may need more).
-    * Default window sizes are preferences, not limits on form content. */
    gtk_widget_show_all(content);
    gtk_widget_show_all(titlebar);
    if (actions) {
       gtk_widget_show_all(actions);
    }
-   gint content_min = 0, content_nat = 0;
-   gint title_min = 0, title_nat = 0;
-   gint action_min = 0, action_nat = 0;
-   gtk_widget_get_preferred_width(content, &content_min, &content_nat);
-   gtk_widget_get_preferred_width(titlebar, &title_min, &title_nat);
-   if (actions) {
-      gtk_widget_get_preferred_width(actions, &action_min, &action_nat);
-   }
-   const gint horizontal_chrome = 18; /* card border and CSS padding */
-   const gint inner_limit = MAX(1, available_width - 28 - horizontal_chrome);
-   const gint preferred_width = MAX(MAX(content_nat, title_nat), action_nat);
-   const gint inner_width = MIN(inner_limit,
-      MAX(preferred_width, width > 0 ? width - horizontal_chrome : 0));
-   gint title_height = 0, action_height = 0;
-   gtk_widget_get_preferred_height_for_width(titlebar, inner_width, NULL, &title_height);
-   if (actions) {
-      gtk_widget_get_preferred_height_for_width(actions, inner_width, NULL, &action_height);
-   }
-   const gint vertical_chrome = 18 + title_height + action_height + (actions ? 16 : 8);
-   const gint body_limit = MAX(1, available_height - 28 - vertical_chrome);
-   gint natural_height = 0;
-   gtk_widget_get_preferred_height_for_width(content, inner_width, NULL, &natural_height);
    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-   /* Use natural size propagation instead of a fixed viewport request.
-    * The maxima bound the card to the workspace; automatic policies
-    * still allow real overflow if the form or workspace changes. */
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-      GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scroll), GTK_SHADOW_NONE);
    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll), TRUE);
    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
-   gtk_scrolled_window_set_max_content_width(GTK_SCROLLED_WINDOW(scroll), inner_limit);
-   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), body_limit);
-   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), inner_width);
-   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll),
-      MIN(body_limit, MAX(natural_height, height > 0 ? height - vertical_chrome : 0)));
    gtk_container_add(GTK_CONTAINER(scroll), content);
    gtk_box_pack_start(GTK_BOX(card), scroll, TRUE, TRUE, 0);
+   rr_gtk_mdi_fit_t fit = {
+      .overlay = overlay, .content = content, .titlebar = titlebar,
+      .actions = actions, .scroll = scroll,
+      .default_width = width, .default_height = height
+   };
+   rr_gtk_mdi_fit(NULL, NULL, &fit);
    /* GtkDialog action widgets emit their response signal through the
     * dialog even after reparenting; show them in the MDI card. */
    if (actions) gtk_box_pack_start(GTK_BOX(card), actions, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(center), card, FALSE, FALSE, 0);
    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), shade);
+   g_object_ref(overlay);
+   g_object_ref(scroll);
+   g_object_ref(titlebar);
+   gulong fit_overlay_id = g_signal_connect(overlay, "size-allocate",
+      G_CALLBACK(rr_gtk_mdi_fit), &fit);
+   gulong fit_content_id = g_signal_connect(content, "size-allocate",
+      G_CALLBACK(rr_gtk_mdi_fit), &fit);
 
    rr_gtk_mdi_response_t state = {
       .loop = g_main_loop_new(NULL, FALSE),
@@ -281,6 +324,12 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    if (!state.shade_dead) g_signal_handler_disconnect(shade, shade_id);
    if (!state.original_dead) g_signal_handler_disconnect(original, original_id);
    g_main_loop_unref(state.loop);
+
+   g_signal_handler_disconnect(overlay, fit_overlay_id);
+   g_signal_handler_disconnect(content, fit_content_id);
+   g_object_unref(overlay);
+   g_object_unref(scroll);
+   g_object_unref(titlebar);
 
    /* Restore reusable dialogs for Copy/Apply response loops. A destroyed
     * owner is inert even when referenced, so never query or reparent it. */
