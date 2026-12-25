@@ -13,7 +13,7 @@ static char *test_expand_path(const char *path);
 #undef expand_path
 static char downloads[512];
 static char *test_expand_path(const char *path) {
-   return !strcmp(path, "~/Downloads/DCC") ? strdup(downloads) : expand_path(path);
+   return !strcmp(path, "~/rrfiles/Downloads/DCC") ? strdup(downloads) : expand_path(path);
 }
 
 rrconn_t *ws_conn;

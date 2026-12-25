@@ -209,6 +209,7 @@ int main(void) {
       dict_add(d, "media.direct", endpoint);
       dict_add(d, "media.direct-key", hex);
       dict_add_ulong(d, "media.direct-ssrc", i ? 20 : 10);
+      dict_add_ulong(d, "media.direct-lease-seconds", 60);
       dict_add(d, "media.direct-security", encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
 
       if (!i) {
@@ -334,6 +335,7 @@ int main(void) {
    dict_add(retry, "media.direct", endpoint);
    dict_add(retry, "media.direct-key", hex);
    dict_add_ulong(retry, "media.direct-ssrc", 30);
+   dict_add_ulong(retry, "media.direct-lease-seconds", 60);
    dict_add(retry, "media.direct-security", encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
    rrclient_direct_message(&client, retry);
    time_offset += 5000001;

@@ -135,7 +135,7 @@ static char test_active_vfo = 'A';
 static bool test_join_sdr, test_join_radio;
 bool rrclient_room_is_joined(const char *room) {
    return (test_join_sdr && !strcmp(room, "#sdr-12345678")) ||
-          (test_join_radio && !strcmp(room, "#radio"));
+          (test_join_radio && !strcmp(room, "#radio-rig0"));
 }
 
 uint32_t rrclient_room_vfo_mask(const char *room) {
@@ -369,7 +369,7 @@ int main(void) {
    dict_add_int(room_channel, "media.dir", RR_BINFRAME_DIR_RX);
    dict_add_int(room_channel, "media.vfo", 0);
    dict_add(room_channel, "media.codec", "pc16");
-   dict_add(room_channel, "media.room", "#radio");
+   dict_add(room_channel, "media.room", "#radio-rig0");
    dict_add_bool(room_channel, "media.joined", false);
    rrclient_media_available(room_channel, ws_conn);
    assert(subscribed == before);
@@ -379,12 +379,12 @@ int main(void) {
    rrclient_media_available(room_channel, ws_conn);
    assert(subscribed == before);
    test_join_radio = true;
-   rrclient_media_room_joined("#radio");
+   rrclient_media_room_joined("#radio-rig0");
    dict_add_bool(room_channel, "media.joined", true);
    rrclient_media_available(room_channel, ws_conn);
    assert(subscribed == before + 1);
    assert(rrclient_media_current_channel(false));
-   rrclient_media_room_parted("#radio");
+   rrclient_media_room_parted("#radio-rig0");
    assert(!rrclient_media_current_channel(false));
    assert(!known_chans[0].subscribed);
    dict_free(room_channel);

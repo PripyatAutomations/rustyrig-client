@@ -400,9 +400,15 @@ static void gps_input(const char *event, const char *data, rrconn_t *client, voi
    gps_inputs++;
 }
 
+static void test_core_dispatch(event_dispatch_fn_t callback, void *data, void *user) {
+   (void)user;
+   callback(data);
+}
+
 int main(int argc, char **argv) {
    assert(argc == 2);
    event_init();
+   assert(event_domain_register("core", test_core_dispatch, NULL));
    cfg = dict_new();
    ws_set_authoritative_room("#site");
 
