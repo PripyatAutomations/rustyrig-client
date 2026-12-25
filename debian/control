@@ -27,8 +27,6 @@ Build-Depends:
  libev-dev,
  libglib2.0-dev,
  libgtk-3-dev <!pkg.rustyrig.no-gtk>,
- libgstreamer1.0-dev,
- libgstreamer-plugins-base1.0-dev,
  libncurses-dev,
  libsqlite3-dev,
  libsrtp2-dev
@@ -64,7 +62,8 @@ Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus
 Recommends: pkexec
 Suggests: gdb
 Description: RustyRig GTK client module
- GTK frontend for the RustyRig client and standalone GStreamer pipeline editor.
+ GTK frontend for the RustyRig client with Local and Remote routing editors.
+ GStreamer inspection and processing run in the separate fwdsp worker.
  The module is loaded from /usr/lib/rustyrig/modules/rrclient by the core
  client's [modules] configuration.
 
