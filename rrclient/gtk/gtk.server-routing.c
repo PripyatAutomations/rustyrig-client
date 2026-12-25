@@ -323,7 +323,7 @@ static gboolean audio_pcm_parse_counter(const char *s, gboolean *known, guint64 
    return TRUE;
 }
 static gboolean audio_pcm_observe(const char *batch) {
-   if (!batch || strlen(batch) > RR_AUDIO_GRAPH_MAX_NODES * 132u) {
+   if (!batch || strlen(batch) > RR_AUDIO_GRAPH_MAX_NODES * 240u) {
       return FALSE;
    }
    GHashTable *next = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -342,6 +342,8 @@ static gboolean audio_pcm_observe(const char *batch) {
       }
       *sep++ = 0;
       *comma++ = 0;
+      char *queue = strchr(comma, ',');
+      if (queue) *queue++ = 0;
       gsize len = 0;
       guchar *raw = g_base64_decode(entries[i], &len);
       rr_ag_pcm_observation_t *value = g_new0(rr_ag_pcm_observation_t, 1);
@@ -352,8 +354,31 @@ static gboolean audio_pcm_observe(const char *batch) {
           !audio_pcm_parse_counter(comma, &value->output_known, &value->output_frames)) {
          valid = FALSE;
       } else {
+         if (queue) {
+            gchar **fields = g_strsplit(queue, ",", 6);
+            guint64 q=0, drops=0, starves=0, low=0, high=0;
+            gboolean qk=FALSE, dk=FALSE, sk=FALSE, lk=FALSE, hk=FALSE;
+            valid = g_strv_length(fields) == 5 &&
+               audio_pcm_parse_counter(fields[0], &qk, &q) &&
+               audio_pcm_parse_counter(fields[1], &dk, &drops) &&
+               audio_pcm_parse_counter(fields[2], &sk, &starves) &&
+               audio_pcm_parse_counter(fields[3], &lk, &low) &&
+               audio_pcm_parse_counter(fields[4], &hk, &high) &&
+               qk && dk && sk && lk == hk && q <= G_MAXUINT32 &&
+               low <= G_MAXUINT32 && high <= G_MAXUINT32 && (!lk || low <= high);
+            if (valid) {
+               value->queue_known = TRUE;
+               value->queue_range_known = lk;
+               value->queued_ms = (guint32)q;
+               value->queue_min_ms = (guint32)low;
+               value->queue_max_ms = (guint32)high;
+               value->dropped_frames = drops;
+               value->starvation_events = starves;
+            }
+            g_strfreev(fields);
+         }
          memcpy(value->id, raw, len);
-         if (g_hash_table_contains(next, value->id)) {
+         if (!valid || g_hash_table_contains(next, value->id)) {
             valid = FALSE;
          } else {
             g_hash_table_insert(next, g_strdup(value->id), value);
@@ -395,6 +420,15 @@ static void audio_pcm_apply(rr_gtk_graph_node_t *node, const char *id, gboolean 
    if (output && r->output_known) {
       node->pcm_output_frames_known = TRUE;
       node->pcm_output_frames = r->output_frames;
+   }
+   if (r->queue_known) {
+      node->pcm_stats_known = TRUE;
+      node->pcm_queue_ms = r->queued_ms;
+      node->pcm_queue_range_known = r->queue_range_known;
+      node->pcm_queue_min_ms = r->queue_min_ms;
+      node->pcm_queue_max_ms = r->queue_max_ms;
+      node->pcm_dropped_frames = r->dropped_frames;
+      node->pcm_underruns = r->starvation_events;
    }
 }
 static void audio_status_set(const char *message);
@@ -12173,7 +12207,8 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
       const char *frames = dict_get(row, "frames", "");
       if (strlen(frames) > RR_AUDIO_ROUTE_MAX_RIGS * 100u) return TRUE;
       gchar **entries = g_strsplit(frames, ";", -1);
-      gboolean changed = audio_pcm_observe(dict_get(row, "pcm_frames", ""));
+      const char *extended = dict_get(row, "pcm_stats_v2", NULL);
+      gboolean changed = audio_pcm_observe(extended ? extended : dict_get(row, "pcm_frames", ""));
       unsigned count = 0;
       for (guint i = 0; entries[i] && *entries[i] &&
                          count++ < RR_AUDIO_ROUTE_MAX_RIGS; i++) {
