@@ -13345,10 +13345,15 @@ static void routing_wires_menu(GtkWidget *menu, const char *target) {
 }
 /* Property editors are supplied by the shared provider registry.
  * Canvas tape labels are view metadata, not DSP/device parameters. */
-static void routing_context_properties(GtkMenuItem *item,gpointer unused) {
-   (void)unused;
-   const char *id=g_object_get_data(G_OBJECT(item),"routing-property-id");
-   if(id && *id) gtk_block_properties_dialog(id,graph_canvas);
+static void routing_widget_properties(GtkWidget *anchor, gpointer data) {
+   const char *id = data;
+   if (id && *id) {
+      gtk_block_properties_dialog(id, anchor);
+   }
+}
+static void routing_context_properties(GtkMenuItem *item, gpointer anchor) {
+   const char *id = g_object_get_data(G_OBJECT(item), "routing-property-id");
+   routing_widget_properties(anchor ? GTK_WIDGET(anchor) : graph_canvas, (gpointer)id);
 }
 static void routing_context_block_label(GtkMenuItem *item,gpointer unused) {
    (void)unused;
@@ -13580,7 +13585,7 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
       rr_block_property_binding_t binding = {0};
       gtk_widget_set_sensitive(properties,
                                rr_block_property_resolve(control->uuid, &binding));
-      g_signal_connect(properties, "activate", G_CALLBACK(routing_context_properties), NULL);
+      g_signal_connect_object(properties, "activate", G_CALLBACK(routing_context_properties), widget, 0);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
       g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
       gtk_widget_show_all(menu);
@@ -13708,6 +13713,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    rr_floating_panel_set_initial_position(control->panel, 18 + (gint)(ordinal % (guint)columns) * 155, 85 + (gint)(ordinal / (guint)columns) * 125);
    rr_floating_panel_set_resizable(control->panel, FALSE);
    rr_floating_panel_set_minimizable(control->panel, FALSE);
+   rr_floating_panel_set_properties_callback(control->panel, routing_widget_properties, control->uuid);
    GtkWidget *body = rr_floating_panel_body(control->panel);
    gtk_box_set_spacing(GTK_BOX(body), 0);
    GtkWidget *handle = gtk_event_box_new();

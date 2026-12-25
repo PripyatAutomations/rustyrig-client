@@ -357,14 +357,21 @@ static void voltage_face_close(gpointer data) {
    f->hidden = true;
    voltage_face_save(slot, "hidden", "true");
 }
-static gboolean voltage_face_context(GtkWidget *widget, GdkEventButton *event, gpointer data) {
-   if (event->button != 3 && !(event->button == 1 && event->type == GDK_2BUTTON_PRESS)) {
-      return FALSE;
-   }
+static void voltage_face_properties_open(GtkWidget *widget, gpointer data) {
    char id[64];
    g_snprintf(id, sizeof(id), "meter.voltage.%u", GPOINTER_TO_UINT(data));
    gtk_block_properties_dialog(id, widget);
-   return TRUE;
+}
+static gboolean voltage_face_context(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+   if (event->button == GDK_BUTTON_SECONDARY) {
+      routing_voltage_face_t *f = voltage_face_get(GPOINTER_TO_UINT(data));
+      return rr_floating_panel_popup_context_menu(f->panel, event);
+   }
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
+      voltage_face_properties_open(widget, data);
+      return TRUE;
+   }
+   return FALSE;
 }
 static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    if (f->panel || !GTK_IS_OVERLAY(routing_overlay) || !GTK_IS_NOTEBOOK(main_notebook)) {
@@ -381,6 +388,7 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
       90 + (slot - 1) / 4 * 115);
    rr_floating_panel_require_shrinkwrap(f->panel);
    rr_floating_panel_set_close_callback(f->panel, voltage_face_close, GUINT_TO_POINTER(slot));
+   rr_floating_panel_set_properties_callback(f->panel, voltage_face_properties_open, GUINT_TO_POINTER(slot));
    GtkWidget *body = rr_floating_panel_body(f->panel);
    GtkWidget *readout = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
    gtk_widget_set_halign(readout, GTK_ALIGN_CENTER);
@@ -388,7 +396,7 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    gtk_widget_add_events(f->display, GDK_BUTTON_PRESS_MASK);
    g_signal_connect(f->display, "draw", G_CALLBACK(voltage_face_draw), f);
    g_signal_connect(f->display, "button-press-event", G_CALLBACK(voltage_face_context), GUINT_TO_POINTER(slot));
-   gtk_widget_set_tooltip_text(f->display, "Right-click or double-click for display properties");
+   gtk_widget_set_tooltip_text(f->display, "Right-click for menu; double-click for display properties");
    gtk_box_pack_start(GTK_BOX(readout), f->display, FALSE, FALSE, 0);
    f->unit = gtk_label_new(f->audio ? "V AC" : "V");
    gtk_widget_set_valign(f->unit, GTK_ALIGN_CENTER);

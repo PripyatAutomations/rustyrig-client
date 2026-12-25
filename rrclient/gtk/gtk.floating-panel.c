@@ -49,6 +49,8 @@ struct rr_floating_panel {
    rrclient_window_state_t last_saved;
    void (*on_close)(gpointer);
    gpointer close_data;
+   void (*on_properties)(GtkWidget *, gpointer);
+   gpointer properties_data;
    void (*on_response)(RRFloatPanel *, gint, gpointer);
    gpointer response_data;
    GCallback title_click_callback;
@@ -2900,6 +2902,34 @@ static void panel_bring_front_activate(GtkMenuItem *item, gpointer data) {
    (void)item;
    panel_raise_later(data);
 }
+static void panel_properties_activate(GtkMenuItem *item, gpointer data) {
+   (void)item;
+   RRFloatPanel *p = data;
+   if (p->on_properties) {
+      p->on_properties(p->frame, p->properties_data);
+   }
+}
+
+gboolean rr_floating_panel_popup_context_menu(RRFloatPanel *p, GdkEventButton *event) {
+   if (!p || p->modal || !p->frame || !event || event->type != GDK_BUTTON_PRESS ||
+       event->button != GDK_BUTTON_SECONDARY) {
+      return FALSE;
+   }
+   GtkWidget *menu = gtk_menu_new();
+   if (p->on_properties) {
+      GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
+      g_signal_connect(properties, "activate", G_CALLBACK(panel_properties_activate), p);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+   }
+   GtkWidget *bring = gtk_menu_item_new_with_label("Bring to Front");
+   g_signal_connect(bring, "activate", G_CALLBACK(panel_bring_front_activate), p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), bring);
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
+}
 static gboolean panel_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer data) {
    RRFloatPanel *p = data;
    if (!p || p->modal || !p->frame || event->type != GDK_BUTTON_PRESS ||
@@ -2913,14 +2943,7 @@ static gboolean panel_context_menu(GtkWidget *widget, GdkEventButton *event, gpo
        target != p->panel_layout_box && target != p->body &&
        target != p->panel_scale_wrapper && target != p->content_scroller)
       return FALSE;
-   GtkWidget *menu = gtk_menu_new();
-   GtkWidget *bring = gtk_menu_item_new_with_label("Bring to Front");
-   g_signal_connect(bring, "activate", G_CALLBACK(panel_bring_front_activate), p);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), bring);
-   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
-   gtk_widget_show_all(menu);
-   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
-   return TRUE;
+   return rr_floating_panel_popup_context_menu(p, event);
 }
 static void panel_stack_menu_activate(GtkMenuItem *item,gpointer data) {
    RRFloatPanel *p=data;
@@ -5516,6 +5539,14 @@ void rr_floating_panel_set_close_callback(RRFloatPanel *p, void (*callback)(gpoi
    }
    p->on_close = callback;
    p->close_data = data;
+}
+
+void rr_floating_panel_set_properties_callback(RRFloatPanel *p, void (*callback)(GtkWidget *, gpointer), gpointer data) {
+   if (!p) {
+      return;
+   }
+   p->on_properties = callback;
+   p->properties_data = data;
 }
 
 void rr_floating_panel_set_modal(RRFloatPanel *p, gboolean modal) {

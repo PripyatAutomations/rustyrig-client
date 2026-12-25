@@ -195,7 +195,7 @@ static gboolean gtk_server_cycle_hotkey(void) {
  * live in the shared client registry; GTK only translates the input. */
 typedef enum {
    HK_HELP, HK_GENERAL, HK_SERVER, HK_COPY, HK_PTT, HK_FULLSCREEN,
-   HK_PREVIOUS, HK_NEXT, HK_PICKER, HK_RESOURCES, HK_DIRECTORY,
+   HK_PREVIOUS, HK_NEXT, HK_PICKER, HK_RESOURCES, HK_DIRECTORY, HK_ROUTING,
    HK_CHAT, HK_MODE, HK_FREQUENCY, HK_RF_GAIN, HK_COMMAND_HELP,
    HK_POWER, HK_RX_CODEC, HK_TX_CODEC, HK_USERS, HK_VOLUME, HK_WIDTH,
    HK_ZOOM_IN, HK_ZOOM_OUT, HK_WIDGET_IN, HK_WIDGET_OUT, HK_ZOOM_RESET,
@@ -254,6 +254,9 @@ static bool gtk_action(const char *id, void *input, void *data) {
       if (!gtk_shortcut_close_window("resources", main_win)) event_emit("client.resources.open", NULL, NULL);
       return true;
    case HK_DIRECTORY: event_emit("client.receiver-directory.show", NULL, NULL); return true;
+   case HK_ROUTING:
+      gtk_audio_graph_present();
+      return true;
    case HK_CHAT: if (chat_entry) gtk_widget_grab_focus(GTK_WIDGET(chat_entry)); return true;
    case HK_MODE:
       if (mode_combo) {
@@ -347,6 +350,7 @@ static gtk_binding_t gtk_bindings[] = {
    B("help.commands","Command help","&H","",HK_COMMAND_HELP),
    B("radio.power","Focus TX power","&P","",HK_POWER),
    B("radio.rx_codec","RX codec selector","&R","",HK_RX_CODEC),
+   B("window.routing","Open Routing","_&R","^main(/.*)?$",HK_ROUTING),
    B("radio.tx_codec","TX codec selector","&T","",HK_TX_CODEC),
    B("chat.users","Toggle user list","&U","",HK_USERS),
    B("audio.controls","Focus RX volume","&V","",HK_VOLUME),
