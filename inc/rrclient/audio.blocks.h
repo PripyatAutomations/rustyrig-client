@@ -193,6 +193,8 @@ typedef struct {
    float notch_hz;     /* F: detected sustained tone center; zero if none */
    float notch_width_hz; /* F: nominal -3dB width of the current IIR notch */
    bool notch_active;  /* F: DSP actually engaged, not merely detected */
+   bool notch_bypassed; /* F: effective BYPASS or zero reduction */
+   float notch_effective_db; /* F: live reduction before BYPASS */
    bool speech_detected;
    float tone_hz, tone_tolerance_hz, tone_minimum_dbfs, tone_minimum_purity;
    float tone_detected_hz, tone_level_dbfs, tone_purity;

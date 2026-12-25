@@ -2796,6 +2796,10 @@ static void audio_page_fill(unsigned wanted) {
       GTK_COMBO_BOX_TEXT(audio_pages_combo), items, count, wanted);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__edit_page__", "Edit Current Page…");
+   if (audio_active_page != 1) {
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
+                                "__delete_page__", "Delete Current Page…");
+   }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__manage_pages__", "Manage Pages…");
    g_free(items);
@@ -2807,7 +2811,8 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user);
 typedef enum {
    AUDIO_PAGE_MANAGE,
    AUDIO_PAGE_EDIT,
-   AUDIO_PAGE_CREATE
+   AUDIO_PAGE_CREATE,
+   AUDIO_PAGE_DELETE
 } audio_page_action_t;
 
 typedef struct {
@@ -2849,7 +2854,8 @@ static gboolean audio_page_request_run(gpointer data) {
        !gtk_widget_get_mapped(request->owner) ||
        strcmp(request->profile, audio_profile) ||
        strcmp(request->mesh_owner, audio_owner) ||
-       (request->action == AUDIO_PAGE_EDIT && request->page != audio_active_page)) {
+       ((request->action == AUDIO_PAGE_EDIT || request->action == AUDIO_PAGE_DELETE) &&
+        request->page != audio_active_page)) {
       return G_SOURCE_REMOVE;
    }
    if (!audio_page_action_allowed()) {
@@ -2859,7 +2865,8 @@ static gboolean audio_page_request_run(gpointer data) {
       if (request->action == AUDIO_PAGE_MANAGE) {
          audio_pages_manage(NULL, NULL);
       } else {
-         audio_page_edit(NULL, GINT_TO_POINTER(request->action == AUDIO_PAGE_CREATE));
+         audio_page_edit(NULL, GINT_TO_POINTER(request->action == AUDIO_PAGE_CREATE ? 1 :
+                                                request->action == AUDIO_PAGE_DELETE ? 2 : 0));
       }
       return G_SOURCE_REMOVE;
    }
@@ -2911,14 +2918,16 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    if (!id) {
       return;
    }
-   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__manage_pages__")) {
+   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__delete_page__") ||
+       !strcmp(id, "__manage_pages__")) {
       gboolean manage = !strcmp(id, "__manage_pages__");
+      gboolean deleting = !strcmp(id, "__delete_page__");
       char page_id[24];
       g_snprintf(page_id, sizeof(page_id), "%u", audio_active_page);
       audio_page_refilling = TRUE;
       gtk_combo_box_set_active_id(combo, page_id);
       audio_page_refilling = FALSE;
-      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : AUDIO_PAGE_EDIT);
+      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : deleting ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
       return;
    }
    unsigned page = (unsigned)g_ascii_strtoull(id, NULL, 10);
@@ -3012,12 +3021,14 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    }
 }
 static void audio_page_edit(GtkButton *button, gpointer user) {
-   const gboolean create = GPOINTER_TO_INT(user) != 0;
+   const gboolean create = GPOINTER_TO_INT(user) == 1;
+   const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
+   if (delete_direct && audio_active_page == 1) return;
    if (!audio_page_action_allowed()) {
       return;
    }
    if (!audio_editable || *audio_pending_kind) {
-      audio_page_action_queue(create ? AUDIO_PAGE_CREATE : AUDIO_PAGE_EDIT);
+      audio_page_action_queue(create ? AUDIO_PAGE_CREATE : delete_direct ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
       return;
    }
    graph_editor_state_t *editor_owner = graph_editor_active;
@@ -3036,6 +3047,7 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
          new_description,sizeof(new_description),&new_type) :
+      delete_direct ? rrui_gtk_patch_page_delete_dialog(owner,&result) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,current.title,current.description,saved_color,
          79,255,audio_active_page != 1,&result);
@@ -8378,6 +8390,11 @@ static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
                             G_CALLBACK(audio_canvas_menu_page), NULL);
+   if (audio_active_page != 1) {
+      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Current Page…");
+      g_signal_connect(remove, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
+   }
    /* Server configuration is a context action, not another toolbar item. */
    rr_gtk_graph_menu_item(menu,"Setup Wizard…",G_CALLBACK(audio_setup_wizard),NULL);
    server_show_menu(menu,NULL);
@@ -15293,6 +15310,11 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(audio_pages_combo, "changed", G_CALLBACK(audio_page_changed), NULL);
    GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
       G_CALLBACK(audio_page_edit), G_CALLBACK(audio_pages_manage), NULL);
+   GtkWidget *page_menu = gtk_menu_button_get_popup(GTK_MENU_BUTTON(pages_button));
+   GtkWidget *delete_page = gtk_menu_item_new_with_label("Delete Current Page…");
+   g_signal_connect(delete_page, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
+   gtk_menu_shell_insert(GTK_MENU_SHELL(page_menu), delete_page, 2);
+   gtk_widget_show(delete_page);
    audio_add_page_button = pages_button;
    audio_edit_page_button = NULL;
    gtk_widget_set_sensitive(pages_button, FALSE);

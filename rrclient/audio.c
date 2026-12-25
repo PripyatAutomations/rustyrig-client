@@ -9926,7 +9926,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                }
                if (state.kind == 'F') {
                   g_snprintf(node->rig, sizeof(node->rig), "Beep Buster\n%.0f dB · %s",
-                             state.reduction_db, state.reduction_db <= 0.f ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
+                             state.notch_effective_db, state.notch_bypassed ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
                }
                if (rr_audio_utility_filter(state.kind)) {
                   g_snprintf(node->rig, sizeof(node->rig), "%s\n%.0f Hz · Q %.2f",

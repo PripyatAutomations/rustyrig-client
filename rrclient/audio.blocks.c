@@ -85,6 +85,30 @@ static bool util_bypass(const utility_t *u) {
    return audio_numeric_source_value(u->info.bypass_source, &value) &&
       isfinite(value) && value >= .5;
 }
+/* Use the same effective reduction for DSP and runtime status. */
+static float util_notch_reduction(const utility_t *u) {
+   double value = 0.;
+   if (u->info.control[0] &&
+       audio_numeric_source_value(u->info.control, &value) && isfinite(value)) {
+      return CLAMP(value, 0., 120.);
+   }
+   return u->info.reduction_db;
+}
+static void util_notch_clear_telemetry(rr_audio_utility_info_t *info) {
+   info->notch_count = 0;
+   info->notch_active = false;
+   info->notch_hz = info->notch_width_hz = 0.f;
+   memset(info->notch_tracks, 0, sizeof(info->notch_tracks));
+}
+static void util_notch_bypass_pcm(utility_t *u) {
+   util_notch_clear_telemetry(&u->info);
+   /* Discard stale detector/IIR history, but preserve prepared coefficients
+    * and all operator configuration. Reacquire from fresh PCM on release. */
+   memset(u->notch.tracks, 0, sizeof(u->notch.tracks));
+   u->notch.window_count = 0;
+   u->notch.active_count = u->notch.hold_frames = 0;
+   u->notch.frequency_hz = u->notch.candidate_hz = u->notch.steady_hz = u->notch.blend = 0.f;
+}
 guint8 rr_audio_utility_native_rate_mask(char kind) {
    if (rr_audio_utility_testgen(kind)) {
       return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
@@ -2160,8 +2184,16 @@ bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    if (!slot || slot > RR_AUDIO_UTILITY_MAX || !out || !utilities[slot - 1].info.active) {
       return false;
    }
-   *out = utilities[slot - 1].info;
-   out->mixer_running = utilities[slot - 1].mixer_running;
+   utility_t *u = &utilities[slot - 1];
+   *out = u->info;
+   out->mixer_running = u->mixer_running;
+   if (out->kind == 'F') {
+      out->notch_effective_db = util_notch_reduction(u);
+      out->notch_bypassed = util_bypass(u) || out->notch_effective_db <= 0.f;
+      if (out->notch_bypassed) {
+         util_notch_clear_telemetry(out);
+      }
+   }
    return true;
 }
 bool rr_audio_utility_input(unsigned slot, char *out, size_t size) {
@@ -2322,9 +2354,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
              * notch detector or IIR history at all. */
             if (db <= 0.f || util_bypass(u)) {
                memcpy(out, samples, n * sizeof(*out));
-               u->info.notch_count = 0;
-               u->info.notch_active = false;
-               u->info.notch_hz = u->info.notch_width_hz = 0.f;
+               util_notch_bypass_pcm(u);
                rr_logic_signal(id, true, false);
                break;
             }
@@ -2684,10 +2714,8 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          if (primary && u->info.kind == 'F' &&
              format->sample_rate_hz == 16000 && format->channels == 1 &&
              u->info.rate_hz == 16000 &&
-             (util_bypass(u) || (u->info.control[0] ? util_control(u) : u->info.reduction_db) <= 0.f)) {
-            u->info.notch_count = 0;
-            u->info.notch_active = false;
-            u->info.notch_hz = u->info.notch_width_hz = 0.f;
+             (util_bypass(u) || util_notch_reduction(u) <= 0.f)) {
+            util_notch_bypass_pcm(u);
             u->notch_input_us = g_get_monotonic_time();
             u->notch_updated_us = u->notch_input_us;
             if (u->notch_input_stalled) {
