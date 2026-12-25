@@ -931,7 +931,14 @@ static bool gps_nmea_explicit(const struct rr_client_media_chan *channel) {
    char *save = NULL;
 
    for (char *token = strtok_r(scopes, " ", &save); token; token = strtok_r(NULL, " ", &save)) {
-      if (!strncmp(token, "nmea:", 5) && (!strcmp(token + 5, source) || !strcmp(token + 5, channel->uuid))) {
+      if (strncmp(token, "nmea:", 5)) {
+         continue;
+      }
+      const char *scope = token + 5;
+      if (!strcmp(scope, source) || !strcmp(scope, channel->uuid) ||
+          (!strcmp(scope, "active") &&
+           (ws_room_same_rig(media_room, channel->control_room) ||
+            (!strcmp(source, "station") && !rrclient_room_vfo_mask(media_room))))) {
          return true;
       }
    }
