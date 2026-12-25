@@ -3207,7 +3207,6 @@ static void panel_chrome(RRFloatPanel *p) {
       rr_icon_set(roll_icon, p->rolled ? "rolldown" : "rollup");
    }
    gtk_widget_set_tooltip_text(p->roll, p->rolled ? "Roll down panel" : "Roll up panel");
-   gtk_widget_set_tooltip_text(p->minimize, "Minimize to tab strip");
 }
 
 void rr_floating_panel_restore(RRFloatPanel *p) {
@@ -4177,13 +4176,8 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    g_signal_connect(handle, "motion-notify-event", G_CALLBACK(drag_move), p);
    g_signal_connect(handle, "button-release-event", G_CALLBACK(drag_release), p);
    gtk_widget_set_tooltip_text(handle, "Drag to move panel; hold Shift to disable snapping");
-   p->minimize = rr_icon_button("minimize");
+   /* Close and minimize are menu actions, not orphaned chrome buttons. */
    p->roll = rr_icon_button("rollup");
-   /* Keep close/minimize available through the overflow menu, rather than
-    * taking scarce titlebar space away from small controls and meters. */
-   p->close_button = rr_icon_button("close");
-   g_signal_connect(p->close_button, "clicked", G_CALLBACK(panel_close), p);
-   g_signal_connect(p->minimize, "clicked", G_CALLBACK(panel_minimize), p);
    g_signal_connect(p->roll, "clicked", G_CALLBACK(panel_roll), p);
    gtk_widget_set_tooltip_text(p->roll, "Roll up panel");
    /* GtkMenuButton owns the popover toggle. Reparenting a GtkPopover
@@ -5615,9 +5609,7 @@ void rr_floating_panel_set_modal(RRFloatPanel *p, gboolean modal) {
       panel_modal_release(p);
    }
    p->modal = modal;
-   gtk_widget_set_no_show_all(p->minimize, modal);
    gtk_widget_set_no_show_all(p->roll, modal);
-   gtk_widget_set_visible(p->minimize, !modal);
    gtk_widget_set_visible(p->roll, !modal);
 
    if (modal) {
