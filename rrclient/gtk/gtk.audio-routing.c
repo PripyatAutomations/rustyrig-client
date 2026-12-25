@@ -15487,47 +15487,31 @@ static gboolean routing_compact_drag_release(double x, double y) {
    return TRUE;
 }
 
-/* Worker metadata is immutable for a given launch string. Cache it briefly
- * so routing refreshes never start a subprocess for every control socket. */
-typedef struct {
-   gchar *json;
-   gint64 expires;
-} routing_effect_metadata_t;
-static GHashTable *routing_effect_metadata_cache;
-static void routing_effect_metadata_free(gpointer data) {
-   routing_effect_metadata_t *entry = data;
-   g_free(entry->json);
-   g_free(entry);
+/* Poll only while a worker metadata request is outstanding. Keep the old
+ * graph until the new snapshot is complete, including during a drag. */
+static gboolean routing_effect_metadata_pending;
+static guint routing_effect_metadata_timer;
+
+static gboolean routing_effect_metadata_tick(gpointer unused) {
+   (void)unused;
+   routing_effect_metadata_timer = 0;
+   routing_effect_refresh();
+   if (!routing_effect_metadata_pending) {
+      routing_queue();
+      if (graph_canvas) {
+         gtk_widget_queue_draw(graph_canvas);
+      }
+   }
+   return G_SOURCE_REMOVE;
 }
 
 static dict *routing_effect_inspect(const char *launch) {
-   if (!routing_effect_metadata_cache) {
-      routing_effect_metadata_cache = g_hash_table_new_full(g_str_hash, g_str_equal,
-         g_free, routing_effect_metadata_free);
-   }
-   const char *path = cfg_get("fwdsp:path");
-   const char *override = g_getenv("RR_FWDSP_CATALOG_PATH");
-   gchar *key = g_strdup_printf("%s\n%s\n%s", path ? path : "",
-      override ? override : "", launch);
-   routing_effect_metadata_t *entry = g_hash_table_lookup(routing_effect_metadata_cache, key);
-   if (entry && entry->expires > g_get_monotonic_time()) {
-      dict *result = entry->json ? json2dict(entry->json) : NULL;
-      g_free(key);
-      return result;
-   }
-   if (g_hash_table_size(routing_effect_metadata_cache) >= 64) {
-      g_hash_table_remove_all(routing_effect_metadata_cache);
-   }
-   GError *error = NULL;
-   entry = g_new0(routing_effect_metadata_t, 1);
-   entry->json = rr_audio_gst_pipeline_inspect(launch, &error);
-   entry->expires = g_get_monotonic_time() + (entry->json ? 60 : 10) * G_USEC_PER_SEC;
-   if (error) {
-      Log(LOG_DEBUG, "gtk.routing", "fwdsp control metadata unavailable: %s", error->message);
-      g_clear_error(&error);
-   }
-   g_hash_table_replace(routing_effect_metadata_cache, key, entry);
-   return entry->json ? json2dict(entry->json) : NULL;
+   gboolean pending = FALSE;
+   gchar *json = rr_audio_gst_pipeline_inspect_cached(launch, &pending);
+   routing_effect_metadata_pending |= pending;
+   dict *result = json ? json2dict(json) : NULL;
+   g_free(json);
+   return result;
 }
 
 static const char *routing_effect_metadata_string(dict *data, const char *prefix,
@@ -15606,6 +15590,7 @@ static void routing_effect_metadata_ports(GtkComboBoxText *choice, GHashTable *p
 }
 
 static void routing_effect_choices(GtkComboBoxText *choice, GHashTable *ports) {
+   routing_effect_metadata_pending = FALSE;
    const struct {
       const char *config, *worker;
    } sources[] = {
@@ -15631,6 +15616,9 @@ static void routing_effect_choices(GtkComboBoxText *choice, GHashTable *ports) {
          g_free(launch);
       }
       g_free(name);
+   }
+   if (routing_effect_metadata_pending && !routing_effect_metadata_timer) {
+      routing_effect_metadata_timer = g_timeout_add(500, routing_effect_metadata_tick, NULL);
    }
 }
 
@@ -15705,6 +15693,14 @@ static gint routing_effect_port_cmp(gconstpointer a, gconstpointer b) {
 }
 
 static void routing_effect_refresh(void) {
+   GHashTable *ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   GtkWidget *dummy = gtk_combo_box_text_new();
+   routing_effect_choices(GTK_COMBO_BOX_TEXT(dummy), ports);
+   gtk_widget_destroy(dummy);
+   if (routing_effect_metadata_pending) {
+      g_hash_table_unref(ports);
+      return;
+   }
    GHashTable *prior = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
    if (routing_effect_blocks) {
       for (guint j = 0; j < routing_effect_blocks->len; j++) {
@@ -15718,10 +15714,6 @@ static void routing_effect_refresh(void) {
    }
    routing_effect_drag_index = -1;
    routing_effect_blocks = g_ptr_array_new_with_free_func(routing_effect_block_free);
-   GHashTable *ports = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-   GtkWidget *dummy = gtk_combo_box_text_new();
-   routing_effect_choices(GTK_COMBO_BOX_TEXT(dummy), ports);
-   gtk_widget_destroy(dummy);
    GHashTableIter it;
    gpointer value;
    g_hash_table_iter_init(&it, ports);
@@ -25570,7 +25562,10 @@ void gtk_audio_routing_init(void) {
 }
 
 void gtk_audio_routing_shutdown(void) {
-   g_clear_pointer(&routing_effect_metadata_cache, g_hash_table_unref);
+   if (routing_effect_metadata_timer) {
+      g_source_remove(routing_effect_metadata_timer);
+      routing_effect_metadata_timer = 0;
+   }
    voltage_faces_shutdown();
    rrui_gtk_history_close(&routing_history_window);
    if (routing_watchdog_source) {
