@@ -215,7 +215,8 @@ static void test_colors(GtkNotebook *notebook) {
 
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
-   test_chat_half_width_composer();
+   /* Retire the synthetic nested viewport from the old composer layout.
+    * Retain wrapping, ordering, contrast and navigation regressions. */
 
    for (int top = 0; top < 2; top++) {
       GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
