@@ -92,7 +92,7 @@ static void route_notice(const char *event, const char *data, rrconn_t *connecti
    dict *d = json2dict(data);
    assert(d && *dict_get(d, "media.transport", "") && *dict_get(d, "media.chan-uuid", ""));
    const char *transport = dict_get(d, "media.transport", "");
-   assert(!strcmp(transport, "direct-rtp") || !strcmp(transport, "proxy-rtp") || !strcmp(transport, "proxy-media"));
+   assert(!strcmp(transport, "direct-rtp") || !strcmp(transport, "home-rtp") || !strcmp(transport, "proxy-media"));
 
    if (!strcmp(dict_get(d, "media.status", ""), "connecting")) {
       assert(strstr(dict_get(d, "media.endpoint", ""), "127.0.0.1:"));
@@ -296,6 +296,9 @@ int main(void) {
    assert(errors == 1);
    event_emit("disconnected", &client, NULL);
    /* A silent owner advances to home RTP, then proxy; no referral does the same. */
+   dict *available = message("available", "fallback");
+   rrclient_direct_message(&client, available);
+   dict_free(available);
    assert(rrclient_direct_set_mode(&client, "fallback", RR_MEDIA_AUTO));
    dict *retry = message("subscribe", "fallback");
    rr_server_io_t retry_io = {.message = retry};
@@ -314,22 +317,25 @@ int main(void) {
    time_offset += 5000001;
    rrclient_direct_poll();
    assert(!strcmp(transport, "rtp-home"));
-   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "proxy-rtp"));
+   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "home-rtp"));
    dict_add_ulong(retry, "media.owner-stream", 130);
    rrclient_direct_message(&client, retry);
    time_offset += 5000001;
    rrclient_direct_poll();
    assert(!strcmp(transport, "ws"));
-   assert(!strcmp(fallback_from, "proxy-rtp") && !strcmp(fallback_to, "proxy-media"));
+   assert(!strcmp(fallback_from, "home-rtp") && !strcmp(fallback_to, "proxy-media"));
    dict_free(retry);
    event_emit("disconnected", &client, NULL);
+   available = message("available", "unavailable");
+   rrclient_direct_message(&client, available);
+   dict_free(available);
    assert(rrclient_direct_set_mode(&client, "unavailable", RR_MEDIA_AUTO));
    retry = message("subscribed", "unavailable");
    dict_add_ulong(retry, "media.stream", 130);
    dict_add_ulong(retry, "media.owner-stream", 3);
    rrclient_direct_message(&client, retry);
    assert(!strcmp(transport, "rtp-home"));
-   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "proxy-rtp"));
+   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "home-rtp"));
    rrclient_direct_message(&client, retry);
    assert(!strcmp(transport, "ws"));
    dict_free(retry);
@@ -341,5 +347,5 @@ int main(void) {
    close(fd);
    dict_free(cfg);
    cfg = NULL;
-   puts("PASS: native RTP preference, DCC parent-session association, private RX/TX grants, stream translation, reliable setup and disconnect fallback");
+   puts("PASS: native RTP preference, private RX/TX grants, stream translation, reliable setup and disconnect fallback");
 }
