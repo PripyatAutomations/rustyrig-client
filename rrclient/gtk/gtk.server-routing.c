@@ -16192,6 +16192,10 @@ static gboolean gtk_block_properties_edit_binding(
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
    if(!provider || !id) return FALSE;
+   /* Capture remote context as well as the document address: a host switch
+    * or revision update may reuse the same storage during the modal loop. */
+   g_autofree gchar *opened_profile=scope==RR_BLOCK_PROPERTY_REMOTE?g_strdup(audio_profile):NULL;
+   const gint64 opened_revision=scope==RR_BLOCK_PROPERTY_REMOTE?audio_revision:0;
    /* Build the actual property inventory first. A fixed 420x560
     * scroller made even empty/read-only blocks look like huge forms. */
    GtkWidget *grid=gtk_grid_new();
@@ -16270,6 +16274,8 @@ static gboolean gtk_block_properties_edit_binding(
       gboolean same_owner=scope==RR_BLOCK_PROPERTY_ANY ||
          (rr_block_property_resolve_scoped(scope,id,&current) &&
           current.provider==binding.provider && current.owner==binding.owner &&
+          (scope!=RR_BLOCK_PROPERTY_REMOTE ||
+           (!g_strcmp0(opened_profile,audio_profile) && opened_revision==audio_revision)) &&
           (!current.can_write || current.can_write(id,current.userdata)));
       if(!same_owner) {
          dict_free(changes);
