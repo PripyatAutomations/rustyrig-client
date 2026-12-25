@@ -1344,7 +1344,7 @@ static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
  * headless fwdsp. No duplicated codec launch syntax or live activation.
  * Existing named definitions always take precedence. */
 static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
-   GString *report) {
+   gboolean inspect_local, GString *report) {
    if(!catalog) return 0;
    guint added=0;
    for(size_t i=0;i<rr_audio_codec_default_count();i++) {
@@ -1354,8 +1354,10 @@ static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
       if(rr_compound_catalog_graph(catalog,entry.name)) continue;
       GError *parse_error=NULL;
       gboolean incomplete=FALSE;
-      rr_compound_graph_t *definition=rr_gtk_import_codec_graph(
-         entry.launch,&parse_error,TRUE,&incomplete);
+      /* Remote pages must never claim local plugin availability. Until the
+       * selected owner supports inspection RPC, retain exact source only. */
+      rr_compound_graph_t *definition = inspect_local ?
+         rr_gtk_import_codec_graph(entry.launch, &parse_error, TRUE, &incomplete) : NULL;
       /* Missing host plugins must not make the builtin codec name
        * disappear. Save an inert reference-only page rather than
        * fabricate links the installed GStreamer cannot resolve. */
@@ -1379,7 +1381,7 @@ static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
          added++;
          if(incomplete && report)
             g_string_append_printf(report,
-               "%s: reference-only/partial graph (unresolved dynamic pads or missing plugins); no worker activation\\n",
+               "%s: reference-only/partial graph (remote inspection, unresolved dynamic pads or missing plugins); no worker activation\n",
                entry.name);
       }
       else if(report) g_string_append_printf(report,"%s: %s\\n",entry.name,
@@ -1394,7 +1396,7 @@ static void rr_gtk_compound_builtin_codecs(GtkButton *button,gpointer user) {
    rr_gtk_compound_workbench_t *w=user;
    if(!w || !w->writable || !rr_gtk_compound_publish_draft(w)) return;
    GString *report=g_string_new("");
-   const guint added=rr_gtk_compound_add_builtin_codecs(w->catalog,report);
+   const guint added=rr_gtk_compound_add_builtin_codecs(w->catalog, !w->remote_host, report);
    if(added && (!w->draft || !*w->current)) {
       for(size_t i=0;i<rr_compound_catalog_definition_count(w->catalog);i++) {
          const char *id=rr_compound_catalog_definition_at(w->catalog,i);
@@ -1566,9 +1568,6 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       g_free(w);
       return;
    }
-   /* A new LOCAL library opens with the six familiar codec pages
-    * as drafts; they become persistent only when the user chooses Save.
-    * Existing libraries and remote documents are never auto-overwritten. */
    /* Load codec drafts explicitly with Codec Defaults: first opening the
     * workbench must not issue eight synchronous worker requests. */
    w->parents=g_ptr_array_new_with_free_func(g_free);
@@ -1613,8 +1612,8 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       gtk_box_pack_start(GTK_BOX(row),b,FALSE,FALSE,0);
    }
    GtkWidget *notice=gtk_label_new(
-      "Complex Block definitions are graph templates. Built-in codec pages "
-      "in a new Local library are drafts until Save. Saving never starts "
+      "Complex Block definitions are graph templates. Codec Defaults creates "
+      "drafts until Save. Saving never starts "
       "DSP workers, connects hardware, or grants TX/PTT permissions.");
    gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
    gtk_widget_set_halign(notice,GTK_ALIGN_START);
