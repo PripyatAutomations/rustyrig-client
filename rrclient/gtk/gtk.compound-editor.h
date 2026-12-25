@@ -724,9 +724,8 @@ static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    g_free(id);g_free(plugin);g_free(provider);
 }
 
-#ifdef RR_HAVE_GSTREAMER
-/* Local GStreamer registry supplies provider metadata. The compound catalog
- * stores factory IDs, not in-process GstElement pointers. The eventual
+/* Local fwdsp inventory supplies provider metadata. The compound catalog
+ * stores factory IDs, never in-process GstElement pointers. The
  * worker must revalidate these factories on its own host. */
 static gboolean rr_gtk_compound_gst_visible(GtkTreeModel *model,GtkTreeIter *iter,gpointer user) {
    GtkEntry *search=GTK_ENTRY(user);
@@ -758,12 +757,14 @@ static bool rr_gtk_compound_gst_collect(const rr_audio_gst_factory_info_t *facto
    return true;
 }
 static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
-   GError *error=NULL;
-   if(!gst_init_check(NULL,NULL,&error)) {
-      rr_gtk_compound_alert(w,error?error->message:"GStreamer is unavailable");
+   GError *error = NULL;
+   GKeyFile *catalog = rr_audio_gst_catalog_snapshot(&error);
+   if (!catalog) {
+      rr_gtk_compound_alert(w, error ? error->message : "fwdsp catalog is unavailable");
       g_clear_error(&error);
       return NULL;
    }
+   g_key_file_unref(catalog);
    GtkWidget *dlg=gtk_dialog_new_with_buttons("GStreamer Element",GTK_WINDOW(w->window),
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
@@ -810,46 +811,52 @@ static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
  * The destination fwdsp worker must revalidate pads against its registry.
  * ANY caps are admitted for the page's PCM domain; no format conversion
  * or connection is implied by the presence of these sockets. */
-static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
-   const char *instance,const char *factory,guint request_count) {
-   if(!graph || !instance || !factory) return 0;
-   GstElementFactory *f=gst_element_factory_find(factory);
-   if(!f) return 0;
-   guint added=0;
-   for(const GList *it=gst_element_factory_get_static_pad_templates(f);
-       it;it=it->next) {
-      /* gst_static_caps_get() initializes/cache-manages static caps. */
-      GstStaticPadTemplate *pad=it->data;
-      if(!pad || !pad->name_template ||
-         (pad->direction!=GST_PAD_SRC && pad->direction!=GST_PAD_SINK) ||
-         pad->presence==GST_PAD_SOMETIMES) continue;
-      GstCaps *caps=gst_static_caps_get(&pad->static_caps);
-      gboolean pcm=caps && gst_caps_is_any(caps);
-      for(guint i=0;caps && !pcm && i<gst_caps_get_size(caps);i++) {
-         const char *kind=gst_structure_get_name(gst_caps_get_structure(caps,i));
-         if(!strcmp(kind,"audio/x-raw")) pcm=TRUE;
+typedef struct {
+   rr_compound_graph_t *graph;
+   const char *instance;
+   guint request_count, added;
+} rr_gtk_compound_pad_scan_t;
+
+static bool rr_gtk_compound_gst_pad(const rr_audio_gst_pad_info_t *pad, void *user) {
+   rr_gtk_compound_pad_scan_t *scan = user;
+   if (!pad->request) {
+      if (!strchr(pad->name_template, '%') &&
+          rr_compound_graph_add_port(scan->graph, scan->instance, pad->name_template,
+             pad->signal_type, 0, pad->output, FALSE)) {
+         scan->added++;
       }
-      if(caps) gst_caps_unref(caps);
-      if(!pcm) continue;
-      if(pad->presence==GST_PAD_ALWAYS) {
-         if(!strchr(pad->name_template,'%') &&
-            rr_compound_graph_add_port(graph,instance,pad->name_template,3,0,
-               pad->direction==GST_PAD_SRC,FALSE)) added++;
-      } else if(pad->presence==GST_PAD_REQUEST) {
-         const char *marker=strstr(pad->name_template,"%u");
-         if(!marker) marker=strstr(pad->name_template,"%d");
-         if(!marker || strchr(marker+2,'%')) continue;
-         for(guint n=0;n<MIN(request_count,16u);n++) {
-            gchar *name=g_strdup_printf("%.*s%u%s",
-               (int)(marker-pad->name_template),pad->name_template,n,marker+2);
-            if(rr_compound_graph_add_port(graph,instance,name,3,0,
-                  pad->direction==GST_PAD_SRC,FALSE)) added++;
-            g_free(name);
-         }
-      }
+      return true;
    }
-   gst_object_unref(f);
-   return added;
+   const char *marker = strstr(pad->name_template, "%u");
+   if (!marker) {
+      marker = strstr(pad->name_template, "%d");
+   }
+   if (!marker || strchr(marker + 2, '%') ||
+       memchr(pad->name_template, '%', marker - pad->name_template)) {
+      return true;
+   }
+   for (guint n = 0; n < MIN(scan->request_count, 16u); n++) {
+      gchar *name = g_strdup_printf("%.*s%u%s",
+         (int)(marker - pad->name_template), pad->name_template, n, marker + 2);
+      if (rr_compound_graph_add_port(scan->graph, scan->instance, name,
+            pad->signal_type, 0, pad->output, FALSE)) {
+         scan->added++;
+      }
+      g_free(name);
+   }
+   return true;
+}
+
+static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
+   const char *instance, const char *factory, guint request_count) {
+   if (!graph || !instance || !factory) {
+      return 0;
+   }
+   rr_gtk_compound_pad_scan_t scan = {
+      .graph = graph, .instance = instance, .request_count = request_count
+   };
+   rr_audio_gst_pad_foreach(factory, rr_gtk_compound_gst_pad, &scan);
+   return scan.added;
 }
 static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    (void)button;
@@ -892,9 +899,6 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    g_free(factory);
    g_free(remote_pads);
 }
-#endif
-
-#ifdef RR_HAVE_GSTREAMER
 static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -939,7 +943,6 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    }
    g_free(requested);g_free(instance);
 }
-#endif
 static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -1554,10 +1557,8 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       {"Definitions",G_CALLBACK(rr_gtk_compound_choose),FALSE},
       {"New",G_CALLBACK(rr_gtk_compound_new),TRUE},
       {"Add Primitive",G_CALLBACK(rr_gtk_compound_add_native),TRUE},
-#ifdef RR_HAVE_GSTREAMER
       {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
       {"Discover GStreamer Pins",G_CALLBACK(rr_gtk_compound_discover_pins),TRUE},
-#endif
 #ifdef RR_HAVE_GSTREAMER
       {"Codec Defaults",G_CALLBACK(rr_gtk_compound_builtin_codecs),TRUE},
       {"Import Saved Codecs…",G_CALLBACK(rr_gtk_compound_import_codecs),TRUE},
