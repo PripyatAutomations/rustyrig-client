@@ -83,6 +83,7 @@ gboolean rr_logic_output(const char *name, bool *valid, bool *high);
 /* Runtime CV evaluation uses the committed topology, not GTK-owned state. */
 gboolean rr_logic_output_voltage(const char *name, bool *valid, double *volts);
 void rr_logic_signal(const char *name, bool valid, bool high);
+void rr_logic_signal_voltage(const char *name, bool valid, double volts);
 void rr_logic_reset_sources(void);
 /* Stable page identity/metadata. A move that would leave a cross-page
  * physical cable is rejected; use a paired trunk before moving it. */

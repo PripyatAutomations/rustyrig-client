@@ -496,8 +496,12 @@ bool audio_numeric_source_value(const char *name, double *value) {
    if (rr_audio_utility_score(name, value)) {
       return true;
    }
-   if (!name || !value || !audio_osc_control_source(name)) {
+   if (!name || !value) {
       return false;
+   }
+   if (!audio_osc_control_source(name)) {
+      bool valid = false;
+      return rr_logic_output_voltage(name, &valid, value) && valid;
    }
    rr_osc_numeric_t *source = audio_osc_numeric_slot(name, FALSE);
    if (!source || !source->valid || !isfinite(source->value)) {
@@ -814,6 +818,7 @@ static void audio_osc_control_restore(void) {
                control->value = value;
                control->valid = TRUE;
                control->persistent = TRUE;
+               rr_logic_signal_voltage(control->id, true, control->value);
             }
          }
       }
@@ -878,6 +883,7 @@ static void audio_osc_control_request(const rr_event_message_t *message, void *u
       const gboolean new_source = !source->valid;
       source->value = request.value;
       source->valid = TRUE;
+      rr_logic_signal_voltage(source->id, true, source->value);
       if (request.action == 'S') {
          source->persistent = TRUE;
          char key[96], number[G_ASCII_DTOSTR_BUF_SIZE];
@@ -914,6 +920,7 @@ static void audio_osc_control_request(const rr_event_message_t *message, void *u
       char key[96];
       g_snprintf(key, sizeof(key), "audio.control.%s", source->id);
       rrclient_database_setting_set(key, "");
+      rr_logic_signal_voltage(source->id, false, 0.);
       memset(source, 0, sizeof(*source));
       audio_osc_control_save_list();
       event_emit("client.audio.route.changed", NULL, NULL);
@@ -1598,8 +1605,14 @@ static char *audio_mute_key(const char *source) {
 static bool audio_mute_control_active(const char *source) {
    char *key = audio_mute_key(source);
    char *controller = rrclient_database_setting_get(key);
-   bool active = audio_chat_controller_matches(controller) &&
-                 rrclient_roomvoice_talking();
+   bool active = false;
+   if (audio_chat_controller_matches(controller)) {
+      active = rrclient_roomvoice_talking();
+   } else if (controller && *controller) {
+      double volts = 0.;
+      bool valid = false;
+      active = rr_logic_output_voltage(controller, &valid, &volts) && valid && volts >= 5.;
+   }
    g_free(controller);
    g_free(key);
    return active;
@@ -1612,7 +1625,7 @@ static void audio_source_mute_apply_one(const char *source) {
    /* Save source-qualified binding separately from live TALKING level. */
    char *key = audio_mute_key(source);
    char *binding = rrclient_database_setting_get(key);
-   bool bound = audio_chat_controller_matches(binding);
+   bool bound = binding && *binding && source_mute;
    g_mutex_lock(&audio_graph_mute_lock);
    if (audio_graph_muted_sources) {
       if (bound) g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
@@ -1647,8 +1660,7 @@ static void audio_source_mute_apply_all(void) {
 }
 void audio_request_source_mute_binding(const char *source, const char *controller) {
    if (!audio_mute_source_id_valid(source) ||
-       (controller && *controller &&
-        strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE))) return;
+       (controller && strlen(controller) >= 64)) return;
    rr_audio_source_mute_bind_t req = {0};
    g_strlcpy(req.source, source, sizeof(req.source));
    if (controller) g_strlcpy(req.controller, controller, sizeof(req.controller));
@@ -1666,8 +1678,7 @@ static void audio_source_mute_bind_core(const rr_event_message_t *message, void 
    if (!memchr(req->source, 0, sizeof(req->source)) ||
        !memchr(req->controller, 0, sizeof(req->controller)) ||
        !audio_mute_source_id_valid(req->source) ||
-       (req->controller[0] &&
-        strcmp(req->controller, RR_AUDIO_CHAT_CONTROL_SOURCE))) return;
+       !g_utf8_validate(req->controller, -1, NULL)) return;
    char *key = audio_mute_key(req->source);
    rrclient_database_setting_set(key, req->controller);
    g_free(key);

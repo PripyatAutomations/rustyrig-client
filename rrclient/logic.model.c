@@ -28,6 +28,7 @@ static rr_control_graph_t *logic_runtime_graph;
 typedef struct {
    char name[RR_CONTROL_NAME_LEN];
    bool valid, high;
+   double volts;
 } logic_live_source_t;
 static logic_live_source_t logic_live_sources[RR_CONTROL_MAX_SOURCES];
 
@@ -38,7 +39,7 @@ static void logic_publish_runtime(void) {
       for (unsigned i = 0; i < G_N_ELEMENTS(logic_live_sources); i++) {
          const logic_live_source_t *src = &logic_live_sources[i];
          if (src->name[0]) {
-            rr_control_graph_source_set(fresh, src->name, src->valid, src->high);
+            rr_control_graph_source_set_voltage(fresh, src->name, src->valid, src->volts);
          }
       }
    }
@@ -1069,6 +1070,11 @@ gboolean rr_logic_connect(const char *src, const char *dst, unsigned pin, gboole
        (source && source->sign) || rr_logic_wire_count >= MAX_UI_WIRES) {
       return FALSE;
    }
+   /* External CV sources are registered by their stable graph identity.
+    * Live values are copied from the protected runtime registry on commit. */
+   if (!source && g_str_has_prefix(src, "control.")) {
+      rr_control_graph_source_add(rr_logic_model, src);
+   }
    if (target->sign) {
       bool valid = false, high = false;
       if (pin || !rr_control_graph_output(rr_logic_model, src, &valid, &high)) {
@@ -1415,23 +1421,27 @@ gboolean rr_logic_output_voltage(const char *name, bool *valid, double *volts) {
       if (src) {
          found = TRUE;
          *valid = src->valid;
-         *volts = src->valid && src->high ? 10. : 0.;
+         *volts = src->valid ? src->volts : 0.;
       }
    }
    G_UNLOCK(logic_runtime);
    return found;
 }
-void rr_logic_signal(const char *name, bool valid, bool high) {
+void rr_logic_signal_voltage(const char *name, bool valid, double volts) {
    G_LOCK(logic_runtime);
    logic_live_source_t *src = logic_live_source_find(name, true);
    if (src) {
-      src->valid = valid;
-      src->high = valid && high;
+      src->valid = valid && isfinite(volts);
+      src->volts = src->valid ? volts : 0.;
+      src->high = src->valid && src->volts >= 5.;
       if (logic_runtime_graph) {
-         rr_control_graph_source_set(logic_runtime_graph, name, valid, valid && high);
+         rr_control_graph_source_set_voltage(logic_runtime_graph, name, src->valid, src->volts);
       }
    }
    G_UNLOCK(logic_runtime);
+}
+void rr_logic_signal(const char *name, bool valid, bool high) {
+   rr_logic_signal_voltage(name, valid, high ? 10. : 0.);
 }
 void rr_logic_reset_sources(void) {
    G_LOCK(logic_runtime);
@@ -1439,6 +1449,7 @@ void rr_logic_reset_sources(void) {
       logic_live_source_t *src = &logic_live_sources[i];
       if (src->name[0]) {
          src->valid = src->high = false;
+         src->volts = 0.;
          if (logic_runtime_graph) {
             rr_control_graph_source_set(logic_runtime_graph, src->name, false, false);
          }

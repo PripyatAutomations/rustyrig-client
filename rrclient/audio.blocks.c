@@ -75,8 +75,14 @@ static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
 static bool util_bypass(const utility_t *u) {
    double value = 0.;
-   return u->info.bypass_source[0] &&
-      audio_numeric_source_value(u->info.bypass_source, &value) &&
+   if (!u->info.bypass_source[0]) {
+      return false;
+   }
+   bool valid = false;
+   if (rr_logic_output_voltage(u->info.bypass_source, &valid, &value)) {
+      return valid && isfinite(value) && value >= 5.;
+   }
+   return audio_numeric_source_value(u->info.bypass_source, &value) &&
       isfinite(value) && value >= .5;
 }
 guint8 rr_audio_utility_native_rate_mask(char kind) {
