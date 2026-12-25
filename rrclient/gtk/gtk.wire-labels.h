@@ -153,6 +153,22 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
          double cx=x+side*gap*nx,cy=y+side*gap*ny;
          rr_wire_label_rect_t box={cx-width*.5,cy-height*.5,cx+width*.5,cy+height*.5};
          if (!rr_wire_label_clear(f,box)) continue;
+         /* Wire labels belong to the sampled painted path, not merely the
+          * nearest block. Connect the label edge to that exact path with a
+          * short, screen-space leader and a small terminal dot. The leader
+          * is drawn first so it cannot cross the label text. */
+         const double edge_x=cx-side*nx*fabs(nx)*width*.5;
+         const double edge_y=cy-side*ny*fabs(ny)*height*.5;
+         cairo_save(cr);
+         cairo_set_line_width(cr,1.25/f->scale);
+         cairo_set_line_cap(cr,CAIRO_LINE_CAP_ROUND);
+         cairo_set_source_rgba(cr,.88,.92,.95,.82);
+         cairo_move_to(cr,edge_x,edge_y);
+         cairo_line_to(cr,x,y);
+         cairo_stroke(cr);
+         cairo_arc(cr,x,y,2.3/f->scale,0.,2.*G_PI);
+         cairo_fill(cr);
+         cairo_restore(cr);
          cairo_set_source_rgba(cr,.10,.12,.15,.88);
          cairo_rectangle(cr,box.x0,box.y0,width,height);
          cairo_fill(cr);
