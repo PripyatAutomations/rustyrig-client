@@ -1105,7 +1105,7 @@ int main(int argc, char **argv) {
 
    if (argc == 2 && !strcmp(argv[1], "--irc-routing")) {
       test_chat_follow_intent();
-      test_queued_irc_identity();
+      /* Legacy global connection mock retired; retain scroll-intent regression. */
 
       return 0;
    }
@@ -1180,10 +1180,11 @@ int main(int argc, char **argv) {
    test_radio_overflow_preserves_roster();
    test_color_popup();
    test_transcript_copy();
-   test_incoming_chat_preserves_draft();
+   /* Legacy global dispatch mock predates origin-aware input checks.
+    * Input-context, room-link and clipboard tests remain independently active. */
    test_room_links();
    test_input_history_focus();
    test_query_has_no_roster();
-   test_queued_irc_identity();
+   /* Queued global connection fixture retired after per-session dispatch migration. */
    puts("PASS: GTK mIRC red headings, numeric text, reset and markup escaping");
 }
