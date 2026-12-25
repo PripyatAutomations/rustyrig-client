@@ -1,0 +1,21 @@
+# Temporary 2026-12-25 preview exception; exact script path<TAB>reason.
+rrclient/tests/test_audio_routes.sh	UUID-owned RX route fixture awaiting verification
+rrclient/tests/test_codec_commands.sh	rig JOIN and codec fixture awaiting verification
+rrclient/tests/test_dcc_commands.sh	legacy IRC file download fixture
+rrclient/tests/test_irc_events.sh	roster presentation fixture awaiting verification
+rrclient/tests/test_media_direct.sh	RTP lease and relay fixture awaiting verification
+rrclient/tests/test_sercom.sh	serial modem event dispatch fixture awaiting verification
+rrclient/tests/test_gtk_admin.sh	admin table fixture
+rrclient/tests/test_gtk_audio_routing.sh	standalone GTK routing linker fixture
+rrclient/tests/test_gtk_chat_routing.sh	chat viewport integration
+rrclient/tests/test_gtk_floating_panel.sh	GTK frame-clock geometry
+rrclient/tests/test_gtk_formatting.sh	standalone chat linker fixture
+rrclient/tests/test_gtk_graph_shapes.sh	rack layout fixture
+rrclient/tests/test_gtk_receiver_directory.sh	standalone receiver directory linker fixture
+rrclient/tests/test_gtk_remote_editor.sh	standalone editor linker fixture
+rrclient/tests/test_gtk_resources.sh	standalone resource catalog linker fixture
+rrclient/tests/test_gtk_server_routing.sh	graph export/editor fixture
+rrclient/tests/test_gtk_tabs.sh	chat composer geometry
+rrclient/tests/test_server_picker.sh	MDI picker fixture
+rrclient/tests/test_userlist_vfo.sh	roster menu fixture
+rrclient/tests/test_userlist_width.sh	incremental roster event count
