@@ -364,11 +364,24 @@ static gboolean voltage_face_context(GtkWidget *widget, GdkEventButton *event, g
       routing_voltage_face_t *f = voltage_face_get(GPOINTER_TO_UINT(data));
       return rr_floating_panel_popup_context_menu(f->panel, event);
    }
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
+      g_object_set_data(G_OBJECT(widget), "rr-meter-properties-on-release", NULL);
+   }
    if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_2BUTTON_PRESS) {
-      voltage_face_properties_open(widget, data);
+      g_object_set_data(G_OBJECT(widget), "rr-meter-properties-on-release", GINT_TO_POINTER(1));
       return TRUE;
    }
    return FALSE;
+}
+static gboolean voltage_face_release(GtkWidget *widget, GdkEventButton *event, gpointer data) {
+   if (event->button != GDK_BUTTON_PRIMARY ||
+       !g_object_get_data(G_OBJECT(widget), "rr-meter-properties-on-release")) {
+      return FALSE;
+   }
+   g_object_set_data(G_OBJECT(widget), "rr-meter-properties-on-release", NULL);
+   routing_voltage_face_t *f = voltage_face_get(GPOINTER_TO_UINT(data));
+   rr_floating_panel_request_properties(f->panel);
+   return TRUE;
 }
 static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    if (f->panel || !GTK_IS_OVERLAY(routing_overlay) || !GTK_IS_NOTEBOOK(main_notebook)) {
@@ -395,9 +408,10 @@ static void voltage_face_open(unsigned slot, routing_voltage_face_t *f) {
    gtk_widget_set_vexpand(f->display, TRUE);
    gtk_widget_set_halign(f->display, GTK_ALIGN_FILL);
    gtk_widget_set_valign(f->display, GTK_ALIGN_FILL);
-   gtk_widget_add_events(f->display, GDK_BUTTON_PRESS_MASK);
+   gtk_widget_add_events(f->display, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
    g_signal_connect(f->display, "draw", G_CALLBACK(voltage_face_draw), f);
    g_signal_connect(f->display, "button-press-event", G_CALLBACK(voltage_face_context), GUINT_TO_POINTER(slot));
+   g_signal_connect(f->display, "button-release-event", G_CALLBACK(voltage_face_release), GUINT_TO_POINTER(slot));
    gtk_box_pack_start(GTK_BOX(body), f->display, TRUE, TRUE, 0);
    voltage_face_unit_update(f);
    f->status = gtk_label_new("No signal");

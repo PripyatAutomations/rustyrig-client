@@ -25553,6 +25553,7 @@ void gtk_audio_routing_init(void) {
    g_object_ref(content);
    gtk_container_remove(GTK_CONTAINER(main_window), content);
    routing_overlay = gtk_overlay_new();
+   g_object_set_data(G_OBJECT(routing_overlay), "rr-mdi-workspace-overlay", GINT_TO_POINTER(1));
    gtk_container_add(GTK_CONTAINER(routing_overlay), content);
    g_object_unref(content);
    gtk_container_add(GTK_CONTAINER(main_window), routing_overlay);

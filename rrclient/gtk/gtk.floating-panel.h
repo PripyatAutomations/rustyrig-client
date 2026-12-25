@@ -80,6 +80,8 @@ void rr_floating_panel_destroy(RRFloatPanel *panel);
 void rr_floating_panel_set_close_callback(RRFloatPanel *panel, void (*callback)(gpointer), gpointer data);
 /* Optional widget-specific Properties action, shared by panel chrome and content menus. */
 void rr_floating_panel_set_properties_callback(RRFloatPanel *panel, void (*callback)(GtkWidget *, gpointer), gpointer data);
+/* Open after the originating GTK input event/menu has completed. */
+void rr_floating_panel_request_properties(RRFloatPanel *panel);
 gboolean rr_floating_panel_popup_context_menu(RRFloatPanel *panel, GdkEventButton *event);
 /* Modal panels stay inside the client's overlay. Response handlers may destroy the panel; they are called synchronously on a button press or Escape. */
 void rr_floating_panel_set_modal(RRFloatPanel *panel, gboolean modal);

@@ -13,13 +13,14 @@ typedef struct {
    GMainLoop *loop;
    gint response;
    GtkWidget *dialog, *shade, *original;
-   gboolean dialog_dead, shade_dead, original_dead;
+   gboolean dialog_dead, shade_dead, original_dead, finished;
 } rr_gtk_mdi_response_t;
 
 static void rr_gtk_mdi_dialog_respond(GtkDialog *dialog, gint response, gpointer user) {
    (void)dialog;
    rr_gtk_mdi_response_t *state = user;
    state->response = response;
+   state->finished = TRUE;
    if (g_main_loop_is_running(state->loop))
       g_main_loop_quit(state->loop);
 }
@@ -29,8 +30,20 @@ static void rr_gtk_mdi_dialog_destroyed(GtkWidget *widget, gpointer user) {
    if (widget == state->shade) state->shade_dead = TRUE;
    if (widget == state->original) state->original_dead = TRUE;
    state->response = GTK_RESPONSE_DELETE_EVENT;
+   state->finished = TRUE;
    if (g_main_loop_is_running(state->loop))
       g_main_loop_quit(state->loop);
+}
+static void rr_gtk_mdi_dialog_unmapped(GtkWidget *widget, gpointer user) {
+   rr_gtk_mdi_response_t *state = user;
+   /* A tab switch or hidden parent can unmap the shade without destroying
+    * it. End the modal run rather than leaving an unreachable GTK grab. */
+   if (gtk_widget_has_grab(widget)) {
+      gtk_grab_remove(widget);
+   }
+   if (!state->finished) {
+      rr_gtk_mdi_dialog_respond(GTK_DIALOG(state->dialog), GTK_RESPONSE_CANCEL, state);
+   }
 }
 static void rr_gtk_mdi_close_clicked(GtkButton *button, gpointer user) {
    (void)button;
@@ -45,44 +58,48 @@ static gboolean rr_gtk_mdi_key_pressed(GtkWidget *widget, GdkEventKey *event,
    }
    return FALSE;
 }
-static GtkWidget *rr_gtk_mdi_find_in_page(GtkWidget *w) {
-   if (!w) return NULL;
-   if (GTK_IS_OVERLAY(w) &&
-       g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay")) return w;
+static GtkWidget *rr_gtk_mdi_find_marked(GtkWidget *w, const char *marker) {
+   if (!w || !gtk_widget_get_mapped(w)) return NULL;
+   if (GTK_IS_OVERLAY(w) && g_object_get_data(G_OBJECT(w), marker)) return w;
    if (!GTK_IS_CONTAINER(w)) return NULL;
-   /* A Routing workspace can itself contain Local and multiple Remote
-    * notebook pages. Choose the visible editor, not its first child. */
    if (GTK_IS_NOTEBOOK(w)) {
       gint active_index = gtk_notebook_get_current_page(GTK_NOTEBOOK(w));
-      if (active_index >= 0) {
-         GtkWidget *active = rr_gtk_mdi_find_in_page(
-            gtk_notebook_get_nth_page(GTK_NOTEBOOK(w), active_index));
-         if (active) return active;
-      }
+      return active_index >= 0 ? rr_gtk_mdi_find_marked(
+         gtk_notebook_get_nth_page(GTK_NOTEBOOK(w), active_index), marker) : NULL;
    }
    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
    GtkWidget *found = NULL;
-   for (GList *it = children; it && !found; it = it->next)
-      found = rr_gtk_mdi_find_in_page(GTK_WIDGET(it->data));
+   for (GList *it = children; it && !found; it = it->next) {
+      found = rr_gtk_mdi_find_marked(GTK_WIDGET(it->data), marker);
+   }
    g_list_free(children);
    return found;
 }
 static GtkWidget *rr_gtk_mdi_find_overlay(GtkWidget *anchor) {
-   /* Prefer the active application window's selected Local/Remote tab.
-    * Avoid linking against rrclient globals from shared GTK test fixtures. */
+   /* A global floating meter may be opened while Chat/Log is visible.
+    * Never select an unselected Routing page just because it exists. */
+   GtkWidget *workspace = NULL;
+   for (GtkWidget *w = anchor; w; w = gtk_widget_get_parent(w)) {
+      if (!GTK_IS_OVERLAY(w) || !gtk_widget_get_mapped(w)) continue;
+      if (g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay")) return w;
+      if (g_object_get_data(G_OBJECT(w), "rr-mdi-workspace-overlay")) workspace = w;
+   }
+   GtkWidget *top = anchor ? gtk_widget_get_toplevel(anchor) : NULL;
+   GtkWidget *found = rr_gtk_mdi_find_marked(top, "rr-patchbay-mdi-overlay");
+   if (found) return found;
+   if (workspace) return workspace;
+   found = rr_gtk_mdi_find_marked(top, "rr-mdi-workspace-overlay");
+   if (found) return found;
    GList *windows = gtk_window_list_toplevels();
-   GtkWidget *found = NULL;
    for (GList *it = windows; it && !found; it = it->next) {
       GtkWidget *win = GTK_WIDGET(it->data);
-      if (GTK_IS_WINDOW(win) && gtk_window_is_active(GTK_WINDOW(win)))
-         found = rr_gtk_mdi_find_in_page(win);
+      if (GTK_IS_WINDOW(win) && gtk_window_is_active(GTK_WINDOW(win))) {
+         found = rr_gtk_mdi_find_marked(win, "rr-patchbay-mdi-overlay");
+         if (!found) found = rr_gtk_mdi_find_marked(win, "rr-mdi-workspace-overlay");
+      }
    }
    g_list_free(windows);
-   if (found) return found;
-   for (GtkWidget *w = anchor; w; w = gtk_widget_get_parent(w))
-      if (GTK_IS_OVERLAY(w) && g_object_get_data(G_OBJECT(w), "rr-patchbay-mdi-overlay"))
-         return w;
-   return NULL;
+   return found;
 }
 /* A synchronous response contract like gtk_dialog_run, but the content is
  * reparented into a centered card in the editor's own graph viewport.
@@ -113,6 +130,7 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
    if (actions) gtk_container_remove(GTK_CONTAINER(actions_parent), actions);
 
    GtkWidget *shade = gtk_event_box_new();
+   gtk_widget_set_no_show_all(shade, TRUE);
    gtk_event_box_set_visible_window(GTK_EVENT_BOX(shade), TRUE);
    gtk_widget_set_halign(shade, GTK_ALIGN_FILL);
    gtk_widget_set_valign(shade, GTK_ALIGN_FILL);
@@ -242,11 +260,19 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       G_CALLBACK(rr_gtk_mdi_dialog_destroyed), &state);
    g_signal_connect(shade, "key-press-event",
       G_CALLBACK(rr_gtk_mdi_key_pressed), dialog);
-   gtk_widget_show_all(shade);
-   gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD);
-   gtk_grab_add(shade);
-   g_main_loop_run(state.loop);
+   gulong unmap_id = g_signal_connect(shade, "unmap",
+      G_CALLBACK(rr_gtk_mdi_dialog_unmapped), &state);
+   gtk_widget_show_all(center);
+   gtk_widget_show(shade);
+   if (!state.finished && gtk_widget_get_mapped(shade)) {
+      gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD);
+      if (!state.finished && gtk_widget_get_mapped(shade)) {
+         gtk_grab_add(shade);
+         if (!state.finished) g_main_loop_run(state.loop);
+      }
+   }
    if (!state.shade_dead && gtk_widget_has_grab(shade)) gtk_grab_remove(shade);
+   if (!state.shade_dead) g_signal_handler_disconnect(shade, unmap_id);
    if (!state.dialog_dead) {
       g_signal_handler_disconnect(dialog, response_id);
       g_signal_handler_disconnect(dialog, destroy_id);

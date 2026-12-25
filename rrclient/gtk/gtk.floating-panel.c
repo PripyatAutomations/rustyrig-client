@@ -2902,12 +2902,37 @@ static void panel_bring_front_activate(GtkMenuItem *item, gpointer data) {
    (void)item;
    panel_raise_later(data);
 }
+/* A menu activation or double-click must return to GTK before starting
+ * a nested modal loop. Keep the frame referenced rather than retaining a
+ * potentially deleted panel or a control's borrowed properties data. */
+static gboolean panel_properties_after_event(gpointer data) {
+   GtkWidget *frame = GTK_WIDGET(data);
+   if (!gtk_widget_in_destruction(frame) && gtk_widget_get_mapped(frame) &&
+       !gtk_grab_get_current()) {
+      for (GList *it = floating_panels; it; it = it->next) {
+         RRFloatPanel *p = it->data;
+         if (p && p->frame == frame && p->on_properties) {
+            p->on_properties(frame, p->properties_data);
+            break;
+         }
+      }
+   }
+   g_object_set_data(G_OBJECT(frame), "rr-panel-properties-pending", NULL);
+   return G_SOURCE_REMOVE;
+}
+void rr_floating_panel_request_properties(RRFloatPanel *p) {
+   if (!p || !p->frame || !p->on_properties || p->modal ||
+       gtk_widget_in_destruction(p->frame) ||
+       g_object_get_data(G_OBJECT(p->frame), "rr-panel-properties-pending")) {
+      return;
+   }
+   g_object_set_data(G_OBJECT(p->frame), "rr-panel-properties-pending", GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, panel_properties_after_event,
+                   g_object_ref(p->frame), (GDestroyNotify)g_object_unref);
+}
 static void panel_properties_activate(GtkMenuItem *item, gpointer data) {
    (void)item;
-   RRFloatPanel *p = data;
-   if (p->on_properties) {
-      p->on_properties(p->frame, p->properties_data);
-   }
+   rr_floating_panel_request_properties(data);
 }
 
 gboolean rr_floating_panel_popup_context_menu(RRFloatPanel *p, GdkEventButton *event) {

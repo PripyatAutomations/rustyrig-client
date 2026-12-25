@@ -2,6 +2,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 #include "../gtk/gtk.floating-panel.c"
+#include "../gtk/gtk.mdi-dialog.h"
+
+static unsigned property_calls;
+static void test_properties(GtkWidget *widget, gpointer user) {
+   (void)user;
+   g_assert_true(gtk_widget_get_mapped(widget));
+   g_assert_null(gtk_grab_get_current());
+   property_calls++;
+}
+static gboolean hide_mdi_overlay(gpointer data) {
+   gtk_widget_hide(GTK_WIDGET(data));
+   return G_SOURCE_REMOVE;
+}
 
 GtkWidget *gtk_tabs_panel_restore_add(GtkNotebook *notebook, const char *title, GCallback callback, gpointer user_data) {
    (void)notebook;
@@ -70,6 +83,36 @@ int main(int argc, char **argv) {
    g_assert_cmpint(first_height, >, 0);
    g_assert_cmpint(second_width, >, 0);
    g_assert_cmpint(second_height, >, 0);
+
+   /* Properties requests must coalesce and run only after dispatch. */
+   rr_floating_panel_set_properties_callback(first, test_properties, NULL);
+   rr_floating_panel_request_properties(first);
+   rr_floating_panel_request_properties(first);
+   g_assert_cmpuint(property_calls, ==, 0);
+   drain_events();
+   g_assert_cmpuint(property_calls, ==, 1);
+
+   /* A hidden editor cannot own a modal dialog or its GTK grab. */
+   GtkWidget *plain = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *editor = gtk_overlay_new();
+   g_object_set_data(G_OBJECT(editor), "rr-patchbay-mdi-overlay", GINT_TO_POINTER(1));
+   g_object_set_data(G_OBJECT(overlay), "rr-mdi-workspace-overlay", GINT_TO_POINTER(1));
+   gtk_notebook_append_page(GTK_NOTEBOOK(tabs), plain, NULL);
+   gtk_notebook_append_page(GTK_NOTEBOOK(tabs), editor, NULL);
+   gtk_widget_show_all(tabs);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), 0);
+   drain_events();
+   g_assert_true(rr_gtk_mdi_find_overlay(first_frame) == overlay);
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Test modal", GTK_WINDOW(window),
+      GTK_DIALOG_MODAL, "Close", GTK_RESPONSE_CLOSE, NULL);
+   g_idle_add(hide_mdi_overlay, overlay);
+   g_assert_cmpint(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), first_frame), ==, GTK_RESPONSE_CANCEL);
+   g_assert_null(gtk_grab_get_current());
+   gtk_widget_destroy(dialog);
+   gtk_widget_show(overlay);
+   gtk_notebook_remove_page(GTK_NOTEBOOK(tabs), 1);
+   gtk_notebook_remove_page(GTK_NOTEBOOK(tabs), 0);
+   drain_events();
 
    /* Test the actual drag target without requiring the mouse to enter
     * an often-unreachable narrow dock hit-zone. */
