@@ -12,7 +12,15 @@ static void test_properties(GtkWidget *widget, gpointer user) {
    property_calls++;
 }
 static gboolean hide_mdi_overlay(gpointer data) {
-   gtk_widget_hide(GTK_WIDGET(data));
+   GtkWidget *overlay = GTK_WIDGET(data);
+   GtkWidget *shade = gtk_grab_get_current();
+   g_assert_nonnull(shade);
+   g_assert_nonnull(g_object_get_data(G_OBJECT(shade), "rr-mdi-dialog-shade"));
+   panel_raise(floating_panels->data);
+   GList *children = gtk_container_get_children(GTK_CONTAINER(overlay));
+   g_assert_true(g_list_last(children)->data == shade);
+   g_list_free(children);
+   gtk_widget_hide(overlay);
    return G_SOURCE_REMOVE;
 }
 

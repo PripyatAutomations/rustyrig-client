@@ -16297,9 +16297,18 @@ gboolean gtk_block_properties_edit(const rr_block_property_provider_t *provider,
       (rr_block_property_binding_t){.provider=provider,.owner=owner});
 }
 gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
-   rr_block_property_binding_t binding={0};
-   return rr_block_property_resolve(id,&binding) ?
-      gtk_block_properties_edit_binding(id,parent,binding):FALSE;
+   if (!id || !*id) {
+      return FALSE;
+   }
+   /* The modal loop may process graph refresh/removal events. A control
+    * or canvas menu can supply a borrowed instance ID. Keep our own copy
+    * until the editor has finished. */
+   char *stable_id = g_strdup(id);
+   rr_block_property_binding_t binding = {0};
+   gboolean accepted = rr_block_property_resolve(stable_id, &binding) &&
+      gtk_block_properties_edit_binding(stable_id, parent, binding);
+   g_free(stable_id);
+   return accepted;
 }
 static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    (void)unused;

@@ -119,6 +119,19 @@ static void panel_keep_app_toolbar_above(GtkOverlay *overlay) {
    if (GTK_IS_WIDGET(toolbar) &&
        gtk_widget_get_parent(toolbar) == GTK_WIDGET(overlay))
       gtk_overlay_reorder_overlay(overlay, toolbar, -1);
+   /* MDI dialogs use an overlay directly, not an RRFloatPanel. Preserve
+    * their modal layer during ordinary/pinned panel stacking, including
+    * asynchronous panel creation while a properties dialog is open.
+    * Existing order among nested dialogs is authoritative. */
+   GList *children = gtk_container_get_children(GTK_CONTAINER(overlay));
+   for (GList *it = children; it; it = it->next) {
+      GtkWidget *child = GTK_WIDGET(it->data);
+      if (gtk_widget_get_visible(child) &&
+          g_object_get_data(G_OBJECT(child), "rr-mdi-dialog-shade")) {
+         gtk_overlay_reorder_overlay(overlay, child, -1);
+      }
+   }
+   g_list_free(children);
 }
 static void panel_stack_rank_raise(RRFloatPanel *p) {
    if (!p || p->modal) return;

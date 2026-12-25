@@ -131,6 +131,7 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
 
    GtkWidget *shade = gtk_event_box_new();
    gtk_widget_set_no_show_all(shade, TRUE);
+   g_object_set_data(G_OBJECT(shade), "rr-mdi-dialog-shade", GINT_TO_POINTER(1));
    gtk_event_box_set_visible_window(GTK_EVENT_BOX(shade), TRUE);
    gtk_widget_set_halign(shade, GTK_ALIGN_FILL);
    gtk_widget_set_valign(shade, GTK_ALIGN_FILL);
