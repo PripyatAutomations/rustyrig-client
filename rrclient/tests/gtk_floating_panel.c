@@ -406,7 +406,7 @@ int main(int argc, char **argv) {
 
    /* Roll-up hides the complete body and releases its height request.
     * Roll-down restores the expanded dimensions. */
-   gtk_widget_set_size_request(first_frame, 300, 260);
+   rr_floating_panel_set_dimensions(first, 300, 260);
    drain_events();
    gint expanded_h = gtk_widget_get_allocated_height(first_frame);
    panel_roll(NULL, first);
