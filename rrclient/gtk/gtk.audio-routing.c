@@ -11846,6 +11846,11 @@ static gboolean routing_effect_parameter_location(const char *worker, const char
 static void routing_compact_set_effect(routing_compact_control_t *control, const routing_effect_port_t *port);
 static GPtrArray *routing_compact_controls;
 
+static gboolean routing_compact_numeric_style(const char *kind) {
+   return kind && (!strcmp(kind, "horizontal") || !strcmp(kind, "vertical") ||
+                   !strcmp(kind, "knob"));
+}
+
 static gboolean routing_compact_midi_supported(const routing_compact_control_t *c) {
    return c && (!strcmp(c->kind, "knob") || !strcmp(c->kind, "horizontal") ||
                 !strcmp(c->kind, "vertical") || !strcmp(c->kind, "selector") ||
@@ -12243,6 +12248,22 @@ static void routing_compact_toggle_sync(routing_compact_control_t *control) {
    gtk_widget_queue_draw(control->toggle);
    control->updating = previous;
 }
+/* All numeric presentations share the same adjustment and source UUID. */
+static void routing_compact_apply_style(routing_compact_control_t *control) {
+   if (!control->knob || !routing_compact_numeric_style(control->kind)) {
+      return;
+   }
+   gboolean vertical = !strcmp(control->kind, "vertical");
+   gboolean knob = !strcmp(control->kind, "knob");
+   gtk_orientable_set_orientation(GTK_ORIENTABLE(control->value),
+                                 vertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
+   gtk_widget_set_size_request(control->value, vertical ? 34 : 96, vertical ? 90 : 20);
+   gtk_widget_set_no_show_all(control->value, knob);
+   gtk_widget_set_visible(control->value, !knob);
+   gtk_widget_set_no_show_all(control->knob, !knob);
+   gtk_widget_set_visible(control->knob, knob);
+}
+
 static void routing_compact_apply_widget(routing_compact_control_t *control) {
    if (!control->value) {
       return;
@@ -13708,12 +13729,42 @@ static void routing_context_append_actions(GtkWidget *menu, const char *target) 
 void rr_gtk_routing_append_context_actions(GtkWidget *menu, const char *id) {
    routing_context_append_actions(menu, id);
 }
+static gboolean routing_find_focus(const char *id, guint page);
+static gboolean routing_compact_show_in_graph_idle(gpointer data) {
+   const char *uuid = data;
+   routing_compact_control_t *control = NULL;
+   for (guint i = 0; routing_compact_controls && i < routing_compact_controls->len; i++) {
+      routing_compact_control_t *candidate = g_ptr_array_index(routing_compact_controls, i);
+      if (!strcmp(candidate->uuid, uuid)) {
+         control = candidate;
+         break;
+      }
+   }
+   if (!control) {
+      return G_SOURCE_REMOVE;
+   }
+   gtk_audio_graph_present();
+   if (GTK_IS_NOTEBOOK(audio_tabs)) {
+      gtk_notebook_set_current_page(GTK_NOTEBOOK(audio_tabs), 0);
+   }
+   GtkWidget *selector = g_object_get_data(G_OBJECT(graph_canvas), "rr-find-view-selector");
+   if (GTK_IS_COMBO_BOX(selector) && gtk_combo_box_get_active(GTK_COMBO_BOX(selector)) == 2) {
+      gtk_combo_box_set_active(GTK_COMBO_BOX(selector), routing_rackbay_view ? 1 : 0);
+   }
+   if (!routing_find_focus(control->uuid, control->page) && GTK_IS_LABEL(routing_connection_status)) {
+      gtk_label_set_text(GTK_LABEL(routing_connection_status), "Control no longer available.");
+   }
+   return G_SOURCE_REMOVE;
+}
 static void routing_compact_menu_action(GtkMenuItem *item, gpointer data) {
    routing_compact_control_t *control = data;
    const char *action = g_object_get_data(G_OBJECT(item), "control-action");
 
    if (!g_strcmp0(action, "hide")) {
       routing_compact_set_hidden(control, TRUE);
+   } else if (!g_strcmp0(action, "show-graph")) {
+      g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, routing_compact_show_in_graph_idle,
+                      g_strdup(control->uuid), g_free);
    } else if (!g_strcmp0(action, "delete")) {
       g_idle_add(routing_compact_delete_idle, g_strdup(control->uuid));
    } else if (!g_strcmp0(action, "move")) {
@@ -13760,6 +13811,10 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
    /* The compact panel lives in the main overlay, not in the graph.
     * Only an actual canvas hit gets the graph editor's context actions. */
    if (widget != graph_canvas) {
+      GtkWidget *show = gtk_menu_item_new_with_label("Show in graph");
+      g_object_set_data(G_OBJECT(show), "control-action", "show-graph");
+      g_signal_connect(show, "activate", G_CALLBACK(routing_compact_menu_action), control);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), show);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
       GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
       g_object_set_data_full(G_OBJECT(properties), "routing-property-id",
@@ -13910,7 +13965,6 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    g_signal_connect(handle, "button-press-event", G_CALLBACK(routing_compact_context), control);
 
    gboolean vertical = !g_strcmp0(kind, "vertical");
-   gboolean knob = !g_strcmp0(kind, "knob");
    gboolean selector = !g_strcmp0(kind, "selector") || !g_strcmp0(kind, "enum") || !g_strcmp0(kind, "speech");
    GtkWidget *scale =
       gtk_scale_new_with_range(vertical ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL, control->minimum, control->maximum, control->step);
@@ -13967,9 +14021,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
    }
    routing_compact_apply_widget(control);
 
-   if (knob) {
-      gtk_widget_set_no_show_all(scale, TRUE);
-      gtk_widget_hide(scale);
+   if (routing_compact_numeric_style(control->kind)) {
       control->knob = gtk_drawing_area_new();
       gtk_widget_set_size_request(control->knob, 62, 68);
       gtk_widget_set_can_focus(control->knob, TRUE);
@@ -13981,6 +14033,7 @@ static void routing_compact_add(const char *node_id, unsigned channel, gboolean 
       g_signal_connect(control->knob, "button-release-event", G_CALLBACK(routing_knob_release), control);
       g_signal_connect(control->knob, "scroll-event", G_CALLBACK(routing_knob_scroll), control);
       gtk_box_pack_start(GTK_BOX(body), control->knob, FALSE, FALSE, 0);
+      routing_compact_apply_style(control);
    }
    g_ptr_array_add(routing_compact_controls, control);
 
@@ -15159,6 +15212,8 @@ static const rr_block_property_provider_t switch_provider={
  * The same generic Properties editor works for knobs, sliders and enums. */
 static const rr_property_descriptor_t compact_metadata[]={
    {.name="kind",.label="Widget kind",.type=VAL_STR,.readable=true},
+   {.name="style",.label="Widget style",.type=VAL_STR,.readable=true,.writable=true,
+      .enum_values="horizontal vertical knob"},
    {.name="target",.label="Control target",.type=VAL_STR,.readable=true},
    {.name="label",.label="Label",.type=VAL_STR,.readable=true,.writable=true},
    {.name="minimum",.label="Minimum",.type=VAL_DOUBLE,.readable=true,.writable=true},
@@ -15179,6 +15234,9 @@ static const rr_property_descriptor_t compact_metadata[]={
 };
 static gboolean compact_metadata_visible(const routing_compact_control_t *control,
                                          const rr_property_descriptor_t *d) {
+   if (!strcmp(d->name, "style")) {
+      return routing_compact_numeric_style(control->kind);
+   }
    return !g_str_has_prefix(d->name,"midi_") || routing_compact_midi_supported(control);
 }
 static bool compact_metadata_foreach(void *owner,const char *id,rr_property_iter_fn visit,void *user) {
@@ -15211,7 +15269,7 @@ static bool compact_metadata_read(void *owner,const char *id,const char *name,rr
    rr_property_descriptor_t d={0};
    if(!c||!out||!compact_metadata_describe(NULL,id,name,&d)) return false;
    *out=(rr_property_snapshot_t){.value_type=d.type,.known=true,.available=true,.observed=true};
-   if(!strcmp(name,"kind")) out->value.s=c->kind;
+   if(!strcmp(name,"kind") || !strcmp(name,"style")) out->value.s=c->kind;
    else if(!strcmp(name,"target")) out->value.s=c->id;
    else if(!strcmp(name,"label")) out->value.s=c->has_label?c->label:"";
    else if(!strcmp(name,"minimum")) out->value.d=c->minimum;
@@ -15253,7 +15311,12 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
          (!strcmp(name,"unit") && strlen(value.s)>=sizeof(staged.unit)) ||
          (!strcmp(name,"choices") && strlen(value.s)>=sizeof(staged.choices))))
          return RR_CONTROL_INVALID;
-      if(!strcmp(name,"label")) {
+      if(!strcmp(name,"style")) {
+         if (!routing_compact_numeric_style(value.s)) {
+            return RR_CONTROL_INVALID;
+         }
+         g_strlcpy(staged.kind, value.s, sizeof(staged.kind));
+      } else if(!strcmp(name,"label")) {
          staged.has_label=*value.s!=0;
          if(staged.has_label) g_strlcpy(staged.label,value.s,sizeof(staged.label));
       } else if(!strcmp(name,"minimum")) {
@@ -15286,9 +15349,9 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
       } else return RR_CONTROL_READ_ONLY;
    }
    double allowed_min=staged.effect_worker[0]?staged.hint_min:
-      !staged.id[0]?-1000000000.:GRAPH_GAIN_MIN;
+      (!staged.id[0] || g_str_has_prefix(staged.id, "U|"))?-1000000000.:GRAPH_GAIN_MIN;
    double allowed_max=staged.effect_worker[0]?staged.hint_max:
-      !staged.id[0]?1000000000.:GRAPH_GAIN_MAX;
+      (!staged.id[0] || g_str_has_prefix(staged.id, "U|"))?1000000000.:GRAPH_GAIN_MAX;
    /* Reject invalid explicit overrides BEFORE apply_hints can replace
     * unusable values with defaults. Do not silently rewrite script edits. */
    if((staged.has_minimum && (!isfinite(staged.minimum) ||
@@ -15309,7 +15372,9 @@ static rr_control_result_t compact_metadata_configure(void *owner,const char *id
       return RR_CONTROL_INVALID;
    /* Commit only after the entire dictionary passed validation. */
    *c=staged;
+   routing_compact_apply_style(c);
    routing_compact_apply_widget(c);
+   rr_floating_panel_fit_content(c->panel);
    if(c->value && GTK_IS_RANGE(c->value))
       c->effect_value=gtk_range_get_value(GTK_RANGE(c->value));
    routing_compact_numeric_publish(c,'S');
