@@ -38,9 +38,15 @@ void gtk_tabs_panel_restore_remove(GtkWidget *tab) {
 }
 
 static void drain_events(void) {
-   while (gtk_events_pending()) {
-      gtk_main_iteration();
-   }
+   /* GTK3 schedules size allocation on its next frame clock tick.
+    * Draining only already-queued events can inspect the previous size. */
+   const gint64 deadline = g_get_monotonic_time() + 50000;
+   do {
+      while (gtk_events_pending()) {
+         gtk_main_iteration();
+      }
+      g_usleep(1000);
+   } while (g_get_monotonic_time() < deadline);
 }
 
 int main(int argc, char **argv) {

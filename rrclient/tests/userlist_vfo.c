@@ -205,7 +205,7 @@ int main(void) {
       assert(userlist_touch_context(view, x, y, 0));
       assert(opened_menu);
       GList *items = gtk_container_get_children(GTK_CONTAINER(opened_menu));
-      assert(g_list_length(items) == 6);
+      assert(g_list_length(items) == 9);
 
       for (GList *it = items; it; it = it->next) {
          const char *target = g_object_get_data(G_OBJECT(it->data), "rr-user-target");
@@ -216,14 +216,19 @@ int main(void) {
       }
 
       g_object_set_data(G_OBJECT(view), "rr-roster-window", "#origin|server|1");
-      const char *commands[] = {"/query BOB", "/whois BOB", NULL, "/mute BOB No reason given", "/unmute BOB", "/kick BOB No reason given"};
+      const rrconn_t *target_connection = userlist_view_connection(view);
+      const bool rrproto = target_connection && target_connection->is_ws;
+      const char *commands[] = {"/query BOB", "/whois BOB", NULL,
+         rrproto ? "/voice call BOB" : "/dcc audio BOB",
+         rrproto ? "/voice hangup BOB" : "/dcc audio close BOB",
+         NULL, "/mute BOB No reason given", "/unmute BOB", "/kick BOB No reason given"};
 
-      for (int i = 0; i < 6; i++) {
+      for (unsigned i = 0; i < G_N_ELEMENTS(commands); i++) {
          if (!commands[i]) {
             continue;
          }
 
-         if (i == 3 || i == 5) {
+         if (i == 6 || i == 8) {
             g_idle_add(accept_reason, NULL);
          }
          gtk_menu_item_activate(GTK_MENU_ITEM(g_list_nth_data(items, i)));
