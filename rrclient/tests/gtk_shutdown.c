@@ -4,6 +4,8 @@
 // No display is needed: exercise the shutdown timer's control flow.
 #include <assert.h>
 #include "rrclient/gtk/gtk.core.c"
+/* No outstanding local tune in the shutdown fixture. */
+gint64 freqentry_last_send_us;
 time_t now;
 const char *server_name = "test";
 struct rr_user *global_userlist;

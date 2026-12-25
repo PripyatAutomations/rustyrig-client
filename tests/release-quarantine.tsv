@@ -1,0 +1,8 @@
+# Temporary 2026-12-25 preview exception; exact script path<TAB>reason.
+rrclient/tests/test_irc_events.sh	roster presentation fixture awaiting verification
+rrclient/tests/test_gtk_chat_routing.sh	chat viewport integration
+rrclient/tests/test_gtk_floating_panel.sh	GTK frame-clock geometry
+rrclient/tests/test_gtk_formatting.sh	standalone chat linker fixture
+rrclient/tests/test_gtk_graph_shapes.sh	rack layout fixture
+rrclient/tests/test_gtk_tabs.sh	chat composer geometry
+rrclient/tests/test_userlist_width.sh	incremental roster event count

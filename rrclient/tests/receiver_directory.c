@@ -592,8 +592,9 @@ int main(int argc, char **argv) {
    assert(receiver_directory_add_manual(&native_spy));
    iq_manual = receiver_directory_find_url(native_spy.url);
    assert(iq_manual && iq_manual->favorite && receiver_directory_entry_accessible(iq_manual));
-   g_autofree char *spy_config = receiver_directory_bridge_config(iq_manual);
-   assert(spy_config && strstr(spy_config, "driver = spyserver") && strstr(spy_config, "port = 5555"));
+   g_autofree char *native_spy_config = receiver_directory_bridge_config(iq_manual);
+   assert(native_spy_config && strstr(native_spy_config, "driver = spyserver") &&
+          strstr(native_spy_config, "port = 5555"));
    receiver_directory_shutdown();
    assert(receiver_directory_find_url(native_rtl.url)->favorite);
    assert(receiver_directory_find_url(native_spy.url)->favorite);
@@ -655,6 +656,20 @@ int main(int argc, char **argv) {
    char *preferences_file = test_preferences_path();
    g_unlink(preferences_file);
    g_free(preferences_file);
+   rr_receiver_visibility_t visibility = {.sources = ~0u};
+   receiver_directory_entry_t sample = {.driver="openwebrx", .url="https://test.invalid/", .name="Test", .grid="FN20", .ext_api=-1};
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_BROWSE,false,false,false,"fn20"));
+   sample.offline = true;
+   assert(!receiver_directory_visible(&sample,&visibility,RR_RECEIVER_BROWSE,false,false,false,NULL));
+   assert(receiver_directory_entry_can_retry(&sample));
+   sample.favorite = true;
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,false,false,NULL));
+   sample.ext_api = 0;
+   assert(!receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,false,false,NULL));
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_CONNECTED,true,true,true,NULL));
+   visibility.show_web_only = true;
+   assert(receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,false,false,NULL));
+   assert(!receiver_directory_visible(&sample,&visibility,RR_RECEIVER_FAVORITE,false,true,false,NULL));
    event_shutdown();
    puts("PASS: bounded directory parsing, API policy, URL rules, offline hints, persistent receiver reports, cache and throttled refresh");
 }

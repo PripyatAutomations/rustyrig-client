@@ -279,8 +279,14 @@ void modebox_update_state(const char *mode, int width) {
 }
 
 void gtk_modebox_populate_modes(GtkComboBoxText *combo) {
-   static const char *const modes[] = {"AM",  "AMN", "AMW", "QAM",  "SAL",  "SAM", "SAS", "SAU", "CW",  "CWN", "D-L", "D-U",
-                                       "DFM", "FM",  "MFM", "NBFM", "NNFM", "IQ",  "LSB", "LSN", "M-L", "M-U", "USB", "USN"};
+   static const char *const modes[] = {
+      /* Everyday HF/VHF operating modes come first for quick selection. */
+      "USB", "LSB", "CW", "FM", "AM",
+      /* Less-common digital, filter and demodulator variants follow. */
+      "D-L", "D-U", "DFM",
+      "AMN", "AMW", "QAM", "SAL", "SAM", "SAS", "SAU",
+      "CWN", "MFM", "NBFM", "NNFM", "IQ", "LSN", "M-L", "M-U", "USN"
+   };
    for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
       gtk_combo_box_text_append_text(combo, modes[i]);
    }
@@ -293,8 +299,8 @@ GtkWidget *create_mode_box(void) {
    ///////
    mode_combo = gtk_combo_box_text_new();
    gtk_widget_set_tooltip_text(mode_combo, "Modulation Mode (type a first letter to cycle matching modes)");
-   /* Keep related demodulators adjacent, alphabetized within each family.
-    * The selected string is still the exact wire/CAT mode identifier. */
+   /* Common modes are first; the selected string remains the exact
+    * wire/CAT mode identifier advertised by the rig. */
    gtk_modebox_populate_modes(GTK_COMBO_BOX_TEXT(mode_combo));
    gtk_combo_box_set_active(GTK_COMBO_BOX(mode_combo), 0);
 

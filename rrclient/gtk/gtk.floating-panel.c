@@ -49,6 +49,8 @@ struct rr_floating_panel {
    rrclient_window_state_t last_saved;
    void (*on_close)(gpointer);
    gpointer close_data;
+   void (*on_properties)(GtkWidget *, gpointer);
+   gpointer properties_data;
    void (*on_response)(RRFloatPanel *, gint, gpointer);
    gpointer response_data;
    GCallback title_click_callback;
@@ -109,10 +111,27 @@ static void panel_stack_rank_save(RRFloatPanel *p) {
  * main overlay. Do not reorder modal faces in other workspaces. */
 static void panel_keep_app_toolbar_above(GtkOverlay *overlay) {
    if (!GTK_IS_OVERLAY(overlay)) return;
+   GtkWidget *edge = g_object_get_data(G_OBJECT(overlay), "rr-app-toolbar-edge");
+   if (GTK_IS_WIDGET(edge) && gtk_widget_get_parent(edge) == GTK_WIDGET(overlay)) {
+      gtk_overlay_reorder_overlay(overlay, edge, -1);
+   }
    GtkWidget *toolbar = g_object_get_data(G_OBJECT(overlay), "rr-app-toolbar-shell");
    if (GTK_IS_WIDGET(toolbar) &&
        gtk_widget_get_parent(toolbar) == GTK_WIDGET(overlay))
       gtk_overlay_reorder_overlay(overlay, toolbar, -1);
+   /* MDI dialogs use an overlay directly, not an RRFloatPanel. Preserve
+    * their modal layer during ordinary/pinned panel stacking, including
+    * asynchronous panel creation while a properties dialog is open.
+    * Existing order among nested dialogs is authoritative. */
+   GList *children = gtk_container_get_children(GTK_CONTAINER(overlay));
+   for (GList *it = children; it; it = it->next) {
+      GtkWidget *child = GTK_WIDGET(it->data);
+      if (gtk_widget_get_visible(child) &&
+          g_object_get_data(G_OBJECT(child), "rr-mdi-dialog-shade")) {
+         gtk_overlay_reorder_overlay(overlay, child, -1);
+      }
+   }
+   g_list_free(children);
 }
 static void panel_stack_rank_raise(RRFloatPanel *p) {
    if (!p || p->modal) return;
@@ -1554,6 +1573,7 @@ static void panel_dock_detach(RRFloatPanel *p, gint root_x, gint root_y) {
       panel_resize_targets_visibility(p);
    }
    panel_dock_save(p);
+   panel_keep_app_toolbar_above(p->overlay);
 
    if (!p->minimized && !p->explicitly_hidden && !p->room_hidden) {
       gtk_widget_show(p->frame);
@@ -2642,6 +2662,7 @@ static gboolean panel_stack(RRFloatPanel *p, const char *action) {
       }
    latest_stack_rank = rank;
    g_list_free(new_order);
+   panel_keep_app_toolbar_above(p->overlay);
    panel_state_save(p);
    return TRUE;
 }
@@ -2894,6 +2915,59 @@ static void panel_bring_front_activate(GtkMenuItem *item, gpointer data) {
    (void)item;
    panel_raise_later(data);
 }
+/* A menu activation or double-click must return to GTK before starting
+ * a nested modal loop. Keep the frame referenced rather than retaining a
+ * potentially deleted panel or a control's borrowed properties data. */
+static gboolean panel_properties_after_event(gpointer data) {
+   GtkWidget *frame = GTK_WIDGET(data);
+   if (!gtk_widget_in_destruction(frame) && gtk_widget_get_mapped(frame) &&
+       !gtk_grab_get_current()) {
+      for (GList *it = floating_panels; it; it = it->next) {
+         RRFloatPanel *p = it->data;
+         if (p && p->frame == frame && p->on_properties) {
+            p->on_properties(frame, p->properties_data);
+            break;
+         }
+      }
+   }
+   g_object_set_data(G_OBJECT(frame), "rr-panel-properties-pending", NULL);
+   return G_SOURCE_REMOVE;
+}
+void rr_floating_panel_request_properties(RRFloatPanel *p) {
+   if (!p || !p->frame || !p->on_properties || p->modal ||
+       gtk_widget_in_destruction(p->frame) ||
+       g_object_get_data(G_OBJECT(p->frame), "rr-panel-properties-pending")) {
+      return;
+   }
+   g_object_set_data(G_OBJECT(p->frame), "rr-panel-properties-pending", GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, panel_properties_after_event,
+                   g_object_ref(p->frame), (GDestroyNotify)g_object_unref);
+}
+static void panel_properties_activate(GtkMenuItem *item, gpointer data) {
+   (void)item;
+   rr_floating_panel_request_properties(data);
+}
+
+gboolean rr_floating_panel_popup_context_menu(RRFloatPanel *p, GdkEventButton *event) {
+   if (!p || p->modal || !p->frame || !event || event->type != GDK_BUTTON_PRESS ||
+       event->button != GDK_BUTTON_SECONDARY) {
+      return FALSE;
+   }
+   GtkWidget *menu = gtk_menu_new();
+   if (p->on_properties) {
+      GtkWidget *properties = gtk_menu_item_new_with_label("Properties");
+      g_signal_connect(properties, "activate", G_CALLBACK(panel_properties_activate), p);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), properties);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+   }
+   GtkWidget *bring = gtk_menu_item_new_with_label("Bring to Front");
+   g_signal_connect(bring, "activate", G_CALLBACK(panel_bring_front_activate), p);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), bring);
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
+}
 static gboolean panel_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer data) {
    RRFloatPanel *p = data;
    if (!p || p->modal || !p->frame || event->type != GDK_BUTTON_PRESS ||
@@ -2907,14 +2981,7 @@ static gboolean panel_context_menu(GtkWidget *widget, GdkEventButton *event, gpo
        target != p->panel_layout_box && target != p->body &&
        target != p->panel_scale_wrapper && target != p->content_scroller)
       return FALSE;
-   GtkWidget *menu = gtk_menu_new();
-   GtkWidget *bring = gtk_menu_item_new_with_label("Bring to Front");
-   g_signal_connect(bring, "activate", G_CALLBACK(panel_bring_front_activate), p);
-   gtk_menu_shell_append(GTK_MENU_SHELL(menu), bring);
-   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
-   gtk_widget_show_all(menu);
-   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
-   return TRUE;
+   return rr_floating_panel_popup_context_menu(p, event);
 }
 static void panel_stack_menu_activate(GtkMenuItem *item,gpointer data) {
    RRFloatPanel *p=data;
@@ -3914,6 +3981,7 @@ static void panel_resize_targets_create(RRFloatPanel *p, GtkOverlay *overlay) {
    for (guint i = 0; i < G_N_ELEMENTS(targets); i++) {
       GtkWidget *hit = gtk_event_box_new();
       gtk_event_box_set_visible_window(GTK_EVENT_BOX(hit), FALSE);
+      gtk_event_box_set_above_child(GTK_EVENT_BOX(hit), TRUE);
       gtk_widget_set_halign(hit, targets[i].horizontal);
       gtk_widget_set_valign(hit, targets[i].vertical);
       gtk_widget_set_size_request(hit, targets[i].width, targets[i].height);
@@ -3925,6 +3993,7 @@ static void panel_resize_targets_create(RRFloatPanel *p, GtkOverlay *overlay) {
       g_signal_connect(hit, "enter-notify-event", G_CALLBACK(panel_resize_cursor_enter), (gpointer)targets[i].cursor);
       g_signal_connect(hit, "leave-notify-event", G_CALLBACK(panel_resize_cursor_leave), NULL);
       gtk_overlay_add_overlay(overlay, hit);
+      gtk_overlay_set_overlay_pass_through(overlay, hit, FALSE);
       gtk_widget_set_no_show_all(hit, TRUE);
       gtk_widget_hide(hit);
       p->resize_targets[i] = hit;
@@ -4059,6 +4128,7 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    gtk_widget_set_margin_start(p->frame, 12);
    gtk_widget_set_margin_top(p->frame, 12);
    gtk_overlay_add_overlay(overlay, p->frame);
+   panel_keep_app_toolbar_above(overlay);
    p->overlay_allocate_handler = g_signal_connect(overlay, "size-allocate", G_CALLBACK(panel_overlay_allocation), p);
    g_signal_connect(p->frame, "size-allocate", G_CALLBACK(panel_initial_allocation), p);
    g_signal_connect(p->frame, "size-allocate", G_CALLBACK(panel_scrim_modal_moved), p);
@@ -4393,6 +4463,24 @@ gboolean rr_floating_panel_visible_named(const char *id) {
    RRFloatPanel *p = script_panel_by_id(id);
    return p && !p->explicitly_hidden && !p->minimized && rr_floating_panel_visible_in_view(id) && (gtk_widget_get_visible(p->frame) || p->temporarily_hidden);
 }
+gboolean rr_floating_panel_rolled_named(const char *id) {
+   RRFloatPanel *p = script_panel_by_id(id);
+   return p && !p->modal && p->rolled;
+}
+
+gboolean rr_floating_panel_reveal_named(const char *id) {
+   RRFloatPanel *p = script_panel_by_id(id);
+   if (!p || p->modal) {
+      return FALSE;
+   }
+   rr_floating_panel_set_visible_in_view(id, TRUE);
+   rr_floating_panel_present(p);
+   if (p->rolled) {
+      panel_roll(NULL, p);
+   }
+   return TRUE;
+}
+
 gboolean rr_floating_panel_set_visible_named(const char *id, gboolean visible) {
    RRFloatPanel *p = script_panel_by_id(id);
    if (!p || p->modal) {
@@ -4885,6 +4973,7 @@ void rr_floating_panel_show(RRFloatPanel *p) {
       gtk_widget_show(p->scrim);
       gtk_overlay_reorder_overlay(p->overlay, p->scrim, -1);
       gtk_overlay_reorder_overlay(p->overlay, p->frame, -1);
+      panel_keep_app_toolbar_above(p->overlay);
       /* Ensure the scrim cutout is recalculated after centering/resizing. */
       gtk_widget_queue_draw(p->scrim);
       if (!p->modal_grabbed) {
@@ -5157,7 +5246,8 @@ void rr_floating_panel_toggle_maximize(RRFloatPanel *p) {
 }
 
 void rr_floating_panel_set_dimensions(RRFloatPanel *p, gint width, gint height) {
-   if (!p || !p->frame || width < 60 || height < 60 || width > 4096 || height > 4096) {
+   if (!p || !p->frame || p->require_shrinkwrap ||
+       width < 60 || height < 60 || width > 4096 || height > 4096) {
       return;
    }
    p->content_sized = FALSE;
@@ -5260,7 +5350,7 @@ void rr_floating_panel_require_shrinkwrap(RRFloatPanel *p) {
 }
 
 void rr_floating_panel_set_auto_fit(RRFloatPanel *p) {
-   if (!p) return;
+   if (!p || p->require_shrinkwrap) return;
    p->resize_from_content = TRUE;
    rr_floating_panel_set_content_sized(p);
 }
@@ -5270,7 +5360,7 @@ void rr_floating_panel_set_content_sized(RRFloatPanel *p) {
       return;
    }
    p->content_sized = TRUE;
-   p->resizable = p->resize_from_content;
+   p->resizable = p->resize_from_content && !p->require_shrinkwrap;
    if (p->menu_shrinkwrap && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(p->menu_shrinkwrap))) {
       /* Avoid recursively applying policy during the sync signal. */
       g_signal_handler_block(p->menu_shrinkwrap, p->shrinkwrap_toggled_handler);
@@ -5354,6 +5444,7 @@ gboolean rr_floating_panel_root_overlay(RRFloatPanel *p, GtkOverlay *target) {
    p->overlay = target;
    gtk_overlay_add_overlay(target, scrim);
    gtk_overlay_add_overlay(target, frame);
+   panel_keep_app_toolbar_above(target);
    g_object_unref(scrim);
    g_object_unref(frame);
    p->overlay_allocate_handler = g_signal_connect(target, "size-allocate", G_CALLBACK(panel_overlay_allocation), p);
@@ -5388,7 +5479,7 @@ void rr_floating_panel_set_all_views(RRFloatPanel *p, gboolean all_views) {
 }
 
 void rr_floating_panel_set_resizable(RRFloatPanel *p, gboolean resizable) {
-   if (!p) {
+   if (!p || p->require_shrinkwrap) {
       return;
    }
    if (!resizable) {
@@ -5507,6 +5598,14 @@ void rr_floating_panel_set_close_callback(RRFloatPanel *p, void (*callback)(gpoi
    }
    p->on_close = callback;
    p->close_data = data;
+}
+
+void rr_floating_panel_set_properties_callback(RRFloatPanel *p, void (*callback)(GtkWidget *, gpointer), gpointer data) {
+   if (!p) {
+      return;
+   }
+   p->on_properties = callback;
+   p->properties_data = data;
 }
 
 void rr_floating_panel_set_modal(RRFloatPanel *p, gboolean modal) {

@@ -4,6 +4,7 @@
  * Physical/server-side rigN graph routing is deliberately untouched.
  */
 #include <rrclient/roomtx.h>
+#include <rrclient/roomtx.codec-policy.h>
 #include <rrclient/audio.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/logic.model.h>
@@ -22,6 +23,7 @@
 #include <librustyaxe/event-bus.h>
 #include <librustyscript/signal.gate.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -30,6 +32,10 @@
 typedef struct {
    gint generation;
    unsigned frames, rate, lanes;
+   bool contract_update;
+   int codec_fd; /* Core gives the worker ownership of a duplicated IPC fd. */
+   char codec[5], tx_uuid[64];
+   uint8_t stream;
    int16_t pcm[960 * 2];
 } roomtx_packet_t;
 typedef struct {
@@ -51,6 +57,17 @@ typedef struct roomtx {
    size_t hq_codec_pending_count;
    unsigned hq_codec_pending_lanes;
    GAsyncQueue *queue;
+   GThread *encoder_thread;
+   GMutex contract_lock; /* Core publishes only the authorized codec contract. */
+   volatile gint worker_stop;
+   char worker_codec[5], worker_tx_uuid[64]; /* Encoder-thread owned. */
+   uint8_t worker_stream;
+   int worker_fd; /* Worker owns this descriptor until next contract. */
+   gboolean codec_installed; /* Core only. */
+   gint installed_generation; /* Last PCM generation with a queued IPC fd. */
+   volatile gint codec_write_failed;
+   volatile gint worker_pcm_no_codec, worker_pcm_written;
+   gint64 codec_start_attempt_us, codec_start_warn_us, codec_health_check_us;
    volatile gint pending, generation, ready;
    char codec[5], tx_uuid[64];
    uint8_t stream;
@@ -67,6 +84,7 @@ typedef struct roomtx {
    volatile gint queue_dropped, encode_failed, send_failed, pcm_format_rejected;
    volatile gint setup_sent, setup_failed;
    gint64 grant_since_us, last_diag_us, last_encoder_warn_us, last_setup_warn_us;
+   gint64 last_worker_slow_log_us;
    int16_t hq_pending[320 * 2];
    size_t hq_pending_count;
    unsigned hq_pending_lanes;
@@ -90,6 +108,7 @@ G_LOCK_DEFINE_STATIC(roomtx_registry);
 static volatile gint roomtx_running;
 static volatile gint roomtx_any_granted;
 static GSource *roomtx_source;
+static gpointer roomtx_encoder_worker(gpointer data);
 
 static roomtx_t *roomtx_find(const char *rx_uuid) {
    if (!rx_uuid) return NULL;
@@ -268,23 +287,38 @@ static void roomtx_set_binding(roomtx_t *r, bool hq, const roomtx_pcm_pin_t pins
       g_atomic_int_inc(&r->generation);
    }
    G_UNLOCK(roomtx_registry);
-   if (changed) {
-      r->hq_pending_count = 0;
-      r->hq_pending_lanes = 0;
-      if (r->hq_src) {
-         rr_pcm_resampler_reset(r->hq_src);
-      }
-      if (r->hq_codec_src) {
-         rr_pcm_resampler_reset(r->hq_codec_src);
-      }
-      r->hq_codec_pending_count = 0;
-      r->hq_codec_pending_lanes = 0;
-   }
+   /* The generation was advanced while the binding lock was held.
+    * Only the encoder worker resets its SRC accumulators. */
 }
 /* One Boolean cable per transport input, with independent levels. */
 static char *roomtx_ptt_key(const roomtx_t *r, unsigned lane) {
    return g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.%s.source",
                           r->rx_uuid, lane ? "hq" : "lq");
+}
+/* Offline transports use the exact same persisted key as live rooms.
+ * Validate the UUID and suffix; never instantiate or key a transmitter
+ * merely because a saved route is edited. */
+static char *roomtx_offline_ptt_key(const char *id) {
+   const char *prefix = "room.audio.";
+   if (!id || !g_str_has_prefix(id, prefix)) {
+      return NULL;
+   }
+   const char *uuid = id + strlen(prefix);
+   const char *suffix = strchr(uuid, '.');
+   if (!suffix || suffix - uuid != 36) {
+      return NULL;
+   }
+   char *identity = g_strndup(uuid, 36);
+   if (!g_uuid_string_is_valid(identity)) {
+      g_free(identity);
+      return NULL;
+   }
+   const char *lane = !strcmp(suffix, ".transport.lq") ? "lq" :
+                      !strcmp(suffix, ".transport.hq") ? "hq" : NULL;
+   char *key = lane ? g_strdup_printf("audio.graph.room-transport.%s.tx.ptt.%s.source",
+                                      identity, lane) : NULL;
+   g_free(identity);
+   return key;
 }
 static gboolean roomtx_ptt_wired(const roomtx_t *r) {
    return r->ptt_source[0][0] || r->ptt_source[1][0];
@@ -323,7 +357,7 @@ static gboolean roomtx_valid_ptt_source(const char *source) {
 }
 /* Prevent stale FIR samples from an earlier keyed interval from entering
  * the next room TX session. Runs on the serialized core control path. */
-static void roomtx_reset_pcm_accumulators(roomtx_t *r) {
+static void roomtx_encoder_reset_pcm(roomtx_t *r) {
    r->hq_pending_count = 0;
    r->hq_pending_lanes = 0;
    r->hq_codec_pending_count = 0;
@@ -360,7 +394,7 @@ static void roomtx_ptt_signal_core(const rr_event_message_t *event, void *unused
          r->last_grant_problem = NULL;
          r->last_signal_problem = NULL;
          g_atomic_int_inc(&r->generation);
-         roomtx_reset_pcm_accumulators(r);
+         /* Generation invalidates worker PCM state. */
          Log(LOG_DEBUG, "audio.roomtx",
              "Room TX control: room=%s source=%s level=%s lane-mask=%x",
              r->room, signal->source, signal->raised ? "HIGH" : "LOW",
@@ -404,7 +438,7 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
          r->derived_ptt_armed &= ~(1u << lane);
          g_atomic_int_inc(&r->generation);
          G_UNLOCK(roomtx_registry);
-         roomtx_reset_pcm_accumulators(r);
+         /* Generation invalidates worker PCM state. */
          event_emit("client.audio.route.changed", NULL, NULL);
          return;
       }
@@ -459,6 +493,24 @@ static void roomtx_bind_core(const rr_event_message_t *event, void *unused) {
       audio_roomtx_capture_reconcile();
       event_emit("client.audio.route.changed", NULL, NULL);
       return;
+   }
+   if (req->ptt) {
+      char *key = roomtx_offline_ptt_key(req->transport);
+      if (!key) {
+         return;
+      }
+      bool valid = false, high = false;
+      if (!roomtx_valid_ptt_source(req->source) ||
+          (!roomtx_direct_ptt_source(req->source) &&
+           !rr_logic_output(req->source, &valid, &high))) {
+         Log(LOG_WARN, "audio.roomtx", "Cannot connect %s to offline %s: invalid PTT source",
+             req->source, req->transport);
+      } else if (rrclient_database_setting_set(key, req->source)) {
+         event_emit("client.audio.route.changed", NULL, NULL);
+      } else {
+         Log(LOG_WARN, "audio.roomtx", "Cannot save offline PTT cable for %s", req->transport);
+      }
+      g_free(key);
    }
 }
 /* Display only: turn the room's stable UUID-backed graph node into its
@@ -532,6 +584,18 @@ bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity)
       }
    }
    G_UNLOCK(roomtx_registry);
+   if (!found) {
+      char *key = roomtx_offline_ptt_key(transport_id);
+      if (key) {
+         char *saved = rrclient_database_setting_get(key);
+         if (saved && *saved && roomtx_valid_ptt_source(saved)) {
+            g_strlcpy(out, saved, capacity);
+            found = true;
+         }
+         g_free(saved);
+         g_free(key);
+      }
+   }
    return found;
 }
 static void roomtx_request_bind_typed(const char *transport_id,
@@ -571,22 +635,19 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    roomtx_t *r = roomtx_find(rx_uuid);
    if (r) {
       if (strcmp(r->profile, profile)) {
-         /* A new direct/relay attachment has its own codec and signed
-          * stream subscription. Never replay a previous transport's setup
-          * headers or queued microphone PCM into the replacement. */
-         if (r->codec[0]) {
+         /* A different profile requires a fresh authenticated codec and
+          * an independent writer. Retire the old process on core, then
+          * invalidate its worker descriptor by generation. */
+         if (r->codec_installed) {
             fwdsp_codec_stop_channel(r->codec, true, r->identity);
-            r->codec[0] = 0;
+            r->codec_installed = FALSE;
          }
+         g_mutex_lock(&r->contract_lock);
+         r->codec[0] = 0;
          r->tx_uuid[0] = 0;
-         r->sequence = 0;
          r->stream = 0;
-         r->hq_pending_count = 0;
-         r->hq_pending_lanes = 0;
-         if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
-   if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
-   r->hq_codec_pending_count = 0;
-   r->hq_codec_pending_lanes = 0;
+         g_mutex_unlock(&r->contract_lock);
+         r->sequence = 0;
          g_atomic_int_set(&r->ready, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
          g_strlcpy(r->profile, profile, sizeof(r->profile));
@@ -603,6 +664,8 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    g_snprintf(r->tx_id, sizeof(r->tx_id), "room.audio.%s.tx", rx_uuid);
    g_snprintf(r->identity, sizeof(r->identity), "roomtx.%s", rx_uuid);
    r->queue = g_async_queue_new();
+   r->worker_fd = -1;
+   g_mutex_init(&r->contract_lock);
    r->lq = rr_audio_engine_new_rate_channels(16000, roomtx_lq_output, r);
    r->hq_rate = audio_tx_hq_rate_hz();
    r->hq = rr_audio_engine_new_rate_channels(r->hq_rate, roomtx_hq_output, r);
@@ -712,6 +775,7 @@ void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) 
    roomtx_rooms = r;
    G_UNLOCK(roomtx_registry);
    roomtx_sync_controls(r);
+   r->encoder_thread = g_thread_new("room-tx-encode", roomtx_encoder_worker, r);
    Log(LOG_DEBUG, "audio.roomtx", "Created independent room TX: %s profile=%s", room, profile);
 }
 /* Caller holds the registry lock so edits cannot repurpose an input
@@ -854,8 +918,10 @@ static void roomtx_send_encoded_connection(void *user) {
        strcmp(tx->uuid, r->tx_uuid) || tx->stream != r->stream ||
        tx->direction != RR_BINFRAME_DIR_TX ||
        tx->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
-       (!w->setup && (!rrclient_media_local_tx(tx->uuid) ||
-                      (!roomtx_lane_selected(r, FALSE) && !roomtx_lane_selected(r, TRUE))))) {
+       !rrclient_media_local_tx(tx->uuid) ||
+       (!w->setup &&
+        !roomtx_lane_selected(r, FALSE) &&
+        !roomtx_lane_selected(r, TRUE))) {
       /* Old-generation output during key-up or channel replacement is
        * expected. A setup packet dropped during a current PTT grant is
        * not: Ogg/FLAC decoders may never recover without that header. */
@@ -902,43 +968,57 @@ static void roomtx_send_encoded_connection(void *user) {
    }
    free(frame);
 }
+typedef struct {
+   char identity[64], codec[5];
+   size_t bytes;
+   bool setup;
+   uint8_t payload[];
+} roomtx_encoded_event_t;
+
+/* Runs only on the core context. Connection activation and all WebSocket
+ * framing/sends must remain serialized with the normal media handlers. */
+static gboolean roomtx_encoded_on_core(gpointer data) {
+   roomtx_encoded_event_t *event = data;
+   if (!g_atomic_int_get(&roomtx_running)) return G_SOURCE_REMOVE;
+   roomtx_t *r = roomtx_from_identity(event->identity);
+   if (!r || strcmp(event->codec, r->codec)) return G_SOURCE_REMOVE;
+   if (!event->setup && !g_atomic_int_add(&r->pcm_encoded, 1)) {
+      Log(LOG_DEBUG, "audio.roomtx",
+          "First room TX encoder output: room=%s codec=%s "
+          "identity=%s compressed-bytes=%zu",
+          r->room, event->codec, event->identity, event->bytes);
+   }
+   rrconn_t *conn = NULL;
+   if (!roomtx_profile_connected(r->profile, &conn)) return G_SOURCE_REMOVE;
+   roomtx_encoded_work_t work = {
+      .room = r, .codec = event->codec, .data = event->payload,
+      .bytes = event->bytes, .setup = event->setup
+   };
+   rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
+   return G_SOURCE_REMOVE;
+}
+
+/* Called by the codec manager's reader thread (or synchronously by its
+ * encoder). Never call connman from here, and never pass a borrowed codec
+ * payload across thread boundaries. */
 void rr_roomtx_encoded(const char *identity, const char codec[5],
                        const void *data, size_t bytes, bool setup, bool *handled) {
    if (handled) *handled = false;
-   roomtx_t *r = roomtx_from_identity(identity);
-   if (!r) return;
+   if (!identity || !g_str_has_prefix(identity, "roomtx.")) return;
    if (handled) *handled = true;
-   if (!codec || !data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD) {
-      if (bytes > RR_BINFRAME_MAX_PAYLOAD) {
-         g_atomic_int_inc(&r->encode_failed);
-         const gint64 at=g_get_monotonic_time();
-         if (!r->last_encoder_warn_us ||
-             at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
-            r->last_encoder_warn_us=at;
-            Log(LOG_WARN,"audio.roomtx",
-                "TX encoder produced oversized frame: room=%s channel=%s "
-                "codec=%s payload=%zu bytes limit=%u; frame dropped; "
-                "check GStreamer container/packet framing",
-                r->room,r->tx_uuid,codec?codec:"(none)",bytes,
-                (unsigned)RR_BINFRAME_MAX_PAYLOAD);
-         }
-      }
+   if (!g_atomic_int_get(&roomtx_running)) return;
+   if (!codec || !data || !bytes || bytes > RR_BINFRAME_MAX_PAYLOAD ||
+       strlen(identity) >= 64 || strlen(codec) > 4) {
       return;
    }
-   /* Old encoder packets may arrive after an explicit codec handoff;
-    * dropping them is correct, not a fresh TX network failure. */
-   if (strcmp(codec,r->codec)) return;
-   if (!setup && !g_atomic_int_add(&r->pcm_encoded,1))
-      Log(LOG_DEBUG,"audio.roomtx",
-          "First room TX encoder output: room=%s codec=%s "
-          "identity=%s compressed-bytes=%zu; "
-          "network authorization and send are checked separately",
-          r->room,codec,r->identity,bytes);
-   rrconn_t *conn = NULL;
-   if (!roomtx_profile_connected(r->profile, &conn)) return;
-   roomtx_encoded_work_t work = {.room=r, .codec=codec,
-       .data=data, .bytes=bytes, .setup=setup};
-   rrclient_connection_dispatch(conn, roomtx_send_encoded_connection, &work);
+   roomtx_encoded_event_t *event = g_malloc(sizeof(*event) + bytes);
+   g_strlcpy(event->identity, identity, sizeof(event->identity));
+   g_strlcpy(event->codec, codec, sizeof(event->codec));
+   event->bytes = bytes;
+   event->setup = setup;
+   memcpy(event->payload, data, bytes);
+   g_main_context_invoke_full(rrclient_core_context(), G_PRIORITY_DEFAULT,
+                              roomtx_encoded_on_core, event, g_free);
 }
 /* A mono route feeding a stereo codec is intentionally duplicated at
  * the visible codec boundary, not mixed into a hidden secondary source. */
@@ -962,24 +1042,33 @@ static bool roomtx_pack_pcm(int16_t *output, const int16_t *stereo,
    }
    return rr_pcm_pack_transport_s16(output, stereo, frames, lanes);
 }
-static void roomtx_drain_connection(void *user) {
-   roomtx_work_t *w = user;
-   roomtx_t *r = w->room;
-   roomtx_packet_t *p = w->packet;
-   rrconn_t *conn = rrclient_connection_context();
-   const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
+static void roomtx_encode_packet(roomtx_t *r, roomtx_packet_t *p) {
+   /* Pure worker-owned state and a duplicated IPC descriptor. No connman,
+    * shared codec registry or GStreamer lifecycle on this thread. */
+   if (r->worker_fd < 0 || !r->worker_codec[0]) {
+      g_atomic_int_inc(&r->worker_pcm_no_codec);
+      return;
+   }
+   struct rr_client_media_chan snapshot = {0};
+   g_strlcpy(snapshot.codec, r->worker_codec, sizeof(snapshot.codec));
+   g_strlcpy(snapshot.uuid, r->worker_tx_uuid, sizeof(snapshot.uuid));
+   snapshot.stream = r->worker_stream;
+   const struct rr_client_media_chan *tx = &snapshot;
    /* A packet invalidated by PTT release, a new graph cable, or codec
     * handoff is expected. It must not reset a newer encoder's READY state
     * or produce a misleading "TX blocked" error. */
    if (p->generation != g_atomic_int_get(&r->generation)) return;
-   if (!g_atomic_int_get(&r->ptt_asserted) ||
-       !g_atomic_int_get(&r->granted) || !roomtx_lane_selected(r, p->rate != 16000)) {
-      g_atomic_int_set(&r->ready,0);
+   /* A graph rewire can change the PTT source and PCM pin names.
+    * Read both under the short registry gate; do not hold it while
+    * resampling, encoding, or writing IPC. */
+   G_LOCK(roomtx_registry);
+   const gboolean selected = roomtx_lane_selected(r, p->rate != 16000);
+   G_UNLOCK(roomtx_registry);
+   if (!selected) {
+      g_atomic_int_set(&r->ready, 0);
       return;
    }
-   if (!conn || !tx || !tx->stream_valid || !tx->subscribed ||
-       tx->disabled || !tx->codec[0] ||
-       !rrclient_media_local_tx(tx->uuid)) {
+   if (!tx->codec[0] || !tx->stream || !tx->uuid[0]) {
       g_atomic_int_set(&r->ready, 0);
       const gint64 at = g_get_monotonic_time();
       if (!r->last_failure_log ||
@@ -987,14 +1076,10 @@ static void roomtx_drain_connection(void *user) {
           at - r->last_failure_log >= 5 * G_USEC_PER_SEC) {
          r->last_failure_log = at;
          Log(LOG_DEBUG, "audio.roomtx",
-             "Room TX PCM held during grant or subscription change: room=%s "
-             "profile=%s channel=%s subscribed=%d valid-stream=%d "
-             "codec=%s server-grant=%d; check channel subscription and "
-             "authenticated PTT grant. No PCM sent.",
-             r->room,r->profile,tx?tx->uuid:"(not-found)",
-             tx&&tx->subscribed,tx&&tx->stream_valid,
-             tx&&tx->codec[0]?tx->codec:"(not-negotiated)",
-             tx?rrclient_media_local_tx(tx->uuid):0);
+             "TX encoder has no authorized codec contract: room=%s channel=%s "
+             "codec=%s. No PCM encoded.",
+             r->room,tx->uuid[0]?tx->uuid:"(none)",
+             tx->codec[0]?tx->codec:"(not-negotiated)");
       }
       return;
    }
@@ -1018,64 +1103,17 @@ static void roomtx_drain_connection(void *user) {
       }
       return;
    }
-   if (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
-       r->stream != tx->stream) {
-      char old_codec[5];
-      g_strlcpy(old_codec,r->codec,sizeof(old_codec));
-      const unsigned old_stream=(unsigned)r->stream;
-      if (r->codec[0])
-         fwdsp_codec_stop_channel(r->codec, true, r->identity);
-      g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
-      g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
-      r->stream = tx->stream;
-      r->sequence = 0;
-      r->hq_pending_count = 0;
-      r->hq_pending_lanes = 0;
-      if (r->hq_src) rr_pcm_resampler_reset(r->hq_src);
-      if (r->hq_codec_src) rr_pcm_resampler_reset(r->hq_codec_src);
-      r->hq_codec_pending_count = 0;
-      r->hq_codec_pending_lanes = 0;
-      if (fwdsp_codec_start_local(r->codec, true, r->identity) < 0) {
-         g_atomic_int_inc(&r->encode_failed);
-         const gint64 at=g_get_monotonic_time();
-         if(!r->last_encoder_warn_us ||
-            at-r->last_encoder_warn_us>=5*G_USEC_PER_SEC) {
-            r->last_encoder_warn_us=at;
-            Log(LOG_WARN,"audio.roomtx",
-                "Room TX encoder start failed: room=%s channel=%s "
-                "codec=%s rate=%u Hz channels=%u identity=%s. "
-                "Check fwdsp worker limits and the %s.tx GStreamer pipeline; "
-                "TX PCM remains blocked.",
-                r->room,tx->uuid,tx->codec,format.pcm_rate_hz,
-                format.pcm_channels,r->identity,tx->codec);
-         }
-         r->codec[0] = 0;
-         g_atomic_int_set(&r->ready, 0);
-         return;
-      }
-      /* The queued packet was captured before this format/stream handoff.
-       * Revoke the old PCM generation, including any other queued packets,
-       * then accept only fresh 20 ms frames from the current graph clock. */
-      g_atomic_int_inc(&r->generation);
-      g_atomic_int_set(&r->ready, 0);
-      Log(LOG_DEBUG, "audio.roomtx",
-          "Room TX codec handoff: room=%s profile=%s channel=%s "
-          "old-codec=%s new-codec=%s old-stream=%u new-stream=%u "
-          "pcm=%u Hz/%u channel(s) graph-hq=%u Hz; "
-          "old PCM generation invalidated; awaiting new mixer frames",
-          r->room,r->profile,r->tx_uuid,
-          old_codec[0]?old_codec:"(none)",r->codec,old_stream,
-          (unsigned)r->stream,format.pcm_rate_hz,
-          format.pcm_channels,r->hq_rate);
-      return;
-   }
    if (p->rate == r->hq_rate && format.pcm_rate_hz == 16000) {
       /* One room never emits the same microphone twice. Prefer its native
        * LQ graph cable; use HQ SRC only when that cable was removed. */
       /* A stored but unkeyed LQ source cannot block the explicitly
        * PTT-wired HQ fallback. Never downsample unless HQ was selected. */
-      if ((roomtx_pcm_mask(r, FALSE) && r->lq &&
-           roomtx_ptt_lane_high(r,false)) || !r->hq_src) return;
+      G_LOCK(roomtx_registry);
+      const gboolean lq_active = roomtx_lane_selected(r, FALSE);
+      G_UNLOCK(roomtx_registry);
+      if (lq_active || !r->hq_src) {
+         return;
+      }
       int16_t converted[1024 * 2];
       size_t produced = 0;
       if (!rr_pcm_resampler_process(r->hq_src, p->pcm, p->frames,
@@ -1092,14 +1130,18 @@ static void roomtx_drain_connection(void *user) {
          if (!roomtx_pack_pcm(packed, r->hq_pending, 320, lanes,
                               format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
-         if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+         if (!fwdsp_pcm_write_fd(r->worker_fd,
                          packed, 320 * format.pcm_channels * sizeof(int16_t))) {
             g_atomic_int_inc(&r->encode_failed);
             g_atomic_int_set(&r->ready, 0);
-            fwdsp_codec_stop_channel(r->codec, true, r->identity);
-            r->codec[0] = 0;
+            g_close(r->worker_fd, NULL);
+            r->worker_fd = -1;
+            if (p->generation == g_atomic_int_get(&r->generation)) {
+               g_atomic_int_set(&r->codec_write_failed, 1);
+            }
             return;
          }
+         g_atomic_int_inc(&r->worker_pcm_written);
       }
       return;
    }
@@ -1128,14 +1170,18 @@ static void roomtx_drain_connection(void *user) {
          if (!roomtx_pack_pcm(packed, r->hq_codec_pending, 960, lanes,
                               format.pcm_channels)) continue;
          g_atomic_int_set(&r->ready, 1);
-         if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+         if (!fwdsp_pcm_write_fd(r->worker_fd,
                              packed, 960 * format.pcm_channels * sizeof(int16_t))) {
             g_atomic_int_inc(&r->encode_failed);
             g_atomic_int_set(&r->ready, 0);
-            fwdsp_codec_stop_channel(r->codec, true, r->identity);
-            r->codec[0] = 0;
+            g_close(r->worker_fd, NULL);
+            r->worker_fd = -1;
+            if (p->generation == g_atomic_int_get(&r->generation)) {
+               g_atomic_int_set(&r->codec_write_failed, 1);
+            }
             return;
          }
+         g_atomic_int_inc(&r->worker_pcm_written);
       }
       return;
    }
@@ -1151,7 +1197,7 @@ static void roomtx_drain_connection(void *user) {
              "actual-rate=%u Hz frames=%u expected-rate=%u Hz "
              "expected-frames=%u channels=%u. "
              "Check LQ/HQ source cable and explicit codec resampler.",
-             r->room,r->codec,p->rate,p->frames,format.pcm_rate_hz,
+             r->room,r->worker_codec,p->rate,p->frames,format.pcm_rate_hz,
              format.pcm_rate_hz/50u,format.pcm_channels);
       }
       return;
@@ -1160,14 +1206,97 @@ static void roomtx_drain_connection(void *user) {
    if (!roomtx_pack_pcm(encoded_pcm, p->pcm, p->frames, p->lanes,
                         format.pcm_channels)) return;
    g_atomic_int_set(&r->ready, 1);
-   if (!fwdsp_write_channel_samples(r->codec, true, r->identity,
+   if (!fwdsp_pcm_write_fd(r->worker_fd,
                  encoded_pcm, p->frames * format.pcm_channels * sizeof(int16_t))) {
       g_atomic_int_inc(&r->encode_failed);
       g_atomic_int_set(&r->ready, 0);
-      fwdsp_codec_stop_channel(r->codec, true, r->identity);
-      r->codec[0] = 0;
+      g_close(r->worker_fd, NULL);
+      r->worker_fd = -1;
+      if (p->generation == g_atomic_int_get(&r->generation)) {
+         g_atomic_int_set(&r->codec_write_failed, 1);
+      }
+   } else {
+      g_atomic_int_inc(&r->worker_pcm_written);
    }
 }
+/* The only consumer of this room's PCM queue. Codec lifecycle and
+ * resampler state never run on GTK/core or on the network connection context. */
+static gpointer roomtx_encoder_worker(gpointer data) {
+   roomtx_t *r = data;
+   gint last_generation = -1;
+   while (!g_atomic_int_get(&r->worker_stop)) {
+      roomtx_packet_t *packet = g_async_queue_timeout_pop(r->queue, 20000);
+      const gint generation = g_atomic_int_get(&r->generation);
+      if (generation != last_generation) {
+         /* A revoked grant or changed codec invalidates ALL old bytes. */
+         roomtx_encoder_reset_pcm(r);
+         if (r->worker_fd >= 0) {
+            g_close(r->worker_fd, NULL);
+            r->worker_fd = -1;
+         }
+         r->worker_codec[0] = 0;
+         r->worker_tx_uuid[0] = 0;
+         r->worker_stream = 0;
+         g_atomic_int_set(&r->ready, 0);
+         last_generation = generation;
+      }
+      if (!packet) {
+         continue;
+      }
+      if (packet->contract_update) {
+         if (packet->generation == generation &&
+             !g_atomic_int_get(&r->worker_stop) && packet->codec_fd >= 0) {
+            /* Repeated authorization/graph refresh may deliver another
+             * descriptor without a generation change. This worker owns the
+             * old duplicate; replacing it without closing it leaks an fd
+             * every time PTT is rearmed. */
+            if (r->worker_fd >= 0) {
+               if (!g_close(r->worker_fd, NULL)) {
+                  Log(LOG_WARN, "audio.roomtx",
+                      "Room TX worker old codec IPC descriptor was already invalid: room=%s fd=%d; "
+                      "checking repeated codec handoffs", r->room, r->worker_fd);
+               }
+            }
+            r->worker_fd = packet->codec_fd;
+            packet->codec_fd = -1;
+            g_strlcpy(r->worker_codec, packet->codec,
+                      sizeof(r->worker_codec));
+            g_strlcpy(r->worker_tx_uuid, packet->tx_uuid,
+                      sizeof(r->worker_tx_uuid));
+            r->worker_stream = packet->stream;
+         }
+         if (packet->codec_fd >= 0) {
+            g_close(packet->codec_fd, NULL);
+         }
+      } else {
+         if (!g_atomic_int_get(&r->worker_stop) &&
+             packet->generation == generation) {
+            const gint64 started = g_get_monotonic_time();
+            roomtx_encode_packet(r, packet);
+            const gint64 elapsed = g_get_monotonic_time() - started;
+            if (elapsed >= 20000 &&
+                (!r->last_worker_slow_log_us ||
+                 started - r->last_worker_slow_log_us >= 5 * G_USEC_PER_SEC)) {
+               r->last_worker_slow_log_us = started;
+               Log(LOG_WARN, "audio.roomtx",
+                   "TX encoder worker spent %" G_GINT64_FORMAT
+                   " us on one PCM frame: room=%s queued=%d. "
+                   "This no longer blocks the core/RX event loop; "
+                   "inspect encoder IPC latency or CPU saturation.",
+                   elapsed, r->room, g_atomic_int_get(&r->pending));
+            }
+         }
+         g_atomic_int_add(&r->pending, -1);
+      }
+      g_free(packet);
+   }
+   if (r->worker_fd >= 0) {
+      g_close(r->worker_fd, NULL);
+      r->worker_fd = -1;
+   }
+   return NULL;
+}
+
 typedef struct {
    roomtx_t *room;
    gboolean known_tx, subscribed, stream, local_ptt;
@@ -1187,17 +1316,154 @@ static void roomtx_grant_probe_connection(void *data) {
 static void roomtx_refresh_grant(void *data) {
    roomtx_t *r = data;
    const struct rr_client_media_chan *tx = rrclient_media_tx_for_rx(r->rx_uuid);
-   const gboolean granted = tx && tx->subscribed && tx->stream_valid &&
-      !tx->disabled && tx->codec[0] && rrclient_media_local_tx(tx->uuid);
+   /* Prewarm an explicitly wired, subscribed room encoder BEFORE PTT.
+    * Codec lifetime is not RF permission: neither PCM nor setup may be
+    * published until the server confirms this client's TX grant. */
+   const gboolean negotiated = tx && tx->subscribed && tx->stream_valid &&
+      !tx->disabled && tx->codec[0];
+   const gboolean granted = negotiated && rrclient_media_local_tx(tx->uuid);
+   const gboolean graph_wired = roomtx_ptt_wired(r) &&
+      (roomtx_pcm_mask(r, FALSE) || roomtx_pcm_mask(r, TRUE));
+   const gboolean wanted = rr_roomtx_codec_wanted(
+      negotiated, graph_wired, granted);
    rr_audio_codec_format_t pcm = {0};
-   const unsigned codec_rate = tx && tx->codec[0] &&
+   const unsigned codec_rate = negotiated &&
       rr_audio_codec_format(tx->codec, &pcm) ? pcm.pcm_rate_hz : 0;
    g_atomic_int_set(&r->codec_pcm_rate, codec_rate);
+   /* The shared fwdsp registry is core-owned. Worker PCM retains only
+    * a duplicated, independently closable IPC writer. */
+   const gboolean changed = (!wanted && r->codec[0]) ||
+      (wanted && tx &&
+       (strcmp(r->codec, tx->codec) || strcmp(r->tx_uuid, tx->uuid) ||
+        r->stream != tx->stream));
+   const gint64 at = g_get_monotonic_time();
+   if (r->codec_installed &&
+       (!r->codec_health_check_us ||
+        at - r->codec_health_check_us >= G_USEC_PER_SEC)) {
+      r->codec_health_check_us = at;
+      if (!fwdsp_codec_local_input_ready(r->codec, r->identity)) {
+         /* An exited worker may disappear while PTT is idle. Without
+          * this check, the next grant inherits a stale codec_installed
+          * bit and never repairs the missing input writer. */
+         g_atomic_int_set(&r->codec_write_failed, 1);
+      }
+   }
+   const gboolean write_failed = g_atomic_int_get(&r->codec_write_failed);
+   if (changed || write_failed) {
+      g_atomic_int_set(&r->codec_write_failed, 0);
+      if (r->codec_installed) {
+         if (write_failed) {
+            /* The old writer or worker is damaged. A graceful STOP
+             * leaves the broken process warm; retire it immediately. */
+            fwdsp_codec_stop_channel_immediate(
+               r->codec, true, r->identity);
+         } else {
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+         }
+         r->codec_installed = FALSE;
+      }
+      g_mutex_lock(&r->contract_lock);
+      if (wanted && tx) {
+         g_strlcpy(r->codec, tx->codec, sizeof(r->codec));
+         g_strlcpy(r->tx_uuid, tx->uuid, sizeof(r->tx_uuid));
+         r->stream = tx->stream;
+      } else {
+         r->codec[0] = 0;
+         r->tx_uuid[0] = 0;
+         r->stream = 0;
+      }
+      g_mutex_unlock(&r->contract_lock);
+      r->sequence = 0;
+      g_atomic_int_inc(&r->generation);
+      if (changed) {
+         /* A different negotiated codec/channel should be attempted
+          * immediately, independently of the old worker's backoff. */
+         r->codec_start_attempt_us = 0;
+      }
+   }
+   if (wanted && r->codec[0] && !r->codec_installed) {
+      /* Repeatedly trying a broken codec once per second exhausts the
+       * fwdsp restart guard before the operator can diagnose the failure.
+       * Eleven seconds allows quick recovery without three starts in 30s. */
+      if (!r->codec_start_attempt_us ||
+          at - r->codec_start_attempt_us >= 11 * G_USEC_PER_SEC) {
+         r->codec_start_attempt_us = at;
+         int fd = -1;
+         if (fwdsp_codec_start_local(r->codec, true, r->identity) >= 0) {
+            fd = fwdsp_codec_dup_input(r->codec, true, r->identity);
+            if (fd < 0) {
+               /* Start succeeded but its IPC writer is unusable. Do not
+                * cache a broken child for the next PTT grant. */
+               fwdsp_codec_stop_channel_immediate(
+                  r->codec, true, r->identity);
+            }
+         }
+         if (fd >= 0) {
+            roomtx_packet_t *command = g_new0(roomtx_packet_t, 1);
+            command->contract_update = true;
+            command->codec_fd = fd;
+            command->generation = g_atomic_int_get(&r->generation);
+            g_strlcpy(command->codec, r->codec, sizeof(command->codec));
+            g_strlcpy(command->tx_uuid, r->tx_uuid, sizeof(command->tx_uuid));
+            command->stream = r->stream;
+            r->codec_installed = TRUE;
+            r->codec_start_warn_us = 0;
+            r->installed_generation = command->generation;
+            g_async_queue_push(r->queue, command);
+            Log(LOG_DEBUG, "audio.roomtx",
+                "Room TX encoder IPC ready: room=%s codec=%s stream=%u "
+                "generation=%d ptt-granted=%s (codec process prewarmed; "
+                "PCM remains gated until server-confirmed PTT)",
+                r->room, r->codec, (unsigned)r->stream, command->generation,
+                granted ? "yes" : "no");
+         } else if (!r->codec_start_warn_us ||
+                    at - r->codec_start_warn_us >= 60 * G_USEC_PER_SEC) {
+            r->codec_start_warn_us = at;
+            Log(LOG_WARN, "audio.roomtx",
+                "TX encoder could not start or supply an IPC writer: room=%s "
+                "codec=%s. Nonzero PCM can reach the room graph but cannot "
+                "be transmitted. The encoder is prewarmed before PTT; "
+                "check the preceding fwdsp error, worker executable path "
+                "and GStreamer codec plugins. Retry follows the 11-second "
+                "backoff.",
+                r->room, r->codec);
+         }
+      }
+   }
+   /* PTT and graph wiring also invalidate PCM generations. The worker
+    * discards its old fd on generation change; promptly reissue a duplicate
+    * for the SAME authorized codec without restarting the subprocess. */
+   if (wanted && r->codec_installed &&
+       r->installed_generation != g_atomic_int_get(&r->generation)) {
+      int fd = fwdsp_codec_dup_input(r->codec, true, r->identity);
+      if (fd >= 0) {
+         roomtx_packet_t *command = g_new0(roomtx_packet_t, 1);
+         command->contract_update = true;
+         command->codec_fd = fd;
+         command->generation = g_atomic_int_get(&r->generation);
+         g_strlcpy(command->codec, r->codec, sizeof(command->codec));
+         g_strlcpy(command->tx_uuid, r->tx_uuid, sizeof(command->tx_uuid));
+         command->stream = r->stream;
+         r->installed_generation = command->generation;
+         g_async_queue_push(r->queue, command);
+      }
+   }
    const gboolean was_granted = g_atomic_int_get(&r->granted);
    if (was_granted != granted) {
+      if (r->codec_installed &&
+          !fwdsp_codec_local_tx_session(r->codec, r->identity, granted)) {
+         Log(LOG_WARN, "audio.roomtx",
+             "TX encoder could not %s its GStreamer session: room=%s "
+             "codec=%s; inspect fwdsp control IPC and worker status.",
+             granted ? "resume" : "pause/flush",
+             r->room, r->codec);
+         /* A failed key-up FLUSH is just as unsafe as a failed RESUME:
+          * retire the child before allowing another grant to use it. */
+         g_atomic_int_set(&r->codec_write_failed, 1);
+      }
       if (granted) {
          g_atomic_int_set(&r->pcm_seen, 0);
-          g_atomic_int_set(&r->pcm_channel_missing, 0);
+         g_atomic_int_set(&r->pcm_channel_missing, 0);
          g_atomic_int_set(&r->pcm_nonzero, 0);
          g_atomic_int_set(&r->pcm_format_rejected, 0);
          g_atomic_int_set(&r->pcm_enqueued, 0);
@@ -1205,6 +1471,8 @@ static void roomtx_refresh_grant(void *data) {
          g_atomic_int_set(&r->frames_sent, 0);
          g_atomic_int_set(&r->setup_sent, 0);
          g_atomic_int_set(&r->setup_failed, 0);
+         g_atomic_int_set(&r->worker_pcm_no_codec, 0);
+         g_atomic_int_set(&r->worker_pcm_written, 0);
          g_atomic_int_set(&r->queue_dropped, 0);
          g_atomic_int_set(&r->encode_failed, 0);
          g_atomic_int_set(&r->send_failed, 0);
@@ -1250,7 +1518,7 @@ static void roomtx_refresh_grant(void *data) {
        * asserted intent if permissions change or the talker reconnects. */
       g_atomic_int_set(&r->ptt_asserted, 0);
       g_atomic_int_inc(&r->generation);
-      roomtx_reset_pcm_accumulators(r);
+      /* Generation invalidates worker PCM state. */
    }
 }
 /* Evaluate derived Boolean sources from the committed runtime graph.
@@ -1284,7 +1552,7 @@ static void roomtx_poll_derived_ptt(roomtx_t *r) {
       r->last_grant_problem = NULL;
       r->last_signal_problem = NULL;
       g_atomic_int_inc(&r->generation);
-      roomtx_reset_pcm_accumulators(r);
+      /* Generation invalidates worker PCM state. */
       Log(LOG_DEBUG, "audio.roomtx",
           "Room TX derived control: room=%s lane-mask=%x", r->room, (unsigned)current);
    }
@@ -1298,12 +1566,24 @@ static gboolean roomtx_poll(gpointer unused) {
          roomtx_poll_derived_ptt(r);
          rrclient_connection_dispatch(conn, roomtx_refresh_grant, r);
       } else {
+         if (r->codec_installed) {
+            fwdsp_codec_stop_channel(r->codec, true, r->identity);
+            r->codec_installed = FALSE;
+         }
+         if (r->codec[0]) {
+            g_mutex_lock(&r->contract_lock);
+            r->codec[0] = 0;
+            r->tx_uuid[0] = 0;
+            r->stream = 0;
+            g_mutex_unlock(&r->contract_lock);
+            g_atomic_int_inc(&r->generation);
+         }
          if (g_atomic_int_get(&r->ptt_asserted) || g_atomic_int_get(&r->granted)) {
             Log(LOG_WARN, "audio.roomtx",
                 "TX gate released for %s: server profile %s is disconnected or unauthenticated.",
                 r->room, r->profile);
             g_atomic_int_inc(&r->generation);
-            roomtx_reset_pcm_accumulators(r);
+            /* Generation invalidates worker PCM state. */
          }
          g_atomic_int_set(&r->granted, 0);
          g_atomic_int_set(&r->ptt_asserted, 0);
@@ -1382,6 +1662,8 @@ static gboolean roomtx_poll(gpointer unused) {
       const gint network_failed = g_atomic_int_get(&r->send_failed);
       const gint setup_failed = g_atomic_int_get(&r->setup_failed);
       const gint setup_sent = g_atomic_int_get(&r->setup_sent);
+      const gint worker_no_codec = g_atomic_int_get(&r->worker_pcm_no_codec);
+      const gint worker_written = g_atomic_int_get(&r->worker_pcm_written);
       const gboolean ptt_wired = roomtx_ptt_wired(r);
       const gboolean ptt_high = g_atomic_int_get(&r->ptt_asserted) != 0;
       const unsigned selected_rate=(unsigned)g_atomic_int_get(&r->codec_pcm_rate);
@@ -1403,6 +1685,8 @@ static gboolean roomtx_poll(gpointer unused) {
             rejected && !queued ? "PCM_FORMAT_REJECTED" :
             !seen && missing_channel ? "SOURCE_CHANNEL_MISSING" :
             !seen ? "SOURCE_MISSING" : !queued ? "MIXER_SILENT" :
+            worker_no_codec && !worker_written ? "TX_WORKER_NO_CODEC_FD" :
+            worker_written && !encoded ? "CODEC_NO_OUTPUT" :
             encoder_failed ? "ENCODER_ERROR" : setup_failed ? "CODEC_SETUP_SEND_FAILED" :
             !encoded ? "ENCODER_SILENT" :
             network_failed ? "NETWORK_SEND_ERROR" : !sent ? "NETWORK_SEND_SILENT" :
@@ -1417,6 +1701,8 @@ static gboolean roomtx_poll(gpointer unused) {
             !seen && missing_channel ? "The wired producer published PCM without the selected L/R output; inspect mixer routing and cable pins." :
             !seen ? "No PCM reached the selected wired input; inspect the named producer's output and upstream graph cables." :
             !queued ? "Inspect the room transport mixer clock." :
+            worker_no_codec && !worker_written ? "Encoder worker has no active IPC writer; inspect codec grant and descriptor handoff." :
+            worker_written && !encoded ? "PCM reached codec IPC but no encoded frames returned; inspect fwdsp stdout and pipeline." :
             setup_failed ? "Inspect codec setup-frame delivery, especially Ogg/FLAC stream headers." :
             encoder_failed || !encoded ? "Inspect the fwdsp encoder pipeline and startup log." :
             network_failed || !sent ? "Inspect WSS transport and media subscription." :
@@ -1434,8 +1720,15 @@ static gboolean roomtx_poll(gpointer unused) {
          roomtx_source_text(r, TRUE, hq_desc);
          if (g_strcmp0(r->last_signal_problem, stage)) {
             r->last_signal_problem = stage;
-            if (strcmp(stage, "PTT_LOW") &&
-                 (strcmp(stage, "PCM_ZERO") || !sent)) {
+            /* A channel may be subscribed while the operator is not
+             * transmitting. PTT_LOW then describes normal idle state,
+             * not broken audio. Keep detailed state in the TX debug
+             * profile, not the user-facing warning stream. */
+            if (!strcmp(stage, "PTT_LOW") || (!strcmp(stage, "PCM_ZERO") && sent)) {
+               Log(LOG_DEBUG, "audio.roomtx",
+                   "TX idle/quiet: room=%s profile=%s stage=%s; %s",
+                   r->room, r->profile, stage, next);
+            } else {
                Log(LOG_WARN, "audio.roomtx",
                    "TX audio incomplete for %s via %s [%s, encoder %s]. "
                    "PCM rate=%u Hz; LQ inputs: %s; HQ inputs: %s. %s",
@@ -1461,19 +1754,8 @@ static gboolean roomtx_poll(gpointer unused) {
          r->last_signal_problem = NULL;
       }
    }
-   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
-      for (unsigned i = 0; i < ROOMTX_QUEUE_LIMIT; i++) {
-         roomtx_packet_t *p = g_async_queue_try_pop(r->queue);
-         if (!p) break;
-         g_atomic_int_add(&r->pending, -1);
-         rrconn_t *conn = NULL;
-         if (roomtx_profile_connected(r->profile, &conn)) {
-            roomtx_work_t work = {.room=r, .packet=p};
-            rrclient_connection_dispatch(conn, roomtx_drain_connection, &work);
-         } else g_atomic_int_set(&r->ready, 0);
-         g_free(p);
-      }
-   }
+   /* PCM queues are consumed by independent room encoder threads.
+    * The control loop must never run codec start/stop, resample or writes. */
    return G_SOURCE_CONTINUE;
 }
 static void roomtx_publish_nodes(rr_audio_graph_t *graph, roomtx_t *r, bool attached) {
@@ -1576,6 +1858,15 @@ void rr_roomtx_shutdown(void) {
    }
    for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
       g_atomic_int_inc(&r->generation);
+      g_atomic_int_set(&r->worker_stop, 1);
+   }
+   /* Join codec workers before releasing their queues, resamplers and DSP.
+    * Worker shutdown is only allowed during the audio subsystem teardown. */
+   for (roomtx_t *r = roomtx_rooms; r; r = r->next) {
+      if (r->encoder_thread) {
+         g_thread_join(r->encoder_thread);
+         r->encoder_thread = NULL;
+      }
       if (r->lq) {
          rr_audio_engine_free(r->lq);
          r->lq = NULL;
@@ -1584,10 +1875,11 @@ void rr_roomtx_shutdown(void) {
          rr_audio_engine_free(r->hq);
          r->hq = NULL;
       }
-      if (r->codec[0]) {
+      if (r->codec_installed) {
          fwdsp_codec_stop_channel(r->codec, true, r->identity);
-         r->codec[0] = 0;
+         r->codec_installed = FALSE;
       }
+      r->codec[0] = 0;
       if (r->hq_src) {
          rr_pcm_resampler_free(r->hq_src);
          r->hq_src = NULL;
@@ -1598,9 +1890,15 @@ void rr_roomtx_shutdown(void) {
    }
       if (r->queue) {
          roomtx_packet_t *p;
-         while ((p = g_async_queue_try_pop(r->queue))) g_free(p);
+         while ((p = g_async_queue_try_pop(r->queue))) {
+            if (p->contract_update && p->codec_fd >= 0) {
+               g_close(p->codec_fd, NULL);
+            }
+            g_free(p);
+         }
          g_async_queue_unref(r->queue);
          r->queue = NULL;
       }
+      g_mutex_clear(&r->contract_lock);
    }
 }

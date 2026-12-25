@@ -67,18 +67,21 @@ void wz_card_list(string parent, string id) {
     auto cards = server.config.audio.cards(state.get("wz.graph"))
 
     if (cards == null || ui.wizard.count(cards) == 0) {
-        wz_label(id, id + "_empty", "No configured physical sound devices.")
+        wz_label(id, id + "_empty", "No configured audio endpoints. Hardware is optional.")
         return
     }
 
     int i = 0
     while (i < ui.wizard.count(cards)) {
         dict card = ui.wizard.at(cards, i)
-        string label = "Card " + string.str(i + 1)
-        wz_label(id, id + "_head_" + string.str(i), label)
-        wz_label(id, id + "_rx_" + string.str(i), "RX: " + card.capture)
-        wz_label(id, id + "_tx_" + string.str(i), "TX: " + card.playback)
-        widget rr_ui_auto_81 = ui.widget.create(id, "separator", id + "_sep_" + string.str(i), "")
+        string line = card.label
+        if (card.capture != "") {
+            line = line + " | RX: " + card.capture
+        }
+        if (card.playback != "") {
+            line = line + " | TX: " + card.playback
+        }
+        wz_label(id, id + "_head_" + string.str(i), line)
         i++
     }
 }
@@ -102,7 +105,7 @@ string wz_card_index(string device, bool capture) {
         dict card = ui.wizard.at(cards, i)
         if ((capture && card.capture == device) ||
             (!capture && card.playback == device)) {
-            return string.str(i + 1)
+            return wz_card_choice(i, card, capture)
         }
         i++
     }
@@ -110,7 +113,15 @@ string wz_card_index(string device, bool capture) {
     return "none"
 }
 
-// The dropdown only contains configured cards with the correct direction.
+string wz_card_choice(int i, dict card, bool capture) {
+    string endpoint = card.playback
+    if (capture) {
+        endpoint = card.capture
+    }
+    return string.str(i + 1) + ". " + card.label + " — " + endpoint
+}
+
+// Only server graph endpoints with the selected direction are offered.
 string wz_card_choices(bool capture) {
     string choices = "none"
     auto cards = server.config.audio.cards(state.get("wz.graph"))
@@ -123,11 +134,24 @@ string wz_card_choices(bool capture) {
         dict card = ui.wizard.at(cards, i)
         if ((capture && card.capture != "") ||
             (!capture && card.playback != "")) {
-            choices = choices + "," + string.str(i + 1)
+            choices = choices + "\n" + wz_card_choice(i, card, capture)
         }
         i++
     }
     return choices
+}
+
+void wz_rig_card_selectors(int i, string rx, string tx) {
+    string id = wz_rig_prefix(i)
+    string parent = id + "_selectors"
+    ui.destroy(id + "_choices")
+    widget choices = ui.widget.create(parent, "column", id + "_choices", "")
+    wz_label(choices.id, id + "_rxcard_label", "RX source")
+    widget rx_widget = ui.widget.create(choices.id, "combo", id + "_rxcard", "", wz_card_choices(true))
+    ui.set(id + "_rxcard", rx)
+    wz_label(choices.id, id + "_txcard_label", "TX sink")
+    widget tx_widget = ui.widget.create(choices.id, "combo", id + "_txcard", "", wz_card_choices(false))
+    ui.set(id + "_txcard", tx)
 }
 
 void wz_rig_form(int i, dict rig, bool create) {
@@ -179,13 +203,9 @@ void wz_rig_form(int i, dict rig, bool create) {
         tx = wz_card_index(rig.playback_device, false)
     }
 
-    wz_label(id, id + "_rxcard_label", "RX capture soundcard")
-    widget rr_ui_auto_183 = ui.widget.create(id, "combo", id + "_rxcard", "", wz_card_choices(true))
-    ui.set(id + "_rxcard", rx)
-    wz_label(id, id + "_txcard_label", "TX playback soundcard")
-    widget rr_ui_auto_186 = ui.widget.create(id, "combo", id + "_txcard", "", wz_card_choices(false))
-    ui.set(id + "_txcard", tx)
-    wz_label(id, id + "_route_help", "Use the card numbers above. None leaves existing wiring untouched. Custom routes must be edited in SrvRouting.")
+    widget selectors = ui.widget.create(id, "column", id + "_selectors", "")
+    wz_rig_card_selectors(i, rx, tx)
+    wz_label(id, id + "_route_help", "Choose a server graph endpoint. None leaves existing wiring untouched. Custom routes can be edited in Remote Routing.")
     widget rr_ui_auto_189 = ui.widget.create(id, "button", id + "_save", "Save rig and selected connections")
     widget rr_ui_auto_190 = ui.widget.create(parent, "separator", id + "_space", "")
 }
@@ -248,24 +268,23 @@ auto wz_card_endpoint(string index, bool capture) {
         return ""
     }
 
-    if (!string.regex(index, "^[0-9]+$")) {
-        return null
-    }
-
-    int i = string.int(index) - 1
     auto cards = server.config.audio.cards(state.get("wz.graph"))
-    if (cards == null || i < 0 || i >= ui.wizard.count(cards)) {
+    if (cards == null) {
         return null
     }
-
-    dict card = ui.wizard.at(cards, i)
-    if (capture && card.capture != "") {
-        return card.capture
+    int i = 0
+    while (i < ui.wizard.count(cards)) {
+        dict card = ui.wizard.at(cards, i)
+        if (index == wz_card_choice(i, card, capture)) {
+            if (capture && card.capture != "") {
+                return card.capture
+            }
+            if (!capture && card.playback != "") {
+                return card.playback
+            }
+        }
+        i++
     }
-    if (!capture && card.playback != "") {
-        return card.playback
-    }
-
     return null
 }
 
@@ -337,6 +356,19 @@ event script.init {
     widget rr_ui_auto_337 = ui.widget.create(root, "column", "wz_rigs_forms", "")
     wz_rigs("wz_rigs_forms")
     widget rr_ui_auto_339 = ui.widget.create(root, "button", "wz_rigs_add", "Add Rig")
+}
+
+event ui.wizard.enter {
+    // All pages are created at startup; refresh the selectors when the
+    // user arrives after adding endpoints on the preceding page.
+    int i = 0
+    while (i < state.get("wz.rig.count")) {
+        string id = wz_rig_prefix(i)
+        string rx = ui.val(id + "_rxcard")
+        string tx = ui.val(id + "_txcard")
+        wz_rig_card_selectors(i, rx, tx)
+        i++
+    }
 }
 
 event ui.click {

@@ -15,6 +15,13 @@ void gtk_resources_server_lifecycle_result(const char *profile, const char *owne
 typedef void (*GtkCatalogSdrVisit)(const char *profile, const char *name, const char *serial, const char *model, const char *identity, const char *site_name,
                                    void *user);
 void gtk_resources_foreach_sdr_device(GtkCatalogSdrVisit visit, void *user);
+/* MIDI ports use the same already-authenticated server inventory cache.
+ * owner is the UUID of the hardware's node, not the relay endpoint.
+ * Device names are discovery-only; configure through the owner admin API. */
+typedef void (*GtkCatalogMidiVisit)(const char *profile, const char *owner,
+                                    const char *device, const char *name,
+                                    const char *backend, void *user);
+void gtk_resources_foreach_midi_device(GtkCatalogMidiVisit visit, void *user);
 /* Advertised SDR rooms are existing RX resources, not upstream SDR URLs.
  * Only rooms in an authenticated, already-loaded resource inventory appear. */
 typedef void (*GtkCatalogSdrRoomVisit)(const char *profile, const char *room, const char *site_name, void *user);

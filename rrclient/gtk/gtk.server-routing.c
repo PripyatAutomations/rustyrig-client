@@ -26,6 +26,8 @@
 #include "gtk.graph-toolbar.shared.h"
 #include "gtk.typed-factory.menu.h"
 #include "gtk.mdi-dialog.h"
+#include "gtk.find-block.h"
+#include "gtk.wire-labels.h"
 #include "gtk.editable-combo.h"
 #include "gtk.audio-device-groups.h"
 /* Server-owned graph configuration editor. Uses the same validated neutral
@@ -51,6 +53,7 @@
 #include <rrclient/rooms.h>
 #include <rrclient/control.graph.h>
 #include <librustyrig/audio.route.model.h>
+#include <librustyrig/audio.graph.h>
 #include <librustyrig/audio.test-generators.h>
 #include <rustyrig/audio-device-uri.h>
 #include <glib.h>
@@ -294,6 +297,142 @@ static const char *audio_view_identity(void) {
    return *audio_owner ? audio_owner : audio_profile;
 }
 static char *audio_last_status;
+static GHashTable *audio_pcm_observations;
+static char audio_pcm_identity[128];
+static gint64 audio_pcm_received_us;
+static void audio_pcm_clear(void) {
+   g_clear_pointer(&audio_pcm_observations, g_hash_table_destroy);
+   audio_pcm_identity[0] = 0;
+   audio_pcm_received_us = 0;
+}
+static gboolean audio_pcm_parse_counter(const char *s, gboolean *known, guint64 *value) {
+   *known = FALSE;
+   *value = 0;
+   if (!strcmp(s, "-")) {
+      return TRUE;
+   }
+   if (!*s || strspn(s, "0123456789") != strlen(s)) {
+      return FALSE;
+   }
+   errno = 0;
+   char *end = NULL;
+   guint64 n = g_ascii_strtoull(s, &end, 10);
+   if (errno || !end || *end) {
+      return FALSE;
+   }
+   *known = TRUE;
+   *value = n;
+   return TRUE;
+}
+static gboolean audio_pcm_observe(const char *batch) {
+   if (!batch || strlen(batch) > RR_AUDIO_GRAPH_MAX_NODES * 240u) {
+      return FALSE;
+   }
+   GHashTable *next = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   gchar **entries = g_strsplit(batch, ";", -1);
+   gboolean valid = TRUE;
+   for (guint i = 0; entries[i]; i++) {
+      if (!*entries[i] && !entries[i + 1]) {
+         break;
+      }
+      char *sep = strchr(entries[i], ':');
+      char *comma = sep ? strchr(sep + 1, ',') : NULL;
+      if (i >= RR_AUDIO_GRAPH_MAX_NODES || !sep || sep == entries[i] ||
+          !comma || sep - entries[i] > 84) {
+         valid = FALSE;
+         break;
+      }
+      *sep++ = 0;
+      *comma++ = 0;
+      char *queue = strchr(comma, ',');
+      if (queue) *queue++ = 0;
+      gsize len = 0;
+      guchar *raw = g_base64_decode(entries[i], &len);
+      rr_ag_pcm_observation_t *value = g_new0(rr_ag_pcm_observation_t, 1);
+      char *encoded = raw ? g_base64_encode(raw, len) : NULL;
+      if (!raw || !len || len >= sizeof(value->id) ||
+          g_strcmp0(encoded, entries[i]) || memchr(raw, 0, len) ||
+          !audio_pcm_parse_counter(sep, &value->input_known, &value->input_frames) ||
+          !audio_pcm_parse_counter(comma, &value->output_known, &value->output_frames)) {
+         valid = FALSE;
+      } else {
+         if (queue) {
+            gchar **fields = g_strsplit(queue, ",", 6);
+            guint64 q=0, drops=0, starves=0, low=0, high=0;
+            gboolean qk=FALSE, dk=FALSE, sk=FALSE, lk=FALSE, hk=FALSE;
+            valid = g_strv_length(fields) == 5 &&
+               audio_pcm_parse_counter(fields[0], &qk, &q) &&
+               audio_pcm_parse_counter(fields[1], &dk, &drops) &&
+               audio_pcm_parse_counter(fields[2], &sk, &starves) &&
+               audio_pcm_parse_counter(fields[3], &lk, &low) &&
+               audio_pcm_parse_counter(fields[4], &hk, &high) &&
+               qk && dk && sk && lk == hk && q <= G_MAXUINT32 &&
+               low <= G_MAXUINT32 && high <= G_MAXUINT32 && (!lk || low <= high);
+            if (valid) {
+               value->queue_known = TRUE;
+               value->queue_range_known = lk;
+               value->queued_ms = (guint32)q;
+               value->queue_min_ms = (guint32)low;
+               value->queue_max_ms = (guint32)high;
+               value->dropped_frames = drops;
+               value->starvation_events = starves;
+            }
+            g_strfreev(fields);
+         }
+         memcpy(value->id, raw, len);
+         if (!valid || g_hash_table_contains(next, value->id)) {
+            valid = FALSE;
+         } else {
+            g_hash_table_insert(next, g_strdup(value->id), value);
+            value = NULL;
+         }
+      }
+      g_free(raw);
+      g_free(encoded);
+      g_free(value);
+      if (!valid) {
+         break;
+      }
+   }
+   g_strfreev(entries);
+   if (!valid) {
+      g_hash_table_destroy(next);
+      return FALSE;
+   }
+   audio_pcm_clear();
+   audio_pcm_observations = next;
+   g_strlcpy(audio_pcm_identity, audio_view_identity(), sizeof(audio_pcm_identity));
+   audio_pcm_received_us = g_get_monotonic_time();
+   return TRUE;
+}
+static void audio_pcm_apply(rr_gtk_graph_node_t *node, const char *id, gboolean input, gboolean output) {
+   if (!node || !id || !*id || !audio_pcm_observations ||
+       strcmp(audio_pcm_identity, audio_view_identity()) ||
+       g_get_monotonic_time() - audio_pcm_received_us > 30 * G_TIME_SPAN_SECOND) {
+      return;
+   }
+   const rr_ag_pcm_observation_t *r = g_hash_table_lookup(audio_pcm_observations, id);
+   if (!r) {
+      return;
+   }
+   if (input && r->input_known) {
+      node->pcm_input_frames_known = TRUE;
+      node->pcm_input_frames = r->input_frames;
+   }
+   if (output && r->output_known) {
+      node->pcm_output_frames_known = TRUE;
+      node->pcm_output_frames = r->output_frames;
+   }
+   if (r->queue_known) {
+      node->pcm_stats_known = TRUE;
+      node->pcm_queue_ms = r->queued_ms;
+      node->pcm_queue_range_known = r->queue_range_known;
+      node->pcm_queue_min_ms = r->queue_min_ms;
+      node->pcm_queue_max_ms = r->queue_max_ms;
+      node->pcm_dropped_frames = r->dropped_frames;
+      node->pcm_underruns = r->starvation_events;
+   }
+}
 static void audio_status_set(const char *message);
 /* Route the existing UI status messages to the normal client log, without
  * flooding it with identical progress text on repeated redraw/refresh. */
@@ -580,6 +719,9 @@ static gboolean server_mark_press(GdkEventButton *event) {
          }
       }
    }
+   if (event->type != GDK_BUTTON_PRESS) {
+      return FALSE;
+   }
    gboolean clicked = rr_marks_press(server_marks, x, y, (event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK)) != 0);
    if (clicked) {
       server_marks_save();
@@ -638,6 +780,11 @@ void gtk_server_routing_shadows_sync(double block_size, double block_offset,
    audio_shadow_updating = FALSE;
    if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
 }
+/* Called by the single persistent preference, including changes made while
+ * the Remote tab is open. Recompute bounds from the shared scaled heights. */
+void gtk_server_routing_text_scale_sync(void) {
+   audio_size_canvas();
+}
 static void server_wire_knob_toggled(GtkToggleButton *toggle, gpointer unused) {
    (void)unused;
    gtk_patchbay_wire_knob_set_visible(gtk_toggle_button_get_active(toggle));
@@ -674,7 +821,7 @@ typedef struct {
    char capture_runtime[16], playback_runtime[16];
    char backend_device[256], backend_model[64], backend_baud[24];
    char backend_vfos[64];
-   char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16];
+   char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16], ptt_watchdog[16];
    char audio_rate[16];
    gboolean rx_independent, audio_per_vfo;
    gboolean backend_tx_enabled;
@@ -1223,7 +1370,8 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->state_interval, dict_get(row, "state_interval", "15"), sizeof(view->state_interval));
    g_strlcpy(view->hamlib_timeout, dict_get(row, "hamlib_timeout", "250"), sizeof(view->hamlib_timeout));
    g_strlcpy(view->flrig_timeout, dict_get(row, "flrig_timeout", "2000"), sizeof(view->flrig_timeout));
-   g_strlcpy(view->flrig_ptt_max, dict_get(row, "flrig_ptt_max", "30000"), sizeof(view->flrig_ptt_max));
+   g_strlcpy(view->flrig_ptt_max, dict_get(row, "flrig_ptt_max", "300000"), sizeof(view->flrig_ptt_max));
+   g_strlcpy(view->ptt_watchdog, dict_get(row, "ptt_watchdog", "300000"), sizeof(view->ptt_watchdog));
    g_strlcpy(view->audio_rate, dict_get(row, "audio_rate", "48000"), sizeof(view->audio_rate));
    view->rx_independent = !strcmp(dict_get(row, "rx_independent", "false"), "true");
    view->audio_per_vfo = !strcmp(dict_get(row, "audio_per_vfo", "false"), "true");
@@ -1839,6 +1987,7 @@ static void audio_add_controls_update(void) {
 }
 
 #include "gtk.server-gpio.inc"
+#include "gtk.server-midi.inc"
 static rr_audio_route_document_t *audio_applied_devices;
 static gboolean audio_devices_changed(void) {
    const rr_audio_route_document_t *a = audio_applied_devices, *b = audio_document;
@@ -2002,6 +2151,8 @@ static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
    guint node = index * SB_COUNT + SB_RIG;
    audio_place_begin(node, audio_document, audio_dirty);
    if (!audio_place_active) return;
+   /* The server already committed this rig; Escape restores layout only. */
+   audio_place.layout_only = TRUE;
    /* Select the complete default RX/TX/PTT chain; movement retains the
     * relative positions of all blocks in the rig group. */
    for (guint slot = 0; slot < SB_COUNT; slot++) {
@@ -2015,6 +2166,7 @@ static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
 /* Frozen during a block drag: occupied graph bounds + small working margin. */
 static gboolean audio_drag_bounded;
 static double audio_drag_limit_x = 100000., audio_drag_limit_y = 100000.;
+static double audio_drag_extent_h = RR_GTK_GRAPH_NODE_H;
 static void audio_drag_edge_scroll(GdkEventMotion *event) {
    if (!audio_scroller || !audio_drag_bounded || !audio_edge_scroll_enabled) {
       return;
@@ -2031,7 +2183,7 @@ static void audio_drag_edge_scroll(GdkEventMotion *event) {
    }
    rrui_patch_edge_delta(px, py, vw, vh, 48., 18., &dx, &dy);
    double max_x = MAX(0., MIN(gtk_adjustment_get_upper(h) - vw, (audio_drag_limit_x + RR_GTK_GRAPH_NODE_W + 48.) * audio_zoom - vw));
-   double max_y = MAX(0., MIN(gtk_adjustment_get_upper(v) - vh, (audio_drag_limit_y + RR_GTK_GRAPH_NODE_H + 48.) * audio_zoom - vh));
+   double max_y = MAX(0., MIN(gtk_adjustment_get_upper(v) - vh, (audio_drag_limit_y + audio_drag_extent_h + 48.) * audio_zoom - vh));
    gtk_adjustment_set_value(h, CLAMP(gtk_adjustment_get_value(h) + dx, 0., max_x));
    gtk_adjustment_set_value(v, CLAMP(gtk_adjustment_get_value(v) + dy, 0., max_y));
 }
@@ -2651,8 +2803,14 @@ static void audio_page_fill(unsigned wanted) {
       GTK_COMBO_BOX_TEXT(audio_pages_combo), items, count, wanted);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__edit_page__", "Edit Current Page…");
+   if (audio_active_page != 1) {
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
+                                "__delete_page__", "Delete Current Page…");
+   }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__manage_pages__", "Manage Pages…");
+   GtkWidget *delete_item = g_object_get_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item");
+   if (delete_item) gtk_widget_set_sensitive(delete_item, audio_active_page != 1);
    g_free(items);
    audio_page_refilling = FALSE;
 }
@@ -2662,7 +2820,8 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user);
 typedef enum {
    AUDIO_PAGE_MANAGE,
    AUDIO_PAGE_EDIT,
-   AUDIO_PAGE_CREATE
+   AUDIO_PAGE_CREATE,
+   AUDIO_PAGE_DELETE
 } audio_page_action_t;
 
 typedef struct {
@@ -2704,7 +2863,8 @@ static gboolean audio_page_request_run(gpointer data) {
        !gtk_widget_get_mapped(request->owner) ||
        strcmp(request->profile, audio_profile) ||
        strcmp(request->mesh_owner, audio_owner) ||
-       (request->action == AUDIO_PAGE_EDIT && request->page != audio_active_page)) {
+       ((request->action == AUDIO_PAGE_EDIT || request->action == AUDIO_PAGE_DELETE) &&
+        request->page != audio_active_page)) {
       return G_SOURCE_REMOVE;
    }
    if (!audio_page_action_allowed()) {
@@ -2714,7 +2874,8 @@ static gboolean audio_page_request_run(gpointer data) {
       if (request->action == AUDIO_PAGE_MANAGE) {
          audio_pages_manage(NULL, NULL);
       } else {
-         audio_page_edit(NULL, GINT_TO_POINTER(request->action == AUDIO_PAGE_CREATE));
+         audio_page_edit(NULL, GINT_TO_POINTER(request->action == AUDIO_PAGE_CREATE ? 1 :
+                                                request->action == AUDIO_PAGE_DELETE ? 2 : 0));
       }
       return G_SOURCE_REMOVE;
    }
@@ -2766,14 +2927,16 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    if (!id) {
       return;
    }
-   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__manage_pages__")) {
+   if (!strcmp(id, "__edit_page__") || !strcmp(id, "__delete_page__") ||
+       !strcmp(id, "__manage_pages__")) {
       gboolean manage = !strcmp(id, "__manage_pages__");
+      gboolean deleting = !strcmp(id, "__delete_page__");
       char page_id[24];
       g_snprintf(page_id, sizeof(page_id), "%u", audio_active_page);
       audio_page_refilling = TRUE;
       gtk_combo_box_set_active_id(combo, page_id);
       audio_page_refilling = FALSE;
-      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : AUDIO_PAGE_EDIT);
+      audio_page_action_queue(manage ? AUDIO_PAGE_MANAGE : deleting ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
       return;
    }
    unsigned page = (unsigned)g_ascii_strtoull(id, NULL, 10);
@@ -2786,6 +2949,7 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    audio_drag_node = audio_drag_source = audio_drag_target = -1;
    memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
    audio_active_page = page;
+   audio_page_fill(page);
    audio_wire_armed = FALSE;
    audio_drag_source = audio_drag_target = -1;
    server_marks_reload();
@@ -2867,12 +3031,14 @@ static void audio_pages_manage(GtkMenuItem *item, gpointer user) {
    }
 }
 static void audio_page_edit(GtkButton *button, gpointer user) {
-   const gboolean create = GPOINTER_TO_INT(user) != 0;
+   const gboolean create = GPOINTER_TO_INT(user) == 1;
+   const gboolean delete_direct = GPOINTER_TO_INT(user) == 2;
+   if (delete_direct && audio_active_page == 1) return;
    if (!audio_page_action_allowed()) {
       return;
    }
    if (!audio_editable || *audio_pending_kind) {
-      audio_page_action_queue(create ? AUDIO_PAGE_CREATE : AUDIO_PAGE_EDIT);
+      audio_page_action_queue(create ? AUDIO_PAGE_CREATE : delete_direct ? AUDIO_PAGE_DELETE : AUDIO_PAGE_EDIT);
       return;
    }
    graph_editor_state_t *editor_owner = graph_editor_active;
@@ -2891,6 +3057,7 @@ static void audio_page_edit(GtkButton *button, gpointer user) {
    const gboolean accepted = create ?
       rr_gtk_typed_page_create(owner,new_name,sizeof(new_name),
          new_description,sizeof(new_description),&new_type) :
+      delete_direct ? rrui_gtk_patch_page_delete_dialog(owner,&result) :
       rrui_gtk_patch_page_edit_dialog(
          owner,FALSE,current.title,current.description,saved_color,
          79,255,audio_active_page != 1,&result);
@@ -3432,8 +3599,18 @@ static double audio_card_pin_y(unsigned count, unsigned channel) {
 }
 static double audio_card_visual_height(unsigned playback, unsigned capture) {
    const unsigned lanes = MAX(playback, capture);
-   return MAX((double)RR_GTK_GRAPH_COMPACT_H,
-              lanes ? audio_card_pin_y(lanes, lanes - 1u) + 23. : RR_GTK_GRAPH_COMPACT_H);
+   if (!lanes) {
+      return RR_GTK_GRAPH_COMPACT_H;
+   }
+   /* Match the shared caption footer and PCM telemetry envelope. The
+    * card's last port determines its height, not its driver name. */
+   rr_gtk_graph_port_t pins[] = {
+      {.name = "FIRST", .y = audio_card_pin_y(lanes, 0)},
+      {.name = "LAST", .y = audio_card_pin_y(lanes, lanes - 1u)}
+   };
+   rr_gtk_graph_node_t face = {.ports = pins, .port_count = G_N_ELEMENTS(pins),
+                               .pcm_stats = TRUE};
+   return rr_gtk_graph_node_height(&face);
 }
 static void audio_size_canvas(void) {
    if (!audio_canvas) {
@@ -3516,7 +3693,7 @@ static void audio_size_canvas(void) {
    }
    if (audio_drag_bounded) {
       width = MAX(width, audio_drag_limit_x + RR_GTK_GRAPH_NODE_W + 48.);
-      height = MAX(height, audio_drag_limit_y + RR_GTK_GRAPH_NODE_H + 48.);
+      height = MAX(height, audio_drag_limit_y + audio_drag_extent_h + 48.);
    }
    /* Keep enough free workspace for mouse-drag panning even when the
     * graph is smaller than the scrolled window (notably on 4K displays). */
@@ -3605,7 +3782,7 @@ static gboolean audio_card_endpoint_in_inventory(const char *configured, gboolea
     * Pulse indices are resolvable by the backend but need not appear
     * literally in the discovery catalog. Never mark those dead based only
     * on a nonmatching label. */
-   if (g_str_has_prefix(configured, "alsa://") ||
+   if (g_str_has_prefix(configured, "alsa://") || g_str_has_prefix(configured, "alsa:") ||
        (g_str_has_prefix(configured, "pulse://") &&
         strspn(configured + strlen("pulse://"), "0123456789") == strlen(configured + strlen("pulse://"))))
       return TRUE;
@@ -4748,6 +4925,26 @@ static void server_audio_view_build(server_audio_view_t *v) {
             node->pcm_stats=TRUE;
             break;
          }
+      if (!node->pcm_stats) {
+         continue;
+      }
+      if (i < rigs * SB_COUNT) {
+         const rr_server_audio_rig_view_t *rig = g_ptr_array_index(audio_rigs, i / SB_COUNT);
+         char key[64];
+         g_snprintf(key, sizeof(key), "%s.%s", rig->id, server_specs[i % SB_COUNT].name);
+         audio_pcm_apply(node, key, TRUE, TRUE);
+      } else if (i >= base + sdrs * 3u && i < existing) {
+         const rr_audio_route_capture_node_t *card = &audio_document->captures[i - base - sdrs * 3u];
+         char key[64];
+         rr_audio_graph_pcm_device_key(card->name, key);
+         audio_pcm_apply(node, key, FALSE, TRUE);
+         if (card->sink_ref && card->sink_ref <= audio_document->sink_count) {
+            rr_audio_graph_pcm_device_key(audio_document->sinks[card->sink_ref - 1].name, key);
+            audio_pcm_apply(node, key, TRUE, FALSE);
+         }
+      } else {
+         audio_pcm_apply(node, v->ids[i], TRUE, TRUE);
+      }
    }
 }
 /* Associations are visual-only and keyed by server and stable node ID.
@@ -5342,6 +5539,32 @@ static void server_schematic_refresh_schedule(void) {
    server_schematic_refresh_source=g_timeout_add_full(
       G_PRIORITY_LOW,50,server_schematic_refresh_idle,NULL,NULL);
 }
+extern guint rr_gtk_routing_wire_suggestions_get(void);
+extern GtkWidget *rr_gtk_routing_wire_suggestions_control(void);
+
+typedef struct {
+   server_audio_view_t *view;
+   rr_wire_label_frame_t *frame;
+   GPtrArray *paths;
+} audio_label_capture_t;
+static void audio_capture_wire_label(guint i,cairo_t *cr,gpointer user) {
+   audio_label_capture_t *c=user;
+   const rr_gtk_graph_edge_t *e=&c->view->edges[i];
+   if (e->from>=c->view->count || e->to>=c->view->count || e->trunk_pair) return;
+   cairo_path_t *path=cairo_copy_path_flat(cr);
+   if (!path || path->status!=CAIRO_STATUS_SUCCESS) {
+      if (path) cairo_path_destroy(path);
+      return;
+   }
+   g_ptr_array_add(c->paths,path);
+   const rr_gtk_graph_node_t *n=&c->view->nodes[e->to];
+   const char *value=NULL;
+   if ((e->exact_ports || e->exact_to) && e->to_port<n->port_count &&
+       n->ports[e->to_port].signal==RR_GTK_GRAPH_SIGNAL_NUMBER)
+      value=n->ports[e->to_port].value_text;
+   rr_wire_label_entry_t entry={path,c->view->ids[e->from],c->view->ids[e->to],value};
+   g_array_append_val(c->frame->wires,entry);
+}
 static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    if (!audio_canvas_is_active(widget)) return FALSE;
    (void)user;
@@ -5373,7 +5596,43 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    gboolean previous_rackbay = rr_gtk_graph_rackbay_style();
    rr_gtk_routing_wire_style_restore();
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
-   rr_gtk_graph_draw_foreground(cr, graph->nodes, graph->count, graph->edges, graph->edge_count);
+   rr_gtk_graph_draw_shadow_layer(cr, graph->nodes, graph->count,
+                                  graph->edges, graph->edge_count);
+   double vx=0.,vy=0.,vw=gtk_widget_get_allocated_width(widget),vh=gtk_widget_get_allocated_height(widget);
+   if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+      GtkAdjustment *ha=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      GtkAdjustment *va=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+      vx=gtk_adjustment_get_value(ha); vy=gtk_adjustment_get_value(va);
+      vw=gtk_adjustment_get_page_size(ha); vh=gtk_adjustment_get_page_size(va);
+   }
+   rr_wire_label_frame_t label_frame;
+   rr_wire_label_frame_init(&label_frame,audio_zoom,vx/audio_zoom,vy/audio_zoom,vw/audio_zoom,vh/audio_zoom);
+   rr_wire_label_nodes(&label_frame,graph->nodes,graph->count);
+   GPtrArray *label_paths=g_ptr_array_new_with_free_func((GDestroyNotify)cairo_path_destroy);
+   audio_label_capture_t label_capture={graph,&label_frame,label_paths};
+   rr_gtk_graph_draw_foreground_observe(cr, graph->nodes, graph->count,
+                                graph->edges, graph->edge_count,audio_capture_wire_label,&label_capture);
+   /* Match Local Routing's read-only drag affordance. Input-first gestures
+    * use the same direction-relative socket ordinal as output-first. */
+   if ((audio_drag_source >= 0 || audio_drag_target >= 0) &&
+       rr_gtk_routing_wire_suggestions_get()) {
+      const gboolean output = audio_drag_source >= 0;
+      const guint origin = (guint)(output ? audio_drag_source : audio_drag_target);
+      const guint pin = output ? audio_drag_source_pin : audio_drag_target_pin;
+      if (origin < graph->count && graph->nodes[origin].ports &&
+          pin < graph->nodes[origin].port_count) {
+         const rr_gtk_graph_node_t *node = &graph->nodes[origin];
+         guint ordinal = 0;
+         for (guint i = 0; i < pin; i++) {
+            if (node->ports[i].output == output) {
+               ordinal++;
+            }
+         }
+         rr_gtk_graph_draw_pin_suggestions(
+            cr, graph->nodes, graph->count, origin, output, ordinal,
+            rr_gtk_routing_wire_suggestions_get());
+      }
+   }
    /* Share Local's exact typed block faceplate, pins and page-tint outline.
     * Remote definitions come from the revisioned server document. */
    if(audio_document && audio_typed_domain()!=RR_AUDIO_PAGE_ROUTING)
@@ -5428,6 +5687,18 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       g_free(marked);
    }
    g_hash_table_unref(roots);
+   for (guint i=0;server_marks && i<server_marks->items->len;i++) {
+      const RRMark *m=g_ptr_array_index(server_marks->items,i);
+      if (!m->hidden && m->kind==RR_MARK_LABEL && m->xy->len>=2) {
+         int w,h;
+         rr_mark_label_measure(m,&w,&h);
+         double *xy=(double *)m->xy->data;
+         rr_wire_label_obstacle(&label_frame,xy[0],xy[1],w+24.,h+20.);
+      }
+   }
+   rr_wire_labels_draw(cr,&label_frame);
+   rr_wire_label_frame_clear(&label_frame);
+   g_ptr_array_unref(label_paths);
    rr_gtk_graph_set_rackbay_style(previous_rackbay);
    rr_marks_draw_labels(server_marks, cr);
    audio_rig_groups_draw(cr, graph, TRUE); /* readable above cables */
@@ -5450,26 +5721,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
          const double direction = port->x < RR_GTK_GRAPH_NODE_W * .5 ? -1. : 1.;
          cairo_save(cr);
          cairo_set_dash(cr, NULL, 0, 0.);
-         const char *name = port->name ? port->name : "";
-         if (port->unbound) {
-            cairo_set_source_rgb(cr, .65, .68, .72);
-         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
-            if (name[0] == 'R' || !strcmp(name, "FR") || !strcmp(name, "SR")) {
-               cairo_set_source_rgb(cr, .73, .48, 1.);
-            } else {
-               cairo_set_source_rgb(cr, .34, .78, .93);
-            }
-         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN) {
-            if (port->role == RRUI_GTK_PORT_ROLE_COS || !strcmp(name, "COS")) {
-               cairo_set_source_rgb(cr, 1., .87, .13);
-            } else {
-               cairo_set_source_rgb(cr, .96, .20, .20);
-            }
-         } else if (port->signal == RR_GTK_GRAPH_SIGNAL_NUMBER) {
-            cairo_set_source_rgb(cr, .29, .84, .46);
-         } else {
-            cairo_set_source_rgb(cr, .65, .68, .72);
-         }
+         const rrui_patch_rgb_t rgb = rrui_patch_signal_rgb(rr_gtk_graph_port_style(port));
+         cairo_set_source_rgb(cr, rgb.r, rgb.g, rgb.b);
          cairo_set_line_width(cr, 2.);
          cairo_move_to(cr, x, y);
          cairo_curve_to(cr, x + direction * 85., y, audio_drag_x - direction * 80.,
@@ -6827,10 +7080,14 @@ static void server_inspect_menu_item(GtkWidget *menu,const char *label,
 static void audio_page_menu_append(GtkWidget *menu, const char *id) {
    if (!menu || !id) return;
    rig_visual_menu(menu,id);
-   server_inspect_menu_item(menu,"Inspect in Explorer",id,
+   GtkWidget *inspect_menu = gtk_menu_new();
+   server_inspect_menu_item(inspect_menu,"Inspect in Explorer",id,
       G_CALLBACK(server_inspect_in_explorer));
-   server_inspect_menu_item(menu,"Inspect in Script Console",id,
+   server_inspect_menu_item(inspect_menu,"Inspect in Script Console",id,
       G_CALLBACK(server_inspect_in_script_console));
+   GtkWidget *inspect = gtk_menu_item_new_with_label("Inspect");
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(inspect), inspect_menu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), inspect);
    if (!audio_document || audio_document->page_count < 2) return;
    const size_t count = audio_document->page_count;
    rrui_gtk_patch_page_item_t *pages =
@@ -7017,13 +7274,13 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gtk_widget_set_sensitive(f->baud, hardware);
    gtk_widget_set_sensitive(f->tx, hamlib || flrig);
    gtk_widget_set_sensitive(f->flrig_timeout, flrig);
-   gtk_widget_set_sensitive(f->flrig_ptt_max, flrig);
+   gtk_widget_set_sensitive(f->flrig_ptt_max, TRUE);
    GtkWidget *flrig_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_timeout)), 0, 11);
    if (GTK_IS_LABEL(flrig_label)) gtk_widget_set_visible(flrig_label, flrig);
    gtk_widget_set_visible(f->flrig_timeout, flrig);
-   gtk_widget_set_visible(f->flrig_ptt_max, flrig);
+   gtk_widget_set_visible(f->flrig_ptt_max, TRUE);
    GtkWidget *watchdog_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_ptt_max)), 0, 19);
-   if (GTK_IS_LABEL(watchdog_label)) gtk_widget_set_visible(watchdog_label, flrig);
+   if (GTK_IS_LABEL(watchdog_label)) gtk_widget_set_visible(watchdog_label, TRUE);
    /* Switching CAT providers must never silently opt into TX.
     * The operator may enable it explicitly after validating the rig. */
    gtk_entry_set_placeholder_text(GTK_ENTRY(f->device), flrig ? "127.0.0.1 (flrig host)" : "/dev/ttyUSB0");
@@ -7210,11 +7467,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    GtkWidget *grid = gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
    gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
-   GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_size_request(scroller, 600, 430);
-   gtk_container_add(GTK_CONTAINER(scroller), grid);
-   gtk_box_pack_start(GTK_BOX(area), scroller, TRUE, TRUE, 6);
+   gtk_box_pack_start(GTK_BOX(area), grid, FALSE, FALSE, 6);
    GtkWidget *alias = backend_form_row(grid, 0, "Rig alias", gtk_entry_new());
    char new_alias[32] = "rig1";
    if (!existing) {
@@ -7272,9 +7525,10 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    form.flrig_timeout = backend_form_row(grid, 11, "flrig XML-RPC timeout (ms)", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.flrig_timeout), existing ? existing->flrig_timeout : "2000");
    gtk_widget_set_tooltip_text(form.flrig_timeout, "Connection/read timeout; 100–30000 milliseconds.");
-   form.flrig_ptt_max = backend_form_row(grid, 17, "flrig max PTT duration (ms)", gtk_entry_new());
-   gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ? existing->flrig_ptt_max : "30000");
-   gtk_widget_set_tooltip_text(form.flrig_ptt_max, "Fail-safe CAT release after 1000–180000 ms. A physical watchdog is still recommended.");
+   form.flrig_ptt_max = backend_form_row(grid, 17, "Rig TX timeout / watchdog (ms)", gtk_entry_new());
+   gtk_entry_set_text(GTK_ENTRY(form.flrig_ptt_max), existing ?
+      (!strcmp(existing->backend_type, "flrig") ? existing->flrig_ptt_max : existing->ptt_watchdog) : "300000");
+   gtk_widget_set_tooltip_text(form.flrig_ptt_max, "Shared per-rig TX duration for server TOT, relay media liveness and flrig CAT watchdog. 1000–300000 ms (default 300000). Connection loss still forces release; a physical watchdog remains recommended.");
    form.rx_independent = backend_form_row(grid, 12, "Independent RX tuning", gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.rx_independent), existing && existing->rx_independent);
    form.audio_per_vfo = backend_form_row(grid, 13, "Separate media channels per VFO", gtk_check_button_new());
@@ -7358,8 +7612,9 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       g_key_file_set_string(kf, "backend", "hamlib_timeout", gtk_entry_get_text(GTK_ENTRY(form.hamlib_timeout)));
       if (!strcmp(kind, "flrig"))
          g_key_file_set_string(kf, "backend", "flrig_timeout", gtk_entry_get_text(GTK_ENTRY(form.flrig_timeout)));
-      if (!strcmp(kind, "flrig"))
-         g_key_file_set_string(kf, "backend", "flrig_ptt_max", gtk_entry_get_text(GTK_ENTRY(form.flrig_ptt_max)));
+      g_key_file_set_string(kf, "backend",
+         !strcmp(kind, "flrig") ? "flrig_ptt_max" : "ptt_watchdog",
+         gtk_entry_get_text(GTK_ENTRY(form.flrig_ptt_max)));
       g_key_file_set_string(kf, "backend", "rx_independent", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.rx_independent)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_per_vfo", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.audio_per_vfo)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_rate", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_rate)));
@@ -8093,6 +8348,7 @@ static GtkWidget *audio_add_menu_items(void) {
    gtk_widget_set_sensitive(placeholder, FALSE);
    gtk_menu_shell_append(GTK_MENU_SHELL(external), placeholder);
    
+   rr_gtk_graph_menu_item(external, "MIDI Controller…", G_CALLBACK(srvmidi_dialog), NULL);
    rr_gtk_graph_menu_item(external, "GPIO Line", G_CALLBACK(srvgpio_add_menu), (gpointer) "gpio");
    rr_gtk_graph_menu_item(external, "Relay", G_CALLBACK(srvgpio_add_menu), (gpointer) "relay");
    rr_gtk_graph_menu_item(external, "LED", G_CALLBACK(srvgpio_add_menu), (gpointer) "led");
@@ -8169,6 +8425,11 @@ static void audio_canvas_view_menu(GtkWidget *menu) {
    rrui_gtk_patch_view_menu(menu, G_CALLBACK(audio_canvas_menu_zoom),
                             G_CALLBACK(audio_canvas_menu_select),
                             G_CALLBACK(audio_canvas_menu_page), NULL);
+   if (audio_active_page != 1) {
+      GtkWidget *remove = gtk_menu_item_new_with_label("Delete Current Page…");
+      g_signal_connect(remove, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu), remove);
+   }
    /* Server configuration is a context action, not another toolbar item. */
    rr_gtk_graph_menu_item(menu,"Setup Wizard…",G_CALLBACK(audio_setup_wizard),NULL);
    server_show_menu(menu,NULL);
@@ -8594,134 +8855,53 @@ static const rr_gtk_graph_port_t *audio_wire_port(const rr_gtk_graph_node_t *nod
    return first;
 }
 static gint audio_wire_hit_mode(const server_audio_view_t *v, double x, double y, gboolean inspect_all) {
-   if (!v) {
+   if (!v || !v->edge_count) {
       return -1;
    }
-   double nearest = 10. * 10.;
-   gint result = -1;
+   gboolean *eligible = g_new(gboolean, v->edge_count);
    for (guint i = 0; i < v->edge_count; i++) {
-      const rr_gtk_graph_edge_t *edge = &v->edges[i];
-      if (edge->from >= v->count || edge->to >= v->count) {
-         continue;
-      }
-      const rr_gtk_graph_node_t *from = &v->nodes[edge->from];
-      const rr_gtk_graph_node_t *to = &v->nodes[edge->to];
-      if (from->hidden || to->hidden || edge->trunk_pair || (!inspect_all && edge->kind != RR_GTK_GRAPH_NORMAL)) {
-         continue;
-      }
-      gboolean old_rack = rr_gtk_graph_rackbay_style();
-      rr_gtk_graph_set_rackbay_style(server_rackbay_view);
-      rrui_wire_route_t route = rr_gtk_graph_wire_route(v->nodes,v->count,v->edges,v->edge_count,i);
-      rr_gtk_graph_set_rackbay_style(old_rack);
-      if (route.count) {
-         double d = rrui_wire_route_distance(&route,x,y);
-         if (d*d < nearest) {
-            nearest = d*d;
-            result = (gint)i;
-         }
-         continue;
-      }
-      const rr_gtk_graph_port_t *out = NULL, *in = NULL;
-      if (edge->exact_ports) {
-         if (edge->from_port >= from->port_count || edge->to_port >= to->port_count) {
-            continue;
-         }
-         out = &from->ports[edge->from_port];
-         in = &to->ports[edge->to_port];
-         if (!out->output || in->output) {
-            continue;
-         }
-      } else {
-         out = audio_wire_port(from, TRUE, edge->src_pin == RR_GTK_GRAPH_PIN_RIGHT ? 1u : 0u);
-         in = audio_wire_port(to, FALSE, edge->dst_pin == RR_GTK_GRAPH_PIN_RIGHT ? 1u : 0u);
-      }
-      const double x0 = from->x + (out ? out->x : RR_GTK_GRAPH_NODE_W);
-      const double y0 = from->y + (out ? out->y : 56.);
-      const double x1 = to->x + (in ? in->x - 8. : -9.);
-      const double y1 = to->y + (in ? in->y : 56.);
-      double px = x0, py = y0;
-      for (unsigned step = 1; step <= 64; step++) {
-         double nx, ny;
-         rr_patchbay_wire_point(x0, y0, x1, y1, rr_gtk_graph_wire_sag(), (double)step / 64., &nx, &ny);
-         double dx = nx - px, dy = ny - py;
-         double denom = dx * dx + dy * dy;
-         double t = denom > 0. ? CLAMP(((x - px) * dx + (y - py) * dy) / denom, 0., 1.) : 0.;
-         double dist = (x - px - t * dx) * (x - px - t * dx) + (y - py - t * dy) * (y - py - t * dy);
-         if (dist < nearest) {
-            nearest = dist;
-            result = (gint)i;
-         }
-         px = nx;
-         py = ny;
-      }
+      eligible[i] = !v->edges[i].trunk_pair &&
+         (inspect_all || v->edges[i].kind == RR_GTK_GRAPH_NORMAL);
    }
-   return result;
+   const gboolean previous = rr_gtk_graph_rackbay_style();
+   rr_gtk_graph_set_rackbay_style(server_rackbay_view);
+   const gint hit = rr_gtk_graph_pick_wire(v->nodes, v->count,
+      v->edges, v->edge_count, eligible, x, y, 10.);
+   rr_gtk_graph_set_rackbay_style(previous);
+   g_free(eligible);
+   return hit;
 }
 static gboolean audio_server_link_edit(const server_audio_view_t *v,
    guint from,guint source_pin,guint to,guint target_pin,gboolean enable);
 static gint audio_wire_hit(const server_audio_view_t *v, double x, double y) {
-   return audio_wire_hit_mode(v,x,y,FALSE);
+   return audio_wire_hit_mode(v,x,y,TRUE);
 }
+static gboolean audio_trunk_disconnect(const server_audio_view_t *view, guint edge);
 static gboolean audio_wire_disconnect(const server_audio_view_t *v, guint index) {
    if (!v || index >= v->edge_count || !audio_editable) {
       return FALSE;
    }
    const rr_gtk_graph_edge_t *edge = &v->edges[index];
-   if(audio_document && edge->exact_ports && edge->from<v->count &&
-      edge->to<v->count && v->ids[edge->from] && v->ids[edge->to]) {
-      /* Native endpoint IDs use rig UUIDs, not the IC namespace.
-       * Match the actual placed instances instead of assuming both ends
-       * start with ic., so native-to-IC cables can be disconnected too. */
-      gboolean ic_edge=FALSE;
-      for(unsigned i=0;i<audio_document->addon_count;i++)
-         if(!strcmp(v->ids[edge->from],audio_document->addons[i].id) ||
-            !strcmp(v->ids[edge->to],audio_document->addons[i].id))
-            ic_edge=TRUE;
-      if(ic_edge)
-         return audio_server_link_edit(v,edge->from,edge->from_port,
-                                       edge->to,edge->to_port,FALSE);
+   if (edge->trunk_pair || edge->from >= v->count || edge->to >= v->count) {
+      return FALSE;
    }
-   if (edge->exact_ports && audio_tone_index(edge->from, NULL)) {
-      return audio_key_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
+   const guint trunk_base = audio_trunk_base();
+   const guint trunk_end = trunk_base + (audio_document ? audio_document->trunk_count * 2u : 0u);
+   if ((edge->from >= trunk_base && edge->from < trunk_end) ||
+       (edge->to >= trunk_base && edge->to < trunk_end)) {
+      return audio_trunk_disconnect(v, index);
    }
-   if (edge->exact_ports && audio_tone_index(edge->to, NULL)) {
-      return audio_tone_link(edge->from, edge->from_port, edge->to, edge->to_port, FALSE);
+   if (edge->exact_ports) {
+      return audio_server_link_edit(v, edge->from, edge->from_port,
+                                    edge->to, edge->to_port, FALSE);
    }
-   const guint gpio_base=audio_trunk_base()+(audio_document?audio_document->trunk_count*2u:0u);
-   if (edge->exact_ports && edge->from>=gpio_base && edge->to>=gpio_base)
-      return srvgpio_link_edit(edge->from,edge->from_port,edge->to,edge->to_port,FALSE);
    if (!audio_rigs) return FALSE;
-   if (edge->exact_ports && audio_rig_control_link_edit(edge->from, edge->from_port, edge->to, edge->to_port, FALSE)) {
-      return TRUE;
-   }
-   if (edge->exact_ports && audio_sdr_control_link_edit(edge->from, edge->from_port, edge->to, edge->to_port, FALSE)) {
-      return TRUE;
-   }
    if (audio_sdr_edge_edit(edge->from, edge->to, FALSE)) {
       return TRUE;
    }
    const guint fixed = audio_rigs->len * SB_COUNT;
-   const guint capture_base = audio_capture_base();
-   if (edge->exact_ports && audio_document && edge->from >= capture_base && edge->from < capture_base + audio_document->capture_count && edge->to < fixed &&
-       edge->to % SB_COUNT == SB_RX_HQ && (edge->to_port == 0 || edge->to_port == 2)) {
-      const guint ci = edge->from - capture_base;
-      const guint offset = audio_card_speaker_channels(ci);
-      if (edge->from_port < offset) {
-         return FALSE;
-      }
-      return audio_physical_capture_link(ci, edge->from_port - offset, edge->to / SB_COUNT, edge->to_port == 2, FALSE);
-   }
    const guint modem_count = audio_modems ? audio_modems->len : 0;
    const guint sink_base = fixed + modem_count;
-   if (edge->exact_ports && edge->from < fixed && edge->to >= capture_base && audio_document && edge->to < capture_base + audio_document->capture_count) {
-      const guint src = edge->from % SB_COUNT;
-      const guint ci = edge->to - capture_base;
-      const guint ref = audio_document->captures[ci].sink_ref;
-      if (src != SB_TX_HQ || edge->from_port < 1 || !ref || edge->to_port >= audio_card_speaker_channels(ci)) {
-         return FALSE;
-      }
-      return audio_physical_sink_link(edge->from / SB_COUNT, edge->from_port - 1, ref - 1, edge->to_port, FALSE);
-   }
    if (edge->from >= fixed && edge->from < sink_base && edge->to < fixed) {
       return audio_modem_link_edit(edge->from - fixed, edge->to % SB_COUNT, FALSE);
    }
@@ -8740,6 +8920,101 @@ static gboolean audio_wire_disconnect(const server_audio_view_t *v, guint index)
       return audio_link_edit(edge->from / SB_COUNT, edge->from % SB_COUNT, edge->to % SB_COUNT, FALSE);
    }
    return FALSE;
+}
+/* Menus survive draft refreshes: never retain a view's array indices. */
+typedef struct {
+   char *from, *to, *out, *in;
+   rr_gtk_graph_edge_t edge;
+} audio_wire_choice_t;
+static void audio_wire_choice_free(gpointer data) {
+   audio_wire_choice_t *c = data;
+   g_free(c->from);
+   g_free(c->to);
+   g_free(c->out);
+   g_free(c->in);
+   g_free(c);
+}
+static void audio_wire_choice_activate(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const audio_wire_choice_t *c = g_object_get_data(G_OBJECT(item), "wire-choice");
+   if (!c || !audio_editable || !audio_lock_mine) {
+      audio_status_set("Acquire the routing lock before disconnecting.");
+      return;
+   }
+   server_audio_view_t v;
+   server_audio_view_build(&v);
+   gboolean removed = FALSE;
+   for (guint i = 0; i < v.edge_count; i++) {
+      const rr_gtk_graph_edge_t *e = &v.edges[i];
+      if (e->trunk_pair || e->from >= v.count || e->to >= v.count ||
+          g_strcmp0(v.ids[e->from], c->from) || g_strcmp0(v.ids[e->to], c->to) ||
+          e->kind != c->edge.kind || e->exact_ports != c->edge.exact_ports) {
+         continue;
+      }
+      if (e->exact_ports) {
+         if (e->from_port >= v.nodes[e->from].port_count ||
+             e->to_port >= v.nodes[e->to].port_count ||
+             g_strcmp0(v.nodes[e->from].ports[e->from_port].name, c->out) ||
+             g_strcmp0(v.nodes[e->to].ports[e->to_port].name, c->in) ||
+             (e->from_port != c->edge.from_port || e->to_port != c->edge.to_port)) {
+            continue;
+         }
+      } else if (e->src_pin != c->edge.src_pin || e->dst_pin != c->edge.dst_pin) {
+         continue;
+      }
+      removed = audio_wire_disconnect(&v, i);
+      break;
+   }
+   server_audio_view_clear(&v);
+   audio_status_set(removed ? "Cable disconnected in draft; Apply pending." :
+                              "Cable no longer exists or disconnect was rejected; existing routes preserved.");
+   if (audio_canvas) {
+      gtk_widget_queue_draw(audio_canvas);
+   }
+}
+static gboolean audio_wire_choice_add(GtkWidget *menu, const server_audio_view_t *v, guint index) {
+   if (index >= v->edge_count) {
+      return FALSE;
+   }
+   const rr_gtk_graph_edge_t *e = &v->edges[index];
+   if (e->trunk_pair || e->from >= v->count || e->to >= v->count ||
+       !v->ids[e->from] || !v->ids[e->to]) {
+      return FALSE;
+   }
+   audio_wire_choice_t *c = g_new0(audio_wire_choice_t, 1);
+   c->from = g_strdup(v->ids[e->from]);
+   c->to = g_strdup(v->ids[e->to]);
+   c->edge = *e;
+   if (e->exact_ports && e->from_port < v->nodes[e->from].port_count &&
+       e->to_port < v->nodes[e->to].port_count) {
+      c->out = g_strdup(v->nodes[e->from].ports[e->from_port].name);
+      c->in = g_strdup(v->nodes[e->to].ports[e->to_port].name);
+   }
+   char *label = g_strdup_printf("Disconnect %s%s%s → %s%s%s",
+      c->from, c->out ? " / " : "", c->out ? c->out : "",
+      c->to, c->in ? " / " : "", c->in ? c->in : "");
+   GtkWidget *item = gtk_menu_item_new_with_label(label);
+   g_free(label);
+   g_object_set_data_full(G_OBJECT(item), "wire-choice", c, audio_wire_choice_free);
+   g_signal_connect(item, "activate", G_CALLBACK(audio_wire_choice_activate), NULL);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+   return TRUE;
+}
+static gboolean audio_wire_context_menu(const server_audio_view_t *v, GdkEventButton *event,
+                                         double x, double y) {
+   gint wire = audio_wire_hit(v, x, y);
+   if (wire < 0) {
+      return FALSE;
+   }
+   GtkWidget *menu = gtk_menu_new();
+   if (!audio_wire_choice_add(menu, v, (guint)wire)) {
+      gtk_widget_destroy(menu);
+      return FALSE;
+   }
+   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+   return TRUE;
 }
 /* Server routing keeps an editable draft. A right-click wire operation
  * must go through its existing permission-checked document editor, never
@@ -8847,6 +9122,12 @@ static void audio_wire_menu_disconnect_all(GtkMenuItem *item, gpointer unused) {
       }
       if (!g_hash_table_contains(set, graph.ids[e->from]) && !g_hash_table_contains(set, graph.ids[e->to])) {
          continue;
+      }
+      const guint base = audio_trunk_base();
+      const guint end = base + audio_document->trunk_count * 2u;
+      if (e->trunk_pair || (e->from >= base && e->from < end) ||
+          (e->to >= base && e->to < end)) {
+         continue; /* Trunk circuit indices can shift during a draft edit. */
       }
       if (audio_wire_disconnect(&graph, (guint)i)) {
          removed++;
@@ -8989,7 +9270,18 @@ static GtkWidget *audio_append_wire_actions(GtkWidget *menu, guint node) {
 }
 /* Append specialist Connect/Disconnect items into the same shared Wires
  * submenu as Disconnect All and Highlight, preserving their callbacks. */
+static gint audio_wire_choice_compare(gconstpointer a, gconstpointer b) {
+   const GtkWidget *left = *(GtkWidget *const *)a;
+   const GtkWidget *right = *(GtkWidget *const *)b;
+   return g_utf8_collate(gtk_menu_item_get_label(GTK_MENU_ITEM((gpointer)left)),
+                         gtk_menu_item_get_label(GTK_MENU_ITEM((gpointer)right)));
+}
 static void audio_wire_choices_append(GtkWidget *wires, GPtrArray *choices) {
+   /* Alphabetize within the cable-action group, without rearranging
+    * Properties, navigation, or destructive menu entries. */
+   if (choices && choices->len > 1) {
+      g_ptr_array_sort(choices, audio_wire_choice_compare);
+   }
    for (guint i = 0; choices && i < choices->len; i++) {
       GtkWidget *item = g_ptr_array_index(choices, i);
       if (GTK_IS_MENU_SHELL(wires))
@@ -9301,7 +9593,7 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
             return FALSE;
          const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,rig_index);
          if(slot==SB_TX_HQ) {
-            if(rig->hq_rate!=44100 && rig->hq_rate!=48000) return FALSE;
+            if(enable && rig->hq_rate!=44100 && rig->hq_rate!=48000) return FALSE;
             g_snprintf(link.target,sizeof(link.target),"%s.mix.tx.hq",rig->id);
          } else {
             if(rig->transport_rx_rate!=16000 &&
@@ -9313,7 +9605,7 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
          }
          g_strlcpy(link.target_pin,"PCM IN",sizeof(link.target_pin));
       }
-      if(rr_audio_route_page_of(audio_document,v->ids[from])!=
+      if(enable && rr_audio_route_page_of(audio_document,v->ids[from])!=
          rr_audio_route_page_of(audio_document,v->ids[to])) {
          audio_status_set("Use a trunk for a cross-page IC cable.");
          return FALSE;
@@ -9428,12 +9720,19 @@ static unsigned audio_trunk_signal(const rr_gtk_graph_port_t *port) {
          return RR_SIGNAL_STRING;
       case RR_GTK_GRAPH_SIGNAL_IQ:
          return RR_SIGNAL_IQ;
+      case RR_GTK_GRAPH_SIGNAL_REAL:
+         return RR_SIGNAL_REAL;
       default:
          return 0;
    }
 }
+static gboolean audio_trunk_node_index(guint node) {
+   const guint base = audio_trunk_base();
+   return audio_document && node >= base && node - base < audio_document->trunk_count * 2u;
+}
 static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_node, guint channel, guint endpoint, guint endpoint_pin) {
-   if (!view || !audio_document || !audio_editable || trunk_node < audio_trunk_base() || trunk_node >= view->count || endpoint >= audio_trunk_base() ||
+   if (!view || !audio_document || !audio_editable || !audio_trunk_node_index(trunk_node) ||
+       trunk_node >= view->count || endpoint >= view->count || audio_trunk_node_index(endpoint) ||
        endpoint_pin >= view->nodes[endpoint].port_count) {
       return FALSE;
    }
@@ -9448,17 +9747,10 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    }
    const rr_gtk_graph_port_t *p = &view->nodes[endpoint].ports[endpoint_pin];
    unsigned type = audio_trunk_signal(p);
-   if (!type || p->disabled || !view->ids[endpoint] || rr_audio_route_page_of(audio_document, view->ids[endpoint]) != t->page[side]) {
+   if (!type || (p->disabled && !p->allow_inactive_patch) || !view->ids[endpoint] || rr_audio_route_page_of(audio_document, view->ids[endpoint]) != t->page[side]) {
       return FALSE;
    }
-   unsigned role = p->role;
-   if (type == RR_SIGNAL_BOOL && !role && p->name) {
-      if (!strcmp(p->name, "COS")) {
-         role = RR_SIGNAL_ROLE_COS;
-      } else if (!strcmp(p->name, "PTT") || !strcmp(p->name, "AUTHORIZED")) {
-         role = RR_SIGNAL_ROLE_PTT;
-      }
-   }
+   unsigned role = rr_gtk_graph_port_role(p);
    unsigned direction = p->output ? (side == 0 ? 1u : 2u) : (side == 0 ? 2u : 1u);
    gboolean fresh = channel == t->circuits;
    rr_audio_route_trunk_circuit_t *ch = &t->channel[channel];
@@ -9490,7 +9782,10 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    }
    if (ch->source[0] && ch->destination[0]) {
       guint src = view->count, dst = view->count;
-      for (guint n = 0; n < audio_trunk_base(); n++) {
+      for (guint n = 0; n < view->count; n++) {
+         if (audio_trunk_node_index(n)) {
+            continue;
+         }
          if (view->ids[n] && !strcmp(view->ids[n], ch->source)) {
             src = n;
          }
@@ -9498,7 +9793,7 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
             dst = n;
          }
       }
-      if (src >= audio_trunk_base() || dst >= audio_trunk_base() || !audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, TRUE)) {
+      if (src >= view->count || dst >= view->count || !audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, TRUE)) {
          *ch = original;
          if (fresh) {
             t->circuits--;
@@ -9599,7 +9894,10 @@ static gboolean audio_trunk_disable_route(const server_audio_view_t *view, const
       return TRUE;
    }
    guint src = view->count, dst = view->count;
-   for (guint n = 0; n < audio_trunk_base(); n++) {
+   for (guint n = 0; n < view->count; n++) {
+      if (audio_trunk_node_index(n)) {
+         continue;
+      }
       if (view->ids[n] && !strcmp(view->ids[n], ch->source)) {
          src = n;
       }
@@ -9610,7 +9908,7 @@ static gboolean audio_trunk_disable_route(const server_audio_view_t *view, const
    /* A vanished source (e.g. rig0.src.pink) leaves a dangling saved
     * trunk circuit. Its live route cannot exist in this document, so
     * permit removing the orphaned endpoint without trying to resolve it. */
-   if (src >= audio_trunk_base() || dst >= audio_trunk_base())
+   if (src >= view->count || dst >= view->count)
       return TRUE;
    return audio_server_link_edit(view, src, ch->source_pin, dst, ch->destination_pin, FALSE);
 }
@@ -9699,7 +9997,6 @@ static void audio_compound_properties(guint index) {
       "Complex Block (IC) Properties",parent,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
-   gtk_window_set_default_size(GTK_WINDOW(dialog),780,520);
    GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    GtkWidget *shape_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
    GtkWidget *shapes=gtk_combo_box_text_new();
@@ -9722,16 +10019,11 @@ static void audio_compound_properties(guint index) {
       "Clear an ID to unmount it.");
    gtk_label_set_line_wrap(GTK_LABEL(hint),TRUE);
    gtk_box_pack_start(GTK_BOX(area),hint,FALSE,FALSE,5);
-   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
-   gtk_widget_set_vexpand(scroll,TRUE);
-   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,4);
    GtkWidget *grid=gtk_grid_new();
    gtk_container_set_border_width(GTK_CONTAINER(grid),10);
    gtk_grid_set_row_spacing(GTK_GRID(grid),6);
    gtk_grid_set_column_spacing(GTK_GRID(grid),8);
-   gtk_container_add(GTK_CONTAINER(scroll),grid);
+   gtk_box_pack_start(GTK_BOX(area),grid,FALSE,FALSE,4);
    const char *columns[]={"#","Control ID","Label","Kind","X","Y"};
    for (guint col=0;col<G_N_ELEMENTS(columns);col++)
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new(columns[col]),col,0,1,1);
@@ -10269,9 +10561,16 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
    double x = event->x / audio_zoom, y = event->y / audio_zoom;
    server_audio_view_t v;
    server_audio_view_build(&v);
+   if (event->button == GDK_BUTTON_SECONDARY && event->type == GDK_BUTTON_PRESS &&
+       audio_wire_context_menu(&v, event, x, y)) {
+      server_audio_view_clear(&v);
+      return TRUE;
+   }
    /* A double click on empty cable space disconnects only a staged,
     * editable cable. Never interpret a block/port double-click as a cut. */
    if (event->type == GDK_2BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY) {
+      audio_wire_armed = FALSE;
+      audio_drag_source = audio_drag_target = -1;
       rr_gtk_graph_hit_t block_hit;
       if (!rr_gtk_graph_hit(v.nodes, v.count, x, y, 13., &block_hit)) {
          /* Paintable wires take priority over a surrounding rig group:
@@ -10319,10 +10618,11 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
          occupied_w = MAX(occupied_w, v.nodes[i].x + RR_GTK_GRAPH_NODE_W);
          occupied_h = MAX(occupied_h, v.nodes[i].y + rr_gtk_graph_node_height(&v.nodes[i]));
       }
+      audio_drag_extent_h = rr_gtk_graph_max_node_height(v.nodes, v.count);
       GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       GtkAdjustment *vscroll = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       audio_drag_limit_x = rrui_patch_drag_max(occupied_w, gtk_adjustment_get_page_size(h), audio_zoom, RR_GTK_GRAPH_NODE_W, 220.);
-      audio_drag_limit_y = rrui_patch_drag_max(occupied_h, gtk_adjustment_get_page_size(vscroll), audio_zoom, RR_GTK_GRAPH_NODE_H, 220.);
+      audio_drag_limit_y = rrui_patch_drag_max(occupied_h, gtk_adjustment_get_page_size(vscroll), audio_zoom, audio_drag_extent_h, 220.);
       audio_drag_bounded = TRUE;
       audio_size_canvas();
    }
@@ -10370,12 +10670,13 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
             double width=0., height=0.;
             for (guint i=0;i<v.count;i++) {
                width=MAX(width,v.nodes[i].x+RR_GTK_GRAPH_NODE_W);
-               height=MAX(height,v.nodes[i].y+RR_GTK_GRAPH_NODE_H);
+               height=MAX(height,v.nodes[i].y+rr_gtk_graph_node_height(&v.nodes[i]));
             }
+            audio_drag_extent_h=rr_gtk_graph_max_node_height(v.nodes,v.count);
             GtkAdjustment *h=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
             GtkAdjustment *vs=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
             audio_drag_limit_x=rrui_patch_drag_max(width,gtk_adjustment_get_page_size(h),audio_zoom,RR_GTK_GRAPH_NODE_W,220.);
-            audio_drag_limit_y=rrui_patch_drag_max(height,gtk_adjustment_get_page_size(vs),audio_zoom,RR_GTK_GRAPH_NODE_H,220.);
+            audio_drag_limit_y=rrui_patch_drag_max(height,gtk_adjustment_get_page_size(vs),audio_zoom,audio_drag_extent_h,220.);
             audio_drag_node=(gint)anchor;
             audio_drag_offset_x=x-v.nodes[anchor].x;
             audio_drag_offset_y=y-v.nodes[anchor].y;
@@ -10846,7 +11147,7 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
              .snap_origin_y=0.,
              .snap=server_rackbay_view || audio_snap_enabled, .zoom=audio_zoom,
             .limit_x=audio_drag_limit_x+RR_GTK_GRAPH_NODE_W,
-            .limit_y=audio_drag_limit_y+RR_GTK_GRAPH_NODE_H,
+            .limit_y=audio_drag_limit_y+audio_drag_extent_h,
             .max_step_px=1000000. /* pointer-locked; no artificial per-event lag */,
             .obstacles=(rrui_patch_obstacle_t)audio_obstacle_mode,
             .push_threshold=audio_push_threshold,
@@ -11058,12 +11359,16 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
             gtk_widget_queue_draw(audio_canvas);
             return TRUE;
          }
-         gint from = audio_drag_source >= 0 ? audio_drag_source : (gint)hit.node;
-         gint to = audio_drag_target >= 0 ? audio_drag_target : (gint)hit.node;
-         const guint source_pin = audio_drag_source >= 0 ? audio_drag_source_pin : hit.port;
-         const guint target_pin = audio_drag_target >= 0 ? audio_drag_target_pin : hit.port;
-         const gboolean compatible_direction =
-            from >= 0 && to >= 0 && source_pin < v.nodes[from].port_count && target_pin < v.nodes[to].port_count &&
+         const rr_gtk_graph_hit_t origin = {
+            .node = (guint)(audio_drag_source >= 0 ? audio_drag_source : audio_drag_target),
+            .port = audio_drag_source >= 0 ? audio_drag_source_pin : audio_drag_target_pin,
+            .on_port = TRUE};
+         rr_gtk_graph_hit_t src = {0}, dst = {0};
+         const gboolean pair = rr_gtk_graph_wire_pair(v.nodes, v.count, origin, hit, &src, &dst);
+         gint from = pair ? (gint)src.node : -1;
+         gint to = pair ? (gint)dst.node : -1;
+         const guint source_pin = src.port, target_pin = dst.port;
+         const gboolean compatible_direction = pair &&
             rrui_patch_wire_compatible((unsigned)v.nodes[from].ports[source_pin].signal + 1u, v.nodes[from].ports[source_pin].output,
                                        (unsigned)v.nodes[to].ports[target_pin].signal + 1u, v.nodes[to].ports[target_pin].output);
          const guint trunk_base = audio_trunk_base();
@@ -11071,7 +11376,7 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
          if (from >= 0 && to >= 0 &&
              (((guint)from>=trunk_base && (guint)from<trunk_end) ||
               ((guint)to>=trunk_base && (guint)to<trunk_end))) {
-            guint trunk = (guint)from >= trunk_base ? (guint)from : (guint)to;
+            guint trunk = audio_trunk_node_index((guint)from) ? (guint)from : (guint)to;
             guint endpoint = trunk == (guint)from ? (guint)to : (guint)from;
             guint trunk_pin = trunk == (guint)from ? source_pin : target_pin;
             guint terminal_pin = trunk == (guint)from ? target_pin : source_pin;
@@ -11290,6 +11595,17 @@ static gboolean audio_canvas_tooltip(GtkWidget *widget, gint px, gint py, gboole
                                        node->pcm_stats ? "\nPCM Q/D/U: unavailable from server\nQueue low/high: unavailable from server" : "",
                                        network ? network : "");
       g_free(network);
+      if (node->pcm_input_frames_known || node->pcm_output_frames_known) {
+         GString *pcm = g_string_new(details);
+         if (node->pcm_input_frames_known) {
+            g_string_append_printf(pcm, "\nPCM input frames: %" G_GUINT64_FORMAT, node->pcm_input_frames);
+         }
+         if (node->pcm_output_frames_known) {
+            g_string_append_printf(pcm, "\nPCM output frames: %" G_GUINT64_FORMAT, node->pcm_output_frames);
+         }
+         g_free(details);
+         details = g_string_free(pcm, FALSE);
+      }
       if (details) {
          if (hit.on_port) {
             gchar *with_type = g_strdup_printf("%s (%s)", details, signal);
@@ -11371,6 +11687,10 @@ static gboolean audio_canvas_key_action(GtkWidget *widget, GdkEventKey *event, g
    (void)user;
    const rrui_gtk_patch_key_action_t shortcut =
       rrui_gtk_patch_key_action(event);
+   if (shortcut == RRUI_GTK_PATCH_KEY_CANCEL && rr_marks_cancel(server_marks)) {
+      server_marks_save();
+      return TRUE;
+   }
    if (shortcut == RRUI_GTK_PATCH_KEY_UNDO ||
        shortcut == RRUI_GTK_PATCH_KEY_REDO) {
       const gboolean redo = shortcut == RRUI_GTK_PATCH_KEY_REDO;
@@ -11448,95 +11768,102 @@ static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
    GdkEventKey action={.type=GDK_KEY_PRESS,.keyval=binding->keyval,.state=binding->modifiers};
    return audio_canvas_key_action(audio_canvas,&action,NULL);
 }
-/* Read-only navigation across the staged server graph. */
+/* The same finder UI, populated from this host's staged graph. */
 static void server_find_block_clicked(GtkButton *button, gpointer unused) {
    (void)button; (void)unused;
-   GtkWidget *toplevel = audio_canvas ? gtk_widget_get_toplevel(audio_canvas) : NULL;
-   GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
-   GtkWidget *dialog = gtk_dialog_new_with_buttons("Find Block — SrvRouting",
-      parent,
-      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel", GTK_RESPONSE_CANCEL, "_Find", GTK_RESPONSE_ACCEPT, NULL);
-   GtkWidget *entry = gtk_search_entry_new();
-   gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Block ID or name");
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), entry, FALSE, FALSE, 8);
-   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
-   gtk_widget_grab_focus(entry);
-   if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas) == GTK_RESPONSE_ACCEPT && audio_document) {
-      const char *query = gtk_entry_get_text(GTK_ENTRY(entry));
-      guint target_page = 0, target_index = G_MAXUINT;
-      if (*query) {
-         gchar *needle = g_utf8_casefold(query, -1);
-         guint saved_page = audio_active_page;
-         for (size_t p = 0; p < audio_document->page_count && target_index == G_MAXUINT; p++) {
-            audio_active_page = audio_document->pages[p].id;
-            server_audio_view_t view = {0};
-            server_audio_view_build(&view);
-            for (guint i = 0; i < view.count; i++) {
-               if (view.nodes[i].hidden || !view.ids[i]) continue;
-               gchar *id = g_utf8_casefold(view.ids[i], -1);
-               gchar *title = g_utf8_casefold(view.nodes[i].title ? view.nodes[i].title : "", -1);
-               gboolean match = strstr(id, needle) || strstr(title, needle);
-               g_free(id); g_free(title);
-               if (match) {
-                  target_page = audio_active_page;
-                  target_index = i;
-                  break;
-               }
-            }
-            server_audio_view_clear(&view);
+   if (!audio_document || !audio_loaded || !GTK_IS_WIDGET(audio_canvas)) {
+      return;
+   }
+   graph_editor_state_t *owner = graph_editor_active;
+   GtkListStore *store = rr_gtk_find_block_store();
+   const guint original = audio_active_page;
+   for (size_t p = 0; p < audio_document->page_count; p++) {
+      audio_active_page = audio_document->pages[p].id;
+      server_audio_view_t view = {0};
+      server_audio_view_build(&view);
+      for (guint i = 0; i < view.count; i++) {
+         if (!view.nodes[i].hidden && view.ids[i]) {
+            rr_gtk_find_block_add(store, view.ids[i], view.nodes[i].title, audio_active_page);
          }
-         audio_active_page = saved_page;
-         g_free(needle);
       }
-      if (target_index != G_MAXUINT) {
-         if (target_page != audio_active_page) {
-            char page[24];
-            g_snprintf(page, sizeof(page), "%u", target_page);
-            gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo), page);
-         }
-         server_audio_view_t view = {0};
-         server_audio_view_build(&view);
-         if (target_index < view.count && !view.nodes[target_index].hidden) {
-            memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
-            if (target_index < G_N_ELEMENTS(audio_selected_nodes))
-               audio_selected_nodes[target_index] = true;
-            audio_size_canvas();
-            if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
-               GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
-               GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
-               const rr_gtk_graph_node_t *node = &view.nodes[target_index];
-               gtk_adjustment_set_value(h, (node->x + RR_GTK_GRAPH_NODE_W * .5) * audio_zoom -
-                                            gtk_adjustment_get_page_size(h) * .5);
-               gtk_adjustment_set_value(v, (node->y + rr_gtk_graph_node_height(node) * .5) * audio_zoom -
-                                            gtk_adjustment_get_page_size(v) * .5);
-            }
-            guint overlaps = 0;
-            const rr_gtk_graph_node_t *a = &view.nodes[target_index];
-            for (guint i = 0; i < view.count; i++) {
-               if (i == target_index || view.nodes[i].hidden) continue;
-               const rr_gtk_graph_node_t *b = &view.nodes[i];
-               if (a->x < b->x + RR_GTK_GRAPH_NODE_W && a->x + RR_GTK_GRAPH_NODE_W > b->x &&
-                   a->y < b->y + rr_gtk_graph_node_height(b) &&
-                   a->y + rr_gtk_graph_node_height(a) > b->y) overlaps++;
-            }
-            if (overlaps) {
-               char status[160];
-               g_snprintf(status, sizeof(status), "Find Block: overlaps %u blocks; positions unchanged", overlaps);
-               audio_status_set(status);
-            }
-            gtk_widget_queue_draw(audio_canvas);
-         }
-         server_audio_view_clear(&view);
+      server_audio_view_clear(&view);
+      if (audio_active_page == original) {
+         rr_gtk_find_annotations(store, server_marks, original);
       } else {
-         GtkWidget *notice = gtk_message_dialog_new(parent,
-            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_INFO, GTK_BUTTONS_CLOSE,
-            "No matching SrvRouting block found.");
-         rr_gtk_mdi_dialog_run(GTK_DIALOG(notice), audio_canvas);
-         gtk_widget_destroy(notice);
+         char *hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, audio_view_identity(), -1);
+         char *key = g_strdup_printf("server.audio.annotations.%s.page.%u", hash, audio_active_page);
+         char *saved = rrclient_database_setting_get(key);
+         g_free(key);
+         if (!saved && audio_active_page == 1) {
+            key = g_strdup_printf("server.audio.annotations.%s", hash);
+            saved = rrclient_database_setting_get(key);
+            g_free(key);
+         }
+         RRMarks *marks = rr_marks_new(NULL, NULL);
+         if (saved && rr_marks_load(marks, saved)) rr_gtk_find_annotations(store, marks, audio_active_page);
+         rr_marks_free(marks);
+         g_free(saved);
+         g_free(hash);
       }
    }
-   gtk_widget_destroy(dialog);
+   audio_active_page = original;
+   guint page = original;
+   char *id = rr_gtk_find_block_dialog(audio_canvas, "Find Block — SrvRouting", store, page, &page);
+   g_object_unref(store);
+   if (id && owner == graph_editor_active && audio_loaded && audio_document) {
+      GtkWidget *selector = g_object_get_data(G_OBJECT(audio_canvas), "rr-find-view-selector");
+      if (GTK_IS_COMBO_BOX(selector) && gtk_combo_box_get_active(GTK_COMBO_BOX(selector)) == 2) {
+         gtk_combo_box_set_active(GTK_COMBO_BOX(selector), server_rackbay_view ? 1 : 0);
+      }
+      if (page != audio_active_page) {
+         char number[24];
+         g_snprintf(number, sizeof(number), "%u", page);
+         gtk_combo_box_set_active_id(GTK_COMBO_BOX(audio_pages_combo), number);
+      }
+      if (g_str_has_prefix(id, "annotation:")) {
+         double x, y, w, h;
+         if (rr_gtk_find_annotation_focus(server_marks, id, &x, &y, &w, &h) &&
+             GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+            GtkAdjustment *ha = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            GtkAdjustment *va = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            gtk_adjustment_set_value(ha, (x + w*.5)*audio_zoom - gtk_adjustment_get_page_size(ha)*.5);
+            gtk_adjustment_set_value(va, (y + h*.5)*audio_zoom - gtk_adjustment_get_page_size(va)*.5);
+            gtk_widget_queue_draw(audio_canvas);
+         }
+         g_free(id);
+         return;
+      }
+      server_audio_view_t view = {0};
+      server_audio_view_build(&view);
+      for (guint i = 0; i < view.count; i++) {
+         if (view.nodes[i].hidden || g_strcmp0(view.ids[i], id)) {
+            continue;
+         }
+         const rr_gtk_graph_node_t *node = &view.nodes[i];
+         memset(audio_selected_nodes, 0, sizeof(audio_selected_nodes));
+         if (i < G_N_ELEMENTS(audio_selected_nodes)) {
+            audio_selected_nodes[i] = TRUE;
+         }
+         if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+            GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
+            double w = gtk_adjustment_get_page_size(h), height = gtk_adjustment_get_page_size(v);
+            double wanted = MIN(2., MIN(w / (RR_GTK_GRAPH_NODE_W + 70.),
+                                        height / (rr_gtk_graph_node_height(node) + 70.)));
+            audio_zoom = rrui_gtk_patch_zoom_clamp(MAX(audio_zoom, wanted));
+            if (GTK_IS_RANGE(audio_zoom_slider)) {
+               gtk_range_set_value(GTK_RANGE(audio_zoom_slider), audio_zoom);
+            }
+            audio_size_canvas();
+            gtk_adjustment_set_value(h, (node->x + RR_GTK_GRAPH_NODE_W * .5) * audio_zoom - w * .5);
+            gtk_adjustment_set_value(v, (node->y + rr_gtk_graph_node_height(node) * .5) * audio_zoom - height * .5);
+         }
+         gtk_widget_queue_draw(audio_canvas);
+         break;
+      }
+      server_audio_view_clear(&view);
+   }
+   g_free(id);
 }
 static void srvrouting_hotkeys_register(void) {
    static gboolean registered;
@@ -11551,7 +11878,11 @@ static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer u
    (void)unused;
    if (!audio_canvas_is_active(widget)) return FALSE;
    if (rr_gtk_block_placement_key(&audio_place, event)) {
-      audio_status_set("Block placement cancelled.");
+      if (audio_place_active) {
+         audio_status_set("Move the new block, click to place, or press Escape to cancel.");
+      } else {
+         audio_status_set("Block placement cancelled.");
+      }
       return TRUE;
    }
    if (audio_keyboard_navigation(event)) return TRUE;
@@ -11862,6 +12193,7 @@ static void audio_view_subscription(const char *profile) {
    }
    audio_subscribed_profile[0] = audio_subscribed_owner[0] = 0;
    audio_tone_status_clear();
+   audio_pcm_clear();
    if (profile && *profile) {
       char rate[G_ASCII_DTOSTR_BUF_SIZE];
       g_ascii_dtostr(rate, sizeof(rate), audio_status_hz);
@@ -11935,7 +12267,8 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
       const char *frames = dict_get(row, "frames", "");
       if (strlen(frames) > RR_AUDIO_ROUTE_MAX_RIGS * 100u) return TRUE;
       gchar **entries = g_strsplit(frames, ";", -1);
-      gboolean changed = FALSE;
+      const char *extended = dict_get(row, "pcm_stats_v2", NULL);
+      gboolean changed = audio_pcm_observe(extended ? extended : dict_get(row, "pcm_frames", ""));
       unsigned count = 0;
       for (guint i = 0; entries[i] && *entries[i] &&
                          count++ < RR_AUDIO_ROUTE_MAX_RIGS; i++) {
@@ -13805,12 +14138,43 @@ static void remote_host_tabs_sync(void) {
    }
    for(guint i=0;i<remote_host_tabs->len;i++) {
       remote_host_tab_t *host=g_ptr_array_index(remote_host_tabs,i);
-      if(!strcmp(host->profile,profile) && !g_strcmp0(host->owner,owner)) {
-         g_strlcpy(host->selector_id,id,sizeof(host->selector_id));
+      const gboolean same_route = !strcmp(host->profile, profile) &&
+                                  !g_strcmp0(host->owner, owner);
+      /* Use the signed UUID for mesh hosts, and the pinned/verified node
+       * name for direct transports without a mesh owner. Display labels
+       * never establish identity. */
+      const char *direct_name = (!owner || !*owner) ?
+         get_server_property(profile, "server.node-name") : NULL;
+      const char *existing_name = !host->owner[0] ?
+         get_server_property(host->profile, "server.node-name") : NULL;
+      const gboolean same_direct = direct_name && *direct_name &&
+         existing_name && *existing_name && !strcmp(direct_name, existing_name);
+      const gboolean same_server = (owner && *owner && host->owner[0] &&
+         !g_strcmp0(host->owner, owner)) || same_direct;
+      if (same_route || same_server) {
+         if (same_server && !same_route) {
+            const guint changed = g_signal_lookup("changed", GTK_TYPE_COMBO_BOX);
+            g_signal_handlers_block_matched(server_entry, G_SIGNAL_MATCH_ID,
+                                            changed, 0, NULL, NULL, NULL);
+            const gboolean restored = gtk_combo_box_set_active_id(
+                GTK_COMBO_BOX(server_entry), host->selector_id);
+            g_signal_handlers_unblock_matched(server_entry, G_SIGNAL_MATCH_ID,
+                                              changed, 0, NULL, NULL, NULL);
+            if (!restored) {
+               /* The old transport disappeared. Reuse the editor on the
+                * authenticated alternate route, validating its revision
+                * on the next GET before permitting an APPLY. */
+               g_strlcpy(host->profile, profile, sizeof(host->profile));
+               g_strlcpy(host->selector_id, id, sizeof(host->selector_id));
+            }
+         } else {
+            g_strlcpy(host->selector_id, id, sizeof(host->selector_id));
+         }
          remote_host_editor_activate(host);
-         if(!remote_host_switching)
+         if (!remote_host_switching) {
             gtk_notebook_set_current_page(remote_host_notebook,
-                                           gtk_notebook_page_num(remote_host_notebook,host->page));
+                gtk_notebook_page_num(remote_host_notebook, host->page));
+         }
          return;
       }
    }
@@ -14227,7 +14591,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_sensitive(add,FALSE);
    remote_host_action_connect(add,"clicked",h,REMOTE_ACTION_ADD);
    GtkWidget *find=gtk_button_new_with_label("Find Block");
-   gtk_widget_set_tooltip_text(find,"Locate and center a block without changing the graph");
+   gtk_widget_set_tooltip_text(find,"Browse blocks on this page or all pages; double-click to zoom and select");
    remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
    GtkWidget *refresh=rr_icon_button("rotate-cw");
    gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
@@ -14277,6 +14641,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_vexpand(scroll,TRUE);
    g_signal_connect(scroll,"size-allocate",G_CALLBACK(audio_scroller_resized),NULL);
    GtkWidget *canvas=gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(canvas), "rr-find-view-selector", view);
    gtk_widget_set_can_focus(canvas,TRUE);
    gtk_widget_set_has_tooltip(canvas,TRUE);
    gtk_widget_add_events(canvas,GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK|
@@ -14789,6 +15154,15 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(autoplace, "Keep existing blocks where they are; place new cards in free graph space.");
    g_signal_connect(autoplace, "toggled", G_CALLBACK(server_auto_place_changed), NULL);
    gtk_box_pack_start(GTK_BOX(settings_body), autoplace, FALSE, FALSE, 0);
+   gtk_box_pack_start(GTK_BOX(settings_body),
+      rr_gtk_routing_text_scale_controls(), FALSE, FALSE, 0);
+   GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
+   gtk_widget_set_tooltip_text(implicit_check,
+      "Display executor-owned conversion stages when supplied by the server. "
+      "This view option never changes the audio graph or staged edits.");
+   g_signal_connect(implicit_check, "toggled", G_CALLBACK(server_show_implicit_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(settings_body), implicit_check, FALSE, FALSE, 0);
    GtkWidget *wire_button = gtk_menu_button_new();
    gtk_button_set_label(GTK_BUTTON(wire_button), "Wire Settings ▸");
    gtk_widget_set_tooltip_text(wire_button, "Wire styles, shadows and cable highlighting");
@@ -14879,13 +15253,6 @@ GtkWidget *gtk_server_routing_page(void) {
    audio_status_rate_note = gtk_label_new("Only while SrvRouting is open");
    gtk_label_set_xalign(GTK_LABEL(audio_status_rate_note), 0.);
    gtk_box_pack_start(GTK_BOX(settings_body), audio_status_rate_note, FALSE, FALSE, 0);
-   GtkWidget *implicit_check = gtk_check_button_new_with_label("Show implicit processing");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(implicit_check), server_show_implicit_processing);
-   gtk_widget_set_tooltip_text(implicit_check,
-      "Display executor-owned conversion stages when supplied by the server. "
-      "This view option never changes the audio graph or staged edits.");
-   g_signal_connect(implicit_check, "toggled", G_CALLBACK(server_show_implicit_changed), NULL);
-   gtk_box_pack_start(GTK_BOX(settings_body), implicit_check, FALSE, FALSE, 0);
    double block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset;
    rr_gtk_routing_shadows_get(&block_shadow_size, &block_shadow_offset,
                                &wire_shadow_size, &wire_shadow_offset);
@@ -14894,6 +15261,8 @@ GtkWidget *gtk_server_routing_page(void) {
       block_shadow_size, block_shadow_offset, wire_shadow_size, wire_shadow_offset,
       rr_gtk_routing_shadows_enabled_get());
    rr_gtk_routing_wire_style_controls(wire_box);
+   gtk_box_pack_start(GTK_BOX(wire_box),
+      rr_gtk_routing_wire_suggestions_control(), FALSE, FALSE, 0);
    audio_shadows_enabled = wire_controls.shadows_enabled;
    g_object_add_weak_pointer(G_OBJECT(wire_controls.shadows_enabled), (gpointer *)&audio_shadows_enabled);
    g_signal_connect(wire_controls.shadows_enabled, "toggled", G_CALLBACK(audio_shadows_enabled_toggled), NULL);
@@ -14981,6 +15350,13 @@ GtkWidget *gtk_server_routing_page(void) {
    g_signal_connect(audio_pages_combo, "changed", G_CALLBACK(audio_page_changed), NULL);
    GtkWidget *pages_button = rrui_gtk_patch_pages_menu(
       G_CALLBACK(audio_page_edit), G_CALLBACK(audio_pages_manage), NULL);
+   GtkWidget *page_menu = GTK_WIDGET(gtk_menu_button_get_popup(GTK_MENU_BUTTON(pages_button)));
+   GtkWidget *delete_page = gtk_menu_item_new_with_label("Delete Current Page…");
+   g_signal_connect(delete_page, "activate", G_CALLBACK(audio_page_edit), GINT_TO_POINTER(2));
+   gtk_menu_shell_insert(GTK_MENU_SHELL(page_menu), delete_page, 2);
+   gtk_widget_show(delete_page);
+   gtk_widget_set_sensitive(delete_page, FALSE);
+   g_object_set_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item", delete_page);
    audio_add_page_button = pages_button;
    audio_edit_page_button = NULL;
    gtk_widget_set_sensitive(pages_button, FALSE);
@@ -15038,7 +15414,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_tooltip_text(setup, "Open the RustyScript configuration wizard for the selected server");
    g_signal_connect(setup, "clicked", G_CALLBACK(audio_setup_wizard), NULL);
    GtkWidget *find_button = gtk_button_new_with_label("Find Block");
-   gtk_widget_set_tooltip_text(find_button, "Find and center any block on any server graph page; no layout changes");
+   gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
    g_signal_connect(find_button, "clicked", G_CALLBACK(server_find_block_clicked), NULL);
    GtkWidget *graph_actions[] = {auto_button, settings, add_button, find_button, setup, refresh, scan_sdr,
                                  status_sdr,  export_graph, import_graph, splices, audio_save_button, advanced};
@@ -15056,6 +15432,7 @@ GtkWidget *gtk_server_routing_page(void) {
    gtk_widget_set_vexpand(scroll, TRUE);
    g_object_set_data(G_OBJECT(scroll), "rr-scale-exempt", GINT_TO_POINTER(1));
    audio_canvas = gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(audio_canvas), "rr-find-view-selector", view_selector);
    if (!srvgpio_status_timer)
       srvgpio_status_timer=g_timeout_add_seconds(2,srvgpio_status_tick,NULL);
    gtk_widget_set_can_focus(audio_canvas, TRUE);
@@ -15260,6 +15637,7 @@ gboolean gtk_server_routing_result(const char *table, const char *action, dict *
       }
    }
    if (!g_strcmp0(table, "server-gpio")) return srvgpio_result(action,row,profile);
+   if (!g_strcmp0(table, "server-midi")) return srvmidi_result(action,row,profile);
    if (!g_strcmp0(table, "audio-devices")) {
       return audio_devices_result(action, row, profile);
    }
@@ -15872,34 +16250,62 @@ static gboolean gtk_block_properties_edit_binding(
    const rr_block_property_provider_t *provider=binding.provider;
    void *document=binding.owner;
    if(!provider || !id) return FALSE;
-   GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
-   GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Properties",
-      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
-      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
-      "_Cancel",GTK_RESPONSE_CANCEL,"_OK",GTK_RESPONSE_OK,NULL);
-   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
-   gtk_widget_set_size_request(scroll,420,MIN(560,100+48*12));
-   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
-      GTK_POLICY_AUTOMATIC,GTK_POLICY_AUTOMATIC);
+   /* Build the actual property inventory first. A fixed 420x560
+    * scroller made even empty/read-only blocks look like huge forms. */
    GtkWidget *grid=gtk_grid_new();
    gtk_grid_set_row_spacing(GTK_GRID(grid),6);
    gtk_grid_set_column_spacing(GTK_GRID(grid),12);
    gtk_container_set_border_width(GTK_CONTAINER(grid),12);
-   gtk_container_add(GTK_CONTAINER(scroll),grid);
-   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))),scroll,TRUE,TRUE,0);
    graph_property_editor_t ctx={.provider=provider,.document=document,.id=id,
       .grid=grid,.rows=g_ptr_array_new_with_free_func(graph_property_editor_row_free)};
    bool ok=ctx.rows && provider->foreach(document,id,graph_property_editor_visit,&ctx);
-   if(!ok || !ctx.rows->len) {
+   if(!ok) {
       if(ctx.rows) g_ptr_array_free(ctx.rows,TRUE);
-      gtk_widget_destroy(dialog);
+      gtk_widget_destroy(grid);
       return FALSE;
+   }
+   gboolean editable=FALSE;
+   for(guint i=0;i<ctx.rows->len;i++) {
+      const graph_property_editor_row_t *row=g_ptr_array_index(ctx.rows,i);
+      if(row->writable) {
+         editable=TRUE;
+         break;
+      }
+   }
+   GtkWidget *top=parent?gtk_widget_get_toplevel(parent):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Block Properties",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      editable?"_Cancel":"_Close",editable?GTK_RESPONSE_CANCEL:GTK_RESPONSE_CLOSE,
+      NULL);
+   if(editable) {
+      gtk_dialog_add_button(GTK_DIALOG(dialog),"_OK",GTK_RESPONSE_OK);
+   }
+   GtkWidget *content=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   if(!ctx.rows->len) {
+      gtk_widget_destroy(grid);
+      GtkWidget *message=gtk_label_new(
+         "This block has no editable properties. Its behavior is controlled "
+         "by its graph inputs, outputs and connected blocks.");
+      gtk_label_set_line_wrap(GTK_LABEL(message),TRUE);
+      gtk_label_set_max_width_chars(GTK_LABEL(message),55);
+      gtk_label_set_xalign(GTK_LABEL(message),0.);
+      gtk_widget_set_margin_start(message,12);
+      gtk_widget_set_margin_end(message,12);
+      gtk_widget_set_margin_top(message,10);
+      gtk_widget_set_margin_bottom(message,10);
+      gtk_box_pack_start(GTK_BOX(content),message,FALSE,FALSE,0);
+   } else {
+      /* Shared MDI viewport is the only overflow container, for both
+       * short and long Local/Remote property forms. */
+      gtk_box_pack_start(GTK_BOX(content),grid,FALSE,FALSE,0);
    }
    if(binding.can_write && !binding.can_write(id,binding.userdata))
       gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog),GTK_RESPONSE_OK,FALSE);
-   gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
+   gtk_widget_show_all(content);
    gboolean accepted=FALSE;
-   while(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), audio_canvas)==GTK_RESPONSE_OK) {
+   while(editable &&
+         rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),parent?parent:audio_canvas)==GTK_RESPONSE_OK) {
       dict *changes=dict_new();
       rr_control_result_t result=RR_CONTROL_INVALID;
       gboolean has_changes=FALSE;
@@ -15924,6 +16330,9 @@ static gboolean gtk_block_properties_edit_binding(
       rr_gtk_mdi_dialog_run(GTK_DIALOG(error), audio_canvas);
       gtk_widget_destroy(error);
    }
+   if(!editable) {
+      (void)rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),parent?parent:audio_canvas);
+   }
    g_ptr_array_free(ctx.rows,TRUE);
    gtk_widget_destroy(dialog);
    return accepted;
@@ -15934,9 +16343,18 @@ gboolean gtk_block_properties_edit(const rr_block_property_provider_t *provider,
       (rr_block_property_binding_t){.provider=provider,.owner=owner});
 }
 gboolean gtk_block_properties_dialog(const char *id,GtkWidget *parent) {
-   rr_block_property_binding_t binding={0};
-   return rr_block_property_resolve(id,&binding) ?
-      gtk_block_properties_edit_binding(id,parent,binding):FALSE;
+   if (!id || !*id) {
+      return FALSE;
+   }
+   /* The modal loop may process graph refresh/removal events. A control
+    * or canvas menu can supply a borrowed instance ID. Keep our own copy
+    * until the editor has finished. */
+   char *stable_id = g_strdup(id);
+   rr_block_property_binding_t binding = {0};
+   gboolean accepted = rr_block_property_resolve(stable_id, &binding) &&
+      gtk_block_properties_edit_binding(stable_id, parent, binding);
+   g_free(stable_id);
+   return accepted;
 }
 static void audio_graph_properties_menu(GtkMenuItem *item,gpointer unused) {
    (void)unused;

@@ -15,6 +15,20 @@ bool vfo_update_ui(void) {
    return false;
 }
 static rrconn_t connection;
+static unsigned monitor_grant_events, monitor_release_events;
+/* The media fixture has no PCM mixer. Inspect its server-confirmed
+ * monitor notifications without a GTK thread or audio hardware. */
+void audio_room_monitor_ptt_changed(rrconn_t *conn, const char *room,
+                                    char vfo, bool active) {
+   assert(conn == &connection);
+   assert(room && *room);
+   assert(vfo == 'A' || vfo == 'B');
+   if (active) {
+      monitor_grant_events++;
+   } else {
+      monitor_release_events++;
+   }
+}
 rrconn_t *rrclient_active_connection(void) {
    return &connection;
 }
@@ -118,9 +132,10 @@ static void codec_widget_updated(bool tx, const char *codec) {
 }
 
 static char test_active_vfo = 'A';
-static bool test_join_sdr;
+static bool test_join_sdr, test_join_radio;
 bool rrclient_room_is_joined(const char *room) {
-   return test_join_sdr && !strcmp(room, "#sdr-12345678");
+   return (test_join_sdr && !strcmp(room, "#sdr-12345678")) ||
+          (test_join_radio && !strcmp(room, "#radio-rig0"));
 }
 
 uint32_t rrclient_room_vfo_mask(const char *room) {
@@ -233,7 +248,45 @@ const dict *rrclient_object_find_alias(const char *type, const char *owner, cons
    return !strcmp(type, "vfo") && !strcmp(owner, "shared-rig") && !strcmp(alias, "B") ? shared_vfo_object : NULL;
 }
 
+static void own_ptt_talkback_grant_test(void) {
+   known_chans[0] = (struct rr_client_media_chan){
+      .uuid = "rx-talkback-a",
+      .subsystem = RR_BINFRAME_SUBSYS_AUDIO,
+      .direction = RR_BINFRAME_DIR_RX,
+      .vfo = 0,
+      .room = "#site-rig1.monitor",
+      .control_room = "#site-rig1"
+   };
+   known_chans[1] = (struct rr_client_media_chan){
+      .uuid = "rx-talkback-b",
+      .subsystem = RR_BINFRAME_SUBSYS_AUDIO,
+      .direction = RR_BINFRAME_DIR_RX,
+      .vfo = 1,
+      .room = "#site-rig1",
+      .control_room = "#site-rig1"
+   };
+   assert(rrclient_media_rx_ptt_matches("rx-talkback-a", "#site-rig1", 'A'));
+   assert(!rrclient_media_rx_ptt_matches("rx-talkback-a", "#site-rig1", 'B'));
+   assert(!rrclient_media_rx_ptt_matches("rx-talkback-a", "#site-rig0", 'A'));
+   assert(!rrclient_media_rx_ptt_matches("rx-talkback-b", "#site-rig1", 'A'));
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   rrclient_media_ptt_confirmed("#site-rig1", 'A', true);
+   assert(rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-b"));
+   rrclient_media_ptt_confirmed("#site-rig1", 'A', true);
+   assert(monitor_grant_events == 1); /* Duplicate CAT/userinfo echo. */
+   rrclient_media_ptt_confirmed("#site-rig1", 'A', false);
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   assert(monitor_release_events == 1);
+   rrclient_media_ptt_confirmed("#site-rig1", 'B', true);
+   assert(rrclient_media_rx_ptt_confirmed("rx-talkback-b"));
+   assert(!rrclient_media_rx_ptt_confirmed("rx-talkback-a"));
+   rrclient_media_ptt_confirmed("#site-rig1", 'B', false);
+   memset(known_chans, 0, sizeof(known_chans));
+}
+
 int main(void) {
+   own_ptt_talkback_grant_test();
    media_ready = true;
    known_chans[0] = (struct rr_client_media_chan){.uuid = "rx-a", .subsystem = 1, .direction = 0, .vfo = 0, .codec = "pc16", .subscribed = true};
    known_chans[1] = (struct rr_client_media_chan){.uuid = "rx-b", .subsystem = 1, .direction = 0, .vfo = 1, .codec = "mu16", .subscribed = true};
@@ -316,16 +369,22 @@ int main(void) {
    dict_add_int(room_channel, "media.dir", RR_BINFRAME_DIR_RX);
    dict_add_int(room_channel, "media.vfo", 0);
    dict_add(room_channel, "media.codec", "pc16");
-   dict_add(room_channel, "media.room", "#radio");
+   dict_add(room_channel, "media.room", "#radio-rig0");
    dict_add_bool(room_channel, "media.joined", false);
    rrclient_media_available(room_channel, ws_conn);
    assert(subscribed == before);
-   rrclient_media_room_joined("#radio");
+   /* A catalog advertising joined=true must still wait for the actual JOIN
+    * acknowledgement on this authenticated connection. */
+   dict_add_bool(room_channel, "media.joined", true);
+   rrclient_media_available(room_channel, ws_conn);
+   assert(subscribed == before);
+   test_join_radio = true;
+   rrclient_media_room_joined("#radio-rig0");
    dict_add_bool(room_channel, "media.joined", true);
    rrclient_media_available(room_channel, ws_conn);
    assert(subscribed == before + 1);
    assert(rrclient_media_current_channel(false));
-   rrclient_media_room_parted("#radio");
+   rrclient_media_room_parted("#radio-rig0");
    assert(!rrclient_media_current_channel(false));
    assert(!known_chans[0].subscribed);
    dict_free(room_channel);
@@ -390,7 +449,7 @@ int main(void) {
    known_chans[0].rig_uuid[0] = '\0';
    assert(!gps_wanted(&known_chans[0]));
    test_join_sdr = false;
-   // Active GPS switches subscriptions with the rig; pinned output stays subscribed.
+   /* GPS subscriptions are metadata retained across rig focus and local PTY changes. */
    memset(known_chans, 0, sizeof(known_chans));
    snprintf(media_room, sizeof(media_room), "#site-rig0");
    known_chans[0] = (struct rr_client_media_chan){.uuid = "gps0",
@@ -438,7 +497,7 @@ int main(void) {
    assert(known_chans[0].subscribed && known_chans[1].subscribed && !known_chans[2].subscribed);
    snprintf(media_room, sizeof(media_room), "#site-rig1");
    rrclient_handle_media_vfo(NULL, NULL, NULL, NULL);
-   assert(!known_chans[0].subscribed && known_chans[1].subscribed);
+   assert(known_chans[0].subscribed && known_chans[1].subscribed);
    snprintf(media_room, sizeof(media_room), "#site-rig0");
    rrclient_handle_media_vfo(NULL, NULL, NULL, NULL);
    assert(known_chans[0].subscribed && known_chans[1].subscribed);
@@ -459,7 +518,7 @@ int main(void) {
    assert(!strcmp(gps_control_room, "#site-rig0"));
    assert(strstr(gps_text, ",A,3807.407402,N,08045.925926,W,"));
    gps_outputs_changed(NULL, "nmea:active", NULL, NULL);
-   assert(known_chans[3].subscribed && !known_chans[0].subscribed && !known_chans[1].subscribed);
+   assert(known_chans[3].subscribed && known_chans[0].subscribed && known_chans[1].subscribed);
    known_chans[3].stream_valid = true;
    known_chans[3].stream = 8;
    length = rr_binframe_frame(&frame, 4, "nmea", 0, 255, 0, 8, 2, 0, (const uint8_t *)"$GPGLL*50", 9);
@@ -473,8 +532,8 @@ int main(void) {
    free(frame);
    assert(gps_delivered == 2);
    gps_outputs_changed(NULL, "", NULL, NULL);
-   assert(!known_chans[3].subscribed);
-   assert(!known_chans[0].subscribed && !known_chans[1].subscribed);
+   assert(known_chans[3].subscribed);
+   assert(known_chans[0].subscribed && known_chans[1].subscribed);
    assert(rrclient_media_chan_lookup("RIG0.GPS.RX") == &known_chans[0]);
    assert(rrclient_media_chan_lookup("#1junk") == NULL);
    char *by_name[] = {"media", "subscribe", "rig0.nmea.rx"};

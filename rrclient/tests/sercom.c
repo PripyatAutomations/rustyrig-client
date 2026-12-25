@@ -336,6 +336,8 @@ static void test_vrig_connections(const char *directory) {
    assert(!rr_sercom_attach("ttyGPS6", "rig7.gps-out", NULL));
    assert(!rr_sercom_attach("ttyMODEM6", "rig.modem", NULL));
    assert(!rr_sercom_attach("ttyCAT99", "rig7.cat", NULL));
+   /* Serial bindings refer to an existing graph-owned virtual rig. */
+   rrclient_database_setting_set("routing.vrig.7.present", "true");
    rrclient_database_setting_set("serial.vrig.7.profile", "test");
    rrclient_database_setting_set("serial.vrig.7.rig", "rig7");
    assert(rr_sercom_init());
@@ -400,9 +402,15 @@ static void gps_input(const char *event, const char *data, rrconn_t *client, voi
    gps_inputs++;
 }
 
+static void test_core_dispatch(event_dispatch_fn_t callback, void *data, void *user) {
+   (void)user;
+   callback(data);
+}
+
 int main(int argc, char **argv) {
    assert(argc == 2);
    event_init();
+   assert(event_domain_register("core", test_core_dispatch, NULL));
    cfg = dict_new();
    ws_set_authoritative_room("#site");
 

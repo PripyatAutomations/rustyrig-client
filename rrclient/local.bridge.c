@@ -82,6 +82,8 @@ typedef struct bridge_instance {
    char location_grid[11];
    gint64 gps_last_emit, connect_started_us;
    unsigned rate, audio_rate, audio_channels; /* wire clock and registered PCM format */
+   rr_pcm_resampler_t *uber_hq_src;
+   unsigned uber_hq_input, uber_hq_output, uber_hq_channels;
    gint64 resampler_retry_at, audio_retry_at, iq_report_at, iq_notice_at;
    uint64_t iq_pcm_frames, iq_audio_failures;
    uint64_t rx_pcm_frames, rx_pcm_delivered, rx_pcm_rejected;
@@ -1540,6 +1542,84 @@ static void bridge_pcm_deliver(bridge_instance *b, const void *pcm, size_t frame
    }
 }
 
+/* UberSDR's demodulated PCM clock changes with mode. Normalize once at
+ * the receiver boundary to the configured HQ clock, before publishing
+ * the ordinary graph output. The separate native IQ socket is untouched.
+ * Keep the registered output and saved HQ cables stable across retunes. */
+static bool bridge_is_uber(const bridge_instance *b) {
+   return !strcmp(b->driver, "ubersdr");
+}
+
+static unsigned bridge_initial_audio_rate(const bridge_instance *b) {
+   return bridge_is_uber(b) ? audio_hq_rate_hz() : 16000u;
+}
+
+static void bridge_uber_src_clear(bridge_instance *b) {
+   rr_pcm_resampler_free(b->uber_hq_src);
+   b->uber_hq_src = NULL;
+   b->uber_hq_input = b->uber_hq_output = b->uber_hq_channels = 0;
+}
+
+static void bridge_uber_pcm(bridge_instance *b, const int16_t *samples,
+                            size_t frames, unsigned rate, unsigned channels) {
+   const unsigned hq = audio_hq_rate_hz();
+   if ((hq != 44100 && hq != 48000) || rate < 8000 || rate > 48000 ||
+       (channels != 1 && channels != 2)) {
+      return;
+   }
+   b->rate = rate;
+   if (b->uber_hq_input != rate || b->uber_hq_output != hq ||
+       b->uber_hq_channels != channels) {
+      bridge_uber_src_clear(b);
+      if (rate != hq) {
+         b->uber_hq_src = rr_pcm_resampler_new(rate, hq);
+         if (!b->uber_hq_src) {
+            return;
+         }
+      }
+      b->uber_hq_input = rate;
+      b->uber_hq_output = hq;
+      b->uber_hq_channels = channels;
+      Log(LOG_INFO, "local.bridge.audio", "%s UberSDR PCM: %u -> %u Hz, %u channel(s)",
+          b->stream, rate, hq, channels);
+   }
+   if (!bridge_audio_register(b, hq, channels)) {
+      return;
+   }
+   if (!b->uber_hq_src) {
+      bridge_pcm_deliver(b, samples, frames, channels);
+      return;
+   }
+   /* The shared FIR works on stereo frames. Mono stays mono at the
+    * graph boundary; duplicated scratch channels are never published.
+    * 256 frames at 8 kHz produce at most 1536 frames at 48 kHz. */
+   for (size_t off = 0; off < frames;) {
+      const size_t n = MIN(frames - off, (size_t)256);
+      int16_t expanded[512], converted[2 * 1540], mono[1540];
+      const int16_t *input = samples + off * channels;
+      if (channels == 1) {
+         for (size_t i = 0; i < n; i++) {
+            expanded[2*i] = expanded[2*i+1] = input[i];
+         }
+         input = expanded;
+      }
+      size_t produced = 0;
+      if (!rr_pcm_resampler_process(b->uber_hq_src, input, n, converted,
+                                     G_N_ELEMENTS(converted)/2, &produced)) {
+         return;
+      }
+      if (channels == 1) {
+         for (size_t i = 0; i < produced; i++) {
+            mono[i] = converted[2*i];
+         }
+         bridge_pcm_deliver(b, mono, produced, 1);
+      } else {
+         bridge_pcm_deliver(b, converted, produced, 2);
+      }
+      off += n;
+   }
+}
+
 /* Legacy narrowband resampler emits mono S16LE. */
 static void local_pcm(const char *name, const void *pcm, size_t bytes, void *user) {
    (void)name;
@@ -1606,6 +1686,7 @@ static void bridge_stop(bridge_instance *b) {
       b->iq_fd = -1;
    }
    memset(&b->iq_dsp, 0, sizeof(b->iq_dsp));
+   bridge_uber_src_clear(b);
 
    if (b->pcm_started) {
       fwdsp_processor_stop(b->resampler);
@@ -1818,7 +1899,11 @@ static gboolean poll_local(gpointer unused) {
    /* Standalone receivers may connect before audio_init has started the
     * speaker bus. Retry registration on the core thread without reopening
     * the SDR, rather than silently discarding every subsequent IQ block. */
-   bridge_audio_register(b, b->audio_rate ? b->audio_rate : 16000, b->audio_channels ? b->audio_channels : 1);
+   const unsigned initial_rate = bridge_is_uber(b) ? audio_hq_rate_hz() :
+      (b->audio_rate ? b->audio_rate : bridge_initial_audio_rate(b));
+   if (initial_rate) {
+      bridge_audio_register(b, initial_rate, b->audio_channels ? b->audio_channels : 1);
+   }
 
    for (unsigned n = 0; n < 16; n++) {
       rrp_bridge_ipc_message_t m;
@@ -1929,6 +2014,7 @@ static gboolean poll_local(gpointer unused) {
          }
 
          if (!b->online && was_online) {
+            bridge_uber_src_clear(b);
             /* The helper retries transient upstream failures itself.
              * Release only when it reports terminal retry exhaustion or
              * exits; don't convert the first brief interruption to failure. */
@@ -2065,6 +2151,15 @@ static gboolean poll_local(gpointer unused) {
       b->pcm_wire_frames++;
       b->pcm_wire_samples += frame.count;
 
+      if (bridge_is_uber(b)) {
+         bridge_uber_pcm(b, frame.samples, frame.count, frame.rate, frame.channels);
+         const gint64 spent = g_get_monotonic_time() - media_at;
+         if (spent > 0) {
+            b->pcm_wire_max_dispatch_us = MAX(b->pcm_wire_max_dispatch_us, (uint64_t)spent);
+         }
+         continue;
+      }
+
       /* HQ PCM stays native until the common mixer converts it directly
        * to the speaker clock. Keep the existing 16 kHz narrowband modem
        * taps for lower-rate streams until typed decoder routes replace them. */
@@ -2196,6 +2291,11 @@ static gboolean poll_local(gpointer unused) {
       int16_t pcm[RRP_BRIDGE_IQ_SAMPLES];
       size_t frames = rr_bridge_iq_dsp_process(&b->iq_dsp, &frame, pcm, RRP_BRIDGE_IQ_SAMPLES);
       if (frames) {
+         if (bridge_is_uber(b)) {
+            bridge_uber_pcm(b, pcm, frames, 16000, 1);
+            b->iq_frames++;
+            continue;
+         }
          b->rate = 16000;
          if (bridge_audio_register(b, 16000, 1) && audio_local_rx_push(b->stream, pcm, frames)) {
             b->iq_pcm_frames += frames;
@@ -2753,7 +2853,8 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    }
    bridge_publish_ui();
    b->config = config;
-   if (!bridge_audio_register(b, 16000, 1)) {
+   const unsigned start_rate = bridge_initial_audio_rate(b);
+   if (!start_rate || !bridge_audio_register(b, start_rate, 1)) {
       Log(LOG_WARN, "local.bridge.audio", "%s: RX mixer not ready; retrying registration as audio starts", b->stream);
    }
    GSource *watch = g_child_watch_source_new(

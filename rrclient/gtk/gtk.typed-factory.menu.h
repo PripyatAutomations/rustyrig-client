@@ -104,6 +104,111 @@ static inline gint rr_gtk_typed_factory_order(gconstpointer ap,gconstpointer bp)
    gint by_class=g_ascii_strcasecmp(a->klass,b->klass);
    return by_class?by_class:g_ascii_strcasecmp(a->factory,b->factory);
 }
+typedef struct {
+   GPtrArray *rows;
+   GCallback activate;
+} rr_gtk_lv2_browser_t;
+static inline void rr_gtk_lv2_browser_free(gpointer data) {
+   rr_gtk_lv2_browser_t *b=data;
+   g_ptr_array_unref(b->rows);
+   g_free(b);
+}
+static inline gboolean rr_gtk_lv2_filter(GtkTreeModel *model, GtkTreeIter *iter, gpointer data) {
+   const char *query=gtk_entry_get_text(GTK_ENTRY(data));
+   gchar *name=NULL,*klass=NULL,*desc=NULL;
+   gtk_tree_model_get(model,iter,0,&name,1,&klass,2,&desc,-1);
+   char *all=g_strdup_printf("%s %s %s",name?name:"",klass?klass:"",desc?desc:"");
+   char *hay=g_utf8_casefold(all,-1), *needle=g_utf8_casefold(query,-1);
+   gboolean visible=strstr(hay,needle)!=NULL;
+   g_free(name);g_free(klass);g_free(desc);g_free(all);g_free(hay);g_free(needle);
+   return visible;
+}
+static inline void rr_gtk_lv2_search(GtkEditable *entry,gpointer data) {
+   (void)entry;
+   gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(data));
+}
+static inline void rr_gtk_lv2_selection(GtkTreeSelection *selection,gpointer data) {
+   GtkWidget *details=data;
+   GtkTreeModel *model=NULL;
+   GtkTreeIter iter;
+   if(!gtk_tree_selection_get_selected(selection,&model,&iter)) {
+      gtk_label_set_text(GTK_LABEL(details),"Select an effect to inspect its metadata.");
+      return;
+   }
+   gchar *name=NULL,*klass=NULL,*desc=NULL;
+   gtk_tree_model_get(model,&iter,0,&name,1,&klass,2,&desc,-1);
+   char *s=g_strdup_printf("%s\nCategory: %s\n%s",name,klass,desc);
+   gtk_label_set_text(GTK_LABEL(details),s);
+   g_free(s);g_free(name);g_free(klass);g_free(desc);
+}
+static inline void rr_gtk_lv2_browse(GtkMenuItem *item,gpointer data) {
+   rr_gtk_lv2_browser_t *b=data;
+   /* Hold the catalog across the nested MDI loop. */
+   GPtrArray *rows=g_ptr_array_ref(b->rows);
+   GCallback activate=b->activate;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Browse LV2 effects",NULL,
+      GTK_DIALOG_MODAL,"_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
+   gtk_window_set_default_size(GTK_WINDOW(dialog),760,540);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *search=gtk_search_entry_new();
+   gtk_entry_set_placeholder_text(GTK_ENTRY(search),"Search name, category or description");
+   gtk_box_pack_start(GTK_BOX(area),search,FALSE,FALSE,6);
+   GtkListStore *store=gtk_list_store_new(4,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_UINT);
+   for(guint i=0;i<rows->len;i++) {
+      const rr_gtk_typed_factory_row_t *r=g_ptr_array_index(rows,i);
+      if(g_strcmp0(r->plugin,"lv2")) continue;
+      GtkTreeIter iter;
+      gtk_list_store_append(store,&iter);
+      gtk_list_store_set(store,&iter,0,r->factory,1,r->klass,2,r->description,3,i,-1);
+   }
+   GtkTreeModel *filter=gtk_tree_model_filter_new(GTK_TREE_MODEL(store),NULL);
+   gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(filter),rr_gtk_lv2_filter,search,NULL);
+   g_signal_connect(search,"changed",G_CALLBACK(rr_gtk_lv2_search),filter);
+   GtkWidget *view=gtk_tree_view_new_with_model(filter);
+   const char *titles[]={"Effect","Category"};
+   for(gint i=0;i<2;i++) {
+      GtkCellRenderer *cell=gtk_cell_renderer_text_new();
+      GtkTreeViewColumn *column=gtk_tree_view_column_new_with_attributes(titles[i],cell,"text",i,NULL);
+      gtk_tree_view_column_set_resizable(column,TRUE);
+      gtk_tree_view_append_column(GTK_TREE_VIEW(view),column);
+   }
+   GtkWidget *scroll=gtk_scrolled_window_new(NULL,NULL);
+   gtk_widget_set_size_request(scroll,620,300);
+   gtk_container_add(GTK_CONTAINER(scroll),view);
+   gtk_box_pack_start(GTK_BOX(area),scroll,TRUE,TRUE,0);
+   GtkWidget *details=gtk_label_new("Select an effect to inspect its metadata.");
+   gtk_label_set_xalign(GTK_LABEL(details),0.);
+   gtk_label_set_line_wrap(GTK_LABEL(details),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(details),85);
+   gtk_box_pack_start(GTK_BOX(area),details,FALSE,FALSE,8);
+   GtkTreeSelection *selection=gtk_tree_view_get_selection(GTK_TREE_VIEW(view));
+   g_signal_connect(selection,"changed",G_CALLBACK(rr_gtk_lv2_selection),details);
+   guint selected=G_MAXUINT;
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),GTK_WIDGET(item))==GTK_RESPONSE_ACCEPT) {
+      GtkTreeIter iter;
+      GtkTreeModel *model=NULL;
+      if(gtk_tree_selection_get_selected(selection,&model,&iter)) {
+         gtk_tree_model_get(model,&iter,3,&selected,-1);
+      }
+   }
+   gtk_widget_destroy(dialog);
+   g_object_unref(filter);
+   g_object_unref(store);
+   if(selected<rows->len) {
+      const rr_gtk_typed_factory_row_t *r=g_ptr_array_index(rows,selected);
+      GtkWidget *choice=gtk_menu_item_new();
+      g_object_ref_sink(choice);
+      g_object_set_data_full(G_OBJECT(choice),"rr-typed-provider",g_strdup("lv2"),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-typed-factory",g_strdup(r->factory),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-typed-class",g_strdup(r->klass),g_free);
+      g_object_set_data_full(G_OBJECT(choice),"rr-typed-pads",g_strdup(r->pads?r->pads:""),g_free);
+      g_signal_connect(choice,"activate",activate,NULL);
+      gtk_menu_item_activate(GTK_MENU_ITEM(choice));
+      gtk_widget_destroy(choice);
+      g_object_unref(choice);
+   }
+   g_ptr_array_unref(rows);
+}
 /* Callback reads rr-typed-provider / rr-typed-factory / rr-typed-class from
  * the activated GtkMenuItem. The discovered factory has no executable path. */
 static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
@@ -114,6 +219,22 @@ static inline guint rr_gtk_typed_factory_menu_rows(GtkWidget *menu,
    GtkWidget *root=rr_gtk_graph_menu_category(menu,title);
    if(!rows) return 0;
    g_ptr_array_sort(rows,rr_gtk_typed_factory_order);
+   if(type==RR_AUDIO_PAGE_LV2) {
+      guint count=0;
+      for(guint i=0;i<rows->len;i++) {
+         const rr_gtk_typed_factory_row_t *r=g_ptr_array_index(rows,i);
+         if(!g_strcmp0(r->plugin,"lv2")) count++;
+      }
+      GtkWidget *browse=gtk_menu_item_new_with_label(count?"Browse / Search Effects...":"No installed effects discovered");
+      gtk_widget_set_sensitive(browse,count>0);
+      rr_gtk_lv2_browser_t *b=g_new0(rr_gtk_lv2_browser_t,1);
+      b->rows=g_ptr_array_ref(rows);
+      b->activate=activate;
+      g_object_set_data_full(G_OBJECT(browse),"rr-lv2-browser",b,rr_gtk_lv2_browser_free);
+      g_signal_connect(browse,"activate",G_CALLBACK(rr_gtk_lv2_browse),b);
+      gtk_menu_shell_append(GTK_MENU_SHELL(root),browse);
+      return count;
+   }
    GHashTable *categories=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    guint count=0;
    for(guint i=0;i<rows->len;i++) {

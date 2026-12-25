@@ -1,8 +1,10 @@
+#include <librustyrig/audio.graph.h>
 #include <librustyrig/block.registry.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* Persistent utility DSP blocks, single core-thread owner. No GTK or TX.
  * Each block has an independently routable, initially muted PCM output. */
 #include <rrclient/audio.blocks.h>
+#include <rrclient/recordings.h>
 #include <rrclient/spectrum.af.h>
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.h>
@@ -73,9 +75,39 @@ static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
 static bool util_bypass(const utility_t *u) {
    double value = 0.;
-   return u->info.bypass_source[0] &&
-      audio_numeric_source_value(u->info.bypass_source, &value) &&
+   if (!u->info.bypass_source[0]) {
+      return false;
+   }
+   bool valid = false;
+   if (rr_logic_output_voltage(u->info.bypass_source, &valid, &value)) {
+      return valid && isfinite(value) && value >= 5.;
+   }
+   return audio_numeric_source_value(u->info.bypass_source, &value) &&
       isfinite(value) && value >= .5;
+}
+/* Use the same effective reduction for DSP and runtime status. */
+static float util_notch_reduction(const utility_t *u) {
+   double value = 0.;
+   if (u->info.control[0] &&
+       audio_numeric_source_value(u->info.control, &value) && isfinite(value)) {
+      return CLAMP(value, 0., 120.);
+   }
+   return u->info.reduction_db;
+}
+static void util_notch_clear_telemetry(rr_audio_utility_info_t *info) {
+   info->notch_count = 0;
+   info->notch_active = false;
+   info->notch_hz = info->notch_width_hz = 0.f;
+   memset(info->notch_tracks, 0, sizeof(info->notch_tracks));
+}
+static void util_notch_bypass_pcm(utility_t *u) {
+   util_notch_clear_telemetry(&u->info);
+   /* Discard stale detector/IIR history, but preserve prepared coefficients
+    * and all operator configuration. Reacquire from fresh PCM on release. */
+   memset(u->notch.tracks, 0, sizeof(u->notch.tracks));
+   u->notch.window_count = 0;
+   u->notch.active_count = u->notch.hold_frames = 0;
+   u->notch.frequency_hz = u->notch.candidate_hz = u->notch.steady_hz = u->notch.blend = 0.f;
 }
 guint8 rr_audio_utility_native_rate_mask(char kind) {
    if (rr_audio_utility_testgen(kind)) {
@@ -100,6 +132,8 @@ unsigned rr_audio_utility_port_mask(char kind) {
    switch (kind) {
       case RR_UTILITY_AF_VIEW:
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B;
+      case RR_UTILITY_RECORDER:
+         return RR_UTILITY_IN_A;
       case RR_UTILITY_VFO_VIEW:
       case RR_UTILITY_RF_VIEW:
          return 0;
@@ -226,7 +260,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
           * converter, often creating unnecessary 16k->HQ->16k loops.
           * Zero means negotiate from the source, not an unknown output. */
          p->rate_hz = p->signal == RR_UTILITY_PCM
-                        ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW)
+                        ? (!p->output && (u->mixer || u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)
                              ? 0 : u->info.rate_hz)
                         : 0;
          if (rr_audio_utility_testgen(u->info.kind) && pins[i].bit >= RR_UTILITY_GENERATOR_LEVEL) {
@@ -255,6 +289,7 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             if (!k) {
                p->maximum = .475 * u->info.rate_hz;
             }
+            p->step = k ? .01 : 1.;
             p->current = k ? u->info.filter_q : u->info.filter_hz;
             p->valid = !u->info.filter_sources[k][0] ||
                (audio_numeric_source_value(u->info.filter_sources[k], &p->current) &&
@@ -271,8 +306,12 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             p->valid = u->info.kind == 'Y' ? u->info.tone_valid : u->info.kind == 'F' ? true : u->speech_updated_us > 0;
             p->current = u->info.kind == 'Y' ? (u->info.tone_detected ? 1. : 0.) : u->info.kind == 'F' ? (u->info.notch_active ? 1. : 0.) : pins[i].bit == RR_UTILITY_COS ? (u->info.speech_detected ? 1. : 0.) : u->info.score;
          } else if (pins[i].bit == RR_UTILITY_THRESHOLD) {
-            p->valid = true;
             p->current = u->info.threshold;
+            p->valid = !u->info.control[0] ||
+               (audio_numeric_source_value(u->info.control, &p->current) && isfinite(p->current));
+            if (p->valid) {
+               p->current = CLAMP(p->current, 0., 1.);
+            }
          } else if (pins[i].bit == RR_UTILITY_SENSITIVITY) {
             p->current = u->info.sensitivity;
             p->valid = !u->info.sensitivity_source[0] ||
@@ -282,16 +321,15 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             p->valid = true;
             p->current = util_bypass(u);
          } else if (pins[i].bit == RR_UTILITY_CONTROL) {
-            /* The Auto-notch pin reports its saved dB setting until a
-             * valid numeric wire overrides it. Other utility controls
-             * continue to require actual live values. */
+            /* Read the incoming number or the unbound configured value.
+             * A missing wired source remains explicitly unavailable. */
             double number = 0.;
             if (u->info.control[0] && audio_numeric_source_value(u->info.control, &number) && isfinite(number)) {
                p->valid = true;
                p->current = CLAMP(number, 0., u->info.kind == 'F' ? 120. : 1.);
-            } else if (u->info.kind == 'F' && !u->info.control[0]) {
+            } else if (!u->info.control[0]) {
                p->valid = true;
-               p->current = u->info.reduction_db;
+               p->current = u->info.kind == 'F' ? u->info.reduction_db : u->info.value;
             }
          }
       }
@@ -313,6 +351,20 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       .writable=(editable), .boolean=(check) }; \
    count++; \
 } while (0)
+   if (info.kind == RR_UTILITY_RECORDER) {
+      rr_recording_status st;
+      rr_recordings_channel_status(info.recorder_channel, &st);
+      const bool busy = st.recording || st.finalizing;
+      PROP("recorder_channel", "Recording channel ID", "", info.recorder_channel, 1, RR_RECORDING_CHANNEL_MAX, 1, !busy, false);
+      PROP("recorder_format", "Format (0=Ogg, 1=FLAC, 2=Both)", "", info.recorder_format, 0, 2, 1, !busy, false);
+      PROP("recorder_pause_silence", "Pause on digital silence", "", info.recorder_pause_silence, 0, 1, 1, !busy, true);
+      PROP("recorder_tail_ms", "Silence tail", "ms", info.recorder_tail_ms, 0, 5000, 50, !busy, false);
+      PROP("recorder_record", "Record / arm", "", st.recording, 0, 1, 1, !st.finalizing, true);
+      PROP("recorder_paused", "Waiting for PCM", "", st.paused, 0, 1, 1, false, true);
+      PROP("recorder_seconds", "Recorded audio", "s", st.rate ? (double)st.frames / st.rate : 0., 0, G_MAXDOUBLE, .1, false, false);
+      PROP("recorder_dropped", "Dropped frames", "", st.dropped, 0, G_MAXDOUBLE, 1, false, false);
+      return out ? MIN(count, capacity) : count;
+   }
    PROP("rate_hz", "PCM sample rate", "Hz", info.rate_hz, 16000, 48000, 1, false, false);
    PROP("muted_pcm", "Output muted", "", info.muted_pcm, 0, 1, 1, true, true);
    if (rr_audio_utility_testgen(info.kind)) {
@@ -498,10 +550,25 @@ bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) 
    return result==RR_CONTROL_OK || result==RR_CONTROL_PENDING;
 }
 static gboolean valid_kind(char kind) {
-   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYlbh123456", kind) != NULL;
+   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYKlbh123456", kind) != NULL;
 }
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
+}
+static void util_collect_setting(const char *key, const char *value, void *user) {
+   (void)value;
+   g_ptr_array_add(user, g_strdup(key));
+}
+static void util_delete_settings(unsigned slot) {
+   char prefix[96];
+   util_key(prefix, sizeof(prefix), slot, "");
+   GPtrArray *keys = g_ptr_array_new_with_free_func(g_free);
+   /* Collect first: do not mutate SQLite while stepping its SELECT. */
+   rrclient_database_setting_foreach_prefix(prefix, util_collect_setting, keys);
+   for (guint i = 0; i < keys->len; i++) {
+      rrclient_database_setting_delete(g_ptr_array_index(keys, i));
+   }
+   g_ptr_array_unref(keys);
 }
 static void util_save(unsigned slot, const char *name, const char *value) {
    char key[96];
@@ -662,7 +729,7 @@ rr_audio_utility_rate_plan_t *rr_audio_utility_rate_plan_prepare(
    for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; i++) {
       utility_t *u = &utilities[i];
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
-          u->info.kind == RR_UTILITY_AF_VIEW) continue;
+          (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
       for (unsigned input = 0; input < 2; input++) {
          const char *wanted = input ? u->info.source_b : u->info.source_a;
          if (strcmp(source, wanted)) continue;
@@ -721,7 +788,7 @@ void rr_audio_utility_source_format_changed(const char *source,
    for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; i++) {
       utility_t *u = &utilities[i];
       if (!u->info.active || u->mixer || u->info.kind == 'N' ||
-          u->info.kind == RR_UTILITY_AF_VIEW) continue;
+          (u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER)) continue;
       for (unsigned input = 0; input < 2; input++) {
          const char *wanted = input ? u->info.source_b : u->info.source_a;
          if (strcmp(wanted, source)) continue;
@@ -733,6 +800,64 @@ void rr_audio_utility_source_format_changed(const char *source,
                 i + 1, input, rate, u->info.rate_hz);
       }
    }
+}
+/* A native stereo producer may expose two logical PCM pins while publishing
+ * one interleaved buffer. The stored lane suffix is part of the graph wire. */
+static bool recorder_source_match(const char *binding, const char *source, unsigned *lane) {
+   if (!strcmp(binding, source)) {
+      *lane = 0;
+      return true;
+   }
+   size_t length = strlen(source);
+   if (strlen(binding) == length + 2 && !strncmp(binding, source, length) &&
+       binding[length] == ':' && (binding[length + 1] == 'L' || binding[length + 1] == 'R')) {
+      *lane = binding[length + 1] == 'R';
+      return true;
+   }
+   return false;
+}
+static unsigned recorder_source_rate(const char *binding) {
+   char source[64];
+   g_strlcpy(source, binding, sizeof(source));
+   size_t len = strlen(source);
+   if (len > 2 && source[len - 2] == ':' && strchr("LR", source[len - 1])) {
+      source[len - 2] = 0;
+   }
+   if (!strcmp(source, "local.mix.rx.lq")) return 16000;
+   if (!strcmp(source, "local.mix.rx.hq")) return audio_hq_rate_hz();
+   if (!strcmp(source, "local.chat.mix")) return 48000;
+   unsigned rate = audio_modem_capture_source_rate(source);
+   rr_audio_stream_status_t status = {0};
+   if (!rate && audio_local_rx_status(source, &status)) {
+      rate = status.source.sample_rate_hz;
+   }
+   return rate;
+}
+static bool recorder_channel_available(unsigned slot, unsigned channel) {
+   if (!channel || channel > RR_RECORDING_CHANNEL_MAX) {
+      return false;
+   }
+   for (unsigned i = 1; i <= RR_AUDIO_UTILITY_MAX; i++) {
+      const rr_audio_utility_info_t *info = &utilities[i - 1].info;
+      if (i != slot && info->active && info->kind == RR_UTILITY_RECORDER &&
+          info->recorder_channel == channel) {
+         return false;
+      }
+   }
+   rr_recording_status st;
+   rr_recordings_channel_status(channel, &st);
+   return !st.recording && !st.finalizing;
+}
+static unsigned recorder_channel_choose(unsigned slot, unsigned preferred) {
+   if (recorder_channel_available(slot, preferred)) {
+      return preferred;
+   }
+   for (unsigned channel = 1; channel <= RR_RECORDING_CHANNEL_MAX; channel++) {
+      if (recorder_channel_available(slot, channel)) {
+         return channel;
+      }
+   }
+   return 0;
 }
 static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    utility_t *u = &utilities[slot - 1];
@@ -1381,8 +1506,29 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (rate != 16000 && rate != 44100 && rate != 48000) {
          return;
       }
+      unsigned recorder_channel = 0;
+      if (r->kind == RR_UTILITY_RECORDER) {
+         unsigned preferred = slot;
+         if (utility_restoring) {
+            char key[96];
+            util_key(key, sizeof(key), slot, "recorder_channel");
+            char *saved = rrclient_database_setting_get(key);
+            if (saved) {
+               preferred = (unsigned)g_ascii_strtoull(saved, NULL, 10);
+               g_free(saved);
+            }
+         }
+         recorder_channel = recorder_channel_choose(slot, preferred);
+         if (!recorder_channel) {
+            Log(LOG_WARN, "audio.recording", "No free recording channel for %s", id);
+            return;
+         }
+         if (recorder_channel != preferred) {
+            Log(LOG_WARN, "audio.recording", "%s channel %u occupied; assigned channel %u", id, preferred, recorder_channel);
+         }
+      }
       const rr_pcm_stream_format_t fmt = {rate, 1, RR_PCM_S16LE};
-      if (!rr_audio_utility_radio_view(r->kind)) {
+      if (!rr_audio_utility_radio_view(r->kind) && r->kind != RR_UTILITY_RECORDER) {
          if (!audio_local_rx_start_format(id, &fmt)) {
             return;
          }
@@ -1404,6 +1550,13 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       util_init_slot(slot, r->kind, rate);
+      if (r->kind == RR_UTILITY_RECORDER) {
+         u->info.recorder_channel = recorder_channel;
+         u->info.recorder_format = RR_RECORD_FLAC;
+         u->info.recorder_tail_ms = 250;
+         u->info.recorder_pause_silence = true;
+         util_save_num(slot, "recorder_channel", recorder_channel);
+      }
       u->info.rate_hz = rate;
       u->info.rate_auto = auto_rate;
       if (r->kind == 'M' || r->kind == 'T' || r->kind == 'R' || r->kind == 'E' || r->kind == 'P') {
@@ -1479,51 +1632,23 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          rr_af_spectrum_forget(id);
          rr_af_spectrum_forget(right_id);
       }
-      if (!rr_audio_utility_radio_view(u->info.kind)) audio_local_rx_stop(id);
+      if (u->info.kind == RR_UTILITY_RECORDER) {
+         rr_recordings_channel_stop(u->info.recorder_channel, "Recorder block deleted");
+      } else if (!rr_audio_utility_radio_view(u->info.kind)) {
+         audio_local_rx_stop(id);
+      }
       if (u->info.kind == 'D' || u->info.kind == 'T' || u->info.kind == 'E') {
          char second[64];
          g_snprintf(second, sizeof(second), "%s.B", id);
          audio_local_rx_stop(second);
       }
-      for (unsigned i = 0; i < RR_AUDIO_MIX_INPUT_MAX; i++) {
-         char key[32];
-         g_snprintf(key, sizeof(key), "mix.%u", i);
-         util_save(slot, key, "");
-         g_snprintf(key, sizeof(key), "enabled.%u", i);
-         util_save(slot, key, "");
-      }
-      util_save(slot, "route_b", "M");
-      util_save(slot, "kind", "");
-      util_save(slot, "filter_hz", "");
-      util_save(slot, "filter_q", "");
-      util_save(slot, "generator_level", "");
-      util_save(slot, "generator_frequency", "");
-      util_save(slot, "generator_second", "");
-      util_save(slot, "generator_end", "");
-      util_save(slot, "generator_seconds", "");
-      for (unsigned k = 0; k < G_N_ELEMENTS(generator_binding_keys); k++) {
-         util_save(slot, generator_binding_keys[k], "");
-      }
-      for (unsigned k = 0; k < 2; k++) {
-         util_save(slot, filter_binding_keys[k], "");
-      }
-      util_save(slot, "tone_hz", "");
-      util_save(slot, "tone_tolerance_hz", "");
-      util_save(slot, "tone_minimum_dbfs", "");
-      util_save(slot, "tone_minimum_purity", "");
-      for (unsigned k = 0; k < 3; k++) {
-         util_save(slot, tone_binding_keys[k], "");
-      }
-      util_save(slot, "input", "");
-      util_save(slot, "input_b", "");
-      util_save(slot, "route", "M");
-      util_save(slot, "muted_pcm", "");
-      util_save(slot, "control", "");
-      util_save(slot, "bypass_source", "");
-      util_save(slot, "sensitivity_source", "");
-      util_save(slot, "selected", "");
-      util_save(slot, "manual", "");
-      util_save(slot, "auto", "");
+      /* Permanent deletion owns the entire slot namespace, including
+       * future block properties; stopping a worker does not reach here. */
+      util_delete_settings(slot);
+      rr_audio_graph_pcm_account_reset(id);
+      char lane_id[80];
+      g_snprintf(lane_id, sizeof(lane_id), "%s.B", id);
+      rr_audio_graph_pcm_account_reset(lane_id);
       memset(u, 0, sizeof(*u));
    } else if ((u->info.kind == 'P' || u->info.kind == 'E') && r->action == 'H') {
       /* Explicitly silence the selector without destroying its cables. */
@@ -1695,7 +1820,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             rr_audio_engine_remove_stream(u->mixer, dest);
          }
       }
-      if (!u->mixer && strcmp(dest, r->source)) {
+      if (!u->mixer && strcmp(dest, r->source) && u->info.kind != RR_UTILITY_RECORDER) {
          /* A waterfall is a passive tap at the producer's real PCM rate,
           * not an inline processor requesting a hidden SRC. Each mono
           * input preserves its source clock independently. */
@@ -1834,7 +1959,64 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (!memchr(r->property, 0, sizeof(r->property)) || !isfinite(r->value)) {
          return;
       }
-      if (rr_audio_utility_testgen(u->info.kind)) {
+      if (u->info.kind == RR_UTILITY_RECORDER) {
+         rr_recording_status st;
+         rr_recordings_channel_status(u->info.recorder_channel, &st);
+         if (!strcmp(r->property, "recorder_record")) {
+            if (utility_restoring) {
+               return;
+            }
+            if (r->value < .5f) {
+               rr_recordings_channel_stop(u->info.recorder_channel, NULL);
+            } else if (!st.recording && !st.finalizing) {
+               unsigned rate = recorder_source_rate(u->info.source_a);
+               if (!u->info.source_a[0] || (rate != 16000 && rate != 44100 && rate != 48000)) {
+                  Log(LOG_WARN, "audio.recording", "%s: connect a 16/44.1/48 kHz PCM source before arming", id);
+                  return;
+               }
+               GDateTime *now = g_date_time_new_now_local();
+               char *stamp = g_date_time_format_iso8601(now);
+               char *title = g_strdup_printf("Recorder channel %u", u->info.recorder_channel);
+               rr_recording_tags tags = {.title = title, .user = g_get_user_name(),
+                  .start_time = stamp, .sources = u->info.source_a};
+               const bool ok = rr_recordings_channel_start(u->info.recorder_channel,
+                  (rr_recording_format)u->info.recorder_format, &tags, id, rate, 'L',
+                  u->info.recorder_pause_silence, u->info.recorder_tail_ms);
+               g_free(title);
+               g_free(stamp);
+               g_date_time_unref(now);
+               if (!ok) {
+                  Log(LOG_WARN, "audio.recording", "%s: unable to arm recording channel %u", id, u->info.recorder_channel);
+                  return;
+               }
+            }
+         } else {
+            if (st.recording || st.finalizing) {
+               Log(LOG_WARN, "audio.recording", "%s: stop recording before changing channel or format", id);
+               return;
+            }
+            if (!strcmp(r->property, "recorder_channel")) {
+               unsigned channel = r->value >= 1.f && r->value <= RR_RECORDING_CHANNEL_MAX ?
+                  (unsigned)r->value : 0u;
+               if (!channel || r->value != (float)channel || !recorder_channel_available(slot, channel)) {
+                  Log(LOG_WARN, "audio.recording", "%s: recording channel %.0f is unavailable", id, r->value);
+                  return;
+               }
+               u->info.recorder_channel = channel;
+            } else if (!strcmp(r->property, "recorder_format")) {
+               if (r->value < 0 || r->value > RR_RECORD_BOTH || floorf(r->value) != r->value) return;
+               u->info.recorder_format = (unsigned)r->value;
+            } else if (!strcmp(r->property, "recorder_tail_ms")) {
+               if (r->value < 0 || r->value > 5000) return;
+               u->info.recorder_tail_ms = (unsigned)r->value;
+            } else if (!strcmp(r->property, "recorder_pause_silence")) {
+               u->info.recorder_pause_silence = r->value >= .5f;
+            } else {
+               return;
+            }
+            util_save_num(slot, r->property, r->value);
+         }
+      } else if (rr_audio_utility_testgen(u->info.kind)) {
          static const char *const names[] = {"generator_level", "generator_frequency",
             "generator_second", "generator_end", "generator_seconds"};
          double params[5];
@@ -2079,8 +2261,16 @@ bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    if (!slot || slot > RR_AUDIO_UTILITY_MAX || !out || !utilities[slot - 1].info.active) {
       return false;
    }
-   *out = utilities[slot - 1].info;
-   out->mixer_running = utilities[slot - 1].mixer_running;
+   utility_t *u = &utilities[slot - 1];
+   *out = u->info;
+   out->mixer_running = u->mixer_running;
+   if (out->kind == 'F') {
+      out->notch_effective_db = util_notch_reduction(u);
+      out->notch_bypassed = util_bypass(u) || out->notch_effective_db <= 0.f;
+      if (out->notch_bypassed) {
+         util_notch_clear_telemetry(out);
+      }
+   }
    return true;
 }
 bool rr_audio_utility_input(unsigned slot, char *out, size_t size) {
@@ -2241,9 +2431,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
              * notch detector or IIR history at all. */
             if (db <= 0.f || util_bypass(u)) {
                memcpy(out, samples, n * sizeof(*out));
-               u->info.notch_count = 0;
-               u->info.notch_active = false;
-               u->info.notch_hz = u->info.notch_width_hz = 0.f;
+               util_notch_bypass_pcm(u);
                rr_logic_signal(id, true, false);
                break;
             }
@@ -2390,7 +2578,9 @@ bool rr_audio_utility_wants(const char *source) {
       if (!u->info.active) {
          continue;
       }
-      if (!strcmp(u->info.source_a, source) || !strcmp(u->info.source_b, source)) {
+      unsigned lane = 0;
+      if (!strcmp(u->info.source_a, source) || !strcmp(u->info.source_b, source) ||
+          (u->info.kind == RR_UTILITY_RECORDER && recorder_source_match(u->info.source_a, source, &lane))) {
          return true;
       }
       for (unsigned j = 0; j < RR_AUDIO_MIX_INPUT_MAX; j++) {
@@ -2497,6 +2687,7 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       /* L-only is mono. An interleaved producer contributes L and R only
        * to the independently connected destination pins. */
       if (left) {
+         rr_audio_graph_pcm_account(id, FALSE, frames);
          util_af_push_lane(id, pcm, frames, format->sample_rate_hz,
                            format->channels, 0);
          count++;
@@ -2504,6 +2695,11 @@ static unsigned util_feed_af(const char *source, const int16_t *pcm, size_t fram
       if (right) {
          char right_id[80];
          g_snprintf(right_id, sizeof(right_id), "%s:right", id);
+         /* A stereo buffer is one frame per time step, not two samples.
+          * Separate right-only sources still contribute real input frames. */
+         if (!left) {
+            rr_audio_graph_pcm_account(id, FALSE, frames);
+         }
          util_af_push_lane(right_id, pcm, frames, format->sample_rate_hz,
                            format->channels, format->channels == 2 ? 1 : 0);
          count++;
@@ -2524,6 +2720,37 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
    g_private_set(&utility_recursion_depth, GUINT_TO_POINTER(depth + 1));
    unsigned count = util_feed_mixer(source, pcm, frames, format, destinations);
    count += util_feed_af(source, pcm, frames, format);
+   if (format->format == RR_PCM_S16LE &&
+       (format->channels == 1 || format->channels == 2)) {
+      for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
+         utility_t *u = &utilities[slot - 1];
+         unsigned lane = 0;
+         if (!u->info.active || u->info.kind != RR_UTILITY_RECORDER ||
+             !recorder_source_match(u->info.source_a, source, &lane) ||
+             lane >= format->channels) {
+            continue;
+         }
+         char id[64];
+         util_id(slot, id, sizeof(id));
+         rr_audio_graph_pcm_account(id, FALSE, frames);
+         if (format->channels == 1 || lane == 0) {
+            rr_recordings_channel_push(u->info.recorder_channel, id, format->sample_rate_hz,
+                                        pcm, frames, format->channels);
+         } else {
+            const int16_t *samples = pcm;
+            int16_t mono[512];
+            for (size_t offset = 0; offset < frames; offset += G_N_ELEMENTS(mono)) {
+               const size_t n = MIN(frames - offset, G_N_ELEMENTS(mono));
+               for (size_t j = 0; j < n; j++) {
+                  mono[j] = samples[(offset + j) * 2 + 1];
+               }
+               rr_recordings_channel_push(u->info.recorder_channel, id, format->sample_rate_hz,
+                                           mono, n, 1);
+            }
+         }
+         count++;
+      }
+   }
    /* Inline processors run at their chosen clock (16/HQ).
     * A stereo producer is folded down explicitly
     * for mono utility sockets, never silently accepted by a stereo output.
@@ -2537,7 +2764,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
       for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
          utility_t *u = &utilities[slot - 1];
          if (!u->info.active || u->mixer ||
-             u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == 'N' ||
+             u->info.kind == RR_UTILITY_AF_VIEW || u->info.kind == RR_UTILITY_RECORDER || u->info.kind == 'N' ||
              (u->info.kind == 'F' && u->info.rate_hz != 16000)) continue;
          gboolean primary = !strcmp(u->info.source_a, source);
          gboolean secondary = u->info.kind == 'W' && !strcmp(u->info.source_b, source);
@@ -2564,10 +2791,8 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
          if (primary && u->info.kind == 'F' &&
              format->sample_rate_hz == 16000 && format->channels == 1 &&
              u->info.rate_hz == 16000 &&
-             (util_bypass(u) || (u->info.control[0] ? util_control(u) : u->info.reduction_db) <= 0.f)) {
-            u->info.notch_count = 0;
-            u->info.notch_active = false;
-            u->info.notch_hz = u->info.notch_width_hz = 0.f;
+             (util_bypass(u) || util_notch_reduction(u) <= 0.f)) {
+            util_notch_bypass_pcm(u);
             u->notch_input_us = g_get_monotonic_time();
             u->notch_updated_us = u->notch_input_us;
             if (u->notch_input_stalled) {
@@ -2576,6 +2801,7 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                u->notch_input_stalled = false;
             }
             rr_logic_signal(id, true, false);
+            rr_audio_graph_pcm_account(id, FALSE, frames);
             if (!u->info.muted_pcm && !audio_local_rx_push_pcm(id, samples, frames))
                Log(LOG_WARN, "audio.autonotch", "%s bypass output rejected by graph engine", id);
             count++;
@@ -2629,7 +2855,10 @@ unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pc
                   u->other_valid = true;
                   u->other_updated_us = g_get_monotonic_time();
                }
-               if (primary) util_process(u, id, processed + begin, part);
+               if (primary) {
+                  rr_audio_graph_pcm_account(id, FALSE, part);
+                  util_process(u, id, processed + begin, part);
+               }
             }
          }
          count++;
@@ -2820,7 +3049,8 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       }
       char id[64];
       util_id(slot, id, sizeof(id));
-      if (!rr_audio_graph_add_node(graph, id, rr_audio_utility_radio_view(u->info.kind) ? RR_AG_SINK : RR_AG_PROCESSOR)) {
+      if (!rr_audio_graph_add_node(graph, id, (rr_audio_utility_radio_view(u->info.kind) ||
+                                               u->info.kind == RR_UTILITY_RECORDER) ? RR_AG_SINK : RR_AG_PROCESSOR)) {
          continue;
       }
       rr_audio_graph_set_input_policy(graph, id, u->info.kind == 'R' || (rr_audio_utility_radio_view(u->info.kind) && u->info.kind != RR_UTILITY_AF_VIEW) ?
@@ -2828,7 +3058,7 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
       /* Mixers and the explicit resampler accept source-native PCM;
        * only their outputs are fixed to the block clock. Inline DSP has
        * matching input/output clocks and must not silently resample. */
-      if (u->info.kind != RR_UTILITY_AF_VIEW) {
+      if (u->info.kind != RR_UTILITY_AF_VIEW && u->info.kind != RR_UTILITY_RECORDER) {
          guint32 input_rate = u->mixer || u->info.kind == 'N' ||
                               rr_audio_utility_testgen(u->info.kind) ? 0 : u->info.rate_hz;
          rr_audio_graph_set_pcm_rates(graph, id, input_rate, u->info.rate_hz);
@@ -2886,6 +3116,16 @@ void rr_audio_utility_publish(rr_audio_graph_t *graph) {
          const char *source = input ? u->info.source_b : u->info.source_a;
          if (!source[0]) continue;
          unsigned source_pin = RR_AG_CHANNEL_LEFT;
+         char recorder_source[64];
+         if (u->info.kind == RR_UTILITY_RECORDER) {
+            g_strlcpy(recorder_source, source, sizeof(recorder_source));
+            size_t len = strlen(recorder_source);
+            if (len > 2 && recorder_source[len - 2] == ':' && strchr("LR", recorder_source[len - 1])) {
+               source_pin = recorder_source[len - 1] == 'R' ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT;
+               recorder_source[len - 2] = 0;
+               source = recorder_source;
+            }
+         }
          /* Preserve the selected output socket of the HQ stereo mixer.
           * The PCM subscription still uses local.mix.rx.hq itself. */
          if (u->info.kind == 'D' && !strcmp(source, "local.mix.rx.hq.L"))
@@ -3174,7 +3414,7 @@ void rr_audio_utility_init(void) {
          /* Manual checked inputs are tracked in mix_checked[], never by
           * the Auto-only selected_source field. */
       }
-      const char *props[] = {"generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
+      const char *props[] = {"recorder_format", "recorder_tail_ms", "recorder_pause_silence", "generator_level", "generator_frequency", "generator_second", "generator_end", "generator_seconds", "filter_hz", "filter_q", "tone_hz", "tone_tolerance_hz", "tone_minimum_dbfs", "tone_minimum_purity", "threshold", "offset", "level", "ceiling", "mode", "adaptive", "comfort", "select", "reduction_db", "sensitivity", "notch_hold_ms", "notch_cw_tail_ms", "notch_carrier_tail_ms", "notch_cw_detect_ms", "notch_carrier_detect_ms", "notch_max_cw", "notch_max_carriers", "notch_cw_enabled", "notch_carrier_enabled"};
       for (unsigned i = 0; i < G_N_ELEMENTS(props); i++) {
          util_key(key, sizeof(key), slot, props[i]);
          char *value = rrclient_database_setting_get(key);
@@ -3224,7 +3464,11 @@ void rr_audio_utility_stop(void) {
          g_mutex_clear(&utilities[slot - 1].input_src_lock);
          rr_logic_signal(id, false, false);
          if (utilities[slot - 1].info.kind == RR_UTILITY_AF_VIEW) rr_af_spectrum_forget(id);
-         if (!rr_audio_utility_radio_view(utilities[slot - 1].info.kind)) audio_local_rx_stop(id);
+         if (utilities[slot - 1].info.kind == RR_UTILITY_RECORDER) {
+            rr_recordings_channel_stop(utilities[slot - 1].info.recorder_channel, NULL);
+         } else if (!rr_audio_utility_radio_view(utilities[slot - 1].info.kind)) {
+            audio_local_rx_stop(id);
+         }
          if (utilities[slot - 1].info.kind == 'D' || utilities[slot - 1].info.kind == 'T' || utilities[slot - 1].info.kind == 'E') {
             char second[64];
             g_snprintf(second, sizeof(second), "%s.B", id);

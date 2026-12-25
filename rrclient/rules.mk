@@ -194,10 +194,6 @@ gtk_module_objs += gtk/gtk.control-graph.o # Boolean gate block view and wiring
 gtk_module_objs += gtk/gtk.confirm.o # Reusable privileged-action GTK presentation
 gtk_module_objs += gtk/gtk.server-routing.o gtk/gtk.server-gpio.model.o gtk/gtk.server-gpio.paint.o # Server graph, GPIO inventory and painting
 gtk_module_objs += gtk/gtk.modem-terminal.o # Keyboard-mode terminal, streaming TX and key-down timer
-ifeq (${USE_GSTREAMER},true)
-gtk_module_objs += gtk/gtk.pipeline-editor.o # Embedded GStreamer pipeline editor
-gtk_module_objs += gtk/gtk.pipeline-model.o # Shared pipeline graph/model
-endif
 gtk_module_objs += gtk/gtk.control-panel.o # Draggable in-client control popups
 gtk_module_objs += gtk/gtk.chat.o	# Chat related stuff
 gtk_module_objs += gtk/gtk.chat-layout.o # Bounded transcript + anchored composer
@@ -358,12 +354,8 @@ ifeq ($(OS),WIN64)
 # and link shared libraries directly for the APIs GTK calls. Keep this
 # Windows-only: Linux deliberately resolves host symbols at dlopen time.
 GTK_LDFLAGS += $(RRCLIENT_SCRIPT_LIBS) -lrustyrig -lfwdspmgr -lrrprotocol -lrustyaxe -lrustyirc -lcrypto -larchive
-GTK_LDFLAGS += -ldwmapi -ladvapi32
+GTK_LDFLAGS += -ldwmapi -ladvapi32 -lgdi32
 LDFLAGS_RRCLI += -ladvapi32
-endif
-ifeq (${USE_GSTREAMER},true)
-GTK_CFLAGS += $(shell pkg-config --cflags gstreamer-1.0 gstreamer-pbutils-1.0) -DRR_HAVE_GSTREAMER=1
-GTK_LDFLAGS += $(shell pkg-config --libs gstreamer-1.0 gstreamer-pbutils-1.0)
 endif
 
 # Generate a catalog of literal log subsystems for the GTK level composer.
@@ -400,15 +392,6 @@ ${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS}
 	@mkdir -p $(shell dirname $@)
 	@echo "[compile-gtk] $< => $@"
 	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${extra_cflags} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $< || exit 2
-
-# The pipeline editor and graph model belong to the GTK client.
-${BUILD_DIR}/rrclient/gtk/gtk.pipeline-editor.o: rrclient/gtk/gtk.pipeline-editor.c rrclient/gtk/gtk.pipeline-editor.h rrclient/gtk/gtk.pipeline-model.h rrclient/gtk/gtk.graph.h ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
-	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
-
-${BUILD_DIR}/rrclient/gtk/gtk.pipeline-model.o: rrclient/gtk/gtk.pipeline-model.c rrclient/gtk/gtk.pipeline-model.h ${BUILD_HEADERS} GNUmakefile rrclient/rules.mk ${OBJECT_ORDER_ONLY}
-	@mkdir -p $(dir $@)
-	@${CC} ${CFLAGS_RRCLI} ${CFLAGS} ${CFLAGS_WARN} ${GTK_CFLAGS} -MMD -MP -MF $(@:.o=.d) -MT $@ -o $@ -c $<
 
 # The GTK frontend module. It resolves the frontend host API (and all core
 # client API it uses) from the rrclient executable itself, which is linked

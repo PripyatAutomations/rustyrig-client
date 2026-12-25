@@ -37,7 +37,8 @@ Remote discovery comes from the selected server via the authenticated
 `audio-plugin-catalog` admin action. That catalog now includes the
 server's own native GStreamer/LV2 PCM pad templates and statically typed
 GNU Radio Companion stream pins. The Local editor obtains the equivalent
-metadata from its own host, using the identical shared provider APIs.
+metadata from its own host, using the identical shared provider APIs and
+`fwdsp --catalog-json`. Neither host initializes GStreamer in-process.
 A remote page never silently uses the local machine's factory registry.
 
 GStreamer pads declared `ALWAYS` become normal pins. `REQUEST` templates
@@ -76,8 +77,8 @@ servers to continue supporting handwritten configuration.
 
 ## Built-in codec pages
 
-A new writable **Local** Complex Block library presents draft GStreamer
-definitions using the exact familiar configuration names:
+In a writable **Local** Complex Block library, **Codec Defaults** creates
+inert draft GStreamer definitions using the exact familiar configuration names:
 `pc16.rx`, `pc16.tx`, `opus.rx`, `opus.tx`, `oggv.rx`, `oggv.tx`,
 `flac.rx`, and `flac.tx`.
 The shared codec-default inventory uses the **same** fwdsp built-in launch
@@ -85,7 +86,7 @@ strings as the headless runtime, so the GUI does not maintain divergent
 encoding recipes. **Codec Defaults** is also available for existing libraries
 and Remote workbenches. Existing published definitions are never replaced.
 
-When the local GStreamer registry can resolve a built-in pipeline, the page
+When `fwdsp --parse-pipeline-json` can resolve a built-in pipeline, the page
 contains discovered elements and actual concrete pad cables, including tee
 request pads. Dynamic links (such as the Ogg demuxer's stream-dependent pad)
 may be unresolved without flowing media: such pages remain explicitly
@@ -94,12 +95,14 @@ inert reference-only page with the complete original launch string. **Neither
 case activates a worker or claims to recreate an executable codec path.**
 The preview/export action displays the original configuration, not a lossy
 reconstructed launch string. All eight names are available as catalog
-definitions on GStreamer-enabled builds, but the completeness of their
-rendered graphs depends on installed plugins and pads.
+definitions on all platforms, but the completeness of their
+rendered graphs depends on installed plugins and pads. Remote defaults
+remain source-only pending owner-side pipeline inspection RPC.
 
 Click **Save** to persist draft definitions. Import Saved Codecs… can
 separately read a hand-authored `[pipelines]` config, but only accepts
-representable complete links and never overwrites an existing definition.
+representable complete links; replacing an existing definition requires
+explicit confirmation. Remote import awaits selected-server validation.
 Static configuration and headless fwdsp codec pipelines remain supported
 until equivalent IC pin execution is built and validated.
 

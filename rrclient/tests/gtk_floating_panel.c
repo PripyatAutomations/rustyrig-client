@@ -2,6 +2,44 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 #include "../gtk/gtk.floating-panel.c"
+#include "../gtk/gtk.mdi-dialog.h"
+
+static unsigned property_calls;
+static void test_properties(GtkWidget *widget, gpointer user) {
+   (void)user;
+   g_assert_true(gtk_widget_get_mapped(widget));
+   g_assert_null(gtk_grab_get_current());
+   property_calls++;
+}
+static gboolean hide_mdi_overlay(gpointer data) {
+   GtkWidget *overlay = GTK_WIDGET(data);
+   GtkWidget *shade = gtk_grab_get_current();
+   g_assert_nonnull(shade);
+   g_assert_nonnull(g_object_get_data(G_OBJECT(shade), "rr-mdi-dialog-shade"));
+   panel_raise(floating_panels->data);
+   GList *children = gtk_container_get_children(GTK_CONTAINER(overlay));
+   g_assert_true(g_list_last(children)->data == shade);
+   g_list_free(children);
+   gtk_widget_hide(overlay);
+   return G_SOURCE_REMOVE;
+}
+
+typedef struct {
+   GtkWidget *dialog;
+   gboolean overflow;
+} mdi_fit_test_t;
+static gboolean check_mdi_fit(gpointer user) {
+   mdi_fit_test_t *test = user;
+   GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(test->dialog));
+   GtkWidget *scroll = gtk_widget_get_ancestor(content, GTK_TYPE_SCROLLED_WINDOW);
+   g_assert_nonnull(scroll);
+   GtkPolicyType horizontal, vertical;
+   gtk_scrolled_window_get_policy(GTK_SCROLLED_WINDOW(scroll), &horizontal, &vertical);
+   g_assert_cmpint(horizontal, ==, test->overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
+   g_assert_cmpint(vertical, ==, test->overflow ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER);
+   gtk_dialog_response(GTK_DIALOG(test->dialog), GTK_RESPONSE_CLOSE);
+   return G_SOURCE_REMOVE;
+}
 
 GtkWidget *gtk_tabs_panel_restore_add(GtkNotebook *notebook, const char *title, GCallback callback, gpointer user_data) {
    (void)notebook;
@@ -17,19 +55,25 @@ void gtk_tabs_panel_restore_remove(GtkWidget *tab) {
 }
 
 static void drain_events(void) {
-   while (gtk_events_pending()) {
-      gtk_main_iteration();
-   }
+   /* GTK3 schedules size allocation on its next frame clock tick.
+    * Draining only already-queued events can inspect the previous size. */
+   const gint64 deadline = g_get_monotonic_time() + 50000;
+   do {
+      while (gtk_events_pending()) {
+         gtk_main_iteration();
+      }
+      g_usleep(1000);
+   } while (g_get_monotonic_time() < deadline);
 }
 
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
    /* Expanded top/bottom docks may never consume the composer area.
     * Short windows cap the reservation at the available viewport. */
-   g_assert_cmpint(workspace_center_min_height(0, 800), ==, 200);
-   g_assert_cmpint(workspace_center_min_height(90, 800), ==, 200);
-   g_assert_cmpint(workspace_center_min_height(230, 800), ==, 248);
-   g_assert_cmpint(workspace_center_min_height(0, 160), ==, 160);
+   g_assert_cmpint(workspace_center_min_height(NULL, 0, 800), ==, 200);
+   g_assert_cmpint(workspace_center_min_height(NULL, 90, 800), ==, 200);
+   g_assert_cmpint(workspace_center_min_height(NULL, 230, 800), ==, 248);
+   g_assert_cmpint(workspace_center_min_height(NULL, 0, 160), ==, 160);
    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
    GtkWidget *overlay = gtk_overlay_new();
    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -70,6 +114,49 @@ int main(int argc, char **argv) {
    g_assert_cmpint(first_height, >, 0);
    g_assert_cmpint(second_width, >, 0);
    g_assert_cmpint(second_height, >, 0);
+
+   /* Properties requests must coalesce and run only after dispatch. */
+   rr_floating_panel_set_properties_callback(first, test_properties, NULL);
+   rr_floating_panel_request_properties(first);
+   rr_floating_panel_request_properties(first);
+   g_assert_cmpuint(property_calls, ==, 0);
+   drain_events();
+   g_assert_cmpuint(property_calls, ==, 1);
+
+   /* A hidden editor cannot own a modal dialog or its GTK grab. */
+   GtkWidget *plain = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+   GtkWidget *editor = gtk_overlay_new();
+   g_object_set_data(G_OBJECT(editor), "rr-patchbay-mdi-overlay", GINT_TO_POINTER(1));
+   g_object_set_data(G_OBJECT(overlay), "rr-mdi-workspace-overlay", GINT_TO_POINTER(1));
+   gtk_notebook_append_page(GTK_NOTEBOOK(tabs), plain, NULL);
+   gtk_notebook_append_page(GTK_NOTEBOOK(tabs), editor, NULL);
+   gtk_widget_show_all(tabs);
+   gtk_notebook_set_current_page(GTK_NOTEBOOK(tabs), 0);
+   drain_events();
+   g_assert_true(rr_gtk_mdi_find_overlay(first_frame) == overlay);
+   for (unsigned large = 0; large < 2; large++) {
+      GtkWidget *form = gtk_dialog_new_with_buttons("Property sizing", GTK_WINDOW(window),
+         GTK_DIALOG_MODAL, "Close", GTK_RESPONSE_CLOSE, NULL);
+      GtkWidget *body = gtk_label_new("Property value");
+      if (large) {
+         gtk_widget_set_size_request(body, -1, 1600);
+      }
+      gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(form))), body);
+      mdi_fit_test_t test = {.dialog=form, .overflow=large != 0};
+      g_idle_add(check_mdi_fit, &test);
+      g_assert_cmpint(rr_gtk_mdi_dialog_run(GTK_DIALOG(form), first_frame), ==, GTK_RESPONSE_CLOSE);
+      gtk_widget_destroy(form);
+   }
+   GtkWidget *dialog = gtk_dialog_new_with_buttons("Test modal", GTK_WINDOW(window),
+      GTK_DIALOG_MODAL, "Close", GTK_RESPONSE_CLOSE, NULL);
+   g_idle_add(hide_mdi_overlay, overlay);
+   g_assert_cmpint(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), first_frame), ==, GTK_RESPONSE_CANCEL);
+   g_assert_null(gtk_grab_get_current());
+   gtk_widget_destroy(dialog);
+   gtk_widget_show(overlay);
+   gtk_notebook_remove_page(GTK_NOTEBOOK(tabs), 1);
+   gtk_notebook_remove_page(GTK_NOTEBOOK(tabs), 0);
+   drain_events();
 
    /* Test the actual drag target without requiring the mouse to enter
     * an often-unreachable narrow dock hit-zone. */
@@ -349,7 +436,7 @@ int main(int argc, char **argv) {
 
    /* Roll-up hides the complete body and releases its height request.
     * Roll-down restores the expanded dimensions. */
-   gtk_widget_set_size_request(first_frame, 300, 260);
+   rr_floating_panel_set_dimensions(first, 300, 260);
    drain_events();
    gint expanded_h = gtk_widget_get_allocated_height(first_frame);
    panel_roll(NULL, first);
@@ -361,8 +448,12 @@ int main(int argc, char **argv) {
    rr_floating_panel_show(first);
    drain_events();
    g_assert_false(gtk_widget_get_visible(first->content_scroller));
-   panel_roll(NULL, first);
+   /* Ordinary Show must preserve roll-up, but explicit manager recovery
+    * must reveal the complete panel, including its hidden body. */
+   g_assert_true(rr_floating_panel_rolled_named(first->id));
+   g_assert_true(rr_floating_panel_reveal_named(first->id));
    drain_events();
+   g_assert_false(rr_floating_panel_rolled_named(first->id));
    g_assert_false(first->rolled);
    g_assert_true(gtk_widget_get_visible(first->content_scroller));
    g_assert_cmpint(gtk_widget_get_allocated_height(first_frame), >=, expanded_h);

@@ -19,7 +19,9 @@ PLATFORM := $(strip $(shell cat ${CF} | jq -r '.build.platform'))
 USE_ASAN = $(strip $(shell cat ${CF} | jq -r '.build.use_asan'))
 USE_GPIO = $(strip $(shell cat ${CF} | jq -r '.features.gpio // "false"'))
 USE_EEPROM = $(strip $(shell cat ${CF} | jq -r '.features.eeprom'))
-USE_GSTREAMER = $(strip $(shell cat ${CF} | jq -r '.features.gstreamer'))
+# All GStreamer execution and discovery must cross the fwdsp boundary.
+# Keep older profile settings from reintroducing direct GTK GStreamer linkage.
+override USE_GSTREAMER := false
 USE_RTLSDR ?= $(strip $(shell jq -r 'if .features.rtlsdr == null then true else .features.rtlsdr end' ${CF}))
 USE_HAMLIB = $(strip $(shell cat ${CF} | jq -r '.backend.hamlib'))
 USE_LIBNOTIFY = $(strip $(shell cat ${CF} | jq -r '.features.libnotify'))

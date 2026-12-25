@@ -838,7 +838,9 @@ static void script_gui_add(const rr_script_gui_command_t *cmd) {
       }
    } else if (!strcmp(cmd->kind, "combo")) {
       w = gtk_combo_box_text_new();
-      gchar **options = g_strsplit(cmd->value, ",", 64);
+      /* Newline-delimited lists preserve commas in ALSA PCM names.
+       * Keep the existing comma-separated syntax for older scripts. */
+      gchar **options = g_strsplit(cmd->value, strchr(cmd->value, '\n') ? "\n" : ",", 0);
       for (guint i = 0; options[i]; i++) {
          gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(w), options[i]);
       }
@@ -1101,7 +1103,11 @@ static void script_gui_command(const rr_event_message_t *message, void *unused) 
          if (cmd.action == RR_GUI_UTILITY) {
             rr_floating_panel_set_floating_only(panel);
          }
-         rr_floating_panel_set_resizable(panel, TRUE);
+         if (!strcmp(cmd.id, "hf_conditions") && !strcmp(cmd.text, "HF Conditions")) {
+            rr_floating_panel_require_shrinkwrap(panel);
+         } else {
+            rr_floating_panel_set_resizable(panel, TRUE);
+         }
          if (wire_knob) {
             record->requested_visible = patchbay_wire_knob_saved_visible();
             record->root_patchbay = TRUE;
@@ -1257,7 +1263,7 @@ static void script_gui_command(const rr_event_message_t *message, void *unused) 
          /* The normal title/menu/resize chrome sets a wider minimum than a
           * script's single control. Use a tiny drag handle inside the body
           * so the complete floating panel follows the contents' requisition. */
-         if (GTK_IS_BOX(body)) {
+         if (GTK_IS_BOX(body) && strcmp(cmd.value, "plain")) {
             GtkWidget *handle = g_object_get_data(G_OBJECT(body), "rr-script-shrink-handle");
             if (!handle) {
                handle = gtk_event_box_new();
@@ -1420,8 +1426,8 @@ static void script_gui_command(const rr_event_message_t *message, void *unused) 
          gboolean valid = gtk_tree_model_get_iter_first(model, &it);
          for (int i = 0; valid; i++, valid = gtk_tree_model_iter_next(model, &it)) {
             char *value = NULL;
-            /* GtkComboBoxText stores the ID in column 0, display text in 1. */
-            gtk_tree_model_get(model, &it, 1, &value, -1);
+            const int text_column = gtk_combo_box_get_entry_text_column(GTK_COMBO_BOX(w));
+            gtk_tree_model_get(model, &it, text_column >= 0 ? text_column : 0, &value, -1);
             gboolean match = !g_strcmp0(value, cmd.value);
             g_free(value);
             if (match) {

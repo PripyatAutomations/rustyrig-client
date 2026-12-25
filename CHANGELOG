@@ -1,5 +1,55 @@
 rustyrig-fw (1.0.8) testing; urgency=medium
 
+  * Bind generic numeric sliders to actual typed DSP inputs in either direction.
+  * Show live numeric input values beside utility sockets; avoid stale summaries.
+
+  * Keep gate names inside the symbol and display live LEDs on every gate pin.
+  * Resolve numeric and PTT connection hints from actual socket types, and
+    use signal-specific drag colors in Local and Remote routing.
+
+  * Require unique control.* names for new numeric sources and show live values.
+  * Confirm Escape cancellation of new block placement in both graph editors.
+  * Keep block captions visible at all zoom levels (shared renderer).
+
+  * MIDI devices now appear in Explorer as a default-visible "MIDI Devices"
+    catalog category for both this client and connected server nodes.
+  * Add Local Routing and SrvRouting > Add > External > MIDI Controller
+    configuration dialogs with discovery, refresh, persistent logical device
+    aliases and removal. SrvRouting changes go through the selected server's
+    authenticated owner administration channel; no SSH is required.
+    This configures device mappings only: MIDI Learn, graph block pins and
+    CV runtime execution are not yet active.
+
+  * Prewarm each explicitly wired, subscribed room TX fwdsp encoder before
+    server-confirmed PTT. Retain its subprocess across short key-ups,
+    recover exited/broken IPC writers instead of reusing stale fds, and
+    permit no TX PCM/setup frames before the server's actual grant.
+    Initialize the manager before its room-TX poller. Add a focused
+    prewarm-versus-PTT permission regression.
+  * Add the default-on audio.hear-own-transmissions preference with live
+    per-room server-confirmed PTT control of MONITOR MUTE. Muting applies
+    only to local primary/secondary listening mixers; independent decoder,
+    modem, AF waterfall, recorder and other PCM consumers remain live.
+    Ignore old audio.mute-talkback config values on upgrade.
+  * Display the managed PTT ACTIVE -> MONITOR MUTE control wire in Local
+    Routing and report confirmed HIGH/LOW state. Cover VFO-specific grants,
+    duplicate confirmations and isolated listener/decoder engine muting.
+
+  * Add graph regression covering per-rig talkback monitor muting as
+    separate control fanout while modem, waterfall and recording PCM
+    connections stay intact. Do not implement opt-out using SOURCE/MUTE.
+
+  * Restore default-on rig talkback without globally PAUSING other listeners:
+    new rig graphs get an explicit TX->RX codec cable; existing saved graphs
+    remain authoritative. Client ignores obsolete half-duplex RX pauses;
+    own-TX muting remains an opt-out PTT ACTIVE -> speaker MUTE graph wire.
+
+  * Space crowded stereo PCM cable aisles in the shared RustyUI renderer;
+    maintain straight pin leads, lane order and live/inactive distinctions.
+
+  * Silence only the spurious xfconf GSettings warnings about Blueman
+    property changes in rrclient; retain all other GLib diagnostics.
+
   * Add 30-minute and until-server-restart diagnostic log profiles,
     displaying the latter as a session lifetime, never an expiry count.
   * Remove duplicate Logic > Constants entries; keep TRUE/FALSE under
@@ -236,7 +286,7 @@ rustyrig-fw (1.0.8) testing; urgency=medium
 
   * Prepare rustyrig-fw 1.0.8 release.
 
- -- Pripyat Automations <dangerousdevices@istabpeople.com>  Tue, 22 Dec 2026 21:37:12 -0500
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Fri, 25 Dec 2026 16:14:00 +0000
 
 rustyrig-fw (1.0.7) testing; urgency=medium
 

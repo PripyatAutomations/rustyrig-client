@@ -299,6 +299,36 @@ static GtkWidget *auto_toolbar_edge;
 static guint auto_toolbar_hide_id;
 static gboolean auto_toolbar_enabled;
 static gint64 auto_toolbar_last_hover_us;
+/* Keep chrome last without disturbing the saved order of the panels. */
+static void auto_toolbar_restack(void) {
+   if (!GTK_IS_OVERLAY(auto_toolbar_overlay)) {
+      return;
+   }
+   GtkOverlay *overlay = GTK_OVERLAY(auto_toolbar_overlay);
+   GtkWidget *edge = GTK_IS_WIDGET(auto_toolbar_edge) &&
+      gtk_widget_get_parent(auto_toolbar_edge) == auto_toolbar_overlay ? auto_toolbar_edge : NULL;
+   GtkWidget *shell = GTK_IS_WIDGET(auto_toolbar_shell) &&
+      gtk_widget_get_parent(auto_toolbar_shell) == auto_toolbar_overlay ? auto_toolbar_shell : NULL;
+   GList *children = gtk_container_get_children(GTK_CONTAINER(overlay));
+   GList *last = g_list_last(children);
+   const gboolean ordered = last && last->data == (shell ? shell : edge) &&
+      (!shell || !edge || (last->prev && last->prev->data == edge));
+   g_list_free(children);
+   if (!ordered) {
+      if (edge) {
+         gtk_overlay_reorder_overlay(overlay, edge, -1);
+      }
+      if (shell) {
+         gtk_overlay_reorder_overlay(overlay, shell, -1);
+      }
+   }
+}
+static void auto_toolbar_overlay_allocated(GtkWidget *widget, GtkAllocation *allocation, gpointer unused) {
+   (void)widget;
+   (void)allocation;
+   (void)unused;
+   auto_toolbar_restack();
+}
 /* Poll while revealed: GTK crossing events can be lost when moving from a
  * toolbar child to its overlay, and modal popovers can temporarily grab the
  * pointer. A one-shot leave timer otherwise leaves the toolbar up forever. */
@@ -324,6 +354,7 @@ static gboolean auto_toolbar_hide_poll(gpointer unused) {
       auto_toolbar_hide_id = 0;
       return G_SOURCE_REMOVE;
    }
+   auto_toolbar_restack();
    if (auto_toolbar_pointer_inside()) {
       auto_toolbar_last_hover_us = g_get_monotonic_time();
    } else if (!gtk_grab_get_current() &&
@@ -342,8 +373,7 @@ static void auto_toolbar_show(void) {
    rr_connect_button_update_all(0);
    auto_toolbar_last_hover_us = g_get_monotonic_time();
    gtk_widget_show(auto_toolbar_shell);
-   gtk_overlay_reorder_overlay(GTK_OVERLAY(auto_toolbar_overlay),
-                               auto_toolbar_shell, -1);
+   auto_toolbar_restack();
    if (!auto_toolbar_hide_id)
       auto_toolbar_hide_id = g_timeout_add(160, auto_toolbar_hide_poll, NULL);
 }
@@ -391,8 +421,7 @@ static void auto_toolbar_apply(gboolean enabled) {
    }
    gtk_widget_set_no_show_all(auto_toolbar_shell, enabled);
    if (enabled) {
-      gtk_overlay_reorder_overlay(GTK_OVERLAY(auto_toolbar_overlay),
-                                  auto_toolbar_shell, -1);
+      auto_toolbar_restack();
       gtk_widget_hide(auto_toolbar_shell);
    } else {
       rr_connect_button_update_all(0);
@@ -772,7 +801,48 @@ static unsigned main_panel_category(const char *id) {
    }
    return 5; /* Other Panels; index 4 is reserved for Window Tools. */
 }
-static GtkWidget *main_panel_action(GtkWidget *menu, const char *label, GCallback callback, const char *id, const char *location) {
+/* GTK's accessibility focus tracker runs in idle callbacks while a native
+ * menu closes. Never reparent, hide or focus a panel inside that selection
+ * stack, and never destroy the menu hierarchy synchronously. */
+typedef void (*MainPanelAction)(GtkMenuItem *, gpointer);
+
+static gboolean main_panel_action_idle(gpointer data) {
+   GtkMenuItem *item = GTK_MENU_ITEM(data);
+   MainPanelAction *callback = g_object_get_data(G_OBJECT(item), "rr-panel-callback");
+   if (callback && *callback) {
+      (*callback)(item, NULL);
+   }
+   return G_SOURCE_REMOVE;
+}
+
+static void main_panel_action_later(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   g_idle_add_full(G_PRIORITY_LOW, main_panel_action_idle, g_object_ref(item), g_object_unref);
+}
+
+static void main_panel_bind_action(GtkWidget *item, const char *signal, MainPanelAction callback) {
+   MainPanelAction *stored = g_new(MainPanelAction, 1);
+   *stored = callback;
+   g_object_set_data_full(G_OBJECT(item), "rr-panel-callback", stored, g_free);
+   g_signal_connect(item, signal, G_CALLBACK(main_panel_action_later), NULL);
+}
+
+static gboolean main_panel_menu_destroy_idle(gpointer data) {
+   gtk_widget_destroy(GTK_WIDGET(data));
+   return G_SOURCE_REMOVE;
+}
+
+static void main_panel_menu_done(GtkMenuShell *shell, gpointer unused) {
+   (void)unused;
+   if (g_object_get_data(G_OBJECT(shell), "rr-panel-destroy-pending")) {
+      return;
+   }
+   g_object_set_data(G_OBJECT(shell), "rr-panel-destroy-pending", GINT_TO_POINTER(1));
+   g_idle_add_full(G_PRIORITY_LOW, main_panel_menu_destroy_idle,
+      g_object_ref_sink(shell), g_object_unref);
+}
+
+static GtkWidget *main_panel_action(GtkWidget *menu, const char *label, MainPanelAction callback, const char *id, const char *location) {
    GtkWidget *item = gtk_menu_item_new_with_label(label);
    if (id) {
       g_object_set_data_full(G_OBJECT(item), "rr-panel-id", g_strdup(id), g_free);
@@ -780,7 +850,7 @@ static GtkWidget *main_panel_action(GtkWidget *menu, const char *label, GCallbac
    if (location) {
       g_object_set_data(G_OBJECT(item), "rr-panel-location", (gpointer)location);
    }
-   g_signal_connect(item, "activate", callback, NULL);
+   main_panel_bind_action(item, "activate", callback);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
    return item;
 }
@@ -788,20 +858,21 @@ static void main_panel_visibility(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
-      gboolean show = !rr_floating_panel_visible_named(id);
-      if (show) {
-         /* A hidden view mask otherwise suppresses an explicit Show request:
-          * the menu reports Hidden, but presenting re-hides the panel. */
-         rr_floating_panel_set_visible_in_view(id, TRUE);
-      }
-      rr_floating_panel_set_visible_named(id, show);
+      rr_floating_panel_set_visible_named(id, FALSE);
    }
 }
-static void main_panel_view_visibility(GtkCheckMenuItem *item, gpointer unused) {
+static void main_panel_reveal(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
    if (id) {
-      rr_floating_panel_set_visible_in_view(id, gtk_check_menu_item_get_active(item));
+      rr_floating_panel_reveal_named(id);
+   }
+}
+static void main_panel_view_visibility(GtkMenuItem *item, gpointer unused) {
+   (void)unused;
+   const char *id = g_object_get_data(G_OBJECT(item), "rr-panel-id");
+   if (id) {
+      rr_floating_panel_set_visible_in_view(id, gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)));
    }
 }
 static void main_panel_stacking(GtkMenuItem *item,gpointer unused) {
@@ -956,41 +1027,42 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
    for (guint i = 0; i < panels->len; i++) {
       const MainPanelEntry *panel = g_ptr_array_index(panels, i);
       GtkWidget *submenu = gtk_menu_new();
-      char *label = g_strdup_printf("%s  [%s]", panel->title, panel->visible ? "Shown" : "Hidden");
+      gboolean rolled = rr_floating_panel_rolled_named(panel->id);
+      char *label = g_strdup_printf("%s  [%s]", panel->title,
+         !panel->visible ? "Hidden" : rolled ? "Rolled up" : "Shown");
       GtkWidget *entry = gtk_menu_item_new_with_label(label);
       g_free(label);
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(entry), submenu);
       gtk_menu_shell_append(GTK_MENU_SHELL(sections[main_panel_category(panel->id)]), entry);
-      main_panel_action(submenu, panel->visible ? "Hide" : "Show", G_CALLBACK(main_panel_visibility), panel->id, NULL);
+      main_panel_action(submenu, rolled || !panel->visible ? "Restore / show" : "Bring into view",
+         main_panel_reveal, panel->id, NULL);
+      if (panel->visible) {
+         main_panel_action(submenu, "Hide", main_panel_visibility, panel->id, NULL);
+      }
       GtkWidget *this_view = gtk_check_menu_item_new_with_label("Visible in this view");
       g_object_set_data_full(G_OBJECT(this_view), "rr-panel-id", g_strdup(panel->id), g_free);
       gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(this_view), rr_floating_panel_visible_in_view(panel->id));
-      g_signal_connect(this_view, "toggled", G_CALLBACK(main_panel_view_visibility), NULL);
+      main_panel_bind_action(this_view, "toggled", main_panel_view_visibility);
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu), this_view);
-      /* Connection progress panels are floating-only; don't advertise
-       * dock moves that the panel deliberately rejects. */
+      /* Avoid a fourth native menu level: GTK3's idle accessibility
+       * focus tracker can abort while traversing deeply nested submenus.
+       * All destinations and stacking commands are direct action rows. */
       if (!g_str_has_prefix(panel->id, "connecting-")) {
-         GtkWidget *move = gtk_menu_item_new_with_label("Move to");
-         GtkWidget *places = gtk_menu_new();
-         gtk_menu_item_set_submenu(GTK_MENU_ITEM(move), places);
-         gtk_menu_shell_append(GTK_MENU_SHELL(submenu), move);
-         static const char *labels[] = {"Floating", "Left dock", "Right dock", "Top dock", "Bottom dock", "Top center"};
+         gtk_menu_shell_append(GTK_MENU_SHELL(submenu), gtk_separator_menu_item_new());
+         static const char *labels[] = {"Move to floating", "Move to left dock", "Move to right dock",
+            "Move to top dock", "Move to bottom dock", "Move to top center"};
          static const char *locations[] = {"M", "W", "E", "N", "S", "T"};
          for (guint j = 0; j < G_N_ELEMENTS(labels); j++) {
-            main_panel_action(places, labels[j], G_CALLBACK(main_panel_move), panel->id, locations[j]);
+            main_panel_action(submenu, labels[j], main_panel_move, panel->id, locations[j]);
          }
       }
-      /* Follow Move To, including for float-only panels. */
-      GtkWidget *stack = gtk_menu_item_new_with_label("Stacking");
-      GtkWidget *levels = gtk_menu_new();
-      gtk_menu_item_set_submenu(GTK_MENU_ITEM(stack),levels);
-      gtk_menu_shell_append(GTK_MENU_SHELL(submenu),stack);
-      static const char *stack_labels[]={"Send to Back","Bring to Front","Raise","Lower"};
-      static const char *stack_actions[]={"back","front","raise","lower"};
-      for(guint j=0;j<G_N_ELEMENTS(stack_labels);j++) {
-         GtkWidget *action_item=main_panel_action(levels,stack_labels[j],
-                  G_CALLBACK(main_panel_stacking),panel->id,NULL);
-         g_object_set_data(G_OBJECT(action_item),"rr-panel-stack-action",(gpointer)stack_actions[j]);
+      gtk_menu_shell_append(GTK_MENU_SHELL(submenu), gtk_separator_menu_item_new());
+      static const char *stack_labels[] = {"Send to Back", "Bring to Front", "Raise", "Lower"};
+      static const char *stack_actions[] = {"back", "front", "raise", "lower"};
+      for (guint j = 0; j < G_N_ELEMENTS(stack_labels); j++) {
+         GtkWidget *action_item = main_panel_action(submenu, stack_labels[j],
+            main_panel_stacking, panel->id, NULL);
+         g_object_set_data(G_OBJECT(action_item), "rr-panel-stack-action", (gpointer)stack_actions[j]);
       }
    }
    for (guint i = 0; i < G_N_ELEMENTS(launchers); i++) {
@@ -1004,12 +1076,12 @@ static void main_panels_popup(GtkButton *button, gpointer unused) {
       }
       if (!exists) {
          char *label = (!strcmp(launchers[i].id, "window-state") || g_str_has_prefix(launchers[i].id, "new-") || g_str_has_suffix(launchers[i].id, "-setup")) ? g_strdup(launchers[i].label) : g_strdup_printf("%s  [Not opened]", launchers[i].label);
-         main_panel_action(sections[launchers[i].group], label, G_CALLBACK(main_panel_open_tool), launchers[i].id, NULL);
+         main_panel_action(sections[launchers[i].group], label, main_panel_open_tool, launchers[i].id, NULL);
          g_free(label);
       }
    }
    gtk_widget_show_all(menu);
-   g_signal_connect_swapped(menu, "selection-done", G_CALLBACK(gtk_widget_destroy), menu);
+   g_signal_connect(menu, "selection-done", G_CALLBACK(main_panel_menu_done), NULL);
    gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(button), GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST, NULL);
    g_ptr_array_unref(panels);
 }
@@ -2185,7 +2257,12 @@ bool gui_init(void) {
    GtkCssProvider *toolbar_css = gtk_css_provider_new();
    gtk_css_provider_load_from_data(toolbar_css,
                                    ".rr-main-toolbar button { min-height: 23px; min-width: 24px;"
-                                   " padding: 0 2px; margin: 0; border-width: 0; }"
+                                   " padding: 0 2px; margin: 0; border-width: 0;"
+                                   /* GTK themes can resume a stale color transition
+                                    * when a previously hidden button is mapped.
+                                    * Status chrome must paint its current state. */
+                                   " transition: none; }"
+                                   ".rr-main-toolbar button * { transition: none; }"
                                    ".rr-main-toolbar entry { min-height: 22px; padding: 0 2px; }"
                                    ".rr-main-toolbar .rr-connection-button { min-height: 23px;"
                                    " padding: 0 5px; margin: 0; }"
@@ -2288,6 +2365,8 @@ bool gui_init(void) {
    g_signal_connect(auto_toolbar_edge, "enter-notify-event",
                     G_CALLBACK(auto_toolbar_edge_enter), NULL);
    gtk_overlay_add_overlay(GTK_OVERLAY(rr_client_overlay), auto_toolbar_edge);
+   g_object_set_data(G_OBJECT(rr_client_overlay), "rr-app-toolbar-edge", auto_toolbar_edge);
+   g_signal_connect_after(rr_client_overlay, "size-allocate", G_CALLBACK(auto_toolbar_overlay_allocated), NULL);
    /* With auto-hide off, retain the traditional toolbar's allocated row. */
    if (cfg_get_bool("ui.auto-hide-toolbar", true)) {
       gtk_overlay_add_overlay(GTK_OVERLAY(rr_client_overlay), toolbar_shell);

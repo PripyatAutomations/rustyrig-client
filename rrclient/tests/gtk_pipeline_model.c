@@ -1,245 +1,75 @@
-// This is part of RustyRig: https://github.com/PripyatAutomations/rustyrig-fw
 // SPDX-License-Identifier: GPL-2.0-only
-// See doc/LICENSE for the full GNU General Public License version 2 text.
-#include <rrclient/gtk/gtk.pipeline-model.h>
+#include <librustyrig/audio.route.model.h>
+#include <librustyaxe/json.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static guint find_factory(rr_pipeline_graph_t *graph, const gchar *factory) {
-   for (guint i = 0; i < rr_pipeline_graph_node_count(graph); i++) {
-      if (!g_strcmp0(rr_pipeline_node_factory(rr_pipeline_graph_node(graph, i)), factory)) {
-         return i;
+static int find_node(dict *graph, const char *name, const char *factory) {
+   long long count = dict_get_llong(graph, "node_count", 0);
+   for (int i = 0; i < count; i++) {
+      char key[80];
+      g_snprintf(key, sizeof(key), "nodes[%d].name", i);
+      if (strcmp(dict_get(graph, key, ""), name)) {
+         continue;
       }
+      g_snprintf(key, sizeof(key), "nodes[%d].factory", i);
+      assert(!strcmp(dict_get(graph, key, ""), factory));
+      return i;
    }
-
-   assert(false);
-
-   return 0;
+   return -1;
 }
 
-static void test_unchanged_round_trip(void) {
-   const gchar *launch = "fakesrc num-buffers=3 name=src ! fakesink name=sink";
+static dict *inspect(const char *launch, int nodes, int links) {
    GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse(launch, &error);
-   assert(graph && !error);
-   assert(rr_pipeline_graph_node_count(graph) == 2);
-   assert(rr_pipeline_graph_link_count(graph) == 1);
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-   assert(serialized && !error && !strcmp(serialized, launch));
-   g_free(serialized);
-   rr_pipeline_graph_free(graph);
+   gchar *json = rr_audio_gst_pipeline_inspect(launch, &error);
+   if (!json) {
+      fprintf(stderr, "Pipeline metadata failed: %s\n", error ? error->message : "unknown");
+   }
+   assert(json && !error);
+   dict *graph = json2dict(json);
+   g_free(json);
+   assert(graph && dict_get_llong(graph, "node_count", -1) == nodes);
+   assert(dict_get_llong(graph, "link_count", -1) == links);
+   return graph;
 }
 
-static void test_edit_and_round_trip(void) {
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse("fakesrc num-buffers=3 name=src ! fakesink name=sink", &error);
-   assert(graph && !error);
-   guint source = find_factory(graph, "fakesrc");
-   assert(rr_pipeline_graph_set_property(graph, source, "num-buffers", "7", &error));
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-   assert(serialized && !error);
-   assert(strstr(serialized, "num-buffers=7"));
-   rr_pipeline_graph_t *round_trip = rr_pipeline_graph_parse(serialized, &error);
-   assert(round_trip && !error);
-   assert(rr_pipeline_graph_node_count(round_trip) == 2);
-   assert(rr_pipeline_graph_link_count(round_trip) == 1);
-   g_free(serialized);
-   rr_pipeline_graph_free(round_trip);
-   rr_pipeline_graph_free(graph);
-}
-
-static void test_existing_tee_branches(void) {
-   const gchar *launch = "fakesrc num-buffers=3 name=src ! tee name=t "
-                         "t. ! queue name=q1 ! fakesink name=s1 "
-                         "t. ! queue name=q2 ! fakesink name=s2";
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse(launch, &error);
-   assert(graph && !error);
-   assert(rr_pipeline_graph_node_count(graph) == 6);
-   assert(rr_pipeline_graph_link_count(graph) == 5);
-   guint tee = 0;
-
-   for (guint i = 0; i < rr_pipeline_graph_node_count(graph); i++) {
-      if (!g_strcmp0(rr_pipeline_node_factory(rr_pipeline_graph_node(graph, i)), "tee")) {
-         tee = i;
+int main(void) {
+   dict *graph = inspect("fakesrc num-buffers=3 name=src ! fakesink name=sink", 2, 1);
+   assert(find_node(graph, "src", "fakesrc") >= 0);
+   assert(find_node(graph, "sink", "fakesink") >= 0);
+   dict_free(graph);
+   graph = inspect("fakesrc name=src ! tee name=t "
+      "t. ! queue name=q1 ! fakesink name=s1 "
+      "t. ! queue name=q2 ! fakesink name=s2", 6, 5);
+   int tee = find_node(graph, "t", "tee");
+   assert(tee >= 0);
+   const char *pads[2] = {NULL, NULL};
+   unsigned seen = 0;
+   for (int i = 0; i < 5; i++) {
+      char key[80];
+      g_snprintf(key, sizeof(key), "links[%d].src", i);
+      if (dict_get_llong(graph, key, -1) != tee) {
+         continue;
       }
+      g_snprintf(key, sizeof(key), "links[%d].src_pad", i);
+      assert(seen < 2);
+      pads[seen++] = dict_get(graph, key, "");
    }
-
-   assert(tee);
-   /* Distinct REQUEST pads are separate explicit wires, not two edges
-    * both ambiguously referencing the src_%u template. */
-   const gchar *first_pad=NULL, *second_pad=NULL;
-   for(guint i=0;i<rr_pipeline_graph_link_count(graph);i++) {
-      const rr_pipeline_link_t *link=rr_pipeline_graph_link(graph,i);
-      if(link->src!=tee) continue;
-      if(!first_pad) first_pad=link->src_pad;
-      else second_pad=link->src_pad;
-   }
-   assert(first_pad && second_pad && strcmp(first_pad,second_pad));
-   assert(!strchr(first_pad,'%') && !strchr(second_pad,'%'));
-   assert(rr_pipeline_graph_add_branch(graph, tee, "fakesink", &error));
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-   assert(serialized && !error);
-   rr_pipeline_graph_t *round_trip = rr_pipeline_graph_parse(serialized, &error);
-   assert(round_trip && !error);
-   assert(rr_pipeline_graph_node_count(round_trip) == 8);
-   assert(rr_pipeline_graph_link_count(round_trip) == 7);
-   g_free(serialized);
-   rr_pipeline_graph_free(round_trip);
-   rr_pipeline_graph_free(graph);
-}
-
-static void test_tee_insertion(void) {
+   assert(seen == 2 && *pads[0] && *pads[1] && strcmp(pads[0], pads[1]));
+   assert(!strchr(pads[0], '%') && !strchr(pads[1], '%'));
+   dict_free(graph);
+   graph = inspect("fakesrc name=src ! identity name=fx ! fakesink name=sink", 3, 2);
+   assert(find_node(graph, "fx", "identity") >= 0);
+   dict_free(graph);
+   graph = inspect("fakesrc name=src ! capsfilter caps=\"audio/x-raw,rate=8000\" name=caps ! fakesink name=sink", 3, 2);
+   assert(find_node(graph, "caps", "capsfilter") >= 0);
+   dict_free(graph);
    GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse("fakesrc num-buffers=3 name=src ! fakesink name=sink", &error);
-   assert(graph && !error);
-   guint source = find_factory(graph, "fakesrc"), tee = 0;
-   assert(rr_pipeline_graph_add_tee(graph, source, &tee, &error));
-   assert(rr_pipeline_graph_add_branch(graph, tee, "fakesink", &error));
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-   assert(serialized && !error);
-   rr_pipeline_graph_t *round_trip = rr_pipeline_graph_parse(serialized, &error);
-   assert(round_trip && !error);
-   assert(rr_pipeline_graph_node_count(round_trip) == 6);
-   assert(rr_pipeline_graph_link_count(round_trip) == 5);
-   g_free(serialized);
-   rr_pipeline_graph_free(round_trip);
-   rr_pipeline_graph_free(graph);
-}
-
-static void test_new_pipeline_from_toolbox(void) {
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_new();
-   assert(graph && rr_pipeline_graph_node_count(graph) == 0);
-   guint source = 0, sink = 0;
-   assert(rr_pipeline_graph_add_element(graph, "fakesrc", 40, 40, &source, &error));
-   assert(rr_pipeline_graph_add_element(graph, "fakesink", 240, 40, &sink, &error));
-   assert(rr_pipeline_graph_add_link(graph, source, sink, &error));
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-   assert(serialized && !error);
-   rr_pipeline_graph_t *round_trip = rr_pipeline_graph_parse(serialized, &error);
-   assert(round_trip && !error);
-   assert(rr_pipeline_graph_node_count(round_trip) == 2);
-   assert(rr_pipeline_graph_link_count(round_trip) == 1);
-   g_free(serialized);
-   rr_pipeline_graph_free(round_trip);
-   rr_pipeline_graph_free(graph);
-}
-
-/* Already-connected microphone/capture output and effect outputs should accept
- * insertion of another audio processor without leaving duplicate pad users.
- * identity stands in for an LV2 element without requiring installed bundles. */
-static void test_connect_effect_chain(void) {
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse("fakesrc name=mic ! fakesink name=speaker", &error);
-   assert(graph && !error);
-   guint mic = find_factory(graph, "fakesrc"), speaker = find_factory(graph, "fakesink");
-   guint effect1 = 0, effect2 = 0;
-   assert(rr_pipeline_graph_add_element(graph, "identity", 240, 40, &effect1, &error));
-   assert(rr_pipeline_graph_add_element(graph, "identity", 440, 40, &effect2, &error));
-   /* Insert effect1 between the already connected mic and speaker. */
-   assert(rr_pipeline_graph_connect(graph, mic, effect1, &error));
-   assert(rr_pipeline_graph_link_count(graph) == 2);
-   /* Chain another effect after the first one. */
-   assert(rr_pipeline_graph_connect(graph, effect1, effect2, &error));
-   assert(rr_pipeline_graph_link_count(graph) == 3);
-   const rr_pipeline_link_t *l0 = rr_pipeline_graph_link(graph, 0);
-   const rr_pipeline_link_t *l1 = rr_pipeline_graph_link(graph, 1);
-   const rr_pipeline_link_t *l2 = rr_pipeline_graph_link(graph, 2);
-   assert(l0->src == mic && l0->dst == effect1);
-   assert(l1->src == effect1 && l1->dst == effect2);
-   assert(l2->src == effect2 && l2->dst == speaker);
-   gchar *launch = rr_pipeline_graph_serialize(graph, &error);
-   assert(launch && !error);
-   rr_pipeline_graph_t *parsed = rr_pipeline_graph_parse(launch, &error);
-   assert(parsed && !error && rr_pipeline_graph_link_count(parsed) == 3);
-   rr_pipeline_graph_free(parsed);
-   g_free(launch);
-   rr_pipeline_graph_free(graph);
-
-   /* Input-first connection is equivalent: an isolated effect splices
-    * immediately upstream of a connected effect's input. */
-   graph = rr_pipeline_graph_parse("fakesrc name=mic ! identity name=fx ! fakesink name=speaker", &error);
-   assert(graph && !error);
-   guint newfx = 0;
-   assert(rr_pipeline_graph_add_element(graph, "identity", 240, 160, &newfx, &error));
-   guint existing = find_factory(graph, "identity");
-   assert(rr_pipeline_graph_connect(graph, newfx, existing, &error));
-   assert(rr_pipeline_graph_link_count(graph) == 3);
-   launch = rr_pipeline_graph_serialize(graph, &error);
-   assert(launch && !error);
-   parsed = rr_pipeline_graph_parse(launch, &error);
-   assert(parsed && !error && rr_pipeline_graph_link_count(parsed) == 3);
-   rr_pipeline_graph_free(parsed);
-   g_free(launch);
-   rr_pipeline_graph_free(graph);
-}
-
-static void test_edited_string_property(void) {
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse("fakesrc name=src ! filesink location=old.wav name=sink", &error);
-   assert(graph && !error);
-   guint sink = find_factory(graph, "filesink");
-   assert(rr_pipeline_graph_set_property(graph, sink, "location", "new capture.wav", &error));
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-
-   if (!serialized || error) {
-      fprintf(stderr, "string property serialization failed: %s\n", error ? error->message : "unknown");
-   }
-   assert(serialized && !error);
-   rr_pipeline_graph_t *round_trip = rr_pipeline_graph_parse(serialized, &error);
-   assert(round_trip && !error);
-   g_free(serialized);
-   rr_pipeline_graph_free(round_trip);
-   rr_pipeline_graph_free(graph);
-}
-
-static void test_caps_and_property_round_trip(void) {
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph =
-      rr_pipeline_graph_parse("fakesrc num-buffers=3 name=src ! capsfilter caps=\"audio/x-raw,rate=8000\" name=caps ! fakesink name=sink", &error);
-   assert(graph && !error);
-   assert(rr_pipeline_graph_set_property(graph, find_factory(graph, "fakesrc"), "num-buffers", "5", &error));
-   gchar *serialized = rr_pipeline_graph_serialize(graph, &error);
-
-   if (!serialized || error) {
-      fprintf(stderr, "caps serialization failed: %s\n", error ? error->message : "unknown");
-   }
-   assert(serialized && !error);
-   rr_pipeline_graph_t *round_trip = rr_pipeline_graph_parse(serialized, &error);
-   assert(round_trip && !error);
-   assert(rr_pipeline_graph_link_count(round_trip) == 2);
-   g_free(serialized);
-   rr_pipeline_graph_free(round_trip);
-   rr_pipeline_graph_free(graph);
-}
-
-static void test_invalid_pipeline_and_property(void) {
-   GError *error = NULL;
-   rr_pipeline_graph_t *graph = rr_pipeline_graph_parse("rr-not-a-real-factory", &error);
-   assert(!graph && error);
+   assert(!rr_audio_gst_pipeline_inspect("rr-not-a-real-factory", &error) && error);
    g_clear_error(&error);
-   graph = rr_pipeline_graph_parse("fakesrc name=src ! fakesink name=sink", &error);
-   assert(graph && !error);
-   assert(!rr_pipeline_graph_set_property(graph, find_factory(graph, "fakesrc"), "num-buffers", "bad", &error));
-   assert(error);
+   assert(!rr_audio_gst_pipeline_inspect("fakesrc nonexistent-property=7 ! fakesink", &error) && error);
    g_clear_error(&error);
-   rr_pipeline_graph_free(graph);
-}
-
-int main(int argc, char **argv) {
-   gst_init(&argc, &argv);
-   test_unchanged_round_trip();
-   test_edit_and_round_trip();
-   test_existing_tee_branches();
-   test_tee_insertion();
-   test_new_pipeline_from_toolbox();
-   test_connect_effect_chain();
-   test_edited_string_property();
-   test_caps_and_property_round_trip();
-   test_invalid_pipeline_and_property();
-   puts("GTK pipeline graph tests passed");
-
+   puts("PASS: GTK pipeline topology and concrete pad metadata via fwdsp");
    return 0;
 }

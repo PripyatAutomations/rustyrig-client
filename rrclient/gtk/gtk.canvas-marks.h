@@ -69,6 +69,7 @@ gboolean rr_marks_press(RRMarks *m, double x, double y, gboolean additive);
 gboolean rr_marks_motion(RRMarks *m, double x, double y, gboolean constrain);
 
 void rr_marks_release(RRMarks *m);
+gboolean rr_marks_cancel(RRMarks *m);
 
 gboolean rr_marks_delete_selected(RRMarks *m);
 

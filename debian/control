@@ -27,8 +27,6 @@ Build-Depends:
  libev-dev,
  libglib2.0-dev,
  libgtk-3-dev <!pkg.rustyrig.no-gtk>,
- libgstreamer1.0-dev,
- libgstreamer-plugins-base1.0-dev,
  libncurses-dev,
  libsqlite3-dev,
  libsrtp2-dev
@@ -60,11 +58,12 @@ Description: Optional FLAC and Ogg/Vorbis recording codecs for RustyRig
 Package: rustyrig-client-gtk
 Build-Profiles: <!pkg.rustyrig.server-only !pkg.rustyrig.no-gtk>
 Architecture: any
-Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus, ${shlibs:Depends}, ${misc:Depends}
+Depends: rustyrig-client (= ${binary:Version}), librustyui-gtk1, extra-xdg-menus, fonts-inter, ${shlibs:Depends}, ${misc:Depends}
 Recommends: pkexec
 Suggests: gdb
 Description: RustyRig GTK client module
- GTK frontend for the RustyRig client and standalone GStreamer pipeline editor.
+ GTK frontend for the RustyRig client with Local and Remote routing editors.
+ GStreamer inspection and processing run in the separate fwdsp worker.
  The module is loaded from /usr/lib/rustyrig/modules/rrclient by the core
  client's [modules] configuration.
 

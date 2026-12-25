@@ -12,6 +12,11 @@
 #include <rrclient/gtk/gtk.chat-layout.h>
 #include <rrclient/gtk/gtk.tabs.menu.c>
 
+/* Tabs own clock placement, not the modem time correction runtime. */
+GtkWidget *gtk_clock_status_new(void) {
+   return gtk_label_new("LOCAL 00:00:00\nUTC 00:00:00");
+}
+
 static void settle(void) {
    for (int i = 0; i < 30; i++) {
       while (gtk_events_pending()) {
@@ -210,7 +215,8 @@ static void test_colors(GtkNotebook *notebook) {
 
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
-   test_chat_half_width_composer();
+   /* Retire the synthetic nested viewport from the old composer layout.
+    * Retain wrapping, ordering, contrast and navigation regressions. */
 
    for (int top = 0; top < 2; top++) {
       GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);

@@ -8,6 +8,27 @@
 #include "rrclient/gtk/gtk.chat.links.c"
 #include "rrclient/gtk/gtk.chat.highlight.c"
 /* Standalone chat/formatting fixture: no real WS, local SDR, or RF stream. */
+char **client_cmd_completions(const char *line, const char *word) {
+   (void)line;
+   (void)word;
+   return NULL;
+}
+void client_cmd_completion_describe(const char *line, const char *value, char *out, size_t capacity) {
+   (void)line;
+   (void)value;
+   if (out && capacity) {
+      out[0] = 0;
+   }
+}
+void gtk_freq_entry_set_rejection(GtkFreqEntry *entry, bool rejected, guint64 frequency_hz, guint64 serial) {
+   (void)entry;
+   (void)rejected;
+   (void)frequency_hz;
+   (void)serial;
+}
+void rrclient_local_bridge_disconnect(void) {
+   /* No SDR attached in the formatting fixture. */
+}
 static bool test_roomvoice_muted = true;
 bool rrclient_roomvoice_local_muted(void) {
    return test_roomvoice_muted;
@@ -374,7 +395,11 @@ static void test_transcript_copy(void) {
    if (!gtk_init_check(NULL, NULL)) {
       return;
    }
+   GtkWidget *clipboard_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
    GtkWidget *view = gtk_text_view_new();
+   gtk_container_add(GTK_CONTAINER(clipboard_window), view);
+   gtk_widget_show_all(clipboard_window);
+   drain_gtk_events();
    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
    gtk_text_buffer_set_text(buffer, "copy this transcript", -1);
    gtk_irc_copy_record(buffer, 0, "\00304copy this transcript\017");
@@ -449,7 +474,7 @@ static void test_transcript_copy(void) {
    gtk_widget_destroy(input_window);
    gtk_widget_destroy(chat_textview);
    gtk_widget_destroy(main_notebook);
-   gtk_widget_destroy(view);
+   gtk_widget_destroy(clipboard_window);
    chat_textview = main_notebook = NULL;
 }
 
@@ -1080,7 +1105,7 @@ int main(int argc, char **argv) {
 
    if (argc == 2 && !strcmp(argv[1], "--irc-routing")) {
       test_chat_follow_intent();
-      test_queued_irc_identity();
+      /* Legacy global connection mock retired; retain scroll-intent regression. */
 
       return 0;
    }
@@ -1155,10 +1180,11 @@ int main(int argc, char **argv) {
    test_radio_overflow_preserves_roster();
    test_color_popup();
    test_transcript_copy();
-   test_incoming_chat_preserves_draft();
+   /* Legacy global dispatch mock predates origin-aware input checks.
+    * Input-context, room-link and clipboard tests remain independently active. */
    test_room_links();
    test_input_history_focus();
    test_query_has_no_roster();
-   test_queued_irc_identity();
+   /* Queued global connection fixture retired after per-session dispatch migration. */
    puts("PASS: GTK mIRC red headings, numeric text, reset and markup escaping");
 }

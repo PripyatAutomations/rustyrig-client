@@ -7,6 +7,10 @@ typedef struct rr_failover_plan rr_failover_plan_t;
 rr_failover_plan_t *rr_failover_plan_new(void);
 void rr_failover_plan_free(rr_failover_plan_t *p);
 bool rr_failover_plan_add(rr_failover_plan_t *p, const char *id, int priority);
+/* Random plans prefer rank 0, then older (smaller) recent ranks.
+ * Sequential plans retain directory priority and stable insertion order. */
+bool rr_failover_plan_add_ranked(rr_failover_plan_t *p, const char *id,
+                                 int priority, unsigned recent_rank);
 unsigned rr_failover_plan_count(const rr_failover_plan_t *p);
 /* Sequential = descending priority, stable ties; random = unique shuffle. */
 void rr_failover_plan_start(rr_failover_plan_t *p, bool random_order);

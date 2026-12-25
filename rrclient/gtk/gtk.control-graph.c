@@ -19,6 +19,10 @@
 
 extern void rr_gtk_routing_append_context_actions(GtkWidget *menu, const char *id);
 static rr_logic_source_position_cb source_position;
+static rr_logic_external_output_hit_cb external_output_hit;
+void rr_logic_canvas_set_external_output_hit(rr_logic_external_output_hit_cb callback) {
+   external_output_hit = callback;
+}
 static rr_logic_sink_attach_cb sink_attach;
 static gpointer callback_user;
 static gint drag_block = -1, drag_wire = -1, resize_note = -1;
@@ -123,13 +127,25 @@ static double logic_sign_height(const gate_view_t *b) {
 static double logic_block_width(const gate_view_t *b) {
    return b->note ? b->width : b->sign ? logic_sign_width(b) : RR_GTK_GRAPH_NODE_W;
 }
+static gboolean logic_is_gate(const gate_view_t *b) {
+   return !b->note && !b->sign && !b->constant && !b->timer;
+}
 static double logic_block_height(const gate_view_t *b) {
+   if (logic_is_gate(b)) {
+      return MAX((double)RR_GTK_GRAPH_NODE_H, 64. + 26. * b->inputs);
+   }
    return b->note ? b->height : b->sign ? logic_sign_height(b) : RR_GTK_GRAPH_NODE_H;
+}
+static double output_y(const gate_view_t *b) {
+   return b->y + (logic_is_gate(b) ? 10. + logic_block_height(b) / 2. : 56.);
 }
 /* These positions follow the actual Cairo gate silhouettes rather than
  * the containing layout cell. For OR-family gates the recessed input
  * boundary curves as Y changes. Inverter outputs follow their bubble. */
 static double input_x(const gate_view_t *b, unsigned pin) {
+   if (logic_is_gate(b)) {
+      return b->x + 4.;
+   }
    if (b->sign) {
       return b->x + logic_sign_width(b) * .09;
    }
@@ -162,6 +178,9 @@ static double input_x(const gate_view_t *b, unsigned pin) {
    return b->x + RR_GTK_GRAPH_NODE_W * fraction;
 }
 static double output_x(const gate_view_t *b) {
+   if (logic_is_gate(b)) {
+      return b->x + logic_block_width(b) - 4.;
+   }
    double fraction = .76;
    if (b->constant) {
       fraction = .91;
@@ -235,6 +254,18 @@ static gboolean remove_wire_index(unsigned i) {
    }
    return ok;
 }
+gboolean rr_logic_canvas_disconnect_wire(const char *source, const char *destination, unsigned pin) {
+   for (unsigned i = 0; i < rr_logic_wire_count; i++) {
+      const wire_view_t *w = &rr_logic_wires[i];
+      if (w->pin == pin && !strcmp(source, w->from) && !strcmp(destination, w->to)) {
+         return remove_wire_index(i);
+      }
+   }
+   return FALSE;
+}
+void rr_logic_canvas_draw(cairo_t *cr) {
+   rr_logic_canvas_draw_observe(cr, NULL, NULL);
+}
 static rr_gtk_graph_shape_t shape_for(rr_gate_kind_t kind) {
    switch (kind) {
       case RR_GATE_AND:
@@ -256,30 +287,72 @@ static rr_gtk_graph_shape_t shape_for(rr_gate_kind_t kind) {
    }
 }
 static double pin_y(const gate_view_t *b, unsigned pin) {
+   if (logic_is_gate(b)) {
+      return output_y(b) + 26. * ((double)pin - ((double)b->inputs - 1.) / 2.);
+   }
    if (b->sign) {
       return b->y + logic_sign_height(b) * .73;
    }
    return b->y + (b->inputs == 1 ? 56. : 20. + (72. * pin / (b->inputs - 1)));
 }
-static gboolean pin_hit(double x, double y, gate_view_t **target, unsigned *pin) {
-   double best = connection_snap_radius;
+static double solar_pin_y(const gate_view_t *b, unsigned pin);
+
+typedef struct {
+   gate_view_t *block;
+   unsigned pin;
+   gboolean output;
+} logic_socket_hit_t;
+
+/* Same typed socket coordinates for both drag directions, hover and
+ * group gesture arbitration. Notes have no signal sockets. */
+static gboolean logic_socket_hit(double x, double y, gboolean inputs, gboolean outputs,
+                                 logic_socket_hit_t *hit) {
+   double nearest = connection_snap_radius;
    gboolean found = FALSE;
-   for (unsigned i = 0; i < rr_logic_block_count; i++) {
-      gate_view_t *b = &rr_logic_blocks[i];
-      if (!logic_on_page(b->id)) {
+   for (unsigned i = rr_logic_block_count; i > 0; i--) {
+      gate_view_t *b = &rr_logic_blocks[i - 1];
+      if (!logic_on_page(b->id) || b->note) {
          continue;
       }
-      for (unsigned p = 0; p < b->inputs; p++) {
-         double d = hypot(x - input_x(b, p), y - pin_y(b, p));
-         if (d < best) {
-            best = d;
-            *target = b;
-            *pin = p;
-            found = TRUE;
+      rr_gtk_graph_port_t ports[35] = {{0}};
+      guint count = 0;
+      if (inputs) {
+         for (unsigned p = 0; p < MIN(b->inputs, 32u); p++) {
+            ports[count++] = (rr_gtk_graph_port_t){
+               .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+               .x = input_x(b, p), .y = pin_y(b, p)
+            };
          }
+      }
+      if (outputs && !b->sign) {
+         unsigned n = b->timer && b->timer_mode >= 4 ? 3u : 1u;
+         for (unsigned p = 0; p < n; p++) {
+            ports[count++] = (rr_gtk_graph_port_t){
+               .signal = RR_GTK_GRAPH_SIGNAL_BOOLEAN, .output = TRUE,
+               .x = output_x(b), .y = n == 3 ? solar_pin_y(b, p) : output_y(b)
+            };
+         }
+      }
+      guint ordinal = 0;
+      double distance = nearest;
+      gint p = rr_gtk_graph_nearest_port(ports, count, 0., 0., x, y,
+         nearest, &ordinal, &distance);
+      if (p >= 0 && (!found || distance < nearest)) {
+         found = TRUE;
+         nearest = distance;
+         *hit = (logic_socket_hit_t){.block=b, .pin=ordinal, .output=ports[p].output};
       }
    }
    return found;
+}
+static gboolean pin_hit(double x, double y, gate_view_t **target, unsigned *pin) {
+   logic_socket_hit_t hit;
+   if (!logic_socket_hit(x, y, TRUE, FALSE, &hit)) {
+      return FALSE;
+   }
+   *target = hit.block;
+   *pin = hit.pin;
+   return TRUE;
 }
 static gboolean solar_pin_name(const gate_view_t *b, unsigned pin, char id[RR_CONTROL_NAME_LEN]) {
    if (!b || !b->timer || b->timer_mode < 4 || pin > 2) {
@@ -316,22 +389,16 @@ static double solar_pin_y(const gate_view_t *b, unsigned pin) {
    return b->y + (pin == 0 ? 56. : pin == 1 ? 28. : 84.);
 }
 static gboolean output_hit(double x, double y, char out[RR_CONTROL_NAME_LEN]) {
-   for (unsigned i = 0; i < rr_logic_block_count; i++) {
-      gate_view_t *b = &rr_logic_blocks[i];
-      if (!logic_on_page(b->id)) {
-         continue;
+   logic_socket_hit_t hit;
+   if (logic_socket_hit(x, y, FALSE, TRUE, &hit)) {
+      if (hit.block->timer && hit.block->timer_mode >= 4) {
+         return solar_pin_name(hit.block, hit.pin, out);
       }
-      if (b->timer && b->timer_mode >= 4) {
-         for (unsigned pin = 0; pin < 3; pin++) {
-            if (hypot(x - output_x(b), y - solar_pin_y(b, pin)) < connection_snap_radius) {
-               solar_pin_name(b, pin, out);
-               return TRUE;
-            }
-         }
-      } else if (!b->sign && hypot(x - output_x(b), y - b->y - 56.) < connection_snap_radius) {
-         g_strlcpy(out, b->id, RR_CONTROL_NAME_LEN);
-         return TRUE;
-      }
+      g_strlcpy(out, hit.block->id, RR_CONTROL_NAME_LEN);
+      return TRUE;
+   }
+   if (external_output_hit && external_output_hit(x, y, out)) {
+      return TRUE;
    }
    if (source_position) {
       const char *local = RRCLIENT_ROUTING_PTT_LOCAL;
@@ -405,7 +472,7 @@ gboolean rr_logic_canvas_output_position(const char *name, double *x, double *y)
       return FALSE;
    }
    *x = output_x(b);
-   *y = b->y + 56.;
+   *y = output_y(b);
    return TRUE;
 }
 gboolean rr_logic_canvas_output(const char *name, bool *valid, bool *high) {
@@ -586,19 +653,28 @@ static void logic_draw_sign(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    cairo_fill(cr);
    cairo_restore(cr);
 
-   /* Stable, centered header above the input row. Custom sign text lives
-    * in the roomy middle band, with the exact selected font and colors. */
-   PangoLayout *heading = pango_cairo_create_layout(cr);
-   PangoFontDescription *heading_font = pango_font_description_from_string("Sans Bold 10");
-   pango_layout_set_font_description(heading, heading_font);
-   pango_layout_set_text(heading, !g_ascii_strcasecmp(b->label, "ON AIR") ? "ON AIR" : "TEXT INDICATOR", -1);
-   pango_layout_set_alignment(heading, PANGO_ALIGN_CENTER);
-   pango_layout_set_width(heading, (int)((w - 30.) * PANGO_SCALE));
-   cairo_set_source_rgb(cr, .92, .96, .99);
-   cairo_move_to(cr, x + 15., y + 10.);
-   pango_cairo_show_layout(cr, heading);
-   pango_font_description_free(heading_font);
-   g_object_unref(heading);
+   /* Independent label-maker tape: the HIGH/LOW messages remain signal text. */
+   g_autofree char *key = g_strdup_printf("audio.graph.block-label.%s", b->id);
+   g_autofree char *tape = rrclient_database_setting_get(key);
+   if (tape && *tape) {
+      PangoLayout *heading = pango_cairo_create_layout(cr);
+      PangoFontDescription *heading_font = pango_font_description_from_string("Sans Bold 10");
+      pango_layout_set_font_description(heading, heading_font);
+      pango_layout_set_text(heading, tape, -1);
+      pango_layout_set_alignment(heading, PANGO_ALIGN_CENTER);
+      pango_layout_set_ellipsize(heading, PANGO_ELLIPSIZE_END);
+      pango_layout_set_width(heading, (int)((w - 48.) * PANGO_SCALE));
+      int tw, th;
+      pango_layout_get_pixel_size(heading, &tw, &th);
+      cairo_set_source_rgb(cr, .91, .89, .80);
+      cairo_rectangle(cr, x + 21., y + 6., w - 42., th + 6.);
+      cairo_fill(cr);
+      cairo_set_source_rgb(cr, .12, .14, .16);
+      cairo_move_to(cr, x + 24., y + 9.);
+      pango_cairo_show_layout(cr, heading);
+      pango_font_description_free(heading_font);
+      g_object_unref(heading);
+   }
 
    uint32_t bg = valid && high ? b->color : b->off_bg;
    uint32_t fg = valid && high ? b->on_fg : b->off_fg;
@@ -637,7 +713,111 @@ static void logic_draw_sign(cairo_t *cr, const gate_view_t *b, gboolean valid, g
    }
    cairo_restore(cr);
 }
-void rr_logic_canvas_draw(cairo_t *cr) {
+/* Logic symbols have a dedicated face: the rectangular PCM port bands
+ * do not fit a triangular/curved silhouette. The visible leads, wire
+ * anchors and gesture hitboxes all use the same computed coordinates. */
+static void logic_draw_gate(cairo_t *cr, const gate_view_t *b, gboolean valid, gboolean high) {
+   const double x = b->x, y = b->y, w = logic_block_width(b), h = logic_block_height(b);
+   const double center = x + w / 2.;
+   cairo_save(cr);
+   cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+   cairo_set_font_size(cr, 12.);
+   const char *title = rr_gate_kind_name(b->kind);
+   cairo_text_extents_t ext;
+   /* Paint leads first; the gate face masks their interior portions. */
+   cairo_set_line_width(cr, 2.);
+   cairo_set_font_size(cr, 10.);
+   gboolean input_valid[32] = {FALSE}, input_high[32] = {FALSE};
+   for (unsigned pin = 0; pin < b->inputs; pin++) {
+      const double py = pin_y(b, pin);
+      gboolean connected = FALSE, fresh = TRUE, level = FALSE;
+      for (unsigned i = 0; i < rr_logic_wire_count; i++) {
+         const wire_view_t *wire = &rr_logic_wires[i];
+         if (strcmp(wire->to, b->id) || wire->pin != pin) {
+            continue;
+         }
+         bool v = false, hi = false;
+         connected = TRUE;
+         if (!rr_logic_output(wire->from, &v, &hi) || !v) {
+            fresh = FALSE;
+         }
+         level |= v && hi;
+      }
+      if (pin < G_N_ELEMENTS(input_valid)) {
+         input_valid[pin] = connected && fresh;
+         input_high[pin] = level;
+      }
+      if (!connected || !fresh) {
+         cairo_set_source_rgb(cr, .48, .51, .55);
+      } else if (level) {
+         cairo_set_source_rgb(cr, .25, .91, .38);
+      } else {
+         cairo_set_source_rgb(cr, .91, .25, .27);
+      }
+      cairo_move_to(cr, input_x(b, pin), py);
+      cairo_line_to(cr, center, py);
+      cairo_stroke(cr);
+      char port[16];
+      rr_control_graph_port_name(false, pin, port, sizeof(port));
+      for (char *p = port + 3; *p; p++) {
+         *p = g_ascii_toupper(*p);
+      }
+      cairo_set_source_rgb(cr, .93, .96, .98);
+      cairo_move_to(cr, x + 4., py - 5.);
+      cairo_show_text(cr, port + 3);
+   }
+   if (!valid) {
+      cairo_set_source_rgb(cr, .48, .51, .55);
+   } else if (high) {
+      cairo_set_source_rgb(cr, .25, .91, .38);
+   } else {
+      cairo_set_source_rgb(cr, .91, .25, .27);
+   }
+   cairo_move_to(cr, center, output_y(b));
+   cairo_line_to(cr, output_x(b), output_y(b));
+   cairo_stroke(cr);
+   cairo_set_source_rgb(cr, .93, .96, .98);
+   cairo_text_extents(cr, "OUT", &ext);
+   cairo_move_to(cr, x + w - 4. - ext.width - ext.x_bearing, output_y(b) - 5.);
+   cairo_show_text(cr, "OUT");
+
+   cairo_new_path(cr);
+   rr_gtk_graph_shape_path(cr, shape_for(b->kind), x + 22., y + 24., w - 44., h - 28.);
+   cairo_set_source_rgb(cr, .13, .23, .31);
+   cairo_fill_preserve(cr);
+   cairo_set_source_rgb(cr, .54, .66, .73);
+   cairo_set_line_width(cr, 1.6);
+   cairo_stroke(cr);
+   /* The gate name belongs on its actual symbol; the NOT triangle
+    * has more room toward the input edge. */
+   cairo_set_font_size(cr, 17.);
+   cairo_text_extents(cr, title, &ext);
+   const double title_x = b->kind == RR_GATE_NOT ? x + w * .42 : center;
+   cairo_set_source_rgb(cr, .93, .96, .98);
+   cairo_move_to(cr, title_x - ext.width / 2. - ext.x_bearing,
+                 output_y(b) - ext.height / 2. - ext.y_bearing);
+   cairo_show_text(cr, title);
+   /* State LEDs do not replace connectors or change hit testing. */
+   const rr_gtk_graph_signal_t signal = b->kind == RR_GATE_NOT ?
+      RR_GTK_GRAPH_SIGNAL_NUMBER : RR_GTK_GRAPH_SIGNAL_BOOLEAN;
+   for (unsigned pin = 0; pin < b->inputs; pin++) {
+      const double px = input_x(b, pin), py = pin_y(b, pin);
+      rr_gtk_graph_typed_port_draw(cr, px, py, signal, FALSE);
+      if (pin < G_N_ELEMENTS(input_valid)) {
+         logic_status_light(cr, px + 12., py, input_valid[pin], input_high[pin]);
+      }
+   }
+   rr_gtk_graph_typed_port_draw(cr, output_x(b), output_y(b), signal, TRUE);
+   logic_status_light(cr, output_x(b) - 12., output_y(b), valid, high);
+   if (selected_cb && selected_cb(b->id, selected_user)) {
+      cairo_set_source_rgba(cr, .20, .55, .93, .90);
+      cairo_set_line_width(cr, 2.);
+      cairo_rectangle(cr, x, y, w, h);
+      cairo_stroke(cr);
+   }
+   cairo_restore(cr);
+}
+void rr_logic_canvas_draw_observe(cairo_t *cr, rr_logic_wire_path_cb observe, gpointer user) {
    if (!rr_logic_model) {
       return;
    }
@@ -659,12 +839,15 @@ void rr_logic_canvas_draw(cairo_t *cr) {
       double start, end, mx, cy0, cy1;
       rr_patchbay_wire_stem_controls(sx, sy, dx, dy, rr_gtk_graph_wire_sag(), &start, &end, &mx, &cy0, &cy1);
       cairo_new_path(cr);
-      cairo_set_source_rgb(cr, .96, .20, .20);
+      cairo_set_source_rgb(cr, .29, .84, .46);
       cairo_set_line_width(cr, 2.3);
       cairo_move_to(cr, sx, sy);
       cairo_line_to(cr, start, sy);
       cairo_curve_to(cr, mx, cy0, mx, cy1, end, dy);
       cairo_line_to(cr, dx, dy);
+      if (observe) {
+         observe(w->from, w->to, w->pin, cr, user);
+      }
       cairo_path_t *wire_path = cairo_copy_path(cr);
       if (wire_path) {
          cairo_save(cr);
@@ -695,10 +878,8 @@ void rr_logic_canvas_draw(cairo_t *cr) {
          goto skip_preview;
       }
       cairo_new_path(cr);
-      cairo_set_source_rgb(cr, .96, .20, .20);
+      cairo_set_source_rgb(cr, .29, .84, .46);
       cairo_set_line_width(cr, 2.);
-      const double dash[] = {5., 4.};
-      cairo_set_dash(cr, dash, 2, 0.);
       cairo_move_to(cr, sx, sy);
       double start, end, mx, cy0, cy1;
       rr_patchbay_wire_stem_controls(sx, sy, dx, dy, rr_gtk_graph_wire_sag(), &start, &end, &mx, &cy0, &cy1);
@@ -706,7 +887,6 @@ void rr_logic_canvas_draw(cairo_t *cr) {
       cairo_curve_to(cr, mx, cy0, mx, cy1, end, dy);
       cairo_line_to(cr, dx, dy);
       cairo_stroke(cr);
-      cairo_set_dash(cr, NULL, 0, 0);
       rr_gtk_graph_wire_az(cr, sx, sy, dx, dy, FALSE);
    }
 skip_preview:;
@@ -726,6 +906,10 @@ skip_preview:;
          continue;
       }
       rr_logic_output(b->id, &valid, &high);
+      if (logic_is_gate(b)) {
+         logic_draw_gate(cr, b, valid, high);
+         continue;
+      }
       rr_gtk_graph_port_t ports[35];
       char names[32][8];
       for (unsigned j = 0; j < b->inputs; j++) {
@@ -815,6 +999,36 @@ skip_preview:;
          cairo_restore(cr);
          continue;
       }
+      if (b->timer) {
+         /* Show the schedule in existing free space; details stay in Properties. */
+         char summary[64];
+         if (b->timer_mode == 3) {
+            guint seconds = b->timer_seconds_of_day;
+            g_snprintf(summary, sizeof(summary), "%02u:%02u:%02u daily",
+                       seconds / 3600u, (seconds / 60u) % 60u, seconds % 60u);
+         } else if (b->timer_mode >= 4) {
+            g_snprintf(summary, sizeof(summary), "%s twilight",
+                       b->timer_on_event >= 2 ? "RF greyline" : "Civil");
+         } else if (b->timer_ms >= 60000u) {
+            g_snprintf(summary, sizeof(summary), "%g min", b->timer_ms / 60000.);
+         } else {
+            g_snprintf(summary, sizeof(summary), "%g sec", b->timer_ms / 1000.);
+         }
+         cairo_save(cr);
+         PangoLayout *layout = pango_cairo_create_layout(cr);
+         PangoFontDescription *font = pango_font_description_from_string("Sans 9");
+         pango_layout_set_font_description(layout, font);
+         pango_layout_set_text(layout, summary, -1);
+         pango_layout_set_width(layout, (int)((RR_GTK_GRAPH_NODE_W - 58.) * PANGO_SCALE));
+         pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+         cairo_set_source_rgb(cr, .75, .83, .89);
+         cairo_move_to(cr, b->x + 18., b->y + RR_GTK_GRAPH_NODE_H - 23.);
+         pango_cairo_show_layout(cr, layout);
+         pango_font_description_free(font);
+         g_object_unref(layout);
+         cairo_restore(cr);
+      }
       if (b->timer && b->timer_mode >= 4) {
          const char *names[] = {"OUT", "DUSK", "DAWN"};
          for (unsigned pin = 0; pin < 3; pin++) {
@@ -875,27 +1089,8 @@ const char *rr_logic_canvas_hit_block(double x, double y) {
    return NULL;
 }
 gboolean rr_logic_canvas_pin_at(double x, double y) {
-   for (unsigned i = 0; i < rr_logic_block_count; i++) {
-      const gate_view_t *b = &rr_logic_blocks[i];
-      if (!logic_on_page(b->id)) {
-         continue;
-      }
-      if (b->timer && b->timer_mode >= 4) {
-         for (unsigned j = 0; j < 3; j++) {
-            if (hypot(x - output_x(b), y - solar_pin_y(b, j)) < connection_snap_radius) {
-               return TRUE;
-            }
-         }
-      } else if (!b->sign && hypot(x - output_x(b), y - b->y - 56.) < connection_snap_radius) {
-         return TRUE;
-      }
-      for (unsigned pin = 0; pin < (b->note ? 0 : b->inputs); pin++) {
-         if (hypot(x - input_x(b, pin), y - pin_y(b, pin)) < connection_snap_radius) {
-            return TRUE;
-         }
-      }
-   }
-   return FALSE;
+   logic_socket_hit_t hit;
+   return logic_socket_hit(x, y, TRUE, TRUE, &hit);
 }
 gboolean rr_logic_canvas_move_block(const char *id, double x, double y) {
    for (unsigned i = 0; i < rr_logic_block_count; i++) {
@@ -1057,9 +1252,14 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
       gtk_box_pack_start(GTK_BOX(sizes), gtk_label_new("Height"), FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(sizes), height, FALSE, FALSE, 0);
       gtk_box_pack_start(GTK_BOX(box), sizes, FALSE, FALSE, 4);
-      GtkWidget *tint = gtk_color_button_new();
+      /* GtkColorButton launches a separate transient GtkWindow. In MDI mode
+       * its chooser can land behind the overlay's GTK grab and leave both
+       * dialogs apparently stuck. Keep the chooser inside the MDI card. */
+      GtkWidget *tint = gtk_color_chooser_widget_new();
       GdkRGBA initial = {((b->off_bg >> 16) & 255) / 255., ((b->off_bg >> 8) & 255) / 255., (b->off_bg & 255) / 255., 1.};
       gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(tint), &initial);
+      gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(tint), FALSE);
+      gtk_box_pack_start(GTK_BOX(box), gtk_label_new("Note color"), FALSE, FALSE, 2);
       gtk_box_pack_start(GTK_BOX(box), tint, FALSE, FALSE, 4);
       gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
       int response = rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), NULL);
@@ -1186,7 +1386,7 @@ static void properties(gate_view_t *b, GtkWidget *parent) {
 static void wire_menu(GtkWidget *menu, const wire_view_t *w, unsigned index);
 static double wire_distance(double x, double y, const wire_view_t *w) {
    gate_view_t *dst = rr_logic_find(w->to);
-   if (!dst || w->pin >= dst->inputs) {
+   if (!logic_on_page(w->from) || !logic_on_page(w->to) || !dst || w->pin >= dst->inputs) {
       return G_MAXDOUBLE;
    }
    double sx = 0, sy = 0;
@@ -1224,12 +1424,16 @@ gboolean rr_logic_canvas_disconnect_at(double x, double y, GdkEventButton *event
    char out[RR_CONTROL_NAME_LEN] = {0};
    gboolean output = !input && output_hit(x, y, out);
    if (!input && !output) {
+      double best = 7.;
+      unsigned nearest = rr_logic_wire_count;
       for (unsigned i = 0; i < rr_logic_wire_count; i++) {
-         if (wire_distance(x, y, &rr_logic_wires[i]) <= 7.) {
-            return remove_wire_index(i);
+         const double d = wire_distance(x, y, &rr_logic_wires[i]);
+         if (d <= best) {
+            best = d;
+            nearest = i;
          }
       }
-      return FALSE;
+      return nearest < rr_logic_wire_count && remove_wire_index(nearest);
    }
    unsigned indexes[MAX_UI_WIRES], count = 0;
    for (unsigned i = 0; i < rr_logic_wire_count; i++) {
@@ -1248,7 +1452,7 @@ gboolean rr_logic_canvas_disconnect_at(double x, double y, GdkEventButton *event
       gtk_widget_show_all(menu);
       gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
    }
-   return TRUE;
+   return count > 0;
 }
 static void wire_menu(GtkWidget *menu, const wire_view_t *w, unsigned index) {
    char port[16];
@@ -1316,7 +1520,7 @@ gboolean rr_logic_canvas_note_grip_at(double x, double y) {
       if (!b->note) {
          continue;
       }
-      if (x >= b->x + b->width - 22. && x <= b->x + b->width + 4. && y >= b->y + b->height - 22. && y <= b->y + b->height + 4.) {
+      if (x >= b->x + b->width - 19. && x <= b->x + b->width && y >= b->y + b->height - 19. && y <= b->y + b->height) {
          return TRUE;
       }
    }
@@ -1325,6 +1529,23 @@ gboolean rr_logic_canvas_note_grip_at(double x, double y) {
 gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
    if (!rr_logic_model || !event) {
       return FALSE;
+   }
+   if (event->button == GDK_BUTTON_PRIMARY && event->type == GDK_BUTTON_PRESS) {
+      logic_socket_hit_t hit;
+      if (logic_socket_hit(x, y, TRUE, TRUE, &hit)) {
+         drag_wire = (gint)(hit.block - rr_logic_blocks);
+         reverse_drag = !hit.output;
+         if (reverse_drag) {
+            reverse_pin = hit.pin;
+            g_strlcpy(reverse_to, hit.block->id, sizeof(reverse_to));
+         } else if (!(hit.block->timer && hit.block->timer_mode >= 4 &&
+                      solar_pin_name(hit.block, hit.pin, drag_from))) {
+            g_strlcpy(drag_from, hit.block->id, sizeof(drag_from));
+         }
+         mouse_x = x;
+         mouse_y = y;
+         return TRUE;
+      }
    }
    for (int i = (int)rr_logic_block_count - 1; i >= 0; i--) {
       gate_view_t *b = &rr_logic_blocks[i];
@@ -1388,7 +1609,7 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
           event->type != GDK_BUTTON_PRESS) {
          continue;
       }
-      if (b->note && x >= b->x + bw - 22. && x <= b->x + bw + 4. && y >= b->y + bh - 22. && y <= b->y + bh + 4.) {
+      if (b->note && x >= b->x + bw - 19. && x <= b->x + bw && y >= b->y + bh - 19. && y <= b->y + bh) {
          resize_note = i;
          resize_origin_w = bw;
          resize_origin_h = bh;
@@ -1402,27 +1623,8 @@ gboolean rr_logic_canvas_press(double x, double y, GdkEventButton *event) {
          drag_dy = y - b->y;
          return TRUE;
       }
-      if (!b->sign && hypot(x - output_x(b), y - b->y - 56.) < connection_snap_radius) {
-         drag_wire = i;
-         reverse_drag = FALSE;
-         g_strlcpy(drag_from, b->id, sizeof(drag_from));
-         mouse_x = x;
-         mouse_y = y;
-         return TRUE;
-      }
-      for (unsigned pin = 0; pin < (b->note ? 0 : b->inputs); pin++) {
-         if (hypot(x - input_x(b, pin), y - pin_y(b, pin)) < connection_snap_radius) {
-            drag_wire = i;
-            reverse_drag = TRUE;
-            reverse_pin = pin;
-            g_strlcpy(reverse_to, b->id, sizeof(reverse_to));
-            mouse_x = x;
-            mouse_y = y;
-            return TRUE;
-         }
-      }
       if (x >= b->x && y >= b->y &&
-          (b->sign ? (x <= b->x + bw && y <= b->y + bh)
+          ((b->sign || logic_is_gate(b)) ? (x <= b->x + bw && y <= b->y + bh)
                    : rr_gtk_graph_shape_contains(b->constant ? RR_GTK_GRAPH_SHAPE_UTILITY : shape_for(b->kind), x - b->x, y - b->y))) {
          drag_block = i;
          drag_dx = x - b->x;

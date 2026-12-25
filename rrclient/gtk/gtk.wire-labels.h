@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Shared view-only wire annotations. Paths are borrowed for one paint.
+ * All coordinates are logical canvas units, font sizes are screen pixels. */
+#ifndef RR_GTK_WIRE_LABELS_H
+#define RR_GTK_WIRE_LABELS_H
+#include <librustyui/gtk.patchbay.render.h>
+#include <rrclient/database.h>
+typedef struct { double x0,y0,x1,y1; } rr_wire_label_rect_t;
+typedef struct {
+   const cairo_path_t *path;
+   const char *source, *target, *value;
+} rr_wire_label_entry_t;
+typedef struct {
+   GArray *boxes, *wires;
+   rr_wire_label_rect_t viewport;
+   double scale;
+} rr_wire_label_frame_t;
+static inline gboolean rr_wire_label_pref(guint which) {
+   char *v = rrclient_database_setting_get(which ? "ui.patchbay.wire-endpoints" : "ui.patchbay.wire-values");
+   gboolean enabled = !v || g_strcmp0(v,"false");
+   g_free(v);
+   return enabled;
+}
+static inline void rr_wire_label_frame_init(rr_wire_label_frame_t *f, double scale,
+   double x, double y, double w, double h) {
+   *f = (rr_wire_label_frame_t){.boxes=g_array_new(FALSE,FALSE,sizeof(rr_wire_label_rect_t)),
+      .wires=g_array_new(FALSE,FALSE,sizeof(rr_wire_label_entry_t)),
+      .scale=MAX(.01,scale),.viewport={x,y,x+w,y+h}};
+}
+static inline void rr_wire_label_frame_clear(rr_wire_label_frame_t *f) {
+   g_array_unref(f->boxes); g_array_unref(f->wires);
+}
+static inline void rr_wire_label_obstacle(rr_wire_label_frame_t *f,double x,double y,double w,double h) {
+   const double p = 4./f->scale;
+   rr_wire_label_rect_t rect={x-p,y-p,x+w+p,y+h+p};
+   g_array_append_val(f->boxes,rect);
+}
+static inline void rr_wire_label_nodes(rr_wire_label_frame_t *f,const rr_gtk_graph_node_t *nodes,guint n) {
+   for (guint i=0;i<n;i++) {
+      if (!nodes[i].hidden && !nodes[i].ports_only) {
+         rr_wire_label_obstacle(f,nodes[i].x,nodes[i].y,RR_GTK_GRAPH_NODE_W,rr_gtk_graph_node_height(&nodes[i]));
+      }
+   }
+}
+static inline gboolean rr_wire_label_inside(rr_wire_label_rect_t r,double x,double y) {
+   return x>=r.x0 && x<=r.x1 && y>=r.y0 && y<=r.y1;
+}
+static inline gboolean rr_wire_label_overlap(rr_wire_label_rect_t a,rr_wire_label_rect_t b) {
+   return a.x0<b.x1 && a.x1>b.x0 && a.y0<b.y1 && a.y1>b.y0;
+}
+/* Clip a segment to a rectangle (Liang-Barsky). Also used for clearance
+ * testing, including wires that cross a label between sampled points. */
+static inline gboolean rr_wire_label_clip(rr_wire_label_rect_t r,double x,double y,
+   double dx,double dy,double *lo,double *hi) {
+   double p[]={-dx,dx,-dy,dy},q[]={x-r.x0,r.x1-x,y-r.y0,r.y1-y};
+   *lo=0.; *hi=1.;
+   for (guint i=0;i<4;i++) {
+      if (fabs(p[i])<1e-9) {
+         if (q[i]<0.) return FALSE;
+      } else {
+         double t=q[i]/p[i];
+         if (p[i]<0.) *lo=MAX(*lo,t);
+         else *hi=MIN(*hi,t);
+         if (*lo>*hi) return FALSE;
+      }
+   }
+   return TRUE;
+}
+static inline double rr_wire_label_sample(const cairo_path_t *path,rr_wire_label_rect_t clip,
+   double target,double *x,double *y,double *nx,double *ny) {
+   double length=0.,px=0.,py=0.;
+   gboolean have=FALSE;
+   for (int i=0;path && i<path->num_data;i+=path->data[i].header.length) {
+      const cairo_path_data_t *d=&path->data[i];
+      if (d->header.type==CAIRO_PATH_MOVE_TO) {
+         px=d[1].point.x; py=d[1].point.y; have=TRUE;
+      } else if (d->header.type==CAIRO_PATH_LINE_TO && have) {
+         double dx=d[1].point.x-px,dy=d[1].point.y-py,lo,hi;
+         double len=hypot(dx,dy);
+         if (len>1e-6 && rr_wire_label_clip(clip,px,py,dx,dy,&lo,&hi)) {
+            double span=len*(hi-lo);
+            if (target>=0. && target<=length+span) {
+               double t=lo+(target-length)/len;
+               *x=px+dx*t; *y=py+dy*t; *nx=-dy/len; *ny=dx/len;
+               return target;
+            }
+            length+=span;
+         }
+         px=d[1].point.x; py=d[1].point.y;
+      }
+   }
+   return length;
+}
+static inline gboolean rr_wire_label_endpoints(const cairo_path_t *p,double *ax,double *ay,double *zx,double *zy) {
+   gboolean have=FALSE;
+   for (int i=0;p && i<p->num_data;i+=p->data[i].header.length) {
+      const cairo_path_data_t *d=&p->data[i];
+      if (d->header.type!=CAIRO_PATH_MOVE_TO && d->header.type!=CAIRO_PATH_LINE_TO) continue;
+      *zx=d[1].point.x; *zy=d[1].point.y;
+      if (!have) { *ax=*zx; *ay=*zy; have=TRUE; }
+   }
+   return have;
+}
+static inline gboolean rr_wire_label_clear(const rr_wire_label_frame_t *f,rr_wire_label_rect_t box) {
+   if (!rr_wire_label_inside(f->viewport,box.x0,box.y0) || !rr_wire_label_inside(f->viewport,box.x1,box.y1)) return FALSE;
+   for (guint i=0;i<f->boxes->len;i++) {
+      if (rr_wire_label_overlap(box,g_array_index(f->boxes,rr_wire_label_rect_t,i))) return FALSE;
+   }
+   for (guint i=0;i<f->wires->len;i++) {
+      const cairo_path_t *p=g_array_index(f->wires,rr_wire_label_entry_t,i).path;
+      /* A nonzero clipped length means some cable crosses this rectangle. */
+      if (rr_wire_label_sample(p,box,-1.,NULL,NULL,NULL,NULL)>0.) return FALSE;
+   }
+   return TRUE;
+}
+static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
+   const cairo_path_t *path,const char *text,double length,gboolean near_end) {
+   cairo_text_extents_t ext;
+   cairo_text_extents(cr,text,&ext);
+   const double pad=3./f->scale, height=14./f->scale, width=ext.width+2.*pad;
+   if (width*f->scale>420. || length*f->scale<22.) return FALSE;
+   const double middle[]={.50,.38,.62,.25,.75,.15,.85};
+   const double end[]={.88,.75,.62,.50,.38,.25,.12};
+   const double *fractions=near_end?end:middle;
+   for (guint i=0;i<G_N_ELEMENTS(middle);i++) {
+      double x=0.,y=0.,nx=0.,ny=0.;
+      rr_wire_label_sample(path,f->viewport,length*fractions[i],&x,&y,&nx,&ny);
+      /* Offset perpendicular to the actual centerline, never over the wire. */
+      const double gap=6./f->scale+fabs(nx)*width*.5+fabs(ny)*height*.5;
+      for (int side=1;side>=-1;side-=2) {
+         double cx=x+side*gap*nx,cy=y+side*gap*ny;
+         rr_wire_label_rect_t box={cx-width*.5,cy-height*.5,cx+width*.5,cy+height*.5};
+         if (!rr_wire_label_clear(f,box)) continue;
+         cairo_set_source_rgba(cr,.10,.12,.15,.88);
+         cairo_rectangle(cr,box.x0,box.y0,width,height);
+         cairo_fill(cr);
+         cairo_set_source_rgba(cr,.87,.91,.94,.96);
+         cairo_move_to(cr,cx-ext.width*.5-ext.x_bearing,cy-ext.height*.5-ext.y_bearing);
+         cairo_show_text(cr,text);
+         g_array_append_val(f->boxes,box);
+         return TRUE;
+      }
+   }
+   return FALSE;
+}
+static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
+   gboolean values=rr_wire_label_pref(0), endpoints=rr_wire_label_pref(1);
+   if ((!values && !endpoints) || f->scale<.3) return;
+   cairo_save(cr);
+   cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
+   cairo_set_font_size(cr,10./f->scale);
+   guint placed=0, attempted=0;
+   /* Values have priority over endpoint names. Cap work on dense graphs. */
+   for (guint pass=0;pass<2 && placed<48;pass++) {
+      attempted=0;
+      if ((!pass && !values) || (pass && !endpoints)) continue;
+      for (guint i=0;i<f->wires->len && placed<48 && attempted<96;i++) {
+         rr_wire_label_entry_t e=g_array_index(f->wires,rr_wire_label_entry_t,i);
+         if (!e.path || e.path->status!=CAIRO_STATUS_SUCCESS) continue;
+         char label[180];
+         if (!pass) {
+            if (!e.value || !*e.value) continue;
+            g_strlcpy(label,e.value,sizeof(label));
+         } else {
+            double ax,ay,zx,zy;
+            if (!rr_wire_label_endpoints(e.path,&ax,&ay,&zx,&zy)) continue;
+            gboolean a=!rr_wire_label_inside(f->viewport,ax,ay)&&e.source&&*e.source;
+            gboolean z=!rr_wire_label_inside(f->viewport,zx,zy)&&e.target&&*e.target;
+            if (!a&&!z) continue;
+            g_snprintf(label,sizeof(label),"%s%s%s%s%s",a?"A: ":"",a?e.source:"",
+               a&&z?"  ":"",z?"Z: ":"",z?e.target:"");
+         }
+         double len=rr_wire_label_sample(e.path,f->viewport,-1.,NULL,NULL,NULL,NULL);
+         if (len*f->scale<22.) continue;
+         attempted++;
+         if (rr_wire_label_place(cr,f,e.path,label,len,!pass)) placed++;
+      }
+   }
+   cairo_restore(cr);
+}
+#endif

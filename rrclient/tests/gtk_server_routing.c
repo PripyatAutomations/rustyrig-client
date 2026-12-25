@@ -880,18 +880,20 @@ int main(void) {
    }
    rr_gtk_graph_node_t eight_channel = {.ports = eight, .port_count = 8};
    assert(rr_gtk_graph_node_height(&eight_channel) == audio_card_visual_height(8, 2));
-   /* Snapshot transport must round-trip and reject code injection headlessly. */
-   const char *fixture = "[audio-routing]\nversion=7\n";
-   gchar *encoded = rr_gtk_patchbay_script_export("server-audio", fixture);
+   /* Server export now uses the graph document, not executable scripts. */
+   rr_audio_route_document_t *fixture = g_new0(rr_audio_route_document_t, 1);
+   rr_audio_route_document_init(fixture);
+   gchar *encoded = rr_audio_route_document_format(fixture);
    assert(encoded);
-   gchar *decoded = rr_gtk_patchbay_script_import("server-audio", encoded);
-   assert(decoded && !strcmp(decoded, fixture));
-   g_free(decoded);
-   assert(!rr_gtk_patchbay_script_import("client-audio-layout", encoded));
-   gchar *injected = g_strconcat(encoded, "dangerous();\n", NULL);
-   assert(!rr_gtk_patchbay_script_import("server-audio", injected));
-   g_free(injected);
+   rr_audio_route_document_t *decoded = g_new0(rr_audio_route_document_t, 1);
+   assert(rr_audio_route_document_parse(encoded, decoded, NULL, 0));
+   gchar *roundtrip = rr_audio_route_document_format(decoded);
+   assert(roundtrip && !strcmp(roundtrip, encoded));
+   g_free(roundtrip);
+   assert(!rr_audio_route_document_parse("dangerous();", decoded, NULL, 0));
    g_free(encoded);
+   g_free(decoded);
+   g_free(fixture);
    if (!gtk_init_check(NULL, NULL)) {
       puts("SKIP: GTK display unavailable");
       return 0;

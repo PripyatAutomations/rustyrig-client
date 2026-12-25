@@ -1,5 +1,6 @@
 #include <librustyrig/block.registry.h>
 #include <librustyrig/iq.h>
+#include <librustyrig/midi.graph.h>
 #include <librrprotocol/bridge.iq.h>
 //
 // rrclient/audio.c: client-side audio transport through fwdsp.
@@ -221,6 +222,9 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 static void audio_primary_modem_hq_pcm(const char *name, const void *pcm, size_t bytes, void *unused);
 static void rrclient_mic_capture_native(const char *name, const void *samples, size_t length, void *user);
 static gboolean audio_native_pcm_tick(gpointer unused);
+static void audio_cv_tick(void);
+static void audio_cv_restore(void);
+static void audio_cv_binding_request(const rr_event_message_t *message, void *unused);
 static void audio_primary_capture_reconcile(void);
 static void audio_modem_hq_capture_reconcile(void);
 static void audio_primary_native_capture_stop(void);
@@ -441,7 +445,8 @@ static unsigned char osc_bus[RR_AUDIO_OSC_MAX][2];
 /* Numeric signal registry. Values are live; only bindings are persisted.
  * Missing/stale controls never overwrite the configured fallback. */
 static gboolean audio_osc_has_low_consumer(unsigned slot);
-#define RR_OSC_CONTROL_SOURCES 64
+static bool audio_midi_source_online(const char *source);
+#define RR_OSC_CONTROL_SOURCES 128
 typedef struct {
    char id[64];
    double value;
@@ -494,8 +499,12 @@ bool audio_numeric_source_value(const char *name, double *value) {
    if (rr_audio_utility_score(name, value)) {
       return true;
    }
-   if (!name || !value || !audio_osc_control_source(name)) {
+   if (!name || !value) {
       return false;
+   }
+   if (!audio_osc_control_source(name)) {
+      bool valid = false;
+      return rr_logic_output_voltage(name, &valid, value) && valid;
    }
    rr_osc_numeric_t *source = audio_osc_numeric_slot(name, FALSE);
    if (!source || !source->valid || !isfinite(source->value)) {
@@ -508,15 +517,20 @@ bool audio_numeric_source_value(const char *name, double *value) {
 /* Voltmeter sinks live in the core routing namespace. The face is supplied
  * by scripts; this registry only owns a bounded persistent voltage tap. */
 typedef struct {
-   bool active;
+   bool active, pcm;
+   unsigned channel;
    char source[64];
-   char input_kind; /* 'C' = logic/CV, 'P' = PCM voltage probe */
-   char channel;    /* L or R; mono follows L */
+   double peak;
+   gint64 sampled_at;
 } rr_voltage_meter_t;
+G_LOCK_DEFINE_STATIC(voltage_meter);
+static gint voltage_pcm_count;
 static rr_voltage_meter_t voltage_meters[RR_AUDIO_VOLT_METER_MAX];
 static gboolean voltage_meters_loaded;
 static void audio_voltage_meter_load(void) {
+   G_LOCK(voltage_meter);
    if (voltage_meters_loaded) {
+      G_UNLOCK(voltage_meter);
       return;
    }
    voltage_meters_loaded = TRUE;
@@ -528,87 +542,21 @@ static void audio_voltage_meter_load(void) {
       g_free(enabled);
       g_snprintf(key, sizeof(key), "audio.voltmeter.%u.source", i + 1);
       char *source = rrclient_database_setting_get(key);
-      if (source && strlen(source) < sizeof(voltage_meters[i].source)) {
+      if (voltage_meters[i].active && source && strlen(source) < sizeof(voltage_meters[i].source)) {
          g_strlcpy(voltage_meters[i].source, source, sizeof(voltage_meters[i].source));
       }
       g_free(source);
-      g_snprintf(key, sizeof(key), "audio.voltmeter.%u.kind", i + 1);
-      char *kind = rrclient_database_setting_get(key);
-      voltage_meters[i].input_kind = kind && !strcmp(kind, "P") ? 'P' : 'C';
-      g_free(kind);
-      g_snprintf(key, sizeof(key), "audio.voltmeter.%u.channel", i + 1);
-      char *channel = rrclient_database_setting_get(key);
-      voltage_meters[i].channel = channel && !strcmp(channel, "R") ? 'R' : 'L';
-      g_free(channel);
-   }
-}
-/* Observe only already-registered PCM streams. A meter may not open a
- * capture device, create a source, or change an existing graph route. */
-static bool audio_pcm_voltage(const char *id, unsigned channel,
-                              double *volts, bool *registered) {
-   rr_audio_engine_t *engines[] = {
-      rx_engine, hq_engine, tx_engine, chat_engine
-   };
-   rr_pcm_stream_format_t format;
-   if (registered) {
-      *registered = false;
-   }
-   for (unsigned i = 0; i < G_N_ELEMENTS(engines); i++) {
-      if (!engines[i]) {
-         continue;
+      g_snprintf(key, sizeof(key), "audio.voltmeter.%u.input", i + 1);
+      char *input = rrclient_database_setting_get(key);
+      if (voltage_meters[i].source[0] && input &&
+          (!strcmp(input, "pcm-l") || !strcmp(input, "pcm-r"))) {
+         voltage_meters[i].pcm = true;
+         voltage_meters[i].channel = !strcmp(input, "pcm-r");
+         g_atomic_int_inc(&voltage_pcm_count);
       }
-      if (rr_audio_engine_stream_format(engines[i], id, &format)) {
-         if (registered) {
-            *registered = true;
-         }
-         if (volts && rr_audio_engine_stream_voltage(engines[i], id,
-                                                     channel, volts)) {
-            return true;
-         }
-      }
+      g_free(input);
    }
-   for (unsigned i = 0; i < extra_audio_count; i++) {
-      rr_audio_engine_t *engine = extra_audio[i].mixer;
-      if (!engine || !rr_audio_engine_stream_format(engine, id, &format)) {
-         continue;
-      }
-      if (registered) {
-         *registered = true;
-      }
-      if (volts && rr_audio_engine_stream_voltage(engine, id,
-                                                  channel, volts)) {
-         return true;
-      }
-   }
-   return false;
-}
-static void audio_voltage_probe_refresh(const char *source) {
-   if (!source || !*source) {
-      return;
-   }
-   bool enabled = false;
-   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
-      const rr_voltage_meter_t *meter = &voltage_meters[i];
-      if (meter->active && meter->input_kind == 'P' &&
-          !strcmp(meter->source, source)) {
-         enabled = true;
-         break;
-      }
-   }
-   rr_audio_engine_t *engines[] = {
-      rx_engine, hq_engine, tx_engine, chat_engine
-   };
-   for (unsigned i = 0; i < G_N_ELEMENTS(engines); i++) {
-      if (engines[i]) {
-         rr_audio_engine_stream_probe(engines[i], source, enabled);
-      }
-   }
-   for (unsigned i = 0; i < extra_audio_count; i++) {
-      if (extra_audio[i].mixer) {
-         rr_audio_engine_stream_probe(extra_audio[i].mixer,
-                                      source, enabled);
-      }
-   }
+   G_UNLOCK(voltage_meter);
 }
 static bool audio_voltage_source_ok(const char *source) {
    if (!source || !*source) {
@@ -627,22 +575,23 @@ static bool audio_voltage_source_ok(const char *source) {
        slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
       return true;
    }
-   bool registered = false;
-   audio_pcm_voltage(source, 0, NULL, &registered);
-   return registered;
+   /* PCM sources are validated by audio_voltage_meter_bind_pcm(), not
+    * interpreted as scalar/CV values. */
+   return false;
 }
 static void audio_voltage_meter_changed(unsigned slot) {
    char key[80];
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t meter = voltage_meters[slot - 1];
+   G_UNLOCK(voltage_meter);
    g_snprintf(key, sizeof(key), "audio.voltmeter.%u.enabled", slot);
-   rrclient_database_setting_set(key, voltage_meters[slot - 1].active ? "1" : "0");
+   rrclient_database_setting_set(key, meter.active ? "1" : "0");
    g_snprintf(key, sizeof(key), "audio.voltmeter.%u.source", slot);
-   rrclient_database_setting_set(key, voltage_meters[slot - 1].source);
-   g_snprintf(key, sizeof(key), "audio.voltmeter.%u.kind", slot);
-   rrclient_database_setting_set(key,
-      voltage_meters[slot - 1].input_kind == 'P' ? "P" : "C");
-   g_snprintf(key, sizeof(key), "audio.voltmeter.%u.channel", slot);
-   rrclient_database_setting_set(key,
-      voltage_meters[slot - 1].channel == 'R' ? "R" : "L");
+   rrclient_database_setting_set(key, meter.source);
+   g_snprintf(key, sizeof(key), "audio.voltmeter.%u.input", slot);
+   rrclient_database_setting_set(key, meter.pcm ? (meter.channel ? "pcm-r" : "pcm-l") : "cv");
+   Log(LOG_DEBUG, "audio.voltmeter", "Meter %u: %s (%s)", slot,
+       meter.source[0] ? meter.source : "disconnected", meter.pcm ? "PCM peak" : "CV");
    event_emit("client.audio.route.changed", NULL, NULL);
    event_emit("client.voltmeter.changed", NULL, NULL);
 }
@@ -651,125 +600,206 @@ bool audio_voltage_meter_create(unsigned slot) {
       return false;
    }
    audio_voltage_meter_load();
-   if (voltage_meters[slot - 1].active) {
-      return false;
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t *m = &voltage_meters[slot - 1];
+   bool ok = !m->active;
+   if (ok) {
+      *m = (rr_voltage_meter_t){.active = true};
    }
-   voltage_meters[slot - 1].active = true;
-   voltage_meters[slot - 1].source[0] = 0;
-   voltage_meters[slot - 1].input_kind = 'C';
-   voltage_meters[slot - 1].channel = 'L';
-   audio_voltage_meter_changed(slot);
-   return true;
+   G_UNLOCK(voltage_meter);
+   if (ok) {
+      audio_voltage_meter_changed(slot);
+   }
+   return ok;
 }
 bool audio_voltage_meter_remove(unsigned slot) {
    if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
       return false;
    }
    audio_voltage_meter_load();
-   if (!voltage_meters[slot - 1].active) {
-      return false;
-   }
-   char prior[64];
-   g_strlcpy(prior, voltage_meters[slot - 1].source, sizeof(prior));
-   memset(&voltage_meters[slot - 1], 0, sizeof(voltage_meters[slot - 1]));
-   audio_voltage_probe_refresh(prior);
-   audio_voltage_meter_changed(slot);
-   return true;
-}
-bool audio_voltage_meter_bind_channel(unsigned slot, const char *source,
-                                      char channel) {
-   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX ||
-       (channel != 'L' && channel != 'R')) {
-      return false;
-   }
-   audio_voltage_meter_load();
-   bool registered = false;
-   if (source && *source) {
-      audio_pcm_voltage(source, channel == 'R', NULL, &registered);
-      if (!registered) {
-         return false;
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t *m = &voltage_meters[slot - 1];
+   bool ok = m->active;
+   if (ok) {
+      if (m->pcm) {
+         g_atomic_int_add(&voltage_pcm_count, -1);
       }
+      *m = (rr_voltage_meter_t){0};
    }
-   if (!voltage_meters[slot - 1].active) {
-      return false;
+   G_UNLOCK(voltage_meter);
+   if (ok) {
+      audio_voltage_meter_changed(slot);
    }
-   rr_voltage_meter_t *meter = &voltage_meters[slot - 1];
-   char prior[64];
-   g_strlcpy(prior, meter->source, sizeof(prior));
-   g_strlcpy(meter->source, source ? source : "", sizeof(meter->source));
-   meter->input_kind = 'P';
-   meter->channel = channel;
-   audio_voltage_probe_refresh(prior);
-   audio_voltage_probe_refresh(meter->source);
-   audio_voltage_meter_changed(slot);
-   return true;
+   return ok;
 }
-bool audio_voltage_meter_is_pcm(unsigned slot, char *channel) {
-   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
+static bool audio_voltage_meter_bind_input(unsigned slot, const char *source, bool pcm, unsigned channel) {
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX || channel > 1 ||
+       (source && strlen(source) >= 64) ||
+       (pcm ? !source || !*source : !audio_voltage_source_ok(source))) {
       return false;
    }
    audio_voltage_meter_load();
-   const rr_voltage_meter_t *meter = &voltage_meters[slot - 1];
-   if (channel) {
-      *channel = meter->channel == 'R' ? 'R' : 'L';
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t *m = &voltage_meters[slot - 1];
+   bool ok = m->active;
+   if (ok) {
+      if (m->pcm != pcm) {
+         g_atomic_int_add(&voltage_pcm_count, pcm ? 1 : -1);
+      }
+      m->pcm = pcm;
+      m->channel = channel;
+      m->peak = 0.;
+      m->sampled_at = 0;
+      g_strlcpy(m->source, source ? source : "", sizeof(m->source));
    }
-   return meter->active && meter->input_kind == 'P';
+   G_UNLOCK(voltage_meter);
+   if (ok) {
+      audio_voltage_meter_changed(slot);
+   }
+   return ok;
 }
 bool audio_voltage_meter_bind(unsigned slot, const char *source) {
-   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX ||
-       !audio_voltage_source_ok(source)) {
-      return false;
-   }
-   audio_voltage_meter_load();
-   if (!voltage_meters[slot - 1].active) {
-      return false;
-   }
-   rr_voltage_meter_t *meter = &voltage_meters[slot - 1];
-   char prior[64];
-   g_strlcpy(prior, meter->source, sizeof(prior));
-   g_strlcpy(meter->source, source ? source : "", sizeof(meter->source));
-   meter->input_kind = 'C';
-   meter->channel = 'L';
-   audio_voltage_probe_refresh(prior);
-   audio_voltage_meter_changed(slot);
-   return true;
+   return audio_voltage_meter_bind_input(slot, source, false, 0);
 }
-bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts) {
+bool audio_voltage_meter_bind_pcm(unsigned slot, const char *source, unsigned channel) {
+   return audio_voltage_meter_bind_input(slot, source, true, channel);
+}
+bool audio_voltage_meter_pcm(unsigned slot, unsigned *channel);
+/* Compatibility with the earlier v1.2-pre physical-channel interface.
+ * Both spellings now use one synchronized PCM voltmeter implementation. */
+bool audio_voltage_meter_bind_channel(unsigned slot, const char *source, char channel) {
+   if (channel != 'L' && channel != 'R') {
+      return false;
+   }
+   return audio_voltage_meter_bind_pcm(slot, source, channel == 'R');
+}
+bool audio_voltage_meter_is_pcm(unsigned slot, char *channel) {
+   unsigned pcm_channel = 0;
+   bool pcm = audio_voltage_meter_pcm(slot, &pcm_channel);
+   if (channel) {
+      *channel = pcm_channel ? 'R' : 'L';
+   }
+   return pcm;
+}
+bool audio_voltage_meter_pcm(unsigned slot, unsigned *channel) {
    if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
       return false;
    }
    audio_voltage_meter_load();
-   const rr_voltage_meter_t *m = &voltage_meters[slot - 1];
-   if (!m->active) {
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t m = voltage_meters[slot - 1];
+   G_UNLOCK(voltage_meter);
+   if (channel) {
+      *channel = m.channel;
+   }
+   return m.active && m.pcm;
+}
+static bool audio_voltage_meter_matches_pcm(const rr_voltage_meter_t *m, const char *id, unsigned *channel) {
+   if (!m->active || !m->pcm || !m->source[0]) {
       return false;
    }
+   *channel = m->channel;
+   if (!strcmp(m->source, id)) {
+      return true;
+   }
+   if (g_str_has_prefix(m->source, "osc.") && strlen(m->source) + 2 < 64) {
+      char pin[64];
+      g_snprintf(pin, sizeof(pin), "%s.%c", m->source, m->channel ? 'Q' : 'I');
+      if (!strcmp(pin, id)) {
+         *channel = 0;
+         return true;
+      }
+   }
+   return false;
+}
+static bool audio_voltage_meter_wants(const char *id) {
+   if (!g_atomic_int_get(&voltage_pcm_count)) {
+      return false;
+   }
+   bool wanted = false;
+   G_LOCK(voltage_meter);
+   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+      unsigned channel;
+      if (audio_voltage_meter_matches_pcm(&voltage_meters[i], id, &channel)) {
+         wanted = true;
+         break;
+      }
+   }
+   G_UNLOCK(voltage_meter);
+   return wanted;
+}
+static void audio_voltage_meter_feed(const char *id, const void *pcm, size_t frames,
+                                     const rr_pcm_stream_format_t *format) {
+   if (!g_atomic_int_get(&voltage_pcm_count) || format->format != RR_PCM_S16LE ||
+       !G_TRYLOCK(voltage_meter)) {
+      return;
+   }
+   gint64 now = g_get_monotonic_time();
+   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+      rr_voltage_meter_t *m = &voltage_meters[i];
+      unsigned channel;
+      if (!audio_voltage_meter_matches_pcm(m, id, &channel) || channel >= format->channels) {
+         continue;
+      }
+      const int16_t *samples = pcm;
+      unsigned peak = 0;
+      for (size_t n = 0; n < frames; n++) {
+         int sample = samples[n * format->channels + channel];
+         unsigned magnitude = (unsigned)(sample < 0 ? -sample : sample);
+         if (magnitude > peak) {
+            peak = magnitude;
+         }
+      }
+      double volts = 10. * peak / 32768.;
+      double decay = m->sampled_at ? exp(-(now - m->sampled_at) / 200000.) : 0.;
+      m->peak = MAX(volts, m->peak * decay);
+      m->sampled_at = now;
+   }
+   G_UNLOCK(voltage_meter);
+}
+bool audio_voltage_meter_info(unsigned slot, char source[64], bool *connected, bool *valid, double *volts) {
    if (source) {
-      g_strlcpy(source, m->source, 64);
+      source[0] = 0;
    }
    if (connected) {
-      *connected = !!m->source[0];
+      *connected = false;
+   }
+   if (valid) {
+      *valid = false;
+   }
+   if (volts) {
+      *volts = 0.;
+   }
+   if (!slot || slot > RR_AUDIO_VOLT_METER_MAX) {
+      return false;
+   }
+   audio_voltage_meter_load();
+   G_LOCK(voltage_meter);
+   rr_voltage_meter_t m = voltage_meters[slot - 1];
+   G_UNLOCK(voltage_meter);
+   if (!m.active) {
+      return false;
+   }
+   if (!m.source[0]) {
+      return true;
+   }
+   if (source) {
+      g_strlcpy(source, m.source, 64);
+   }
+   if (connected) {
+      *connected = true;
    }
    double value = 0.;
    bool present = false;
-   if (m->source[0]) {
-      /* Logic signals are CV (0/10 V), not arbitrary numeric properties
-       * measured in Hz, dB or percentages. Preserve invalid state. */
-      if (m->input_kind == 'P') {
-         present = audio_pcm_voltage(m->source, m->channel == 'R',
-                                     &value, NULL);
-      } else if (!rr_logic_output_voltage(m->source, &present, &value)) {
-         present = audio_numeric_source_value(m->source, &value);
-         /* A normalized numeric CV output maps 0..1 to 0..10 V.
-          * Values expressed in Hz, dB or other units are not silently
-          * interpreted as volts; those need a typed scaling block. */
-         if (present && value >= 0. && value <= 1.) {
-            value *= 10.;
-         } else {
-            present = false;
-         }
-      }
-      present = present && isfinite(value);
+   if (m.pcm) {
+      present = m.sampled_at > 0 && g_get_monotonic_time() - m.sampled_at < 500000;
+      value = m.peak;
+   } else if (audio_osc_control_source(m.source)) {
+      present = audio_numeric_source_value(m.source, &value);
+   } else if (!rr_logic_output_voltage(m.source, &present, &value)) {
+      present = audio_numeric_source_value(m.source, &value);
    }
+   present = present && isfinite(value);
    if (valid) {
       *valid = present;
    }
@@ -815,6 +845,7 @@ static void audio_osc_control_restore(void) {
                control->value = value;
                control->valid = TRUE;
                control->persistent = TRUE;
+               rr_logic_signal_voltage(control->id, true, control->value);
             }
          }
       }
@@ -864,6 +895,11 @@ static void audio_osc_control_request(const rr_event_message_t *message, void *u
       return;
    }
    if (request.action == 'V' || request.action == 'S') {
+      /* Physical MIDI outputs are live sources; never save a held note
+       * or controller position as a persistent fallback. */
+      if (request.action == 'S' && g_str_has_prefix(request.source, "control.midi.")) {
+         return;
+      }
       if (!isfinite(request.value)) {
          return;
       }
@@ -874,6 +910,7 @@ static void audio_osc_control_request(const rr_event_message_t *message, void *u
       const gboolean new_source = !source->valid;
       source->value = request.value;
       source->valid = TRUE;
+      rr_logic_signal_voltage(source->id, true, source->value);
       if (request.action == 'S') {
          source->persistent = TRUE;
          char key[96], number[G_ASCII_DTOSTR_BUF_SIZE];
@@ -910,6 +947,7 @@ static void audio_osc_control_request(const rr_event_message_t *message, void *u
       char key[96];
       g_snprintf(key, sizeof(key), "audio.control.%s", source->id);
       rrclient_database_setting_set(key, "");
+      rr_logic_signal_voltage(source->id, false, 0.);
       memset(source, 0, sizeof(*source));
       audio_osc_control_save_list();
       event_emit("client.audio.route.changed", NULL, NULL);
@@ -1292,7 +1330,9 @@ static void tx_mix_output(const int16_t *stereo, size_t frames, unsigned mask, v
    (void)unused;
    if (stereo && frames && mask) {
       g_atomic_int_inc(&tx_diag_lq_out);
+      rr_audio_graph_pcm_account("local.mix.tx.lq", TRUE, frames);
       const rr_pcm_stream_format_t format = {16000, 2, RR_PCM_S16LE};
+      audio_voltage_meter_feed("local.mix.tx.lq", stereo, frames, &format);
       rr_roomtx_feed_channels("local.mix.tx.lq", stereo, frames, &format, mask);
    }
 }
@@ -1322,6 +1362,7 @@ static void tx_hq_mix_output(const int16_t *stereo, size_t frames, unsigned mask
    if (stereo && frames && mask) {
       g_atomic_int_inc(&tx_diag_hq_out);
       const rr_pcm_stream_format_t format = {tx_hq_rate, 2, RR_PCM_S16LE};
+      audio_voltage_meter_feed("local.mix.tx.hq", stereo, frames, &format);
       rr_roomtx_feed_channels("local.mix.tx.hq", stereo, frames, &format, mask);
    }
 }
@@ -1411,8 +1452,10 @@ static void rx_low_bus_output(const int16_t *pcm, size_t frames, void *user) {
 
    /* The prepared graph connection is authoritative. This callback only
     * delivers samples across a connected boundary; it cannot create one. */
-   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) && hq_engine)
-      (void)rr_audio_engine_push_pcm(hq_engine, HQ_BUS_LEGACY_ID, pcm, frames);
+   if (frames && g_atomic_int_get(&rx16_hq_edge_connected) && hq_engine &&
+       rr_audio_engine_push_pcm(hq_engine, HQ_BUS_LEGACY_ID, pcm, frames)) {
+      rr_audio_graph_pcm_account("local.resample.rx.hq", FALSE, frames);
+   }
 }
 
 /* Voice speaker PCM is mixed independently from every radio bus and is
@@ -1488,12 +1531,14 @@ static void rx_sink_output(const int16_t *pcm, size_t frames, void *user) {
    }
    if (primary_playback_device.native_endpoint) {
       if (rr_audio_host_endpoint_submit(primary_playback_device.native_endpoint, device_pcm, frames)) {
+         rr_audio_graph_pcm_account("local.dsp0.speaker.hq", FALSE, frames);
          g_atomic_int_inc(&rx_sink_written_blocks);
       } else {
          g_atomic_int_inc(&rx_sink_failed_blocks);
       }
    } else if (rx_sink_fd >= 0) {
       if (fwdsp_pcm_write_fd(rx_sink_fd, device_pcm, frames * channels * sizeof(int16_t))) {
+         rr_audio_graph_pcm_account("local.dsp0.speaker.hq", FALSE, frames);
          g_atomic_int_inc(&rx_sink_written_blocks);
       } else {
          g_atomic_int_inc(&rx_sink_failed_blocks);
@@ -1560,7 +1605,20 @@ static rr_audio_engine_t *audio_stream_engine(const char *id) {
  * prepared membership set; never query SQLite or allocate under audio load. */
 static GMutex audio_graph_mute_lock;
 static GHashTable *audio_graph_muted_sources;
-static char audio_primary_speaker_mute_source[64];
+/* A separate listener-only gate: never add this set to the producer
+ * suppression path in audio_source_graph_muted or decoder fanout. */
+static GHashTable *audio_graph_talkback_muted_sources;
+static volatile gint audio_talkback_opt_out;
+static bool audio_talkback_monitor_muted(const char *source) {
+   if (!source || !*source) {
+      return false;
+   }
+   g_mutex_lock(&audio_graph_mute_lock);
+   const bool muted = audio_graph_talkback_muted_sources &&
+      g_hash_table_contains(audio_graph_talkback_muted_sources, source);
+   g_mutex_unlock(&audio_graph_mute_lock);
+   return muted;
+}
 bool audio_source_graph_muted(const char *source) {
    if (!source || !*source) {
       return false;
@@ -1575,6 +1633,9 @@ static bool audio_chat_controller_matches(const char *controller) {
    return controller && (!strcmp(controller, RR_AUDIO_CHAT_CONTROL_SOURCE) ||
                          !strcmp(controller, RR_AUDIO_CHAT_LEGACY_CONTROL_SOURCE));
 }
+/* Retain the v1.2-pre primary speaker sink gate separately from the
+ * shared producer mute set, so other PCM consumers remain unaffected. */
+static char audio_primary_speaker_mute_source[64];
 /* Read the cached binding on the core thread; no database access or
  * control-graph queries are performed inside the PCM callback. */
 void audio_speaker_mute_poll(void) {
@@ -1600,6 +1661,8 @@ static char audio_mute_nodes[RR_AUDIO_GRAPH_MAX_NODES][64];
 static char audio_mute_controllers[RR_AUDIO_GRAPH_MAX_NODES][64];
 static gint8 audio_mute_last[RR_AUDIO_GRAPH_MAX_NODES];
 static unsigned audio_mute_node_count;
+/* Core-owned map of persisted destination bindings; no SQLite on PCM ticks. */
+static GHashTable *audio_mute_bindings;
 static bool audio_mute_source_id_valid(const char *id) {
    return id && *id && strlen(id) < 64 &&
           g_utf8_validate(id, -1, NULL) &&
@@ -1611,63 +1674,86 @@ static char *audio_mute_key(const char *source) {
    return g_strdup_printf("audio.source.%s.mute", source);
 }
 static bool audio_mute_control_active(const char *controller) {
+   bool active = false;
    if (audio_chat_controller_matches(controller)) {
-      return rrclient_roomvoice_talking();
+      active = rrclient_roomvoice_talking();
+   } else if (controller && *controller) {
+      double volts = 0.;
+      bool valid = false;
+      active = rr_logic_output_voltage(controller, &valid, &volts) && valid && volts >= 5.;
    }
-   bool valid = false, high = false;
-   return rr_roomtx_control_registered(controller) &&
-          rr_logic_output(controller, &valid, &high) && valid && high;
+   return active;
+}
+static void audio_mute_binding_cache(const char *source, const char *controller) {
+   if (!audio_mute_bindings) {
+      audio_mute_bindings = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   }
+   if (controller && *controller) {
+      g_hash_table_replace(audio_mute_bindings, g_strdup(source), g_strdup(controller));
+   } else {
+      g_hash_table_remove(audio_mute_bindings, source);
+   }
+}
+static void audio_source_mute_apply_value(const char *source, const char *binding) {
+   if (!audio_mute_source_id_valid(source)) return;
+   const bool source_mute = audio_mute_control_active(binding);
+   const bool listener_mute = source_mute ||
+                              audio_talkback_monitor_muted(source);
+   /* Store the actual active state, not merely whether a cable exists. */
+   bool bound = binding && *binding && source_mute;
+   g_mutex_lock(&audio_graph_mute_lock);
+   if (audio_graph_muted_sources) {
+      if (bound) g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
+      else g_hash_table_remove(audio_graph_muted_sources, source);
+   }
+   g_mutex_unlock(&audio_graph_mute_lock);
+   /* The talkback gate is limited to the listening mixers. TX, chat,
+    * modem, recorder and raw PCM publisher never consult this state. */
+   if (rx_engine) {
+      rr_audio_engine_stream_mute(rx_engine, source, listener_mute);
+   }
+   if (hq_engine) {
+      rr_audio_engine_stream_mute(hq_engine, source, listener_mute);
+   }
+   if (tx_engine) {
+      rr_audio_engine_stream_mute(tx_engine, source, source_mute);
+   }
+   if (chat_engine) {
+      rr_audio_engine_stream_mute(chat_engine, source, source_mute);
+   }
+   for (unsigned i = 0; i < extra_audio_count; i++) {
+      if (extra_audio[i].mixer) {
+         rr_audio_engine_stream_mute(extra_audio[i].mixer, source, listener_mute);
+      }
+   }
 }
 static void audio_source_mute_apply_one(const char *source) {
-   if (!audio_mute_source_id_valid(source)) {
-      return;
-   }
+   char *key = audio_mute_key(source);
+   char *binding = rrclient_database_setting_get(key);
    if (!strcmp(source, "local.dsp0.speaker.hq")) {
-      char *key = audio_mute_key(source);
-      char *binding = rrclient_database_setting_get(key);
-      g_strlcpy(audio_primary_speaker_mute_source,
-                binding ? binding : "", sizeof(audio_primary_speaker_mute_source));
-      g_free(binding);
-      g_free(key);
+      g_strlcpy(audio_primary_speaker_mute_source, binding ? binding : "",
+                sizeof(audio_primary_speaker_mute_source));
       audio_speaker_mute_poll();
+   }
+   audio_mute_binding_cache(source, binding);
+   audio_source_mute_apply_value(source, binding);
+   g_free(binding);
+   g_free(key);
+}
+static void audio_source_mute_refresh_cv(void) {
+   if (!audio_mute_bindings) {
       return;
    }
-   for (unsigned i = 0; i < audio_mute_node_count; i++) {
-      if (strcmp(audio_mute_nodes[i], source)) {
+   GHashTableIter iter;
+   gpointer key, value;
+   g_hash_table_iter_init(&iter, audio_mute_bindings);
+   while (g_hash_table_iter_next(&iter, &key, &value)) {
+      if (audio_chat_controller_matches(value)) {
          continue;
       }
-      const bool mute = audio_mute_control_active(audio_mute_controllers[i]);
-      if (audio_mute_last[i] == (gint8)mute) {
-         return;
+      if (audio_mute_control_active(value) != audio_source_graph_muted(key)) {
+         audio_source_mute_apply_value(key, value);
       }
-      audio_mute_last[i] = (gint8)mute;
-      g_mutex_lock(&audio_graph_mute_lock);
-      if (audio_graph_muted_sources) {
-         if (mute) {
-            g_hash_table_add(audio_graph_muted_sources, g_strdup(source));
-         } else {
-            g_hash_table_remove(audio_graph_muted_sources, source);
-         }
-      }
-      g_mutex_unlock(&audio_graph_mute_lock);
-      if (rx_engine) {
-         rr_audio_engine_stream_mute(rx_engine, source, mute);
-      }
-      if (hq_engine) {
-         rr_audio_engine_stream_mute(hq_engine, source, mute);
-      }
-      if (tx_engine) {
-         rr_audio_engine_stream_mute(tx_engine, source, mute);
-      }
-      if (chat_engine) {
-         rr_audio_engine_stream_mute(chat_engine, source, mute);
-      }
-      for (unsigned j = 0; j < extra_audio_count; j++) {
-         if (extra_audio[j].mixer) {
-            rr_audio_engine_stream_mute(extra_audio[j].mixer, source, mute);
-         }
-      }
-      return;
    }
 }
 static void audio_source_mute_apply_all(void) {
@@ -1681,9 +1767,7 @@ void audio_mute_controls_poll(void) {
 }
 void audio_request_source_mute_binding(const char *source, const char *controller) {
    if (!audio_mute_source_id_valid(source) ||
-       !audio_mute_controller_valid(controller)) {
-      return;
-   }
+       (controller && strlen(controller) >= 64)) return;
    rr_audio_source_mute_bind_t req = {0};
    g_strlcpy(req.source, source, sizeof(req.source));
    if (controller) g_strlcpy(req.controller, controller, sizeof(req.controller));
@@ -1701,9 +1785,7 @@ static void audio_source_mute_bind_core(const rr_event_message_t *message, void 
    if (!memchr(req->source, 0, sizeof(req->source)) ||
        !memchr(req->controller, 0, sizeof(req->controller)) ||
        !audio_mute_source_id_valid(req->source) ||
-       !audio_mute_controller_valid(req->controller)) {
-      return;
-   }
+       !g_utf8_validate(req->controller, -1, NULL)) return;
    char *key = audio_mute_key(req->source);
    if (!rrclient_database_setting_set(key, req->controller)) {
       g_free(key);
@@ -2302,6 +2384,9 @@ bool audio_local_rx_start_format(const char *id, const rr_pcm_stream_format_t *f
    g_rec_mutex_lock(&rx_source_epoch_lock);
    const bool existed = chat && chat_pcm_streams && g_hash_table_contains(chat_pcm_streams, id);
    const bool ok = audio_local_rx_start_format_locked(id, format);
+   if (ok) {
+      rr_audio_graph_pcm_account(id, TRUE, 0);
+   }
    g_rec_mutex_unlock(&rx_source_epoch_lock);
    if (ok && id && !chat) {
       /* A saved source may come online after initial settings restore.
@@ -2652,7 +2737,8 @@ static void audio_secondary_collect(const char *id, const void *interleaved, siz
          rr_audio_engine_route(ep->mixer, id, (char)GPOINTER_TO_INT(g_hash_table_lookup(ep->sources, id)));
          /* Speaker mixers are created lazily: a new subscriber must
           * inherit the current TALKING/MUTE gate before receiving PCM. */
-         rr_audio_engine_stream_mute(ep->mixer, id, audio_mute_control_active(id));
+         rr_audio_engine_stream_mute(ep->mixer, id,
+            audio_mute_control_active(id) || audio_talkback_monitor_muted(id));
       }
       g_ptr_array_add(destinations, ep->mixer);
    }
@@ -2671,6 +2757,8 @@ static void audio_pcm_publish_subscribers(const char *id, const void *pcm,
    if (!id || !pcm || !frames || !format || !rr_pcm_stream_format_valid(format) ||
        audio_source_graph_muted(id))
       return;
+   rr_audio_graph_pcm_account(id, TRUE, frames);
+   audio_voltage_meter_feed(id, pcm, frames, format);
    GPtrArray *destinations = g_ptr_array_new();
    rr_audio_utility_feed_format_collect(id, pcm, frames, format, destinations);
    audio_secondary_collect(id, pcm, frames, format, destinations);
@@ -2764,6 +2852,9 @@ static bool audio_local_rx_push_pcm_locked(const char *id, const void *interleav
    if (id && g_str_has_prefix(id, "roomvoice.")) {
       if (!chat_engine || source_engine != chat_engine) return false;
       const bool accepted = rr_audio_engine_push_pcm(chat_engine, id, interleaved, frames);
+      if (accepted) {
+         rr_audio_graph_pcm_account(id, TRUE, frames);
+      }
       if (!accepted) {
          rr_audio_stream_status_t status = {0};
          return rr_audio_engine_stream_status(chat_engine, id, &status) &&
@@ -3928,6 +4019,8 @@ static void audio_native_hq_feed(const int16_t *pcm, size_t frames, void *unused
 }
 static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
+   audio_source_mute_refresh_cv();
+   audio_cv_tick();
    if (primary_capture_device.native_endpoint) {
       tx_diag_capture_ticks++;
       tx_diag_capture_drained += (unsigned)rr_audio_host_endpoint_drain(
@@ -4574,9 +4667,17 @@ static unsigned audio_device_stable_slot(const char *device, bool capture,
          g_free(owner);
          g_free(owner_key);
       }
-   } else {
-      /* Preserve current numbering on first registration where possible.
-       * Existing reservations, including absent hardware, are untouchable. */
+   }
+   if (!slot) {
+      /* A stale identity -> slot setting can survive a failed migration or
+       * partially written reservation. Do not make its selected sound card
+       * disappear from the graph forever. Never steal a different owner's
+       * slot; assign a new stable slot and persist both halves of the map. */
+      if (saved && *saved) {
+         Log(LOG_WARN, "audio.device",
+             "Saved sound-card slot is inconsistent; rebuilding reservation for %s",
+             identity);
+      }
       for (unsigned candidate = preferred; candidate && candidate < G_MAXUINT; candidate++) {
          char *owner_key = g_strdup_printf("audio.device.slot.%u.owner", candidate);
          char *owner = rrclient_database_setting_get(owner_key);
@@ -4587,10 +4688,11 @@ static unsigned audio_device_stable_slot(const char *device, bool capture,
             char number[32];
             g_snprintf(number, sizeof(number), "%u", candidate);
             if ((ours || rrclient_database_setting_set(owner_key, identity)) &&
-                rrclient_database_setting_set(key, number))
+                rrclient_database_setting_set(key, number)) {
                slot = candidate;
-            g_free(owner_key);
-            break;
+               g_free(owner_key);
+               break;
+            }
          }
          g_free(owner_key);
       }
@@ -5154,6 +5256,7 @@ typedef struct rx_route {
    uint64_t rx_last_decoded_callbacks;
    bool diag_muted_warned;
    bool seen;
+   volatile gint monitor_ptt_active; /* Server-confirmed own TX for this exact RX channel. */
    volatile gint paused;
    uint64_t paused_since_us;
 } rx_route_t;
@@ -5225,6 +5328,83 @@ static rx_route_t *audio_room_transport_selected(const char *uuid) {
    g_free(key);
    return selected;
 }
+/* A local talkback preference gates only the selected listener mixer
+ * stream. Every original PCM frame is still published to explicitly wired
+ * modem, decoder, recorder, IC and waterfall consumers before this gate. */
+static void audio_room_monitor_refresh(const char *uuid) {
+   if (!uuid || !*uuid || strlen(uuid) > 36) {
+      return;
+   }
+   bool own_ptt = false;
+   for (rx_route_t *route = rx_routes; route; route = route->next) {
+      if (!strcmp(route->uuid, uuid) &&
+          g_atomic_int_get(&route->monitor_ptt_active)) {
+         own_ptt = true;
+         break;
+      }
+   }
+   const bool muted = g_atomic_int_get(&audio_talkback_opt_out) && own_ptt;
+   char logical[64];
+   audio_room_transport_id(uuid, false, logical);
+   g_mutex_lock(&audio_graph_mute_lock);
+   const bool previous = audio_graph_talkback_muted_sources &&
+      g_hash_table_contains(audio_graph_talkback_muted_sources, logical);
+   if (audio_graph_talkback_muted_sources) {
+      if (muted) {
+         g_hash_table_add(audio_graph_talkback_muted_sources, g_strdup(logical));
+      } else {
+         g_hash_table_remove(audio_graph_talkback_muted_sources, logical);
+      }
+   }
+   g_mutex_unlock(&audio_graph_mute_lock);
+   audio_source_mute_apply_one(logical);
+   if (previous != muted) {
+      Log(LOG_DEBUG, "audio.talkback",
+          "Own-transmission local monitor %s: source=%s; raw PCM and other "
+          "graph consumers remain available",
+          muted ? "muted" : "audible", logical);
+      event_emit("client.audio.route.changed", NULL, NULL);
+   }
+}
+
+/* Called only from the owning connection context on an authoritative PTT
+ * transition; other rigs and operators never enter this monitor gate. */
+void audio_room_monitor_ptt_changed(rrconn_t *connection, const char *room,
+                                    char vfo, bool active) {
+   if (!audio_enabled || !connection || !room || !*room) {
+      return;
+   }
+   for (rx_route_t *route = rx_routes; route; route = route->next) {
+      if (route->connection != connection ||
+          !rrclient_media_rx_ptt_matches(route->uuid, room, vfo)) {
+         continue;
+      }
+      if (!!g_atomic_int_get(&route->monitor_ptt_active) != active) {
+         g_atomic_int_set(&route->monitor_ptt_active, active);
+         audio_room_monitor_refresh(route->uuid);
+      }
+   }
+}
+
+static void audio_talkback_preference_apply(const rr_event_message_t *message,
+                                            void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length != sizeof(uint8_t)) {
+      return;
+   }
+   const bool opt_out = *(const uint8_t *)message->payload != 0;
+   if (!!g_atomic_int_get(&audio_talkback_opt_out) == opt_out) {
+      return;
+   }
+   g_atomic_int_set(&audio_talkback_opt_out, opt_out);
+   for (rx_route_t *route = rx_routes; route; route = route->next) {
+      audio_room_monitor_refresh(route->uuid);
+   }
+   /* The editor's preference-managed Boolean wire is live, not a hidden
+    * runtime setting that contradicts the saved graph display. */
+   event_emit("client.audio.route.changed", NULL, NULL);
+}
+
 /* Intentional producer suspension is runtime state, not a graph edit.
  * Keep the negotiated codec, subscription, saved cable and jitter policy. */
 void audio_rx_set_paused(rrconn_t *connection, const char *uuid, bool paused,
@@ -5315,6 +5495,7 @@ static void audio_room_transport_reconcile(void) {
              "Room RX transport %.36s source=%s profile=%s route=%c",
              r->uuid, r->identity, rrclient_connection_name(r->connection), next);
       }
+      audio_room_monitor_refresh(r->uuid);
    }
 }
 static bool audio_room_transport_set_route(const char *uuid, char output) {
@@ -6493,6 +6674,9 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
             }
             packet->bytes = (uint16_t)(n * sizeof(int16_t));
             g_async_queue_push(queue, packet);
+            char id[64];
+            g_snprintf(id, sizeof(id), "proc.lv2.%u", i+1);
+            rr_audio_graph_pcm_account(id, FALSE, n);
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
                memmove(fx->pending[ch], fx->pending[ch] + n, fx->pending_frames[ch] * sizeof(int16_t));
@@ -6509,6 +6693,9 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
          packet->bytes = (uint16_t)bytes;
          memcpy(packet->pcm, samples, bytes);
          g_async_queue_push(queue, packet);
+         char id[64];
+         g_snprintf(id, sizeof(id), "proc.lv2.%u", i+1);
+         rr_audio_graph_pcm_account(id, FALSE, bytes / sizeof(int16_t));
       } else {
          guint frames = (guint)(bytes / sizeof(int16_t));
          /* One mono source can feed both explicitly wired stereo sockets.
@@ -6545,6 +6732,9 @@ static gboolean audio_lv2_feed_format(const char *source, const void *samples,
 
             packet->bytes = (uint16_t)(n * 2 * sizeof(int16_t));
             g_async_queue_push(queue, packet);
+            char id[64];
+            g_snprintf(id, sizeof(id), "proc.lv2.%u", i+1);
+            rr_audio_graph_pcm_account(id, FALSE, n);
 
             for (guint ch = 0; ch < 2; ch++) {
                fx->pending_frames[ch] -= n;
@@ -7947,6 +8137,26 @@ static gboolean audio_osc_has_low_consumer(unsigned slot) {
  * mixer and effect queues remain bounded and nonblocking. */
 static gboolean audio_osc_pump(gpointer unused) {
    (void)unused;
+   /* The GTK face observes a core-owned snapshot, never the live registry. */
+   static gint64 meter_sample_at;
+   static bool had_meters;
+   gint64 sample_now = g_get_monotonic_time();
+   if (sample_now - meter_sample_at >= 100000) {
+      meter_sample_at = sample_now;
+      rr_voltage_samples_t samples = {0};
+      bool active = false;
+      for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+         rr_voltage_sample_t *s = &samples.meter[i];
+         s->active = audio_voltage_meter_info(i + 1, s->source,
+            &s->connected, &s->valid, &s->volts);
+         active |= s->active;
+      }
+      if (active || had_meters) {
+         event_emit_message(&(rr_event_message_t){.name = RRCLIENT_VOLTMETER_SAMPLES,
+            .payload = &samples, .length = sizeof(samples)});
+      }
+      had_meters = active;
+   }
    if (!osc_engine) {
       return G_SOURCE_CONTINUE;
    }
@@ -7969,7 +8179,7 @@ static gboolean audio_osc_pump(gpointer unused) {
       for (unsigned ch = 0; ch < 2; ch++) {
          char name[64];
          audio_osc_pin_name(slot, ch, name);
-         if (rr_vrig_rx_wants(name) || audio_secondary_wants(name) || rr_audio_utility_wants(name)) {
+         if (audio_voltage_meter_wants(name) || rr_vrig_rx_wants(name) || audio_secondary_wants(name) || rr_audio_utility_wants(name)) {
             low_needed = TRUE;
          }
          for (size_t i = 0; i < modem_count; i++) {
@@ -8223,6 +8433,8 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          /* Register with the mixer matching the negotiated PCM clock below. */
       }
       route->seen = true;
+      g_atomic_int_set(&route->monitor_ptt_active,
+                       rrclient_media_rx_ptt_confirmed(route->uuid));
       route->source_rate_hz = channel->source_rate_hz;
       const char *room = channel->room ? channel->room : "";
       /* Initialize the per-room TX worker when negotiated media is seen,
@@ -8323,7 +8535,10 @@ void audio_sync_rx_channels(const struct rrclient_rx_audio *channels, size_t cou
          bool last_attachment = audio_room_transport_selected(route->uuid) == NULL;
          audio_local_rx_stop(route->identity);
          if (last_attachment) audio_local_rx_stop(logical);
+         char detached_uuid[64];
+         g_strlcpy(detached_uuid, route->uuid, sizeof(detached_uuid));
          free(route);
+         audio_room_monitor_refresh(detached_uuid);
          changed = true;
       } else {
          link = &route->next;
@@ -8480,6 +8695,30 @@ static void audio_graph_rig_label(const struct rrclient_rx_stream *stream, char 
 /* Called only by the client core while both RX inventory and receiver
  * attachment ownership are stable. The grid is directory-declared metadata,
  * never an inferred physical site or a TX authorization. */
+static void audio_graph_stream_telemetry(rr_ag_view_node_t *node, const rr_audio_stream_status_t *status) {
+   node->pcm_telemetry_valid = status->mixer_rate_hz != 0;
+   node->queued_ms = status->mixer_rate_hz ? (guint32)(status->queued_frames * 1000ull / status->mixer_rate_hz) : 0;
+   node->queue_range_valid = status->queue_range_valid && status->mixer_rate_hz != 0;
+   node->queue_min_ms = node->queue_range_valid ? (guint32)(status->queue_min_frames * 1000ull / status->mixer_rate_hz) : 0;
+   node->queue_max_ms = node->queue_range_valid ? (guint32)(status->queue_max_frames * 1000ull / status->mixer_rate_hz) : 0;
+   node->dropped_frames = status->dropped_frames;
+   node->starvation_events = status->starvation_events;
+}
+
+static void audio_graph_mixer_telemetry(rr_ag_view_node_t *node, rr_audio_engine_t *engine) {
+   rr_audio_mixer_observation_t st = {0};
+   if (!rr_audio_engine_mixer_observation(engine, &st)) return;
+   node->pcm_input_frames_known = node->pcm_output_frames_known = TRUE;
+   node->pcm_input_frames = st.input_frames;
+   node->pcm_output_frames = st.output_frames;
+   node->pcm_telemetry_valid = st.queue_known;
+   node->queue_range_valid = st.queue_range_valid;
+   node->queued_ms = st.rate_hz ? (guint32)(st.queued_frames * 1000ull / st.rate_hz) : 0;
+   node->queue_min_ms = st.rate_hz ? (guint32)(st.queue_min_frames * 1000ull / st.rate_hz) : 0;
+   node->queue_max_ms = st.rate_hz ? (guint32)(st.queue_max_frames * 1000ull / st.rate_hz) : 0;
+   node->dropped_frames = st.dropped_frames;
+   node->starvation_events = st.starvation_events;
+}
 static void audio_graph_source_metadata(rr_ag_view_node_t *node, const struct rrclient_rx_stream *stream) {
    if (!node || !stream) {
       return;
@@ -8879,7 +9118,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
     * controls. Never treat PCM or PTT as an implicit voltage source. */
    audio_voltage_meter_load();
    for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
-      const rr_voltage_meter_t *meter = &voltage_meters[i];
+      G_LOCK(voltage_meter);
+      rr_voltage_meter_t saved_meter = voltage_meters[i];
+      G_UNLOCK(voltage_meter);
+      const rr_voltage_meter_t *meter = &saved_meter;
       if (!meter->active) {
          continue;
       }
@@ -8892,17 +9134,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       if (!meter->source[0]) {
          continue;
       }
-      if (meter->input_kind == 'P') {
-         audio_voltage_probe_refresh(meter->source);
-      }
-      rr_audio_graph_add_node(graph, meter->source,
-         g_str_has_prefix(meter->source, "proc.utility.") ?
-            RR_AG_PROCESSOR : RR_AG_SOURCE);
-      if (meter->input_kind == 'P') {
-         rr_audio_graph_add_channel_link(graph, meter->source, id,
-            RR_AG_NORMAL, meter->channel == 'R' ?
-               RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT);
-      } else {
+      if (!meter->pcm) {
+         rr_audio_graph_add_node(graph, meter->source, g_str_has_prefix(meter->source, "proc.utility.") ? RR_AG_PROCESSOR : RR_AG_SOURCE);
          rr_audio_graph_add_numeric_link(graph, meter->source, id, 0);
       }
    }
@@ -8912,7 +9145,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          continue;
       }
       rr_audio_graph_add_node(graph, osc_numeric[i].id, RR_AG_SOURCE);
-      rr_audio_graph_set_health(graph, osc_numeric[i].id, osc_numeric[i].valid ? RR_AG_HEALTHY : RR_AG_STOPPED);
+      const bool online = osc_numeric[i].valid &&
+         (!g_str_has_prefix(osc_numeric[i].id, "control.midi.") ||
+          audio_midi_source_online(osc_numeric[i].id));
+      rr_audio_graph_set_health(graph, osc_numeric[i].id, online ? RR_AG_HEALTHY : RR_AG_STOPPED);
    }
    /* Real 48 kHz voice speaker mixer. The explicit output connection is
     * reflected here and enforced by the registered hq_engine stream route. */
@@ -9000,11 +9236,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
        * additional routable graph blocks. */
       char logical[64];
       const char *source_id = stream->id;
+      bool is_room_rx = false;
       if (g_str_has_prefix(stream->id, "client-rx-")) {
          rx_route_t *bound = audio_room_transport_selected(stream->uuid);
-         if (!bound || strcmp(bound->identity, stream->id)) continue;
+         if (!bound || strcmp(bound->identity, stream->id)) {
+            continue;
+         }
          audio_room_transport_id(stream->uuid, false, logical);
          source_id = logical;
+         is_room_rx = true;
       }
 
       if (!rr_audio_graph_add_node(graph, source_id, RR_AG_SOURCE)) {
@@ -9014,6 +9254,28 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       rr_audio_engine_t *owner = audio_stream_engine(stream->id);
       rr_audio_graph_set_pcm_rates(graph, source_id, 0, rr_audio_engine_sample_rate(owner));
       rr_audio_graph_set_route(graph, source_id, stream->output);
+      if (is_room_rx) {
+         /* The preference-owned Boolean wire gates only the listening
+          * stream of this source. The unmodified PCM output still feeds
+          * modems, recorders, waterfalls and other graph destinations. */
+         char ptt_id[64];
+         g_snprintf(ptt_id, sizeof(ptt_id), "room.ptt.%.36s.active",
+                    stream->uuid);
+         rr_audio_graph_port_register_named(graph, source_id,
+            RR_AUDIO_TALKBACK_MONITOR_MUTE_SOCKET, RR_SIGNAL_BOOL,
+            FALSE, 0, FALSE, "MONITOR MUTE");
+         if (rr_audio_graph_add_node(graph, ptt_id, RR_AG_SOURCE)) {
+            rr_audio_graph_set_health(graph, ptt_id, RR_AG_HEALTHY);
+            rr_audio_graph_port_register_named(graph, ptt_id,
+               RR_AUDIO_TALKBACK_PTT_SOCKET, RR_SIGNAL_BOOL,
+               TRUE, 0, FALSE, "PTT ACTIVE");
+            if (g_atomic_int_get(&audio_talkback_opt_out)) {
+               rr_audio_graph_port_connect(graph, ptt_id,
+                  RR_AUDIO_TALKBACK_PTT_SOCKET, source_id,
+                  RR_AUDIO_TALKBACK_MONITOR_MUTE_SOCKET, NULL);
+            }
+         }
+      }
       unsigned channels = stream->output == 'L'   ? RR_AG_CHANNEL_LEFT
                           : stream->output == 'R' ? RR_AG_CHANNEL_RIGHT
                           : stream->output == 'M' ? 0
@@ -9531,11 +9793,17 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
    rr_roomtx_publish_inactive_graph(graph);
    rr_audio_graph_snapshot_t *mute_inventory = g_new0(rr_audio_graph_snapshot_t, 1);
    audio_mute_node_count = 0;
+   if (audio_mute_bindings) {
+      g_hash_table_remove_all(audio_mute_bindings);
+   }
    if (mute_inventory && rr_audio_graph_snapshot(graph, mute_inventory)) {
       for (unsigned i = 0; i < mute_inventory->node_count; i++) {
          const rr_ag_view_node_t *node = &mute_inventory->nodes[i];
-         if (node->type != RR_AG_SOURCE || !audio_mute_source_id_valid(node->id))
-            continue;
+         if (node->type != RR_AG_SOURCE ||
+             !audio_mute_source_id_valid(node->id) ||
+             g_str_has_prefix(node->id, "room.ptt.")) {
+            continue; /* Boolean-only control nodes have no SOURCE/MUTE. */
+         }
          if (!rr_audio_graph_port_register_named(graph, node->id,
                 RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0,
                 FALSE, "MUTE"))
@@ -9583,13 +9851,75 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       g_free(key);
    }
    audio_source_mute_apply_all();
-   audio_source_mute_apply_one("local.dsp0.speaker.hq");
+   /* A passive PCM voltmeter is an ordinary explicit source-to-sink edge.
+    * Add after all producers have been registered; never invent a source. */
+   for (unsigned i = 0; i < RR_AUDIO_VOLT_METER_MAX; i++) {
+      G_LOCK(voltage_meter);
+      rr_voltage_meter_t m = voltage_meters[i];
+      G_UNLOCK(voltage_meter);
+      if (m.active && m.pcm && m.source[0]) {
+         char id[64];
+         g_snprintf(id, sizeof(id), "meter.voltage.%u", i + 1);
+         rr_audio_graph_add_port_link(graph, m.source, id, RR_AG_NORMAL,
+            m.channel ? RR_AG_CHANNEL_RIGHT : RR_AG_CHANNEL_LEFT, RR_AG_CHANNEL_LEFT);
+      }
+   }
    /* Snapshot the two real post-mixer pin gain stages. */
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
 
    if (snapshot && rr_audio_graph_snapshot(graph, snapshot)) {
       for (guint i = 0; i < snapshot->node_count; ++i) {
          rr_ag_view_node_t *node = &snapshot->nodes[i];
+         /* Collect actual engine statistics before specialized node metadata
+          * branches can skip the common stream status path. */
+         rr_audio_engine_t *telemetry_owner = audio_stream_engine(node->id);
+         rr_audio_stream_status_t telemetry = {0};
+         if (telemetry_owner && rr_audio_engine_stream_status(telemetry_owner, node->id, &telemetry)) {
+            audio_graph_stream_telemetry(node, &telemetry);
+         }
+         if (!strcmp(node->id, "local.mix.rx.lq")) audio_graph_mixer_telemetry(node, rx_engine);
+         else if (!strcmp(node->id, "local.mix.rx.hq")) audio_graph_mixer_telemetry(node, hq_engine);
+         else if (!strcmp(node->id, "local.mix.tx.lq")) audio_graph_mixer_telemetry(node, tx_engine);
+         else if (!strcmp(node->id, "local.mix.tx.hq")) audio_graph_mixer_telemetry(node, tx_hq_engine);
+         else if (!strcmp(node->id, "local.chat.mix")) audio_graph_mixer_telemetry(node, chat_engine);
+         else if (rr_client_is_speaker_mixer(node->id)) {
+            for (unsigned j = 0; j < extra_audio_count; j++) {
+               char *id = audio_device_mixer_id(&extra_audio[j]);
+               bool match = id && !strcmp(id, node->id);
+               g_free(id);
+               if (match) {
+                  audio_graph_mixer_telemetry(node, extra_audio[j].mixer);
+                  break;
+               }
+            }
+         }
+         if (g_str_has_prefix(node->id, "room.ptt.") &&
+             g_str_has_suffix(node->id, ".active")) {
+            /* PTT ACTIVE is read-only and server-confirmed. The operator
+             * changes its preference-managed MONITOR MUTE wire in Settings,
+             * not by overriding a physical transmitter control signal. */
+            node->read_only = TRUE;
+            char uuid[37] = {0};
+            const char *start = node->id + strlen("room.ptt.");
+            const size_t length = strlen(start);
+            if (length >= 43u) {
+               memcpy(uuid, start, 36u);
+            }
+            bool active = false;
+            for (rx_route_t *route = rx_routes; route; route = route->next) {
+               if (uuid[0] && !strcmp(route->uuid, uuid) &&
+                   g_atomic_int_get(&route->monitor_ptt_active)) {
+                  active = true;
+                  break;
+               }
+            }
+            g_snprintf(node->rig, sizeof(node->rig),
+               "This client's server-confirmed PTT ACTIVE: %s. "
+               "Preference-managed wire to this rig's MONITOR MUTE; "
+               "decoder/recorder PCM unaffected.",
+               active ? "HIGH" : "LOW");
+            continue;
+         }
          /* The HQ TX bus must publish its actual native clock. A generic
           * 16 kHz fallback makes the editor reject its 48 kHz room TX
           * transport socket despite a live matching mixer worker. */
@@ -9703,6 +10033,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                const char *name = rr_audio_utility_testgen(state.kind) ?
                                   rr_testgen_kind_label(rr_audio_utility_testgen_kind(state.kind))
                                   : state.kind == RR_UTILITY_AF_VIEW ? "AF Waterfall"
+                                  : state.kind == RR_UTILITY_RECORDER ? "Recorder"
                                   : state.kind == RR_UTILITY_VFO_VIEW ? "VFO"
                                   : state.kind == RR_UTILITY_RF_VIEW ? "RF Waterfall"
                                   : state.kind == 'G'   ? "Noise Gate"
@@ -9728,7 +10059,15 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                node->channels = state.kind == 'T' || state.kind == 'D' ? 2 : 1;
                node->sample_format = RR_PCM_S16LE;
                node->read_only = FALSE;
-               node->pcm_output = !rr_audio_utility_radio_view(state.kind);
+               node->pcm_output = !rr_audio_utility_radio_view(state.kind) && state.kind != RR_UTILITY_RECORDER;
+               if (state.kind == RR_UTILITY_RECORDER) {
+                  rr_recording_status st;
+                  rr_recordings_channel_status(state.recorder_channel, &st);
+                  node->downstream_rate_hz = 0;
+                  node->rate_hz = st.rate;
+                  node->channels = 1;
+                  g_snprintf(node->rig, sizeof(node->rig), "Recorder CH %02u", state.recorder_channel);
+               }
                if (rr_audio_utility_radio_view(state.kind)) {
                   node->downstream_rate_hz = 0;
                   if (state.kind != RR_UTILITY_AF_VIEW) node->rate_hz = node->channels = 0;
@@ -9744,12 +10083,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                }
                if (state.kind == 'F') {
                   g_snprintf(node->rig, sizeof(node->rig), "Beep Buster\n%.0f dB · %s",
-                             state.reduction_db, state.reduction_db <= 0.f ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
+                             state.notch_effective_db, state.notch_bypassed ? "BYPASS" : state.notch_count ? "TRACKING" : "IDLE");
                }
                if (rr_audio_utility_filter(state.kind)) {
-                  g_snprintf(node->rig, sizeof(node->rig), "%s\n%.0f Hz · Q %.2f",
+                  g_strlcpy(node->rig,
                      state.kind == 'l' ? "Low-pass Filter" : state.kind == 'b' ? "Band-pass Filter" : "High-pass Filter",
-                     state.filter_hz, state.filter_q);
+                     sizeof(node->rig));
                }
                if (state.kind == 'Y') {
                   g_snprintf(node->rig, sizeof(node->rig), "Tone Detector\n%.0f ± %.0f Hz\n%s",
@@ -9976,7 +10315,13 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
             node->sample_format = 0;
             node->read_only = FALSE;
             rr_osc_numeric_t *source = audio_osc_numeric_slot(node->id, FALSE);
-            g_snprintf(node->rig, sizeof(node->rig), "Numeric control: %s", source && source->valid ? "Live value" : "Awaiting value");
+            if (source && source->valid && isfinite(source->value)) {
+               char number[G_ASCII_DTOSTR_BUF_SIZE];
+               g_ascii_formatd(number, sizeof(number), "%.9g", source->value);
+               g_snprintf(node->rig, sizeof(node->rig), "Numeric control: %s", number);
+            } else {
+               g_strlcpy(node->rig, "Numeric control: Awaiting value", sizeof(node->rig));
+            }
             continue;
          }
          if (g_str_has_prefix(node->id, "osc.")) {
@@ -10138,6 +10483,10 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                   rr_audio_engine_t *engine = audio_stream_engine(streams[k].id);
                   rr_audio_stream_status_t status = {0};
                   if (engine && rr_audio_engine_stream_status(engine, streams[k].id, &status)) {
+                     audio_graph_stream_telemetry(node, &status);
+                     if (!node->pcm_output_frames_known) {
+                        rr_audio_graph_pcm_account_snapshot(node, streams[k].id);
+                     }
                      node->rate_hz = status.source.sample_rate_hz;
                      node->downstream_rate_hz = status.mixer_rate_hz;
                      node->channels = status.source.channels;
@@ -10171,6 +10520,7 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                rr_audio_engine_t *owner = audio_stream_engine(streams[k].id);
 
                if (rr_audio_engine_stream_status(owner, streams[k].id, &status)) {
+                  audio_graph_stream_telemetry(node, &status);
                   node->rate_hz = status.source.sample_rate_hz;
                   node->downstream_rate_hz = status.mixer_rate_hz;
                   node->channels = status.source.channels;
@@ -11171,6 +11521,190 @@ static void audio_control_request(const rr_event_message_t *message, void *unuse
    }
 }
 
+/* Numeric properties are graph destinations, not callbacks owned by GTK.
+ * The registry is mutated on the core domain; the editor gets copies. */
+#define RR_CV_BINDINGS_KEY "audio.graph.cv.bindings.v1"
+#define RR_CV_BINDING_EVENT "client.audio.cv.binding"
+#define RR_CV_BINDINGS_MAX 512
+typedef struct {
+   rr_audio_cv_binding_t edge;
+   double last;
+   bool applied;
+   gint64 retry_us;
+   char worker[64], stage[128];
+} rr_cv_runtime_t;
+typedef struct {
+   rr_audio_cv_binding_t edge;
+   char action;
+} rr_cv_edit_t;
+static GMutex cv_bindings_lock;
+static rr_cv_runtime_t cv_bindings[RR_CV_BINDINGS_MAX];
+static size_t cv_binding_count;
+static bool cv_binding_valid(const rr_audio_cv_binding_t *b) {
+   if (!b || !memchr(b->source, 0, sizeof(b->source)) ||
+       !memchr(b->target, 0, sizeof(b->target)) ||
+       !memchr(b->element, 0, sizeof(b->element)) ||
+       !memchr(b->property, 0, sizeof(b->property)) ||
+       !b->source[0] || !b->target[0]) return false;
+   if (b->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER) {
+      return b->element[0] && b->property[0];
+   }
+   return (b->kind == RR_AUDIO_CONTROL_INPUT_GAIN ||
+           b->kind == RR_AUDIO_CONTROL_PORT_GAIN) && b->channel < 2;
+}
+static bool cv_same_destination(const rr_audio_cv_binding_t *a, const rr_audio_cv_binding_t *b) {
+   return a->kind == b->kind && !strcmp(a->target, b->target) &&
+      (a->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER ?
+       !strcmp(a->element, b->element) && !strcmp(a->property, b->property) :
+       a->channel == b->channel);
+}
+size_t audio_cv_bindings_snapshot(rr_audio_cv_binding_t *out, size_t capacity) {
+   g_mutex_lock(&cv_bindings_lock);
+   size_t n = out ? MIN(capacity, cv_binding_count) : cv_binding_count;
+   for (size_t i = 0; out && i < n; i++) out[i] = cv_bindings[i].edge;
+   g_mutex_unlock(&cv_bindings_lock);
+   return n;
+}
+static void audio_cv_save(void) {
+   GKeyFile *file = g_key_file_new();
+   for (size_t i = 0; i < cv_binding_count; i++) {
+      const rr_audio_cv_binding_t *b = &cv_bindings[i].edge;
+      char group[32];
+      g_snprintf(group, sizeof(group), "edge.%u", (unsigned)i);
+      g_key_file_set_string(file, group, "source", b->source);
+      g_key_file_set_string(file, group, "target", b->target);
+      g_key_file_set_string(file, group, "element", b->element);
+      g_key_file_set_string(file, group, "property", b->property);
+      g_key_file_set_integer(file, group, "kind", b->kind);
+      g_key_file_set_integer(file, group, "channel", b->channel);
+   }
+   char *data = g_key_file_to_data(file, NULL, NULL);
+   rrclient_database_setting_set(RR_CV_BINDINGS_KEY, data);
+   g_free(data);
+   g_key_file_unref(file);
+}
+static void audio_cv_restore(void) {
+   char *data = rrclient_database_setting_get(RR_CV_BINDINGS_KEY);
+   GKeyFile *file = g_key_file_new();
+   g_mutex_lock(&cv_bindings_lock);
+   cv_binding_count = 0;
+   if (data && g_key_file_load_from_data(file, data, -1, G_KEY_FILE_NONE, NULL)) {
+      gsize count = 0;
+      char **groups = g_key_file_get_groups(file, &count);
+      for (gsize i = 0; i < count && cv_binding_count < RR_CV_BINDINGS_MAX; i++) {
+         rr_audio_cv_binding_t b = {0};
+         const char *keys[] = {"source", "target", "element", "property"};
+         char *dst[] = {b.source, b.target, b.element, b.property};
+         const size_t sizes[] = {sizeof(b.source), sizeof(b.target), sizeof(b.element), sizeof(b.property)};
+         bool valid = true;
+         for (unsigned j = 0; j < G_N_ELEMENTS(keys); j++) {
+            char *v = g_key_file_get_string(file, groups[i], keys[j], NULL);
+            if (!v || strlen(v) >= sizes[j]) valid = false;
+            else g_strlcpy(dst[j], v, sizes[j]);
+            g_free(v);
+         }
+         b.kind = g_key_file_get_integer(file, groups[i], "kind", NULL);
+         b.channel = g_key_file_get_integer(file, groups[i], "channel", NULL);
+         if (!valid || !cv_binding_valid(&b)) continue;
+         size_t k = 0;
+         while (k < cv_binding_count && !cv_same_destination(&cv_bindings[k].edge, &b)) k++;
+         if (k == cv_binding_count) cv_binding_count++;
+         cv_bindings[k] = (rr_cv_runtime_t){.edge=b};
+      }
+      g_strfreev(groups);
+   }
+   g_mutex_unlock(&cv_bindings_lock);
+   g_free(data);
+   g_key_file_unref(file);
+}
+static void audio_cv_tick(void) {
+   static gint64 next_us;
+   gint64 now = g_get_monotonic_time();
+   if (now < next_us) return;
+   next_us = now + 50000;
+   /* Core owns the registry. Do not hold the copy mutex across engine or
+    * plugin operations; GTK only reads the edge records. */
+   for (size_t i = 0; i < cv_binding_count; i++) {
+      rr_cv_runtime_t *r = &cv_bindings[i];
+      const rr_audio_cv_binding_t *b = &r->edge;
+      double value = 0.;
+      if (!audio_numeric_source_value(b->source, &value) || !isfinite(value)) {
+         r->applied = false;
+         continue;
+      }
+      if (b->kind != RR_AUDIO_CONTROL_EFFECT_PARAMETER) value = CLAMP(value, -60., 12.);
+      if (now < r->retry_us) continue;
+      rr_audio_control_request_t req = {.kind=b->kind, .channel=b->channel, .gain_db=value};
+      g_strlcpy(req.stream, b->target, sizeof(req.stream));
+      g_strlcpy(req.element, b->element, sizeof(req.element));
+      g_strlcpy(req.property, b->property, sizeof(req.property));
+      if (b->kind == RR_AUDIO_CONTROL_EFFECT_PARAMETER) {
+         char host[64] = {0}, stage[128] = {0};
+         if (!audio_lv2_property_target(b->target, b->element, host, sizeof(host), stage, sizeof(stage))) {
+            r->retry_us = now + G_TIME_SPAN_SECOND;
+            continue;
+         }
+         if (r->applied && r->last == value && !strcmp(r->worker, host) && !strcmp(r->stage, stage)) continue;
+         if (!fwdsp_processor_set_property(host, stage, b->property, value)) {
+            r->applied = false;
+            r->retry_us = now + 2 * G_TIME_SPAN_SECOND;
+            continue;
+         }
+         g_strlcpy(r->worker, host, sizeof(r->worker));
+         g_strlcpy(r->stage, stage, sizeof(r->stage));
+      } else {
+         if (r->applied && r->last == value) continue;
+         audio_control_request(&(rr_event_message_t){.payload=&req,.length=sizeof(req)}, NULL);
+      }
+      r->last = value;
+      r->applied = true;
+   }
+}
+static void audio_cv_binding_request(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || message->length != sizeof(rr_cv_edit_t) || !message->payload) return;
+   const rr_cv_edit_t *edit = message->payload;
+   const rr_audio_cv_binding_t *b = &edit->edge;
+   if (edit->action != 'D' && !cv_binding_valid(b)) return;
+   if (!memchr(b->source, 0, sizeof(b->source)) || !b->source[0]) return;
+   bool changed = false;
+   g_mutex_lock(&cv_bindings_lock);
+   if (edit->action == 'B') {
+      size_t i = 0;
+      while (i < cv_binding_count && !cv_same_destination(&cv_bindings[i].edge, b)) i++;
+      if (i < RR_CV_BINDINGS_MAX) {
+         if (i == cv_binding_count) cv_binding_count++;
+         cv_bindings[i] = (rr_cv_runtime_t){.edge=*b};
+         changed = true;
+      }
+   } else if (edit->action == 'U' || edit->action == 'D') {
+      for (size_t i = 0; i < cv_binding_count;) {
+         if (!strcmp(cv_bindings[i].edge.source, b->source) &&
+             (edit->action == 'D' || cv_same_destination(&cv_bindings[i].edge, b))) {
+            memmove(&cv_bindings[i], &cv_bindings[i+1], (cv_binding_count-i-1)*sizeof(cv_bindings[0]));
+            cv_binding_count--;
+            changed = true;
+         } else i++;
+      }
+   }
+   g_mutex_unlock(&cv_bindings_lock);
+   if (changed) {
+      audio_cv_save();
+      audio_cv_tick();
+      event_emit("client.audio.route.changed", NULL, NULL);
+   }
+}
+void audio_request_cv_binding(const rr_audio_cv_binding_t *binding, bool connect) {
+   if (!cv_binding_valid(binding)) return;
+   rr_cv_edit_t edit = {.edge=*binding,.action=connect ? 'B' : 'U'};
+   event_emit_message(&(rr_event_message_t){.name=RR_CV_BINDING_EVENT,.payload=&edit,.length=sizeof(edit)});
+}
+void audio_request_cv_forget_source(const char *source) {
+   if (!source || !*source || strlen(source) >= sizeof(((rr_cv_edit_t *)0)->edge.source)) return;
+   rr_cv_edit_t edit = {.action='D'};
+   g_strlcpy(edit.edge.source, source, sizeof(edit.edge.source));
+   event_emit_message(&(rr_event_message_t){.name=RR_CV_BINDING_EVENT,.payload=&edit,.length=sizeof(edit)});
+}
 static void audio_submit_control(const rr_audio_control_request_t *req) {
    rr_event_message_t message = {.name = RRCLIENT_AUDIO_CONTROL_REQUEST, .payload = req, .length = sizeof(*req)};
    event_emit_message(&message);
@@ -11302,6 +11836,8 @@ static bool oscillator_property_resolve(const char *id,void *user,rr_block_prope
    *out=(rr_block_property_binding_t){.provider=&rr_audio_oscillator_property_provider};
    return true;
 }
+#include "audio.midi.inc"
+
 bool audio_init(void) {
    if(!osc_property_registration)
       osc_property_registration=rr_block_property_register(oscillator_property_resolve,NULL);
@@ -11310,13 +11846,18 @@ bool audio_init(void) {
    if (!mute_registry_initialized) {
       g_mutex_init(&audio_graph_mute_lock);
       audio_graph_muted_sources = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+      audio_graph_talkback_muted_sources =
+         g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
       mute_registry_initialized = true;
    }
+   g_atomic_int_set(&audio_talkback_opt_out,
+                    !cfg_get_bool("audio.hear-own-transmissions", true));
    memset(osc_bus, 0, sizeof(osc_bus));
    memset(oscillator_configs, 0, sizeof(oscillator_configs));
    memset(osc_control_bindings, 0, sizeof(osc_control_bindings));
    memset(osc_numeric, 0, sizeof(osc_numeric));
    audio_osc_control_restore();
+   audio_cv_restore();
    audio_mic_rate_binding_restore();
    audio_tx_transport_bind_restore();
    audio_iq_restore();
@@ -11393,9 +11934,13 @@ bool audio_init(void) {
    event_on_message_domain_token(RRCLIENT_AUDIO_OSC_REQUEST, audio_osc_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_IQ_REQUEST, audio_iq_request_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_OSC_CONTROL_REQUEST, audio_osc_control_request, NULL, "core");
+   audio_midi_start();
    event_on_message_domain_token(RRCLIENT_AUDIO_EFFECT_REQUEST, audio_lv2_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CONTROL_REQUEST, audio_control_request, NULL, "core");
+   event_on_message_domain_token(RR_CV_BINDING_EVENT, audio_cv_binding_request, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_SOURCE_MUTE_BIND, audio_source_mute_bind_core, NULL, "core");
+   event_on_message_domain_token(RRCLIENT_AUDIO_TALKBACK_PREFERENCE,
+                                 audio_talkback_preference_apply, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_CHAT_SOURCE_BIND, audio_chat_capture_source_bind_core, NULL, "core");
    event_on_message_domain_token(RR_ROOMVOICE_TX_BIND_EVENT, audio_voice_tx_bind_core, NULL, "core");
    event_on_message_domain_token(RRCLIENT_AUDIO_MIC_CALL_SOURCE_BIND, audio_mic_call_capture_source_bind_core, NULL, "core");
@@ -11425,13 +11970,18 @@ bool audio_init(void) {
     /* Only named encoders can publish to an explicit transport. */
     fwdsp_set_encoded_output_callback(NULL, NULL);
    fwdsp_set_named_encoded_output_callback(audio_vrig_encoded, NULL);
-   rr_roomtx_init();
 
+   /* Initialize the shared codec registry before arming the 20 ms room-TX
+    * poller. A negotiated room may be ready to prewarm its encoder as soon
+    * as the core context starts dispatching. */
    if (fwdsp_init()) {
-      Log(LOG_CRIT, "audio", "Unable to initialize fwdsp manager for client audio");
+      Log(LOG_CRIT, "audio",
+          "Unable to initialize fwdsp manager for client audio; "
+          "TX encoders cannot start. Check the fwdsp installation and config.");
 
       return true;
    }
+   rr_roomtx_init();
    Log(LOG_INFO, "audio", "fwdsp manager initialized; starting client audio endpoints (playback=%s, capture=%s)",
        cfg_get("audio.playback-device") ? cfg_get("audio.playback-device") : "(unset)",
        cfg_get("audio.capture-device") ? cfg_get("audio.capture-device") : "(unset)");
@@ -11950,6 +12500,7 @@ void audio_stop_codec(bool is_tx) {
 }
 
 void ws_audio_shutdown(void) {
+   audio_midi_stop();
    rrclient_ic_runtime_stop();
    rr_vrig_audio_shutdown();
    rr_vrig_mix_shutdown();

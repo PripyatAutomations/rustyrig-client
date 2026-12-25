@@ -30,17 +30,17 @@ const char *configs[] = {
 
 const int num_configs = sizeof(configs) / sizeof(configs[0]);
 
-/* Prefer fonts native to each desktop. All are optional: Pango falls back to the generic family, so no proprietary font is redistributed by RustyRig. Keep text
+/* Prefer Inter for UI and Iosevka for technical data, then native desktop fonts. All are optional; no proprietary font is redistributed by RustyRig. Keep text
  * and measurement/readout typography distinct. */
 #if defined(_WIN32)
-#define RR_UI_FONT "\"Segoe UI\", \"Arial\", \"Sans\""
-#define RR_MONO_FONT "\"Consolas\", \"DejaVu Sans Mono\", \"Monospace\""
+#define RR_UI_FONT "\"Inter\", \"Segoe UI\", \"Arial\", \"Sans\""
+#define RR_MONO_FONT "\"Iosevka\", \"Consolas\", \"DejaVu Sans Mono\", \"Monospace\""
 #elif defined(__APPLE__)
-#define RR_UI_FONT "\"Helvetica Neue\", \"Arial\", \"Sans\""
-#define RR_MONO_FONT "\"Menlo\", \"DejaVu Sans Mono\", \"Monospace\""
+#define RR_UI_FONT "\"Inter\", \"Helvetica Neue\", \"Arial\", \"Sans\""
+#define RR_MONO_FONT "\"Iosevka\", \"Menlo\", \"DejaVu Sans Mono\", \"Monospace\""
 #else
-#define RR_UI_FONT "\"Cantarell\", \"Noto Sans\", \"DejaVu Sans\", \"Sans\""
-#define RR_MONO_FONT "\"DejaVu Sans Mono\", \"Liberation Mono\", \"Monospace\""
+#define RR_UI_FONT "\"Inter\", \"Cantarell\", \"Noto Sans\", \"DejaVu Sans\", \"Sans\""
+#define RR_MONO_FONT "\"Iosevka\", \"DejaVu Sans Mono\", \"Liberation Mono\", \"Monospace\""
 #endif
 
 /* Keep normal GTK theme defaults for generic labels and application chrome. */
@@ -109,7 +109,8 @@ defconfig_t defcfg[] = {
    {"server.proxy.pass", "", "Optional SOCKS5 authentication password"},
    FWDSP_VIDEO_PIPELINE_DEFAULTS FWDSP_AUDIO_PIPELINE_DEFAULTS(FWDSP_RIG_PCM_SOURCE){"audio.test-mode", "true", "Show and advertise tone/pink test codecs",
                                                                                      DEFCONFIG_BOOL, NULL},
-   {"audio.mute-talkback", "true", "Mute RX stream during TX to suppress talkback", DEFCONFIG_BOOL, NULL},
+   {"audio.mute-talkback", "false", "Obsolete legacy half-duplex setting; ignored. Use audio.hear-own-transmissions instead.", DEFCONFIG_BOOL, NULL},
+   {"audio.hear-own-transmissions", "true", "Hear my server-confirmed transmissions on local rig monitors (default on); turning off leaves modems, decoders, recorders, waterfalls and other operators untouched.", DEFCONFIG_BOOL, NULL},
    {"ui.auto-hide-toolbar", "true", "Automatically roll down the main toolbar on top-edge hover without resizing the workspace", DEFCONFIG_BOOL, NULL},
    {"ui.show-connecting-dialog", "true", "Show the interactive connecting progress dialog for foreground connections", DEFCONFIG_BOOL, NULL},
    {"audio.pipeline-mode", "generated", "generated: selected PulseAudio devices (default); configured: explicit custom GStreamer pipelines"},

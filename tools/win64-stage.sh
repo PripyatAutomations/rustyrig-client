@@ -41,6 +41,8 @@ if [[ -d "$stage" ]]; then
 fi
 mkdir -p "$stage/bin" "$stage/lib" "$stage/libexec" "$stage/share" "$stage/config"
 touch "$stage/.rustyrig-win64-stage"
+# Both fonts are mandatory release assets, not downloads at application startup.
+python3 "$root/tools/prepare-release-fonts.py" --dest "$stage/share/rustyrig/fonts" Inter Iosevka
 cp -f "$root/bin/rrclient.exe" "$root/bin/rrclient-gtk.dll" "$stage/bin/"
 # The client is not usable without its separately built audio worker.
 cp -f "$prefix/bin/fwdsp.exe" "$prefix/bin/libfwdspmgr.dll" "$stage/bin/"

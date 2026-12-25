@@ -6,6 +6,6 @@ trap 'rm -rf "$work"' EXIT
 source rrclient/tests/irc-adapter.sh
 ${CC:-cc} ${CFLAGS:-} -std=gnu11 -I. -Iinc -Ibuild/${PROFILE:-radio} \
    -ffunction-sections -fdata-sections $(pkg-config --cflags glib-2.0) \
-   rrclient/tests/audio_routes.c rrclient/tests/client_stubs.c -Wl,--gc-sections -L. -Wl,-rpath,"$PWD" \
-   -lrustyaxe $(pkg-config --cflags --libs librustyrig) -lrrprotocol -lfwdspmgr -lm ${LDFLAGS:-} -o "$work/audio-routes"
+   rrclient/tests/audio_routes.c rrclient/logic.model.c rrclient/tests/client_stubs.c -Wl,--gc-sections -L. -Wl,-rpath,"$PWD" \
+   -lrustyaxe $(pkg-config --cflags --libs librustyrig) -lrrprotocol -lfwdspmgr -lrustyscript -lm ${LDFLAGS:-} -o "$work/audio-routes"
 "$work/audio-routes"

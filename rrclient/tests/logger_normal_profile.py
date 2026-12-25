@@ -16,7 +16,7 @@ match = re.search(r'#define RRCLIENT_LOG_NORMAL_RULES "([^"]+)"', header)
 assert match, "Missing single source of truth for Normal"
 normal_expr = match.group(1)
 normal = dict(rule.split(":", 1) for rule in normal_expr.split(","))
-assert normal == {"*": "warn"}
+assert normal == {"*": "warn", "client.health": "info", "cluster.health": "info"}
 
 # The profiling recipe intentionally opts back in (it spans C string lines).
 assert '"Profiling / performance"' in presets

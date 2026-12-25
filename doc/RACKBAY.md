@@ -174,16 +174,23 @@ Font chooser; tape/ink accept #RRGGBB in the color chooser.
 Script-created `labeler` widgets have an independent
 `ui.font / ui.text_style / ui.wrap` styling interface.
 
-A persistent **`meter.voltage.N` routing block** (16 slots) now exposes
-one green numeric input in GTK and TUI PatchBay. Add it from
-Controls → Voltmeter (0–10 V), then connect a live numeric VALUE output.
-The block's connection survives script reloads and client restarts.
-The face remains entirely script-defined: the autoloaded
-`rrscripts/voltmeter.rrs` reads `routing.voltmeter.get(1)`
-and updates a customizable `ui.add(...,"voltmeter",...)` display.
-Disconnected/invalid data show `-- V`; readings outside 0–10 V show
-LOW/HIGH rather than silently clipping. Other faces can format the same
-readback differently.
+A persistent **`meter.voltage.N` routing block** (16 slots) exposes one
+green numeric input in GTK and TUI PatchBay. Add it from Controls →
+Voltmeter (0–10 V), then connect a live numeric VALUE output. The block's
+connection survives client restarts.
+
+GTK opens a compact native meter face. Its Properties offer the original
+seven-segment readout or a horizontal LED bar. The bar supports a custom
+single-color scale or a tri-color green/yellow/red scale, with independent
+LED counts and voltage ranges for each color. Defaults use 8 green, 4 yellow
+and 4 red LEDs across 0–6 V, 6–8 V and 8–10 V. The single-color bar defaults
+to 16 LEDs across 0–10 V. The digital readout retains its adjustable digit
+count and LED color. Disconnected/invalid data leave the bar unlit and show
+dashes on the digital face.
+
+The optional `/voltmeter` script command can still create a separate
+script-owned `ui.add(...,"voltmeter",...)` display from
+`routing.voltmeter.get(1)`.
 
 This is **not** a calibrated hardware voltage measurement from every
 arbitrary PCM/Boolean/number pin. A numeric producer is interpreted in

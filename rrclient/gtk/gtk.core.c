@@ -1536,6 +1536,11 @@ static bool frontend_gtk_init(int *argc, char ***argv) {
    frontend_gtk_owner = g_thread_self();
    frontend_gtk_assert_owner();
    g_log("RustyRig-GTK", G_LOG_LEVEL_MESSAGE, "GTK initialization tid=%p default-context=%p", (void *)frontend_gtk_owner, (void *)g_main_context_default());
+#ifdef _WIN32
+   /* Private fonts must be registered before GTK/Pango initializes its font map. */
+   extern void rr_gtk_win32_register_fonts(void);
+   rr_gtk_win32_register_fonts();
+#endif
    if (!gtk_init_check(argc, argv)) {
       g_log("RustyRig-GTK",G_LOG_LEVEL_WARNING,
          "GTK cannot open a display (DISPLAY=%s, WAYLAND_DISPLAY=%s); "

@@ -54,6 +54,15 @@ bool vfo_set_dict(const char *vfo, dict *d) {
    return false;
 }
 
+static unsigned server_grants;
+static char server_grant_room[128], server_grant_vfo;
+static bool server_grant_state;
+void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
+   server_grants++;
+   snprintf(server_grant_room, sizeof(server_grant_room), "%s", room);
+   server_grant_vfo = vfo;
+   server_grant_state = active;
+}
 bool userlist_add_or_update(dict *d) {
    return true;
 }
@@ -135,6 +144,15 @@ int main(void) {
    rrclient_handle_room_list(NULL, "{\"talk\":{\"rooms\":\"#rig #channel\"}}", NULL, NULL);
    assert(!strcmp(listed_rooms, "#rig #channel") && room_rejoin_calls == 1);
    rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"OPERATOR\",\"vfo\":\"A\",\"ptt\":true}}", NULL, NULL);
+   /* An authenticated, owner-attributed PTT confirmation must reach the
+    * room encoder even before a relay's user roster catches up. */
+   rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"OPERATOR\",\"room\":\"#site-rig0\",\"vfo\":\"A\",\"ptt\":true}}", ws_conn, NULL);
+   assert(server_grants == 1 && server_grant_state);
+   assert(!strcmp(server_grant_room, "#site-rig0") && server_grant_vfo == 'A');
+   rrclient_handle_cat(NULL, "{\"cat\":{\"cmd\":\"ptt\",\"user\":\"someone-else\",\"room\":\"#site-rig0\",\"vfo\":\"A\",\"ptt\":true}}", ws_conn, NULL);
+   assert(server_grants == 1);
+   rrclient_handle_cat(NULL, "{\"cat\":{\"room\":\"#site-rig0\",\"state\":{\"ptt\":true,\"vfo\":\"A\"}}}", ws_conn, NULL);
+   assert(server_grants == 1); /* Anonymous rig state cannot grant TX. */
    assert(confirmations == 1 && confirmed);
    assert(dict_get_bool(observed, "ptt", false));
    assert(!strcmp(dict_get(observed, "vfo", ""), "A"));
@@ -143,11 +161,13 @@ int main(void) {
    rrclient_handle_cat(NULL, "{\"cat\":{\"state\":{\"vfo\":\"A\",\"freq\":14075000}}}", NULL, NULL);
    assert(confirmations == 1);
    rrclient_handle_userinfo(NULL, "{\"talk\":{\"user\":\"operator\",\"tx\":true,\"ptt-vfo\":\"A\"}}", NULL, NULL);
-   assert(confirmations == 2 && confirmed);
+   /* CAT and userinfo may echo the same grant via separate relay paths.
+    * A duplicate confirmation must not toggle PTT a second time. */
+   assert(confirmations == 1 && confirmed);
    rrclient_handle_userinfo(NULL, "{\"talk\":{\"user\":\"other\",\"tx\":false}}", NULL, NULL);
-   assert(confirmations == 2);
+   assert(confirmations == 1);
    rrclient_handle_userinfo(NULL, "{\"talk\":{\"user\":\"operator\",\"tx\":false}}", NULL, NULL);
-   assert(confirmations == 3 && !confirmed);
+   assert(confirmations == 2 && !confirmed);
    dict_free(observed);
    registered_ops = NULL;
    puts("PASS: room-list request after auth and native PTT confirmation/ownership handling");

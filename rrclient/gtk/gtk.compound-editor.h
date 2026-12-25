@@ -16,10 +16,7 @@
 #include <librustyui/patchbay.h>
 #include <string.h>
 #include <stdlib.h>
-#ifdef RR_HAVE_GSTREAMER
-#include <gst/gst.h>
-#include "gtk.pipeline-model.h"
-#endif
+#include <librustyaxe/json.h>
 
 typedef gboolean (*rr_gtk_compound_commit_fn)(const char *serialized,void *user);
 /* Returned metadata is g_free-owned. Remote must query the signed owner,
@@ -724,9 +721,8 @@ static void rr_gtk_compound_add_native(GtkButton *button,gpointer user) {
    g_free(id);g_free(plugin);g_free(provider);
 }
 
-#ifdef RR_HAVE_GSTREAMER
-/* Local GStreamer registry supplies provider metadata. The compound catalog
- * stores factory IDs, not in-process GstElement pointers. The eventual
+/* Local fwdsp inventory supplies provider metadata. The compound catalog
+ * stores factory IDs, never in-process GstElement pointers. The
  * worker must revalidate these factories on its own host. */
 static gboolean rr_gtk_compound_gst_visible(GtkTreeModel *model,GtkTreeIter *iter,gpointer user) {
    GtkEntry *search=GTK_ENTRY(user);
@@ -758,12 +754,14 @@ static bool rr_gtk_compound_gst_collect(const rr_audio_gst_factory_info_t *facto
    return true;
 }
 static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
-   GError *error=NULL;
-   if(!gst_init_check(NULL,NULL,&error)) {
-      rr_gtk_compound_alert(w,error?error->message:"GStreamer is unavailable");
+   GError *error = NULL;
+   GKeyFile *catalog = rr_audio_gst_catalog_snapshot(&error);
+   if (!catalog) {
+      rr_gtk_compound_alert(w, error ? error->message : "fwdsp catalog is unavailable");
       g_clear_error(&error);
       return NULL;
    }
+   g_key_file_unref(catalog);
    GtkWidget *dlg=gtk_dialog_new_with_buttons("GStreamer Element",GTK_WINDOW(w->window),
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Add",GTK_RESPONSE_ACCEPT,NULL);
@@ -810,46 +808,52 @@ static gchar *rr_gtk_compound_gst_choose(rr_gtk_compound_workbench_t *w) {
  * The destination fwdsp worker must revalidate pads against its registry.
  * ANY caps are admitted for the page's PCM domain; no format conversion
  * or connection is implied by the presence of these sockets. */
-static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
-   const char *instance,const char *factory,guint request_count) {
-   if(!graph || !instance || !factory) return 0;
-   GstElementFactory *f=gst_element_factory_find(factory);
-   if(!f) return 0;
-   guint added=0;
-   for(const GList *it=gst_element_factory_get_static_pad_templates(f);
-       it;it=it->next) {
-      /* gst_static_caps_get() initializes/cache-manages static caps. */
-      GstStaticPadTemplate *pad=it->data;
-      if(!pad || !pad->name_template ||
-         (pad->direction!=GST_PAD_SRC && pad->direction!=GST_PAD_SINK) ||
-         pad->presence==GST_PAD_SOMETIMES) continue;
-      GstCaps *caps=gst_static_caps_get(&pad->static_caps);
-      gboolean pcm=caps && gst_caps_is_any(caps);
-      for(guint i=0;caps && !pcm && i<gst_caps_get_size(caps);i++) {
-         const char *kind=gst_structure_get_name(gst_caps_get_structure(caps,i));
-         if(!strcmp(kind,"audio/x-raw")) pcm=TRUE;
+typedef struct {
+   rr_compound_graph_t *graph;
+   const char *instance;
+   guint request_count, added;
+} rr_gtk_compound_pad_scan_t;
+
+static bool rr_gtk_compound_gst_pad(const rr_audio_gst_pad_info_t *pad, void *user) {
+   rr_gtk_compound_pad_scan_t *scan = user;
+   if (!pad->request) {
+      if (!strchr(pad->name_template, '%') &&
+          rr_compound_graph_add_port(scan->graph, scan->instance, pad->name_template,
+             pad->signal_type, 0, pad->output, FALSE)) {
+         scan->added++;
       }
-      if(caps) gst_caps_unref(caps);
-      if(!pcm) continue;
-      if(pad->presence==GST_PAD_ALWAYS) {
-         if(!strchr(pad->name_template,'%') &&
-            rr_compound_graph_add_port(graph,instance,pad->name_template,3,0,
-               pad->direction==GST_PAD_SRC,FALSE)) added++;
-      } else if(pad->presence==GST_PAD_REQUEST) {
-         const char *marker=strstr(pad->name_template,"%u");
-         if(!marker) marker=strstr(pad->name_template,"%d");
-         if(!marker || strchr(marker+2,'%')) continue;
-         for(guint n=0;n<MIN(request_count,16u);n++) {
-            gchar *name=g_strdup_printf("%.*s%u%s",
-               (int)(marker-pad->name_template),pad->name_template,n,marker+2);
-            if(rr_compound_graph_add_port(graph,instance,name,3,0,
-                  pad->direction==GST_PAD_SRC,FALSE)) added++;
-            g_free(name);
-         }
-      }
+      return true;
    }
-   gst_object_unref(f);
-   return added;
+   const char *marker = strstr(pad->name_template, "%u");
+   if (!marker) {
+      marker = strstr(pad->name_template, "%d");
+   }
+   if (!marker || strchr(marker + 2, '%') ||
+       memchr(pad->name_template, '%', marker - pad->name_template)) {
+      return true;
+   }
+   for (guint n = 0; n < MIN(scan->request_count, 16u); n++) {
+      gchar *name = g_strdup_printf("%.*s%u%s",
+         (int)(marker - pad->name_template), pad->name_template, n, marker + 2);
+      if (rr_compound_graph_add_port(scan->graph, scan->instance, name,
+            pad->signal_type, 0, pad->output, FALSE)) {
+         scan->added++;
+      }
+      g_free(name);
+   }
+   return true;
+}
+
+static guint rr_gtk_compound_gst_discover_ports(rr_compound_graph_t *graph,
+   const char *instance, const char *factory, guint request_count) {
+   if (!graph || !instance || !factory) {
+      return 0;
+   }
+   rr_gtk_compound_pad_scan_t scan = {
+      .graph = graph, .instance = instance, .request_count = request_count
+   };
+   rr_audio_gst_pad_foreach(factory, rr_gtk_compound_gst_pad, &scan);
+   return scan.added;
 }
 static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    (void)button;
@@ -892,9 +896,6 @@ static void rr_gtk_compound_add_gstreamer(GtkButton *button,gpointer user) {
    g_free(factory);
    g_free(remote_pads);
 }
-#endif
-
-#ifdef RR_HAVE_GSTREAMER
 static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -939,7 +940,6 @@ static void rr_gtk_compound_discover_pins(GtkButton *button,gpointer user) {
    }
    g_free(requested);g_free(instance);
 }
-#endif
 static void rr_gtk_compound_add_instance(GtkButton *button,gpointer user) {
    (void)button;
    rr_gtk_compound_workbench_t *w=user;
@@ -1131,7 +1131,6 @@ static void rr_gtk_compound_preview_pipeline(GtkButton *button,gpointer user) {
    g_free(pipeline);
 }
 
-#ifdef RR_HAVE_GSTREAMER
 typedef struct { gchar *id,*launch; } rr_gtk_saved_codec_t;
 static void rr_gtk_saved_codec_free(gpointer ptr) {
    rr_gtk_saved_codec_t *entry=ptr;
@@ -1246,48 +1245,96 @@ static gboolean rr_gtk_import_has_port(rr_compound_graph_t *g,
  * The source string is archived so unsupported property/caps translation
  * cannot quietly rewrite the user's working static configuration. */
 static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
-   GError **error,gboolean allow_partial,gboolean *incomplete) {
-   if(incomplete) *incomplete=FALSE;
-   rr_pipeline_graph_t *parsed=rr_pipeline_graph_parse(launch,error);
-   if(!parsed) return NULL;
-   rr_compound_graph_t *graph=rr_compound_graph_new();
-   gboolean ok=graph &&
-      rr_compound_graph_set_page_type(graph,RR_COMPOUND_PAGE_GSTREAMER) &&
-      rr_compound_graph_import_source_set(graph,launch);
-   const guint nodes=rr_pipeline_graph_node_count(parsed);
-   if(!nodes || nodes>128) ok=FALSE;
-   for(guint i=0;ok && i<nodes;i++) {
-      const rr_pipeline_node_t *node=rr_pipeline_graph_node(parsed,i);
-      const gchar *name=rr_pipeline_node_name(node);
-      const gchar *factory=rr_pipeline_node_factory(node);
-      gchar *provider=factory?g_strdup_printf("gst:%s",factory):NULL;
-      ok=name && factory && provider &&
-         rr_compound_graph_add_native(graph,name,provider,"gst") &&
-         rr_compound_graph_set_position(graph,name,node->x,node->y);
+   GError **error, gboolean allow_partial, gboolean *incomplete) {
+   if (incomplete) {
+      *incomplete = FALSE;
+   }
+   gchar *json = rr_audio_gst_pipeline_inspect(launch, error);
+   if (!json) {
+      return NULL;
+   }
+   dict *parsed = json2dict(json);
+   g_free(json);
+   if (!parsed) {
+      g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "Invalid fwdsp pipeline graph");
+      return NULL;
+   }
+   long long node_count = dict_get_llong(parsed, "node_count", -1);
+   long long link_count = dict_get_llong(parsed, "link_count", -1);
+   rr_compound_graph_t *graph = rr_compound_graph_new();
+   gboolean ok = graph && node_count > 0 && node_count <= 128 &&
+      link_count >= 0 && link_count <= 512 &&
+      rr_compound_graph_set_page_type(graph, RR_COMPOUND_PAGE_GSTREAMER) &&
+      rr_compound_graph_import_source_set(graph, launch);
+   const char *names[128] = {0};
+   unsigned levels[128] = {0}, columns[128] = {0};
+   for (long long i = 0; ok && i < node_count; i++) {
+      char key[64];
+      g_snprintf(key, sizeof(key), "nodes[%lld].name", i);
+      const char *name = dict_get(parsed, key, "");
+      g_snprintf(key, sizeof(key), "nodes[%lld].factory", i);
+      const char *factory = dict_get(parsed, key, "");
+      gchar *provider = g_strdup_printf("gst:%s", factory);
+      names[i] = name;
+      ok = *name && *factory && rr_compound_graph_add_native(graph, name, provider, "gst");
       g_free(provider);
    }
-   const guint links=rr_pipeline_graph_link_count(parsed);
-   if(nodes>1 && links<nodes-1) {
-      if(incomplete) *incomplete=TRUE;
-      if(!allow_partial) ok=FALSE;
+   if (ok && node_count > 1 && link_count < node_count - 1) {
+      if (incomplete) {
+         *incomplete = TRUE;
+      }
+      if (!allow_partial) {
+         ok = FALSE;
+      }
    }
-   for(guint i=0;ok && i<links;i++) {
-      const rr_pipeline_link_t *link=rr_pipeline_graph_link(parsed,i);
-      if (!link || link->src>=nodes || link->dst>=nodes) {
-         ok=FALSE;
+   unsigned from[512], to[512];
+   for (long long i = 0; ok && i < link_count; i++) {
+      char key[64];
+      g_snprintf(key, sizeof(key), "links[%lld].src", i);
+      long long src = dict_get_llong(parsed, key, -1);
+      g_snprintf(key, sizeof(key), "links[%lld].dst", i);
+      long long dst = dict_get_llong(parsed, key, -1);
+      if (src < 0 || src >= node_count || dst < 0 || dst >= node_count) {
+         ok = FALSE;
          break;
       }
-      const char *src=rr_pipeline_node_name(rr_pipeline_graph_node(parsed,link->src));
-      const char *dst=rr_pipeline_node_name(rr_pipeline_graph_node(parsed,link->dst));
-      ok=src && dst && link->src_pad && link->dst_pad &&
-         rr_gtk_import_has_port(graph,src,link->src_pad,TRUE) &&
-         rr_gtk_import_has_port(graph,dst,link->dst_pad,FALSE) &&
-         rr_compound_graph_connect(graph,NULL,src,link->src_pad,dst,link->dst_pad);
+      from[i] = (unsigned)src;
+      to[i] = (unsigned)dst;
+      g_snprintf(key, sizeof(key), "links[%lld].src_pad", i);
+      const char *src_pad = dict_get(parsed, key, "");
+      g_snprintf(key, sizeof(key), "links[%lld].dst_pad", i);
+      const char *dst_pad = dict_get(parsed, key, "");
+      ok = *src_pad && *dst_pad &&
+         rr_gtk_import_has_port(graph, names[src], src_pad, TRUE) &&
+         rr_gtk_import_has_port(graph, names[dst], dst_pad, FALSE) &&
+         rr_compound_graph_connect(graph, NULL, names[src], src_pad, names[dst], dst_pad);
    }
-   rr_pipeline_graph_free(parsed);
-   if(!ok) {
+   /* Arrange imported nodes by actual topology, using bounded relaxation
+    * so a cyclic graph cannot trap the editor. */
+   if (ok) {
+      for (long long pass = 0; pass < node_count; pass++) {
+         gboolean changed = FALSE;
+         for (long long i = 0; i < link_count; i++) {
+            unsigned level = MIN(levels[from[i]] + 1, (unsigned)node_count - 1);
+            if (level > levels[to[i]]) {
+               levels[to[i]] = level;
+               changed = TRUE;
+            }
+         }
+         if (!changed) {
+            break;
+         }
+      }
+      for (long long i = 0; ok && i < node_count; i++) {
+         unsigned level = levels[i];
+         ok = rr_compound_graph_set_position(graph, names[i],
+            40. + 240. * columns[level]++, 40. + 170. * level);
+      }
+   }
+   dict_free(parsed);
+   if (!ok) {
       rr_compound_graph_free(graph);
-      g_set_error_literal(error,G_FILE_ERROR,G_FILE_ERROR_INVAL,
+      g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
          "Cannot represent all GStreamer elements and concrete pad wires; original configuration unchanged");
       return NULL;
    }
@@ -1297,15 +1344,8 @@ static rr_compound_graph_t *rr_gtk_import_codec_graph(const char *launch,
  * headless fwdsp. No duplicated codec launch syntax or live activation.
  * Existing named definitions always take precedence. */
 static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
-   GString *report) {
+   gboolean inspect_local, GString *report) {
    if(!catalog) return 0;
-   GError *init_error=NULL;
-   if(!gst_init_check(NULL,NULL,&init_error)) {
-      if(report) g_string_append_printf(report,"GStreamer unavailable: %s\\n",
-         init_error?init_error->message:"unknown initialization failure");
-      g_clear_error(&init_error);
-      return 0;
-   }
    guint added=0;
    for(size_t i=0;i<rr_audio_codec_default_count();i++) {
       rr_audio_codec_template_t entry={0};
@@ -1314,8 +1354,10 @@ static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
       if(rr_compound_catalog_graph(catalog,entry.name)) continue;
       GError *parse_error=NULL;
       gboolean incomplete=FALSE;
-      rr_compound_graph_t *definition=rr_gtk_import_codec_graph(
-         entry.launch,&parse_error,TRUE,&incomplete);
+      /* Remote pages must never claim local plugin availability. Until the
+       * selected owner supports inspection RPC, retain exact source only. */
+      rr_compound_graph_t *definition = inspect_local ?
+         rr_gtk_import_codec_graph(entry.launch, &parse_error, TRUE, &incomplete) : NULL;
       /* Missing host plugins must not make the builtin codec name
        * disappear. Save an inert reference-only page rather than
        * fabricate links the installed GStreamer cannot resolve. */
@@ -1339,7 +1381,7 @@ static guint rr_gtk_compound_add_builtin_codecs(rr_compound_catalog_t *catalog,
          added++;
          if(incomplete && report)
             g_string_append_printf(report,
-               "%s: reference-only/partial graph (unresolved dynamic pads or missing plugins); no worker activation\\n",
+               "%s: reference-only/partial graph (remote inspection, unresolved dynamic pads or missing plugins); no worker activation\n",
                entry.name);
       }
       else if(report) g_string_append_printf(report,"%s: %s\\n",entry.name,
@@ -1354,7 +1396,7 @@ static void rr_gtk_compound_builtin_codecs(GtkButton *button,gpointer user) {
    rr_gtk_compound_workbench_t *w=user;
    if(!w || !w->writable || !rr_gtk_compound_publish_draft(w)) return;
    GString *report=g_string_new("");
-   const guint added=rr_gtk_compound_add_builtin_codecs(w->catalog,report);
+   const guint added=rr_gtk_compound_add_builtin_codecs(w->catalog, !w->remote_host, report);
    if(added && (!w->draft || !*w->current)) {
       for(size_t i=0;i<rr_compound_catalog_definition_count(w->catalog);i++) {
          const char *id=rr_compound_catalog_definition_at(w->catalog,i);
@@ -1483,7 +1525,6 @@ static void rr_gtk_compound_import_codecs(GtkButton *button,gpointer user) {
    g_free(summary);g_free(first);g_string_free(report,TRUE);
    g_ptr_array_unref(entries);
 }
-#endif
 
 static void rr_gtk_compound_save(GtkButton *button,gpointer user) {
    (void)button;
@@ -1527,14 +1568,8 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       g_free(w);
       return;
    }
-   /* A new LOCAL library opens with the six familiar codec pages
-    * as drafts; they become persistent only when the user chooses Save.
-    * Existing libraries and remote documents are never auto-overwritten. */
-#ifdef RR_HAVE_GSTREAMER
-   if(writable && !remote_host &&
-      !rr_compound_catalog_definition_count(w->catalog))
-      (void)rr_gtk_compound_add_builtin_codecs(w->catalog,NULL);
-#endif
+   /* Load codec drafts explicitly with Codec Defaults: first opening the
+    * workbench must not issue eight synchronous worker requests. */
    w->parents=g_ptr_array_new_with_free_func(g_free);
    w->writable=writable;w->remote_host=remote_host;
    w->pad_lookup=pad_lookup;w->commit=commit;w->user=user;
@@ -1554,14 +1589,10 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       {"Definitions",G_CALLBACK(rr_gtk_compound_choose),FALSE},
       {"New",G_CALLBACK(rr_gtk_compound_new),TRUE},
       {"Add Primitive",G_CALLBACK(rr_gtk_compound_add_native),TRUE},
-#ifdef RR_HAVE_GSTREAMER
       {"GStreamer Element",G_CALLBACK(rr_gtk_compound_add_gstreamer),TRUE},
       {"Discover GStreamer Pins",G_CALLBACK(rr_gtk_compound_discover_pins),TRUE},
-#endif
-#ifdef RR_HAVE_GSTREAMER
       {"Codec Defaults",G_CALLBACK(rr_gtk_compound_builtin_codecs),TRUE},
       {"Import Saved Codecs…",G_CALLBACK(rr_gtk_compound_import_codecs),TRUE},
-#endif
       {"Insert Complex Block",G_CALLBACK(rr_gtk_compound_add_instance),TRUE},
       {"Add Pin",G_CALLBACK(rr_gtk_compound_add_port),TRUE},
       {"Connect",G_CALLBACK(rr_gtk_compound_add_wire),TRUE},
@@ -1581,8 +1612,8 @@ static void G_GNUC_UNUSED rr_gtk_compound_library_open(GtkWidget *parent,const c
       gtk_box_pack_start(GTK_BOX(row),b,FALSE,FALSE,0);
    }
    GtkWidget *notice=gtk_label_new(
-      "Complex Block definitions are graph templates. Built-in codec pages "
-      "in a new Local library are drafts until Save. Saving never starts "
+      "Complex Block definitions are graph templates. Codec Defaults creates "
+      "drafts until Save. Saving never starts "
       "DSP workers, connects hardware, or grants TX/PTT permissions.");
    gtk_label_set_line_wrap(GTK_LABEL(notice),TRUE);
    gtk_widget_set_halign(notice,GTK_ALIGN_START);

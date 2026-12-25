@@ -194,3 +194,7 @@ rrserver/master.db
 /debian/autoreconf.before
 /debian/autoreconf.after
 /*.build
+
+# Verified font archives and extracted release inputs (not source files).
+/packaging/fonts/cache/
+/packaging/fonts/prepared/

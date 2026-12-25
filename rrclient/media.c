@@ -614,6 +614,90 @@ bool rrclient_media_rx_is_active_tx(const char *rx_uuid) {
    return rc[0] && tc[0] && ws_room_same_rig(rc, tc) && (rx->vfo == RR_BINFRAME_VFO_NA || tx->vfo == RR_BINFRAME_VFO_NA || rx->vfo == tx->vfo);
 }
 
+/* The authoritative CAT/userinfo grant is tracked separately from the
+ * display roster. Relays may deliver PTT confirmation before the roster
+ * update; a missing UI row must not deadlock the TX encoder. This state is
+ * connection-context-owned, never a local optimistic PTT request. */
+static struct {
+   char room[128];
+   char vfo;
+   bool active;
+} media_confirmed_ptt;
+
+/* RX-channel matching is evaluated within the owning authenticated
+ * connection context. Never derive this gate from UI focus or PTT intent. */
+bool rrclient_media_rx_ptt_matches(const char *uuid, const char *room, char vfo) {
+   if (!uuid || !*uuid || !room || !*room ||
+       (vfo && (vfo < 'A' || vfo > 'Z'))) {
+      return false;
+   }
+   for (unsigned i = 0; i < RR_MEDIA_MAX_CHANS; i++) {
+      const struct rr_client_media_chan *channel = &known_chans[i];
+      if (channel->subsystem != RR_BINFRAME_SUBSYS_AUDIO ||
+          channel->direction != RR_BINFRAME_DIR_RX ||
+          strcmp(channel->uuid, uuid)) {
+         continue;
+      }
+      const char *control = channel->control_room[0] ?
+                            channel->control_room : channel->room;
+      return control[0] &&
+         (!strcasecmp(control, room) || ws_room_same_rig(control, room) ||
+          ws_room_same_rig(room, control)) &&
+         (!vfo || channel->vfo == RR_BINFRAME_VFO_NA ||
+          (channel->vfo < 26 && vfo == 'A' + channel->vfo));
+   }
+   return false;
+}
+
+bool rrclient_media_rx_ptt_confirmed(const char *uuid) {
+   return media_confirmed_ptt.active &&
+      rrclient_media_rx_ptt_matches(uuid, media_confirmed_ptt.room,
+                                    media_confirmed_ptt.vfo);
+}
+
+void rrclient_media_ptt_confirmed(const char *room, char vfo, bool active) {
+   if (!room || !*room || (vfo && vfo != 'A' && vfo != 'B')) {
+      return;
+   }
+   if (!active) {
+      if (media_confirmed_ptt.active &&
+          (!strcasecmp(media_confirmed_ptt.room, room) ||
+           ws_room_same_rig(media_confirmed_ptt.room, room)) &&
+          (!vfo || media_confirmed_ptt.vfo == vfo)) {
+         memset(&media_confirmed_ptt, 0, sizeof(media_confirmed_ptt));
+         audio_room_monitor_ptt_changed(rrclient_connection_context(),
+                                        room, vfo, false);
+         Log(LOG_DEBUG, "ws.media",
+             "Server-confirmed local TX released: room=%s vfo=%c",
+             room, vfo ? vfo : '-');
+      }
+      return;
+   }
+   if (!vfo) {
+      return; /* An unqualified ON event is not a usable TX grant. */
+   }
+   if (media_confirmed_ptt.active && media_confirmed_ptt.vfo == vfo &&
+       (!strcasecmp(media_confirmed_ptt.room, room) ||
+        ws_room_same_rig(media_confirmed_ptt.room, room))) {
+      return; /* Duplicate CAT/userinfo echoes are not new transitions. */
+   }
+   if (media_confirmed_ptt.active) {
+      /* A new grant replaces the old one; never leave the prior rig's
+       * local monitor muted when switching rooms/VFOs. */
+      audio_room_monitor_ptt_changed(rrclient_connection_context(),
+                                    media_confirmed_ptt.room,
+                                    media_confirmed_ptt.vfo, false);
+   }
+   g_strlcpy(media_confirmed_ptt.room, room, sizeof(media_confirmed_ptt.room));
+   media_confirmed_ptt.vfo = vfo;
+   media_confirmed_ptt.active = true;
+   audio_room_monitor_ptt_changed(rrclient_connection_context(), room,
+                                  vfo, true);
+   Log(LOG_DEBUG, "ws.media",
+       "Server-confirmed local TX: room=%s vfo=%c (encoder still requires explicit PCM/PTT graph wiring)",
+       room, vfo);
+}
+
 /* PARITY: rustyrig-www/js/webui.audio.js webui_mute_talkback. */
 bool rrclient_media_local_tx(const char *uuid) {
    extern const char *login_user;
@@ -628,6 +712,15 @@ bool rrclient_media_local_tx(const char *uuid) {
 
       if (strcmp(channel->uuid, uuid)) {
          continue;
+      }
+
+      const char *control = channel->control_room[0] ? channel->control_room : channel->room;
+      if (media_confirmed_ptt.active && control[0] &&
+          (!strcasecmp(media_confirmed_ptt.room, control) ||
+           ws_room_same_rig(media_confirmed_ptt.room, control)) &&
+          (channel->vfo == RR_BINFRAME_VFO_NA ||
+           media_confirmed_ptt.vfo == 'A' + channel->vfo)) {
+         return true;
       }
 
       for (const struct rr_user *user = global_userlist; user; user = user->next) {
@@ -838,7 +931,14 @@ static bool gps_nmea_explicit(const struct rr_client_media_chan *channel) {
    char *save = NULL;
 
    for (char *token = strtok_r(scopes, " ", &save); token; token = strtok_r(NULL, " ", &save)) {
-      if (!strncmp(token, "nmea:", 5) && (!strcmp(token + 5, source) || !strcmp(token + 5, channel->uuid))) {
+      if (strncmp(token, "nmea:", 5)) {
+         continue;
+      }
+      const char *scope = token + 5;
+      if (!strcmp(scope, source) || !strcmp(scope, channel->uuid) ||
+          (!strcmp(scope, "active") &&
+           (ws_room_same_rig(media_room, channel->control_room) ||
+            (!strcmp(source, "station") && !rrclient_room_vfo_mask(media_room))))) {
          return true;
       }
    }
@@ -1010,6 +1110,13 @@ static void media_try_autosubscribe(rrconn_t *cptr, struct rr_client_media_chan 
          kp->automatic = true;
       }
 
+      return;
+   }
+
+   /* media.available is not a JOIN acknowledgement. In particular,
+    * reconnect catalogs may claim a room is joined before the local
+    * authenticated JOIN completes. Never subscribe from stale metadata. */
+   if (kp->room[0] && !rrclient_room_is_joined(kp->room)) {
       return;
    }
 
@@ -1293,6 +1400,7 @@ static void rrclient_handle_media_conn(const char *event, const char *data, rrco
 
    if (strcasecmp(event, "disconnected") == 0) {
       media_room[0] = '\0';
+      memset(&media_confirmed_ptt, 0, sizeof(media_confirmed_ptt));
       memset(known_chans, 0, sizeof(known_chans));
       remote_rf_clear();
       memset(gps_position_cache, 0, sizeof(gps_position_cache));
@@ -2239,6 +2347,9 @@ typedef struct {
    gps_position_cache_t gps_position_cache[RR_MEDIA_MAX_CHANS];
    char media_room[128], gps_scopes[1024];
    bool media_ready, direction_disabled[2];
+   char confirmed_ptt_room[128];
+   char confirmed_ptt_vfo;
+   bool confirmed_ptt_active;
 } rrclient_media_context;
 void rrclient_media_context_swap(void **saved) {
    if (!*saved) {
@@ -2290,5 +2401,17 @@ void rrclient_media_context_swap(void **saved) {
       memcpy(&temporary, &direction_disabled, sizeof(direction_disabled));
       memcpy(&direction_disabled, &state->direction_disabled, sizeof(direction_disabled));
       memcpy(&state->direction_disabled, &temporary, sizeof(direction_disabled));
+   }
+   {
+      char room[sizeof(media_confirmed_ptt.room)];
+      memcpy(room, media_confirmed_ptt.room, sizeof(room));
+      memcpy(media_confirmed_ptt.room, state->confirmed_ptt_room, sizeof(room));
+      memcpy(state->confirmed_ptt_room, room, sizeof(room));
+      char vfo = media_confirmed_ptt.vfo;
+      media_confirmed_ptt.vfo = state->confirmed_ptt_vfo;
+      state->confirmed_ptt_vfo = vfo;
+      bool active = media_confirmed_ptt.active;
+      media_confirmed_ptt.active = state->confirmed_ptt_active;
+      state->confirmed_ptt_active = active;
    }
 }

@@ -11,7 +11,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 ${CC:-cc} -DUSE_GTK=1 -Wno-deprecated-declarations -I. -Iinc -Ibuild/${PROFILE:-radio} \
-   rrclient/gtk/gtk.chat-context.c rrclient/gtk/gtk.irc-format.c -ffunction-sections -fdata-sections $(pkg-config --cflags gtk+-3.0) \
+   rrclient/gtk/gtk.chat-context.c rrclient/gtk/gtk.irc-format.c rrclient/gtk/gtk.chat-layout.c -ffunction-sections -fdata-sections $(pkg-config --cflags gtk+-3.0) \
    rrclient/tests/gtk_formatting.c rrclient/tests/client_stubs.c rrclient/gtk/gtk.tabs.menu.c rrclient/gtk/gtk.tabs.c -Wl,--gc-sections -L. -Wl,-rpath,"$PWD" \
    -lrustyaxe -lrrprotocol $(pkg-config --libs gtk+-3.0) -lm -lrustyui-curses -o "$work/gtk_formatting"
 # The popup grabs entry focus and exercises clipboard ownership. Always use a

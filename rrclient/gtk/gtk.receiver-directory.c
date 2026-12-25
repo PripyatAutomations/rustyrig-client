@@ -150,7 +150,14 @@ extern GtkWidget *main_window, *main_notebook;
 static GtkWidget *directory_page, *search_entry, *show_unavailable, *show_web_only, *connected_only, *favorites_only, *directory_tree;
 static GtkWidget *directory_status, *directory_failure_dismiss, *directory_details, *refresh_button, *url_button;
 static guint directory_sources_mask = RR_SDR_SOURCE_ALL;
-static gboolean show_unreachable_pref;
+static gboolean show_unreachable_pref, show_hidden_pref;
+static GHashTable *directory_hidden;
+#define DIRECTORY_HIDE_PREFIX "receiver-directory.hidden."
+#define DIRECTORY_RANDOM_HISTORY 12
+#define DIRECTORY_RANDOM_RECENT 10
+static GQueue directory_random_history = G_QUEUE_INIT;
+static gint64 directory_recent_times[DIRECTORY_RANDOM_RECENT];
+static gint64 directory_random_session_start;
 static guint unreachable_expiry_source;
 /* GTK_SELECTION_MULTIPLE does not support get_selected(); use the
  * first selected row for legacy single-target actions and preserve all
@@ -635,7 +642,16 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
       if (g_strcmp0(snapshot_rows[i].url, rows[i].url) || g_strcmp0(snapshot_rows[i].country, rows[i].country)) {
          same_layout = FALSE;
       } else {
-         if ((favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)) && snapshot_entries[i].favorite != entries[i].favorite) ||
+         if (snapshot_entries[i].ext_api != entries[i].ext_api ||
+             snapshot_entries[i].manual != entries[i].manual ||
+             g_strcmp0(snapshot_entries[i].driver, entries[i].driver) ||
+             g_strcmp0(snapshot_entries[i].catalog, entries[i].catalog) ||
+             g_strcmp0(snapshot_entries[i].name, entries[i].name) ||
+             g_strcmp0(snapshot_entries[i].location, entries[i].location) ||
+             g_strcmp0(snapshot_entries[i].grid, entries[i].grid) ||
+             g_strcmp0(snapshot_entries[i].contact, entries[i].contact) ||
+             g_strcmp0(snapshot_entries[i].hardware, entries[i].hardware) ||
+             (favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)) && snapshot_entries[i].favorite != entries[i].favorite) ||
              (show_unavailable && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)) &&
               receiver_directory_entry_listed_available(&snapshot_entries[i]) != receiver_directory_entry_listed_available(&entries[i]))) {
             needs_refilter = TRUE;
@@ -653,7 +669,11 @@ static void snapshot_received(const rr_event_message_t *message, void *unused) {
              * Rebuild safely from the new snapshot instead. */
             same_layout = FALSE;
          }
-         if (snapshot_entries[i].last_connected != entries[i].last_connected) {
+         if (snapshot_entries[i].last_connected != entries[i].last_connected ||
+             snapshot_entries[i].manual != entries[i].manual ||
+             g_strcmp0(snapshot_entries[i].grid, entries[i].grid) ||
+             g_strcmp0(snapshot_entries[i].location, entries[i].location)) {
+            /* User branch and geographic group membership are structural. */
             same_layout = FALSE;
          }
       }
@@ -1261,7 +1281,73 @@ static const char *api_policy(const receiver_directory_entry_t *r) {
    return r->ext_api < 0 ? "Unknown policy" : r->ext_api == 0 ? "Web only" : r->users_max > r->ext_api ? "API limited" : "API allowed";
 }
 
+/* Wall-clock expiry survives restart. Keep URL identities in the local
+ * settings DB, not in shared favorites or upstream directory records. */
+static gboolean directory_hidden_now(const char *url) {
+   const gint64 *until = directory_hidden && url ? g_hash_table_lookup(directory_hidden, url) : NULL;
+   return until && *until > g_get_real_time() / G_USEC_PER_SEC;
+}
+static void directory_hidden_load_row(const char *key, const char *value, void *unused) {
+   (void)unused;
+   const char *url = key + strlen(DIRECTORY_HIDE_PREFIX);
+   char *end = NULL;
+   gint64 until = g_ascii_strtoll(value, &end, 10);
+   if (!*url || !end || end == value || *end || until <= 0) {
+      return;
+   }
+   gint64 *stored = g_new(gint64, 1);
+   *stored = until;
+   g_hash_table_replace(directory_hidden, g_strdup(url), stored);
+}
+static gboolean directory_hidden_expire(void) {
+   if (!directory_hidden) {
+      return FALSE;
+   }
+   gboolean changed = FALSE;
+   GHashTableIter iter;
+   gpointer key, value;
+   gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+   g_hash_table_iter_init(&iter, directory_hidden);
+   while (g_hash_table_iter_next(&iter, &key, &value)) {
+      if (*(gint64 *)value <= now) {
+         char *setting = g_strconcat(DIRECTORY_HIDE_PREFIX, (const char *)key, NULL);
+         rrclient_database_setting_delete(setting);
+         g_free(setting);
+         g_hash_table_iter_remove(&iter);
+         changed = TRUE;
+      }
+   }
+   return changed;
+}
+static gboolean directory_hidden_set(const char *url, unsigned seconds) {
+   if (!url || !*url || !directory_hidden) {
+      return FALSE;
+   }
+   char *key = g_strconcat(DIRECTORY_HIDE_PREFIX, url, NULL);
+   gboolean ok;
+   if (seconds) {
+      gint64 until = g_get_real_time() / G_USEC_PER_SEC + seconds;
+      char number[32];
+      g_snprintf(number, sizeof(number), "%" G_GINT64_FORMAT, until);
+      ok = rrclient_database_setting_set(key, number);
+      if (ok) {
+         gint64 *stored = g_new(gint64, 1);
+         *stored = until;
+         g_hash_table_replace(directory_hidden, g_strdup(url), stored);
+      }
+   } else {
+      ok = rrclient_database_setting_delete(key);
+      if (ok) {
+         g_hash_table_remove(directory_hidden, url);
+      }
+   }
+   g_free(key);
+   return ok;
+}
 static const char *receiver_state(const receiver_directory_entry_t *r) {
+   if (directory_hidden_now(r->url)) {
+      return "Temporarily hidden";
+   }
    if (r->missing_upstream && r->favorite) {
       return "Warning: removed upstream (favorite retained)";
    }
@@ -1588,48 +1674,22 @@ static gboolean visible_receiver(GtkTreeModel *model, GtkTreeIter *iter, gpointe
       g_free(kind);
       if (favorite_branch && !r->favorite) return FALSE;
    }
-   if (user_branch && !r->manual) return FALSE;
-   if (connected_branch)
-      return directory_connected_local(r->url) || directory_connected_remote(r->url) ||
-             directory_pending_local(r->url);
-   /* Local bridge failures are transient connection outcomes, not a change
-    * to the user's saved favorite. In particular, do not hide exhausted
-    * failover candidates from Favorites: their rows must survive retries
-    * and remain visible even when Show unavailable is unchecked. */
-   if (!show_unreachable_pref && !favorite_branch && !user_branch &&
-       !(show_unavailable && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable))) &&
-       rrclient_local_bridge_ui_failed(r->url) &&
-       !directory_connected_local(r->url) && !directory_connected_remote(r->url) &&
-       !directory_pending_local(r->url)) return FALSE;
-   if (receiver_directory_entry_web_only(r) &&
-       (!show_web_only || !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_web_only)))) return FALSE;
-   if (!user_branch && !rr_sdr_source_visible(r->driver, r->catalog, r->manual, directory_sources_mask)) return FALSE;
-   if (!favorite_branch && !user_branch && !receiver_directory_entry_web_only(r) && show_unavailable &&
-       !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)) &&
-       !(show_unreachable_pref && rrclient_local_bridge_ui_failed(r->url)) &&
-       !receiver_directory_entry_listed_available(r)) return FALSE;
-   if (connected_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(connected_only)) && !directory_connected_local(r->url) &&
-       !directory_connected_remote(r->url) && !directory_pending_local(r->url)) {
-      return FALSE;
-   }
-
-   if (!user_branch && favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)) && !r->favorite) {
-      return FALSE;
-   }
-   const char *query = gtk_entry_get_text(GTK_ENTRY(search_entry));
-
-   if (!*query) {
-      return TRUE;
-   }
-   char *needle = g_utf8_casefold(query, -1);
-   char *haystack = g_strdup_printf("%s %s %s %s %s %s %s", r->name, r->location, r->country, r->url, r->grid, r->contact, r->hardware);
-   char *folded = g_utf8_casefold(haystack, -1);
-   bool visible = strstr(folded, needle) != NULL;
-   g_free(needle);
-   g_free(haystack);
-   g_free(folded);
-
-   return visible;
+   const rr_receiver_visibility_t filter = {
+      .sources = directory_sources_mask,
+      .show_unavailable = show_unavailable && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)),
+      .show_web_only = show_web_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_web_only)),
+      .show_hidden = show_hidden_pref,
+      .show_unreachable = show_unreachable_pref,
+      .favorites_only = favorites_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(favorites_only)),
+      .connected_only = connected_only && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(connected_only))
+   };
+   const rr_receiver_view_branch_t branch = connected_branch ? RR_RECEIVER_CONNECTED :
+      favorite_branch ? RR_RECEIVER_FAVORITE : user_branch ? RR_RECEIVER_MANUAL : RR_RECEIVER_BROWSE;
+   const bool connected = directory_connected_local(r->url) ||
+      directory_connected_remote(r->url) || directory_pending_local(r->url);
+   return receiver_directory_visible(r, &filter, branch, connected,
+      directory_hidden_now(r->url), rrclient_local_bridge_ui_failed(r->url),
+      gtk_entry_get_text(GTK_ENTRY(search_entry)));
 }
 
 static void directory_source_editor_clicked(GtkButton *button, gpointer unused) {
@@ -1659,6 +1719,14 @@ static void directory_source_toggled(GtkToggleButton *toggle, gpointer unused) {
 }
 
 static void directory_web_only_changed(GtkToggleButton *button, gpointer unused);
+static void directory_show_hidden_changed(GtkToggleButton *button, gpointer unused) {
+   (void)unused;
+   show_hidden_pref = gtk_toggle_button_get_active(button);
+   rrclient_database_setting_set("receiver-directory.show-hidden", show_hidden_pref ? "1" : "0");
+   if (directory_filter) {
+      gtk_tree_model_filter_refilter(directory_filter);
+   }
+}
 static GtkWidget *directory_source_menu(void) {
    GtkWidget *button = gtk_menu_button_new();
    gtk_button_set_label(GTK_BUTTON(button), "Directories");
@@ -1691,6 +1759,11 @@ static GtkWidget *directory_source_menu(void) {
    g_free(web_only_pref);
    g_signal_connect(show_web_only, "toggled", G_CALLBACK(directory_web_only_changed), NULL);
    gtk_box_pack_start(GTK_BOX(list), show_web_only, FALSE, FALSE, 0);
+   GtkWidget *hidden = gtk_check_button_new_with_label("Show temporarily hidden SDRs");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(hidden), show_hidden_pref);
+   gtk_widget_set_tooltip_text(hidden, "Inspect hidden receivers or unhide them early. Automatic connections still skip them.");
+   g_signal_connect(hidden, "toggled", G_CALLBACK(directory_show_hidden_changed), NULL);
+   gtk_box_pack_start(GTK_BOX(list), hidden, FALSE, FALSE, 0);
    gtk_container_add(GTK_CONTAINER(popover), list);
    gtk_widget_show_all(list);
    gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), popover);
@@ -1704,8 +1777,11 @@ static void directory_web_only_changed(GtkToggleButton *button, gpointer unused)
    if (directory_filter) gtk_tree_model_filter_refilter(directory_filter);
 }
 static void filter_changed(GtkWidget *widget, gpointer unused) {
-   (void)widget;
    (void)unused;
+   if (widget == show_unavailable) {
+      rrclient_database_setting_set("receiver-directory.show-unavailable",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(widget)) ? "1" : "0");
+   }
    gtk_tree_model_filter_refilter(directory_filter);
 }
 
@@ -2702,6 +2778,20 @@ static gboolean directory_context_release(GtkWidget *widget, GdkEventButton *eve
    directory_context_press_active = FALSE;
    return TRUE;
 }
+static void directory_hide_clicked(GtkMenuItem *item, gpointer data) {
+   const char *url = g_object_get_data(G_OBJECT(item), "hide-url");
+   unsigned seconds = GPOINTER_TO_UINT(data);
+   gboolean ok = directory_hidden_set(url, seconds);
+   if (ok && directory_store && directory_tree) {
+      populate();
+   }
+   if (directory_status) {
+      gtk_label_set_text(GTK_LABEL(directory_status), !ok ? "Unable to save SDR visibility in local settings." :
+         !seconds ? "SDR unhidden." : seconds == 3600 ?
+         "SDR hidden for one hour. Existing connections are unchanged." :
+         "SDR hidden for one day. Existing connections are unchanged.");
+   }
+}
 static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event, gpointer user) {
    (void)user;
 
@@ -2904,6 +2994,21 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
       gtk_menu_item_set_submenu(GTK_MENU_ITEM(user_move), folders);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), user_move);
    }
+   GtkWidget *hide = gtk_menu_item_new_with_label("Hide");
+   GtkWidget *hide_menu = gtk_menu_new();
+   const char *hide_labels[] = {"For an hour", "For a day", "Unhide now"};
+   const unsigned hide_seconds[] = {3600, 86400, 0};
+   for (unsigned i = 0; i < G_N_ELEMENTS(hide_seconds); i++) {
+      GtkWidget *choice = gtk_menu_item_new_with_label(hide_labels[i]);
+      if (!hide_seconds[i]) {
+         gtk_widget_set_sensitive(choice, directory_hidden_now(r->url));
+      }
+      g_object_set_data_full(G_OBJECT(choice), "hide-url", g_strdup(r->url), g_free);
+      g_signal_connect(choice, "activate", G_CALLBACK(directory_hide_clicked), GUINT_TO_POINTER(hide_seconds[i]));
+      gtk_menu_shell_append(GTK_MENU_SHELL(hide_menu), choice);
+   }
+   gtk_menu_item_set_submenu(GTK_MENU_ITEM(hide), hide_menu);
+   gtk_menu_shell_append(GTK_MENU_SHELL(menu), hide);
    GtkWidget *mark = gtk_menu_item_new_with_label("Mark");
    GtkWidget *submenu = gtk_menu_new();
    const char *marks[] = {"Unreachable", "Restricted", "Good", "Clear Mark"};
@@ -3014,7 +3119,58 @@ static void receiver_local_lifecycle(const char *url, const char *driver, gboole
 static rr_failover_plan_t *directory_attempt_plan;
 static char *directory_attempt_current;
 static gint64 directory_attempt_started;
-static gboolean directory_attempt_proxy, directory_attempt_rejected;
+static gboolean directory_attempt_proxy, directory_attempt_rejected, directory_attempt_random;
+static void directory_random_remember(const char *url) {
+   GList *old = g_queue_find_custom(&directory_random_history, url, (GCompareFunc)g_strcmp0);
+   if (old) {
+      g_free(old->data);
+      g_queue_delete_link(&directory_random_history, old);
+   }
+   g_queue_push_tail(&directory_random_history, g_strdup(url));
+   while (directory_random_history.length > DIRECTORY_RANDOM_HISTORY) {
+      g_free(g_queue_pop_head(&directory_random_history));
+   }
+}
+static void directory_random_recent_snapshot(void) {
+   memset(directory_recent_times, 0, sizeof(directory_recent_times));
+   for (size_t i = 0; i < snapshot_count; i++) {
+      gint64 stamp = snapshot_entries[i].last_connected;
+      if (stamp <= 0 || stamp < directory_random_session_start) {
+         continue;
+      }
+      for (unsigned j = 0; j < DIRECTORY_RANDOM_RECENT; j++) {
+         if (stamp > directory_recent_times[j]) {
+            for (unsigned k = DIRECTORY_RANDOM_RECENT - 1; k > j; k--) {
+               directory_recent_times[k] = directory_recent_times[k - 1];
+            }
+            directory_recent_times[j] = stamp;
+            break;
+         }
+      }
+   }
+}
+static unsigned directory_random_rank(const receiver_directory_entry_t *r) {
+   unsigned rank = DIRECTORY_RANDOM_RECENT + 1;
+   for (GList *it = directory_random_history.head; it; it = it->next, rank++) {
+      if (!strcmp(it->data, r->url)) {
+         return rank;
+      }
+   }
+   if (r->last_connected > 0 && r->last_connected >= directory_random_session_start) {
+      for (unsigned i = 0; i < DIRECTORY_RANDOM_RECENT; i++) {
+         if (directory_recent_times[i] > 0 && r->last_connected >= directory_recent_times[i]) {
+            return DIRECTORY_RANDOM_RECENT - i;
+         }
+      }
+   }
+   return 0;
+}
+static gboolean directory_random_unavailable(const char *url) {
+   return directory_connected_local(url) || directory_connected_remote(url) ||
+      directory_pending_local(url) || directory_disconnecting(url) ||
+      rrclient_local_bridge_ui_reconnecting(url) ||
+      (!directory_attempt_proxy && rrclient_local_bridge_ui_failed(url));
+}
 static guint directory_attempt_timer;
 static void directory_failover_cancel(void) {
    if (directory_attempt_timer) {
@@ -3071,7 +3227,8 @@ static gboolean directory_failover_step(gpointer unused) {
             break;
          }
       }
-      if (!r || !receiver_directory_entry_accessible(r)) {
+      if (!r || !receiver_directory_entry_accessible(r) || directory_hidden_now(url) ||
+          (directory_attempt_random && directory_random_unavailable(url))) {
          continue;
       }
       if (directory_attempt_proxy ? rrclient_receiver_is_connected(url) : rrclient_local_bridge_ui_connected(url)) {
@@ -3084,6 +3241,9 @@ static gboolean directory_failover_step(gpointer unused) {
          return G_SOURCE_REMOVE;
       }
       directory_attempt_current = g_strdup(url);
+      if (directory_attempt_random) {
+         directory_random_remember(url);
+      }
       directory_attempt_started = g_get_monotonic_time();
       char *msg = g_strdup_printf("Trying SDR %s…", url);
       if (directory_status) {
@@ -3115,7 +3275,9 @@ static void directory_failover_collect(GtkTreeModel *model, GtkTreeIter *iter, G
    gtk_tree_model_get(model, iter, COL_INDEX, &index, -1);
    if (index < snapshot_count) {
       const receiver_directory_entry_t *r = snapshot_receiver(index);
-      if (!r || !r->url || !receiver_directory_entry_accessible(r)) {
+      if (!r || !r->url || !receiver_directory_entry_accessible(r) ||
+          directory_hidden_now(r->url) ||
+          (directory_attempt_random && directory_random_unavailable(r->url))) {
          return;
       }
       int priority = -1001;
@@ -3125,7 +3287,8 @@ static void directory_failover_collect(GtkTreeModel *model, GtkTreeIter *iter, G
             priority = entry->priority;
          }
       }
-      rr_failover_plan_add(directory_attempt_plan, r->url, priority == -1001 ? 0 : priority);
+      rr_failover_plan_add_ranked(directory_attempt_plan, r->url, priority == -1001 ? 0 : priority,
+         directory_attempt_random ? directory_random_rank(r) : 0);
    } else if (index == G_MAXUINT) {
       GtkTreeIter child;
       for (gboolean valid = gtk_tree_model_iter_children(model, &child, iter); valid; valid = gtk_tree_model_iter_next(model, &child)) {
@@ -3139,6 +3302,10 @@ static void directory_failover_start(gboolean random_order, gboolean all_visible
    }
    directory_failover_cancel();
    directory_attempt_proxy = directory_rrbridge_enabled();
+   directory_attempt_random = random_order;
+   if (random_order) {
+      directory_random_recent_snapshot();
+   }
    if (directory_attempt_proxy && !proxy_server_online()) {
       if (directory_status) {
          gtk_label_set_text(GTK_LABEL(directory_status), "A connected rrserver is required for proxy SDR group connections.");
@@ -3166,14 +3333,17 @@ static void directory_failover_start(gboolean random_order, gboolean all_visible
    g_ptr_array_unref(sources);
    if (!rr_failover_plan_count(directory_attempt_plan)) {
       if (directory_status) {
-         gtk_label_set_text(GTK_LABEL(directory_status), "No accessible SDR candidates match this group or selection.");
+         gtk_label_set_text(GTK_LABEL(directory_status), random_order ?
+            "No other accessible SDR matches the filters (hidden, connected and pending SDRs are skipped)." :
+            "No accessible SDR candidates match this group or selection.");
       }
       directory_failover_cancel();
       return;
    }
    rr_failover_plan_start(directory_attempt_plan, random_order);
-   directory_attempt_timer = g_timeout_add(400, directory_failover_step, NULL);
-   directory_failover_step(NULL);
+   if (directory_failover_step(NULL) == G_SOURCE_CONTINUE) {
+      directory_attempt_timer = g_timeout_add(400, directory_failover_step, NULL);
+   }
 }
 
 /* A hardware row is not a public URL. Allocate a new server-side
@@ -4336,9 +4506,13 @@ static void directory_proxy_settings(GtkButton *button,gpointer unused) {
  * This keeps an idle directory responsive even with thousands of entries. */
 static gboolean directory_unreachable_tick(gpointer unused) {
    (void)unused;
-   if (rrclient_local_bridge_ui_expire_failures()) {
+   gboolean failures = rrclient_local_bridge_ui_expire_failures();
+   gboolean hidden = directory_hidden_expire();
+   if (failures) {
       Log(LOG_INFO,"gtk.receiver-directory","SDR unreachable cooldown expired; entries available again");
-      if (directory_page && directory_store) populate();
+   }
+   if ((failures || hidden) && directory_page && directory_store) {
+      populate();
    }
    return G_SOURCE_CONTINUE;
 }
@@ -4376,6 +4550,14 @@ static gboolean directory_finish_show(gpointer unused) {
    char *unreachable_setting=rrclient_database_setting_get("receiver-directory.show-unreachable");
    show_unreachable_pref=unreachable_setting && !strcmp(unreachable_setting,"1");
    g_free(unreachable_setting);
+   char *hidden_setting = rrclient_database_setting_get("receiver-directory.show-hidden");
+   show_hidden_pref = hidden_setting && !strcmp(hidden_setting, "1");
+   g_free(hidden_setting);
+   if (!directory_hidden) {
+      directory_hidden = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+      rrclient_database_setting_foreach_prefix(DIRECTORY_HIDE_PREFIX, directory_hidden_load_row, NULL);
+      directory_hidden_expire();
+   }
    gtk_box_pack_start(GTK_BOX(filters), directory_source_menu(), FALSE, FALSE, 0);
    GtkWidget *proxy_settings=gtk_button_new_from_icon_name("preferences-system-symbolic",GTK_ICON_SIZE_BUTTON);
    gtk_widget_set_tooltip_text(proxy_settings,"SDR Directory Settings: visibility, network and proxies");
@@ -4390,13 +4572,16 @@ static gboolean directory_finish_show(gpointer unused) {
                                                  "Check to inspect all entries, including their reasons.");
    connected_only = gtk_check_button_new_with_label("Connected?");
    gtk_widget_set_tooltip_text(connected_only, "Show only receivers currently connected locally or through an online rrserver.");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_unavailable), FALSE);
+   char *unavailable_setting = rrclient_database_setting_get("receiver-directory.show-unavailable");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(show_unavailable),
+      unavailable_setting && !strcmp(unavailable_setting, "1"));
+   g_free(unavailable_setting);
    gtk_box_pack_start(GTK_BOX(filters), show_unavailable, FALSE, FALSE, 0);
    gtk_box_pack_start(GTK_BOX(filters), connected_only, FALSE, FALSE, 0);
    favorites_only = gtk_check_button_new_with_label("Favorites only");
    gtk_box_pack_start(GTK_BOX(filters), favorites_only, FALSE, FALSE, 0);
    GtkWidget *random = gtk_button_new_with_label("Random SDR");
-   gtk_widget_set_tooltip_text(random, "Connect to a random accessible receiver matching the current filters");
+   gtk_widget_set_tooltip_text(random, "Connect to a random accessible receiver matching the filters. Prefer SDRs not recently used or attempted.");
    gtk_box_pack_start(GTK_BOX(filters), random, FALSE, FALSE, 0);
    g_signal_connect(random, "clicked", G_CALLBACK(random_receiver_clicked), NULL);
    directory_store = gtk_tree_store_new(COL_COUNT, G_TYPE_UINT, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING,
@@ -4822,6 +5007,9 @@ static void fmdx_rds_show(const char *event, const char *data,
    rr_floating_panel_show(p->panel);
 }
 void gtk_receiver_directory_init(void) {
+   /* Random selection history is session-local; the persistent Recent SDRs
+    * navigation list is independent and remains unchanged. */
+   directory_random_session_start = g_get_real_time() / G_USEC_PER_SEC;
    rr_event_token_t snapshot_event = event_on_message_domain_token("client.ui.receiver.snapshot", snapshot_received, NULL, "gtk");
 
    if (snapshot_event) {
@@ -4868,6 +5056,8 @@ void gtk_receiver_directory_shutdown(void) {
       memset(&fmdx_rds_panels[i],0,sizeof(fmdx_rds_panels[i]));
    }
    directory_failover_cancel();
+   g_queue_clear_full(&directory_random_history, g_free);
+   g_clear_pointer(&directory_hidden, g_hash_table_unref);
    if(snapshot_change_timer) {
       g_source_remove(snapshot_change_timer);
       snapshot_change_timer=0;

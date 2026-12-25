@@ -63,6 +63,11 @@ void rr_gtk_routing_shadows_set(double block_size, double block_offset,
                                  double wire_size, double wire_offset);
 gboolean rr_gtk_routing_shadows_enabled_get(void);
 void rr_gtk_routing_shadows_enabled_set(gboolean enabled);
+/* Host-persisted, view-only shared typography setting (0.75 to 1.50).
+ * Control is reusable in both Local and Remote editor settings popovers. */
+double rr_gtk_routing_text_scale_get(void);
+void rr_gtk_routing_text_scale_set(double scale);
+GtkWidget *rr_gtk_routing_text_scale_controls(void);
 /* Client-wide preference shared by local and server Patchbay views. */
 gboolean rr_gtk_routing_auto_highlight_get(void);
 void rr_gtk_routing_auto_highlight_set(gboolean enabled);

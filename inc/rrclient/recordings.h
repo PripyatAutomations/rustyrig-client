@@ -40,13 +40,26 @@ void rr_recordings_stop(void);
 void rr_recordings_stop_reason(const char *reason);
 gboolean rr_recordings_active(void);
 typedef struct {
-   gboolean recording, finalizing;
+   gboolean recording, finalizing, paused, failed, rate_mismatch;
    gint64 elapsed_us;
    guint64 frames, dropped;
-   unsigned rate;
+   unsigned rate, queued_ms;
    char source[64], channel;
 } rr_recording_status;
 void rr_recordings_status(rr_recording_status *status);
+/* Channel zero preserves the existing monitor recorder. Graph recorders
+ * use channels 1..16; each has independent encoder/queue and timebase. */
+#define RR_RECORDING_CHANNEL_MAX 16
+#define RR_RECORDING_LIVE_BINS 512
+gboolean rr_recordings_channel_start(unsigned id, rr_recording_format format,
+   const rr_recording_tags *tags, const char *source, unsigned rate, char channel,
+   gboolean pause_silence, unsigned tail_ms);
+void rr_recordings_channel_stop(unsigned id, const char *reason);
+void rr_recordings_channel_status(unsigned id, rr_recording_status *status);
+void rr_recordings_channel_push(unsigned id, const char *source, unsigned rate,
+   const int16_t *pcm, size_t frames, unsigned channels);
+unsigned rr_recordings_channel_wave(unsigned id, rr_recording_wave_bin *bins, unsigned capacity);
+void rr_recordings_channel_collect(unsigned id);
 /* Call on finished event, not on the audio callback. */
 void rr_recordings_collect(void);
 gboolean rr_recordings_play(const char *path, rr_recording_playback_fn output);

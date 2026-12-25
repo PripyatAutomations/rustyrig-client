@@ -501,7 +501,9 @@ const resource_type_choice_t resource_type_choices[] = {
    {"file", "Files / shares", TRUE}, {"bridge", "Bridges", TRUE},
    {"local", "Local resources", TRUE}, {"local-port", "Local ports", TRUE},
    {"network-service", "Network services", TRUE}, {"device", "Devices", TRUE},
-   {"sdr-device", "SDR hardware", TRUE}, {"attachment", "Attachments", TRUE},
+   {"sdr-device", "SDR hardware", TRUE},
+   {"midi-device", "MIDI controllers", TRUE},
+   {"attachment", "Attachments", TRUE},
    {"catalog", "Catalogs / inventories", TRUE},
    {"catalog-graph", "Catalog graphs", TRUE},
    {"catalog-plugins", "Enumerated Plugins", TRUE},
@@ -801,6 +803,8 @@ void resource_icon_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTre
       icon = name && g_str_has_prefix(name, "tty") ? "network-wired-symbolic" : "drive-harddisk-symbolic";
    } else if (!g_strcmp0(kind, "sdr-device")) {
       icon = "network-wireless-symbolic";
+   } else if (!g_strcmp0(kind, "midi-device")) {
+      icon = "input-keyboard-symbolic";
    } else if (!g_strcmp0(kind, "audio-card")) {
       icon = "audio-card-symbolic";
    } else if (!g_strcmp0(kind, "audio-source")) {
@@ -818,6 +822,8 @@ void resource_icon_cell(GtkTreeViewColumn *column, GtkCellRenderer *cell, GtkTre
          icon = "emblem-system-symbolic";
       } else if (!g_strcmp0(name, "Serial Ports")) {
          icon = "network-wired-symbolic";
+      } else if (!g_strcmp0(name, "MIDI Devices")) {
+         icon = "input-keyboard-symbolic";
       } else if (!g_strcmp0(name, "Network Services")) {
          icon = "network-transmit-receive-symbolic";
       } else if (!g_strcmp0(name, "Rooms")) {

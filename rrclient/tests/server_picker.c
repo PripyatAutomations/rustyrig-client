@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // See doc/LICENSE for the full GNU General Public License version 2 text.
 #include <assert.h>
+#include "gtk_test_events.h"
 #include <rrclient/gtk/gtk.core.c>
 #include <rrclient/gtk/gtk.serverpick.c>
 
@@ -82,10 +83,17 @@ static GtkWidget *find_tree(GtkWidget *widget) {
 
 int main(int argc, char **argv) {
    gtk_init(&argc, &argv);
+   gtk_test_events_init();
+   event_on_message_domain_token("client.ui.owner.action", frontend_gtk_owner_action_event, NULL, "gtk");
+   main_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+   GtkWidget *overlay = gtk_overlay_new();
    main_notebook = gtk_notebook_new();
+   gtk_container_add(GTK_CONTAINER(overlay), main_notebook);
+   gtk_container_add(GTK_CONTAINER(main_window), overlay);
+   gtk_window_set_default_size(GTK_WINDOW(main_window), 1000, 800);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), gtk_label_new("First"), NULL);
    gtk_notebook_append_page(GTK_NOTEBOOK(main_notebook), gtk_label_new("Second"), NULL);
-   gtk_widget_show_all(main_notebook);
+   gtk_widget_show_all(main_window);
    gtk_notebook_set_current_page(GTK_NOTEBOOK(main_notebook), 1);
    cfg = dict_new();
    dict_add(cfg, "server:libera.server.url", "irc://irc.libera.chat:6667/");
@@ -95,16 +103,19 @@ int main(int argc, char **argv) {
    dict_add(cfg, "server:missing-url.server.user", "only-user");
    /* Exercise the real frontend callback: calling the core dispatcher here previously recursed until its stack overflowed. */
    frontend_gtk_show_server_chooser();
-   assert(picker.gtk_win && GTK_IS_WINDOW(picker.gtk_win));
-   GtkWidget *first = picker.gtk_win;
+   assert(picker_panel);
+   GtkWidget *first = rr_floating_panel_widget(picker_panel);
+   assert(GTK_IS_WIDGET(first) && !GTK_IS_WINDOW(first));
    frontend_gtk_show_server_chooser();
-   assert(picker.gtk_win == first);
-   GtkWidget *tree = find_tree(picker.gtk_win);
+   assert(rr_floating_panel_widget(picker_panel) == first);
+   GtkWidget *tree = find_tree(first);
    assert(tree);
    GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(tree));
-   assert(gtk_tree_model_iter_n_children(model, NULL) == 2);
-   GtkTreeIter iter;
-   assert(gtk_tree_model_get_iter_first(model, &iter));
+   assert(gtk_tree_model_iter_n_children(model, NULL) == 1);
+   GtkTreeIter group, iter;
+   assert(gtk_tree_model_get_iter_first(model, &group));
+   assert(gtk_tree_model_iter_n_children(model, &group) == 2);
+   assert(gtk_tree_model_iter_children(model, &iter, &group));
    unsigned count = 0;
    do {
       char *name, *proxy;
@@ -120,7 +131,7 @@ int main(int argc, char **argv) {
       g_free(proxy);
    } while (gtk_tree_model_iter_next(model, &iter));
    assert(count == 2);
-   assert(gtk_tree_model_get_iter_first(model, &iter));
+   assert(gtk_tree_model_iter_children(model, &iter, &group));
    gtk_tree_selection_select_iter(gtk_tree_view_get_selection(GTK_TREE_VIEW(tree)), &iter);
    gchar *expected;
    gtk_tree_model_get(model, &iter, 0, &expected, -1);
@@ -137,13 +148,17 @@ int main(int argc, char **argv) {
    do_connect_from_tree(GTK_TREE_VIEW(tree));
    assert(!strcmp(connected_profile, expected));
    g_free(expected);
-   picker.gtk_win = NULL;
+   assert(picker_panel);
+   assert(gtk_server_picker_toggle());
+   assert(!picker_panel);
    frontend_gtk_show_server_chooser();
    GdkEventKey escape = {.type = GDK_KEY_PRESS, .keyval = GDK_KEY_Escape};
-   assert(on_key(picker.gtk_win, &escape, NULL));
+   assert(on_key(rr_floating_panel_widget(picker_panel), &escape, NULL));
+   assert(!picker_panel);
    assert(gtk_notebook_get_current_page(GTK_NOTEBOOK(main_notebook)) == 1);
-   gtk_widget_destroy(main_notebook);
-   main_notebook = NULL;
+   gtk_widget_destroy(main_window);
+   main_window = main_notebook = NULL;
    dict_free(cfg);
+   event_shutdown();
    puts("PASS: real GTK picker callback, existing-window reuse, URL profiles and selected profile connection");
 }

@@ -133,6 +133,7 @@ static inline unsigned rr_audio_utility_numeric_port(char kind, unsigned ordinal
 #define RR_UTILITY_AF_VIEW 'H'
 #define RR_UTILITY_VFO_VIEW 'U'
 #define RR_UTILITY_RF_VIEW 'X'
+#define RR_UTILITY_RECORDER 'K'
 static inline bool rr_audio_utility_radio_view(char kind) {
    return kind == RR_UTILITY_AF_VIEW || kind == RR_UTILITY_VFO_VIEW || kind == RR_UTILITY_RF_VIEW;
 }
@@ -197,6 +198,8 @@ typedef struct {
    float notch_hz;     /* F: detected sustained tone center; zero if none */
    float notch_width_hz; /* F: nominal -3dB width of the current IIR notch */
    bool notch_active;  /* F: DSP actually engaged, not merely detected */
+   bool notch_bypassed; /* F: effective BYPASS or zero reduction */
+   float notch_effective_db; /* F: live reduction before BYPASS */
    bool speech_detected;
    float tone_hz, tone_tolerance_hz, tone_minimum_dbfs, tone_minimum_purity;
    float tone_detected_hz, tone_level_dbfs, tone_purity;
@@ -206,6 +209,8 @@ typedef struct {
    char filter_sources[2][64];
    unsigned limiter_mode;
    bool comfort, adaptive;
+   unsigned recorder_channel, recorder_format, recorder_tail_ms;
+   bool recorder_pause_silence;
 } rr_audio_utility_info_t;
 /* One typed property catalog for GTK, TUI and RustyScript inspectors.
  * Writable properties use the existing validated action='P' request; live

@@ -138,6 +138,96 @@ static void typed_port_graph_tests(void) {
    rr_audio_graph_free(g);
    rr_audio_graph_free(server);
 }
+/* Actual listener mixer mute is per stream. One monitor can go
+ * silent while a parallel PCM decoder sink retains its own queue and
+ * receives the same source without any source-wide MUTE. */
+static void talkback_engine_monitor_test(void) {
+   rr_audio_engine_t *monitor = rr_audio_engine_new(NULL, NULL);
+   rr_audio_engine_t *decoder = rr_audio_engine_new(NULL, NULL);
+   assert(monitor && decoder);
+   const char *source = "room.audio.test.rx";
+   const rr_pcm_stream_format_t format = {16000, 1, RR_PCM_S16LE};
+   assert(rr_audio_engine_add_stream_format(monitor, source, &format));
+   assert(rr_audio_engine_add_stream_format(decoder, source, &format));
+   assert(rr_audio_engine_route(monitor, source, 'S'));
+   assert(rr_audio_engine_route(decoder, source, 'S'));
+   assert(rr_audio_engine_stream_mute(monitor, source, true));
+   rr_audio_stream_status_t listen = {0}, process = {0};
+   assert(rr_audio_engine_stream_status(monitor, source, &listen) &&
+          listen.muted);
+   assert(rr_audio_engine_stream_status(decoder, source, &process) &&
+          !process.muted);
+   int16_t pcm[320] = {1000};
+   rr_audio_engine_t *outputs[] = {monitor, decoder};
+   assert(rr_audio_engine_push_pcm_fanout(outputs, 2, source,
+                                          pcm, G_N_ELEMENTS(pcm)) >= 1);
+   assert(rr_audio_engine_stream_status(decoder, source, &process) &&
+          !process.muted);
+   assert(rr_audio_engine_stream_status(monitor, source, &listen) &&
+          listen.muted);
+   assert(rr_audio_engine_stream_mute(monitor, source, false));
+   assert(rr_audio_engine_stream_status(monitor, source, &listen) &&
+          !listen.muted);
+   rr_audio_engine_free(monitor);
+   rr_audio_engine_free(decoder);
+}
+
+/* Talkback opt-out belongs to the listener's monitor branch, NOT the
+ * shared RX source. Control fanout must not disturb modem/decoder/recorder
+ * PCM edges, even while the monitor receives a MUTE control signal. */
+static void talkback_monitor_fanout_test(void) {
+   rr_audio_graph_t *graph = rr_audio_graph_new();
+   rr_audio_graph_snapshot_t *view = g_new0(rr_audio_graph_snapshot_t, 1);
+   assert(graph && view);
+   assert(rr_audio_graph_add_node(graph, "rig1.rx", RR_AG_SOURCE));
+   assert(rr_audio_graph_add_node(graph, "rig1.monitor", RR_AG_PROCESSOR));
+   assert(rr_audio_graph_add_node(graph, "local.speaker", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "modem.decode", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "waterfall.af", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "recording.rx", RR_AG_SINK));
+   assert(rr_audio_graph_add_node(graph, "control.ptt.active", RR_AG_SOURCE));
+   assert(rr_audio_graph_set_pcm_rates(graph, "rig1.rx", 0, 16000));
+   assert(rr_audio_graph_set_pcm_rates(graph, "rig1.monitor", 16000, 16000));
+   const char *consumers[] = {"local.speaker", "modem.decode",
+                              "waterfall.af", "recording.rx"};
+   for (unsigned i = 0; i < G_N_ELEMENTS(consumers); i++) {
+      assert(rr_audio_graph_set_pcm_rates(graph, consumers[i], 16000, 0));
+   }
+   assert(rr_audio_graph_add_link(graph, "rig1.rx", "rig1.monitor", RR_AG_NORMAL));
+   assert(rr_audio_graph_add_link(graph, "rig1.monitor", "local.speaker", RR_AG_NORMAL));
+   for (unsigned i = 1; i < G_N_ELEMENTS(consumers); i++) {
+      assert(rr_audio_graph_add_link(graph, "rig1.rx", consumers[i], RR_AG_NORMAL));
+   }
+   assert(rr_audio_graph_port_register_named(graph, "control.ptt.active",
+      101, RR_SIGNAL_BOOL, TRUE, 0, FALSE, "PTT ACTIVE"));
+   assert(rr_audio_graph_port_register_named(graph, "rig1.monitor",
+      102, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "MUTE"));
+   guint64 mute_wire = 0;
+   assert(rr_audio_graph_port_connect(graph, "control.ptt.active", 101,
+                                      "rig1.monitor", 102, &mute_wire));
+   assert(mute_wire && rr_audio_graph_snapshot(graph, view));
+   assert(view->typed_wire_count == 1);
+   rr_ag_trace_visit_t hops[RR_AUDIO_GRAPH_MAX_NODES] = {{0}};
+   for (unsigned i = 1; i < G_N_ELEMENTS(consumers); i++) {
+      size_t count = rr_audio_graph_snapshot_walk(view, consumers[i], true,
+         8, 1u << RR_AG_NORMAL, hops, G_N_ELEMENTS(hops));
+      assert(count == 2);
+      assert(!strcmp(view->nodes[hops[1].node].id, "rig1.rx"));
+   }
+   /* Disconnecting monitor MUTE never unplugs a decoder cable. */
+   assert(rr_audio_graph_port_disconnect(graph, mute_wire));
+   assert(rr_audio_graph_snapshot(graph, view));
+   assert(view->typed_wire_count == 0);
+   for (unsigned i = 1; i < G_N_ELEMENTS(consumers); i++) {
+      size_t count = rr_audio_graph_snapshot_walk(view, consumers[i], true,
+         8, 1u << RR_AG_NORMAL, hops, G_N_ELEMENTS(hops));
+      assert(count == 2);
+      assert(!strcmp(view->nodes[hops[1].node].id, "rig1.rx"));
+   }
+   rr_audio_graph_free(graph);
+   g_free(view);
+}
+
 static void global_rig_graph_tests(void) {
    rr_audio_graph_t *source = rr_audio_graph_new();
    rr_audio_graph_t *server = rr_audio_graph_new();
@@ -197,13 +287,19 @@ static void clock_domain_tests(void) {
    /* A genuinely fixed 16k downstream consumer may require a second
     * boundary; the planner minimizes SRC, but validation permits it. */
    assert(rr_audio_graph_add_link(g, "mix.48", "down.48to16", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 5);
+   /* Mixer inputs split the legacy stereo request into independently
+    * editable L/R edges. The three single-input stages remain stereo. */
+   assert(rr_audio_graph_link_count(g) == 7);
    rr_audio_graph_snapshot_t *snapshot = g_new0(rr_audio_graph_snapshot_t, 1);
    assert(rr_audio_graph_snapshot(g, snapshot));
    assert(snapshot->nodes[2].rate_hz == 16000);
    assert(snapshot->nodes[2].downstream_rate_hz == 48000);
    assert(snapshot->nodes[2].resampling);
    assert(snapshot->nodes[3].rate_hz == 48000);
+   assert(snapshot->links[0].src_channels == RR_AG_CHANNEL_LEFT);
+   assert(snapshot->links[1].src_channels == RR_AG_CHANNEL_RIGHT);
+   assert(snapshot->links[3].dst_channels == RR_AG_CHANNEL_LEFT);
+   assert(snapshot->links[4].dst_channels == RR_AG_CHANNEL_RIGHT);
    g_free(snapshot);
    rr_audio_graph_free(g);
 
@@ -222,7 +318,8 @@ static void clock_domain_tests(void) {
    assert(rr_audio_graph_add_link(g, "rx16", "resample441", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "resample441", "hq441", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "hq441", "speaker441", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 3);
+   /* The 44.1 kHz mixer likewise has separate L/R connections. */
+   assert(rr_audio_graph_link_count(g) == 4);
    rr_audio_graph_free(g);
 
    /* Configuring a graph after wiring permits a required second SRC
@@ -288,6 +385,8 @@ static void graph_capacity_test(void) {
    rr_audio_graph_free(g);
 }
 int main(void) {
+   talkback_engine_monitor_test();
+   talkback_monitor_fanout_test();
    modem_rate_bridge_test();
    typed_port_graph_tests();
    global_rig_graph_tests();
@@ -430,7 +529,7 @@ int main(void) {
    assert(rr_audio_graph_listen_bus(48000, "local.mix.tx.lq") == NULL);
    assert(rr_audio_graph_listen_bus(16000, "tx.transport") == NULL);
    assert(rr_audio_graph_listen_bus(16000, NULL) == NULL);
-   assert(rr_audio_graph_listen_bus(32000, "local.mix.rx.hq") == NULL);
+   assert(!strcmp(rr_audio_graph_listen_bus(32000, "local.mix.rx.hq"), "local.mix.rx.hq"));
    /* The graph shows the actual adapter path, never a phantom direct edge. */
    g = rr_audio_graph_new();
    assert(g);
@@ -441,7 +540,9 @@ int main(void) {
    assert(rr_audio_graph_add_channel_link(g, "test.rx16", "local.mix.rx.lq", RR_AG_NORMAL, RR_AG_CHANNEL_STEREO));
    assert(rr_audio_graph_add_link(g, "local.mix.rx.lq", "local.resample.rx.hq", RR_AG_NORMAL));
    assert(rr_audio_graph_add_link(g, "local.resample.rx.hq", "local.mix.rx.hq", RR_AG_NORMAL));
-   assert(rr_audio_graph_link_count(g) == 4);
+   /* Each mixer input has independent L/R edges; the single-input
+    * converter retains its atomic stereo link. */
+   assert(rr_audio_graph_link_count(g) == 5);
    rr_audio_graph_free(g);
    /* Cross-port links must preserve I/Q source identity independently of
     * the LV2 destination channel; two sources cannot occupy one input. */

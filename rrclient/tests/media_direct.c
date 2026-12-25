@@ -92,7 +92,7 @@ static void route_notice(const char *event, const char *data, rrconn_t *connecti
    dict *d = json2dict(data);
    assert(d && *dict_get(d, "media.transport", "") && *dict_get(d, "media.chan-uuid", ""));
    const char *transport = dict_get(d, "media.transport", "");
-   assert(!strcmp(transport, "direct-rtp") || !strcmp(transport, "proxy-rtp") || !strcmp(transport, "proxy-media"));
+   assert(!strcmp(transport, "direct-rtp") || !strcmp(transport, "home-rtp") || !strcmp(transport, "proxy-media"));
 
    if (!strcmp(dict_get(d, "media.status", ""), "connecting")) {
       assert(strstr(dict_get(d, "media.endpoint", ""), "127.0.0.1:"));
@@ -122,7 +122,17 @@ static void request_sent(const char *event, const void *data, size_t length, rrc
 
 /* A direct RTP subscription is still announced through the core media API. */
 bool media_send_subscribe(rrconn_t *connection, const char *uuid) {
-   return connection == &client && uuid && *uuid;
+   if (connection != &client || !uuid || !*uuid) {
+      return false;
+   }
+   dict *d = dict_new();
+   dict_add(d, "msg.type", "media");
+   dict_add(d, "media.cmd", "subscribe");
+   dict_add(d, "media.chan-uuid", uuid);
+   rr_server_io_t io = {.message = d};
+   event_emit_binary(RR_MEDIA_REQUEST_EVENT, connection, &io, sizeof(io));
+   dict_free(d);
+   return true;
 }
 
 static dict *message(const char *cmd, const char *uuid) {
@@ -145,7 +155,8 @@ int main(void) {
    }
    cfg = dict_new();
    assert(cfg);
-   assert(rrclient_direct_preferred("test"));
+   /* Authenticated WebSocket is the default. RTP requires explicit opt-in. */
+   assert(!rrclient_direct_preferred("test"));
    dict_add_bool(cfg, "media.direct.prefer", false);
    assert(!rrclient_direct_preferred("test"));
    assert(rrclient_direct_set_preference(&client, true));
@@ -208,48 +219,12 @@ int main(void) {
       dict_add(d, "media.direct", endpoint);
       dict_add(d, "media.direct-key", hex);
       dict_add_ulong(d, "media.direct-ssrc", i ? 20 : 10);
+      dict_add_ulong(d, "media.direct-lease-seconds", 60);
       dict_add(d, "media.direct-security", encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
 
-      if (!i) {
-         /* A peer voice offer cannot use the owner-rig automatic exception. */
-         dict_add(d, "media.kind", "voice");
-         dict_add(d, "media.codec", "s16l");
-         char *voice_payload = irc_dcc_audio_encode(client.token, d);
-         assert(voice_payload);
-         dict *voice_offer = irc_dcc_audio_decode(voice_payload);
-         assert(voice_offer);
-         free(voice_payload);
-         event_emit_dict("irc.dcc.audio", &client, voice_offer);
-         dict_free(voice_offer);
-         rrclient_direct_poll();
-         uint8_t no_peer[1200];
-         assert(recv(fd, no_peer, sizeof(no_peer), MSG_DONTWAIT) < 0);
-         dict_del(d, "media.kind");
-         dict_del(d, "media.codec");
-         char *payload = irc_dcc_audio_encode("wrong-session", d);
-         assert(payload);
-         dict *offer = irc_dcc_audio_decode(payload);
-         assert(offer);
-         free(payload);
-         event_emit_dict("irc.dcc.audio", &client, offer);
-         dict_free(offer);
-         rrclient_direct_poll();
-         uint8_t ignored[1200];
-         assert(recv(fd, ignored, sizeof(ignored), MSG_DONTWAIT) < 0);
-         payload = irc_dcc_audio_encode(client.token, d);
-         assert(payload);
-         offer = irc_dcc_audio_decode(payload);
-         assert(offer);
-         free(payload);
-         event_emit_dict("irc.dcc.audio", &client, offer);
-         /* A discovered channel without a subscription must not attach unsolicited offers. */
-         dict_add(offer, "media.chan-uuid", "unsolicited-channel");
-         assert(rrclient_direct_set_mode(&client, "unsolicited-channel", RR_MEDIA_AUTO));
-         event_emit_dict("irc.dcc.audio", &client, offer);
-         dict_free(offer);
-      } else {
-         rrclient_direct_message(&client, d);
-      }
+      /* Rig RTP grants travel over the authenticated rrprotocol control
+       * path, not legacy IRC DCC audio. Exercise both directions identically. */
+      rrclient_direct_message(&client, d);
       dict_free(d);
    }
 
@@ -321,6 +296,9 @@ int main(void) {
    assert(errors == 1);
    event_emit("disconnected", &client, NULL);
    /* A silent owner advances to home RTP, then proxy; no referral does the same. */
+   dict *available = message("available", "fallback");
+   rrclient_direct_message(&client, available);
+   dict_free(available);
    assert(rrclient_direct_set_mode(&client, "fallback", RR_MEDIA_AUTO));
    dict *retry = message("subscribe", "fallback");
    rr_server_io_t retry_io = {.message = retry};
@@ -333,27 +311,31 @@ int main(void) {
    dict_add(retry, "media.direct", endpoint);
    dict_add(retry, "media.direct-key", hex);
    dict_add_ulong(retry, "media.direct-ssrc", 30);
+   dict_add_ulong(retry, "media.direct-lease-seconds", 60);
    dict_add(retry, "media.direct-security", encrypted ? "aes128cm-sha1-80" : "null-sha1-80");
    rrclient_direct_message(&client, retry);
    time_offset += 5000001;
    rrclient_direct_poll();
    assert(!strcmp(transport, "rtp-home"));
-   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "proxy-rtp"));
+   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "home-rtp"));
    dict_add_ulong(retry, "media.owner-stream", 130);
    rrclient_direct_message(&client, retry);
    time_offset += 5000001;
    rrclient_direct_poll();
    assert(!strcmp(transport, "ws"));
-   assert(!strcmp(fallback_from, "proxy-rtp") && !strcmp(fallback_to, "proxy-media"));
+   assert(!strcmp(fallback_from, "home-rtp") && !strcmp(fallback_to, "proxy-media"));
    dict_free(retry);
    event_emit("disconnected", &client, NULL);
+   available = message("available", "unavailable");
+   rrclient_direct_message(&client, available);
+   dict_free(available);
    assert(rrclient_direct_set_mode(&client, "unavailable", RR_MEDIA_AUTO));
    retry = message("subscribed", "unavailable");
    dict_add_ulong(retry, "media.stream", 130);
    dict_add_ulong(retry, "media.owner-stream", 3);
    rrclient_direct_message(&client, retry);
    assert(!strcmp(transport, "rtp-home"));
-   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "proxy-rtp"));
+   assert(!strcmp(fallback_from, "direct-rtp") && !strcmp(fallback_to, "home-rtp"));
    rrclient_direct_message(&client, retry);
    assert(!strcmp(transport, "ws"));
    dict_free(retry);
@@ -365,5 +347,5 @@ int main(void) {
    close(fd);
    dict_free(cfg);
    cfg = NULL;
-   puts("PASS: native RTP preference, DCC parent-session association, private RX/TX grants, stream translation, reliable setup and disconnect fallback");
+   puts("PASS: native RTP preference, private RX/TX grants, stream translation, reliable setup and disconnect fallback");
 }

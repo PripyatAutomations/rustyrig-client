@@ -10,6 +10,7 @@
 #include <rrclient/audio.graph.h>
 #include <rrclient/vfo.snapshot.h>
 #include <rrclient/recordings.h>
+#include <rrclient/audio.blocks.h>
 #include <rrclient/gtk/gtk.core.h>
 #include <rrclient/gtk/gtk.floating-panel.h>
 #include <rrclient/gtk/gtk.freqentry.h>
@@ -23,6 +24,10 @@ extern GtkWidget *main_window, *main_notebook, *freq_entry, *mode_combo;
 static struct {
    RRFloatPanel *panel;
    GtkWidget *tree, *status, *format, *record_button, *record_status, *source, *channels;
+   GtkWidget *tracks, *track_empty;
+   struct {
+      GtkWidget *row, *title, *detail, *wave, *button;
+   } track[RR_RECORDING_CHANNEL_MAX + 1];
    rr_event_token_t graph_token;
    char requested_source[64];
    unsigned requested_rate;
@@ -749,6 +754,167 @@ static void locator_record_start(const char *event, const void *data, size_t siz
    g_date_time_unref(now);
 }
 
+/* The track timebase is recorded PCM, not wall clock: every bin is
+ * 20 ms of the file and waiting for a squelch opening does not scroll
+ * in artificial silence. Nothing in this view modifies recorded PCM. */
+static gboolean recorder_track_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
+   const unsigned id = GPOINTER_TO_UINT(data);
+   rr_recording_wave_bin bins[RR_RECORDING_LIVE_BINS];
+   unsigned count = rr_recordings_channel_wave(id, bins, G_N_ELEMENTS(bins));
+   const double w = gtk_widget_get_allocated_width(widget);
+   const double h = gtk_widget_get_allocated_height(widget);
+   const double mid = h / 2.;
+   cairo_set_source_rgb(cr, .09, .13, .17);
+   cairo_paint(cr);
+   cairo_set_line_width(cr, 1.);
+   cairo_set_source_rgba(cr, .62, .72, .82, .19);
+   for (unsigned sec = 0; sec <= 10; sec++) {
+      const double x = w - w * sec / 10.24;
+      cairo_move_to(cr, x, 0.);
+      cairo_line_to(cr, x, h);
+   }
+   cairo_move_to(cr, 0., mid);
+   cairo_line_to(cr, w, mid);
+   cairo_stroke(cr);
+   if (count) {
+      cairo_set_source_rgb(cr, .32, .83, .87);
+      cairo_set_line_width(cr, MAX(1., w / RR_RECORDING_LIVE_BINS));
+      for (unsigned i = 0; i < count; i++) {
+         const double x = w * (RR_RECORDING_LIVE_BINS - count + i + .5) /
+                          RR_RECORDING_LIVE_BINS;
+         const int16_t low = MIN(bins[i].left_low, bins[i].right_low);
+         const int16_t high = MAX(bins[i].left_high, bins[i].right_high);
+         cairo_move_to(cr, x, mid - high * (mid - 3.) / 32768.);
+         cairo_line_to(cr, x, mid - low * (mid - 3.) / 32768.);
+      }
+      cairo_stroke(cr);
+   }
+   return FALSE;
+}
+static void recorder_track_clicked(GtkButton *button, gpointer data) {
+   unsigned id = GPOINTER_TO_UINT(data);
+   if (!id || id > RR_RECORDING_CHANNEL_MAX) {
+      return;
+   }
+   unsigned slot = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "recorder-slot"));
+   rr_audio_utility_info_t info;
+   if (!rr_audio_utility_get(slot, &info) || info.kind != RR_UTILITY_RECORDER ||
+       info.recorder_channel != id) {
+      return;
+   }
+   rr_recording_status st;
+   rr_recordings_channel_status(id, &st);
+   if (st.finalizing) {
+      return;
+   }
+   rr_audio_utility_request_t req = {.action = 'P', .slot = slot,
+      .value = st.recording ? 0.f : 1.f, .property = "recorder_record"};
+   rr_audio_utility_request(&req);
+}
+static void recorder_tracks_update(void) {
+   if (!ui.tracks) {
+      return;
+   }
+   unsigned slots[RR_RECORDING_CHANNEL_MAX + 1] = {0};
+   rr_audio_utility_info_t infos[RR_RECORDING_CHANNEL_MAX + 1] = {{0}};
+   for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
+      rr_audio_utility_info_t info;
+      if (rr_audio_utility_get(slot, &info) && info.kind == RR_UTILITY_RECORDER &&
+          info.recorder_channel && info.recorder_channel <= RR_RECORDING_CHANNEL_MAX) {
+         slots[info.recorder_channel] = slot;
+         infos[info.recorder_channel] = info;
+      }
+   }
+   unsigned visible = 0;
+   for (unsigned id = 0; id <= RR_RECORDING_CHANNEL_MAX; id++) {
+      rr_recording_status st;
+      rr_recordings_channel_status(id, &st);
+      const gboolean show = slots[id] || st.recording || st.finalizing;
+      gtk_widget_set_visible(ui.track[id].row, show);
+      if (id && !st.recording && !st.finalizing) {
+         rr_recordings_channel_collect(id);
+      }
+      if (!show) {
+         continue;
+      }
+      visible++;
+      char title[96], detail[224];
+      const char *source = slots[id] ? infos[id].source_a : st.source;
+      if (id) {
+         g_snprintf(title, sizeof(title), "CH %02u · %s", id,
+                    st.failed ? "ERROR" : st.finalizing ? "FINALIZING" :
+                    st.rate_mismatch && st.recording ? "RATE MISMATCH" :
+                    st.paused ? "PAUSED" : st.recording ? "RECORDING" : "IDLE");
+      } else {
+         g_snprintf(title, sizeof(title), "Monitor · %s", st.finalizing ? "FINALIZING" :
+                    st.paused ? "PAUSED" : "RECORDING");
+      }
+      gtk_label_set_text(GTK_LABEL(ui.track[id].title), title);
+      g_snprintf(detail, sizeof(detail), "%s\n%.1f s PCM · %u Hz\nQueue %u ms · %" G_GUINT64_FORMAT " dropped",
+                 source && *source ? source : "Connect AUDIO IN",
+                 st.rate ? (double)st.frames / st.rate : 0., st.rate, st.queued_ms, st.dropped);
+      gtk_label_set_text(GTK_LABEL(ui.track[id].detail), detail);
+      gtk_widget_set_tooltip_text(ui.track[id].detail, detail);
+      if (id) {
+         gtk_button_set_label(GTK_BUTTON(ui.track[id].button),
+                              st.finalizing ? "Finalizing…" : st.recording ? "Stop" : "Record");
+         gtk_widget_set_sensitive(ui.track[id].button, slots[id] && !st.finalizing &&
+                                  (st.recording || infos[id].source_a[0]));
+         g_object_set_data(G_OBJECT(ui.track[id].button), "recorder-slot", GUINT_TO_POINTER(slots[id]));
+      }
+      gtk_widget_queue_draw(ui.track[id].wave);
+   }
+   gtk_widget_set_visible(ui.track_empty, visible == 0);
+}
+static void recorder_tracks_create(GtkWidget *body) {
+   GtkWidget *section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+   gtk_box_pack_start(GTK_BOX(body), section, FALSE, FALSE, 0);
+   GtkWidget *heading = gtk_label_new("Recording tracks · last 10 seconds of recorded audio (gaps omitted)");
+   gtk_label_set_xalign(GTK_LABEL(heading), 0.);
+   gtk_box_pack_start(GTK_BOX(section), heading, FALSE, FALSE, 0);
+   ui.track_empty = gtk_label_new("Add Recorder blocks in Routing → Instruments to record independent channels.");
+   gtk_label_set_xalign(GTK_LABEL(ui.track_empty), 0.);
+   gtk_label_set_line_wrap(GTK_LABEL(ui.track_empty), TRUE);
+   gtk_box_pack_start(GTK_BOX(section), ui.track_empty, FALSE, FALSE, 0);
+   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 230);
+   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+   gtk_box_pack_start(GTK_BOX(section), scroll, FALSE, FALSE, 0);
+   ui.tracks = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+   gtk_container_add(GTK_CONTAINER(scroll), ui.tracks);
+   for (unsigned id = 0; id <= RR_RECORDING_CHANNEL_MAX; id++) {
+      GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+      ui.track[id].row = row;
+      GtkWidget *labels = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+      gtk_widget_set_size_request(labels, 200, -1);
+      ui.track[id].title = gtk_label_new("");
+      ui.track[id].detail = gtk_label_new("");
+      gtk_label_set_xalign(GTK_LABEL(ui.track[id].title), 0.);
+      gtk_label_set_xalign(GTK_LABEL(ui.track[id].detail), 0.);
+      gtk_label_set_ellipsize(GTK_LABEL(ui.track[id].detail), PANGO_ELLIPSIZE_MIDDLE);
+      gtk_label_set_max_width_chars(GTK_LABEL(ui.track[id].detail), 35);
+      gtk_box_pack_start(GTK_BOX(labels), ui.track[id].title, FALSE, FALSE, 0);
+      gtk_box_pack_start(GTK_BOX(labels), ui.track[id].detail, FALSE, FALSE, 0);
+      if (id) {
+         ui.track[id].button = gtk_button_new_with_label("Record");
+         gtk_widget_set_halign(ui.track[id].button, GTK_ALIGN_START);
+         g_signal_connect(ui.track[id].button, "clicked", G_CALLBACK(recorder_track_clicked), GUINT_TO_POINTER(id));
+         gtk_box_pack_start(GTK_BOX(labels), ui.track[id].button, FALSE, FALSE, 0);
+      }
+      gtk_box_pack_start(GTK_BOX(row), labels, FALSE, FALSE, 0);
+      ui.track[id].wave = gtk_drawing_area_new();
+      gtk_widget_set_size_request(ui.track[id].wave, 160, 65);
+      g_signal_connect(ui.track[id].wave, "draw", G_CALLBACK(recorder_track_draw), GUINT_TO_POINTER(id));
+      gtk_box_pack_start(GTK_BOX(row), ui.track[id].wave, TRUE, TRUE, 0);
+      gtk_box_pack_start(GTK_BOX(ui.tracks), row, FALSE, FALSE, 0);
+      gtk_widget_show_all(row);
+      gtk_widget_set_no_show_all(row, TRUE);
+      gtk_widget_hide(row);
+   }
+   gtk_widget_set_no_show_all(ui.track_empty, TRUE);
+   recorder_tracks_update();
+}
 static gboolean record_status_tick(gpointer unused) {
    (void)unused;
    if (!ui.record_status) {
@@ -759,7 +925,8 @@ static gboolean record_status_tick(gpointer unused) {
    guint64 seconds = st.elapsed_us / G_USEC_PER_SEC;
    char *label = g_strdup_printf(
       "%s  %02" G_GUINT64_FORMAT ":%02" G_GUINT64_FORMAT ":%02" G_GUINT64_FORMAT "  |  %s / %u Hz  |  %.1f s PCM  |  %" G_GUINT64_FORMAT " dropped frames",
-      st.recording         ? "Recording"
+      st.paused            ? "Paused (waiting for PCM)"
+      : st.recording       ? "Recording"
       : st.finalizing      ? "Finalizing"
       : ui.waiting_locator ? "Preparing"
                            : "Idle",
@@ -770,6 +937,7 @@ static gboolean record_status_tick(gpointer unused) {
    gtk_widget_set_sensitive(ui.format, editable);
    gtk_widget_set_sensitive(ui.source, editable);
    gtk_widget_set_sensitive(ui.channels, editable);
+   recorder_tracks_update();
    return G_SOURCE_CONTINUE;
 }
 
@@ -1183,6 +1351,8 @@ static void destroyed(GtkWidget *widget, gpointer unused) {
       ui.record_timer = 0;
    }
    ui.record_status = NULL;
+   ui.tracks = ui.track_empty = NULL;
+   memset(ui.track, 0, sizeof(ui.track));
    ui.source = ui.channels = NULL;
    ui.waiting_locator = FALSE;
    ui.panel = NULL;
@@ -1261,6 +1431,7 @@ static void open_browser(const char *event, const char *payload, rrconn_t *conne
    gtk_label_set_xalign(GTK_LABEL(ui.record_status), 0);
    gtk_label_set_ellipsize(GTK_LABEL(ui.record_status), PANGO_ELLIPSIZE_END);
    gtk_box_pack_start(GTK_BOX(body), ui.record_status, FALSE, FALSE, 0);
+   recorder_tracks_create(body);
    record_status_tick(NULL);
    ui.record_timer = g_timeout_add(250, record_status_tick, NULL);
    ui.store = gtk_tree_store_new(N_COLS, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_BOOLEAN, G_TYPE_STRING);

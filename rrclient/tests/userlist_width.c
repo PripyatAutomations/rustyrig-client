@@ -434,11 +434,13 @@ static void test_vfo_refresh_changes(void) {
    assert(gtk_style_context_has_class(gtk_widget_get_style_context(control.ptt), "ptt-idle"));
    room_offline = true;
    room_vfo_refresh_one(&control);
-   assert(!gtk_widget_get_sensitive(box) && !strcmp(gtk_button_get_label(GTK_BUTTON(control.ptt)), "OFFLINE"));
+   /* Offline rooms retain CAT readback, but TX is explicitly locked. */
+   assert(gtk_widget_get_sensitive(box) && !gtk_widget_get_sensitive(control.ptt));
+   assert(!strcmp(gtk_button_get_label(GTK_BUTTON(control.ptt)), "TX LOCKED"));
    assert(gtk_style_context_has_class(gtk_widget_get_style_context(control.ptt), "ptt-offline"));
    room_offline = false;
    room_vfo_refresh_one(&control);
-   assert(gtk_widget_get_sensitive(box) && !gtk_style_context_has_class(gtk_widget_get_style_context(control.ptt), "ptt-offline"));
+   assert(gtk_widget_get_sensitive(box) && gtk_widget_get_sensitive(control.ptt) && !gtk_style_context_has_class(gtk_widget_get_style_context(control.ptt), "ptt-offline"));
    gtk_widget_destroy(box);
    g_object_unref(box);
    dict_free(frequency_property);

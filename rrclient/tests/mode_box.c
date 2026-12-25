@@ -128,9 +128,12 @@ int main(int argc, char **argv) {
    }
    GtkWidget *box = create_mode_box();
    g_object_ref_sink(box);
-   /* The VFO selector keeps modulation families together, without headers. */
-   static const char *const grouped_modes[] = {"AM",  "AMN", "AMW", "QAM",  "SAL",  "SAM", "SAS", "SAU", "CW",  "CWN", "D-L", "D-U",
-                                               "DFM", "FM",  "MFM", "NBFM", "NNFM", "IQ",  "LSB", "LSN", "M-L", "M-U", "USB", "USN"};
+   /* Put common operating modes first without changing their CAT strings. */
+   static const char *const grouped_modes[] = {
+      "USB", "LSB", "CW", "FM", "AM", "D-L", "D-U", "DFM",
+      "AMN", "AMW", "QAM", "SAL", "SAM", "SAS", "SAU",
+      "CWN", "MFM", "NBFM", "NNFM", "IQ", "LSN", "M-L", "M-U", "USN"
+   };
    GtkTreeModel *mode_model = gtk_combo_box_get_model(GTK_COMBO_BOX(mode_combo));
    assert(gtk_tree_model_iter_n_children(mode_model, NULL) == (int)G_N_ELEMENTS(grouped_modes));
    for (guint i = 0; i < G_N_ELEMENTS(grouped_modes); i++) {
@@ -173,7 +176,7 @@ int main(int argc, char **argv) {
    assert(key(mode_combo, GDK_KEY_d, 0));
    selected(mode_combo, "DFM");
    assert(key(mode_combo, GDK_KEY_l, 0));
-   selected(mode_combo, "LSB");
+   selected(mode_combo, "LSN");
    connect_popup_keys(GTK_COMBO_BOX(mode_combo));
    connect_popup_keys(GTK_COMBO_BOX(mode_combo)); // Reopening must not duplicate handlers.
    AtkObject *accessible = gtk_combo_box_get_popup_accessible(GTK_COMBO_BOX(mode_combo));

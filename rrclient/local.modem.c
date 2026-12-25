@@ -1,4 +1,5 @@
 #include <librustyrig/block.registry.h>
+#include <librustyrig/audio.graph.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* GTK-free, receive-only external decoder supervisor. Owns up to eight worker processes on the client core context. PCM taps use trylock/nonblocking sockets;
  * never block audio or forward TX PCM/PTT.
@@ -1318,8 +1319,13 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
          continue;
       if (d->input_rate_hz == rate_hz) {
          const size_t bytes = frames * sizeof(*pcm);
-         if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes) != (ssize_t)bytes)
+         if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, pcm, bytes) != (ssize_t)bytes) {
             d->drops++;
+         } else {
+            char id[64];
+            g_snprintf(id, sizeof(id), "modem%u.rx", i+1);
+            rr_audio_graph_pcm_account(id, FALSE, frames);
+         }
          continue;
       }
       /* A reused local.sdr.* endpoint may have changed from a 16k SDR to
@@ -1359,8 +1365,15 @@ void rr_local_modem_feed_rate(const char *source, const int16_t *pcm, size_t fra
       for (size_t k = 0; k < converted; k++)
          mono[k] = output[2 * k];
       const size_t bytes = converted * sizeof(int16_t);
-      if (bytes && modem_worker_write_nowait(d, d->worker.rx_pcm_fd, mono, bytes) != (ssize_t)bytes)
-         d->drops++;
+      if (bytes) {
+         if (modem_worker_write_nowait(d, d->worker.rx_pcm_fd, mono, bytes) != (ssize_t)bytes) {
+            d->drops++;
+         } else {
+            char id[64];
+            g_snprintf(id, sizeof(id), "modem%u.rx", i+1);
+            rr_audio_graph_pcm_account(id, FALSE, converted);
+         }
+      }
    }
    g_mutex_unlock(&decoder_lock);
 }

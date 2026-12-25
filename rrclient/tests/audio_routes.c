@@ -73,6 +73,27 @@ void rrclient_roomvoice_capture_rate(const void *pcm, size_t bytes, unsigned rat
 void rrclient_private_call_capture(const void *pcm, size_t bytes) {
    (void)pcm; (void)bytes;
 }
+/* This RX queue fixture has no IC, room TX, or room voice transports.
+ * Keep these producer boundaries explicit; a real TX test uses roomtx.c. */
+void rrclient_ic_pcm_publish(const char *source, const void *samples,
+                             size_t frames, const rr_pcm_stream_format_t *format) {
+   (void)source; (void)samples; (void)frames; (void)format;
+}
+bool rr_roomtx_wants_source(const char *source) {
+   (void)source;
+   return false;
+}
+void rr_roomtx_seen(const char *rx_uuid, const char *profile, const char *room) {
+   (void)rx_uuid; (void)profile; (void)room;
+}
+void rr_roomtx_feed(const char *source, const void *pcm, size_t frames,
+                    const rr_pcm_stream_format_t *format) {
+   (void)source; (void)pcm; (void)frames; (void)format;
+}
+void rrclient_roomvoice_capture_room(const char *room, const void *pcm,
+                                     size_t bytes, unsigned rate) {
+   (void)room; (void)pcm; (void)bytes; (void)rate;
+}
 
 /* The routing fixture intentionally has no physical rig, virtual rig,
  * utility viewers, soundboard or modem TX. The client core now calls
@@ -133,6 +154,32 @@ bool rrclient_media_rx_is_active_rx(const char *uuid) {
 
 bool rrclient_media_rx_is_active_tx(const char *uuid) {
    return active_rx_uuid && !strcmp(active_rx_uuid, uuid);
+}
+
+/* This fixture simulates an RX channel with confirmed local TX. */
+bool rrclient_media_rx_ptt_confirmed(const char *uuid) {
+   return rrclient_media_rx_is_active_tx(uuid);
+}
+
+/* Persist real graph routes for this fixture. The generic weak database
+ * stub discards writes and would make every transport reconnect muted. */
+static GHashTable *test_settings;
+char *rrclient_database_setting_get(const char *key) {
+   return test_settings ? g_strdup(g_hash_table_lookup(test_settings, key)) : NULL;
+}
+bool rrclient_database_setting_set(const char *key, const char *value) {
+   if (!key) {
+      return false;
+   }
+   if (!test_settings) {
+      test_settings = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+   }
+   if (value) {
+      g_hash_table_replace(test_settings, g_strdup(key), g_strdup(value));
+   } else {
+      g_hash_table_remove(test_settings, key);
+   }
+   return true;
 }
 
 static rrconn_t first, second;
@@ -309,8 +356,6 @@ int main(void) {
    assert(rx_engine);
    audio_enabled = true;
    struct rrclient_rx_audio channels[] = {{"rig-a", "g722", "#a"}, {"rig-b", "opus", "#b"}};
-   assert(audio_set_room_route("first", "#a", 'L'));
-   assert(audio_set_room_route("first", "#b", 'R'));
    assert(!audio_set_room_route("first", "#a", 'X'));
    audio_sync_rx_channels(channels, 2);
    assert(inventory_events == 1);
@@ -320,14 +365,33 @@ int main(void) {
    struct rrclient_rx_stream streams[3];
    assert(audio_rx_streams(streams, 3) == 2);
    char a[64] = "", b[64] = "";
+   char private_a[64] = "", private_b[64] = "";
    for (size_t i = 0; i < 2; ++i) {
-      if (!strcmp(streams[i].room, "#a")) g_strlcpy(a, streams[i].id, sizeof(a));
-      if (!strcmp(streams[i].room, "#b")) g_strlcpy(b, streams[i].id, sizeof(b));
+      if (!strcmp(streams[i].room, "#a")) {
+         audio_room_transport_id(streams[i].uuid, false, a);
+         g_strlcpy(private_a, streams[i].id, sizeof(private_a));
+      }
+      if (!strcmp(streams[i].room, "#b")) {
+         audio_room_transport_id(streams[i].uuid, false, b);
+         g_strlcpy(private_b, streams[i].id, sizeof(private_b));
+      }
    }
-   assert(a[0] && b[0] && strcmp(a, b));
+   assert(a[0] && b[0] && strcmp(a, b) && private_a[0] && private_b[0]);
+   rr_audio_stream_status_t status = {0};
+   /* Discovering a transport cannot wire it. Wire the UUID-owned block
+    * after discovery, then check the real queue on that block. */
+   assert(rr_audio_engine_stream_status(rx_engine, a, &status));
+   assert(status.route == 'M' && !status.queued_frames);
+   assert(rr_audio_engine_stream_status(rx_engine, b, &status));
+   assert(status.route == 'M' && !status.queued_frames);
+   assert(audio_set_rx_stream_route(a, 'L'));
+   assert(audio_set_rx_stream_route(b, 'R'));
    decode_all();
    assert(starts == 2 && !stops && decoded == 2);
-   rr_audio_stream_status_t status = {0};
+   assert(rr_audio_engine_stream_status(rx_engine, private_a, &status));
+   assert(status.route == 'M' && !status.queued_frames);
+   assert(rr_audio_engine_stream_status(rx_engine, private_b, &status));
+   assert(status.route == 'M' && !status.queued_frames);
    assert(rr_audio_engine_stream_status(rx_engine, a, &status));
    assert(status.route == 'L' && status.queued_frames > 0);
    assert(rr_audio_engine_stream_status(rx_engine, b, &status));
@@ -353,21 +417,35 @@ int main(void) {
    active_rx_uuid = "rig-b";
    audio_rx_streams(streams, 3);
    assert(audio_set_rx_stream_route(a, 'L'));
-   /* Same remote room name on another server is an independent source. */
+   /* Same media UUID through another server is a standby attachment,
+    * not a second audible source. Even a focus change must not rewire it. */
    ws_conn = &second;
-   struct rrclient_rx_audio duplicate = {"rig-b", "opus", "#a"};
-   assert(audio_set_room_route("second", "#a", 'M'));
+   struct rrclient_rx_audio duplicate = {"rig-b", "opus", "#b"};
    audio_sync_rx_channels(&duplicate, 1);
    assert(audio_rx_streams(streams, 3) == 3 && starts == 3);
+   assert(rr_audio_engine_stream_status(rx_engine, b, &status));
+   assert(status.route == 'R');
+   assert(audio_room_transport_selected("rig-b")->connection == &first);
    ws_conn = &first;
    audio_sync_rx_channels(NULL, 0);
    assert(stops == 2);
+   assert(audio_room_transport_selected("rig-b")->connection == &second);
+   assert(rr_audio_engine_stream_status(rx_engine, b, &status));
+   assert(status.route == 'R');
    ws_conn = &second;
    duplicate.codec = "pc16";
    audio_sync_rx_channels(&duplicate, 1);
    assert(starts == 4 && stops == 3);
    audio_sync_rx_channels(NULL, 0);
    assert(stops == 4 && !rx_routes);
+   assert(!rr_audio_engine_stream_status(rx_engine, b, &status));
+   /* Reconnect must restore the explicit cable to the same logical ID. */
+   audio_sync_rx_channels(&duplicate, 1);
+   assert(starts == 5);
+   assert(rr_audio_engine_stream_status(rx_engine, b, &status));
+   assert(status.route == 'R');
+   audio_sync_rx_channels(NULL, 0);
+   assert(stops == 5 && !rx_routes);
 
    /* The old pooled legacy.speaker stream is gone. The selected decoder
     * and UI notification producer are separate, disconnected graph sources. */
@@ -409,13 +487,13 @@ int main(void) {
    assert(audio_ui_sounds_push(notification,320));
    assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
    assert(status.route=='M' && !status.queued_frames);
-   assert(audio_set_rx_stream_route("ui.sounds.tx",'L'));
+   assert(audio_set_rx_stream_route("local.ui.sounds.tx",'L'));
    assert(audio_ui_sounds_push(notification,320));
    assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
    assert(status.route=='L' && status.queued_frames>0);
    assert(rr_audio_engine_stream_status(rx_engine,UI_SOUNDS_ID,&status));
    assert(status.route=='M' && !status.queued_frames);
-   assert(audio_set_rx_stream_route("ui.sounds.tx",'M'));
+   assert(audio_set_rx_stream_route("local.ui.sounds.tx",'M'));
    assert(rr_audio_engine_stream_status(tx_engine,UI_SOUNDS_ID,&status));
    assert(!status.queued_frames);
    rr_audio_engine_free(tx_engine);
@@ -457,7 +535,10 @@ int main(void) {
    }
    rr_audio_engine_free(rx_engine);
    rx_engine = NULL;
-   puts("PASS: named decoded PCM uses executable mixer queues; unpatch flushes without decoder restart");
+   if (test_settings) {
+      g_hash_table_destroy(test_settings);
+   }
+   puts("PASS: room UUID PCM queues, private decoder isolation, failover and persistent explicit wiring");
 }
 
 /* This fixture models network receivers, not local SDR or visualization. */

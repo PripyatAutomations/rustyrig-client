@@ -59,13 +59,26 @@ int main(void) {
    assert(rr_routing_pin_matches_link(g, &numeric, 5, TRUE, 2));
    assert(!rr_routing_pin_matches_link(g, &numeric, 5, TRUE, 1));
    assert(!rr_routing_pin_matches_link(g, &numeric, 5, TRUE, 0));
-   /* A voltage probe has exactly one green numeric input, not PCM or PTT. */
+   /* Voltage probes have distinct CV and audio input ordinals. */
    strcpy(g->nodes[5].id, "meter.voltage.1");
    numeric.control_pin = 0;
    assert(rr_routing_pin_matches_link(g, &numeric, 4, FALSE, 0));
    assert(rr_routing_pin_matches_link(g, &numeric, 5, TRUE, 0));
    assert(!rr_routing_pin_matches_link(g, &numeric, 5, TRUE, 1));
-   assert(!rr_routing_pin_matches_link(g, &audio, 5, TRUE, 0));
+   crossed.dst_channels = RR_AG_CHANNEL_LEFT;
+   crossed.src_channels = RR_AG_CHANNEL_RIGHT;
+   assert(rr_routing_pin_matches_link(g, &crossed, 5, TRUE, 1));
+   assert(!rr_routing_pin_matches_link(g, &crossed, 5, TRUE, 0));
+   assert(rr_routing_disconnect_lane(&crossed, 1) == 0);
+   crossed.dst_channels = RR_AG_CHANNEL_RIGHT;
+   crossed.src_channels = RR_AG_CHANNEL_LEFT;
+   assert(rr_routing_disconnect_lane(&crossed, 0) == 1);
+   assert(rr_routing_disconnect_lane(&numeric, 1) == 0);
+   assert(rr_routing_disconnect_lane(&ptt, 1) == 0);
+   assert(rr_routing_disconnect_lane(&mic, 1) == 1);
+   strcpy(g->nodes[1].id, "rig.example.tx");
+   assert(rr_routing_pin_matches_link(g, &ptt, 1, TRUE, 1));
+   assert(!rr_routing_pin_matches_link(g, &ptt, 1, TRUE, 0));
    g_free(g);
    puts("PASS: modem and rig PTT pins remain distinct from audio; stereo mixer pins match");
    return 0;

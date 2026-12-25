@@ -99,6 +99,13 @@ bool audio_source_graph_muted(const char *source);
 /* Core-only; scoped to the subscribed RX attachment on this connection. */
 void audio_rx_set_paused(rrconn_t *connection, const char *uuid, bool paused,
                          const char *reason);
+/* Server-confirmed, room/VFO-scoped local PTT affects only the listener
+ * mixer gate; raw RX PCM still reaches every explicitly wired consumer. */
+void audio_room_monitor_ptt_changed(rrconn_t *connection, const char *room,
+                                    char vfo, bool active);
+#define RRCLIENT_AUDIO_TALKBACK_PREFERENCE "client.audio.talkback.preference"
+#define RR_AUDIO_TALKBACK_PTT_SOCKET 0x7030u
+#define RR_AUDIO_TALKBACK_MONITOR_MUTE_SOCKET 0x7031u
 
 /* Control pins carry source-qualified logical signals, not rig status. The initial emitter is the local client's PTT command output. */
 #define RRCLIENT_ROUTING_PTT_SIGNAL "client.routing.ptt.signal"
@@ -135,6 +142,17 @@ typedef struct {
    double value;      /* valid only for V */
 } rr_audio_osc_control_request_t;
 void audio_request_oscillator_control(const rr_audio_osc_control_request_t *request);
+/* MIDI configuration is consumed on the core reactor, independently of GTK. */
+#define RRCLIENT_MIDI_RELOAD "client.midi.reload"
+#define RRCLIENT_MIDI_LEARN "client.midi.learn"
+#define RRCLIENT_MIDI_WIDGET "client.midi.widget"
+typedef struct {
+   char uuid[40], source[96];
+   double value;
+   char action; /* V: observed value; L: learned source */
+} rr_client_midi_widget_event_t;
+void audio_midi_reload_request(void);
+void audio_midi_learn_request(const char *uuid);
 
 /* Core-domain source identity shared by modem and LV2 consumers. */
 bool audio_oscillator_source_present(const char *source);
@@ -197,6 +215,17 @@ bool audio_numeric_source_value(const char *name, double *value);
 bool audio_voltage_meter_create(unsigned slot);
 bool audio_voltage_meter_remove(unsigned slot);
 bool audio_voltage_meter_bind(unsigned slot, const char *source);
+bool audio_voltage_meter_bind_pcm(unsigned slot, const char *source, unsigned channel);
+bool audio_voltage_meter_pcm(unsigned slot, unsigned *channel);
+#define RRCLIENT_VOLTMETER_SAMPLES "client.voltmeter.samples"
+typedef struct {
+   bool active, connected, valid;
+   double volts;
+   char source[64];
+} rr_voltage_sample_t;
+typedef struct {
+   rr_voltage_sample_t meter[RR_AUDIO_VOLT_METER_MAX];
+} rr_voltage_samples_t;
 /* Explicit mono/left or right PCM probe; 'L' also selects mono signals.
  * Existing Boolean and CV bindings use audio_voltage_meter_bind(). */
 bool audio_voltage_meter_bind_channel(unsigned slot, const char *source,
@@ -293,6 +322,16 @@ typedef struct {
    char server_profile[128], room_name[128]; /* ROOM_ROUTE only */
    char output;
 } rr_audio_control_request_t;
+/* Persistent numeric graph edges. Each destination socket owns one
+ * binding; source identity may occur on any number of edges. */
+typedef struct {
+   char source[64], target[64], element[96], property[96];
+   rr_audio_control_kind_t kind;
+   unsigned channel;
+} rr_audio_cv_binding_t;
+size_t audio_cv_bindings_snapshot(rr_audio_cv_binding_t *out, size_t capacity);
+void audio_request_cv_binding(const rr_audio_cv_binding_t *binding, bool connect);
+void audio_request_cv_forget_source(const char *source);
 /* Native-clock IQ graph requests are handled only on the audio core
  * context. Socket IDs are persistent, independent of labels/position. */
 #define RRCLIENT_AUDIO_IQ_REQUEST "client.audio.iq.request"

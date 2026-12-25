@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
    assert(ctx);
    assert(!gtk_widget_get_visible(ctx->save_as));
    assert(GTK_IS_FRAME(ctx->window));
-   assert(find_label(ctx->window, "File Editor — server:/configs/test.cfg"));
+   assert(find_label(ctx->window, "Edit: test.cfg"));
    gtk_text_buffer_set_text(ctx->buffer, "new=2\n", -1);
    on_save_clicked(NULL, ctx);
    assert(saves == 1 && ctx->remote_pending && !reloads);

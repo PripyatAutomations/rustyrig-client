@@ -129,7 +129,7 @@ int main(void) {
    assert(!peers[2].attachment && !peers[3].attachment);
    uint8_t samples[640];
    memset(samples, 7, sizeof(samples));
-   rrclient_dcc_capture(samples, sizeof(samples));
+   rrclient_private_call_capture(samples, sizeof(samples));
    rrclient_dcc_poll();
    assert(!pcm_count);
    ws_conn = &bob;
@@ -144,11 +144,11 @@ int main(void) {
       assert(rr_rtp_socket_active(peers[i].attachment, mono_us()));
    }
 
-   rrclient_dcc_capture(samples, sizeof(samples));
+   rrclient_private_call_capture(samples, sizeof(samples));
    rrclient_dcc_poll();
    assert(pcm_count == 2);
    dict_add_bool(cfg, "dcc.audio.mute", true);
-   rrclient_dcc_capture(samples, sizeof(samples));
+   rrclient_private_call_capture(samples, sizeof(samples));
    rrclient_dcc_poll();
    assert(pcm_count == 2);
    /* Explicit direction is relative to the local microphone, not the inviter's. */
