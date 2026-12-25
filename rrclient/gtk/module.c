@@ -131,7 +131,7 @@ bool rr_module_init(void) {
    if (!frontend_ops_register(&gtk_frontend_ops)) {
       return false;
    }
-   server_properties_registration=rr_block_property_register(module_server_properties_bound,NULL);
+   server_properties_registration=rr_block_property_register_scoped(RR_BLOCK_PROPERTY_REMOTE,module_server_properties_bound,NULL);
    local_properties_registration=rr_block_property_register(module_local_properties,NULL);
    if(!server_properties_registration || !local_properties_registration) {
       module_property_providers_unregister();
