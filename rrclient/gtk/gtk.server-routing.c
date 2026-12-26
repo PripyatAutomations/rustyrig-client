@@ -8449,7 +8449,14 @@ static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
    }
    audio_dirty = TRUE;
    audio_size_canvas();
-   audio_place_begin(audio_trunk_base() + index * 2u, before, was_dirty);
+   const guint first=audio_trunk_base() + index * 2u;
+   audio_place_begin(first, before, was_dirty);
+   if(audio_place_active && first+1u<AUDIO_SELECTION_CAPACITY) {
+      /* A and B are one placement operation. The shared group-drag
+       * controller preserves their separation until the first click. */
+      audio_selected_nodes[first+1u]=TRUE;
+      audio_status_set("Move both trunk halves together; click to place, Esc to cancel.");
+   }
    g_free(before);
 }
 /* Creation uses a transient owner; ordinary edits resolve the registered
@@ -11744,7 +11751,12 @@ static gboolean audio_place_trunk_avoid_overlap(void) {
       server_audio_view_clear(&view);
       return FALSE;
    }
+   const gboolean paired=n%2u==base%2u &&
+      n+1u<view.count && n+1u<AUDIO_SELECTION_CAPACITY &&
+      audio_selected_nodes[n+1u];
    const double ox = view.nodes[n].x, oy = view.nodes[n].y;
+   const double other_dx=paired?view.nodes[n+1u].x-ox:0.;
+   const double other_dy=paired?view.nodes[n+1u].y-oy:0.;
    const double w = RR_GTK_GRAPH_NODE_W;
    const double h = rr_gtk_graph_node_height(&view.nodes[n]);
    const double gap = 24.;
@@ -11754,20 +11766,31 @@ static gboolean audio_place_trunk_avoid_overlap(void) {
       const double x = ox + (radius % 6u) * (w + gap);
       const double y = oy + (radius / 6u) * (h + gap);
       gboolean occupied = FALSE;
-      for (guint i = 0; i < view.count; i++) {
-         if (i == n || view.nodes[i].hidden) continue;
-         const rr_gtk_graph_node_t *other = &view.nodes[i];
-         if (x < other->x + w + gap && x + w + gap > other->x &&
-             y < other->y + rr_gtk_graph_node_height(other) + gap &&
-             y + h + gap > other->y) {
-            occupied = TRUE;
-            break;
+      for (guint half=0;half<(paired?2u:1u) && !occupied;half++) {
+         const double candidate_x=x+(half?other_dx:0.);
+         const double candidate_y=y+(half?other_dy:0.);
+         const double candidate_h=half?
+            rr_gtk_graph_node_height(&view.nodes[n+1u]):h;
+         for (guint i=0;i<view.count;i++) {
+            if(i==n || (paired && i==n+1u) || view.nodes[i].hidden)continue;
+            const rr_gtk_graph_node_t *other=&view.nodes[i];
+            if(candidate_x<other->x+w+gap &&
+               candidate_x+w+gap>other->x &&
+               candidate_y<other->y+rr_gtk_graph_node_height(other)+gap &&
+               candidate_y+candidate_h+gap>other->y) {
+               occupied=TRUE;
+               break;
+            }
          }
       }
       if (!occupied) {
          if (radius) {
             trunk->x[side] = x;
             trunk->y[side] = y;
+            if(paired) {
+               trunk->x[1u-side]=x+other_dx;
+               trunk->y[1u-side]=y+other_dy;
+            }
             audio_dirty = TRUE;
             moved = TRUE;
          }
