@@ -11630,6 +11630,62 @@ static void routing_ab_choice_changed(GtkComboBox *combo, gpointer data) {
    rr_audio_utility_request(&req);
 }
 
+/* Resolve a connected graph endpoint using the same names the editor shows,
+ * keeping immutable block IDs exclusively for binding and persistence. */
+static char *routing_ab_label(const char *id) {
+   if (!id || !*id) {
+      return g_strdup("(unwired)");
+   }
+   const char *lookup = id;
+   char parent[64];
+   /* The B lane of an existing utility is a distinct PCM producer but
+    * belongs to the same named block. */
+   size_t len = strlen(id);
+   if (len > 2 && !strcmp(id + len - 2, ".B")) {
+      g_strlcpy(parent, id, sizeof(parent));
+      parent[len - 2] = 0;
+      lookup = parent;
+   }
+   if (graph_snapshot) {
+      for (guint i = 0; i < graph_snapshot->node_count; i++) {
+         const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+         if (strcmp(node->id, lookup)) {
+            continue;
+         }
+         char *key = g_strdup_printf("audio.graph.block-label.%s", lookup);
+         char *label = rrclient_database_setting_get(key);
+         g_free(key);
+         if (label && *label) {
+            return label;
+         }
+         g_free(label);
+         if (node->rig[0]) {
+            return g_strdup(node->rig);
+         }
+         if (g_str_has_prefix(lookup, "proc.utility.")) {
+            unsigned slot = 0;
+            rr_audio_utility_info_t info = {0};
+            if (sscanf(lookup, "proc.utility.%u", &slot) == 1 &&
+                rr_audio_utility_get(slot, &info)) {
+               const char *name = info.kind == 'l' ? "Low-pass Filter" :
+                                  info.kind == 'b' ? "Band-pass Filter" :
+                                  info.kind == 'h' ? "High-pass Filter" :
+                                  info.kind == 'F' ? "Beep Buster" :
+                                  info.kind == 'G' ? "Noise Gate" :
+                                  info.kind == 'S' ? "Squelch" :
+                                  info.kind == 'P' ? "Input Selector" :
+                                  info.kind == 'D' ? "Output Switch" :
+                                  info.kind == 'W' ? "Input Switch" : NULL;
+               if (name) {
+                  return g_strdup_printf("%s (%u)", name, slot);
+               }
+            }
+         }
+         break;
+      }
+   }
+   return g_strdup(id);
+}
 static char *routing_ab_destination(unsigned slot, gboolean second) {
    if (!graph_snapshot) {
       return NULL;
@@ -11665,8 +11721,12 @@ static gboolean routing_ab_switch_dialog(unsigned slot) {
    gtk_container_set_border_width(GTK_CONTAINER(body), 12);
    char *a = info.kind == 'D' ? routing_ab_destination(slot, FALSE) : g_strdup(info.source_a);
    char *b = info.kind == 'D' ? routing_ab_destination(slot, TRUE) : g_strdup(info.source_b);
-   char *a_label = g_strdup_printf("A — %s", a && *a ? a : "(unwired)");
-   char *b_label = g_strdup_printf("B — %s", b && *b ? b : "(unwired)");
+   char *friendly_a = routing_ab_label(a);
+   char *friendly_b = routing_ab_label(b);
+   char *a_label = g_strdup_printf("A — %s", friendly_a);
+   char *b_label = g_strdup_printf("B — %s", friendly_b);
+   g_free(friendly_a);
+   g_free(friendly_b);
    GtkWidget *combo = gtk_combo_box_text_new();
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "a", a_label);
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "b", b_label);
