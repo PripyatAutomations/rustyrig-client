@@ -5028,16 +5028,22 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   binding.remote_node,binding.endpoint,TRUE);
          const guint8 peer_led=(remote_pair || remote_in || remote_out)?
             audio_remote_trunk_led(addon->id):0u;
-         const char *peer_text=peer_led==1?"connected":
+         rr_remote_audio_profile_t audio_profile={0};
+         if(remote_pair)
+            (void)rr_remote_audio_profile_from_trunk(addon,&audio_profile);
+         const gboolean media_selected=remote_pair &&
+            audio_profile.codec!=RR_REMOTE_AUDIO_OFF;
+         const char *peer_text=peer_led==1?"MESSAGE connected":
             peer_led==2?"connecting":
             peer_led==3?"disconnected":
             peer_led==4?"unwired":"unverified";
          v->details[n]=message?
             (remote_pair || remote_in || remote_out?
-               g_strdup_printf("%s · %s · TX %s / RX %s · %s",
+               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s%s",
                   binding.remote_node,binding.endpoint,
                   tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
-                  peer_text):
+                  peer_text,media_selected?" · audio ":"",
+                  media_selected?"pending negotiation":""):
                g_strdup(local_source?"RustyScript MESSAGE producer":
                                        "Local MESSAGE event sink")):
             g_strdup_printf(
@@ -5096,8 +5102,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
              * Green requires a real remote session acknowledgment; red
              * is reserved for an observed failure, never inferred from
              * an unpublished catalog or unverified route. */
+            /* A successful MESSAGE handshake is not evidence that
+             * audio/media fwdsp workers are running. Leave amber until
+             * an explicit verified media-ready signal exists. */
             .runtime_led=(remote_pair || remote_in || remote_out)?
-               (peer_led?peer_led:((tx_wired || rx_wired)?2u:4u)):4u,
+               (peer_led==1 && media_selected?2u:
+                peer_led?peer_led:((tx_wired || rx_wired)?2u:4u)):4u,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
          };
