@@ -4960,21 +4960,23 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const rr_compound_graph_t *graph=definition && catalog ?
             rr_compound_catalog_graph(catalog,definition):NULL;
          const gboolean remote_in=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN);
-         const gboolean remote_out=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN);
+         const gboolean remote_out=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
+         const gboolean remote_pair=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
          const gboolean local_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN);
          const gboolean local_sink=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN);
-         const gboolean message=remote_in || remote_out || local_source || local_sink;
+         const gboolean message=remote_pair || remote_in || remote_out || local_source || local_sink;
          const gboolean output=remote_in || local_source;
          rr_message_trunk_t binding={0};
-         if(remote_in || remote_out)
+         if(remote_in || remote_out || remote_pair)
             (void)rr_audio_route_message_trunk_config(addon,&binding,NULL);
          v->ids[n]=g_strdup(addon->id);
          v->titles[n]=g_strdup(message?
-            remote_in?"Remote Message IN":remote_out?"Remote Message OUT":
+            remote_pair?"Remote Trunk Pair":remote_in?"Remote Message IN":remote_out?"Remote Message OUT":
             local_source?"Message Source":"Message Sink":
             definition?definition:addon->plugin_id);
          v->details[n]=message?
-            (remote_in || remote_out?
+            (remote_pair || remote_in || remote_out?
                g_strdup_printf("%s · %s · waiting for authenticated route",
                   binding.remote_node,binding.endpoint):
                g_strdup(local_source?"RustyScript MESSAGE producer":
@@ -4984,16 +4986,27 @@ static void server_audio_view_build(server_audio_view_t *v) {
                addon->id,definition?definition:"unresolved add-on");
          rr_gtk_graph_port_t *pins=&v->ports[n*32u];
          guint inputs=0,outputs=0;
-         const guint port_count=message?1u:graph?
+         const guint port_count=remote_pair?2u:message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
          if(message) {
-            v->port_labels[n*32u]=g_strdup(output?"MESSAGE OUT":"MESSAGE IN");
+            v->port_labels[n*32u]=g_strdup(remote_pair?"MESSAGE IN":
+                                                output?"MESSAGE OUT":"MESSAGE IN");
             pins[0]=(rr_gtk_graph_port_t){
                .name=v->port_labels[n*32u],
-               .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,.output=output,
+               .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,
+               .output=remote_pair?FALSE:output,
                .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_MESSAGE,
-               .x=output?RR_GTK_GRAPH_NODE_W:0.,.y=98.
+               .x=(output && !remote_pair)?RR_GTK_GRAPH_NODE_W:0.,.y=98.
             };
+            if(remote_pair) {
+               v->port_labels[n*32u+1u]=g_strdup("MESSAGE OUT");
+               pins[1]=(rr_gtk_graph_port_t){
+                  .name=v->port_labels[n*32u+1u],
+                  .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,.output=TRUE,
+                  .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PAIR_OUT,
+                  .x=RR_GTK_GRAPH_NODE_W,.y=98.
+               };
+            }
          }
          for(guint k=0;!message && k<port_count;k++) {
             rr_compound_interface_view_t pin={0};
@@ -5018,7 +5031,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
             .x=addon->x,.y=addon->y,
             .title=v->titles[n],.subtitle=v->details[n],
             .shape=message?RR_GTK_GRAPH_SHAPE_RECT:RR_GTK_GRAPH_SHAPE_UTILITY,
-            .compound_symbol=!message,.network_transport=remote_in || remote_out,
+            .compound_symbol=!message,.network_transport=remote_pair || remote_in || remote_out,
             .runtime_led=4,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
@@ -8824,7 +8837,8 @@ static gboolean audio_factory_catalog_result(const char *action,dict *row,
 static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    if(!node)return FALSE;
    if(strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) &&
-      strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN))
+      strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) &&
+      strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN))
       return TRUE;
    rr_message_trunk_t binding={0};
    (void)rr_audio_route_message_trunk_config(node,&binding,NULL);
@@ -8877,14 +8891,16 @@ static void audio_add_message(GtkMenuItem *item,gpointer user) {
    (void)item;
    guint kind=GPOINTER_TO_UINT(user);
    if(!audio_document || !audio_editable || !audio_lock_request_for_edit() ||
-      kind<1u || kind>4u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
+      kind<1u || kind>5u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
       return;
    const char *plugins[]={
       RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN,
-      RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN
+      RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN,
+      RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN
    };
    const char *prefix[]={
-      "message.source","message.sink","message.remote_in","message.remote_out"
+      "message.source","message.sink","message.remote_in","message.remote_out",
+      "message.remote_pair"
    };
    rr_audio_route_addon_t node={0};
    g_strlcpy(node.plugin_id,plugins[kind-1u],sizeof(node.plugin_id));
@@ -8985,6 +9001,7 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(messages,"MESSAGE Sink",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(2u));
    rr_gtk_graph_menu_item(messages,"Remote Trunk IN…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(3u));
    rr_gtk_graph_menu_item(messages,"Remote Trunk OUT…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(4u));
+   rr_gtk_graph_menu_item(messages,"Remote Trunk Pair…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(5u));
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
    rr_gtk_graph_menu_item(routing, "Input Selector (paired)",
