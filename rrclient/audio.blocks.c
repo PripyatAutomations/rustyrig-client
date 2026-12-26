@@ -118,7 +118,7 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
    switch (kind) {
       case 'F': return RR_AG_RATE_16K;
       case 'G': case 'S': case 'L': case 'V': case 'C':
-      case 'W': case 'D': case 'M': case 'T': case 'E':
+      case 'W': case 'D': case 'M': case 'T': case 'E': case 'Z':
       case 'P': case 'Y': case 'l': case 'b': case 'h':
          return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
       default:
@@ -166,6 +166,8 @@ unsigned rr_audio_utility_port_mask(char kind) {
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL;
       case 'D':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B | RR_UTILITY_CONTROL;
+      case 'Z':
+         return RR_UTILITY_IN_A | RR_UTILITY_CONTROL;
       case 'T':
          return RR_UTILITY_IN_A | RR_UTILITY_IN_B | RR_UTILITY_OUT_A | RR_UTILITY_OUT_B;
       default:
@@ -457,6 +459,10 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
       case 'D':
          PROP("select", "Selected path", "normalized", info.value, 0, 1, .05, true, false);
          break;
+      case 'Z':
+         PROP("select", "Selected output (0=Off)", "", info.value,
+              0, RR_AUDIO_SWITCH_OUTPUT_MAX, 1, true, false);
+         break;
       default:
          break;
    }
@@ -550,7 +556,7 @@ bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) 
    return result==RR_CONTROL_OK || result==RR_CONTROL_PENDING;
 }
 static gboolean valid_kind(char kind) {
-   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYKlbh123456", kind) != NULL;
+   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYKlbh123456Z", kind) != NULL;
 }
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
@@ -582,6 +588,17 @@ static void util_save_num(unsigned slot, const char *name, float value) {
 }
 static void util_id(unsigned slot, char *id, size_t size) {
    g_snprintf(id, size, "proc.utility.%u", slot);
+}
+/* One registered PCM producer per outlet. Selection affects delivery, never
+ * persisted graph wiring or the identity of downstream modem inputs. */
+bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
+                                       char *buffer, size_t capacity) {
+   if (!buffer || !capacity || !slot || slot > RR_AUDIO_UTILITY_MAX ||
+       !output || output > RR_AUDIO_SWITCH_OUTPUT_MAX) {
+      return false;
+   }
+   int len = g_snprintf(buffer, capacity, "proc.utility.%u.N%u", slot, output);
+   return len > 0 && (size_t)len < capacity;
 }
 static float constrain(float x, float lo, float hi) {
    return isfinite(x) ? CLAMP(x, lo, hi) : lo;
@@ -877,7 +894,7 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.route_b = 'M';
    u->info.threshold = kind == 'V' ? .5f : kind == 'S' ? .6f : kind == 'L' ? -1.f : -36.f;
    u->info.offset = 15.f;
-   u->info.value = (kind == 'W' || kind == 'D') ? 0.f : -48.f;
+   u->info.value = (kind == 'W' || kind == 'D' || kind == 'Z') ? 0.f : -48.f;
    u->info.adaptive = true;
    u->info.reduction_db = 30.f;
    u->info.sensitivity = 5.f;
@@ -1307,7 +1324,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          CLONE_PROP("mode", original.limiter_mode);
       } else if (original.kind == 'N' || original.kind == 'C') {
          CLONE_PROP("level", original.value);
-      } else if (original.kind == 'W' || original.kind == 'D') {
+      } else if (original.kind == 'W' || original.kind == 'D' || original.kind == 'Z') {
          CLONE_PROP("select", original.value);
       } else {
          CLONE_PROP("threshold", original.threshold);
@@ -1499,7 +1516,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                                      offered == 16000 ? RR_AG_RATE_16K : 0;
          if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
             rate = offered;
-      } else if (strchr("GSLVCWDMTREPYlbh123456", r->kind) &&
+      } else if (strchr("GSLVCWDMTREPYlbh123456Z", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -1545,6 +1562,28 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          g_snprintf(second, sizeof(second), "%s.B", id);
          if (!audio_local_rx_start_format(second, &fmt) || !audio_utility_set_pcm_route(second, 'M')) {
             audio_local_rx_stop(second);
+            audio_local_rx_stop(id);
+            return;
+         }
+      }
+      if (r->kind == 'Z') {
+         unsigned ready = 0;
+         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+            char lane[64];
+            rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
+            if (!audio_local_rx_start_format(lane, &fmt) ||
+                !audio_utility_set_pcm_route(lane, 'M')) {
+               audio_local_rx_stop(lane);
+               break;
+            }
+            ready++;
+         }
+         if (ready != RR_AUDIO_SWITCH_OUTPUT_MAX) {
+            for (unsigned output = 1; output <= ready; output++) {
+               char lane[64];
+               rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
+               audio_local_rx_stop(lane);
+            }
             audio_local_rx_stop(id);
             return;
          }
@@ -2155,7 +2194,15 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->gate.comfort_enabled = u->info.comfort;
          util_save(slot, "comfort", u->info.comfort ? "1" : "0");
       } else if (!strcmp(r->property, "select")) {
-         u->info.value = constrain(r->value, 0.f, 1.f);
+         if (u->info.kind == 'Z') {
+            if (r->value < 0.f || r->value > RR_AUDIO_SWITCH_OUTPUT_MAX ||
+                floorf(r->value) != r->value) {
+               return;
+            }
+            u->info.value = r->value;
+         } else {
+            u->info.value = constrain(r->value, 0.f, 1.f);
+         }
          util_save_num(slot, "select", u->info.value);
       } else {
          return;
