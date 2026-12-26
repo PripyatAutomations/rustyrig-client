@@ -113,7 +113,7 @@ static inline gboolean rr_wire_label_clear(const rr_wire_label_frame_t *f,rr_wir
    }
    return TRUE;
 }
-/* A/Z endpoint labels may be stacked for predominantly vertical cables.
+/* Long A/Z endpoint labels wrap at their semantic A/Z boundary.
  * Calculate both lines before collision testing; cairo_show_text does not
  * interpret newlines. */
 static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
@@ -140,7 +140,7 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
    const double line_height=21./f->scale;
    const double height=count*line_height+2.*pad;
    const double width=widest+2.*pad;
-   if (width*f->scale>560. || length*f->scale<28.) return FALSE;
+   if (width*f->scale>640. || length*f->scale<28.) return FALSE;
    const double middle[]={.50,.38,.62,.25,.75,.15,.85};
    const double end[]={.88,.75,.62,.50,.38,.25,.12};
    const double *fractions=near_end?end:middle;
@@ -211,14 +211,13 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
             if (!rr_wire_label_endpoints(e.path,&ax,&ay,&zx,&zy)) continue;
             const char *a=e.source && *e.source ? e.source : "?";
             const char *z=e.target && *e.target ? e.target : "?";
-            /* Show both ends, even when both blocks are inside the viewport.
-             * Narrow predominantly vertical paths get a readable two-line
-             * A/Z label rather than a long horizontal banner. */
+            /* Allow moderately long labels on one line. Once they exceed
+             * the readable width, split by endpoint regardless of the
+             * cable direction; never split an endpoint's identifier. */
             g_snprintf(label,sizeof(label),"A: %s / Z: %s",a,z);
             cairo_text_extents_t ext;
             cairo_text_extents(cr,label,&ext);
-            if (fabs(zy-ay)>fabs(zx-ax)*1.3 &&
-                ext.width*f->scale>180.) {
+            if (ext.width*f->scale>320.) {
                g_snprintf(label,sizeof(label),"A: %s\nZ: %s",a,z);
             }
          }
