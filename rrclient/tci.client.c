@@ -19,27 +19,32 @@ typedef struct {
    bool connected,closing,dds_known,iq_gap;
    uint64_t center_hz;
    unsigned receiver;
-   gint generation,queued_iq;
+   gint generation,queued_media;
 } tci_client_t;
 static tci_client_t peers[RR_SERCOM_VRIG_MAX];
 static guint poll_source;
 typedef struct {
-   unsigned slot,receiver;
+   unsigned slot,receiver,type;
    gint generation;
    uint64_t center_hz;
    size_t length;
    bool gap;
    uint8_t data[];
-} tci_iq_pending_t;
-static gboolean tci_iq_on_core(gpointer userdata) {
-   tci_iq_pending_t *work=userdata;
+} tci_media_pending_t;
+static gboolean tci_media_on_core(gpointer userdata) {
+   tci_media_pending_t *work=userdata;
    if(work->slot<RR_SERCOM_VRIG_MAX) {
       tci_client_t *peer=&peers[work->slot];
-      if(g_atomic_int_get(&peer->generation)==work->generation)
-         audio_tci_iq_receive(work->slot,work->receiver,
-             (unsigned)work->generation,work->center_hz,
-             work->gap,work->data,work->length);
-      g_atomic_int_add(&peer->queued_iq,-1);
+      if(g_atomic_int_get(&peer->generation)==work->generation) {
+         if(work->type==RR_TCI_IQ_STREAM)
+            audio_tci_iq_receive(work->slot,work->receiver,
+                (unsigned)work->generation,work->center_hz,
+                work->gap,work->data,work->length);
+         else if(work->type==RR_TCI_RX_AUDIO_STREAM)
+            audio_tci_pcm_receive(work->slot,work->receiver,
+                                  work->data,work->length);
+      }
+      g_atomic_int_add(&peer->queued_media,-1);
    }
    return G_SOURCE_REMOVE;
 }
@@ -92,6 +97,26 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
       /* Subscribing to IQ is explicit. The socket never creates a graph
        * wire; absent an IQ consumer, the core discards the samples. */
       char key[96];
+      g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.audio-enabled",slot);
+      char *audio_setting=rrclient_database_setting_get(key);
+      const bool audio_enabled=!audio_setting ||
+                               strcmp(audio_setting,"false");
+      g_free(audio_setting);
+      if(audio_enabled) {
+         g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.audio-channels",slot);
+         audio_setting=rrclient_database_setting_get(key);
+         unsigned channels=audio_setting && !strcmp(audio_setting,"2")?2u:1u;
+         g_free(audio_setting);
+         const char *rate="audio_samplerate:48000;";
+         const char *format="audio_stream_sample_type:int16;";
+         char cmd[64];
+         g_snprintf(cmd,sizeof(cmd),"audio_stream_channels:%u;",channels);
+         (void)rr_transport_send_message(transport,rate,strlen(rate));
+         (void)rr_transport_send_message(transport,format,strlen(format));
+         (void)rr_transport_send_message(transport,cmd,strlen(cmd));
+         g_snprintf(cmd,sizeof(cmd),"audio_start:%u;",peer->receiver);
+         (void)rr_transport_send_message(transport,cmd,strlen(cmd));
+      }
       g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.iq-enabled",slot);
       char *setting=rrclient_database_setting_get(key);
       bool enabled=setting && !strcmp(setting,"true");
@@ -119,25 +144,28 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
    if(event==RR_TRANSPORT_EVENT_BINARY_MESSAGE) {
       rr_tci_stream_t stream={0};
       if(!data || !rr_tci_stream_parse(data,size,&stream) ||
-         stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=peer->receiver ||
-         stream.channels!=2u)return;
-      if(g_atomic_int_get(&peer->queued_iq)>=3) {
+         (stream.type!=RR_TCI_IQ_STREAM &&
+          stream.type!=RR_TCI_RX_AUDIO_STREAM) ||
+         stream.receiver!=peer->receiver ||
+         (stream.type==RR_TCI_IQ_STREAM && stream.channels!=2u))return;
+      if(g_atomic_int_get(&peer->queued_media)>=3) {
          peer->iq_gap=true;
          return; /* Bounded network -> core backlog; drop newest frame. */
       }
-      tci_iq_pending_t *work=g_malloc(sizeof(*work)+size);
+      tci_media_pending_t *work=g_malloc(sizeof(*work)+size);
       if(!work) { peer->iq_gap=true;return; }
       work->slot=slot;
       work->receiver=peer->receiver;
+      work->type=stream.type;
       work->generation=g_atomic_int_get(&peer->generation);
       work->center_hz=peer->center_hz;
       work->length=size;
       work->gap=peer->iq_gap;
       peer->iq_gap=false;
       memcpy(work->data,data,size);
-      g_atomic_int_inc(&peer->queued_iq);
+      g_atomic_int_inc(&peer->queued_media);
       g_main_context_invoke_full(rrclient_core_context(),G_PRIORITY_DEFAULT,
-                                   tci_iq_on_core,work,g_free);
+                                   tci_media_on_core,work,g_free);
       return;
    }
    if(event!=RR_TRANSPORT_EVENT_MESSAGE || !data || size>RR_TCI_MAX_TEXT)
