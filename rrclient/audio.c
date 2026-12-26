@@ -1,5 +1,6 @@
 #include <librustyrig/block.registry.h>
 #include <librustyrig/iq.h>
+#include <librustyrig/tci.graph.h>
 #include <librustyrig/midi.graph.h>
 #include <librrprotocol/bridge.iq.h>
 //
@@ -9699,6 +9700,25 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          }
       }
       g_free(iq_inventory);
+   }
+   /* TCI listener endpoints belong to stable VRig slots, independent
+    * of focus or a currently connected peer. Outgoing TCI connections
+    * use the same user-visible transport pin schema. These descriptors
+    * are intentionally dormant until PCM/IQ workers are graph-bound. */
+   for(unsigned slot=0;slot<RR_SERCOM_VRIG_MAX;slot++) {
+      if(!rr_vrig_present(slot))continue;
+      char key[96],identity[32];
+      g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.enabled",slot);
+      char *enabled=rrclient_database_setting_get(key);
+      bool listen=enabled && !strcmp(enabled,"true");
+      g_free(enabled);
+      g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.connect-url",slot);
+      char *peer=rrclient_database_setting_get(key);
+      bool connect=peer && *peer;
+      g_free(peer);
+      if(!listen && !connect)continue;
+      g_snprintf(identity,sizeof(identity),"vrig%u",slot);
+      (void)rr_tci_graph_add_blocks(graph,identity,false,false,0,0);
    }
    rr_audio_utility_publish(graph);
    audio_iq_publish_blocks(graph);
