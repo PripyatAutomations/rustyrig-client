@@ -10109,6 +10109,23 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
          }
 
          if (g_str_has_prefix(node->id, "proc.utility.")) {
+            unsigned bank = 0, output = 0;
+            char trailing = 0;
+            if (sscanf(node->id, "proc.utility.%u.N%u%c", &bank, &output,
+                       &trailing) == 2 &&
+                output >= 1 && output <= RR_AUDIO_SWITCH_OUTPUT_MAX) {
+               rr_audio_utility_info_t state;
+               if (rr_audio_utility_get(bank, &state) && state.kind == 'Z') {
+                  g_snprintf(node->rig, sizeof(node->rig),
+                             "Audio Switch %u · OUT %u", bank, output);
+                  node->rate_hz = node->downstream_rate_hz = state.rate_hz;
+                  node->channels = 1;
+                  node->sample_format = RR_PCM_S16LE;
+                  node->pcm_output = TRUE;
+                  node->read_only = FALSE;
+               }
+               continue;
+            }
             unsigned slot = 0;
             char extra = 0;
             rr_audio_utility_info_t state;
@@ -10136,13 +10153,16 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                   : state.kind == 'R' ? "Resampler"
                                   : state.kind == 'E' ? "Stereo Listener"
                                   : state.kind == 'P' ? "Multi-input Selector"
+                                  : state.kind == 'Z' ? "Audio Switch · 1→8"
                                                       : "Switch, A/B, Audio";
                g_strlcpy(node->rig, name, sizeof(node->rig));
                node->rate_hz = node->downstream_rate_hz = state.rate_hz;
                node->channels = state.kind == 'T' || state.kind == 'D' ? 2 : 1;
                node->sample_format = RR_PCM_S16LE;
                node->read_only = FALSE;
-               node->pcm_output = !rr_audio_utility_radio_view(state.kind) && state.kind != RR_UTILITY_RECORDER;
+               node->pcm_output = !rr_audio_utility_radio_view(state.kind) &&
+                                  state.kind != RR_UTILITY_RECORDER &&
+                                  state.kind != 'Z';
                if (state.kind == RR_UTILITY_RECORDER) {
                   rr_recording_status st;
                   rr_recordings_channel_status(state.recorder_channel, &st);
