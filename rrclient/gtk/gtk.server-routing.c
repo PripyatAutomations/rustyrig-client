@@ -4555,10 +4555,17 @@ static void server_audio_view_build(server_audio_view_t *v) {
                p->x=t->switch_mode==1u?shape.width:0.;
             } else if (k >= t->circuits || !t->channel[k].direction) {
                p->spare = TRUE;
-               p->direction = RRS_PATCH_UNBOUND;
-               /* Spare ports are electrically neutral but must live on
-                * a physical edge, just like assigned connectors. */
-               p->x = end ? shape.width : 0.;
+               if(t->switch_mode) {
+                  /* A new branch must be draggable in its actual
+                   * direction, including output-selector sink wiring. */
+                  p->type=3u; /* PCM */
+                  p->direction=t->switch_mode==1u?
+                     RRS_PATCH_INPUT:RRS_PATCH_OUTPUT;
+                  p->x=t->switch_mode==1u?0.:shape.width;
+               } else {
+                  p->direction=RRS_PATCH_UNBOUND;
+                  p->x=end?shape.width:0.;
+               }
                strcpy(p->label, "SPARE");
             } else {
                const rr_audio_route_trunk_circuit_t *ch = &t->channel[k];
