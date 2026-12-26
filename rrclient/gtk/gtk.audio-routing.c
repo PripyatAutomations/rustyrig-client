@@ -11641,7 +11641,7 @@ static char *routing_ab_label(const char *id) {
    /* The B lane of an existing utility is a distinct PCM producer but
     * belongs to the same named block. */
    size_t len = strlen(id);
-   if (len > 2 && !strcmp(id + len - 2, ".B")) {
+   if (len > 2 && len < sizeof(parent) && !strcmp(id + len - 2, ".B")) {
       g_strlcpy(parent, id, sizeof(parent));
       parent[len - 2] = 0;
       lookup = parent;
