@@ -246,14 +246,22 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
       if (total < capacity) {
          rr_audio_utility_port_t *p = &out[total];
          *p = (rr_audio_utility_port_t){0};
-         g_strlcpy(p->name, u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "REDUCTION_DB" : u->info.kind == 'F' && pins[i].bit == RR_UTILITY_COS ? "NOTCH ACTIVE" : u->info.kind == 'Y' && pins[i].bit == RR_UTILITY_COS ? "DETECT" : pins[i].name, sizeof(p->name));
+         g_strlcpy(p->name, (u->info.kind == 'J' || u->info.kind == 'Z') &&
+                            pins[i].bit == RR_UTILITY_CONTROL ? "SELECT" :
+                            u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "REDUCTION_DB" :
+                            u->info.kind == 'F' && pins[i].bit == RR_UTILITY_COS ? "NOTCH ACTIVE" :
+                            u->info.kind == 'Y' && pins[i].bit == RR_UTILITY_COS ? "DETECT" :
+                            pins[i].name, sizeof(p->name));
          p->port_id = pins[i].bit;
          p->signal = pins[i].signal;
          p->output = pins[i].output;
          p->multiplicity = pins[i].bit == RR_UTILITY_IN_A || pins[i].bit == RR_UTILITY_IN_B
                               ? ((u->info.kind == 'M' || u->info.kind == 'T' || u->info.kind == 'E' || u->info.kind == 'P') ? RR_AUDIO_MIX_INPUT_MAX : u->info.kind == 'J' ? RR_AUDIO_SWITCH_INPUT_MAX : 1u)
                               : 1u;
-         g_strlcpy(p->unit, u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "dB" : pins[i].unit, sizeof(p->unit));
+         g_strlcpy(p->unit, (u->info.kind == 'J' || u->info.kind == 'Z') &&
+                            pins[i].bit == RR_UTILITY_CONTROL ? "V" :
+                            u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "dB" :
+                            pins[i].unit, sizeof(p->unit));
          p->has_range = pins[i].range;
          p->minimum = pins[i].low;
          p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 120. :
@@ -333,10 +341,14 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
             double number = 0.;
             if (u->info.control[0] && audio_numeric_source_value(u->info.control, &number) && isfinite(number)) {
                p->valid = true;
-               p->current = CLAMP(number, 0., u->info.kind == 'F' ? 120. : 1.);
+               p->current = CLAMP(number, 0., u->info.kind == 'F' ? 120. :
+                                               (u->info.kind == 'J' || u->info.kind == 'Z') ? 10. : 1.);
             } else if (!u->info.control[0]) {
                p->valid = true;
-               p->current = u->info.kind == 'F' ? u->info.reduction_db : u->info.value;
+               p->current = u->info.kind == 'F' ? u->info.reduction_db :
+                            (u->info.kind == 'J' || u->info.kind == 'Z') ?
+                               10. * u->info.value / RR_AUDIO_SWITCH_OUTPUT_MAX :
+                               u->info.value;
             }
          }
       }
