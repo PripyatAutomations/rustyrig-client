@@ -233,6 +233,7 @@ static gboolean tci_client_poll(gpointer unused) {
          rr_transport_wss_release(peer->transport);
          peer->transport=NULL;
          peer->connected=false;peer->closing=false;
+         g_clear_pointer(&peer->url,g_free);
          char *next=peer->pending_url;
          peer->pending_url=NULL;
          if(next && *next && !rrclient_tci_client_connect(i,next))
