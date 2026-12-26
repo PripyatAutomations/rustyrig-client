@@ -823,7 +823,7 @@ typedef struct {
    char tci_listen_url[256],tci_listen_cert[256],tci_listen_key[256];
    char tci_ca_file[256],tci_pin_sha256[80];
    guint tci_audio_channels;
-   gboolean tci_insecure_remote;
+   gboolean tci_tx_resample,tci_insecure_remote;
    char backend_vfos[64];
    char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16], ptt_watchdog[16];
    char audio_rate[16];
@@ -1339,6 +1339,7 @@ static void audio_rig_update(dict *row) {
                    sizeof(existing->tci_ca_file));
          g_strlcpy(existing->tci_pin_sha256,dict_get(row,"tci_pin_sha256",existing->tci_pin_sha256),
                    sizeof(existing->tci_pin_sha256));
+         existing->tci_tx_resample=dict_get_bool(row,"tci_tx_resample",TRUE);
          existing->tci_audio_channels=(guint)dict_get_ulong(row,
                                       "tci_audio_channels",1);
          if(existing->tci_audio_channels!=2u)existing->tci_audio_channels=1u;
@@ -1387,6 +1388,7 @@ static void audio_rig_update(dict *row) {
              sizeof(view->tci_ca_file));
    g_strlcpy(view->tci_pin_sha256,dict_get(row,"tci_pin_sha256",""),
              sizeof(view->tci_pin_sha256));
+   view->tci_tx_resample=dict_get_bool(row,"tci_tx_resample",TRUE);
    view->tci_audio_channels=(guint)dict_get_ulong(row,"tci_audio_channels",1);
    if(view->tci_audio_channels!=2u)view->tci_audio_channels=1u;
    view->tci_insecure_remote=dict_get_bool(row,"tci_insecure_remote",TRUE);
@@ -7569,7 +7571,7 @@ typedef struct {
    GtkWidget *room_key, *room_key_clear;
    GtkWidget *tci_listen_url,*tci_listen_cert,*tci_listen_key;
    GtkWidget *tci_ca_file,*tci_pin_sha256,*tci_insecure_remote;
-   GtkWidget *tci_audio_channels;
+   GtkWidget *tci_audio_channels,*tci_tx_resample;
 } server_backend_form_t;
 static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    server_backend_form_t *f = user;
@@ -7928,7 +7930,11 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
                              "2","Stereo L/R");
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.tci_audio_channels),
        existing && existing->tci_audio_channels==2u?"2":"1");
-   form.tci_insecure_remote=backend_form_row(tci_grid,6,
+   form.tci_tx_resample=backend_form_row(tci_grid,6,
+       "Resample TX HQ audio to TCI 48 kHz",gtk_check_button_new());
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_tx_resample),
+       !existing || existing->tci_tx_resample);
+   form.tci_insecure_remote=backend_form_row(tci_grid,7,
        "Allow ws:// connections on trusted LANs / VPNs",gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_insecure_remote),
        !existing || existing->tci_insecure_remote);
@@ -7943,7 +7949,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_label_set_line_wrap(GTK_LABEL(tci_help),TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(tci_help),60);
    gtk_widget_set_halign(tci_help,GTK_ALIGN_START);
-   gtk_grid_attach(GTK_GRID(tci_grid),tci_help,0,6,2,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_help,0,8,2,1);
    if(existing && existing->tci_listen_url[0])
       gtk_expander_set_expanded(GTK_EXPANDER(tci_options),TRUE);
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
@@ -8014,6 +8020,9 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
          gtk_entry_get_text(GTK_ENTRY(form.tci_pin_sha256)));
       g_key_file_set_string(kf,"backend","tci_audio_channels",
          gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.tci_audio_channels)));
+      g_key_file_set_string(kf,"backend","tci_tx_resample",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.tci_tx_resample))?
+         "true":"false");
       g_key_file_set_string(kf,"backend","tci_insecure_remote",
          gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.tci_insecure_remote))?
          "true":"false");
