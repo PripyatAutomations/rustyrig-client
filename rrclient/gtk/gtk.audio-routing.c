@@ -12521,6 +12521,47 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
        "TCI TRX commands use this virtual rig's bound CAT connection and the "
        "server's ordinary PTT authorization. Turn off to reject TCI TX here.");
    gtk_box_pack_start(GTK_BOX(area),tci_tx,FALSE,FALSE,0);
+   rrclient_tci_listener_config_t tci_cfg;
+   rrclient_tci_listener_config_get(slot,&tci_cfg);
+   GtkWidget *tci_frame=gtk_frame_new("TCI WebSocket listener");
+   GtkWidget *tci_grid=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(tci_grid),7);
+   gtk_grid_set_column_spacing(GTK_GRID(tci_grid),9);
+   gtk_container_set_border_width(GTK_CONTAINER(tci_grid),10);
+   gtk_container_add(GTK_CONTAINER(tci_frame),tci_grid);
+   gtk_box_pack_start(GTK_BOX(area),tci_frame,FALSE,FALSE,0);
+   GtkWidget *tci_enable=gtk_check_button_new_with_label("Enable TCI listener");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tci_enable),tci_cfg.enabled);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_enable,0,0,2,1);
+   GtkWidget *tci_url=gtk_entry_new();
+   gchar *url=g_strdup_printf("%s://%s:%u/",
+      tci_cfg.tls?"wss":"ws",tci_cfg.bind,tci_cfg.port);
+   gtk_entry_set_text(GTK_ENTRY(tci_url),url);
+   g_free(url);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(tci_url),
+      "ws://127.0.0.1:50001/");
+   gtk_grid_attach(GTK_GRID(tci_grid),gtk_label_new("Listener URL"),0,1,1,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_url,1,1,1,1);
+   gtk_widget_set_hexpand(tci_url,TRUE);
+   GtkWidget *tci_tls=gtk_check_button_new_with_label("Enable TLS (WSS)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tci_tls),tci_cfg.tls);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_tls,0,2,2,1);
+   GtkWidget *tci_cert=gtk_entry_new(),*tci_key=gtk_entry_new();
+   gtk_entry_set_text(GTK_ENTRY(tci_cert),tci_cfg.cert_file);
+   gtk_entry_set_text(GTK_ENTRY(tci_key),tci_cfg.key_file);
+   gtk_grid_attach(GTK_GRID(tci_grid),gtk_label_new("TLS certificate"),0,3,1,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_cert,1,3,1,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),gtk_label_new("TLS private key"),0,4,1,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_key,1,4,1,1);
+   gtk_widget_set_hexpand(tci_cert,TRUE);
+   gtk_widget_set_hexpand(tci_key,TRUE);
+   GtkWidget *tci_hint=gtk_label_new(
+      "One listener per virtual rig. Loopback only until authenticated remote "
+      "exposure is available. RX/TX audio and IQ need explicit graph routing.");
+   gtk_label_set_line_wrap(GTK_LABEL(tci_hint),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(tci_hint),0.);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_hint,0,5,2,1);
+
    GtkWidget *line=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
    gtk_box_pack_start(GTK_BOX(line),gtk_label_new("Audio channels"),FALSE,FALSE,0);
    GtkWidget *channels=gtk_combo_box_text_new();
@@ -12540,6 +12581,41 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_box_pack_start(GTK_BOX(area),tip,FALSE,FALSE,0);
    gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT) {
+
+      const char *listener_text=gtk_entry_get_text(GTK_ENTRY(tci_url));
+      GError *url_error=NULL;
+      GUri *listener_uri=g_uri_parse(listener_text,G_URI_FLAGS_NONE,&url_error);
+      const char *scheme=listener_uri?g_uri_get_scheme(listener_uri):NULL;
+      const char *host=listener_uri?g_uri_get_host(listener_uri):NULL;
+      const int port=listener_uri?g_uri_get_port(listener_uri):-1;
+      const char *path=listener_uri?g_uri_get_path(listener_uri):NULL;
+      const gboolean requested_tls=
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tci_tls));
+      gboolean valid_url=listener_uri && scheme && host &&
+         ((!g_ascii_strcasecmp(scheme,"wss"))==requested_tls) &&
+         (!g_ascii_strcasecmp(scheme,"ws") ||
+          !g_ascii_strcasecmp(scheme,"wss")) &&
+         port>=1024 && port<=65535 &&
+         (!path || !strcmp(path,"/") || !*path) &&
+         !g_uri_get_userinfo(listener_uri) &&
+         !g_uri_get_query(listener_uri) && !g_uri_get_fragment(listener_uri);
+      if(!valid_url || strlen(host)>=sizeof(tci_cfg.bind)) {
+         g_warning("vrig%u: invalid TCI listener URL (use ws(s)://IP:PORT/ and matching WSS checkbox)",slot);
+      } else {
+         tci_cfg.enabled=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tci_enable));
+         tci_cfg.tls=requested_tls;
+         tci_cfg.port=(unsigned)port;
+         g_strlcpy(tci_cfg.bind,host,sizeof(tci_cfg.bind));
+         g_strlcpy(tci_cfg.cert_file,gtk_entry_get_text(GTK_ENTRY(tci_cert)),
+                   sizeof(tci_cfg.cert_file));
+         g_strlcpy(tci_cfg.key_file,gtk_entry_get_text(GTK_ENTRY(tci_key)),
+                   sizeof(tci_cfg.key_file));
+         if(!rrclient_tci_listener_config_set(slot,&tci_cfg) ||
+            !rrclient_tci_listener_apply(slot))
+            g_warning("vrig%u: cannot apply TCI listener settings; verify port and TLS certificate",slot);
+      }
+      if(listener_uri)g_uri_unref(listener_uri);
+      g_clear_error(&url_error);
       const bool requested_tx=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tci_tx));
       if(requested_tx!=rrclient_tci_listener_tx_enabled(slot))
          rrclient_tci_listener_tx_set(slot,requested_tx);
