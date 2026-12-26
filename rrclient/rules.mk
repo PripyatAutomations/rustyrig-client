@@ -109,6 +109,7 @@ rrclient_objs += audio.blocks.o # Core-owned persistent utility processor instan
 rrclient_objs += logic.model.o
 # Graph topology, routing documents, control validation and profile restore are linked from librustyrig.
 rrclient_objs += tci.listener.o
+rrclient_objs += tci.client.o
 rrclient_objs += cat.o
 rrclient_objs += cat.kpa500.o
 rrclient_objs += cat.pty.o		# PTY CAT interface (./dev/ttyCAT0)
