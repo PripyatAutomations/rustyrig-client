@@ -118,7 +118,7 @@ guint8 rr_audio_utility_native_rate_mask(char kind) {
    switch (kind) {
       case 'F': return RR_AG_RATE_16K;
       case 'G': case 'S': case 'L': case 'V': case 'C':
-      case 'W': case 'D': case 'M': case 'T': case 'E': case 'Z':
+      case 'W': case 'D': case 'M': case 'T': case 'E': case 'Z': case 'J':
       case 'P': case 'Y': case 'l': case 'b': case 'h':
          return RR_AG_RATE_16K | RR_AG_RATE_441K | RR_AG_RATE_48K;
       default:
@@ -147,6 +147,8 @@ unsigned rr_audio_utility_port_mask(char kind) {
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A;
       case 'P':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A;
+      case 'J':
+         return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL;
       case 'F':
          return RR_UTILITY_IN_A | RR_UTILITY_OUT_A | RR_UTILITY_CONTROL | RR_UTILITY_COS | RR_UTILITY_BYPASS | RR_UTILITY_SENSITIVITY;
       case 'E':
@@ -248,12 +250,14 @@ size_t rr_audio_utility_describe(unsigned slot, rr_audio_utility_port_t *out, si
          p->signal = pins[i].signal;
          p->output = pins[i].output;
          p->multiplicity = pins[i].bit == RR_UTILITY_IN_A || pins[i].bit == RR_UTILITY_IN_B
-                              ? ((u->info.kind == 'M' || u->info.kind == 'T' || u->info.kind == 'E' || u->info.kind == 'P') ? RR_AUDIO_MIX_INPUT_MAX : 1u)
+                              ? ((u->info.kind == 'M' || u->info.kind == 'T' || u->info.kind == 'E' || u->info.kind == 'P') ? RR_AUDIO_MIX_INPUT_MAX : u->info.kind == 'J' ? RR_AUDIO_SWITCH_INPUT_MAX : 1u)
                               : 1u;
          g_strlcpy(p->unit, u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? "dB" : pins[i].unit, sizeof(p->unit));
          p->has_range = pins[i].range;
          p->minimum = pins[i].low;
-         p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 120. : pins[i].high;
+         p->maximum = u->info.kind == 'F' && pins[i].bit == RR_UTILITY_CONTROL ? 120. :
+                       (u->info.kind == 'J' || u->info.kind == 'Z') &&
+                       pins[i].bit == RR_UTILITY_CONTROL ? 10. : pins[i].high;
          p->step = (pins[i].bit == RR_UTILITY_CONTROL && u->info.kind != 'F') ||
                    pins[i].bit == RR_UTILITY_THRESHOLD ? .05 : 1.;
          /* A mixer or explicit resampler accepts producer-native PCM and
@@ -463,6 +467,10 @@ size_t rr_audio_utility_properties(unsigned slot, rr_audio_utility_property_t *o
          PROP("select", "Selected output (0=Off)", "", info.value,
               0, RR_AUDIO_SWITCH_OUTPUT_MAX, 1, true, false);
          break;
+      case 'J':
+         PROP("select", "Selected input (0=Off)", "", info.value,
+              0, RR_AUDIO_SWITCH_INPUT_MAX, 1, true, false);
+         break;
       default:
          break;
    }
@@ -556,7 +564,7 @@ bool rr_audio_utility_property_set(unsigned slot,const char *name,double value) 
    return result==RR_CONTROL_OK || result==RR_CONTROL_PENDING;
 }
 static gboolean valid_kind(char kind) {
-   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYKlbh123456Z", kind) != NULL;
+   return kind != 0 && strchr("GSLVNWCDMTREPFHUXYKlbh123456ZJ", kind) != NULL;
 }
 static void util_key(char *out, size_t size, unsigned slot, const char *name) {
    g_snprintf(out, size, "audio.utility.%u.%s", slot, name);
@@ -894,7 +902,7 @@ static void util_init_slot(unsigned slot, char kind, unsigned rate) {
    u->info.route_b = 'M';
    u->info.threshold = kind == 'V' ? .5f : kind == 'S' ? .6f : kind == 'L' ? -1.f : -36.f;
    u->info.offset = 15.f;
-   u->info.value = (kind == 'W' || kind == 'D' || kind == 'Z') ? 0.f : -48.f;
+   u->info.value = (kind == 'W' || kind == 'D' || kind == 'Z' || kind == 'J') ? 0.f : -48.f;
    u->info.adaptive = true;
    u->info.reduction_db = 30.f;
    u->info.sensitivity = 5.f;
@@ -1324,7 +1332,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          CLONE_PROP("mode", original.limiter_mode);
       } else if (original.kind == 'N' || original.kind == 'C') {
          CLONE_PROP("level", original.value);
-      } else if (original.kind == 'W' || original.kind == 'D' || original.kind == 'Z') {
+      } else if (original.kind == 'W' || original.kind == 'D' || original.kind == 'Z' || original.kind == 'J') {
          CLONE_PROP("select", original.value);
       } else {
          CLONE_PROP("threshold", original.threshold);
@@ -1516,7 +1524,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                                      offered == 16000 ? RR_AG_RATE_16K : 0;
          if (rr_audio_utility_native_rate_mask(r->kind) & offered_mask)
             rate = offered;
-      } else if (strchr("GSLVCWDMTREPYlbh123456Z", r->kind) &&
+      } else if (strchr("GSLVCWDMTREPYlbh123456ZJ", r->kind) &&
                  (r->value == 44100.f || r->value == 48000.f)) {
          rate = (unsigned)r->value;
       }
@@ -1598,12 +1606,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       u->info.rate_hz = rate;
       u->info.rate_auto = auto_rate;
-      if (r->kind == 'M' || r->kind == 'T' || r->kind == 'R' || r->kind == 'E' || r->kind == 'P') {
+      if (r->kind == 'M' || r->kind == 'T' || r->kind == 'R' || r->kind == 'E' || r->kind == 'P' || r->kind == 'J') {
          g_mutex_init(&u->mix_lock);
          u->mixer = rr_audio_engine_new_rate(rate, util_mix_output, u);
          /* The autoloaded listener starts disconnected. Do not spawn a
           * 50Hz mixer thread until selected PCM actually arrives. */
-         if (!u->mixer || (r->kind != 'E' && r->kind != 'P' && !rr_audio_engine_start(u->mixer))) {
+         if (!u->mixer || (r->kind != 'E' && r->kind != 'P' && r->kind != 'J' && !rr_audio_engine_start(u->mixer))) {
             rr_audio_engine_free(u->mixer);
             g_mutex_clear(&u->mix_lock);
             audio_local_rx_stop(id);
@@ -1616,7 +1624,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             memset(u, 0, sizeof(*u));
             return;
          }
-         u->mixer_running = r->kind != 'E' && r->kind != 'P';
+         u->mixer_running = r->kind != 'E' && r->kind != 'P' && r->kind != 'J';
       }
       if (r->slot == 0 || !r->property[0]) {
          util_save(slot, "kind", (char[]){r->kind, 0});
@@ -1802,7 +1810,8 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       if (index == RR_AUDIO_MIX_INPUT_MAX) {
          index = free_index;
       }
-      if (u->info.kind == 'R' && index != 0) {
+      if ((u->info.kind == 'R' && index != 0) ||
+          (u->info.kind == 'J' && index >= RR_AUDIO_SWITCH_INPUT_MAX)) {
          return;
       }
       if (index == RR_AUDIO_MIX_INPUT_MAX || (!add && !u->mix_masks[index])) {
@@ -2202,8 +2211,9 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          u->gate.comfort_enabled = u->info.comfort;
          util_save(slot, "comfort", u->info.comfort ? "1" : "0");
       } else if (!strcmp(r->property, "select")) {
-         if (u->info.kind == 'Z') {
-            if (r->value < 0.f || r->value > RR_AUDIO_SWITCH_OUTPUT_MAX ||
+         if (u->info.kind == 'Z' || u->info.kind == 'J') {
+            if (r->value < 0.f || r->value > (u->info.kind == 'Z' ?
+                RR_AUDIO_SWITCH_OUTPUT_MAX : RR_AUDIO_SWITCH_INPUT_MAX) ||
                 floorf(r->value) != r->value) {
                return;
             }
@@ -2398,14 +2408,14 @@ static float util_control(utility_t *u) {
    if (u->info.control[0]) {
       if (audio_numeric_source_value(u->info.control, &value) && isfinite(value)) {
          u->control_missing_reported = false;
-         if (u->info.kind == 'Z') {
-            /* 0..10 V CV selects Off or one of eight outputs. */
+         if (u->info.kind == 'Z' || u->info.kind == 'J') {
+            /* 0..10 V CV selects Off or one of eight paths. */
             return roundf(constrain((float)value, 0.f, 10.f) *
                           RR_AUDIO_SWITCH_OUTPUT_MAX / 10.f);
          }
          return constrain((float)value, 0.f, u->info.kind == 'F' ? 120.f : 1.f);
       }
-      if (u->info.kind == 'Z') {
+      if (u->info.kind == 'Z' || u->info.kind == 'J') {
          /* A missing wired selector is fail-closed, not a stale route. */
          return 0.f;
       }
@@ -2687,6 +2697,13 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
          if (!mask || strcmp(u->mix_sources[j], source)) {
             continue;
          }
+         if (u->info.kind == 'J') {
+            const unsigned selected = (unsigned)constrain(roundf(util_control(u)),
+                                                          0.f, RR_AUDIO_SWITCH_INPUT_MAX);
+            if (selected != j + 1) {
+               break;
+            }
+         }
          if ((u->info.kind == 'E' || u->info.kind == 'P') && (u->info.auto_follow ? strcmp(u->info.selected_source, source) != 0 : !u->mix_checked[j])) {
             break; /* Auto solos active RX; manual mode mixes checked pairs. */
          }
@@ -2711,14 +2728,14 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
             }
             rr_audio_engine_route(u->mixer, source, mask == 3 ? 'S' : mask == 2 ? 'R' : 'L');
          }
-         if ((u->info.kind == 'E' || u->info.kind == 'P') && !u->mixer_running) {
+         if ((u->info.kind == 'E' || u->info.kind == 'P' || u->info.kind == 'J') && !u->mixer_running) {
             if (!rr_audio_engine_start(u->mixer)) {
                break;
             }
             u->mixer_running = true;
          }
          g_ptr_array_add(destinations, u->mixer);
-         if (u->info.kind == 'E' || u->info.kind == 'P')
+         if (u->info.kind == 'E' || u->info.kind == 'P' || u->info.kind == 'J')
             u->last_mix_input_us = g_get_monotonic_time();
          break;
       }
@@ -3032,7 +3049,7 @@ static gboolean noise_tick(gpointer unused) {
       if (u->mixer) {
          /* Inactive listeners have no live PCM clock. An abandoned or
           * disconnected input must not leave its thread burning CPU. */
-         if ((u->info.kind == 'E' || u->info.kind == 'P') && u->mixer_running && g_get_monotonic_time() - u->last_mix_input_us > 2000000) {
+         if ((u->info.kind == 'E' || u->info.kind == 'P' || u->info.kind == 'J') && u->mixer_running && g_get_monotonic_time() - u->last_mix_input_us > 2000000) {
             rr_audio_engine_stop(u->mixer);
             u->mixer_running = false;
          }
