@@ -820,6 +820,9 @@ typedef struct {
    char capture_device[256], playback_device[256];
    char capture_runtime[16], playback_runtime[16];
    char backend_device[256], backend_model[64], backend_baud[24];
+   char tci_listen_url[256],tci_listen_cert[256],tci_listen_key[256];
+   char tci_ca_file[256],tci_pin_sha256[80];
+   gboolean tci_insecure_remote;
    char backend_vfos[64];
    char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16], ptt_watchdog[16];
    char audio_rate[16];
@@ -1325,6 +1328,17 @@ static void audio_rig_update(dict *row) {
                    sizeof(existing->backend_last_reply));
          existing->backend_enabled = dict_get_bool(row, "backend_enabled", existing->backend_enabled);
          existing->backend_tx_enabled = dict_get_bool(row, "backend_tx_enabled", existing->backend_tx_enabled);
+         g_strlcpy(existing->tci_listen_url,dict_get(row,"tci_listen_url",existing->tci_listen_url),
+                   sizeof(existing->tci_listen_url));
+         g_strlcpy(existing->tci_listen_cert,dict_get(row,"tci_listen_cert",existing->tci_listen_cert),
+                   sizeof(existing->tci_listen_cert));
+         g_strlcpy(existing->tci_listen_key,dict_get(row,"tci_listen_key",existing->tci_listen_key),
+                   sizeof(existing->tci_listen_key));
+         g_strlcpy(existing->tci_ca_file,dict_get(row,"tci_ca_file",existing->tci_ca_file),
+                   sizeof(existing->tci_ca_file));
+         g_strlcpy(existing->tci_pin_sha256,dict_get(row,"tci_pin_sha256",existing->tci_pin_sha256),
+                   sizeof(existing->tci_pin_sha256));
+         existing->tci_insecure_remote=dict_get_bool(row,"tci_insecure_remote",existing->tci_insecure_remote);
          const char *record_rx = dict_get(row, "record_rx", NULL);
          const char *record_tx = dict_get(row, "record_tx", NULL);
          if (record_rx && record_tx) {
@@ -1359,6 +1373,17 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->backend_device, dict_get(row, "backend_device", ""), sizeof(view->backend_device));
    g_strlcpy(view->backend_model, dict_get(row, "backend_model", ""), sizeof(view->backend_model));
    g_strlcpy(view->backend_baud, dict_get(row, "backend_baud", "38400"), sizeof(view->backend_baud));
+   g_strlcpy(view->tci_listen_url,dict_get(row,"tci_listen_url",""),
+             sizeof(view->tci_listen_url));
+   g_strlcpy(view->tci_listen_cert,dict_get(row,"tci_listen_cert",""),
+             sizeof(view->tci_listen_cert));
+   g_strlcpy(view->tci_listen_key,dict_get(row,"tci_listen_key",""),
+             sizeof(view->tci_listen_key));
+   g_strlcpy(view->tci_ca_file,dict_get(row,"tci_ca_file",""),
+             sizeof(view->tci_ca_file));
+   g_strlcpy(view->tci_pin_sha256,dict_get(row,"tci_pin_sha256",""),
+             sizeof(view->tci_pin_sha256));
+   view->tci_insecure_remote=dict_get_bool(row,"tci_insecure_remote",FALSE);
    g_strlcpy(view->backend_vfos, dict_get(row, "backend_vfos", "A B"), sizeof(view->backend_vfos));
    view->backend_tx_enabled = !strcmp(dict_get(row, "backend_tx_enabled", "false"), "true");
    g_strlcpy(view->record_rx, dict_get(row, "record_rx", ""), sizeof(view->record_rx));
@@ -7345,6 +7370,8 @@ typedef struct {
    GtkWidget *audio_rate, *rx_independent, *audio_per_vfo;
    GtkWidget *record_rx, *record_tx;
    GtkWidget *room_key, *room_key_clear;
+   GtkWidget *tci_listen_url,*tci_listen_cert,*tci_listen_key;
+   GtkWidget *tci_ca_file,*tci_pin_sha256,*tci_insecure_remote;
 } server_backend_form_t;
 static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    server_backend_form_t *f = user;
