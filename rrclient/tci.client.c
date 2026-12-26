@@ -12,7 +12,7 @@
 
 typedef struct {
    rr_transport_t *transport;
-   char *url;
+   char *url,*pending_url;
    bool connected,closing;
 } tci_client_t;
 static tci_client_t peers[RR_SERCOM_VRIG_MAX];
@@ -123,6 +123,11 @@ static gboolean tci_client_poll(gpointer unused) {
          rr_transport_wss_release(peer->transport);
          peer->transport=NULL;
          peer->connected=false;peer->closing=false;
+         char *next=peer->pending_url;
+         peer->pending_url=NULL;
+         if(next && *next && !rrclient_tci_client_connect(i,next))
+            g_warning("TCI vrig%u: reconnect to updated URL failed",i);
+         g_free(next);
       }
    }
    if(any)return G_SOURCE_CONTINUE;
@@ -131,10 +136,7 @@ static gboolean tci_client_poll(gpointer unused) {
 }
 bool rrclient_tci_client_connect(unsigned slot,const char *url) {
    if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
-      !tci_url_valid(url) || peers[slot].transport || 
-      (!g_str_has_prefix(url,"ws://127.0.0.1:") &&
-       !g_str_has_prefix(url,"ws://localhost:") &&
-       !g_str_has_prefix(url,"wss://")))return false;
+      !tci_url_valid(url) || peers[slot].transport)return false;
    /* Avoid a trivial self-connection where the same virtual rig's
     * inbound listener and outbound role drive one another indefinitely. */
    char local_addr[128]={0};
@@ -159,7 +161,12 @@ bool rrclient_tci_client_apply(unsigned slot) {
    if(slot>=RR_SERCOM_VRIG_MAX)return false;
    char url[1025];
    bool configured=rrclient_tci_client_config_get(slot,url,sizeof(url));
+   bool was_connected=peers[slot].transport!=NULL;
    rrclient_tci_client_disconnect(slot);
+   if(was_connected) {
+      if(configured)peers[slot].pending_url=g_strdup(url);
+      return true; /* Poll reconnects after the old socket fully closes. */
+   }
    return !configured || rrclient_tci_client_connect(slot,url);
 }
 bool rrclient_tci_client_send(unsigned slot,const char *wire) {
@@ -177,6 +184,7 @@ void rrclient_tci_client_disconnect(unsigned slot) {
    if(peer->transport)rr_transport_close(peer->transport);
    peer->connected=false;
    g_clear_pointer(&peer->url,g_free);
+   g_clear_pointer(&peer->pending_url,g_free);
 }
 bool rrclient_tci_client_status(unsigned slot,char *url,size_t cap,bool *connected) {
    if(slot>=RR_SERCOM_VRIG_MAX)return false;
