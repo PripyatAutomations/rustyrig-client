@@ -7690,6 +7690,54 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    }
    gtk_widget_set_tooltip_text(form.room_key, "Configured on the owning rig backend. Never sent in room or client catalog snapshots.");
    gtk_widget_set_tooltip_text(form.room_key_clear, "Clearing this setting disables +k for the rig and its VFO rooms.");
+   /* TCI listener works with ANY rig backend; accepting TCI clients is
+    * independent of selecting TCI as this rig's outgoing CAT provider. */
+   GtkWidget *tci_options=gtk_expander_new("TCI WebSocket roles / advanced security");
+   GtkWidget *tci_grid=gtk_grid_new();
+   gtk_container_set_border_width(GTK_CONTAINER(tci_grid),10);
+   gtk_grid_set_row_spacing(GTK_GRID(tci_grid),7);
+   gtk_grid_set_column_spacing(GTK_GRID(tci_grid),10);
+   gtk_container_add(GTK_CONTAINER(tci_options),tci_grid);
+   gtk_grid_attach(GTK_GRID(grid),tci_options,0,22,2,1);
+   gtk_widget_set_hexpand(tci_options,TRUE);
+   form.tci_listen_url=backend_form_row(tci_grid,0,
+       "Listen URL (optional)",gtk_entry_new());
+   gtk_entry_set_text(GTK_ENTRY(form.tci_listen_url),
+       existing?existing->tci_listen_url:"");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(form.tci_listen_url),
+       "wss://127.0.0.1:50001/ (blank disables listening)");
+   form.tci_listen_cert=backend_form_row(tci_grid,1,
+       "Listener TLS certificate",gtk_entry_new());
+   form.tci_listen_key=backend_form_row(tci_grid,2,
+       "Listener TLS private key",gtk_entry_new());
+   gtk_entry_set_text(GTK_ENTRY(form.tci_listen_cert),
+       existing?existing->tci_listen_cert:"");
+   gtk_entry_set_text(GTK_ENTRY(form.tci_listen_key),
+       existing?existing->tci_listen_key:"");
+   form.tci_ca_file=backend_form_row(tci_grid,3,
+       "Outgoing TCI trusted CA bundle",gtk_entry_new());
+   form.tci_pin_sha256=backend_form_row(tci_grid,4,
+       "Outgoing TCI server SPKI pin (SHA256)",gtk_entry_new());
+   gtk_entry_set_text(GTK_ENTRY(form.tci_ca_file),
+       existing?existing->tci_ca_file:"");
+   gtk_entry_set_text(GTK_ENTRY(form.tci_pin_sha256),
+       existing?existing->tci_pin_sha256:"");
+   form.tci_insecure_remote=backend_form_row(tci_grid,5,
+       "Permit remote plaintext ws:// (not recommended)",gtk_check_button_new());
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_insecure_remote),
+       existing && existing->tci_insecure_remote);
+   GtkWidget *tci_help=gtk_label_new(
+       "The Listen URL is an independent TCI server role for this rig, "
+       "regardless of CAT backend. The outgoing URL is the main endpoint "
+       "when Backend = tci. WSS uses certificate and key files readable "
+       "by rrserver. Until TCI client authentication is integrated, "
+       "the listener is loopback-only and provides status, not remote TX.");
+   gtk_label_set_line_wrap(GTK_LABEL(tci_help),TRUE);
+   gtk_label_set_max_width_chars(GTK_LABEL(tci_help),60);
+   gtk_widget_set_halign(tci_help,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_help,0,6,2,1);
+   if(existing && existing->tci_listen_url[0])
+      gtk_expander_set_expanded(GTK_EXPANDER(tci_options),TRUE);
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
    /* Preserve the explicit TX checkbox state when changing providers. */
    gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
@@ -7746,6 +7794,19 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
       g_key_file_set_string(kf, "backend", "rx_independent", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.rx_independent)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_per_vfo", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.audio_per_vfo)) ? "true" : "false");
       g_key_file_set_string(kf, "backend", "audio_rate", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.audio_rate)));
+      g_key_file_set_string(kf,"backend","tci_listen_url",
+         gtk_entry_get_text(GTK_ENTRY(form.tci_listen_url)));
+      g_key_file_set_string(kf,"backend","tci_listen_cert",
+         gtk_entry_get_text(GTK_ENTRY(form.tci_listen_cert)));
+      g_key_file_set_string(kf,"backend","tci_listen_key",
+         gtk_entry_get_text(GTK_ENTRY(form.tci_listen_key)));
+      g_key_file_set_string(kf,"backend","tci_ca_file",
+         gtk_entry_get_text(GTK_ENTRY(form.tci_ca_file)));
+      g_key_file_set_string(kf,"backend","tci_pin_sha256",
+         gtk_entry_get_text(GTK_ENTRY(form.tci_pin_sha256)));
+      g_key_file_set_string(kf,"backend","tci_insecure_remote",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.tci_insecure_remote))?
+         "true":"false");
       if (form.record_rx && form.record_tx) {
          g_key_file_set_string(kf, "backend", "record_rx", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.record_rx)));
          g_key_file_set_string(kf, "backend", "record_tx", gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.record_tx)));
