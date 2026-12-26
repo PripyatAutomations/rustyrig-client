@@ -10201,7 +10201,7 @@ static void audio_trunk_selector_edit(guint index) {
    gtk_grid_attach(GTK_GRID(grid),mode,1,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),choice_label,0,1,1,1);
    gtk_grid_attach(GTK_GRID(grid),choice,1,1,1,1);
-   GtkWidget *help=gtk_label_new("Both A and B faces share this selection.\\n"
+   GtkWidget *help=gtk_label_new("Both A and B faces share this selection.\n"
       "Off silences all branches without disconnecting cables.");
    gtk_label_set_xalign(GTK_LABEL(help),0.f);
    gtk_grid_attach(GTK_GRID(grid),help,0,2,2,1);
@@ -10235,6 +10235,10 @@ static void audio_trunk_properties(guint index) {
    if(!audio_document||index>=audio_document->trunk_count) return;
    if(audio_document->trunks[index].compound_page) {
       audio_compound_properties(index);
+      return;
+   }
+   if(audio_document->trunks[index].switch_mode) {
+      audio_trunk_selector_edit(index);
       return;
    }
    gchar *id=g_strdup_printf("trunk.%u",index);
