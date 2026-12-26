@@ -6172,6 +6172,7 @@ static gboolean onair_source_position(const char *source, double *x, double *y) 
 
 /* A valid wire is not visible merely because the sink is on this page.
  * Its source must also belong to the page; interpage routes need trunks. */
+static gboolean routing_compact_source_on_page(const char *source);
 static gboolean routing_onair_source_on_page(const char *source) {
    if (!source || !*source) {
       return FALSE;
@@ -6187,8 +6188,11 @@ static gboolean routing_onair_source_on_page(const char *source) {
       return routing_block_on_page(id);
    }
    if (g_str_has_prefix(source, "control.")) {
-      /* The compact face and its core source share a stable identity. */
-      return routing_block_on_page(source) || routing_block_on_page(source + 8);
+      /* A compact face has its own persisted page, independent of the
+       * synthetic core control.UUID node (whose default is Page 1). */
+      return routing_compact_source_on_page(source) ||
+             routing_block_on_page(source) ||
+             routing_block_on_page(source + 8);
    }
    return routing_block_on_page(source);
 }
@@ -12737,6 +12741,11 @@ static const char *routing_wire_label_endpoint_name(const char *id) {
 }
 static gboolean routing_compact_source_is_widget(const char *source) {
    return routing_compact_source_widget(source)!=NULL;
+}
+static gboolean routing_compact_source_on_page(const char *source) {
+   const routing_compact_control_t *control = routing_compact_source_widget(source);
+   return control && routing_controls_visible &&
+          control->page == rr_logic_canvas_get_page();
 }
 static gboolean routing_compact_cv_position(const char *source, double *x, double *y) {
    const routing_compact_control_t *c = routing_compact_source_widget(source);
