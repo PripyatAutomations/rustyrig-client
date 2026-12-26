@@ -3901,7 +3901,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
    v->details = g_new0(gchar *, MAX(v->count, 1u));
    v->titles = g_new0(gchar *, MAX(v->count, 1u));
    v->edges = g_new0(rr_gtk_graph_edge_t, MAX(rigs * 20u + modems * 5u + sdrs * 3u + (audio_document ? audio_document->sink_edge_count : 0) +
-                                                 (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 1u) +
+                                                 (audio_document ? audio_document->capture_edge_count : 0) + trunks * (RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS * 2u + 2u) +
                                                  (srvgpio_model.links ? srvgpio_model.links->len : 0) + RR_AUDIO_ROUTE_MAX_TONES +
                                                  (audio_document ? audio_document->ic_link_count : 0) + rigs,
                                               1u));
@@ -4530,9 +4530,12 @@ static void server_audio_view_build(server_audio_view_t *v) {
          /* SELECT is a genuine NUMBER input on BOTH A and B. Keep the
           * capacity at 32 sockets: with 31 active circuits the final
           * spare is replaced by SELECT, not a nonexistent 33rd port. */
-         const guint spare_count=shape.outside?0u:
+         const gboolean common_side=t->switch_mode &&
+            end==t->switch_common_face;
+         const guint spare_count=shape.outside || common_side ? 0u:
             (!t->switch_mode || circuit_count<RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS ? 1u:0u);
-         shape.count=circuit_count+spare_count+(t->switch_mode?1u:0u);
+         shape.count=common_side ? 2u :
+            circuit_count+spare_count+(t->switch_mode?1u:0u);
          shape.width = RRUI_TRUNK_BLOCK_WIDTH;
          shape.height = RRUI_TRUNK_HEADER_HEIGHT + shape.count * RRUI_TRUNK_ROW_HEIGHT + RRUI_TRUNK_FOOTER_HEIGHT;
          for (guint ci=0;ci<shape.face_control_count;ci++)
@@ -4541,7 +4544,16 @@ static void server_audio_view_build(server_audio_view_t *v) {
             rrui_trunk_pin_t *p = &shape.pins[k];
             g_snprintf(p->id, sizeof(p->id), "P%u", k + 1);
             p->y = RRUI_TRUNK_HEADER_HEIGHT + (k + .5) * RRUI_TRUNK_ROW_HEIGHT;
-            if (k >= t->circuits || !t->channel[k].direction) {
+            if(common_side && k==0u) {
+               g_strlcpy(p->id,"COMMON",sizeof(p->id));
+               g_strlcpy(p->label,t->switch_mode==1u?"PCM OUT":"PCM IN",
+                         sizeof(p->label));
+               p->type=3u; /* RR_SIGNAL_PCM */
+               p->spare=FALSE;
+               p->direction=t->switch_mode==1u?
+                  RRS_PATCH_OUTPUT:RRS_PATCH_INPUT;
+               p->x=t->switch_mode==1u?shape.width:0.;
+            } else if (k >= t->circuits || !t->channel[k].direction) {
                p->spare = TRUE;
                p->direction = RRS_PATCH_UNBOUND;
                /* Spare ports are electrically neutral but must live on
@@ -4694,12 +4706,19 @@ static void server_audio_view_build(server_audio_view_t *v) {
                destination = n;
             }
          }
+         const guint in_socket=t->switch_mode &&
+            in_end==t->switch_common_face?0u:k;
+         const guint out_socket=t->switch_mode &&
+            out_end==t->switch_common_face?0u:k;
          if (source < existing && ch->source_pin < v->nodes[source].port_count) {
-            v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){.from = source, .to = in_block, .exact_ports = TRUE, .from_port = ch->source_pin, .to_port = k};
+            v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){
+               .from=source,.to=in_block,.exact_ports=TRUE,
+               .from_port=ch->source_pin,.to_port=(guint16)in_socket};
          }
          if (destination < existing && ch->destination_pin < v->nodes[destination].port_count) {
-            v->edges[v->edge_count++] =
-               (rr_gtk_graph_edge_t){.from = out_block, .to = destination, .exact_ports = TRUE, .from_port = k, .to_port = ch->destination_pin};
+            v->edges[v->edge_count++] = (rr_gtk_graph_edge_t){
+               .from=out_block,.to=destination,.exact_ports=TRUE,
+               .from_port=(guint16)out_socket,.to_port=ch->destination_pin};
          }
       }
    }
