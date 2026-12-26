@@ -10456,6 +10456,9 @@ static void audio_trunk_selector_edit(guint index) {
    current=g_strdup_printf("%u",MIN(trunk->switch_selected,trunk->circuits));
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice),current);
    g_free(current);
+   /* A connected CV source owns SELECT. The GUI reflects its effective
+    * value, but must not compete by sending independent selections. */
+   gtk_widget_set_sensitive(choice,!trunk->switch_cv_source[0]);
    GtkWidget *common=gtk_combo_box_text_new();
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(common),"0","A face");
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(common),"1","B face");
@@ -10482,7 +10485,9 @@ static void audio_trunk_selector_edit(guint index) {
    if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),audio_canvas)==GTK_RESPONSE_ACCEPT) {
       const char *m=gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
       const char *c=gtk_combo_box_get_active_id(GTK_COMBO_BOX(choice));
-      const unsigned selected=c?(unsigned)g_ascii_strtoull(c,NULL,10):0u;
+      const unsigned selected=trunk->switch_cv_source[0]?
+         trunk->switch_selected:
+         (c?(unsigned)g_ascii_strtoull(c,NULL,10):0u);
       const unsigned new_mode=m?(unsigned)g_ascii_strtoull(m,NULL,10):0u;
       const char *side_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(common));
       const unsigned new_face=side_id?
