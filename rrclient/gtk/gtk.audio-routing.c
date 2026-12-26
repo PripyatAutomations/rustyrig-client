@@ -7683,7 +7683,8 @@ static void routing_utility_value_text(const rr_audio_utility_port_t *meta,
       g_snprintf(text, size, "%.3g%s", meta->current,
          !strcmp(meta->unit, "%") ? "%" : !strcmp(meta->unit, "Hz") ? "Hz" :
          !strcmp(meta->unit, "dB") || !strcmp(meta->unit, "dBFS") ? "dB" :
-         !strcmp(meta->unit, "s") ? "s" : "");
+         !strcmp(meta->unit, "s") ? "s" :
+         !strcmp(meta->unit, "V") ? " V" : "");
    }
 }
 static unsigned routing_utility_numeric_id(unsigned slot,
