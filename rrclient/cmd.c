@@ -145,7 +145,7 @@ static bool cmd_tci(int argc,char **args) {
          unsigned port=0;
          bool live=rrclient_tci_listener_status(i,&port);
          if(live)ui_print(ui_active_window_name(),
-                         "vrig%u: TCI ws://127.0.0.1:%u (CAT only; TX disabled)",
+                         "vrig%u: TCI ws://127.0.0.1:%u (TX follows rig properties and server grant)",
                          i,port);
       }
       return false;
@@ -173,7 +173,7 @@ static bool cmd_tci(int argc,char **args) {
       }
       bool ok=rrclient_tci_listener_start((unsigned)slot,(unsigned)port);
       ui_print(ui_active_window_name(),ok?
-         "TCI listener started: ws://127.0.0.1:%lu for vrig%lu (CAT only; no TX)":
+         "TCI listener started: ws://127.0.0.1:%lu for vrig%lu (TRX uses bound rig PTT authorization)":
          "TCI listener could not start: create/bind vrig and check port",port,slot);
       return !ok;
    }
@@ -230,7 +230,7 @@ static bool cmd_script(int argc, char **args) {
 client_cmd_t client_cmds[] = {
    {.cmd = "tci", .help_section = "Radio and discovery",
     .cb = cmd_tci, .max_args = 3,
-    .desc = "Local TCI listener: /tci on SLOT [PORT], /tci off SLOT, /tci status (CAT only; TX disabled)"},
+    .desc = "Local TCI listener: /tci on SLOT [PORT], /tci off SLOT, /tci status (TX follows rig properties and server grant)"},
 
 #ifdef RR_HAVE_RUSTYSCRIPT
    {.cmd = "script",
