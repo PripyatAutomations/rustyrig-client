@@ -1106,6 +1106,7 @@ static void routing_compact_page_update(void);
 extern void gtk_script_gui_patchbay_update(void);
 static void routing_compact_draw(cairo_t *cr);
 static void routing_compact_label_obstacles(rr_wire_label_frame_t *frame);
+static const char *routing_wire_label_endpoint_name(const char *id);
 static gboolean routing_compact_hit(double x, double y, gboolean double_click);
 static gboolean routing_delete_selected(void);
 static gboolean routing_auto_plumb(void);
@@ -10548,7 +10549,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          }
          break;
       }
-      rr_wire_label_entry_t entry={w->path,source,target,w->value_text};
+      /* UUIDs identify connections internally, but wire annotations must
+       * show the same user-facing name as the control on the canvas. */
+      rr_wire_label_entry_t entry={w->path,
+         routing_wire_label_endpoint_name(source),
+         routing_wire_label_endpoint_name(target),w->value_text};
       g_array_append_val(label_frame.wires,entry);
    }
    rr_wire_labels_draw(cr,&label_frame);
@@ -12702,6 +12707,21 @@ static const routing_compact_control_t *routing_compact_source_widget(const char
          return control;
    }
    return NULL;
+}
+/* Render-only endpoint lookup. Never replace the persisted UUID in a wire:
+ * it is the connection identity, while the label is editable by the user. */
+static const char *routing_wire_label_endpoint_name(const char *id) {
+   if (!id || !*id || !routing_compact_controls) {
+      return id;
+   }
+   const char *uuid = g_str_has_prefix(id, "control.") ? id + 8 : id;
+   for (guint i = 0; i < routing_compact_controls->len; i++) {
+      const routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
+      if (control && !strcmp(control->uuid, uuid) && control->label[0]) {
+         return control->label;
+      }
+   }
+   return id;
 }
 static gboolean routing_compact_source_is_widget(const char *source) {
    return routing_compact_source_widget(source)!=NULL;
