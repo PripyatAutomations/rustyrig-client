@@ -6592,7 +6592,10 @@ static void onair_draw(cairo_t *cr) {
          binding = g_strdup(info.bypass_source);
          label = "BYPASS";
          ports = routing_utility_ports(info.kind, slot, &count);
-      } else if (node->type == RR_AG_SOURCE) {
+      } else if (node->type == RR_AG_SOURCE ||
+                 (node->type == RR_AG_SINK &&
+                  g_str_has_prefix(node->id, "local.dsp") &&
+                  g_str_has_suffix(node->id, ".speaker.hq"))) {
          char *key = g_strdup_printf("audio.source.%s.mute", node->id);
          binding = rrclient_database_setting_get(key);
          g_free(key);
