@@ -5009,6 +5009,127 @@ static void server_audio_view_build(server_audio_view_t *v) {
       }
       rr_compound_catalog_free(catalog);
    }
+   /* TCI's CAT backend is the ordinary rig block above. Only the
+    * negotiated media resources get companion blocks. Their stable UUID
+    * IDs match librustyrig's headless graph and saved TCI native cables.
+    * No socket connection creates a wire or a PTT grant. */
+   if(audio_document && tci_rigs) {
+      const guint tci_base=existing+trunks*2u+
+         (srvgpio_model.blocks ? srvgpio_model.blocks->len:0u)+
+         audio_document->tone_count+audio_document->addon_count;
+      const char *const suffixes[]={"rx","tx","iq","waterfall"};
+      const char *const titles[]={
+         "TCI RX Audio","TCI TX Audio","TCI IQ","TCI Waterfall"
+      };
+      const char *const captions[]={
+         "Network PCM source · patched L/R only",
+         "Graph TX audio sink · normal PTT authority",
+         "Native complex I/Q from the TCI receiver",
+         "IQ → RF spectrum · FFT worker not yet bound"
+      };
+      guint offset=0;
+      for(guint i=0;i<rigs;i++) {
+         const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,i);
+         if(g_ascii_strcasecmp(rig->backend_type,"tci") &&
+            !rig->tci_listen_url[0])continue;
+         for(unsigned part=0;part<4u;part++) {
+            const guint n=tci_base+offset++;
+            rr_gtk_graph_port_t *pins=&v->ports[n*32u];
+            double x=0.,y=0.;
+            audio_block_position(i,part==1?SB_TX_HQ:SB_RX_HQ,&x,&y);
+            if(part==0) { x-=310.; y+=20.; }
+            else if(part==1) { x+=330.; y+=20.; }
+            else if(part==2) { x-=310.; y+=295.; }
+            else { x+=30.; y+=295.; }
+            v->ids[n]=g_strdup_printf("tci.%s.%s",rig->id,suffixes[part]);
+            audio_tci_position_get(v->ids[n],&x,&y);
+            v->titles[n]=g_strdup(titles[part]);
+            v->details[n]=g_strdup(captions[part]);
+            rr_gtk_graph_node_t *node=&v->nodes[n];
+            *node=(rr_gtk_graph_node_t){
+               .x=MAX(0.,x),.y=MAX(0.,y),
+               .selected=n<AUDIO_SELECTION_CAPACITY && audio_selected_nodes[n],
+               .title=v->titles[n],.subtitle=v->details[n],
+               .shape=RR_GTK_GRAPH_SHAPE_RECT,
+               .io=part==1?RR_GTK_GRAPH_IO_SINK:
+                   part==3?RR_GTK_GRAPH_IO_BOTH:RR_GTK_GRAPH_IO_SOURCE,
+               .network_transport=TRUE,.runtime_led=4,
+               .ports=pins,
+               .hidden=rr_audio_route_page_of(audio_document,v->ids[n])!=
+                       audio_active_page
+            };
+            switch(part) {
+            case 0:
+               pins[0]=(rr_gtk_graph_port_t){.name="RX L",.signal=RR_GTK_GRAPH_SIGNAL_AUDIO,
+                  .output=TRUE,.allow_inactive_patch=TRUE,.x=RR_GTK_GRAPH_NODE_W,.y=83.};
+               pins[1]=(rr_gtk_graph_port_t){.name="RX R",.signal=RR_GTK_GRAPH_SIGNAL_AUDIO,
+                  .output=TRUE,.allow_inactive_patch=TRUE,.x=RR_GTK_GRAPH_NODE_W,.y=117.};
+               node->port_count=2;
+               break;
+            case 1:
+               pins[0]=(rr_gtk_graph_port_t){.name="TX L",.signal=RR_GTK_GRAPH_SIGNAL_AUDIO,
+                  .output=FALSE,.allow_inactive_patch=TRUE,.x=0.,.y=77.};
+               pins[1]=(rr_gtk_graph_port_t){.name="TX R",.signal=RR_GTK_GRAPH_SIGNAL_AUDIO,
+                  .output=FALSE,.allow_inactive_patch=TRUE,.x=0.,.y=108.};
+               pins[2]=(rr_gtk_graph_port_t){.name="PTT",.signal=RR_GTK_GRAPH_SIGNAL_BOOLEAN,
+                  .output=FALSE,.disabled=TRUE,.x=0.,.y=139.};
+               node->port_count=3;
+               break;
+            case 2:
+               pins[0]=(rr_gtk_graph_port_t){.name="IQ OUT",.signal=RR_GTK_GRAPH_SIGNAL_IQ,
+                  .output=TRUE,.allow_inactive_patch=TRUE,.x=RR_GTK_GRAPH_NODE_W,.y=98.};
+               node->port_count=1;
+               break;
+            case 3:
+               pins[0]=(rr_gtk_graph_port_t){.name="IQ IN",.signal=RR_GTK_GRAPH_SIGNAL_IQ,
+                  .output=FALSE,.allow_inactive_patch=TRUE,.x=0.,.y=98.};
+               pins[1]=(rr_gtk_graph_port_t){.name="WF OUT",.signal=RR_GTK_GRAPH_SIGNAL_SPECTRUM,
+                  .output=TRUE,.disabled=TRUE,.x=RR_GTK_GRAPH_NODE_W,.y=98.};
+               node->port_count=2;
+               break;
+            }
+         }
+      }
+      /* Draw persisted TCI native cables even without any IC instances.
+       * The IC renderer above deliberately only handles compound links. */
+      for(guint i=0;i<audio_document->ic_link_count;i++) {
+         const rr_audio_route_ic_link_t *link=&audio_document->ic_links[i];
+         if(!g_str_has_prefix(link->source,"tci.") &&
+            !g_str_has_prefix(link->target,"tci."))continue;
+         gint src=-1,dst=-1,src_pin=-1,dst_pin=-1;
+         for(guint n=0;n<v->count;n++) {
+            if(!v->ids[n])continue;
+            if(!strcmp(link->source,v->ids[n]))src=(gint)n;
+            if(!strcmp(link->target,v->ids[n]))dst=(gint)n;
+         }
+         for(guint r=0;r<rigs;r++) {
+            const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,r);
+            char endpoint[96];
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.tx.hq",rig->id);
+            if(!strcmp(link->source,endpoint))
+               src=(gint)(r*SB_COUNT+SB_TX_HQ);
+            g_snprintf(endpoint,sizeof(endpoint),"%s.mix.rx.hq",rig->id);
+            if(!strcmp(link->target,endpoint))
+               dst=(gint)(r*SB_COUNT+SB_RX_HQ);
+         }
+         if(src<0 || dst<0)continue;
+         for(guint k=0;k<v->nodes[src].port_count;k++) {
+            const rr_gtk_graph_port_t *p=&v->nodes[src].ports[k];
+            if(p->output && p->name && !strcmp(p->name,link->source_pin))
+               src_pin=(gint)k;
+         }
+         for(guint k=0;k<v->nodes[dst].port_count;k++) {
+            const rr_gtk_graph_port_t *p=&v->nodes[dst].ports[k];
+            if(!p->output && p->name && !strcmp(p->name,link->target_pin))
+               dst_pin=(gint)k;
+         }
+         if(src_pin>=0 && dst_pin>=0)
+            v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
+               .from=(guint)src,.to=(guint)dst,.kind=RR_GTK_GRAPH_NORMAL,
+               .exact_ports=TRUE,.from_port=(guint16)src_pin,
+               .to_port=(guint16)dst_pin};
+      }
+   }
    /* Find numeric producers after the complete graph has been built,
     * including controls created after the trunk blocks. */
    for(guint i=0;audio_document && i<trunks;i++) {
