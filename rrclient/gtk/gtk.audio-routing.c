@@ -12570,8 +12570,9 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_widget_set_hexpand(tci_cert,TRUE);
    gtk_widget_set_hexpand(tci_key,TRUE);
    GtkWidget *tci_hint=gtk_label_new(
-      "One listener per virtual rig. Loopback only until authenticated remote "
-      "exposure is available. RX/TX audio and IQ need explicit graph routing.");
+      "One listener per virtual rig. Bind to a trusted LAN/VPN address "
+      "or localhost; never expose directly to WAN. Audio and IQ need "
+      "explicit graph routing, and opening a listener never grants PTT.");
    gtk_label_set_line_wrap(GTK_LABEL(tci_hint),TRUE);
    gtk_label_set_xalign(GTK_LABEL(tci_hint),0.);
    gtk_grid_attach(GTK_GRID(tci_grid),tci_hint,0,5,2,1);
@@ -12587,8 +12588,8 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_grid_attach(GTK_GRID(tci_grid),tci_peer_url,1,6,1,1);
    GtkWidget *tci_peer_tip=gtk_label_new(
       "Optional outbound connection; independent of the listener above. "
-      "Both roles can operate together. Remote plaintext WS is restricted "
-      "until explicitly enabled in security settings.");
+      "Both roles can operate together. ws:// works on trusted LANs/VPNs; "
+      "use wss:// on untrusted networks.");
    gtk_label_set_line_wrap(GTK_LABEL(tci_peer_tip),TRUE);
    gtk_label_set_xalign(GTK_LABEL(tci_peer_tip),0.);
    gtk_grid_attach(GTK_GRID(tci_grid),tci_peer_tip,0,7,2,1);
