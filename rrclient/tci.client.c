@@ -18,12 +18,13 @@ typedef struct {
    char *url,*pending_url;
    bool connected,closing,dds_known,iq_gap;
    uint64_t center_hz;
+   unsigned receiver;
    gint generation,queued_iq;
 } tci_client_t;
 static tci_client_t peers[RR_SERCOM_VRIG_MAX];
 static guint poll_source;
 typedef struct {
-   unsigned slot;
+   unsigned slot,receiver;
    gint generation;
    uint64_t center_hz;
    size_t length;
@@ -35,8 +36,9 @@ static gboolean tci_iq_on_core(gpointer userdata) {
    if(work->slot<RR_SERCOM_VRIG_MAX) {
       tci_client_t *peer=&peers[work->slot];
       if(g_atomic_int_get(&peer->generation)==work->generation)
-         audio_tci_iq_receive(work->slot,(unsigned)work->generation,
-             work->center_hz,work->gap,work->data,work->length);
+         audio_tci_iq_receive(work->slot,work->receiver,
+             (unsigned)work->generation,work->center_hz,
+             work->gap,work->data,work->length);
       g_atomic_int_add(&peer->queued_iq,-1);
    }
    return G_SOURCE_REMOVE;
@@ -104,8 +106,8 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
          char cmd[64];
          g_snprintf(cmd,sizeof(cmd),"iq_samplerate:%u;",(unsigned)rate);
          (void)rr_transport_send_message(transport,cmd,strlen(cmd));
-         const char *start="iq_start:0;";
-         (void)rr_transport_send_message(transport,start,strlen(start));
+         g_snprintf(cmd,sizeof(cmd),"iq_start:%u;",peer->receiver);
+         (void)rr_transport_send_message(transport,cmd,strlen(cmd));
       }
       return;
    }
@@ -117,7 +119,7 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
    if(event==RR_TRANSPORT_EVENT_BINARY_MESSAGE) {
       rr_tci_stream_t stream={0};
       if(!data || !rr_tci_stream_parse(data,size,&stream) ||
-         stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=0u ||
+         stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=peer->receiver ||
          stream.channels!=2u)return;
       if(g_atomic_int_get(&peer->queued_iq)>=3) {
          peer->iq_gap=true;
@@ -126,6 +128,7 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
       tci_iq_pending_t *work=g_malloc(sizeof(*work)+size);
       if(!work) { peer->iq_gap=true;return; }
       work->slot=slot;
+      work->receiver=peer->receiver;
       work->generation=g_atomic_int_get(&peer->generation);
       work->center_hz=peer->center_hz;
       work->length=size;
@@ -148,7 +151,7 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
       rr_tci_request_t request={0};
       if(rr_tci_command_parse((const char*)data+begin,len,&command)) {
          rr_tci_operation_t op=rr_tci_request_decode(&command,&request);
-         if(request.receiver==0u &&
+         if(request.receiver==peer->receiver &&
             (op==RR_TCI_SET_DDS || op==RR_TCI_SET_VFO)) {
             if(op==RR_TCI_SET_DDS) {
                peer->center_hz=request.frequency_hz;
@@ -160,7 +163,7 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
           * through an unsolicited TRX observation. Local graph binding
           * remains authoritative for status and CAT routing. */
          if((op==RR_TCI_SET_VFO || op==RR_TCI_SET_MODE) &&
-             request.receiver==0u && rr_vrig_present(slot)) {
+             request.receiver==peer->receiver && rr_vrig_present(slot)) {
             char target[32],cat[64]={0};
             g_snprintf(target,sizeof(target),"ttyCAT%u",slot);
             if(op==RR_TCI_SET_VFO && request.channel<=1u &&
@@ -222,6 +225,16 @@ bool rrclient_tci_client_connect(unsigned slot,const char *url) {
                  local_tls?"wss":"ws",local_addr);
       if(!g_ascii_strcasecmp(own_url,url))return false;
    }
+   char key[96];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.receiver",slot);
+   char *saved=rrclient_database_setting_get(key);
+   char *end=NULL;
+   guint64 receiver=saved && *saved?
+       g_ascii_strtoull(saved,&end,10):0u;
+   if(receiver>7u || (saved && *saved && (!end || *end)))
+      receiver=0u;
+   g_free(saved);
+   peers[slot].receiver=(unsigned)receiver;
    rr_wss_client_options_secure_t options={.user_agent="RustyRig TCI client"};
    rr_transport_t *transport=rr_transport_wss_connect_secure(url,&options,
                                           tci_peer_event,GUINT_TO_POINTER(slot));
