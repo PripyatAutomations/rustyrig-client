@@ -8,6 +8,7 @@
 #include <librustyrig/tci.session.h>
 #include <librustyaxe/transport.wss.h>
 #include <glib.h>
+#include <gio/gio.h>
 #include <string.h>
 
 typedef struct {
