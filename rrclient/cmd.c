@@ -48,6 +48,7 @@ extern rrscript_host_t *rrclient_script_host;
 #endif
 #include <rrclient/sercom.h>
 #include <rrclient/tci.listener.h>
+#include <rrclient/tci.client.h>
 #include <rrclient/local.modem.h>
 
 extern bool dying;
@@ -144,21 +145,36 @@ static bool cmd_tci(int argc,char **args) {
       for(unsigned i=0;i<RR_SERCOM_VRIG_MAX;i++) {
          unsigned port=0;
          bool live=rrclient_tci_listener_status(i,&port);
+         char peer_url[256]={0};
+         bool connected=false;
+         bool outgoing=rrclient_tci_client_status(i,peer_url,sizeof(peer_url),&connected);
          if(live)ui_print(ui_active_window_name(),
-                         "vrig%u: TCI ws://127.0.0.1:%u (TX follows rig properties and server grant)",
-                         i,port);
+                         "vrig%u: TCI listener port %u (TX follows backend permission)",i,port);
+         if(outgoing)ui_print(ui_active_window_name(),
+                         "vrig%u: TCI peer %s (%s)",i,peer_url,
+                         connected?"connected":"connecting");
       }
       return false;
    }
    if(argc<3 || argc>4) {
       ui_print(ui_active_window_name(),
-               "Usage: /tci status | on SLOT [PORT] | off SLOT");
+               "Usage: /tci status | on SLOT [PORT] | off SLOT | connect SLOT ws(s)://HOST:PORT/ | disconnect SLOT");
       return true;
    }
    char *end=NULL;
    unsigned long slot=strtoul(args[2],&end,10);
    if(end==args[2] || *end || slot>=RR_SERCOM_VRIG_MAX)
       return true;
+   if(!g_ascii_strcasecmp(args[1],"connect") && argc==4) {
+      bool ok=rrclient_tci_client_connect((unsigned)slot,args[3]);
+      ui_print(ui_active_window_name(),ok?"TCI outbound connection started":"TCI connection failed (check URL, existing peer and vrig)");
+      return !ok;
+   }
+   if(!g_ascii_strcasecmp(args[1],"disconnect") && argc==3) {
+      rrclient_tci_client_disconnect((unsigned)slot);
+      ui_print(ui_active_window_name(),"vrig%lu TCI outbound disconnected",slot);
+      return false;
+   }
    if(!g_ascii_strcasecmp(args[1],"off") && argc==3) {
       rrclient_tci_listener_config_t config;
       rrclient_tci_listener_config_get((unsigned)slot,&config);
@@ -182,7 +198,7 @@ static bool cmd_tci(int argc,char **args) {
          "TCI listener could not start: create/bind vrig and check port",port,slot);
       return !ok;
    }
-   ui_print(ui_active_window_name(),"Usage: /tci status | on SLOT [PORT] | off SLOT");
+   ui_print(ui_active_window_name(),"Usage: /tci status | on SLOT [PORT] | off SLOT | connect SLOT ws(s)://HOST:PORT/ | disconnect SLOT");
    return true;
 }
 static bool cmd_sdr(int argc, char **args) {
