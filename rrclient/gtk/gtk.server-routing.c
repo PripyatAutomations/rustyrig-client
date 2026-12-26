@@ -16130,11 +16130,23 @@ static bool graph_property_editor_visit(const rr_property_descriptor_t *p,void *
       widget=gtk_check_button_new();
       gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget),state.value.i!=0);
    } else if(p->type==VAL_STR && !g_strcmp0(p->editor,"color")) {
-      widget=gtk_color_button_new();
-      GdkRGBA color;
-      if(state.value.s && gdk_rgba_parse(&color,state.value.s))
-         gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(widget),&color);
+      /* GtkColorButton creates its own transient GtkDialog, which cannot
+       * receive responses while this properties form owns an MDI grab.
+       * Embed an expandable chooser instead; the surrounding form owns
+       * the only OK/Cancel response and the transaction remains atomic. */
+      GtkWidget *expander=gtk_expander_new("Choose color");
+      widget=gtk_color_chooser_widget_new();
+      GdkRGBA color={.red=1.,.green=1.,.blue=1.,.alpha=1.};
+      if(state.value.s) (void)gdk_rgba_parse(&color,state.value.s);
+      gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(widget),&color);
       gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(widget),TRUE);
+      gtk_container_add(GTK_CONTAINER(expander),widget);
+      gtk_widget_set_sensitive(expander,p->writable);
+      if(p->description) gtk_widget_set_tooltip_text(expander,p->description);
+      row->widget=widget;
+      gtk_grid_attach(GTK_GRID(ctx->grid),expander,1,(gint)ctx->rows->len,1,1);
+      g_ptr_array_add(ctx->rows,row);
+      return true;
    } else if(p->type==VAL_STR && p->enum_values) {
       widget=gtk_combo_box_text_new();
       gchar **options=g_strsplit(p->enum_values," ",-1);
