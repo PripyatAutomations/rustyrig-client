@@ -12483,6 +12483,18 @@ static gboolean routing_serial_wire_menu(GdkEventButton *event, double x, double
 /* One vrig block owns CAT/GPS, PCM routing and its full-duplex virtual
  * card. Properties reconfigure the existing export rather than add a DSP
  * block or another Pulse source/sink. */
+static void routing_tci_tls_toggle(GtkToggleButton *button,gpointer user) {
+   GtkEntry *url=GTK_ENTRY(user);
+   const char *value=gtk_entry_get_text(url);
+   const gboolean secure=gtk_toggle_button_get_active(button);
+   const char *suffix=NULL;
+   if(g_str_has_prefix(value,"wss://"))suffix=value+6;
+   else if(g_str_has_prefix(value,"ws://"))suffix=value+5;
+   if(!suffix)return;
+   gchar *converted=g_strdup_printf("%s://%s",secure?"wss":"ws",suffix);
+   gtk_entry_set_text(url,converted);
+   g_free(converted);
+}
 static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    (void)unused;
    const unsigned slot=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"slot"));
@@ -12547,6 +12559,7 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    GtkWidget *tci_tls=gtk_check_button_new_with_label("Enable TLS (WSS)");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tci_tls),tci_cfg.tls);
    gtk_grid_attach(GTK_GRID(tci_grid),tci_tls,0,2,2,1);
+   g_signal_connect(tci_tls,"toggled",G_CALLBACK(routing_tci_tls_toggle),tci_url);
    GtkWidget *tci_cert=gtk_entry_new(),*tci_key=gtk_entry_new();
    gtk_entry_set_text(GTK_ENTRY(tci_cert),tci_cfg.cert_file);
    gtk_entry_set_text(GTK_ENTRY(tci_key),tci_cfg.key_file);
