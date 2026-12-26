@@ -2487,6 +2487,20 @@ bool rr_sercom_init(void) {
    if (!vrig_restore() || !serial_wire_restore()) {
       ok = false;
    }
+   /* Both TCI roles are independent and restored with their numbered
+    * virtual rig. Failure to bind a user-configured listener must never
+    * prevent CAT, serial or the rest of rrclient from starting. */
+   for(unsigned i=0;i<RR_SERCOM_VRIG_MAX;i++) {
+      if(!rr_vrig_present(i))continue;
+      rrclient_tci_listener_config_t listener;
+      rrclient_tci_listener_config_get(i,&listener);
+      if(listener.enabled && !rrclient_tci_listener_apply(i))
+         Log(LOG_WARN,"tci","vrig%u: failed restoring TCI listener",i);
+      char remote[1025]={0};
+      if(rrclient_tci_client_config_get(i,remote,sizeof(remote)) &&
+         !rrclient_tci_client_apply(i))
+         Log(LOG_WARN,"tci","vrig%u: failed restoring outgoing TCI connection",i);
+   }
 
    /* Built-in floating PTYs are permanent. Explicit service mappings win, but "none" must not remove one of these reserved endpoints. */
    if (!binding("ttyCAT")) {
