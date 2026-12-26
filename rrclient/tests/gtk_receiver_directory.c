@@ -575,6 +575,19 @@ int main(int argc, char **argv) {
    assert(receiver_directory_set_state("http://a.invalid:8073/", "unknown", "Cleared"));
    drain_directory();
    assert(visible_count() == 3);
+   /* Exercise the real GTK action -> core domain -> SQLite -> snapshot
+    * path. The selection may change before the submenu activates. */
+   GtkWidget *mark_action = gtk_menu_item_new_with_label("Unreachable");
+   g_object_set_data_full(G_OBJECT(mark_action), "mark-url",
+                          g_strdup("http://a.invalid:8073/"), g_free);
+   directory_menu_command(GTK_MENU_ITEM(mark_action), (gpointer)"mark:unreachable");
+   drain_directory();
+   assert(receiver_directory_find_url("http://a.invalid:8073/")->local_state &&
+          !strcmp(receiver_directory_find_url("http://a.invalid:8073/")->local_state, "unreachable"));
+   directory_menu_command(GTK_MENU_ITEM(mark_action), (gpointer)"mark:unknown");
+   drain_directory();
+   assert(!receiver_directory_find_url("http://a.invalid:8073/")->local_state);
+   gtk_widget_destroy(mark_action);
    /* Unchecked retains API-limited receivers but hides offline, web-only,
     * unknown-policy and marked entries. Checked shows all for inspection. */
    assert(!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(show_unavailable)));

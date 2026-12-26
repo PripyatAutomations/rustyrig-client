@@ -73,7 +73,8 @@ static guint directory_attach_source(GSource *source) {
 static guint completion_source, learn_source;
 static GHashTable *pending_learn;
 static GHashTable *manual_passwords, *manual_usernames;
-static rr_event_token_t manual_add_token;
+static rr_event_token_t manual_add_token, directory_mutation_token;
+static void receiver_directory_mutation_request(const rr_event_message_t *message, void *unused);
 static void manual_add_request(const rr_event_message_t *message, void *unused);
 
 struct directory_job {
@@ -1414,6 +1415,11 @@ static void ensure(void) {
    gint64 loading_since = g_get_monotonic_time();
    initialized = true;
    manual_add_token = event_on_message_domain_token(RR_RECEIVER_MANUAL_ADD_EVENT, manual_add_request, NULL, "core");
+   directory_mutation_token = event_on_message_domain_token(RR_RECEIVER_DIRECTORY_MUTATE_EVENT,
+                                                              receiver_directory_mutation_request, NULL, "core");
+   if (!directory_mutation_token) {
+      Log(LOG_WARN, "receiver.directory", "Cannot register core receiver mutation handler; SDR marks and favorites menu actions will be unavailable");
+   }
    receivers = g_ptr_array_new_with_free_func(receiver_free);
    char *path = cache_path(), *parent = g_path_get_dirname(path);
 
@@ -1855,6 +1861,49 @@ bool receiver_directory_set_favorite(const char *endpoint, bool favorite) {
    g_free(url);
 
    return ok;
+}
+
+/* Serialize GUI directory edits on the core owner, not on GTK's thread. */
+static void receiver_directory_mutation_request(const rr_event_message_t *message, void *unused) {
+   (void)unused;
+   if (!message || !message->payload || message->length != sizeof(rr_receiver_directory_mutation_t)) {
+      Log(LOG_WARN, "receiver.directory", "Rejected invalid receiver mutation event");
+      return;
+   }
+   rr_receiver_directory_mutation_t request;
+   memcpy(&request, message->payload, sizeof(request));
+   if (!memchr(request.value, '\0', sizeof(request.value)) ||
+       !memchr(request.state, '\0', sizeof(request.state))) {
+      Log(LOG_WARN, "receiver.directory", "Rejected unterminated receiver mutation request");
+      return;
+   }
+   bool ok = false;
+   switch (request.action) {
+      case 'S':
+         ok = receiver_directory_set_state(request.value, request.state, "Operator mark");
+         break;
+      case 'F':
+         ok = receiver_directory_set_favorite(request.value, request.favorite != 0);
+         break;
+      case 'I':
+         ok = receiver_directory_import(request.value);
+         break;
+      case 'E':
+         ok = receiver_directory_favorites_export(request.value,
+                                                   (request.favorite & RR_SETTINGS_FAVORITE_GROUPS) != 0);
+         break;
+      case 'J':
+         ok = receiver_directory_favorites_import(request.value,
+                                                   (request.favorite & RR_SETTINGS_FAVORITE_GROUPS) != 0);
+         break;
+      default:
+         Log(LOG_WARN, "receiver.directory", "Rejected unknown receiver mutation action '%c'", request.action);
+         return;
+   }
+   if (!ok) {
+      Log(LOG_WARN, "receiver.directory", "Receiver directory action '%c' failed for %s",
+          request.action, request.value);
+   }
 }
 
 bool receiver_directory_set_state(const char *endpoint, const char *state, const char *reason) {
@@ -2983,6 +3032,10 @@ void receiver_directory_shutdown(void) {
    if (manual_add_token) {
       event_off_token(manual_add_token);
       manual_add_token = 0;
+   }
+   if (directory_mutation_token) {
+      event_off_token(directory_mutation_token);
+      directory_mutation_token = 0;
    }
    if (manual_passwords) {
       g_hash_table_destroy(manual_passwords);

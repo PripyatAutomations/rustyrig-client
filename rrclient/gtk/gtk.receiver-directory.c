@@ -2391,14 +2391,10 @@ static void refresh_clicked(GtkButton *button, gpointer unused) {
    directory_refresh_with_wait(TRUE);
 }
 
-typedef struct {
-   char action; /* I import, F favorite, S mark */
-   char value[1024], state[128];
-   char favorite;
-} ReceiverDirectoryMutation;
+/* Use the same fixed-size mutation contract in GTK and the core. */
 
 static void directory_mutate(char action, const char *value, const char *state, bool favorite) {
-   ReceiverDirectoryMutation req = {0};
+   rr_receiver_directory_mutation_t req = {0};
 
    if (!value || strlen(value) >= sizeof(req.value) || (state && strlen(state) >= sizeof(req.state))) {
       return;
@@ -2411,7 +2407,7 @@ static void directory_mutate(char action, const char *value, const char *state, 
    }
    req.favorite =
       (action == 'E' || action == 'J') ? (favorite ? RR_SETTINGS_FAVORITES | RR_SETTINGS_FAVORITE_GROUPS : RR_SETTINGS_FAVORITES) : (favorite ? 1 : 0);
-   rr_event_message_t event = {.name = "client.receiver.directory.mutate", .payload = &req, .length = sizeof(req)};
+   rr_event_message_t event = {.name = RR_RECEIVER_DIRECTORY_MUTATE_EVENT, .payload = &req, .length = sizeof(req)};
    event_emit_message(&event);
 }
 
@@ -2659,10 +2655,15 @@ static void directory_menu_command(GtkMenuItem *item, gpointer user) {
    } else if (!strcmp(command, "refresh")) {
       snapshot_request(); /* Never fetch on a context-menu view refresh. */
    } else if (g_str_has_prefix(command, "mark:")) {
-      const receiver_directory_entry_t *r = selected_receiver();
-
-      if (r) {
-         directory_mutate('S', r->url, command + 5, false);
+      /* A submenu can outlive GTK selection changes. Use the URL captured
+       * when the user right-clicked, not whichever row is selected now. */
+      const char *url = item ? g_object_get_data(G_OBJECT(item), "mark-url") : NULL;
+      const receiver_directory_entry_t *r = url ? NULL : selected_receiver();
+      if (!url && r) {
+         url = r->url;
+      }
+      if (url) {
+         directory_mutate('S', url, command + 5, false);
       }
    }
 }
@@ -3016,6 +3017,7 @@ static gboolean directory_context_menu(GtkWidget *widget, GdkEventButton *event,
 
    for (unsigned i = 0; i < G_N_ELEMENTS(marks); i++) {
       GtkWidget *item = gtk_menu_item_new_with_label(marks[i]);
+      g_object_set_data_full(G_OBJECT(item), "mark-url", g_strdup(r->url), g_free);
       g_signal_connect(item, "activate", G_CALLBACK(directory_menu_command), (gpointer)states[i]);
       gtk_menu_shell_append(GTK_MENU_SHELL(submenu), item);
    }

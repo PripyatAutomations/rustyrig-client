@@ -78,6 +78,13 @@ bool receiver_directory_settings_import(const char *path, unsigned sections);
 bool receiver_directory_favorites_export(const char *path, bool include_groups);
 bool receiver_directory_favorites_import(const char *path, bool include_groups);
 bool receiver_directory_set_state(const char *url, const char *state, const char *reason);
+/* Stable, by-value GTK -> core mutation request (no GTK-owned pointers). */
+#define RR_RECEIVER_DIRECTORY_MUTATE_EVENT "client.receiver.directory.mutate"
+typedef struct {
+   char action; /* S mark, F favorite, I import, E export, J favorites import */
+   char value[1024], state[128];
+   char favorite;
+} rr_receiver_directory_mutation_t;
 /* Directory availability differs from native bridge support. Public
  * SpyServer entries are native connection candidates; server permissions,
  * client capacity, and receiver control are negotiated upstream. */
