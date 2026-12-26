@@ -9876,6 +9876,97 @@ static gboolean audio_trunk_select_wire(const server_audio_view_t *view,
    audio_size_canvas();
    return TRUE;
 }
+/* One common PCM socket on the selector's chosen face. All numbered
+ * circuits share this endpoint but keep distinct saved terminal wires.
+ * Route edits are staged transactionally: a failed late branch cannot
+ * leave a partial common fanout behind. */
+static gboolean audio_trunk_common_wire(const server_audio_view_t *view,
+   guint trunk_node,guint endpoint,guint endpoint_pin,gboolean connect) {
+   if(!view || !audio_document || !audio_editable ||
+      !audio_trunk_node_index(trunk_node) ||
+      endpoint>=view->count || audio_trunk_node_index(endpoint) ||
+      endpoint_pin>=view->nodes[endpoint].port_count ||
+      !view->ids[endpoint]) return FALSE;
+   const guint relative=trunk_node-audio_trunk_base();
+   const guint index=relative/2u,face=relative%2u;
+   rr_audio_route_trunk_t *t=&audio_document->trunks[index];
+   const rr_gtk_graph_port_t *port=&view->nodes[endpoint].ports[endpoint_pin];
+   if(!t->switch_mode || t->compound_page ||
+      face!=t->switch_common_face ||
+      port->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO ||
+      port->output!=(t->switch_mode==2u) ||
+      rr_audio_route_page_of(audio_document,view->ids[endpoint])!=t->page[face])
+      return FALSE;
+   if(connect && t->switch_common_node[0]) return FALSE;
+   if(!connect && (!t->switch_common_node[0] ||
+      strcmp(t->switch_common_node,view->ids[endpoint]) ||
+      t->switch_common_pin!=endpoint_pin)) return FALSE;
+   guint rate=audio_trunk_pcm_rate(view,endpoint,endpoint_pin);
+   if(connect && ((rate!=16000u && rate!=44100u && rate!=48000u) ||
+                  (t->switch_rate_hz && t->switch_rate_hz!=rate))) {
+      audio_status_set("Common PCM rate differs from the selector clock; add a resampler.");
+      return FALSE;
+   }
+   rr_audio_route_document_t *backup=g_memdup2(audio_document,sizeof(*audio_document));
+   if(!backup)return FALSE;
+   gboolean ok=TRUE;
+   if(connect) {
+      g_strlcpy(t->switch_common_node,view->ids[endpoint],
+                sizeof(t->switch_common_node));
+      t->switch_common_pin=endpoint_pin;
+   }
+   for(guint k=0;k<t->circuits && ok;k++) {
+      rr_audio_route_trunk_circuit_t *ch=&t->channel[k];
+      if(ch->type!=3u) {ok=FALSE;break;}
+      if(connect) {
+         if(t->switch_mode==1u) {
+            if(ch->destination[0]) {ok=FALSE;break;}
+            g_strlcpy(ch->destination,t->switch_common_node,
+                      sizeof(ch->destination));
+            ch->destination_pin=endpoint_pin;
+         } else {
+            if(ch->source[0]) {ok=FALSE;break;}
+            g_strlcpy(ch->source,t->switch_common_node,sizeof(ch->source));
+            ch->source_pin=endpoint_pin;
+         }
+      }
+      if(!ch->source[0] || !ch->destination[0]) continue;
+      guint src=view->count,dst=view->count;
+      for(guint n=0;n<view->count;n++) {
+         if(audio_trunk_node_index(n) || !view->ids[n])continue;
+         if(!strcmp(view->ids[n],ch->source))src=n;
+         if(!strcmp(view->ids[n],ch->destination))dst=n;
+      }
+      if(src>=view->count || dst>=view->count ||
+         ch->source_pin>=view->nodes[src].port_count ||
+         ch->destination_pin>=view->nodes[dst].port_count ||
+         !audio_server_link_edit(view,src,ch->source_pin,dst,
+                                 ch->destination_pin,connect))ok=FALSE;
+      if(!connect && ok) {
+         if(t->switch_mode==1u) {
+            ch->destination[0]=0;ch->destination_pin=0;
+         } else {
+            ch->source[0]=0;ch->source_pin=0;
+         }
+      }
+   }
+   if(ok) {
+      if(connect) {
+         if(!t->switch_rate_hz)t->switch_rate_hz=rate;
+      } else {
+         t->switch_common_node[0]=0;
+         t->switch_common_pin=0;
+      }
+      audio_dirty=TRUE;
+      audio_history_capture_named(connect?
+         "Connect selector common PCM":"Disconnect selector common PCM");
+      audio_size_canvas();
+   } else {
+      *audio_document=*backup;
+   }
+   g_free(backup);
+   return ok;
+}
 static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_node, guint channel, guint endpoint, guint endpoint_pin) {
    if (!view || !audio_document || !audio_editable || !audio_trunk_node_index(trunk_node) ||
        trunk_node >= view->count || endpoint >= view->count || audio_trunk_node_index(endpoint) ||
@@ -9890,10 +9981,18 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    rr_audio_route_trunk_t *t = &audio_document->trunks[index];
    if (t->switch_mode && channel+1u==view->nodes[trunk_node].port_count)
       return audio_trunk_select_wire(view,trunk_node,endpoint,endpoint_pin,TRUE);
+   if(t->switch_mode && side==t->switch_common_face && channel==0u)
+      return audio_trunk_common_wire(view,trunk_node,endpoint,
+                                    endpoint_pin,TRUE);
+
    if (channel > t->circuits || channel >= RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS) {
       return FALSE;
    }
    const rr_gtk_graph_port_t *p = &view->nodes[endpoint].ports[endpoint_pin];
+   if(t->switch_mode &&
+      (p->signal!=RR_GTK_GRAPH_SIGNAL_AUDIO ||
+       p->output!=(t->switch_mode==1u)))
+      return FALSE;
    unsigned type = audio_trunk_signal(p);
    if (!type || (p->disabled && !p->allow_inactive_patch) || !view->ids[endpoint] || rr_audio_route_page_of(audio_document, view->ids[endpoint]) != t->page[side]) {
       return FALSE;
@@ -9923,6 +10022,16 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    if (fresh) {
       *ch = (rr_audio_route_trunk_circuit_t){.type = type, .role = role, .direction = direction};
       t->circuits++;
+      if(t->switch_mode && t->switch_common_node[0]) {
+         if(t->switch_mode==1u) {
+            g_strlcpy(ch->destination,t->switch_common_node,
+                      sizeof(ch->destination));
+            ch->destination_pin=t->switch_common_pin;
+         } else {
+            g_strlcpy(ch->source,t->switch_common_node,sizeof(ch->source));
+            ch->source_pin=t->switch_common_pin;
+         }
+      }
    }
    /* A generic Boolean socket may take the role established by the
     * opposite end, but PTT and COS may never be reinterpreted. */
@@ -11640,8 +11749,15 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
             const gboolean select_wire=audio_document &&
                audio_document->trunks[(trunk-trunk_base)/2u].switch_mode &&
                trunk_pin+1u==v.nodes[trunk].port_count;
+            const gboolean common_wire=audio_document &&
+               audio_document->trunks[(trunk-trunk_base)/2u].switch_mode &&
+               (trunk-trunk_base)%2u==
+                  audio_document->trunks[(trunk-trunk_base)/2u].switch_common_face &&
+               trunk_pin==0u;
             const gboolean accepted=select_wire && (event->state & GDK_CONTROL_MASK)?
                audio_trunk_select_wire(&v,trunk,endpoint,terminal_pin,FALSE):
+               common_wire && (event->state & GDK_CONTROL_MASK)?
+                  audio_trunk_common_wire(&v,trunk,endpoint,terminal_pin,FALSE):
                !(event->state & GDK_CONTROL_MASK) &&
                   audio_trunk_attach(&v,trunk,trunk_pin,endpoint,terminal_pin);
             if (!accepted) {
