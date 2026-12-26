@@ -8107,7 +8107,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
       const gboolean input_mute = graph_drag_mixer &&
          (origin_node->type == RR_AG_SOURCE ||
-          !strcmp(origin_node->id, "local.dsp0.speaker.hq")) &&
+          (origin_node->type == RR_AG_SINK &&
+           g_str_has_prefix(origin_node->id, "local.dsp") &&
+           g_str_has_suffix(origin_node->id, ".speaker.hq"))) &&
          routing_trunk_port_signal(origin, graph_drag_channel, TRUE, NULL) ==
             RR_SIGNAL_BOOL;
       if (controller[0] || input_mute) {
@@ -8123,7 +8125,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                const rr_ag_view_node_t *sink = &graph_snapshot->nodes[sink_index];
                const gboolean sink_mute =
                   (sink->type == RR_AG_SOURCE ||
-                   !strcmp(sink->id, "local.dsp0.speaker.hq")) &&
+                   (sink->type == RR_AG_SINK &&
+                    g_str_has_prefix(sink->id, "local.dsp") &&
+                    g_str_has_suffix(sink->id, ".speaker.hq"))) &&
                   routing_trunk_port_signal(sink_index, sink_pin, TRUE, NULL) ==
                      RR_SIGNAL_BOOL;
                if (graph_drag_mixer && !hit_input) {
