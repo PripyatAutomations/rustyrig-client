@@ -1891,6 +1891,17 @@ static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
          used[source_output - 1] = TRUE;
       }
    }
+   /* A cable ending on a paired trunk counts as occupied even when its
+    * destination is on another page or not presently instantiated. */
+   for (guint j = 0; routing_trunk_wires && j < routing_trunk_wires->len; j++) {
+      const routing_trunk_wire_t *wire = g_ptr_array_index(routing_trunk_wires, j);
+      unsigned source_slot = 0, source_output = 0;
+      if (wire->output &&
+          routing_switch_outlet(wire->terminal, &source_slot, &source_output) &&
+          source_slot == slot && routing_trunk_wire_exists(wire)) {
+         used[source_output - 1] = TRUE;
+      }
+   }
    unsigned first_free = 0;
    for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
       if (!used[i - 1]) {
@@ -24962,7 +24973,18 @@ static gboolean routing_trunk_attach_host(const char *trunk, const char *pin, gi
    char terminal_pin[16];
    g_snprintf(terminal_pin, sizeof(terminal_pin), "%c%d", output ? 'O' : 'I', channel);
    const rrs_patch_node_t *t = rrs_patch_node_find(routing_trunk_graph, trunk);
-   if (!t || t->page_id != rr_logic_canvas_get_page() || routing_block_page(host->id) != t->page_id) {
+   /* A split switch outlet is visually owned by its parent's page.
+    * The actual source identity stays unchanged across paired trunks. */
+   const char *page_owner = host->id;
+   char switch_parent[64];
+   unsigned switch_slot = 0, switch_output = 0;
+   if (routing_switch_outlet(host->id, &switch_slot, &switch_output)) {
+      g_snprintf(switch_parent, sizeof(switch_parent),
+                 "proc.utility.%u", switch_slot);
+      page_owner = switch_parent;
+   }
+   if (!t || t->page_id != rr_logic_canvas_get_page() ||
+       routing_block_page(page_owner) != t->page_id) {
       return FALSE;
    }
    if (!rrui_trunk_attach_terminal(routing_trunk_graph, trunk, pin, host->id, terminal_pin, signal, role, output, t->page_id)) {
