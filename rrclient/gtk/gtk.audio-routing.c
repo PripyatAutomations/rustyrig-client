@@ -6369,7 +6369,9 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          out[0] = 0;
          const char *prefix = NULL;
          if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && pin->name) {
-            if (!strcmp(pin->name, "MUTE") && node->type == RR_AG_SOURCE) {
+            if (!strcmp(pin->name, "MUTE") &&
+                (node->type == RR_AG_SOURCE ||
+                 !strcmp(node->id, "local.dsp0.speaker.hq"))) {
                prefix = "mute:";
             } else if (utility && info.kind == 'F' && !strcmp(pin->name, "BYPASS")) {
                prefix = "bypass:";
