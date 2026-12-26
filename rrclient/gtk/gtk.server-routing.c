@@ -8883,8 +8883,10 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "On the other rrserver, open Remote Routing, acquire its graph edit "
       "lock, create a Remote Trunk Pair with this site's UUID "
       "and the same endpoint, wire the requested MESSAGE lanes, "
-      "and Apply. Neither host can edit the other's graph through a "
-      "MESSAGE event.");
+      "and Apply. The receiving server must enable node messaging "
+      "and message trunks in its server configuration. A saved pair is "
+      "not proof of a live connection; neither host can edit the other's "
+      "graph through a MESSAGE event.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
    gtk_widget_set_size_request(note,320,-1);
    gtk_grid_attach(GTK_GRID(grid),note,0,3,2,1);
