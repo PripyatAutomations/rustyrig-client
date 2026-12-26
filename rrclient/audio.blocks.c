@@ -1681,6 +1681,14 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          g_snprintf(second, sizeof(second), "%s.B", id);
          audio_local_rx_stop(second);
       }
+      if (u->info.kind == 'Z') {
+         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+            char lane[64];
+            rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
+            audio_local_rx_stop(lane);
+            rr_audio_graph_pcm_account_reset(lane);
+         }
+      }
       /* Permanent deletion owns the entire slot namespace, including
        * future block properties; stopping a worker does not reach here. */
       util_delete_settings(slot);
@@ -2390,7 +2398,16 @@ static float util_control(utility_t *u) {
    if (u->info.control[0]) {
       if (audio_numeric_source_value(u->info.control, &value) && isfinite(value)) {
          u->control_missing_reported = false;
+         if (u->info.kind == 'Z') {
+            /* 0..10 V CV selects Off or one of eight outputs. */
+            return roundf(constrain((float)value, 0.f, 10.f) *
+                          RR_AUDIO_SWITCH_OUTPUT_MAX / 10.f);
+         }
          return constrain((float)value, 0.f, u->info.kind == 'F' ? 120.f : 1.f);
+      }
+      if (u->info.kind == 'Z') {
+         /* A missing wired selector is fail-closed, not a stale route. */
+         return 0.f;
       }
       /* A wired squelch must never silently fall back to audio-level
        * detection when its COS source stops publishing valid data. */
@@ -2431,6 +2448,21 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
       }
       float control = util_control(u);
       switch (u->info.kind) {
+         case 'Z': {
+            /* Only the active outlet receives frames; inactive branches
+             * do not run their downstream modem/DSP consumers. */
+            unsigned selected = (unsigned)constrain(roundf(control), 0.f,
+                                                     RR_AUDIO_SWITCH_OUTPUT_MAX);
+            if (selected && !u->info.muted_pcm) {
+               const unsigned slot = (unsigned)(u - utilities) + 1u;
+               char lane[64];
+               if (rr_audio_utility_switch_output_id(slot, selected, lane,
+                                                     sizeof(lane))) {
+                  audio_local_rx_push_pcm(lane, in + offset, n);
+               }
+            }
+            continue;
+         }
          case 'l':
          case 'b':
          case 'h': {
@@ -3520,6 +3552,13 @@ void rr_audio_utility_stop(void) {
             char second[64];
             g_snprintf(second, sizeof(second), "%s.B", id);
             audio_local_rx_stop(second);
+         }
+         if (utilities[slot - 1].info.kind == 'Z') {
+            for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+               char lane[64];
+               rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane));
+               audio_local_rx_stop(lane);
+            }
          }
       }
    }
