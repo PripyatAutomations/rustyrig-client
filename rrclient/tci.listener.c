@@ -14,8 +14,88 @@ typedef struct {
    GSocketService *service;
    GSocketConnection *client; /* main-thread owning ref */
    unsigned port;
+   char bind[64];
+   bool tls, connected;
+   GTlsCertificate *certificate;
 } slot_t;
 static slot_t slots[RR_SERCOM_VRIG_MAX];
+static char *tci_setting(unsigned slot,const char *name) {
+   char key[120];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.%s",slot,name);
+   return rrclient_database_setting_get(key);
+}
+static bool tci_setting_save(unsigned slot,const char *name,const char *value) {
+   char key[120];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.%s",slot,name);
+   return rrclient_database_setting_set(key,value);
+}
+void rrclient_tci_listener_config_get(unsigned slot,rrclient_tci_listener_config_t *out) {
+   if(!out)return;
+   memset(out,0,sizeof(*out));
+   if(slot>=RR_SERCOM_VRIG_MAX)return;
+   out->port=50001u+slot;
+   g_strlcpy(out->bind,"127.0.0.1",sizeof(out->bind));
+   g_strlcpy(out->cert_file,"/etc/rustyrig/cert.pem",sizeof(out->cert_file));
+   g_strlcpy(out->key_file,"/etc/rustyrig/key.pem",sizeof(out->key_file));
+   char *saved=tci_setting(slot,"enabled");
+   out->enabled=saved && !strcmp(saved,"true");
+   g_free(saved);
+   saved=tci_setting(slot,"bind");
+   if(saved && *saved)g_strlcpy(out->bind,saved,sizeof(out->bind));
+   g_free(saved);
+   saved=tci_setting(slot,"port");
+   if(saved && *saved) {
+      char *end=NULL;guint64 value=g_ascii_strtoull(saved,&end,10);
+      if(end && !*end && value>=1024 && value<=65535)out->port=(unsigned)value;
+   }
+   g_free(saved);
+   saved=tci_setting(slot,"tls");
+   out->tls=saved && !strcmp(saved,"true");
+   g_free(saved);
+   saved=tci_setting(slot,"cert-file");
+   if(saved && *saved)g_strlcpy(out->cert_file,saved,sizeof(out->cert_file));
+   g_free(saved);
+   saved=tci_setting(slot,"key-file");
+   if(saved && *saved)g_strlcpy(out->key_file,saved,sizeof(out->key_file));
+   g_free(saved);
+}
+static bool tci_config_valid(const rrclient_tci_listener_config_t *c) {
+   if(!c || c->port<1024u || c->port>65535u ||
+      !c->bind[0] || !memchr(c->bind,0,sizeof(c->bind)) ||
+      !memchr(c->cert_file,0,sizeof(c->cert_file)) ||
+      !memchr(c->key_file,0,sizeof(c->key_file)))return false;
+   GInetAddress *ip=g_inet_address_new_from_string(c->bind);
+   if(!ip)return false;
+   /* Nonloopback exposure requires a separate authenticated listener
+    * implementation. A user supplied hostname cannot bypass this check. */
+   bool local=g_inet_address_get_is_loopback(ip);
+   g_object_unref(ip);
+   return local && (!c->tls || (g_path_is_absolute(c->cert_file) &&
+                                g_path_is_absolute(c->key_file)));
+}
+bool rrclient_tci_listener_config_set(unsigned slot,const rrclient_tci_listener_config_t *c) {
+   if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
+      !tci_config_valid(c))return false;
+   char port[12];g_snprintf(port,sizeof(port),"%u",c->port);
+   return tci_setting_save(slot,"bind",c->bind) &&
+      tci_setting_save(slot,"port",port) &&
+      tci_setting_save(slot,"tls",c->tls?"true":"false") &&
+      tci_setting_save(slot,"cert-file",c->cert_file) &&
+      tci_setting_save(slot,"key-file",c->key_file) &&
+      tci_setting_save(slot,"enabled",c->enabled?"true":"false");
+}
+bool rrclient_tci_listener_address(unsigned slot,char *address,size_t length,
+                                  bool *tls,bool *connected) {
+   if(slot>=RR_SERCOM_VRIG_MAX)return false;
+   const slot_t *state=&slots[slot];
+   if(tls)*tls=state->service && state->tls;
+   if(connected)*connected=state->service && state->connected;
+   if(address && length)
+      g_snprintf(address,length,"%s:%u",
+         state->service?state->bind:"",state->service?state->port:0u);
+   return state->service!=NULL;
+}
+
 bool rrclient_tci_listener_tx_enabled(unsigned slot) {
    if(slot>=RR_SERCOM_VRIG_MAX)return false;
    char key[96];
@@ -37,6 +117,7 @@ bool rrclient_tci_listener_tx_set(unsigned slot,bool enabled) {
 typedef struct {
    GSocketConnection *conn; /* owned by the worker */
    unsigned slot;
+   GTlsCertificate *certificate;
 } peer_t;
 typedef struct {
    unsigned slot;
@@ -85,6 +166,7 @@ static gboolean peer_removed(gpointer data) {
    if(s->client==p->conn) {
       g_object_unref(s->client);
       s->client=NULL;
+      s->connected=false;
    }
    g_object_unref(p->conn);
    g_free(p);
@@ -148,8 +230,26 @@ static bool handshake(GInputStream *input,GOutputStream *output) {
 }
 static gpointer run_peer(gpointer userdata) {
    peer_t *p=userdata;
-   GInputStream *input=g_io_stream_get_input_stream(G_IO_STREAM(p->conn));
-   GOutputStream *output=g_io_stream_get_output_stream(G_IO_STREAM(p->conn));
+   GIOStream *stream=G_IO_STREAM(p->conn);
+   GTlsServerConnection *tls_conn=NULL;
+   if(p->certificate) {
+      GError *error=NULL;
+      tls_conn=G_TLS_SERVER_CONNECTION(g_tls_server_connection_new(stream,
+                                   p->certificate,&error));
+      g_clear_error(&error);
+      g_object_unref(p->certificate);
+      if(!tls_conn || !g_tls_connection_handshake(G_TLS_CONNECTION(tls_conn),
+                                                  NULL,&error)) {
+         g_clear_error(&error);
+         if(tls_conn)g_object_unref(tls_conn);
+         g_io_stream_close(G_IO_STREAM(p->conn),NULL,NULL);
+         g_main_context_invoke(NULL,peer_removed,p);
+         return NULL;
+      }
+      stream=G_IO_STREAM(tls_conn);
+   }
+   GInputStream *input=g_io_stream_get_input_stream(stream);
+   GOutputStream *output=g_io_stream_get_output_stream(stream);
    GSocket *socket=g_socket_connection_get_socket(p->conn);
    g_socket_set_timeout(socket,10);
    if(handshake(input,output)) {
@@ -202,7 +302,8 @@ static gpointer run_peer(gpointer userdata) {
          if(!ok || op==8u)break;
       }
    }
-   g_io_stream_close(G_IO_STREAM(p->conn),NULL,NULL);
+   g_io_stream_close(stream,NULL,NULL);
+   if(tls_conn)g_object_unref(tls_conn);
    g_main_context_invoke(NULL,peer_removed,p);
    return NULL;
 }
@@ -214,28 +315,65 @@ static gboolean incoming(GSocketService *service,GSocketConnection *connection,
    if(s->client || !rr_vrig_present(slot))return FALSE;
    peer_t *p=g_new0(peer_t,1);
    p->slot=slot;p->conn=g_object_ref(connection);
+   p->certificate=s->certificate?g_object_ref(s->certificate):NULL;
    s->client=g_object_ref(connection);
+   s->connected=true;
    GThread *thread=g_thread_new("rr-tci-listener",run_peer,p);
    g_thread_unref(thread);
    return TRUE;
 }
-bool rrclient_tci_listener_start(unsigned slot,unsigned port) {
-   if(slot>=RR_SERCOM_VRIG_MAX || port<1024u || port>65535u ||
-      !rr_vrig_present(slot) || slots[slot].service)return false;
+static bool tci_start_config(unsigned slot,const rrclient_tci_listener_config_t *c) {
+   if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
+      slots[slot].service || !tci_config_valid(c))return false;
+   GTlsCertificate *certificate=NULL;
+   if(c->tls) {
+      GError *error=NULL;
+      certificate=g_tls_certificate_new_from_files(c->cert_file,c->key_file,&error);
+      if(!certificate) {
+         g_warning("TCI vrig%u TLS certificate: %s",
+                   slot,error?error->message:"unavailable");
+         g_clear_error(&error);
+         return false;
+      }
+   }
+   GInetAddress *ip=g_inet_address_new_from_string(c->bind);
+   GSocketAddress *addr=g_inet_socket_address_new(ip,(guint16)c->port);
    GSocketService *service=g_socket_service_new();
-   GInetAddress *ip=g_inet_address_new_from_string("127.0.0.1");
-   GSocketAddress *addr=g_inet_socket_address_new(ip,(guint16)port);
    GError *error=NULL;
    gboolean ok=g_socket_listener_add_address(G_SOCKET_LISTENER(service),
-      addr,G_SOCKET_TYPE_STREAM,G_SOCKET_PROTOCOL_TCP,NULL,NULL,&error);
+       addr,G_SOCKET_TYPE_STREAM,G_SOCKET_PROTOCOL_TCP,NULL,NULL,&error);
+   if(!ok)g_warning("TCI vrig%u bind %s:%u: %s",slot,c->bind,c->port,
+                    error?error->message:"address unavailable");
    g_clear_error(&error);
    g_object_unref(addr);g_object_unref(ip);
-   if(!ok) {g_object_unref(service);return false;}
-   slots[slot].service=service;slots[slot].port=port;
-   g_signal_connect(service,"incoming",G_CALLBACK(incoming),
-                    GUINT_TO_POINTER(slot));
+   if(!ok) {
+      if(certificate)g_object_unref(certificate);
+      g_object_unref(service);return false;
+   }
+   slot_t *state=&slots[slot];
+   state->service=service;
+   state->certificate=certificate;
+   state->port=c->port;
+   state->tls=c->tls;
+   g_strlcpy(state->bind,c->bind,sizeof(state->bind));
+   g_signal_connect(service,"incoming",G_CALLBACK(incoming),GUINT_TO_POINTER(slot));
    g_socket_service_start(service);
    return true;
+}
+bool rrclient_tci_listener_start(unsigned slot,unsigned port) {
+   rrclient_tci_listener_config_t c;
+   rrclient_tci_listener_config_get(slot,&c);
+   c.port=port;
+   c.enabled=true;
+   if(!rrclient_tci_listener_config_set(slot,&c))return false;
+   return tci_start_config(slot,&c);
+}
+bool rrclient_tci_listener_apply(unsigned slot) {
+   if(slot>=RR_SERCOM_VRIG_MAX)return false;
+   rrclient_tci_listener_config_t c;
+   rrclient_tci_listener_config_get(slot,&c);
+   rrclient_tci_listener_stop(slot);
+   return !c.enabled || tci_start_config(slot,&c);
 }
 void rrclient_tci_listener_stop(unsigned slot) {
    if(slot>=RR_SERCOM_VRIG_MAX)return;
@@ -247,7 +385,12 @@ void rrclient_tci_listener_stop(unsigned slot) {
    }
    if(s->client)
       g_io_stream_close(G_IO_STREAM(s->client),NULL,NULL);
+   if(s->certificate) {
+      g_object_unref(s->certificate);s->certificate=NULL;
+   }
    s->port=0;
+   s->bind[0]=0;
+   s->tls=false;
 }
 void rrclient_tci_listener_shutdown(void) {
    for(unsigned i=0;i<RR_SERCOM_VRIG_MAX;i++)
