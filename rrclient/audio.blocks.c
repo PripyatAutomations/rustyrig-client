@@ -2359,6 +2359,15 @@ bool rr_audio_utility_get(unsigned slot, rr_audio_utility_info_t *out) {
    utility_t *u = &utilities[slot - 1];
    *out = u->info;
    out->mixer_running = u->mixer_running;
+   if ((out->kind == 'J' || out->kind == 'Z') && out->control[0]) {
+      /* Show the effective CV-selected route in GTK/TUI, not the saved
+       * manual fallback. An unavailable wired CV always selects Off. */
+      double cv = 0.;
+      out->value = audio_numeric_source_value(out->control, &cv) &&
+                   isfinite(cv) ?
+                   roundf(CLAMP(cv, 0., 10.) * RR_AUDIO_SWITCH_OUTPUT_MAX / 10.) :
+                   0.f;
+   }
    if (out->kind == 'F') {
       out->notch_effective_db = util_notch_reduction(u);
       out->notch_bypassed = util_bypass(u) || out->notch_effective_db <= 0.f;
