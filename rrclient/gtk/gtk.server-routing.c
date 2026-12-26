@@ -5040,7 +5040,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
             .title=v->titles[n],.subtitle=v->details[n],
             .shape=message?RR_GTK_GRAPH_SHAPE_RECT:RR_GTK_GRAPH_SHAPE_UTILITY,
             .compound_symbol=!message,.network_transport=remote_pair || remote_in || remote_out,
-            .runtime_led=4,
+            /* The standard top-left transport LED is source-of-truth:
+             * grey = unwired/idle, amber = wired but peer unverified.
+             * Green requires a real remote session acknowledgment; red
+             * is reserved for an observed failure, never inferred from
+             * an unpublished catalog or unverified route. */
+            .runtime_led=(remote_pair || remote_in || remote_out)?
+               ((tx_wired || rx_wired)?2u:4u):4u,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
          };
