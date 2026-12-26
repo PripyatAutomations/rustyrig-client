@@ -18,10 +18,10 @@ tci.receiver=0
 tci.tx-enabled=true
 ```
 
-Use `wss://` with verified TLS for non-local connections. Optional
-`tci.pin-sha256` pins the endpoint's TLS SPKI fingerprint. Nonlocal
-plaintext WebSocket is refused unless explicitly permitted with
-`tci.allow-insecure-remote=true` (strongly discouraged).
+Explicit `ws://` URLs work on localhost, trusted LANs and VPNs. Use verified
+`wss://` for untrusted networks. Optional `tci.pin-sha256` pins the TLS SPKI;
+`tci.allow-insecure-remote=false` can enforce TLS for non-loopback server
+backend connections. Do not expose unauthenticated TCI endpoints to the WAN.
 
 Current backend capabilities:
 - Exposes announced VFO frequency, modulation and PTT status through
@@ -43,20 +43,22 @@ Every numbered VRig can **listen** and **connect** independently. Open its
 **Virtual Rig Properties → TCI WebSocket listener** section:
 
 - **Listener URL:** `ws://127.0.0.1:50001/` or
-  `wss://127.0.0.1:50001/` (each VRig uses its own port).
+  `wss://127.0.0.1:50001/` (each VRig uses its own port). Choose a
+  specific LAN/VPN interface IP in the URL to accept peers there; a wildcard
+  bind is an explicit choice and must be protected by firewall rules.
 - **Enable TLS (WSS):** converts the listener URL scheme while keeping the
   host and port. Supply the certificate and private-key PEM paths when on.
 - **Connect to TCI server:** optional independent outgoing
-  `ws://` (loopback only) or verified `wss://` URL.
+  `ws://` on a trusted LAN/VPN or verified `wss://` URL.
 - **Allow TCI transmit requests:** follows the current VRig's CAT binding
   and the authorized remote backend; turning it off rejects requests.
 
 The listener and outbound connection appear independently under
 **Resource Explorer → This Client → TCI listeners**. Both configurations
-persist and are restored on client startup. Listener binding is loopback-only
-until authenticated remote exposure is implemented; entering a public IP
-does not bypass that safety rule. For outbound peers, remote plaintext WS is
-not permitted by default.
+persist and are restored on client startup. A listener accepts connections
+on exactly its configured IP interface; no WAN-facing authentication protocol
+has been added. Keep listeners behind a LAN/VPN boundary and firewall.
+Plain WS is unencrypted, including control and PTT requests.
 
 Command-line controls remain available:
 
@@ -92,7 +94,8 @@ Remote Routing → Backend Properties includes a collapsed TCI WebSocket roles
 and security section, including the listener URL, TLS paths, and outbound
 certificate pin/CA options. The inbound server listener currently accepts
 status queries only. Remote rig control/PTT awaits explicit authenticated
-session authorization; listener exposure remains loopback-only.
+session authorization; LAN/VPN listener binding is supported, but remains
+read-only and must not be exposed to the WAN.
 
 The shared protocol and role definitions are in `librustyrig/tci.h`,
 `librustyrig/tci.session.h` and `librustyrig/tci.role.h`.
