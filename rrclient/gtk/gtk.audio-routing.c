@@ -11614,6 +11614,79 @@ static void routing_listener_open_event(const rr_event_message_t *event, void *u
       routing_listener_dialog(slot);
    }
 }
+
+/* A/B switch UI is a client of the same core 'select' property used by scripts
+ * and the graph's CV input. Selection is never stored in the GTK widget. */
+static void routing_ab_choice_changed(GtkComboBox *combo, gpointer data) {
+   const char *id = gtk_combo_box_get_active_id(combo);
+   if (!id) {
+      return;
+   }
+   rr_audio_utility_request_t req = {
+      .slot = GPOINTER_TO_UINT(data), .action = 'P',
+      .value = !strcmp(id, "b") ? 1.f : 0.f
+   };
+   g_strlcpy(req.property, "select", sizeof(req.property));
+   rr_audio_utility_request(&req);
+}
+
+static char *routing_ab_destination(unsigned slot, gboolean second) {
+   if (!graph_snapshot) {
+      return NULL;
+   }
+   char id[64];
+   g_snprintf(id, sizeof(id), "proc.utility.%u", slot);
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->kind != RR_AG_NORMAL ||
+          wire->src >= graph_snapshot->node_count ||
+          wire->dst >= graph_snapshot->node_count ||
+          strcmp(graph_snapshot->nodes[wire->src].id, id) ||
+          !!(wire->src_channels & RR_AG_CHANNEL_RIGHT) != second) {
+         continue;
+      }
+      return g_strdup(graph_snapshot->nodes[wire->dst].id);
+   }
+   return NULL;
+}
+
+static gboolean routing_ab_switch_dialog(unsigned slot) {
+   rr_audio_utility_info_t info = {0};
+   if (!rr_audio_utility_get(slot, &info) ||
+       (info.kind != 'W' && info.kind != 'D')) {
+      return FALSE;
+   }
+   GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(
+      "Audio A/B Switch", GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close", GTK_RESPONSE_CLOSE, NULL);
+   GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(body), 12);
+   char *a = info.kind == 'D' ? routing_ab_destination(slot, FALSE) : g_strdup(info.source_a);
+   char *b = info.kind == 'D' ? routing_ab_destination(slot, TRUE) : g_strdup(info.source_b);
+   char *a_label = g_strdup_printf("A — %s", a && *a ? a : "(unwired)");
+   char *b_label = g_strdup_printf("B — %s", b && *b ? b : "(unwired)");
+   GtkWidget *combo = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "a", a_label);
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "b", b_label);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), info.value >= .5f ? "b" : "a");
+   gtk_box_pack_start(GTK_BOX(body), combo, FALSE, FALSE, 6);
+   g_signal_connect(combo, "changed", G_CALLBACK(routing_ab_choice_changed),
+                    GUINT_TO_POINTER(slot));
+   GtkWidget *help = gtk_label_new(
+      "Routes stay connected. Scripts and a wired control signal can select the same path.");
+   gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
+   gtk_box_pack_start(GTK_BOX(body), help, FALSE, FALSE, 6);
+   g_free(a);
+   g_free(b);
+   g_free(a_label);
+   g_free(b_label);
+   gtk_widget_show_all(body);
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
+   gtk_widget_destroy(dialog);
+   return TRUE;
+}
 static gboolean routing_utility_dialog(char kind, unsigned existing);
 static void routing_utility_menu(GtkMenuItem *item, gpointer data) {
    (void)data;
@@ -11628,6 +11701,8 @@ static void routing_utility_menu(GtkMenuItem *item, gpointer data) {
          routing_listener_dialog(slot);
       } else if (info.kind == 'P') {
          routing_selector_dialog(slot);
+      } else if (info.kind == 'W' || info.kind == 'D') {
+         routing_ab_switch_dialog(slot);
       } else {
          routing_utility_dialog(info.kind, slot);
       }
@@ -11747,9 +11822,11 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
             rr_audio_utility_get(slot, &detail);
             /* The shared Properties item is added below. The specialized
              * listener/selector actions remain available separately. */
-            if (detail.kind == 'E' || detail.kind == 'P' || rr_audio_utility_radio_view(detail.kind)) {
+            if (detail.kind == 'E' || detail.kind == 'P' || detail.kind == 'W' ||
+                 detail.kind == 'D' || rr_audio_utility_radio_view(detail.kind)) {
                GtkWidget *mi = gtk_menu_item_new_with_label(rr_audio_utility_radio_view(detail.kind) ? "Open widget" :
-                                                            detail.kind == 'P' ? "Select active input" : "Configure listener");
+                                                            detail.kind == 'P' ? "Select active input" :
+                                                            (detail.kind == 'W' || detail.kind == 'D') ? "Select active route" : "Configure listener");
                g_object_set_data(G_OBJECT(mi), "utility-slot", GUINT_TO_POINTER(slot));
                g_object_set_data(G_OBJECT(mi), "utility-action", GUINT_TO_POINTER(1));
                g_signal_connect(mi, "activate", G_CALLBACK(routing_utility_menu), NULL);
