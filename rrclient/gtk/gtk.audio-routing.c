@@ -23242,6 +23242,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
                      routing_listener_dialog(slot);
                   } else if (info.kind == 'P') {
                      routing_selector_dialog(slot);
+                  } else if (info.kind == 'W' || info.kind == 'D') {
+                     routing_ab_switch_dialog(slot);
                   } else {
                      routing_utility_dialog(info.kind, slot);
                   }
