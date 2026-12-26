@@ -5121,7 +5121,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
              * audio/media fwdsp workers are running. Leave amber until
              * an explicit verified media-ready signal exists. */
             .runtime_led=(remote_pair || remote_in || remote_out)?
-               (peer_led==1 && media_selected?2u:
+               (peer_led==1 && media_selected &&
+                peer_state && peer_state->audio==4u?3u:
+                peer_led==1 && media_selected?2u:
                 peer_led?peer_led:((tx_wired || rx_wired)?2u:4u)):4u,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
