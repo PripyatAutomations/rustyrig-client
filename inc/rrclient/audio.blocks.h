@@ -11,6 +11,7 @@
 #include <rrclient/audio.engine.h>
 #define RR_AUDIO_UTILITY_MAX 16
 #define RR_AUDIO_MIX_INPUT_MAX 64
+#define RR_AUDIO_SWITCH_OUTPUT_MAX 8 /* One-of-eight PCM destinations, plus Off. */
 #define RR_AUDIO_UTILITY_EVENT "client.audio.utility.request"
 /* Emitted only after successful core application. Future macro recorders can
  * subscribe here instead of guessing from GUI click/key events. Payload is
@@ -181,6 +182,7 @@ typedef struct {
    bool rate_auto; /* Resampler follows active HQ clock across restarts. */
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
+   /* Z: one PCM input, 8 independently routable output sources.\n    * value=0 means Off, 1..8 selects a source. */
    double generator_params[5]; /* level, frequency, second, end, seconds */
    char generator_sources[5][64];
    unsigned tx_mask; /* Independent native TX mixer destination ears. */
@@ -248,4 +250,7 @@ unsigned rr_audio_utility_feed_format(const char *source, const void *pcm, size_
 unsigned rr_audio_utility_feed_format_collect(const char *source, const void *pcm, size_t frames,
                                               const rr_pcm_stream_format_t *format, GPtrArray *destinations);
 bool rr_audio_utility_wants(const char *source);
+/* Stable graph source for a multiway switch output (1..8). */
+bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
+                                       char *buffer, size_t capacity);
 #endif
