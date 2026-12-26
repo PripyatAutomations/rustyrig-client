@@ -534,7 +534,23 @@ void rrclient_wsjtx_init(void) {
    udp_source = g_source_attach(source, NULL);
    g_source_unref(source);
 #else
+#if defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
    udp_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+#else
+   udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+   if (udp_fd >= 0) {
+      const int fd_flags = fcntl(udp_fd, F_GETFD, 0);
+      const int io_flags = fcntl(udp_fd, F_GETFL, 0);
+      if (fd_flags < 0 || io_flags < 0 ||
+          fcntl(udp_fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0 ||
+          fcntl(udp_fd, F_SETFL, io_flags | O_NONBLOCK) < 0) {
+         const int saved_errno = errno;
+         close(udp_fd);
+         udp_fd = -1;
+         errno = saved_errno;
+      }
+   }
+#endif
 
    if (udp_fd < 0) {
       Log(LOG_WARN, "wsjtx", "Cannot create UDP socket: %s", g_strerror(errno));
