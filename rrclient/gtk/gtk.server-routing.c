@@ -7799,7 +7799,7 @@ static void server_annotation_menu_action(GtkMenuItem *item, gpointer unused) {
 }
 static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
    (void)item;
-   (void)user;
+   const unsigned selector_mode=GPOINTER_TO_UINT(user);
    if (!audio_document || !audio_editable) {
       return;
    }
@@ -7820,6 +7820,13 @@ static void audio_add_trunk(GtkMenuItem *item, gpointer user) {
          audio_status_set( "Unable to create trunk pair.");
       }
       g_free(before);
+      return;
+   }
+   if (selector_mode && !rr_audio_route_trunk_select(audio_document,index,
+                                                       selector_mode,0u)) {
+      *audio_document=*before;
+      g_free(before);
+      audio_status_set("Unable to initialize selector trunk.");
       return;
    }
    audio_dirty = TRUE;
@@ -8362,6 +8369,10 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
+   rr_gtk_graph_menu_item(routing, "Input Selector (paired)",
+      G_CALLBACK(audio_add_trunk), GUINT_TO_POINTER(1u));
+   rr_gtk_graph_menu_item(routing, "Output Selector (paired)",
+      G_CALLBACK(audio_add_trunk), GUINT_TO_POINTER(2u));
     rr_gtk_graph_menu_item(routing,"Convert Current Page to Compound…",
        G_CALLBACK(audio_compound_convert_page),NULL);
    GtkWidget *special=rr_gtk_graph_menu_category(menu,"Special");
