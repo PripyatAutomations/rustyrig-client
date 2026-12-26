@@ -15,7 +15,7 @@ backend=tci
 vfos=A B
 tci.url=ws://127.0.0.1:50001
 tci.receiver=0
-tci.tx-enabled=false
+tci.tx-enabled=true
 ```
 
 Use `wss://` with verified TLS for non-local connections. Optional
@@ -34,7 +34,7 @@ Current backend capabilities:
 - Parses incoming IQ frames but does **not yet** provide a live IQ or
   waterfall graph source. No fabricated waterfall or implicit DSP route.
 - TCI TX audio and TX_CHRONO scheduling are not yet implemented.
-  `tci.tx-enabled` defaults to false; even with it enabled, all normal
+  `tci.tx-enabled` defaults to true unless disabled in the backend block; all normal
   RustyRig PTT permissions and watchdogs remain in force.
 
 ## Local TCI listener for client virtual rigs
@@ -55,9 +55,12 @@ The listener does not start automatically. The exposed VFO and modulation
 commands are marshalled through that slot's existing `ttyCATN` binding,
 so they cannot retune a different server by following UI focus.
 
-**Current listener is CAT-only.** It replies with PTT OFF to TCI
-transmit requests. It never claims a TX grant or wires TX audio
-automatically. Audio input/output, IQ subscriptions, true waterfall
+**Current listener supports CAT and PTT requests, not network PCM or IQ.**
+A TCI TRX request enters the same numbered virtual-rig CAT/PTT control path
+as a local CAT application. The **Allow TCI transmit requests** setting in
+Virtual Rig Properties can disable it. Otherwise, the bound server backend's
+TX setting, PTT grant and watchdog remain authoritative. No TCI command
+implicitly creates an audio cable or grants TX. Audio input/output, IQ subscriptions, true waterfall
 production, virtual rig state broadcasts, and configurable external
 network/TLS exposure require separate graph-backed work and testing.
 Do not enable an external proxy or claim full TCI application
