@@ -149,19 +149,24 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
          stream.receiver!=peer->receiver ||
          (stream.type==RR_TCI_IQ_STREAM && stream.channels!=2u))return;
       if(g_atomic_int_get(&peer->queued_media)>=3) {
-         peer->iq_gap=true;
+         if(stream.type==RR_TCI_IQ_STREAM)peer->iq_gap=true;
          return; /* Bounded network -> core backlog; drop newest frame. */
       }
       tci_media_pending_t *work=g_malloc(sizeof(*work)+size);
-      if(!work) { peer->iq_gap=true;return; }
+      if(!work) {
+         if(stream.type==RR_TCI_IQ_STREAM)peer->iq_gap=true;
+         return;
+      }
       work->slot=slot;
       work->receiver=peer->receiver;
       work->type=stream.type;
       work->generation=g_atomic_int_get(&peer->generation);
       work->center_hz=peer->center_hz;
       work->length=size;
-      work->gap=peer->iq_gap;
-      peer->iq_gap=false;
+      /* Audio and IQ have separate sample clocks: only a delivered
+       * IQ frame may consume the IQ discontinuity marker. */
+      work->gap=stream.type==RR_TCI_IQ_STREAM && peer->iq_gap;
+      if(stream.type==RR_TCI_IQ_STREAM)peer->iq_gap=false;
       memcpy(work->data,data,size);
       g_atomic_int_inc(&peer->queued_media);
       g_main_context_invoke_full(rrclient_core_context(),G_PRIORITY_DEFAULT,
