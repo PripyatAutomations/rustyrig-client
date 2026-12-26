@@ -10153,7 +10153,8 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
                                   : state.kind == 'R' ? "Resampler"
                                   : state.kind == 'E' ? "Stereo Listener"
                                   : state.kind == 'P' ? "Multi-input Selector"
-                                  : state.kind == 'Z' ? "Audio Switch · 1→8"
+                                  : state.kind == 'J' ? "Input Switch · 8→1"
+                                  : state.kind == 'Z' ? "Output Switch · 1→8"
                                                       : "Switch, A/B, Audio";
                g_strlcpy(node->rig, name, sizeof(node->rig));
                node->rate_hz = node->downstream_rate_hz = state.rate_hz;
