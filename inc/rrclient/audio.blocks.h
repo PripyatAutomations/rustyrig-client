@@ -12,6 +12,7 @@
 #define RR_AUDIO_UTILITY_MAX 16
 #define RR_AUDIO_MIX_INPUT_MAX 64
 #define RR_AUDIO_SWITCH_OUTPUT_MAX 8 /* One-of-eight PCM destinations, plus Off. */
+#define RR_AUDIO_SWITCH_INPUT_MAX 8 /* One-of-eight PCM sources, plus Off. */
 #define RR_AUDIO_UTILITY_EVENT "client.audio.utility.request"
 /* Emitted only after successful core application. Future macro recorders can
  * subscribe here instead of guessing from GUI click/key events. Payload is
@@ -27,6 +28,8 @@
  * r: generator -> primary mono mic SRC input (value=0/1).
  * Kinds: G noise gate, S squelch, L limiter, V speech analyzer,
  * N comfort noise generator, C inline silence replacement, W A/B input switch, D A/B output switch.
+ * J: expandable 8-in/1-out selector, Z: expandable 1-in/8-out selector;
+ * select property 0=Off, 1..8=stable outlet/input slot, or 0..10 V SELECT CV.
  * Q: output B mixer route. M: mono mixer, T: stereo mixer.
  * F: mono Beep Buster Auto-notch/CW filter (REDUCTION_DB 0..120; at 120, the tracked narrow notch is fully wet with zero dry contribution; broadband PCM is preserved).
  * E: listener mixer, 64 named stereo RX sources, L/R input pairs and L/R outputs.
@@ -182,8 +185,8 @@ typedef struct {
    bool rate_auto; /* Resampler follows active HQ clock across restarts. */
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
-   /* Z: one PCM input, eight stable routed output identities.
-    * value=0 is Off; 1..8 selects one output. */
+   /* J/Z: one-of-eight source/destination switching.
+    * value=0 is Off; 1..8 selects the stable input/output ordinal. */
    double generator_params[5]; /* level, frequency, second, end, seconds */
    char generator_sources[5][64];
    unsigned tx_mask; /* Independent native TX mixer destination ears. */
