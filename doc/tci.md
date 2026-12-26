@@ -27,10 +27,11 @@ Current backend capabilities:
 - Exposes announced VFO frequency, modulation and PTT status through
   the existing per-rig backend worker; outgoing tuning and mode requests
   use the same authorization as all other rig backends.
-- RX 16-kHz mono S16 TCI audio is accepted **only when** the server's
-  existing backend RX PCM graph edge is connected. It sends a request
-  for 16-kHz audio on connect. A peer that refuses this format does not
-  silently feed a different rate into the graph.
+- The backend requests 48-kHz mono S16 audio, a rate supported by
+  ExpertSDR. Mono S16/F32 streams at 8/12/16/24/48 kHz can feed the
+  existing graph-gated backend RX route; the shared PCM engine converts
+  the source rate to the 16-kHz bus. An unconnected backend RX cable
+  admits no audio; stereo is not silently downmixed.
 - Parses incoming IQ frames but does **not yet** provide a live IQ or
   waterfall graph source. No fabricated waterfall or implicit DSP route.
 - TCI TX audio and TX_CHRONO scheduling are not yet implemented.
