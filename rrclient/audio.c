@@ -4439,21 +4439,28 @@ static void audio_extra_mixer_pcm(const int16_t *pcm, size_t frames, void *user)
       return;
    }
    rr_recordings_push_source(ep->id, ep->mixer_rate_hz, pcm, frames);
-   /* Gate only this physical output after recording and mixer fanout.
-    * Keep submitting silence so its audio clock remains running. */
-   int16_t silence[960u * RR_AUDIO_MAX_DEVICE_CHANNELS] = {0};
-   if (g_atomic_int_get(&ep->speaker_muted)) {
-      if (frames > 960u) {
-         return;
-      }
-      pcm = silence;
-   }
+   /* Silence only the physical endpoint, after recording/fanout.
+    * Keep the device clock advancing even for unusually large buffers.
+    * The silence buffer is immutable and never allocated on the audio path. */
+   static const int16_t silence[960u * 2u] = {0};
+   const bool muted = g_atomic_int_get(&ep->speaker_muted) != 0;
    g_mutex_lock(&ep->sink_lock);
-   if (ep->native_endpoint) {
-      (void)rr_audio_host_endpoint_submit(ep->native_endpoint, pcm, frames);
-   } else if (ep->sink_fd >= 0 && !fwdsp_pcm_write_fd(ep->sink_fd, pcm, frames * 2 * sizeof(int16_t))) {
-      close(ep->sink_fd);
-      ep->sink_fd = -1;
+   size_t offset = 0;
+   while (offset < frames) {
+      const size_t chunk = muted ? MIN(frames - offset, 960u) : frames;
+      const int16_t *samples = muted ? silence : pcm;
+      if (ep->native_endpoint) {
+         (void)rr_audio_host_endpoint_submit(ep->native_endpoint, samples, chunk);
+      } else if (ep->sink_fd >= 0 &&
+                 !fwdsp_pcm_write_fd(ep->sink_fd, samples, chunk * 2u * sizeof(int16_t))) {
+         close(ep->sink_fd);
+         ep->sink_fd = -1;
+         break;
+      }
+      offset += chunk;
+      if (!muted) {
+         break;
+      }
    }
    g_mutex_unlock(&ep->sink_lock);
 }
