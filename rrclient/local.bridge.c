@@ -62,6 +62,33 @@ extern bool rr_local_bridge_spawn_win32(subproc_t *, const char *, const char *,
 #endif
 #endif
 
+/* Linux supports SOCK_CLOEXEC at socket creation; Darwin does not.
+ * Preserve close-on-exec semantics on both descriptors on every POSIX
+ * platform instead of silently leaking bridge IPC into child processes. */
+static int bridge_socketpair_cloexec(int type, int pair[2]) {
+#ifdef _WIN32
+   return socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, pair);
+#elif defined(SOCK_CLOEXEC)
+   return socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, pair);
+#else
+   if (socketpair(AF_UNIX, type, 0, pair) < 0) {
+      return -1;
+   }
+   for (unsigned i = 0; i < 2; i++) {
+      const int flags = fcntl(pair[i], F_GETFD, 0);
+      if (flags < 0 || fcntl(pair[i], F_SETFD, flags | FD_CLOEXEC) < 0) {
+         const int saved_errno = errno;
+         close(pair[0]);
+         close(pair[1]);
+         pair[0] = pair[1] = -1;
+         errno = saved_errno;
+         return -1;
+      }
+   }
+   return 0;
+#endif
+}
+
 typedef struct bridge_instance {
    int control, media, spectrum, iq_fd, diagnostic_fd;
    rr_bridge_iq_dsp_t iq_dsp;
@@ -2666,7 +2693,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
    }
    int control[2], media[2], spectrum[2], iq[2];
 
-   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, control)) {
+   if (bridge_socketpair_cloexec(SOCK_SEQPACKET, control)) {
       g_unlink(config);
       g_free(config);
       g_free(program);
@@ -2676,7 +2703,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       return false;
    }
 
-   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, media)) {
+   if (bridge_socketpair_cloexec(SOCK_SEQPACKET, media)) {
       close(control[0]);
       close(control[1]);
       g_unlink(config);
@@ -2688,7 +2715,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
       return false;
    }
 
-   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, spectrum)) {
+   if (bridge_socketpair_cloexec(SOCK_SEQPACKET, spectrum)) {
       close(control[0]);
       close(control[1]);
       close(media[0]);
@@ -2701,15 +2728,14 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
 
       return false;
    }
-   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, iq)) {
+   if (bridge_socketpair_cloexec(SOCK_SEQPACKET, iq)) {
       close(control[0]);
       close(control[1]);
       close(media[0]);
       close(media[1]);
       close(spectrum[0]);
       close(spectrum[1]);
-      close(iq[0]);
-      close(iq[1]);
+      /* iq[] is not initialized when its socketpair creation fails. */
       g_unlink(config);
       g_free(config);
       g_free(program);
@@ -2750,7 +2776,7 @@ bool rrclient_local_bridge_connect_driver(const char *url, const char *driver) {
 #endif
    int diagnostic[2] = {-1, -1};
 #ifndef _WIN32
-   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, diagnostic) < 0) {
+   if (bridge_socketpair_cloexec(SOCK_STREAM, diagnostic) < 0) {
       close(control[0]);
       close(control[1]);
       close(media[0]);
