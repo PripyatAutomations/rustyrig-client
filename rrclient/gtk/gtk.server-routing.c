@@ -3904,6 +3904,39 @@ static gboolean audio_key_link(guint from, guint pin, guint to, guint target_pin
  * through explicit trunk terminals, one physical lane at a time. */
 static gboolean audio_trunk_bridges_port(const rr_audio_route_document_t *doc,
    const char *source, guint source_pin, const char *sink, guint sink_pin);
+/* Companion TCI blocks are visually positioned per server/profile, while
+ * their cable identities and execution state live in the shared server
+ * routing document. Moving them never changes the CAT/PTT backend. */
+static gchar *audio_tci_position_key(const char *id) {
+   return g_strdup_printf("server.audio.tci.position.%s.%s",
+                          audio_view_identity(),id);
+}
+static void audio_tci_position_get(const char *id,double *x,double *y) {
+   char *key=audio_tci_position_key(id);
+   char *saved=rrclient_database_setting_get(key);
+   if(saved) {
+      char *end=NULL;
+      double px=g_ascii_strtod(saved,&end);
+      if(end!=saved && *end==',') {
+         char *final=NULL;
+         double py=g_ascii_strtod(end+1,&final);
+         if(final && !*final && isfinite(px) && isfinite(py) &&
+            px>=0. && py>=0. && px<100000. && py<100000.) {
+            *x=px;*y=py;
+         }
+      }
+   }
+   g_free(saved);g_free(key);
+}
+static void audio_tci_position_save(const char *id,double x,double y) {
+   char a[G_ASCII_DTOSTR_BUF_SIZE],b[G_ASCII_DTOSTR_BUF_SIZE];
+   g_ascii_dtostr(a,sizeof(a),x);
+   g_ascii_dtostr(b,sizeof(b),y);
+   gchar *value=g_strdup_printf("%s,%s",a,b);
+   char *key=audio_tci_position_key(id);
+   (void)rrclient_database_setting_set(key,value);
+   g_free(key);g_free(value);
+}
 static void server_audio_view_build(server_audio_view_t *v) {
    memset(v, 0, sizeof(*v));
    guint rigs = audio_rigs ? audio_rigs->len : 0;
@@ -3917,8 +3950,15 @@ static void server_audio_view_build(server_audio_view_t *v) {
    }
    const guint existing = rigs * SB_COUNT + modems + sdrs * 3u + captures;
    const guint trunks = audio_document ? audio_document->trunk_count : 0;
+   guint tci_rigs=0;
+   if(audio_document)for(guint i=0;i<rigs;i++) {
+      const rr_server_audio_rig_view_t *r=g_ptr_array_index(audio_rigs,i);
+      if(!g_ascii_strcasecmp(r->backend_type,"tci") || r->tci_listen_url[0])
+         tci_rigs++;
+   }
    v->count = existing + trunks * 2u + (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0) +
-      (audio_document ? audio_document->tone_count + audio_document->addon_count : 0u);
+      (audio_document ? audio_document->tone_count + audio_document->addon_count : 0u) +
+      4u*tci_rigs;
    v->nodes = g_new0(rr_gtk_graph_node_t, MAX(v->count, 1u));
    v->ports = g_new0(rr_gtk_graph_port_t, MAX(v->count, 1u) * 32u);
    v->port_labels = g_new0(gchar *, MAX(v->count, 1u) * 32u);
