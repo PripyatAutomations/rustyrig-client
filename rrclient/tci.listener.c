@@ -67,12 +67,13 @@ static bool tci_config_valid(const rrclient_tci_listener_config_t *c) {
       !memchr(c->key_file,0,sizeof(c->key_file)))return false;
    GInetAddress *ip=g_inet_address_new_from_string(c->bind);
    if(!ip)return false;
-   /* Nonloopback exposure requires a separate authenticated listener
-    * implementation. A user supplied hostname cannot bypass this check. */
-   bool local=g_inet_address_get_is_loopback(ip);
+   /* The listener URL is an explicit bind selection. Localhost, LAN
+    * interface and VPN interface addresses are valid. Do not silently
+    * widen a requested interface to 0.0.0.0; that is a separate explicit
+    * choice. Firewall/WAN exposure remains the administrator's policy. */
    g_object_unref(ip);
-   return local && (!c->tls || (g_path_is_absolute(c->cert_file) &&
-                                g_path_is_absolute(c->key_file)));
+   return !c->tls || (g_path_is_absolute(c->cert_file) &&
+                      g_path_is_absolute(c->key_file));
 }
 bool rrclient_tci_listener_config_set(unsigned slot,const rrclient_tci_listener_config_t *c) {
    if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
