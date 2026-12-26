@@ -136,8 +136,8 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
       cairo_text_extents(cr,lines[i],&ext[i]);
       widest=MAX(widest,ext[i].width);
    }
-   const double pad=7./f->scale;
-   const double line_height=21./f->scale;
+   const double pad=8./f->scale;
+   const double line_height=24./f->scale;
    const double height=count*line_height+2.*pad;
    const double width=widest+2.*pad;
    if (width*f->scale>640. || length*f->scale<28.) return FALSE;
@@ -192,7 +192,7 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
    if ((!values && !endpoints) || f->scale<.3) return;
    cairo_save(cr);
    cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
-   cairo_set_font_size(cr,14./f->scale);
+   cairo_set_font_size(cr,16./f->scale);
    guint placed=0, attempted=0;
    /* Values have priority over endpoint names. Cap work on dense graphs. */
    for (guint pass=0;pass<2 && placed<48;pass++) {
@@ -201,7 +201,8 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
       for (guint i=0;i<f->wires->len && placed<48 && attempted<96;i++) {
          rr_wire_label_entry_t e=g_array_index(f->wires,rr_wire_label_entry_t,i);
          if (!e.path || e.path->status!=CAIRO_STATUS_SUCCESS) continue;
-         char label[512];
+         char label[512], alternate[512] = "";
+         gboolean has_alternate = FALSE;
          if (!pass) {
             if (!e.value || !*e.value) continue;
             g_strlcpy(label,e.value,sizeof(label));
@@ -211,20 +212,28 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
             if (!rr_wire_label_endpoints(e.path,&ax,&ay,&zx,&zy)) continue;
             const char *a=e.source && *e.source ? e.source : "?";
             const char *z=e.target && *e.target ? e.target : "?";
-            /* Allow moderately long labels on one line. Once they exceed
-             * the readable width, split by endpoint regardless of the
-             * cable direction; never split an endpoint's identifier. */
-            g_snprintf(label,sizeof(label),"A: %s / Z: %s",a,z);
+            char inline_label[512], stacked_label[512];
+            g_snprintf(inline_label,sizeof(inline_label),"A: %s / Z: %s",a,z);
+            g_snprintf(stacked_label,sizeof(stacked_label),"A: %s\nZ: %s",a,z);
             cairo_text_extents_t ext;
-            cairo_text_extents(cr,label,&ext);
-            if (ext.width*f->scale>320.) {
-               g_snprintf(label,sizeof(label),"A: %s\nZ: %s",a,z);
-            }
+            cairo_text_extents(cr,inline_label,&ext);
+            /* Stack when the combined label is long, the visible cable is
+             * mostly vertical, or the available viewport is narrow. If
+             * that placement collides, try the other arrangement. */
+            gboolean stack = ext.width*f->scale > 300. ||
+               ext.width > (f->viewport.x1-f->viewport.x0)*.45 ||
+               (fabs(zy-ay)>fabs(zx-ax)*1.3 && ext.width*f->scale>180.);
+            g_strlcpy(label,stack?stacked_label:inline_label,sizeof(label));
+            g_strlcpy(alternate,stack?inline_label:stacked_label,sizeof(alternate));
+            has_alternate=TRUE;
          }
          double len=rr_wire_label_sample(e.path,f->viewport,-1.,NULL,NULL,NULL,NULL);
          if (len*f->scale<28.) continue;
          attempted++;
-         if (rr_wire_label_place(cr,f,e.path,label,len,!pass)) placed++;
+         if (rr_wire_label_place(cr,f,e.path,label,len,!pass) ||
+             (has_alternate && rr_wire_label_place(cr,f,e.path,alternate,len,!pass))) {
+            placed++;
+         }
       }
    }
    cairo_restore(cr);
