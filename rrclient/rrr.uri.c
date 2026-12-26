@@ -21,6 +21,40 @@
 #include <errno.h>
 #endif
 
+#ifndef _WIN32
+/* Preserve Linux's atomic flags where available and set the equivalent
+ * descriptor modes explicitly on Darwin. */
+static int rrr_unix_socket(bool nonblocking) {
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+   return socket(AF_UNIX, SOCK_DGRAM |
+                 SOCK_CLOEXEC | (nonblocking ? SOCK_NONBLOCK : 0), 0);
+#else
+   int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+   if (fd < 0) {
+      return -1;
+   }
+   int flags = fcntl(fd, F_GETFD, 0);
+   if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
+      goto fail;
+   }
+   if (nonblocking) {
+      flags = fcntl(fd, F_GETFL, 0);
+      if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+         goto fail;
+      }
+   }
+   return fd;
+fail:
+   {
+      int saved_errno = errno;
+      close(fd);
+      errno = saved_errno;
+      return -1;
+   }
+#endif
+}
+#endif
+
 typedef struct {
    guint64 hz;
    char mode[16];
@@ -191,7 +225,7 @@ bool rrclient_rrr_forward(const char *uri) {
    if (!path) {
       return FALSE;
    }
-   int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+   int fd = rrr_unix_socket(false);
    struct sockaddr_un addr = {.sun_family = AF_UNIX};
    g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
    gboolean success = fd >= 0 && sendto(fd, uri, strlen(uri), 0, (struct sockaddr *)&addr, sizeof(addr)) == (ssize_t)strlen(uri);
@@ -235,13 +269,13 @@ void rrclient_rrr_listen(void) {
    if (!path) {
       return;
    }
-   int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+   int fd = rrr_unix_socket(true);
    struct sockaddr_un addr = {.sun_family = AF_UNIX};
    g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
    int bound = fd >= 0 ? bind(fd, (struct sockaddr *)&addr, sizeof(addr)) : -1;
    if (bound < 0 && errno == EADDRINUSE) {
       /* A crash can leave an inode. Never delete an active listener. */
-      int probe = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+      int probe = rrr_unix_socket(false);
       if (probe >= 0 && connect(probe, (struct sockaddr *)&addr, sizeof(addr)) < 0 && errno == ECONNREFUSED) {
          struct stat st;
          if (lstat(path, &st) == 0 && S_ISSOCK(st.st_mode) && st.st_uid == geteuid()) {
