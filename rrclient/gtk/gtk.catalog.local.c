@@ -5,6 +5,7 @@
 #include "gtk.catalog.internal.h"
 #include "gtk.serial.h"
 #include <rrclient/wsjtx.h>
+#include <rrclient/tci.listener.h>
 #include <rrclient/sercom.h>
 #include <rrclient/vrig.audio.h>
 #include <rrclient/audio.route.model.h>
@@ -575,6 +576,48 @@ void resource_local_update(void) {
 
    g_list_free_full(configured, g_free);
    resource_discover_devices(&scan);
+
+   /* Each virtual rig owns one stable TCI listener resource, independently
+    * of serial discovery and the shared WSJT-X reporter. */
+   {
+      GtkTreeIter root=wsjtx_tree_child(&browser->network_root,
+         "TCI listeners","group");
+      guint configured=0,online=0;
+      for(unsigned slot=0;slot<RR_SERCOM_VRIG_MAX;slot++) {
+         if(!rr_vrig_present(slot))continue;
+         rrclient_tci_listener_config_t config;
+         rrclient_tci_listener_config_get(slot,&config);
+         char address[128]={0};
+         bool tls=false,connected=false;
+         gboolean running=rrclient_tci_listener_address(slot,address,
+                                   sizeof(address),&tls,&connected);
+         if(config.enabled)configured++;
+         if(running)online++;
+         gchar *name=g_strdup_printf("vrig%u TCI",slot);
+         GtkTreeIter service=wsjtx_tree_child(&root,name,"network-service");
+         gchar *url=g_strdup_printf("%s://%s:%u/",
+            config.tls?"wss":"ws",config.bind,config.port);
+         gchar *details=g_strdup_printf(
+            "Virtual rig vrig%u · %s · %s · TCI CAT/PTT control via ttyCAT%u. "
+            "TX follows the virtual-rig backend and bound server permissions.",
+            slot,url,
+            config.tls?"TLS certificate enabled":"Plain WebSocket",slot);
+         resource_set_string(&service,STATE,
+            running?(connected?"Connected":"Listening"):
+            config.enabled?"Cannot bind":"Disabled");
+         resource_set_string(&service,DETAILS,details);
+         resource_set_string(&service,SERVICE,url);
+         resource_set_string(&service,BINDING,name);
+         resource_set_string(&service,PROFILE,"");
+         resource_set_string(&service,OURS,connected?"1 client":
+                                   running?"Awaiting connection":"");
+         g_free(name);g_free(url);g_free(details);
+      }
+      gchar *state=g_strdup_printf("%u enabled · %u listening",
+                                   configured,online);
+      resource_set_string(&root,STATE,state);
+      g_free(state);
+   }
    {
       GtkTreeIter service;
       GtkTreeModel *model = GTK_TREE_MODEL(browser->store);
