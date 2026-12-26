@@ -10444,28 +10444,48 @@ static void audio_trunk_selector_edit(guint index) {
    current=g_strdup_printf("%u",MIN(trunk->switch_selected,trunk->circuits));
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice),current);
    g_free(current);
+   GtkWidget *common=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(common),"0","A face");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(common),"1","B face");
+   current=g_strdup_printf("%u",trunk->switch_common_face);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(common),current);
+   g_free(current);
    GtkWidget *mode_label=gtk_label_new("Mode");
    GtkWidget *choice_label=gtk_label_new("SELECT");
+   GtkWidget *common_label=gtk_label_new("Common PCM socket");
    gtk_widget_set_halign(mode_label,GTK_ALIGN_START);
    gtk_widget_set_halign(choice_label,GTK_ALIGN_START);
+   gtk_widget_set_halign(common_label,GTK_ALIGN_START);
    gtk_grid_attach(GTK_GRID(grid),mode_label,0,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),mode,1,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),choice_label,0,1,1,1);
    gtk_grid_attach(GTK_GRID(grid),choice,1,1,1,1);
+   gtk_grid_attach(GTK_GRID(grid),common_label,0,2,1,1);
+   gtk_grid_attach(GTK_GRID(grid),common,1,2,1,1);
    GtkWidget *help=gtk_label_new("Both A and B faces share this selection.\n"
       "Off preserves all cables. PCM muting requires server executor support.");
    gtk_label_set_xalign(GTK_LABEL(help),0.f);
-   gtk_grid_attach(GTK_GRID(grid),help,0,2,2,1);
+   gtk_grid_attach(GTK_GRID(grid),help,0,3,2,1);
    gtk_widget_show_all(dialog);
    if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),audio_canvas)==GTK_RESPONSE_ACCEPT) {
       const char *m=gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
       const char *c=gtk_combo_box_get_active_id(GTK_COMBO_BOX(choice));
       const unsigned selected=c?(unsigned)g_ascii_strtoull(c,NULL,10):0u;
       const unsigned new_mode=m?(unsigned)g_ascii_strtoull(m,NULL,10):0u;
+      const char *side_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(common));
+      const unsigned new_face=side_id?
+         (unsigned)g_ascii_strtoull(side_id,NULL,10):0u;
+      const rr_audio_route_trunk_t *before=&audio_document->trunks[index];
+      const gboolean has_cables=before->circuits || before->switch_common_node[0];
       if (!audio_editable || !audio_lock_mine || *audio_pending_kind) {
          audio_status_set("Acquire the Remote Routing edit lock before changing a selector.");
+      } else if (has_cables &&
+          (new_face!=before->switch_common_face ||
+           new_mode!=before->switch_mode)) {
+         audio_status_set("Disconnect selector PCM cables before changing its mode or common face.");
       } else if (index<audio_document->trunk_count &&
                  rr_audio_route_trunk_select(audio_document,index,new_mode,selected)) {
+         if(new_mode) audio_document->trunks[index].switch_common_face=new_face;
          audio_dirty=TRUE;
          audio_history_capture_named("Set trunk selector");
          audio_size_canvas();
