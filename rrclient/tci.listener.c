@@ -66,6 +66,8 @@ static bool tci_config_valid(const rrclient_tci_listener_config_t *c) {
       !memchr(c->cert_file,0,sizeof(c->cert_file)) ||
       !memchr(c->key_file,0,sizeof(c->key_file)))return false;
    GInetAddress *ip=g_inet_address_new_from_string(c->bind);
+   if(!ip && !g_ascii_strcasecmp(c->bind,"localhost"))
+      ip=g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
    if(!ip)return false;
    /* The listener URL is an explicit bind selection. Localhost, LAN
     * interface and VPN interface addresses are valid. Do not silently
@@ -390,6 +392,12 @@ static bool tci_start_config(unsigned slot,const rrclient_tci_listener_config_t 
       }
    }
    GInetAddress *ip=g_inet_address_new_from_string(c->bind);
+   if(!ip && !g_ascii_strcasecmp(c->bind,"localhost"))
+      ip=g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+   if(!ip) {
+      if(certificate)g_object_unref(certificate);
+      return false;
+   }
    GSocketAddress *addr=g_inet_socket_address_new(ip,(guint16)c->port);
    GSocketService *service=g_socket_service_new();
    GError *error=NULL;
