@@ -3,6 +3,7 @@
  * GLib owner thread; no extra radio, audio or PTT routing is invented. */
 #include <rrclient/tci.client.h>
 #include <rrclient/sercom.h>
+#include <rrclient/database.h>
 #include <librustyrig/tci.session.h>
 #include <librustyaxe/transport.wss.h>
 #include <glib.h>
@@ -15,6 +16,39 @@ typedef struct {
 } tci_client_t;
 static tci_client_t peers[RR_SERCOM_VRIG_MAX];
 static guint poll_source;
+static bool tci_url_valid(const char *url) {
+   if(!url || strlen(url)>1024)return false;
+   GError *error=NULL;
+   GUri *uri=g_uri_parse(url,G_URI_FLAGS_NONE,&error);
+   g_clear_error(&error);
+   if(!uri)return false;
+   const char *scheme=g_uri_get_scheme(uri),*host=g_uri_get_host(uri);
+   const int port=g_uri_get_port(uri);
+   const bool ok=scheme && host && *host && port>0 && port<=65535 &&
+      (!g_ascii_strcasecmp(scheme,"ws") ||
+       !g_ascii_strcasecmp(scheme,"wss")) &&
+      !g_uri_get_userinfo(uri);
+   g_uri_unref(uri);
+   return ok;
+}
+bool rrclient_tci_client_config_get(unsigned slot,char *url,size_t cap) {
+   if(slot>=RR_SERCOM_VRIG_MAX)return false;
+   char key[96];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.connect-url",slot);
+   char *saved=rrclient_database_setting_get(key);
+   if(url && cap)g_strlcpy(url,saved?saved:"",cap);
+   bool configured=saved && *saved;
+   g_free(saved);
+   return configured;
+}
+bool rrclient_tci_client_config_set(unsigned slot,const char *url) {
+   if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
+      (url && *url && !tci_url_valid(url)))return false;
+   char key[96];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.connect-url",slot);
+   return rrclient_database_setting_set(key,url?url:"");
+}
+
 
 static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event event,
    rr_transport_channel_t *channel,const uint8_t *data,size_t size,void *user) {
@@ -89,7 +123,7 @@ static gboolean tci_client_poll(gpointer unused) {
 }
 bool rrclient_tci_client_connect(unsigned slot,const char *url) {
    if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
-      !url || !*url || peers[slot].transport || 
+      !tci_url_valid(url) || peers[slot].transport || 
       (!g_str_has_prefix(url,"ws://127.0.0.1:") &&
        !g_str_has_prefix(url,"ws://localhost:") &&
        !g_str_has_prefix(url,"wss://")))return false;
@@ -101,6 +135,13 @@ bool rrclient_tci_client_connect(unsigned slot,const char *url) {
    peers[slot].url=g_strdup(url);
    if(!poll_source)poll_source=g_timeout_add(30,tci_client_poll,NULL);
    return true;
+}
+bool rrclient_tci_client_apply(unsigned slot) {
+   if(slot>=RR_SERCOM_VRIG_MAX)return false;
+   char url[1025];
+   bool configured=rrclient_tci_client_config_get(slot,url,sizeof(url));
+   rrclient_tci_client_disconnect(slot);
+   return !configured || rrclient_tci_client_connect(slot,url);
 }
 bool rrclient_tci_client_send(unsigned slot,const char *wire) {
    if(slot>=RR_SERCOM_VRIG_MAX || !wire || !peers[slot].transport ||
