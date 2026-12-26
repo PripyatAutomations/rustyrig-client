@@ -1636,17 +1636,15 @@ static bool audio_chat_controller_matches(const char *controller) {
 /* Retain the v1.2-pre primary speaker sink gate separately from the
  * shared producer mute set, so other PCM consumers remain unaffected. */
 static char audio_primary_speaker_mute_source[64];
+static bool audio_mute_control_active(const char *controller);
 /* Read the cached binding on the core thread; no database access or
  * control-graph queries are performed inside the PCM callback. */
 void audio_speaker_mute_poll(void) {
-   bool valid = false, high = false;
-   if (audio_chat_controller_matches(audio_primary_speaker_mute_source)) {
-      high = rrclient_roomvoice_talking();
-      valid = true;
-   } else if (rr_roomtx_control_registered(audio_primary_speaker_mute_source)) {
-      rr_logic_output(audio_primary_speaker_mute_source, &valid, &high);
-   }
-   g_atomic_int_set(&audio_primary_speaker_muted, valid && high);
+   /* Compact controls publish CV (0..10 V), not necessarily a Boolean
+    * rr_roomtx source. The speaker must use the same >=5 V threshold as
+    * other graph MUTE sinks while retaining room-voice talkback gating. */
+   g_atomic_int_set(&audio_primary_speaker_muted,
+                    audio_mute_control_active(audio_primary_speaker_mute_source));
 }
 static bool audio_mute_controller_valid(const char *controller) {
    if (!controller || !*controller || audio_chat_controller_matches(controller)) {
