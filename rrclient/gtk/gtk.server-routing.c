@@ -9913,6 +9913,56 @@ static gboolean audio_server_link_edit(const server_audio_view_t *v, guint from,
    const guint ic_base=gpio_base+
       (srvgpio_model.blocks ? srvgpio_model.blocks->len : 0u)+
       (audio_document ? audio_document->tone_count : 0u);
+   /* Same generic wire gesture and revisioned document as other
+    * native media links. A TCI socket is just a typed RX/TX/IQ resource,
+    * not an independent authorization or a separate wire system. */
+   if(audio_document && v->ids[from] && v->ids[to] &&
+      (g_str_has_prefix(v->ids[from],"tci.") ||
+       g_str_has_prefix(v->ids[to],"tci."))) {
+      if(!audio_editable || !audio_lock_mine)return FALSE;
+      rr_audio_route_ic_link_t link={0};
+      if(g_str_has_prefix(v->ids[from],"tci.")) {
+         g_strlcpy(link.source,v->ids[from],sizeof(link.source));
+      } else if(audio_rigs && from<audio_rigs->len*SB_COUNT &&
+                from%SB_COUNT==SB_TX_HQ &&
+                (source_pin==1u || source_pin==2u)) {
+         const rr_server_audio_rig_view_t *rig=
+            g_ptr_array_index(audio_rigs,from/SB_COUNT);
+         g_snprintf(link.source,sizeof(link.source),"%s.mix.tx.hq",rig->id);
+      } else return FALSE;
+      if(g_str_has_prefix(v->ids[to],"tci.")) {
+         g_strlcpy(link.target,v->ids[to],sizeof(link.target));
+      } else if(audio_rigs && to<audio_rigs->len*SB_COUNT &&
+                to%SB_COUNT==SB_RX_HQ &&
+                (target_pin==0u || target_pin==2u)) {
+         const rr_server_audio_rig_view_t *rig=
+            g_ptr_array_index(audio_rigs,to/SB_COUNT);
+         g_snprintf(link.target,sizeof(link.target),"%s.mix.rx.hq",rig->id);
+      } else return FALSE;
+      const char *output=v->nodes[from].ports[source_pin].name;
+      const char *input=v->nodes[to].ports[target_pin].name;
+      if(!output || !input)return FALSE;
+      g_strlcpy(link.source_pin,output,sizeof(link.source_pin));
+      g_strlcpy(link.target_pin,input,sizeof(link.target_pin));
+      if(enable && rr_audio_route_page_of(audio_document,v->ids[from])!=
+         rr_audio_route_page_of(audio_document,v->ids[to])) {
+         audio_status_set("Use a trunk for cross-page TCI cables.");
+         return FALSE;
+      }
+      char reason[256]={0};
+      const gboolean ok=enable?
+         rr_audio_route_document_ic_link_put(audio_document,&link,
+                                             reason,sizeof(reason)):
+         rr_audio_route_document_ic_link_remove(audio_document,&link);
+      if(ok) {
+         audio_dirty=TRUE;
+         audio_history_capture();
+         audio_size_canvas();
+         audio_status_set("TCI graph cable staged; Apply to activate. "
+                          "PTT remains controlled by the rig backend.");
+      } else if(reason[0])audio_status_set(reason);
+      return ok;
+   }
    /* Graph-only public IC cables can be staged with inactive pins.
     * Native-to-IC adapters are a separate capability: never pretend that
     * saving an arbitrary physical endpoint makes it executable. */
