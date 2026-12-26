@@ -16,6 +16,7 @@ typedef struct {
    unsigned port;
    char bind[64];
    bool tls, connected;
+   guint64 generation; /* Invalidate queued CAT after disconnect/rebind. */
    GTlsCertificate *certificate;
 } slot_t;
 static slot_t slots[RR_SERCOM_VRIG_MAX];
@@ -117,17 +118,21 @@ bool rrclient_tci_listener_tx_set(unsigned slot,bool enabled) {
 typedef struct {
    GSocketConnection *conn; /* owned by the worker */
    unsigned slot;
+   guint64 generation;
    GTlsCertificate *certificate;
 } peer_t;
 typedef struct {
    unsigned slot;
+   guint64 generation;
    rr_tci_request_t request;
 } dispatch_t;
 static gboolean dispatch_main(gpointer data) {
    dispatch_t *d=data;
    unsigned slot=d->slot;
    rr_tci_request_t *r=&d->request;
-   if(!rr_vrig_present(slot) || r->receiver!=0 ||
+   if(!rr_vrig_present(slot) || !slots[slot].service ||
+      !slots[slot].connected ||
+      d->generation!=slots[slot].generation || r->receiver!=0 ||
       (r->operation!=RR_TCI_SET_VFO &&
        r->operation!=RR_TCI_SET_MODE &&
        r->operation!=RR_TCI_REQUEST_TRX)) {
@@ -167,6 +172,7 @@ static gboolean peer_removed(gpointer data) {
       g_object_unref(s->client);
       s->client=NULL;
       s->connected=false;
+      ++s->generation;
    }
    g_object_unref(p->conn);
    g_free(p);
@@ -291,7 +297,8 @@ static gpointer run_peer(gpointer userdata) {
                      operation==RR_TCI_SET_VFO ||
                      operation==RR_TCI_SET_MODE) {
                      dispatch_t *d=g_new0(dispatch_t,1);
-                     d->slot=p->slot;d->request=request;
+                     d->slot=p->slot;d->generation=p->generation;
+                     d->request=request;
                      g_main_context_invoke(NULL,dispatch_main,d);
                   } /* PTT, audio and IQ never acquire an implicit path. */
                }
@@ -314,7 +321,8 @@ static gboolean incoming(GSocketService *service,GSocketConnection *connection,
    slot_t *s=&slots[slot];
    if(s->client || !rr_vrig_present(slot))return FALSE;
    peer_t *p=g_new0(peer_t,1);
-   p->slot=slot;p->conn=g_object_ref(connection);
+   p->slot=slot;p->generation=++s->generation;
+   p->conn=g_object_ref(connection);
    p->certificate=s->certificate?g_object_ref(s->certificate):NULL;
    s->client=g_object_ref(connection);
    s->connected=true;
@@ -378,6 +386,7 @@ bool rrclient_tci_listener_apply(unsigned slot) {
 void rrclient_tci_listener_stop(unsigned slot) {
    if(slot>=RR_SERCOM_VRIG_MAX)return;
    slot_t *s=&slots[slot];
+   ++s->generation; /* Revoke requests queued by the previous socket. */
    if(s->service) {
       g_socket_service_stop(s->service);
       g_socket_listener_close(G_SOCKET_LISTENER(s->service));
