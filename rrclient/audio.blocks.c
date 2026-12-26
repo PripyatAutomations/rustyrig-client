@@ -47,6 +47,7 @@ typedef struct {
    char mix_sources[RR_AUDIO_MIX_INPUT_MAX][64];
    unsigned char mix_masks[RR_AUDIO_MIX_INPUT_MAX];
    bool mix_checked[RR_AUDIO_MIX_INPUT_MAX];
+   gint active_switch_input; /* Atomic current J route, 0=Off. */
    bool mix_ready;
    float other[320];
    bool other_valid;
@@ -2228,6 +2229,12 @@ static void util_apply(const rr_audio_utility_request_t *r) {
                 floorf(r->value) != r->value) {
                return;
             }
+            if (u->info.kind == 'J' && u->info.value != r->value) {
+               /* Break before make: remove buffered PCM from the old
+                * source before allowing a new selected stream. */
+               util_listener_flush(u);
+               g_atomic_int_set(&u->active_switch_input, (gint)r->value);
+            }
             u->info.value = r->value;
          } else {
             u->info.value = constrain(r->value, 0.f, 1.f);
@@ -2711,6 +2718,12 @@ static unsigned util_feed_mixer(const char *source, const void *pcm, size_t fram
          if (u->info.kind == 'J') {
             const unsigned selected = (unsigned)constrain(roundf(util_control(u)),
                                                           0.f, RR_AUDIO_SWITCH_INPUT_MAX);
+            /* CV can change independently of GUI/script property events.
+             * Exactly one publisher flushes the old route per transition. */
+            if (g_atomic_int_exchange(&u->active_switch_input,
+                                      (gint)selected) != (gint)selected) {
+               util_listener_flush(u);
+            }
             if (selected != j + 1) {
                break;
             }
