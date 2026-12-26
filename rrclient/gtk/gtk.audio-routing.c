@@ -7558,10 +7558,11 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
          };
          n++;
       }
+      const double select_y = 74. + n * 30.;
       p[n++] = (rr_gtk_graph_port_t){
          .name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09,
-         .y = 74. + n * 30.
+         .y = select_y
       };
       p[n++] = (rr_gtk_graph_port_t){
          .name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
@@ -7909,7 +7910,7 @@ static gboolean routing_mono_pcm_target(gint src_index, gint src_pin,
    const gboolean effect = sscanf(dst->id, "proc.utility.%u%c", &dst_slot, &tail) == 1 &&
       rr_audio_utility_get(dst_slot, &input) &&
       !rr_audio_utility_radio_view(input.kind) && input.kind != RR_UTILITY_RECORDER &&
-      input.kind != 'E' && input.kind != 'P';
+      input.kind != 'E' && input.kind != 'P' && input.kind != 'J';
    if ((!utility && !room && !effect) ||
        (!tx && !rx && !room && !mic && !effect) ||
        (room && g_str_has_prefix(src->id, "room.audio."))) {
@@ -8569,7 +8570,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                                  (control_info.kind == 'V' || control_info.kind == 'F' || control_info.kind == 'Y') &&
                                  (graph_drag_mixer || graph_drag_channel == 1);
       gboolean numeric = g_str_has_prefix(other->id, "control.") || utility_boolean;
-      gboolean mixer = info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P';
+      gboolean mixer = info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P' || info.kind == 'J';
       /* Passive AF taps accept either mixer clock and stereo sources.
        * Inline DSP remains 16 kHz mono until its executor supports other
        * formats; an AF viewer has a dedicated rate-aware tap in core. */
@@ -8628,7 +8629,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                   action = tone_port && !utility_boolean ? 'W' : 0;
                }
             } else if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm) {
-               action = info.kind == 'P' ? 'I' : (info.kind == 'E' ? (pin % 2 != 0) : (pin != 0)) ? 'J' : 'I';
+               action = info.kind == 'P' || info.kind == 'J' ? 'I' : (info.kind == 'E' ? (pin % 2 != 0) : (pin != 0)) ? 'J' : 'I';
             }
             break;
          }
@@ -8668,7 +8669,7 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             unsigned candidate_port = 0;
             if (p->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
                if (pcm) {
-                  candidate = info.kind == 'P' ? 'I' : (info.kind == 'E' ? (audio_index % 2 != 0) : (audio_index != 0)) ? 'J' : 'I';
+                  candidate = info.kind == 'P' || info.kind == 'J' ? 'I' : (info.kind == 'E' ? (audio_index % 2 != 0) : (audio_index != 0)) ? 'J' : 'I';
                }
                audio_index++;
             } else if (p->signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
@@ -19393,7 +19394,7 @@ static gboolean routing_disconnect_link(guint index, gint channel) {
          req.port_id = rr_audio_utility_numeric_port(info.kind, link->control_pin);
          g_strlcpy(req.source, src, sizeof(req.source));
       }
-      if (link->kind == RR_AG_NORMAL && (info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P')) {
+      if (link->kind == RR_AG_NORMAL && (info.kind == 'M' || info.kind == 'T' || info.kind == 'R' || info.kind == 'E' || info.kind == 'P' || info.kind == 'J')) {
          req.action = channel ? 'Y' : 'X';
          const char *suffix = "";
          if (g_str_has_prefix(src, "proc.utility.") && (link->src_channels & RR_AG_CHANNEL_RIGHT)) {
@@ -20588,7 +20589,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    if (existing && kind == 'P') {
       return routing_selector_dialog(existing);
    }
-   if (!kind || !strchr("GSLVNWCDMTREPFYlbhZ", kind)) {
+   if (!kind || !strchr("GSLVNWCDMTREPFYlbhZJ", kind)) {
       return FALSE;
    }
    GtkWidget *parent = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
@@ -20609,11 +20610,13 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
                       : kind == 'R' ? "Explicit Resampler"
                       : kind == 'E' ? "Monitor Mixer"
                       : kind == 'P' ? "Multi-input Selector"
+                      : kind == 'J' ? "Input Switch (8 → 1)"
+                      : kind == 'Z' ? "Output Switch (1 → 8)"
                                     : "A/B In";
-   gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P';
+   gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P' || kind == 'J';
    /* All native-rate inline DSP except the 16 kHz-specific Beep Buster,
     * CNG generator can run at either engine clock. */
-   gboolean clocked = mixer || strchr("GSLVCWDRYlbhZ", kind) != NULL;
+   gboolean clocked = mixer || strchr("GSLVCWDRYlbhZJ", kind) != NULL;
    char *title = g_strdup_printf("%s %s", existing ? "Configure" : "Add", name);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons(title, parent && GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -21777,6 +21780,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
    routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)", "utility:P");
     routing_add_subitem(audio_routing, "Audio Switch (1 → 8)", "utility:Z");
+    routing_add_subitem(audio_routing, "Audio Switch (8 → 1)", "utility:J");
    routing_add_subitem(resamplers, "Resampler", "utility:R");
    routing_add_subitem(audio_routing, "Switch, Input A/B", "utility:W");
    routing_add_subitem(audio_routing, "Switch, Output A/B", "utility:D");
