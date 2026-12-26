@@ -1,3 +1,10 @@
+rustyrig-client (1.2.0-1) unstable; urgency=medium
+
+  * Release RustyRig v1.2.0 from the stabilized split source tree.
+  * Preserve temporarily quarantined tests for the initial beta release.
+
+ -- Pripyat Automations <dangerousdevices@istabpeople.com>  Sat, 26 Dec 2026 09:00:00 +0000
+
 rustyrig-client (1.1.0~split1) testing; urgency=medium
 
   * Split native client from rustyrig-fw into an independently built source package.
