@@ -6,6 +6,7 @@
 #include "gtk.serial.h"
 #include <rrclient/wsjtx.h>
 #include <rrclient/tci.listener.h>
+#include <rrclient/tci.client.h>
 #include <rrclient/sercom.h>
 #include <rrclient/vrig.audio.h>
 #include <rrclient/audio.route.model.h>
@@ -611,6 +612,22 @@ void resource_local_update(void) {
          resource_set_string(&service,PROFILE,"");
          resource_set_string(&service,OURS,connected?"1 client":
                                    running?"Awaiting connection":"");
+         GtkTreeIter outbound=wsjtx_tree_child(&root,
+            g_strdup_printf("vrig%u outbound",slot),"network-service");
+         char remote[1025]={0};
+         bool connected_out=false;
+         const bool running_out=rrclient_tci_client_status(slot,remote,
+                                   sizeof(remote),&connected_out);
+         char saved_url[1025]={0};
+         const bool configured_out=rrclient_tci_client_config_get(slot,
+                                   saved_url,sizeof(saved_url));
+         resource_set_string(&outbound,STATE,running_out?
+            (connected_out?"Connected":"Connecting"):
+            configured_out?"Configured (offline)":"Disabled");
+         resource_set_string(&outbound,DETAILS,configured_out?saved_url:
+            "Optional TCI server connection for this virtual rig.");
+         resource_set_string(&outbound,SERVICE,configured_out?saved_url:"");
+         resource_set_string(&outbound,PROFILE,"");
          g_free(name);g_free(url);g_free(details);
       }
       gchar *state=g_strdup_printf("%u enabled · %u listening",
