@@ -2292,6 +2292,47 @@ void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *fram
 /* Invoked only on the client core context. TCI transport callbacks run
  * elsewhere and deliver owned, bounded packets through that context.
  * Native IQ never passes through the microphone/16k PCM engine. */
+/* A TCI RX stream is an ordinary graph PCM producer. No client listening
+ * route, soundcard, modem or encoder is silently connected. Format changes
+ * are prepared by the shared engine on this core context, not the socket
+ * callback. Stereo channels remain independent at L/R pins. */
+void audio_tci_pcm_receive(unsigned slot,unsigned receiver,
+                           const uint8_t *packet,size_t length) {
+   if(slot>=RR_SERCOM_VRIG_MAX || !packet)return;
+   rr_tci_stream_t stream={0};
+   if(!rr_tci_stream_parse(packet,length,&stream) ||
+      stream.type!=RR_TCI_RX_AUDIO_STREAM ||
+      stream.receiver!=receiver || !stream.payload_samples ||
+      (stream.channels!=1u && stream.channels!=2u) ||
+      stream.sample_rate>192000u)return;
+   const size_t frames=stream.payload_samples/stream.channels;
+   if(!frames)return;
+   float *samples=g_new(float,stream.payload_samples);
+   if(!samples)return;
+   if(rr_tci_samples_to_float(&stream,samples,stream.payload_samples)!=
+      stream.payload_samples) {
+      g_free(samples);
+      return;
+   }
+   char source[64];
+   g_snprintf(source,sizeof(source),"tci.vrig%u.rx",slot);
+   const rr_pcm_stream_format_t format={
+      .sample_rate_hz=stream.sample_rate,.channels=stream.channels,
+      .format=RR_PCM_F32LE
+   };
+   rr_pcm_stream_format_t previous={0};
+   rr_audio_engine_t *engine=audio_stream_engine(source);
+   if((!engine || !rr_audio_engine_stream_format(engine,source,&previous) ||
+       previous.sample_rate_hz!=format.sample_rate_hz ||
+       previous.channels!=format.channels ||
+       previous.format!=format.format) &&
+      !audio_local_rx_start_format(source,&format)) {
+      g_free(samples);
+      return;
+   }
+   (void)audio_local_rx_push_pcm(source,samples,frames);
+   g_free(samples);
+}
 void audio_tci_iq_receive(unsigned slot,unsigned receiver,unsigned epoch,
                           uint64_t center_hz,bool gap,
                           const uint8_t *packet,size_t length) {
