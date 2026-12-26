@@ -11904,6 +11904,68 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
       if (audio_canvas) gtk_widget_queue_draw(audio_canvas);
       return TRUE;
    }
+   /* Native MESSAGE adapters use the same generic drag/wire handlers
+    * and persistent add-on indices as the other server graph blocks. */
+   if(audio_document) {
+      const guint message_base=audio_tone_base()+audio_document->tone_count;
+      if(hit.node>=message_base &&
+         hit.node<message_base+audio_document->addon_count) {
+         const guint index=hit.node-message_base;
+         rr_audio_route_addon_t *addon=&audio_document->addons[index];
+         const gboolean is_message=
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN);
+         if(is_message) {
+            if(!hit.on_port && event->button==GDK_BUTTON_PRIMARY &&
+               event->type==GDK_2BUTTON_PRESS) {
+               server_audio_view_clear(&v);
+               if(audio_editable && audio_lock_request_for_edit()) {
+                  rr_audio_route_addon_t next=*addon;
+                  if(audio_message_settings(&next) &&
+                     rr_audio_route_document_addon_put(audio_document,&next)) {
+                     audio_dirty=TRUE;audio_history_capture();audio_size_canvas();
+                  }
+               }
+               return TRUE;
+            }
+            if(!hit.on_port && event->button==GDK_BUTTON_SECONDARY) {
+               server_audio_view_clear(&v);
+               audio_message_menu(event,index);
+               return TRUE;
+            }
+            if(event->button==GDK_BUTTON_PRIMARY &&
+               event->type==GDK_BUTTON_PRESS) {
+               if(hit.on_port && audio_editable) {
+                  if(v.nodes[hit.node].ports[hit.port].output) {
+                     audio_drag_source=(gint)hit.node;
+                     audio_drag_source_pin=hit.port;
+                  } else {
+                     audio_drag_target=(gint)hit.node;
+                     audio_drag_target_pin=hit.port;
+                  }
+               } else if(!hit.on_port) {
+                  const gboolean multi=(event->state &
+                     (GDK_SHIFT_MASK|GDK_CONTROL_MASK))!=0;
+                  (void)rrui_patch_selection_index(audio_selected_nodes,
+                     MIN(v.count,G_N_ELEMENTS(audio_selected_nodes)),
+                     hit.node,(event->state&GDK_SHIFT_MASK)!=0,
+                     (event->state&GDK_CONTROL_MASK)!=0);
+                  if(!multi && audio_editable) {
+                     audio_drag_node=(gint)hit.node;
+                     audio_drag_offset_x=x-v.nodes[hit.node].x;
+                     audio_drag_offset_y=y-v.nodes[hit.node].y;
+                  }
+               }
+               audio_drag_x=x;audio_drag_y=y;
+            }
+            server_audio_view_clear(&v);
+            gtk_widget_queue_draw(audio_canvas);
+            return TRUE;
+         }
+      }
+   }
    /* SDR continuation nodes live after the modem list and before
     * independent sound cards; they have no sound-card sink indices. */
    if (hit.node >= audio_rigs->len * SB_COUNT + (audio_modems ? audio_modems->len : 0)) {
