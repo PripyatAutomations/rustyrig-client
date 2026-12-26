@@ -4630,6 +4630,18 @@ static void server_audio_view_build(server_audio_view_t *v) {
             v->port_labels[offset] = g_strdup(shape.pins[k].label);
             v->ports[offset].name = v->port_labels[offset];
          }
+         if(t->switch_mode) {
+            const guint offset=n*32u+(guint)shape.count-1u;
+            g_snprintf(v->ports[offset].value_text,
+                       sizeof(v->ports[offset].value_text),
+                       "%u",t->switch_selected);
+            if(t->switch_cv_source[0]) {
+               g_free(v->port_labels[offset]);
+               v->port_labels[offset]=g_strdup(
+                  t->switch_cv_face==end?"SELECT · CV":"SELECT · peer CV");
+               v->ports[offset].name=v->port_labels[offset];
+            }
+         }
          /* A circuit is complete only after *both* terminal endpoints
           * exist and their exact graph pins still resolve. A decorative
           * trunk cable cannot make an unbound circuit executable. */
