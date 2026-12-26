@@ -4043,6 +4043,9 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
    audio_source_mute_refresh_cv();
    audio_cv_tick();
+   /* Keep every physical sink gate current as compact/logic CV changes.
+    * This is the core timer, never the real-time device callback. */
+   audio_speaker_mute_poll();
    if (primary_capture_device.native_endpoint) {
       tx_diag_capture_ticks++;
       tx_diag_capture_drained += (unsigned)rr_audio_host_endpoint_drain(
