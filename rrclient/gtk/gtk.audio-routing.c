@@ -12593,6 +12593,29 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_label_set_line_wrap(GTK_LABEL(tci_peer_tip),TRUE);
    gtk_label_set_xalign(GTK_LABEL(tci_peer_tip),0.);
    gtk_grid_attach(GTK_GRID(tci_grid),tci_peer_tip,0,7,2,1);
+   /* IQ is an optional receive resource of the outgoing TCI backend.
+    * Its typed IQ OUT stays patchable even if the peer disconnects. */
+   char iq_key[96],iq_rate_key[96];
+   g_snprintf(iq_key,sizeof(iq_key),"routing.vrig.%u.tci.iq-enabled",slot);
+   g_snprintf(iq_rate_key,sizeof(iq_rate_key),"routing.vrig.%u.tci.iq-rate",slot);
+   char *iq_saved=rrclient_database_setting_get(iq_key);
+   char *iq_rate_saved=rrclient_database_setting_get(iq_rate_key);
+   const bool iq_was=iq_saved && !strcmp(iq_saved,"true");
+   const char *old_iq_rate=iq_rate_saved && *iq_rate_saved?
+                           iq_rate_saved:"48000";
+   GtkWidget *tci_iq=gtk_check_button_new_with_label(
+      "Subscribe to receiver IQ (IQ OUT graph pin)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tci_iq),iq_was);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_iq,0,8,2,1);
+   GtkWidget *tci_iq_rate=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(tci_iq_rate),"48000","48 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(tci_iq_rate),"96000","96 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(tci_iq_rate),"192000","192 kHz");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(tci_iq_rate),"384000","384 kHz");
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(tci_iq_rate),old_iq_rate))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(tci_iq_rate),"48000");
+   gtk_grid_attach(GTK_GRID(tci_grid),gtk_label_new("IQ rate"),0,9,1,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_iq_rate,1,9,1,1);
 
 
    GtkWidget *line=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
@@ -12648,11 +12671,26 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
             g_warning("vrig%u: cannot apply TCI listener settings; verify port and TLS certificate",slot);
       }
       const char *requested_peer=gtk_entry_get_text(GTK_ENTRY(tci_peer_url));
-      if(g_strcmp0(requested_peer,peer_url)) {
-         if(!rrclient_tci_client_config_set(slot,requested_peer) ||
-            !rrclient_tci_client_apply(slot))
-            g_warning("vrig%u: failed saving/connecting TCI outbound URL",slot);
-      }
+      const gboolean iq_now=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tci_iq));
+      const char *new_iq_rate=gtk_combo_box_get_active_id(
+                                 GTK_COMBO_BOX(tci_iq_rate));
+      if(!new_iq_rate)new_iq_rate="48000";
+      const gboolean peer_changed=g_strcmp0(requested_peer,peer_url)!=0;
+      const gboolean iq_changed=iq_now!=iq_was ||
+                               strcmp(new_iq_rate,old_iq_rate)!=0;
+      gboolean saved_peer=true;
+      if(peer_changed)
+         saved_peer=rrclient_tci_client_config_set(slot,requested_peer);
+      if(iq_changed)
+         saved_peer=rrclient_database_setting_set(iq_key,
+                       iq_now?"true":"false") &&
+                    rrclient_database_setting_set(iq_rate_key,new_iq_rate) &&
+                    saved_peer;
+      if(saved_peer && (peer_changed || iq_changed)) {
+         if(!rrclient_tci_client_apply(slot))
+            g_warning("vrig%u: TCI peer could not apply new connection/IQ settings",slot);
+      } else if(!saved_peer)
+         g_warning("vrig%u: failed saving TCI outbound or IQ settings",slot);
       if(listener_uri)g_uri_unref(listener_uri);
       g_clear_error(&url_error);
       const bool requested_tx=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tci_tx));
@@ -12671,6 +12709,8 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
       }
       graph_canvas_update_size();
    }
+   g_free(iq_saved);
+   g_free(iq_rate_saved);
    gtk_widget_destroy(dialog);
 }
 static void routing_vrig_export(GtkCheckMenuItem *item, gpointer unused) {
