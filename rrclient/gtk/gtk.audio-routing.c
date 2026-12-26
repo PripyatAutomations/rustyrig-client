@@ -11761,6 +11761,93 @@ static gboolean routing_ab_switch_dialog(unsigned slot) {
    gtk_widget_destroy(dialog);
    return TRUE;
 }
+/* A single core property is the authority for GUI, scripts and CV. */
+static void routing_multiway_choice_changed(GtkComboBox *combo, gpointer data) {
+   const char *choice = gtk_combo_box_get_active_id(combo);
+   if (!choice) {
+      return;
+   }
+   char *end = NULL;
+   unsigned long output = strtoul(choice, &end, 10);
+   if (!end || *end || output > RR_AUDIO_SWITCH_OUTPUT_MAX) {
+      return;
+   }
+   rr_audio_utility_request_t req = {
+      .action = 'P', .slot = GPOINTER_TO_UINT(data), .value = (float)output
+   };
+   g_strlcpy(req.property, "select", sizeof(req.property));
+   rr_audio_utility_request(&req);
+   routing_queue();
+}
+
+/* The outlet is a normal registered PCM graph producer. Reading its real
+ * outgoing links gives the dropdown the current destination's display name. */
+static char *routing_multiway_destination(unsigned slot, unsigned output) {
+   char lane[64];
+   if (!graph_snapshot ||
+       !rr_audio_utility_switch_output_id(slot, output, lane, sizeof(lane))) {
+      return NULL;
+   }
+   for (guint i = 0; i < graph_snapshot->link_count; i++) {
+      const rr_ag_view_link_t *wire = &graph_snapshot->links[i];
+      if (wire->kind != RR_AG_NORMAL ||
+          wire->src >= graph_snapshot->node_count ||
+          wire->dst >= graph_snapshot->node_count ||
+          strcmp(graph_snapshot->nodes[wire->src].id, lane)) {
+         continue;
+      }
+      return routing_ab_label(graph_snapshot->nodes[wire->dst].id);
+   }
+   return NULL;
+}
+
+static gboolean routing_multiway_switch_dialog(unsigned slot) {
+   rr_audio_utility_info_t info = {0};
+   if (!rr_audio_utility_get(slot, &info) || info.kind != 'Z') {
+      return FALSE;
+   }
+   GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog = gtk_dialog_new_with_buttons(
+      "Audio Switch — Select destination",
+      GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Close", GTK_RESPONSE_CLOSE, NULL);
+   GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   gtk_container_set_border_width(GTK_CONTAINER(body), 12);
+   GtkWidget *combo = gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "0", "Off — no PCM output");
+   for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
+      char id[16];
+      g_snprintf(id, sizeof(id), "%u", i);
+      char *destination = routing_multiway_destination(slot, i);
+      char *label = g_strdup_printf("%u — %s", i,
+                                    destination && *destination ?
+                                       destination : "(not connected)");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), id, label);
+      g_free(label);
+      g_free(destination);
+   }
+   char current[16];
+   g_snprintf(current, sizeof(current), "%u",
+              (unsigned)CLAMP((int)roundf(info.value), 0,
+                              (int)RR_AUDIO_SWITCH_OUTPUT_MAX));
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), current);
+   gtk_box_pack_start(GTK_BOX(body), combo, FALSE, FALSE, 6);
+   GtkWidget *help = gtk_label_new(
+      "The selected outlet alone receives PCM. Output cables stay attached; "
+      "RustyScript select and the external 0–10 V SELECT pin operate the "
+      "same switch.");
+   gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
+   gtk_label_set_xalign(GTK_LABEL(help), 0.);
+   gtk_box_pack_start(GTK_BOX(body), help, FALSE, FALSE, 6);
+   g_signal_connect(combo, "changed",
+                    G_CALLBACK(routing_multiway_choice_changed),
+                    GUINT_TO_POINTER(slot));
+   gtk_widget_show_all(body);
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas);
+   gtk_widget_destroy(dialog);
+   return TRUE;
+}
 static gboolean routing_utility_dialog(char kind, unsigned existing);
 static void routing_utility_menu(GtkMenuItem *item, gpointer data) {
    (void)data;
