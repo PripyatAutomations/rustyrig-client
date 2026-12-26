@@ -10202,7 +10202,7 @@ static void audio_trunk_selector_edit(guint index) {
    gtk_grid_attach(GTK_GRID(grid),choice_label,0,1,1,1);
    gtk_grid_attach(GTK_GRID(grid),choice,1,1,1,1);
    GtkWidget *help=gtk_label_new("Both A and B faces share this selection.\n"
-      "Off silences all branches without disconnecting cables.");
+      "Off preserves all cables. PCM muting requires server executor support.");
    gtk_label_set_xalign(GTK_LABEL(help),0.f);
    gtk_grid_attach(GTK_GRID(grid),help,0,2,2,1);
    gtk_widget_show_all(dialog);
@@ -10219,7 +10219,7 @@ static void audio_trunk_selector_edit(guint index) {
          audio_history_capture_named("Set trunk selector");
          audio_size_canvas();
          gtk_widget_queue_draw(audio_canvas);
-         audio_status_set("Trunk selector staged; Apply pending.");
+         audio_status_set("Selector state staged; PCM switching is not yet active on the server.");
       } else {
          audio_status_set("Invalid trunk selector configuration.");
       }
