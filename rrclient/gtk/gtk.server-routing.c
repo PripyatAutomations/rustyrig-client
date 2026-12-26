@@ -4574,8 +4574,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
             }
          }
          v->ids[n] = g_strdup_printf("%s.%c", t->id, end ? 'B' : 'A');
-         v->details[n] = g_strdup_printf(shape.compound ?
-            "See pg %u" : "Paired trunk to Page %u",t->page[1-end]);
+         v->details[n] = t->switch_mode ?
+            g_strdup_printf("%s: %s | SELECT %u/%u | peer Page %u",
+               t->switch_mode==1?"Input Selector":"Output Selector",
+               t->switch_selected?"active":"Off",
+               t->switch_selected,t->circuits,t->page[1-end]) :
+            g_strdup_printf(shape.compound ?
+               "See pg %u" : "Paired trunk to Page %u",t->page[1-end]);
          rr_gtk_graph_trunk_node(&shape,&v->nodes[n],&v->ports[n*32u],32u);
          v->titles[n]=g_strdup(shape.compound ?
             (shape.compound_title[0]?shape.compound_title:"Compound") : shape.label);
@@ -10141,6 +10146,80 @@ static void audio_compound_properties(guint index) {
    gtk_widget_destroy(dialog);
    g_free(baseline);
 }
+/* A selector is the existing paired trunk with runtime selection state.
+ * Both faces edit the same saved identity. No cables are removed by Off. */
+static void audio_trunk_selector_edit(guint index) {
+   if (!audio_document || index>=audio_document->trunk_count ||
+       audio_document->trunks[index].compound_page)
+      return;
+   const rr_audio_route_trunk_t *trunk=&audio_document->trunks[index];
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWidget *dialog=gtk_dialog_new_with_buttons("Paired Trunk Selector",
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Apply",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+   GtkWidget *grid=gtk_grid_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),10);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+   gtk_container_set_border_width(GTK_CONTAINER(grid),14);
+   gtk_container_add(GTK_CONTAINER(area),grid);
+   GtkWidget *mode=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(mode),"0","Normal Trunk (all circuits)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(mode),"1","Input Selector (N to 1)");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(mode),"2","Output Selector (1 to N)");
+   gchar *current=g_strdup_printf("%u",trunk->switch_mode);
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(mode),current);
+   g_free(current);
+   GtkWidget *choice=gtk_combo_box_text_new();
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice),"0","0 — Off");
+   for(unsigned k=1;k<=trunk->circuits;k++) {
+      gchar *number=g_strdup_printf("%u",k);
+      gchar *label=g_strdup_printf("%u — Circuit %u",k,k);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(choice),number,label);
+      g_free(label);g_free(number);
+   }
+   current=g_strdup_printf("%u",MIN(trunk->switch_selected,trunk->circuits));
+   gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice),current);
+   g_free(current);
+   GtkWidget *mode_label=gtk_label_new("Mode");
+   GtkWidget *choice_label=gtk_label_new("SELECT");
+   gtk_widget_set_halign(mode_label,GTK_ALIGN_START);
+   gtk_widget_set_halign(choice_label,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(grid),mode_label,0,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),mode,1,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),choice_label,0,1,1,1);
+   gtk_grid_attach(GTK_GRID(grid),choice,1,1,1,1);
+   GtkWidget *help=gtk_label_new("Both A and B faces share this selection.\\n"
+      "Off silences all branches without disconnecting cables.");
+   gtk_label_set_xalign(GTK_LABEL(help),0.f);
+   gtk_grid_attach(GTK_GRID(grid),help,0,2,2,1);
+   gtk_widget_show_all(dialog);
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),audio_canvas)==GTK_RESPONSE_ACCEPT) {
+      const char *m=gtk_combo_box_get_active_id(GTK_COMBO_BOX(mode));
+      const char *c=gtk_combo_box_get_active_id(GTK_COMBO_BOX(choice));
+      const unsigned selected=c?(unsigned)g_ascii_strtoull(c,NULL,10):0u;
+      const unsigned new_mode=m?(unsigned)g_ascii_strtoull(m,NULL,10):0u;
+      if (!audio_editable || !audio_lock_mine || *audio_pending_kind) {
+         audio_status_set("Acquire the Remote Routing edit lock before changing a selector.");
+      } else if (index<audio_document->trunk_count &&
+                 rr_audio_route_trunk_select(audio_document,index,new_mode,selected)) {
+         audio_dirty=TRUE;
+         audio_history_capture_named("Set trunk selector");
+         audio_size_canvas();
+         gtk_widget_queue_draw(audio_canvas);
+         audio_status_set("Trunk selector staged; Apply pending.");
+      } else {
+         audio_status_set("Invalid trunk selector configuration.");
+      }
+   }
+   gtk_widget_destroy(dialog);
+}
+static void audio_trunk_selector_action(GtkMenuItem *item,gpointer unused) {
+   (void)unused;
+   audio_trunk_selector_edit(
+      GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"trunk-index")));
+}
 static void audio_trunk_properties(guint index) {
    if(!audio_document||index>=audio_document->trunk_count) return;
    if(audio_document->trunks[index].compound_page) {
@@ -10301,6 +10380,13 @@ static void audio_trunk_menu(GdkEventButton *event, guint node) {
    g_object_set_data(G_OBJECT(edit), "trunk-index", GUINT_TO_POINTER(i));
    g_signal_connect(edit, "activate", G_CALLBACK(audio_trunk_properties_action), NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu),edit);
+   if (!compound) {
+      GtkWidget *selector=gtk_menu_item_new_with_label("Selector mode / SELECT…");
+      g_object_set_data(G_OBJECT(selector),"trunk-index",GUINT_TO_POINTER(i));
+      g_signal_connect(selector,"activate",
+         G_CALLBACK(audio_trunk_selector_action),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),selector);
+   }
    if (compound) {
       GtkWidget *open=gtk_menu_item_new_with_label(
          side?"Return to Parent Schematic":"Open Internal Schematic");
