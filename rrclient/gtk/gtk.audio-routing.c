@@ -1847,9 +1847,85 @@ static gboolean routing_same_snapshot_node(const rr_ag_view_node_t *old, const r
 /* Reserve a layout slot even when the user temporarily hides inactive,
  * modem or effect blocks. This is geometry, not a visibility filter:
  * switching a checkbox must never make an occupied location available. */
-static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
-   if (!node || !routing_block_on_page(node->id))
+/* A switch outlet is a normal PCM source with a shared visual parent.
+ * Outlet identities never shift when a cable is added or removed. */
+static gboolean routing_switch_outlet(const char *id, unsigned *slot,
+                                      unsigned *output) {
+   unsigned s = 0, o = 0;
+   char trailing = 0;
+   if (!id || sscanf(id, "proc.utility.%u.N%u%c",
+                     &s, &o, &trailing) != 2 ||
+       !s || s > RR_AUDIO_UTILITY_MAX ||
+       !o || o > RR_AUDIO_SWITCH_OUTPUT_MAX) {
       return FALSE;
+   }
+   if (slot) {
+      *slot = s;
+   }
+   if (output) {
+      *output = o;
+   }
+   return TRUE;
+}
+
+/* Count connected outlets, then offer the lowest-numbered unused outlet as
+ * the only SPARE. Its stable identity will persist after it is patched. */
+static gboolean routing_switch_outlet_row(unsigned slot, unsigned output,
+                                          unsigned *row, gboolean *spare) {
+   if (!graph_snapshot || !slot || !output ||
+       output > RR_AUDIO_SWITCH_OUTPUT_MAX) {
+      return FALSE;
+   }
+   gboolean used[RR_AUDIO_SWITCH_OUTPUT_MAX] = {FALSE};
+   for (guint j = 0; j < graph_snapshot->link_count; j++) {
+      const rr_ag_view_link_t *edge = &graph_snapshot->links[j];
+      if (edge->kind != RR_AG_NORMAL ||
+          edge->src >= graph_snapshot->node_count) {
+         continue;
+      }
+      unsigned source_slot = 0, source_output = 0;
+      if (routing_switch_outlet(graph_snapshot->nodes[edge->src].id,
+                                &source_slot, &source_output) &&
+          source_slot == slot) {
+         used[source_output - 1] = TRUE;
+      }
+   }
+   unsigned first_free = 0;
+   for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
+      if (!used[i - 1]) {
+         first_free = i;
+         break;
+      }
+   }
+   if (!used[output - 1] && output != first_free) {
+      return FALSE;
+   }
+   unsigned position = 0;
+   for (unsigned i = 1; i < output; i++) {
+      position += used[i - 1] || i == first_free;
+   }
+   if (row) {
+      *row = position;
+   }
+   if (spare) {
+      *spare = !used[output - 1];
+   }
+   return TRUE;
+}
+static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
+   if (!node) {
+      return FALSE;
+   }
+   unsigned slot = 0, output = 0;
+   if (routing_switch_outlet(node->id, &slot, &output)) {
+      char parent[64];
+      g_snprintf(parent, sizeof(parent), "proc.utility.%u", slot);
+      if (!routing_block_on_page(parent)) {
+         return FALSE;
+      }
+   } else if (!routing_block_on_page(node->id)) {
+      return FALSE;
+   }
    /* The whole disabled dsp0 family is absent from the drawing, including
     * its HQ output and converter. Preserve saved wires for future re-enable. */
    if (g_str_has_prefix(node->id, "local.dsp0.mic.") &&
@@ -1864,38 +1940,10 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
 }
 static gboolean routing_compact_source_is_widget(const char *source);
 static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
-   /* A multiway switch displays connected outlets plus exactly one spare.
-    * The hidden outputs remain real, stable graph sources with persistent
-    * connections and script identities, just like trunk spare sockets. */
-   if (node && graph_snapshot && g_str_has_prefix(node->id, "proc.utility.")) {
-      unsigned slot = 0, output = 0;
-      char tail = 0;
-      if (sscanf(node->id, "proc.utility.%u.N%u%c",
-                 &slot, &output, &tail) == 2 &&
-          output >= 1 && output <= RR_AUDIO_SWITCH_OUTPUT_MAX) {
-         gboolean wired[RR_AUDIO_SWITCH_OUTPUT_MAX] = {FALSE};
-         char lane[64];
-         for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
-            rr_audio_utility_switch_output_id(slot, i, lane, sizeof(lane));
-            for (guint j = 0; j < graph_snapshot->link_count; j++) {
-               const rr_ag_view_link_t *wire = &graph_snapshot->links[j];
-               if (wire->kind == RR_AG_NORMAL &&
-                   wire->src < graph_snapshot->node_count &&
-                   !strcmp(graph_snapshot->nodes[wire->src].id, lane)) {
-                  wired[i - 1] = TRUE;
-                  break;
-               }
-            }
-         }
-         if (!wired[output - 1]) {
-            /* The first available unconnected outlet is the only spare. */
-            for (unsigned i = 1; i < output; i++) {
-               if (!wired[i - 1]) {
-                  return FALSE;
-               }
-            }
-         }
-      }
+   unsigned slot = 0, output = 0;
+   if (node && routing_switch_outlet(node->id, &slot, &output) &&
+       !routing_switch_outlet_row(slot, output, NULL, NULL)) {
+      return FALSE;
    }
    /* A compact control is the visual representation of its core CV source.
     * Do not also paint the core's synthetic control.UUID node. */
@@ -3699,6 +3747,11 @@ static unsigned routing_modem_slot_id(const char *id) {
    return 0;
 }
 static const char *routing_visual_id(const char *id, char out[64]) {
+   unsigned switch_slot = 0, switch_output = 0;
+   if (routing_switch_outlet(id, &switch_slot, &switch_output)) {
+      g_snprintf(out, 64, "proc.utility.%u", switch_slot);
+      return out;
+   }
    unsigned slot = routing_modem_slot_id(id);
    if (slot) {
       g_snprintf(out, 64, "modem%u.rx", slot);
