@@ -9778,6 +9778,42 @@ static gboolean audio_trunk_node_index(guint node) {
    const guint base = audio_trunk_base();
    return audio_document && node >= base && node - base < audio_document->trunk_count * 2u;
 }
+/* Exactly one external CV source owns the pair-wide SELECT input.
+ * Either face may accept it, but never both simultaneously. */
+static gboolean audio_trunk_select_wire(const server_audio_view_t *view,
+    guint trunk_node, guint endpoint, guint endpoint_pin, gboolean connect) {
+   if(!view || !audio_document || !audio_editable ||
+      !audio_trunk_node_index(trunk_node) || endpoint>=view->count ||
+      audio_trunk_node_index(endpoint) ||
+      endpoint_pin>=view->nodes[endpoint].port_count ||
+      !view->ids[endpoint]) return FALSE;
+   const guint relative=trunk_node-audio_trunk_base();
+   const guint index=relative/2u,side=relative%2u;
+   rr_audio_route_trunk_t *t=&audio_document->trunks[index];
+   const rr_gtk_graph_port_t *port=&view->nodes[endpoint].ports[endpoint_pin];
+   if(!t->switch_mode || t->compound_page ||
+      rr_audio_route_page_of(audio_document,view->ids[endpoint])!=t->page[side] ||
+      !port->output || port->signal!=RR_GTK_GRAPH_SIGNAL_NUMBER)
+      return FALSE;
+   if(connect) {
+      if(t->switch_cv_source[0]) return FALSE; /* Single controller. */
+      g_strlcpy(t->switch_cv_source,view->ids[endpoint],
+                sizeof(t->switch_cv_source));
+      t->switch_cv_pin=endpoint_pin;
+      t->switch_cv_face=side;
+   } else {
+      if(!t->switch_cv_source[0] || t->switch_cv_face!=side ||
+         strcmp(t->switch_cv_source,view->ids[endpoint]) ||
+         t->switch_cv_pin!=endpoint_pin) return FALSE;
+      t->switch_cv_source[0]=0;
+      t->switch_cv_pin=0;
+      t->switch_cv_face=0;
+   }
+   audio_dirty=TRUE;
+   audio_history_capture_named(connect?"Wire selector SELECT CV":"Disconnect selector SELECT CV");
+   audio_size_canvas();
+   return TRUE;
+}
 static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_node, guint channel, guint endpoint, guint endpoint_pin) {
    if (!view || !audio_document || !audio_editable || !audio_trunk_node_index(trunk_node) ||
        trunk_node >= view->count || endpoint >= view->count || audio_trunk_node_index(endpoint) ||
@@ -9790,6 +9826,8 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
       return FALSE;
    }
    rr_audio_route_trunk_t *t = &audio_document->trunks[index];
+   if (t->switch_mode && channel+1u==view->nodes[trunk_node].port_count)
+      return audio_trunk_select_wire(view,trunk_node,endpoint,endpoint_pin,TRUE);
    if (channel > t->circuits || channel >= RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS) {
       return FALSE;
    }
@@ -11521,7 +11559,13 @@ static gboolean audio_canvas_release(GtkWidget *widget, GdkEventButton *event, g
             guint endpoint = trunk == (guint)from ? (guint)to : (guint)from;
             guint trunk_pin = trunk == (guint)from ? source_pin : target_pin;
             guint terminal_pin = trunk == (guint)from ? target_pin : source_pin;
-            gboolean accepted = !(event->state & GDK_CONTROL_MASK) && audio_trunk_attach(&v, trunk, trunk_pin, endpoint, terminal_pin);
+            const gboolean select_wire=audio_document &&
+               audio_document->trunks[(trunk-trunk_base)/2u].switch_mode &&
+               trunk_pin+1u==v.nodes[trunk].port_count;
+            const gboolean accepted=select_wire && (event->state & GDK_CONTROL_MASK)?
+               audio_trunk_select_wire(&v,trunk,endpoint,terminal_pin,FALSE):
+               !(event->state & GDK_CONTROL_MASK) &&
+                  audio_trunk_attach(&v,trunk,trunk_pin,endpoint,terminal_pin);
             if (!accepted) {
                char detail[320];
                g_snprintf(detail, sizeof(detail),
