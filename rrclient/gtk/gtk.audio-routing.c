@@ -71,6 +71,7 @@ extern bool rrclient_database_window_forget_selected(const char *const *ids, siz
 #include "gtk.floating-panel.h"
 #include "gtk.serial.h"
 #include <rrclient/vrig.audio.h>
+#include <rrclient/tci.listener.h>
 #include "gtk.control-graph.h"
 #include "gtk.routing-pins.h"
 #include "gtk.wire-sag.h"
@@ -12512,6 +12513,14 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
        "Create/enable the separate virtual sound card");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(enabled),rr_vrig_audio_enabled(slot));
    gtk_box_pack_start(GTK_BOX(area),enabled,FALSE,FALSE,0);
+   GtkWidget *tci_tx=gtk_check_button_new_with_label(
+       "Allow TCI transmit requests (still subject to rig backend TX permission)");
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tci_tx),
+       rrclient_tci_listener_tx_enabled(slot));
+   gtk_widget_set_tooltip_text(tci_tx,
+       "TCI TRX commands use this virtual rig's bound CAT connection and the "
+       "server's ordinary PTT authorization. Turn off to reject TCI TX here.");
+   gtk_box_pack_start(GTK_BOX(area),tci_tx,FALSE,FALSE,0);
    GtkWidget *line=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
    gtk_box_pack_start(GTK_BOX(line),gtk_label_new("Audio channels"),FALSE,FALSE,0);
    GtkWidget *channels=gtk_combo_box_text_new();
@@ -12531,6 +12540,9 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_box_pack_start(GTK_BOX(area),tip,FALSE,FALSE,0);
    gtk_widget_show_all(gtk_dialog_get_content_area(GTK_DIALOG(dialog)));
    if (rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog), graph_canvas)==GTK_RESPONSE_ACCEPT) {
+      const bool requested_tx=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(tci_tx));
+      if(requested_tx!=rrclient_tci_listener_tx_enabled(slot))
+         rrclient_tci_listener_tx_set(slot,requested_tx);
       const char *selected=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels));
       unsigned mode=selected && !strcmp(selected,"1") ? 1u : 2u;
       if (mode != rr_vrig_audio_channels(slot)) {
