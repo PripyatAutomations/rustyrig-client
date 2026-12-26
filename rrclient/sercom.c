@@ -24,6 +24,7 @@
 #include <rrclient/cat.h>
 #include <rrclient/audio.h>
 #include <rrclient/sercom.h>
+#include <rrclient/tci.listener.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/database.h>
 #include <rrclient/rrclient.h>
@@ -2293,6 +2294,7 @@ static bool serial_wire_restore(void) {
 }
 
 void rr_sercom_shutdown(void) {
+   rrclient_tci_listener_shutdown();
    if (serial_wire_token) {
       event_off_token(serial_wire_token);
       serial_wire_token = NULL;
