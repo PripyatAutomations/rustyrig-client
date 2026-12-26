@@ -292,6 +292,50 @@ static gboolean server_annotations_visible = TRUE;
 /* Must precede the annotation persistence helpers. */
 static char audio_profile[128];
 static char audio_owner[37];
+/* An active Routing subscription alone may update the top-left transport
+ * LED. These are server-observed authenticated probe results, not guesses
+ * from saved wiring or an untrusted resource catalog. */
+typedef struct {
+   guint8 led; /* 1 connected, 2 connecting, 3 disconnected, 4 unwired */
+   gint64 observed_us;
+} audio_remote_trunk_state_t;
+static GHashTable *audio_remote_trunk_states;
+static guint8 audio_remote_trunk_led(const char *block_id) {
+   audio_remote_trunk_state_t *state=audio_remote_trunk_states?
+      g_hash_table_lookup(audio_remote_trunk_states,block_id):NULL;
+   return state && g_get_monotonic_time()>=state->observed_us &&
+      g_get_monotonic_time()-state->observed_us<15000000?
+      state->led:0;
+}
+static void audio_remote_trunk_status_clear(void) {
+   if(audio_remote_trunk_states)
+      g_hash_table_remove_all(audio_remote_trunk_states);
+}
+static gboolean audio_remote_trunk_status_observe(const char *batch) {
+   if(!batch || strlen(batch)>RR_AUDIO_ROUTE_MAX_ADDONS*100u)return FALSE;
+   if(!audio_remote_trunk_states)
+      audio_remote_trunk_states=g_hash_table_new_full(g_str_hash,g_str_equal,
+                                                      g_free,g_free);
+   if(!audio_remote_trunk_states)return FALSE;
+   gboolean any=FALSE;
+   gchar **entries=g_strsplit(batch,";",RR_AUDIO_ROUTE_MAX_ADDONS+2);
+   for(guint i=0;entries && entries[i] && i<RR_AUDIO_ROUTE_MAX_ADDONS;i++) {
+      char *eq=strchr(entries[i],'=');
+      if(!eq || eq==entries[i] || eq-entries[i]>=64u)continue;
+      *eq++=0;
+      guint8 led=!strcmp(eq,"connected")?1u:
+          !strcmp(eq,"connecting")?2u:
+          !strcmp(eq,"disconnected")?3u:
+          !strcmp(eq,"unwired")?4u:0u;
+      if(!led)continue;
+      audio_remote_trunk_state_t *state=g_new0(audio_remote_trunk_state_t,1);
+      state->led=led;state->observed_us=g_get_monotonic_time();
+      g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
+      any=TRUE;
+   }
+   g_strfreev(entries);
+   return any;
+}
 /* Local presentation state is scoped by immutable mesh identity.
  * Preserve existing profile keys for directly connected servers. */
 static const char *audio_view_identity(void) {
@@ -4982,11 +5026,18 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const gboolean rx_wired=(remote_pair || remote_in) &&
             rr_audio_route_message_peer_ready(audio_document,
                   binding.remote_node,binding.endpoint,TRUE);
+         const guint8 peer_led=(remote_pair || remote_in || remote_out)?
+            audio_remote_trunk_led(addon->id):0u;
+         const char *peer_text=peer_led==1?"connected":
+            peer_led==2?"connecting":
+            peer_led==3?"disconnected":
+            peer_led==4?"unwired":"unverified";
          v->details[n]=message?
             (remote_pair || remote_in || remote_out?
-               g_strdup_printf("%s · %s · TX %s / RX %s · peer status unverified",
+               g_strdup_printf("%s · %s · TX %s / RX %s · %s",
                   binding.remote_node,binding.endpoint,
-                  tx_wired?"wired":"unwired",rx_wired?"wired":"unwired"):
+                  tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
+                  peer_text):
                g_strdup(local_source?"RustyScript MESSAGE producer":
                                        "Local MESSAGE event sink")):
             g_strdup_printf(
@@ -5046,7 +5097,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
              * is reserved for an observed failure, never inferred from
              * an unpublished catalog or unverified route. */
             .runtime_led=(remote_pair || remote_in || remote_out)?
-               ((tx_wired || rx_wired)?2u:4u):4u,
+               (peer_led?peer_led:((tx_wired || rx_wired)?2u:4u)):4u,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
          };
@@ -13455,6 +13506,7 @@ static void audio_view_subscription(const char *profile) {
    audio_subscribed_profile[0] = audio_subscribed_owner[0] = 0;
    audio_tone_status_clear();
    audio_pcm_clear();
+   audio_remote_trunk_status_clear();
    if (profile && *profile) {
       char rate[G_ASCII_DTOSTR_BUF_SIZE];
       g_ascii_dtostr(rate, sizeof(rate), audio_status_hz);
@@ -13523,6 +13575,9 @@ static gboolean audio_status_runtime_result(const char *action, dict *row, const
        g_strcmp0(profile, audio_profile) || g_strcmp0(selected(), audio_profile))
       return TRUE;
    if (!g_strcmp0(action, "status-media")) {
+      const char *trunks=dict_get(row,"trunk_status",NULL);
+      if(trunks && audio_remote_trunk_status_observe(trunks) && audio_canvas)
+         gtk_widget_queue_draw(audio_canvas);
       /* One bounded status batch per visible-tab refresh. The server sends
        * stable rig UUIDs, so no site alias or media-slot guess is involved. */
       const char *frames = dict_get(row, "frames", "");
