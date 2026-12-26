@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stdlib.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <glib.h>
@@ -1103,7 +1104,7 @@ static void tls_pin_reply_event(const rr_event_message_t *message, void *unused)
 
 static void password_secret_clear(client_server_t *s) {
    if (s && s->pending_password_change) {
-      explicit_bzero(s->pending_password_change, strlen(s->pending_password_change));
+      OPENSSL_cleanse(s->pending_password_change, strlen(s->pending_password_change));
       free(s->pending_password_change);
       s->pending_password_change = NULL;
    }
@@ -1234,7 +1235,7 @@ static void password_change_submit(const rr_event_message_t *msg, void *ignored)
       Log(LOG_INFO, "auth.ws", "Password change submitted for %s; waiting for server confirmation", s->name);
    }
 done:
-   explicit_bzero(&request, sizeof(request));
+   OPENSSL_cleanse(&request, sizeof(request));
 }
 
 static void password_change_response(const char *event, const char *data, rrconn_t *conn, void *user) {
