@@ -136,11 +136,11 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
       cairo_text_extents(cr,lines[i],&ext[i]);
       widest=MAX(widest,ext[i].width);
    }
-   const double pad=5./f->scale;
-   const double line_height=16./f->scale;
+   const double pad=7./f->scale;
+   const double line_height=21./f->scale;
    const double height=count*line_height+2.*pad;
    const double width=widest+2.*pad;
-   if (width*f->scale>420. || length*f->scale<22.) return FALSE;
+   if (width*f->scale>560. || length*f->scale<28.) return FALSE;
    const double middle[]={.50,.38,.62,.25,.75,.15,.85};
    const double end[]={.88,.75,.62,.50,.38,.25,.12};
    const double *fractions=near_end?end:middle;
@@ -148,7 +148,7 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
       double x=0.,y=0.,nx=0.,ny=0.;
       rr_wire_label_sample(path,f->viewport,length*fractions[i],&x,&y,&nx,&ny);
       /* Offset perpendicular to the actual centerline, never over the wire. */
-      const double gap=6./f->scale+fabs(nx)*width*.5+fabs(ny)*height*.5;
+      const double gap=9./f->scale+fabs(nx)*width*.5+fabs(ny)*height*.5;
       for (int side=1;side>=-1;side-=2) {
          double cx=x+side*gap*nx,cy=y+side*gap*ny;
          rr_wire_label_rect_t box={cx-width*.5,cy-height*.5,cx+width*.5,cy+height*.5};
@@ -162,13 +162,13 @@ static inline gboolean rr_wire_label_place(cairo_t *cr,rr_wire_label_frame_t *f,
          const double edge_x=cx-side*nx*edge_distance;
          const double edge_y=cy-side*ny*edge_distance;
          cairo_save(cr);
-         cairo_set_line_width(cr,1.25/f->scale);
+         cairo_set_line_width(cr,2.25/f->scale);
          cairo_set_line_cap(cr,CAIRO_LINE_CAP_ROUND);
          cairo_set_source_rgba(cr,.88,.92,.95,.82);
          cairo_move_to(cr,edge_x,edge_y);
          cairo_line_to(cr,x,y);
          cairo_stroke(cr);
-         cairo_arc(cr,x,y,2.3/f->scale,0.,2.*G_PI);
+         cairo_arc(cr,x,y,3.8/f->scale,0.,2.*G_PI);
          cairo_fill(cr);
          cairo_restore(cr);
          cairo_set_source_rgba(cr,.10,.12,.15,.88);
@@ -192,7 +192,7 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
    if ((!values && !endpoints) || f->scale<.3) return;
    cairo_save(cr);
    cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_NORMAL);
-   cairo_set_font_size(cr,10./f->scale);
+   cairo_set_font_size(cr,14./f->scale);
    guint placed=0, attempted=0;
    /* Values have priority over endpoint names. Cap work on dense graphs. */
    for (guint pass=0;pass<2 && placed<48;pass++) {
@@ -223,7 +223,7 @@ static inline void rr_wire_labels_draw(cairo_t *cr,rr_wire_label_frame_t *f) {
             }
          }
          double len=rr_wire_label_sample(e.path,f->viewport,-1.,NULL,NULL,NULL,NULL);
-         if (len*f->scale<22.) continue;
+         if (len*f->scale<28.) continue;
          attempted++;
          if (rr_wire_label_place(cr,f,e.path,label,len,!pass)) placed++;
       }
