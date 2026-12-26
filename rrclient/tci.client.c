@@ -3,6 +3,8 @@
  * GLib owner thread; no extra radio, audio or PTT routing is invented. */
 #include <rrclient/tci.client.h>
 #include <rrclient/sercom.h>
+#include <rrclient/audio.h>
+#include <rrclient/rrclient.h>
 #include <rrclient/tci.listener.h>
 #include <rrclient/database.h>
 #include <librustyrig/tci.session.h>
@@ -14,10 +16,31 @@
 typedef struct {
    rr_transport_t *transport;
    char *url,*pending_url;
-   bool connected,closing;
+   bool connected,closing,dds_known,iq_gap;
+   uint64_t center_hz;
+   gint generation,queued_iq;
 } tci_client_t;
 static tci_client_t peers[RR_SERCOM_VRIG_MAX];
 static guint poll_source;
+typedef struct {
+   unsigned slot;
+   gint generation;
+   uint64_t center_hz;
+   size_t length;
+   bool gap;
+   uint8_t data[];
+} tci_iq_pending_t;
+static gboolean tci_iq_on_core(gpointer userdata) {
+   tci_iq_pending_t *work=userdata;
+   if(work->slot<RR_SERCOM_VRIG_MAX) {
+      tci_client_t *peer=&peers[work->slot];
+      if(g_atomic_int_get(&peer->generation)==work->generation)
+         audio_tci_iq_receive(work->slot,(unsigned)work->generation,
+             work->center_hz,work->gap,work->data,work->length);
+      g_atomic_int_add(&peer->queued_iq,-1);
+   }
+   return G_SOURCE_REMOVE;
+}
 static bool tci_url_valid(const char *url) {
    if(!url || strlen(url)>1024)return false;
    GError *error=NULL;
@@ -63,10 +86,56 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
    tci_client_t *peer=&peers[slot];
    if(event==RR_TRANSPORT_EVENT_OPEN) {
       peer->connected=true;peer->closing=false;
+      peer->center_hz=0;peer->dds_known=false;peer->iq_gap=true;
+      /* Subscribing to IQ is explicit. The socket never creates a graph
+       * wire; absent an IQ consumer, the core discards the samples. */
+      char key[96];
+      g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.iq-enabled",slot);
+      char *setting=rrclient_database_setting_get(key);
+      bool enabled=setting && !strcmp(setting,"true");
+      g_free(setting);
+      if(enabled) {
+         g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.iq-rate",slot);
+         setting=rrclient_database_setting_get(key);
+         guint64 rate=setting?g_ascii_strtoull(setting,NULL,10):48000u;
+         g_free(setting);
+         if(rate!=48000u && rate!=96000u &&
+            rate!=192000u && rate!=384000u)rate=48000u;
+         char cmd[64];
+         g_snprintf(cmd,sizeof(cmd),"iq_samplerate:%u;",(unsigned)rate);
+         (void)rr_transport_send_message(transport,cmd,strlen(cmd));
+         const char *start="iq_start:0;";
+         (void)rr_transport_send_message(transport,start,strlen(start));
+      }
       return;
    }
    if(event==RR_TRANSPORT_EVENT_CLOSE || event==RR_TRANSPORT_EVENT_ERROR) {
-      peer->connected=false;peer->closing=true;return;
+      peer->connected=false;peer->closing=true;peer->iq_gap=true;
+      g_atomic_int_inc(&peer->generation);
+      return;
+   }
+   if(event==RR_TRANSPORT_EVENT_BINARY_MESSAGE) {
+      rr_tci_stream_t stream={0};
+      if(!data || !rr_tci_stream_parse(data,size,&stream) ||
+         stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=0u ||
+         stream.channels!=2u)return;
+      if(g_atomic_int_get(&peer->queued_iq)>=3) {
+         peer->iq_gap=true;
+         return; /* Bounded network -> core backlog; drop newest frame. */
+      }
+      tci_iq_pending_t *work=g_malloc(sizeof(*work)+size);
+      if(!work) { peer->iq_gap=true;return; }
+      work->slot=slot;
+      work->generation=g_atomic_int_get(&peer->generation);
+      work->center_hz=peer->center_hz;
+      work->length=size;
+      work->gap=peer->iq_gap;
+      peer->iq_gap=false;
+      memcpy(work->data,data,size);
+      g_atomic_int_inc(&peer->queued_iq);
+      g_main_context_invoke_full(rrclient_core_context(),G_PRIORITY_DEFAULT,
+                                   tci_iq_on_core,work,g_free);
+      return;
    }
    if(event!=RR_TRANSPORT_EVENT_MESSAGE || !data || size>RR_TCI_MAX_TEXT)
       return;
@@ -79,6 +148,14 @@ static void tci_peer_event(rr_transport_t *transport,enum rr_transport_event eve
       rr_tci_request_t request={0};
       if(rr_tci_command_parse((const char*)data+begin,len,&command)) {
          rr_tci_operation_t op=rr_tci_request_decode(&command,&request);
+         if(request.receiver==0u &&
+            (op==RR_TCI_SET_DDS || op==RR_TCI_SET_VFO)) {
+            if(op==RR_TCI_SET_DDS) {
+               peer->center_hz=request.frequency_hz;
+               peer->dds_known=true;
+            } else if(!peer->dds_known && request.channel==0u)
+               peer->center_hz=request.frequency_hz;
+         }
          /* An outgoing TCI peer can report receiver state, never key TX
           * through an unsolicited TRX observation. Local graph binding
           * remains authoritative for status and CAT routing. */
@@ -178,6 +255,8 @@ bool rrclient_tci_client_send(unsigned slot,const char *wire) {
 void rrclient_tci_client_disconnect(unsigned slot) {
    if(slot>=RR_SERCOM_VRIG_MAX)return;
    tci_client_t *peer=&peers[slot];
+   g_atomic_int_inc(&peer->generation);
+   peer->iq_gap=true;
    if(peer->transport)rr_transport_close(peer->transport);
    peer->connected=false;
    g_clear_pointer(&peer->url,g_free);
