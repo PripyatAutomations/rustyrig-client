@@ -9778,6 +9778,49 @@ static gboolean audio_trunk_node_index(guint node) {
    const guint base = audio_trunk_base();
    return audio_document && node >= base && node - base < audio_document->trunk_count * 2u;
 }
+/* Rate is fixed by the first PCM connector on either face. Only
+ * inventory-backed rates are accepted; never silently assume 48 kHz. */
+static guint audio_trunk_pcm_rate(const server_audio_view_t *view,
+                                  guint endpoint,guint pin) {
+   if(!view || endpoint>=view->count || !audio_rigs ||
+      pin>=view->nodes[endpoint].port_count ||
+      view->nodes[endpoint].ports[pin].signal!=RR_GTK_GRAPH_SIGNAL_AUDIO)
+      return 0;
+   const guint rigs=audio_rigs->len;
+   if(endpoint<rigs*SB_COUNT) {
+      const rr_server_audio_rig_view_t *rig=
+         g_ptr_array_index(audio_rigs,endpoint/SB_COUNT);
+      switch(endpoint%SB_COUNT) {
+         case SB_RX_HQ: case SB_TX_HQ: return rig->hq_rate;
+         case SB_RX_SRC: return view->nodes[endpoint].ports[pin].output?
+                            16000u:rig->hq_rate;
+         case SB_TX_SRC: return view->nodes[endpoint].ports[pin].output?
+                            rig->hq_rate:16000u;
+         case SB_NET_RX: return rig->transport_rx_rate;
+         case SB_NET_TX: return rig->transport_tx_rate;
+         default: return 16000u;
+      }
+   }
+   const guint modems=audio_modems?audio_modems->len:0u;
+   if(endpoint<rigs*SB_COUNT+modems) {
+      const rr_server_audio_modem_view_t *worker=
+         g_ptr_array_index(audio_modems,endpoint-rigs*SB_COUNT);
+      if(g_str_has_prefix(worker->name,"rrs."))
+         return worker->script_pcm_rate;
+      return worker->modem_hq_rate?worker->modem_hq_rate:16000u;
+   }
+   const guint card_base=audio_capture_base();
+   if(audio_document && endpoint>=card_base &&
+      endpoint<card_base+audio_document->capture_count) {
+      const rr_audio_route_capture_node_t *card=
+         &audio_document->captures[endpoint-card_base];
+      if(view->nodes[endpoint].ports[pin].output)
+         return card->sample_rate_hz;
+      return card->sink_ref && card->sink_ref<=audio_document->sink_count?
+         audio_document->sinks[card->sink_ref-1u].sample_rate_hz:0u;
+   }
+   return 0; /* Native/IC provider must declare a clock first. */
+}
 /* Exactly one external CV source owns the pair-wide SELECT input.
  * Either face may accept it, but never both simultaneously. */
 static gboolean audio_trunk_select_wire(const server_audio_view_t *view,
@@ -9836,6 +9879,14 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
    if (!type || (p->disabled && !p->allow_inactive_patch) || !view->ids[endpoint] || rr_audio_route_page_of(audio_document, view->ids[endpoint]) != t->page[side]) {
       return FALSE;
    }
+   const guint rate=t->switch_mode && p->signal==RR_GTK_GRAPH_SIGNAL_AUDIO?
+      audio_trunk_pcm_rate(view,endpoint,endpoint_pin):0u;
+   if(t->switch_mode && p->signal==RR_GTK_GRAPH_SIGNAL_AUDIO &&
+      ((rate!=16000u && rate!=44100u && rate!=48000u) ||
+       (t->switch_rate_hz && rate!=t->switch_rate_hz))) {
+      audio_status_set("Selector PCM rate mismatch or unknown source clock; add an explicit resampler.");
+      return FALSE;
+   }
    unsigned role = rr_gtk_graph_port_role(p);
    unsigned direction = p->output ? (side == 0 ? 1u : 2u) : (side == 0 ? 2u : 1u);
    gboolean fresh = channel == t->circuits;
@@ -9887,6 +9938,8 @@ static gboolean audio_trunk_attach(const server_audio_view_t *view, guint trunk_
          return FALSE;
       }
    }
+   if(t->switch_mode && rate && !t->switch_rate_hz)
+      t->switch_rate_hz=rate;
    audio_dirty = TRUE;
    audio_size_canvas();
    return TRUE;
@@ -10370,6 +10423,12 @@ static void audio_trunk_disconnect_circuit_action(GtkMenuItem *item, gpointer un
            (trunk->circuits-channel-1)*sizeof(trunk->channel[0]));
    --trunk->circuits;
    memset(&trunk->channel[trunk->circuits],0,sizeof(trunk->channel[0]));
+   if(trunk->switch_mode) {
+      gboolean has_pcm=FALSE;
+      for(guint k=0;k<trunk->circuits;k++)
+         if(trunk->channel[k].type==3u) has_pcm=TRUE;
+      if(!has_pcm) trunk->switch_rate_hz=0u;
+   }
    audio_dirty=TRUE;
    audio_size_canvas();
    audio_status_set("Trunk circuit disconnected at both ends; Apply pending.");
