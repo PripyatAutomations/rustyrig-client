@@ -297,15 +297,17 @@ static char audio_owner[37];
  * from saved wiring or an untrusted resource catalog. */
 typedef struct {
    guint8 led; /* 1 connected, 2 connecting, 3 disconnected, 4 unwired */
+   guint8 audio; /* 0 unknown, 1 off, 2 awaiting, 3 compatible, 4 mismatch */
    gint64 observed_us;
 } audio_remote_trunk_state_t;
 static GHashTable *audio_remote_trunk_states;
-static guint8 audio_remote_trunk_led(const char *block_id) {
+static const audio_remote_trunk_state_t *audio_remote_trunk_observe(
+                                                    const char *block_id) {
    audio_remote_trunk_state_t *state=audio_remote_trunk_states?
       g_hash_table_lookup(audio_remote_trunk_states,block_id):NULL;
-   return state && g_get_monotonic_time()>=state->observed_us &&
-      g_get_monotonic_time()-state->observed_us<15000000?
-      state->led:0;
+   const gint64 now=g_get_monotonic_time();
+   return state && now>=state->observed_us &&
+      now-state->observed_us<15000000?state:NULL;
 }
 static void audio_remote_trunk_status_clear(void) {
    if(audio_remote_trunk_states)
@@ -323,13 +325,20 @@ static gboolean audio_remote_trunk_status_observe(const char *batch) {
       char *eq=strchr(entries[i],'=');
       if(!eq || eq==entries[i] || eq-entries[i]>=64u)continue;
       *eq++=0;
+      char *comma=strchr(eq,',');
+      if(comma)*comma++=0;
       guint8 led=!strcmp(eq,"connected")?1u:
           !strcmp(eq,"connecting")?2u:
           !strcmp(eq,"disconnected")?3u:
           !strcmp(eq,"unwired")?4u:0u;
       if(!led)continue;
       audio_remote_trunk_state_t *state=g_new0(audio_remote_trunk_state_t,1);
-      state->led=led;state->observed_us=g_get_monotonic_time();
+      state->led=led;
+      state->audio=comma?(!strcmp(comma,"off")?1u:
+          !strcmp(comma,"pending")?2u:
+          !strcmp(comma,"compatible")?3u:
+          !strcmp(comma,"mismatch")?4u:0u):0u;
+      state->observed_us=g_get_monotonic_time();
       g_hash_table_replace(audio_remote_trunk_states,g_strdup(entries[i]),state);
       any=TRUE;
    }
@@ -5026,8 +5035,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const gboolean rx_wired=(remote_pair || remote_in) &&
             rr_audio_route_message_peer_ready(audio_document,
                   binding.remote_node,binding.endpoint,TRUE);
-         const guint8 peer_led=(remote_pair || remote_in || remote_out)?
-            audio_remote_trunk_led(addon->id):0u;
+         const audio_remote_trunk_state_t *peer_state=
+            (remote_pair || remote_in || remote_out)?
+              audio_remote_trunk_observe(addon->id):NULL;
+         const guint8 peer_led=peer_state?peer_state->led:0u;
          rr_remote_audio_profile_t audio_profile={0};
          if(remote_pair)
             (void)rr_remote_audio_profile_from_trunk(addon,&audio_profile);
@@ -5037,13 +5048,17 @@ static void server_audio_view_build(server_audio_view_t *v) {
             peer_led==2?"connecting":
             peer_led==3?"disconnected":
             peer_led==4?"unwired":"unverified";
+         const char *audio_text=!media_selected?"":!peer_state?
+            " · audio unverified":peer_state->audio==4?
+            " · CODEC MISMATCH":peer_state->audio==3?
+            " · codec agreed; media inactive":
+            " · audio negotiation pending";
          v->details[n]=message?
             (remote_pair || remote_in || remote_out?
-               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s%s",
+               g_strdup_printf("%s · %s · TX %s / RX %s · %s%s",
                   binding.remote_node,binding.endpoint,
                   tx_wired?"wired":"unwired",rx_wired?"wired":"unwired",
-                  peer_text,media_selected?" · audio ":"",
-                  media_selected?"pending negotiation":""):
+                  peer_text,audio_text):
                g_strdup(local_source?"RustyScript MESSAGE producer":
                                        "Local MESSAGE event sink")):
             g_strdup_printf(
