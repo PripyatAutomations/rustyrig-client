@@ -1808,7 +1808,18 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          }
       }
       if (index == RR_AUDIO_MIX_INPUT_MAX) {
-         index = free_index;
+         if (u->info.kind == 'J' && add && r->port_id) {
+            /* The input ordinal is stable even after deleting an
+             * intervening cable or restoring a saved graph profile. */
+            const unsigned desired = r->port_id - 1u;
+            if (desired >= RR_AUDIO_SWITCH_INPUT_MAX ||
+                u->mix_masks[desired]) {
+               return;
+            }
+            index = desired;
+         } else {
+            index = free_index;
+         }
       }
       if ((u->info.kind == 'R' && index != 0) ||
           (u->info.kind == 'J' && index >= RR_AUDIO_SWITCH_INPUT_MAX)) {
@@ -3472,7 +3483,10 @@ void rr_audio_utility_init(void) {
             util_key(key, sizeof(key), slot, name);
             char *value = rrclient_database_setting_get(key);
             if (value && value[0] >= '1' && value[0] <= '3' && value[1] == ':' && value[2]) {
-               rr_audio_utility_request_t req = {.slot = slot};
+               rr_audio_utility_request_t req = {
+                  .slot = slot,
+                  .port_id = utilities[slot - 1].info.kind == 'J' ? j + 1u : 0u
+               };
                g_strlcpy(req.source, value + 2, sizeof(req.source));
                unsigned mask = value[0] - '0';
                if (mask & 1) {
