@@ -1383,7 +1383,7 @@ static void audio_rig_update(dict *row) {
              sizeof(view->tci_ca_file));
    g_strlcpy(view->tci_pin_sha256,dict_get(row,"tci_pin_sha256",""),
              sizeof(view->tci_pin_sha256));
-   view->tci_insecure_remote=dict_get_bool(row,"tci_insecure_remote",FALSE);
+   view->tci_insecure_remote=dict_get_bool(row,"tci_insecure_remote",TRUE);
    g_strlcpy(view->backend_vfos, dict_get(row, "backend_vfos", "A B"), sizeof(view->backend_vfos));
    view->backend_tx_enabled = !strcmp(dict_get(row, "backend_tx_enabled", "false"), "true");
    g_strlcpy(view->record_rx, dict_get(row, "record_rx", ""), sizeof(view->record_rx));
@@ -7723,15 +7723,17 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_entry_set_text(GTK_ENTRY(form.tci_pin_sha256),
        existing?existing->tci_pin_sha256:"");
    form.tci_insecure_remote=backend_form_row(tci_grid,5,
-       "Permit remote plaintext ws:// (not recommended)",gtk_check_button_new());
+       "Allow ws:// connections on trusted LANs / VPNs",gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_insecure_remote),
-       existing && existing->tci_insecure_remote);
+       !existing || existing->tci_insecure_remote);
    GtkWidget *tci_help=gtk_label_new(
        "The Listen URL is an independent TCI server role for this rig, "
        "regardless of CAT backend. The outgoing URL is the main endpoint "
        "when Backend = tci. WSS uses certificate and key files readable "
        "by rrserver. Until TCI client authentication is integrated, "
-       "the listener is loopback-only and provides status, not remote TX.");
+       "bind it only to a trusted LAN/VPN interface; the listener is "
+       "status-only until authenticated control is implemented. Never "
+       "publish this endpoint directly to the WAN.");
    gtk_label_set_line_wrap(GTK_LABEL(tci_help),TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(tci_help),60);
    gtk_widget_set_halign(tci_help,GTK_ALIGN_START);
