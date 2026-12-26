@@ -12616,6 +12616,21 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(tci_iq_rate),"48000");
    gtk_grid_attach(GTK_GRID(tci_grid),gtk_label_new("IQ rate"),0,9,1,1);
    gtk_grid_attach(GTK_GRID(tci_grid),tci_iq_rate,1,9,1,1);
+   char receiver_key[96];
+   g_snprintf(receiver_key,sizeof(receiver_key),"routing.vrig.%u.tci.receiver",slot);
+   char *receiver_saved=rrclient_database_setting_get(receiver_key);
+   GtkWidget *tci_receiver=gtk_combo_box_text_new();
+   for(unsigned r=0;r<8;r++) {
+      char value[8],label[32];
+      g_snprintf(value,sizeof(value),"%u",r);
+      g_snprintf(label,sizeof(label),"Receiver %u",r);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(tci_receiver),value,label);
+   }
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(tci_receiver),
+                receiver_saved && *receiver_saved?receiver_saved:"0"))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(tci_receiver),"0");
+   gtk_grid_attach(GTK_GRID(tci_grid),gtk_label_new("TCI receiver"),0,10,1,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_receiver,1,10,1,1);
 
 
    GtkWidget *line=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
@@ -12675,17 +12690,25 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
       const char *new_iq_rate=gtk_combo_box_get_active_id(
                                  GTK_COMBO_BOX(tci_iq_rate));
       if(!new_iq_rate)new_iq_rate="48000";
+      const char *new_receiver=gtk_combo_box_get_active_id(
+                                     GTK_COMBO_BOX(tci_receiver));
+      if(!new_receiver)new_receiver="0";
+      const char *old_receiver=receiver_saved && *receiver_saved?
+                                receiver_saved:"0";
       const gboolean peer_changed=g_strcmp0(requested_peer,peer_url)!=0;
       const gboolean iq_changed=iq_now!=iq_was ||
-                               strcmp(new_iq_rate,old_iq_rate)!=0;
+                               strcmp(new_iq_rate,old_iq_rate)!=0 ||
+                               strcmp(new_receiver,old_receiver)!=0;
       gboolean saved_peer=true;
       if(peer_changed)
          saved_peer=rrclient_tci_client_config_set(slot,requested_peer);
-      if(iq_changed)
-         saved_peer=rrclient_database_setting_set(iq_key,
-                       iq_now?"true":"false") &&
-                    rrclient_database_setting_set(iq_rate_key,new_iq_rate) &&
-                    saved_peer;
+      if(iq_changed) {
+         gboolean ok=rrclient_database_setting_set(iq_key,
+                          iq_now?"true":"false") &&
+                     rrclient_database_setting_set(iq_rate_key,new_iq_rate) &&
+                     rrclient_database_setting_set(receiver_key,new_receiver);
+         saved_peer=saved_peer && ok;
+      }
       if(saved_peer && (peer_changed || iq_changed)) {
          if(!rrclient_tci_client_apply(slot))
             g_warning("vrig%u: TCI peer could not apply new connection/IQ settings",slot);
@@ -12711,6 +12734,7 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    }
    g_free(iq_saved);
    g_free(iq_rate_saved);
+   g_free(receiver_saved);
    gtk_widget_destroy(dialog);
 }
 static void routing_vrig_export(GtkCheckMenuItem *item, gpointer unused) {
