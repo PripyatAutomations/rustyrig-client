@@ -330,7 +330,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    if (*count >= 3 || (g_str_has_prefix(node->id, "room.audio.") && *count >= 2))
       rr_gtk_graph_ports_space_evenly(routing_plugin_ports[index],
                                        *count, 82., 48.);
-   if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
+   if (node->type == RR_AG_SINK &&
+       g_str_has_prefix(node->id, "local.dsp") &&
+       g_str_has_suffix(node->id, ".speaker.hq")) {
       for (guint p = 0; p < *count; p++) {
          routing_plugin_ports[index][p].y += 16.;
       }
@@ -6371,7 +6373,9 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && pin->name) {
             if (!strcmp(pin->name, "MUTE") &&
                 (node->type == RR_AG_SOURCE ||
-                 !strcmp(node->id, "local.dsp0.speaker.hq"))) {
+                 (node->type == RR_AG_SINK &&
+                  g_str_has_prefix(node->id, "local.dsp") &&
+                  g_str_has_suffix(node->id, ".speaker.hq")))) {
                prefix = "mute:";
             } else if (utility && info.kind == 'F' && !strcmp(pin->name, "BYPASS")) {
                prefix = "bypass:";
