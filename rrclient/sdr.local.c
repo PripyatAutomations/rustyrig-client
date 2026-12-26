@@ -32,6 +32,11 @@ extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* macOS uses SO_NOSIGPIPE rather than Linux's MSG_NOSIGNAL. */
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
 /* Darwin lacks Linux-only SOCK_NONBLOCK/SOCK_CLOEXEC creation flags.
  * Set both descriptor modes via fcntl when atomic flags are unavailable. */
 static int local_sdr_seqpacket_socket(void) {
@@ -52,6 +57,16 @@ static int local_sdr_seqpacket_socket(void) {
       errno = saved_errno;
       return -1;
    }
+#ifdef SO_NOSIGPIPE
+   const int no_sigpipe = 1;
+   if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE,
+                  &no_sigpipe, sizeof(no_sigpipe)) < 0) {
+      const int saved_errno = errno;
+      close(fd);
+      errno = saved_errno;
+      return -1;
+   }
+#endif
    return fd;
 #endif
 }
