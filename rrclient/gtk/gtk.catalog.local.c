@@ -612,8 +612,10 @@ void resource_local_update(void) {
          resource_set_string(&service,PROFILE,"");
          resource_set_string(&service,OURS,connected?"1 client":
                                    running?"Awaiting connection":"");
-         GtkTreeIter outbound=wsjtx_tree_child(&root,
-            g_strdup_printf("vrig%u outbound",slot),"network-service");
+         gchar *outbound_name=g_strdup_printf("vrig%u outbound",slot);
+         GtkTreeIter outbound=wsjtx_tree_child(&root,outbound_name,
+                                                "network-service");
+         g_free(outbound_name);
          char remote[1025]={0};
          bool connected_out=false;
          const bool running_out=rrclient_tci_client_status(slot,remote,
