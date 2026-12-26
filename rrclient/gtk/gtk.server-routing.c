@@ -822,8 +822,8 @@ typedef struct {
    char backend_device[256], backend_model[64], backend_baud[24];
    char tci_listen_url[256],tci_listen_cert[256],tci_listen_key[256];
    char tci_ca_file[256],tci_pin_sha256[80];
-   guint tci_audio_channels;
-   gboolean tci_tx_resample,tci_insecure_remote;
+   guint tci_audio_channels,tci_iq_rate,tci_waterfall_fps;
+   gboolean tci_audio_enabled,tci_iq_enabled,tci_tx_resample,tci_insecure_remote;
    char backend_vfos[64];
    char rig_name[128], reconnect_interval[16], state_interval[16], hamlib_timeout[16], flrig_timeout[16], flrig_ptt_max[16], ptt_watchdog[16];
    char audio_rate[16];
@@ -1340,6 +1340,10 @@ static void audio_rig_update(dict *row) {
          g_strlcpy(existing->tci_pin_sha256,dict_get(row,"tci_pin_sha256",existing->tci_pin_sha256),
                    sizeof(existing->tci_pin_sha256));
          existing->tci_tx_resample=dict_get_bool(row,"tci_tx_resample",TRUE);
+         existing->tci_audio_enabled=dict_get_bool(row,"tci_audio_enabled",TRUE);
+         existing->tci_iq_enabled=dict_get_bool(row,"tci_iq_enabled",TRUE);
+         existing->tci_iq_rate=(guint)dict_get_ulong(row,"tci_iq_rate",48000);
+         existing->tci_waterfall_fps=(guint)dict_get_ulong(row,"tci_waterfall_fps",5);
          existing->tci_audio_channels=(guint)dict_get_ulong(row,
                                       "tci_audio_channels",1);
          if(existing->tci_audio_channels!=2u)existing->tci_audio_channels=1u;
@@ -1389,6 +1393,10 @@ static void audio_rig_update(dict *row) {
    g_strlcpy(view->tci_pin_sha256,dict_get(row,"tci_pin_sha256",""),
              sizeof(view->tci_pin_sha256));
    view->tci_tx_resample=dict_get_bool(row,"tci_tx_resample",TRUE);
+   view->tci_audio_enabled=dict_get_bool(row,"tci_audio_enabled",TRUE);
+   view->tci_iq_enabled=dict_get_bool(row,"tci_iq_enabled",TRUE);
+   view->tci_iq_rate=(guint)dict_get_ulong(row,"tci_iq_rate",48000);
+   view->tci_waterfall_fps=(guint)dict_get_ulong(row,"tci_waterfall_fps",5);
    view->tci_audio_channels=(guint)dict_get_ulong(row,"tci_audio_channels",1);
    if(view->tci_audio_channels!=2u)view->tci_audio_channels=1u;
    view->tci_insecure_remote=dict_get_bool(row,"tci_insecure_remote",TRUE);
@@ -7572,6 +7580,7 @@ typedef struct {
    GtkWidget *tci_listen_url,*tci_listen_cert,*tci_listen_key;
    GtkWidget *tci_ca_file,*tci_pin_sha256,*tci_insecure_remote;
    GtkWidget *tci_audio_channels,*tci_tx_resample;
+   GtkWidget *tci_audio_enabled,*tci_iq_enabled,*tci_iq_rate,*tci_waterfall_fps;
 } server_backend_form_t;
 static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    server_backend_form_t *f = user;
@@ -7934,7 +7943,44 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
        "Resample TX HQ audio to TCI 48 kHz",gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_tx_resample),
        !existing || existing->tci_tx_resample);
-   form.tci_insecure_remote=backend_form_row(tci_grid,7,
+   form.tci_audio_enabled=backend_form_row(tci_grid,7,
+       "Enable RX audio when patched",gtk_check_button_new());
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_audio_enabled),
+       !existing || existing->tci_audio_enabled);
+   form.tci_iq_enabled=backend_form_row(tci_grid,8,
+       "Enable raw IQ when patched (high bandwidth)",gtk_check_button_new());
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_iq_enabled),
+       !existing || existing->tci_iq_enabled);
+   form.tci_iq_rate=backend_form_row(tci_grid,9,
+       "IQ sample rate",gtk_combo_box_text_new());
+   const guint iq_choices[]={48000,96000,192000,384000};
+   for(guint k=0;k<G_N_ELEMENTS(iq_choices);k++) {
+      char rate[16],caption[32];
+      g_snprintf(rate,sizeof(rate),"%u",iq_choices[k]);
+      g_snprintf(caption,sizeof(caption),"%u kHz",iq_choices[k]/1000u);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.tci_iq_rate),
+                                 rate,caption);
+   }
+   char default_iq_rate[16];
+   g_snprintf(default_iq_rate,sizeof(default_iq_rate),"%u",
+       existing && existing->tci_iq_rate?existing->tci_iq_rate:48000u);
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.tci_iq_rate),
+                                    default_iq_rate))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.tci_iq_rate),"48000");
+   form.tci_waterfall_fps=backend_form_row(tci_grid,10,
+       "Waterfall updates (rows/sec)",gtk_combo_box_text_new());
+   const guint wf_choices[]={1,2,5,10,15,20};
+   for(guint k=0;k<G_N_ELEMENTS(wf_choices);k++) {
+      char n[8];g_snprintf(n,sizeof(n),"%u",wf_choices[k]);
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.tci_waterfall_fps),n,n);
+   }
+   char default_wf_fps[8];
+   g_snprintf(default_wf_fps,sizeof(default_wf_fps),"%u",
+       existing && existing->tci_waterfall_fps?existing->tci_waterfall_fps:5u);
+   if(!gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.tci_waterfall_fps),
+                                    default_wf_fps))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(form.tci_waterfall_fps),"5");
+   form.tci_insecure_remote=backend_form_row(tci_grid,11,
        "Allow ws:// connections on trusted LANs / VPNs",gtk_check_button_new());
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tci_insecure_remote),
        !existing || existing->tci_insecure_remote);
@@ -7949,7 +7995,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_label_set_line_wrap(GTK_LABEL(tci_help),TRUE);
    gtk_label_set_max_width_chars(GTK_LABEL(tci_help),60);
    gtk_widget_set_halign(tci_help,GTK_ALIGN_START);
-   gtk_grid_attach(GTK_GRID(tci_grid),tci_help,0,8,2,1);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_help,0,12,2,1);
    if(existing && existing->tci_listen_url[0])
       gtk_expander_set_expanded(GTK_EXPANDER(tci_options),TRUE);
    g_signal_connect(form.type, "changed", G_CALLBACK(backend_form_type_changed), &form);
@@ -8020,6 +8066,16 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
          gtk_entry_get_text(GTK_ENTRY(form.tci_pin_sha256)));
       g_key_file_set_string(kf,"backend","tci_audio_channels",
          gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.tci_audio_channels)));
+      g_key_file_set_string(kf,"backend","tci_audio_enabled",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.tci_audio_enabled))?
+         "true":"false");
+      g_key_file_set_string(kf,"backend","tci_iq_enabled",
+         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.tci_iq_enabled))?
+         "true":"false");
+      g_key_file_set_string(kf,"backend","tci_iq_rate",
+         gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.tci_iq_rate)));
+      g_key_file_set_string(kf,"backend","tci_waterfall_fps",
+         gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.tci_waterfall_fps)));
       g_key_file_set_string(kf,"backend","tci_tx_resample",
          gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(form.tci_tx_resample))?
          "true":"false");
