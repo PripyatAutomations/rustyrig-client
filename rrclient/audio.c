@@ -2324,8 +2324,7 @@ void audio_tci_iq_receive(unsigned slot,unsigned epoch,uint64_t center_hz,
          (void)rr_audio_graph_port_emit(ctx.graph,source,RR_TCI_IQ,
                    RR_SIGNAL_IQ,&chunk,sizeof(chunk),audio_iq_dispatch,&ctx);
       }
-      sequence[slot]+=count;
-      rr_audio_graph_pcm_account(source,TRUE,count);
+      sequence[slot]+=count; /* IQ frames are not PCM telemetry. */
    }
    g_free(samples);
 }
