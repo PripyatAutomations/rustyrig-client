@@ -1864,6 +1864,39 @@ static gboolean routing_pcm_node_reserved(const rr_ag_view_node_t *node) {
 }
 static gboolean routing_compact_source_is_widget(const char *source);
 static gboolean routing_pcm_node_visible(const rr_ag_view_node_t *node) {
+   /* A multiway switch displays connected outlets plus exactly one spare.
+    * The hidden outputs remain real, stable graph sources with persistent
+    * connections and script identities, just like trunk spare sockets. */
+   if (node && graph_snapshot && g_str_has_prefix(node->id, "proc.utility.")) {
+      unsigned slot = 0, output = 0;
+      char tail = 0;
+      if (sscanf(node->id, "proc.utility.%u.N%u%c",
+                 &slot, &output, &tail) == 2 &&
+          output >= 1 && output <= RR_AUDIO_SWITCH_OUTPUT_MAX) {
+         gboolean wired[RR_AUDIO_SWITCH_OUTPUT_MAX] = {FALSE};
+         char lane[64];
+         for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
+            rr_audio_utility_switch_output_id(slot, i, lane, sizeof(lane));
+            for (guint j = 0; j < graph_snapshot->link_count; j++) {
+               const rr_ag_view_link_t *wire = &graph_snapshot->links[j];
+               if (wire->kind == RR_AG_NORMAL &&
+                   wire->src < graph_snapshot->node_count &&
+                   !strcmp(graph_snapshot->nodes[wire->src].id, lane)) {
+                  wired[i - 1] = TRUE;
+                  break;
+               }
+            }
+         }
+         if (!wired[output - 1]) {
+            /* The first available unconnected outlet is the only spare. */
+            for (unsigned i = 1; i < output; i++) {
+               if (!wired[i - 1]) {
+                  return FALSE;
+               }
+            }
+         }
+      }
+   }
    /* A compact control is the visual representation of its core CV source.
     * Do not also paint the core's synthetic control.UUID node. */
    if (node && routing_compact_source_is_widget(node->id))
