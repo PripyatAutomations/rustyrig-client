@@ -401,7 +401,7 @@ ${BUILD_DIR}/rrclient/gtk/ui.speech.o: rrclient/gtk/ui.speech.c ${BUILD_HEADERS}
 GTK_HOST_IMPORT := $(if $(filter WIN64,$(OS)),-L$(BUILD_DIR) -l:rrclient.exe.a,)
 ${gtk_module}: ${BUILD_HEADERS} ${gtk_module_real_objs} $(if $(filter WIN64,$(OS)),${rrclient})
 	@echo "[link] $@ from $(words ${gtk_module_real_objs}) objects"
-	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${GTK_LDFLAGS} ${notify_ldflags} $(GTK_HOST_IMPORT) || exit 2
+	@${CC} ${LIB_LDFLAGS} -o $@ ${gtk_module_real_objs} ${LDFLAGS} ${GTK_LDFLAGS} ${notify_ldflags} $(GTK_HOST_IMPORT) || exit 2
 ifeq ($(OS),WIN64)
 	@objdump -f $@ | grep -Fq pei-x86-64 || { echo "ERROR: GTK module is not Win64 PE" >&2; exit 2; }
 else
