@@ -2292,12 +2292,13 @@ void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *fram
 /* Invoked only on the client core context. TCI transport callbacks run
  * elsewhere and deliver owned, bounded packets through that context.
  * Native IQ never passes through the microphone/16k PCM engine. */
-void audio_tci_iq_receive(unsigned slot,unsigned epoch,uint64_t center_hz,
-                          bool gap,const uint8_t *packet,size_t length) {
+void audio_tci_iq_receive(unsigned slot,unsigned receiver,unsigned epoch,
+                          uint64_t center_hz,bool gap,
+                          const uint8_t *packet,size_t length) {
    if(slot>=RR_SERCOM_VRIG_MAX || !packet || !iq_execution_graph)return;
    rr_tci_stream_t stream={0};
    if(!rr_tci_stream_parse(packet,length,&stream) ||
-      stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=0u ||
+      stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=receiver ||
       stream.channels!=2u || !stream.payload_samples)return;
    static unsigned last_epoch[RR_SERCOM_VRIG_MAX];
    static uint64_t sequence[RR_SERCOM_VRIG_MAX];
