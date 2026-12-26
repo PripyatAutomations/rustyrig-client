@@ -7313,6 +7313,20 @@ static gint routing_mono_stereo_drop(double local_y) {
 #define RR_LISTENER_VISIBLE 1u
 #define RR_SELECTOR_VISIBLE 3u
 static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot, guint *count) {
+   if (kind == 'Z') {
+      /* Stable PCM source nodes carry the eight outgoing cables; the
+       * parent accepts only audio input and an external CV selector. */
+      static const rr_gtk_graph_port_t pins[] = {
+         {.name = "IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 87.},
+         {.name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 125.}
+      };
+      if (count) {
+         *count = G_N_ELEMENTS(pins);
+      }
+      return pins;
+   }
    if (kind == RR_UTILITY_RECORDER) {
       static const rr_gtk_graph_port_t input = {
          .name = "AUDIO IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
@@ -20279,7 +20293,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    if (existing && kind == 'P') {
       return routing_selector_dialog(existing);
    }
-   if (!kind || !strchr("GSLVNWCDMTREPFYlbh", kind)) {
+   if (!kind || !strchr("GSLVNWCDMTREPFYlbhZ", kind)) {
       return FALSE;
    }
    GtkWidget *parent = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
@@ -20304,7 +20318,7 @@ static gboolean routing_utility_dialog(char kind, unsigned existing) {
    gboolean mixer = kind == 'M' || kind == 'T' || kind == 'E' || kind == 'P';
    /* All native-rate inline DSP except the 16 kHz-specific Beep Buster,
     * CNG generator can run at either engine clock. */
-   gboolean clocked = mixer || strchr("GSLVCWDRYlbh", kind) != NULL;
+   gboolean clocked = mixer || strchr("GSLVCWDRYlbhZ", kind) != NULL;
    char *title = g_strdup_printf("%s %s", existing ? "Configure" : "Add", name);
    GtkWidget *dialog =
       gtk_dialog_new_with_buttons(title, parent && GTK_IS_WINDOW(parent) ? GTK_WINDOW(parent) : NULL, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -21467,6 +21481,7 @@ static GtkWidget *routing_add_menu_items(void) {
    routing_add_subitem(mixers, "Stereo Mixer", "utility:T");
    routing_add_subitem(mixers, "Monitor Mixer (Active RX)", "utility:E");
    routing_add_subitem(audio_routing, "Multi-input Selector (64 → 1)", "utility:P");
+    routing_add_subitem(audio_routing, "Audio Switch (1 → 8)", "utility:Z");
    routing_add_subitem(resamplers, "Resampler", "utility:R");
    routing_add_subitem(audio_routing, "Switch, Input A/B", "utility:W");
    routing_add_subitem(audio_routing, "Switch, Output A/B", "utility:D");
