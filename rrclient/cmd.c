@@ -158,7 +158,7 @@ static bool cmd_tci(int argc,char **args) {
    }
    if(argc<3 || argc>4) {
       ui_print(ui_active_window_name(),
-               "Usage: /tci status | on SLOT [PORT] | off SLOT | connect SLOT ws(s)://HOST:PORT/ | disconnect SLOT");
+               "Usage: /tci status | on SLOT [PORT] | off SLOT | connect SLOT ws(s)://HOST:PORT/ | disconnect SLOT | send SLOT TCI_COMMAND");
       return true;
    }
    char *end=NULL;
@@ -168,6 +168,13 @@ static bool cmd_tci(int argc,char **args) {
    if(!g_ascii_strcasecmp(args[1],"connect") && argc==4) {
       bool ok=rrclient_tci_client_connect((unsigned)slot,args[3]);
       ui_print(ui_active_window_name(),ok?"TCI outbound connection started":"TCI connection failed (check URL, existing peer and vrig)");
+      return !ok;
+   }
+   if(!g_ascii_strcasecmp(args[1],"send") && argc==4) {
+      const bool ok=rrclient_tci_client_send((unsigned)slot,args[3]);
+      ui_print(ui_active_window_name(),ok?
+         "TCI command sent to selected peer":
+         "TCI peer offline or invalid command; no request sent");
       return !ok;
    }
    if(!g_ascii_strcasecmp(args[1],"disconnect") && argc==3) {
@@ -198,7 +205,7 @@ static bool cmd_tci(int argc,char **args) {
          "TCI listener could not start: create/bind vrig and check port",port,slot);
       return !ok;
    }
-   ui_print(ui_active_window_name(),"Usage: /tci status | on SLOT [PORT] | off SLOT | connect SLOT ws(s)://HOST:PORT/ | disconnect SLOT");
+   ui_print(ui_active_window_name(),"Usage: /tci status | on SLOT [PORT] | off SLOT | connect SLOT ws(s)://HOST:PORT/ | disconnect SLOT | send SLOT TCI_COMMAND");
    return true;
 }
 static bool cmd_sdr(int argc, char **args) {
