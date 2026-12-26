@@ -32,7 +32,7 @@ install: install-dependency-check
 			fi; \
 			printf 'Continue with untracked source install? [y/N] '; \
 			read answer || answer=n; \
-			case "$answer" in y|Y|yes|YES) ;; *) echo 'Installation cancelled.'; exit 1;; esac; \
+			case "$$answer" in y|Y|yes|YES) ;; *) echo 'Installation cancelled.'; exit 1;; esac; \
 		fi; \
 	fi
 	$(MAKE) install-bin install-modules install-libs install-assets install-sql
@@ -42,7 +42,7 @@ install: install-dependency-check
 install-bin: ${bins}
 	@set -e; for src in $(filter-out %.so,${bins}); do \
 		case "$${src##*/}" in fwdsp|rrbridge|rrhamlib|rrsdr|rr-time-set-helper) dst="$(DESTDIR)$(LIBEXECDIR)/$${src##*/}" ;; *) dst="$(DESTDIR)$(BINDIR)/$${src##*/}" ;; esac; \
-		install -Dm755 "$src" "$dst"; \
+		install -Dm755 "$$src" "$$dst"; \
 	done
 # Runtime modules are separate from executable binaries; show their destination
 # so source installs are auditable rather than silently copying shared objects.
@@ -142,7 +142,7 @@ install-check:
 uninstall:
 	@set -e; for src in $(filter-out %.so,$(bins)); do \
 		case "$${src##*/}" in fwdsp|rrbridge|rrhamlib|rrsdr|rr-time-set-helper) dst="$(DESTDIR)$(LIBEXECDIR)/$${src##*/}" ;; *) dst="$(DESTDIR)$(BINDIR)/$${src##*/}" ;; esac; \
-		rm -f "$dst"; \
+		rm -f "$$dst"; \
 	done
 	@set -e; for src in $(filter %.so,$(bins)); do \
 		case "$$src" in *rrbridge*.so) family=rrbridge ;; *rrserver*.so) family=rrserver ;; *rrclient*.so) family=rrclient ;; *) continue;; esac; \
@@ -151,8 +151,8 @@ uninstall:
 	@set -e; for src in $(RUSTYRIG_OWNED_LIBS); do \
 		rm -f "$(DESTDIR)$(LIBDIR)/$$(basename "$$src")" "$(DESTDIR)$(LIBDIR)/$$(basename "$$src").0"; \
 	done
-	@for src in rrscripts/ui/*.rrs rrscripts/ui/default.theme; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/${src##*/}"; done
-	@for src in rrscripts/ui/cfgwizard/*.rrs; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/cfgwizard/${src##*/}"; done
+	@for src in rrscripts/ui/*.rrs rrscripts/ui/default.theme; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/$${src##*/}"; done
+	@for src in rrscripts/ui/cfgwizard/*.rrs; do rm -f "$(DESTDIR)$(UI_SCRIPT_DIR)/cfgwizard/$${src##*/}"; done
 	rm -f "$(DESTDIR)$(PREFIX)/share/rustyrig/scripts/client/autoload/cfgwizard.rrs"
 	rm -f "$(DESTDIR)$(CONF_DIR)/rrclient.css"
 	rm -f "$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/rustyrig.png"
