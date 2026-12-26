@@ -4675,20 +4675,6 @@ static void server_audio_view_build(server_audio_view_t *v) {
             v->details[n] = detail;
             v->nodes[n].subtitle = v->details[n];
          }
-         if(t->switch_mode && t->switch_cv_source[0] &&
-            t->switch_cv_face==end) {
-            const guint select_pin=shape.count-1u;
-            for(guint m=0;m<existing;m++) {
-               if(!v->ids[m] || strcmp(v->ids[m],t->switch_cv_source) ||
-                  t->switch_cv_pin>=v->nodes[m].port_count) continue;
-               v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
-                  .from=m,.to=n,.kind=RR_GTK_GRAPH_CONTROL,
-                  .exact_ports=TRUE,
-                  .from_port=(guint16)t->switch_cv_pin,
-                  .to_port=(guint16)select_pin};
-               break;
-            }
-         }
          v->nodes[n].selected = n < AUDIO_SELECTION_CAPACITY ? audio_selected_nodes[n] : FALSE;
          v->nodes[n].hidden = t->page[end] != audio_active_page;
       }
@@ -4950,6 +4936,28 @@ static void server_audio_view_build(server_audio_view_t *v) {
             .to_port=(guint16)dst_port};
       }
       rr_compound_catalog_free(catalog);
+   }
+   /* Find numeric producers after the complete graph has been built,
+    * including controls created after the trunk blocks. */
+   for(guint i=0;audio_document && i<trunks;i++) {
+      const rr_audio_route_trunk_t *t=&audio_document->trunks[i];
+      if(!t->switch_mode || !t->switch_cv_source[0] ||
+         t->switch_cv_face>1u)continue;
+      const guint target=existing+i*2u+t->switch_cv_face;
+      if(target>=v->count || !v->nodes[target].port_count)continue;
+      const guint select_pin=v->nodes[target].port_count-1u;
+      for(guint n=0;n<v->count;n++) {
+         if(!v->ids[n] || strcmp(v->ids[n],t->switch_cv_source) ||
+            t->switch_cv_pin>=v->nodes[n].port_count ||
+            !v->nodes[n].ports[t->switch_cv_pin].output ||
+            v->nodes[n].ports[t->switch_cv_pin].signal!=
+               RR_GTK_GRAPH_SIGNAL_NUMBER)continue;
+         v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
+            .from=n,.to=target,.kind=RR_GTK_GRAPH_CONTROL,
+            .exact_ports=TRUE,.from_port=(guint16)t->switch_cv_pin,
+            .to_port=(guint16)select_pin};
+         break;
+      }
    }
    /* Page selection changes visibility only. Preserve original indices so
     * the staged executor and pointer hit tests never confuse node identity. */
