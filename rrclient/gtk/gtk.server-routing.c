@@ -9885,7 +9885,10 @@ static gboolean audio_trunk_select_wire(const server_audio_view_t *view,
       !port->output || port->signal!=RR_GTK_GRAPH_SIGNAL_NUMBER)
       return FALSE;
    if(connect) {
-      if(t->switch_cv_source[0]) return FALSE; /* Single controller. */
+      if(t->switch_cv_source[0]) {
+         audio_status_set("SELECT is already wired on the other selector face. Disconnect that controller first.");
+         return FALSE;
+      }
       g_strlcpy(t->switch_cv_source,view->ids[endpoint],
                 sizeof(t->switch_cv_source));
       t->switch_cv_pin=endpoint_pin;
@@ -9924,7 +9927,10 @@ static gboolean audio_trunk_common_wire(const server_audio_view_t *view,
       port->output!=(t->switch_mode==2u) ||
       rr_audio_route_page_of(audio_document,view->ids[endpoint])!=t->page[face])
       return FALSE;
-   if(connect && t->switch_common_node[0]) return FALSE;
+   if(connect && t->switch_common_node[0]) {
+      audio_status_set("Common PCM is already connected. Disconnect the existing cable first.");
+      return FALSE;
+   }
    if(!connect && (!t->switch_common_node[0] ||
       strcmp(t->switch_common_node,view->ids[endpoint]) ||
       t->switch_common_pin!=endpoint_pin)) return FALSE;
