@@ -8852,7 +8852,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    (void)rr_audio_route_message_trunk_config(node,&binding,NULL);
    GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
    GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
-   GtkWidget *d=gtk_dialog_new_with_buttons("Remote MESSAGE Trunk",parent,
+   GtkWidget *d=gtk_dialog_new_with_buttons("Remote Trunk Pair · MESSAGE",parent,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
    GtkWidget *grid=gtk_grid_new(),*peer=gtk_entry_new(),*endpoint=gtk_entry_new();
@@ -8869,6 +8869,15 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_grid_attach(GTK_GRID(grid),peer,1,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Endpoint"),0,1,1,1);
    gtk_grid_attach(GTK_GRID(grid),endpoint,1,1,1,1);
+   /* Operator can copy the actual selected server UUID into the
+    * complementary block on the other host; never guess from labels. */
+   GtkWidget *self=gtk_label_new(
+      g_uuid_string_is_valid(audio_owner)?audio_owner:"Unknown (select server)");
+   gtk_label_set_selectable(GTK_LABEL(self),TRUE);
+   gtk_widget_set_tooltip_text(self,
+      "Copy this exact node UUID into the peer's Remote Trunk Pair properties.");
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("This site's UUID"),0,2,1,1);
+   gtk_grid_attach(GTK_GRID(grid),self,1,2,1,1);
    GtkWidget *note=gtk_label_new(
       "Pairing requires an authorized editor on BOTH hosts. "
       "On the other rrserver, open Remote Routing, acquire its graph edit "
@@ -8878,7 +8887,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "MESSAGE event.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
    gtk_widget_set_size_request(note,320,-1);
-   gtk_grid_attach(GTK_GRID(grid),note,0,2,2,1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,3,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
