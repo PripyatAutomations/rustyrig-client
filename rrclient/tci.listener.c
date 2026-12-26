@@ -153,7 +153,7 @@ static gpointer run_peer(gpointer userdata) {
    GSocket *socket=g_socket_connection_get_socket(p->conn);
    g_socket_set_timeout(socket,10);
    if(handshake(input,output)) {
-      const char *hello="protocol:ExpertSDR3,1.9;device:RustyRig;receive_only:true;";
+      const char *hello="protocol:ExpertSDR3,1.9;device:RustyRig;";
       /* Separate TCI messages, never a fabricated rig state snapshot. */
       frame_send(output,1,hello,strlen(hello));
       for(;;) {
