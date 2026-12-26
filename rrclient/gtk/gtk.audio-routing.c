@@ -12054,6 +12054,75 @@ static void routing_multiway_face_draw(cairo_t *cr) {
    }
 }
 
+static void routing_multiway_menu_choice(GtkMenuItem *item, gpointer data) {
+   (void)item;
+   const unsigned packed = GPOINTER_TO_UINT(data);
+   const unsigned slot = packed >> 4;
+   const unsigned choice = packed & 15u;
+   rr_audio_utility_request_t req = {
+      .action = 'P', .slot = slot, .value = (float)choice
+   };
+   g_strlcpy(req.property, "select", sizeof(req.property));
+   rr_audio_utility_request(&req);
+   routing_queue();
+}
+
+/* A click in the painted combo surface opens actual GTK choices. Standard
+ * port drags, block movement and modifier selection work outside it. */
+static gboolean routing_multiway_face_press(GdkEventButton *event,
+                                            double x, double y) {
+   if (!graph_snapshot || !event || event->type != GDK_BUTTON_PRESS ||
+       event->button != GDK_BUTTON_PRIMARY ||
+       (event->state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK))) {
+      return FALSE;
+   }
+   for (gint i = (gint)graph_snapshot->node_count - 1; i >= 0; i--) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      unsigned slot = 0;
+      char tail = 0;
+      rr_audio_utility_info_t info = {0};
+      if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) != 1 ||
+          !rr_audio_utility_get(slot, &info) ||
+          (info.kind != 'J' && info.kind != 'Z') ||
+          !routing_pcm_node_visible(node)) {
+         continue;
+      }
+      const double nx = routing_node_x(node), ny = routing_node_y(node);
+      if (x < nx + 23. || x > nx + RR_GTK_GRAPH_NODE_W - 23. ||
+          y < ny + 45. || y > ny + 73.) {
+         continue;
+      }
+      GtkWidget *menu = gtk_menu_new();
+      const unsigned selected = (unsigned)CLAMP((int)roundf(info.value), 0,
+                                                 (int)RR_AUDIO_SWITCH_OUTPUT_MAX);
+      for (unsigned choice = 0; choice <= RR_AUDIO_SWITCH_OUTPUT_MAX; choice++) {
+         char *peer = routing_multiway_peer(slot, info.kind, choice);
+         if (choice && !peer && choice != selected) {
+            continue;
+         }
+         char *label = choice ?
+            g_strdup_printf("%u — %s", choice,
+                            peer && *peer ? peer : "(disconnected)") :
+            g_strdup("Off");
+         GtkWidget *entry = gtk_check_menu_item_new_with_label(label);
+         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(entry),
+                                        choice == selected);
+         g_signal_connect(entry, "activate",
+                          G_CALLBACK(routing_multiway_menu_choice),
+                          GUINT_TO_POINTER((slot << 4) | choice));
+         gtk_menu_shell_append(GTK_MENU_SHELL(menu), entry);
+         g_free(label);
+         g_free(peer);
+      }
+      g_signal_connect_swapped(menu, "selection-done",
+                               G_CALLBACK(gtk_widget_destroy), menu);
+      gtk_widget_show_all(menu);
+      gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent *)event);
+      return TRUE;
+   }
+   return FALSE;
+}
+
 static gboolean routing_multiway_switch_dialog(unsigned slot) {
    rr_audio_utility_info_t info = {0};
    if (!rr_audio_utility_get(slot, &info) ||
@@ -23584,6 +23653,9 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
 
    if (!graph_pointer(event->x, event->y, &gx, &gy)) {
       return FALSE;
+   }
+   if (routing_multiway_face_press(event, gx, gy)) {
+      return TRUE;
    }
    if (event->type == GDK_2BUTTON_PRESS) {
       const gint which = onair_hit(gx, gy);
