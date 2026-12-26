@@ -8847,6 +8847,16 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    gtk_grid_attach(GTK_GRID(grid),peer,1,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Endpoint"),0,1,1,1);
    gtk_grid_attach(GTK_GRID(grid),endpoint,1,1,1,1);
+   GtkWidget *note=gtk_label_new(
+      "Pairing requires an authorized editor on BOTH hosts. "
+      "On the other rrserver, open Remote Routing, acquire its graph edit "
+      "lock, create the complementary IN/OUT block with this site's UUID "
+      "and the same endpoint, wire it to a local MESSAGE Sink/Source, "
+      "and Apply. Neither host can edit the other's graph through a "
+      "MESSAGE event.");
+   gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
+   gtk_widget_set_size_request(note,320,-1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,2,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
