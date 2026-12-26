@@ -72,6 +72,7 @@ extern bool rrclient_database_window_forget_selected(const char *const *ids, siz
 #include "gtk.serial.h"
 #include <rrclient/vrig.audio.h>
 #include <rrclient/tci.listener.h>
+#include <rrclient/tci.client.h>
 #include "gtk.control-graph.h"
 #include "gtk.routing-pins.h"
 #include "gtk.wire-sag.h"
@@ -12561,6 +12562,24 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
    gtk_label_set_line_wrap(GTK_LABEL(tci_hint),TRUE);
    gtk_label_set_xalign(GTK_LABEL(tci_hint),0.);
    gtk_grid_attach(GTK_GRID(tci_grid),tci_hint,0,5,2,1);
+   GtkWidget *tci_peer_label=gtk_label_new("Connect to TCI server");
+   gtk_label_set_xalign(GTK_LABEL(tci_peer_label),0.);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_peer_label,0,6,1,1);
+   GtkWidget *tci_peer_url=gtk_entry_new();
+   char peer_url[1025]={0};
+   rrclient_tci_client_config_get(slot,peer_url,sizeof(peer_url));
+   gtk_entry_set_text(GTK_ENTRY(tci_peer_url),peer_url);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(tci_peer_url),
+      "wss://radio.example.net:50001/ (leave blank to disable)");
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_peer_url,1,6,1,1);
+   GtkWidget *tci_peer_tip=gtk_label_new(
+      "Optional outbound connection; independent of the listener above. "
+      "Both roles can operate together. Remote plaintext WS is restricted "
+      "until explicitly enabled in security settings.");
+   gtk_label_set_line_wrap(GTK_LABEL(tci_peer_tip),TRUE);
+   gtk_label_set_xalign(GTK_LABEL(tci_peer_tip),0.);
+   gtk_grid_attach(GTK_GRID(tci_grid),tci_peer_tip,0,7,2,1);
+
 
    GtkWidget *line=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
    gtk_box_pack_start(GTK_BOX(line),gtk_label_new("Audio channels"),FALSE,FALSE,0);
@@ -12613,6 +12632,12 @@ static void routing_vrig_audio_properties(GtkMenuItem *item, gpointer unused) {
          if(!rrclient_tci_listener_config_set(slot,&tci_cfg) ||
             !rrclient_tci_listener_apply(slot))
             g_warning("vrig%u: cannot apply TCI listener settings; verify port and TLS certificate",slot);
+      }
+      const char *requested_peer=gtk_entry_get_text(GTK_ENTRY(tci_peer_url));
+      if(g_strcmp0(requested_peer,peer_url)) {
+         if(!rrclient_tci_client_config_set(slot,requested_peer) ||
+            !rrclient_tci_client_apply(slot))
+            g_warning("vrig%u: failed saving/connecting TCI outbound URL",slot);
       }
       if(listener_uri)g_uri_unref(listener_uri);
       g_clear_error(&url_error);
