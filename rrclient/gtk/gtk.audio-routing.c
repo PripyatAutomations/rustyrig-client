@@ -11897,6 +11897,8 @@ static void routing_utility_menu(GtkMenuItem *item, gpointer data) {
          routing_selector_dialog(slot);
       } else if (info.kind == 'W' || info.kind == 'D') {
          routing_ab_switch_dialog(slot);
+      } else if (info.kind == 'Z') {
+         routing_multiway_switch_dialog(slot);
       } else {
          routing_utility_dialog(info.kind, slot);
       }
@@ -12017,10 +12019,12 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
             /* The shared Properties item is added below. The specialized
              * listener/selector actions remain available separately. */
             if (detail.kind == 'E' || detail.kind == 'P' || detail.kind == 'W' ||
-                 detail.kind == 'D' || rr_audio_utility_radio_view(detail.kind)) {
+                 detail.kind == 'D' || detail.kind == 'Z' ||
+                 rr_audio_utility_radio_view(detail.kind)) {
                GtkWidget *mi = gtk_menu_item_new_with_label(rr_audio_utility_radio_view(detail.kind) ? "Open widget" :
                                                             detail.kind == 'P' ? "Select active input" :
-                                                            (detail.kind == 'W' || detail.kind == 'D') ? "Select active route" : "Configure listener");
+                                                            (detail.kind == 'W' || detail.kind == 'D' || detail.kind == 'Z') ?
+                                                               "Select active route" : "Configure listener");
                g_object_set_data(G_OBJECT(mi), "utility-slot", GUINT_TO_POINTER(slot));
                g_object_set_data(G_OBJECT(mi), "utility-action", GUINT_TO_POINTER(1));
                g_signal_connect(mi, "activate", G_CALLBACK(routing_utility_menu), NULL);
@@ -23439,6 +23443,8 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
                      routing_selector_dialog(slot);
                   } else if (info.kind == 'W' || info.kind == 'D') {
                      routing_ab_switch_dialog(slot);
+                  } else if (info.kind == 'Z') {
+                     routing_multiway_switch_dialog(slot);
                   } else {
                      routing_utility_dialog(info.kind, slot);
                   }
