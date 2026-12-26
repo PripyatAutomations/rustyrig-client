@@ -9541,6 +9541,7 @@ static gboolean routing_schematic_present_idle(gpointer user) {
 /* Shared graph projection: can run from a GTK draw or a coalesced,
  * offscreen schematic refresh. The latter does not require the Patchbay
  * to be mapped while the inline viewer is visible. */
+static void routing_multiway_face_draw(cairo_t *cr);
 static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    gpointer unused, gboolean projection_only);
 /* Reuse the authoritative node/typed-port/trunk projection without
@@ -10464,6 +10465,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    const routing_wire_capture_t capture = {g, edges, edge_indices, edge_owners};
    rr_gtk_graph_draw_foreground_observe(cr, nodes, g->node_count, edges, edge_count,
                                        routing_capture_graph_wire, (gpointer)&capture);
+   routing_multiway_face_draw(cr);
    /* Low-cost, view-only affordance. Exact socket/routing validation still
     * happens on drop. Reuse the same typed descriptors used by hit tests. */
    if (!projection_only && graph_drag_channel >= 0 &&
@@ -11985,6 +11987,71 @@ static char *routing_multiway_destination(unsigned slot, unsigned output) {
       return routing_ab_label(graph_snapshot->nodes[wire->dst].id);
    }
    return NULL;
+}
+
+static char *routing_multiway_peer(unsigned slot, char kind, unsigned choice) {
+   if (!choice || choice > RR_AUDIO_SWITCH_OUTPUT_MAX) {
+      return NULL;
+   }
+   if (kind == 'J') {
+      char source[64];
+      unsigned mask = 0;
+      if (rr_audio_utility_mix_input(slot, choice - 1, source,
+                                     sizeof(source), &mask) && mask) {
+         return routing_ab_label(source);
+      }
+      return NULL;
+   }
+   return kind == 'Z' ? routing_multiway_destination(slot, choice) : NULL;
+}
+
+/* The clickable face selector is a view of the core's switch property,
+ * so script, CV and UI changes cannot diverge. */
+static void routing_multiway_face_draw(cairo_t *cr) {
+   if (!cr || !graph_snapshot) {
+      return;
+   }
+   for (guint i = 0; i < graph_snapshot->node_count; i++) {
+      const rr_ag_view_node_t *node = &graph_snapshot->nodes[i];
+      unsigned slot = 0;
+      char tail = 0;
+      rr_audio_utility_info_t info = {0};
+      if (sscanf(node->id, "proc.utility.%u%c", &slot, &tail) != 1 ||
+          !rr_audio_utility_get(slot, &info) ||
+          (info.kind != 'J' && info.kind != 'Z') ||
+          !routing_pcm_node_visible(node)) {
+         continue;
+      }
+      unsigned chosen = (unsigned)CLAMP((int)roundf(info.value), 0,
+                                       (int)RR_AUDIO_SWITCH_OUTPUT_MAX);
+      char *peer = routing_multiway_peer(slot, info.kind, chosen);
+      char *caption = g_strdup(chosen ?
+         (peer && *peer ? peer : "(disconnected)") : "Off");
+      char *shown = g_utf8_strlen(caption, -1) > 22 ?
+         g_utf8_substring(caption, 0, 21) : g_strdup(caption);
+      const double x = routing_node_x(node) + 23.;
+      const double y = routing_node_y(node) + 45.;
+      const double w = RR_GTK_GRAPH_NODE_W - 46.;
+      cairo_save(cr);
+      cairo_rectangle(cr, x, y, w, 28.);
+      cairo_set_source_rgba(cr, .08, .15, .19, .96);
+      cairo_fill_preserve(cr);
+      cairo_set_line_width(cr, 1.4);
+      cairo_set_source_rgba(cr, .35, .65, .75, .86);
+      cairo_stroke(cr);
+      cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
+                             CAIRO_FONT_WEIGHT_NORMAL);
+      cairo_set_font_size(cr, 11.);
+      cairo_set_source_rgb(cr, .94, .96, .97);
+      cairo_move_to(cr, x + 10., y + 18.);
+      cairo_show_text(cr, shown);
+      cairo_move_to(cr, x + w - 15., y + 18.);
+      cairo_show_text(cr, "v");
+      cairo_restore(cr);
+      g_free(shown);
+      g_free(caption);
+      g_free(peer);
+   }
 }
 
 static gboolean routing_multiway_switch_dialog(unsigned slot) {
