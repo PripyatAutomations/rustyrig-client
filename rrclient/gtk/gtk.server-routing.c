@@ -8909,10 +8909,11 @@ static void audio_message_codec_changed(GtkComboBox *combo,gpointer user) {
    if(!strcmp(codec,"off")) {
       gtk_combo_box_set_active_id(rate,"0");
       gtk_combo_box_set_active_id(channels,"0");
-   } else if(!strcmp(codec,"g722") || !strcmp(codec,"pcm-lq")) {
+   } else if(!strcmp(codec,"g722") || !strcmp(codec,"flac") ||
+             !strcmp(codec,"pcm-lq")) {
       gtk_combo_box_set_active_id(rate,"16000");
       gtk_combo_box_set_active_id(channels,"1");
-   } else if(!strcmp(codec,"pcm-hq") || !strcmp(codec,"flac")) {
+   } else if(!strcmp(codec,"pcm-hq")) {
       gtk_combo_box_set_active_id(rate,"48000");
       gtk_combo_box_set_active_id(channels,"2");
    } else {
@@ -8993,9 +8994,11 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio channels"),0,5,1,1);
       gtk_grid_attach(GTK_GRID(grid),channels,1,5,1,1);
       GtkWidget *help=gtk_label_new(
-         "Audio is a negotiated media transport, NOT a MESSAGE payload. "
-         "The codec profile is saved now; audio streams will remain inactive "
-         "until the peer codec session and fwdsp workers are supported.");
+         "Compressed: Opus (16 kHz mono, 48 kHz mono/stereo), "
+         "G.722 and FLAC (16 kHz mono). PCM: 16 kHz mono or "
+         "44.1/48 kHz mono/stereo. Audio uses a separately negotiated "
+         "media transport, never MESSAGE payloads. Saving a profile "
+         "does not launch fwdsp or establish a media stream.");
       gtk_label_set_line_wrap(GTK_LABEL(help),TRUE);
       gtk_widget_set_size_request(help,350,-1);
       gtk_grid_attach(GTK_GRID(grid),help,0,6,2,1);
