@@ -8881,8 +8881,8 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    GtkWidget *note=gtk_label_new(
       "Pairing requires an authorized editor on BOTH hosts. "
       "On the other rrserver, open Remote Routing, acquire its graph edit "
-      "lock, create the complementary IN/OUT block with this site's UUID "
-      "and the same endpoint, wire it to a local MESSAGE Sink/Source, "
+      "lock, create a Remote Trunk Pair with this site's UUID "
+      "and the same endpoint, wire the requested MESSAGE lanes, "
       "and Apply. Neither host can edit the other's graph through a "
       "MESSAGE event.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
@@ -9014,7 +9014,7 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(external, "MOSFET", G_CALLBACK(srvgpio_add_menu), (gpointer) "mosfet");
    rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
-   rr_gtk_graph_menu_item(routing, "Remote Trunk Pair…",
+   rr_gtk_graph_menu_item(routing, "Remote Trunk Pair (MESSAGE)…",
       G_CALLBACK(audio_add_message),GUINT_TO_POINTER(5u));
    GtkWidget *messages=rr_gtk_graph_menu_category(menu,"Messages (Advanced)");
    rr_gtk_graph_menu_item(messages,"MESSAGE Source",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(1u));
