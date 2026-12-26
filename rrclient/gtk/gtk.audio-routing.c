@@ -11976,29 +11976,45 @@ static char *routing_multiway_destination(unsigned slot, unsigned output) {
 
 static gboolean routing_multiway_switch_dialog(unsigned slot) {
    rr_audio_utility_info_t info = {0};
-   if (!rr_audio_utility_get(slot, &info) || info.kind != 'Z') {
+   if (!rr_audio_utility_get(slot, &info) ||
+       (info.kind != 'Z' && info.kind != 'J')) {
       return FALSE;
    }
    GtkWidget *top = graph_canvas ? gtk_widget_get_toplevel(graph_canvas) : NULL;
    GtkWidget *dialog = gtk_dialog_new_with_buttons(
-      "Audio Switch — Select destination",
+      info.kind == 'Z' ? "Audio Switch — Select destination" :
+                         "Audio Switch — Select source",
       GTK_IS_WINDOW(top) ? GTK_WINDOW(top) : NULL,
       GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Close", GTK_RESPONSE_CLOSE, NULL);
    GtkWidget *body = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
    gtk_container_set_border_width(GTK_CONTAINER(body), 12);
    GtkWidget *combo = gtk_combo_box_text_new();
-   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "0", "Off — no PCM output");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), "0", "Off — no PCM flow");
    for (unsigned i = 1; i <= RR_AUDIO_SWITCH_OUTPUT_MAX; i++) {
       char id[16];
       g_snprintf(id, sizeof(id), "%u", i);
-      char *destination = routing_multiway_destination(slot, i);
+      char *peer = NULL;
+      if (info.kind == 'J') {
+         char source[64];
+         unsigned mask = 0;
+         if (rr_audio_utility_mix_input(slot, i - 1, source,
+                                        sizeof(source), &mask) && mask) {
+            peer = routing_ab_label(source);
+         }
+      } else {
+         peer = routing_multiway_destination(slot, i);
+      }
+      /* Keep an otherwise disconnected active selection visible for
+       * diagnostic purposes, but don't fill the menu with unused ports. */
+      if (!peer && (unsigned)roundf(info.value) != i) {
+         continue;
+      }
       char *label = g_strdup_printf("%u — %s", i,
-                                    destination && *destination ?
-                                       destination : "(not connected)");
+                                    peer && *peer ? peer : "(not connected)");
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), id, label);
       g_free(label);
-      g_free(destination);
+      g_free(peer);
    }
    char current[16];
    g_snprintf(current, sizeof(current), "%u",
@@ -12007,9 +12023,9 @@ static gboolean routing_multiway_switch_dialog(unsigned slot) {
    gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), current);
    gtk_box_pack_start(GTK_BOX(body), combo, FALSE, FALSE, 6);
    GtkWidget *help = gtk_label_new(
-      "The selected outlet alone receives PCM. Output cables stay attached; "
-      "RustyScript select and the external 0–10 V SELECT pin operate the "
-      "same switch.");
+      "Only one selected path carries PCM. Paired A/B trunks can take "
+      "connections across graph pages. The dropdown, scripting and "
+      "0–10 V SELECT pin share one core selection.");
    gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
    gtk_label_set_xalign(GTK_LABEL(help), 0.);
    gtk_box_pack_start(GTK_BOX(body), help, FALSE, FALSE, 6);
@@ -12037,7 +12053,7 @@ static void routing_utility_menu(GtkMenuItem *item, gpointer data) {
          routing_selector_dialog(slot);
       } else if (info.kind == 'W' || info.kind == 'D') {
          routing_ab_switch_dialog(slot);
-      } else if (info.kind == 'Z') {
+      } else if (info.kind == 'Z' || info.kind == 'J') {
          routing_multiway_switch_dialog(slot);
       } else {
          routing_utility_dialog(info.kind, slot);
@@ -12159,11 +12175,11 @@ static gboolean routing_common_block_menu(GdkEventButton *event, double x, doubl
             /* The shared Properties item is added below. The specialized
              * listener/selector actions remain available separately. */
             if (detail.kind == 'E' || detail.kind == 'P' || detail.kind == 'W' ||
-                 detail.kind == 'D' || detail.kind == 'Z' ||
+                 detail.kind == 'D' || detail.kind == 'Z' || detail.kind == 'J' ||
                  rr_audio_utility_radio_view(detail.kind)) {
                GtkWidget *mi = gtk_menu_item_new_with_label(rr_audio_utility_radio_view(detail.kind) ? "Open widget" :
                                                             detail.kind == 'P' ? "Select active input" :
-                                                            (detail.kind == 'W' || detail.kind == 'D' || detail.kind == 'Z') ?
+                                                            (detail.kind == 'W' || detail.kind == 'D' || detail.kind == 'Z' || detail.kind == 'J') ?
                                                                "Select active route" : "Configure listener");
                g_object_set_data(G_OBJECT(mi), "utility-slot", GUINT_TO_POINTER(slot));
                g_object_set_data(G_OBJECT(mi), "utility-action", GUINT_TO_POINTER(1));
@@ -23618,7 +23634,7 @@ static gboolean routing_graph_clicked(GtkWidget *widget, GdkEventButton *event, 
                      routing_selector_dialog(slot);
                   } else if (info.kind == 'W' || info.kind == 'D') {
                      routing_ab_switch_dialog(slot);
-                  } else if (info.kind == 'Z') {
+                  } else if (info.kind == 'Z' || info.kind == 'J') {
                      routing_multiway_switch_dialog(slot);
                   } else {
                      routing_utility_dialog(info.kind, slot);
