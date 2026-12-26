@@ -8986,28 +8986,71 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    GtkWidget *d=gtk_dialog_new_with_buttons("Remote Trunk Pair · MESSAGE",parent,
       GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
       "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
-   GtkWidget *grid=gtk_grid_new(),*peer=gtk_entry_new(),*endpoint=gtk_entry_new();
-   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   GtkWidget *grid=gtk_grid_new();
+   GtkWidget *peer=gtk_combo_box_text_new(),*endpoint=gtk_entry_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),7);
    gtk_grid_set_column_spacing(GTK_GRID(grid),12);
    gtk_container_set_border_width(GTK_CONTAINER(grid),12);
-   gtk_entry_set_max_length(GTK_ENTRY(peer),36);
+   gtk_widget_set_size_request(grid,340,-1);
+   gtk_widget_set_hexpand(peer,TRUE);
+   gtk_widget_set_hexpand(endpoint,TRUE);
    gtk_entry_set_max_length(GTK_ENTRY(endpoint),64);
-   gtk_entry_set_text(GTK_ENTRY(peer),binding.remote_node);
    gtk_entry_set_text(GTK_ENTRY(endpoint),binding.endpoint);
-   gtk_entry_set_placeholder_text(GTK_ENTRY(peer),"Authenticated rrserver UUID");
    gtk_entry_set_placeholder_text(GTK_ENTRY(endpoint),"repeater");
-   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Remote node UUID"),0,0,1,1);
+   /* Select only authenticated/discovered identities. A friendly label
+    * must never be serialized as the signed peer UUID. Keep an existing
+    * offline binding available so opening Properties cannot lose it. */
+   gboolean peer_found=FALSE;
+   if(routing_mesh_nodes) {
+      for(guint i=0;i<routing_mesh_nodes->len;i++) {
+         const routing_mesh_node_t *remote=g_ptr_array_index(routing_mesh_nodes,i);
+         if(!server_selector_online(remote->profile) ||
+            !g_uuid_string_is_valid(remote->owner) ||
+            !g_strcmp0(remote->owner,audio_owner))continue;
+         gboolean duplicate=FALSE;
+         for(guint j=0;j<i;j++) {
+            const routing_mesh_node_t *prior=g_ptr_array_index(routing_mesh_nodes,j);
+            if(server_selector_online(prior->profile) &&
+               !g_strcmp0(prior->owner,remote->owner)) {
+               duplicate=TRUE;break;
+            }
+         }
+         if(duplicate)continue;
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(peer),
+                                    remote->owner,remote->label);
+         if(!strcmp(binding.remote_node,remote->owner))peer_found=TRUE;
+      }
+   }
+   if(g_uuid_string_is_valid(binding.remote_node) && !peer_found)
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(peer),
+         binding.remote_node,"Previously configured server (not discovered)");
+   if(g_uuid_string_is_valid(binding.remote_node))
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(peer),binding.remote_node);
+   GtkWidget *peer_label=gtk_label_new("Remote server");
+   gtk_widget_set_halign(peer_label,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(grid),peer_label,0,0,1,1);
    gtk_grid_attach(GTK_GRID(grid),peer,1,0,1,1);
-   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Endpoint"),0,1,1,1);
+   gtk_widget_set_tooltip_text(peer,
+      "Authenticated servers discovered through connected RustyRig mesh sessions. "
+      "Select the destination by name; its verified node UUID is saved automatically. "
+      "Connect or discover the peer first if it is not listed.");
+   GtkWidget *endpoint_label=gtk_label_new("Endpoint");
+   gtk_widget_set_halign(endpoint_label,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(grid),endpoint_label,0,1,1,1);
    gtk_grid_attach(GTK_GRID(grid),endpoint,1,1,1,1);
+   gtk_widget_set_tooltip_text(endpoint,
+      "Logical circuit name shared by both servers (for example repeater). "
+      "The matching pair on the other server must use the same endpoint.");
    /* Operator can copy the actual selected server UUID into the
     * complementary block on the other host; never guess from labels. */
    GtkWidget *self=gtk_label_new(
       g_uuid_string_is_valid(audio_owner)?audio_owner:"Unknown (select server)");
    gtk_label_set_selectable(GTK_LABEL(self),TRUE);
    gtk_widget_set_tooltip_text(self,
-      "Copy this exact node UUID into the peer's Remote Trunk Pair properties.");
-   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("This site's UUID"),0,2,1,1);
+      "This server's verified node identity. The remote server uses it to identify this end of the pair.");
+   GtkWidget *self_label=gtk_label_new("This site's UUID");
+   gtk_widget_set_halign(self_label,GTK_ALIGN_START);
+   gtk_grid_attach(GTK_GRID(grid),self_label,0,2,1,1);
    gtk_grid_attach(GTK_GRID(grid),self,1,2,1,1);
    const gboolean paired=!strcmp(node->plugin_id,
       RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
@@ -9040,6 +9083,15 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       g_signal_connect(codec,"changed",
                        G_CALLBACK(audio_message_codec_changed),NULL);
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio codec"),0,3,1,1);
+      gtk_widget_set_tooltip_text(codec,
+         "Codec negotiated for the separate audio transport. Off disables audio, "
+         "but leaves MESSAGE event routing available.");
+      gtk_widget_set_tooltip_text(rate,
+         "Audio sampling clock: 16 kHz for low-quality voice; 44.1 or 48 kHz "
+         "for high-quality audio. Must agree with the chosen codec.");
+      gtk_widget_set_tooltip_text(channels,
+         "One channel for mono, two for independent left/right stereo. "
+         "Stereo costs more bandwidth.");
       gtk_grid_attach(GTK_GRID(grid),codec,1,3,1,1);
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio sample rate"),0,4,1,1);
       gtk_grid_attach(GTK_GRID(grid),rate,1,4,1,1);
@@ -9052,7 +9104,10 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
          "media transport, never MESSAGE payloads. Saving a profile "
          "does not launch fwdsp or establish a media stream.");
       gtk_label_set_line_wrap(GTK_LABEL(help),TRUE);
-      gtk_widget_set_size_request(help,350,-1);
+      gtk_label_set_line_wrap_mode(GTK_LABEL(help),PANGO_WRAP_WORD_CHAR);
+      gtk_label_set_max_width_chars(GTK_LABEL(help),48);
+      gtk_widget_set_halign(help,GTK_ALIGN_START);
+      gtk_widget_set_hexpand(help,FALSE);
       gtk_grid_attach(GTK_GRID(grid),help,0,6,2,1);
    }
    GtkWidget *note=gtk_label_new(
@@ -9065,7 +9120,10 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "not proof of a live connection; neither host can edit the other's "
       "graph through a MESSAGE event.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
-   gtk_widget_set_size_request(note,320,-1);
+   gtk_label_set_line_wrap_mode(GTK_LABEL(note),PANGO_WRAP_WORD_CHAR);
+   gtk_label_set_max_width_chars(GTK_LABEL(note),48);
+   gtk_widget_set_halign(note,GTK_ALIGN_START);
+   gtk_widget_set_hexpand(note,FALSE);
    gtk_grid_attach(GTK_GRID(grid),note,0,paired?7:3,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
@@ -9076,7 +9134,8 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
          break;
       rr_audio_route_addon_t next=*node;
       g_snprintf(next.state,sizeof(next.state),"%s|%s",
-         gtk_entry_get_text(GTK_ENTRY(peer)),
+         gtk_combo_box_get_active_id(GTK_COMBO_BOX(peer))?
+            gtk_combo_box_get_active_id(GTK_COMBO_BOX(peer)):"",
          gtk_entry_get_text(GTK_ENTRY(endpoint)));
       gboolean valid=rr_audio_route_message_trunk_config(&next,NULL,NULL);
       if(valid && paired) {
