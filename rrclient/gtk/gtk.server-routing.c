@@ -5023,10 +5023,35 @@ static void server_audio_view_build(server_audio_view_t *v) {
          if(remote_in || remote_out || remote_pair)
             (void)rr_audio_route_message_trunk_config(addon,&binding,NULL);
          v->ids[n]=g_strdup(addon->id);
-         v->titles[n]=g_strdup(message?
-            remote_pair?"Remote Trunk Pair":remote_in?"Remote Message IN":remote_out?"Remote Message OUT":
-            local_source?"Message Source":"Message Sink":
-            definition?definition:addon->plugin_id);
+         /* Resolve a display-only short hostname from the authenticated
+          * mesh directory. The UUID remains authoritative in addon state.
+          * A stale/unlisted peer never acquires an invented identity. */
+         gchar *peer_short=NULL;
+         if((remote_pair || remote_in || remote_out) &&
+            g_uuid_string_is_valid(binding.remote_node) && routing_mesh_nodes) {
+            for(guint m=0;m<routing_mesh_nodes->len;m++) {
+               const routing_mesh_node_t *known=
+                  g_ptr_array_index(routing_mesh_nodes,m);
+               if(g_ascii_strcasecmp(known->owner,binding.remote_node))
+                  continue;
+               const char *label=known->label;
+               if(!label || !*label || g_str_has_prefix(label,"Unnamed server"))
+                  continue;
+               const char *end=label;
+               while(*end && *end!='.' && *end!=' ' && *end!='(')end++;
+               if(end>label)peer_short=g_strndup(label,(gsize)(end-label));
+               break;
+            }
+         }
+         if(remote_pair || remote_in || remote_out) {
+            const char *kind=remote_pair?"A/B":remote_in?"B":"A";
+            v->titles[n]=g_strdup_printf("Remote Trunk %s to %s",kind,
+               peer_short?peer_short:"unknown peer");
+         } else
+            v->titles[n]=g_strdup(message?
+               local_source?"Message Source":"Message Sink":
+               definition?definition:addon->plugin_id);
+         g_free(peer_short);
          /* Observe only committed graph intent. Do not represent a
           * remote peer as online without a dedicated live subscription. */
          const gboolean tx_wired=(remote_pair || remote_out) &&
