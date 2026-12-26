@@ -4974,12 +4974,21 @@ static void server_audio_view_build(server_audio_view_t *v) {
             remote_pair?"Remote Trunk Pair":remote_in?"Remote Message IN":remote_out?"Remote Message OUT":
             local_source?"Message Source":"Message Sink":
             definition?definition:addon->plugin_id);
+         /* Observe only committed graph intent. Do not represent a
+          * remote peer as online without a dedicated live subscription. */
+         const gboolean tx_wired=(remote_pair || remote_out) &&
+            rr_audio_route_message_peer_ready(audio_document,
+                  binding.remote_node,binding.endpoint,FALSE);
+         const gboolean rx_wired=(remote_pair || remote_in) &&
+            rr_audio_route_message_peer_ready(audio_document,
+                  binding.remote_node,binding.endpoint,TRUE);
          v->details[n]=message?
             (remote_pair || remote_in || remote_out?
-               g_strdup_printf("%s · %s · waiting for authenticated route",
-                  binding.remote_node,binding.endpoint):
+               g_strdup_printf("%s · %s · TX %s / RX %s · peer status unverified",
+                  binding.remote_node,binding.endpoint,
+                  tx_wired?"wired":"unwired",rx_wired?"wired":"unwired"):
                g_strdup(local_source?"RustyScript MESSAGE producer":
-                                       "Subscribed local MESSAGE event sink")):
+                                       "Local MESSAGE event sink")):
             g_strdup_printf(
                "IC %s • %s • worker health not yet subscribed; external pins inactive",
                addon->id,definition?definition:"unresolved add-on");
@@ -8995,13 +9004,14 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(external, "Transistor", G_CALLBACK(srvgpio_add_menu), (gpointer) "transistor");
    rr_gtk_graph_menu_item(external, "MOSFET", G_CALLBACK(srvgpio_add_menu), (gpointer) "mosfet");
    rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
-   GtkWidget *messages=rr_gtk_graph_menu_category(menu,"Messages");
+   GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
+   rr_gtk_graph_menu_item(routing, "Remote Trunk Pair…",
+      G_CALLBACK(audio_add_message),GUINT_TO_POINTER(5u));
+   GtkWidget *messages=rr_gtk_graph_menu_category(menu,"Messages (Advanced)");
    rr_gtk_graph_menu_item(messages,"MESSAGE Source",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(1u));
    rr_gtk_graph_menu_item(messages,"MESSAGE Sink",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(2u));
-   rr_gtk_graph_menu_item(messages,"Remote Trunk IN…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(3u));
-   rr_gtk_graph_menu_item(messages,"Remote Trunk OUT…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(4u));
-   rr_gtk_graph_menu_item(messages,"Remote Trunk Pair…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(5u));
-   GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
+   rr_gtk_graph_menu_item(messages,"Remote MESSAGE IN…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(3u));
+   rr_gtk_graph_menu_item(messages,"Remote MESSAGE OUT…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(4u));
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
    rr_gtk_graph_menu_item(routing, "Input Selector (paired)",
       G_CALLBACK(audio_add_trunk), GUINT_TO_POINTER(1u));
