@@ -8959,7 +8959,9 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
    gboolean success=FALSE;
-   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(d),audio_canvas)==GTK_RESPONSE_ACCEPT) {
+   for(;;) {
+      if(rr_gtk_mdi_dialog_run(GTK_DIALOG(d),audio_canvas)!=GTK_RESPONSE_ACCEPT)
+         break;
       rr_audio_route_addon_t next=*node;
       g_snprintf(next.state,sizeof(next.state),"%s|%s",
          gtk_entry_get_text(GTK_ENTRY(peer)),
@@ -8997,9 +8999,13 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
                gtk_dialog_add_buttons(GTK_DIALOG(confirm),
                   "_Change codec",GTK_RESPONSE_CANCEL,
                   "_Continue with PCM",GTK_RESPONSE_ACCEPT,NULL);
-               valid=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),audio_canvas)==
-                     GTK_RESPONSE_ACCEPT;
+               gboolean accepted=rr_gtk_mdi_dialog_run(
+                  GTK_DIALOG(confirm),audio_canvas)==GTK_RESPONSE_ACCEPT;
                gtk_widget_destroy(confirm);
+               if(!accepted) {
+                  gtk_widget_grab_focus(codec);
+                  continue; /* Keep Properties open to change codec. */
+               }
             }
          }
          if(!valid)audio_status_set(
@@ -9008,7 +9014,9 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       }
       if(valid) {
          *node=next;success=TRUE;
-      } else audio_status_set("Remote Trunk requires valid peer, endpoint and audio options.");
+         break;
+      }
+      audio_status_set("Remote Trunk requires valid peer, endpoint and audio options.");
    }
    gtk_widget_destroy(d);
    return success;
