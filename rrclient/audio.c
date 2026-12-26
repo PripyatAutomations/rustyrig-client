@@ -97,6 +97,8 @@ typedef struct {
    unsigned native_rate_hz;
    unsigned capture_channels;
    gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
+   volatile gint speaker_muted; /* final physical output gate, updated on core */
+   char speaker_mute_controller[64]; /* core-owned binding cache */
    rr_audio_engine_t *mixer; /* created ONLY by an explicit operator patch */
    unsigned mixer_rate_hz;   /* selected clock, persisted per speaker */
    GHashTable *sources;      /* decoder stream ID -> 'L'/'R'/'S' */
@@ -1636,17 +1638,22 @@ static bool audio_chat_controller_matches(const char *controller) {
 /* Retain the v1.2-pre primary speaker sink gate separately from the
  * shared producer mute set, so other PCM consumers remain unaffected. */
 static char audio_primary_speaker_mute_source[64];
+static bool audio_mute_control_active(const char *controller);
 /* Read the cached binding on the core thread; no database access or
  * control-graph queries are performed inside the PCM callback. */
 void audio_speaker_mute_poll(void) {
-   bool valid = false, high = false;
-   if (audio_chat_controller_matches(audio_primary_speaker_mute_source)) {
-      high = rrclient_roomvoice_talking();
-      valid = true;
-   } else if (rr_roomtx_control_registered(audio_primary_speaker_mute_source)) {
-      rr_logic_output(audio_primary_speaker_mute_source, &valid, &high);
+   /* Each physical speaker owns its own CV gate; evaluating on the core
+    * thread keeps the real-time callbacks free of graph/database calls. */
+   g_atomic_int_set(&audio_primary_speaker_muted,
+                    audio_mute_control_active(audio_primary_speaker_mute_source));
+   for (unsigned i = 0; i < extra_audio_count; i++) {
+      rr_client_audio_device_t *ep = &extra_audio[i];
+      if (ep->capture) {
+         continue;
+      }
+      g_atomic_int_set(&ep->speaker_muted,
+                       audio_mute_control_active(ep->speaker_mute_controller));
    }
-   g_atomic_int_set(&audio_primary_speaker_muted, valid && high);
 }
 static bool audio_mute_controller_valid(const char *controller) {
    if (!controller || !*controller || audio_chat_controller_matches(controller)) {
@@ -1733,10 +1740,25 @@ static void audio_source_mute_apply_one(const char *source) {
    if (!strcmp(source, "local.dsp0.speaker.hq")) {
       g_strlcpy(audio_primary_speaker_mute_source, binding ? binding : "",
                 sizeof(audio_primary_speaker_mute_source));
-      audio_speaker_mute_poll();
+      g_atomic_int_set(&audio_primary_speaker_muted,
+                       audio_mute_control_active(binding));
    }
-   audio_mute_binding_cache(source, binding);
-   audio_source_mute_apply_value(source, binding);
+   for (unsigned i = 0; i < extra_audio_count; i++) {
+      rr_client_audio_device_t *ep = &extra_audio[i];
+      if (!ep->capture && !strcmp(ep->id, source)) {
+         g_strlcpy(ep->speaker_mute_controller, binding ? binding : "",
+                   sizeof(ep->speaker_mute_controller));
+         g_atomic_int_set(&ep->speaker_muted, audio_mute_control_active(binding));
+         break;
+      }
+   }
+   /* Speaker MUTE gates the destination only. Never mute the same
+    * identifier in upstream or independent per-source PCM mixers. */
+   if (!g_str_has_prefix(source, "local.dsp") ||
+       !g_str_has_suffix(source, ".speaker.hq")) {
+      audio_mute_binding_cache(source, binding);
+      audio_source_mute_apply_value(source, binding);
+   }
    g_free(binding);
    g_free(key);
 }
@@ -4021,6 +4043,9 @@ static gboolean audio_native_pcm_tick(gpointer unused) {
    (void)unused;
    audio_source_mute_refresh_cv();
    audio_cv_tick();
+   /* Keep every physical sink gate current as compact/logic CV changes.
+    * This is the core timer, never the real-time device callback. */
+   audio_speaker_mute_poll();
    if (primary_capture_device.native_endpoint) {
       tx_diag_capture_ticks++;
       tx_diag_capture_drained += (unsigned)rr_audio_host_endpoint_drain(
@@ -4417,12 +4442,28 @@ static void audio_extra_mixer_pcm(const int16_t *pcm, size_t frames, void *user)
       return;
    }
    rr_recordings_push_source(ep->id, ep->mixer_rate_hz, pcm, frames);
+   /* Silence only the physical endpoint, after recording/fanout.
+    * Keep the device clock advancing even for unusually large buffers.
+    * The silence buffer is immutable and never allocated on the audio path. */
+   static const int16_t silence[960u * 2u] = {0};
+   const bool muted = g_atomic_int_get(&ep->speaker_muted) != 0;
    g_mutex_lock(&ep->sink_lock);
-   if (ep->native_endpoint) {
-      (void)rr_audio_host_endpoint_submit(ep->native_endpoint, pcm, frames);
-   } else if (ep->sink_fd >= 0 && !fwdsp_pcm_write_fd(ep->sink_fd, pcm, frames * 2 * sizeof(int16_t))) {
-      close(ep->sink_fd);
-      ep->sink_fd = -1;
+   size_t offset = 0;
+   while (offset < frames) {
+      const size_t chunk = muted ? MIN(frames - offset, 960u) : frames;
+      const int16_t *samples = muted ? silence : pcm;
+      if (ep->native_endpoint) {
+         (void)rr_audio_host_endpoint_submit(ep->native_endpoint, samples, chunk);
+      } else if (ep->sink_fd >= 0 &&
+                 !fwdsp_pcm_write_fd(ep->sink_fd, samples, chunk * 2u * sizeof(int16_t))) {
+         close(ep->sink_fd);
+         ep->sink_fd = -1;
+         break;
+      }
+      offset += chunk;
+      if (!muted) {
+         break;
+      }
    }
    g_mutex_unlock(&ep->sink_lock);
 }
@@ -4750,6 +4791,16 @@ static void audio_extra_start(void) {
       g_strlcpy(ep->device, device, sizeof(ep->device));
       ep->capture = capture;
       ep->sink_fd = -1;
+      if (!ep->capture) {
+         char *key = audio_mute_key(ep->id);
+         char *controller = rrclient_database_setting_get(key);
+         g_strlcpy(ep->speaker_mute_controller, controller ? controller : "",
+                   sizeof(ep->speaker_mute_controller));
+         g_atomic_int_set(&ep->speaker_muted,
+                          audio_mute_control_active(ep->speaker_mute_controller));
+         g_free(controller);
+         g_free(key);
+      }
       if (ep->capture) {
          /* A newly selected card starts with both SRC edges disconnected. */
          char *input_key = g_strdup_printf("audio.graph.device.%s.rate16.input", ep->id);
@@ -9850,6 +9901,38 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       g_free(controller);
       g_free(key);
    }
+   /* Every secondary physical speaker has the same stable MUTE socket
+    * and independent binding as dsp0. Rebuild even for idle/disconnected
+    * devices, so the graph can be rewired before playback starts. */
+   for (unsigned i = 0; i < extra_audio_count; i++) {
+      const rr_client_audio_device_t *ep = &extra_audio[i];
+      if (ep->capture) {
+         continue;
+      }
+      const unsigned rate = ep->mixer_rate_hz ? ep->mixer_rate_hz :
+                            audio_hq_output_rate();
+      rr_audio_graph_port_register_named(graph, ep->id,
+         0x7210u, RR_SIGNAL_PCM, FALSE, rate, FALSE, "L IN");
+      rr_audio_graph_port_register_named(graph, ep->id,
+         0x7211u, RR_SIGNAL_PCM, FALSE, rate, FALSE, "R IN");
+      rr_audio_graph_port_register_named(graph, ep->id,
+         RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "MUTE");
+      char *key = audio_mute_key(ep->id);
+      char *controller = rrclient_database_setting_get(key);
+      if (audio_chat_controller_matches(controller)) {
+         rr_audio_graph_port_connect(graph, RR_AUDIO_CHAT_CONTROL_SOURCE,
+            RR_AUDIO_CHAT_TALKING_SOCKET, ep->id,
+            RR_AUDIO_SOURCE_MUTE_SOCKET, NULL);
+      } else if (controller && *controller) {
+         rr_roomtx_control_graph_link(graph, controller, ep->id,
+                                      RR_AUDIO_SOURCE_MUTE_SOCKET);
+      }
+      g_free(controller);
+      g_free(key);
+   }
+   /* Restore the primary speaker's cached controller too, including when
+    * the graph is reconstructed after an audio-device configuration change. */
+   audio_source_mute_apply_one("local.dsp0.speaker.hq");
    audio_source_mute_apply_all();
    /* A passive PCM voltmeter is an ordinary explicit source-to-sink edge.
     * Add after all producers have been registered; never invent a source. */

@@ -330,7 +330,9 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
    if (*count >= 3 || (g_str_has_prefix(node->id, "room.audio.") && *count >= 2))
       rr_gtk_graph_ports_space_evenly(routing_plugin_ports[index],
                                        *count, 82., 48.);
-   if (!strcmp(node->id, "local.dsp0.speaker.hq")) {
+   if (node->type == RR_AG_SINK &&
+       g_str_has_prefix(node->id, "local.dsp") &&
+       g_str_has_suffix(node->id, ".speaker.hq")) {
       for (guint p = 0; p < *count; p++) {
          routing_plugin_ports[index][p].y += 16.;
       }
@@ -1106,6 +1108,7 @@ static void routing_compact_page_update(void);
 extern void gtk_script_gui_patchbay_update(void);
 static void routing_compact_draw(cairo_t *cr);
 static void routing_compact_label_obstacles(rr_wire_label_frame_t *frame);
+static const char *routing_wire_label_endpoint_name(const char *id);
 static gboolean routing_compact_hit(double x, double y, gboolean double_click);
 static gboolean routing_delete_selected(void);
 static gboolean routing_auto_plumb(void);
@@ -6169,6 +6172,7 @@ static gboolean onair_source_position(const char *source, double *x, double *y) 
 
 /* A valid wire is not visible merely because the sink is on this page.
  * Its source must also belong to the page; interpage routes need trunks. */
+static gboolean routing_compact_source_on_page(const char *source);
 static gboolean routing_onair_source_on_page(const char *source) {
    if (!source || !*source) {
       return FALSE;
@@ -6184,8 +6188,11 @@ static gboolean routing_onair_source_on_page(const char *source) {
       return routing_block_on_page(id);
    }
    if (g_str_has_prefix(source, "control.")) {
-      /* The compact face and its core source share a stable identity. */
-      return routing_block_on_page(source) || routing_block_on_page(source + 8);
+      /* A compact face has its own persisted page, independent of the
+       * synthetic core control.UUID node (whose default is Page 1). */
+      return routing_compact_source_on_page(source) ||
+             routing_block_on_page(source) ||
+             routing_block_on_page(source + 8);
    }
    return routing_block_on_page(source);
 }
@@ -6357,6 +6364,28 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          if (pin->output || (meter && pin->signal != RR_GTK_GRAPH_SIGNAL_NUMBER)) {
             continue;
          }
+         /* Decide type compatibility BEFORE nearest-pin selection.
+          * A neighboring PCM L/R input must never steal the hit from a
+          * Boolean MUTE socket and then clear the valid candidate. */
+         const char *prefix = NULL;
+         if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && pin->name) {
+            if (!strcmp(pin->name, "MUTE") &&
+                (node->type == RR_AG_SOURCE ||
+                 (node->type == RR_AG_SINK &&
+                  g_str_has_prefix(node->id, "local.dsp") &&
+                  g_str_has_suffix(node->id, ".speaker.hq")))) {
+               prefix = "mute:";
+            } else if (utility && info.kind == 'F' && !strcmp(pin->name, "BYPASS")) {
+               prefix = "bypass:";
+            }
+         }
+         const gboolean compatible = prefix || meter ||
+            (transport && pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+             pin->name && (!strcmp(pin->name, "PTT IN") ||
+                           !strcmp(pin->name, "PTT")));
+         if (!compatible) {
+            continue;
+         }
          const double sx = routing_node_x(node) + pin->x;
          const double sy = routing_node_y(node) + pin->y;
          const double distance = rr_gtk_graph_port_distance(routing_node_x(node),
@@ -6365,24 +6394,12 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
             continue;
          }
          best = distance;
-         out[0] = 0;
-         const char *prefix = NULL;
-         if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && pin->name) {
-            if (!strcmp(pin->name, "MUTE") && node->type == RR_AG_SOURCE) {
-               prefix = "mute:";
-            } else if (utility && info.kind == 'F' && !strcmp(pin->name, "BYPASS")) {
-               prefix = "bypass:";
-            }
+         g_snprintf(out, 128, "%s%s", prefix ? prefix : "", node->id);
+         if (px) {
+            *px = sx;
          }
-         if (prefix || meter || (transport && pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
-                      pin->name && (!strcmp(pin->name, "PTT IN") || !strcmp(pin->name, "PTT")))) {
-            g_snprintf(out, 128, "%s%s", prefix ? prefix : "", node->id);
-            if (px) {
-               *px = sx;
-            }
-            if (py) {
-               *py = sy;
-            }
+         if (py) {
+            *py = sy;
          }
       }
    }
@@ -6575,7 +6592,10 @@ static void onair_draw(cairo_t *cr) {
          binding = g_strdup(info.bypass_source);
          label = "BYPASS";
          ports = routing_utility_ports(info.kind, slot, &count);
-      } else if (node->type == RR_AG_SOURCE) {
+      } else if (node->type == RR_AG_SOURCE ||
+                 (node->type == RR_AG_SINK &&
+                  g_str_has_prefix(node->id, "local.dsp") &&
+                  g_str_has_suffix(node->id, ".speaker.hq"))) {
          char *key = g_strdup_printf("audio.source.%s.mute", node->id);
          binding = rrclient_database_setting_get(key);
          g_free(key);
@@ -8090,7 +8110,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
       }
       const gboolean input_mute = graph_drag_mixer &&
          (origin_node->type == RR_AG_SOURCE ||
-          !strcmp(origin_node->id, "local.dsp0.speaker.hq")) &&
+          (origin_node->type == RR_AG_SINK &&
+           g_str_has_prefix(origin_node->id, "local.dsp") &&
+           g_str_has_suffix(origin_node->id, ".speaker.hq"))) &&
          routing_trunk_port_signal(origin, graph_drag_channel, TRUE, NULL) ==
             RR_SIGNAL_BOOL;
       if (controller[0] || input_mute) {
@@ -8106,7 +8128,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                const rr_ag_view_node_t *sink = &graph_snapshot->nodes[sink_index];
                const gboolean sink_mute =
                   (sink->type == RR_AG_SOURCE ||
-                   !strcmp(sink->id, "local.dsp0.speaker.hq")) &&
+                   (sink->type == RR_AG_SINK &&
+                    g_str_has_prefix(sink->id, "local.dsp") &&
+                    g_str_has_suffix(sink->id, ".speaker.hq"))) &&
                   routing_trunk_port_signal(sink_index, sink_pin, TRUE, NULL) ==
                      RR_SIGNAL_BOOL;
                if (graph_drag_mixer && !hit_input) {
@@ -10548,7 +10572,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
          }
          break;
       }
-      rr_wire_label_entry_t entry={w->path,source,target,w->value_text};
+      /* UUIDs identify connections internally, but wire annotations must
+       * show the same user-facing name as the control on the canvas. */
+      rr_wire_label_entry_t entry={w->path,
+         routing_wire_label_endpoint_name(source),
+         routing_wire_label_endpoint_name(target),w->value_text};
       g_array_append_val(label_frame.wires,entry);
    }
    rr_wire_labels_draw(cr,&label_frame);
@@ -12703,8 +12731,28 @@ static const routing_compact_control_t *routing_compact_source_widget(const char
    }
    return NULL;
 }
+/* Render-only endpoint lookup. Never replace the persisted UUID in a wire:
+ * it is the connection identity, while the label is editable by the user. */
+static const char *routing_wire_label_endpoint_name(const char *id) {
+   if (!id || !*id || !routing_compact_controls) {
+      return id;
+   }
+   const char *uuid = g_str_has_prefix(id, "control.") ? id + 8 : id;
+   for (guint i = 0; i < routing_compact_controls->len; i++) {
+      const routing_compact_control_t *control = g_ptr_array_index(routing_compact_controls, i);
+      if (control && !strcmp(control->uuid, uuid) && control->label[0]) {
+         return control->label;
+      }
+   }
+   return id;
+}
 static gboolean routing_compact_source_is_widget(const char *source) {
    return routing_compact_source_widget(source)!=NULL;
+}
+static gboolean routing_compact_source_on_page(const char *source) {
+   const routing_compact_control_t *control = routing_compact_source_widget(source);
+   return control && routing_controls_visible &&
+          control->page == rr_logic_canvas_get_page();
 }
 static gboolean routing_compact_cv_position(const char *source, double *x, double *y) {
    const routing_compact_control_t *c = routing_compact_source_widget(source);
