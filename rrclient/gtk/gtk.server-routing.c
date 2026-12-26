@@ -8842,6 +8842,27 @@ static gboolean audio_factory_catalog_result(const char *action,dict *row,
    return TRUE;
 }
 /* These native MESSAGE blocks are staged in the server's existing graph. */
+static void audio_message_codec_changed(GtkComboBox *combo,gpointer user) {
+   (void)user;
+   GtkComboBox *rate=g_object_get_data(G_OBJECT(combo),"message-rate");
+   GtkComboBox *channels=g_object_get_data(G_OBJECT(combo),"message-channels");
+   if(!rate || !channels)return;
+   const char *codec=gtk_combo_box_get_active_id(combo);
+   if(!codec)return;
+   if(!strcmp(codec,"off")) {
+      gtk_combo_box_set_active_id(rate,"0");
+      gtk_combo_box_set_active_id(channels,"0");
+   } else if(!strcmp(codec,"g722") || !strcmp(codec,"pcm-lq")) {
+      gtk_combo_box_set_active_id(rate,"16000");
+      gtk_combo_box_set_active_id(channels,"1");
+   } else if(!strcmp(codec,"pcm-hq") || !strcmp(codec,"flac")) {
+      gtk_combo_box_set_active_id(rate,"48000");
+      gtk_combo_box_set_active_id(channels,"2");
+   } else {
+      gtk_combo_box_set_active_id(rate,"16000");
+      gtk_combo_box_set_active_id(channels,"1");
+   }
+}
 static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
    if(!node)return FALSE;
    if(strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) &&
@@ -8904,6 +8925,10 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"2","Stereo");
       g_snprintf(selected,sizeof(selected),"%u",profile.channels);
       gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels),selected);
+      g_object_set_data(G_OBJECT(codec),"message-rate",rate);
+      g_object_set_data(G_OBJECT(codec),"message-channels",channels);
+      g_signal_connect(codec,"changed",
+                       G_CALLBACK(audio_message_codec_changed),NULL);
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio codec"),0,3,1,1);
       gtk_grid_attach(GTK_GRID(grid),codec,1,3,1,1);
       gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio sample rate"),0,4,1,1);
