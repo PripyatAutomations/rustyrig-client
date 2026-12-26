@@ -2298,7 +2298,7 @@ void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *fram
  * callback. Stereo channels remain independent at L/R pins. */
 void audio_tci_pcm_receive(unsigned slot,unsigned receiver,
                            const uint8_t *packet,size_t length) {
-   if(slot>=RR_SERCOM_VRIG_MAX || !packet)return;
+   if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) || !packet)return;
    rr_tci_stream_t stream={0};
    if(!rr_tci_stream_parse(packet,length,&stream) ||
       stream.type!=RR_TCI_RX_AUDIO_STREAM ||
@@ -2336,7 +2336,8 @@ void audio_tci_pcm_receive(unsigned slot,unsigned receiver,
 void audio_tci_iq_receive(unsigned slot,unsigned receiver,unsigned epoch,
                           uint64_t center_hz,bool gap,
                           const uint8_t *packet,size_t length) {
-   if(slot>=RR_SERCOM_VRIG_MAX || !packet || !iq_execution_graph)return;
+   if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot) ||
+      !packet || !iq_execution_graph)return;
    rr_tci_stream_t stream={0};
    if(!rr_tci_stream_parse(packet,length,&stream) ||
       stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=receiver ||
