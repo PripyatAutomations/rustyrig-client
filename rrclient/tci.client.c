@@ -26,15 +26,11 @@ static bool tci_url_valid(const char *url) {
    if(!uri)return false;
    const char *scheme=g_uri_get_scheme(uri),*host=g_uri_get_host(uri);
    const int port=g_uri_get_port(uri);
-   bool local=host && !g_ascii_strcasecmp(host,"localhost");
-   GInetAddress *ip=host?g_inet_address_new_from_string(host):NULL;
-   if(ip) {
-      local=g_inet_address_get_is_loopback(ip);
-      g_object_unref(ip);
-   }
+   /* Connecting to an explicitly entered LAN/VPN peer does not require
+    * TLS. Use WSS for networks that are not trusted. */
    const bool ok=scheme && host && *host && port>0 && port<=65535 &&
       (!g_ascii_strcasecmp(scheme,"wss") ||
-       (!g_ascii_strcasecmp(scheme,"ws") && local)) &&
+       !g_ascii_strcasecmp(scheme,"ws")) &&
       !g_uri_get_userinfo(uri) && !g_uri_get_query(uri) &&
       !g_uri_get_fragment(uri);
    g_uri_unref(uri);
