@@ -6360,15 +6360,9 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
          if (pin->output || (meter && pin->signal != RR_GTK_GRAPH_SIGNAL_NUMBER)) {
             continue;
          }
-         const double sx = routing_node_x(node) + pin->x;
-         const double sy = routing_node_y(node) + pin->y;
-         const double distance = rr_gtk_graph_port_distance(routing_node_x(node),
-            routing_node_y(node), pin, x, y);
-         if (distance > best) {
-            continue;
-         }
-         best = distance;
-         out[0] = 0;
+         /* Decide type compatibility BEFORE nearest-pin selection.
+          * A neighboring PCM L/R input must never steal the hit from a
+          * Boolean MUTE socket and then clear the valid candidate. */
          const char *prefix = NULL;
          if (pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN && pin->name) {
             if (!strcmp(pin->name, "MUTE") &&
@@ -6381,15 +6375,27 @@ static gboolean routing_logic_external_hit(double x, double y, double radius,
                prefix = "bypass:";
             }
          }
-         if (prefix || meter || (transport && pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
-                      pin->name && (!strcmp(pin->name, "PTT IN") || !strcmp(pin->name, "PTT")))) {
-            g_snprintf(out, 128, "%s%s", prefix ? prefix : "", node->id);
-            if (px) {
-               *px = sx;
-            }
-            if (py) {
-               *py = sy;
-            }
+         const gboolean compatible = prefix || meter ||
+            (transport && pin->signal == RR_GTK_GRAPH_SIGNAL_BOOLEAN &&
+             pin->name && (!strcmp(pin->name, "PTT IN") ||
+                           !strcmp(pin->name, "PTT")));
+         if (!compatible) {
+            continue;
+         }
+         const double sx = routing_node_x(node) + pin->x;
+         const double sy = routing_node_y(node) + pin->y;
+         const double distance = rr_gtk_graph_port_distance(routing_node_x(node),
+            routing_node_y(node), pin, x, y);
+         if (distance > best) {
+            continue;
+         }
+         best = distance;
+         g_snprintf(out, 128, "%s%s", prefix ? prefix : "", node->id);
+         if (px) {
+            *px = sx;
+         }
+         if (py) {
+            *py = sy;
          }
       }
    }
