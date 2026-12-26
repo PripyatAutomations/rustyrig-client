@@ -27,9 +27,34 @@ extern void rrclient_process_role_remove(pid_t) __attribute__((weak));
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <fcntl.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/* Darwin lacks Linux-only SOCK_NONBLOCK/SOCK_CLOEXEC creation flags.
+ * Set both descriptor modes via fcntl when atomic flags are unavailable. */
+static int local_sdr_seqpacket_socket(void) {
+#if defined(SOCK_NONBLOCK) && defined(SOCK_CLOEXEC)
+   return socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+#else
+   int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+   if (fd < 0) {
+      return -1;
+   }
+   const int flags = fcntl(fd, F_GETFL, 0);
+   const int fd_flags = fcntl(fd, F_GETFD, 0);
+   if (flags < 0 || fd_flags < 0 ||
+       fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+       fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0) {
+      const int saved_errno = errno;
+      close(fd);
+      errno = saved_errno;
+      return -1;
+   }
+   return fd;
+#endif
+}
 
 #define LOCAL_MAX_SLICES 8u
 typedef struct {
@@ -204,7 +229,7 @@ static void slice_connect(client_slice_t *slice) {
       return;
    }
    g_strlcpy(address.sun_path, local.path, sizeof(address.sun_path));
-   int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+   int fd = local_sdr_seqpacket_socket();
    if (fd < 0) {
       return;
    }
@@ -274,7 +299,7 @@ static void local_waterfall_poll(void) {
          return;
       }
       g_strlcpy(addr.sun_path, local.path, sizeof(addr.sun_path));
-      int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+      int fd = local_sdr_seqpacket_socket();
       if (fd < 0) {
          return;
       }
