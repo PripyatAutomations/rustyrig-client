@@ -7607,8 +7607,8 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_entry_set_text(GTK_ENTRY(baud_entry), existing ? existing->backend_baud : "38400");
    form.vfos = backend_form_row(grid, 5, "VFOs", gtk_entry_new());
    gtk_entry_set_text(GTK_ENTRY(form.vfos), existing ? existing->backend_vfos : "A B");
-   form.tx = backend_form_row(grid, 6, "Enable CAT TX (opt-in)", gtk_check_button_new());
-   gtk_widget_set_tooltip_text(form.tx, "TX remains OFF for new rigs until explicitly enabled. Every transmission still requires authorization and verified PTT OFF before operation.");
+   form.tx = backend_form_row(grid, 6, "Permit backend TX", gtk_check_button_new());
+   gtk_widget_set_tooltip_text(form.tx, "TCI permits TX unless this is unchecked; other CAT backends are opt-in. Every transmission still requires server permission and PTT watchdog protection.");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tx),
       existing ? existing->backend_tx_enabled : FALSE);
    if(existing)
