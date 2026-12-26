@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <ctype.h>
 #include <time.h>
 #include <fcntl.h>
@@ -1146,7 +1147,7 @@ static void frontend_gtk_password_prompt_event(const rr_event_message_t *message
    gtk_entry_set_text(GTK_ENTRY(second), "");
    gtk_widget_destroy(dialog);
    event_emit_message(&(rr_event_message_t){.name = RRCLIENT_PASSWORD_SUBMIT_EVENT, .sender = "gtk", .payload = &req, .length = sizeof(req)});
-   explicit_bzero(&req, sizeof(req));
+   OPENSSL_cleanse(&req, sizeof(req));
 }
 
 static void frontend_gtk_password_result_event(const rr_event_message_t *message, void *unused) {
@@ -1182,7 +1183,7 @@ static void frontend_gtk_password_result_event(const rr_event_message_t *message
       g_signal_connect_swapped(dialog, "response", G_CALLBACK(gtk_widget_destroy), dialog);
       gtk_widget_show(dialog);
    }
-   explicit_bzero(&result, sizeof(result));
+   OPENSSL_cleanse(&result, sizeof(result));
 }
 
 /* Auth errors belong to the GTK thread; never open a dialog from the network/core worker.  A plain status line isn't sufficient when the connection dialog has
