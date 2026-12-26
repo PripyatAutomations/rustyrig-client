@@ -7558,7 +7558,8 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
          p[n] = (rr_gtk_graph_port_t){
             .name = wired[i] ? labels[i] : "SPARE",
             .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
-            .unbound = !wired[i], .x = RR_GTK_GRAPH_NODE_W * .09,
+            .unbound = !wired[i], .socket_id = i + 1u,
+            .x = RR_GTK_GRAPH_NODE_W * .09,
             .y = 74. + n * 30.
          };
          n++;
@@ -8635,6 +8636,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
                }
             } else if (ports[j].signal == RR_GTK_GRAPH_SIGNAL_AUDIO && pcm) {
                action = info.kind == 'P' || info.kind == 'J' ? 'I' : (info.kind == 'E' ? (pin % 2 != 0) : (pin != 0)) ? 'J' : 'I';
+               if (info.kind == 'J') {
+                  tone_port = ports[j].socket_id;
+               }
             }
             break;
          }
@@ -8675,6 +8679,9 @@ static gboolean routing_drag_target(double x, double y, gint *source_index, doub
             if (p->signal == RR_GTK_GRAPH_SIGNAL_AUDIO) {
                if (pcm) {
                   candidate = info.kind == 'P' || info.kind == 'J' ? 'I' : (info.kind == 'E' ? (audio_index % 2 != 0) : (audio_index != 0)) ? 'J' : 'I';
+                  if (info.kind == 'J') {
+                     candidate_port = p->socket_id;
+                  }
                }
                audio_index++;
             } else if (p->signal == RR_GTK_GRAPH_SIGNAL_NUMBER && numeric) {
