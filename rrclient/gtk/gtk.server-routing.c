@@ -7357,6 +7357,13 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gtk_widget_set_sensitive(f->model, hardware && !flrig && !tci);
    gtk_widget_set_sensitive(f->baud, hardware);
    gtk_widget_set_sensitive(f->tx, hamlib || flrig || tci);
+   if(tci && !g_object_get_data(G_OBJECT(f->tx),"tci-seen")) {
+      g_object_set_data(G_OBJECT(f->tx),"tci-seen",GINT_TO_POINTER(1));
+      if(!g_object_get_data(G_OBJECT(f->tx),"tci-existing")) 
+         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(f->tx),TRUE);
+   }
+
+
    gtk_widget_set_sensitive(f->flrig_timeout, flrig);
    gtk_widget_set_sensitive(f->flrig_ptt_max, TRUE);
    GtkWidget *flrig_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_timeout)), 0, 11);
@@ -7602,7 +7609,10 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_entry_set_text(GTK_ENTRY(form.vfos), existing ? existing->backend_vfos : "A B");
    form.tx = backend_form_row(grid, 6, "Enable CAT TX (opt-in)", gtk_check_button_new());
    gtk_widget_set_tooltip_text(form.tx, "TX remains OFF for new rigs until explicitly enabled. Every transmission still requires authorization and verified PTT OFF before operation.");
-   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tx), existing && existing->backend_tx_enabled);
+   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(form.tx),
+      existing ? existing->backend_tx_enabled : FALSE);
+   if(existing)
+      g_object_set_data(G_OBJECT(form.tx),"tci-existing",GINT_TO_POINTER(1));
    /* Use the exact [rig] keys on the server, not a separate SrvRouting
     * configuration vocabulary. Settings not shown here remain untouched. */
    form.name = backend_form_row(grid, 7, "Display name", gtk_entry_new());
