@@ -164,7 +164,13 @@ static gpointer run_peer(gpointer userdata) {
                if(rr_tci_command_parse((const char*)payload+start,chunk,&c)) {
                   rr_tci_operation_t operation=
                      rr_tci_request_decode(&c,&request);
-                  if(operation==RR_TCI_SET_VFO ||
+                  if(operation==RR_TCI_REQUEST_TRX) {
+                     /* No implicit RF TX through a local WebSocket.
+                      * Affirm the effective state instead of silently
+                      * leaving an external app thinking the rig keyed. */
+                     const char *denied="trx:0,false;";
+                     ok=frame_send(output,1,denied,strlen(denied));
+                  } else if(operation==RR_TCI_SET_VFO ||
                      operation==RR_TCI_SET_MODE) {
                      dispatch_t *d=g_new0(dispatch_t,1);
                      d->slot=p->slot;d->request=request;
