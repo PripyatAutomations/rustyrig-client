@@ -7526,6 +7526,53 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       }
       return live[slot - 1];
    }
+   if (kind == 'J' && slot >= 1 && slot <= RR_AUDIO_UTILITY_MAX) {
+      /* Opposite of Z: one OUT, occupied IN sockets, and a single
+       * SPARE. Source slots never renumber when a wire is removed. */
+      static rr_gtk_graph_port_t pins[RR_AUDIO_UTILITY_MAX][RR_AUDIO_SWITCH_INPUT_MAX + 2];
+      static const char *const labels[] = {
+         "IN1", "IN2", "IN3", "IN4", "IN5", "IN6", "IN7", "IN8"
+      };
+      gboolean wired[RR_AUDIO_SWITCH_INPUT_MAX] = {FALSE};
+      unsigned spare = 0;
+      for (unsigned i = 0; i < RR_AUDIO_SWITCH_INPUT_MAX; i++) {
+         char source[64];
+         unsigned mask = 0;
+         wired[i] = rr_audio_utility_mix_input(slot, i, source,
+                                               sizeof(source), &mask) && mask;
+         if (!wired[i] && !spare) {
+            spare = i + 1;
+         }
+      }
+      rr_gtk_graph_port_t *p = pins[slot - 1];
+      guint n = 0;
+      for (unsigned i = 0; i < RR_AUDIO_SWITCH_INPUT_MAX; i++) {
+         if (!wired[i] && i + 1 != spare) {
+            continue;
+         }
+         p[n] = (rr_gtk_graph_port_t){
+            .name = wired[i] ? labels[i] : "SPARE",
+            .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
+            .unbound = !wired[i], .x = RR_GTK_GRAPH_NODE_W * .09,
+            .y = 74. + n * 30.
+         };
+         n++;
+      }
+      p[n++] = (rr_gtk_graph_port_t){
+         .name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
+         .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09,
+         .y = 74. + n * 30.
+      };
+      p[n++] = (rr_gtk_graph_port_t){
+         .name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
+         .output = TRUE, .x = RR_GTK_GRAPH_NODE_W * .91,
+         .y = RR_GTK_GRAPH_PIN_MONO_Y
+      };
+      if (count) {
+         *count = n;
+      }
+      return p;
+   }
    if (slot < 1 || slot > RR_AUDIO_UTILITY_MAX || (kind != 'E' && kind != 'P')) {
       return rr_gtk_graph_utility_ports(kind, count);
    }
