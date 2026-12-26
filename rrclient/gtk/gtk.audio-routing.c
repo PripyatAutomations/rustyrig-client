@@ -249,8 +249,8 @@ static const rr_gtk_graph_port_t *routing_plugin_descriptors(const rr_ag_view_no
           * PCM inputs. Mark only the socket that owns the actual fader so
           * the shared renderer reserves enough faceplate height for it. */
          .gain_slider = port->signal_type == RR_SIGNAL_PCM &&
-            (((node->type == RR_AG_SOURCE && !node->read_only) ||
-              node->type == RR_AG_MIXER) && port->output ||
+            ((((node->type == RR_AG_SOURCE && !node->read_only) ||
+               node->type == RR_AG_MIXER) && port->output) ||
              (node->type == RR_AG_SINK ||
               (node->type == RR_AG_PROCESSOR && !strcmp(node->id, "local.resample.rx.hq"))) && !port->output),
          .socket_id = port->socket_id,
@@ -9584,6 +9584,9 @@ static gboolean routing_trunk_is_switch_select(const routing_trunk_wire_t *wire)
 
 
 static void routing_multiway_face_draw(cairo_t *cr);
+/* Used by routing_graph_render before the faceplate helper definition. */
+static const rr_gtk_graph_port_t *routing_switch_outlet_port(
+   const char *id, guint *count);
 static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    gpointer unused, gboolean projection_only);
 /* Reuse the authoritative node/typed-port/trunk projection without
@@ -15338,7 +15341,7 @@ static gboolean routing_compact_context(GtkWidget *widget, GdkEventButton *event
     * Only an actual canvas hit gets the graph editor's context actions. */
    if (widget != graph_canvas) {
       GtkWidget *show = gtk_menu_item_new_with_label("Show in graph");
-      g_object_set_data(G_OBJECT(show), "control-action", "show-graph");
+      g_object_set_data(G_OBJECT(show), "control-action", (gpointer)"show-graph");
       g_signal_connect(show, "activate", G_CALLBACK(routing_compact_menu_action), control);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), show);
       gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
