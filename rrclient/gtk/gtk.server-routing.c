@@ -5064,7 +5064,10 @@ static void server_audio_view_build(server_audio_view_t *v) {
                addon->id,definition?definition:"unresolved add-on");
          rr_gtk_graph_port_t *pins=&v->ports[n*32u];
          guint inputs=0,outputs=0;
-         const guint port_count=remote_pair?2u:message?1u:graph?
+         const guint pcm_channels=remote_pair &&
+            media_selected?audio_profile.channels:0u;
+         const guint port_count=remote_pair?2u+pcm_channels*2u:
+            message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
          if(message) {
             v->port_labels[n*32u]=g_strdup(remote_pair?"MESSAGE IN":
@@ -5083,6 +5086,30 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,.output=TRUE,
                   .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_PAIR_OUT,
                   .x=RR_GTK_GRAPH_NODE_W,.y=98.
+               };
+            }
+            /* PCM sockets are graph-native. They are shown even when
+             * offline; the media worker remains inactive until both hosts
+             * negotiate an authorized stream and its fwdsp lifecycle. */
+            for(guint ch=0;ch<pcm_channels;ch++) {
+               const char *left=ch?"R":"L";
+               const guint input_index=2u+2u*ch;
+               const guint output_index=input_index+1u;
+               const guint input_socket=ch?RR_MSG_PORT_PCM_IN_R:RR_MSG_PORT_PCM_IN_L;
+               const guint output_socket=ch?RR_MSG_PORT_PCM_OUT_R:RR_MSG_PORT_PCM_OUT_L;
+               v->port_labels[n*32u+input_index]=g_strdup_printf("PCM IN %s",left);
+               pins[input_index]=(rr_gtk_graph_port_t){
+                  .name=v->port_labels[n*32u+input_index],
+                  .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=FALSE,
+                  .allow_inactive_patch=TRUE,.socket_id=input_socket,
+                  .x=0.,.y=152.+48.*ch
+               };
+               v->port_labels[n*32u+output_index]=g_strdup_printf("PCM OUT %s",left);
+               pins[output_index]=(rr_gtk_graph_port_t){
+                  .name=v->port_labels[n*32u+output_index],
+                  .signal=RR_GTK_GRAPH_SIGNAL_AUDIO,.output=TRUE,
+                  .allow_inactive_patch=TRUE,.socket_id=output_socket,
+                  .x=RR_GTK_GRAPH_NODE_W,.y=152.+48.*ch
                };
             }
          }
