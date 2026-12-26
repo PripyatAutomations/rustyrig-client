@@ -4526,8 +4526,13 @@ static void server_audio_view_build(server_audio_view_t *v) {
             }
          }
          /* A exposes only wired ports; the expandable SPARE stays on B. */
-         shape.count=MIN(t->circuits,RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS)+
-            (shape.outside?0u:1u);
+         const guint circuit_count=MIN(t->circuits,RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS);
+         /* SELECT is a genuine NUMBER input on BOTH A and B. Keep the
+          * capacity at 32 sockets: with 31 active circuits the final
+          * spare is replaced by SELECT, not a nonexistent 33rd port. */
+         const guint spare_count=shape.outside?0u:
+            (!t->switch_mode || circuit_count<RR_AUDIO_ROUTE_TRUNK_MAX_CIRCUITS ? 1u:0u);
+         shape.count=circuit_count+spare_count+(t->switch_mode?1u:0u);
          shape.width = RRUI_TRUNK_BLOCK_WIDTH;
          shape.height = RRUI_TRUNK_HEADER_HEIGHT + shape.count * RRUI_TRUNK_ROW_HEIGHT + RRUI_TRUNK_FOOTER_HEIGHT;
          for (guint ci=0;ci<shape.face_control_count;ci++)
@@ -4572,6 +4577,19 @@ static void server_audio_view_build(server_audio_view_t *v) {
                   break;
                }
             }
+         }
+         if(t->switch_mode) {
+            const guint select_pin=shape.count-1u;
+            rrui_trunk_pin_t *p=&shape.pins[select_pin];
+            g_strlcpy(p->id,"SELECT",sizeof(p->id));
+            g_strlcpy(p->label,"SELECT",sizeof(p->label));
+            p->type=2u; /* RR_SIGNAL_NUMBER / control voltage */
+            p->role=0u;
+            p->spare=FALSE;
+            p->direction=RRS_PATCH_INPUT;
+            p->x=0.;
+            p->y=RRUI_TRUNK_HEADER_HEIGHT+
+                 (select_pin+.5)*RRUI_TRUNK_ROW_HEIGHT;
          }
          v->ids[n] = g_strdup_printf("%s.%c", t->id, end ? 'B' : 'A');
          v->details[n] = t->switch_mode ?
@@ -4632,6 +4650,20 @@ static void server_audio_view_build(server_audio_view_t *v) {
             g_free(v->details[n]);
             v->details[n] = detail;
             v->nodes[n].subtitle = v->details[n];
+         }
+         if(t->switch_mode && t->switch_cv_source[0] &&
+            t->switch_cv_face==end) {
+            const guint select_pin=shape.count-1u;
+            for(guint m=0;m<existing;m++) {
+               if(!v->ids[m] || strcmp(v->ids[m],t->switch_cv_source) ||
+                  t->switch_cv_pin>=v->nodes[m].port_count) continue;
+               v->edges[v->edge_count++]=(rr_gtk_graph_edge_t){
+                  .from=m,.to=n,.kind=RR_GTK_GRAPH_CONTROL,
+                  .exact_ports=TRUE,
+                  .from_port=(guint16)t->switch_cv_pin,
+                  .to_port=(guint16)select_pin};
+               break;
+            }
          }
          v->nodes[n].selected = n < AUDIO_SELECTION_CAPACITY ? audio_selected_nodes[n] : FALSE;
          v->nodes[n].hidden = t->page[end] != audio_active_page;
