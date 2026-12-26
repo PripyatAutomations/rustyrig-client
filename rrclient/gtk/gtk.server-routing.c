@@ -53,6 +53,7 @@
 #include <rrclient/rooms.h>
 #include <rrclient/control.graph.h>
 #include <librustyrig/audio.route.model.h>
+#include <librustyrig/message.route.h>
 #include <librustyrig/audio.graph.h>
 #include <librustyrig/audio.test-generators.h>
 #include <rustyrig/audio-device-uri.h>
@@ -4958,16 +4959,43 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const char *definition=rr_audio_route_compound_instance_definition(addon);
          const rr_compound_graph_t *graph=definition && catalog ?
             rr_compound_catalog_graph(catalog,definition):NULL;
+         const gboolean remote_in=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN);
+         const gboolean remote_out=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN);
+         const gboolean local_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN);
+         const gboolean local_sink=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN);
+         const gboolean message=remote_in || remote_out || local_source || local_sink;
+         const gboolean output=remote_in || local_source;
+         rr_message_trunk_t binding={0};
+         if(remote_in || remote_out)
+            (void)rr_audio_route_message_trunk_config(addon,&binding,NULL);
          v->ids[n]=g_strdup(addon->id);
-         v->titles[n]=g_strdup_printf("%s",definition ? definition : addon->plugin_id);
-         v->details[n]=g_strdup_printf(
-             "IC %s • %s • worker health not yet subscribed; external pins inactive",
-             addon->id,definition?definition:"unresolved add-on");
+         v->titles[n]=g_strdup(message?
+            remote_in?"Remote Message IN":remote_out?"Remote Message OUT":
+            local_source?"Message Source":"Message Sink":
+            definition?definition:addon->plugin_id);
+         v->details[n]=message?
+            (remote_in || remote_out?
+               g_strdup_printf("%s · %s · waiting for authenticated route",
+                  binding.remote_node,binding.endpoint):
+               g_strdup(local_source?"RustyScript MESSAGE producer":
+                                       "Subscribed local MESSAGE event sink")):
+            g_strdup_printf(
+               "IC %s • %s • worker health not yet subscribed; external pins inactive",
+               addon->id,definition?definition:"unresolved add-on");
          rr_gtk_graph_port_t *pins=&v->ports[n*32u];
          guint inputs=0,outputs=0;
-         const guint port_count=graph?
+         const guint port_count=message?1u:graph?
             MIN((guint)rr_compound_graph_interface_count(graph),32u):0;
-         for(guint k=0;k<port_count;k++) {
+         if(message) {
+            v->port_labels[n*32u]=g_strdup(output?"MESSAGE OUT":"MESSAGE IN");
+            pins[0]=(rr_gtk_graph_port_t){
+               .name=v->port_labels[n*32u],
+               .signal=RR_GTK_GRAPH_SIGNAL_MESSAGE,.output=output,
+               .allow_inactive_patch=TRUE,.socket_id=RR_MSG_PORT_MESSAGE,
+               .x=output?RR_GTK_GRAPH_NODE_W:0.,.y=98.
+            };
+         }
+         for(guint k=0;!message && k<port_count;k++) {
             rr_compound_interface_view_t pin={0};
             if(!rr_compound_graph_interface_at(graph,k,&pin)) continue;
             const guint offset=n*32u+k;
@@ -4989,8 +5017,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
          v->nodes[n]=(rr_gtk_graph_node_t){
             .x=addon->x,.y=addon->y,
             .title=v->titles[n],.subtitle=v->details[n],
-            .shape=RR_GTK_GRAPH_SHAPE_UTILITY,
-            .compound_symbol=TRUE,.runtime_led=4,
+            .shape=message?RR_GTK_GRAPH_SHAPE_RECT:RR_GTK_GRAPH_SHAPE_UTILITY,
+            .compound_symbol=!message,.network_transport=remote_in || remote_out,
+            .runtime_led=4,
             .ports=pins,.port_count=port_count,
             .hidden=rr_audio_route_page_of(audio_document,addon->id)!=audio_active_page
          };
