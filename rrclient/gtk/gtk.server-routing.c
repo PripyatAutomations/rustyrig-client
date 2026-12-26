@@ -8878,6 +8878,46 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "Copy this exact node UUID into the peer's Remote Trunk Pair properties.");
    gtk_grid_attach(GTK_GRID(grid),gtk_label_new("This site's UUID"),0,2,1,1);
    gtk_grid_attach(GTK_GRID(grid),self,1,2,1,1);
+   const gboolean paired=!strcmp(node->plugin_id,
+      RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
+   rr_remote_audio_profile_t profile={0};
+   if(paired)(void)rr_remote_audio_profile_from_trunk(node,&profile);
+   GtkWidget *codec=NULL,*rate=NULL,*channels=NULL;
+   if(paired) {
+      codec=gtk_combo_box_text_new();
+      for(unsigned i=RR_REMOTE_AUDIO_OFF;i<=RR_REMOTE_AUDIO_PCM_HQ;i++) {
+         const char *id=rr_remote_audio_codec_name((rr_remote_audio_codec_t)i);
+         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(codec),id,id);
+      }
+      gtk_combo_box_set_active(GTK_COMBO_BOX(codec),(gint)profile.codec);
+      rate=gtk_combo_box_text_new();
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"0","N/A");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"16000","16 kHz (LQ)");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"44100","44.1 kHz (HQ)");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rate),"48000","48 kHz (HQ)");
+      char selected[16];
+      g_snprintf(selected,sizeof(selected),"%u",profile.rate_hz);
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(rate),selected);
+      channels=gtk_combo_box_text_new();
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"0","N/A");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"1","Mono");
+      gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(channels),"2","Stereo");
+      g_snprintf(selected,sizeof(selected),"%u",profile.channels);
+      gtk_combo_box_set_active_id(GTK_COMBO_BOX(channels),selected);
+      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio codec"),0,3,1,1);
+      gtk_grid_attach(GTK_GRID(grid),codec,1,3,1,1);
+      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio sample rate"),0,4,1,1);
+      gtk_grid_attach(GTK_GRID(grid),rate,1,4,1,1);
+      gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Audio channels"),0,5,1,1);
+      gtk_grid_attach(GTK_GRID(grid),channels,1,5,1,1);
+      GtkWidget *help=gtk_label_new(
+         "Audio is a negotiated media transport, NOT a MESSAGE payload. "
+         "The codec profile is saved now; audio streams will remain inactive "
+         "until the peer codec session and fwdsp workers are supported.");
+      gtk_label_set_line_wrap(GTK_LABEL(help),TRUE);
+      gtk_widget_set_size_request(help,350,-1);
+      gtk_grid_attach(GTK_GRID(grid),help,0,6,2,1);
+   }
    GtkWidget *note=gtk_label_new(
       "Pairing requires an authorized editor on BOTH hosts. "
       "On the other rrserver, open Remote Routing, acquire its graph edit "
@@ -8889,7 +8929,7 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       "graph through a MESSAGE event.");
    gtk_label_set_line_wrap(GTK_LABEL(note),TRUE);
    gtk_widget_set_size_request(note,320,-1);
-   gtk_grid_attach(GTK_GRID(grid),note,0,3,2,1);
+   gtk_grid_attach(GTK_GRID(grid),note,0,paired?7:3,2,1);
    gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
                       grid,TRUE,TRUE,0);
    gtk_widget_show_all(grid);
@@ -8899,9 +8939,51 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
       g_snprintf(next.state,sizeof(next.state),"%s|%s",
          gtk_entry_get_text(GTK_ENTRY(peer)),
          gtk_entry_get_text(GTK_ENTRY(endpoint)));
-      if(rr_audio_route_message_trunk_config(&next,NULL,NULL)) {
+      gboolean valid=rr_audio_route_message_trunk_config(&next,NULL,NULL);
+      if(valid && paired) {
+         rr_remote_audio_profile_t desired={0};
+         const char *chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(codec));
+         const char *rate_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(rate));
+         const char *channels_id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(channels));
+         valid=chosen && rate_id && channels_id;
+         if(valid) {
+            gboolean recognized=FALSE;
+            for(unsigned i=0;i<=RR_REMOTE_AUDIO_PCM_HQ;i++)
+               if(!strcmp(chosen,rr_remote_audio_codec_name((rr_remote_audio_codec_t)i))) {
+                  desired.codec=(rr_remote_audio_codec_t)i;
+                  recognized=TRUE;break;
+               }
+            desired.rate_hz=(unsigned)g_ascii_strtoull(rate_id,NULL,10);
+            desired.channels=(unsigned)g_ascii_strtoull(channels_id,NULL,10);
+            valid=recognized && rr_remote_audio_profile_valid(&desired) &&
+                  rr_remote_audio_profile_set_trunk(&next,&desired);
+            if(valid && (desired.codec==RR_REMOTE_AUDIO_PCM_LQ ||
+                         desired.codec==RR_REMOTE_AUDIO_PCM_HQ)) {
+               unsigned kbps=rr_remote_audio_pcm_kbps(&desired);
+               char warning[512];
+               g_snprintf(warning,sizeof(warning),
+                  "Uncompressed PCM will consume approximately %u kbit/sec "
+                  "PER active audio stream (%u kbit/sec in both directions). "
+                  "This is payload bandwidth before networking overhead. "
+                  "Continue using PCM, or Cancel and choose Opus or another codec?",
+                  kbps,kbps*2u);
+               GtkWidget *confirm=gtk_message_dialog_new(parent,
+                  GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",warning);
+               gtk_dialog_add_buttons(GTK_DIALOG(confirm),
+                  "_Change codec",GTK_RESPONSE_CANCEL,
+                  "_Continue with PCM",GTK_RESPONSE_ACCEPT,NULL);
+               valid=rr_gtk_mdi_dialog_run(GTK_DIALOG(confirm),audio_canvas)==
+                     GTK_RESPONSE_ACCEPT;
+               gtk_widget_destroy(confirm);
+            }
+         }
+         if(!valid)audio_status_set(
+            "Invalid audio profile or PCM bandwidth not accepted. "
+            "LQ uses 16 kHz mono; HQ uses 44.1/48 kHz mono or stereo.");
+      }
+      if(valid) {
          *node=next;success=TRUE;
-      } else audio_status_set("Enter a valid remote node UUID and a named endpoint.");
+      } else audio_status_set("Remote Trunk requires valid peer, endpoint and audio options.");
    }
    gtk_widget_destroy(d);
    return success;
