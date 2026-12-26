@@ -3917,22 +3917,38 @@ static gchar *audio_tci_position_key(const char *id) {
    return g_strdup_printf("server.audio.tci.position.%s.%s",
                           audio_view_identity(),id);
 }
+typedef struct { double x,y; gboolean valid; } audio_tci_visual_t;
+static GHashTable *audio_tci_position_cache;
+static GHashTable *audio_tci_visual_cache(void) {
+   if(!audio_tci_position_cache)
+      audio_tci_position_cache=g_hash_table_new_full(g_str_hash,g_str_equal,
+                                                     g_free,g_free);
+   return audio_tci_position_cache;
+}
 static void audio_tci_position_get(const char *id,double *x,double *y) {
    char *key=audio_tci_position_key(id);
-   char *saved=rrclient_database_setting_get(key);
-   if(saved) {
-      char *end=NULL;
-      double px=g_ascii_strtod(saved,&end);
-      if(end!=saved && *end==',') {
-         char *final=NULL;
-         double py=g_ascii_strtod(end+1,&final);
-         if(final && !*final && isfinite(px) && isfinite(py) &&
-            px>=0. && py>=0. && px<100000. && py<100000.) {
-            *x=px;*y=py;
+   GHashTable *cache=audio_tci_visual_cache();
+   audio_tci_visual_t *pos=g_hash_table_lookup(cache,key);
+   if(!pos) {
+      pos=g_new0(audio_tci_visual_t,1);
+      char *saved=rrclient_database_setting_get(key);
+      if(saved) {
+         char *end=NULL;
+         double px=g_ascii_strtod(saved,&end);
+         if(end!=saved && *end==',') {
+            char *final=NULL;
+            double py=g_ascii_strtod(end+1,&final);
+            if(final && !*final && isfinite(px) && isfinite(py) &&
+               px>=0. && py>=0. && px<100000. && py<100000.) {
+               pos->x=px;pos->y=py;pos->valid=TRUE;
+            }
          }
       }
+      g_free(saved);
+      g_hash_table_insert(cache,g_strdup(key),pos);
    }
-   g_free(saved);g_free(key);
+   if(pos->valid){*x=pos->x;*y=pos->y;}
+   g_free(key);
 }
 static void audio_tci_position_save(const char *id,double x,double y) {
    char a[G_ASCII_DTOSTR_BUF_SIZE],b[G_ASCII_DTOSTR_BUF_SIZE];
@@ -3940,7 +3956,11 @@ static void audio_tci_position_save(const char *id,double x,double y) {
    g_ascii_dtostr(b,sizeof(b),y);
    gchar *value=g_strdup_printf("%s,%s",a,b);
    char *key=audio_tci_position_key(id);
-   (void)rrclient_database_setting_set(key,value);
+   if(rrclient_database_setting_set(key,value)) {
+      audio_tci_visual_t *pos=g_new0(audio_tci_visual_t,1);
+      *pos=(audio_tci_visual_t){.x=x,.y=y,.valid=TRUE};
+      g_hash_table_replace(audio_tci_visual_cache(),g_strdup(key),pos);
+   }
    g_free(key);g_free(value);
 }
 static void server_audio_view_build(server_audio_view_t *v) {
