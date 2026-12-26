@@ -1,6 +1,7 @@
 #include <librustyrig/block.registry.h>
 #include <librustyrig/iq.h>
 #include <librustyrig/tci.graph.h>
+#include <librustyrig/tci.iq.h>
 #include <librustyrig/midi.graph.h>
 #include <librrprotocol/bridge.iq.h>
 //
@@ -2030,6 +2031,16 @@ static void audio_iq_id(char *id, size_t size, unsigned slot, char kind) {
 }
 static uint32_t audio_iq_port(const char *id, unsigned socket, bool output) {
    unsigned slot=0;char kind=0;
+   if(id && g_str_has_prefix(id,"tci.vrig")) {
+      char exact[64],extra=0;
+      unsigned n=0;
+      if(sscanf(id,"tci.vrig%u.iq%c",&n,&extra)==1 &&
+         n<RR_SERCOM_VRIG_MAX) {
+         g_snprintf(exact,sizeof(exact),"tci.vrig%u.iq",n);
+         if(!strcmp(exact,id))
+            return output && socket==RR_TCI_IQ ? RR_SIGNAL_IQ : 0;
+      }
+   }
    if (audio_local_sdr_source_id(id) && id[10]>='A' &&
        id[10]<='Z' && !id[11])
       return output && socket==RRCLIENT_IQ_SOURCE_SOCKET ? RR_SIGNAL_IQ : 0;
@@ -2076,6 +2087,16 @@ static void audio_iq_rebuild(void) {
       rr_audio_graph_add_node(iq_execution_graph,id,RR_AG_SOURCE);
       rr_audio_graph_port_register_named(iq_execution_graph,id,
          RRCLIENT_IQ_SOURCE_SOCKET,RR_SIGNAL_IQ,TRUE,0,FALSE,"IQ OUT");
+   }
+   /* TCI source identity belongs to a VRig, never to the focused CAT
+    * connection. Register even when dormant so saved IQ cables survive
+    * disconnect and temporary removal of the virtual-rig instance. */
+   for(unsigned slot=0;slot<RR_SERCOM_VRIG_MAX;slot++) {
+      char id[64];
+      g_snprintf(id,sizeof(id),"tci.vrig%u.iq",slot);
+      rr_audio_graph_add_node(iq_execution_graph,id,RR_AG_SOURCE);
+      rr_audio_graph_port_register_named(iq_execution_graph,id,
+         RR_TCI_IQ,RR_SIGNAL_IQ,TRUE,0,FALSE,"IQ OUT");
    }
    audio_iq_publish_blocks(iq_execution_graph);
    audio_iq_publish_wires(iq_execution_graph);
@@ -2266,6 +2287,47 @@ void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *fram
    rr_iq_exec_ctx_t ctx={.graph=iq_execution_graph};
    rr_audio_graph_port_emit(ctx.graph,source,RRCLIENT_IQ_SOURCE_SOCKET,
                             RR_SIGNAL_IQ,&iq,sizeof(iq),audio_iq_dispatch,&ctx);
+}
+
+/* Invoked only on the client core context. TCI transport callbacks run
+ * elsewhere and deliver owned, bounded packets through that context.
+ * Native IQ never passes through the microphone/16k PCM engine. */
+void audio_tci_iq_receive(unsigned slot,unsigned epoch,uint64_t center_hz,
+                          bool gap,const uint8_t *packet,size_t length) {
+   if(slot>=RR_SERCOM_VRIG_MAX || !packet || !iq_execution_graph)return;
+   rr_tci_stream_t stream={0};
+   if(!rr_tci_stream_parse(packet,length,&stream) ||
+      stream.type!=RR_TCI_IQ_STREAM || stream.receiver!=0u ||
+      stream.channels!=2u || !stream.payload_samples)return;
+   static unsigned last_epoch[RR_SERCOM_VRIG_MAX];
+   static uint64_t sequence[RR_SERCOM_VRIG_MAX];
+   if(last_epoch[slot]!=epoch) {
+      sequence[slot]=0;
+      last_epoch[slot]=epoch;
+      gap=true;
+   }
+   float *samples=g_new(float,stream.payload_samples);
+   if(!samples)return;
+   rr_iq_buffer_t frame={0};
+   const size_t count=rr_tci_iq_to_graph(&stream,center_hz,sequence[slot],
+      samples,stream.payload_samples/2u,&frame);
+   if(count) {
+      char source[64];
+      g_snprintf(source,sizeof(source),"tci.vrig%u.iq",slot);
+      rr_iq_exec_ctx_t ctx={.graph=iq_execution_graph};
+      for(size_t offset=0;offset<count;offset+=RRP_BRIDGE_IQ_SAMPLES) {
+         rr_iq_buffer_t chunk=frame;
+         chunk.samples=samples+offset*2u;
+         chunk.frames=MIN((size_t)RRP_BRIDGE_IQ_SAMPLES,count-offset);
+         chunk.first_sample=sequence[slot]+offset;
+         chunk.discontinuity=gap && !offset;
+         (void)rr_audio_graph_port_emit(ctx.graph,source,RR_TCI_IQ,
+                   RR_SIGNAL_IQ,&chunk,sizeof(chunk),audio_iq_dispatch,&ctx);
+      }
+      sequence[slot]+=count;
+      rr_audio_graph_pcm_account(source,TRUE,count);
+   }
+   g_free(samples);
 }
 
 static bool audio_local_sdr_save_route(const char *id, char route) {
