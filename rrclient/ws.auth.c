@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <string.h>
+#include <openssl/crypto.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -142,7 +143,7 @@ static bool ws_send_key_proof(rrconn_t *cptr, const char *user, const char *nonc
       ok = ws_send_dict(NULL, cptr, msg, WEBSOCKET_OP_TEXT);
       dict_free(msg);
    } else ok = false;
-   explicit_bzero(signature, sizeof(signature));
+   OPENSSL_cleanse(signature, sizeof(signature));
    g_free(encoded);
    g_free(payload);
    g_free(id);
@@ -175,7 +176,7 @@ static bool ws_enroll_native_identity(rrconn_t *cptr, const char *user) {
       ok = ws_send_dict(NULL, cptr, msg, WEBSOCKET_OP_TEXT);
       dict_free(msg);
    } else ok = false;
-   explicit_bzero(signature, sizeof(signature));
+   OPENSSL_cleanse(signature, sizeof(signature));
    g_free(sig); g_free(payload); g_free(id); g_free(b64);
    rr_crypto_key_free(key);
    return ok;
@@ -230,7 +231,7 @@ static bool ws_confirm_native_identity(rrconn_t *cptr, const char *user) {
       ok = ws_send_dict(NULL, cptr, msg, WEBSOCKET_OP_TEXT);
       dict_free(msg);
    } else ok = false;
-   explicit_bzero(signature, sizeof(signature));
+   OPENSSL_cleanse(signature, sizeof(signature));
    g_free(sig); g_free(payload); g_free(id);
    rr_crypto_key_free(key);
    return ok;
