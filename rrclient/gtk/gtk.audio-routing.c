@@ -4481,6 +4481,16 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
         (info.kind=routing_saved_utility_kind(node->id),TRUE)))) {
       face.ports=routing_utility_ports(info.kind,slot,&count);
       face.port_count=count;
+      if (info.kind == 'Z') {
+         unsigned shown = 0;
+         for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+            if (routing_switch_outlet_row(slot, output, NULL, NULL)) {
+               shown++;
+            }
+         }
+         face.trunk_rows = 1;
+         face.compound_height = MAX(168., 106. + 30. * shown);
+      }
       face.shape=rr_audio_utility_radio_view(info.kind) ||
                  info.kind=='F' || info.kind=='Y' ?
                  RR_GTK_GRAPH_SHAPE_RECT : RR_GTK_GRAPH_SHAPE_UTILITY;
@@ -9818,13 +9828,20 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                     (g_str_has_suffix(n->id, ".transport.lq") ||
                                      g_str_has_suffix(n->id, ".transport.hq"))),
                                .fwdsp = (n->type == RR_AG_SINK && !strcmp(n->id, "local.dsp0.speaker.hq")) || g_str_has_prefix(n->id, "proc.lv2.")};
+      if (routing_switch_outlet(n->id, NULL, NULL)) {
+         nodes[i].ports = routing_switch_outlet_port(n->id, &nodes[i].port_count);
+         nodes[i].ports_only = TRUE;
+         nodes[i].stereo_pins = FALSE;
+         nodes[i].gain_pins = FALSE;
+      }
       if (g_str_has_prefix(n->id, "meter.voltage.")) {
          nodes[i].ports = routing_voltage_input_ports;
          nodes[i].port_count = G_N_ELEMENTS(routing_voltage_input_ports);
          nodes[i].stereo_pins = FALSE;
          nodes[i].gain_pins = FALSE;
       }
-      if (g_str_has_prefix(n->id, "proc.utility.")) {
+      if (g_str_has_prefix(n->id, "proc.utility.") &&
+          !routing_switch_outlet(n->id, NULL, NULL)) {
          nodes[i].shape = RR_GTK_GRAPH_SHAPE_UTILITY;
          unsigned slot = 0;
          rr_audio_utility_info_t info = {0};
@@ -9833,6 +9850,16 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
               (routing_saved_utility_kind(n->id) &&
                (info.kind = routing_saved_utility_kind(n->id), TRUE)))) {
             nodes[i].ports = routing_utility_ports(info.kind, slot, &nodes[i].port_count);
+            if (info.kind == 'Z') {
+               unsigned shown = 0;
+               for (unsigned output = 1; output <= RR_AUDIO_SWITCH_OUTPUT_MAX; output++) {
+                  if (routing_switch_outlet_row(slot, output, NULL, NULL)) {
+                     shown++;
+                  }
+               }
+               nodes[i].trunk_rows = 1;
+               nodes[i].compound_height = MAX(168., 106. + 30. * shown);
+            }
             /* Observe effective runtime values, never rename the actual
              * socket. The borrowed draw-only copy retains exact geometry. */
             rr_audio_utility_port_t meta[RR_AUDIO_UTILITY_PORT_MAX];
@@ -18488,8 +18515,40 @@ static gboolean graph_pointer(double x, double y, double *gx, double *gy) {
 }
 
 /* The faceplate catalog is authoritative for socket identity and geometry. */
+/* Supplemental outlet nodes paint only their socket over the parent's face.
+ * Exactly the same descriptor is used by mouse hit-testing and wire paint. */
+static const rr_gtk_graph_port_t *routing_switch_outlet_port(
+   const char *id, guint *count) {
+   unsigned slot = 0, output = 0, row = 0;
+   gboolean spare = FALSE;
+   if (!routing_switch_outlet(id, &slot, &output) ||
+       !routing_switch_outlet_row(slot, output, &row, &spare)) {
+      if (count) {
+         *count = 0;
+      }
+      return NULL;
+   }
+   static rr_gtk_graph_port_t ports[RR_AUDIO_UTILITY_MAX][RR_AUDIO_SWITCH_OUTPUT_MAX];
+   static const char *const labels[] = {
+      "OUT1", "OUT2", "OUT3", "OUT4", "OUT5", "OUT6", "OUT7", "OUT8"
+   };
+   rr_gtk_graph_port_t *port = &ports[slot - 1][output - 1];
+   *port = (rr_gtk_graph_port_t){
+      .name = spare ? "SPARE" : labels[output - 1],
+      .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
+      .unbound = spare, .x = RR_GTK_GRAPH_NODE_W * .91,
+      .y = 74. + 30. * row
+   };
+   if (count) {
+      *count = 1;
+   }
+   return port;
+}
 static const rr_gtk_graph_port_t *routing_face_ports(const rr_ag_view_node_t *node, guint *count) {
    *count = 0;
+   if (routing_switch_outlet(node->id, NULL, NULL)) {
+      return routing_switch_outlet_port(node->id, count);
+   }
    if (g_str_has_prefix(node->id, "meter.voltage.")) {
       *count = G_N_ELEMENTS(routing_voltage_input_ports);
       return routing_voltage_input_ports;
