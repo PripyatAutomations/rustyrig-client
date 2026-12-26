@@ -53,6 +53,13 @@ Every numbered VRig can **listen** and **connect** independently. Open its
   `ws://` on a trusted LAN/VPN or verified `wss://` URL.
 - **Allow TCI transmit requests:** follows the current VRig's CAT binding
   and the authorized remote backend; turning it off rejects requests.
+- **TCI receiver:** select receiver 0–7 on the outgoing peer; several VRigs
+  may select different receivers on the same remote URL.
+- **Subscribe to receiver IQ:** optional, with 48/96/192/384 kHz selection.
+  The incoming IQ data is dispatched to the client core with bounded
+  backlog, converted to native complex float, then emitted from the
+  persistent `tci.vrigN.iq` typed output. Connect it to an **IQ Splitter**
+  through the normal routing-editor wire gesture; no PCM route is inferred.
 
 The listener and outbound connection appear independently under
 **Resource Explorer → This Client → TCI listeners**. Both configurations
@@ -74,11 +81,13 @@ Command-line controls remain available:
 
 The inbound client listener supports CAT/PTT requests through the existing
 `ttyCATN` binding. The outbound client receives TCI frequency/mode state
-and can send validated control commands. These are **development-stage
-control interfaces**, not yet full PCM/IQ peers. Audio, IQ, waterfall,
-authenticated remote listening and third-party compatibility need further
-integration. In particular, TCI control never creates graph audio connections
-or obtains a PTT grant by opening a socket.
+and can send validated control commands. Outgoing TCI IQ receive is now
+graph-dispatched through the shared IQ Splitter/Combiner executor, with
+per-VRig receiver/rate selection and persisted IQ wires. Its separate
+`tci.vrigN.waterfall` typed block remains dormant until a native RF
+spectrum worker is bound; inbound TCI media and TX audio/chrono are not yet
+complete. In particular, a socket never creates a graph audio cable or
+obtains a PTT grant.
 
 ## TCI roles on rrserver
 
@@ -98,6 +107,6 @@ status queries only. Remote rig control/PTT awaits explicit authenticated
 session authorization; LAN/VPN listener binding is supported, but remains
 read-only and must not be exposed to the WAN.
 
-The shared protocol and role definitions are in `librustyrig/tci.h`,
-`librustyrig/tci.session.h` and `librustyrig/tci.role.h`.
-`make test-tci` exercises their decoders and role flags.
+The shared TCI wire codec, IQ converter and typed block descriptors live
+in librustyrig. `make test-tci`, `make test-tci-iq`, and
+`make test-tci-graph` cover the protocol and graph contracts.
