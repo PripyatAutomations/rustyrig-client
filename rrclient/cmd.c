@@ -160,6 +160,11 @@ static bool cmd_tci(int argc,char **args) {
    if(end==args[2] || *end || slot>=RR_SERCOM_VRIG_MAX)
       return true;
    if(!g_ascii_strcasecmp(args[1],"off") && argc==3) {
+      rrclient_tci_listener_config_t config;
+      rrclient_tci_listener_config_get((unsigned)slot,&config);
+      config.enabled=false;
+      if(!rrclient_tci_listener_config_set((unsigned)slot,&config))
+         return true;
       rrclient_tci_listener_stop((unsigned)slot);
       ui_print(ui_active_window_name(),"vrig%lu TCI stopped",slot);
       return false;
