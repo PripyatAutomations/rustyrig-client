@@ -9906,6 +9906,12 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       if (ep->capture) {
          continue;
       }
+      const unsigned rate = ep->mixer_rate_hz ? ep->mixer_rate_hz :
+                            audio_hq_output_rate();
+      rr_audio_graph_port_register_named(graph, ep->id,
+         0x7210u, RR_SIGNAL_PCM, FALSE, rate, FALSE, "L IN");
+      rr_audio_graph_port_register_named(graph, ep->id,
+         0x7211u, RR_SIGNAL_PCM, FALSE, rate, FALSE, "R IN");
       rr_audio_graph_port_register_named(graph, ep->id,
          RR_AUDIO_SOURCE_MUTE_SOCKET, RR_SIGNAL_BOOL, FALSE, 0, FALSE, "MUTE");
       char *key = audio_mute_key(ep->id);
