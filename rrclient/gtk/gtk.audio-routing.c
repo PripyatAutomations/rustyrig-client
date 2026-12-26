@@ -10309,6 +10309,39 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    /* The trunk circuit is drawn with the same cable compositor as the
     * ordinary graph. Only real local cables appear; the paired A/B
     * connection is implicit and may cross pages. */
+/* A numeric channel patched into a switch's SELECT input is labelled
+ * SELECT at BOTH A/B trunk ends. The underlying numeric circuit, stable
+ * channel ID and existing drag/dispatch logic remain authoritative. */
+static gboolean routing_trunk_is_switch_select(const routing_trunk_wire_t *wire) {
+   if (!wire || wire->signal != RR_SIGNAL_NUMBER || wire->output) {
+      return FALSE;
+   }
+   unsigned slot = 0;
+   char tail = 0;
+   rr_audio_utility_info_t info = {0};
+   if (sscanf(wire->terminal, "proc.utility.%u%c", &slot, &tail) != 1 ||
+       !rr_audio_utility_get(slot, &info) ||
+       (info.kind != 'J' && info.kind != 'Z')) {
+      return FALSE;
+   }
+   unsigned channel = 0;
+   if (sscanf(wire->terminal_pin, "I%u%c", &channel, &tail) != 1) {
+      return FALSE;
+   }
+   guint count = 0;
+   const rr_gtk_graph_port_t *ports = routing_utility_ports(info.kind, slot, &count);
+   unsigned input = 0;
+   for (guint i = 0; i < count; i++) {
+      if (!ports[i].output) {
+         if (input++ == channel) {
+            return ports[i].signal == RR_GTK_GRAPH_SIGNAL_NUMBER &&
+                   ports[i].name && !strcmp(ports[i].name, "SELECT");
+         }
+      }
+   }
+   return FALSE;
+}
+
    const guint terminal_capacity = routing_trunk_wires ? routing_trunk_wires->len : 0;
    const char **serial_ids=g_new0(const char *,MAX(1u,terminal_capacity));
    const guint capacity = g->node_count + RRS_PATCH_MAX_NODES + terminal_capacity;
@@ -10326,6 +10359,25 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
       }
       if (!rrui_trunk_block(routing_trunk_graph, n->id, &shapes[shown])) {
          continue;
+      }
+      /* When a switch SELECT CV input is exported through this paired
+       * trunk, the same named numeric socket appears on both A and B.
+       * This does not synthesize a second CV feed or change trunk wires. */
+      for (guint k = 0; routing_trunk_wires && k < routing_trunk_wires->len; k++) {
+         const routing_trunk_wire_t *wire = g_ptr_array_index(routing_trunk_wires, k);
+         if (!routing_trunk_wire_exists(wire) ||
+             (strcmp(wire->trunk, shapes[shown].id) &&
+              strcmp(wire->trunk, shapes[shown].peer)) ||
+             !routing_trunk_is_switch_select(wire)) {
+            continue;
+         }
+         for (size_t j = 0; j < shapes[shown].count; j++) {
+            if (!strcmp(shapes[shown].pins[j].id, wire->pin)) {
+               g_strlcpy(shapes[shown].pins[j].label, "SELECT",
+                         sizeof(shapes[shown].pins[j].label));
+               break;
+            }
+         }
       }
       if (!rr_gtk_graph_trunk_node(&shapes[shown], &all[g->node_count + shown], &ports[shown * RRS_PATCH_MAX_PORTS], RRS_PATCH_MAX_PORTS)) {
          continue;
