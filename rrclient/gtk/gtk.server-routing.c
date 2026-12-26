@@ -4960,8 +4960,7 @@ static void server_audio_view_build(server_audio_view_t *v) {
          const rr_compound_graph_t *graph=definition && catalog ?
             rr_compound_catalog_graph(catalog,definition):NULL;
          const gboolean remote_in=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN);
-         const gboolean remote_out=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) ||
-            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
+         const gboolean remote_out=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN);
          const gboolean remote_pair=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
          const gboolean local_source=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN);
          const gboolean local_sink=!strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN);
@@ -11943,7 +11942,8 @@ static gboolean audio_canvas_press(GtkWidget *widget, GdkEventButton *event, gpo
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN) ||
             !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) ||
-            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN);
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN) ||
+            !strcmp(addon->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_PAIR_PLUGIN);
          if(is_message) {
             if(!hit.on_port && event->button==GDK_BUTTON_PRIMARY &&
                event->type==GDK_2BUTTON_PRESS) {
