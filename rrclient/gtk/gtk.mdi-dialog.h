@@ -178,7 +178,11 @@ static gint rr_gtk_mdi_dialog_run(GtkDialog *dialog, GtkWidget *anchor) {
       return gtk_dialog_run(dialog);
    GtkWidget *content = gtk_dialog_get_content_area(dialog);
    GtkWidget *original = gtk_widget_get_parent(content);
+   /* GTK 3 still exposes the action area, but deprecated the accessor. The
+    * MDI reparenting path must retain it until a native MDI footer exists. */
+   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
    GtkWidget *actions = gtk_dialog_get_action_area(dialog);
+   G_GNUC_END_IGNORE_DEPRECATIONS
    GtkWidget *actions_parent = actions ? gtk_widget_get_parent(actions) : NULL;
    if (!original || !GTK_IS_CONTAINER(original) ||
        (actions && (!actions_parent || !GTK_IS_CONTAINER(actions_parent))))
