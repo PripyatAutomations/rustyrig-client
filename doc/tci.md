@@ -37,34 +37,63 @@ Current backend capabilities:
   `tci.tx-enabled` defaults to true unless disabled in the backend block; all normal
   RustyRig PTT permissions and watchdogs remain in force.
 
-## Local TCI listener for client virtual rigs
+## Both TCI roles on rrclient
 
-Create or restore a numbered virtual rig, bind its CAT pin to an explicit
-server profile/rig, then use the **client's** command bar:
+Every numbered VRig can **listen** and **connect** independently. Open its
+**Virtual Rig Properties → TCI WebSocket listener** section:
 
-```
+- **Listener URL:** `ws://127.0.0.1:50001/` or
+  `wss://127.0.0.1:50001/` (each VRig uses its own port).
+- **Enable TLS (WSS):** converts the listener URL scheme while keeping the
+  host and port. Supply the certificate and private-key PEM paths when on.
+- **Connect to TCI server:** optional independent outgoing
+  `ws://` (loopback only) or verified `wss://` URL.
+- **Allow TCI transmit requests:** follows the current VRig's CAT binding
+  and the authorized remote backend; turning it off rejects requests.
+
+The listener and outbound connection appear independently under
+**Resource Explorer → This Client → TCI listeners**. Both configurations
+persist and are restored on client startup. Listener binding is loopback-only
+until authenticated remote exposure is implemented; entering a public IP
+does not bypass that safety rule. For outbound peers, remote plaintext WS is
+not permitted by default.
+
+Command-line controls remain available:
+
+```text
 /tci on 0
-/tci on 1 50002
 /tci status
 /tci off 0
+/tci connect 0 wss://radio.example.net:50001/
+/tci send 0 vfo:0,0,14074000;
+/tci disconnect 0
 ```
 
-Slot 0 listens on `ws://127.0.0.1:50001/` by default; slot N uses
-port `50001+N`. Only one connected client is accepted per slot.
-The listener does not start automatically. The exposed VFO and modulation
-commands are marshalled through that slot's existing `ttyCATN` binding,
-so they cannot retune a different server by following UI focus.
+The inbound client listener supports CAT/PTT requests through the existing
+`ttyCATN` binding. The outbound client receives TCI frequency/mode state
+and can send validated control commands. These are **development-stage
+control interfaces**, not yet full PCM/IQ peers. Audio, IQ, waterfall,
+authenticated remote listening and third-party compatibility need further
+integration. In particular, TCI control never creates graph audio connections
+or obtains a PTT grant by opening a socket.
 
-**Current listener supports CAT and PTT requests, not network PCM or IQ.**
-A TCI TRX request enters the same numbered virtual-rig CAT/PTT control path
-as a local CAT application. The **Allow TCI transmit requests** setting in
-Virtual Rig Properties can disable it. Otherwise, the bound server backend's
-TX setting, PTT grant and watchdog remain authoritative. No TCI command
-implicitly creates an audio cable or grants TX. Audio input/output, IQ subscriptions, true waterfall
-production, virtual rig state broadcasts, and configurable external
-network/TLS exposure require separate graph-backed work and testing.
-Do not enable an external proxy or claim full TCI application
-compatibility yet.
+## TCI roles on rrserver
 
-The pure protocol implementation lives in `librustyrig/tci.h` and
-`librustyrig/tci.session.h`, with `make test-tci` regression tests.
+The server's `tci` rig backend is an **outbound** WebSocket client. Any
+registered rig backend can also expose a separate **inbound** listener:
+
+```ini
+tci.listen.url=wss://127.0.0.1:50011/
+tci.listen.cert-file=/var/lib/rustyrig/identity/tls-cert.pem
+tci.listen.key-file=/var/lib/rustyrig/identity/tls-key.pem
+```
+
+Remote Routing → Backend Properties includes a collapsed TCI WebSocket roles
+and security section, including the listener URL, TLS paths, and outbound
+certificate pin/CA options. The inbound server listener currently accepts
+status queries only. Remote rig control/PTT awaits explicit authenticated
+session authorization; listener exposure remains loopback-only.
+
+The shared protocol and role definitions are in `librustyrig/tci.h`,
+`librustyrig/tci.session.h` and `librustyrig/tci.role.h`.
+`make test-tci` exercises their decoders and role flags.
