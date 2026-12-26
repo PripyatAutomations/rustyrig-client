@@ -9927,6 +9927,9 @@ static void audio_publish_graph(const struct rrclient_rx_stream *streams, size_t
       g_free(controller);
       g_free(key);
    }
+   /* Restore the primary speaker's cached controller too, including when
+    * the graph is reconstructed after an audio-device configuration change. */
+   audio_source_mute_apply_one("local.dsp0.speaker.hq");
    audio_source_mute_apply_all();
    /* A passive PCM voltmeter is an ordinary explicit source-to-sink edge.
     * Add after all producers have been registered; never invent a source. */
