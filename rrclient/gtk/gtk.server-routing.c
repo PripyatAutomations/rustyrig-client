@@ -8820,6 +8820,121 @@ static gboolean audio_factory_catalog_result(const char *action,dict *row,
    }
    return TRUE;
 }
+/* These native MESSAGE blocks are staged in the server's existing graph. */
+static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
+   if(!node)return FALSE;
+   if(strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN) &&
+      strcmp(node->plugin_id,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN))
+      return TRUE;
+   rr_message_trunk_t binding={0};
+   (void)rr_audio_route_message_trunk_config(node,&binding,NULL);
+   GtkWidget *top=audio_canvas?gtk_widget_get_toplevel(audio_canvas):NULL;
+   GtkWindow *parent=GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL;
+   GtkWidget *d=gtk_dialog_new_with_buttons("Remote MESSAGE Trunk",parent,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      "_Cancel",GTK_RESPONSE_CANCEL,"_Save",GTK_RESPONSE_ACCEPT,NULL);
+   GtkWidget *grid=gtk_grid_new(),*peer=gtk_entry_new(),*endpoint=gtk_entry_new();
+   gtk_grid_set_row_spacing(GTK_GRID(grid),8);
+   gtk_grid_set_column_spacing(GTK_GRID(grid),12);
+   gtk_container_set_border_width(GTK_CONTAINER(grid),12);
+   gtk_entry_set_max_length(GTK_ENTRY(peer),36);
+   gtk_entry_set_max_length(GTK_ENTRY(endpoint),64);
+   gtk_entry_set_text(GTK_ENTRY(peer),binding.remote_node);
+   gtk_entry_set_text(GTK_ENTRY(endpoint),binding.endpoint);
+   gtk_entry_set_placeholder_text(GTK_ENTRY(peer),"Authenticated rrserver UUID");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(endpoint),"repeater");
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Remote node UUID"),0,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),peer,1,0,1,1);
+   gtk_grid_attach(GTK_GRID(grid),gtk_label_new("Endpoint"),0,1,1,1);
+   gtk_grid_attach(GTK_GRID(grid),endpoint,1,1,1,1);
+   gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(d))),
+                      grid,TRUE,TRUE,0);
+   gtk_widget_show_all(grid);
+   gboolean success=FALSE;
+   if(rr_gtk_mdi_dialog_run(GTK_DIALOG(d),audio_canvas)==GTK_RESPONSE_ACCEPT) {
+      rr_audio_route_addon_t next=*node;
+      g_snprintf(next.state,sizeof(next.state),"%s|%s",
+         gtk_entry_get_text(GTK_ENTRY(peer)),
+         gtk_entry_get_text(GTK_ENTRY(endpoint)));
+      if(rr_audio_route_message_trunk_config(&next,NULL,NULL)) {
+         *node=next;success=TRUE;
+      } else audio_status_set("Enter a valid remote node UUID and a named endpoint.");
+   }
+   gtk_widget_destroy(d);
+   return success;
+}
+static void audio_add_message(GtkMenuItem *item,gpointer user) {
+   (void)item;
+   guint kind=GPOINTER_TO_UINT(user);
+   if(!audio_document || !audio_editable || !audio_lock_request_for_edit() ||
+      kind<1u || kind>4u || audio_document->addon_count>=RR_AUDIO_ROUTE_MAX_ADDONS)
+      return;
+   const char *plugins[]={
+      RR_AUDIO_ROUTE_MESSAGE_SOURCE_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_SINK_PLUGIN,
+      RR_AUDIO_ROUTE_MESSAGE_TRUNK_IN_PLUGIN,RR_AUDIO_ROUTE_MESSAGE_TRUNK_OUT_PLUGIN
+   };
+   const char *prefix[]={
+      "message.source","message.sink","message.remote_in","message.remote_out"
+   };
+   rr_audio_route_addon_t node={0};
+   g_strlcpy(node.plugin_id,plugins[kind-1u],sizeof(node.plugin_id));
+   for(unsigned n=1;n<=100000u;n++) {
+      gboolean taken=FALSE;
+      g_snprintf(node.id,sizeof(node.id),"%s.%u",prefix[kind-1u],n);
+      for(unsigned k=0;k<audio_document->addon_count;k++)
+         if(!strcmp(node.id,audio_document->addons[k].id))taken=TRUE;
+      if(!taken)break;
+      node.id[0]=0;
+   }
+   if(!node.id[0] || (kind>2u && !audio_message_settings(&node)))return;
+   node.x=audio_add_at_cursor?MAX(0.,audio_add_x):120.;
+   node.y=audio_add_at_cursor?MAX(0.,audio_add_y):120.;
+   rr_audio_route_document_t *before=g_memdup2(audio_document,sizeof(*audio_document));
+   if(!before)return;
+   gboolean was_dirty=audio_dirty;
+   guint index=audio_document->addon_count;
+   if(!rr_audio_route_document_addon_put(audio_document,&node) ||
+      !rr_audio_route_page_move(audio_document,node.id,audio_active_page)) {
+      *audio_document=*before;
+      audio_status_set("Cannot stage MESSAGE block on this page.");
+      g_free(before);return;
+   }
+   audio_dirty=TRUE;
+   audio_size_canvas();
+   audio_place_begin(audio_tone_base()+audio_document->tone_count+index,before,was_dirty);
+   g_free(before);
+}
+static void audio_message_action(GtkMenuItem *item,gpointer user) {
+   if(!audio_document || !audio_editable || !audio_lock_request_for_edit())return;
+   guint index=GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(item),"message-index"));
+   if(index>=audio_document->addon_count)return;
+   if(GPOINTER_TO_UINT(user)) {
+      char id[96];
+      g_strlcpy(id,audio_document->addons[index].id,sizeof(id));
+      if(!rr_audio_route_document_addon_remove(audio_document,id))return;
+      memset(audio_selected_nodes,0,sizeof(audio_selected_nodes));
+   } else {
+      rr_audio_route_addon_t next=audio_document->addons[index];
+      if(!audio_message_settings(&next) ||
+         !rr_audio_route_document_addon_put(audio_document,&next))return;
+   }
+   audio_dirty=TRUE;
+   audio_history_capture();
+   audio_size_canvas();
+}
+static void audio_message_menu(GdkEventButton *event,guint index) {
+   GtkWidget *menu=gtk_menu_new();
+   const char *labels[]={"Properties","Delete MESSAGE Block"};
+   for(guint i=0;i<2u;i++) {
+      GtkWidget *entry=gtk_menu_item_new_with_label(labels[i]);
+      g_object_set_data(G_OBJECT(entry),"message-index",GUINT_TO_POINTER(index));
+      g_signal_connect(entry,"activate",G_CALLBACK(audio_message_action),GUINT_TO_POINTER(i));
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),entry);
+   }
+   g_signal_connect_swapped(menu,"selection-done",G_CALLBACK(gtk_widget_destroy),menu);
+   gtk_widget_show_all(menu);
+   gtk_menu_popup_at_pointer(GTK_MENU(menu),(GdkEvent *)event);
+}
 static GtkWidget *audio_add_menu_items(void) {
    GtkWidget *menu = gtk_menu_new();
    rr_audio_page_type_t domain=audio_typed_domain();
@@ -8855,6 +8970,11 @@ static GtkWidget *audio_add_menu_items(void) {
    rr_gtk_graph_menu_item(external, "Transistor", G_CALLBACK(srvgpio_add_menu), (gpointer) "transistor");
    rr_gtk_graph_menu_item(external, "MOSFET", G_CALLBACK(srvgpio_add_menu), (gpointer) "mosfet");
    rr_gtk_graph_menu_item(external, "Buzzer", G_CALLBACK(srvgpio_add_menu), (gpointer) "buzzer");
+   GtkWidget *messages=rr_gtk_graph_menu_category(menu,"Messages");
+   rr_gtk_graph_menu_item(messages,"MESSAGE Source",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(1u));
+   rr_gtk_graph_menu_item(messages,"MESSAGE Sink",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(2u));
+   rr_gtk_graph_menu_item(messages,"Remote Trunk IN…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(3u));
+   rr_gtk_graph_menu_item(messages,"Remote Trunk OUT…",G_CALLBACK(audio_add_message),GUINT_TO_POINTER(4u));
    GtkWidget *routing = rr_gtk_graph_menu_category(menu, "Routing");
    rr_gtk_graph_menu_item(routing, "Trunk Pair", G_CALLBACK(audio_add_trunk), NULL);
    rr_gtk_graph_menu_item(routing, "Input Selector (paired)",
