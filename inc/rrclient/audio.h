@@ -353,6 +353,9 @@ void audio_iq_receive(const char *source, const struct rrp_bridge_iq_frame *fram
 void audio_tci_iq_receive(unsigned slot,unsigned receiver,unsigned epoch,
                           uint64_t center_hz,bool discontinuity,
                           const uint8_t *packet,size_t length);
+/* TCI RX audio is a native source; the normal PCM graph decides all sinks. */
+void audio_tci_pcm_receive(unsigned slot,unsigned receiver,
+                           const uint8_t *packet,size_t length);
 
 /* Asynchronous GTK -> core dispatch; do not mutate fwdsp or routing state on GTK. */
 void audio_request_rx_volume(int percent);
