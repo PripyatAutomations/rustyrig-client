@@ -3,6 +3,7 @@
  * GLib owner thread; no extra radio, audio or PTT routing is invented. */
 #include <rrclient/tci.client.h>
 #include <rrclient/sercom.h>
+#include <rrclient/tci.listener.h>
 #include <rrclient/database.h>
 #include <librustyrig/tci.session.h>
 #include <librustyaxe/transport.wss.h>
@@ -24,10 +25,17 @@ static bool tci_url_valid(const char *url) {
    if(!uri)return false;
    const char *scheme=g_uri_get_scheme(uri),*host=g_uri_get_host(uri);
    const int port=g_uri_get_port(uri);
+   bool local=host && !g_ascii_strcasecmp(host,"localhost");
+   GInetAddress *ip=host?g_inet_address_new_from_string(host):NULL;
+   if(ip) {
+      local=g_inet_address_get_is_loopback(ip);
+      g_object_unref(ip);
+   }
    const bool ok=scheme && host && *host && port>0 && port<=65535 &&
-      (!g_ascii_strcasecmp(scheme,"ws") ||
-       !g_ascii_strcasecmp(scheme,"wss")) &&
-      !g_uri_get_userinfo(uri);
+      (!g_ascii_strcasecmp(scheme,"wss") ||
+       (!g_ascii_strcasecmp(scheme,"ws") && local)) &&
+      !g_uri_get_userinfo(uri) && !g_uri_get_query(uri) &&
+      !g_uri_get_fragment(uri);
    g_uri_unref(uri);
    return ok;
 }
@@ -127,6 +135,17 @@ bool rrclient_tci_client_connect(unsigned slot,const char *url) {
       (!g_str_has_prefix(url,"ws://127.0.0.1:") &&
        !g_str_has_prefix(url,"ws://localhost:") &&
        !g_str_has_prefix(url,"wss://")))return false;
+   /* Avoid a trivial self-connection where the same virtual rig's
+    * inbound listener and outbound role drive one another indefinitely. */
+   char local_addr[128]={0};
+   bool local_tls=false;
+   if(rrclient_tci_listener_address(slot,local_addr,sizeof(local_addr),
+                                  &local_tls,NULL)) {
+      char own_url[160];
+      g_snprintf(own_url,sizeof(own_url),"%s://%s/",
+                 local_tls?"wss":"ws",local_addr);
+      if(!g_ascii_strcasecmp(own_url,url))return false;
+   }
    rr_wss_client_options_secure_t options={.user_agent="RustyRig TCI client"};
    rr_transport_t *transport=rr_transport_wss_connect_secure(url,&options,
                                           tci_peer_event,GUINT_TO_POINTER(slot));
