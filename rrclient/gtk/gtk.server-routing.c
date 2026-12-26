@@ -8992,14 +8992,19 @@ static gboolean audio_message_settings(rr_audio_route_addon_t *node) {
                   rr_remote_audio_profile_set_trunk(&next,&desired);
             if(valid && (desired.codec==RR_REMOTE_AUDIO_PCM_LQ ||
                          desired.codec==RR_REMOTE_AUDIO_PCM_HQ)) {
-               unsigned kbps=rr_remote_audio_pcm_kbps(&desired);
+               /* Use the actual 16-bit sample clock rather than the
+                * truncated integer kbps helper: 44.1 kHz = 705.6 kbps
+                * mono / 1411.2 kbps stereo, before framing. */
+               const double kbps=(double)desired.rate_hz*
+                                  (double)desired.channels*16.0/1000.0;
                char warning[512];
                g_snprintf(warning,sizeof(warning),
-                  "Uncompressed PCM will consume approximately %u kbit/sec "
-                  "PER active audio stream (%u kbit/sec in both directions). "
-                  "This is payload bandwidth before networking overhead. "
-                  "Continue using PCM, or Cancel and choose Opus or another codec?",
-                  kbps,kbps*2u);
+                  "Uncompressed PCM: %.1f kbit/sec per active stream "
+                  "(%.1f kbit/sec for simultaneous send and receive). "
+                  "This excludes IP, WebSocket/TLS and packet overhead; "
+                  "actual link usage will be higher. "
+                  "Use PCM anyway, or return to choose compressed audio?",
+                  kbps,2.0*kbps);
                GtkWidget *confirm=gtk_message_dialog_new(parent,
                   GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_NONE,"%s",warning);
                gtk_dialog_add_buttons(GTK_DIALOG(confirm),
