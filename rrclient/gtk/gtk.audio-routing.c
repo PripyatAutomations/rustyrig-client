@@ -7551,6 +7551,12 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
       }
       rr_gtk_graph_port_t *p = pins[slot - 1];
       guint n = 0;
+      /* SELECT is always the first input socket. Its trunk terminal ID
+       * remains I0 as spare PCM sockets appear or disappear. */
+      p[n++] = (rr_gtk_graph_port_t){
+         .name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
+         .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 85.
+      };
       for (unsigned i = 0; i < RR_AUDIO_SWITCH_INPUT_MAX; i++) {
          if (!wired[i] && i + 1 != spare) {
             continue;
@@ -7560,16 +7566,10 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
             .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
             .unbound = !wired[i], .socket_id = i + 1u,
             .x = RR_GTK_GRAPH_NODE_W * .09,
-            .y = 74. + n * 30.
+            .y = 89. + n * 30.
          };
          n++;
       }
-      const double select_y = 74. + n * 30.;
-      p[n++] = (rr_gtk_graph_port_t){
-         .name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
-         .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09,
-         .y = select_y
-      };
       p[n++] = (rr_gtk_graph_port_t){
          .name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
          .output = TRUE, .x = RR_GTK_GRAPH_NODE_W * .91,
