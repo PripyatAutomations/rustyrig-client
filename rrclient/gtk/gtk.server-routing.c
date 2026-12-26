@@ -5030,11 +5030,9 @@ static void server_audio_view_build(server_audio_view_t *v) {
          /* Observe only committed graph intent. Do not represent a
           * remote peer as online without a dedicated live subscription. */
          const gboolean tx_wired=(remote_pair || remote_out) &&
-            rr_audio_route_message_peer_ready(audio_document,
-                  binding.remote_node,binding.endpoint,FALSE);
+            rr_audio_route_message_block_ready(audio_document,addon->id,FALSE);
          const gboolean rx_wired=(remote_pair || remote_in) &&
-            rr_audio_route_message_peer_ready(audio_document,
-                  binding.remote_node,binding.endpoint,TRUE);
+            rr_audio_route_message_block_ready(audio_document,addon->id,TRUE);
          const audio_remote_trunk_state_t *peer_state=
             (remote_pair || remote_in || remote_out)?
               audio_remote_trunk_observe(addon->id):NULL;
