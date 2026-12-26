@@ -10284,6 +10284,14 @@ static void audio_trunk_disconnect_circuit_action(GtkMenuItem *item, gpointer un
       audio_status_set("Circuit disconnect rejected; graph route preserved.");
       return;
    }
+   /* Keep SELECT referring to the same surviving circuit when rows
+    * compact. Removing its own circuit switches safely to Off. */
+   if (trunk->switch_mode && trunk->switch_selected) {
+      if (trunk->switch_selected == channel+1u)
+         trunk->switch_selected=0u;
+      else if (trunk->switch_selected > channel+1u)
+         --trunk->switch_selected;
+   }
    memmove(&trunk->channel[channel],&trunk->channel[channel+1],
            (trunk->circuits-channel-1)*sizeof(trunk->channel[0]));
    --trunk->circuits;
