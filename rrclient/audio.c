@@ -98,6 +98,7 @@ typedef struct {
    unsigned capture_channels;
    gint route_mask;          /* atomic L/R patch bits; zero means disconnected */
    volatile gint speaker_muted; /* final physical output gate, updated on core */
+   char speaker_mute_controller[64]; /* core-owned binding cache */
    rr_audio_engine_t *mixer; /* created ONLY by an explicit operator patch */
    unsigned mixer_rate_hz;   /* selected clock, persisted per speaker */
    GHashTable *sources;      /* decoder stream ID -> 'L'/'R'/'S' */
@@ -1650,11 +1651,8 @@ void audio_speaker_mute_poll(void) {
       if (ep->capture) {
          continue;
       }
-      char *key = g_strdup_printf("audio.source.%s.mute", ep->id);
-      char *controller = rrclient_database_setting_get(key);
-      g_atomic_int_set(&ep->speaker_muted, audio_mute_control_active(controller));
-      g_free(controller);
-      g_free(key);
+      g_atomic_int_set(&ep->speaker_muted,
+                       audio_mute_control_active(ep->speaker_mute_controller));
    }
 }
 static bool audio_mute_controller_valid(const char *controller) {
@@ -1748,6 +1746,8 @@ static void audio_source_mute_apply_one(const char *source) {
    for (unsigned i = 0; i < extra_audio_count; i++) {
       rr_client_audio_device_t *ep = &extra_audio[i];
       if (!ep->capture && !strcmp(ep->id, source)) {
+         g_strlcpy(ep->speaker_mute_controller, binding ? binding : "",
+                   sizeof(ep->speaker_mute_controller));
          g_atomic_int_set(&ep->speaker_muted, audio_mute_control_active(binding));
          break;
       }
@@ -4781,6 +4781,16 @@ static void audio_extra_start(void) {
       g_strlcpy(ep->device, device, sizeof(ep->device));
       ep->capture = capture;
       ep->sink_fd = -1;
+      if (!ep->capture) {
+         char *key = audio_mute_key(ep->id);
+         char *controller = rrclient_database_setting_get(key);
+         g_strlcpy(ep->speaker_mute_controller, controller ? controller : "",
+                   sizeof(ep->speaker_mute_controller));
+         g_atomic_int_set(&ep->speaker_muted,
+                          audio_mute_control_active(ep->speaker_mute_controller));
+         g_free(controller);
+         g_free(key);
+      }
       if (ep->capture) {
          /* A newly selected card starts with both SRC edges disconnected. */
          char *input_key = g_strdup_printf("audio.graph.device.%s.rate16.input", ep->id);
