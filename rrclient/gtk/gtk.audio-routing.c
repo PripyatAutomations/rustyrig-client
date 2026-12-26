@@ -4502,9 +4502,14 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
          }
          face.trunk_rows = 1;
          face.compound_height = MAX(168., 106. + 30. * shown);
+      } else if (info.kind == 'J') {
+         face.trunk_rows = 1;
+         face.compound_height = MAX(168., 108. + 30. *
+                                    MAX(1u, count - 1));
       }
       face.shape=rr_audio_utility_radio_view(info.kind) ||
-                 info.kind=='F' || info.kind=='Y' ?
+                 info.kind=='F' || info.kind=='Y' ||
+                 info.kind=='Z' || info.kind=='J' ?
                  RR_GTK_GRAPH_SHAPE_RECT : RR_GTK_GRAPH_SHAPE_UTILITY;
       if(info.kind=='F') face.notch_status=TRUE;
    }
@@ -9919,6 +9924,10 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                }
                nodes[i].trunk_rows = 1;
                nodes[i].compound_height = MAX(168., 106. + 30. * shown);
+            } else if (info.kind == 'J') {
+               nodes[i].trunk_rows = 1;
+               nodes[i].compound_height = MAX(168., 108. + 30. *
+                                             MAX(1u, nodes[i].port_count - 1));
             }
             /* Observe effective runtime values, never rename the actual
              * socket. The borrowed draw-only copy retains exact geometry. */
@@ -9936,7 +9945,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                nodes[i].ports = live;
                g_ptr_array_add(live_port_copies, live);
             }
-            if (rr_audio_utility_radio_view(info.kind) || info.kind == RR_UTILITY_RECORDER) nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            if (rr_audio_utility_radio_view(info.kind) ||
+                info.kind == RR_UTILITY_RECORDER ||
+                info.kind == 'Z' || info.kind == 'J') {
+               nodes[i].shape = RR_GTK_GRAPH_SHAPE_RECT;
+            }
             if (info.kind == RR_UTILITY_RECORDER) {
                rr_recording_status st;
                rr_recordings_channel_status(info.recorder_channel, &st);
