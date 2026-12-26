@@ -5359,6 +5359,16 @@ static guint rig_visual_owner(const server_audio_view_t *v,guint node) {
    }
    if (overridden) return 0; /* stale/deleted rig UUID; do not reassign */
    if (builtin) return node/SB_COUNT+1;
+   /* A TCI media child belongs to its owning rig unless explicitly
+    * ungrouped, just like the other backend-owned control/audio blocks. */
+   if(g_str_has_prefix(id,"tci.")) {
+      for(guint i=0;i<audio_rigs->len;i++) {
+         const rr_server_audio_rig_view_t *r=g_ptr_array_index(audio_rigs,i);
+         size_t n=strlen(r->id);
+         if(n && !strncmp(id+4,r->id,n) && id[4+n]=='.')
+            return i+1;
+      }
+   }
    for (guint i=0;i<audio_rigs->len;i++) {
       const rr_server_audio_rig_view_t *rig=g_ptr_array_index(audio_rigs,i);
       size_t length=strlen(rig->alias);
@@ -12008,6 +12018,14 @@ static gboolean audio_canvas_motion(GtkWidget *widget, GdkEventMotion *event, gp
                instance->x=CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x);
                instance->y=CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y);
                audio_dirty=TRUE;
+            } else if(graph->ids[n] &&
+                      g_str_has_prefix(graph->ids[n],"tci.")) {
+               /* Companion media blocks move normally, but their XY
+                * coordinates are client-local presentation metadata.
+                * Only actual cable edits affect the server revision. */
+               audio_tci_position_save(graph->ids[n],
+                  CLAMP(before_x[n]+move_dx,0.,audio_drag_limit_x),
+                  CLAMP(before_y[n]+move_dy,0.,audio_drag_limit_y));
             } else if (n >= audio_trunk_base()) {
                guint relative = n - audio_trunk_base();
                guint ti = relative / 2u, side = relative % 2u;
