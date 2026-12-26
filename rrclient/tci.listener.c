@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* TCI CAT listener for numbered virtual rigs. Local opt-in, RX only.
+/* TCI CAT listener for numbered virtual rigs. Local opt-in. 
  * Socket worker never touches a radio, UI, serial binding or graph directly:
  * CAT commands are marshalled to the owning client main context. */
 #include <rrclient/tci.listener.h>
 #include <rrclient/sercom.h>
+#include <rrclient/database.h>
 #include <librustyrig/tci.session.h>
 #include <gio/gio.h>
 #include <string.h>
@@ -15,6 +16,24 @@ typedef struct {
    unsigned port;
 } slot_t;
 static slot_t slots[RR_SERCOM_VRIG_MAX];
+bool rrclient_tci_listener_tx_enabled(unsigned slot) {
+   if(slot>=RR_SERCOM_VRIG_MAX)return false;
+   char key[96];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.tx-enabled",slot);
+   char *saved=rrclient_database_setting_get(key);
+   /* No arbitrary TCI transmit veto: the bound rig backend's TX setting
+    * and server authorization determine actual transmit capability. */
+   bool enabled=!saved || strcmp(saved,"false");
+   g_free(saved);
+   return enabled;
+}
+bool rrclient_tci_listener_tx_set(unsigned slot,bool enabled) {
+   if(slot>=RR_SERCOM_VRIG_MAX || !rr_vrig_present(slot))return false;
+   char key[96];
+   g_snprintf(key,sizeof(key),"routing.vrig.%u.tci.tx-enabled",slot);
+   return rrclient_database_setting_set(key,enabled?"true":"false");
+}
+
 typedef struct {
    GSocketConnection *conn; /* owned by the worker */
    unsigned slot;
@@ -29,7 +48,8 @@ static gboolean dispatch_main(gpointer data) {
    rr_tci_request_t *r=&d->request;
    if(!rr_vrig_present(slot) || r->receiver!=0 ||
       (r->operation!=RR_TCI_SET_VFO &&
-       r->operation!=RR_TCI_SET_MODE)) {
+       r->operation!=RR_TCI_SET_MODE &&
+       r->operation!=RR_TCI_REQUEST_TRX)) {
       g_free(d);return G_SOURCE_REMOVE;
    }
    char name[32],cmd[64]={0};
@@ -41,6 +61,9 @@ static gboolean dispatch_main(gpointer data) {
          g_snprintf(cmd,sizeof(cmd),"%s%09llu;",
             r->channel?"FB":"FA",
             (unsigned long long)r->frequency_hz);
+   } else if(r->operation==RR_TCI_REQUEST_TRX) {
+      if(rrclient_tci_listener_tx_enabled(slot) || !r->transmit)
+         g_snprintf(cmd,sizeof(cmd),"TX%d;",r->transmit?1:0);
    } else {
       int mode=-1;
       if(!g_ascii_strcasecmp(r->modulation,"USB"))mode=2;
@@ -164,13 +187,8 @@ static gpointer run_peer(gpointer userdata) {
                if(rr_tci_command_parse((const char*)payload+start,chunk,&c)) {
                   rr_tci_operation_t operation=
                      rr_tci_request_decode(&c,&request);
-                  if(operation==RR_TCI_REQUEST_TRX) {
-                     /* No implicit RF TX through a local WebSocket.
-                      * Affirm the effective state instead of silently
-                      * leaving an external app thinking the rig keyed. */
-                     const char *denied="trx:0,false;";
-                     ok=frame_send(output,1,denied,strlen(denied));
-                  } else if(operation==RR_TCI_SET_VFO ||
+                  if(operation==RR_TCI_REQUEST_TRX ||
+                     operation==RR_TCI_SET_VFO ||
                      operation==RR_TCI_SET_MODE) {
                      dispatch_t *d=g_new0(dispatch_t,1);
                      d->slot=p->slot;d->request=request;
