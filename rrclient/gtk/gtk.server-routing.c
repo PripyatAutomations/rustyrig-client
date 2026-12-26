@@ -7352,10 +7352,11 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    gboolean hardware = type && strcmp(type, "internal");
    gboolean hamlib = type && (!strcmp(type, "hamlib") || !strcmp(type, "hamlib-legacy"));
    gboolean flrig = type && !strcmp(type, "flrig");
+   gboolean tci = type && !strcmp(type, "tci");
    gtk_widget_set_sensitive(f->device, hardware);
-   gtk_widget_set_sensitive(f->model, hardware && !flrig);
+   gtk_widget_set_sensitive(f->model, hardware && !flrig && !tci);
    gtk_widget_set_sensitive(f->baud, hardware);
-   gtk_widget_set_sensitive(f->tx, hamlib || flrig);
+   gtk_widget_set_sensitive(f->tx, hamlib || flrig || tci);
    gtk_widget_set_sensitive(f->flrig_timeout, flrig);
    gtk_widget_set_sensitive(f->flrig_ptt_max, TRUE);
    GtkWidget *flrig_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->flrig_timeout)), 0, 11);
@@ -7366,16 +7367,23 @@ static void backend_form_type_changed(GtkComboBox *combo, gpointer user) {
    if (GTK_IS_LABEL(watchdog_label)) gtk_widget_set_visible(watchdog_label, TRUE);
    /* Switching CAT providers must never silently opt into TX.
     * The operator may enable it explicitly after validating the rig. */
-   gtk_entry_set_placeholder_text(GTK_ENTRY(f->device), flrig ? "127.0.0.1 (flrig host)" : "/dev/ttyUSB0");
+   gtk_entry_set_placeholder_text(GTK_ENTRY(f->device), tci ? "ws://127.0.0.1:50001 or wss://radio.example" : flrig ? "127.0.0.1 (flrig host)" : "/dev/ttyUSB0");
    gtk_entry_set_placeholder_text(GTK_ENTRY(f->model), hamlib                           ? "Hamlib model number (FT-891: 1036)"
                                                        : type && !strcmp(type, "yaesu") ? "FT-891 or FT-991A"
                                                                                         : "Not required for flrig");
    GtkWidget *baud_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->baud)), 0, 4);
    if (GTK_IS_LABEL(baud_label))
-      gtk_label_set_text(GTK_LABEL(baud_label), flrig ? "XML-RPC port" : "Baud");
+      gtk_label_set_text(GTK_LABEL(baud_label), tci ? "TCI receiver (0-7)" : flrig ? "XML-RPC port" : "Baud");
    GtkWidget *endpoint_label = gtk_grid_get_child_at(GTK_GRID(gtk_widget_get_parent(f->device)), 0, 2);
    if (GTK_IS_LABEL(endpoint_label))
-      gtk_label_set_text(GTK_LABEL(endpoint_label), flrig ? "flrig hostname / IP" : "CAT device / endpoint");
+      gtk_label_set_text(GTK_LABEL(endpoint_label), tci ? "TCI WebSocket URL" : flrig ? "flrig hostname / IP" : "CAT device / endpoint");
+   if (tci) {
+      GtkWidget *port=gtk_bin_get_child(GTK_BIN(f->baud));
+      if(GTK_IS_ENTRY(port) && !strcmp(gtk_entry_get_text(GTK_ENTRY(port)),"38400"))
+         gtk_entry_set_text(GTK_ENTRY(port),"0");
+      if(!strcmp(gtk_entry_get_text(GTK_ENTRY(f->device)),"/dev/ttyUSB0"))
+         gtk_entry_set_text(GTK_ENTRY(f->device),"ws://127.0.0.1:50001");
+   }
    if (flrig) {
       GtkWidget *port = gtk_bin_get_child(GTK_BIN(f->baud));
       const char *current_port = GTK_IS_ENTRY(port) ? gtk_entry_get_text(GTK_ENTRY(port)) : "";
@@ -7571,7 +7579,7 @@ static void audio_backend_dialog(const rr_server_audio_rig_view_t *existing) {
    gtk_widget_set_sensitive(alias, !existing);
    server_backend_form_t form = {0};
    form.type = backend_form_row(grid, 1, "Backend", gtk_combo_box_text_new());
-   const char *types[] = {"internal", "hamlib", "hamlib-legacy", "yaesu", "flrig"};
+   const char *types[] = {"internal", "hamlib", "hamlib-legacy", "yaesu", "flrig", "tci"};
    for (guint i = 0; i < G_N_ELEMENTS(types); i++) {
       gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(form.type), types[i], types[i]);
    }
