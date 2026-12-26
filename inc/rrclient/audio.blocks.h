@@ -182,7 +182,8 @@ typedef struct {
    bool rate_auto; /* Resampler follows active HQ clock across restarts. */
    bool muted_pcm; /* Mutes PCM only; Boolean/COS controls remain active. */
    float value, threshold, offset, score;
-   /* Z: one PCM input, 8 independently routable output sources.\n    * value=0 means Off, 1..8 selects a source. */
+   /* Z: one PCM input, eight stable routed output identities.
+    * value=0 is Off; 1..8 selects one output. */
    double generator_params[5]; /* level, frequency, second, end, seconds */
    char generator_sources[5][64];
    unsigned tx_mask; /* Independent native TX mixer destination ears. */
