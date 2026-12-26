@@ -47,6 +47,7 @@
 extern rrscript_host_t *rrclient_script_host;
 #endif
 #include <rrclient/sercom.h>
+#include <rrclient/tci.listener.h>
 #include <rrclient/local.modem.h>
 
 extern bool dying;
@@ -138,6 +139,47 @@ bool cmd_zoom(int argc, char **args) {
 static bool cmd_bridge(int argc, char **args) {
    return rrclient_local_bridge_cli(argc, args);
 }
+static bool cmd_tci(int argc,char **args) {
+   if(argc==2 && !g_ascii_strcasecmp(args[1],"status")) {
+      for(unsigned i=0;i<RR_SERCOM_VRIG_MAX;i++) {
+         unsigned port=0;
+         bool live=rrclient_tci_listener_status(i,&port);
+         if(live)ui_print(ui_active_window_name(),
+                         "vrig%u: TCI ws://127.0.0.1:%u (CAT only; TX disabled)",
+                         i,port);
+      }
+      return false;
+   }
+   if(argc<3 || argc>4) {
+      ui_print(ui_active_window_name(),
+               "Usage: /tci status | on SLOT [PORT] | off SLOT");
+      return true;
+   }
+   char *end=NULL;
+   unsigned long slot=strtoul(args[2],&end,10);
+   if(end==args[2] || *end || slot>=RR_SERCOM_VRIG_MAX)
+      return true;
+   if(!g_ascii_strcasecmp(args[1],"off") && argc==3) {
+      rrclient_tci_listener_stop((unsigned)slot);
+      ui_print(ui_active_window_name(),"vrig%lu TCI stopped",slot);
+      return false;
+   }
+   if(!g_ascii_strcasecmp(args[1],"on")) {
+      unsigned long port=50001u+slot;
+      if(argc==4) {
+         port=strtoul(args[3],&end,10);
+         if(end==args[3] || *end || port<1024u || port>65535u)
+            return true;
+      }
+      bool ok=rrclient_tci_listener_start((unsigned)slot,(unsigned)port);
+      ui_print(ui_active_window_name(),ok?
+         "TCI listener started: ws://127.0.0.1:%lu for vrig%lu (CAT only; no TX)":
+         "TCI listener could not start: create/bind vrig and check port",port,slot);
+      return !ok;
+   }
+   ui_print(ui_active_window_name(),"Usage: /tci status | on SLOT [PORT] | off SLOT");
+   return true;
+}
 static bool cmd_sdr(int argc, char **args) {
    return rrclient_sdr_local_cli(argc, args);
 }
@@ -186,6 +228,10 @@ static bool cmd_script(int argc, char **args) {
 #endif
 
 client_cmd_t client_cmds[] = {
+   {.cmd = "tci", .help_section = "Radio and discovery",
+    .cb = cmd_tci, .max_args = 3,
+    .desc = "Local TCI listener: /tci on SLOT [PORT], /tci off SLOT, /tci status (CAT only; TX disabled)"},
+
 #ifdef RR_HAVE_RUSTYSCRIPT
    {.cmd = "script",
     .help_section = "Scripting",
