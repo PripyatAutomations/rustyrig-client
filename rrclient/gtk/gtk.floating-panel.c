@@ -18,7 +18,7 @@ struct rr_floating_panel {
       *title_hit, *roll, *minimize, *restore_tab, *menu, *close_button, *menu_close, *menu_on_top, *menu_minimize, *menu_button, *menu_shrinkwrap, *resize_grip;
    GtkWidget *resize_targets[8];
    GtkWidget *min_width_widget;
-   GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize;
+   GtkWidget *script_zoom_scale, *script_opacity_scale, *menu_maximize, *menu_show_graph;
    gboolean fit_content, content_sized, require_shrinkwrap, floating_only, never_scroll, all_views;
    gboolean resize_from_content; /* opt-in natural sizing with resize grips */
    gboolean content_fill_width; /* Graphs fill width even in shrinkwrap mode. */
@@ -2953,6 +2953,10 @@ void rr_floating_panel_set_graph_callback(RRFloatPanel *p,
    g_free(p->graph_identity);
    p->graph_identity=identity && *identity ? g_strdup(identity) : NULL;
    p->graph_data=data;
+   if(p->menu_show_graph) {
+      gtk_widget_set_visible(p->menu_show_graph,
+          callback!=NULL && p->graph_identity!=NULL);
+   }
 }
 static void panel_show_graph_activate(GtkMenuItem *item,gpointer data) {
    (void)item;
@@ -4300,6 +4304,11 @@ RRFloatPanel *rr_floating_panel_new(GtkOverlay *overlay, GtkNotebook *tabs, cons
    /* Also available in right-click chrome; registered only for panels
     * with a genuine graph element, never for unrelated utility dialogs. */
    panel_menu_add_action(p, settings, "Show in graph", "show-graph");
+   GList *graph_controls=gtk_container_get_children(GTK_CONTAINER(settings));
+   p->menu_show_graph=g_list_last(graph_controls)->data;
+   g_list_free(graph_controls);
+   gtk_widget_set_no_show_all(p->menu_show_graph,TRUE);
+   gtk_widget_hide(p->menu_show_graph);
    panel_menu_add_action(p, settings, "Reset panel size", "reset-size");
    p->menu_maximize = gtk_button_new_with_label("Maximize");
    gtk_button_set_relief(GTK_BUTTON(p->menu_maximize), GTK_RELIEF_NONE);
@@ -5101,6 +5110,7 @@ void rr_floating_panel_destroy(RRFloatPanel *p) {
    }
    g_free(p->chat_room);
    g_free(p->chat_server);
+   g_free(p->graph_identity);
    g_free(p->id);
    g_free(p);
 }
