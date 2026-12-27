@@ -707,12 +707,16 @@ static void pb_stop(void) {
    if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
 }
 #endif
-void rr_audio_utility_plugins_reload(void) {
+bool rr_audio_utility_plugins_reload(void) {
 #ifdef RR_HAVE_RRPB
    /* Even a GTK caller must let the graph-owner context perform the swap. */
    GMainContext *context=rrclient_core_context();
-   if(context) g_main_context_invoke(context,pb_manual_reload_on_core,NULL);
+   if(context && pb_registry) {
+      g_main_context_invoke(context,pb_manual_reload_on_core,NULL);
+      return true;
+   }
 #endif
+   return false;
 }
 /* One registered PCM producer per outlet. Selection affects delivery, never
  * persisted graph wiring or the identity of downstream modem inputs. */
