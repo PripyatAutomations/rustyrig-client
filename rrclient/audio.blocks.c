@@ -717,21 +717,29 @@ static int pb_switch_handoff(void) {
    g_free(error);
    return swapped;
 }
+/* Meter callbacks are stateless. Swap their pinned provider while the
+ * callback mutex is held; old code cannot be unmapped during execution. */
+static void pb_refresh_meter(void) {
+   if(!pb_registry || !g_mutex_trylock(&pb_mutex))return;
+   rrpb_lease *fresh=rrpb_registry_acquire(pb_registry,"meter:voltage");
+   if(fresh && rrpb_lease_meter(fresh) &&
+      (!pb_meter_lease ||
+       rrpb_lease_module(fresh)->generation >
+       rrpb_lease_module(pb_meter_lease)->generation)) {
+      rrpb_lease *old=pb_meter_lease;
+      pb_meter_lease=fresh;
+      fresh=NULL;
+      rrpb_lease_release(old);
+   }
+   rrpb_lease_release(fresh);
+   g_mutex_unlock(&pb_mutex);
+}
 static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    (void)user;
    if (!pb_registry) return;
    /* The same installed-directory watch covers logic module generations.
     * Each family has its own registry and independent graph barrier. */
    if(added) rr_logic_module_reload_request();
-   if(!pb_meter_lease) {
-      g_mutex_lock(&pb_mutex);
-      pb_meter_lease=rrpb_registry_acquire(pb_registry,"meter:voltage");
-      if(pb_meter_lease && !rrpb_lease_meter(pb_meter_lease)) {
-         rrpb_lease_release(pb_meter_lease);
-         pb_meter_lease=NULL;
-      }
-      g_mutex_unlock(&pb_mutex);
-   }
    if(pb_tx_ongoing()) {
       pb_busy_retries = 0; /* PTT has no artificial retry limit. */
       pb_schedule_deferred();
@@ -768,6 +776,7 @@ static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
    }
    g_free(error);
    const int switch_swaps=n>=0 ? pb_switch_handoff() : 0;
+   if(n>=0 && !pb_tx_ongoing())pb_refresh_meter();
    /* Installing a previously missing package must wake existing
     * fail-closed graph nodes, without asking the operator to recreate
     * their blocks or losing their saved wiring. */
