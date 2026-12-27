@@ -24557,7 +24557,18 @@ static gboolean routing_graph_motion(GtkWidget *widget, GdkEventMotion *event, g
          return routing_compound_face_motion(gx,gy);
       return TRUE;
    }
-   if (rr_gtk_block_placement_active(&routing_place)) {
+   if (rr_gtk_block_placement_active(&routing_place) && graph_pan_dragging) {
+      double dx=0.,dy=0.;
+      if(rrui_patch_pointer_move(&routing_patch_drag,&routing_patch_view,
+                                  event->x,event->y,&dx,&dy)) {
+         graph_pan_x=-routing_patch_view.x;
+         graph_pan_y=-routing_patch_view.y;
+      }
+      graph_canvas_update_size();
+      return TRUE;
+   }
+   if (rr_gtk_block_placement_active(&routing_place) && !graph_pan_dragging) {
+      rr_gtk_block_placement_pointer_move(&routing_place,event->x,event->y);
       double gx, gy;
       if (graph_pointer(event->x, event->y, &gx, &gy))
          rr_gtk_block_placement_motion(&routing_place, gx, gy);
@@ -25590,6 +25601,12 @@ static gboolean routing_trunk_attach_host(const char *trunk, const char *pin, gi
 static gboolean routing_graph_released(GtkWidget *widget, GdkEventButton *event, gpointer unused) {
    (void)widget;
    (void)unused;
+   if (graph_pan_dragging && rrui_patch_pointer_up(&routing_patch_drag,event->button)) {
+      graph_pan_dragging=FALSE;
+      return TRUE;
+   }
+   if (rr_gtk_block_placement_active(&routing_place))
+      return rr_gtk_block_placement_button(&routing_place,event);
    if(compound_face_gesture.id[0] && event->button==GDK_BUTTON_PRIMARY) {
       routing_compound_face_finish();
       return TRUE;
