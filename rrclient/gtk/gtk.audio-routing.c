@@ -21833,6 +21833,10 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
       }
       if (slot) {
          routing_soundboard_panel(slot, TRUE);
+         char new_id[64];
+         g_snprintf(new_id,sizeof(new_id),"soundboard.%u",slot);
+         routing_block_assign_page(new_id,rr_logic_canvas_get_page());
+         routing_place_arm(new_id);
          routing_queue();
       }
    } else if (g_str_has_prefix(kind, "soundboard:")) {
