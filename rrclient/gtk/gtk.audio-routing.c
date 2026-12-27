@@ -3647,6 +3647,7 @@ static void routing_place_complete(gpointer ignored, gboolean cancel) {
 }
 static GHashTable *routing_place_existing_ids(void);
 static void routing_place_arm_new_group(GHashTable *prior);
+static void routing_place_defer_new_group(GHashTable *prior);
 static void routing_place_arm(const char *id) {
    if (!id || !*id || !GTK_IS_WIDGET(graph_canvas)) return;
    rr_gtk_block_placement_end(&routing_place, TRUE);
@@ -22012,6 +22013,10 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
    (void)toplevel;
    routing_create_at_cursor = FALSE;
    routing_place_arm_new_group(before);
+   /* Some creators publish their nodes asynchronously. Retain the before
+    * inventory briefly so those blocks still enter click-to-place. */
+   if (!rr_gtk_block_placement_active(&routing_place))
+      routing_place_defer_new_group(before);
    g_hash_table_unref(before);
    graph_canvas_update_size();
 }
@@ -23142,7 +23147,7 @@ static GHashTable *routing_place_existing_ids(void) {
    return ids;
 }
 static void routing_place_arm_new_group(GHashTable *prior) {
-   if(!prior || rr_gtk_block_placement_active(&routing_place))return;
+   if(!prior)return;
    GPtrArray *blocks=group_collect();
    GPtrArray *members=g_ptr_array_new_with_free_func(routing_placing_member_free);
    for(guint i=0;i<blocks->len;i++) {
@@ -23157,6 +23162,16 @@ static void routing_place_arm_new_group(GHashTable *prior) {
       g_ptr_array_unref(members);
       return;
    }
+   if (rr_gtk_block_placement_active(&routing_place)) {
+      /* A creator may have armed the first member before the rest became
+       * visible. Append every new member to the same provisional selection. */
+      for (guint i=0;i<members->len;i++) {
+         const routing_placing_member_t *m=g_ptr_array_index(members,i);
+         routing_place_append_id(m->id);
+      }
+      g_ptr_array_unref(members);
+      return;
+   }
    rr_gtk_block_placement_end(&routing_place,TRUE);
    g_clear_pointer(&routing_placing_group,g_ptr_array_unref);
    routing_placing_group=members;
@@ -23168,6 +23183,40 @@ static void routing_place_arm_new_group(GHashTable *prior) {
    rr_gtk_block_placement_begin(&routing_place,graph_canvas,NULL,
                                  routing_place_preview,routing_place_complete);
    gtk_widget_queue_draw(graph_canvas);
+}
+typedef struct {
+   GHashTable *prior;
+   GtkWidget *canvas;
+   guint page;
+   guint checks;
+} routing_deferred_placement_t;
+static void routing_deferred_placement_free(gpointer user) {
+   routing_deferred_placement_t *pending=user;
+   g_hash_table_unref(pending->prior);
+   g_object_unref(pending->canvas);
+   g_free(pending);
+}
+static gboolean routing_deferred_placement_tick(gpointer user) {
+   routing_deferred_placement_t *pending=user;
+   if (graph_canvas!=pending->canvas ||
+       rr_logic_canvas_get_page()!=pending->page ||
+       rr_gtk_block_placement_active(&routing_place))
+      return G_SOURCE_REMOVE;
+   routing_place_arm_new_group(pending->prior);
+   if (rr_gtk_block_placement_active(&routing_place))
+      return G_SOURCE_REMOVE;
+   /* A deferred creation is usually visible in one or two graph refreshes.
+    * Bound retries so an unrelated later graph change cannot be claimed. */
+   return ++pending->checks<50 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+static void routing_place_defer_new_group(GHashTable *prior) {
+   if (!prior || !GTK_IS_WIDGET(graph_canvas)) return;
+   routing_deferred_placement_t *pending=g_new0(routing_deferred_placement_t,1);
+   pending->prior=g_hash_table_ref(prior);
+   pending->canvas=g_object_ref(graph_canvas);
+   pending->page=rr_logic_canvas_get_page();
+   g_timeout_add_full(G_PRIORITY_DEFAULT,100,routing_deferred_placement_tick,
+                      pending,routing_deferred_placement_free);
 }
 static void routing_place_group_move(const char *id,double x,double y,gboolean save) {
    GPtrArray *blocks=group_collect();
