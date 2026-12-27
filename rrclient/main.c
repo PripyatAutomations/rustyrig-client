@@ -98,13 +98,34 @@ extern struct mg_mgr mgr;
 
 /* A local TX inhibit. A zero-percent GTK power setting cannot key RF, but release commands are always allowed through. */
 int rrclient_tx_power_percent = 100;
+/* Refcounted temporary inhibit; do not disturb persistent operator policy.
+ * New TX assertions consult rrclient_ptt_allowed(), but dekey is exempt.
+ * Graph handoff owns exactly one increment while its barrier is held. */
+static volatile gint rrclient_ptt_reload_blocks;
+void rrclient_ptt_reload_inhibit(bool inhibit) {
+   if (inhibit)
+      g_atomic_int_inc(&rrclient_ptt_reload_blocks);
+   else {
+      /* Do not clear another concurrent module reload's inhibit. */
+      gint before;
+      do {
+         before = g_atomic_int_get(&rrclient_ptt_reload_blocks);
+         if (before <= 0) return;
+      } while (!g_atomic_int_compare_and_exchange(
+                  &rrclient_ptt_reload_blocks, before, before - 1));
+   }
+}
+bool rrclient_ptt_reload_inhibited(void) {
+   return g_atomic_int_get(&rrclient_ptt_reload_blocks) != 0;
+}
 bool rrclient_ptt_allowed(void) {
-   return rrclient_tx_power_percent > 0;
+   return rrclient_tx_power_percent > 0 && !rrclient_ptt_reload_inhibited();
 }
 
 void rrclient_send_ptt_command(rrconn_t *connection, const char *vfo, bool on, const char *room) {
    if (on && !rrclient_ptt_allowed()) {
-      Log(LOG_WARN, "ptt", "PTT ON inhibited locally: TX power is 0%%");
+      Log(LOG_WARN, "ptt", "PTT ON inhibited locally: %s",
+          rrclient_ptt_reload_inhibited() ? "patchbay graph reload in progress" : "TX power is 0%");
 
       return;
    }

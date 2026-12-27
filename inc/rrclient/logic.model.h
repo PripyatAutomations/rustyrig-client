@@ -50,6 +50,12 @@ extern wire_view_t rr_logic_wires[MAX_UI_WIRES];
 extern unsigned rr_logic_block_count, rr_logic_wire_count;
 extern rr_control_graph_t *rr_logic_model;
 void rr_logic_model_init(void);
+/* Rescan installed immutable generations and atomically replace the logic
+ * module under the published graph's callback lock. Must run on the owner
+ * thread, never in a PCM callback. An error is returned with g_malloc. */
+bool rr_logic_module_reload(char **error);
+/* Thread-safe UI entry: queue reload on core, then retry after TX release. */
+bool rr_logic_module_reload_request(void);
 /* Borrowed owner-thread-only action registry. GTK uses macro events instead. */
 rrui_actions_t *rr_logic_actions(void);
 void rr_logic_macro_register_events(void);

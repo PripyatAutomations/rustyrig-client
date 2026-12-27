@@ -1,6 +1,5 @@
 #include <librustyrig/audio.graph.h>
 #include <librustyrig/block.registry.h>
-#include <rrpb/instance.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /* Persistent utility DSP blocks, single core-thread owner. No GTK or TX.
  * Each block has an independently routable, initially muted PCM output. */
@@ -10,6 +9,8 @@
 #include <rrclient/audio.processors.h>
 #include <rrclient/audio.h>
 #include <rrclient/roomtx.h>
+#include <rrclient/roomvoice.h>
+#include <rrclient/local.modem.h>
 #include <rrclient/audio.engine.h>
 #include <rrclient/logic.model.h>
 #include <rrclient/rrclient.h>
@@ -20,15 +21,13 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#ifdef RR_HAVE_RRPB
+#include <rrpb/handoff.h>
+#include <rrpb/watch.h>
+#endif
 
 typedef struct {
    rr_audio_utility_info_t info;
-   /* A module-backed processor holds its own generation lease. The host
-    * callback gate must drain before the owner destroys the processor. */
-   rrpb_instance *external;
-   bool external_only;
-   volatile gint external_stopping;
-   volatile gint external_readers;
    rr_audio_inline_gate_t gate;
    rr_audio_limiter_t limiter;
    rr_audio_autonotch_t notch;
@@ -76,63 +75,11 @@ typedef struct {
 } utility_t;
 static utility_t utilities[RR_AUDIO_UTILITY_MAX];
 static rr_event_token_t utility_token;
-static rr_event_token_t utility_reload_token;
 static GSource *noise_timer;
 /* Recursive graph dispatch must be counted per producer thread, not
  * globally across independent SDR, audio and DSP ingress threads. */
 static GPrivate utility_recursion_depth = G_PRIVATE_INIT(NULL);
 static bool utility_restoring;
-static rrpb_registry *utility_module_registry;
-static rrpb_watch *utility_module_watch;
-static const char *utility_module_type(char kind) {
-   switch (kind) {
-   case 'S': return "rr-core:audio/squelch";
-   case 'C': return "rr-core:audio/cng";
-   case 'V': return "rr-core:dsp/speech-detector";
-   /* Beep Buster needs its complete notch telemetry/control migration
-    * before enabling this provider. Keep it visibly missing for now. */
-   default: return NULL;
-   }
-}
-static const char *utility_module_directory(void) {
-   const char *override = g_getenv("RR_PATCHBAY_MODULE_DIR");
-   return override && *override ? override : RR_PATCHBAY_MODULE_DIR;
-}
-static void utility_module_changed(unsigned added, unsigned rejected,
-                                   void *unused) {
-   (void)unused;
-   Log(rejected ? LOG_WARN : LOG_INFO, "audio.patchbay",
-       "External patchbay catalog: %u new generations, %u rejected",
-       added, rejected);
-   if (added)
-      event_emit_message(&(rr_event_message_t){
-         .name = "client.audio.patchbay.reload", .payload = NULL, .length = 0
-      });
-}
-static rrpb_registry *utility_modules(void) {
-   if (!utility_module_registry)
-      utility_module_registry = rrpb_registry_new(NULL);
-   if (!utility_module_registry) return NULL;
-   const char *directory = utility_module_directory();
-   if (!directory || !*directory) return utility_module_registry;
-   if (!utility_module_watch) {
-      char *error = NULL;
-      utility_module_watch = rrpb_registry_watch(utility_module_registry,
-         directory, utility_module_changed, NULL, &error);
-      if (error) {
-         Log(LOG_WARN, "audio.patchbay", "Cannot watch module directory %s: %s",
-             directory, error);
-         g_free(error);
-      }
-   }
-   if (!utility_module_watch) {
-      unsigned rejected = 0;
-      unsigned added = rrpb_registry_scan(utility_module_registry,
-                                          directory, &rejected);
-      if (added || rejected) utility_module_changed(added, rejected, NULL);
-   }
-   return utility_module_registry;
-}
 static bool util_bypass(const utility_t *u) {
    double value = 0.;
    if (!u->info.bypass_source[0]) {
@@ -669,6 +616,403 @@ static void util_save_num(unsigned slot, const char *name, float value) {
 static void util_id(unsigned slot, char *id, size_t size) {
    g_snprintf(id, size, "proc.utility.%u", slot);
 }
+#ifdef RR_HAVE_RRPB
+/* Plugin-owned VAD state. This lock is the quiescence barrier for ALL
+ * native speech callbacks and instances; the rest of the routing graph and
+ * its persisted wires remain untouched.
+ */
+static rrpb_registry *pb_registry;
+static rrpb_watch *pb_watcher;
+static rrpb_live_block pb_slots[RR_AUDIO_UTILITY_MAX];
+static char pb_ids[RR_AUDIO_UTILITY_MAX][64];
+static GMutex pb_mutex;
+static GSource *pb_deferred_source;
+static bool pb_deferred_reload;
+static unsigned pb_busy_retries;
+static bool pb_busy_on_suspend;
+enum { PB_MAX_BUSY_RETRIES = 8 };
+extern bool ptt_active;
+static bool pb_tx_ongoing(void) {
+   return ptt_active || rr_local_modem_tx_in_progress() ||
+          rr_roomtx_any_ptt_asserted() || rrclient_roomvoice_ptt_requested();
+}
+bool rr_audio_utility_reload_tx_busy(void) { return pb_tx_ongoing(); }
+static void pb_init_slot(unsigned slot,char kind,unsigned rate);
+static gboolean pb_deferred_tick(gpointer unused);
+static void pb_schedule_deferred(void) {
+   pb_deferred_reload=true;
+   if(pb_deferred_source)return;
+   GMainContext *context=rrclient_core_context();
+   if(!context)return;
+   pb_deferred_source=g_timeout_source_new(200);
+   g_source_set_callback(pb_deferred_source,pb_deferred_tick,NULL,NULL);
+   g_source_attach(pb_deferred_source,context);
+}
+static bool pb_suspend(void *user) {
+   (void)user;
+   pb_busy_on_suspend = false;
+   /* Reserve a temporary TX inhibit before checking key state. This must
+    * not alter an existing operator inhibit, and PTT OFF remains legal. */
+   rrclient_ptt_reload_inhibit(true);
+   if(pb_tx_ongoing()) {
+      rrclient_ptt_reload_inhibit(false);
+      return false;
+   }
+   /* Never stall the core context indefinitely behind a DSP callback.
+    * Retry shortly instead, leaving the existing instance untouched. */
+   if(!g_mutex_trylock(&pb_mutex)) {
+      pb_busy_on_suspend = true;
+      rrclient_ptt_reload_inhibit(false);
+      return false;
+   }
+   /* An earlier PTT assertion could have become visible while acquiring
+    * the callback lock. Refuse rather than pausing an active transmission. */
+   if(pb_tx_ongoing()) {
+      g_mutex_unlock(&pb_mutex);
+      rrclient_ptt_reload_inhibit(false);
+      return false;
+   }
+   return true;
+}
+static void pb_resume(void *user) {
+   (void)user;
+   g_mutex_unlock(&pb_mutex);
+   rrclient_ptt_reload_inhibit(false); /* Preserve other TX inhibits. */
+}
+static void pb_on_modules(unsigned added, unsigned rejected, void *user) {
+   (void)user;
+   if (!pb_registry) return;
+   /* The same installed-directory watch covers logic module generations.
+    * Each family has its own registry and independent graph barrier. */
+   if(added) rr_logic_module_reload_request();
+   if(pb_tx_ongoing()) {
+      pb_busy_retries = 0; /* PTT has no artificial retry limit. */
+      pb_schedule_deferred();
+      Log(LOG_INFO,"audio.plugins",
+          "Native module reload queued until PTT and remote TX release");
+      return;
+   }
+   const rrpb_graph_barrier barrier={pb_suspend,pb_resume,NULL};
+   char *error=NULL;
+   int n=rrpb_registry_handoff(pb_registry,pb_slots,RR_AUDIO_UTILITY_MAX,
+                               &barrier,&error);
+   if(n < 0) {
+      if(pb_tx_ongoing()) {
+         pb_busy_retries = 0;
+         pb_schedule_deferred();
+      } else if(pb_busy_on_suspend && pb_busy_retries < PB_MAX_BUSY_RETRIES) {
+         ++pb_busy_retries;
+         pb_schedule_deferred();
+         Log(LOG_INFO,"audio.plugins","Native block handoff busy; retry %u/%u",
+             pb_busy_retries,(unsigned)PB_MAX_BUSY_RETRIES);
+      } else {
+         /* Incompatible ABI/state will not heal by spinning the scheduler.
+          * Retain old instances; another package change or manual Reload
+          * can attempt migration again. */
+         Log(LOG_WARN,"audio.plugins","Native module reload declined: %s",
+             error?error:"migration incompatible or retry limit reached");
+      }
+   } else {
+      pb_busy_retries=0;
+      if(n || rejected)
+         Log(LOG_INFO,"audio.plugins",
+             "Native modules added=%u rejected=%u swapped=%d",
+             added,rejected,n);
+   }
+   g_free(error);
+   /* Installing a previously missing package must wake existing
+    * fail-closed graph nodes, without asking the operator to recreate
+    * their blocks or losing their saved wiring. */
+   if(n>=0 && !pb_tx_ongoing()) {
+      rrclient_ptt_reload_inhibit(true);
+      if(!pb_tx_ongoing()) {
+         unsigned activated=0;
+         for(unsigned i=0;i<RR_AUDIO_UTILITY_MAX;i++) {
+            const rr_audio_utility_info_t *info=&utilities[i].info;
+            if(!info->active || pb_slots[i].lease)continue;
+            const char kind=info->kind;
+            if(kind=='V'||kind=='F'||kind=='S'||kind=='C'||
+               kind=='G'||kind=='L'||kind=='l'||kind=='b'||kind=='h') {
+               pb_init_slot(i+1,kind,info->rate_hz);
+               if(pb_slots[i].lease)++activated;
+            }
+         }
+         if(activated)
+            Log(LOG_INFO,"audio.plugins",
+                "Activated %u previously unavailable graph module instances",
+                activated);
+      } else {
+         pb_schedule_deferred();
+      }
+      rrclient_ptt_reload_inhibit(false);
+   }
+   /* Old code is retired only after its callbacks are drained and no
+    * graph-owned lease remains. */
+   if(n > 0) rrpb_registry_collect(pb_registry);
+}
+static gboolean pb_deferred_tick(gpointer unused) {
+   (void)unused;
+   if(!pb_deferred_reload || !pb_registry) {
+      if(pb_deferred_source) {
+         g_source_unref(pb_deferred_source);
+         pb_deferred_source=NULL;
+      }
+      return G_SOURCE_REMOVE;
+   }
+   if(pb_tx_ongoing())return G_SOURCE_CONTINUE;
+   pb_deferred_reload=false;
+   /* Keep the source valid during nested reload; do not remove it twice. */
+   pb_on_modules(0,0,NULL);
+   if(!pb_deferred_reload) {
+      g_source_unref(pb_deferred_source);
+      pb_deferred_source=NULL;
+      return G_SOURCE_REMOVE;
+   }
+   return G_SOURCE_CONTINUE;
+}
+static void pb_start(void) {
+   if(pb_registry) return;
+   pb_registry=rrpb_registry_new(NULL);
+   if(!pb_registry)return;
+   unsigned rejected=0;
+   rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
+   GError *error=NULL;
+   pb_watcher=rrpb_watch_new(pb_registry,RRPB_MODULE_DIR,pb_on_modules,NULL,&error);
+   if(error) { Log(LOG_INFO,"audio.plugins","Patchbay watch: %s",error->message);
+               g_error_free(error); }
+}
+static void pb_clear_slot(unsigned slot) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return;
+   g_mutex_lock(&pb_mutex);
+   rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance)
+      rrpb_lease_runtime(p->lease)->destroy(p->instance);
+   rrpb_lease_release(p->lease);
+   memset(p,0,sizeof(*p));
+   g_mutex_unlock(&pb_mutex);
+}
+static void pb_init_slot(unsigned slot,char kind,unsigned rate) {
+   pb_clear_slot(slot);
+   const char *type=kind=='F' ? "rr-core:dsp/beep-buster" :
+                    kind=='V' ? "rr-core:dsp/speech-detector" :
+                    kind=='S' ? "rr-core:audio/squelch" :
+                    kind=='G' ? "rr-core:audio/noise-gate" :
+                    kind=='L' ? "rr-core:audio/limiter" :
+                    kind=='C' ? "rr-core:audio/cng" :
+                    kind=='l' ? "rr-core:filter/low-pass" :
+                    kind=='b' ? "rr-core:filter/band-pass" :
+                    kind=='h' ? "rr-core:filter/high-pass" : NULL;
+   if(!pb_registry || !type)return;
+   g_mutex_lock(&pb_mutex);
+   rrpb_live_block *p=&pb_slots[slot-1];
+   util_id(slot,pb_ids[slot-1],sizeof(pb_ids[slot-1]));
+   p->type_id=type;
+   p->config=(rr_block_plugin_instance_v1_t){pb_ids[slot-1],rate,1};
+   p->lease=rrpb_registry_acquire(pb_registry,p->type_id);
+   const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+   if(api)p->instance=api->create(p->type_id,&p->config);
+   if(!p->instance) {
+      rrpb_lease_release(p->lease);
+      memset(p,0,sizeof(*p));
+      Log(LOG_WARN,"audio.plugins",
+          "No executable module for %s at %u Hz (block %s); output will fail closed",
+          type,rate,pb_ids[slot-1]);
+   }
+   g_mutex_unlock(&pb_mutex);
+}
+static bool pb_process_speech(unsigned slot,const float *in,float *out,
+                              size_t frames,float *score) {
+   bool processed=false;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX)return false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      double value=0.;
+      if(api && api->process(p->instance,in,out,frames,0.f) &&
+         api->get_number && api->get_number(p->instance,"score",&value) &&
+         isfinite(value)) {*score=(float)value;processed=true;}
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+static bool pb_process_audio_gate(unsigned slot,const float *in,float *out,
+                                   size_t frames,float control,bool is_cng,
+                                   bool is_gate,double level_db,double threshold,
+                                   bool adaptive,double offset_db,bool comfort) {
+   bool processed=false;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !isfinite(threshold) || !isfinite(offset_db) ||
+      (is_cng && !isfinite(level_db)))return false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number &&
+         (is_cng || api->set_number(p->instance,
+             is_gate?"gate_threshold_db":"squelch_threshold",threshold)) &&
+         (!is_cng || api->set_number(p->instance,"level_db",level_db)) &&
+         api->set_number(p->instance,"adaptive",adaptive?1.:0.) &&
+         api->set_number(p->instance,"offset_db",offset_db) &&
+         api->set_number(p->instance,"comfort",comfort?1.:0.) &&
+         api->process(p->instance,in,out,frames,control))
+         processed=true;
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+/* Beep Buster's DSP and track history are exclusively module-owned.
+ * Read all six track rows under the same lease/callback mutex so the
+ * meter/inspector sees a coherent frame and no stale host-side detector. */
+static bool pb_process_notch(unsigned slot,const float *in,float *out,
+                             size_t frames,double reduction,
+                             double sensitivity,bool bypass,
+                             rr_audio_utility_info_t *info) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !info || !isfinite(reduction) || !isfinite(sensitivity))
+      return false;
+   bool done=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      void *instance=p->instance;
+      const struct {const char *key;double value;} props[]={
+         {"reduction_db",CLAMP(reduction,0.,120.)},
+         {"sensitivity",CLAMP(sensitivity,0.,10.)},
+         {"bypass",bypass?1.:0.},
+         {"cw_enabled",info->notch_cw_enabled?1.:0.},
+         {"carrier_enabled",info->notch_carrier_enabled?1.:0.},
+         {"cw_tail_ms",info->notch_cw_tail_ms},
+         {"carrier_tail_ms",info->notch_carrier_tail_ms},
+         {"cw_detect_ms",info->notch_cw_detect_ms},
+         {"carrier_detect_ms",info->notch_carrier_detect_ms},
+         {"max_cw",info->notch_max_cw},
+         {"max_carriers",info->notch_max_carriers}
+      };
+      bool valid=api && api->set_number && api->get_number;
+      for(guint k=0;valid && k<G_N_ELEMENTS(props);k++)
+         valid=api->set_number(instance,props[k].key,props[k].value);
+      if(valid && api->process(instance,in,out,frames,0.f)) {
+         double n=0.,hz=0.;
+         valid=api->get_number(instance,"notch_count",&n) &&
+               api->get_number(instance,"notch_hz",&hz) &&
+               isfinite(n) && isfinite(hz) &&
+               n>=0. && n<=RR_AUDIO_AUTONOTCH_TRACKS;
+         if(valid) {
+            info->notch_count=(unsigned)n;
+            info->notch_active=n>0.;
+            info->notch_hz=info->notch_active?(float)hz:0.f;
+            info->notch_width_hz=info->notch_active?(float)(hz/45.):0.f;
+         }
+         for(guint i=0;valid && i<RR_AUDIO_AUTONOTCH_TRACKS;i++) {
+            double hz_track=0.,blend=0.,hold=0.,mode=0.,seen=0.;
+            char key[64];
+#define PB_NOTCH_GET(field,value) do { \
+   g_snprintf(key,sizeof(key),"track.%u." field,i); \
+   valid=valid && api->get_number(instance,key,&(value)); \
+} while(0)
+            PB_NOTCH_GET("hz",hz_track);
+            PB_NOTCH_GET("blend",blend);
+            PB_NOTCH_GET("hold_frames",hold);
+            PB_NOTCH_GET("mode",mode);
+            PB_NOTCH_GET("observed",seen);
+#undef PB_NOTCH_GET
+            if(!valid)break;
+            info->notch_tracks[i].hz=(float)hz_track;
+            info->notch_tracks[i].width_hz=hz_track>0.?(float)(hz_track/45.):0.f;
+            info->notch_tracks[i].reduction_db=(float)reduction;
+            info->notch_tracks[i].mode=(unsigned)mode;
+            info->notch_tracks[i].hold_ms=(unsigned)hold/16;
+            info->notch_tracks[i].observed=seen!=0.;
+            info->notch_tracks[i].active=reduction>0. && hold>0. &&
+               blend>.01 && ((mode==1. && info->notch_cw_enabled) ||
+                             (mode==2. && info->notch_carrier_enabled));
+         }
+         done=valid;
+      }
+   }
+   g_mutex_unlock(&pb_mutex);
+   if(!done)util_notch_clear_telemetry(info);
+   return done;
+}
+static bool pb_process_limiter(unsigned slot,const float *in,float *out,
+                               size_t frames,unsigned mode,double ceiling_db) {
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out || !frames ||
+      mode>2 || !isfinite(ceiling_db))return false;
+   bool processed=false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number &&
+         api->set_number(p->instance,"limiter_mode",(double)mode) &&
+         api->set_number(p->instance,"ceiling_db",ceiling_db) &&
+         api->process(p->instance,in,out,frames,0.f))
+         processed=true;
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+static bool pb_process_filter(unsigned slot,const float *in,float *out,
+                              size_t frames,double hz,double q,bool reset) {
+   bool processed=false;
+   if(!slot || slot>RR_AUDIO_UTILITY_MAX || !in || !out ||
+      !frames || !isfinite(hz) || !isfinite(q))return false;
+   g_mutex_lock(&pb_mutex);
+   const rrpb_live_block *p=&pb_slots[slot-1];
+   if(p->lease && p->instance) {
+      const rr_block_plugin_api_v1_t *api=rrpb_lease_runtime(p->lease);
+      if(api && api->set_number &&
+         (!reset || api->set_number(p->instance,"reset",1.)) &&
+         api->set_number(p->instance,"frequency_hz",hz) &&
+         api->set_number(p->instance,"q",q) &&
+         api->process(p->instance,in,out,frames,0.f))
+         processed=true;
+   }
+   g_mutex_unlock(&pb_mutex);
+   return processed;
+}
+static gboolean pb_manual_reload_on_core(gpointer unused) {
+   (void)unused;
+   pb_busy_retries=0;
+   if(pb_registry) {
+      unsigned rejected=0;
+      unsigned loaded=rrpb_registry_scan(pb_registry,RRPB_MODULE_DIR,&rejected);
+      pb_on_modules(loaded,rejected,NULL);
+   }
+   return G_SOURCE_REMOVE;
+}
+static void pb_stop(void) {
+   pb_deferred_reload=false;
+   pb_busy_retries=0;
+   if(pb_deferred_source) {
+      g_source_destroy(pb_deferred_source);
+      g_source_unref(pb_deferred_source);
+      pb_deferred_source=NULL;
+   }
+   if(pb_watcher){rrpb_watch_free(pb_watcher);pb_watcher=NULL;}
+   for(unsigned i=1;i<=RR_AUDIO_UTILITY_MAX;i++)pb_clear_slot(i);
+   if(pb_registry){rrpb_registry_free(pb_registry);pb_registry=NULL;}
+}
+#endif
+#ifndef RR_HAVE_RRPB
+bool rr_audio_utility_reload_tx_busy(void) { return false; }
+#endif
+bool rr_audio_utility_plugins_reload(void) {
+#ifdef RR_HAVE_RRPB
+   /* Even a GTK caller must let the graph-owner context perform the swap. */
+   GMainContext *context=rrclient_core_context();
+   if(context && pb_registry) {
+      g_main_context_invoke(context,pb_manual_reload_on_core,NULL);
+      /* Manual Config > Plugins reload covers all currently integrated
+       * executable families, not only Speech Detector DSP. */
+      rr_logic_module_reload_request();
+      return true;
+   }
+#endif
+   return false;
+}
 /* One registered PCM producer per outlet. Selection affects delivery, never
  * persisted graph wiring or the identity of downstream modem inputs. */
 bool rr_audio_utility_switch_output_id(unsigned slot, unsigned output,
@@ -956,11 +1300,14 @@ static unsigned recorder_channel_choose(unsigned slot, unsigned preferred) {
    }
    return 0;
 }
-static void util_init_slot(unsigned slot, char kind, unsigned rate, bool activate) {
+static void util_init_slot(unsigned slot, char kind, unsigned rate) {
+#ifdef RR_HAVE_RRPB
+   pb_init_slot(slot,kind,rate);
+#endif
    utility_t *u = &utilities[slot - 1];
    memset(u, 0, sizeof(*u));
    g_mutex_init(&u->input_src_lock);
-   u->info.active = activate;
+   u->info.active = true;
    u->info.kind = kind;
    u->info.rate_hz = rate;
    if (rr_audio_utility_testgen(kind) &&
@@ -1578,24 +1925,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
    char id[64];
    util_id(slot, id, sizeof(id));
    if (r->action == 'A') {
-      /* Migration diagnostic: don't instantiate the legacy in-tree utility
-       * executor when the external patchbay runtime owns block creation.
-       * Keep persisted slot/configuration untouched so the editor can show
-       * its retained missing-node blueprint and a later module can claim it.
-       *
-       * RR_PATCHBAY_ALLOW_LEGACY_UTILITIES=1 is a temporary recovery switch,
-       * not a module replacement or an automatic fallback. Remove this
-       * entire executor once all utility kinds have external providers.
-       */
-      const char *legacy_override = g_getenv("RR_PATCHBAY_ALLOW_LEGACY_UTILITIES");
-      const bool allow_legacy = legacy_override && !strcmp(legacy_override, "1");
-      const char *external_type = utility_module_type(r->kind);
-      if (!allow_legacy && !external_type) {
-         Log(LOG_WARN, "audio.patchbay",
-             "Legacy utility block %s (kind %c) unavailable: external module required; saved configuration retained",
-             id, r->kind ? r->kind : '?');
-         return;
-      }
       if (!valid_kind(r->kind) || u->info.active) {
          return;
       }
@@ -1686,33 +2015,7 @@ static void util_apply(const rr_audio_utility_request_t *r) {
             return;
          }
       }
-      util_init_slot(slot, r->kind, rate, allow_legacy);
-      if (!allow_legacy) {
-         u->external_only = true;
-         g_atomic_int_set(&u->external_stopping, 1);
-         /* Do not fabricate a legacy processor if the requested module
-          * generation is absent or incompatible. Saved graph blueprints
-          * remain available for an explicit retry after installation. */
-         char *module_error = NULL;
-         rrpb_registry *registry = utility_modules();
-         rrpb_instance *external = registry
-            ? rrpb_instance_create(registry, external_type, id, rate, 1, &module_error)
-            : NULL;
-         if (!external) {
-            Log(LOG_WARN, "audio.patchbay",
-                "Missing external processor for %s (%s): %s",
-                id, external_type,
-                module_error ? module_error : "module registry unavailable");
-            g_free(module_error);
-            audio_local_rx_stop(id);
-            g_mutex_clear(&u->input_src_lock);
-            memset(u, 0, sizeof(*u));
-            return;
-         }
-         g_atomic_pointer_set((gpointer *)&u->external, external);
-         g_atomic_int_set(&u->external_stopping, 0);
-         u->info.active = true;
-      }
+      util_init_slot(slot, r->kind, rate);
       if (r->kind == RR_UTILITY_RECORDER) {
          u->info.recorder_channel = recorder_channel;
          u->info.recorder_format = RR_RECORD_FLAC;
@@ -1780,24 +2083,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
       }
       util_save(slot, "tx_mask", "");
       util_save(slot, "mic_src", "");
-      if (u->external_only) {
-         /* Close the callback gate and drain before retiring code leases.
-          * Never wait on a mutex from PCM; this runs on the core owner. */
-         g_atomic_int_set(&u->external_stopping, 1);
-         const gint64 deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-         while (g_atomic_int_get(&u->external_readers) &&
-                g_get_monotonic_time() < deadline)
-            g_usleep(1000);
-         if (g_atomic_int_get(&u->external_readers)) {
-            Log(LOG_WARN, "audio.patchbay",
-                "Cannot retire %s: module PCM callbacks have not drained", id);
-            g_atomic_int_set(&u->external_stopping, 0);
-            return;
-         }
-         rrpb_instance *external = g_atomic_pointer_get((gpointer *)&u->external);
-         if (external) rrpb_instance_destroy_quiesced(external);
-         g_atomic_pointer_set((gpointer *)&u->external, NULL);
-      }
       util_mix_close(u);
       g_mutex_lock(&u->input_src_lock);
       for (unsigned in = 0; in < 2; in++) {
@@ -2288,8 +2573,6 @@ static void util_apply(const rr_audio_utility_request_t *r) {
          } else if (u->info.kind == 'S') {
             u->info.threshold = constrain(r->value, .05f, 1.f);
             rr_audio_squelch_set(&u->gate.gate, u->info.threshold, MAX(.00001f, u->info.threshold - .2f));
-            if (u->external_only && u->external)
-               rrpb_instance_set_number(u->external, "threshold", u->info.threshold);
          } else {
             u->info.threshold = constrain(r->value, -80.f, 0.f);
             rr_audio_gate_set(&u->gate.gate, u->info.threshold, u->info.threshold - 6.f, 5.f, 120.f, 150.f);
@@ -2469,48 +2752,6 @@ static void util_request_core(const rr_event_message_t *msg, void *unused) {
       util_apply(msg->payload);
    }
 }
-/* File monitor notifications arrive on GLib's main context. Transfer
- * active-instance replacement onto the core graph owner instead of
- * mutating the graph from a GTK callback or filesystem monitor thread. */
-static void utility_module_reload_core(const rr_event_message_t *msg, void *unused) {
-   (void)msg;
-   (void)unused;
-   if (!utility_module_registry ||
-       !g_main_context_is_owner(rrclient_core_context()))
-      return;
-   for (unsigned i = 0; i < RR_AUDIO_UTILITY_MAX; ++i) {
-      utility_t *u = &utilities[i];
-      if (!u->info.active || !u->external_only || !u->external) continue;
-      /* Never interrupt a wired TX path without owning TX/PTT policy. */
-      if (u->info.tx_mask || u->info.generator_mic_src) continue;
-      if (g_atomic_int_get(&u->external_stopping)) continue;
-      rrpb_instance *instance = g_atomic_pointer_get((gpointer *)&u->external);
-      if (!instance) continue;
-      uint64_t previous = rrpb_instance_generation(instance);
-      char *error = NULL;
-      if (rrpb_instance_replace_live(instance, utility_module_registry, 2000,
-                                     &error)) {
-         uint64_t current = rrpb_instance_generation(instance);
-         if (current != previous) {
-            Log(LOG_INFO, "audio.patchbay",
-                "Hot-reloaded utility slot %u generation %" G_GUINT64_FORMAT
-                " -> %" G_GUINT64_FORMAT, i + 1, previous, current);
-         }
-      } else {
-         Log(LOG_WARN, "audio.patchbay",
-             "Utility slot %u kept its old module: %s",
-             i + 1, error ? error : "replacement rejected");
-      }
-      g_free(error);
-   }
-   /* Collect only superseded generations whose instance leases and
-    * callbacks have already drained. TX-connected instances retain their
-    * old generation until a TX-safe handoff can be arranged. */
-   unsigned collected = rrpb_registry_collect(utility_module_registry);
-   if (collected)
-      Log(LOG_INFO, "audio.patchbay",
-          "Retired %u unused patchbay module generations", collected);
-}
 void rr_audio_utility_request(const rr_audio_utility_request_t *r) {
    if (!r) {
       return;
@@ -2661,39 +2902,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
          samples[i] = (float)in[offset + i] / 32768.f;
       }
       float control = util_control(u);
-      if (u->external_only) {
-         /* PCM callbacks cannot block waiting for module upgrades.
-          * The host's retirement gate prevents access after unload. */
-         memset(out, 0, n * sizeof(*out));
-         g_atomic_int_inc(&u->external_readers);
-         if (!g_atomic_int_get(&u->external_stopping)) {
-            rrpb_instance *external = g_atomic_pointer_get((gpointer *)&u->external);
-            if (external) {
-               if (u->info.kind == 'C') {
-                  float level = u->info.value;
-                  if (u->info.control[0]) level = -100.f + 82.f * control;
-                  control = constrain(level, -100.f, -18.f);
-               }
-               bool ok = rrpb_instance_process(external, samples, out, n, control);
-               if (ok && u->info.kind == 'V') {
-                  double score = 0., cos = 0.;
-                  if (rrpb_instance_get_number(external, "score", &score) &&
-                      rrpb_instance_get_number(external, "cos", &cos)) {
-                     u->info.score = (float)score;
-                     u->info.speech_detected = cos >= .5;
-                     u->speech_updated_us = g_get_monotonic_time();
-                     rr_logic_signal(id, true, u->info.speech_detected);
-                  } else {
-                     rr_logic_signal(id, false, false);
-                  }
-               } else if (!ok) {
-                  memset(out, 0, n * sizeof(*out));
-                  if (u->info.kind == 'V') rr_logic_signal(id, false, false);
-               }
-            }
-         }
-         g_atomic_int_add(&u->external_readers, -1);
-      } else {
       switch (u->info.kind) {
          case 'Z': {
             /* Only the active outlet receives frames; inactive branches
@@ -2721,34 +2929,65 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
                   valid = false;
                }
             }
-            const gint64 now = g_get_monotonic_time();
-            if (!u->filter_updated_us || now - u->filter_updated_us > 100000) {
-               rr_audio_filter_reset(&u->filter);
+            const gint64 now=g_get_monotonic_time();
+            const bool reset=!u->filter_updated_us ||
+               now-u->filter_updated_us>100000;
+            u->filter_updated_us=now;
+#ifdef RR_HAVE_RRPB
+            if(!valid || !pb_process_filter(
+               (unsigned)(u-utilities)+1u,samples,out,n,values[0],values[1],
+               reset)) {
+               /* A missing/invalid module must not silently execute the
+                * legacy filter. PCM remains clocked but outputs silence. */
+               memset(out,0,n*sizeof(float));
             }
-            u->filter_updated_us = now;
-            if (!valid || !rr_audio_filter_set(&u->filter, util_filter_kind(u->info.kind), u->info.rate_hz, 1, values[0], values[1]) ||
-                !rr_audio_filter_process(&u->filter, samples, out, n)) {
+#else
+            if(reset)rr_audio_filter_reset(&u->filter);
+            if(!valid || !rr_audio_filter_set(
+                  &u->filter,util_filter_kind(u->info.kind),
+                  u->info.rate_hz,1,values[0],values[1]) ||
+               !rr_audio_filter_process(&u->filter,samples,out,n)) {
                rr_audio_filter_reset(&u->filter);
-               memset(out, 0, n * sizeof(float));
+               memset(out,0,n*sizeof(float));
             }
+#endif
             break;
          }
          case 'G':
          case 'S':
-         case 'C':
-            if (u->info.kind == 'C') {
-               /* Volume pin is normalized, with a hard -18 dBFS ceiling. */
-               float level = u->info.value;
-               if (u->info.control[0]) {
-                  level = -100.f + 82.f * control;
-               }
-               rr_comfort_noise_set(&u->gate.noise, level, 80.f);
-               control = -1.f; /* Always detect silence from incoming PCM. */
+         case 'C': {
+            float level=u->info.value;
+            if(u->info.kind=='C') {
+               /* Volume pin is normalized, with a -18 dBFS ceiling. */
+               if(u->info.control[0])
+                  level=-100.f+82.f*control;
+               control=-1.f;
             }
-            rr_audio_inline_gate_process(&u->gate, samples, out, n, control);
+#ifdef RR_HAVE_RRPB
+            if(u->info.kind=='G' || u->info.kind=='S' || u->info.kind=='C') {
+               if(!pb_process_audio_gate((unsigned)(u-utilities)+1u,
+                     samples,out,n,control,u->info.kind=='C',
+                     u->info.kind=='G',level,
+                     u->info.threshold,u->info.adaptive,u->info.offset,
+                     u->info.comfort))
+                  memset(out,0,n*sizeof(float));
+               break;
+            }
+#endif
+            if(u->info.kind=='C')
+               rr_comfort_noise_set(&u->gate.noise,level,80.f);
+            /* G remains a legacy Noise Gate until its module is migrated. */
+            rr_audio_inline_gate_process(&u->gate,samples,out,n,control);
             break;
+         }
          case 'L':
-            rr_audio_limiter_process(&u->limiter, samples, out, n);
+#ifdef RR_HAVE_RRPB
+            if(!pb_process_limiter((unsigned)(u-utilities)+1u,
+                 samples,out,n,u->info.limiter_mode,u->info.threshold))
+               memset(out,0,n*sizeof(float));
+#else
+            rr_audio_limiter_process(&u->limiter,samples,out,n);
+#endif
             break;
          case 'F': {
             const float db = u->info.control[0] ? control : u->info.reduction_db;
@@ -2757,7 +2996,15 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
              * notch detector or IIR history at all. */
             if (db <= 0.f || util_bypass(u)) {
                memcpy(out, samples, n * sizeof(*out));
+#ifdef RR_HAVE_RRPB
+               /* The module owns its detector history; deliver a bypass
+                * frame to clear it before the next active window. */
+               if(!pb_process_notch((unsigned)(u-utilities)+1u,
+                     samples,out,n,db,u->info.sensitivity,true,&u->info))
+                  util_notch_clear_telemetry(&u->info);
+#else
                util_notch_bypass_pcm(u);
+#endif
                rr_logic_signal(id, true, false);
                break;
             }
@@ -2765,8 +3012,19 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             if (u->info.sensitivity_source[0] &&
                 audio_numeric_source_value(u->info.sensitivity_source,&sensitivity) && isfinite(sensitivity))
                sensitivity=CLAMP(sensitivity,0.,10.);
+#ifdef RR_HAVE_RRPB
+            if(!pb_process_notch((unsigned)(u-utilities)+1u,
+                   samples,out,n,db,sensitivity,false,&u->info)) {
+               memset(out,0,n*sizeof(float));
+               rr_logic_signal(id,false,false);
+               break;
+            }
+            u->notch_updated_us=g_get_monotonic_time();
+            rr_logic_signal(id,true,u->info.notch_active);
+            break;
+#else
             u->notch.sensitivity=(float)sensitivity;
-            rr_audio_autonotch_process(&u->notch, samples, out, n, db);
+            rr_audio_autonotch_process(&u->notch,samples,out,n,db);
             u->info.notch_count = db > 0.f ? u->notch.active_count : 0;
             for (unsigned i = 0; i < RR_AUDIO_AUTONOTCH_TRACKS; i++) {
                const rr_audio_notch_track_t *t = &u->notch.tracks[i];
@@ -2785,6 +3043,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             u->notch_updated_us = g_get_monotonic_time();
             rr_logic_signal(id, true, u->info.notch_active);
             break;
+#endif
          }
          case 'Y': {
             if (!util_tone_controls(u, id)) {
@@ -2806,13 +3065,31 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             memcpy(out, samples, n * sizeof(float));
             break;
          }
-         case 'V':
-            u->info.score = rr_speech_detector_process(&u->vad, samples, n);
-            u->info.speech_detected = u->info.score >= control;
-            u->speech_updated_us = g_get_monotonic_time();
-            rr_logic_signal(id, true, u->info.speech_detected);
-            memcpy(out, samples, n * sizeof(float));
+         case 'V': {
+#ifdef RR_HAVE_RRPB
+            float plugin_score=0.f;
+            const bool processed=pb_process_speech(
+               (unsigned)(u-utilities)+1u,samples,out,n,&plugin_score);
+            if(processed) {
+               u->info.score=plugin_score;
+            } else {
+               /* Missing module is an invalid detector, never a silently
+                * restarted builtin implementation or a valid LOW signal.
+                * Keep the PCM passthrough so unrelated audio still flows. */
+               u->info.score=0.f;
+               memcpy(out,samples,n*sizeof(float));
+            }
+            u->info.speech_detected=processed && plugin_score>=control;
+            rr_logic_signal(id,processed,u->info.speech_detected);
+#else
+            u->info.score=rr_speech_detector_process(&u->vad,samples,n);
+            memcpy(out,samples,n*sizeof(float));
+            u->info.speech_detected=u->info.score>=control;
+            rr_logic_signal(id,true,u->info.speech_detected);
+#endif
+            u->speech_updated_us=g_get_monotonic_time();
             break;
+         }
          case 'D': {
             int16_t a[320], b[320];
             memset(other, 0, n * sizeof(float));
@@ -2837,7 +3114,6 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             break;
          default:
             return;
-      }
       }
       int16_t pcm[320];
       for (size_t i = 0; i < n; i++) {
@@ -3578,18 +3854,15 @@ static bool utility_property_resolve(const char *id,void *user,rr_block_property
    return true;
 }
 void rr_audio_utility_init(void) {
+#ifdef RR_HAVE_RRPB
+   pb_start();
+#endif
    if(!utility_property_registration)
       utility_property_registration=rr_block_property_register(utility_property_resolve,NULL);
    utility_restoring = true;
    if (!utility_token) {
       utility_token = event_on_message_domain_token(RR_AUDIO_UTILITY_EVENT, util_request_core, NULL, "core");
    }
-   if (!utility_reload_token)
-      utility_reload_token = event_on_message_domain_token(
-         "client.audio.patchbay.reload", utility_module_reload_core, NULL, "core");
-   /* Watch the module directory even when the saved graph has no utility
-    * instances; installing the first provider must require no restart. */
-   utility_modules();
    for (unsigned slot = 1; slot <= RR_AUDIO_UTILITY_MAX; slot++) {
       char key[96];
       util_key(key, sizeof(key), slot, "kind");
@@ -3798,6 +4071,9 @@ void rr_audio_utility_init(void) {
    }
 }
 void rr_audio_utility_stop(void) {
+#ifdef RR_HAVE_RRPB
+   pb_stop();
+#endif
    if (noise_timer) {
       g_source_destroy(noise_timer);
       g_source_unref(noise_timer);

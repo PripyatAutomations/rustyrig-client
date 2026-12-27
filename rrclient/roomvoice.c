@@ -229,6 +229,10 @@ bool rrclient_roomvoice_ptt_requested(void) {
    return g_atomic_int_get(&roomvoice_ptt_requested) != 0;
 }
 void rrclient_roomvoice_set_ptt_requested(bool active) {
+   /* Also honor the graph reload inhibit for room voice PTT. Release is
+    * always permitted; never let a new capture gate assert mid-handoff. */
+   if (active && rrclient_ptt_reload_inhibited())
+      return;
    g_atomic_int_set(&roomvoice_ptt_requested, active ? 1 : 0);
    rrclient_roomvoice_capture_routing_changed();
    event_emit("client.audio.route.changed", NULL, NULL);

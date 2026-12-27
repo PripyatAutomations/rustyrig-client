@@ -147,6 +147,9 @@ typedef struct graph_editor_state {
    rr_audio_route_document_t *place_backup;
    gboolean place_was_dirty;
    char place_rig_uuid[64];
+   /* Server GPIO creation arrives via an asynchronous inventory update. */
+   char place_gpio_pending[128], placing_gpio_id[128];
+   double placing_gpio_x, placing_gpio_y;
    gboolean add_at_cursor;
    double add_x, add_y;
    rrui_patch_history_t history;
@@ -2098,6 +2101,7 @@ static void audio_add_controls_update(void) {
       gtk_widget_set_sensitive(audio_edit_page_button, enabled);
 }
 
+static void audio_place_new_gpio_if_ready(void);
 #include "gtk.server-gpio.inc"
 #include "gtk.server-midi.inc"
 static rr_audio_route_document_t *audio_applied_devices;
@@ -2231,6 +2235,24 @@ static rr_audio_route_document_t *audio_automatic_document(void) {
 #define audio_place_active (rr_gtk_block_placement_active(&audio_place))
 static void audio_place_finish_cb(gpointer unused, gboolean cancel) {
    (void)unused;
+   if (graph_editor_active->placing_gpio_id[0] && srvgpio_model.blocks) {
+      for (guint i=0;i<srvgpio_model.blocks->len;i++) {
+         srvgpio_block_t *gpio=g_ptr_array_index(srvgpio_model.blocks,i);
+         if (strcmp(gpio->id,graph_editor_active->placing_gpio_id))continue;
+         if(cancel) {
+            gpio->x=graph_editor_active->placing_gpio_x;
+            gpio->y=graph_editor_active->placing_gpio_y;
+            gpio->moved=FALSE;
+         } else {
+            srvgpio_flush_positions();
+         }
+         break;
+      }
+      graph_editor_active->placing_gpio_id[0]=0;
+      audio_status_set(cancel ?
+         "GPIO position restored; server GPIO configuration remains active." :
+         "GPIO positioned; server update requested.");
+   }
    audio_drag_node = -1;
    server_audio_motion_clear();
    g_clear_pointer(&audio_group_controller, rrui_patch_group_free);
@@ -2255,6 +2277,35 @@ static void audio_place_begin(guint node, const rr_audio_route_document_t *befor
    audio_selected_nodes[node] = TRUE;
    rr_gtk_block_placement_begin(&audio_place, audio_canvas, NULL, NULL, audio_place_finish_cb);
    audio_status_set("Move the new block, click to place, or press Escape to cancel.");
+}
+static void audio_place_new_gpio_if_ready(void) {
+   if (!graph_editor_active->place_gpio_pending[0] ||
+       !audio_document || !audio_loaded || !GTK_IS_WIDGET(audio_canvas) ||
+       !srvgpio_model.blocks || audio_place_active) return;
+   const guint base=audio_trunk_base()+audio_document->trunk_count*2u;
+   for (guint i=0;i<srvgpio_model.blocks->len;i++) {
+      srvgpio_block_t *gpio=g_ptr_array_index(srvgpio_model.blocks,i);
+      if (strcmp(gpio->id,graph_editor_active->place_gpio_pending))continue;
+      const guint node=base+i;
+      if(node>=AUDIO_SELECTION_CAPACITY) {
+         audio_status_set("New GPIO added, but graph selection capacity prevents placement.");
+         graph_editor_active->place_gpio_pending[0]=0;
+         return;
+      }
+      graph_editor_active->placing_gpio_x=gpio->x;
+      graph_editor_active->placing_gpio_y=gpio->y;
+      g_strlcpy(graph_editor_active->placing_gpio_id,gpio->id,
+                sizeof(graph_editor_active->placing_gpio_id));
+      graph_editor_active->place_gpio_pending[0]=0;
+      audio_place_begin(node,audio_document,audio_dirty);
+      if(audio_place_active) {
+         /* The GPIO is already configured on rrserver: Escape restores its
+          * original layout instead of silently mutating hardware state. */
+         audio_place.layout_only=TRUE;
+         audio_status_set("Move new GPIO and click to place; Esc restores its original position.");
+      }
+      return;
+   }
 }
 static void audio_place_new_rig_if_ready(guint index, const char *uuid) {
    if (!uuid || !*audio_place_rig_uuid || strcmp(uuid, audio_place_rig_uuid) ||
@@ -2921,6 +2972,8 @@ static void audio_page_fill(unsigned wanted) {
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__manage_pages__", "Manage Pages…");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
+                             "__add_page__", "+ Add Page…");
    GtkWidget *delete_item = g_object_get_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item");
    if (delete_item) gtk_widget_set_sensitive(delete_item, audio_active_page != 1);
    g_free(items);
@@ -3039,6 +3092,15 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    if (!id) {
       return;
    }
+   if (!strcmp(id, "__add_page__")) {
+      char page_id[24];
+      g_snprintf(page_id,sizeof(page_id),"%u",audio_active_page);
+      audio_page_refilling=TRUE;
+      gtk_combo_box_set_active_id(combo,page_id);
+      audio_page_refilling=FALSE;
+      audio_page_action_queue(AUDIO_PAGE_CREATE);
+      return;
+   }
    if (!strcmp(id, "__edit_page__") || !strcmp(id, "__delete_page__") ||
        !strcmp(id, "__manage_pages__")) {
       gboolean manage = !strcmp(id, "__manage_pages__");
@@ -3076,11 +3138,13 @@ static char *audio_page_background_key(unsigned page) {
    g_free(hash);
    return key;
 }
+static gboolean audio_photo_export;
+static int audio_photo_width,audio_photo_height;
 static void audio_page_background_draw(GtkWidget *canvas, cairo_t *cr) {
    char *key = audio_page_background_key(audio_active_page);
    char *saved = rrclient_database_setting_get(key);
-   const int width=gtk_widget_get_allocated_width(canvas);
-   const int height=gtk_widget_get_allocated_height(canvas);
+   const int width=audio_photo_export ? audio_photo_width : gtk_widget_get_allocated_width(canvas);
+   const int height=audio_photo_export ? audio_photo_height : gtk_widget_get_allocated_height(canvas);
    rrui_gtk_page_background_paint(cr,saved,width,height);
    rr_audio_page_type_t type=RR_AUDIO_PAGE_ROUTING;
    if (audio_document) for (guint i=0;i<audio_document->page_count;i++)
@@ -6098,8 +6162,8 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
       rrui_gtk_patch_grid_draw(cr,server_grid_size_read(
          server_rackbay_view?RRUI_VIEW_RACKBAY:RRUI_VIEW_PATCHBAY,NULL),audio_zoom,false);
    if (server_rackbay_view) {
-      const double width = gtk_widget_get_allocated_width(audio_canvas) / MAX(.01, audio_zoom);
-      const double height = gtk_widget_get_allocated_height(audio_canvas) / MAX(.01, audio_zoom);
+      const double width = (audio_photo_export ? audio_photo_width : gtk_widget_get_allocated_width(audio_canvas)) / MAX(.01, audio_zoom);
+      const double height = (audio_photo_export ? audio_photo_height : gtk_widget_get_allocated_height(audio_canvas)) / MAX(.01, audio_zoom);
       rr_gtk_graph_rack_rails(cr, width, height, 0.);
    }
    /* Rig ownership is a background grouping, never a signal cable.
@@ -6114,8 +6178,9 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    rr_gtk_graph_set_rackbay_style(server_rackbay_view);
    rr_gtk_graph_draw_shadow_layer(cr, graph->nodes, graph->count,
                                   graph->edges, graph->edge_count);
-   double vx=0.,vy=0.,vw=gtk_widget_get_allocated_width(widget),vh=gtk_widget_get_allocated_height(widget);
-   if (GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
+   double vx=0.,vy=0.,vw=audio_photo_export ? audio_photo_width : gtk_widget_get_allocated_width(widget),
+      vh=audio_photo_export ? audio_photo_height : gtk_widget_get_allocated_height(widget);
+   if (!audio_photo_export && GTK_IS_SCROLLED_WINDOW(audio_scroller)) {
       GtkAdjustment *ha=gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       GtkAdjustment *va=gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(audio_scroller));
       vx=gtk_adjustment_get_value(ha); vy=gtk_adjustment_get_value(va);
@@ -6250,6 +6315,38 @@ static gboolean audio_draw(GtkWidget *widget, cairo_t *cr, gpointer user) {
    cairo_restore(cr);
    if (!audio_motion_view_valid) server_audio_view_clear(graph);
    return FALSE;
+}
+/* Repaint the entire virtual Remote canvas (not its scrolled viewport)
+ * at a bounded export scale. The per-host zoom and scroll position survive. */
+static GdkPixbuf *audio_graph_photo(GtkWidget *canvas) {
+   if (!audio_canvas_is_active(canvas) || !audio_document) return NULL;
+   const double original_zoom=MAX(.1,audio_zoom);
+   const double width=gtk_widget_get_allocated_width(canvas)/original_zoom;
+   const double height=gtk_widget_get_allocated_height(canvas)/original_zoom;
+   if(!isfinite(width)||!isfinite(height)||width<=0.||height<=0.)return NULL;
+   const double scale=MIN(1.,MIN(8192./MAX(width,height),
+      sqrt(36000000./(width*height))));
+   const int w=MAX(1,(int)ceil(width*scale));
+   const int h=MAX(1,(int)ceil(height*scale));
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);
+      return NULL;
+   }
+   cairo_t *cr=cairo_create(surface);
+   const double saved_zoom=audio_zoom;
+   audio_zoom=scale;
+   audio_photo_export=TRUE;
+   audio_photo_width=w;
+   audio_photo_height=h;
+   (void)audio_draw(canvas,cr,NULL);
+   audio_photo_export=FALSE;
+   audio_zoom=saved_zoom;
+   audio_photo_width=audio_photo_height=0;
+   cairo_destroy(cr);
+   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_surface(surface,0,0,w,h);
+   cairo_surface_destroy(surface);
+   return pixbuf;
 }
 static void audio_gain_dialog(guint rig_index, guint slot) {
    if (!audio_loaded || !audio_editable || !audio_rigs || rig_index >= audio_rigs->len || (slot != SB_GAIN_CODEC && slot != SB_GAIN_SERIAL)) {
@@ -8729,7 +8826,7 @@ static void audio_compound_insert(GtkMenuItem *item,gpointer user) {
    server_audio_view_build(&inserted);
    gboolean armed=FALSE;
    for(guint n=0;n<inserted.count;n++) {
-      if(!strcmp(inserted.nodes[n].id,id)) {
+      if(inserted.ids && inserted.ids[n] && !strcmp(inserted.ids[n],id)) {
          audio_place_begin(n,before,was_dirty);
          armed=audio_place_active;
          break;
@@ -9473,6 +9570,8 @@ static void audio_add_canvas_menu(GdkEventButton *event) {
    gtk_widget_set_sensitive(add, audio_loaded && audio_document && (audio_editable || (audio_lock_writable && !audio_lock_held)));
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), add);
    audio_canvas_view_menu(menu);
+   rr_gtk_graph_canvas_settings_append(menu,
+      audio_canvas ? g_object_get_data(G_OBJECT(audio_canvas),"rr-graph-settings-gear") : NULL);
    gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
    audio_arrange_menu(menu);
    g_signal_connect(menu, "selection-done", G_CALLBACK(audio_add_menu_done), NULL);
@@ -13295,7 +13394,7 @@ static bool srvrouting_hotkey_handler(const char *id,void *input,void *data) {
 }
 /* The same finder UI, populated from this host's staged graph. */
 static void server_find_block_clicked(GtkButton *button, gpointer unused) {
-   (void)button; (void)unused;
+   (void)button;
    if (!audio_document || !audio_loaded || !GTK_IS_WIDGET(audio_canvas)) {
       return;
    }
@@ -13333,7 +13432,9 @@ static void server_find_block_clicked(GtkButton *button, gpointer unused) {
    }
    audio_active_page = original;
    guint page = original;
-   char *id = rr_gtk_find_block_dialog(audio_canvas, "Find Block — SrvRouting", store, page, &page);
+   char *id = GPOINTER_TO_INT(unused) ?
+      rr_gtk_find_block_next(audio_canvas, store, page, &page) : NULL;
+   if (!id) id = rr_gtk_find_block_dialog(audio_canvas, "Find Block — SrvRouting", store, page, &page);
    g_object_unref(store);
    if (id && owner == graph_editor_active && audio_loaded && audio_document) {
       GtkWidget *selector = g_object_get_data(G_OBJECT(audio_canvas), "rr-find-view-selector");
@@ -13402,6 +13503,14 @@ static void srvrouting_hotkeys_register(void) {
 static gboolean audio_canvas_key(GtkWidget *widget,GdkEventKey *event,gpointer unused) {
    (void)unused;
    if (!audio_canvas_is_active(widget)) return FALSE;
+   if (((event->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)) == GDK_CONTROL_MASK &&
+        (event->keyval == GDK_KEY_f || event->keyval == GDK_KEY_F)) ||
+       (event->keyval == GDK_KEY_F3 &&
+        !(event->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)))) {
+      server_find_block_clicked(NULL,
+         GINT_TO_POINTER(event->keyval == GDK_KEY_F3));
+      return TRUE;
+   }
    if (rr_gtk_block_placement_key(&audio_place, event)) {
       if (audio_place_active) {
          audio_status_set("Move the new block, click to place, or press Escape to cancel.");
@@ -16127,6 +16236,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    GtkWidget *find=gtk_button_new_with_label("Find Block");
    gtk_widget_set_tooltip_text(find,"Browse blocks on this page or all pages; double-click to zoom and select");
    remote_host_action_connect(find,"clicked",h,REMOTE_ACTION_FIND);
+   GtkWidget *photo=rr_gtk_graph_photo_button_new(audio_graph_photo);
    GtkWidget *refresh=rr_icon_button("rotate-cw");
    gtk_widget_set_tooltip_text(refresh,"Reload the authoritative server graph");
    remote_host_action_connect(refresh,"clicked",h,REMOTE_ACTION_REFRESH);
@@ -16144,11 +16254,6 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(pages),0);
    gtk_widget_set_tooltip_text(pages,"Remote graph page");
    remote_host_action_connect(pages,"changed",h,REMOTE_ACTION_PAGE_CHANGE);
-   GtkWidget *pages_button=gtk_button_new_from_icon_name(
-      "list-add-symbolic",GTK_ICON_SIZE_BUTTON);
-   gtk_widget_set_tooltip_text(pages_button,"Add a remote routing page");
-   remote_host_action_connect(pages_button,"clicked",h,REMOTE_ACTION_PAGE_ADD);
-   gtk_widget_set_sensitive(pages_button,FALSE);
 
    /* Match Local: files, splices, AUTO, settings, history, Add, Find,
     * Refresh, view, page selector. Remote adds only the lease icon. */
@@ -16158,8 +16263,8 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    rr_gtk_graph_toolbar_items_t items={
       .files=folder,.splices=splices,.auto_layout=auto_layout,
       .settings=settings,.apply=apply,.lock=lock,.history=history_button,
-      .add=add,.find=find,.refresh=refresh,.view=view,
-      .pages=pages,.page_menu=pages_button,
+      .add=add,.find=find,.photo=photo,.refresh=refresh,.view=view,
+      .pages=pages,.page_menu=NULL,
       .undo_clicked=G_CALLBACK(remote_host_history_clicked),
       .redo_clicked=G_CALLBACK(remote_host_history_clicked),
       .history_data=h
@@ -16175,6 +16280,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_widget_set_vexpand(scroll,TRUE);
    g_signal_connect(scroll,"size-allocate",G_CALLBACK(audio_scroller_resized),NULL);
    GtkWidget *canvas=gtk_drawing_area_new();
+   g_object_set_data(G_OBJECT(photo), "rr-graph-photo-canvas", canvas);
    g_object_set_data(G_OBJECT(canvas), "rr-find-view-selector", view);
    gtk_widget_set_can_focus(canvas,TRUE);
    gtk_widget_set_has_tooltip(canvas,TRUE);
@@ -16240,7 +16346,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    h->lock_button=lock;
    h->lock_label=lock_label;
    h->recovery_button=recover;
-   h->pages_button=pages_button;
+   h->pages_button=NULL;
    h->history_undo=history.undo;
    h->history_redo=history.redo;
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
@@ -16677,6 +16783,8 @@ GtkWidget *gtk_server_routing_page(void) {
    GtkWidget *settings = gtk_menu_button_new();
    gtk_button_set_image(GTK_BUTTON(settings), gtk_image_new_from_icon_name("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON));
    gtk_widget_set_tooltip_text(settings, "Patchbay movement and appearance settings");
+   if(GTK_IS_WIDGET(audio_canvas))
+      g_object_set_data(G_OBJECT(audio_canvas),"rr-graph-settings-gear",settings);
    GtkWidget *settings_popover = gtk_popover_new(settings);
    GtkWidget *settings_body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
    gtk_container_set_border_width(GTK_CONTAINER(settings_body), 8);

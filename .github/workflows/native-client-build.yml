@@ -2,6 +2,21 @@ name: Debian client integration (PR/manual)
 # Release policy: one central nightly RRPK workflow at 01:00 America/New_York.
 # Ad-hoc verification is explicit; ordinary main commits never launch builds.
 on:
+  push:
+    branches: [v1.2.1-pre]
+    paths:
+      - 'rrclient/audio.blocks.c'
+      - 'rrclient/main.c'
+      - 'rrclient/roomvoice.c'
+      - 'rrclient/main.c'
+      - 'rrclient/roomtx.c'
+      - 'rrclient/gtk/gtk.audio-routing.c'
+      - 'rrclient/gtk/gtk.server-routing.c'
+      - 'rrclient/gtk/gtk.plugin-scan.h'
+      - 'inc/rrclient/audio.h'
+      - 'inc/rrclient/roomtx.h'
+      - 'inc/rrclient/audio.blocks.h'
+      - '.github/workflows/native-client-build.yml'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +50,7 @@ jobs:
         run: |
           git clone --depth 1 --branch master https://github.com/PripyatAutomations/rrpk.git rrpk
           cd rrpk
-          ./scripts/fetch-all.sh --with-client -j2
+          ./scripts/fetch-all.sh --collection v1.2.1-pre --with-client -j2
           rm -rf src/rustyrig-client
           cp -a ../client-under-test src/rustyrig-client
           git -C src/rustyrig-client rev-parse HEAD
@@ -44,7 +59,7 @@ jobs:
       - name: Prepare disposable server installation
         run: cd rrpk && RRPK_CI_EPHEMERAL=1 bash scripts/ci-debian-install-env.sh
       - name: Build client and shared Debian packages
-        run: cd rrpk && ./packaging/build-debs.sh --with-client -j2
+        run: cd rrpk && ./packaging/build-debs.sh --collection v1.2.1-pre --with-client -j2
       - name: Verify portable IC pin/cable model against this client build
         run: cd rrpk/src/librustyrig && make test-audio-route-compounds test-compound-graph
       - name: Verify client artifacts and changelog

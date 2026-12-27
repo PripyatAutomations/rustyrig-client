@@ -76,16 +76,6 @@ include mk/compile.mk
 # Independent client/server both consume the shared application SDK.
 CFLAGS += $(shell pkg-config --cflags librustyrig 2>/dev/null)
 LDFLAGS += $(shell pkg-config --libs librustyrig 2>/dev/null)
-# The patchbay is a separate ABI/runtime package, not an in-tree fallback.
-# Module directory comes from its SDK (supports Debian multiarch and cross builds).
-ifeq ($(filter clean distclean uninstall gmatrix-clean,$(MAKECMDGOALS)),)
-ifeq ($(shell pkg-config --exists rrpb-core && echo yes),)
-$(error Missing rrpb-core SDK; build/install librustyrig-patchbay-dev before rustyrig-client)
-endif
-endif
-CFLAGS += $(shell pkg-config --cflags rrpb-core)
-CFLAGS += -DRR_PATCHBAY_MODULE_DIR='"$(shell pkg-config --variable=module_dir rrpb-core)"'
-LDFLAGS += $(shell pkg-config --libs rrpb-core)
 include mk/database.mk
 include mk/eeprom.mk
 # Only an explicitly enabled legacy backend may build/fetch libmongoose.

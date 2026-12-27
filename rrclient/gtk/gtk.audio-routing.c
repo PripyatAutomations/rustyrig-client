@@ -2143,6 +2143,8 @@ static void routing_logic_page_fill(uint32_t select_id) {
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
                              "__manage_pages__", "Manage Pages…");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(routing_logic_pages_combo),
+                             "__add_page__", "+ Add Page…");
    g_free(items);
    g_free(pages);
    routing_logic_pages_filling = FALSE;
@@ -2155,6 +2157,11 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
    }
    const gchar *selected_id = gtk_combo_box_get_active_id(combo);
    if (!selected_id) return;
+   if (!strcmp(selected_id, "__add_page__")) {
+      routing_logic_page_fill(rr_logic_canvas_get_page());
+      routing_logic_page_edit(NULL, GINT_TO_POINTER(1));
+      return;
+   }
    if (!strcmp(selected_id, "__edit_page__") ||
        !strcmp(selected_id, "__delete_page__") ||
        !strcmp(selected_id, "__manage_pages__")) {
@@ -2201,14 +2208,17 @@ static void routing_logic_page_changed(GtkComboBox *combo, gpointer unused) {
 static char *routing_page_background_key(uint32_t page) {
    return g_strdup_printf("audio.graph.page.%u.background", page);
 }
+static gboolean routing_photo_export;
+static double routing_photo_scale;
+static int routing_photo_width, routing_photo_height;
 static void routing_page_background_draw(cairo_t *cr) {
    char *key = routing_page_background_key(rr_logic_canvas_get_page());
    char *value = rrclient_database_setting_get(key);
    /* The page color is rendered in device pixels, before graph scaling.
     * The graphical style and validation live in librustyui. */
    if (graph_canvas) {
-      const int w=gtk_widget_get_allocated_width(graph_canvas);
-      const int h=gtk_widget_get_allocated_height(graph_canvas);
+      const int w=routing_photo_export ? routing_photo_width : gtk_widget_get_allocated_width(graph_canvas);
+      const int h=routing_photo_export ? routing_photo_height : gtk_widget_get_allocated_height(graph_canvas);
       rrui_gtk_page_background_paint(cr,value,w,h);
       rr_gtk_typed_page_tint(cr,w,h,routing_page_domain(rr_logic_canvas_get_page()),FALSE);
    }
@@ -3029,9 +3039,17 @@ static gboolean routing_marks_release_event(GdkEventButton *e) {
 static void routing_select_all_blocks(void);
 static void routing_graph_clear_selection(void);
 static gboolean routing_keyboard_navigation(GdkEventKey *event);
+static void routing_find_block_clicked(GtkButton *button, gpointer unused);
 static gboolean routing_marks_key_action(GtkWidget *w, GdkEventKey *e, gpointer unused) {
    (void)w;
    (void)unused;
+   if (((e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)) == GDK_CONTROL_MASK &&
+        (e->keyval == GDK_KEY_f || e->keyval == GDK_KEY_F)) ||
+       (e->keyval == GDK_KEY_F3 && !(e->state & (GDK_CONTROL_MASK|GDK_MOD1_MASK|GDK_SHIFT_MASK)))) {
+      routing_find_block_clicked(NULL,
+         GINT_TO_POINTER(e->keyval == GDK_KEY_F3));
+      return TRUE;
+   }
    const rrui_gtk_patch_key_action_t shortcut = rrui_gtk_patch_key_action(e);
    if (shortcut == RRUI_GTK_PATCH_KEY_SELECT_ALL) {
       routing_select_all_blocks();
@@ -3632,6 +3650,7 @@ static void routing_place_complete(gpointer ignored, gboolean cancel) {
 }
 static GHashTable *routing_place_existing_ids(void);
 static void routing_place_arm_new_group(GHashTable *prior);
+static void routing_place_defer_new_group(GHashTable *prior);
 static void routing_place_arm(const char *id) {
    if (!id || !*id || !GTK_IS_WIDGET(graph_canvas)) return;
    rr_gtk_block_placement_end(&routing_place, TRUE);
@@ -3770,7 +3789,10 @@ static void routing_graph_select(const char *id, gboolean selected) {
 static void routing_create_select_logic(void) {
    const char *id = rr_logic_canvas_last_created();
    if (id && *id) {
-      routing_graph_select(id, TRUE);
+      /* Newly created logic blocks, notes and timers must enter the same
+       * provisional click-to-place flow as PCM and serial blocks. Merely
+       * selecting them left their initial coordinates committed instantly. */
+      routing_place_append_id(id);
       graph_canvas_update_size();
    }
 }
@@ -4602,11 +4624,11 @@ static double routing_pcm_height(const rr_ag_view_node_t *node) {
             }
          }
          face.trunk_rows = 1;
-         face.compound_height = MAX(168., 106. + 30. * shown);
+         face.compound_height = MAX(282., 238. + 30. * shown);
       } else if (info.kind == 'J') {
          face.trunk_rows = 1;
-         face.compound_height = MAX(168., 108. + 30. *
-                                    MAX(1u, count - 1));
+         face.compound_height = MAX(282., 238. + 30. *
+                                    MAX(1u, count - 2));
       }
       face.shape=rr_audio_utility_radio_view(info.kind) ||
                  info.kind=='F' || info.kind=='Y' ||
@@ -7532,9 +7554,9 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
        * parent accepts only audio input and an external CV selector. */
       static const rr_gtk_graph_port_t pins[] = {
          {.name = "IN", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 87.},
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 115.},
          {.name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
-          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 125.}
+          .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 153.}
       };
       if (count) {
          *count = G_N_ELEMENTS(pins);
@@ -7656,7 +7678,7 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
        * remains I0 as spare PCM sockets appear or disappear. */
       p[n++] = (rr_gtk_graph_port_t){
          .name = "SELECT", .signal = RR_GTK_GRAPH_SIGNAL_NUMBER,
-         .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 85.
+         .output = FALSE, .x = RR_GTK_GRAPH_NODE_W * .09, .y = 115.
       };
       for (unsigned i = 0; i < RR_AUDIO_SWITCH_INPUT_MAX; i++) {
          if (!wired[i] && i + 1 != spare) {
@@ -7667,14 +7689,14 @@ static const rr_gtk_graph_port_t *routing_utility_ports(char kind, unsigned slot
             .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = FALSE,
             .unbound = !wired[i], .socket_id = i + 1u,
             .x = RR_GTK_GRAPH_NODE_W * .09,
-            .y = 89. + n * 30.
+            .y = 160. + n * 30.
          };
          n++;
       }
       p[n++] = (rr_gtk_graph_port_t){
          .name = "OUT", .signal = RR_GTK_GRAPH_SIGNAL_AUDIO,
          .output = TRUE, .x = RR_GTK_GRAPH_NODE_W * .91,
-         .y = RR_GTK_GRAPH_PIN_MONO_Y
+         .y = 153.
       };
       if (count) {
          *count = n;
@@ -9990,7 +10012,7 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                                            : n->type == RR_AG_SINK                     ? "GStreamer playback"
                                            : n->type == RR_AG_MIXER                    ? "Core PCM mixer"
                                                                                        : "Audio source",
-                               .detail = graph_missing_since[i] ? "Missing runtime block — saved routing retained"
+                               .detail = graph_missing_since[i] ? "MISSING — runtime provider unavailable; saved routing retained"
                                          : (!strcmp(n->id, "local.transport.tx.lq") ||
                                             !strcmp(n->id, "local.transport.tx.hq")) ?
                                              (n->health == RR_AG_HEALTHY ? "IDLE — TX ready, awaiting PTT"
@@ -10070,11 +10092,11 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
                   }
                }
                nodes[i].trunk_rows = 1;
-               nodes[i].compound_height = MAX(168., 106. + 30. * shown);
+               nodes[i].compound_height = MAX(282., 238. + 30. * shown);
             } else if (info.kind == 'J') {
                nodes[i].trunk_rows = 1;
-               nodes[i].compound_height = MAX(168., 108. + 30. *
-                                             MAX(1u, nodes[i].port_count - 1));
+               nodes[i].compound_height = MAX(282., 238. + 30. *
+                                             MAX(1u, nodes[i].port_count - 2));
             }
             /* Observe effective runtime values, never rename the actual
              * socket. The borrowed draw-only copy retains exact geometry. */
@@ -10312,12 +10334,15 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
    if (!projection_only) {
    double natural_w, natural_h;
    routing_graph_bounds(&natural_w, &natural_h);
-   double available_w = MAX(1, gtk_widget_get_allocated_width(widget));
-   double available_h = MAX(1, gtk_widget_get_allocated_height(widget));
+   double available_w = routing_photo_export ? routing_photo_width : MAX(1, gtk_widget_get_allocated_width(widget));
+   double available_h = routing_photo_export ? routing_photo_height : MAX(1, gtk_widget_get_allocated_height(widget));
    double fit = MIN(available_w / natural_w, available_h / natural_h);
 
    /* Keep pointer coordinates stable throughout a block drag; changes to layout bounds must not rescale the canvas mid-gesture. */
-   if (!group_dragging && !routing_trunk_drag[0] && graph_node_drag < 0 && routing_control_drag_index < 0) {
+   if (routing_photo_export) {
+      graph_scale=routing_photo_scale;
+      graph_offset_x=graph_offset_y=0.;
+   } else if (!group_dragging && !routing_trunk_drag[0] && graph_node_drag < 0 && routing_control_drag_index < 0) {
       graph_scale = MAX(0.01, MAX(.80 * gtk_ui_geometry_scale(), fit) * graph_zoom * graph_wheel_zoom);
       /* After a zoom, delete, or page change, do not leave the viewport
        * parked in empty space beyond the current content. */
@@ -11063,6 +11088,43 @@ static gboolean routing_graph_render(GtkWidget *widget, cairo_t *cr,
 static gboolean routing_graph_draw(GtkWidget *widget,cairo_t *cr,gpointer unused) {
    return routing_graph_render(widget,cr,unused,FALSE);
 }
+static GdkPixbuf *routing_graph_photo(GtkWidget *canvas) {
+   if (!graph_snapshot || !GTK_IS_WIDGET(canvas)) return NULL;
+   double width=0.,height=0.;
+   routing_graph_bounds(&width,&height);
+   if (!isfinite(width) || !isfinite(height) || width<=0. || height<=0.)return NULL;
+   /* Bound output memory while preserving the entire page and its aspect
+    * ratio. Never modify the zoom/pan seen by the operator. */
+   const double photo_scale=MIN(1.,MIN(8192./MAX(width,height),
+      sqrt(36000000./(width*height))));
+   const int w=MAX(1,(int)ceil(width*photo_scale));
+   const int h=MAX(1,(int)ceil(height*photo_scale));
+   cairo_surface_t *surface=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+   if(cairo_surface_status(surface)!=CAIRO_STATUS_SUCCESS) {
+      cairo_surface_destroy(surface);
+      return NULL;
+   }
+   cairo_t *cr=cairo_create(surface);
+   const double old_scale=graph_scale, old_offset_x=graph_offset_x,
+      old_offset_y=graph_offset_y, old_pan_x=graph_pan_x, old_pan_y=graph_pan_y;
+   routing_photo_export=TRUE;
+   routing_photo_scale=photo_scale;
+   routing_photo_width=w;
+   routing_photo_height=h;
+   (void)routing_graph_render(canvas,cr,NULL,FALSE);
+   routing_photo_export=FALSE;
+   graph_scale=old_scale;
+   graph_offset_x=old_offset_x;
+   graph_offset_y=old_offset_y;
+   graph_pan_x=old_pan_x;
+   graph_pan_y=old_pan_y;
+   routing_photo_width=routing_photo_height=0;
+   cairo_destroy(cr);
+   GdkPixbuf *pixbuf=gdk_pixbuf_get_from_surface(surface,0,0,w,h);
+   cairo_surface_destroy(surface);
+   return pixbuf;
+}
+
 
 /* Mode/parameter/pin metadata is shared with the client core and TUI. */
 /* Native high-rate decoders must see real 48 kHz PCM; do not offer a
@@ -12199,7 +12261,7 @@ static void routing_multiway_face_draw(cairo_t *cr) {
       char *shown = g_utf8_strlen(caption, -1) > 22 ?
          g_utf8_substring(caption, 0, 21) : g_strdup(caption);
       const double x = routing_node_x(node) + 23.;
-      const double y = routing_node_y(node) + 45.;
+      const double y = routing_node_y(node) + 52.;
       const double w = RR_GTK_GRAPH_NODE_W - 46.;
       cairo_save(cr);
       cairo_rectangle(cr, x, y, w, 28.);
@@ -12258,7 +12320,7 @@ static gboolean routing_multiway_face_press(GdkEventButton *event,
       }
       const double nx = routing_node_x(node), ny = routing_node_y(node);
       if (x < nx + 23. || x > nx + RR_GTK_GRAPH_NODE_W - 23. ||
-          y < ny + 45. || y > ny + 73.) {
+          y < ny + 52. || y > ny + 80.) {
          continue;
       }
       GtkWidget *menu = gtk_menu_new();
@@ -15621,11 +15683,37 @@ static void routing_inspect_in_script_console(GtkMenuItem *item,gpointer unused)
    if(id && *id) gtk_scripts_debug_open_context("This Client",id);
 }
 
+static void routing_reload_logic_module_menu(GtkMenuItem *item,gpointer unused) {
+   (void)item;(void)unused;
+   gboolean queued=rr_logic_module_reload_request();
+   GtkWidget *top=GTK_IS_WIDGET(graph_canvas) ?
+      gtk_widget_get_toplevel(graph_canvas) : NULL;
+   GtkWidget *dialog=gtk_message_dialog_new(
+      GTK_IS_WINDOW(top)?GTK_WINDOW(top):NULL,
+      GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
+      queued?GTK_MESSAGE_INFO:GTK_MESSAGE_WARNING,GTK_BUTTONS_CLOSE,"%s",
+      queued?"Logic module reload queued on the core scheduler":
+             "Logic module reload could not be queued");
+   gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),"%s",
+      queued ? "The reload will run when TX/PTT is idle. Check the Log "
+               "for the resulting generation or any validation error." :
+               "The core scheduler is unavailable.");
+   rr_gtk_mdi_dialog_run(GTK_DIALOG(dialog),graph_canvas);
+   gtk_widget_destroy(dialog);
+}
 static void routing_context_append_actions(GtkWidget *menu, const char *target) {
    /* Page, view and graph commands belong to the empty canvas, not
     * every individual block. Keep the block menu focused on its target. */
    if (!target || !*target) {
       routing_context_add_view_actions(menu);
+      rr_gtk_graph_canvas_settings_append(menu,
+         graph_canvas ? g_object_get_data(G_OBJECT(graph_canvas),"rr-graph-settings-gear") : NULL);
+      GtkWidget *reload=gtk_menu_item_new_with_label("Reload Logic Module…");
+      gtk_widget_set_tooltip_text(reload,
+         "Scan installed patchbay logic generations and swap under the graph callback barrier");
+      g_signal_connect(reload,"activate",
+         G_CALLBACK(routing_reload_logic_module_menu),NULL);
+      gtk_menu_shell_append(GTK_MENU_SHELL(menu),reload);
       routing_show_menu(menu,NULL);
       rr_gtk_routing_focus_append_menu(menu,routing_focus_page);
       GtkWidget *refresh = gtk_menu_item_new_with_label("Refresh Graph");
@@ -18999,6 +19087,31 @@ static gboolean routing_graph_tooltip(GtkWidget *widget, gint px, gint py, gbool
       if (x < nx || x > nx + RR_GTK_GRAPH_NODE_W || y < ny || y > ny + routing_pcm_height(n)) {
          continue;
       }
+      if (graph_missing_since[i]) {
+         /* Persisted offline block: never confuse an absent implementation
+          * with an instruction to delete the graph node or its wires. */
+         /* rr_ag_view_node_t does not expose plugin_id. The persisted
+          * node identifier is authoritative; rig is NOT a generic module
+          * name and must never be misrepresented as one. */
+         const char *provider = "(not reported by the runtime)";
+         if (g_str_has_prefix(n->id, "proc.lv2.") && n->rig[0])
+            provider = n->rig;
+         else if (g_str_has_prefix(n->id, "proc.utility."))
+            provider = "RustyRig utility processor";
+         else if (g_str_has_prefix(n->id, "decoder."))
+            provider = "RustyRig decoder";
+         else if (g_str_has_prefix(n->id, "local."))
+            provider = "RustyRig local audio backend";
+         gchar *details = g_strdup_printf(
+            "MISSING — saved block and wiring retained\n"
+            "Block: %s\nRequired provider: %s\n"
+            "The implementation is unavailable; this node is not running. "
+            "Reinstall or reload its provider to reactivate the saved graph.",
+            n->id, provider);
+         gtk_tooltip_set_text(tooltip, details);
+         g_free(details);
+         return TRUE;
+      }
       /* Socket inspection precedes block inspection, so hovering a pin
        * always reveals its role rather than only generic node statistics. */
       unsigned utility_slot = 0;
@@ -19248,7 +19361,7 @@ static const rr_gtk_graph_port_t *routing_switch_outlet_port(
       .signal = RR_GTK_GRAPH_SIGNAL_AUDIO, .output = TRUE,
       .unbound = spare, .socket_id = output,
       .x = RR_GTK_GRAPH_NODE_W * .91,
-      .y = 93. + 30. * row
+      .y = 190. + 30. * row
    };
    if (count) {
       *count = 1;
@@ -21972,6 +22085,10 @@ static void routing_canvas_add_action(GtkMenuItem *item, gpointer unused) {
    (void)toplevel;
    routing_create_at_cursor = FALSE;
    routing_place_arm_new_group(before);
+   /* Some creators publish their nodes asynchronously. Retain the before
+    * inventory briefly so those blocks still enter click-to-place. */
+   if (!rr_gtk_block_placement_active(&routing_place))
+      routing_place_defer_new_group(before);
    g_hash_table_unref(before);
    graph_canvas_update_size();
 }
@@ -22770,7 +22887,7 @@ static gboolean routing_find_focus(const char *id, guint page) {
    return TRUE;
 }
 static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
-   (void)button; (void)unused;
+   (void)button;
    GtkListStore *store = rr_gtk_find_block_store();
    for (guint i = 0; graph_snapshot && i < graph_snapshot->node_count; i++) {
       const rr_ag_view_node_t *n = &graph_snapshot->nodes[i];
@@ -22837,7 +22954,9 @@ static void routing_find_block_clicked(GtkButton *button, gpointer unused) {
          } while (gtk_tree_model_iter_next(model, &iter));
       }
    }
-   char *id = rr_gtk_find_block_dialog(graph_canvas, "Find Block — Routing", store, page, &page);
+   char *id = GPOINTER_TO_INT(unused) ?
+      rr_gtk_find_block_next(graph_canvas, store, page, &page) : NULL;
+   if (!id) id = rr_gtk_find_block_dialog(graph_canvas, "Find Block — Routing", store, page, &page);
    g_object_unref(store);
    if (id) {
       GtkWidget *selector = g_object_get_data(G_OBJECT(graph_canvas), "rr-find-view-selector");
@@ -23100,7 +23219,7 @@ static GHashTable *routing_place_existing_ids(void) {
    return ids;
 }
 static void routing_place_arm_new_group(GHashTable *prior) {
-   if(!prior || rr_gtk_block_placement_active(&routing_place))return;
+   if(!prior)return;
    GPtrArray *blocks=group_collect();
    GPtrArray *members=g_ptr_array_new_with_free_func(routing_placing_member_free);
    for(guint i=0;i<blocks->len;i++) {
@@ -23115,6 +23234,16 @@ static void routing_place_arm_new_group(GHashTable *prior) {
       g_ptr_array_unref(members);
       return;
    }
+   if (rr_gtk_block_placement_active(&routing_place)) {
+      /* A creator may have armed the first member before the rest became
+       * visible. Append every new member to the same provisional selection. */
+      for (guint i=0;i<members->len;i++) {
+         const routing_placing_member_t *m=g_ptr_array_index(members,i);
+         routing_place_append_id(m->id);
+      }
+      g_ptr_array_unref(members);
+      return;
+   }
    rr_gtk_block_placement_end(&routing_place,TRUE);
    g_clear_pointer(&routing_placing_group,g_ptr_array_unref);
    routing_placing_group=members;
@@ -23126,6 +23255,40 @@ static void routing_place_arm_new_group(GHashTable *prior) {
    rr_gtk_block_placement_begin(&routing_place,graph_canvas,NULL,
                                  routing_place_preview,routing_place_complete);
    gtk_widget_queue_draw(graph_canvas);
+}
+typedef struct {
+   GHashTable *prior;
+   GtkWidget *canvas;
+   guint page;
+   guint checks;
+} routing_deferred_placement_t;
+static void routing_deferred_placement_free(gpointer user) {
+   routing_deferred_placement_t *pending=user;
+   g_hash_table_unref(pending->prior);
+   g_object_unref(pending->canvas);
+   g_free(pending);
+}
+static gboolean routing_deferred_placement_tick(gpointer user) {
+   routing_deferred_placement_t *pending=user;
+   if (graph_canvas!=pending->canvas ||
+       rr_logic_canvas_get_page()!=pending->page ||
+       rr_gtk_block_placement_active(&routing_place))
+      return G_SOURCE_REMOVE;
+   routing_place_arm_new_group(pending->prior);
+   if (rr_gtk_block_placement_active(&routing_place))
+      return G_SOURCE_REMOVE;
+   /* A deferred creation is usually visible in one or two graph refreshes.
+    * Bound retries so an unrelated later graph change cannot be claimed. */
+   return ++pending->checks<50 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+static void routing_place_defer_new_group(GHashTable *prior) {
+   if (!prior || !GTK_IS_WIDGET(graph_canvas)) return;
+   routing_deferred_placement_t *pending=g_new0(routing_deferred_placement_t,1);
+   pending->prior=g_hash_table_ref(prior);
+   pending->canvas=g_object_ref(graph_canvas);
+   pending->page=rr_logic_canvas_get_page();
+   g_timeout_add_full(G_PRIORITY_DEFAULT,100,routing_deferred_placement_tick,
+                      pending,routing_deferred_placement_free);
 }
 static void routing_place_group_move(const char *id,double x,double y,gboolean save) {
    GPtrArray *blocks=group_collect();
@@ -27577,6 +27740,8 @@ void gtk_audio_graph_present(void) {
       GtkWidget *gear_icon = gtk_image_new_from_icon_name("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON);
       gtk_button_set_image(GTK_BUTTON(gear), gear_icon);
       gtk_widget_set_tooltip_text(gear, "Patchbay settings, snapping and block visibility");
+      if (GTK_IS_WIDGET(graph_canvas))
+         g_object_set_data(G_OBJECT(graph_canvas),"rr-graph-settings-gear",gear);
       GtkWidget *settings = gtk_popover_new(gear);
       GtkWidget *settings_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
       gtk_container_set_border_width(GTK_CONTAINER(settings_box), 6);
@@ -27862,6 +28027,7 @@ void gtk_audio_graph_present(void) {
       gtk_widget_set_tooltip_text(find_button, "Browse blocks on this page or all pages; double-click to zoom and select");
       g_signal_connect(find_button, "clicked", G_CALLBACK(routing_find_block_clicked), NULL);
       
+      GtkWidget *photo_button = rr_gtk_graph_photo_button_new(routing_graph_photo);
       GtkWidget *refresh_button = rr_icon_button("rotate-cw");
       gtk_widget_set_tooltip_text(refresh_button, "Reload routing from live core and immediately prune deleted or stale graph blocks");
       g_signal_connect(refresh_button, "clicked", G_CALLBACK(routing_refresh_clicked), NULL);
@@ -27928,19 +28094,14 @@ void gtk_audio_graph_present(void) {
       g_object_add_weak_pointer(G_OBJECT(routing_schematic_export_button),
          (gpointer *)&routing_schematic_export_button);
       
-      GtkWidget *pages_button = gtk_button_new_from_icon_name(
-         "list-add-symbolic", GTK_ICON_SIZE_BUTTON);
-      gtk_widget_set_tooltip_text(pages_button, "Add a routing page");
-      g_signal_connect(pages_button, "clicked",
-                       G_CALLBACK(routing_logic_page_edit), GINT_TO_POINTER(1));
       
       /* Both editors use precisely this composition, with separate widget
        * instances and callbacks. Only Remote provides a lock. */
       rr_gtk_graph_toolbar_items_t items={
          .files=profiles_button,.splices=copy_wiring,.auto_layout=auto_layout,
          .settings=gear,.history=history_button,.add=add_button,
-         .find=find_button,.refresh=refresh_button,.view=view_selector,
-         .pages=routing_logic_pages_combo,.page_menu=pages_button,
+         .find=find_button,.photo=photo_button,.refresh=refresh_button,.view=view_selector,
+         .pages=routing_logic_pages_combo,.page_menu=NULL,
          .undo_clicked=G_CALLBACK(routing_history_clicked),
          .redo_clicked=G_CALLBACK(routing_history_clicked)
       };
@@ -27973,6 +28134,7 @@ void gtk_audio_graph_present(void) {
       g_object_set_data(G_OBJECT(scroller), "rr-scale-exempt", GINT_TO_POINTER(1));
       gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
       graph_canvas = gtk_drawing_area_new();
+      g_object_set_data(G_OBJECT(photo_button), "rr-graph-photo-canvas", graph_canvas);
       g_object_set_data(G_OBJECT(graph_canvas), "rr-find-view-selector", view_selector);
       g_object_add_weak_pointer(G_OBJECT(graph_canvas),(gpointer *)&graph_canvas);
       rr_logic_canvas_init(routing_logic_source_position, routing_logic_attach_onair, graph_canvas);

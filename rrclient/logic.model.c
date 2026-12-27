@@ -8,12 +8,109 @@
 #include <rrscript/host.h>
 #include <rrclient/audio.h>
 #include <rrclient/audio.blocks.h>
+#include <rrclient/rrclient.h>
+#include <rrclient/audio.blocks.h>
 #include <rrclient/local.modem.h>
 #include <rrclient/sercom.h>
 #include <rrclient/database.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+#include <rrpb/loader.h>
+#include <rrpb/handoff.h>
+/* This generation remains leased for the lifetime of the host process.
+ * Reload will move the lease only under an explicit graph callback barrier;
+ * never release a module while a published copy can call into it. */
+static rrpb_registry *logic_module_registry;
+static rrpb_lease *logic_module_lease;
+static const rrpb_control_api_v1 *logic_module_api;
+static bool logic_module_scan_attempted;
+static bool logic_module_eval(void *user, rr_gate_kind_t kind, unsigned pins,
+   const rr_voltage_wire_t *wires, size_t wire_count, double threshold,
+   size_t frames, float *scratch, rr_voltage_signal_t *out) {
+   /* The graph points to stable host storage, not a generation's table.
+    * The reload barrier switches this pointer while graph readers drain. */
+   const rrpb_control_api_v1 *api =
+      user ? *(const rrpb_control_api_v1 *const *)user : NULL;
+   static const char *const kinds[]={"gate:AND","gate:OR","gate:XOR",
+      "gate:NOT","gate:NAND","gate:NOR","gate:XNOR"};
+   if(!out)return false;
+   *out=rr_voltage_boolean(false,false);
+   bool sampled=false,ok=false;
+   unsigned present=0;
+   if(!api || !api->evaluate || (unsigned)kind>=G_N_ELEMENTS(kinds) ||
+      (kind==RR_GATE_NOT ? pins!=1 : pins<2 || pins>32) ||
+      !wires || !wire_count || !frames ||
+      threshold!=RR_VOLTAGE_LOGIC_THRESHOLD)goto failed;
+   for(size_t w=0;w<wire_count;w++) {
+      const rr_voltage_wire_t *v=&wires[w];
+      if(v->pin>=pins || !v->signal.valid ||
+         (v->signal.samples &&
+          (v->signal.sample_count<frames || !isfinite(v->signal.scale))))
+         goto failed;
+      present|=1u<<v->pin;
+      sampled|=v->signal.samples!=NULL;
+   }
+   if(present!=(pins==32 ? ~0u : (1u<<pins)-1u) ||
+      (sampled && !scratch))goto failed;
+   double result=0.;
+   for(size_t frame=0;frame<(sampled?frames:1);frame++) {
+      double levels[32]={0.};
+      for(size_t w=0;w<wire_count;w++) {
+         double value=0.;
+         if(!rr_voltage_read(&wires[w].signal,frame,&value))goto failed;
+         levels[wires[w].pin]=fmax(levels[wires[w].pin],value);
+      }
+      if(!api->evaluate(kinds[kind],levels,pins,&result) ||
+         !isfinite(result))goto failed;
+      if(sampled)scratch[frame]=(float)result;
+   }
+   *out=sampled ? rr_voltage_samples(scratch,frames,1.) :
+      rr_voltage_constant(true,result);
+   ok=true;
+failed:
+   if(!ok && scratch)for(size_t i=0;i<frames;i++)scratch[i]=0.f;
+   return ok;
+}
+static void logic_module_bind(rr_control_graph_t *graph) {
+   if(!graph)return;
+   if(!logic_module_scan_attempted) {
+      logic_module_scan_attempted=true;
+      logic_module_registry=rrpb_registry_new(NULL);
+      if(logic_module_registry) {
+         unsigned rejected=0;
+         const unsigned loaded=rrpb_registry_scan(
+            logic_module_registry,RRPB_MODULE_DIR,&rejected);
+         logic_module_lease=rrpb_registry_acquire(logic_module_registry,"gate:AND");
+         if(rejected)
+            g_warning("Patchbay logic: %u invalid or incompatible module files in %s",
+                      rejected,RRPB_MODULE_DIR);
+         if(!logic_module_lease)
+            g_warning("Patchbay logic: no executable logic module in %s "
+                      "(legacy gate evaluator remains active)",RRPB_MODULE_DIR);
+         else
+            g_message("Patchbay logic: loaded %u module(s), generation pinned",
+                      loaded);
+         if(logic_module_lease) {
+            logic_module_api=rrpb_lease_control(logic_module_lease);
+            if(!logic_module_api || !logic_module_api->evaluate) {
+               rrpb_lease_release(logic_module_lease);
+               logic_module_lease=NULL;
+               logic_module_api=NULL;
+            }
+         }
+      }
+   }
+   /* An SDK-enabled build must not silently execute a second, built-in
+    * control algorithm when the module is absent. A missing provider
+    * yields an invalid LOW signal, never a fabricated valid PTT request. */
+   rr_control_graph_set_gate_processor(graph,logic_module_eval,
+                                        (void *)&logic_module_api);
+}
+#else
+static void logic_module_bind(rr_control_graph_t *graph) {(void)graph;}
+#endif
 #define LOGIC_STORE "audio.graph.control.v2"
 gate_view_t rr_logic_blocks[MAX_UI_GATES];
 wire_view_t rr_logic_wires[MAX_UI_WIRES];
@@ -25,6 +122,159 @@ rr_control_graph_t *rr_logic_model;
  * live source changes and readers use only this protected runtime copy. */
 G_LOCK_DEFINE_STATIC(logic_runtime);
 static rr_control_graph_t *logic_runtime_graph;
+
+/* Called only from the owner/main thread. Published graph readers hold the
+ * logic_runtime mutex throughout evaluation; suspending takes that mutex,
+ * drains the current callback, and prevents any new one until resume.
+ * The host retains the old generation lease until the handoff commits. */
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+typedef struct {
+   rrpb_live_control *node;
+} logic_reload_context_t;
+static bool logic_reload_suspend(void *opaque) {
+   (void)opaque;
+   /* Same PTT policy as DSP module handoff: never change a running
+    * control provider during local/modem/remote-room transmission. */
+   if(rr_audio_utility_reload_tx_busy() || !G_TRYLOCK(logic_runtime))
+      return false;
+   if(rr_audio_utility_reload_tx_busy()) {
+      G_UNLOCK(logic_runtime);
+      return false;
+   }
+   return true;
+}
+static void logic_reload_resume(void *opaque) {
+   logic_reload_context_t *ctx=opaque;
+   logic_module_lease=ctx->node->lease;
+   logic_module_api=rrpb_lease_control(logic_module_lease);
+   G_UNLOCK(logic_runtime);
+}
+#endif
+bool rr_logic_module_reload(char **error) {
+   if(error)*error=NULL;
+#if defined(RR_HAVE_RRPB) && RR_HAVE_RRPB
+   /* Never initialize a module loader from a DSP/callback thread. */
+   if(!rr_logic_model) {
+      if(error)*error=g_strdup("Control graph has not been initialized");
+      return false;
+   }
+   logic_module_bind(rr_logic_model);
+   if(rr_audio_utility_reload_tx_busy()) {
+      if(error)*error=g_strdup("Active PTT/TX: deferred until idle");
+      return false;
+   }
+   if(!logic_module_registry) {
+      if(error)*error=g_strdup("Unable to initialize the patchbay module registry");
+      return false;
+   }
+   unsigned rejected=0;
+   rrpb_registry_scan(logic_module_registry,RRPB_MODULE_DIR,&rejected);
+   if(rejected) {
+      if(error)*error=g_strdup_printf("%u candidate patchbay modules rejected",rejected);
+      return false;
+   }
+   if(!logic_module_lease) {
+      /* A module can be installed after startup. Move from the fail-closed
+       * unavailable state to an actual leased provider without restarting. */
+      rrpb_lease *new_lease=rrpb_registry_acquire(logic_module_registry,
+                                                    "gate:AND");
+      const rrpb_control_api_v1 *api=new_lease ?
+         rrpb_lease_control(new_lease) : NULL;
+      if(!api || !api->evaluate) {
+         if(new_lease)rrpb_lease_release(new_lease);
+         if(error)*error=g_strdup("Executable patchbay logic module unavailable");
+         return false;
+      }
+      rrclient_ptt_reload_inhibit(true);
+      if(!G_TRYLOCK(logic_runtime)) {
+         rrclient_ptt_reload_inhibit(false);
+         rrpb_lease_release(new_lease);
+         if(error)*error=g_strdup("Logic graph is busy; retry after callbacks drain");
+         return false;
+      }
+      if(rr_audio_utility_reload_tx_busy()) {
+         G_UNLOCK(logic_runtime);
+         rrclient_ptt_reload_inhibit(false);
+         rrpb_lease_release(new_lease);
+         if(error)*error=g_strdup("PTT became active before module handoff");
+         return false;
+      }
+      logic_module_lease=new_lease;
+      logic_module_api=api;
+      G_UNLOCK(logic_runtime);
+      rrclient_ptt_reload_inhibit(false);
+      g_message("Patchbay logic: activated installed generation %llu",
+        (unsigned long long)rrpb_lease_module(new_lease)->generation);
+      return true;
+   }
+   rrpb_live_control live={.type_id="gate:AND",.lease=logic_module_lease};
+   logic_reload_context_t context={.node=&live};
+   const rrpb_graph_barrier barrier={
+      .suspend=logic_reload_suspend,
+      .resume=logic_reload_resume,
+      .user=&context
+   };
+   /* A physical PTT sink still enforces its independent TX interlock;
+    * hold temporary new-PTT inhibition only around the critical swap. */
+   rrclient_ptt_reload_inhibit(true);
+   int updated=rrpb_control_handoff(logic_module_registry,&live,1,
+                                     &barrier,error);
+   rrclient_ptt_reload_inhibit(false);
+   if(updated<0)return false;
+   if(updated) {
+      g_message("Patchbay logic: switched to module generation %llu",
+         (unsigned long long)rrpb_lease_module(logic_module_lease)->generation);
+      /* Old functions are unreachable now: the published runtime lock
+       * drained callbacks before the pointer swap, and all copies share
+       * the stable host-side dispatch address. Retire only unleased
+       * generations; newer/current code remains pinned. */
+      rrpb_registry_collect(logic_module_registry);
+   }
+   return true;
+#else
+   if(error)*error=g_strdup("Patchbay module SDK unavailable in this build");
+   return false;
+#endif
+}
+
+/* UI callers only queue work. The core owner retries while PTT is
+ * asserted, reusing the same TX guard as native DSP module replacement.
+ * Never block the GTK thread or swap a live callback from a menu handler. */
+static guint logic_reload_retry_id;
+static gboolean logic_reload_attempt_on_core(gpointer unused) {
+   (void)unused;
+   if(rr_audio_utility_reload_tx_busy()) return G_SOURCE_CONTINUE;
+   char *error=NULL;
+   bool ok=rr_logic_module_reload(&error);
+   if(!ok && error && strstr(error,"busy; retry")) {
+      g_free(error);
+      return G_SOURCE_CONTINUE;
+   }
+   if(ok)g_message("Patchbay logic: module scan/reload completed");
+   else g_warning("Patchbay logic: module reload failed: %s",
+                  error?error:"unknown error");
+   g_free(error);
+   logic_reload_retry_id=0;
+   return G_SOURCE_REMOVE;
+}
+static gboolean logic_reload_queue_on_core(gpointer unused) {
+   (void)unused;
+   if(logic_reload_retry_id)return G_SOURCE_REMOVE;
+   GMainContext *core=rrclient_core_context();
+   if(!core)return G_SOURCE_REMOVE;
+   GSource *retry=g_timeout_source_new(250);
+   g_source_set_callback(retry,logic_reload_attempt_on_core,NULL,NULL);
+   logic_reload_retry_id=g_source_attach(retry,core);
+   g_source_unref(retry);
+   return G_SOURCE_REMOVE;
+}
+bool rr_logic_module_reload_request(void) {
+   GMainContext *core=rrclient_core_context();
+   if(!core)return false;
+   g_main_context_invoke(core,logic_reload_queue_on_core,NULL);
+   return true;
+}
+
 typedef struct {
    char name[RR_CONTROL_NAME_LEN];
    bool valid, high;
@@ -33,6 +283,7 @@ typedef struct {
 static logic_live_source_t logic_live_sources[RR_CONTROL_MAX_SOURCES];
 
 static void logic_publish_runtime(void) {
+   logic_module_bind(rr_logic_model);
    rr_control_graph_t *fresh = rr_control_graph_copy(rr_logic_model);
    G_LOCK(logic_runtime);
    if (fresh) {

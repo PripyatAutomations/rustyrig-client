@@ -45,6 +45,8 @@ bool rr_roomtx_control_graph_link(rr_audio_graph_t *graph, const char *source,
 void rr_roomtx_request_ptt_bind(const char *transport_id, const char *source);
 /* Current explicitly wired Boolean PTT source for this room TX sink. */
 bool rr_roomtx_ptt_binding(const char *transport_id, char *out, size_t capacity);
+/* True when a graph-owned room transport currently has asserted PTT. */
+bool rr_roomtx_any_ptt_asserted(void);
 /* Negotiated encoder PCM clock; zero until a codec is known. */
 unsigned rr_roomtx_codec_pcm_rate(const char *rx_uuid);
 bool rr_roomtx_hq_wired(const char *rx_uuid);

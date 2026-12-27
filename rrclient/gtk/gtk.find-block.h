@@ -154,6 +154,68 @@ static void rr_gtk_find_block_enter(GtkEntry *entry, gpointer data) {
       gtk_dialog_response(find->dialog, GTK_RESPONSE_ACCEPT);
    }
 }
+/* F3 repeats the last filter and advances to the next stable instance ID.
+ * Search state belongs to each canvas, so Remote host tabs stay isolated. */
+static inline char *rr_gtk_find_block_next(GtkWidget *owner,
+                                           GtkListStore *store,
+                                           guint current_page,
+                                           guint *selected_page) {
+   if (!GTK_IS_WIDGET(owner)) return NULL;
+   const char *last_id=g_object_get_data(G_OBJECT(owner),"rr-find-last-id");
+   const char *needle=g_object_get_data(G_OBJECT(owner),"rr-find-last-query");
+   if (!last_id || !*last_id) return NULL;
+   guint last_page=GPOINTER_TO_UINT(
+      g_object_get_data(G_OBJECT(owner),"rr-find-last-page"));
+   gboolean annotations=GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(owner),"rr-find-last-annotations"));
+   char *only=rrclient_database_setting_get("ui.routing.find-only-this-page");
+   gboolean only_page=g_strcmp0(only,"false")!=0;
+   g_free(only);
+   gchar *folded=needle?g_utf8_casefold(needle,-1):NULL;
+   gtk_tree_sortable_set_sort_column_id(GTK_TREE_SORTABLE(store),
+                                         RR_FIND_NAME,GTK_SORT_ASCENDING);
+   GtkTreeModel *model=GTK_TREE_MODEL(store);
+   GtkTreeIter it;
+   /* Pass one: first matching entry after the prior selection.
+    * Pass two: wrap around if the prior selection was last/deleted. */
+   for (int pass=0;pass<2;pass++) {
+      gboolean after=pass==1;
+      gboolean valid=gtk_tree_model_get_iter_first(model,&it);
+      while (valid) {
+         char *name=NULL,*id=NULL;
+         guint page=0;
+         gboolean annotation=FALSE;
+         gtk_tree_model_get(model,&it,RR_FIND_NAME,&name,RR_FIND_ID,&id,
+                            RR_FIND_PAGE,&page,RR_FIND_ANNOTATION,&annotation,-1);
+         gboolean match=(!annotation || annotations) &&
+            (!only_page || page==current_page);
+         if (match && folded && *folded) {
+            gchar *n=g_utf8_casefold(name?name:"",-1);
+            gchar *i=g_utf8_casefold(id?id:"",-1);
+            match=strstr(n,folded)!=NULL || strstr(i,folded)!=NULL;
+            g_free(n); g_free(i);
+         }
+         if (!after && !g_strcmp0(last_id,id) && page==last_page) {
+            after=TRUE;
+            match=FALSE; /* Do not immediately return the prior row. */
+         }
+         if (after && match && id) {
+            *selected_page=page;
+            g_object_set_data_full(G_OBJECT(owner),"rr-find-last-id",
+                                   g_strdup(id),g_free);
+            g_object_set_data(G_OBJECT(owner),"rr-find-last-page",
+                              GUINT_TO_POINTER(page));
+            g_free(name);
+            g_free(folded);
+            return id; /* GtkTreeModel owns neither returned string. */
+         }
+         g_free(name); g_free(id);
+         valid=gtk_tree_model_iter_next(model,&it);
+      }
+   }
+   g_free(folded);
+   return NULL;
+}
 static inline char *rr_gtk_find_block_dialog(GtkWidget *owner, const char *title,
                                              GtkListStore *store, guint page,
                                              guint *selected_page) {
@@ -167,6 +229,8 @@ static inline char *rr_gtk_find_block_dialog(GtkWidget *owner, const char *title
    gtk_container_set_border_width(GTK_CONTAINER(box), 10);
    find.entry = gtk_search_entry_new();
    gtk_entry_set_placeholder_text(GTK_ENTRY(find.entry), "Filter by block name or ID");
+   const char *prior_query=g_object_get_data(G_OBJECT(owner),"rr-find-last-query");
+   if (prior_query) gtk_entry_set_text(GTK_ENTRY(find.entry),prior_query);
    find.only_page = gtk_check_button_new_with_label("Only this page");
    char *saved = rrclient_database_setting_get("ui.routing.find-only-this-page");
    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(find.only_page), g_strcmp0(saved, "false") != 0);
@@ -208,6 +272,13 @@ static inline char *rr_gtk_find_block_dialog(GtkWidget *owner, const char *title
    if (rr_gtk_mdi_dialog_run(find.dialog, owner) == GTK_RESPONSE_ACCEPT &&
        gtk_tree_selection_get_selected(selection, &model, &row)) {
       gtk_tree_model_get(model, &row, RR_FIND_ID, &id, RR_FIND_PAGE, selected_page, -1);
+      g_object_set_data_full(G_OBJECT(owner),"rr-find-last-id",g_strdup(id),g_free);
+      g_object_set_data_full(G_OBJECT(owner),"rr-find-last-query",
+                             g_strdup(gtk_entry_get_text(GTK_ENTRY(find.entry))),g_free);
+      g_object_set_data(G_OBJECT(owner),"rr-find-last-page",
+                        GUINT_TO_POINTER(*selected_page));
+      g_object_set_data(G_OBJECT(owner),"rr-find-last-annotations",
+         GINT_TO_POINTER(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(find.annotations))));
    }
    gtk_widget_destroy(dialog);
    g_object_unref(find.filter);

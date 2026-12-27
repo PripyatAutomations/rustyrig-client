@@ -86,6 +86,14 @@ else
 rrclient_objs += recordings.codec.loader.o
 CFLAGS_RRCLI += $(shell pkg-config --cflags gmodule-2.0)
 LDFLAGS_RRCLI += $(shell pkg-config --libs gmodule-2.0)
+# Native patchbay processor generations are optional outside packaged Linux.
+# Use the shared module ABI when the SDK is installed; Windows/macOS remain
+# on the legacy inline execution path until their module packaging is ready.
+ifeq ($(shell pkg-config --exists librustyrig-patchbay && echo yes),yes)
+CFLAGS_RRCLI += -DRR_HAVE_RRPB=1 $(shell pkg-config --cflags librustyrig-patchbay)
+CFLAGS_RRCLI += -DRRPB_MODULE_DIR='"$(shell pkg-config --variable=moduledir librustyrig-patchbay)"'
+LDFLAGS_RRCLI += $(shell pkg-config --libs librustyrig-patchbay)
+endif
 RECORDING_CODECS_BUILD := $(USE_RECORDING_CODECS)
 ifeq ($(USE_RECORDING_CODECS),true)
 bins += bin/rrclient-recording-codecs.so
@@ -309,7 +317,7 @@ RRCLIENT_SCRIPT_LIBS := $(shell pkg-config --libs librustyscript 2>/dev/null)
 .PHONY: rrclient-rustyscript-link-check
 rrclient-rustyscript-link-check:
 	@mkdir -p $(BUILD_DIR)
-	@printf '%s\n' '#include <librustyscript/control.graph.h>' 'extern void *rrs_vm_new(void); int main(void) { rr_control_graph_t *g=rr_control_graph_new(); rr_control_graph_free(g); return !rrs_vm_new(); }' | \
+	@printf '%s\n' '#include <librustyscript/control.graph.h>' 'extern void *rrs_vm_new(void); int main(void) { rr_control_graph_t *g=rr_control_graph_new(); rr_control_graph_set_gate_processor(g,0,0); rr_control_graph_free(g); return !rrs_vm_new(); }' | \
 	   $(CC) $(CFLAGS) $(shell pkg-config --cflags librustyscript) -x c - -x none $(RRCLIENT_SCRIPT_LIBS) $(LDFLAGS) -o $(BUILD_DIR)/rustyscript-link-check$(if $(filter WIN64,$(OS)),.exe,) || { \
 	   echo 'ERROR: librustyscript runtime link failed; reinstall rebuilt librustyscript1 and librustyscript-dev'; \
 	   echo 'pkg-config libs:'; pkg-config --libs librustyscript; exit 1; }
