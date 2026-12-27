@@ -1322,14 +1322,18 @@ static void restore_states(void) {
    }
    /* Scan each metadata table once rather than performing three indexed
     * queries per receiver. Keep all local marks separate from mirror data. */
-   GHashTable *by_url = g_hash_table_new(g_str_hash, g_str_equal);
+   GHashTable *by_url = g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL);
    for (guint i = 0; i < receivers->len; i++) {
       receiver_directory_entry_t *r = g_ptr_array_index(receivers, i);
       g_clear_pointer(&r->local_state, g_free);
       g_clear_pointer(&r->local_reason, g_free);
       r->state_updated = r->last_connected = 0;
       r->favorite = false;
-      g_hash_table_insert(by_url, r->url, r);
+      /* Mutations store canonical URLs. Match that same key when restoring
+       * local marks and favorites, even if a provider supplies a trailing
+       * slash, capitalized hostname or default port in its raw URL. */
+      char *key=canonical_url(r->url);
+      if(key)g_hash_table_replace(by_url,key,r);
    }
    sqlite3_stmt *statement = NULL;
    if (sqlite3_prepare_v2(preferences_db, "SELECT url,state,reason,updated_at FROM receiver_state", -1, &statement, NULL) == SQLITE_OK) {
