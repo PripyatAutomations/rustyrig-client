@@ -2921,6 +2921,8 @@ static void audio_page_fill(unsigned wanted) {
    }
    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
                              "__manage_pages__", "Manage Pages…");
+   gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(audio_pages_combo),
+                             "__add_page__", "+ Add Page…");
    GtkWidget *delete_item = g_object_get_data(G_OBJECT(audio_pages_combo), "rr-delete-page-item");
    if (delete_item) gtk_widget_set_sensitive(delete_item, audio_active_page != 1);
    g_free(items);
@@ -3037,6 +3039,15 @@ static void audio_page_changed(GtkComboBox *combo, gpointer user) {
    }
    const gchar *id = gtk_combo_box_get_active_id(combo);
    if (!id) {
+      return;
+   }
+   if (!strcmp(id, "__add_page__")) {
+      char page_id[24];
+      g_snprintf(page_id,sizeof(page_id),"%u",audio_active_page);
+      audio_page_refilling=TRUE;
+      gtk_combo_box_set_active_id(combo,page_id);
+      audio_page_refilling=FALSE;
+      audio_page_action_queue(AUDIO_PAGE_CREATE);
       return;
    }
    if (!strcmp(id, "__edit_page__") || !strcmp(id, "__delete_page__") ||
@@ -16145,11 +16156,6 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    gtk_combo_box_set_active(GTK_COMBO_BOX(pages),0);
    gtk_widget_set_tooltip_text(pages,"Remote graph page");
    remote_host_action_connect(pages,"changed",h,REMOTE_ACTION_PAGE_CHANGE);
-   GtkWidget *pages_button=gtk_button_new_from_icon_name(
-      "list-add-symbolic",GTK_ICON_SIZE_BUTTON);
-   gtk_widget_set_tooltip_text(pages_button,"Add a remote routing page");
-   remote_host_action_connect(pages_button,"clicked",h,REMOTE_ACTION_PAGE_ADD);
-   gtk_widget_set_sensitive(pages_button,FALSE);
 
    /* Match Local: files, splices, AUTO, settings, history, Add, Find,
     * Refresh, view, page selector. Remote adds only the lease icon. */
@@ -16160,7 +16166,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
       .files=folder,.splices=splices,.auto_layout=auto_layout,
       .settings=settings,.apply=apply,.lock=lock,.history=history_button,
       .add=add,.find=find,.photo=photo,.refresh=refresh,.view=view,
-      .pages=pages,.page_menu=pages_button,
+      .pages=pages,.page_menu=NULL,
       .undo_clicked=G_CALLBACK(remote_host_history_clicked),
       .redo_clicked=G_CALLBACK(remote_host_history_clicked),
       .history_data=h
@@ -16242,7 +16248,7 @@ static void remote_host_editor_build(remote_host_tab_t *h) {
    h->lock_button=lock;
    h->lock_label=lock_label;
    h->recovery_button=recover;
-   h->pages_button=pages_button;
+   h->pages_button=NULL;
    h->history_undo=history.undo;
    h->history_redo=history.redo;
    g_object_set_data(G_OBJECT(page),"rr-focus-toolbar",toolbar);
