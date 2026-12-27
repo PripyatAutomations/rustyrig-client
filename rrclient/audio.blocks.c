@@ -2935,7 +2935,15 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
              * notch detector or IIR history at all. */
             if (db <= 0.f || util_bypass(u)) {
                memcpy(out, samples, n * sizeof(*out));
+#ifdef RR_HAVE_RRPB
+               /* The module owns its detector history; deliver a bypass
+                * frame to clear it before the next active window. */
+               if(!pb_process_notch((unsigned)(u-utilities)+1u,
+                     samples,out,n,db,u->info.sensitivity,true,&u->info))
+                  util_notch_clear_telemetry(&u->info);
+#else
                util_notch_bypass_pcm(u);
+#endif
                rr_logic_signal(id, true, false);
                break;
             }
@@ -2943,8 +2951,19 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             if (u->info.sensitivity_source[0] &&
                 audio_numeric_source_value(u->info.sensitivity_source,&sensitivity) && isfinite(sensitivity))
                sensitivity=CLAMP(sensitivity,0.,10.);
+#ifdef RR_HAVE_RRPB
+            if(!pb_process_notch((unsigned)(u-utilities)+1u,
+                   samples,out,n,db,sensitivity,false,&u->info)) {
+               memset(out,0,n*sizeof(float));
+               rr_logic_signal(id,false,false);
+               break;
+            }
+            u->notch_updated_us=g_get_monotonic_time();
+            rr_logic_signal(id,true,u->info.notch_active);
+            break;
+#else
             u->notch.sensitivity=(float)sensitivity;
-            rr_audio_autonotch_process(&u->notch, samples, out, n, db);
+            rr_audio_autonotch_process(&u->notch,samples,out,n,db);
             u->info.notch_count = db > 0.f ? u->notch.active_count : 0;
             for (unsigned i = 0; i < RR_AUDIO_AUTONOTCH_TRACKS; i++) {
                const rr_audio_notch_track_t *t = &u->notch.tracks[i];
@@ -2963,6 +2982,7 @@ static void util_process(utility_t *u, const char *id, const int16_t *in, size_t
             u->notch_updated_us = g_get_monotonic_time();
             rr_logic_signal(id, true, u->info.notch_active);
             break;
+#endif
          }
          case 'Y': {
             if (!util_tone_controls(u, id)) {
