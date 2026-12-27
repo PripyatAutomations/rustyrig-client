@@ -36,6 +36,7 @@ static gboolean srvgpio_result(const char *action,dict *row,const char *profile)
       if (audio_status && !dict_get_bool(row,"available",FALSE))
          audio_status_set("Server GPIO provider not installed or unavailable");
       audio_size_canvas();
+      audio_place_new_gpio_if_ready();
    } else if (!g_strcmp0(action,"changed") || !g_strcmp0(action,"queued")) {
       srvgpio_refresh();
    } else {
@@ -146,8 +147,13 @@ static void srvgpio_dialog(const char *klass,const srvgpio_block_t *existing) {
          dict_add_bool(arg,"active_low",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(invert)));
          dict_add_bool(arg,"safe",gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(safe)));
          char *json=dict2json(arg);
-         if (!srvgpio_send("gpio-configure",json))
+         if (!srvgpio_send("gpio-configure",json)) {
             audio_status_set("Unable to send server GPIO configuration");
+         } else {
+            g_strlcpy(graph_editor_active->place_gpio_pending,id,
+               sizeof(graph_editor_active->place_gpio_pending));
+            audio_status_set("GPIO requested; waiting for server confirmation before placement.");
+         }
          free(json);
          dict_free(arg);
       }
